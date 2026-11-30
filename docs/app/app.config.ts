@@ -14,7 +14,7 @@ export default defineAppConfig({
     x: "https://x.com/_onmax",
   },
   github: {
-    url: "https://github.com/loadsheet/vite-doctor",
+    url: "https://github.com/words-with-agents/vite-doctor",
     branch: "main",
     rootDir: "docs",
   },
