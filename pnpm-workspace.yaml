@@ -5,7 +5,7 @@ catalogMode: prefer
 
 catalogs:
   analysis:
-    "@oxc-parser/binding-wasm32-wasi": ^0.159.0
+    "@oxc-parser/binding-wasm32-wasi": ^0.160.0
     "@oxc-project/types": ^0.160.0
     "@typescript-eslint/parser": ^8.74.0
     "@typescript-eslint/scope-manager": ^8.74.0
@@ -16,7 +16,7 @@ catalogs:
     eslint-plugin-vue: ^10.10.0
     magic-string: ^1.1.0
     nostics: 1.4.0
-    oxc-parser: ^0.159.0
+    oxc-parser: ^0.160.0
     postcss: ^8.5.33
     typescript: ^6.0.3
     vue-eslint-parser: ^10.4.1
@@ -50,7 +50,7 @@ catalogs:
     "@vue/server-renderer": ^3.5.40
     "@vueuse/core": ^15.0.0
     better-auth: ^1.6.25
-    docus: 5.15.0
+    docus: 5.15.1
     nuxt: ^4.5.2
     nuxt-better-auth: ^0.7.1
     satori: ^0.63.2
