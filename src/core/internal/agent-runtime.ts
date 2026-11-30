@@ -18,7 +18,13 @@ export interface DoctorPresentation {
 function currentDetection(): Detection {
   const ci = Boolean(process.env.CI) || detectProvider().ci !== false;
   // Inherit from process.env rather than copy it, so lookups stay case-insensitive on Windows.
-  return detect({ env: Object.assign(Object.create(process.env), { CI: ci ? "1" : "0" }) });
+  const env: NodeJS.ProcessEnv = Object.assign(Object.create(process.env), {
+    CI: ci ? "1" : "0",
+  });
+  if (env.CLAUDE_CODE) env.CLAUDECODE = "1";
+  if (env.CODEX_SANDBOX_NETWORK_DISABLED) env.CODEX_SANDBOX = "1";
+  if (env.OPENCODE_CLIENT) env.OPENCODE = "1";
+  return detect({ env });
 }
 
 export function selectDoctorPresentation(
