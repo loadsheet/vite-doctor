@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve } from "pathe";
-import type { RuleContext } from "../../../core/index.js";
+import type { NuxtNitroStorage, RuleContext } from "../../../core/index.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
 import {
   findProperty,
@@ -77,6 +77,64 @@ export function nitroStorageInventory(ctx: RuleContext): NitroStorageInventory {
     if (node === true) mounts.push({ base: "data", source: "builtin" });
     else if (node === undefined) possibleMounts.push("data");
   } else if (major !== 3) gaps.push("package.json");
+  const resolved = project.nuxt?.manifest?.nitroStorage;
+  if (resolved) gaps.push(...readResolvedMounts(ctx, resolved, major, mounts));
+  else gaps.push(...readConfigMounts(ctx, sources, major, mounts));
+  if (!gaps.length) gaps.push(...runtimeMountGaps(ctx));
+  const inventory: NitroStorageInventory = { mounts, complete: gaps.length === 0 };
+  if (possibleMounts.length) inventory.possibleMounts = possibleMounts;
+  ctx.cache.set(key, inventory);
+  project.inventory = { ...project.inventory, nitroStorage: inventory };
+  if (gaps.length) {
+    project.evidenceGaps = [
+      ...(project.evidenceGaps ?? []),
+      {
+        source: "vite-doctor/nitro",
+        message:
+          "Doctor could not list every Nitro storage mount: config it cannot read statically, a module or layer, or runtime code may mount storage.",
+        files: [...new Set(gaps)],
+      },
+    ];
+  }
+  return inventory;
+}
+
+/**
+ * Mounts as Nitro resolved them in the Nuxt manifest, after every module and layer ran, so only
+ * runtime plugins can still add one.
+ */
+function readResolvedMounts(
+  ctx: RuleContext,
+  resolved: NuxtNitroStorage,
+  major: number | undefined,
+  mounts: NitroStorageMount[],
+): string[] {
+  const storage = major === 3 ? "kv" : "storage";
+  for (const base of resolved.storage) mounts.push({ base: normalizeBase(base), source: storage });
+  for (const base of resolved.devStorage)
+    mounts.push({ base: normalizeBase(base), source: "devStorage" });
+  for (const base of resolved.bundledStorage)
+    mounts.push({ base: normalizeBase(base), source: "bundledStorage" });
+  const gaps: string[] = [];
+  for (const plugin of ctx.project.nuxt?.nitroAutoImports?.plugins ?? []) {
+    const id = relative(ctx.project.root, plugin);
+    // Nitro's own virtual plugins, such as `#nitro/virtual/tracing`, have no file and mount nothing.
+    if (id.startsWith("#nitro/")) continue;
+    const files = moduleFiles(ctx, plugin);
+    if (!files || files.some((file) => mayMountStorage(ctx, file))) gaps.push(id);
+  }
+  return gaps;
+}
+
+/** Mounts read statically from Nitro config, for projects without a current Nuxt manifest. */
+function readConfigMounts(
+  ctx: RuleContext,
+  sources: ReturnType<typeof nitroConfigSources>,
+  major: number | undefined,
+  mounts: NitroStorageMount[],
+): string[] {
+  const project = ctx.project;
+  const gaps: string[] = [];
   for (const source of sources) {
     const file = relative(project.root, source.file);
     if (!source.nitro || source.nuxt === null) {
@@ -133,23 +191,7 @@ export function nitroStorageInventory(ctx: RuleContext): NitroStorageInventory {
   }
   if (project.framework === "nuxt") gaps.push(...localNuxtExtensions(ctx));
   gaps.push(...scannedNitroModuleDirs(ctx).map((dir) => relative(project.root, dir)));
-  if (!gaps.length) gaps.push(...runtimeMountGaps(ctx));
-  const inventory: NitroStorageInventory = { mounts, complete: gaps.length === 0 };
-  if (possibleMounts.length) inventory.possibleMounts = possibleMounts;
-  ctx.cache.set(key, inventory);
-  project.inventory = { ...project.inventory, nitroStorage: inventory };
-  if (gaps.length) {
-    project.evidenceGaps = [
-      ...(project.evidenceGaps ?? []),
-      {
-        source: "vite-doctor/nitro",
-        message:
-          "Doctor could not list every Nitro storage mount: config it cannot read statically, a module or layer, or runtime code may mount storage.",
-        files: [...new Set(gaps)],
-      },
-    ];
-  }
-  return inventory;
+  return gaps;
 }
 
 function nitro2NodeOption(ctx: RuleContext, sources: ReturnType<typeof nitroConfigSources>) {

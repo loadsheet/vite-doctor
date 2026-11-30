@@ -89,7 +89,15 @@ type NitroAutoImportEvidence = Pick<
 >;
 
 type NuxtDoctorEvidence = {
-  nitroOptions?: { routeRules?: Record<string, unknown>; dev?: boolean; preset?: string };
+  nitroOptions?: {
+    routeRules?: Record<string, unknown>;
+    dev?: boolean;
+    preset?: string;
+    storage?: Record<string, unknown>;
+    kv?: Record<string, unknown>;
+    devStorage?: Record<string, unknown>;
+    bundledStorage?: string[];
+  };
   routeRulePageMtimes?: NuxtDoctorManifest["routeRulePageMtimes"];
   routeRulePageInventory?: NuxtDoctorManifest["routeRulePageInventory"];
   appRegistration?: NuxtDoctorManifest["appRegistration"];
@@ -594,6 +602,14 @@ export async function writeManifest(
     routeRulePageMtimes: evidence?.routeRulePageMtimes,
     routeRulePageInventory: evidence?.routeRulePageInventory,
     nitroPreset: !evidence?.nitroOptions?.dev ? evidence?.nitroOptions?.preset : undefined,
+    // Read at write time, so mounts that modules add in their own `nitro:init` hooks count too.
+    nitroStorage: evidence?.nitroOptions
+      ? {
+          storage: Object.keys(evidence.nitroOptions.kv ?? evidence.nitroOptions.storage ?? {}),
+          devStorage: Object.keys(evidence.nitroOptions.devStorage ?? {}),
+          bundledStorage: toArray<string>(evidence.nitroOptions.bundledStorage),
+        }
+      : undefined,
     ssr: nuxt.options.ssr !== false,
     serverHandlers: toArray(nuxt.options.serverHandlers).map((handler: any) => ({
       route: handler.route,
