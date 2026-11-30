@@ -540,6 +540,38 @@ test("a server file's explicit import of a Nitro auto-import is redundant", () =
     { serverBuilder: true },
   ));
 
+test("server files that tests or jiti-loaded config files also load keep their explicit imports", () =>
+  withNitroManifest(
+    {
+      "server/api/value.ts":
+        "import { useA } from '../utils/a'\n\nexport default defineEventHandler(() => useA())\n",
+      "server/api/tested.ts":
+        "import { useA } from '../utils/a'\n\nexport default defineEventHandler(() => useA())\n",
+      "server/auth.config.ts":
+        "import { useA } from './utils/a'\nimport { authOptions } from './utils/auth-options'\n\nexport default { a: useA(), ...authOptions() }\n",
+      "server/utils/auth-options.ts":
+        "import { useB } from './b'\n\nexport function authOptions() {\n  return { b: useB() }\n}\n",
+      "server/api/dotted.post.ts":
+        "import { useA } from '../utils/a'\n\nexport default defineEventHandler(() => useA())\n",
+      "server/api/globbed.ts":
+        "import { useA } from '../utils/a'\n\nexport default defineEventHandler(() => useA())\n",
+      "tests/tested.test.ts":
+        "import handler from '../server/api/tested'\n\nexport const dotted = () => import('../server/api/dotted.post')\nexport const globbed = import.meta.glob('../server/api/glob*.ts')\nexport default handler\n",
+    },
+    async (root) => {
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        rules: "nuxt/imports/no-explicit-auto-import",
+        cache: false,
+      });
+      expect(result.diagnostics.map((item) => relative(root, item.file))).toEqual([
+        "server/api/value.ts",
+      ]);
+    },
+    { serverBuilder: true },
+  ));
+
 test("Nitro injection works independently of disabled app auto-imports", () =>
   withNitroManifest(
     {},
