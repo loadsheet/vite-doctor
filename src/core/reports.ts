@@ -1,5 +1,4 @@
 import { isAbsolute, relative } from "pathe";
-import pc from "picocolors";
 import { formatDiagnostic } from "nostics";
 import type {
   Confidence,
@@ -35,6 +34,15 @@ import {
   planBudget,
   shownGroups,
 } from "readerly";
+import { colorEnabled, createStyle } from "readerly/color";
+
+// Decided per call: a Doctor process swaps in each client's environment before it runs.
+function bold(text: string): string {
+  return createStyle(colorEnabled({ env: process.env, isTTY: process.stdout.isTTY === true }))(
+    "bold",
+    text,
+  );
+}
 
 export interface DoctorReportContext {
   runOptions?: Readonly<DoctorRunOptions>;
@@ -385,9 +393,7 @@ function textLayout(
     const tierCount = groups
       .filter((item) => item.severity === group.severity)
       .reduce((sum, item) => sum + item.diagnostics.length, 0);
-    const heading = tierStart
-      ? ["", pc.bold(`${labelSeverity(group.severity)} (${tierCount})`)]
-      : [];
+    const heading = tierStart ? ["", bold(`${labelSeverity(group.severity)} (${tierCount})`)] : [];
     const count = group.diagnostics.length;
     const title = [
       "",

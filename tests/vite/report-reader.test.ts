@@ -68,7 +68,7 @@ test.each([
   }
 });
 
-test("CodeBuild-hosted GitHub Actions annotates the run after the text report", async () => {
+test("CodeBuild-hosted GitHub Actions annotates the run on stderr", async () => {
   const app = mkdtempSync(join(tmpdir(), "doctor-annotations-"));
   try {
     writeFileSync(
@@ -81,8 +81,10 @@ test("CodeBuild-hosted GitHub Actions annotates the run after the text report", 
     const run = await capture(() =>
       main([".", "--no-cache", "--rules", "vue/template/html-button-has-type"], app),
     );
-    const [report, ...annotations] = run.stdout.split(/^(?=::)/m);
+    const report = run.stdout;
+    const annotations = run.stderr.split(/^(?=::)/m);
     expect(report).toContain("VUE0022");
+    expect(report).not.toMatch(/^::/m);
     expect(annotations).toContainEqual(
       expect.stringMatching(
         /^::warning title=VUE0022,file=App\.vue,line=2,col=3,endLine=2,endColumn=\d+::.+%0Ahttps:\/\/\S+\/VUE0022\n$/,

@@ -569,7 +569,7 @@ async function runDoctorCommand(
   process.stdout.write(
     createReport(result, format, { ...report, runOptions: options, configFile }),
   );
-  process.stdout.write(githubAnnotations(result, format, report.reader, report.cwd));
+  process.stderr.write(githubAnnotations(result, format, report.reader, report.cwd));
   if (reportStatus(result) === "incomplete") return 3;
   return shouldFailDoctorRun(result, options.maxWarnings) ? 1 : 0;
 }
