@@ -8,7 +8,7 @@ import { unwrapExpression } from "../../core/internal/nuxt-module-inventory.js";
 import { parseScriptResult, parseScriptSync } from "../../core/internal/script.js";
 import { parseSfcFile, parseVueScriptsResult } from "../../core/internal/sfc.js";
 import type { NuxtAppInventoryInputs } from "../../core/primitives.js";
-import { nuxtIgnoreFileHash } from "../../core/internal/nuxt-inventory.js";
+import { nitroStorageInputs, nuxtIgnoreFileHash } from "../../core/internal/nuxt-inventory.js";
 import {
   autoRegisteredNuxtLayers,
   nuxtServerInventory,
@@ -618,6 +618,7 @@ export async function writeManifest(
             storage: Object.keys(evidence.nitroOptions.kv ?? evidence.nitroOptions.storage ?? {}),
             devStorage: Object.keys(evidence.nitroOptions.devStorage ?? {}),
             bundledStorage: toArray<string>(evidence.nitroOptions.bundledStorage),
+            inputs: nitroStorageInputs(rootDir),
           }
         : undefined,
     ssr: nuxt.options.ssr !== false,

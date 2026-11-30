@@ -489,6 +489,8 @@ export interface NuxtNitroStorage {
   storage: string[];
   devStorage: string[];
   bundledStorage: string[];
+  /** `.nuxtrc` and local module files when the manifest was written, relative to the root. */
+  inputs: string[];
 }
 
 export interface NuxtDoctorManifest {

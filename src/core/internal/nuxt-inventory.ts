@@ -264,15 +264,18 @@ function toPosixPath(path: string) {
 }
 
 // `.nuxtrc` and local modules can change Nitro storage without touching nuxt.config.
+export function nitroStorageInputs(root: string): string[] {
+  return [
+    ...(existsSync(join(root, ".nuxtrc")) ? [".nuxtrc"] : []),
+    ...globSync("modules/**/*", { cwd: root, ignore: ["**/node_modules/**"] }).sort(),
+  ];
+}
+
 function localExtensionsUnchanged(root: string, manifest: NuxtDoctorManifest | null): boolean {
   const generatedAt = Date.parse(manifest?.generatedAt ?? "");
-  const files = [
-    join(root, ".nuxtrc"),
-    ...globSync("**/*", {
-      cwd: join(root, "modules"),
-      absolute: true,
-      ignore: ["**/node_modules/**"],
-    }),
-  ];
-  return files.every((file) => !existsSync(file) || statSync(file).mtimeMs <= generatedAt);
+  const inputs = nitroStorageInputs(root);
+  return (
+    JSON.stringify(inputs) === JSON.stringify(manifest?.nitroStorage?.inputs) &&
+    inputs.every((file) => statSync(join(root, file)).mtimeMs <= generatedAt)
+  );
 }

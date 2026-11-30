@@ -172,7 +172,7 @@ describe("with a current Nuxt manifest", () => {
   const manifest = (evidence: object) =>
     JSON.stringify({
       generatedAt: "2100-01-01T00:00:00.000Z",
-      nitroStorage: { storage: ["redis"], devStorage: [], bundledStorage: [] },
+      nitroStorage: { storage: ["redis"], devStorage: [], bundledStorage: [], inputs: [".nuxtrc"] },
       nitroPlugins: ["#nitro/virtual/tracing"],
       ...evidence,
     });
@@ -222,7 +222,7 @@ describe("with a current Nuxt manifest", () => {
     expect(inventory?.complete).toBe(false);
   });
 
-  test("drops resolved mounts when .nuxtrc changed after the manifest", () => {
+  test("drops resolved mounts when .nuxtrc changed or was removed after the manifest", () => {
     const root = mkdtempSync(join(tmpdir(), "vite-doctor-fixture-"));
     try {
       writeFileSync(join(root, ".nuxtrc"), "setups.nuxt-kv=1.0.0\n");
@@ -236,6 +236,8 @@ describe("with a current Nuxt manifest", () => {
         );
       expect(inventory("2100-01-01T00:00:00.000Z").nitroStorage).toBeDefined();
       expect(inventory("2000-01-01T00:00:00.000Z").nitroStorage).toBeUndefined();
+      rmSync(join(root, ".nuxtrc"));
+      expect(inventory("2100-01-01T00:00:00.000Z").nitroStorage).toBeUndefined();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
