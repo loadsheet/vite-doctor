@@ -32,9 +32,9 @@ import {
   type GroupShown,
   hasHidden,
   hiddenCounts,
-  planReportBudget,
+  planBudget,
   shownGroups,
-} from "./internal/report-budget.js";
+} from "readerly";
 
 export interface DoctorReportContext {
   runOptions?: Readonly<DoctorRunOptions>;
@@ -255,7 +255,7 @@ function progressiveReport(
     return { report: layout.render(complete, []), groups, shown: complete };
   }
 
-  let units = planReportBudget(layout.fixed, layout.groups, maxChars);
+  let units = planBudget(layout.fixed, layout.groups, maxChars);
   const reruns = new Map<string, ProgressiveOutcome>();
   for (;;) {
     const shown = shownGroups(layout.groups, units);

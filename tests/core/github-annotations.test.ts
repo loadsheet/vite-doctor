@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, expect, test, vi } from "vite-plus/test";
@@ -6,6 +6,11 @@ import { allDiagnostics, type Diagnostic, type DoctorSeverity } from "../../src/
 import { createResult, normalizeDiagnostic } from "../../src/core/internal/diagnostics.ts";
 import { githubAnnotations } from "../../src/core/internal/github-annotations.ts";
 import { stubReaderEnv } from "../report-reader-env.ts";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+});
 
 const workspace = mkdtempSync(join(tmpdir(), "doctor-annotations-"));
 const root = join(workspace, "app");
@@ -122,6 +127,26 @@ test("project-level Diagnostics do not consume slots for source files", () => {
   expect(annotate(diagnostics).trimEnd().split("\n")).toEqual([
     expect.stringMatching(/^::warning title=DOC9999,file=app\/src\/app\.ts::/),
   ]);
+});
+
+test("only reads source for annotations within the shared error and warning caps", () => {
+  inGitHubActions();
+  const file = join(root, "src/cap.ts");
+  writeFileSync(file, "first\nsecond");
+  const ranged = (severity: DoctorSeverity) =>
+    finding(severity, { file, range: { start: 0, end: 5, line: 1, column: 1 } });
+  const diagnostics = [
+    ...Array.from({ length: 4 }, () => ranged("blocker")),
+    ...Array.from({ length: 12 }, () => ranged("error")),
+    ...Array.from({ length: 400 }, () => ranged("warn")),
+  ];
+
+  const reads = vi.mocked(readFileSync);
+  reads.mockClear();
+  const lines = annotate(diagnostics).trimEnd().split("\n");
+  expect(lines.filter((line) => line.startsWith("::error "))).toHaveLength(10);
+  expect(lines.filter((line) => line.startsWith("::warning "))).toHaveLength(10);
+  expect(reads.mock.calls.filter(([path]) => path === file)).toHaveLength(20);
 });
 
 test("prints nothing outside GitHub Actions, for other formats, or for other readers", () => {

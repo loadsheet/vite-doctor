@@ -793,7 +793,7 @@ function canRunInWorker(input: SurfaceReportInput, extensions: DoctorExtensionIn
 }
 
 async function withHostPresentation(input: SurfaceRunInput): Promise<SurfaceReportInput> {
-  const { format, reader } = await selectDoctorPresentation(input.options.format);
+  const { format, reader } = selectDoctorPresentation(input.options.format);
   return { ...input, presentation: { format, reader } };
 }
 
