@@ -42,6 +42,7 @@ export interface NuxtProjectInventory {
   inlineRouteRules?: boolean;
   routeRulePagesCurrent?: boolean;
   nitroPreset?: string;
+  nitroStorage?: NuxtDoctorManifest["nitroStorage"];
   pages: NonNullable<NuxtDoctorManifest["pages"]>;
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
@@ -120,6 +121,8 @@ export function createNuxtProjectInventory(
       ? routeRulePagesCurrent(root, manifest)
       : undefined,
     nitroPreset: manifest?.nitroPreset,
+    nitroStorage:
+      isCurrent && localExtensionsUnchanged(root, manifest) ? manifest?.nitroStorage : undefined,
     pages: manifest?.pages ?? [],
     resolvedApp: manifest?.resolvedApp,
     resolvedAppCurrent: {
@@ -258,4 +261,21 @@ function globToRegExp(glob: string) {
 
 function toPosixPath(path: string) {
   return path.replace(/\\/g, "/");
+}
+
+// `.nuxtrc` and local modules can change Nitro storage without touching nuxt.config.
+export function nitroStorageInputs(root: string): string[] {
+  return [
+    ...(existsSync(join(root, ".nuxtrc")) ? [".nuxtrc"] : []),
+    ...globSync("modules/**/*", { cwd: root, ignore: ["**/node_modules/**"] }).sort(),
+  ];
+}
+
+function localExtensionsUnchanged(root: string, manifest: NuxtDoctorManifest | null): boolean {
+  const generatedAt = Date.parse(manifest?.generatedAt ?? "");
+  const inputs = nitroStorageInputs(root);
+  return (
+    JSON.stringify(inputs) === JSON.stringify(manifest?.nitroStorage?.inputs) &&
+    inputs.every((file) => statSync(join(root, file)).mtimeMs <= generatedAt)
+  );
 }

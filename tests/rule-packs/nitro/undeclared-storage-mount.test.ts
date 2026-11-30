@@ -1,4 +1,8 @@
-import { expect, test } from "vite-plus/test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "pathe";
+import { describe, expect, test } from "vite-plus/test";
+import { createNuxtProjectInventory } from "../../../src/core/internal/nuxt-inventory.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import { nitroRulePack, noUndeclaredStorageMount } from "../../../src/rule-packs/nitro/index.ts";
 import type { NitroStorageInventory } from "../../../src/rule-packs/nitro/rules/storage-mounts.ts";
@@ -162,6 +166,82 @@ test("reports when the installed Nuxt modules leave storage alone", async () => 
       "export default defineEventHandler(() => useStorage('redis').getKeys())\n",
   });
   expect(diagnostics).toEqual([{ code: "NITRO0034", file: "server/api/stats.get.ts", line: 1 }]);
+});
+
+describe("with a current Nuxt manifest", () => {
+  const manifest = (evidence: object) =>
+    JSON.stringify({
+      generatedAt: "2100-01-01T00:00:00.000Z",
+      nitroStorage: { storage: ["redis"], devStorage: [], bundledStorage: [], inputs: [".nuxtrc"] },
+      nitroPlugins: ["#nitro/virtual/tracing"],
+      ...evidence,
+    });
+  const files = {
+    "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['nuxt-kv'] })\n",
+    ".nuxtrc": "setups.nuxt-kv=1.0.0\n",
+    "node_modules/nuxt-kv/package.json": '{ "name": "nuxt-kv", "version": "1.0.0" }',
+    "node_modules/nuxt-kv/dist/module.mjs":
+      "export default defineNuxtModule({ setup(_, nuxt) { nuxt.options.nitro.storage.redis = { driver: 'redis' } } })\n",
+    "server/api/stats.get.ts":
+      "export default defineEventHandler(async () => [\n  await useStorage('redis').getKeys(),\n  await useStorage('content').getKeys(),\n])\n",
+  };
+
+  test("reads the mounts Nitro resolved after modules ran", async () => {
+    const { diagnostics, inventory } = await run({
+      ...files,
+      ".nuxt/doctor.manifest.json": manifest({}),
+    });
+    expect(diagnostics).toEqual([{ code: "NITRO0034", file: "server/api/stats.get.ts", line: 3 }]);
+    expect(inventory).toMatchObject({
+      complete: true,
+      mounts: expect.arrayContaining([expect.objectContaining({ base: "redis" })]),
+    });
+  });
+
+  test("stays quiet when a module's runtime plugin mounts storage", async () => {
+    const { diagnostics, inventory } = await run({
+      ...files,
+      "node_modules/nuxt-kv/dist/runtime/storage.mjs":
+        "export default defineNitroPlugin(() => { useStorage().mount('content', {}) })\n",
+      ".nuxt/doctor.manifest.json": manifest({
+        nitroPlugins: ["node_modules/nuxt-kv/dist/runtime/storage.mjs"],
+      }),
+    });
+    expect(diagnostics).toEqual([]);
+    expect(inventory?.complete).toBe(false);
+  });
+
+  test("stays quiet when a plugin in a layer's server dir mounts storage", async () => {
+    const { diagnostics, inventory } = await run({
+      ...files,
+      "base/server/plugins/storage.ts":
+        "export default defineNitroPlugin(() => { useStorage().mount('content', {}) })\n",
+      ".nuxt/doctor.manifest.json": manifest({ nitroScanDirs: ["base/server"] }),
+    });
+    expect(diagnostics).toEqual([]);
+    expect(inventory?.complete).toBe(false);
+  });
+
+  test("drops resolved mounts when .nuxtrc changed or was removed after the manifest", () => {
+    const root = mkdtempSync(join(tmpdir(), "vite-doctor-fixture-"));
+    try {
+      writeFileSync(join(root, ".nuxtrc"), "setups.nuxt-kv=1.0.0\n");
+      const inventory = (generatedAt: string) =>
+        createNuxtProjectInventory(
+          root,
+          JSON.parse(manifest({ generatedAt })),
+          undefined,
+          [],
+          true,
+        );
+      expect(inventory("2100-01-01T00:00:00.000Z").nitroStorage).toBeDefined();
+      expect(inventory("2000-01-01T00:00:00.000Z").nitroStorage).toBeUndefined();
+      rmSync(join(root, ".nuxtrc"));
+      expect(inventory("2100-01-01T00:00:00.000Z").nitroStorage).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 test("stays quiet for built-in bases, dynamic bases, and local useStorage", async () => {

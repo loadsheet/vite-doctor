@@ -378,6 +378,8 @@ export interface NuxtProjectInfo {
     inlineRouteRules?: boolean;
     routeRulePagesCurrent?: boolean;
     nitroPreset?: string;
+    /** Set only when the manifest is current. */
+    nitroStorage?: NuxtNitroStorage;
     resolvedApp?: NuxtDoctorManifest["resolvedApp"];
     resolvedAppCurrent?: Record<NuxtAppInventoryKind, boolean>;
     pages?: NuxtDoctorManifest["pages"];
@@ -483,6 +485,14 @@ export interface NuxtAppRegistrationIgnore {
   fileHash: string | null;
 }
 
+export interface NuxtNitroStorage {
+  storage: string[];
+  devStorage: string[];
+  bundledStorage: string[];
+  /** `.nuxtrc` and local module files when the manifest was written, relative to the root. */
+  inputs: string[];
+}
+
 export interface NuxtDoctorManifest {
   scannedComposableFiles?: string[];
   autoRegisteredLayers?: string[];
@@ -564,6 +574,11 @@ export interface NuxtDoctorManifest {
   routeRulePageMtimes?: Record<string, number | null>;
   routeRulePageInventory?: Record<string, string[]>;
   nitroPreset?: string;
+  /**
+   * Storage mount bases in Nitro's resolved options, after every module and layer ran. `storage`
+   * holds Nitro 3's `kv`, which Nitro aliases to `storage`.
+   */
+  nitroStorage?: NuxtNitroStorage;
   ssr?: boolean;
   serverHandlers: Array<{ route?: string; file: string; method?: string; middleware?: boolean }>;
   resolvedServerHandlers?: NuxtDoctorManifest["serverHandlers"];

@@ -8,7 +8,7 @@ import { unwrapExpression } from "../../core/internal/nuxt-module-inventory.js";
 import { parseScriptResult, parseScriptSync } from "../../core/internal/script.js";
 import { parseSfcFile, parseVueScriptsResult } from "../../core/internal/sfc.js";
 import type { NuxtAppInventoryInputs } from "../../core/primitives.js";
-import { nuxtIgnoreFileHash } from "../../core/internal/nuxt-inventory.js";
+import { nitroStorageInputs, nuxtIgnoreFileHash } from "../../core/internal/nuxt-inventory.js";
 import {
   autoRegisteredNuxtLayers,
   nuxtServerInventory,
@@ -90,7 +90,17 @@ type NitroAutoImportEvidence = Pick<
 >;
 
 type NuxtDoctorEvidence = {
-  nitroOptions?: { routeRules?: Record<string, unknown>; dev?: boolean; preset?: string };
+  nitroOptions?: {
+    routeRules?: Record<string, unknown>;
+    dev?: boolean;
+    preset?: string;
+    scanDirs?: string[];
+    plugins?: string[];
+    storage?: Record<string, unknown>;
+    kv?: Record<string, unknown>;
+    devStorage?: Record<string, unknown>;
+    bundledStorage?: string[];
+  };
   routeRulePageMtimes?: NuxtDoctorManifest["routeRulePageMtimes"];
   routeRulePageInventory?: NuxtDoctorManifest["routeRulePageInventory"];
   appRegistration?: NuxtDoctorManifest["appRegistration"];
@@ -595,6 +605,23 @@ export async function writeManifest(
     routeRulePageMtimes: evidence?.routeRulePageMtimes,
     routeRulePageInventory: evidence?.routeRulePageInventory,
     nitroPreset: !evidence?.nitroOptions?.dev ? evidence?.nitroOptions?.preset : undefined,
+    // Read at write time, so what modules add in their own `nitro:init` hooks counts too.
+    nitroScanDirs: evidence?.nitroOptions
+      ? toArray<string>(evidence.nitroOptions.scanDirs).map((dir) => resolve(dir))
+      : undefined,
+    nitroPlugins: evidence?.nitroOptions
+      ? toArray<string>(evidence.nitroOptions.plugins).map((file) => resolve(rootDir, file))
+      : undefined,
+    // A dev build mounts dev-only storage and skips production mounts, like `nitroPreset`.
+    nitroStorage:
+      evidence?.nitroOptions && !evidence.nitroOptions.dev
+        ? {
+            storage: Object.keys(evidence.nitroOptions.kv ?? evidence.nitroOptions.storage ?? {}),
+            devStorage: Object.keys(evidence.nitroOptions.devStorage ?? {}),
+            bundledStorage: toArray<string>(evidence.nitroOptions.bundledStorage),
+            inputs: nitroStorageInputs(rootDir),
+          }
+        : undefined,
     ssr: nuxt.options.ssr !== false,
     serverHandlers: toArray(nuxt.options.serverHandlers).map((handler: any) => ({
       route: handler.route,
@@ -1092,8 +1119,6 @@ async function captureNitroAutoImports(nitro: any, nuxt: any): Promise<NitroAuto
   const enabled = Boolean(imports) && imports.autoImport !== false;
   const evidence: NitroAutoImportEvidence = {
     nitroAutoImportEnabled: enabled,
-    nitroScanDirs: toArray<string>(nitro.options.scanDirs).map((dir) => resolve(dir)),
-    nitroPlugins: toArray<string>(nitro.options.plugins).map((file) => resolve(root, file)),
     nitroAliases: nitro.options.alias,
     nitroAutoImportCustomResolver: typeof imports?.resolveId === "function",
   };
