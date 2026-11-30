@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { harnesses } from "readerly";
 import { vi } from "vite-plus/test";
 
-export const agentMarkers = new Set<string>(["AI_AGENT", "AGENT"]);
+export const agentMarkers = new Set<string>([
+  "AI_AGENT",
+  "AGENT",
+  "CLAUDE_CODE",
+  "CODEX_SANDBOX_NETWORK_DISABLED",
+  "OPENCODE_CLIENT",
+]);
 for (const harness of harnesses) {
   for (const marker of [...(harness.strong ?? []), ...(harness.weak ?? [])]) {
     agentMarkers.add(typeof marker === "string" ? marker : marker[0]);
@@ -11,7 +17,7 @@ for (const harness of harnesses) {
 }
 
 /**
- * Clears every agent marker readerly reads, then stubs `env`, so a test sees the same Report
+ * Clears every agent marker Doctor or readerly reads, then stubs `env`, so a test sees the same Report
  * Reader inside an agent, in CI, or in a terminal. Undo with `vi.unstubAllEnvs()`.
  */
 export function stubReaderEnv(env: Record<string, string | undefined>): void {

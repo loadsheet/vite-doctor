@@ -22,11 +22,17 @@ afterAll(() => {
 });
 
 const args = [".", "--no-cache", "--extends", "auto,mcp/strict"];
+const strongAliases: [string, string][] = [
+  ["CLAUDE_CODE", "1"],
+  ["CODEX_SANDBOX_NETWORK_DISABLED", "1"],
+  ["OPENCODE_CLIENT", "cli"],
+];
 
 test.each([
   ["CLAUDECODE", "1"],
   ["CURSOR_AGENT", "1"],
   ["CURSOR_EXTENSION_HOST_ROLE", "agent-exec"],
+  ...strongAliases,
 ])("a strong %s marker beats an inherited weak marker in CI", async (marker, value) => {
   stubReaderEnv({ CI: "1", CURSOR_TRACE_ID: "1", [marker]: value });
   const run = await capture(() => main(args, root));
@@ -35,6 +41,21 @@ test.each([
   expect(report.schema).toBe("vite-doctor.agent/v3");
   expect(run.stdout.length).toBeLessThanOrEqual(8000);
 });
+
+test.each(strongAliases)(
+  "the standalone %s alias selects the agent report in CI unless opted out",
+  async (marker, value) => {
+    stubReaderEnv({ CI: "1", [marker]: value });
+    const run = await capture(() => main(args, root));
+    expect(run.code).toBe(0);
+    expect(JSON.parse(run.stdout).schema).toBe("vite-doctor.agent/v3");
+
+    vi.stubEnv("AI_AGENT", "0");
+    const text = await capture(() => main(args, root));
+    expect(text.code).toBe(0);
+    expect(text.stdout.length).toBeGreaterThan(8000);
+  },
+);
 
 test("CI with only a weak agent marker prints the complete text report", async () => {
   stubReaderEnv({ CI: "1", CURSOR_TRACE_ID: "1" });
