@@ -17,7 +17,8 @@ export interface DoctorPresentation {
 // CI test, std-env's provider list with any `CI` value counting, and hands readerly the answer.
 function currentDetection(): Detection {
   const ci = Boolean(process.env.CI) || detectProvider().ci !== false;
-  return detect({ env: { ...process.env, CI: ci ? "1" : "0" } });
+  // Inherit from process.env rather than copy it, so lookups stay case-insensitive on Windows.
+  return detect({ env: Object.assign(Object.create(process.env), { CI: ci ? "1" : "0" }) });
 }
 
 export function selectDoctorPresentation(

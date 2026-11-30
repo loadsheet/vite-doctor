@@ -4,6 +4,7 @@ import {
   defaultReportBudget,
   selectDoctorPresentation,
 } from "../../src/core/internal/agent-runtime.ts";
+import { stubReaderEnv } from "../report-reader-env.ts";
 
 const reading = (env: Env, isTTY = false) => detect({ env, stdout: { isTTY } });
 
@@ -95,7 +96,7 @@ test("CI counts with any CI value and on providers readerly does not list", () =
     { CI: undefined, GITHUB_ACTIONS: undefined, CODEBUILD_BUILD_ARN: "arn:aws:codebuild" },
   ]) {
     vi.unstubAllEnvs();
-    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    stubReaderEnv(env);
     expect(selectDoctorPresentation().reader).toBe("ci");
   }
 });
