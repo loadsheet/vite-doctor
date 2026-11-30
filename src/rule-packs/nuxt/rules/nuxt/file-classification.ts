@@ -85,6 +85,19 @@ export function isServerRuntimeFile(ctx: RuleContext) {
   return classifyNuxtFile(ctx) === "server-runtime";
 }
 
+/** Whether `file`, an absolute path, is server code by the path rules of `classifyNuxtFile`. */
+export function isServerRuntimePath(ctx: RuleContext, file: string) {
+  const path = toPosixPath(file);
+  const relativePath = toPosixPath(relative(ctx.project.root, path));
+  const source = owningNuxtAppSource(ctx, path);
+  const appPath = source ? relative(source.root, path) : relativePath;
+  if (isConfigBuildPath(relativePath) || isConfigBuildPath(appPath)) return false;
+  return (
+    ctx.helpers.isNuxtServerFile(relativePath) ||
+    (!!source && isNuxtServerPath(ctx, source, path, appPath))
+  );
+}
+
 export function isContentDocsFile(ctx: RuleContext) {
   return classifyNuxtFile(ctx) === "content-docs";
 }

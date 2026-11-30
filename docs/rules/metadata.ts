@@ -1450,8 +1450,8 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/imports/no-explicit-auto-import": {
     description:
-      "Flags value imports that duplicate the auto-imports enabled for the current Nuxt project and file.",
-    why: "Nuxt's resolved import registry already accounts for framework APIs, modules, aliases, and scanned app directories. Reusing that registry keeps imports consistent with the project's active configuration.",
+      "Flags value imports that duplicate the auto-imports enabled for the current Nuxt project and file. App files are checked against Nuxt's registry and server files against Nitro's, including the registry Nuxt's Nitro 3 server builder resolves. Server files that tests, app code or config files such as `server/auth.config.ts` also load keep their imports, because those loaders don't apply Nitro's transform.",
+    why: "Nuxt's and Nitro's resolved import registries already account for framework APIs, modules, aliases, and scanned directories such as `shared/utils` and `server/utils`. Reusing them keeps imports consistent with the project's active configuration.",
     recommendedReplacement:
       "Remove the redundant value import. Keep explicit imports when Nuxt auto-importing is disabled or the file is excluded from transformation.",
     examples: [

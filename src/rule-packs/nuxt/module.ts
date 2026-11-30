@@ -30,6 +30,7 @@ import {
   resolvePath,
 } from "nuxt/kit";
 import type { Nuxt, NuxtApp, NuxtModule } from "nuxt/schema";
+import type { Import } from "unimport";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "pathe";
 import { resolveAlias as resolveNitroAlias } from "pathe/utils";
 import type {
@@ -152,7 +153,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
   nuxt.hook?.("nitro:init", async (nitro: any) => {
     evidence.nitroOptions = nitro.options;
     if (!evidence.routeRulePageMtimes) capturePageInputs(nuxt, evidence);
-    evidence.nitroAutoImports = await captureNitroAutoImports(nitro, nuxt.options.rootDir);
+    evidence.nitroAutoImports = await captureNitroAutoImports(nitro, nuxt);
     const captureHandlers = async () => {
       const environments = new Set([
         nitro.options.dev ? "dev" : "prod",
@@ -1085,7 +1086,8 @@ function autoImportIdentity(entry: {
   return JSON.stringify([entry.name, entry.as, entry.from, entry.type === true, entry.priority]);
 }
 
-async function captureNitroAutoImports(nitro: any, root: string): Promise<NitroAutoImportEvidence> {
+async function captureNitroAutoImports(nitro: any, nuxt: any): Promise<NitroAutoImportEvidence> {
+  const root = nuxt.options.rootDir;
   const imports = nitro.options.imports;
   const enabled = Boolean(imports) && imports.autoImport !== false;
   const evidence: NitroAutoImportEvidence = {
@@ -1095,22 +1097,59 @@ async function captureNitroAutoImports(nitro: any, root: string): Promise<NitroA
     nitroAliases: nitro.options.alias,
     nitroAutoImportCustomResolver: typeof imports?.resolveId === "function",
   };
-  if (!enabled || !nitro.unimport?.getImportMap) return evidence;
+  // Nitro 3 has no unimport context. Nuxt's Nitro 3 server builder scans and injects server
+  // auto-imports itself and publishes the resolved list on `nuxt.serverBuild`.
+  const serverBuildImports = nitro.unimport ? undefined : nuxt.serverBuild?.imports;
+  if (!enabled || !(nitro.unimport?.getImportMap || typeof serverBuildImports === "function"))
+    return evidence;
 
-  const map = await nitro.unimport.getImportMap();
+  const map: Map<string, Import> = nitro.unimport
+    ? await nitro.unimport.getImportMap()
+    : new Map(
+        ((await serverBuildImports()) as Import[])
+          .filter((entry) => !entry.type)
+          .map((entry) => [entry.as ?? entry.name, entry]),
+      );
   evidence.nitroAutoImports = normalizeAutoImports([...map.values()]).map((entry) => ({
     ...entry,
     from: resolveNitroAlias(entry.from, nitro.options.alias ?? {}),
   }));
   const nitroPackage = resolveRuntimeGraph(root, "nuxt").packages.nitro?.packageJsonPath;
   const installed = resolveNitroScanner(nitroPackage);
-  if (installed && installed.version === nitro.unimport.version) {
+  // Without Nitro's own context there is no version to compare; the scan is kept only when the
+  // installed scanner reproduces the server builder's registry.
+  if (installed && (!nitro.unimport || installed.version === nitro.unimport.version)) {
+    const isIgnored = nitro.unimport ? undefined : createIsIgnored(nuxt);
     evidence.nitroAutoImportScan = await captureNitroAutoImportScan(
       await loadNitroScanner(installed.entry),
       installed.version,
-      imports,
+      isIgnored
+        ? { ...imports, dirsScanOptions: { fileFilter: (file: string) => !isIgnored(file) } }
+        : imports,
       map,
     );
+  }
+
+  if (!nitro.unimport) {
+    // Mirrors the Nitro 3 builder's transform filter: script files, string excludes matched as
+    // substrings, and its own bundled output skipped.
+    const buildDir = resolve(root, nitro.options.buildDir ?? nuxt.options.buildDir);
+    evidence.nitroAutoImportTransform = {
+      include: [{ source: String.raw`\.[cm]?[jt]sx?$`, flags: "" }],
+      exclude: [
+        ...toArray<string | RegExp>(imports.exclude).map((pattern) =>
+          typeof pattern === "string"
+            ? { source: escapeRegExp(pattern), flags: "" }
+            : { source: pattern.source, flags: pattern.flags },
+        ),
+        ...["vite/services", "dist/server"].map((dir) => ({
+          source: `^${escapeRegExp(join(buildDir, dir))}/`,
+          flags: "",
+        })),
+      ],
+      commentsDisable: ["@unimport-disable", "@imports-disable"],
+    };
+    return evidence;
   }
 
   const serialize = (value: string | RegExp | Array<string | RegExp> | undefined) =>
@@ -1130,6 +1169,10 @@ async function captureNitroAutoImports(nitro: any, root: string): Promise<NitroA
     commentsDisable: imports.commentsDisable ?? ["@unimport-disable", "@imports-disable"],
   };
   return evidence;
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[\\^$.*+?()[\]{}|-]/g, "\\$&");
 }
 
 function serializeImportTransform(transform: any) {
