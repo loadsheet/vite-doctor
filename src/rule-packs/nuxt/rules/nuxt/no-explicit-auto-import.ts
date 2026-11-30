@@ -140,14 +140,22 @@ async function loadedOutsideNitro(ctx: RuleContext, aliases: Record<string, stri
     reached = new Set(pending);
     while (pending.length) {
       for (const edge of graph.importsOf(pending.pop()!)) {
-        if (edge.typeOnly || !edge.to || reached.has(edge.to)) continue;
-        reached.add(edge.to);
-        pending.push(edge.to);
+        if (edge.typeOnly) continue;
+        // The graph leaves `@@/` and Nuxt aliases such as `#server` unresolved.
+        const to = edge.to ?? (edge.kind === "auto-import" ? null : importedFile(edge));
+        if (!to || reached.has(to)) continue;
+        reached.add(to);
+        pending.push(to);
       }
     }
     outsideNitro.set(graph, reached);
   }
   return reached.has(resolve(ctx.project.root, ctx.file.path));
+
+  function importedFile({ specifier, from }: { specifier: string; from: string }) {
+    const target = resolveImportSource(ctx, specifier, aliases, from);
+    return target && resolveSourceFile(ctx, target);
+  }
 }
 
 /** Source files that test code imports. Test runners load them without Nitro's transform. */

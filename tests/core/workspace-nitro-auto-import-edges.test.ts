@@ -548,7 +548,7 @@ test("server files that tests or jiti-loaded config files also load keep their e
       "server/api/tested.ts":
         "import { useA } from '../utils/a'\n\nexport default defineEventHandler(() => useA())\n",
       "server/auth.config.ts":
-        "import { useA } from './utils/a'\nimport { authOptions } from './utils/auth-options'\n\nexport default { a: useA(), ...authOptions() }\n",
+        "import { useA } from './utils/a'\nimport { authOptions } from '@@/server/utils/auth-options'\n\nexport default { a: useA(), ...authOptions() }\n",
       "server/utils/auth-options.ts":
         "import { useB } from './b'\n\nexport function authOptions() {\n  return { b: useB() }\n}\n",
       "server/api/dotted.post.ts":
