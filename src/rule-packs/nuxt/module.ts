@@ -93,6 +93,8 @@ type NuxtDoctorEvidence = {
     routeRules?: Record<string, unknown>;
     dev?: boolean;
     preset?: string;
+    scanDirs?: string[];
+    plugins?: string[];
     storage?: Record<string, unknown>;
     kv?: Record<string, unknown>;
     devStorage?: Record<string, unknown>;
@@ -602,7 +604,13 @@ export async function writeManifest(
     routeRulePageMtimes: evidence?.routeRulePageMtimes,
     routeRulePageInventory: evidence?.routeRulePageInventory,
     nitroPreset: !evidence?.nitroOptions?.dev ? evidence?.nitroOptions?.preset : undefined,
-    // Read at write time, so mounts that modules add in their own `nitro:init` hooks count too.
+    // Read at write time, so what modules add in their own `nitro:init` hooks counts too.
+    nitroScanDirs: evidence?.nitroOptions
+      ? toArray<string>(evidence.nitroOptions.scanDirs).map((dir) => resolve(dir))
+      : undefined,
+    nitroPlugins: evidence?.nitroOptions
+      ? toArray<string>(evidence.nitroOptions.plugins).map((file) => resolve(rootDir, file))
+      : undefined,
     nitroStorage: evidence?.nitroOptions
       ? {
           storage: Object.keys(evidence.nitroOptions.kv ?? evidence.nitroOptions.storage ?? {}),
@@ -1106,8 +1114,6 @@ async function captureNitroAutoImports(nitro: any, root: string): Promise<NitroA
   const enabled = Boolean(imports) && imports.autoImport !== false;
   const evidence: NitroAutoImportEvidence = {
     nitroAutoImportEnabled: enabled,
-    nitroScanDirs: toArray<string>(nitro.options.scanDirs).map((dir) => resolve(dir)),
-    nitroPlugins: toArray<string>(nitro.options.plugins).map((file) => resolve(root, file)),
     nitroAliases: nitro.options.alias,
     nitroAutoImportCustomResolver: typeof imports?.resolveId === "function",
   };

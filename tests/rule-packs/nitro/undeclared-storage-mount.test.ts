@@ -206,6 +206,17 @@ describe("with a current Nuxt manifest", () => {
     expect(diagnostics).toEqual([]);
     expect(inventory?.complete).toBe(false);
   });
+
+  test("stays quiet when a plugin in a layer's server dir mounts storage", async () => {
+    const { diagnostics, inventory } = await run({
+      ...files,
+      "base/server/plugins/storage.ts":
+        "export default defineNitroPlugin(() => { useStorage().mount('content', {}) })\n",
+      ".nuxt/doctor.manifest.json": manifest({ nitroScanDirs: ["base/server"] }),
+    });
+    expect(diagnostics).toEqual([]);
+    expect(inventory?.complete).toBe(false);
+  });
 });
 
 test("stays quiet for built-in bases, dynamic bases, and local useStorage", async () => {

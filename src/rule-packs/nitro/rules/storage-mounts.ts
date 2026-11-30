@@ -80,7 +80,9 @@ export function nitroStorageInventory(ctx: RuleContext): NitroStorageInventory {
   const resolved = project.nuxt?.manifest?.nitroStorage;
   if (resolved) gaps.push(...readResolvedMounts(ctx, resolved, major, mounts));
   else gaps.push(...readConfigMounts(ctx, sources, major, mounts));
-  if (!gaps.length) gaps.push(...runtimeMountGaps(ctx));
+  // Layers and modules add scan dirs that only the manifest records.
+  const scanDirs = resolved ? (project.nuxt?.nitroAutoImports?.scanDirs ?? []) : [];
+  if (!gaps.length) gaps.push(...runtimeMountGaps(ctx, scanDirs));
   const inventory: NitroStorageInventory = { mounts, complete: gaps.length === 0 };
   if (possibleMounts.length) inventory.possibleMounts = possibleMounts;
   ctx.cache.set(key, inventory);
@@ -317,9 +319,9 @@ function localNuxtExtensions(ctx: RuleContext): string[] {
   return gaps;
 }
 
-function runtimeMountGaps(ctx: RuleContext): string[] {
+function runtimeMountGaps(ctx: RuleContext, resolvedScanDirs: string[]): string[] {
   const visited = new Set<string>();
-  const pending = [...nitroScanDirs(ctx)];
+  const pending = [...nitroScanDirs(ctx), ...resolvedScanDirs];
   for (const dir of pending) {
     if (visited.has(dir)) continue;
     visited.add(dir);
