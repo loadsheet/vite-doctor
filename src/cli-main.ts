@@ -677,9 +677,9 @@ async function requestedPresentation(args: string[]): Promise<DoctorReportFormat
       explicit = args[index]!.slice("--format=".length);
   }
   if (explicit && reportFormats.has(explicit as DoctorReportFormat)) {
-    return (await selectDoctorPresentation(explicit as DoctorReportFormat)).format;
+    return selectDoctorPresentation(explicit as DoctorReportFormat).format;
   }
-  return (await selectDoctorPresentation()).format;
+  return selectDoctorPresentation().format;
 }
 
 async function writeCliError(

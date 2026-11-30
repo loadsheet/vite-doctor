@@ -1,30 +1,17 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { harnesses } from "readerly";
 import { vi } from "vite-plus/test";
 
-interface Condition {
-  type: string;
-  name?: string;
-  conditions?: Condition[];
+export const agentMarkers = new Set<string>(["AI_AGENT", "AGENT"]);
+for (const harness of harnesses) {
+  for (const marker of [...(harness.strong ?? []), ...(harness.weak ?? [])]) {
+    agentMarkers.add(typeof marker === "string" ? marker : marker[0]);
+  }
 }
 
-const catalog = JSON.parse(
-  readFileSync(
-    join(dirname(createRequire(import.meta.url).resolve("detect-agent")), "../agents.json"),
-    "utf8",
-  ),
-) as { aiAgentVar: string; agents: Array<{ match: Condition }> };
-
-export const agentMarkers = new Set<string>([catalog.aiAgentVar]);
-const collect = (condition: Condition): void => {
-  if (condition.name && condition.name !== "PATH") agentMarkers.add(condition.name);
-  condition.conditions?.forEach(collect);
-};
-for (const agent of catalog.agents) collect(agent.match);
-
 /**
- * Clears every agent marker detect-agent reads, then stubs `env`, so a test sees the same Report
+ * Clears every agent marker readerly reads, then stubs `env`, so a test sees the same Report
  * Reader inside an agent, in CI, or in a terminal. Undo with `vi.unstubAllEnvs()`.
  */
 export function stubReaderEnv(env: Record<string, string | undefined>): void {

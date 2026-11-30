@@ -60,7 +60,7 @@ test.each([
     expect(JSON.parse(run.stdout).schema).toBe("vite-doctor.agent/v3");
     expect(run.stderr).toBe(
       input.notice
-        ? "vite-doctor: agent report for claude_code; --format text prints the text report\n"
+        ? "vite-doctor: agent report for claude-code; --format text prints the text report\n"
         : "",
     );
   } finally {
