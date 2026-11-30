@@ -1,5 +1,5 @@
 import { detect, type Env } from "readerly";
-import { expect, test } from "vite-plus/test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import {
   defaultReportBudget,
   selectDoctorPresentation,
@@ -84,5 +84,18 @@ test("only CI reading text has no default Report Budget", () => {
   for (const reader of ["agent", "terminal", "pipe"] as const) {
     expect(defaultReportBudget(reader, "text")).toBe(8000);
     expect(defaultReportBudget(reader, "agent")).toBe(8000);
+  }
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+test("CI counts with any CI value and on providers readerly does not list", () => {
+  for (const env of [
+    { GITHUB_ACTIONS: "true", CI: "false" },
+    { CI: undefined, GITHUB_ACTIONS: undefined, CODEBUILD_BUILD_ARN: "arn:aws:codebuild" },
+  ]) {
+    vi.unstubAllEnvs();
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    expect(selectDoctorPresentation().reader).toBe("ci");
   }
 });
