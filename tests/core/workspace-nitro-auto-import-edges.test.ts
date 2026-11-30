@@ -307,6 +307,8 @@ async function withNitroManifest(
     afterInit?: (root: string) => void;
     scannerVersion?: string;
     relativeTransformPaths?: boolean;
+    /** Nuxt's Nitro 3 server builder owns the registry, so Nitro has no unimport context. */
+    serverBuilder?: boolean;
   } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "doctor-nitro-auto-import-manifest-"));
@@ -394,10 +396,15 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
         modules: [],
         extensions: [".ts", ".vue"],
         ...(app && { _layers: [] }),
+        ...(options.serverBuilder && {
+          serverDir: join(root, "server"),
+          _layers: [{ cwd: root, config: { rootDir: root } }],
+        }),
         imports: { autoImport: options.appAutoImport ?? true },
       },
       hook: (name: string, callback: (payload?: any) => unknown) => hooks.set(name, callback),
       async callHook() {},
+      ...(options.serverBuilder && { serverBuild: { imports: () => unimport.getImports() } }),
     } as any);
     await hooks.get("imports:context")!(
       createUnimport({
@@ -421,11 +428,12 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
           imports,
           scanDirs,
           alias: { "#server": join(root, "server") },
+          buildDir: join(root, ".nuxt"),
           handlers: options.handler
             ? [{ handler: join(root, options.handler), route: "/test" }]
             : [],
         },
-        unimport,
+        unimport: options.serverBuilder ? undefined : unimport,
         scannedHandlers: [],
         hooks: {
           hook: (name: string, callback: () => Promise<void>) => nitroHooks.set(name, callback),
@@ -483,6 +491,54 @@ test("the Nuxt module records Nitro's resolved registry, which closes the server
     expect(cycles).toHaveLength(1);
     expect(gaps).toEqual([]);
   }));
+
+test("under Nuxt's Nitro 3 server builder, the module records the builder's registry", () =>
+  withNitroManifest(
+    {},
+    async (root) => {
+      const manifest = JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"));
+      expect(
+        manifest.nitroAutoImports.map(
+          (entry: { name: string; as?: string; from: string }) =>
+            `${entry.as ?? entry.name} ${relative(root, entry.from)}`,
+        ),
+      ).toEqual(["useServerA server/utils/a", "useA server/utils/a.ts", "useB server/utils/b.ts"]);
+      expect(manifest.nitroAutoImportScan).toBeDefined();
+      const { autoImportEdges, cycles, gaps } = await analyze(root);
+      expect(autoImportEdges).toEqual([
+        "server/utils/a.ts -useB-> server/utils/b.ts",
+        "server/utils/b.ts -useA-> server/utils/a.ts",
+      ]);
+      expect(cycles).toHaveLength(1);
+      expect(gaps).toEqual([]);
+    },
+    { serverBuilder: true },
+  ));
+
+test("a server file's explicit import of a Nitro auto-import is redundant", () =>
+  withNitroManifest(
+    {
+      "server/api/value.ts":
+        "import { useA } from '../utils/a'\nimport type { Account } from '../utils/types'\n\nexport default defineEventHandler((): Account => ({ id: String(useA()) }))\n",
+    },
+    async (root) => {
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        rules: "nuxt/imports/no-explicit-auto-import",
+        cache: false,
+      });
+      expect(
+        result.diagnostics.map((item) => [
+          item.code,
+          relative(root, item.file),
+          item.range?.line,
+          item.message.includes("Nitro"),
+        ]),
+      ).toEqual([["NUXT0036", "server/api/value.ts", 1, true]]);
+    },
+    { serverBuilder: true },
+  ));
 
 test("Nitro injection works independently of disabled app auto-imports", () =>
   withNitroManifest(

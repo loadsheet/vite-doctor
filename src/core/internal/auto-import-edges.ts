@@ -413,7 +413,7 @@ function hasUncertainRuntime(
   );
 }
 
-function isTransformedNitroFile(
+export function isTransformedNitroFile(
   file: string,
   text: string,
   transform: NonNullable<NuxtProjectInfo["nitroAutoImports"]>["transform"],
