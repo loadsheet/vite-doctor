@@ -11,13 +11,17 @@ on:
 permissions:
   contents: read
 
+# Open pull requests run Linux only: the org's free plan runs 5 macOS jobs at a time, so a full
+# matrix on every PR kept them queued for hours. Pushes to main and a merged release PR still
+# run macOS and Windows.
+
 jobs:
   package:
     name: ${{ matrix.os }} / Node ${{ matrix.node }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON((github.event_name == 'pull_request' && !github.event.pull_request.merged) && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         node: ["22.20.0", "24"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
