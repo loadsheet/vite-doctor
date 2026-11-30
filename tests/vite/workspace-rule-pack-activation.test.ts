@@ -436,6 +436,11 @@ test.each([
       "packages/shared/package.json": JSON.stringify({ name: "@workspace/shared" }),
       "packages/shared/auth.ts":
         "export default defineNuxtPlugin({ name: 'auth', env: { islands: false } })",
+      "packages/app-a/package.json": JSON.stringify({
+        name: "@workspace/app-a",
+        type: "module",
+        dependencies: { nuxt: "^4.0.0", nitropack: "^2.0.0" },
+      }),
       "packages/app-a/nuxt.config.ts": `export default defineNuxtConfig({ ${alias} plugins: ['${path}'] })`,
       "packages/app-a/app/components/Chart.server.vue": button,
       "packages/app-a/app/plugins/api.ts":

@@ -210,7 +210,7 @@ test.each([
         ? page
         : page.replace(
             "</script>",
-            `defineRouteRules({ ${source === "overwritten Nitro hook" ? "prerender: false" : "ssr: false"} })\n</script>`,
+            `defineRouteRules({ ssr: ${source === "overwritten Nitro hook"} })\n</script>`,
           );
     writeFileSync(pagePath, initialPage);
     const prepare = async () => {
@@ -450,7 +450,7 @@ test.each([
 });
 
 test(
-  "VUE0052 distinguishes Nuxt's ClientOnly loader, slot pruning, and literal is lookup",
+  "VUE0052 distinguishes Nuxt's legacy ClientOnly loader, slot pruning, and literal is lookup",
   { timeout: 90000 },
   async () => {
     const root = mkdtempSync(join(tmpdir(), "doctor-client-only-"));
@@ -464,6 +464,7 @@ test(
       for (const [path, contents] of Object.entries({
         "package.json": JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
         "nuxt.config.ts": `export default {
+  experimental: { compilerComponentResolution: false },
   components: { dirs: ['~/components'], transform: { exclude: [/excluded\\.vue/] } },
   routeRules: { '/': { prerender: true }, '/excluded': { prerender: true } },
 }`,
