@@ -104,7 +104,7 @@ export async function runThroughDoctorProcess(
  * derive from the environment once at import time (CI, colors, log level).
  */
 export async function doctorProcessIdentity(root: string, entry?: URL): Promise<string> {
-  const [environment, colors] = await Promise.all([import("std-env"), import("picocolors")]);
+  const environment = await import("std-env");
   const presentation = [
     environment.isCI,
     environment.isTest,
@@ -112,7 +112,6 @@ export async function doctorProcessIdentity(root: string, entry?: URL): Promise<
     environment.isMinimal,
     environment.isColorSupported,
     environment.provider,
-    colors.default.isColorSupported,
     process.env.CONSOLA_LEVEL ?? null,
     process.env.NODE_ENV ?? null,
   ];

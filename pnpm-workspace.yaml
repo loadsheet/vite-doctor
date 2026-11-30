@@ -66,7 +66,6 @@ catalogs:
     ignore: ^7.0.14
     mime: ^4.1.0
     pathe: ^2.0.3
-    picocolors: ^1.1.1
     picomatch: ^4.0.7
     radix3: ^1.1.2
     readerly: ^0.1.0
