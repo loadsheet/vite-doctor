@@ -73,11 +73,14 @@ export function nitroStorageInventory(ctx: RuleContext): NitroStorageInventory {
   if (major === 2) {
     for (const base of ["root", "src", "build", "cache"])
       mounts.push({ base, source: "devStorage" });
+  } else if (major !== 3) gaps.push("package.json");
+  const resolved = project.nuxt?.manifest?.nitroStorage;
+  // A resolved manifest already lists the `data` mount Nitro 2 adds for Node presets.
+  if (major === 2 && !resolved) {
     const node = nitro2NodeOption(ctx, sources);
     if (node === true) mounts.push({ base: "data", source: "builtin" });
     else if (node === undefined) possibleMounts.push("data");
-  } else if (major !== 3) gaps.push("package.json");
-  const resolved = project.nuxt?.manifest?.nitroStorage;
+  }
   if (resolved) gaps.push(...readResolvedMounts(ctx, resolved, major, mounts));
   else gaps.push(...readConfigMounts(ctx, sources, major, mounts));
   // Layers and modules add scan dirs that only the manifest records.

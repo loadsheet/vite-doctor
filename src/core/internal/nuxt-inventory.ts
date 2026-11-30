@@ -121,7 +121,8 @@ export function createNuxtProjectInventory(
       ? routeRulePagesCurrent(root, manifest)
       : undefined,
     nitroPreset: manifest?.nitroPreset,
-    nitroStorage: isCurrent ? manifest?.nitroStorage : undefined,
+    nitroStorage:
+      isCurrent && localExtensionsUnchanged(root, manifest) ? manifest?.nitroStorage : undefined,
     pages: manifest?.pages ?? [],
     resolvedApp: manifest?.resolvedApp,
     resolvedAppCurrent: {
@@ -260,4 +261,18 @@ function globToRegExp(glob: string) {
 
 function toPosixPath(path: string) {
   return path.replace(/\\/g, "/");
+}
+
+// `.nuxtrc` and local modules can change Nitro storage without touching nuxt.config.
+function localExtensionsUnchanged(root: string, manifest: NuxtDoctorManifest | null): boolean {
+  const generatedAt = Date.parse(manifest?.generatedAt ?? "");
+  const files = [
+    join(root, ".nuxtrc"),
+    ...globSync("**/*", {
+      cwd: join(root, "modules"),
+      absolute: true,
+      ignore: ["**/node_modules/**"],
+    }),
+  ];
+  return files.every((file) => !existsSync(file) || statSync(file).mtimeMs <= generatedAt);
 }

@@ -611,13 +611,15 @@ export async function writeManifest(
     nitroPlugins: evidence?.nitroOptions
       ? toArray<string>(evidence.nitroOptions.plugins).map((file) => resolve(rootDir, file))
       : undefined,
-    nitroStorage: evidence?.nitroOptions
-      ? {
-          storage: Object.keys(evidence.nitroOptions.kv ?? evidence.nitroOptions.storage ?? {}),
-          devStorage: Object.keys(evidence.nitroOptions.devStorage ?? {}),
-          bundledStorage: toArray<string>(evidence.nitroOptions.bundledStorage),
-        }
-      : undefined,
+    // A dev build mounts dev-only storage and skips production mounts, like `nitroPreset`.
+    nitroStorage:
+      evidence?.nitroOptions && !evidence.nitroOptions.dev
+        ? {
+            storage: Object.keys(evidence.nitroOptions.kv ?? evidence.nitroOptions.storage ?? {}),
+            devStorage: Object.keys(evidence.nitroOptions.devStorage ?? {}),
+            bundledStorage: toArray<string>(evidence.nitroOptions.bundledStorage),
+          }
+        : undefined,
     ssr: nuxt.options.ssr !== false,
     serverHandlers: toArray(nuxt.options.serverHandlers).map((handler: any) => ({
       route: handler.route,
