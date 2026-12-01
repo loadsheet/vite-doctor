@@ -3,6 +3,16 @@ import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { preferAppDirectoryPlacement } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
 
 const app = "<template><NuxtPage /></template>";
+const rootPage = { "pages/index.vue": "<template><div /></template>" };
+
+function manifest(extra: object = {}) {
+  return JSON.stringify({
+    generatedAt: "2100-01-01T00:00:00.000Z",
+    appDir: "app",
+    srcDir: "app",
+    ...extra,
+  });
+}
 
 async function diagnose(files: Record<string, string>) {
   const { diagnostics } = await runRuleFixture({
@@ -86,4 +96,76 @@ test("reports a root page when app is already the source directory", async () =>
     code: "NUXT0044",
     file: expect.stringMatching(/\/pages\/index\.vue$/),
   });
+});
+
+test.each([
+  ["extends", "extends: ['./base']", "base"],
+  ["theme", "theme: './base'", "base"],
+  ["an auto-registered layer", "", "layers/base"],
+])("does not infer app/ when %s can supply srcDir", async (_label, option, layer) => {
+  expect(
+    await diagnose({
+      "nuxt.config.ts": `export default defineNuxtConfig({ ${option} })`,
+      [`${layer}/nuxt.config.ts`]: "export default defineNuxtConfig({ srcDir: '.' })",
+      "app/app.vue": app,
+      ...rootPage,
+    }),
+  ).toEqual([]);
+});
+
+test.each([false, true])("skips a custom pages directory (prepared: %s)", async (prepared) => {
+  expect(
+    await diagnose({
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ srcDir: 'app', dir: { pages: '../pages' } })",
+      "app/app.vue": app,
+      ...rootPage,
+      ...(prepared && {
+        ".nuxt/doctor.manifest.json": manifest({ pages: [{ file: "pages/index.vue", path: "/" }] }),
+      }),
+    }),
+  ).toEqual([]);
+});
+
+test("skips a root page registered by prepared Nuxt", async () => {
+  const diagnostics = await diagnose({
+    ".nuxt/doctor.manifest.json": manifest({ pages: [{ file: "pages/index.vue", path: "/" }] }),
+    "app/app.vue": app,
+    ...rootPage,
+    "pages/about.vue": rootPage["pages/index.vue"],
+  });
+  expect(diagnostics.map(({ file }) => file)).toEqual([
+    expect.stringMatching(/\/pages\/about\.vue$/),
+  ]);
+});
+
+test("does not trust an inferred prepared app/ after app.vue is removed", async () => {
+  expect(
+    await diagnose({
+      ".nuxt/doctor.manifest.json": manifest(),
+      "app/router.options.ts": "export default {}",
+      ...rootPage,
+    }),
+  ).toEqual([]);
+});
+
+test.each<Record<string, string>>([
+  { "nuxt.config.ts": "const key = 'srcDir'; export default defineNuxtConfig({ [key]: '.' })" },
+  { "nuxt.config.json": '{ "srcDir": "." }' },
+  {
+    "nuxt.config.js": "export default defineNuxtConfig({ srcDir: '.' })",
+    "nuxt.config.ts": "export default defineNuxtConfig({ srcDir: 'app' })",
+  },
+])("does not assume defaults with ambiguous config %j", async (config) => {
+  expect(await diagnose({ ...config, "app/app.vue": app, ...rootPage })).toEqual([]);
+});
+
+test("reports a root page with explicit conventional srcDir even without app.vue", async () => {
+  const diagnostics = await diagnose({
+    "nuxt.config.ts": "export default defineNuxtConfig({ srcDir: 'app' })",
+    ".nuxt/doctor.manifest.json": manifest(),
+    "app/router.options.ts": "export default {}",
+    ...rootPage,
+  });
+  expect(diagnostics).toHaveLength(1);
 });
