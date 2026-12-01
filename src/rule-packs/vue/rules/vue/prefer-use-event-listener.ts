@@ -1,15 +1,9 @@
 import { relative, resolve } from "pathe";
-import { AnyNode, bindingNames, createRule, namePattern, report } from "./shared.js";
+import { createRule, namePattern, report } from "./shared.js";
+import { replaceableEventListeners } from "./resource-cleanup-evidence.js";
 import type { RuleContext } from "../../../../core/index.js";
 
 const RULE_ID = "vue/lifecycle/prefer-use-event-listener";
-const WATCH_CALLBACK_CALLEES = new Set(["watch"]);
-const WATCH_EFFECT_CALLBACK_CALLEES = new Set([
-  "watchEffect",
-  "watchPostEffect",
-  "watchSyncEffect",
-]);
-const LIFECYCLE_CLEANUP_CALLEES = new Set(["onBeforeUnmount", "onScopeDispose", "onUnmounted"]);
 const NUXT_CONFIG_FILES = [
   "nuxt.config.ts",
   "nuxt.config.js",
@@ -35,20 +29,18 @@ export const preferUseEventListener = createRule({
     if (ctx.project.framework === "nuxt" && !isNuxtVueRuntimePath(ctx)) return;
 
     return {
-      CallExpression(node: AnyNode) {
-        if (!isAddEventListenerCall(node, ctx.helpers.getCalleeName(node))) return;
-        const owner = manualListenerOwner(node, ctx.file.text);
-        if (!owner) return;
-
-        report(
-          ctx,
-          node,
-          RULE_ID,
-          "warn",
-          "lifecycle",
-          "This Vue scope manually pairs addEventListener() with cleanup even though VueUse is available.",
-          "Use useEventListener() so listener disposal is bound to the Vue scope; keep the returned stop handle in watcher cleanup when the listener lifetime is per watcher run.",
-        );
+      Program() {
+        for (const listener of replaceableEventListeners(ctx)) {
+          report(
+            ctx,
+            listener,
+            RULE_ID,
+            "warn",
+            "lifecycle",
+            "This Vue scope manually pairs addEventListener() with cleanup even though VueUse is available.",
+            "Use useEventListener() so listener disposal is bound to the Vue scope; keep the returned stop handle in watcher cleanup when the listener lifetime is per watcher run.",
+          );
+        }
       },
     };
   },
@@ -76,208 +68,6 @@ function readProjectHasVueUse(ctx: RuleContext) {
   return (ctx.project.nuxt?.modules ?? []).some((module) =>
     ["@vueuse/core", "@vueuse/nuxt"].includes(module.name),
   );
-}
-
-function manualListenerOwner(addCall: AnyNode, source: string) {
-  const listener = listenerKey(addCall, "addEventListener", source);
-  if (!listener) return null;
-
-  for (let current = addCall.__doctorParent; current; current = current.__doctorParent) {
-    if (!isFunctionLike(current) && current.type !== "Program") continue;
-
-    if (isFunctionLike(current)) {
-      const watcherCleanupNames = watcherCleanupCallees(current);
-      if (watcherCleanupNames && hasListenerCleanup(current, watcherCleanupNames, source, listener))
-        return current;
-    }
-
-    if (hasListenerCleanup(current, LIFECYCLE_CLEANUP_CALLEES, source, listener)) return current;
-  }
-
-  return null;
-}
-
-function watcherCleanupCallees(functionNode: AnyNode): Set<string> | null {
-  const call = functionNode.__doctorParent;
-  if (call?.type !== "CallExpression") return null;
-  const name = calleeName(call);
-  const args = call.arguments ?? [];
-
-  if (name && WATCH_CALLBACK_CALLEES.has(name) && args[1] === functionNode) {
-    return new Set(["onWatcherCleanup", ...bindingNames(functionNode.params?.[2])]);
-  }
-
-  if (name && WATCH_EFFECT_CALLBACK_CALLEES.has(name) && args[0] === functionNode) {
-    return new Set(["onWatcherCleanup", ...bindingNames(functionNode.params?.[0])]);
-  }
-
-  return null;
-}
-
-function hasListenerCleanup(
-  scope: AnyNode,
-  cleanupCallees: Set<string>,
-  source: string,
-  listener: ListenerKey,
-) {
-  if (!cleanupCallees.size) return false;
-  let found = false;
-  walkScope(scope, (node) => {
-    if (found || node.type !== "CallExpression") return;
-    const name = calleeName(node);
-    if (!name || !matchesCallee(name, cleanupCallees)) return;
-    found = hasListenerCleanupArgument(scope, node.arguments?.[0], source, listener);
-  });
-  return found;
-}
-
-interface ListenerKey {
-  target: string;
-  event: string;
-  handler: string;
-}
-
-function hasListenerCleanupArgument(
-  scope: AnyNode,
-  argument: AnyNode,
-  source: string,
-  listener: ListenerKey,
-) {
-  if (hasRemoveEventListenerCall(argument, source, listener)) return true;
-  const referencedCleanup = referencedFunction(scope, argument);
-  return referencedCleanup
-    ? hasRemoveEventListenerCall(referencedCleanup, source, listener)
-    : false;
-}
-
-function referencedFunction(scope: AnyNode, argument: AnyNode) {
-  const name = argument?.type === "Identifier" ? argument.name : null;
-  if (!name) return null;
-
-  let found: AnyNode = null;
-  walkScope(scope, (node) => {
-    if (found) return;
-    if (node.type === "FunctionDeclaration" && node.id?.name === name) {
-      found = node;
-      return;
-    }
-    if (
-      node.type === "VariableDeclarator" &&
-      node.id?.type === "Identifier" &&
-      node.id.name === name
-    ) {
-      found = isFunctionLike(node.init) ? node.init : null;
-    }
-  });
-  return found;
-}
-
-function hasRemoveEventListenerCall(scope: AnyNode, source: string, listener: ListenerKey) {
-  let found = false;
-  walkScope(scope, (node) => {
-    if (found || node.type !== "CallExpression") return;
-    const cleanup = listenerKey(node, "removeEventListener", source);
-    found = !!cleanup && sameListener(cleanup, listener);
-  });
-  return found;
-}
-
-function listenerKey(
-  call: AnyNode,
-  method: "addEventListener" | "removeEventListener",
-  source: string,
-) {
-  const name = calleeName(call);
-  if (!name || !matchesCallee(name, new Set([method]))) return null;
-
-  const args = call.arguments ?? [];
-  const event = expressionKey(args[0], source);
-  const handler = expressionKey(args[1], source);
-  if (!event || !handler) return null;
-
-  return {
-    target: listenerTargetKey(call, method, source),
-    event,
-    handler,
-  };
-}
-
-function listenerTargetKey(call: AnyNode, method: string, source: string) {
-  const callee = call.callee;
-  if (callee?.type === "StaticMemberExpression" || callee?.type === "MemberExpression") {
-    const property = nodeName(callee.property);
-    if (property === method) return expressionKey(callee.object, source);
-  }
-  return "globalThis";
-}
-
-function sameListener(a: ListenerKey, b: ListenerKey) {
-  return a.target === b.target && a.event === b.event && a.handler === b.handler;
-}
-
-function expressionKey(node: AnyNode, source: string) {
-  if (!node) return "";
-  if (node.type === "Literal" || node.type === "StringLiteral") return JSON.stringify(node.value);
-  return nodeSource(node, source).replace(/\s+/g, " ").trim();
-}
-
-function isAddEventListenerCall(node: AnyNode, name: string | null) {
-  return (
-    node.type === "CallExpression" && !!name && matchesCallee(name, new Set(["addEventListener"]))
-  );
-}
-
-function matchesCallee(name: string, callees: Set<string>) {
-  for (const callee of callees) {
-    if (name === callee || name.endsWith(`.${callee}`)) return true;
-  }
-  return false;
-}
-
-function calleeName(node: AnyNode): string | null {
-  return nodeName(node?.callee);
-}
-
-function nodeName(node: AnyNode): string | null {
-  if (!node) return null;
-  if (node.type === "Identifier") return node.name;
-  if (node.type === "Literal") return String(node.value);
-  if (node.type === "StaticMemberExpression" || node.type === "MemberExpression") {
-    const object = nodeName(node.object);
-    const property = nodeName(node.property);
-    return object && property ? `${object}.${property}` : (object ?? property);
-  }
-  return null;
-}
-
-function nodeSource(node: AnyNode, source: string) {
-  const start = node?.start ?? node?.range?.[0];
-  const end = node?.end ?? node?.range?.[1];
-  return typeof start === "number" && typeof end === "number" ? source.slice(start, end) : "";
-}
-
-function isFunctionLike(node: AnyNode) {
-  return ["ArrowFunctionExpression", "FunctionDeclaration", "FunctionExpression"].includes(
-    node?.type,
-  );
-}
-
-function walkScope(node: AnyNode, visit: (node: AnyNode) => void, root = node) {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const child of node) walkScope(child, visit, root);
-    return;
-  }
-  if (typeof node.type === "string") visit(node);
-  if (node !== root && isFunctionLike(node)) return;
-  for (const [key, value] of Object.entries(node)) {
-    if (key === "__doctorParent") continue;
-    if (Array.isArray(value)) {
-      for (const child of value) walkScope(child, visit, root);
-    } else if (value && typeof value === "object") {
-      walkScope(value, visit, root);
-    }
-  }
 }
 
 function isNuxtVueRuntimePath(ctx: RuleContext) {

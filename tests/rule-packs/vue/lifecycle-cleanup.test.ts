@@ -39,7 +39,7 @@ test.each([
   const result = await runRuleFixture({
     rule: requireLifecycleCleanup,
     framework: "vue",
-    files: { "src/useResource.ts": source },
+    files: { "src/Resource.vue": `<script setup>${source}</script>` },
   });
   expect(result.diagnostics).toHaveLength(1);
   expect(result.diagnostics[0]?.code).toBe("VUE0004");
