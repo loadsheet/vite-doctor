@@ -1,6 +1,8 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
 import { isUnoptimizedRemoteImage } from "./remote-image-source.js";
+import { ownerUses } from "../../design-system/rules/inventory.js";
+import type { RuleContext } from "../../../core/index.js";
 
 const nuxtImageTags = new Set([
   "NuxtImg",
@@ -32,6 +34,7 @@ export const preferNuxtImg = createRule({
     requires: { template: true, nuxt: true },
   },
   create(ctx) {
+    if (isNuxtOgImageTemplate(ctx)) return {};
     return {
       template: {
         element(node) {
@@ -67,6 +70,7 @@ export const requireImageAlt = createRule({
     requires: { template: true, nuxt: true },
   },
   create(ctx) {
+    if (isNuxtOgImageTemplate(ctx)) return {};
     return {
       template: {
         element(node) {
@@ -94,6 +98,14 @@ export const requireImageAlt = createRule({
     };
   },
 });
+
+function isNuxtOgImageTemplate(ctx: RuleContext): boolean {
+  const path = ctx.file.relativePath;
+  return (
+    (/(?:^|\/)components\/OgImage\//.test(path) || /\.(?:satori|takumi)\.vue$/.test(path)) &&
+    ownerUses(ctx, ["nuxt-og-image", "@nuxtjs/seo"])
+  );
+}
 
 export const preferResponsiveDimensions = createRule({
   meta: {
