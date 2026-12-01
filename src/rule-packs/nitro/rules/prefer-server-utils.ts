@@ -1,6 +1,7 @@
 import { parseSync, type Program } from "oxc-parser";
 import picomatch from "picomatch";
 import { basename, dirname, relative, resolve } from "pathe";
+import { normalizeScanDirs } from "unimport";
 import type { ProjectInfo, RuleContext } from "../../../core/index.js";
 import { patternNames } from "../../../core/internal/script-index.js";
 import { diagnostics } from "../diagnostics.js";
@@ -130,16 +131,14 @@ function isConfiguredImport(ctx: RuleContext, target: string) {
   const dirs = readStaticConfigOptions(ctx, nuxt ? "nuxt" : "nitro")
     .filter(({ path }) => path.join(".") === (nuxt ? "nitro.imports.dirs" : "imports.dirs"))
     .flatMap(({ strings }) => strings ?? []);
-  const matches = (dir: string) => {
-    const pattern = resolve(ctx.project.root, dir);
-    return picomatch.scan(pattern).isGlob
-      ? picomatch(pattern, { dot: false })(target)
-      : target === pattern || picomatch(`${pattern}/*`, { dot: false })(target);
-  };
-  return (
-    dirs.some((dir) => !dir.startsWith("!") && matches(dir)) &&
-    !dirs.some((dir) => dir.startsWith("!") && matches(dir.slice(1)))
-  );
+  let included = false;
+  for (const { glob } of normalizeScanDirs(dirs, { cwd: ctx.project.root })) {
+    const exclude = glob.startsWith("!");
+    if (!picomatch(exclude ? glob.slice(1) : glob, { dot: false })(target)) continue;
+    if (exclude) return false;
+    included = true;
+  }
+  return included;
 }
 
 function canMoveModule(ctx: RuleContext, file: string, names: string[]) {

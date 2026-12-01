@@ -416,13 +416,17 @@ test("still proposes moving an available runtime helper outside the configured s
 });
 
 test.each([
-  ["./server/services/*", "format", []],
-  ["./server/services/*", "auth/format", ["NITRO0021"]],
-  ["./server/services/**", "auth/format", []],
-])("matches the configured scan %s for %s", async (glob, helper, expected) => {
+  [["./server/services/*"], "format", []],
+  [["./server/services/*"], "auth/format", ["NITRO0021"]],
+  [["./server/services/**"], "auth/format", []],
+  [["./server/services/{auth,billing}"], "auth/format", []],
+  [["./server/services/{auth,billing}"], "internal/format", ["NITRO0021"]],
+  [["./server/services/**/auth"], "internal/auth/format", []],
+  [["./server/services/**", "!./server/services/{auth,billing}"], "auth/format", ["NITRO0021"]],
+])("matches the configured scan %j for %s", async (dirs, helper, expected) => {
   expect(
     await codes({
-      "nuxt.config.ts": `export default defineNuxtConfig({ nitro: { imports: { dirs: ['${glob}'] } } })`,
+      "nuxt.config.ts": `export default defineNuxtConfig({ nitro: { imports: { dirs: ${JSON.stringify(dirs)} } } })`,
       "server/api/users.ts": `import { format } from '../services/${helper}'
         export default defineEventHandler(() => format())`,
       [`server/services/${helper}.ts`]: "export function format() { return 'user' }",
