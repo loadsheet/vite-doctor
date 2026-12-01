@@ -16,6 +16,86 @@ test.each([
   [true, `useHead({ script: [computed(() => ({ src: ref(config.public.widgetUrl) }))] })`],
   [
     false,
+    `const url = ref('/fixed.js'); false && (url.value = config.public.widgetUrl); useHead({ script: [{ src: url }] })`,
+  ],
+  [
+    false,
+    `const type = ref('module'); type.value = 'application/json'; useHead({ script: [{ type: type.value, innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [
+    false,
+    `const url = ref('/fixed.js'); if (enabled) url.value = config.public.widgetUrl; else useHead({ script: [{ src: url }] })`,
+  ],
+  [
+    true,
+    `const url = ref('/initial.js'); const getHead = () => ({ script: [{ src: url }] }); url.value = config.public.widgetUrl; useHead(getHead)`,
+  ],
+  [
+    true,
+    `const attrs = { src: '/fixed.js' }; delete attrs.src; useHead({ script: [{ src: config.public.widgetUrl, ...attrs }] })`,
+  ],
+  [
+    true,
+    `const type = ref('application/json'); type.value += suffix; useHead({ script: [{ type, innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [
+    true,
+    `const url = ref('/initial.js'); url.value = config.public.widgetUrl; useHead({ script: [{ src: url }] })`,
+  ],
+  [
+    false,
+    `const url = ref(config.public.widgetUrl); url.value = '/fixed.js'; useHead({ script: [{ src: url }] })`,
+  ],
+  [
+    true,
+    `const type = ref('application/json'); type.value = 'module'; useHead({ script: [{ type, innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [
+    false,
+    `const type = ref('module'); type.value = 'application/json'; useHead({ script: [{ type, innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [
+    true,
+    `const type = ref('application/json'); if (enabled) type.value = 'module'; useHead({ script: [{ type, innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [
+    true,
+    `const entry = { src: '/initial.js' }; entry.src = config.public.widgetUrl; useHead({ script: [entry] })`,
+  ],
+  [
+    true,
+    `const head = reactive({ script: [] }); head.script = [{ src: config.public.widgetUrl }]; useHead(head)`,
+  ],
+  [
+    true,
+    `const head = { script: [] }; head.script.push({ src: config.public.widgetUrl }); useHead(head)`,
+  ],
+  [
+    true,
+    `const attrs = { src: '/initial.js' }; attrs.src = config.public.widgetUrl; useHead({ script: [{ ...attrs }] })`,
+  ],
+  [
+    false,
+    `const attrs = { src: '/fixed.js' }; const entry = { ...attrs }; attrs.src = config.public.widgetUrl; useHead({ script: [entry] })`,
+  ],
+  [
+    false,
+    `const url = ref('/fixed.js'); useHead({ script: [{ src: url }] }); url.value = config.public.widgetUrl`,
+  ],
+  [
+    false,
+    `const url = ref('/fixed.js'); function unused() { url.value = config.public.widgetUrl }; useHead({ script: [{ src: url }] })`,
+  ],
+  [
+    false,
+    `const url = ref('/fixed.js'); if (false) url.value = config.public.widgetUrl; useHead({ script: [{ src: url }] })`,
+  ],
+  [
+    true,
+    `useHead(() => { const url = ref('/initial.js'); url.value = config.public.widgetUrl; return { script: [{ src: url }] } })`,
+  ],
+  [
+    false,
     `useHead({ script: [{ src: ref('/widget.js') }, { src: computed(() => '/widget.js') }] })`,
   ],
   [true, `useHead({ script: [config.public.widgetSnippet] })`],
@@ -52,6 +132,22 @@ test.each([
     `const jsonType = 'application/ld+json'; useHead({ script: [{ type: jsonType, innerHTML: JSON.stringify(data) }] })`,
   ],
   [false, "useHead({ script: [{ type: `application/json`, innerHTML: JSON.stringify(data) }] })"],
+  [
+    false,
+    `useHead({ script: [{ type: () => null ?? 'application/json', innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [
+    false,
+    `useHead({ script: [{ type: () => (enabled && 'application/json') || 'application/ld+json', innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [
+    true,
+    `useHead({ script: [{ type: () => '' ?? 'application/json', innerHTML: config.public.widgetSnippet }] })`,
+  ],
+  [
+    true,
+    `useHead({ script: [{ type: () => 'module' || 'application/json', innerHTML: config.public.widgetSnippet }] })`,
+  ],
   [
     false,
     `useHead({ script: [{ type: () => 'application/json', innerHTML: JSON.stringify(data) }] })`,
