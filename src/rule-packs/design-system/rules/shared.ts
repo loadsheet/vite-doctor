@@ -1,4 +1,5 @@
 import type { Linter, SourceCode } from "eslint";
+import { parse as parseCss, type Declaration } from "postcss";
 import {
   codeForRuleId,
   type Confidence,
@@ -72,8 +73,6 @@ export function createDesignSystemRule(options: {
       if (!code || !diagnostic) throw doctorInternalDiagnostics.DOC0013({ ruleId: options.id });
       const templates = (await loadShadcnLint()).templates[options.rule] ?? {};
       const bomOffset = ctx.file.text.startsWith("\uFEFF") ? 1 : 0;
-      const defaultArbitraryPolicy =
-        options.rule === "no-arbitrary-values" && !hasVocabularyPolicy(ctx.options);
       // A mask's colors set its luminance, which is never painted.
       const masks = options.rule === "no-raw-colors" ? svgMasks(ctx) : [];
       const messages = linted.filter((message) => {
@@ -81,11 +80,14 @@ export function createDesignSystemRule(options: {
           const { start } = lintRange(ctx.file.text, message, bomOffset);
           if (masks.some((mask) => start >= mask.start && start < mask.end)) return false;
         }
-        const className = (reportedData.get(message) ?? findingData(message, templates)?.data)
-          ?.className;
+        const report = recordedReports.get(message);
+        const className = (report?.data ?? findingData(message, templates)?.data)?.className;
         if (typeof className !== "string" || !className) return true;
-        if (defaultArbitraryPolicy && isCustomArbitraryUtility(className)) return false;
-        if (defaultArbitraryPolicy && isThemeVariableUtility(className)) return false;
+        if (
+          report?.defaultArbitraryPolicy &&
+          (isCustomArbitraryUtility(className) || isThemeVariableUtility(className))
+        )
+          return false;
         // Nuxt UI generates its color tokens at build time, where @shadcn/lint cannot read them.
         return (
           !nuxtUi || !nuxtUiTokenRules.has(options.rule) || !isNuxtUiColorClass(className, nuxtUi)
@@ -127,14 +129,13 @@ export function createDesignSystemRule(options: {
           );
         ctx.report(
           diagnostic(
-            designSystemCopy(options.rule, message, templates, options.docsUrl, {
-              isThemeVariable: (property) =>
-                isThemeVariableStyle(
-                  ctx.file.text,
-                  lintRange(ctx.file.text, message, bomOffset),
-                  property,
-                ),
-            }),
+            designSystemCopy(
+              options.rule,
+              message,
+              templates,
+              options.docsUrl,
+              recordedReports.get(message)?.themeVariableStyle,
+            ),
           ),
           {
             ruleId: options.id,
@@ -220,15 +221,27 @@ function loadShadcnLint(): Promise<ShadcnLint> {
 
 // The data each finding was reported with, such as its `className`. A custom `message` or settings
 // note replaces the text the data could be read back from, so it is recorded at report time.
-const reportedData = new WeakMap<Linter.LintMessage, Record<string, unknown>>();
-let reports: Map<string, Array<Record<string, unknown>>> | undefined;
+type RecordedReport = {
+  data: Record<string, unknown>;
+  defaultArbitraryPolicy: boolean;
+  themeVariableStyle: boolean;
+};
+const recordedReports = new WeakMap<Linter.LintMessage, RecordedReport>();
+let reports: Map<string, RecordedReport[]> | undefined;
 
 const reportKey = (ruleId: string, line: number, column: number) => `${ruleId}\0${line}\0${column}`;
 
 type ReportDescriptor = {
+  messageId?: string;
   data?: Record<string, unknown>;
   loc?: { start?: { line: number; column: number }; line?: number; column?: number };
-  node?: { loc?: { start: { line: number; column: number } } };
+  node?: {
+    type: string;
+    value?: unknown;
+    quasis?: Array<{ value: { cooked?: string | null } }>;
+    parent?: { type: string };
+    loc?: { start: { line: number; column: number } };
+  };
 };
 
 function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"] {
@@ -240,7 +253,9 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
         name,
         {
           ...rule,
-          create(context: { report(descriptor: unknown): void }) {
+          create(context: { options: unknown[]; report(descriptor: unknown): void }) {
+            const defaultArbitraryPolicy =
+              name === "no-arbitrary-values" && !hasVocabularyPolicy(context.options[0]);
             const recording = Object.create(context, {
               report: {
                 value(descriptor: ReportDescriptor) {
@@ -252,9 +267,18 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
                   if (reports && start) {
                     const key = reportKey(ruleId, start.line!, start.column! + 1);
                     const data = descriptor.data ?? {};
+                    const report = {
+                      data,
+                      defaultArbitraryPolicy,
+                      themeVariableStyle:
+                        name === "no-inline-styles" &&
+                        descriptor.messageId === "inlineStyle" &&
+                        typeof data.property === "string" &&
+                        isThemeVariableStyle(descriptor.node, data.property),
+                    };
                     const queue = reports.get(key);
-                    if (queue) queue.push(data);
-                    else reports.set(key, [data]);
+                    if (queue) queue.push(report);
+                    else reports.set(key, [report]);
                   }
                   context.report(descriptor);
                 },
@@ -402,10 +426,10 @@ function verify(
       filenames,
     );
     for (const message of messages) {
-      const data = reports
+      const report = reports
         .get(reportKey(message.ruleId ?? "", message.line, message.column))
         ?.shift();
-      if (data) reportedData.set(message, data);
+      if (report) recordedReports.set(message, report);
     }
     return messages;
   } finally {
@@ -626,33 +650,59 @@ function isCustomArbitraryUtility(token: string): boolean {
 
 // `text-[var(--ui-text-muted)]` reads a theme variable, so nothing in it sits off the scale or palette.
 function isThemeVariableUtility(token: string): boolean {
-  const values = [...token.matchAll(/\[([^[\]]*)\]/g)];
-  return (
-    values.length > 0 && values.every(([, value]) => /^(?:[\w-]+:)?var\(--[\w-]+\)$/.test(value!))
-  );
+  const base = baseUtility(token);
+  const withoutVariables = base.replace(/\[(?:[\w-]+:)?var\(--[\w-]+\)\]/g, "");
+  return withoutVariables !== base && !/[[\]]/.test(withoutVariables);
 }
 
-const themeVariable = /^var\(\s*(?:--[\w-]+|\$\{[^{}]*\})\s*\)$/;
+function baseUtility(token: string): string {
+  let start = 0;
+  let depth = 0;
+  let quote = "";
+  for (let index = 0; index < token.length; index++) {
+    const char = token[index];
+    if (char === "\\") index++;
+    else if (quote) {
+      if (char === quote) quote = "";
+    } else if (depth && (char === '"' || char === "'")) quote = char;
+    else if (char === "[" || char === "(") depth++;
+    else if (char === "]" || char === ")") depth--;
+    else if (char === ":" && depth === 0) start = index + 1;
+  }
+  return token.slice(start);
+}
 
-/** Whether the value an inline-style finding points at is only a `var(--…)` reference. */
-function isThemeVariableStyle(
-  source: string,
-  range: { start: number; end: number },
-  property: string,
-): boolean {
-  const text = source
-    .slice(range.start, range.end)
-    .trim()
-    .replace(/^(["'`])([\s\S]*)\1$/, "$2")
-    .trim();
-  // A style string covers every declaration, so the finding's property picks its own.
-  const value = text.includes(":")
-    ? text
-        .split(";")
-        .map((part) => part.split(/:(.*)/s))
-        .find(([name]) => name?.trim().toLowerCase() === property.toLowerCase())?.[1]
-    : text;
-  return value !== undefined && themeVariable.test(value.trim());
+const themeVariable = /^var\(\s*--[\w-]+\s*\)$/i;
+
+function isThemeVariableStyle(node: ReportDescriptor["node"], property: string): boolean {
+  let text: string;
+  if (node?.type === "TemplateLiteral") {
+    const quasis = node.quasis?.map(({ value }) => value.cooked);
+    if (quasis?.length === 2)
+      return (
+        /^var\(\s*$/i.test(quasis[0]?.trimStart() ?? "") &&
+        /^\s*\)$/.test(quasis[1]?.trimEnd() ?? "")
+      );
+    if (quasis?.length !== 1 || typeof quasis[0] !== "string") return false;
+    text = quasis[0];
+  } else if (
+    (node?.type === "Literal" || node?.type === "VLiteral") &&
+    typeof node.value === "string"
+  ) {
+    text = node.value;
+  } else return false;
+
+  if (themeVariable.test(text.trim())) return true;
+  if (node.parent?.type === "Property" || !text.includes(":") || !/var\(/i.test(text)) return false;
+  try {
+    const declarations = parseCss(text).nodes.filter(
+      (entry): entry is Declaration =>
+        entry.type === "decl" && entry.prop.toLowerCase() === property.toLowerCase(),
+    );
+    return declarations.length === 1 && themeVariable.test(declarations[0]!.value.trim());
+  } catch {
+    return false;
+  }
 }
 
 const colorTransition =
@@ -668,11 +718,10 @@ const namedTransitionLists = [
 ];
 
 function hasVocabularyPolicy(options: unknown): boolean {
-  const { ruleOptions } = unwrapRuleOptions(options);
   return (
-    typeof ruleOptions === "object" &&
-    ruleOptions !== null &&
-    ("allow" in ruleOptions || "deny" in ruleOptions || "contracts" in ruleOptions)
+    typeof options === "object" &&
+    options !== null &&
+    ("allow" in options || "deny" in options || "contracts" in options)
   );
 }
 

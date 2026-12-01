@@ -895,6 +895,8 @@ test("does not count an arbitrary value whose only content is a theme variable",
     '  <p class="text-[var(--ui-text-muted)] hover:bg-[var(--ink-surface)]/50 p-[var(--gap)]" />',
     '  <p class="text-[color:var(--ui-text-muted)]" />',
     '  <p class="text-[var(--x,#ff0000)] w-[calc(100%-var(--gap))] p-[13px]" />',
+    '  <p class="data-[state=open]:text-[var(--color-muted)] [&>span]:p-[var(--gap)]" />',
+    '  <p class="data-[state=open]:text-[var(--color-muted)]/[.43]" />',
     "</template>",
     "",
   ].join("\n");
@@ -908,7 +910,34 @@ test("does not count an arbitrary value whose only content is a theme variable",
     ["DS0003", 4, '"text-[var(--x,#ff0000)]"'],
     ["DS0003", 4, '"w-[calc(100%-var(--gap))]"'],
     ["DS0003", 4, '"p-[13px]"'],
+    ["DS0003", 6, '"data-[state=open]:text-[var(--color-muted)]/[.43]"'],
   ]);
+});
+
+test("DS0004 uses neutral wording when a declaration cannot be identified", async () => {
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: tailwind,
+    rules: [noInlineStyles],
+    files: {
+      "src/styles.css": theme,
+      "src/Story.vue": [
+        '<script setup>const themeStyle = "color: var(--color-muted)"</script>',
+        "<template>",
+        '  <b style="color: var(--color-muted); color: #ff0000" />',
+        '  <b :style="themeStyle" />',
+        '  <b style="--label: &quot;;color: var(--color-muted);&quot;; color: #ff0000" />',
+        "  <b :style=\"{ color: 'var(${activeCssVar})' }\" />",
+        "  <b :style=\"{ color: 'color: var(--color-muted)' }\" />",
+        "</template>",
+      ].join("\n"),
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.range!.line)).toEqual([3, 4, 5, 6, 7]);
+  for (const diagnostic of result.diagnostics) {
+    expect(diagnostic.why).toContain("overrides the element's classes");
+    expect(diagnostic.why).not.toMatch(/comes from a theme variable|keeps the same look/);
+  }
 });
 
 test("DS0004 does not call a theme-variable inline style off-theme", async () => {
@@ -927,13 +956,13 @@ test("DS0004 does not call a theme-variable inline style off-theme", async () =>
     rules: [noInlineStyles],
     files: { "src/styles.css": theme, "src/Story.vue": source },
   });
-  const claimsOffTheme = "keeps the same look when the theme";
-  expect(result.diagnostics.map((d) => [d.range!.line, d.why.includes(claimsOffTheme)])).toEqual([
-    [2, false],
-    [3, false],
-    [4, true],
-    [5, false],
+  const claimsTheme = "already comes from a theme variable";
+  expect(result.diagnostics.map((d) => [d.range!.line, d.why.includes(claimsTheme)])).toEqual([
+    [2, true],
+    [3, true],
+    [4, false],
     [5, true],
+    [5, false],
   ]);
-  expect(result.diagnostics[0]!.why).toContain("already comes from a theme variable");
+  expect(result.diagnostics[0]!.suggestion).toContain("reads the same variable");
 });
