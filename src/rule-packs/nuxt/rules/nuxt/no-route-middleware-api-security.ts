@@ -1,7 +1,11 @@
 import type { RuleContext, RuleFileSystem } from "../../../../core/primitives.js";
 import { dirname, extname, join, relative, resolve } from "pathe";
 import { parseScriptSync } from "../../../../core/internal/script.js";
-import { AnyNode, createRule, toPosixPath } from "./shared.js";
+import {
+  analyzeScriptProgram,
+  type ScopeReference,
+} from "../../../../core/internal/script-scope.js";
+import { AnyNode, createRule, toPosixPath, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
   autoRegisteredNuxtLayers,
@@ -153,14 +157,16 @@ function isAuthLikeMiddleware(relativePath: string, text: string): boolean {
 export function isPublicAuthOperation(path: string, method?: string): boolean {
   const endpoint = path.replace(/\.[cm]?[jt]s$/i, "");
   const suffix = endpoint.match(/\.(get|post|put|patch|delete|head|options)$/i);
-  const route = (suffix ? endpoint.slice(0, -suffix[0].length) : endpoint).replace(/\/index$/i, "");
+  const route = (suffix ? endpoint.slice(0, -suffix[0].length) : endpoint)
+    .replace(/\/index$/i, "")
+    .replace(/^\/(?:api\/)?/i, "");
   const verb = (method ?? suffix?.[1])?.toUpperCase();
   return (
     (verb === "POST" &&
-      /(?:^|\/)(?:auth\/(?:login|sign-in|signin|register|sign-up|signup|forgot-password|reset-password)|session\/create)$/i.test(
+      /^(?:auth\/(?:login|sign-in|signin|register|sign-up|signup|forgot-password|reset-password|password\/(?:forgot|reset)|logout|log-out|sign-out|signout|token)|session\/create)$/i.test(
         route,
       )) ||
-    (verb === "GET" && /(?:^|\/)auth\/(?:callback|verify-email)$/i.test(route))
+    (verb === "GET" && /^auth\/(?:callback|verify-email)$/i.test(route))
   );
 }
 
@@ -296,9 +302,12 @@ function unguardedSensitiveHandlers(ctx: RuleContext, configurationCurrent: bool
         })),
         ...registered.filter((handler) => !handler.middleware),
       ];
-  const sensitive =
-    /(?:^|\/)(?:auth|sessions?|admin|accounts?|users?|me|profiles?|private|billing|settings)(?:[./-]|$)/i;
-  const isSensitive = (path: string, method?: string, registeredRoute?: string): boolean => {
+  const isSensitive = (
+    file: string,
+    path: string,
+    method?: string,
+    registeredRoute?: string,
+  ): boolean => {
     const endpoint = registeredRoute ?? path.replace(/\.[cm]?[jt]s$/i, "");
     const suffix =
       registeredRoute === undefined
@@ -306,7 +315,17 @@ function unguardedSensitiveHandlers(ctx: RuleContext, configurationCurrent: bool
         : null;
     let route = suffix ? endpoint.slice(0, -suffix[0].length) : endpoint;
     if (registeredRoute === undefined) route = route.replace(/\/index$/i, "");
-    return sensitive.test(path) && !isPublicAuthOperation(route, method ?? suffix?.[1]);
+    const verb = (method ?? suffix?.[1])?.toUpperCase();
+    const publicPath =
+      registeredRoute ??
+      route
+        .replace(/^(?:app\/)?server\/api\//, "/api/")
+        .replace(/^(?:app\/)?server\/routes\//, "/");
+    if (isPublicAuthOperation(publicPath, verb)) return false;
+    if (RESTRICTED_SEGMENT.test(path)) return true;
+    // Public profiles and member lists live under users/ too. A read that never looks at the
+    // caller cannot be scoped to them, so only its path would call it sensitive.
+    return USERS_SEGMENT.test(path) && (verb !== "GET" || readsCaller(ctx, file));
   };
   return [
     ...new Set(
@@ -315,6 +334,7 @@ function unguardedSensitiveHandlers(ctx: RuleContext, configurationCurrent: bool
           (handler) =>
             ctx.fs.exists(handler.file) &&
             (isSensitive(
+              handler.file,
               resolvedHandlers
                 ? (handler.route ?? "")
                 : (layerPaths.get(handler.file) ??
@@ -322,16 +342,127 @@ function unguardedSensitiveHandlers(ctx: RuleContext, configurationCurrent: bool
               handler.method,
               handler.route,
             ) ||
-              isSensitive(handler.route ?? "", handler.method, handler.route)) &&
+              isSensitive(handler.file, handler.route ?? "", handler.method, handler.route)) &&
             !isAuthProviderHandler(ctx, handler.file, handler.route) &&
             !middleware.some((guard) => middlewareCoversHandler(guard, handler)) &&
-            !hasGuardOrPublicMarker(ctx, handler.file, { allowPublicMarker: true }),
+            !hasGuardOrPublicMarker(ctx, handler.file, { route: true }),
         )
         .map((handler) => handler.file),
     ),
   ];
 }
 
+const RESTRICTED_SEGMENT =
+  /(?:^|\/)(?:auth|sessions?|admin|accounts?|me|profiles?|private|billing|settings)(?:[./]|$)/i;
+const USERS_SEGMENT = /(?:^|\/)users?(?:[./]|$)/i;
+const CALLER_FIELD = /^(?:user(?:Id)?|currentUser|session(?:Id)?|auth|identity|token)$/i;
+const CALLER_READER = /session|cookie|token|bearer|authoriz|auth|currentUser/i;
+const CALLER_HEADER = /^(?:authorization|cookie|x-api-key)$/i;
+const CREDENTIAL_NAME = /authorization|cookie|token|credential|apikey|api_key|bearer/i;
+
+function staticPropertyName(node: AnyNode): string {
+  const key = node.type === "MemberExpression" ? node.property : node.key;
+  if (!node.computed && key?.type === "Identifier") return key.name;
+  return key?.type === "Literal" && typeof key.value === "string" ? key.value : "";
+}
+
+type ScriptReferences = Map<unknown, ScopeReference>;
+
+const referencesByProgram = new WeakMap<object, ScriptReferences>();
+
+function scriptReferences(program: AnyNode): ScriptReferences {
+  let references = referencesByProgram.get(program);
+  if (!references) {
+    references = new Map(
+      analyzeScriptProgram(program, "module").scopes.flatMap((scope) =>
+        scope.references.map((reference) => [reference.identifier, reference] as const),
+      ),
+    );
+    referencesByProgram.set(program, references);
+  }
+  return references;
+}
+
+function serverImportName(
+  references: ScriptReferences,
+  callee: AnyNode,
+  sources: string[],
+): string | undefined {
+  if (callee?.type !== "Identifier") return;
+  const reference = references.get(callee);
+  if (!reference) return;
+  if (!reference.resolved) return callee.name;
+  const definition = reference.resolved.defs[0];
+  if (
+    definition?.type === "ImportBinding" &&
+    definition.node.type === "ImportSpecifier" &&
+    definition.node.importKind !== "type" &&
+    definition.parent.type === "ImportDeclaration" &&
+    definition.parent.importKind !== "type" &&
+    sources.includes(definition.parent.source.value)
+  ) {
+    const imported = definition.node.imported;
+    return imported.type === "Identifier" ? imported.name : imported.value;
+  }
+}
+
+function localConst(references: ScriptReferences, node: AnyNode): AnyNode {
+  if (node?.type !== "Identifier") return;
+  const definition = references.get(node)?.resolved?.defs[0];
+  if (definition?.type === "Variable" && definition.parent.kind === "const") return definition.node;
+}
+
+function readsCaller(ctx: RuleContext, file: string): boolean {
+  const parsed = parseScriptSync(file, readProjectFile(ctx.fs, file), {
+    astType: "ts",
+    range: true,
+  });
+  if (parsed.errors.length) return true;
+  const readsFrom = (node: AnyNode, property: string) =>
+    node?.type === "MemberExpression" && staticPropertyName(node) === property;
+  const readsHeaders = (node: AnyNode): boolean => {
+    if (readsFrom(node, "headers")) return true;
+    if (!node || !["Identifier", "CallExpression"].includes(node.type)) return false;
+    const references = scriptReferences(parsed.program);
+    if (node.type === "Identifier") {
+      const declaration = localConst(references, node);
+      if (declaration?.id.type !== "Identifier") return false;
+      node = declaration.init;
+    }
+    if (node?.type !== "CallExpression" || node.arguments.length !== 1) return false;
+    const name = serverImportName(references, node.callee, ["h3", "#imports"]);
+    return name === "getRequestHeaders" || name === "getHeaders";
+  };
+  let found = false;
+  walkScriptLocal(parsed.program, (node) => {
+    if (found) return;
+    if (node.type === "MemberExpression") {
+      const property = staticPropertyName(node);
+      found =
+        (readsFrom(node.object, "context") && CALLER_FIELD.test(property)) ||
+        (CALLER_HEADER.test(property) && readsHeaders(node.object));
+    } else if (node.type === "VariableDeclarator" && node.id.type === "ObjectPattern") {
+      const fields = readsFrom(node.init, "context")
+        ? CALLER_FIELD
+        : readsHeaders(node.init)
+          ? CALLER_HEADER
+          : null;
+      found = Boolean(
+        fields &&
+        node.id.properties.some(
+          (entry: AnyNode) => entry.type === "Property" && fields.test(staticPropertyName(entry)),
+        ),
+      );
+    } else if (node.type === "CallExpression") {
+      const { callee } = node;
+      found =
+        CALLER_READER.test(
+          callee.type === "Identifier" ? callee.name : staticPropertyName(callee),
+        ) || isCredentialRead(node);
+    }
+  });
+  return found;
+}
 const PUBLIC_ROUTE_MARKER = /^[ \t]*nuxt-doctor:[ \t]*public-route(?![\w-])/;
 const LINE_BREAK = /[\n\r\u2028\u2029]/;
 
@@ -861,16 +992,14 @@ function handlerFromFactory(ctx: RuleContext, program: AnyNode, factory: AnyNode
   )?.value;
 }
 
-function hasGuardOrPublicMarker(
-  ctx: RuleContext,
-  file: string,
-  { allowPublicMarker = false } = {},
-): boolean {
+// `route` marks a route handler rather than server middleware: it may be marked public, and a
+// project helper that guards before running the route's code protects it.
+function hasGuardOrPublicMarker(ctx: RuleContext, file: string, { route = false } = {}): boolean {
   try {
     const source = readProjectFile(ctx.fs, file);
-    const parsed = parseScriptSync(file, source);
+    const parsed = parseScriptSync(file, source, { astType: "ts", range: true });
     if (parsed.errors.length) return false;
-    if (allowPublicMarker && isMarkedPublic(source, parsed.comments)) return true;
+    if (route && isMarkedPublic(source, parsed.comments)) return true;
     const resolver = guardResolver(ctx);
     const module = { file, program: parsed.program };
     const declaration: AnyNode = parsed.program.body.find(
@@ -890,10 +1019,151 @@ function hasGuardOrPublicMarker(
     const handler = handlerFromFactory(ctx, parsed.program, factory);
     if (handler?.type === "Identifier")
       return guardVerdict(resolver, module, handler.name) !== null;
+    if (
+      route &&
+      handler === undefined &&
+      factory?.type === "CallExpression" &&
+      factory.callee.type === "Identifier"
+    )
+      return isGuardedRouteHelper(resolver, module, factory.callee.name);
     return isGuardedFunction(resolver, module, handler);
   } catch {
     return false;
   }
+}
+
+// `export default adminRoute(async ({ orgId }) => ...)`: a project helper that returns a handler.
+// Its parameters carry the route's own code, so it guards the route when the handler it returns
+// awaits a guard before touching them, directly or inside one callback such as
+// `withContext(event, async () => { await requireAdmin(event); return handler(...) })`.
+function isGuardedRouteHelper(
+  resolver: GuardResolver,
+  module: ParsedModule,
+  name: string,
+): boolean {
+  const helper = findGuardFunction(resolver, module, name);
+  if (!helper || helper.fn.async || helper.fn.generator) return false;
+  const params = helper.fn.params.map((param: AnyNode) =>
+    param.type === "AssignmentPattern" ? param.left : param,
+  );
+  if (params.some((param: AnyNode) => param.type !== "Identifier")) return false;
+  const names: string[] = params.map((param: AnyNode) => param.name);
+  let returned = helper.fn.body;
+  if (returned.type === "BlockStatement") {
+    const last = returned.body.at(-1);
+    const prefix = returned.body.slice(0, -1);
+    if (last?.type !== "ReturnStatement" || containsReturn(prefix) || references(prefix, names))
+      return false;
+    returned = last.argument;
+  }
+  if (
+    returned?.type !== "CallExpression" ||
+    returned.callee.type !== "Identifier" ||
+    hasFunctionBinding(helper.fn, returned.callee.name) ||
+    references(returned.arguments.slice(1), names)
+  )
+    return false;
+  const handler = handlerFromFactory(resolver.ctx, helper.module.program, returned);
+  if (!["ArrowFunctionExpression", "FunctionExpression"].includes(handler?.type)) return false;
+  const event = handler.params[0];
+  if (event?.type !== "Identifier" || hasHandlerBinding(handler, event.name)) return false;
+  const guardsFirst = (fn: AnyNode, enclosing: AnyNode[]): boolean => {
+    if (fn.body.type !== "BlockStatement") return false;
+    const index = guardStatement(resolver, helper.module, fn, event.name, enclosing);
+    return index >= 0 && !references(fn.body.body.slice(0, index + 1), names);
+  };
+  if (guardsFirst(handler, [helper.fn])) return true;
+  let body = handler.body;
+  if (body.type === "BlockStatement") {
+    if (body.body.length !== 1 || body.body[0].type !== "ReturnStatement") return false;
+    body = body.body[0].argument;
+  }
+  if (body?.type === "AwaitExpression") body = body.argument;
+  if (
+    body?.type !== "CallExpression" ||
+    body.callee.type !== "Identifier" ||
+    [helper.fn, handler].some((fn) => hasFunctionBinding(fn, body.callee.name)) ||
+    body.arguments.some((argument: AnyNode) => argument.type === "SpreadElement")
+  )
+    return false;
+  const callbacks = body.arguments.filter((argument: AnyNode) =>
+    ["ArrowFunctionExpression", "FunctionExpression"].includes(argument.type),
+  );
+  return (
+    callbacks.length === 1 &&
+    body.arguments.every(
+      (argument: AnyNode) => argument === callbacks[0] || !references(argument, names),
+    ) &&
+    !hasFunctionBinding(callbacks[0], event.name) &&
+    guardsFirst(callbacks[0], [handler, helper.fn]) &&
+    returnsWrapperCallback(
+      resolver,
+      helper.module,
+      body.callee.name,
+      body.arguments.indexOf(callbacks[0]),
+    )
+  );
+}
+
+function containsReturn(node: AnyNode): boolean {
+  if (!node || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some(containsReturn);
+  if (node.type === "ReturnStatement") return true;
+  if (["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(node.type))
+    return false;
+  return Object.entries(node).some(([key, value]) => key !== "parent" && containsReturn(value));
+}
+
+function returnsWrapperCallback(
+  resolver: GuardResolver,
+  module: ParsedModule,
+  name: string,
+  index: number,
+): boolean {
+  const wrapper = findGuardFunction(resolver, module, name)?.fn;
+  if (
+    !wrapper ||
+    wrapper.generator ||
+    wrapper.params.some((param: AnyNode) => param.type !== "Identifier")
+  )
+    return false;
+  const action = wrapper.params[index]?.name;
+  if (!action || hasHandlerBinding(wrapper, action)) return false;
+  const returnsAction = (node: AnyNode): boolean => {
+    if (node?.type === "BlockStatement") {
+      const prefix = node.body.slice(0, -1);
+      const last = node.body.at(-1);
+      if (containsReturn(prefix) || references(prefix, [action])) return false;
+      if (last?.type === "TryStatement" && !last.handler && last.finalizer)
+        return (
+          !containsReturn(last.finalizer) &&
+          !references(last.finalizer, [action]) &&
+          returnsAction(last.block)
+        );
+      if (last?.type !== "ReturnStatement") return false;
+      node = last.argument;
+    }
+    if (node?.type === "AwaitExpression") node = node.argument;
+    return (
+      node?.type === "CallExpression" &&
+      !node.optional &&
+      node.callee.type === "Identifier" &&
+      node.callee.name === action
+    );
+  };
+  return returnsAction(wrapper.body);
+}
+
+function references(node: AnyNode, names: string[]): boolean {
+  if (!node || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some((item) => references(item, names));
+  if (node.type === "Identifier") return names.includes(node.name);
+  if (node.type === "MemberExpression" && !node.computed) return references(node.object, names);
+  if (node.type === "Property" && !node.computed) return references(node.value, names);
+  return Object.entries(node).some(
+    ([key, value]) =>
+      key !== "parent" && value && typeof value === "object" && references(value, names),
+  );
 }
 
 // A handler is guarded when it awaits a guard with its event before any control flow.
@@ -901,7 +1171,17 @@ function isGuardedFunction(resolver: GuardResolver, module: ParsedModule, fn: An
   if (!["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(fn?.type))
     return false;
   const event = fn.params[0];
-  if (event?.type !== "Identifier") return false;
+  return event?.type === "Identifier" && guardStatement(resolver, module, fn, event.name) >= 0;
+}
+
+// The index of the statement in fn's body that guards with `event` before any control flow, or -1.
+function guardStatement(
+  resolver: GuardResolver,
+  module: ParsedModule,
+  fn: AnyNode,
+  event: string,
+  enclosing: AnyNode[] = [],
+): number {
   const isGuard = (expression: AnyNode, mustSettle: boolean): boolean => {
     const awaited = expression?.type === "AwaitExpression";
     if (awaited) expression = expression.argument;
@@ -909,28 +1189,30 @@ function isGuardedFunction(resolver: GuardResolver, module: ParsedModule, fn: An
       expression?.type !== "CallExpression" ||
       expression.callee.type !== "Identifier" ||
       expression.arguments[0]?.type !== "Identifier" ||
-      expression.arguments[0].name !== event.name
+      expression.arguments[0].name !== event
     )
       return false;
     // A declaration in the handler can shadow an imported or auto-imported guard.
     // Conservatively reject the call when the handler contains any same-named binding.
-    if (hasHandlerBinding(fn, expression.callee.name)) return false;
+    if ([fn, ...enclosing].some((scope) => hasFunctionBinding(scope, expression.callee.name)))
+      return false;
     const verdict = guardVerdict(resolver, module, expression.callee.name);
     return verdict !== null && (!mustSettle || awaited || verdict.sync);
   };
-  if (fn.body.type !== "BlockStatement") return isGuard(fn.body, false);
-  for (const statement of fn.body.body) {
-    if (statement.type === "ReturnStatement") return isGuard(statement.argument, false);
+  if (fn.body.type !== "BlockStatement") return isGuard(fn.body, false) ? 0 : -1;
+  for (const [index, statement] of fn.body.body.entries()) {
+    if (statement.type === "ReturnStatement")
+      return isGuard(statement.argument, false) ? index : -1;
     if (statement.type === "ExpressionStatement") {
-      if (isGuard(statement.expression, true)) return true;
+      if (isGuard(statement.expression, true)) return index;
     } else if (statement.type === "VariableDeclaration") {
-      if (statement.declarations.some((item: AnyNode) => isGuard(item.init, true))) return true;
+      if (statement.declarations.some((item: AnyNode) => isGuard(item.init, true))) return index;
     } else if (statement.type !== "EmptyStatement") {
       // Stop before control flow that could bypass or catch a later guard.
-      return false;
+      return -1;
     }
   }
-  return false;
+  return -1;
 }
 
 function guardVerdict(
@@ -956,8 +1238,98 @@ function guardFunctionVerdict(resolver: GuardResolver, guard: GuardFunction): Gu
   if (fn.body.type !== "BlockStatement")
     return isGuardedFunction(resolver, guard.module, fn) ? { sync: false } : null;
   if (returnsEmpty(fn.body)) return null;
-  if (throwsAuthError(fn.body.body)) return { sync: !fn.async };
+  if (throwsAuthError(fn.body.body) || rejectsWrongRuntimeCredential(guard))
+    return { sync: !fn.async };
   return isGuardedFunction(resolver, guard.module, fn) ? { sync: false } : null;
+}
+
+function rejectsWrongRuntimeCredential({ module, fn }: GuardFunction): boolean {
+  if (fn.generator) return false;
+  const statements: AnyNode[] = fn.body.body;
+  const declarations = new Set<AnyNode>();
+  const required = new Set<string>();
+  const isRuntimeConfig = (references: ScriptReferences, node: AnyNode): boolean =>
+    isCurrentRequest(node, fn.params[0].name) &&
+    serverImportName(references, node.callee, ["#imports", "#app", "nuxt/app"]) ===
+      "useRuntimeConfig";
+  const isPrivateKey = (key: string) => key !== "" && key !== "app" && key !== "public";
+  const isPrivateConfig = (references: ScriptReferences, node: AnyNode): boolean => {
+    const declaration = localConst(references, node);
+    if (!declarations.has(declaration)) return false;
+    const { id, init } = declaration;
+    if (id.type === "ObjectPattern") {
+      return (
+        isRuntimeConfig(references, init) &&
+        id.properties.some(
+          (entry: AnyNode) =>
+            entry.type === "Property" &&
+            entry.value.type === "Identifier" &&
+            entry.value.name === node.name &&
+            isPrivateKey(staticPropertyName(entry)),
+        )
+      );
+    }
+    if (init?.type !== "MemberExpression" || !isPrivateKey(staticPropertyName(init))) return false;
+    if (isRuntimeConfig(references, init.object)) return true;
+    const config = localConst(references, init.object);
+    return (
+      declarations.has(config) &&
+      config.id.type === "Identifier" &&
+      config.start < declaration.start &&
+      isRuntimeConfig(references, config.init) &&
+      references.get(init.object)?.resolved?.references.filter((ref) => ref.isRead()).length === 1
+    );
+  };
+  const isRequestCredential = (references: ScriptReferences, node: AnyNode): boolean => {
+    const declaration = localConst(references, node);
+    if (declarations.has(declaration) && declaration.id.type === "Identifier")
+      node = declaration.init;
+    if (node?.type !== "CallExpression" || node.arguments.length !== 2) return false;
+    const [event, field] = node.arguments;
+    const eventBinding = references.get(event)?.resolved;
+    if (
+      eventBinding?.defs[0]?.name !== fn.params[0] ||
+      eventBinding?.references.some((ref) => ref.isWrite())
+    )
+      return false;
+    if (field.type !== "Literal" || typeof field.value !== "string") return false;
+    const name = serverImportName(references, node.callee, ["h3", "#imports"]);
+    return (
+      name === "getCookie" ||
+      ((name === "getRequestHeader" || name === "getHeader") && CALLER_HEADER.test(field.value))
+    );
+  };
+  for (const statement of statements) {
+    if (statement.type === "VariableDeclaration") {
+      if (statement.kind === "const") {
+        for (const declaration of statement.declarations) declarations.add(declaration);
+      }
+      continue;
+    }
+    if (statement.type === "EmptyStatement") continue;
+    if (statement.type !== "IfStatement" || statement.alternate) return false;
+    const branch = statement.consequent;
+    const failure =
+      branch.type === "BlockStatement" && branch.body.length === 1 ? branch.body[0] : branch;
+    if (failure.type !== "ThrowStatement") return false;
+    const test = statement.test;
+    if (test.type === "UnaryExpression" && test.operator === "!") {
+      const references = scriptReferences(module.program);
+      if (isPrivateConfig(references, test.argument)) required.add(test.argument.name);
+    } else if (
+      test.type === "BinaryExpression" &&
+      test.operator === "!==" &&
+      isAuthHttpError(failure.argument)
+    ) {
+      const references = scriptReferences(module.program);
+      const matches = (credential: AnyNode, secret: AnyNode) =>
+        secret.type === "Identifier" &&
+        required.has(secret.name) &&
+        isRequestCredential(references, credential);
+      if (matches(test.left, test.right) || matches(test.right, test.left)) return true;
+    }
+  }
+  return false;
 }
 
 function throwsAuthError(statements: AnyNode[]): boolean {
@@ -967,7 +1339,7 @@ function throwsAuthError(statements: AnyNode[]): boolean {
     if (statement?.type === "BlockStatement" && throwsAuthError(statement.body)) return true;
     if (statement?.type !== "IfStatement") continue;
     if (isMissingIdentityCondition(statement.test)) {
-      if (throwsAuthError([statement.consequent, statement.alternate].filter(Boolean))) return true;
+      if (throwsAuthError([statement.consequent])) return true;
       continue;
     }
     // Common proven-identity shape: `if (who) return who; throw 401`.
@@ -998,32 +1370,42 @@ function containsIdentityReturn(node: AnyNode): boolean {
 
 function isMissingIdentityCondition(node: AnyNode): boolean {
   if (!node || typeof node !== "object") return false;
-  if (node.type === "UnaryExpression" && node.operator === "!")
+  // `!user || user.role !== "admin"` still fails whenever the identity is missing.
+  if (node.type === "LogicalExpression")
     return (
-      mentionsIdentity(node.argument) ||
-      containsNamedProperty(
-        node.argument,
-        /(?:authorization|cookie|token|credential|apikey|api_key|bearer)/i,
-      )
+      node.operator === "||" &&
+      (isMissingIdentityCondition(node.left) || isMissingIdentityCondition(node.right))
     );
-  if (node.type === "BinaryExpression" || node.type === "LogicalExpression") {
+  if (node.type === "UnaryExpression" && node.operator === "!")
+    return isIdentityRead(node.argument);
+  if (node.type === "BinaryExpression") {
     const left = node.left;
     const right = node.right;
-    const identity = mentionsIdentity(left) || mentionsIdentity(right);
-    const nullish = [left, right].some(
-      (value: AnyNode) =>
-        value?.type === "Literal" && (value.value === null || value.value === undefined),
+    const isNullish = (value: AnyNode) =>
+      (value?.type === "Literal" && value.value === null) ||
+      (value?.type === "Identifier" && value.name === "undefined");
+    if (isNullish(left) || isNullish(right))
+      return (
+        ["===", "=="].includes(node.operator) && isIdentityRead(isNullish(left) ? right : left)
+      );
+    const isExpectedSecret = (value: AnyNode) =>
+      value?.type === "Literal" && typeof value.value === "string" && value.value.length > 0;
+    return (
+      (node.operator === "!==" || node.operator === "!=") &&
+      ((isCredentialRead(left) && isExpectedSecret(right)) ||
+        (isCredentialRead(right) && isExpectedSecret(left)))
     );
-    if (identity && nullish) return true;
-    const credential = /(?:authorization|cookie|token|credential|apikey|api_key|bearer)/i;
-    if (![left, right].some((value: AnyNode) => containsNamedProperty(value, credential)))
-      return false;
-    if (node.type !== "BinaryExpression") return true;
-    // A missing credential is represented by inequality (or a nullish check).
-    // Equality with a valid token is the success branch and must not prove a guard.
-    if (nullish) return true;
-    return node.operator === "!==" || node.operator === "!=";
   }
+  return false;
+}
+
+function isIdentityRead(node: AnyNode): boolean {
+  if (isCredentialRead(node)) return true;
+  const identity = /^(?:user|users|identity|who|session|auth)$/i;
+  if (node?.type === "ChainExpression") return isIdentityRead(node.expression);
+  if (node?.type === "Identifier") return identity.test(node.name);
+  if (node?.type === "MemberExpression")
+    return identity.test(staticPropertyName(node)) || isIdentityRead(node.object);
   return false;
 }
 
@@ -1037,17 +1419,35 @@ function mentionsIdentity(node: AnyNode): boolean {
   );
 }
 
-function containsNamedProperty(node: AnyNode, pattern: RegExp): boolean {
-  if (!node || typeof node !== "object") return false;
-  if (node.type === "Identifier" && pattern.test(node.name)) return true;
-  if (node.type === "Literal" && typeof node.value === "string" && pattern.test(node.value))
-    return true;
-  return Object.entries(node).some(
-    ([key, value]) =>
-      key !== "parent" &&
-      value &&
-      typeof value === "object" &&
-      containsNamedProperty(value, pattern),
+function isCredentialRead(node: AnyNode): boolean {
+  if (node?.type === "ChainExpression") return isCredentialRead(node.expression);
+  if (node?.type === "Identifier") return CREDENTIAL_NAME.test(node.name);
+  if (node?.type === "MemberExpression") return CREDENTIAL_NAME.test(staticPropertyName(node));
+  if (node?.type !== "CallExpression") return false;
+  const { callee, arguments: args } = node;
+  if (callee.type === "Identifier") {
+    return (
+      /^(?:getCookie|getToken)$/i.test(callee.name) ||
+      (/^(?:getHeader|getRequestHeader)$/i.test(callee.name) &&
+        args[1]?.type === "Literal" &&
+        CALLER_HEADER.test(args[1].value))
+    );
+  }
+  return (
+    callee.type === "MemberExpression" &&
+    staticPropertyName(callee) === "get" &&
+    callee.object.type === "MemberExpression" &&
+    staticPropertyName(callee.object) === "headers" &&
+    args[0]?.type === "Literal" &&
+    CALLER_HEADER.test(args[0].value)
+  );
+}
+
+function hasFunctionBinding(fn: AnyNode, name: string): boolean {
+  return (
+    fn.id?.name === name ||
+    fn.params.some((param: AnyNode) => bindsName(param, name)) ||
+    hasHandlerBinding(fn, name)
   );
 }
 
@@ -1056,7 +1456,9 @@ function hasHandlerBinding(fn: AnyNode, name: string): boolean {
     if (!node || typeof node !== "object") return false;
     if (Array.isArray(node)) return node.some(visit);
     if (node.type === "VariableDeclarator" && bindsName(node.id, name)) return true;
-    if (node.type === "FunctionDeclaration" && node.id?.name === name) return true;
+    if (["FunctionDeclaration", "ClassDeclaration"].includes(node.type) && node.id?.name === name)
+      return true;
+    if (node.type === "CatchClause" && bindsName(node.param, name)) return true;
     if (
       ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
     )
@@ -1131,7 +1533,10 @@ function parseModule(resolver: GuardResolver, file: string): ParsedModule | null
   if (resolver.modules.has(file)) return resolver.modules.get(file)!;
   let module: ParsedModule | null = null;
   try {
-    const parsed = parseScriptSync(file, readProjectFile(resolver.ctx.fs, file));
+    const parsed = parseScriptSync(file, readProjectFile(resolver.ctx.fs, file), {
+      astType: "ts",
+      range: true,
+    });
     if (!parsed.errors.length) module = { file, program: parsed.program };
   } catch {
     module = null;
