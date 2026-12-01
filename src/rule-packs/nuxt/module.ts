@@ -83,6 +83,7 @@ type NitroAutoImportEvidence = Pick<
   | "nitroAutoImports"
   | "nitroScanDirs"
   | "nitroPlugins"
+  | "nitroVirtualPlugins"
   | "nitroAliases"
   | "nitroAutoImportCustomResolver"
   | "nitroAutoImportScan"
@@ -96,6 +97,7 @@ type NuxtDoctorEvidence = {
     preset?: string;
     scanDirs?: string[];
     plugins?: string[];
+    virtual?: Record<string, unknown>;
     storage?: Record<string, unknown>;
     kv?: Record<string, unknown>;
     devStorage?: Record<string, unknown>;
@@ -611,6 +613,9 @@ export async function writeManifest(
       : undefined,
     nitroPlugins: evidence?.nitroOptions
       ? toArray<string>(evidence.nitroOptions.plugins).map((file) => resolve(rootDir, file))
+      : undefined,
+    nitroVirtualPlugins: evidence?.nitroOptions
+      ? virtualPluginSources(evidence.nitroOptions)
       : undefined,
     // A dev build mounts dev-only storage and skips production mounts, like `nitroPreset`.
     nitroStorage:
@@ -1209,6 +1214,16 @@ function serializeImportTransform(transform: any) {
     include: serialize(toArray(transform?.include)),
     exclude: serialize(toArray(transform?.exclude)),
   };
+}
+
+// A virtual module given as a function is generated at build time, so only string sources are kept.
+function virtualPluginSources(options: NonNullable<NuxtDoctorEvidence["nitroOptions"]>) {
+  const sources: Record<string, string> = {};
+  for (const id of toArray<string>(options.plugins)) {
+    const source = options.virtual?.[id];
+    if (typeof source === "string") sources[id] = source;
+  }
+  return sources;
 }
 
 function normalizePluginFiles(rootDir: string, plugins: unknown[]): string[] {

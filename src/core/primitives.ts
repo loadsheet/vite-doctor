@@ -298,6 +298,8 @@ export interface NuxtProjectInfo {
     entries?: AutoImportEntry[];
     scanDirs?: string[];
     plugins?: string[];
+    /** Source of virtual plugins, keyed by their id. */
+    virtualPlugins?: Record<string, string>;
     aliases?: Record<string, string>;
     customResolver?: boolean;
     installedPackageJsonPath?: string;
@@ -520,6 +522,8 @@ export interface NuxtDoctorManifest {
   /** Resolved Nitro scan roots, separate from the server handler freshness inventory. */
   nitroScanDirs?: string[];
   nitroPlugins?: string[];
+  /** Source of the plugins in `nitroPlugins` that are virtual modules with no file, such as evlog's `#evlog/config`. */
+  nitroVirtualPlugins?: Record<string, string>;
   nitroAliases?: Record<string, string>;
   nitroAutoImportCustomResolver?: boolean;
   nitroAutoImportScan?: {

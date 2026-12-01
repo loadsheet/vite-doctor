@@ -1315,6 +1315,35 @@ test("Nuxt expands cached routes using the first registered wildcard handler", a
   });
 });
 
+test("Nuxt records the source of virtual Nitro plugins", async () => {
+  await withFixture({}, {}, async (root) => {
+    const hooks = new Map<string, (payload?: any) => unknown>();
+    await nuxtDoctorModule({}, {
+      _version: "4.5.1",
+      options: { rootDir: root, srcDir: "app", buildDir: ".nuxt", modules: [] },
+      hook: (name: string, callback: (payload?: any) => unknown) => hooks.set(name, callback),
+      async callHook() {},
+    } as any);
+    await hooks.get("nitro:init")!({
+      options: {
+        handlers: [],
+        plugins: ["#evlog/config", "#generated", join(root, "server/plugins/auth.ts")],
+        virtual: {
+          "#evlog/config": "export default function evlogConfig() {}\n",
+          "#generated": () => "export default () => {}\n",
+          "#unused": "export default 1\n",
+        },
+      },
+      scannedHandlers: [],
+      hooks: { hook() {} },
+    });
+    const manifest = JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"));
+    expect(manifest.nitroVirtualPlugins).toEqual({
+      "#evlog/config": "export default function evlogConfig() {}\n",
+    });
+  });
+});
+
 test("Nuxt inventories registered handlers outside server directories", async () => {
   await withFixture(
     { "custom/account.ts": "export default defineEventHandler(() => ({}))" },
