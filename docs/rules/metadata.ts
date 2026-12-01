@@ -1683,15 +1683,15 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/project/prefer-app-directory-placement": {
     description:
-      "Finds Nuxt project code that should use the supported app directory placement pattern instead.",
-    why: "Nuxt 4 scans app code under app/. Keeping legacy top-level directories can make ownership unclear and diverge from the current directory contract.",
-    recommendedReplacement: "Use the Nuxt-supported app directory placement pattern instead.",
+      "Reports root-level app files when Nuxt 4 uses app/ as its source directory. It skips files that prepared Nuxt registered, directories that config, a local layer or a local module registers, files that server or module code imports, and projects where an unreadable config or remote layer could set srcDir. A plain modules list does not silence it.",
+    why: "Nuxt looks under its source directory for app files. When the source directory is the project root, moving one file can take it out of registration or make Nuxt switch the whole app to app/.",
+    recommendedReplacement: "Move the file under app/ if Nuxt should discover it there.",
     examples: [
       {
         title: "Place app files in app directory",
         language: "text",
-        invalid: "pages/index.vue\ncomponents/AppHeader.vue",
-        valid: "app/pages/index.vue\napp/components/AppHeader.vue",
+        invalid: "app/app.vue\npages/index.vue\ncomponents/AppHeader.vue",
+        valid: "app/app.vue\napp/pages/index.vue\napp/components/AppHeader.vue",
       },
     ],
   },
