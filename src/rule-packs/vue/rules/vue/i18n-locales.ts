@@ -98,21 +98,22 @@ export function hasNuxtI18nModule(fs: RuleFileSystem, root: string): boolean {
   ];
   const seen = new Set<string>();
   let registered = false;
+  let rootEnabled: boolean | undefined;
+  let layersAllowActivation = true;
   for (const dir of pending) {
     if (seen.has(dir)) continue;
     seen.add(dir);
     const config = readNuxtConfigObject(fs, dir, true);
     if (!config || Object.hasOwn(config, "theme") || Object.hasOwn(config, "_extends"))
       return false;
-    if (Object.hasOwn(config, "i18n") && !isRecord(config.i18n) && config.i18n !== true)
-      return false;
+    if (Object.hasOwn(config, "i18n") && config.i18n !== null) {
+      const enabled = isRecord(config.i18n) || config.i18n === true;
+      if (dir === root) rootEnabled = enabled;
+      else layersAllowActivation &&= enabled;
+    }
     const modules = config.modules;
     registered ||=
-      Array.isArray(modules) &&
-      modules.some(
-        (entry) =>
-          entryHead(entry) === NUXT_I18N_MODULE && (!Array.isArray(entry) || entry[1] !== false),
-      );
+      Array.isArray(modules) && modules.some((entry) => entryHead(entry) === NUXT_I18N_MODULE);
     if (!Object.hasOwn(config, "extends")) continue;
     for (const entry of Array.isArray(config.extends) ? config.extends : [config.extends]) {
       const layer = entryHead(entry);
@@ -125,7 +126,7 @@ export function hasNuxtI18nModule(fs: RuleFileSystem, root: string): boolean {
       pending.push(resolve(dir, layer));
     }
   }
-  return registered;
+  return registered && (rootEnabled ?? layersAllowActivation);
 }
 
 function entryHead(entry: unknown): unknown {
