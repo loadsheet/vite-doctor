@@ -37,6 +37,34 @@ test.each([
   ).toEqual(["Clock.vue"]);
 });
 
+test.each([
+  ['<component :is="tag" />', "Picker.vue", "<ClientOnly><Picker /></ClientOnly>", []],
+  ['<component :is="tag" />', "Picker.client.vue", "<Picker />", []],
+  ['<component :is="tag" />', "Picker.vue", "<Picker />", ["Clock.vue"]],
+  ['<component :is="tag" />', "Picker.vue", "", ["Clock.vue"]],
+  ['<component is="Clock" />', "Picker.vue", "<ClientOnly><Picker /></ClientOnly>", []],
+  ['<component is="Clock" />', "Picker.vue", "<Picker />", ["Clock.vue"]],
+] as const)("a dynamic mount (%s) in %s with mount %s", async (render, file, mount, expected) => {
+  expect(
+    await findings({
+      "app/components/Clock.vue": clock,
+      [`app/components/${file}`]: `<script setup>const tag = 'div'</script><template>${render}</template>`,
+      "app/pages/index.vue": `<template><ClientOnly><Clock /></ClientOnly>${mount}</template>`,
+    }),
+  ).toEqual(expected);
+});
+
+test("an unresolved mount can restore SSR reachability through multiple components", async () => {
+  expect(
+    await findings({
+      "app/components/Clock.vue": clock,
+      "app/components/Picker.vue": "<template><Wrapper /></template>",
+      "app/components/Wrapper.vue": `<script setup>const tag = 'div'</script><template><component :is="tag" /></template>`,
+      "app/pages/index.vue": `<template><ClientOnly><Clock /><Picker /></ClientOnly><component is="Picker" /></template>`,
+    }),
+  ).toEqual(["Clock.vue"]);
+});
+
 test("an unresolved app mount can render a layer component outside ClientOnly", async () => {
   expect(
     await findings({

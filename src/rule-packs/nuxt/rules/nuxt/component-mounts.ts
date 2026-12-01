@@ -23,6 +23,8 @@ export function componentMounts(ctx: RuleContext, graph: ComponentUsageGraph) {
 class ComponentMounts {
   private incoming = new Map<string, Mount[]>();
   private entries = new Set<string>();
+  private clientOnlyFromKnownMounts = new Map<string, boolean>();
+  private possiblySsrViaDynamic = new Set<string>();
   private unknownNamedTargets = new Set<string>();
   private unknownDynamicMount = false;
 
@@ -66,17 +68,28 @@ class ComponentMounts {
       if (!files.includes(path)) candidates.set(name, [...files, path]);
     }
 
+    const ssrTargets = new Map<string, string[]>();
+    const namedTargets = new Map<string, Set<string>>();
+    const unknownOrigins = new Set<string>();
     const add = (target: string, from: string, clientOnly: boolean) => {
       const incoming = this.incoming.get(target) ?? [];
       incoming.push({ from, clientOnly });
       this.incoming.set(target, incoming);
+      if (!clientOnly) {
+        const targets = ssrTargets.get(from) ?? [];
+        targets.push(target);
+        ssrTargets.set(from, targets);
+      }
     };
     for (const node of graph.components.values()) {
       const inApp = appFiles.has(node.file);
-      if (inApp && node.hasUnresolvedDynamicRender) this.unknownDynamicMount = true;
-      if (inApp)
+      if (inApp) {
+        if (node.hasUnresolvedDynamicRender) unknownOrigins.add(node.file);
+        const targets = new Set<string>();
         for (const name of node.unresolvedDynamicNames ?? [])
-          for (const file of candidates.get(name) ?? []) this.unknownNamedTargets.add(file);
+          for (const file of candidates.get(name) ?? []) targets.add(file);
+        if (targets.size) namedTargets.set(node.file, targets);
+      }
       for (const edge of node.dynamicRenders ?? [])
         add(edge.target, node.file, edge.clientOnlySlot === true || edge.nuxtMode === "client");
       for (const edge of node.renders) {
@@ -91,6 +104,28 @@ class ComponentMounts {
           add(file, node.file, files.length === 1 && (clientOnly || file.endsWith(".client.vue")));
       }
     }
+
+    const queue: string[] = [];
+    const enqueue = (file: string) => {
+      if (this.possiblySsrViaDynamic.has(file) || pageNeverRendersOnServer(ctx.project, file))
+        return;
+      this.possiblySsrViaDynamic.add(file);
+      queue.push(file);
+    };
+    for (const origin of new Set([...unknownOrigins, ...namedTargets.keys()])) {
+      if (!this.knownClientOnly(origin)) enqueue(origin);
+    }
+    for (const origin of queue) {
+      if (unknownOrigins.has(origin)) {
+        this.unknownDynamicMount = true;
+        break;
+      }
+      for (const target of namedTargets.get(origin) ?? []) {
+        this.unknownNamedTargets.add(target);
+        enqueue(target);
+      }
+      for (const target of ssrTargets.get(origin) ?? []) enqueue(target);
+    }
   }
 
   hasUnknownMount(file: string) {
@@ -103,23 +138,34 @@ class ComponentMounts {
       ?.renders.find(({ usage }) => usage.range.start === start + 1);
   }
 
-  clientOnly(file: string, visiting = new Set<string>()): boolean {
+  clientOnly(file: string): boolean {
+    return (
+      pageNeverRendersOnServer(this.ctx.project, file) ||
+      (!this.unknownDynamicMount &&
+        !this.possiblySsrViaDynamic.has(file) &&
+        this.knownClientOnly(file))
+    );
+  }
+
+  private knownClientOnly(file: string, visiting = new Set<string>()): boolean {
     if (pageNeverRendersOnServer(this.ctx.project, file)) return true;
+    const cached = this.clientOnlyFromKnownMounts.get(file);
+    if (cached !== undefined) return cached;
     const node = this.graph.components.get(file);
     const incoming = this.incoming.get(file);
     if (
       !incoming?.length ||
       node?.hasUntrackedImporter ||
       this.entries.has(file) ||
-      this.hasUnknownMount(file) ||
       visiting.has(file)
     )
       return false;
     visiting.add(file);
     const result = incoming.every(
-      (mount) => mount.clientOnly || this.clientOnly(mount.from, visiting),
+      (mount) => mount.clientOnly || this.knownClientOnly(mount.from, visiting),
     );
     visiting.delete(file);
+    this.clientOnlyFromKnownMounts.set(file, result);
     return result;
   }
 }
