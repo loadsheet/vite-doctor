@@ -363,6 +363,9 @@ console.log(logo)`,
   define: {
     'import.meta.env.FIREBASE_API_KEY': JSON.stringify(process.env.FIREBASE_API_KEY),
     'import.meta.env.OPENAI_API_KEY': JSON.stringify(process.env.OPENAI_API_KEY),
+    'import.meta.env.FIREBASE_GEMINI_API_KEY': '"fixture"',
+    __BRAVE_CONFIG__: JSON.stringify(process.env.BRAVE_SEARCH_API_KEY),
+    __FIREBASE_WEB_CONFIG__: JSON.stringify(process.env.FIREBASE_API_KEY),
   },
 }`,
         // AhoyLemon/kinda.fun firebaseConfig.public.js:5, the Firebase web config.
@@ -374,9 +377,14 @@ console.log(logo)`,
         "src/keys.ts": `console.log(
   import.meta.env.VITE_ALGOLIA_SEARCH_API_KEY,
   import.meta.env.VITE_RECAPTCHA_SITE_API_KEY,
+  import.meta.env.VITE_STRIPE_PUBLISHABLE_API_KEY,
   import.meta.env.VITE_PUBLIC_API_KEY,
+  import.meta.env.VITE_PUBLIC_BRAVE_SEARCH_API_KEY,
+  import.meta.env.VITE_BRAVE_SEARCH_API_KEY,
+  import.meta.env.VITE_SITE_BACKEND_API_KEY,
   import.meta.env.VITE_OPENAI_API_KEY,
   import.meta.env.VITE_FIREBASE_ADMIN_API_KEY,
+  import.meta.env.VITE_FIREBASE_GEMINI_API_KEY,
   import.meta.env.VITE_ALGOLIA_WRITE_API_KEY,
   import.meta.env.VITE_PUBLIC_API_SECRET,
 )`,
@@ -384,11 +392,17 @@ console.log(logo)`,
     });
 
     expect(result.diagnostics.map(({ ruleId, why }) => `${ruleId}: ${why}`).sort()).toEqual([
+      'vite/define/no-secret-define: Vite define "__BRAVE_CONFIG__" looks like a secret and will be bundled into client code.',
+      'vite/define/no-secret-define: Vite define "import.meta.env.FIREBASE_GEMINI_API_KEY" looks like a secret and will be bundled into client code.',
       'vite/define/no-secret-define: Vite define "import.meta.env.OPENAI_API_KEY" looks like a secret and will be bundled into client code.',
       "vite/env/no-client-secret-pattern: import.meta.env.VITE_ALGOLIA_WRITE_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_BRAVE_SEARCH_API_KEY looks like a secret and may be exposed to the browser.",
       "vite/env/no-client-secret-pattern: import.meta.env.VITE_FIREBASE_ADMIN_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_FIREBASE_GEMINI_API_KEY looks like a secret and may be exposed to the browser.",
       "vite/env/no-client-secret-pattern: import.meta.env.VITE_OPENAI_API_KEY looks like a secret and may be exposed to the browser.",
       "vite/env/no-client-secret-pattern: import.meta.env.VITE_PUBLIC_API_SECRET looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_PUBLIC_BRAVE_SEARCH_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_SITE_BACKEND_API_KEY looks like a secret and may be exposed to the browser.",
     ]);
   });
 });

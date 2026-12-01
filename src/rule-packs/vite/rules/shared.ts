@@ -21,31 +21,18 @@ export function globalReferenceStarts(
 
 const SECRET_NAME_RE = /(SECRET|TOKEN|PASSWORD|PRIVATE|ACCESS_?KEY)/i;
 const API_KEY_NAME_RE = /API_?KEY/i;
-// Firebase web config, Algolia search-only, Stripe publishable and reCAPTCHA site keys ship to the browser by design.
-const PUBLIC_API_KEY_WORDS = new Set([
-  "publishable",
-  "public",
-  "firebase",
-  "search",
-  "site",
-  "widget",
-  "anon",
-  "browser",
-]);
-const SERVER_API_KEY_WORDS = new Set(["admin", "service", "master", "write"]);
+const BROWSER_API_KEY_NAME_RE =
+  /^(?:VITE_)?(?:FIREBASE|FIREBASE_WEB|ALGOLIA_SEARCH|RECAPTCHA_SITE|STRIPE_PUBLISHABLE|PUBLIC)_API_?KEY$/;
 
 export function looksLikeSecretName(text: string): boolean {
   return (text.match(/[\w$]+/g) ?? []).some((name) => {
     if (SECRET_NAME_RE.test(name)) return true;
     if (!API_KEY_NAME_RE.test(name)) return false;
-    const words = name
+    const normalized = name
+      .replace(/^_+|_+$/g, "")
       .replace(/([a-z\d])([A-Z])/g, "$1_$2")
-      .toLowerCase()
-      .split(/[^a-z\d]+/);
-    return (
-      words.some((word) => SERVER_API_KEY_WORDS.has(word)) ||
-      !words.some((word) => PUBLIC_API_KEY_WORDS.has(word))
-    );
+      .toUpperCase();
+    return !BROWSER_API_KEY_NAME_RE.test(normalized);
   });
 }
 
