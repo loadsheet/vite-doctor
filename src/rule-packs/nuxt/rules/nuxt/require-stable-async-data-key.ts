@@ -1,11 +1,12 @@
 import { fileScriptScope, type ScopeReference } from "../../../../core/internal/script-scope.js";
+import { getNodeVisitorKeys } from "../../../../core/internal/visitor-keys.js";
 import {
   getStaticString,
   isFunctionNode,
   propertyKeyName,
   unwrapExpression,
 } from "./async-data.js";
-import { AnyNode, createRule, isObviouslyUnstableKeyNode, report } from "./shared.js";
+import { AnyNode, createRule, isNewDate, report } from "./shared.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 
 export const requireStableAsyncDataKey = createRule({
@@ -77,30 +78,19 @@ export const requireStableAsyncDataKey = createRule({
           const options = resolve(second, true);
           const option = !second || isUndefined(options) ? undefined : fetchKeyOption(options);
           key = returnedValue(resolve(option));
-          generated =
-            isFunctionNode(firstValue) && (option === undefined || isFallback(resolve(key)));
+          if (option === undefined || isFallback(resolve(key))) {
+            key = returnedValue(firstValue);
+            generated = isFunctionNode(firstValue);
+          }
         } else if (isFunctionNode(firstValue)) {
           const handler = resolve(second);
           if (isFunctionNode(handler)) key = returnedValue(firstValue);
-          else if (!second || isUndefined(handler) || isNonFunction(handler)) generated = true;
-          else return;
+          else if (!second || isUndefined(handler) || isNonFunction(handler)) {
+            key = null;
+            generated = true;
+          } else return;
         }
-        if (generated) {
-          if (!evidence.isReusableDataComposable(node)) return;
-          report(
-            ctx,
-            node,
-            "nuxt/fetch/require-stable-asyncdata-key",
-            "warn",
-            "fetching",
-            "This keyed composable relies on a generated location key.",
-            fetch
-              ? "Pass an explicit stable key option when data may be shared, prerendered, or wrapped."
-              : "Pass an explicit stable key before the data handler when data may be shared, prerendered, or wrapped.",
-          );
-          return;
-        }
-        if (isUnstableKey(resolve(key), ctx.file.text)) {
+        if (isUnstableKey(resolve(key))) {
           report(
             ctx,
             key,
@@ -110,7 +100,20 @@ export const requireStableAsyncDataKey = createRule({
             "This async data key is dynamic and may not resolve to the same payload entry across builds or prerenders.",
             "Use a stable string key derived from route params or explicit inputs.",
           );
+          return;
         }
+        if (!generated || !evidence.isReusableDataComposable(node)) return;
+        report(
+          ctx,
+          node,
+          "nuxt/fetch/require-stable-asyncdata-key",
+          "warn",
+          "fetching",
+          "This keyed composable relies on a generated location key.",
+          fetch
+            ? "Pass an explicit stable key option when data may be shared, prerendered, or wrapped."
+            : "Pass an explicit stable key before the data handler when data may be shared, prerendered, or wrapped.",
+        );
       },
     };
   },
@@ -147,9 +150,25 @@ function returnedValue(key: AnyNode): AnyNode {
     : null;
 }
 
-function isUnstableKey(key: AnyNode, source: string): boolean {
-  if (!key || key.type === "Literal") return false;
-  if (key.type === "TemplateLiteral")
-    return key.expressions.some((value: AnyNode) => isUnstableKey(value, source));
-  return isObviouslyUnstableKeyNode(key, source);
+function isUnstableKey(node: AnyNode): boolean {
+  if (!node) return false;
+  if (isNewDate(node)) return true;
+  if (node.type === "CallExpression") {
+    const callee = unwrapExpression(node.callee);
+    if (callee?.type === "Identifier" && callee.name === "randomUUID") return true;
+    if (callee?.type === "MemberExpression" && callee.object.type === "Identifier") {
+      const member = callee.computed ? getStaticString(callee.property) : callee.property.name;
+      const object = callee.object.name;
+      if (
+        (object === "Math" && member === "random") ||
+        (object === "Date" && member === "now") ||
+        (object === "crypto" && member === "randomUUID")
+      )
+        return true;
+    }
+  }
+  return getNodeVisitorKeys(node).some((key) => {
+    const child = node[key];
+    return Array.isArray(child) ? child.some(isUnstableKey) : isUnstableKey(child);
+  });
 }

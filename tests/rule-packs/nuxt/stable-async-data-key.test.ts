@@ -75,6 +75,12 @@ test.each([
   "useFetch(() => '/api/user', getOptions())",
   "const options = { key: '' }; options.key = 'user'; useFetch(() => '/api/user', options)",
   "useFetch(Date.now().toString(), { key: 'user' })",
+  "useFetch('/api/user?at=' + Date.now(), { key: 'user' })",
+  "useFetch('/api/user', { key: 'search:' + encodeURIComponent('Date.now()') })",
+  "useAsyncData(() => 'search:' + encodeURIComponent('Date.now()'), () => $fetch('/api/user'))",
+  "useFetch('/api/user', { key: String(/* Date.now() */ new Date(0)) })",
+  "useFetch('/api/user', { key: 'date:' + `${Date.now}` })",
+  "useFetch('/api/user', { key: 'search:' + String(/crypto.randomUUID()/) })",
 ])("does not mistake explicit or unknown keys for generated keys: %s", async (body) => {
   expect(await run(`export function useUser() { ${body} }`)).toEqual([]);
 });
@@ -100,6 +106,14 @@ test.each([
   "const key = () => { return `${Date.now()}` }; useAsyncData(key, () => $fetch('/api/user'))",
   "useFetch(() => '/api/user', { key: () => Date.now().toString() })",
   "useFetch('/api/user', { key: Math.random().toString() })",
+  "useFetch('/api/user?at=' + Date.now())",
+  "useFetch('/api/user?at=' + Date.now(), { key: '' })",
+  "useFetch('/api/user?at=' + Date.now(), { key: undefined })",
+  "useFetch(() => '/api/user?at=' + Date.now())",
+  "useFetch('/api/user', { key: 'search:' + encodeURIComponent(String(Date.now())) })",
+  "useAsyncData(() => 'search:' + encodeURIComponent(String(Date.now())), () => $fetch('/api/user'))",
+  "useFetch('/api/user', { key: String(new Date()) })",
+  "useFetch('/api/user', { key: crypto.randomUUID() })",
 ])("reports instability in the actual key: %s", async (body) => {
   const diagnostics = await run(`export function useUser() { ${body} }`);
   expect(diagnostics.map(({ message }) => message)).toEqual([
