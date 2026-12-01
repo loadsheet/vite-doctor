@@ -1,10 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { loadNuxt } from "nuxt/kit";
+import { buildNuxt, loadNuxt } from "nuxt/kit";
 import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
+import { runViteDoctor } from "../../../src/doctor.ts";
+import nuxtDoctorModule from "../../../src/rule-packs/nuxt/module.ts";
 import { preferAppDirectoryPlacement } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
 
 const app = "<template><NuxtPage /></template>";
@@ -242,7 +244,10 @@ const rootPlugin = "plugins/nested/legacy.ts";
 const registerPlugin = `import { addPlugin } from 'nuxt/kit'
 export default function () { addPlugin('~~/${rootPlugin}') }`;
 
-test("keeps a nested root plugin registered by Nuxt through a source alias", async () => {
+async function withNuxtFixture(
+  files: Record<string, string>,
+  run: (root: string) => Promise<void>,
+) {
   const root = mkdtempSync(join(tmpdir(), "doctor-local-placement-"));
   try {
     symlinkSync(
@@ -250,19 +255,27 @@ test("keeps a nested root plugin registered by Nuxt through a source alias", asy
       join(root, "node_modules"),
       "junction",
     );
-    const fixture = {
-      "nuxt.config.ts": "export default { srcDir: 'app', modules: ['~/local/register.ts'] }",
-      "app/local/register.ts": registerPlugin,
-      "app/app.vue": app,
-      "app/pages/index.vue": rootPage["pages/index.vue"],
-      ...rootPage,
-      [rootPlugin]: "export default function () {}",
-    };
     const packageJson = JSON.stringify({ type: "module", dependencies: { nuxt: "^4.7.0" } });
-    for (const [file, text] of Object.entries({ ...fixture, "package.json": packageJson })) {
+    for (const [file, text] of Object.entries({ ...files, "package.json": packageJson })) {
       mkdirSync(dirname(join(root, file)), { recursive: true });
       writeFileSync(join(root, file), text);
     }
+    await run(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("keeps a nested root plugin registered by Nuxt through a source alias", async () => {
+  const fixture = {
+    "nuxt.config.ts": "export default { srcDir: 'app', modules: ['~/local/register.ts'] }",
+    "app/local/register.ts": registerPlugin,
+    "app/app.vue": app,
+    "app/pages/index.vue": rootPage["pages/index.vue"],
+    ...rootPage,
+    [rootPlugin]: "export default function () {}",
+  };
+  await withNuxtFixture(fixture, async (root) => {
     const nuxt = await loadNuxt({
       cwd: root,
       overrides: { _prepare: true, telemetry: false },
@@ -274,11 +287,73 @@ test("keeps a nested root plugin registered by Nuxt through a source alias", asy
     } finally {
       await nuxt.close();
     }
-    expect(files(await diagnose(fixture))).toEqual(["pages/index.vue"]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  });
+  expect(files(await diagnose(fixture))).toEqual(["pages/index.vue"]);
 });
+
+test("reports an unregistered root page with a prepared layer's custom srcDir", async () => {
+  await withNuxtFixture(
+    {
+      "nuxt.config.ts": "export default { srcDir: 'app', extends: ['./base'] }",
+      "base/nuxt.config.ts": "export default { srcDir: 'src' }",
+      "base/src/pages/help.vue": rootPage["pages/index.vue"],
+      "app/pages/index.vue": rootPage["pages/index.vue"],
+      "pages/about.vue": rootPage["pages/index.vue"],
+    },
+    async (root) => {
+      const nuxt = await loadNuxt({
+        cwd: root,
+        overrides: { _prepare: true, telemetry: false, modules: [nuxtDoctorModule] },
+      });
+      try {
+        await buildNuxt(nuxt);
+      } finally {
+        await nuxt.close();
+      }
+      const rule = preferAppDirectoryPlacement.meta.id;
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        rules: rule,
+        config: { rules: { [rule]: "info" } },
+        cache: false,
+      });
+      expect(result.project.nuxt?.manifest?.isCurrent).toBe(true);
+      expect(result.project.nuxt?.manifest?.pages?.map(({ path }) => path).sort()).toEqual([
+        "/",
+        "/help",
+      ]);
+      expect(result.diagnostics.map(({ file }) => file)).toEqual([join(root, "pages/about.vue")]);
+    },
+  );
+});
+
+test.each(["modules", "local"])(
+  "uses the project root for the %s module scan",
+  async (directory) => {
+    const config = directory === "modules" ? "" : `dir: { modules: '${directory}' }`;
+    for (const base of ["", "app/"]) {
+      const fixture = {
+        "nuxt.config.ts": `export default { srcDir: 'app', ${config} }`,
+        "app/app.vue": app,
+        [`${base}${directory}/register.ts`]: registerPlugin,
+        [rootPlugin]: "export default function () {}",
+      };
+      await withNuxtFixture(fixture, async (root) => {
+        const nuxt = await loadNuxt({ cwd: root, overrides: { _prepare: true, telemetry: false } });
+        try {
+          const plugins = nuxt.options.plugins.map((plugin) =>
+            typeof plugin === "string" ? plugin : plugin.src,
+          );
+          expect(plugins.includes(join(root, rootPlugin))).toBe(base === "");
+        } finally {
+          await nuxt.close();
+        }
+      });
+      expect((await diagnose(fixture)).map(({ code }) => code)).toEqual(base ? ["NUXT0044"] : []);
+    }
+  },
+);
 
 test.each([
   ["@/local/register.ts", "app/local/register.ts"],
@@ -299,24 +374,24 @@ test.each([
   ).toEqual(["pages/index.vue"]);
 });
 
-test.each([
-  ["dir: { modules: 'local' }", "app/local/register.ts"],
-  ["extends: ['./base']", "base/modules/legacy/index.ts"],
-])("reads auto-registered modules with %s", async (option, file) => {
-  expect(
-    files(
-      await diagnose({
-        "nuxt.config.ts": `export default { ${option} }`,
-        "base/nuxt.config.ts": "export default {}",
-        "base/modules/legacy.ts": "export default function () {}",
-        "app/app.vue": app,
-        [file]: registerPlugin,
-        [rootPlugin]: "export default function () {}",
-        ...rootPage,
-      }),
-    ),
-  ).toEqual(["pages/index.vue"]);
-});
+test.each([["extends: ['./base']", "base/modules/legacy/index.ts"]])(
+  "reads auto-registered modules with %s",
+  async (option, file) => {
+    expect(
+      files(
+        await diagnose({
+          "nuxt.config.ts": `export default { ${option} }`,
+          "base/nuxt.config.ts": "export default {}",
+          "base/modules/legacy.ts": "export default function () {}",
+          "app/app.vue": app,
+          [file]: registerPlugin,
+          [rootPlugin]: "export default function () {}",
+          ...rootPage,
+        }),
+      ),
+    ).toEqual(["pages/index.vue"]);
+  },
+);
 
 test.each([
   ["a local module missing from Doctor's inputs", "modules: ['~/missing.ts']", ""],

@@ -115,7 +115,7 @@ function readPlacementEvidence(ctx: RuleContext): PlacementEvidence | null {
   const registered = new Set<string>();
   const serverDirectories = new Set([join(root, "server")]);
   const modules = new Set<string>();
-  const manifest = nuxt?.manifest?.isCurrent ? nuxt.manifest : undefined;
+  const prepared = nuxt?.manifest?.isCurrent ? nuxt : undefined;
 
   const config = readPlacementConfig(ctx, root);
   if (!config) return null;
@@ -126,7 +126,7 @@ function readPlacementEvidence(ctx: RuleContext): PlacementEvidence | null {
   const source = srcDir?.value
     ? resolve(root, srcDir.value as string)
     : inferNuxtAppSourceDirectory(ctx, root);
-  if (source !== app) return null;
+  if (source !== app || (prepared && prepared.appDir !== app)) return null;
   const layers = layerRoots(ctx, root, config.options);
   if (!layers) return null;
 
@@ -134,28 +134,26 @@ function readPlacementEvidence(ctx: RuleContext): PlacementEvidence | null {
     const authored = directory === root ? config : readPlacementConfig(ctx, directory);
     if (!authored) return null;
     const { options } = authored;
-    if (directory !== root && [...SOURCE_OPTIONS].some((key) => options.has(key))) return null;
+    if (directory !== root) {
+      if (options.has("rootDir") || options.has("extends") || options.has("theme")) return null;
+      if (options.has("srcDir")) {
+        const preparedLayer = prepared?.layers.find(
+          (layer) => resolve(root, layer.root) === directory,
+        );
+        if (!preparedLayer?.srcDir) return null;
+      }
+    }
     const rc = readNuxtrc(ctx, directory);
     if (!rc || rc.some(unreadNuxtrcOption)) return null;
     if (!addRegistrations(configured, options, rc) || !addCalls(configured, authored.text))
       return null;
 
-    const layerSource = directory === root ? source : inferNuxtAppSourceDirectory(ctx, directory);
-    if (!layerSource) return null;
     const serverDir = options.get("serverDir");
     if (serverDir && !isString(serverDir)) return null;
     const serverPath = serverDir?.value ?? "server";
     serverDirectories.add(resolve(directory, serverPath));
 
-    const localFiles = localModuleFiles(
-      ctx,
-      directory,
-      layerSource,
-      authored,
-      root,
-      source,
-      config,
-    );
+    const localFiles = localModuleFiles(ctx, directory, authored, root, source, config);
     if (!localFiles) return null;
     for (const file of localFiles) {
       if (modules.has(file)) continue;
@@ -164,15 +162,15 @@ function readPlacementEvidence(ctx: RuleContext): PlacementEvidence | null {
       modules.add(file);
     }
   }
-  if (manifest) {
-    if (nuxt!.appDir !== app) return null;
-    for (const layer of nuxt!.layers) {
+  const manifest = prepared?.manifest;
+  if (manifest && prepared) {
+    for (const layer of prepared.layers) {
       if (layer.serverDir) serverDirectories.add(resolve(layer.root, layer.serverDir));
     }
     for (const file of [
       ...(manifest.pages ?? []).flatMap(({ file, parentFile }) => [file, parentFile]),
       ...Object.values(manifest.resolvedApp?.layouts ?? {}),
-      ...Array.from(nuxt!.components.values(), ({ file }) => file),
+      ...Array.from(prepared.components.values(), ({ file }) => file),
       ...manifest.pluginFiles,
       ...(manifest.middleware ?? []).map(({ path }) => path),
       ...(manifest.scannedComposableFiles ?? []),
@@ -320,7 +318,6 @@ function layerRoots(ctx: RuleContext, root: string, options: Map<string, AnyNode
 function localModuleFiles(
   ctx: RuleContext,
   layer: string,
-  layerSource: string,
   config: PlacementConfig,
   root: string,
   source: string,
@@ -332,20 +329,18 @@ function localModuleFiles(
     (property: AnyNode) => (property.key?.name ?? property.key?.value) === "modules",
   )?.value;
   if (moduleDir && !isString(moduleDir)) return null;
-  const scanPath = moduleDir?.value ?? "modules";
-  for (const directory of new Set([resolve(layer, scanPath), resolve(layerSource, scanPath)])) {
-    const entries = ctx.fs.readDir(directory);
-    if (!entries && ctx.fs.exists(directory)) return null;
-    for (const entry of entries ?? []) {
-      const path = join(directory, entry.name);
-      const stat = entry.isSymbolicLink() ? ctx.fs.stat(path) : entry;
-      if (stat?.isDirectory()) {
-        for (const ext of MODULE_EXTENSIONS) {
-          const index = join(path, `index${ext}`);
-          if (ctx.fs.exists(index)) files.add(index);
-        }
-      } else if (MODULE_FILE.test(entry.name)) files.add(path);
-    }
+  const directory = resolve(layer, moduleDir?.value || "modules");
+  const entries = ctx.fs.readDir(directory);
+  if (!entries && ctx.fs.exists(directory)) return null;
+  for (const entry of entries ?? []) {
+    const path = join(directory, entry.name);
+    const stat = entry.isSymbolicLink() ? ctx.fs.stat(path) : entry;
+    if (stat?.isDirectory()) {
+      for (const ext of MODULE_EXTENSIONS) {
+        const index = join(path, `index${ext}`);
+        if (ctx.fs.exists(index)) files.add(index);
+      }
+    } else if (MODULE_FILE.test(entry.name)) files.add(path);
   }
   for (const list of config.moduleLists) {
     if (list?.type !== "ArrayExpression") return null;
