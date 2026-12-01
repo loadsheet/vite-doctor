@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "vite-plus/test";
-import { createProjectFixture } from "../../../src/core/testkit.ts";
+import { createProjectFixture, runProjectFixture } from "../../../src/core/testkit.ts";
 import { noUnsafeUseHeadScript } from "../../../src/rule-packs/nuxt/rules/nuxt/no-unsafe-use-head-script.ts";
 
 const nuxtProject = createProjectFixture({ framework: "nuxt", files: { "app/.gitkeep": "" } });
@@ -324,6 +324,44 @@ test.each([
       });`,
     },
   });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0055"] : []);
+});
+
+test.each([
+  ["widget.server.ts", "client", true],
+  ["widget.server.ts", "all", true],
+  ["widget.client.ts", "server", false],
+])("uses the resolved mode of %s (%s)", async (file, mode, reports) => {
+  const path = `app/plugins/${file}`;
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [noUnsafeUseHeadScript],
+    files: {
+      [path]: `import { ref } from 'vue';
+      export default defineNuxtPlugin(async () => {
+        const config = useRuntimeConfig();
+        const url = ref(config.public.widgetUrl);
+        useHead({ script: [{ src: url }] });
+        await new Promise(resolve => setTimeout(resolve, 100));
+        url.value = '/fixed.js';
+      });`,
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date(Date.now() + 10_000).toISOString(),
+        appDir: "app",
+        appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+        appRegistration: {
+          plugins: {
+            directories: [{ path: "app/plugins", patterns: ["*.ts"], entries: [file] }],
+            files: [],
+          },
+        },
+        resolvedPlugins: [{ file: path, mode }],
+      }),
+    },
+  });
+  expect(result.project.nuxt?.manifest?.resolvedPlugins).toEqual([
+    { file: expect.stringContaining(path), mode },
+  ]);
   expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0055"] : []);
 });
 

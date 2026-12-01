@@ -365,7 +365,13 @@ function hasDynamicHeadScript(
     elements: (node) => [...new Set(arrayLayouts(node, at, true).flatMap(arrayMembers))],
   };
   const inspect = () => resolve(call.arguments?.[0], (head) => hasDynamicScript(reader, head));
-  if (!SERVER_PLUGIN_PATH.test(ctx.file.relativePath) && inspect()) return true;
+  const plugin = ctx.project.nuxt?.manifest?.resolvedPlugins?.find(
+    ({ file }) => file === ctx.file.path,
+  );
+  const serverOnly = plugin
+    ? plugin.mode === "server"
+    : SERVER_PLUGIN_PATH.test(ctx.file.relativePath);
+  if (!serverOnly && inspect()) return true;
   late = true;
   return inspect();
 }
