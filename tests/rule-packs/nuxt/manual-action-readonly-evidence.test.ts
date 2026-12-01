@@ -55,7 +55,7 @@ test("accepts a write-like POST covered by readonlyPaths", async () => {
 
 test.each([
   [
-    "a read without read-only evidence",
+    "a GET read from a write-like path",
     `const { refresh } = useAsyncData('settings', () => $fetch('/api/settings'), { immediate: false })`,
     ["read"],
   ],
@@ -184,4 +184,31 @@ test("resolves a no-substitution template computed non-method key", async () => 
       `const { execute } = useLazyFetch('/api/search', { method: 'GET', [\`body\`]: body, immediate: false })`,
     ),
   ).toEqual([]);
+});
+
+test("accepts a deferred GET read refreshed on demand (HugoRCD/f1-league app/pages/leagues/[slug]/races/[raceId].vue:282)", async () => {
+  expect(
+    await diagnose(`const { data: predictionStatus, refresh: refreshPredictionStatus } = useFetch(
+  () => \`/api/leagues/\${leagueId.value}/predictions/\${raceId}/status\`,
+  { immediate: false },
+)`),
+  ).toEqual([]);
+});
+
+test("accepts a useAsyncData handler whose only request is a GET read", async () => {
+  expect(
+    await diagnose(
+      `const { refresh } = useAsyncData('members', () => $fetch(\`/api/leagues/\${id}/members\`), { immediate: false })`,
+    ),
+  ).toEqual([]);
+});
+
+test.each([
+  [
+    "a GET to a write-like path",
+    `const { execute } = useFetch('/api/jobs/trigger', { immediate: false })`,
+  ],
+  ["a GET with no static path", `const { execute } = useFetch(url, { immediate: false })`],
+])("still reports %s", async (_, script) => {
+  expect(await diagnose(script)).toEqual(["read"]);
 });

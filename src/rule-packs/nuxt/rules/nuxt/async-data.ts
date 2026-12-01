@@ -210,7 +210,12 @@ export function hasReadonlyEvidence(
   if (call.readonlyMarked) return true;
   return (
     requests.length > 0 &&
-    requests.every(({ path, method }) => method && isReadonlyRequestPath(path, options))
+    requests.every(
+      ({ path, method }) =>
+        method &&
+        (isReadonlyRequestPath(path, options) ||
+          (method === "GET" && path !== null && !isWriteLikePath(path, options))),
+    )
   );
 }
 
