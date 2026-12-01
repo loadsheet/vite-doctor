@@ -28,7 +28,9 @@ export const requireUAppRoot = createRule({
   },
   create(ctx) {
     const usesAppService = /\b(useToast|useOverlay)\s*\(/.test(ctx.file.text);
-    if (!usesAppService || projectHasUAppRoot(ctx) || hasUAppProvider(ctx.file.templateAst)) return;
+    if (!usesAppService || isModuleRuntimeFile(ctx)) return;
+    const tags = appProviderTags(ctx);
+    if (projectHasUAppRoot(ctx, tags) || hasUAppProvider(ctx.file.templateAst, tags)) return;
     let reported = false;
     return {
       CallExpression(node: AnyNode) {
@@ -73,6 +75,43 @@ const NUXT_CONFIG_FILES = ["ts", "mts", "cts", "js", "mjs", "cjs"].map(
 );
 const EXTENDS_ALIASES = ["~~", "@@", "~", "@"];
 
+type ProviderTag = (tag: string) => boolean;
+
+/**
+ * Whether a tag renders Nuxt UI's App component under the project's `ui.prefix`. When nuxt.config
+ * sets a prefix Doctor cannot read, any `<XApp>` or `<x-app>` may be it.
+ */
+function appProviderTags(ctx: RuleContext): ProviderTag {
+  const prefix = uiPrefix(ctx.fs, ctx.project.root);
+  if (prefix === null) return (tag) => /^(?:[A-Z]\w*App|[a-z][\w-]*-app)$/.test(tag);
+  const kebab = prefix.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
+  return (tag) => tag === `${prefix}App` || tag === `${kebab}-app`;
+}
+
+function uiPrefix(fs: RuleFileSystem, root: string): string | null {
+  for (const name of NUXT_CONFIG_FILES) {
+    const file = join(root, name);
+    const text = fs.readText(file);
+    if (text === undefined) continue;
+    const config = configObject(file, text);
+    if (!config) return null;
+    const ui = configOption(config, "ui");
+    if (ui === undefined) return "U";
+    if (ui?.type !== "ObjectExpression") return null;
+    const prefix = configOption(ui, "prefix");
+    return prefix === undefined ? "U" : stringValue(prefix);
+  }
+  return "U";
+}
+
+// A Nuxt module's runtime code runs inside the apps that install it, which own the app shell.
+function isModuleRuntimeFile(ctx: RuleContext): boolean {
+  const file = resolve(ctx.project.root, ctx.file.path);
+  return (ctx.project.nuxtModuleDefinitions ?? []).some(
+    ({ runtimeDir }) => runtimeDir !== undefined && file.startsWith(`${resolve(runtimeDir)}/`),
+  );
+}
+
 /** One Nuxt layer and its source directories, or a layer Doctor cannot read. */
 type ShellLayer = { root: string; dirs: string[] } | "unresolved";
 
@@ -86,19 +125,19 @@ interface LayerConfig {
  * True when the app shell Nuxt resolves across the project's layers renders UApp, or when a layer
  * or shell file that could supply it cannot be read, because a provider there would be invisible.
  */
-function projectHasUAppRoot(ctx: RuleContext): boolean {
+function projectHasUAppRoot(ctx: RuleContext, tags: ProviderTag): boolean {
   const layers = shellLayers(ctx);
   const app = findShellFile(ctx, layers, "app.vue");
   if (app === "unresolved") return true;
   if (app) {
     const source = ctx.fs.readText(app);
-    if (source === undefined || hasUAppTemplate(source)) return true;
+    if (source === undefined || hasUAppTemplate(source, tags)) return true;
     if (/<NuxtLayout\b/i.test(source)) {
       const layout = findShellFile(ctx, layers, "layouts/default.vue");
       if (layout === "unresolved") return true;
       if (layout) {
         const layoutSource = ctx.fs.readText(layout);
-        if (layoutSource === undefined || hasUAppTemplate(layoutSource)) return true;
+        if (layoutSource === undefined || hasUAppTemplate(layoutSource, tags)) return true;
       }
     }
     return false;
@@ -107,7 +146,7 @@ function projectHasUAppRoot(ctx: RuleContext): boolean {
   if (layout === "unresolved") return true;
   if (!layout) return false;
   const source = ctx.fs.readText(layout);
-  return source === undefined || hasUAppTemplate(source);
+  return source === undefined || hasUAppTemplate(source, tags);
 }
 
 function findShellFile(
@@ -311,21 +350,19 @@ function resolveLayer(
   }
 }
 
-function hasUAppTemplate(source: string | undefined): boolean {
+function hasUAppTemplate(source: string | undefined, tags: ProviderTag): boolean {
   if (source === undefined) return false;
   return hasUAppProvider(
     loadVueCompilerSfc().parse(source).descriptor.template?.ast as TemplateRootNode | undefined,
+    tags,
   );
 }
 
-function hasUAppProvider(root: TemplateRootNode | null | undefined): boolean {
+function hasUAppProvider(root: TemplateRootNode | null | undefined, tags: ProviderTag): boolean {
   let found = false;
   if (root)
     walkTemplate(root, (node) => {
-      found ||=
-        node.type === TemplateNodeType.ELEMENT &&
-        node.tagType === 1 &&
-        (node.tag === "UApp" || node.tag === "u-app");
+      found ||= node.type === TemplateNodeType.ELEMENT && node.tagType === 1 && tags(node.tag);
     });
   return found;
 }
