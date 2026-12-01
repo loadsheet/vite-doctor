@@ -14,7 +14,7 @@ function describeOutput(tool: McpToolDefinition, output: McpIndentedJson) {
   if (output.source === "plain-value")
     return {
       why: `MCP tool ${label} returns a plain object or array${where}, which @nuxtjs/mcp-toolkit sends as \`JSON.stringify(result, null, 2)\`. The indentation reaches the model as tokens that carry no data.`,
-      fix: "Wrap the returned value or helper call in `JSON.stringify(data)` (await it first if asynchronous), or use `jsonResult(data, false)` at the MCP tool boundary. Keep shared helpers' return values unchanged.",
+      fix: "Compact only the plain-data branch at the MCP tool boundary with `JSON.stringify(data)` or `jsonResult(data, false)`. If a helper returns mixed results, await it if needed and pass through strings and MCP result envelopes unchanged. Keep shared helpers' return values unchanged.",
       evidence:
         "The tool returns an object or array with no array-valued `content`, `structuredContent` key, or `isError` key. The toolkit serializes it with an indent of 2.",
     };
@@ -43,7 +43,7 @@ export const noIndentedJsonOutput = createRule({
       "Report MCP tools that return indented JSON as their text: `JSON.stringify(value, replacer, indent)` with an indent, or, with @nuxtjs/mcp-toolkit, a plain object or array or `jsonResult(data)`, which the toolkit indents.",
     why: "The model reads a tool's text result as tokens in its context window. Indentation adds a newline and spaces before every key and item, which carries no data: in the Quiver Portal MCP it was about a third of each answer's characters. Claude Code replaces a result over 50,000 characters with the path of a file that holds it, so padding pushes a large answer past that limit sooner.",
     recommendedReplacement:
-      "Remove only the third argument of `JSON.stringify(value, replacer, indent)`; keep the replacer. With @nuxtjs/mcp-toolkit, return `jsonResult(data, false)` or a compact `JSON.stringify(data)` string.",
+      "Remove only the third argument of `JSON.stringify(value, replacer, indent)`; keep the replacer. With @nuxtjs/mcp-toolkit, pass `false` to `jsonResult()` or serialize only plain data with `JSON.stringify(data)`, leaving strings and MCP result envelopes unchanged.",
     examples: [
       {
         title: "Return compact JSON",

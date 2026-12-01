@@ -586,6 +586,31 @@ describe("MCP tool output", () => {
     );
   });
 
+  test.each([
+    ["errors", "errorResult('Not found')"],
+    ["structured envelopes", "{ content: [], structuredContent: { id: 1 } }"],
+    ["strings", "'# Docs'"],
+  ])(
+    "limits compact JSON advice to the plain branch of a helper that also returns %s",
+    async (_name, otherResult) => {
+      const found = await messages(
+        {
+          "server/utils/docs.ts": `export const docsPayload = async (found: boolean) => found ? { docs: ['Guide'] } : ${otherResult}\n`,
+          "server/mcp/tools/docs.ts":
+            "import { docsPayload } from '../../utils/docs'\n" +
+            "export default defineMcpTool({ annotations: { title: 'Docs', readOnlyHint: true }, handler: async (found) => docsPayload(found) })\n",
+        },
+        nuxtToolkit,
+      );
+      expect(found.map((diagnostic) => diagnostic.code)).toEqual(["MCP0004"]);
+      expect(found[0]?.suggestion).toContain("only the plain-data branch");
+      expect(found[0]?.suggestion).toContain(
+        "pass through strings and MCP result envelopes unchanged",
+      );
+      expect(found[0]?.suggestion).not.toContain("Wrap the returned value or helper call");
+    },
+  );
+
   test("accepts compact jsonResult(), strings, and CallToolResults from @nuxtjs/mcp-toolkit", async () => {
     const info = "annotations: { title: 'Docs', readOnlyHint: true }";
     const options = (handler: string) => `{ ${info}, handler: ${handler} }`;
