@@ -139,19 +139,22 @@ function getStaticStringValue(node: AnyNode): string | null {
 }
 
 export function getStaticRequestPath(node: AnyNode): string | null {
-  return resolveRequestPath(node, getStaticString);
+  return resolveRequestPath(node);
 }
 
-function resolveRequestPath(
-  node: AnyNode,
-  readString: (node: AnyNode) => string | null,
-): string | null {
+function resolveRequestPath(node: AnyNode, requireValueEvidence = false): string | null {
   const unwrapped = unwrapExpression(node);
   if (!unwrapped) return null;
-  if (isFunctionNode(unwrapped)) return getReturnedStaticRequestPath(unwrapped, readString);
-  if (unwrapped.type === "TemplateLiteral" && (unwrapped.expressions?.length ?? 0) > 0)
-    return templateLiteralPattern(unwrapped);
-  return readString(unwrapped);
+  if (isFunctionNode(unwrapped))
+    return getReturnedStaticRequestPath(unwrapped, requireValueEvidence);
+  if (unwrapped.type === "TemplateLiteral" && (unwrapped.expressions?.length ?? 0) > 0) {
+    const pattern = templateLiteralPattern(unwrapped);
+    if (requireValueEvidence && !/[^*/]/.test(pattern?.split(/[?#]/, 1)[0] ?? "")) return null;
+    return pattern;
+  }
+  return requireValueEvidence
+    ? getStaticStringValue(unwrapped) || null
+    : getStaticString(unwrapped);
 }
 
 export function getObjectPropertyValue(objectNode: AnyNode, key: string): AnyNode {
@@ -243,7 +246,7 @@ function handlerFetchRequests(ctx: RuleContext, handler: AnyNode) {
 
 // The method is the last static `method` after any spread or computed key; otherwise unknown (null).
 function readonlyRequest(call: AnyNode) {
-  const path = resolveRequestPath(call.arguments?.[0], getStaticStringValue);
+  const path = resolveRequestPath(call.arguments?.[0], true);
   const optionsArgument = call.arguments?.[1];
   if (!optionsArgument) return { path, method: "GET" };
   const options = objectExpression(optionsArgument);
@@ -446,16 +449,27 @@ export function isFunctionNode(node: AnyNode): boolean {
   );
 }
 
-function getReturnedStaticRequestPath(
-  node: AnyNode,
-  readString: (node: AnyNode) => string | null,
-): string | null {
+function getReturnedStaticRequestPath(node: AnyNode, requireValueEvidence: boolean): string | null {
   const body = unwrapExpression(node.body);
   if (!body) return null;
-  if (body.type !== "BlockStatement") return resolveRequestPath(body, readString);
+  if (body.type !== "BlockStatement") return resolveRequestPath(body, requireValueEvidence);
   const returns = (body.body ?? []).filter((item: AnyNode) => item.type === "ReturnStatement");
   if (returns.length !== 1) return null;
-  return resolveRequestPath(returns[0]?.argument, readString);
+  const directReturn = returns[0];
+  if (requireValueEvidence) {
+    let hasOtherReturn = false;
+    walkScriptLocal(body, (item) => {
+      if (
+        item.type === "ReturnStatement" &&
+        item !== directReturn &&
+        findAncestor(item, isFunctionNode) === node
+      ) {
+        hasOtherReturn = true;
+      }
+    });
+    if (hasOtherReturn) return null;
+  }
+  return resolveRequestPath(directReturn?.argument, requireValueEvidence);
 }
 
 function templateLiteralPattern(node: AnyNode): string | null {

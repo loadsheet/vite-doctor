@@ -203,12 +203,32 @@ test("accepts a useAsyncData handler whose only request is a GET read", async ()
   ).toEqual([]);
 });
 
+test("accepts a URL getter with one return and a nested function", async () => {
+  expect(
+    await diagnose(`const { execute } = useFetch(() => {
+  const ids = members.value.map((member) => { return member.id })
+  return \`/api/orders?members=\${ids.join(',')}\`
+}, { immediate: false })`),
+  ).toEqual([]);
+});
+
 test.each([
   [
     "a GET to a write-like path",
     `const { execute } = useFetch('/api/jobs/trigger', { immediate: false })`,
   ],
   ["a GET with no static path", `const { execute } = useFetch(url, { immediate: false })`],
+  [
+    "a GET with a fully dynamic path inside a template",
+    `const { execute } = useFetch(\`/\${routePath}\`, { immediate: false })`,
+  ],
+  [
+    "a URL getter that can return a write-like path before its final return",
+    `const { execute } = useFetch(() => {
+  if (runJob.value) return '/api/jobs/trigger'
+  return '/api/orders'
+}, { immediate: false })`,
+  ],
   [
     "a method supplied by a member named GET",
     `const methods = { GET: 'POST' }
