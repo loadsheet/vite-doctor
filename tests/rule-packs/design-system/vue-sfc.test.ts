@@ -966,3 +966,38 @@ test("DS0004 does not call a theme-variable inline style off-theme", async () =>
   ]);
   expect(result.diagnostics[0]!.suggestion).toContain("reads the same variable");
 });
+
+test("directus/docs app/components/DocsSearchPalette.vue:759 binds the scroll mask Nuxt UI computes", async () => {
+  const source = [
+    '<script setup lang="ts">',
+    "import { useScrollShadow as useShadow } from '@nuxt/ui/composables'",
+    "const filterChipsEl = useTemplateRef<HTMLElement>('filterChipsEl')",
+    "const { style: filterChipsShadowStyle } = useScrollShadow(filterChipsEl, {",
+    "  orientation: 'horizontal',",
+    "  size: 24,",
+    "})",
+    "const shadow = useScrollShadow(filterChipsEl)",
+    "const imported = useShadow(filterChipsEl)",
+    "const { isOverflowing } = useScrollShadow(filterChipsEl)",
+    "const { style: own } = useOwnShadow(filterChipsEl)",
+    "</script>",
+    "<template>",
+    '  <div ref="filterChipsEl" :style="filterChipsShadowStyle" />',
+    '  <div :style="shadow.style" />',
+    '  <div :style="imported.style" />',
+    '  <div :style="isOverflowing" />',
+    '  <div :style="own" />',
+    "</template>",
+  ].join("\n");
+  const run = (dependencies: Record<string, string>) =>
+    runProjectFixture({
+      framework: "vue",
+      dependencies,
+      rules: [noInlineStyles],
+      files: { "src/assets/main.css": nuxtUiCss, "src/components/DocsSearchPalette.vue": source },
+    });
+  const lines = (result: Awaited<ReturnType<typeof run>>) =>
+    result.diagnostics.map((diagnostic) => diagnostic.range!.line);
+  expect(lines(await run({ ...tailwind, "@nuxt/ui": "^4.12.0" }))).toEqual([17, 18]);
+  expect(lines(await run(tailwind))).toEqual([14, 15, 16, 17, 18]);
+});

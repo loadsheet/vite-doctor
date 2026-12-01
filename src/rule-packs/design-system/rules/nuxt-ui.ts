@@ -48,6 +48,24 @@ export function nuxtUiColors(ctx: RuleContext): ReadonlySet<string> | undefined 
   return colors ?? undefined;
 }
 
+/** A call whose result a dynamic style reads; `source` is unset for an auto-import. */
+export type StyleCall = { callee: string; source?: string; property?: string };
+
+// Nuxt UI composables, by the returned property that holds a style object Nuxt UI computes.
+// `useScrollShadow` returns a `maskImage` fade from the scroll position (4.13.1).
+const styleComposables: Record<string, string> = { useScrollShadow: "style" };
+const nuxtUiSource = /^(?:#imports|@nuxt\/ui(?:-pro)?(?:\/.*)?)$/;
+
+/** Whether a dynamic style is the style object a Nuxt UI composable returns. */
+export function isNuxtUiStyle(ctx: RuleContext, call: StyleCall): boolean {
+  return (
+    Object.hasOwn(styleComposables, call.callee) &&
+    styleComposables[call.callee] === call.property &&
+    (call.source === undefined || nuxtUiSource.test(call.source)) &&
+    ownerUses(ctx, nuxtUiPackages)
+  );
+}
+
 function themeColors(ctx: RuleContext, root: string): string[] {
   for (const base of ["nuxt.config", "vite.config"])
     for (const extension of ["ts", "mts", "js", "mjs"]) {
