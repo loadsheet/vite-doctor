@@ -548,7 +548,7 @@ function createRuleRun(
       componentUsage() {
         if (phase === "file" && (!rule.meta.requires?.crossFile || rule.meta.cacheScope !== "none"))
           throw new Error(
-            `Rule ${rule.meta.id} must use workspace execution or declare uncached cross-file execution to read the component usage graph.`,
+            `Rule ${rule.meta.id} read the component usage graph from a file Rule. Set meta.requires.crossFile and meta.cacheScope to "none", or set meta.execution to "workspace".`,
           );
         readsInventory = true;
         return componentUsageGraph(session);

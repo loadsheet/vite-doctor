@@ -166,7 +166,7 @@ test("component usage graph requires uncached cross-file access from file Rules"
   });
   await expect(
     runRuleFixture({ rule, files: { "src/App.vue": "<template><div /></template>" } }),
-  ).rejects.toThrow(/must use workspace execution or declare uncached cross-file execution/);
+  ).rejects.toThrow(/meta\.requires\.crossFile.*meta\.cacheScope.*meta\.execution/);
 });
 
 test("Rules that read the component usage graph are not replayed from the cache", async () => {

@@ -30,7 +30,9 @@ import {
   applyRuntimeTarget,
   autoRegisteredNuxtLayers,
   isNuxtManifestCurrent,
+  readNuxtConfigBuiltinImports,
   readNuxtConfigGranularCachedData,
+  readNuxtConfigImportResolver,
   readNuxtConfigHydrationSsr,
   readNuxtConfigSsr,
   resolveNuxtCompatibility,
@@ -409,7 +411,9 @@ async function detectNuxt(
   const manifestSsr = manifestCurrent ? manifest?.ssr : undefined;
   const configSsr =
     manifestSsr === undefined ? readNuxtConfigHydrationSsr(root, configs) : undefined;
-  const autoImportEntries = (manifest?.autoImports ?? coreAutoImports()) as AutoImportEntry[];
+  const builtinImports = manifestPath ? null : readNuxtConfigBuiltinImports(root, configs);
+  const autoImportEntries = (manifest?.autoImports ??
+    coreAutoImports(Boolean(builtinImports))) as AutoImportEntry[];
   const detectedAppRoots = await detectNuxtAppRoots(root);
   const appRoots = [
     ...(manifest?.layers ?? []).map((layer) => resolve(root, layer.root)),
@@ -429,7 +433,12 @@ async function detectNuxt(
     version: cleanVersion(manifest?.nuxtVersion ?? version),
     appDir: resolve(root, manifest?.appDir ?? (existsSync(join(root, "app")) ? "app" : ".")),
     appRoots: [...new Set(appRoots)].sort(),
-    autoImportEnabled: manifest ? manifest.autoImportEnabled === true : true,
+    autoImportEnabled: manifest
+      ? manifest.autoImportEnabled === true
+      : builtinImports?.autoImport !== false,
+    autoImportHasResolver:
+      (manifestCurrent && manifest?.autoImportHasResolver === true) ||
+      readNuxtConfigImportResolver(root, configs),
     autoImportsAuthoritative: manifest?.autoImportEnabled !== undefined && manifestCurrent,
     autoImports: new Map(autoImportEntries.map((entry) => [entry.as ?? entry.name, entry])),
     autoImportEntries,
@@ -450,7 +459,7 @@ async function detectNuxt(
       : undefined,
     components: nuxtComponents(
       registrations?.filter(({ name, file }) => {
-        const path = relative(root, file);
+        const path = relative(root, resolve(root, file));
         return (
           name === "ClientOnly" ||
           (!isAbsolute(path) &&
@@ -812,8 +821,8 @@ async function globFiles(root: string, patterns: string[]): Promise<string[]> {
   return [...files].sort();
 }
 
-function coreAutoImports(): AutoImportEntry[] {
-  return [
+function coreAutoImports(includeWrappers: boolean): AutoImportEntry[] {
+  const composables = [
     "useFetch",
     "useLazyFetch",
     "useAsyncData",
@@ -833,6 +842,14 @@ function coreAutoImports(): AutoImportEntry[] {
     "definePageMeta",
     "useState",
   ].map((name) => ({ name, from: "#imports", kind: "nuxt" as const }));
+  return includeWrappers
+    ? [
+        ...composables,
+        { name: "defineComponent", from: "vue", kind: "vue" },
+        { name: "defineNuxtComponent", from: "#app/composables/component", kind: "nuxt" },
+        { name: "defineNuxtPlugin", from: "#app/nuxt", kind: "nuxt" },
+      ]
+    : composables;
 }
 
 function readFileSyncIfExists(file: string): string | null {
