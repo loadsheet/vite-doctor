@@ -651,6 +651,7 @@ export async function writeManifest(
           .filter((path): path is string => typeof path === "string")
           .map((path) => resolve(rootDir, path))
       : undefined,
+    clientOnlyRoutePages: clientOnlyRoutePages(nuxt, evidence, srcDir),
     resolvedApp: evidence?.resolvedApp,
     prerenderRoutes: [
       ...new Set([
@@ -707,6 +708,34 @@ export async function writeManifest(
     manifest.generatedAt = lastManifestWrite.generatedAt;
   }
   return manifest;
+}
+
+function clientOnlyRoutePages(
+  nuxt: Nuxt,
+  evidence: NuxtDoctorEvidence | undefined,
+  srcDir: string,
+): string[] | undefined {
+  const pages = nuxt.options._spaOnlyPageSources;
+  const routerFiles = evidence?.routerOptions?.files;
+  if (
+    !Array.isArray(pages) ||
+    !evidence?.routes ||
+    !routerFiles ||
+    Object.hasOwn(nuxt.options.router?.options ?? {}, "routes")
+  )
+    return;
+  const builtInDir = resolve(nuxt.options.appDir, "../pages/runtime");
+  if (
+    routerFiles.some(
+      (file: any) =>
+        file?.optional !== true ||
+        typeof file.path !== "string" ||
+        dirname(file.path) !== builtInDir ||
+        !/^router\.options\.[cm]?[jt]s$/.test(posix.basename(file.path)),
+    )
+  )
+    return;
+  return pages.map((page) => resolve(srcDir, page));
 }
 
 const lastManifestWrite: { path: string; signature: string; generatedAt?: string } = {

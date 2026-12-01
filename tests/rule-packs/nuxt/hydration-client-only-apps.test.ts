@@ -1,5 +1,12 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { buildNuxt, loadNuxt } from "nuxt/kit";
+import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
+import { defineDoctorExtension, defineRulePack, runDoctor } from "../../../src/core/index.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
+import nuxtDoctorModule from "../../../src/rule-packs/nuxt/module.ts";
 import {
   noBrowserGlobalInUniversalCode,
   noBrowserSideEffectsInSetup,
@@ -99,7 +106,7 @@ test.each(
   ).toEqual([1]);
 });
 
-test("hydration rules skip a page whose every route turns SSR off", async () => {
+test("hydration rules do not infer server exclusion from route rules alone", async () => {
   const page = `<script setup lang="ts">
 const width = window.innerWidth
 </script>
@@ -121,6 +128,7 @@ const width = window.innerWidth
     rules: [noBrowserGlobalInUniversalCode],
   });
   expect(result.diagnostics.map((diagnostic) => diagnostic.file?.split("/").pop())).toEqual([
+    "admin.vue",
     "index.vue",
   ]);
 });
@@ -133,6 +141,90 @@ async function browserGlobals(files: Record<string, string>) {
   });
   return result.diagnostics.map((diagnostic) => diagnostic.range?.line);
 }
+
+test.each([false, true])(
+  "uses prepared SSR coverage unless custom router options exist (%s)",
+  async (customRouter) => {
+    const root = mkdtempSync(join(tmpdir(), "doctor-hydration-"));
+    const cwd = process.cwd();
+    const config =
+      "export default { routeRules: { '/admin': { ssr: false }, '/aliased': { ssr: false }, '/parent': { ssr: false } } }";
+    const page =
+      "<script setup>const width = window.innerWidth</script><template>{{ width }}</template>";
+    const files = {
+      "nuxt.config.ts": config,
+      "app/pages/admin.vue": page,
+      "app/pages/aliased.vue": page.replace(
+        "const width",
+        "definePageMeta({ alias: '/public' }); const width",
+      ),
+      "app/pages/index.vue": page,
+      "app/pages/parent.vue": page.replace("{{ width }}", "<div>{{ width }}<NuxtPage /></div>"),
+      "app/pages/parent/settings.vue": "<template><div /></template>",
+      ...(customRouter
+        ? { "app/router.options.ts": "export default { routes: routes => routes }" }
+        : {}),
+    };
+    let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
+    try {
+      symlinkSync(
+        fileURLToPath(new URL("../../../node_modules", import.meta.url)),
+        join(root, "node_modules"),
+        "junction",
+      );
+      writeFileSync(
+        join(root, "package.json"),
+        JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
+      );
+      for (const [file, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, file)), { recursive: true });
+        writeFileSync(join(root, file), text);
+      }
+      process.chdir(root);
+      nuxt = await loadNuxt({
+        cwd: root,
+        overrides: { _prepare: true, modules: [nuxtDoctorModule], telemetry: false },
+      });
+      await buildNuxt(nuxt);
+      await nuxt.close();
+      nuxt = undefined;
+      const manifest = JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"));
+      expect(manifest.routerOptionsFiles).toContainEqual(
+        expect.stringMatching(/nuxt\/dist\/pages\/runtime\/router\.options\./),
+      );
+      expect(manifest.clientOnlyRoutePages).toEqual(
+        customRouter ? undefined : [join(root, "app/pages/admin.vue")],
+      );
+      const result = await runDoctor({
+        root,
+        framework: "nuxt",
+        cache: false,
+        extensions: [
+          defineDoctorExtension({
+            name: "fixture",
+            rulePacks: [
+              defineRulePack({
+                name: "fixture",
+                version: "0.0.0",
+                rules: [noBrowserGlobalInUniversalCode],
+                presets: { recommended: [noBrowserGlobalInUniversalCode.meta.id] },
+              }),
+            ],
+          }),
+        ],
+      });
+      expect(
+        result.diagnostics
+          .filter(({ code }) => code === "NUXT0029")
+          .map(({ file }) => file?.split("/").pop()),
+      ).toEqual([...(customRouter ? ["admin.vue"] : []), "aliased.vue", "index.vue", "parent.vue"]);
+    } finally {
+      await nuxt?.close();
+      process.chdir(cwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test("an import.meta.browser ternary guards the browser global", async () => {
   expect(
@@ -202,10 +294,26 @@ watchEffect(() => {
   ).toEqual([20]);
 });
 
-test("callbacks passed to defineShortcuts run on keydown", async () => {
+test.each([
+  "",
+  "import { defineShortcuts } from '@nuxt/ui/composables'",
+  "import { defineShortcuts } from '#imports'",
+])("callbacks passed to Nuxt UI defineShortcuts run on keydown (%s)", async (importLine) => {
   expect(
     await browserGlobals({
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2100-01-01T00:00:00.000Z",
+        autoImportEnabled: true,
+        autoImports: [
+          {
+            name: "defineShortcuts",
+            from: "node_modules/@nuxt/ui/dist/runtime/composables/defineShortcuts",
+            kind: "module",
+          },
+        ],
+      }),
       "app/pages/[...slug].vue": `<script setup lang="ts">
+${importLine}
 const slug = ref('note')
 defineShortcuts({
   o: () => {
@@ -222,6 +330,28 @@ defineShortcuts({
 <template><div /></template>`,
     }),
   ).toEqual([]);
+});
+
+test("a local defineShortcuts can call callbacks during setup", async () => {
+  expect(
+    await browserGlobals({
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2100-01-01T00:00:00.000Z",
+        autoImportEnabled: true,
+        autoImports: [
+          {
+            name: "defineShortcuts",
+            from: "node_modules/@nuxt/ui/dist/runtime/composables/defineShortcuts",
+            kind: "module",
+          },
+        ],
+      }),
+      "app/pages/index.vue": `<script setup>
+function defineShortcuts(map) { return map.k() }
+const width = defineShortcuts({ k: () => window.innerWidth })
+</script>`,
+    }),
+  ).toEqual([3]);
 });
 
 test.each([

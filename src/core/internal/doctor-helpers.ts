@@ -128,7 +128,6 @@ function isClientOnlyExecutionContext(
     if (isClientOnlyCallback(functionAncestor, source)) return true;
     if (isDeferredCallback(functionAncestor) && !runsImmediately?.(functionAncestor)) return true;
     if (isComputedSetter(functionAncestor)) return true;
-    if (isClientOnlyObjectCallback(functionAncestor)) return true;
     const propertyName = getObjectPropertyKeyName(functionAncestor);
     if (propertyName && /^on[A-Z]/.test(propertyName)) return true;
     const name = getFunctionLikeName(functionAncestor);
@@ -259,13 +258,22 @@ function isVueCall(node: any, api: string): boolean {
     callee?.type === "MemberExpression" && !callee.computed && getNodeName(callee.property) === api;
   const identifier = namespace ? callee.object : callee;
   if (identifier?.type !== "Identifier") return false;
+  if (!hasLocalBinding(identifier)) return !namespace && identifier.name === api;
+  return namedImportSource(identifier, api, namespace) === "vue";
+}
+
+export function namedImportSource(
+  identifier: any,
+  api: string,
+  namespace = false,
+): string | undefined {
+  if (identifier?.type !== "Identifier") return;
   for (const scope of getDoctorParents(identifier) as any[]) {
     if (!scopeBindings(scope).has(identifier.name)) continue;
-    if (scope.type !== "Program") return false;
-    return scope.body.some(
+    if (scope.type !== "Program") return;
+    return scope.body.find(
       (statement: any) =>
         statement.type === "ImportDeclaration" &&
-        statement.source?.value === "vue" &&
         statement.importKind !== "type" &&
         statement.specifiers.some(
           (specifier: any) =>
@@ -275,9 +283,8 @@ function isVueCall(node: any, api: string): boolean {
               ? specifier.type === "ImportNamespaceSpecifier"
               : specifier.type === "ImportSpecifier" && getNodeName(specifier.imported) === api),
         ),
-    );
+    )?.source?.value;
   }
-  return !namespace && identifier.name === api;
 }
 
 function functionResultIsEmptyOnServer(fn: unknown, seen: Set<unknown>): boolean {
@@ -429,18 +436,6 @@ function isComputedSetter(functionNode: unknown): boolean {
   const objectExpression = property.__doctorParent;
   const call = objectExpression?.__doctorParent;
   return objectExpression?.type === "ObjectExpression" && getCalleeName(call) === "computed";
-}
-
-function isClientOnlyObjectCallback(functionNode: unknown): boolean {
-  const property = (functionNode as any)?.__doctorParent;
-  if (property?.type !== "Property" || property.value !== functionNode) return false;
-  const key = property.key?.name ?? property.key?.value;
-  // Nuxt UI takes `{ meta_k: () => {} }` or `{ meta_k: { handler } }` and calls both on keydown.
-  const shortcuts = key === "handler" ? property.__doctorParent?.__doctorParent : property;
-  const call = shortcuts?.__doctorParent?.__doctorParent;
-  return (
-    getCalleeName(call) === "defineShortcuts" && call.arguments?.[0] === shortcuts.__doctorParent
-  );
 }
 
 function isDeferredCallback(functionNode: unknown): boolean {

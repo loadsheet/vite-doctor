@@ -47,6 +47,7 @@ export interface NuxtProjectInventory {
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
   routerOptionsFiles?: string[];
+  clientOnlyRoutePages?: string[];
   resolvedApp?: NuxtDoctorManifest["resolvedApp"];
   resolvedAppCurrent: Record<NuxtAppInventoryKind, boolean>;
   prerenderRoutes: string[];
@@ -138,6 +139,7 @@ export function createNuxtProjectInventory(
       route.file ? { ...route, file: resolve(root, route.file) } : route,
     ),
     routerOptionsFiles: manifest?.routerOptionsFiles?.map((file) => resolve(root, file)),
+    clientOnlyRoutePages: manifest?.clientOnlyRoutePages?.map((file) => resolve(root, file)),
     prerenderRoutes: manifest?.prerenderRoutes ?? [],
     buildManifest: manifest?.buildManifest,
     evidence: {
