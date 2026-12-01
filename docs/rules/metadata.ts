@@ -2013,11 +2013,10 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/structure/no-composable-in-utils": {
-    description:
-      "Finds functions in Nuxt utils/ that need a component setup context and belong in composables/.",
-    why: "Nuxt auto-imports both composables/ and utils/, so the directory is how readers know whether a function must run during setup. A utils/ function that calls lifecycle hooks, inject(), provide(), or other composables breaks when it is called from an event handler, timer, or plugin the way plain utilities are.",
+    description: "Finds functions in Nuxt utils/ that call APIs requiring a Vue or Nuxt context.",
+    why: "Nuxt auto-imports both composables/ and utils/. The composables/ directory signals that callers may need to supply a context. Vue lifecycle hooks need a component instance. Depending on the API, Nuxt composables can run in component setup, a Nuxt plugin, or route middleware.",
     recommendedReplacement:
-      "Move the function to composables/ and name it with the use prefix. Functions that only read Nuxt app context, such as useNuxtApp(), useRuntimeConfig(), useRouter(), or useState(), can stay in utils/, like Nuxt's own navigateTo().",
+      "Move the function to composables/ and name it with the use prefix. Functions that only read Nuxt app context, such as useNuxtApp(), useRuntimeConfig(), useRouter(), or useState(), can stay in utils/, like Nuxt's own navigateTo(). To identify module-provided composables, the rule uses Nuxt's resolved auto-imports when available.",
     examples: [
       {
         title: "Move setup-bound tracking into a composable",

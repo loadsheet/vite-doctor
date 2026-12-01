@@ -47,6 +47,74 @@ test("NUXT0077 reports the documented utils example", async () => {
   expect(result.diagnostics[0]!.suggestion).toContain("useTrackPageView");
 });
 
+const webviewImport = {
+  name: "getCurrentWebviewWindow",
+  as: "useTauriWebviewWindowGetCurrentWebviewWindow",
+  from: "@tauri-apps/api/webviewWindow",
+};
+
+test.each(["source only", "with a Nuxt manifest"])(
+  "NUXT0077 ignores the plain auto-import alias in ventic/ventic app/utils/ground.ts:41 (%s)",
+  async (inventory) => {
+    const result = await runNuxt(noComposableInUtils, {
+      "app/utils/ground.ts": `export function rememberGround(colour: string) {
+  useTauriWebviewWindowGetCurrentWebviewWindow()
+    .setBackgroundColor(colour)
+    .catch(() => {})
+}`,
+      "app/modules/tauri.ts": `import { addImports, defineNuxtModule } from 'nuxt/kit'
+export default defineNuxtModule({
+  setup() { addImports(${JSON.stringify(webviewImport)}) },
+})`,
+      ...(inventory === "with a Nuxt manifest"
+        ? {
+            ".nuxt/doctor.manifest.json": JSON.stringify({
+              generatedAt: new Date().toISOString(),
+              appDir: "app",
+              autoImportEnabled: true,
+              autoImports: [
+                webviewImport,
+                { name: "useAsyncData", from: "#app/composables/asyncData" },
+              ],
+            }),
+          }
+        : {}),
+      "app/utils/tmdb.ts": `export function useGenres() { return useAsyncData('genres', fetchGenres) }`,
+    });
+    expect(result.diagnostics.map(({ code, why }) => ({ code, why }))).toEqual([
+      { code: "NUXT0077", why: expect.stringContaining("useGenres() calls useAsyncData()") },
+    ]);
+  },
+);
+
+test.each([
+  [
+    "Nagell/portfolio-nuxt app/utils/seo.ts:2",
+    "app/utils/seo.ts",
+    `export function getSeoUrls() {
+  const { $const } = useNuxtApp()
+  const urlCurrent = useRoute().path === '/' ? '' : useRoute().path
+  return \`\${$const.page.ORIGIN}\${urlCurrent}\`
+}`,
+  ],
+  [
+    "wolfstar-project/wolfstar.rocks app/utils/seo-meta.ts:15",
+    "app/utils/seo-meta.ts",
+    `export function useSeoMetadata() {
+  const { url } = useSiteConfig()
+  const route = useRoute()
+  return \`\${url}\${route.path}\`
+}`,
+  ],
+])("NUXT0077 explains Nuxt app contexts for %s", async (_label, path, source) => {
+  const result = await runNuxt(noComposableInUtils, { [path]: source });
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]).toMatchObject({
+    code: "NUXT0077",
+    why: expect.stringContaining("component setup, a Nuxt plugin, or route middleware"),
+  });
+});
+
 test.each([
   ["inject", `export const theme = () => inject(ThemeKey)`],
   [
@@ -65,7 +133,7 @@ test("NUXT0077 only asks to move a function that already has the use prefix (vit
     "app/utils/framework.ts": `export function useFramework() {\n  const state = useState('framework', () => null)\n  onMounted(() => {})\n  return state\n}`,
   });
   expect(result.diagnostics[0]!.suggestion).toBe(
-    "Move useFramework to composables/ so Nuxt auto-imports it as a composable and callers know to call it from setup.",
+    "Move useFramework to composables/ to make its context requirement clear to callers.",
   );
 });
 

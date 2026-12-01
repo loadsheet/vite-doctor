@@ -1,5 +1,5 @@
 import { relative, resolve } from "pathe";
-import type { RuleContext } from "../../../../core/index.js";
+import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
 import type { AnyNode } from "./shared.js";
 
 export interface ExportedFunction {
@@ -212,13 +212,14 @@ export function importSources(program: AnyNode): Map<string, string> {
 }
 
 /**
- * Returns the API that binds the function to component setup, considering only calls in
+ * Returns the API that binds the function to a Vue or Nuxt context, considering only calls in
  * the function's own body; nested callbacks run later and are not part of the contract.
  */
 export function setupContextSignal(
   fn: AnyNode,
   imports: Map<string, string>,
   program: AnyNode,
+  autoImports: ReadonlyMap<string, AutoImportEntry> | undefined,
 ): string | null {
   const lexical = lexicalBindings(program);
   const frameworkCall = (call: AnyNode) => {
@@ -315,9 +316,21 @@ export function setupContextSignal(
         return;
       }
       if (!/^use[A-Z0-9]/.test(name)) return;
-      if (APP_CONTEXT_ACCESSORS.has(name) || /^use\w*Store$/.test(name)) return;
-      const source = imports.get(name);
-      if (source && NON_COMPOSABLE_SOURCES.test(source)) return;
+      const importedSource = imports.get(name);
+      const autoImport = importedSource === undefined ? autoImports?.get(name) : undefined;
+      const exportName = autoImport?.name ?? name;
+      if (APP_CONTEXT_ACCESSORS.has(exportName) || /^use\w*Store$/.test(exportName)) return;
+      const source = importedSource ?? autoImport?.from;
+      if (!source) return;
+      const packageSource = source.replace(/^(?:.*\/)?node_modules\//, "");
+      if (NON_COMPOSABLE_SOURCES.test(packageSource)) return;
+      if (
+        autoImport &&
+        (autoImport.type ||
+          !/^use[A-Z0-9]/.test(exportName) ||
+          !(FRAMEWORK_SOURCES.test(packageSource) || /(?:^|\/)composables\//.test(source)))
+      )
+        return;
       signal = name;
     },
     fn,
