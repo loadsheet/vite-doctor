@@ -2,6 +2,7 @@ import { getCallSites } from "node:util";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Expression } from "oxc-parser";
 import { nuxtAppInputSignature } from "../../core/internal/nuxt-app-inputs.js";
 import { walkAstFacts } from "../../core/internal/facts.js";
 import { unwrapExpression } from "../../core/internal/nuxt-module-inventory.js";
@@ -1280,8 +1281,7 @@ function assessVirtualPlugin(id: string, source: unknown): "no-mounts" | "unknow
         left.type !== "MemberExpression" ||
         left.object.type !== "Identifier" ||
         left.object.name !== "globalThis" ||
-        (left.computed &&
-          (left.property.type !== "Literal" || typeof left.property.value !== "string"))
+        (left.computed && !isStaticVirtualPluginKey(left.property))
       )
         return "unknown";
       if (right.type !== "Identifier" || right.name !== "undefined") {
@@ -1292,6 +1292,26 @@ function assessVirtualPlugin(id: string, source: unknown): "no-mounts" | "unknow
   } catch {
     return "unknown";
   }
+}
+
+function isStaticVirtualPluginKey(key: Expression): boolean {
+  if (key.type === "Literal") return typeof key.value === "string";
+  if (key.type !== "CallExpression" || key.optional || key.arguments.length !== 1) return false;
+  const {
+    callee,
+    arguments: [name],
+  } = key;
+  return (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    !callee.optional &&
+    callee.object.type === "Identifier" &&
+    callee.object.name === "Symbol" &&
+    callee.property.type === "Identifier" &&
+    callee.property.name === "for" &&
+    name?.type === "Literal" &&
+    typeof name.value === "string"
+  );
 }
 
 function normalizePluginFiles(rootDir: string, plugins: unknown[]): string[] {
