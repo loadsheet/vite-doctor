@@ -121,6 +121,12 @@ const TYPE_DECLARATIONS = new Set([
   "TSDeclareFunction",
 ]);
 const MAX_MODULES = 40;
+const BROWSER_EXCLUSIVE_GLOBALS = new Set([
+  "window",
+  "document",
+  "ResizeObserver",
+  "IntersectionObserver",
+]);
 
 /**
  * The first app-only API that `file` or its local app or unclassified dependencies use. Nothing
@@ -280,6 +286,7 @@ function isGuardedGlobalRead(
   ancestors: AnyNode[],
   isUnboundValue: (node: AnyNode) => boolean | undefined,
 ) {
+  if (!BROWSER_EXCLUSIVE_GLOBALS.has(node.name)) return false;
   let child = node;
   for (let index = ancestors.length - 1; index >= 0; index--) {
     const parent = ancestors[index];

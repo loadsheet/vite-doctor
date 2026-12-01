@@ -103,6 +103,11 @@ test.each([
   ["{ if (typeof window !== 'undefined') return window.innerWidth; return 0 }", false],
   ["typeof window === 'undefined' ? window.innerWidth : 0", true],
   ["typeof document === 'undefined' ? 0 : window.innerWidth", true],
+  [
+    "typeof navigator !== 'undefined' ? navigator.geolocation.getCurrentPosition(() => {}) : null",
+    true,
+  ],
+  ["typeof localStorage !== 'undefined' && localStorage.getItem('theme')", true],
   ["{ const window = {}; return typeof window === 'undefined' ? 0 : document.title }", true],
 ])("checks browser guards in re-exported helpers: %s", async (body, reports) => {
   const file = "server/api/width.get.ts";
