@@ -78,7 +78,11 @@ export const preferNuxtLink = createRule({
           if (!knownPage && extension && mime.getType(extension)) return;
           const path = paths[0];
           const safe =
-            rootRelative && knownPage && path && !destinations.conditionalHandlers.lookup(path);
+            rootRelative &&
+            path &&
+            destinations.rewritablePages.has(path) &&
+            hrefValue.split(/[?#]/, 1)[0] === path &&
+            new URL(hrefValue, LINK_ORIGIN).href === `${LINK_ORIGIN}${hrefValue}`;
 
           ctx.report(
             diagnostics.NUXT0050({
@@ -140,9 +144,9 @@ function linkDestinations(ctx: RuleContext) {
 
 function collectDestinations(ctx: RuleContext) {
   const pages = new Set<string>();
+  const rewritablePages = new Set<string>();
   const pageByFile = new Map<string, string>();
   const handlers = createRouter<{ matched: true }>();
-  const conditionalHandlers = createRouter<{ matched: true }>();
   const publicDirs: string[] = [];
   const nuxt = ctx.project.nuxt;
   const manifest = nuxt?.manifest;
@@ -155,6 +159,19 @@ function collectDestinations(ctx: RuleContext) {
           ? manifest.pages?.map((page) => ({ path: page.fullPath ?? page.path, file: page.file }))
           : undefined))
       : undefined;
+
+  if (
+    manifest?.isCurrent &&
+    manifest.resolvedAppCurrent?.pages &&
+    manifest.rootPageRouter &&
+    resolvedHandlers
+  ) {
+    for (const route of manifest.routes ?? []) {
+      if (route.file && route.redirect === undefined && !route.dynamic?.length) {
+        rewritablePages.add(route.path);
+      }
+    }
+  }
 
   const addPage = (path: string, file?: string) => {
     if (!path.startsWith("/") || /[:*]/.test(path)) return;
@@ -195,17 +212,15 @@ function collectDestinations(ctx: RuleContext) {
         for (const file of ctx.fs.readDirRecursive(directory) ?? []) {
           if (!ROUTE_FILE.test(file) || !ctx.fs.stat(join(directory, file))?.isFile()) continue;
           const stem = file.replace(ROUTE_FILE, "");
-          const unconditional = stem.replace(ENV_SUFFIX, "");
-          const method = unconditional.match(METHOD_SUFFIX)?.[1];
+          if (ENV_SUFFIX.test(stem)) continue;
+          const method = stem.match(METHOD_SUFFIX)?.[1];
           if (method && method !== "get") continue;
-          const route = `${prefix}/${unconditional.replace(METHOD_SUFFIX, "")}`
+          const route = `${prefix}/${stem.replace(METHOD_SUFFIX, "")}`
             .replace(/\([^/]+\)\//g, "")
             .replace(/\[\.\.\.(\w*)\]/g, (_, name: string) => (name ? `**:${name}` : "**"))
             .replace(/\[([^/\]]+)\]/g, ":$1")
             .replace(/\/index$/, "");
-          (stem === unconditional ? handlers : conditionalHandlers).insert(route || "/", {
-            matched: true,
-          });
+          handlers.insert(route || "/", { matched: true });
         }
       }
     }
@@ -222,7 +237,7 @@ function collectDestinations(ctx: RuleContext) {
     handlers.insert(handler.route, { matched: true });
   }
 
-  return { pages, pageByFile, handlers, conditionalHandlers, publicDirs };
+  return { pages, rewritablePages, pageByFile, handlers, publicDirs };
 }
 
 function readLinkConfig(ctx: RuleContext, root: string) {

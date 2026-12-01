@@ -1151,7 +1151,7 @@ test("prefer NuxtLink ignores non-app-navigation anchors", async () => {
   expect(result.diagnostics).toHaveLength(0);
 });
 
-test("prefer NuxtLink provides a safe fix for static internal anchors", async () => {
+test("prefer NuxtLink reports static internal anchors without a resolved route", async () => {
   const result = await runRuleFixture({
     rule: preferNuxtLink,
     framework: "nuxt",
@@ -1161,15 +1161,7 @@ test("prefer NuxtLink provides a safe fix for static internal anchors", async ()
     },
   });
 
-  expect(result.diagnostics[0]?.fix).toEqual({
-    kind: "safe",
-    edits: [
-      {
-        range: expect.any(Object),
-        text: `<NuxtLink class="nav" to="/about">About</NuxtLink>`,
-      },
-    ],
-  });
+  expect(result.diagnostics.map(({ code, fix }) => [code, fix])).toEqual([["NUXT0050", null]]);
 });
 
 test("Nitro and H3 packs are exported and consumed by Nuxt rule packs", () => {

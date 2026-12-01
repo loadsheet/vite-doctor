@@ -390,6 +390,7 @@ export interface NuxtProjectInfo {
     middleware?: NuxtResolvedMiddleware[];
     /** Page routes Nuxt resolved, with absolute files. Absent unless `scanPageMeta` is on. */
     routes?: NuxtResolvedRoute[];
+    rootPageRouter?: boolean;
     /** Absolute router.options files Nuxt merges into the router. */
     routerOptionsFiles?: string[];
     clientOnlyRoutePages?: string[];
@@ -608,6 +609,7 @@ export interface NuxtDoctorManifest {
   };
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
+  rootPageRouter?: boolean;
   routerOptionsFiles?: string[];
   /** Pages Nuxt stubs out of the server route table because of route rules. */
   clientOnlyRoutePages?: string[];

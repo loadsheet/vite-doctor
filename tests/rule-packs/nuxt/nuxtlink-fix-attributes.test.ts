@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "vite-plus/test";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { preferNuxtLink } from "../../../src/rule-packs/nuxt/rules/nuxt/prefer-nuxt-link.ts";
@@ -19,6 +20,23 @@ test.each([
     files: {
       "app/pages/index.vue": source,
       "app/pages/about.vue": `<template><main>About</main></template>`,
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2100-01-01T00:00:00.000Z",
+        rootPageRouter: true,
+        resolvedServerHandlers: [],
+        routes: [{ path: "/about", file: "app/pages/about.vue" }],
+        resolvedApp: {
+          pagesResolved: true,
+          inputs: {
+            pages: {
+              directories: [],
+              files: [],
+              ignore: { roots: [], patterns: [] },
+              signature: createHash("sha256").update("[]").digest("hex"),
+            },
+          },
+        },
+      }),
     },
   });
   expect(result.diagnostics).toHaveLength(1);

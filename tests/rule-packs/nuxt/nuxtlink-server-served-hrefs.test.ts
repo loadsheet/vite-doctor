@@ -1,5 +1,12 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { buildNuxt, loadNuxt } from "nuxt/kit";
+import { dirname, join } from "pathe";
 import { describe, expect, test } from "vite-plus/test";
+import { defineDoctorExtension, defineRulePack, runDoctor } from "../../../src/core/index.ts";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
+import nuxtDoctorModule from "../../../src/rule-packs/nuxt/module.ts";
 import { preferNuxtLink } from "../../../src/rule-packs/nuxt/rules/nuxt/prefer-nuxt-link.ts";
 
 function run(files: Record<string, string>) {
@@ -7,6 +14,93 @@ function run(files: Record<string, string>) {
 }
 
 describe("NUXT0050 links that the server answers", () => {
+  test.each(["/", "/app/"])("checks the emitted destination with Nuxt base %s", async (baseURL) => {
+    const root = mkdtempSync(join(tmpdir(), "doctor-nuxtlink-"));
+    const cwd = process.cwd();
+    let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
+    try {
+      symlinkSync(
+        fileURLToPath(new URL("../../../node_modules", import.meta.url)),
+        join(root, "node_modules"),
+        "junction",
+      );
+      const files = {
+        "package.json": JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
+        "nuxt.config.ts": `export default defineNuxtConfig({ app: { baseURL: ${JSON.stringify(baseURL)} }, telemetry: false })`,
+        "app/pages/index.vue": `<template>
+  <a href="/about.html?tab=1#top">Direct</a>
+  <a href="/one/../about.html">Dot segment</a>
+</template>`,
+        "app/pages/about.html.vue": `<template><main>About</main></template>`,
+      };
+      for (const [file, text] of Object.entries(files)) {
+        const path = join(root, file);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, text);
+      }
+      process.chdir(root);
+      nuxt = await loadNuxt({
+        cwd: root,
+        overrides: { _prepare: true, modules: [nuxtDoctorModule] },
+      });
+      await buildNuxt(nuxt);
+      await nuxt.close();
+      nuxt = undefined;
+      const result = await runDoctor({
+        root,
+        framework: "nuxt",
+        cache: false,
+        extensions: [
+          defineDoctorExtension({
+            name: "fixture",
+            rulePacks: [
+              defineRulePack({
+                name: "fixture",
+                version: "0.0.0",
+                rules: [preferNuxtLink],
+                presets: { recommended: [preferNuxtLink.meta.id] },
+              }),
+            ],
+          }),
+        ],
+      });
+      const links = result.diagnostics.filter(({ code }) => code === "NUXT0050");
+      expect(links.map(({ fix }) => fix?.edits[0]?.text ?? null)).toEqual([
+        baseURL === "/" ? `<NuxtLink to="/about.html?tab=1#top">Direct</NuxtLink>` : null,
+        null,
+      ]);
+    } finally {
+      await nuxt?.close();
+      process.chdir(cwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    [
+      "a renamed page",
+      "/about.html",
+      { "app/pages/about.html.vue": `<script setup>definePageMeta({ path: '/team' })</script>` },
+    ],
+    ["an ignored page", "/about.html", { ".nuxtignore": "app/pages/about.html.vue\n" }],
+    ["a dot-segment href", "/one/../about.html", {}],
+    [
+      "a non-root app base",
+      "/about.html",
+      { "nuxt.config.ts": `export default defineNuxtConfig({ app: { baseURL: '/app/' } })` },
+    ],
+  ] as const)(
+    "does not rewrite %s without destination proof",
+    async (_scenario, href, overrides) => {
+      const result = await run({
+        "app/pages/index.vue": `<template><a href="${href}">About</a></template>`,
+        "app/pages/about.html.vue": `<template><main>About</main></template>`,
+        ...overrides,
+      });
+      expect(result.diagnostics.map(({ code, fix }) => [code, fix])).toEqual([["NUXT0050", null]]);
+    },
+  );
+
   test("Nagell/portfolio-nuxt app/components/layout/AdminHeader.vue:20 links to a module-served sitemap", async () => {
     const result = await run({
       "nuxt.config.ts": `export default defineNuxtConfig({ modules: ["@nuxtjs/sitemap"] })\n`,
@@ -116,12 +210,7 @@ describe("NUXT0050 links that the server answers", () => {
       "NUXT0050",
       "NUXT0050",
     ]);
-    expect(
-      result.diagnostics
-        .filter(({ fix }) => fix?.kind === "safe")
-        .map(({ file }) => file?.split("/").at(-1))
-        .sort((left, right) => (left ?? "").localeCompare(right ?? "")),
-    ).toEqual(["guide.html.vue", "save.vue"]);
+    expect(result.diagnostics.map(({ fix }) => fix)).toEqual([null, null, null]);
   });
 
   test("uses current Nitro evidence for module routes and environment-specific handlers", async () => {
@@ -139,8 +228,6 @@ describe("NUXT0050 links that the server answers", () => {
   <a href="/feed">Feed</a>
 </template>`,
     });
-    expect(result.diagnostics.map(({ fix }) => fix?.edits[0]?.text)).toEqual([
-      `<NuxtLink to="/draft">Draft</NuxtLink>`,
-    ]);
+    expect(result.diagnostics.map(({ code, fix }) => [code, fix])).toEqual([["NUXT0050", null]]);
   });
 });
