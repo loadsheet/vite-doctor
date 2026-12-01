@@ -3,7 +3,7 @@
 Based on: `pages/homepage/brief.md`, `product.md`, `features.md`, `story.md`, `research/icp.md`, `proof/proof.md`, `competitors.md`, `pages/homepage/openings/story.md`. Missing: `seo-brief.md` (homepage has no primary keyword), customer testimonials (none by choice), the Copy prompt widget (design step). Captures: `captures/README.md`.
 
 - **Title tag:** Vite Doctor: Check AI agent code for Vite, Vue and Nuxt
-- **Meta description:** Coding agents write $fetch and <a> instead of your stack's APIs. Paste one prompt to check your Vite, Vue, Nuxt, Nitro and H3 code with Vite Doctor. Free, MIT.
+- **Meta description:** Coding agents write `$fetch` and `<a>` instead of your stack's APIs. Paste one prompt to check your Vite, Vue, Nuxt, Nitro and H3 code with Vite Doctor. Free, MIT.
 - **URL:** /
 
 ## Page strategy
