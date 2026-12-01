@@ -36,7 +36,6 @@ class ComponentMounts {
   ) {
     const sources = [...nuxtAppSources(ctx)].sort((a, b) => b.root.length - a.root.length);
     const candidates = new Map<string, string[]>();
-    const registrationSuffixes = new Map<string, string[]>();
     const owners = new Map<string, string>();
     for (const file of graph.components.keys()) {
       const owner = sources.find(({ root }) => file.startsWith(`${root}/`));
@@ -44,20 +43,9 @@ class ComponentMounts {
       owners.set(file, owner.root);
       const path = relative(owner.srcDir, file);
       if (/^(?:pages\/|layouts\/|(?:app|error)\.vue$)/.test(path)) this.entries.add(file);
+      if (!path.startsWith("components/")) continue;
       const directories = path.split("/");
       const name = directories.pop()!.replace(/(?:\.(?:global|client|server|island))*\.vue$/, "");
-      const suffix = pascalCase(
-        name.toLowerCase() === "index"
-          ? (directories.filter((part) => !/^\(.*\)$/.test(part)).at(-1) ?? "")
-          : name,
-      );
-      if (suffix) {
-        const key = `${owner.root}:${suffix}`;
-        const files = registrationSuffixes.get(key) ?? [];
-        files.push(file);
-        registrationSuffixes.set(key, files);
-      }
-      if (!path.startsWith("components/")) continue;
       const parts = directories.slice(1);
       if (name.toLowerCase() !== "index") parts.push(name);
       let tag = "";
@@ -78,6 +66,15 @@ class ComponentMounts {
       ...(manifest?.pages?.map((page) => page.file) ?? []),
     ])
       if (file) this.entries.add(resolve(ctx.project.root, file));
+    const registeredServerTargets = new Map<string, string[]>();
+    for (const { name, file, mode } of manifest?.resolvedComponents ?? []) {
+      const target = resolve(ctx.project.root, file);
+      if (mode === "client" || !graph.components.has(target)) continue;
+      const key = pascalCase(name);
+      const targets = registeredServerTargets.get(key) ?? [];
+      targets.push(target);
+      registeredServerTargets.set(key, targets);
+    }
     const unknownDynamicSources = new Set<string>();
     const add = (target: string, from: string, clientOnly: boolean) => {
       const incoming = this.incoming.get(target) ?? [];
@@ -97,19 +94,14 @@ class ComponentMounts {
         }
         const name = edge.unresolvedNuxtName;
         if (!name || !owner) continue;
-        if (manifest?.resolvedComponents !== undefined) continue;
+        if (manifest?.resolvedComponents !== undefined) {
+          if (!clientOnly)
+            for (const target of registeredServerTargets.get(name) ?? [])
+              add(target, node.file, false);
+          continue;
+        }
         const files = candidates.get(`${owner}:${name}`) ?? [];
         if (files.length === 1) this.inferred.set(edge, files[0]!);
-        for (const file of files)
-          add(file, node.file, files.length === 1 && (clientOnly || file.endsWith(".client.vue")));
-        if (clientOnly) continue;
-        for (let offset = 0; offset < name.length; offset++) {
-          if (offset > 0 && !/[A-Z0-9]/.test(name[offset]!)) continue;
-          const possible = registrationSuffixes.get(`${owner}:${name.slice(offset)}`) ?? [];
-          for (const file of possible) {
-            if (!files.includes(file) && !file.endsWith(".client.vue")) add(file, node.file, false);
-          }
-        }
       }
     }
     this.hasUnknownServerMount = [...unknownDynamicSources].some(
@@ -128,7 +120,11 @@ class ComponentMounts {
   }
 
   clientOnly(file: string): boolean {
-    return !this.hasUnknownServerMount && this.knownMountsAreClientOnly(file, new Set());
+    return (
+      this.ctx.project.nuxt?.manifest?.resolvedComponents !== undefined &&
+      !this.hasUnknownServerMount &&
+      this.knownMountsAreClientOnly(file, new Set())
+    );
   }
 
   private knownMountsAreClientOnly(file: string, visiting: Set<string>): boolean {

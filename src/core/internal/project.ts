@@ -440,7 +440,7 @@ async function detectNuxt(
       : undefined,
     components: nuxtComponents(
       manifest?.resolvedComponents?.filter(({ name, file }) => {
-        const path = relative(root, file);
+        const path = relative(root, resolve(root, file));
         return (
           name === "ClientOnly" ||
           (!isAbsolute(path) &&
