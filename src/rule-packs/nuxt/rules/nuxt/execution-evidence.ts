@@ -21,6 +21,7 @@ import {
   memoizeAnalysis,
   scriptNodesOfType,
 } from "../../../../core/internal/script-index.js";
+import { isClientOnlyPath } from "./client-only-files.js";
 
 export type NuxtExecutionEvidence =
   | "setup-time"
@@ -44,9 +45,7 @@ const UNBOUNDED_REFERENCE = Object.freeze({ start: Infinity });
 const COMMAND_LIKE_RE =
   /^(on[A-Z]|handle|handler|callback|execute|run|open|close|toggle|submit|select|copy|download|navigate|scroll)/;
 
-export function isClientOnlyPath(path: string) {
-  return /\.client\.[cm]?[jt]sx?$/.test(path) || path.includes(".client.vue");
-}
+export { isClientOnlyPath };
 
 export function classifyExecutionEvidence(
   ctx: RuleContext,
@@ -2846,6 +2845,7 @@ function isReturnedCommandCallback(node: AnyNode) {
       fn,
       (parent) =>
         (parent.type === "Property" &&
+          parent.kind === "init" &&
           isCommandLikeName(String(parent.key?.name ?? parent.key?.value ?? ""))) ||
         parent.type === "ReturnStatement",
     ) !== null
