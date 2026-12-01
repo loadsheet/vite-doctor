@@ -11,6 +11,7 @@ import { AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.
 
 const ROUTE_INPUTS = new Set(["params", "query", "fullPath", "hash"]);
 const DATA_COMPOSABLES = new Set(["useFetch", "useLazyFetch", "useAsyncData", "useLazyAsyncData"]);
+const ASYNC_DATA_COMPOSABLES = new Set(["useAsyncData", "useLazyAsyncData"]);
 const VALUE_WRAPPERS = new Set(["computed", "ref", "shallowRef", "toRef", "toValue", "unref"]);
 const BLOCKED_LINK_RELS = new Set([
   "canonical",
@@ -42,25 +43,50 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
         if (!ctx.helpers.isCall(node, "useHead")) return;
         const head = node.arguments?.[0];
         let blockedRel: string | undefined;
-        someEntry(ctx, head, (value) =>
-          someEntry(ctx, propertyValue(value, "link"), (link) => {
-            const rel = staticRequestString(propertyValue(link, "rel"))?.toLowerCase();
-            const blocked = rel
-              ?.split(/[\t\n\f\r ]+/)
-              .filter((token) => BLOCKED_LINK_RELS.has(token));
-            if (!blocked?.length || !hasUntrustedValue(ctx, propertyValue(link, "href"), true))
+        let validateOnly = false;
+        let runtimeHref = false;
+        const checkLink: ValueVisitor = (link, path, depth) => {
+          if (!link || (link.type === "Literal" && link.value == null)) return false;
+          if (!path.length && link.type === "ArrayExpression")
+            return link.elements.some((entry: AnyNode) =>
+              someValue(ctx, entry, [], checkLink, depth),
+            );
+
+          validateOnly = true;
+          if (path.length || link.type !== "ObjectExpression") return false;
+          const blocked = new Set<string>();
+          someValue(
+            ctx,
+            link,
+            ["rel"],
+            (value, remaining) => {
+              if (remaining.length) return false;
+              const rel = staticRequestString(value)?.toLowerCase();
+              for (const token of rel?.split(/[\t\n\f\r ]+/) ?? []) {
+                if (BLOCKED_LINK_RELS.has(token)) blocked.add(token);
+              }
               return false;
-            blockedRel = blocked.includes("canonical") ? "canonical" : blocked[0];
-            return blockedRel === "canonical";
-          }),
-        );
-        if (!blockedRel && !hasUntrustedValue(ctx, head)) return;
+            },
+            depth,
+          );
+          if (!hasUntrustedValue(ctx, link, ["href"], { url: true, parameters: blocked.size > 0 }))
+            return false;
+          runtimeHref = true;
+          blockedRel = blocked.has("canonical")
+            ? "canonical"
+            : (blockedRel ?? blocked.values().next().value);
+          return blockedRel === "canonical";
+        };
+        someValue(ctx, head, ["link"], checkLink);
+        if (!runtimeHref && !hasUntrustedValue(ctx, head)) return;
         const suggestion =
           blockedRel === "canonical"
             ? "Validate the canonical as an HTTP(S) URL on the site's origin before passing it to useHead()."
             : blockedRel
               ? "Validate the link as an HTTP(S) URL on an allowed origin before passing it to useHead()."
-              : "Validate the value before calling useHead(), or use useHeadSafe() for fields it supports.";
+              : validateOnly
+                ? "Validate the runtime value before passing it to useHead()."
+                : "Validate the value before calling useHead(), or use useHeadSafe() for fields it supports.";
         report(
           ctx,
           node,
@@ -75,64 +101,111 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
   },
 });
 
-function someEntry(
+type ValueVisitor = (node: AnyNode, remaining: string[], depth: number) => boolean;
+
+function someValue(
   ctx: RuleContext,
   input: AnyNode,
-  matches: (node: AnyNode) => boolean,
-  seen = new Set<AnyNode>(),
+  path: string[],
+  visit: ValueVisitor,
+  depth = 0,
+  bindings: ReadonlySet<AnyNode> = new Set(),
 ): boolean {
   const node = unwrapExpression(input);
-  if (!node || seen.has(node)) return false;
-  const visit = (value: AnyNode) => someEntry(ctx, value, matches, seen);
+  if (!node || depth >= 24) return visit(node, path, depth);
+  const project = (value: AnyNode, keys = path) =>
+    someValue(ctx, value, keys, visit, depth + 1, bindings);
   const branches = returnedValues(node);
-  if (branches) return branches.some(visit);
-  if (node.type === "CallExpression" && VALUE_WRAPPERS.has(frameworkName(ctx, node) ?? ""))
-    return visit(node.arguments[0]);
-  if (node.type === "ArrayExpression") return node.elements.some(visit);
+  if (branches)
+    return branches.length ? branches.some((value) => project(value)) : project(undefined);
   if (node.type === "Identifier") {
     const binding = resolveLexicalBinding(node);
-    if (binding?.type !== "VariableDeclarator" || binding.id.type !== "Identifier") return false;
-    seen.add(node);
-    const found = visit(binding.init);
-    seen.delete(node);
-    return found;
+    const keys = binding?.type === "VariableDeclarator" && bindingPath(binding.id, node.name);
+    if (keys && binding.init && !bindings.has(binding))
+      return someValue(
+        ctx,
+        binding.init,
+        [...keys, ...path],
+        visit,
+        depth + 1,
+        new Set([...bindings, binding]),
+      );
   }
-  return matches(node);
+  if (node.type === "MemberExpression") {
+    const key = staticMemberName(node);
+    return project(node.object, key === undefined ? path : [key, ...path]);
+  }
+  if (node.type === "CallExpression") {
+    const name = frameworkName(ctx, node);
+    const refPath = path[0] === "value" ? path.slice(1) : path;
+    if (name === "toRef" && node.arguments.length >= 2) {
+      const key = staticRequestString(node.arguments[1]);
+      if (key !== undefined) return project(node.arguments[0], [key, ...refPath]);
+    } else if (name && VALUE_WRAPPERS.has(name)) {
+      return project(node.arguments[0], refPath);
+    }
+    if (name === "toRefs") {
+      const keys = path[1] === "value" ? [path[0], ...path.slice(2)] : path;
+      return project(node.arguments[0], keys);
+    }
+  }
+  if (path.length && node.type === "ArrayExpression") {
+    return project(node.elements[Number(path[0])], path.slice(1));
+  }
+  if (path.length && node.type === "ObjectExpression") {
+    const [key, ...rest] = path;
+    let nextDepth = depth + 1;
+    for (let index = node.properties.length - 1; index >= 0; index--) {
+      const entry = node.properties[index];
+      if (propertyName(entry) === key)
+        return someValue(ctx, entry.value, rest, visit, nextDepth, bindings);
+      if (entry.type === "SpreadElement") {
+        let mayBeMissing = false;
+        const found = someValue(
+          ctx,
+          entry.argument,
+          [key],
+          (value, remaining, valueDepth) => {
+            if (!value || remaining.length) mayBeMissing = true;
+            return (
+              !!value &&
+              someValue(ctx, value, [...remaining, ...rest], visit, valueDepth + 1, bindings)
+            );
+          },
+          nextDepth,
+          bindings,
+        );
+        if (found || !mayBeMissing) return found;
+        nextDepth++;
+      }
+    }
+    return visit(undefined, rest, nextDepth);
+  }
+  return visit(node, path, depth);
 }
 
-function hasUntrustedValue(ctx: RuleContext, input: AnyNode, allowParameters = false) {
-  function trace(input: AnyNode, path: string[], seen: ReadonlySet<AnyNode>): boolean {
-    const node = unwrapExpression(input);
-    if (!node || seen.size >= 12) return false;
-    const branches = returnedValues(node);
-    if (branches) return branches.some((value) => trace(value, path, seen));
+function hasUntrustedValue(
+  ctx: RuleContext,
+  input: AnyNode,
+  path: string[] = [],
+  options: { url?: boolean; parameters?: boolean } = {},
+) {
+  const visit: ValueVisitor = (node, path, depth) => {
+    if (!node || depth >= 24) return false;
+    const trace = (value: AnyNode) => someValue(ctx, value, [], visit, depth + 1);
     switch (node.type) {
       case "Identifier": {
         const binding = resolveLexicalBinding(node);
-        if (!binding || seen.has(binding)) return false;
-        if (binding.type !== "VariableDeclarator") {
-          const fn = nearestFunctionOrProgram(binding);
-          return allowParameters && fn?.params?.includes(binding);
-        }
-        const keys = bindingPath(binding.id, node.name);
         return (
-          keys !== undefined && trace(binding.init, [...keys, ...path], new Set([...seen, binding]))
+          !!options.parameters &&
+          !!binding &&
+          nearestFunctionOrProgram(binding)?.params?.includes(binding)
         );
       }
-      case "MemberExpression": {
-        const member = staticMemberName(node);
-        return trace(node.object, member === undefined ? path : [member, ...path], seen);
-      }
       case "ObjectExpression":
-        return path.length
-          ? trace(propertyValue(node, path[0]), path.slice(1), seen)
-          : node.properties.some((entry: AnyNode) =>
-              trace(entry.value ?? entry.argument, [], seen),
-            );
+        return node.properties.some((entry: AnyNode) => trace(entry.value ?? entry.argument));
       case "ArrayExpression":
-        return path.length
-          ? trace(node.elements[Number(path[0])], path.slice(1), seen)
-          : node.elements.some((value: AnyNode) => trace(value, [], seen));
+        return node.elements.some(trace);
       case "CallExpression": {
         const callee = unwrapExpression(node.callee);
         if (
@@ -142,12 +215,19 @@ function hasUntrustedValue(ctx: RuleContext, input: AnyNode, allowParameters = f
         )
           return false;
         const name = frameworkName(ctx, node);
-        if (name === "useRoute") return ROUTE_INPUTS.has(path[0]);
-        if (name && DATA_COMPOSABLES.has(name))
+        if (name === "useRoute")
+          return ROUTE_INPUTS.has(path[0]) || (!!options.url && path[0] === "path");
+        if (name && DATA_COMPOSABLES.has(name)) {
+          if (
+            path[0] === "data" &&
+            ASYNC_DATA_COMPOSABLES.has(name) &&
+            node.arguments.length <= 2
+          ) {
+            const handler = node.arguments.at(-1);
+            if (hasFixedReturns(handler)) return false;
+          }
           return path.length === 0 || path[0] === "data" || path[0] === "error";
-        if (name && VALUE_WRAPPERS.has(name))
-          return trace(node.arguments[0], path[0] === "value" ? path.slice(1) : path, seen);
-        if (name === "toRefs") return trace(node.arguments[0], path, seen);
+        }
         if (
           name === "$fetch" ||
           name === "useCookie" ||
@@ -156,29 +236,58 @@ function hasUntrustedValue(ctx: RuleContext, input: AnyNode, allowParameters = f
           name === "queryContent"
         )
           return true;
+        if (hasFixedReturns(callee)) return false;
         return (
-          (callee.type === "MemberExpression" && trace(callee.object, [], seen)) ||
-          node.arguments.some((value: AnyNode) => trace(value, [], seen))
+          (callee.type === "MemberExpression" && trace(callee.object)) || node.arguments.some(trace)
         );
       }
       case "NewExpression":
-        return node.arguments.some((value: AnyNode) => trace(value, [], seen));
+        return node.arguments.some(trace);
       case "TemplateLiteral":
-        return node.expressions.some((value: AnyNode) => trace(value, [], seen));
+        return node.expressions.some(trace);
       case "BinaryExpression":
-        return node.operator === "+" && (trace(node.left, [], seen) || trace(node.right, [], seen));
+        return node.operator === "+" && (trace(node.left) || trace(node.right));
       default:
         return false;
     }
-  }
+  };
 
-  return trace(input, [], new Set());
+  return someValue(ctx, input, path, visit);
+}
+
+function hasFixedReturns(input: AnyNode): boolean {
+  let fn = unwrapExpression(input);
+  if (fn?.type === "Identifier") {
+    const binding = resolveLexicalBinding(fn);
+    fn = binding?.type === "VariableDeclarator" ? unwrapExpression(binding.init) : binding;
+  }
+  if (
+    !fn ||
+    fn.generator ||
+    !["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(fn.type)
+  )
+    return false;
+  return returnedValues(fn)?.every(isFixedValue) ?? false;
+}
+
+function isFixedValue(input: AnyNode): boolean {
+  const node = unwrapExpression(input);
+  if (!node || node.type === "Literal" || staticRequestString(node) !== undefined) return true;
+  if (node.type === "ObjectExpression")
+    return node.properties.every(
+      (entry: AnyNode) => propertyName(entry) !== undefined && isFixedValue(entry.value),
+    );
+  if (node.type === "ArrayExpression") return node.elements.every(isFixedValue);
+  if (node.type === "ConditionalExpression")
+    return isFixedValue(node.consequent) && isFixedValue(node.alternate);
+  return false;
 }
 
 function returnedValues(node: AnyNode): AnyNode[] | undefined {
   switch (node.type) {
     case "ArrowFunctionExpression":
     case "FunctionExpression":
+    case "FunctionDeclaration":
       return node.body.type === "BlockStatement"
         ? scriptNodesOfType(node.body, "ReturnStatement")
             .filter((statement) => nearestFunctionOrProgram(statement) === node)
@@ -197,9 +306,12 @@ function returnedValues(node: AnyNode): AnyNode[] | undefined {
 }
 
 function frameworkName(ctx: RuleContext, call: AnyNode): string | null {
+  const callee = unwrapExpression(call.callee);
+  if (importedName(ctx, callee, (source) => source === "#build/fetch") === "$fetch")
+    return "$fetch";
   return importedName(
     ctx,
-    call.callee,
+    callee,
     (source) =>
       /^(?:vue|vue-router|nuxt|#app|@nuxt\/content|nuxt-auth-utils)(?:\/|$)/.test(source) ||
       /\/node_modules\/(?:nuxt|vue|@nuxt\/content|nuxt-auth-utils)\//.test(source),
@@ -218,11 +330,6 @@ function bindingPath(pattern: AnyNode, name: string): string[] | undefined {
     const rest = entry && bindingPath(entry.value, name);
     if (key !== undefined && rest) return [key, ...rest];
   }
-}
-
-function propertyValue(object: AnyNode, name: string): AnyNode {
-  if (object?.type === "ObjectExpression")
-    return object.properties.findLast((entry: AnyNode) => propertyName(entry) === name)?.value;
 }
 
 function propertyName(property: AnyNode): string | undefined {
