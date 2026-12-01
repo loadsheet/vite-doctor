@@ -41,7 +41,9 @@ export const preferCreateUseFetch = createRule({
             ["ArrowFunctionExpression", "FunctionExpression"].includes(
               node.arguments[1]?.type ?? "",
             ));
-        if ((call.hasExplicitKey || keyGetter) && !returnsCallResult(fn, node)) return;
+        const opaqueOptions = name === "useFetch" && mayHideFetchKey(node.arguments[1]);
+        if ((call.hasExplicitKey || keyGetter || opaqueOptions) && !returnsCallResult(fn, node))
+          return;
         const factory = name === "useFetch" ? "createUseFetch" : "createUseAsyncData";
         report(
           ctx,
@@ -56,6 +58,16 @@ export const preferCreateUseFetch = createRule({
     };
   },
 });
+
+function mayHideFetchKey(options: AnyNode): boolean {
+  return (
+    !!options &&
+    (options.type !== "ObjectExpression" ||
+      options.properties.some(
+        (property: AnyNode) => property.type === "SpreadElement" || property.computed,
+      ))
+  );
+}
 
 function returnsCallResult(fn: AnyNode, node: AnyNode): boolean {
   const expression = node.__doctorParent?.type === "AwaitExpression" ? node.__doctorParent : node;

@@ -356,6 +356,8 @@ export interface NuxtProjectInfo {
   modules?: Array<{ name: string; version?: string; doctorPlugin?: string }>;
   moduleSources?: NuxtModuleSource[];
   manifest?: {
+    compilerScan?: boolean;
+    appRegistrationIgnore?: NuxtAppRegistrationIgnore;
     scannedComposableFiles?: string[];
     importsDirs: string[];
     pluginFiles: string[];
@@ -511,6 +513,7 @@ export interface NuxtDoctorManifest {
   srcDir: string;
   appDir: string;
   buildDir: string;
+  compilerScan?: boolean;
   autoImportEnabled?: boolean;
   autoImportTransform?: {
     include: Array<{ source: string; flags: string }>;

@@ -516,6 +516,7 @@ export async function writeManifest(
     srcDir,
     appDir,
     buildDir,
+    compilerScan: nuxt.options.compiler?.scan !== false,
     autoImportEnabled: nuxt.options.imports?.autoImport !== false,
     autoImportTransform: serializeImportTransform(nuxt.options.imports?.transform),
     ...evidence?.nitroAutoImports,

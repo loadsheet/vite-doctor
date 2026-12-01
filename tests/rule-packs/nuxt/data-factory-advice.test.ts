@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { basename } from "pathe";
 import { expect, test } from "vite-plus/test";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
@@ -8,6 +9,7 @@ import {
 } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
 
 const factoryRules = [preferCreateUseFetch, createUseFetchMustBeExportedInScannedDir];
+const allFactoryRules = [...factoryRules, keyedComposableRegistrationRequired];
 
 async function diagnose(files: Record<string, string>, version: string, rules = factoryRules) {
   const result = await runProjectFixture({
@@ -40,6 +42,147 @@ test("ventic/ventic app/utils/tmdb.ts:749 keeps the data composable outside the 
   );
 
   expect(diagnostics).toEqual([["NUXT0022", "tmdb-factory.ts"]]);
+});
+
+test("uses the configured source directory and Nuxt ignore rules", async () => {
+  expect(
+    await diagnose(
+      {
+        "nuxt.config.ts": "export default defineNuxtConfig({ srcDir: 'src/' })",
+        ".nuxtignore": "/src/composables/ignored.ts\n",
+        "app/composables/old.ts": "export const useOld = () => useFetch('/old')",
+        "src/composables/wrapper.ts": "export const useWrapper = () => useFetch('/wrapper')",
+        "src/composables/active.ts": "export const useActive = createUseFetch({})",
+        "src/composables/ignored.ts": "export const useIgnored = () => useFetch('/ignore')",
+        "src/composables/-disabled.ts": "export const useDisabled = () => useFetch('/disabled')",
+      },
+      "4.4.0",
+      allFactoryRules,
+    ),
+  ).toEqual([["NUXT0027", "wrapper.ts"]]);
+});
+
+test("does not infer scan membership from an unreadable compiler option", async () => {
+  expect(
+    await diagnose(
+      {
+        "nuxt.config.ts":
+          "const compiler = { scan: false }; export default defineNuxtConfig({ compiler })",
+        "app/composables/wrapper.ts": "export const useWrapper = () => useFetch('/wrapper')",
+        "app/composables/factory.ts": "export const useFactory = createUseFetch({})",
+      },
+      "4.4.0",
+      allFactoryRules,
+    ),
+  ).toEqual([]);
+});
+
+test.each([false, true])("applies Nuxt ignores with a manifest: %s", async (prepared) => {
+  const ignoreFile = "/app/composables/ignored.ts\n";
+  expect(
+    await diagnose(
+      {
+        "nuxt.config.ts": "export default defineNuxtConfig({ ignore: ['**/configured.ts'] })",
+        ".nuxtignore": ignoreFile,
+        "app/composables/active.ts": "export const useActive = () => useFetch('/active')",
+        "app/composables/ignored.ts": "export const useIgnored = createUseFetch({})",
+        "app/composables/-disabled.ts": "export const useDisabled = () => useFetch('/disabled')",
+        "app/composables/configured.ts":
+          "export const useConfigured = () => useFetch('/configured')",
+        ...(prepared && {
+          ".nuxt/doctor.manifest.json": JSON.stringify({
+            generatedAt: new Date().toISOString(),
+            nuxtVersion: "4.4.0",
+            appDir: "app",
+            compilerScan: true,
+            autoImportEnabled: true,
+            autoImports: [
+              { name: "useFetch", from: "#app/composables/fetch" },
+              { name: "createUseFetch", from: "#app/composables/fetch" },
+            ],
+            layers: [{ root: ".", srcDir: "app", priority: 0, compilerScan: true }],
+            appRegistrationIgnore: {
+              patterns: ["**/-*.*", "**/configured.ts", ignoreFile.trim()],
+              layerRoots: ["."],
+              fileHash: createHash("sha256").update(ignoreFile).digest("hex"),
+            },
+          }),
+        }),
+      },
+      "4.4.0",
+      allFactoryRules,
+    ),
+  ).toEqual([
+    ["NUXT0022", "ignored.ts"],
+    ["NUXT0024", "ignored.ts"],
+    ["NUXT0027", "active.ts"],
+  ]);
+});
+
+test.each([undefined, false])(
+  "global scan disablement takes precedence (manifest option: %s)",
+  async (compilerScan) => {
+    expect(
+      await diagnose(
+        {
+          ".nuxt/doctor.manifest.json": JSON.stringify({
+            generatedAt: new Date().toISOString(),
+            nuxtVersion: "4.4.0",
+            appDir: "app",
+            compilerScan,
+            autoImportEnabled: true,
+            autoImports: [
+              { name: "useFetch", from: "#app/composables/fetch" },
+              { name: "createUseFetch", from: "#app/composables/fetch" },
+            ],
+            layers: [
+              { root: ".", srcDir: "app", priority: 0, compilerScan: compilerScan !== undefined },
+              { root: "layer", srcDir: "layer/app", priority: 1, compilerScan: true },
+            ],
+            keyedComposables: [{ name: "useManual", source: "layer/app/composables/manual.ts" }],
+          }),
+          "layer/app/composables/wrapper.ts":
+            "export const useWrapper = () => useFetch('/wrapper')",
+          "layer/app/composables/factory.ts": "export const useFactory = createUseFetch({})",
+          "layer/app/composables/manual.ts": "export const useManual = createUseFetch({})",
+        },
+        "4.4.0",
+        [preferCreateUseFetch, keyedComposableRegistrationRequired],
+      ),
+    ).toEqual([["NUXT0024", "factory.ts"]]);
+  },
+);
+
+test("only infers implicit factory bindings when auto-imports are enabled", async () => {
+  expect(
+    await diagnose(
+      {
+        "nuxt.config.ts": "export default defineNuxtConfig({ imports: { autoImport: false } })",
+        "app/composables/bare.ts": "export const useBare = createUseFetch({})",
+        "app/composables/direct.ts": `import { createUseFetch } from '#app/composables/fetch'
+export const useDirect = createUseFetch({})`,
+      },
+      "4.4.0",
+      [keyedComposableRegistrationRequired],
+    ),
+  ).toEqual([["NUXT0024", "bare.ts"]]);
+});
+
+test("does not recommend factories for derived wrappers with opaque fetch options", async () => {
+  expect(
+    await diagnose(
+      {
+        "app/composables/derived.ts": `const options = { key: 'orders' }
+export function useOrders() {
+  const { data } = useFetch('/orders', options)
+  return computed(() => data.value ?? [])
+}`,
+        "app/composables/direct.ts": `const options = { key: 'orders' }
+export const useOrders = () => useFetch('/orders', options)`,
+      },
+      "4.4.0",
+    ),
+  ).toEqual([["NUXT0027", "direct.ts"]]);
 });
 
 test("incubrain/foundry layer/modules/blog/runtime/composables/useBlogPosts.ts:8 uses module imports", async () => {

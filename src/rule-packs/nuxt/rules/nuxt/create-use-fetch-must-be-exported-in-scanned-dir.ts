@@ -19,12 +19,15 @@ export const createUseFetchMustBeExportedInScannedDir = createRule({
   },
   create(ctx) {
     const scanned = inNuxtDataFactoryScan(ctx);
-    if (!scanned && !isRuntimeAppFile(ctx)) return;
+    if (scanned !== true && !isRuntimeAppFile(ctx)) return;
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getCalleeName(node);
       if (name !== "createUseFetch" && name !== "createUseAsyncData") return;
       const { name: composable, exported } = dataFactoryExport(node);
-      if (exported && (scanned || (composable && isKeyedComposableRegistered(ctx, composable))))
+      if (
+        exported &&
+        (scanned !== false || (composable && isKeyedComposableRegistered(ctx, composable)))
+      )
         return;
       report(
         ctx,

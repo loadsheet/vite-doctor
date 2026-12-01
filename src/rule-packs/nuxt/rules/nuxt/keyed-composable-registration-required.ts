@@ -27,7 +27,7 @@ export const keyedComposableRegistrationRequired = createRule({
       if (composable && isKeyedComposableRegistered(ctx, composable)) return;
       if (
         exported &&
-        inNuxtDataFactoryScan(ctx) &&
+        inNuxtDataFactoryScan(ctx) !== false &&
         (ctx.project.nuxt?.autoImportsAuthoritative ||
           supportsNuxtDataFactories(ctx) ||
           ctx.helpers.hasLocalBinding(node.callee)) &&
