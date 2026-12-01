@@ -17,6 +17,7 @@ import {
 } from "./nuxt/nuxt-config-ast.js";
 
 const configExtensions = [".js", ".ts", ".mjs", ".cjs", ".mts", ".cts"];
+const pluginExtensions = [".mjs", ".js", ".cjs", ".mts", ".ts", ".cts", ".tsx", ".jsx", ".vue"];
 
 export function isVueUseRuntimeFile(ctx: RuleContext): boolean {
   const file = ctx.file.path;
@@ -94,7 +95,11 @@ function vueUseConfigFiles(ctx: RuleContext, { root, srcDir }: NuxtAppSource) {
             ? boundValue(propertyValue(entry, "src"), bindings)
             : entry;
         if (src?.type !== "Literal" || typeof src.value !== "string") continue;
-        const path = localPluginPath(src.value, root, srcDir);
+        const basePath = localPluginPath(src.value, root, srcDir);
+        if (!basePath) continue;
+        const path = [basePath, ...pluginExtensions.map((extension) => basePath + extension)].find(
+          (candidate) => ctx.fs.stat(candidate)?.isFile(),
+        );
         if (path) files.plugins.add(path);
       }
     }

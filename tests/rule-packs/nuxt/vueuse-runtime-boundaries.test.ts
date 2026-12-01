@@ -87,17 +87,17 @@ export function Widget() {
   ]);
 });
 
-test.each(["config", "current manifest", "stale manifest"])(
+test.each(["config", "extensionless config", "current manifest", "stale manifest"])(
   "keeps advice for an external app plugin from %s",
   async (source) => {
     const { diagnostics } = await runProjectFixture({
       framework: "nuxt",
       rules: [preferUseBreakpoints],
       files: {
-        "nuxt.config.js": "export default defineNuxtConfig({ plugins: ['~~/client/viewport.ts'] })",
+        "nuxt.config.js": `export default defineNuxtConfig({ plugins: ['~~/client/viewport${source === "extensionless config" ? "" : ".ts"}'] })`,
         "nuxt.config.ts":
           "export default defineNuxtConfig({ plugins: ['~~/client/unregistered.ts'] })",
-        ...(source !== "config"
+        ...(source.endsWith("manifest")
           ? {
               ".nuxt/doctor.manifest.json": JSON.stringify({
                 generatedAt:
