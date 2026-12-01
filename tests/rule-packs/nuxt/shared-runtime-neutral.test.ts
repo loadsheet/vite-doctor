@@ -295,15 +295,37 @@ test.each([
   ],
   ["unused", "", "<div />", "all", "warn"],
   ["server-only registration", "", "<BrowserLabel />", "server", "warn"],
+  ["excluded template", "", "<BrowserLabel />", "all", "warn", true],
+  [
+    "setup binding shadows even a global component",
+    `<script setup>const BrowserLabel = () => 'local'</script>`,
+    "<browser-label />",
+    "all",
+    "warn",
+    false,
+    true,
+  ],
+  [
+    "explicit #components import in an excluded template",
+    `<script setup>import { BrowserLabel as Label } from '#components'</script>`,
+    "<Label />",
+    "all",
+    "error",
+    true,
+  ],
+  ["global in an excluded template", "", "<BrowserLabel />", "all", "error", true, true],
 ] as const)(
   "uses template component evidence: %s",
-  async (_name, script, template, mode, severity) => {
+  async (...[_name, script, template, mode, severity, excluded, global]) => {
     const result = await runProjectFixture({
       framework: "nuxt",
       files: {
         ".nuxt/doctor.manifest.json": JSON.stringify({
           generatedAt: "2999-01-01T00:00:00.000Z",
-          components: [{ name: "BrowserLabel", file: "app/components/BrowserLabel.vue", mode }],
+          componentTransformExclude: excluded ? [{ source: "/app/app\\.vue$", flags: "" }] : [],
+          components: [
+            { name: "BrowserLabel", file: "app/components/BrowserLabel.vue", mode, global },
+          ],
         }),
         "app/app.vue": `${script}<template>${template}</template>`,
         "app/components/BrowserLabel.vue": `<script setup>

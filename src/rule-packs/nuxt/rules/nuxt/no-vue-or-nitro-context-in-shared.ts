@@ -217,8 +217,7 @@ async function hasBrowserImporter(ctx: RuleContext, graph: ImportGraph, importer
     if (file.endsWith(".vue")) {
       components ??= await ctx.inventory.componentUsage();
       for (const edge of components.components.get(file)?.callers ?? []) {
-        if (edge.resolvedBy === "nuxt-components" && edge.nuxtMode !== "server" && visit(edge.from))
-          return true;
+        if (edge.nuxtRuntimeBinding && edge.nuxtMode !== "server" && visit(edge.from)) return true;
       }
     }
   }
