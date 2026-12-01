@@ -42,6 +42,10 @@ test.each([
   "balance.total = await load(); console.log(balance.userBalance)",
   "console.log(balance.userBalance); await load(); console.log(balance.userBalance)",
   "await load(); console.log(balance.userBalance); balance.userBalance = 1n",
+  "const result = await load(); if (result !== null) balance.total = result; console.log(balance.total)",
+  "await load(); { const balance = reactive({ total: 0n }); balance.total = 1n }; console.log(balance.total)",
+  "await load(); balance.total = 1n; delete balance.total; console.log(balance.total)",
+  "balance.total = 1n; (await load())(balance.total)",
 ])("VUE0018 still reports other reads after await: %s", async (body) => {
   const result = await runVueSfcRuleFixture(
     noAsyncWatchEffectAfterAwaitRead,
@@ -82,8 +86,11 @@ test.each([
   "setTimeout(() => {}, 50); console.log(el.value.offsetWidth)",
   "await new Promise(r => setTimeout(done, 50)); console.log(el.value.offsetWidth)",
   "console.log(el.value.offsetWidth); await new Promise(r => setTimeout(r, 50))",
+  "await new Promise(r => { if (cached) r(); else setTimeout(r, 50) }); console.log(el.value.offsetWidth)",
+  "await new Promise(r => setTimeout(r, (r(), 50))); console.log(el.value.offsetWidth)",
+  "await new Promise(r => setTimeout(r => r(), 50)); console.log(el.value.offsetWidth)",
 ])("VUE0020 still reports DOM reads not behind a timer: %s", async (body) => {
-  const result = await vue0020(`watch(count, async () => { ${body} })`);
+  const result = await vue0020(`watch(count, async () => { ${body} }, { flush: 'sync' })`);
   expect(result.diagnostics).toHaveLength(1);
 });
 
@@ -109,6 +116,8 @@ test.each([
   "watch(open, () => console.log(document.body.scrollHeight))",
   "watch(open, () => console.log(document.documentElement.getBoundingClientRect()))",
   "watch(open, () => console.log(document.querySelector('.panel')))",
+  "watch(open, isOpen => { if (isOpen) document.body.querySelector('#panel')?.focus() })",
+  "watch(open, () => document['documentElement'].getElementsByClassName('panel'))",
 ])("VUE0020 still reports layout reads on the root elements: %s", async (script) => {
   const result = await vue0020(script);
   expect(result.diagnostics).toHaveLength(1);
@@ -132,9 +141,25 @@ watch(() => [props.items, props.state], async () => {
   expect(result.diagnostics).toEqual([]);
 });
 
+test("VUE0020 skips paired layout measurements of the same target", async () => {
+  const result = await vue0020(`
+const el = useTemplateRef('list')
+watch(items, async () => {
+  const before = el.value.offsetHeight
+  await nextTick()
+  const after = el.value.offsetHeight
+  animate(before, after)
+})`);
+  expect(result.diagnostics).toEqual([]);
+});
+
 test.each([
   "watch(items, async () => { const height = el.value.offsetHeight; await nextTick(); log(height) })",
   "watch(items, async () => { const height = el.value.offsetHeight; await load(); const after = el.value.offsetHeight })",
+  "watch(items, async () => { const panel = document.querySelector('#panel'); await nextTick(); log(document.querySelector('#header')?.offsetWidth); panel?.focus() })",
+  "watch(items, async () => { const height = el.value.offsetHeight; if (false) { await nextTick(); const after = el.value.offsetHeight } })",
+  "watch(items, async () => { const height = el.value.offsetHeight; await nextTick(); if (false) { const after = el.value.offsetHeight } })",
+  "watch(items, async () => { const height = el.value.offsetHeight; await nextTick(); const after = other.value.offsetHeight })",
 ])("VUE0020 still reports early reads without a measurement after nextTick: %s", async (script) => {
   const result = await vue0020(script);
   expect(result.diagnostics).toHaveLength(1);
@@ -161,6 +186,26 @@ watch(showGlobe, async (visible) => {
 });
 
 test.each([
+  [
+    "a member key that spells a different setup binding",
+    `const filters = reactive({ open: false }); const open = ref(true); const box = ref(null); watch(() => filters.open, () => box.value?.focus())`,
+    `<input v-if="open" ref="box" />`,
+  ],
+  [
+    "a v-for alias that shadows the watched binding",
+    `const open = ref(false); const rows = ref([]); const box = ref(null); watch(open, () => box.value?.focus())`,
+    `<div v-for="open in rows"><input v-if="open" ref="box" /></div>`,
+  ],
+  [
+    "a callback-local ref that shadows the template ref",
+    `const open = ref(false); const box = ref(null); watch(open, () => { const box = ref(null); box.value?.focus() })`,
+    `<input v-if="open" ref="box" />`,
+  ],
+  [
+    "a watched getter using a shadowed setup name",
+    `const open = ref(false); const box = ref(null); function start(open) { watch(() => open.value, () => box.value?.focus()) }`,
+    `<input v-if="open" ref="box" />`,
+  ],
   [
     "matchMedia alone",
     `const visible = ref(false); watch(visible, () => console.log(window.matchMedia('(min-width: 600px)').matches))`,
@@ -193,5 +238,18 @@ test("VUE0020 reports a useTemplateRef() binding under the watched v-if", async 
   );
   expect(result.diagnostics.map((item) => item.message)).toEqual([
     "This watcher reads the template ref field before Vue mounts its v-if element.",
+  ]);
+});
+
+test.each([
+  ["() => open.value", "open"],
+  ["() => filters.open", "filters.open"],
+])("VUE0020 connects %s to v-if=%s", async (source, condition) => {
+  const result = await vue0020(
+    `const open = ref(false); const filters = reactive({ open: false }); const box = ref(null); watch(${source}, () => box.value?.focus())`,
+    `<input v-if="${condition}" ref="box" />`,
+  );
+  expect(result.diagnostics.map((item) => item.message)).toEqual([
+    "This watcher reads the template ref box before Vue mounts its v-if element.",
   ]);
 });

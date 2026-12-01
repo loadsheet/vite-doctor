@@ -1,10 +1,19 @@
+import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type {
   RuleContext,
   TemplateElementNode,
   TemplateParentNode,
 } from "../../../../core/index.js";
-import { fileScriptScope, scriptMayName } from "../../../../core/internal/script-scope.js";
-import { templateExpressionReferences, TemplateNodeType } from "../../../../core/rule-authoring.js";
+import {
+  fileScriptScope,
+  scriptMayName,
+  type ScopeVariable,
+} from "../../../../core/internal/script-scope.js";
+import {
+  templateDirectiveBindings,
+  templateExpressionReferences,
+  TemplateNodeType,
+} from "../../../../core/rule-authoring.js";
 import { AnyNode, createRule, namePattern, report } from "./shared.js";
 
 const WATCH_NAMES = namePattern(["watch"]);
@@ -289,10 +298,10 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
       if (!state.ready) {
         const templateRef = watchedTemplateRef(node);
         if (templateRef) earlyTemplateRef ??= templateRef;
-        if (templateRef || isDomRead(node, parent)) {
-          state.found = true;
-          lastEarlyRead = Math.max(lastEarlyRead, node.range[1]);
-        }
+        if (isDomRead(node, parent)) earlyDomReads.add(node);
+        if (templateRef || earlyDomReads.has(node)) state.found = true;
+      } else if (isDomRead(node, parent)) {
+        lateDomReads.add(node);
       }
       if (
         ["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(
@@ -326,37 +335,116 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
     };
     const waitsForFlush = (node: AnyNode): boolean =>
       (node?.type === "CallExpression" && vueFunction(node.callee, ["nextTick"])) ||
-      isTimerPromise(node);
+      isTimerPromise(node, (identifier) => references.get(identifier)?.resolved);
     const measuresAcrossFlush = (body: AnyNode): boolean => {
-      let flushedAt: number | undefined;
-      let measured = false;
-      const walk = (node: AnyNode, parent?: AnyNode) => {
-        if (measured || !node?.type || FUNCTION_TYPES.includes(node.type)) return;
+      if (body.type !== "BlockStatement" || earlyDomReads.size === 0) return false;
+      const statements: AnyNode[] = body.body;
+      const flush = statements.findIndex(
+        ({ expression }) =>
+          expression?.type === "AwaitExpression" && waitsForFlush(expression.argument),
+      );
+      if (flush === -1) return false;
+      const bindingOf = (node: AnyNode) => references.get(node)?.resolved;
+      const captures = statements.map(measurementCapture);
+      return [...earlyDomReads].every((read) => {
+        const index = captures.findIndex((capture) => capture?.read === read);
+        if (index < 0 || index >= flush) return false;
+        const before = captures[index]!;
+        const binding = bindingOf(before.target.root);
         if (
-          flushedAt === undefined &&
-          node.type === "AwaitExpression" &&
-          node.range[0] >= lastEarlyRead &&
-          waitsForFlush(node.argument)
+          !binding ||
+          binding.references.some((reference) => reference.isWrite() && !reference.init)
         )
-          flushedAt = node.range[1];
-        else if (flushedAt !== undefined && node.range[0] >= flushedAt && isDomRead(node, parent))
-          measured = true;
-        for (const key of visitorKeys[node.type] ?? []) {
-          const children = Array.isArray(node[key]) ? node[key] : [node[key]];
-          for (const child of children) walk(child, node);
-        }
-      };
-      walk(body);
-      return measured;
+          return false;
+        return captures.some((after, afterIndex) => {
+          if (
+            !after ||
+            afterIndex <= flush ||
+            !lateDomReads.has(after.read) ||
+            before.metric !== after.metric
+          )
+            return false;
+          const between = statements.slice(index + 1, afterIndex);
+          if (
+            !between.every(
+              (statement) =>
+                statement.type === "VariableDeclaration" ||
+                statement.type === "ExpressionStatement",
+            )
+          )
+            return false;
+          if (binding === bindingOf(after.target.root) && before.target.path === after.target.path)
+            return true;
+          return (
+            before.metric === "rect.height" &&
+            before.target.path === "[]" &&
+            statements
+              .slice(index + 1, flush)
+              .some((statement) => pinsMeasuredHeight(statement, before, bindingOf))
+          );
+        });
+      });
     };
     const vIfRefs = templateRefsUnderVIf(ctx);
-    let watchedNames = new Set<string>();
+    const setup = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup;
+    const setupBindings = new Set(
+      scope.scopeManager.scopes
+        .find((current) => current.type === "module")
+        ?.variables.filter(
+          (binding) =>
+            setup &&
+            binding.defs.some(
+              (definition) =>
+                definition.name.range[0] >= setup.loc.start.offset &&
+                definition.name.range[1] <= setup.loc.end.offset,
+            ),
+        ),
+    );
+    const watchedPaths = new Set<string>();
     let earlyTemplateRef: string | undefined;
-    let lastEarlyRead = 0;
+    const earlyDomReads = new Set<AnyNode>();
+    const lateDomReads = new Set<AnyNode>();
+    const collectSource = (node: AnyNode, getter = false) => {
+      if (!node?.type) return;
+      const path = staticPath(node);
+      if (path) {
+        const reference = references.get(path.root);
+        const binding = reference?.resolved;
+        if (reference?.isRead() && binding && setupBindings.has(binding)) {
+          const declaration = binding.defs[0]?.node;
+          const init = declaration?.type === "VariableDeclarator" ? declaration.init : undefined;
+          const unwrapped =
+            getter &&
+            path.parts[0] === "value" &&
+            init?.type === "CallExpression" &&
+            vueFunction(init.callee, ["ref", "shallowRef", "computed"]);
+          if (getter || path.parts.length === 0)
+            watchedPaths.add(pathKey(binding.name, unwrapped ? path.parts.slice(1) : path.parts));
+        }
+        return;
+      }
+      if (node.type === "MemberExpression") return;
+      if (FUNCTION_TYPES.includes(node.type)) {
+        if (!getter) collectSource(node.body, true);
+        return;
+      }
+      if (!getter && node.type !== "ArrayExpression") return;
+      for (const key of visitorKeys[node.type] ?? []) {
+        const children = Array.isArray(node[key]) ? node[key] : [node[key]];
+        for (const child of children) collectSource(child, getter);
+      }
+    };
     const watchedTemplateRef = (node: AnyNode): string | undefined => {
-      if (vIfRefs.size === 0 || node.type !== "MemberExpression" || node.computed) return;
-      if (node.property.name !== "value" || node.object.type !== "Identifier") return;
-      const declarator = references.get(node.object)?.resolved?.defs[0]?.node;
+      if (vIfRefs.size === 0 || node.type !== "MemberExpression") return;
+      if (staticProperty(node) !== "value" || node.object.type !== "Identifier") return;
+      const binding = references.get(node.object)?.resolved;
+      if (
+        !binding ||
+        !setupBindings.has(binding) ||
+        binding.references.some((ref) => ref.isWrite() && !ref.init)
+      )
+        return;
+      const declarator = binding.defs[0]?.node;
       const init = declarator?.type === "VariableDeclarator" ? declarator.init : undefined;
       if (init?.type !== "CallExpression") return;
       const refName = vueFunction(init.callee, ["useTemplateRef"])
@@ -367,7 +455,7 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
           ? node.object.name
           : undefined;
       const conditions = refName ? vIfRefs.get(refName) : undefined;
-      if (!conditions || ![...conditions].some((name) => watchedNames.has(name))) return;
+      if (!conditions || ![...conditions].some((path) => watchedPaths.has(path))) return;
       return node.object.name;
     };
     const result = new Map<number, EarlyRead>();
@@ -375,9 +463,11 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
       if (!node?.type) return;
       if (node.type === "CallExpression" && vueFunction(node.callee, ["watch"])) {
         const callback = node.arguments[1];
-        watchedNames = identifierNames(node.arguments[0], visitorKeys);
+        watchedPaths.clear();
+        if (vIfRefs.size) collectSource(node.arguments[0]);
         earlyTemplateRef = undefined;
-        lastEarlyRead = 0;
+        earlyDomReads.clear();
+        lateDomReads.clear();
         if (
           callback?.body &&
           !hasPostFlush(node.arguments[2]) &&
@@ -402,66 +492,131 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
 const FUNCTION_TYPES = ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"];
 const TIMERS = ["setTimeout", "requestAnimationFrame"];
 
-function isTimerPromise(node: AnyNode): boolean {
-  if (node?.type !== "NewExpression" || node.callee?.name !== "Promise") return false;
-  const executor = node.arguments?.[0];
+type BindingOf = (identifier: AnyNode) => ScopeVariable | null | undefined;
+
+function soleExpression(fn: AnyNode): AnyNode {
+  if (!FUNCTION_TYPES.includes(fn?.type) || fn.async || fn.generator) return undefined;
+  const body = fn.body;
+  if (body.type !== "BlockStatement") return body;
+  if (body.body.length !== 1) return undefined;
+  const [statement] = body.body;
+  if (statement.type === "ExpressionStatement") return statement.expression;
+  if (statement.type === "ReturnStatement") return statement.argument;
+}
+
+function isTimerPromise(node: AnyNode, bindingOf: BindingOf): boolean {
+  if (node?.type !== "NewExpression" || node.callee?.name !== "Promise" || bindingOf(node.callee))
+    return false;
+  const executor = node.arguments[0];
   const resolve = executor?.params?.[0];
-  if (!FUNCTION_TYPES.includes(executor?.type) || resolve?.type !== "Identifier") return false;
-  const callsResolve = (callback: AnyNode): boolean =>
-    (callback?.type === "Identifier" && callback.name === resolve.name) ||
-    (FUNCTION_TYPES.includes(callback?.type) && containsCall(callback.body, resolve.name));
-  return someNode(executor.body, (current) => {
-    if (current.type !== "CallExpression") return false;
-    const callee = current.callee;
-    const name =
-      callee?.type === "MemberExpression" && callee.object?.name === "window"
-        ? callee.property?.name
-        : callee?.name;
-    return TIMERS.includes(name) && callsResolve(current.arguments?.[0]);
-  });
-}
-
-function containsCall(node: AnyNode, name: string): boolean {
-  return someNode(
-    node,
-    (current) => current.type === "CallExpression" && current.callee?.name === name,
+  if (executor?.params?.length !== 1 || resolve?.type !== "Identifier") return false;
+  const timer = soleExpression(executor);
+  if (timer?.type !== "CallExpression" || timer.optional) return false;
+  const { callee } = timer;
+  const name =
+    callee.type === "Identifier" && !bindingOf(callee)
+      ? callee.name
+      : callee.type === "MemberExpression" &&
+          !callee.optional &&
+          callee.object.name === "window" &&
+          !bindingOf(callee.object)
+        ? staticProperty(callee)
+        : undefined;
+  if (!name || !TIMERS.includes(name)) return false;
+  const callback = timer.arguments[0];
+  const forwarded = soleExpression(callback);
+  const resolver =
+    callback?.type === "Identifier"
+      ? callback
+      : forwarded?.type === "CallExpression" && !forwarded.optional
+        ? forwarded.callee
+        : undefined;
+  const binding = bindingOf(resolver);
+  return (
+    !!binding && binding.defs.some((def) => def.name === resolve) && binding.references.length === 1
   );
 }
 
-function someNode(node: AnyNode, test: (node: AnyNode) => boolean): boolean {
-  if (!node || typeof node !== "object") return false;
-  if (Array.isArray(node)) return node.some((child) => someNode(child, test));
-  if (typeof node.type === "string" && test(node)) return true;
-  return Object.entries(node).some(
-    ([key, value]) => key !== "__doctorParent" && key !== "parent" && someNode(value, test),
-  );
+function staticProperty(node: AnyNode): string | undefined {
+  const property = node.computed ? node.property.value : node.property.name;
+  return typeof property === "string" ? property : undefined;
 }
 
-function identifierNames(
-  node: AnyNode,
-  visitorKeys: Readonly<Record<string, readonly string[] | undefined>>,
-): Set<string> {
-  const names = new Set<string>();
-  const walk = (current: AnyNode) => {
-    if (!current?.type) return;
-    if (current.type === "Identifier") names.add(current.name);
-    for (const key of visitorKeys[current.type] ?? []) {
-      const children = Array.isArray(current[key]) ? current[key] : [current[key]];
-      children.forEach(walk);
-    }
-  };
-  walk(node);
-  return names;
+function staticPath(node: AnyNode): { root: AnyNode; parts: string[] } | undefined {
+  const parts: string[] = [];
+  while (node?.type === "MemberExpression") {
+    const property = staticProperty(node);
+    if (property === undefined) return undefined;
+    parts.unshift(property);
+    node = node.object;
+  }
+  if (node?.type === "Identifier") return { root: node, parts };
+}
+
+function pathKey(name: string, parts: string[]): string {
+  return JSON.stringify([name, ...parts]);
+}
+
+function measurementCapture(statement: AnyNode) {
+  if (statement.type !== "VariableDeclaration" || statement.declarations.length !== 1) return;
+  const [{ id, init }] = statement.declarations;
+  if (id.type !== "Identifier" || init?.type !== "MemberExpression") return;
+  const metric = staticProperty(init);
+  if (!metric) return;
+  const call = init.object;
+  const rect =
+    call.type === "CallExpression" &&
+    call.callee.type === "MemberExpression" &&
+    staticProperty(call.callee) === "getBoundingClientRect" &&
+    call.arguments.length === 0;
+  if (!rect && !isLayoutProperty(metric)) return;
+  const read = rect ? call.callee : init;
+  const target = staticPath(read.object);
+  if (target)
+    return {
+      id,
+      read,
+      target: { root: target.root, path: JSON.stringify(target.parts) },
+      metric: rect ? `rect.${metric}` : metric,
+    };
+}
+
+function pinsMeasuredHeight(
+  statement: AnyNode,
+  before: NonNullable<ReturnType<typeof measurementCapture>>,
+  bindingOf: BindingOf,
+): boolean {
+  const write = statement.expression;
+  if (write?.type !== "AssignmentExpression" || write.operator !== "=") return false;
+  const path = staticPath(write.left);
+  const value = write.right;
+  return (
+    !!path &&
+    path.parts.length === 2 &&
+    path.parts[0] === "style" &&
+    path.parts[1] === "height" &&
+    bindingOf(path.root) === bindingOf(before.target.root) &&
+    value.type === "TemplateLiteral" &&
+    value.expressions.length === 1 &&
+    bindingOf(value.expressions[0])?.identifiers.includes(before.id) === true &&
+    value.quasis[0].value.cooked === "" &&
+    value.quasis[1].value.cooked === "px"
+  );
 }
 
 function templateRefsUnderVIf(ctx: RuleContext): Map<string, Set<string>> {
   const refs = new Map<string, Set<string>>();
   const root = ctx.file.templateAst;
   if (!root) return refs;
-  const walk = (node: TemplateParentNode, conditions: Set<string>) => {
+  const walk = (node: TemplateParentNode, conditions: Set<string>, aliases: Set<string>) => {
     for (const child of node.children ?? []) {
       if (child.type !== TemplateNodeType.ELEMENT) continue;
       const element = child as TemplateElementNode;
+      const local = new Set(aliases);
+      for (const prop of element.props) {
+        if (prop.type === TemplateNodeType.DIRECTIVE)
+          for (const name of templateDirectiveBindings(prop)) local.add(name);
+      }
       let scoped = conditions;
       for (const prop of element.props) {
         if (prop.type !== TemplateNodeType.DIRECTIVE || !prop.exp) continue;
@@ -469,14 +624,24 @@ function templateRefsUnderVIf(ctx: RuleContext): Map<string, Set<string>> {
         const expression = ctx.helpers.parseTemplateExpression(prop.exp);
         if (!expression) continue;
         scoped = new Set(scoped);
-        for (const { id } of templateExpressionReferences(expression)) scoped.add(id.name);
+        for (const { id, mode } of templateExpressionReferences(expression)) {
+          if (mode === "w" || local.has(id.name)) continue;
+          let member: AnyNode = id;
+          while (
+            member.__doctorParent?.type === "MemberExpression" &&
+            member.__doctorParent.object === member
+          )
+            member = member.__doctorParent;
+          const path = staticPath(member);
+          if (path) scoped.add(pathKey(id.name, path.parts));
+        }
       }
       const ref = ctx.helpers.getStaticVueAttributeValue(element, "ref");
       if (ref && scoped.size > 0) refs.set(ref, new Set([...(refs.get(ref) ?? []), ...scoped]));
-      walk(element, scoped);
+      walk(element, scoped, local);
     }
   };
-  walk(root, new Set());
+  walk(root, new Set(), new Set());
   return refs;
 }
 
@@ -502,14 +667,23 @@ function isDomRead(node: AnyNode, parent: AnyNode): boolean {
     (parent?.type === "UnaryExpression" && parent.operator === "delete")
   )
     return false;
-  const property = node.computed ? node.property.value : node.property.name;
+  const property = staticProperty(node);
+  const object = node.object;
+  const documentQuery =
+    object.name === "document" ||
+    (object.type === "MemberExpression" &&
+      object.object.name === "document" &&
+      ["body", "documentElement"].includes(staticProperty(object) ?? ""));
   return (
     typeof property === "string" &&
-    (/^(getBoundingClientRect|offset(?:Width|Height|Left|Top)|client(?:Width|Height|Left|Top)|scroll(?:Width|Height|Left|Top))$/.test(
-      property,
-    ) ||
+    (property === "getBoundingClientRect" ||
+      isLayoutProperty(property) ||
       (node.object.name === "window" && property === "getComputedStyle") ||
-      (node.object.name === "document" &&
+      (documentQuery &&
         /^(querySelector|querySelectorAll|getElementById|getElementsBy.*)$/.test(property)))
   );
+}
+
+function isLayoutProperty(property: string): boolean {
+  return /^(offset|client|scroll)(Width|Height|Left|Top)$/.test(property);
 }
