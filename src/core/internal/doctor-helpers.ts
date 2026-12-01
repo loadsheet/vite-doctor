@@ -455,53 +455,111 @@ function isNuxtClientHookCallback(value: unknown, call: any, nuxt?: NuxtProjectI
     !CLIENT_HOOK.test(hook.value)
   )
     return false;
-  return isNuxtAppValue(member.object, nuxt, 0, true) && !hasHookMemberWrite(call);
+  return isNuxtAppValue(member.object, nuxt, 0, true) && !hasUncertainHookReceiver(call, nuxt);
 }
 
-const hookMemberWriteCache = new WeakMap<object, boolean>();
+const hookReceiverCache = new WeakMap<object, Map<NuxtProjectInfo | undefined, boolean>>();
+const hookMembers = new Set(["hooks", "hook", "hookOnce", "callHook", "callHookWith"]);
 
-function hasHookMemberWrite(call: any): boolean {
+function hasUncertainHookReceiver(call: any, nuxt?: NuxtProjectInfo): boolean {
   const program = (getDoctorParents(call) as any[]).find((parent) => parent.type === "Program");
   if (!program) return true;
-  const cached = hookMemberWriteCache.get(program);
+  let byProject = hookReceiverCache.get(program);
+  if (!byProject) hookReceiverCache.set(program, (byProject = new Map()));
+  const cached = byProject.get(nuxt);
   if (cached !== undefined) return cached;
-  let written = false;
+  let uncertain = false;
+  const isReceiver = (value: any) => isNuxtAppValue(value, nuxt, 0, true);
+  const writesMember = (target: any): boolean => {
+    const node = unwrapTsExpression(target);
+    switch (node?.type) {
+      case "MemberExpression": {
+        const name = hookMemberName(node);
+        return (name === undefined || hookMembers.has(name)) && isReceiver(node.object);
+      }
+      case "ObjectPattern":
+        return node.properties.some((prop: any) =>
+          writesMember(prop.type === "Property" ? prop.value : prop),
+        );
+      case "ArrayPattern":
+        return node.elements.some(writesMember);
+      case "RestElement":
+        return writesMember(node.argument);
+      case "AssignmentPattern":
+        return writesMember(node.left);
+      default:
+        return false;
+    }
+  };
   walkAst(program, (node: any) => {
-    if (written) return;
-    if (node.type === "AssignmentExpression") written = writesHookMember(node.left);
+    if (uncertain) return;
+    if (node.type === "AssignmentExpression") uncertain = writesMember(node.left);
     if (
       node.type === "UpdateExpression" ||
       (node.type === "UnaryExpression" && node.operator === "delete")
     )
-      written = writesHookMember(node.argument);
+      uncertain = writesMember(node.argument);
     if (node.type === "ForInStatement" || node.type === "ForOfStatement")
-      written = writesHookMember(node.left);
+      uncertain = writesMember(node.left);
+    if (node.type === "MemberExpression" && isReceiver(node.object)) {
+      const name = hookMemberName(node);
+      if (name === "callHook" || name === "callHookWith" || name === undefined) {
+        const parent = node.__doctorParent;
+        const event = parent?.arguments?.[name === "callHookWith" ? 1 : 0];
+        if (parent?.type === "CallExpression" && parent.callee === node)
+          uncertain =
+            name === undefined || event?.type !== "Literal" || CLIENT_HOOK.test(event.value);
+        else uncertain = true;
+      }
+    }
+    if (
+      (node.type === "CallExpression" ||
+        node.type === "MemberExpression" ||
+        (node.type === "Identifier" && isValueReference(node))) &&
+      isReceiver(node)
+    )
+      uncertain ||= hookReceiverEscapes(node);
   });
-  hookMemberWriteCache.set(program, written);
-  return written;
+  byProject.set(nuxt, uncertain);
+  return uncertain;
 }
 
-function writesHookMember(target: any): boolean {
-  const node = unwrapTsExpression(target);
-  switch (node?.type) {
-    case "MemberExpression": {
-      const key = unwrapTsExpression(node.property);
-      const name = node.computed ? (key?.type === "Literal" ? key.value : undefined) : key?.name;
-      return name === undefined || name === "hooks" || name === "hook" || name === "hookOnce";
-    }
-    case "ObjectPattern":
-      return node.properties.some((prop: any) =>
-        writesHookMember(prop.type === "Property" ? prop.value : prop),
-      );
-    case "ArrayPattern":
-      return node.elements.some(writesHookMember);
-    case "RestElement":
-      return writesHookMember(node.argument);
-    case "AssignmentPattern":
-      return writesHookMember(node.left);
-    default:
-      return false;
+function hookMemberName(node: any): string | undefined {
+  if (!node.computed) return node.property?.name;
+  let key = unwrapTsExpression(node.property);
+  if (key?.type === "Identifier") key = unwrapTsExpression(constInitializer(key));
+  return key?.type === "Literal" ? String(key.value) : undefined;
+}
+
+function hookReceiverEscapes(node: any): boolean {
+  let value = node;
+  let parent = value.__doctorParent;
+  while (parent && unwrapTsExpression(parent) === node) {
+    value = parent;
+    parent = value.__doctorParent;
   }
+  if (parent?.type === "MemberExpression" && parent.object === value) return false;
+  if (parent?.type === "VariableDeclarator" && parent.init === value) {
+    const declaration = parent.__doctorParent;
+    if (
+      declaration?.kind !== "const" ||
+      declaration.__doctorParent?.type === "ExportNamedDeclaration"
+    )
+      return true;
+    return (
+      parent.id.type !== "Identifier" &&
+      (parent.id.type !== "ObjectPattern" ||
+        parent.id.properties.some(
+          (prop: any) =>
+            prop.type !== "Property" ||
+            prop.computed ||
+            prop.value?.type !== "Identifier" ||
+            (hookMembers.has(getNodeName(prop.key) ?? "") && getNodeName(prop.key) !== "hooks"),
+        ))
+    );
+  }
+  if (parent?.type === "Property" && parent.__doctorParent?.type === "ObjectPattern") return false;
+  return true;
 }
 
 function isNuxtAppValue(

@@ -904,6 +904,7 @@ test("an unprepared imports resolver invalidates the assumed Nuxt auto-import, n
 test.each([
   "app.hooks = createHooks(); const { hooks: bus } = app",
   "const alias = app; alias['hooks'] = createHooks(); const bus = app.hooks",
+  "const alias = app; Object.assign(alias, { hooks: createHooks() }); const bus = app.hooks",
   "for (var app of [createHooks()]) {} const bus = app",
 ])("does not assume hook timing after a receiver write: %s", async (setup) => {
   expect(
@@ -920,7 +921,82 @@ export default defineNuxtPlugin(async app => {
   ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
 });
 
-test("an unprepared layer may redirect Nuxt auto-imports", async () => {
+test.each([
+  "const flags = {}; const key = 'ready'; flags[key] = true",
+  "const options = {}; options.hooks = []",
+  "const options = {}; Object.assign(options, { hooks: [] })",
+  "const key = 'payload'; app[key] = {}",
+])("unrelated object mutations preserve Nuxt hook timing: %s", async (setup) => {
+  expect(
+    await codes(
+      fromPlugin(`export default defineNuxtPlugin(app => {
+      ${setup}
+      app.hook('app:mounted', read)
+    })`),
+    ),
+  ).toEqual([]);
+});
+
+test("an explicit server-side dispatch is not a client-only hook", async () => {
+  expect(
+    await codes(
+      fromPlugin(`export default defineNuxtPlugin(async app => {
+      app.hook('app:mounted', read)
+      await app.callHook('app:mounted')
+    })`),
+    ),
+  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+});
+
+test("passing the app to a mutator invalidates the hook bus without an explicit dispatch", async () => {
+  expect(
+    await codes(
+      fromPlugin(`export default defineNuxtPlugin(app => {
+      const alias = app
+      Object.assign(alias, { hooks: { hook: (_event, run) => run() } })
+      const bus = app.hooks
+      bus.hook('app:mounted', read)
+    })`),
+    ),
+  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+});
+
+test.each<Record<string, string>>([
+  { "nuxt.config.ts": "export default defineNuxtConfig({ extends: [] })" },
+  { "layers/README.md": "Layer documentation" },
+])("empty layer declarations preserve Nuxt hook timing %#", async (files) => {
+  expect(
+    await codes({
+      ...fromPage("useNuxtApp().hook('app:mounted', read)"),
+      ...files,
+    }),
+  ).toEqual([]);
+});
+
+test("a negative manifest sample cannot rule out a temporary resolver installed by a module", async () => {
+  expect(
+    await codes({
+      ...fromPage("useNuxtApp().hook('app:mounted', read)"),
+      "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['./redirect'] })",
+      "redirect.ts": `export default (_options, nuxt) => {
+      let context
+      nuxt.hook('imports:context', ctx => { context = ctx.getInternalContext() })
+      nuxt.hook('vite:extend', () => {
+        context.options.resolveId = id => id === '#app/nuxt' ? '~/state/custom-app' : id
+      })
+      nuxt.hook('build:done', () => { delete context.options.resolveId })
+    }`,
+      "app/state/custom-app.ts":
+        "export const useNuxtApp = () => ({ hook: (_name, run) => run() })",
+      ".nuxt/doctor.manifest.json": hookManifest({
+        generatedAt: new Date(Date.now() + 60_000).toISOString(),
+        autoImportHasResolver: false,
+      }),
+    }),
+  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+});
+
+test("a layer may redirect Nuxt auto-imports even with a negative manifest sample", async () => {
   const files = {
     ...fromPage("const app = useNuxtApp(); app.hook('app:mounted', read)"),
     "nuxt.config.ts": "export default defineNuxtConfig({ extends: ['./layer'] })",
@@ -932,13 +1008,12 @@ test("an unprepared layer may redirect Nuxt auto-imports", async () => {
   expect(
     await codes({
       ...files,
-      "layer/nuxt.config.ts": "export default defineNuxtConfig({})",
       ".nuxt/doctor.manifest.json": hookManifest({
         generatedAt: new Date(Date.now() + 60_000).toISOString(),
         autoImportHasResolver: false,
       }),
     }),
-  ).toEqual([]);
+  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
 });
 
 test("VueUse strict recognizes bare Nuxt hooks but still reports universal ones", async () => {

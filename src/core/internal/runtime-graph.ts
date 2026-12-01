@@ -869,13 +869,23 @@ export function readNuxtConfigGranularCachedData(
 }
 
 export function readNuxtConfigImportResolver(root: string, configs: NuxtConfigCache): boolean {
-  if (existsSync(join(root, "layers"))) return true;
+  if (autoRegisteredNuxtLayers(root).length) return true;
+  const modules = new RuleInputs(root).frame().fs.readDir(join(root, "modules"));
+  if (modules?.some((entry) => entry.isDirectory() || /\.[cm]?[jt]s$/.test(entry.name)))
+    return true;
   const config = readNuxtConfig(root, configs);
   if (!config) return false;
+  const option = (name: string, nested?: string) =>
+    readExportedNuxtOption(config.file, config.text, name, nested);
+  const mayLoadEntries = (value: AnyRuntimeNode | null | undefined) =>
+    value !== undefined && !(value?.type === "ArrayExpression" && !value.elements.length);
+  const hooks = option("hooks");
   return (
-    readExportedNuxtOption(config.file, config.text, "extends") !== undefined ||
-    readExportedNuxtOption(config.file, config.text, "hooks", "imports:context") !== undefined ||
-    readExportedNuxtOption(config.file, config.text, "imports", "resolveId") !== undefined
+    mayLoadEntries(option("extends")) ||
+    mayLoadEntries(option("modules")) ||
+    mayLoadEntries(option("_modules")) ||
+    (hooks !== undefined && !(hooks?.type === "ObjectExpression" && !hooks.properties.length)) ||
+    option("imports", "resolveId") !== undefined
   );
 }
 

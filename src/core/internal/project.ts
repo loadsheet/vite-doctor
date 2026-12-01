@@ -422,7 +422,7 @@ async function detectNuxt(
     appRoots: [...new Set(appRoots)].sort(),
     autoImportEnabled: manifest ? manifest.autoImportEnabled === true : true,
     autoImportHasResolver:
-      (manifestCurrent ? manifest?.autoImportHasResolver : undefined) ??
+      (manifestCurrent && manifest?.autoImportHasResolver === true) ||
       readNuxtConfigImportResolver(root, configs),
     autoImportsAuthoritative: manifest?.autoImportEnabled !== undefined && manifestCurrent,
     autoImports: new Map(autoImportEntries.map((entry) => [entry.as ?? entry.name, entry])),
