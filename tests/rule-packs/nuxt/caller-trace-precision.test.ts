@@ -495,6 +495,92 @@ const fromPlugin = (script: string) => ({
 const ssrCalls: Array<[string, Record<string, string>]> = [
   ["a direct setup call", fromPage("read()")],
   [
+    "a nested setup function",
+    fromPage("function outer() { function inner() { read() }; inner() }; outer()"),
+  ],
+  ["a setup IIFE", fromPage("(() => read())()")],
+  [
+    "a plugin's post effect",
+    fromPlugin(
+      "export default defineNuxtPlugin(() => watchEffect(() => read(), { flush: 'post' }))",
+    ),
+  ],
+  [
+    "a plugin's lazy watch getter",
+    fromPlugin("export default defineNuxtPlugin(() => watch(read, () => {}))"),
+  ],
+  ["a shadowed watch", fromPage("function watch(source) { source() }; watch(read, () => {})")],
+  [
+    "an aliased sync effect",
+    fromPage(
+      "import { watchSyncEffect as watchPostEffect } from 'vue'\nwatchPostEffect(() => read())",
+    ),
+  ],
+  ["a component listener map", fromPage("", '<Child v-on="{ ready: read() }" />')],
+  [
+    "a component's dynamic event name",
+    fromPage("const handler = () => {}", '<Child @[read()]="handler" />'),
+  ],
+  ["a native dynamic attribute name", fromPage("", '<div :[read()]="42" />')],
+  [
+    "an app:created hook reference",
+    fromPlugin("export default defineNuxtPlugin(app => app.hook('app:created', read))"),
+  ],
+  [
+    "an app:created hook property",
+    fromPlugin("export default defineNuxtPlugin({ hooks: { 'app:created': read } })"),
+  ],
+  [
+    "a filename-based default auto-import",
+    {
+      "app/utils/read.ts": `export default function internal() {${helperBody}}`,
+      [pagePath]: sfc("read()"),
+    },
+  ],
+  [
+    "a #imports binding",
+    {
+      "app/utils/read.ts": helper,
+      [pagePath]: sfc("import { read as load } from '#imports'\nload()"),
+    },
+  ],
+  [
+    "a #components alias with a conflicting filename",
+    {
+      ...fromPage(
+        "import { SsrPanel as ActionPanel } from '#components'",
+        '<ActionPanel :action="read" />',
+      ),
+      "app/components/SsrPanel.vue": sfc(
+        "const props = defineProps<{ action: () => unknown }>(); props.action()",
+      ),
+      "app/components/ActionPanel.vue": sfc("defineProps<{ action: () => unknown }>()"),
+    },
+  ],
+  [
+    "a global component with an unregistered namesake",
+    {
+      ...fromPage("", '<ActionPanel :action="read" />'),
+      "app/components/ActionPanel.global.vue": sfc(
+        "const props = defineProps<{ action: () => unknown }>(); props.action()",
+      ),
+      "app/legacy/components/ActionPanel.vue": sfc("defineProps<{ action: () => unknown }>()"),
+    },
+  ],
+  [
+    "a shared symbol imported under different aliases",
+    {
+      ...fromPage(
+        "import { actionKey as provideKey } from '~/state/key'\nprovide(provideKey, read)",
+        "<Child />",
+      ),
+      "app/state/key.ts": "export const actionKey = Symbol()",
+      "app/components/Child.vue": sfc(
+        "import { actionKey as injectKey } from '~/state/key'\nconst action = inject(injectKey); action()",
+      ),
+    },
+  ],
+  [
     "an aliased named import",
     {
       [modulePath]: helper,
@@ -646,6 +732,25 @@ async function codes(files: Record<string, string>) {
   return [...new Set(result.diagnostics.map(({ code }) => code))].sort();
 }
 
+test.each([
+  fromPlugin("export default defineNuxtPlugin(app => app.hook('app:mounted', read))"),
+  fromPlugin("export default defineNuxtPlugin({ hooks: { 'app:mounted': read } })"),
+  fromPage("import { watchPostEffect as post } from 'vue'\npost(() => read())"),
+  fromPage("", '<div @[read()]="read()" />'),
+  {
+    ...fromPage("const key = Symbol(); provide(key, read)", "<Child />"),
+    "app/components/Child.vue": sfc("const key = Symbol(); const action = inject(key); action()"),
+  },
+])("does not report a proven non-SSR storage caller %#", async (files) => {
+  expect(await codes(files)).toEqual([]);
+});
+
+test("an eager watcher argument still evaluates browser globals", async () => {
+  expect(
+    await codes({ [pagePath]: sfc("import { watch } from 'vue'\nwatch(window, () => {})") }),
+  ).toContain("NUXT0029");
+});
+
 test.each(ssrCalls)("browser storage that %s is still reported", async (_label, files) => {
   expect(await codes(files)).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
 });
@@ -657,6 +762,53 @@ test("a callback prop its child never calls is not reported", async () => {
   );
   files["app/components/Child.vue"] = sfc("defineProps<{ action: () => unknown }>()");
   expect(await codes(files)).toEqual([]);
+});
+
+test("the resolved #components binding determines whether setup calls a prop", async () => {
+  const child = "app/components/SsrPanel.global.vue";
+  const files = {
+    ...fromPage(
+      "import { SsrPanel as ActionPanel } from '#components'",
+      '<ActionPanel :action="read" />',
+    ),
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      appDir: "app",
+      appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+      appRegistration: { components: { directories: [], files: [child] } },
+      resolvedComponents: [{ name: "SsrPanel", file: child, mode: "all" }],
+    }),
+    "app/components/ActionPanel.vue": sfc("defineProps<{ action: () => unknown }>()"),
+    [child]: sfc("const props = defineProps<{ action: () => unknown }>()"),
+  };
+  expect(await codes(files)).toEqual([]);
+  files[child] = sfc(`const props = defineProps<{ action: () => unknown }>()
+function outer() { function inner() { props.action() }; inner() }
+outer()`);
+  expect(await codes(files)).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+});
+
+test("the resolved auto-import alias reaches a default export outside scan directories", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: browserRules,
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date().toISOString(),
+        appDir: "app",
+        autoImportEnabled: true,
+        autoImports: [{ name: "default", as: "loadBrowserState", from: modulePath }],
+      }),
+      [modulePath]: `export default function internal() {${helperBody}}`,
+      [pagePath]: sfc("import { loadBrowserState as load } from '#imports'\nload()"),
+    },
+  });
+  expect(result.project.nuxt?.autoImportsAuthoritative).toBe(true);
+  expect([...new Set(result.diagnostics.map(({ code }) => code))].sort()).toEqual([
+    "NUXT0029",
+    "NUXT0030",
+    "NUXT0033",
+  ]);
 });
 
 test("Vue runs a lazy sync watcher's getter and callback during SSR", async () => {

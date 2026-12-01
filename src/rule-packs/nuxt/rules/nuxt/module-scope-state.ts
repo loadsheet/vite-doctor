@@ -59,7 +59,7 @@ export function moduleScriptRange(ctx: RuleContext): SourceRange | null {
 export function isRequestTimeWrite(ctx: RuleContext, node: AnyNode, setup: SourceRange | null) {
   if (nearestFunctionOrProgram(node)?.type === "Program" && !inRange(node, setup)) return false;
   if (followsServerReturn(ctx, node)) return false;
-  return !ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text);
+  return !ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt);
 }
 
 // An `if (import.meta.server) return` earlier in an enclosing block, including the blocks of

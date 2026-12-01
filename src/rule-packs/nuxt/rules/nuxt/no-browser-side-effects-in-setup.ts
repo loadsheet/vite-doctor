@@ -33,7 +33,7 @@ export const noBrowserSideEffectsInSetup = createRule({
         if (ctx.helpers.isTypeOnlyContext(node)) return;
         if (
           isNuxtUiShortcutCallback(ctx, node) ||
-          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text) ||
+          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt) ||
           hasNoSsrCaller(ctx, node)
         )
           return;

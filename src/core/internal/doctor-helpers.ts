@@ -1,4 +1,4 @@
-import type { DoctorHelpers } from "../primitives.js";
+import type { DoctorHelpers, NuxtProjectInfo } from "../primitives.js";
 import { lineColumnAt } from "./line-index.js";
 import {
   findTemplateAttribute,
@@ -15,8 +15,8 @@ export function createHelpers(): DoctorHelpers {
     isInSetupLikeContext() {
       return false;
     },
-    isClientOnlyExecutionContext(node, source) {
-      return isClientOnlyExecutionContext(node, source);
+    isClientOnlyExecutionContext(node, source, nuxt) {
+      return isClientOnlyExecutionContext(node, source, nuxt);
     },
     isTypeOnlyContext(node) {
       return isTypeOnlyContext(node);
@@ -90,7 +90,7 @@ const CLIENT_EVENT_CALLEES = new Set([
   "useResizeObserver",
 ]);
 
-const WATCH_CALLEES = new Set(["watch", "watchEffect", "watchPostEffect"]);
+const WATCH_CALLEES = ["watch", "watchEffect", "watchPostEffect"];
 // ofetch runs these around every request, including the ones useFetch() makes during SSR.
 const FETCH_INTERCEPTORS = new Set([
   "onRequest",
@@ -108,13 +108,13 @@ const TIMER_CALLBACK_CALLEES = new Set([
 function isClientOnlyExecutionContext(
   node: unknown,
   source: string,
+  nuxt?: NuxtProjectInfo,
   seenCallChain = new Set<string>(),
 ): boolean {
   const parents = getDoctorParents(node);
   if (parents.some((parent) => isClientGuardAncestor(parent, node, source))) return true;
   if (parents.some((parent) => isShortCircuitedByClientGuard(parent, node, source))) return true;
   if (isAfterServerExit(node)) return true;
-  if (isDeferredWatchReference(node)) return true;
   if (
     parents.some((parent) => {
       const callee = getCalleeName(parent);
@@ -133,7 +133,7 @@ function isClientOnlyExecutionContext(
 
   return functionAncestors.some((functionAncestor) => {
     if (isClientOnlyCallback(functionAncestor, source)) return true;
-    if (isDeferredCallback(functionAncestor)) return true;
+    if (isDeferredVueWatcherCallback(functionAncestor, source, nuxt)) return true;
     if (isComputedSetter(functionAncestor)) return true;
     const propertyName = getObjectPropertyKeyName(functionAncestor);
     if (propertyName && /^on[A-Z]/.test(propertyName) && !FETCH_INTERCEPTORS.has(propertyName))
@@ -148,6 +148,7 @@ function isClientOnlyExecutionContext(
           functionAncestor,
           parents.at(-1),
           source,
+          nuxt,
           seenCallChain,
         ))
     );
@@ -414,17 +415,22 @@ function isFunctionLike(node: unknown): boolean {
 }
 
 function isClientOnlyCallback(functionNode: unknown, source: string): boolean {
-  if (isNuxtClientHookProperty(functionNode)) return true;
+  if (isClientOnlyNuxtHookCallback(functionNode, source)) return true;
   const parent = (functionNode as any)?.__doctorParent;
   if (!parent || parent.type !== "CallExpression") return false;
   const callee = getCalleeName(parent);
   if (!callee) return false;
   if (CLIENT_LIFECYCLE_CALLEES.has(callee) || CLIENT_EVENT_CALLEES.has(callee)) return true;
   if (callee.endsWith(".addEventListener")) return true;
-  if (isNuxtClientHookCallback(functionNode, parent, source)) return true;
-
   const before = source.slice(Math.max(0, parent.start - 80), parent.start);
   return /@[\w:-]+\s*=|v-on:[\w:-]+\s*=/.test(before);
+}
+
+export function isClientOnlyNuxtHookCallback(value: unknown, source: string): boolean {
+  return (
+    isNuxtClientHookProperty(value) ||
+    isNuxtClientHookCallback(value, (value as any)?.__doctorParent, source)
+  );
 }
 
 function isNuxtClientHookCallback(functionNode: unknown, call: unknown, source: string): boolean {
@@ -449,9 +455,15 @@ function isNuxtClientHookProperty(functionNode: unknown): boolean {
   if (property?.type !== "Property" || property.value !== functionNode || property.computed)
     return false;
   const hooks = property.__doctorParent?.__doctorParent;
+  const options = hooks?.__doctorParent;
+  const call = options?.__doctorParent;
   return (
     hooks?.type === "Property" &&
+    !hooks.computed &&
     getNodeName(hooks.key) === "hooks" &&
+    call?.type === "CallExpression" &&
+    getCalleeName(call) === "defineNuxtPlugin" &&
+    call.arguments?.[0] === options &&
     CLIENT_HOOK.test(String(property.key?.name ?? property.key?.value))
   );
 }
@@ -465,24 +477,25 @@ function isComputedSetter(functionNode: unknown): boolean {
   return objectExpression?.type === "ObjectExpression" && getCalleeName(call) === "computed";
 }
 
-function isDeferredCallback(functionNode: unknown): boolean {
-  return watchSkipsFirstRun((functionNode as any)?.__doctorParent, functionNode);
-}
-
-function isDeferredWatchReference(node: unknown): boolean {
-  const value = node as any;
-  return value?.type === "Identifier" && watchSkipsFirstRun(value.__doctorParent, value);
-}
-
 /**
- * During SSR, Vue sets up a watcher without running its source or callback unless it runs
+ * During SSR component setup, Vue skips a watcher's getter and callback unless it runs
  * immediately (`immediate: true`, or a `watchEffect()` not flushed `post`) or flushes `sync`.
- * Options Doctor can't read count as running.
+ * The argument must already be known to be a function; evaluating a value argument is eager.
  */
-function watchSkipsFirstRun(call: any, argument: unknown): boolean {
+export function isDeferredVueWatcherCallback(
+  argument: unknown,
+  source: string,
+  nuxt?: NuxtProjectInfo,
+): boolean {
+  const call = (argument as any)?.__doctorParent;
   if (call?.type !== "CallExpression") return false;
-  const callee = getCalleeName(call);
-  if (!callee || !WATCH_CALLEES.has(callee) || !call.arguments?.includes(argument)) return false;
+  const index = call.arguments?.indexOf(argument);
+  if (index !== 0 && index !== 1) return false;
+  const callee = WATCH_CALLEES.find((api) => isVueWatcherCall(call, api, nuxt));
+  if (!callee || (callee !== "watch" && index !== 0)) return false;
+  if (call.arguments.slice(0, index).some((item: any) => item?.type === "SpreadElement"))
+    return false;
+  if (!isSsrComponentSetup(call, source)) return false;
   if (callee === "watchPostEffect") return true;
   const options = unwrapTsExpression(call.arguments[callee === "watch" ? 2 : 1]);
   if (!options) return callee === "watch";
@@ -496,6 +509,53 @@ function watchSkipsFirstRun(call: any, argument: unknown): boolean {
     if (key === "immediate" && !(value?.type === "Literal" && value.value === false)) return false;
   }
   return callee === "watch" ? flush === "pre" || flush === "post" : flush === "post";
+}
+
+function isVueWatcherCall(call: any, api: string, nuxt?: NuxtProjectInfo): boolean {
+  const callee = unwrapTsExpression(call.callee);
+  const namespace = callee?.type === "MemberExpression" && !callee.computed;
+  const reference = namespace ? callee.object : callee;
+  if (reference?.type !== "Identifier") return false;
+  if (namespace && getNodeName(callee.property) !== api) return false;
+  const vueSource = /^(?:vue|@vue\/(?:runtime-core|runtime-dom))$/;
+  if (hasLocalBinding(reference)) {
+    const source = namedImportSource(reference, api, namespace);
+    if (source && vueSource.test(source)) return true;
+    if (namespace || !nuxt) return false;
+    return [...nuxt.autoImports].some(
+      ([name, entry]) =>
+        !entry.type &&
+        entry.name === api &&
+        vueSource.test(entry.from) &&
+        namedImportSource(reference, name) === "#imports",
+    );
+  }
+  if (namespace || !nuxt?.autoImportEnabled) return false;
+  const entry = nuxt.autoImports.get(reference.name);
+  return entry
+    ? !entry.type && entry.name === api && vueSource.test(entry.from)
+    : !nuxt.autoImportsAuthoritative && reference.name === api;
+}
+
+function isSsrComponentSetup(call: any, source: string): boolean {
+  const owner = getDoctorParents(call).find(isFunctionLike) as any;
+  if (!owner) {
+    return [...source.matchAll(/<script\b([^>]*)>[\s\S]*?<\/script\s*>/gi)].some(
+      (match) =>
+        /(?:^|\s)setup(?:\s|=|$)/.test(match[1]!) &&
+        match.index + match[0].indexOf(">") < call.start &&
+        call.end <= match.index + match[0].lastIndexOf("</"),
+    );
+  }
+  const property = owner.__doctorParent;
+  return (
+    source.includes("<script") &&
+    property?.type === "Property" &&
+    property.value === owner &&
+    !property.computed &&
+    getNodeName(property.key) === "setup" &&
+    property.__doctorParent?.__doctorParent?.type === "ExportDefaultDeclaration"
+  );
 }
 
 /**
@@ -574,9 +634,10 @@ function isOnlyCalledFromClientOnlyContext(
   declaration: unknown,
   root: unknown,
   source: string,
+  nuxt: NuxtProjectInfo | undefined,
   seen = new Set<string>(),
 ): boolean {
-  return isOnlyCalledFromClientOnlyContextInner(name, declaration, root, source, seen);
+  return isOnlyCalledFromClientOnlyContextInner(name, declaration, root, source, nuxt, seen);
 }
 
 function isOnlyCalledFromClientOnlyContextInner(
@@ -584,6 +645,7 @@ function isOnlyCalledFromClientOnlyContextInner(
   declaration: unknown,
   root: unknown,
   source: string,
+  nuxt: NuxtProjectInfo | undefined,
   seen: Set<string>,
 ): boolean {
   if (!root || typeof root !== "object") return false;
@@ -602,19 +664,20 @@ function isOnlyCalledFromClientOnlyContextInner(
   );
   if (!externalCalls.length) return false;
   return externalCalls.every((call) => {
-    if (isClientOnlyExecutionContext(call, source, seen)) return true;
+    if (isClientOnlyExecutionContext(call, source, nuxt, seen)) return true;
     const parent = (call as any).__doctorParent;
     const callee = parent?.type === "CallExpression" ? getCalleeName(parent) : null;
     if (
       callee &&
       TIMER_CALLBACK_CALLEES.has(callee) &&
-      isClientOnlyExecutionContext(parent, source, seen)
+      isClientOnlyExecutionContext(parent, source, nuxt, seen)
     )
       return true;
     const caller = getDoctorParents(call).find((parent) => isFunctionLike(parent));
     const callerName = getFunctionLikeName(caller);
     return (
-      !!callerName && isOnlyCalledFromClientOnlyContextInner(callerName, caller, root, source, seen)
+      !!callerName &&
+      isOnlyCalledFromClientOnlyContextInner(callerName, caller, root, source, nuxt, seen)
     );
   });
 }

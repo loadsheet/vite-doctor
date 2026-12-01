@@ -103,7 +103,7 @@ function isActionableUniversalBrowserGlobal(ctx: RuleContext, node: AnyNode) {
     hasPriorServerReturnGuard(ctx.file.text, node.start) ||
     isVueUseBrowserGlobalTarget(node) ||
     isNuxtUiShortcutCallback(ctx, node) ||
-    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text) ||
+    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt) ||
     // An event handler or returned command still runs during SSR when the trace finds that call.
     (isClientCallableEvidence(ctx, node) && !ssrCallerOf(ctx, node)) ||
     ssrCallerOf(ctx, node) === null
@@ -170,8 +170,7 @@ export function hasNoSsrCaller(ctx: RuleContext, node: AnyNode): boolean {
   return ssrCallerOf(ctx, node) === null;
 }
 
-// A helper function only runs when something calls it, so its browser globals are reported only
-// when Doctor finds a call that runs during SSR.
+// Only an empty, resolved trace proves there is no SSR caller.
 function ssrCallerOf(ctx: RuleContext, node: AnyNode): SsrCaller | null | undefined {
   if (ssrCallers.has(node)) return ssrCallers.get(node);
   const caller = browserGlobalSsrCaller(ctx, node);
