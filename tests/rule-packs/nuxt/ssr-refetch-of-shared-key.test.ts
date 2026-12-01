@@ -309,6 +309,26 @@ export const useMe = () => useCustom(${args})`,
       "true",
       "heuristic-medium",
     ],
+    [
+      "() => { switch (mode) { case 'account': return { immediate: ready.value }; default: return { immediate: ready.value } } }",
+      "true",
+      "heuristic-medium",
+    ],
+    [
+      "() => { switch (mode) { default: if (import.meta.server) return { immediate: ready.value } }; return { immediate: false } }",
+      "true",
+      "heuristic-medium",
+    ],
+    [
+      "() => { switch (mode) { case 'account': return { immediate: ready.value } } }",
+      "true",
+      undefined,
+    ],
+    [
+      "() => { switch (mode) { case 'account': return { immediate: ready.value }; default: break } }",
+      "true",
+      undefined,
+    ],
   ])(
     "resolves %s before classifying the caller option %s",
     async (factoryOptions, flag, confidence) => {
@@ -334,6 +354,40 @@ await useAsyncData('me', load, { enabled: ready })
 </script>`,
       }),
     ).toEqual([]);
+  });
+
+  test.each([true, false])(
+    "keeps a wrapper's initializer and fetch with enabled: %s",
+    async (enabled) => {
+      const diagnostics = await run({
+        "app/composables/useMe.ts": `export function useMe() {
+  useAsyncData('me', load, { immediate: false, enabled: ${enabled} })
+  return useAsyncData('me', load)
+}`,
+        "app/app.vue": layout.replace("<slot />", "<NuxtPage />"),
+        "app/pages/index.vue": layout,
+      });
+      if (!enabled) {
+        expect(diagnostics).toEqual([]);
+        return;
+      }
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.range?.line).toBe(3);
+      expect(diagnostics[0]?.related).toHaveLength(2);
+    },
+  );
+
+  test("lists each invocation once when a wrapper has multiple fetch definitions", async () => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts": `export function useMe() {
+  if (eager) return useAsyncData('me', load)
+  return useAsyncData('me', load)
+}`,
+      "app/app.vue": layout.replace("<slot />", "<NuxtPage />"),
+      "app/pages/index.vue": layout,
+    });
+    expect(diagnostic?.why).toContain("2 callers");
+    expect(diagnostic?.related).toHaveLength(2);
   });
 
   test("names a dynamic gate shared by invocations of the same composable", async () => {

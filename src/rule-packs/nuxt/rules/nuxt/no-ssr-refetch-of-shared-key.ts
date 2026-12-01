@@ -666,9 +666,8 @@ class SharedKeyAnalysis {
 
     for (const group of groups.values()) {
       if (group.calls.some((call) => call.verdict === "unknown")) continue;
-      const allSites = uniqueSites(group.sites);
-      const sites = allSites.filter((site) => (site.call.verdict as OptionVerdict).fetches);
-      const gated = allSites.filter(
+      const sites = group.sites.filter((site) => (site.call.verdict as OptionVerdict).fetches);
+      const gated = group.sites.filter(
         (site) => (site.call.verdict as OptionVerdict).enabled !== true,
       );
       const unconditional = new Set<CallSite>();
@@ -679,6 +678,7 @@ class SharedKeyAnalysis {
         const leftOptions = left.call.verdict as OptionVerdict;
         for (let next = index + 1; next < sites.length; next++) {
           const right = sites[next]!;
+          if (siteLocation(left) === siteLocation(right)) continue;
           const rightOptions = right.call.verdict as OptionVerdict;
           if (leftOptions.cached && rightOptions.cached) continue;
           const reason = await this.coRendered(left, right);
@@ -787,6 +787,15 @@ class SharedKeyAnalysis {
     const uncached = participating.filter((call) => !(call.verdict as OptionVerdict).cached);
     const primary = uncached.find((call) => call.composable) ?? uncached[0]!;
     const defer = participating.every((call) => (call.verdict as OptionVerdict).defer);
+    const seen = new Set<string>();
+    const firstAtLocation = (site: CallSite) => {
+      const id = siteLocation(site);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    };
+    sites = sites.filter(firstAtLocation);
+    additional = additional.filter(([site]) => firstAtLocation(site));
     const name = primary.composable ? `${primary.composable}()` : `${primary.callee}()`;
     const when = conditions.length ? ` when ${conditions.join(" and ")}` : "";
     const extra = additional.length
@@ -880,14 +889,8 @@ function siteLabel(app: AppFile, inlineMiddleware: boolean) {
   return app.role;
 }
 
-function uniqueSites(sites: CallSite[]) {
-  const seen = new Set<string>();
-  return sites.filter((site) => {
-    const id = `${site.file.path}:${site.node.start}`;
-    if (seen.has(id)) return false;
-    seen.add(id);
-    return true;
-  });
+function siteLocation(site: CallSite) {
+  return `${site.file.path}:${site.node.start}`;
 }
 
 // Mirrors resolveComponentNameSegments in Nuxt's component scanner: a file name that repeats its
@@ -1093,22 +1096,8 @@ function serverReturns(text: string, fn: AnyNode): AnyNode[] | null {
     else if (value.type === "ObjectExpression") objects.push(value);
     else unknown = true;
   });
-  if (!exitsOnServer(text, body)) objects.push(null);
+  if (completions(body, text).has("normal")) objects.push(null);
   return unknown ? null : objects;
-}
-
-function exitsOnServer(text: string, node: AnyNode): boolean {
-  if (!node) return false;
-  if (node.type === "BlockStatement")
-    return node.body.some((statement: AnyNode) => exitsOnServer(text, statement));
-  if (node.type === "IfStatement") {
-    const guard = guardOf(text, node.test);
-    return (
-      (guard === "client" || exitsOnServer(text, node.consequent)) &&
-      (guard === "server" || exitsOnServer(text, node.alternate))
-    );
-  }
-  return alwaysExits(node);
 }
 
 /** A factory whose server options never add a key or key-shaping option of their own. */
@@ -1155,9 +1144,9 @@ function walkServer(
   if (Array.isArray(node)) {
     for (const statement of node) {
       walkServer(text, statement, visit, branches);
-      if (!completions(statement).has("normal")) return;
+      if (!completions(statement, text).has("normal")) return;
       if (statement?.type === "SwitchStatement") {
-        const continuing = switchPaths(statement).continuing;
+        const continuing = switchPaths(statement, text).continuing;
         if (!continuing.length) return;
         branches = new Map([...branches, [statement, continuing]]);
       }
@@ -1167,7 +1156,7 @@ function walkServer(
         alwaysExits(statement.consequent)
       ) {
         const guard = guardOf(text, statement.test);
-        if (guard === "server" || guard === "mixed") return;
+        if (guard === "mixed") return;
       }
     }
     return;
@@ -1187,7 +1176,7 @@ function walkServer(
   }
   if (node.type === "SwitchStatement") {
     walkServer(text, node.discriminant, visit, branches);
-    const { entries } = switchPaths(node);
+    const { entries } = switchPaths(node, text);
     node.cases.forEach((item: AnyNode, index: number) => {
       walkServer(text, item.consequent, visit, new Map([...branches, [node, entries[index]!]]));
     });
@@ -1218,14 +1207,14 @@ const TS_EXPRESSIONS = new Set([
 ]);
 
 /** Possible switch entry labels for each body and for code after the switch. */
-function switchPaths(node: AnyNode): { entries: number[][]; continuing: number[] } {
+function switchPaths(node: AnyNode, text: string): { entries: number[][]; continuing: number[] } {
   const entries: number[][] = [];
   const continuing: number[] = node.cases.some((item: AnyNode) => !item.test) ? [] : [-1];
   let active: number[] = [];
   node.cases.forEach((item: AnyNode, index: number) => {
     active = [...active, index];
     entries.push(active);
-    const outcomes = completions(item.consequent);
+    const outcomes = completions(item.consequent, text);
     if (outcomes.has("break")) continuing.push(...active);
     if (!outcomes.has("normal")) active = [];
   });
@@ -1235,27 +1224,31 @@ function switchPaths(node: AnyNode): { entries: number[][]; continuing: number[]
 type Completion = "normal" | "break" | "exit";
 
 /** Possible ways a statement finishes; nested switches consume their own breaks. */
-function completions(node: AnyNode): Set<Completion> {
+function completions(node: AnyNode, text: string): Set<Completion> {
   if (!node) return new Set(["normal"]);
   if (Array.isArray(node)) {
     const result = new Set<Completion>(["normal"]);
     for (const statement of node) {
       if (!result.delete("normal")) break;
-      for (const outcome of completions(statement)) result.add(outcome);
+      for (const outcome of completions(statement, text)) result.add(outcome);
     }
     return result;
   }
   if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return new Set(["exit"]);
   if (node.type === "BreakStatement" && !node.label) return new Set(["break"]);
-  if (node.type === "BlockStatement") return completions(node.body);
-  if (node.type === "IfStatement")
-    return new Set([...completions(node.consequent), ...completions(node.alternate)]);
+  if (node.type === "BlockStatement") return completions(node.body, text);
+  if (node.type === "IfStatement") {
+    const guard = guardOf(text, node.test);
+    if (guard === "server") return completions(node.consequent, text);
+    if (guard === "client") return completions(node.alternate, text);
+    return new Set([...completions(node.consequent, text), ...completions(node.alternate, text)]);
+  }
   if (node.type === "SwitchStatement") {
     const result = new Set<Completion>();
     if (!node.cases.some((item: AnyNode) => !item.test)) result.add("normal");
     let following = new Set<Completion>(["normal"]);
     for (const item of [...node.cases].reverse()) {
-      const outcomes = completions(item.consequent);
+      const outcomes = completions(item.consequent, text);
       if (outcomes.delete("normal")) for (const outcome of following) outcomes.add(outcome);
       following = outcomes;
       for (const outcome of outcomes) result.add(outcome === "break" ? "normal" : outcome);
