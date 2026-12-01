@@ -31,6 +31,7 @@ interface TemplateNames {
   reads: Set<string>;
   /** Paths assigned anywhere in the template; an empty path replaces the binding. */
   writes: Map<string, TemplateWrite[]>;
+  useEvents: Map<string, Set<string | undefined>>;
 }
 
 /**
@@ -46,6 +47,14 @@ export function templateWrites(ctx: RuleContext, name: string): readonly Templat
   return templateNames(ctx).writes.get(name) ?? [];
 }
 
+/** Static events directly handled by the binding, with `undefined` for any other use. */
+export function templateBindingUseEvents(
+  ctx: RuleContext,
+  name: string,
+): ReadonlySet<string | undefined> | undefined {
+  return templateNames(ctx).useEvents.get(name);
+}
+
 function templateNames(ctx: RuleContext): TemplateNames {
   return perFile(ctx, "vue-template-names", () => collectTemplateNames(ctx));
 }
@@ -53,8 +62,9 @@ function templateNames(ctx: RuleContext): TemplateNames {
 function collectTemplateNames(ctx: RuleContext): TemplateNames {
   const reads = new Set<string>();
   const writes = new Map<string, TemplateWrite[]>();
+  const useEvents = new Map<string, Set<string | undefined>>();
   const root = ctx.file.templateAst;
-  if (!root) return { reads, writes };
+  if (!root) return { reads, writes, useEvents };
   const empty = new Set<string>();
   const scopes = new WeakMap<
     object,
@@ -64,6 +74,7 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
     expression: TemplateExpressionNode | undefined,
     locals: Set<string>,
     mode: "render" | "handler" | "model" = "render",
+    event?: string,
   ) {
     const ast =
       expression &&
@@ -71,8 +82,13 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
         ? parseTemplateHandler(expression)
         : ctx.helpers.parseTemplateExpression(expression));
     if (!ast) return;
+    const handler = event === undefined ? undefined : unwrapTs(ast);
+    const target = handler?.type === "CallExpression" ? unwrapTs(handler.callee) : handler;
     for (const { id, mode: access } of templateExpressionReferences(ast)) {
       if (locals.has(id.name)) continue;
+      let events = useEvents.get(id.name);
+      if (!events) useEvents.set(id.name, (events = new Set()));
+      events.add(id === target ? event : undefined);
       if (mode !== "handler" && access !== "w") reads.add(id.name);
       const write =
         templateWrite(id, mode === "model" ? unwrapTs(ast) : undefined) ??
@@ -104,11 +120,12 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
     if (node.arg && !node.arg.isStatic) collect(node.arg, loop);
     if (node.name === "for") collect(node.forParseResult?.source, outer);
     else if (node.name === "if" || node.name === "else-if") collect(node.exp, outer);
-    else if (node.name === "on") collect(node.exp, loop, "handler");
+    else if (node.name === "on")
+      collect(node.exp, loop, "handler", node.arg?.isStatic ? node.arg.content : undefined);
     else if (node.name === "model") collect(node.exp, loop, "model");
     else if (node.name !== "slot") collect(node.exp, loop);
   });
-  return { reads, writes };
+  return { reads, writes, useEvents };
 }
 
 function templateWrite(id: AnyNode, model: AnyNode): TemplateWrite | undefined {

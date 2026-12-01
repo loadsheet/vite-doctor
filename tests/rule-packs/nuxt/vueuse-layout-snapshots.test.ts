@@ -134,3 +134,55 @@ useEventListener('scroll', measure)
   });
   expect(diagnostics.map(({ range }) => range?.line)).toEqual([2, 4, 6]);
 });
+
+test("named snapshots stay private to schedulers and gesture handlers", async () => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferUseScrollAndElement],
+    files: {
+      "app/components/Mixed.vue": `<script setup lang="ts">
+function updateBounds() { return element.getBoundingClientRect() }
+onMounted(() => nextTick(updateBounds))
+const updateScroll = () => window.scrollY
+nextTick(updateScroll)
+function renderBounds() { return element.getBoundingClientRect() }
+nextTick(renderBounds)
+function snapshot() { return window.scrollY }
+nextTick(snapshot)
+function gestureSnapshot() { return window.scrollY }
+nextTick(gestureSnapshot)
+</script>
+<template>
+  <div @scroll="updateBounds" />
+  <div @scroll="ready = true; updateScroll()" />
+  <button @click="updateScroll" @pointerdown="gestureSnapshot()" />
+  <div>{{ renderBounds() }}</div>
+  <button v-for="snapshot in handlers" @scroll="snapshot()" />
+</template>`,
+    },
+  });
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([2, 4, 6]);
+});
+
+test("exports do not prove a callback is local to the scheduler", async () => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferUseScrollAndElement],
+    files: {
+      "app/utils/layout.ts": `import { nextTick } from 'vue'
+export function updateBounds() { return element.getBoundingClientRect() }
+export const updateScroll = () => window.scrollY
+function updateDefault() { return window.scrollY }
+function updateAlias() { return window.scrollY }
+function snapshot() { return window.scrollY }
+export default updateDefault
+export { updateAlias as update }
+nextTick(updateBounds)
+nextTick(updateScroll)
+nextTick(updateDefault)
+nextTick(updateAlias)
+nextTick(snapshot)`,
+    },
+  });
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([2, 3, 4, 5]);
+});

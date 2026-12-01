@@ -5,13 +5,9 @@ import { projectWorkspacePackages } from "../../../core/internal/applicability.j
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
-import {
-  nearestFunctionOrProgram,
-  templateDirectiveBindings,
-  TemplateNodeType,
-  walkTemplate,
-} from "../../../core/rule-authoring.js";
+import { nearestFunctionOrProgram } from "../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../core/index.js";
+import { templateBindingUseEvents } from "../../vue/rules/vue/template-reads.js";
 import {
   constBinding,
   indexedScript,
@@ -354,7 +350,6 @@ export const preferUseScrollAndElement = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    let gestureHandlers: Set<string> | undefined;
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       if (isWithinVueUseComposable(node)) return;
@@ -371,7 +366,7 @@ export const preferUseScrollAndElement = createRule({
       )
         replacement = "useElementBounding";
       if (!replacement) return;
-      if (isLayoutSnapshot(ctx, node, (gestureHandlers ??= templateGestureHandlers(ctx)))) return;
+      if (isLayoutSnapshot(ctx, node)) return;
 
       ctx.helpers.report(
         ctx,
@@ -392,41 +387,19 @@ export const preferUseScrollAndElement = createRule({
 });
 
 const SCHEDULERS = new Set(["watch", "nextTick"]);
+const GESTURE_EVENTS = new Set([
+  "click",
+  "dblclick",
+  "contextmenu",
+  "submit",
+  "focus",
+  "blur",
+  "change",
+  "pointerup",
+  "pointerdown",
+]);
 
-function templateGestureHandlers(ctx: RuleContext): Set<string> {
-  const handlers = new Set<string>();
-  const template = ctx.sfc?.getTemplateAst();
-  if (!template) return handlers;
-  const locals = new WeakMap<object, Set<string>>();
-  const empty = new Set<string>();
-  walkTemplate(template, (node, parent) => {
-    const inherited = (parent && locals.get(parent)) ?? empty;
-    if (node.type === TemplateNodeType.ELEMENT) {
-      const bindings = node.props.flatMap((prop) =>
-        prop.type === TemplateNodeType.DIRECTIVE && (prop.name === "for" || prop.name === "slot")
-          ? templateDirectiveBindings(prop)
-          : [],
-      );
-      locals.set(node, bindings.length ? new Set([...inherited, ...bindings]) : inherited);
-    }
-    if (
-      node.type !== TemplateNodeType.DIRECTIVE ||
-      node.name !== "on" ||
-      !node.arg?.isStatic ||
-      !/^(?:click|dblclick|contextmenu|submit|focus|blur|change|pointerup|pointerdown)$/.test(
-        node.arg.content,
-      ) ||
-      !node.exp
-    )
-      return;
-    const expression = ctx.helpers.parseTemplateExpression(node.exp);
-    const target = expression?.type === "CallExpression" ? expression.callee : expression;
-    if (target?.type === "Identifier" && !inherited.has(target.name)) handlers.add(target.name);
-  });
-  return handlers;
-}
-
-function isLayoutSnapshot(ctx: RuleContext, node: AnyNode, gestureHandlers: Set<string>): boolean {
+function isLayoutSnapshot(ctx: RuleContext, node: AnyNode): boolean {
   const owner = nearestFunctionOrProgram(node);
   if (!owner || owner.type === "Program") return false;
   const script = indexedScript(ctx);
@@ -448,18 +421,22 @@ function isLayoutSnapshot(ctx: RuleContext, node: AnyNode, gestureHandlers: Set<
     const setup = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup;
     const outer = script.parent(declaration);
     const statement = declaration.type === "VariableDeclarator" ? outer : declaration;
-    if (
+    const container = script.parent(statement)?.type;
+    const templateEvents =
       setup &&
-      script.parent(statement)?.type === "Program" &&
+      container === "Program" &&
       statement.range[0] >= setup.loc.start.offset &&
-      statement.range[1] <= setup.loc.end.offset &&
-      gestureHandlers.has(binding.name)
-    )
-      return true;
+      statement.range[1] <= setup.loc.end.offset
+        ? templateBindingUseEvents(ctx, binding.name)
+        : undefined;
     const reads = binding.references.filter((reference) => reference.isRead());
     if (
+      container !== "ExportNamedDeclaration" &&
+      container !== "ExportDefaultDeclaration" &&
+      (!templateEvents ||
+        [...templateEvents].every((event) => event !== undefined && GESTURE_EVENTS.has(event))) &&
       !binding.references.some((reference) => reference.isWrite() && !reference.init) &&
-      reads.length > 0 &&
+      (reads.length > 0 || templateEvents?.size) &&
       reads.every(({ identifier }) =>
         isScheduledSnapshot(script, ...valueParent(script, identifier)),
       )
