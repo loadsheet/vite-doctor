@@ -13,7 +13,6 @@ import {
   noComposableAfterAwait,
   forwardAuthHeadersSsr,
   noPlainEnvInAppCode,
-  preferCreateUseFetch,
   createUseFetchMustBeExportedInScannedDir,
   keyedComposableRegistrationRequired,
   preferSeoComposables,
@@ -240,12 +239,6 @@ const cases = [
   if (getMethod(event) !== 'POST') throw createError({ statusCode: 405 })
   return {}
 })`,
-  },
-  {
-    rule: preferCreateUseFetch,
-    id: "nuxt/fetch/prefer-create-use-fetch",
-    file: "app/composables/useUser.ts",
-    source: `export function useUser() { return useFetch('/api/user') }`,
   },
   {
     rule: createUseFetchMustBeExportedInScannedDir,
