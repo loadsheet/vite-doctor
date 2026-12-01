@@ -287,6 +287,8 @@ export default { environments: {
   test.each([
     ["[]", "API_URL"],
     ["'VITE_'", "DB_PASSWORD"],
+    ["'VITE_'", "BRAVE_SEARCH_API_KEY"],
+    ["'VITE_'", "FIREBASE_GEMINI_API_KEY"],
   ])("does not recommend a public rename for %s and %s", async (prefixes, name) => {
     const result = await runProjectFixture({
       framework: "vite",
