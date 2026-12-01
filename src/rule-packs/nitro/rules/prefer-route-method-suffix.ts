@@ -1,8 +1,10 @@
+import type { RuleContext } from "../../../core/index.js";
 import {
   methodChecks,
   singleMethodCheck,
   type MethodCheck,
 } from "../../h3/rules/request-helpers.js";
+import { isHandlerFunction } from "../../h3/rules/shared.js";
 import {
   type AnyNode,
   createRule,
@@ -27,7 +29,7 @@ export const preferRouteMethodSuffix = createRule({
       "File-routed Nitro handlers should use HTTP method filename suffixes instead of manual request method gates.",
     why: "Nitro's file router can bind handlers to HTTP methods before user code runs, which keeps unsupported methods out of the handler and makes the route contract visible in the filesystem.",
     recommendedReplacement:
-      "Use route files such as server/api/user.get.ts or server/api/user.post.ts instead of checking request.method inside the handler.",
+      "Use method-suffixed route files. Preserve other method branches and fallback responses when splitting a handler.",
     examples: [
       {
         title: "Move method gates into the route filename",
@@ -53,7 +55,7 @@ export const preferRouteMethodSuffix = createRule({
         if (!branchExits(node.consequent) && !branchExits(node.alternate)) return;
         const checks = methodChecks(node.test, ctx.file.text, node);
         if (!checks.length) return;
-        reportMethodCheck(node.test ?? node, checks, wholeHandlerAllowed(node, checks));
+        reportMethodCheck(node.test ?? node, checks, wholeHandlerAllowed(ctx, node, checks));
       },
       BinaryExpression(node: AnyNode) {
         if (isInIfStatementTest(node) || !selectsResponse(node)) return;
@@ -100,8 +102,8 @@ function methodSuffixSuggestion(relativePath: string, methods: string[], wholeHa
   if (wholeHandler)
     return `Split this handler into ${formatList(paths)} and remove the manual method guard.`;
   if (paths.length === 1)
-    return `Move the ${methods[0]}-specific branch to ${paths[0]} and keep other method behavior in method-suffixed route files.`;
-  return `Move the method-specific branches to ${formatList(paths)} and keep other method behavior in method-suffixed route files.`;
+    return `Move the ${methods[0]}-specific branch to ${paths[0]} and keep the remaining method behavior in this handler.`;
+  return `Move the method-specific branches to ${formatList(paths)} and keep the remaining method behavior in this handler.`;
 }
 
 function formatList(items: string[]) {
@@ -113,8 +115,29 @@ function methodsFromChecks(checks: MethodCheck[]) {
   return [...new Set(checks.map((check) => check.method))];
 }
 
-function wholeHandlerAllowed(node: AnyNode, checks: MethodCheck[]) {
-  return checks.every((check) => check.isNegative) && branchExits(node.consequent);
+function wholeHandlerAllowed(ctx: RuleContext, node: AnyNode, checks: MethodCheck[]) {
+  if (!checks.every((check) => check.isNegative) || !branchExits(node.consequent)) return false;
+  const handler = nearestFunctionOrProgram(node);
+  const block = node.__doctorParent;
+  if (
+    block?.type !== "BlockStatement" ||
+    handler?.body !== block ||
+    !isHandlerFunction(ctx, handler)
+  )
+    return false;
+  for (const statement of block.body) {
+    if (statement === node) return true;
+    if (
+      ![
+        "ExpressionStatement",
+        "VariableDeclaration",
+        "FunctionDeclaration",
+        "EmptyStatement",
+      ].includes(statement.type)
+    )
+      return false;
+  }
+  return false;
 }
 
 function selectsResponse(node: AnyNode, seen = new Set<AnyNode>()): boolean {
