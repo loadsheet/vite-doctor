@@ -446,6 +446,40 @@ export default adminRoute(async ({ who }) => who.reports)`,
   });
 
   test.each([
+    ["another factory return", "if (preview) return defineEventHandler(() => [])", "", false],
+    ["a helper-local guard binding", "const requireUserSession = async () => ({})", "", false],
+    [
+      "a helper-local guard binding in a wrapper",
+      "const requireUserSession = async () => ({})",
+      "",
+      true,
+    ],
+    ["a wrapper returning a cached response", "", "if (cached) return cached", true],
+    [
+      "a wrapper catching the guard error",
+      "",
+      "try { return await action() } catch { return [] }",
+      true,
+    ],
+  ])("reports an unguarded path through %s", async (_, prefix, wrapperPrefix, wrapped) => {
+    const body = "async () => { await requireUserSession(event); return run(event) }";
+    expect(
+      await reported({
+        "server/api/admin/reports.get.ts": `import { adminRoute } from '../../utils/admin-route'
+export default adminRoute(readReports)`,
+        "server/utils/admin-route.ts": `async function withRuntime(event, action) {
+  ${wrapperPrefix}
+  return await action()
+}
+export function adminRoute(run) {
+  ${prefix}
+  return defineEventHandler(${wrapped ? `(event) => withRuntime(event, ${body})` : body.replace("()", "(event)")})
+}`,
+      }),
+    ).toEqual(["server/api/admin/reports.get.ts"]);
+  });
+
+  test.each([
     [
       "runs the route before the guard",
       `      const result = await handler({ event, orgId: '', userId: '', id: '' })
@@ -516,14 +550,17 @@ export default defineEventHandler(async event => {
     ).toEqual([]);
   });
 
-  test("reports a guard whose condition lets a missing user through", async () => {
-    expect(
-      await reported({
-        "server/utils/admin.ts": requireAdmin("user && user.role !== 'admin'"),
-        "server/api/admin/config.ts": config,
-      }),
-    ).toEqual(["server/api/admin/config.ts"]);
-  });
+  test.each(["user && user.role !== 'admin'", "!(user || allowGuest) || maintenance"])(
+    "reports a guard whose condition lets a missing user through: %s",
+    async (condition) => {
+      expect(
+        await reported({
+          "server/utils/admin.ts": requireAdmin(condition),
+          "server/api/admin/config.ts": config,
+        }),
+      ).toEqual(["server/api/admin/config.ts"]);
+    },
+  );
 });
 
 describe("routes that are public by design", () => {
@@ -533,9 +570,10 @@ describe("routes that are public by design", () => {
       "server/api/users/index.get.ts",
       `import prisma from '~/server/utils/prisma';
 export default defineEventHandler(async event => {
+    // No session required.
     const query = getQuery<{ limit?: string }>(event);
     const take = Math.min(50, Number.parseInt(query.limit ?? '50', 10));
-    const cacheKey = \`public:users:list:\${take}\`;
+    const cacheKey = \`public:users:session-free:\${take}\`;
     return prisma.user.findMany({ select: { id: true, username: true, avatarUrl: true }, take });
 });`,
     ],
@@ -616,6 +654,19 @@ export default defineEventHandler(async event => {
   test.each([
     ["server/api/users/[id].patch.ts", "export default defineEventHandler(() => ({}))"],
     ["server/api/users.ts", "export default defineEventHandler(() => [])"],
+    [
+      "server/api/users/orders.get.ts",
+      "export default defineEventHandler(event => listOrders(event.context.userId))",
+    ],
+    [
+      "server/api/users/orders.get.ts",
+      "export default defineEventHandler(event => listOrders(event.context?.['userId']))",
+    ],
+    [
+      "server/api/users/orders.get.ts",
+      "export default defineEventHandler(event => { const { userId } = event.context; return listOrders(userId) })",
+    ],
+    ["server/api/admin/auth/token.post.ts", "export default defineEventHandler(() => ({}))"],
     [
       "server/api/users/settings.get.ts",
       "export default defineEventHandler(async (event) => (await getUserSession(event)).user)",
