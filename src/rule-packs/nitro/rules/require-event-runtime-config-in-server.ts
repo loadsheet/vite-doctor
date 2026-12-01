@@ -1,6 +1,14 @@
 import { fileTextScope } from "../../../core/internal/script-scope.js";
 import type { RuleContext } from "../../../core/index.js";
-import { AnyNode, createRule, isNitroServerFile, report } from "./shared.js";
+import { handlerFor, resolveVariable } from "../../h3/rules/shared.js";
+import {
+  type AnyNode,
+  createRule,
+  isNitroRouteFile,
+  isNitroServerFile,
+  nearestFunctionOrProgram,
+  report,
+} from "./shared.js";
 
 export const requireEventRuntimeConfigInServer = createRule({
   meta: {
@@ -24,12 +32,38 @@ export const requireEventRuntimeConfigInServer = createRule({
       ctx.project.framework === "nitro" &&
       /^(?:server\/)?(?:plugins|utils)\/.+\.[cm]?[jt]s$/.test(path);
     if (!isNitroServerFile(ctx) && !nitroUtility) return;
+    const isRouteOrMiddleware =
+      isNitroRouteFile(ctx) || /^(?:(?:app\/)?server\/)?middleware\//.test(path);
     let startupCalls: Set<number> | undefined;
     return {
       CallExpression(node: AnyNode) {
         if (!ctx.helpers.isCall(node, "useRuntimeConfig")) return;
-        if (node.arguments?.length) return;
+        if (node.callee?.type !== "Identifier" || node.arguments?.length) return;
+        const source = resolveVariable(ctx, node.callee)?.defs[0];
+        if (
+          source?.type === "ImportBinding" &&
+          source.parent.type === "ImportDeclaration" &&
+          source.parent.source.value === "nuxt/server"
+        )
+          return;
+        const fn = nearestFunctionOrProgram(node);
+        if (!fn?.params || node.start < fn.body.start) return;
         if ((startupCalls ??= pluginStartupCalls(ctx)).has(node.start)) return;
+        const handler = handlerFor(ctx, fn);
+        const parent = fn.__doctorParent;
+        const factory = parent?.type === "CallExpression" ? parent.callee : null;
+        const cachedHandler =
+          parent?.arguments?.[0] === fn &&
+          factory?.type === "Identifier" &&
+          /^(?:defineCachedEventHandler|cachedEventHandler)$/.test(factory.name) &&
+          !ctx.helpers.hasLocalBinding(factory);
+        const param = fn.params[0];
+        const event =
+          param?.type === "Identifier" && (param.name === "event" || handler || cachedHandler)
+            ? param.name
+            : null;
+        const canAddEvent = !fn.params.length && isRouteOrMiddleware && (handler || cachedHandler);
+        if (!event && !canAddEvent) return;
         report(
           ctx,
           node,
@@ -37,7 +71,9 @@ export const requireEventRuntimeConfigInServer = createRule({
           "warn",
           "runtime-config",
           "Server handlers should read runtime config with the request event.",
-          "Use useRuntimeConfig(event).",
+          event
+            ? `Use useRuntimeConfig(${event}).`
+            : "Add the request event as a handler parameter and pass it to useRuntimeConfig(event).",
         );
       },
     };

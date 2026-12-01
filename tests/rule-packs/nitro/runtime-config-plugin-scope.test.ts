@@ -3,6 +3,70 @@ import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { requireEventRuntimeConfigInServer } from "../../../src/rule-packs/nitro/rules/require-event-runtime-config-in-server.ts";
 
 test.each([
+  [
+    "srcdev/nuxt-components server/api/google-reviews.get.ts:8",
+    "server/api/google-reviews.get.ts",
+    `export default defineCachedEventHandler(
+      (event) => fetchGoogleReviews(useRuntimeConfig(event).googleReviews),
+      { maxAge: Number(useRuntimeConfig().googleReviews?.cacheMaxAge) || 3600 },
+    )`,
+  ],
+  [
+    "L33Z22L11/blog-v3 server/routes/atom.xml.get.ts:9",
+    "server/routes/atom.xml.get.ts",
+    `const runtimeConfig = useRuntimeConfig()
+    export default defineEventHandler(() => feed(runtimeConfig))`,
+  ],
+  [
+    "taovc/pr-cockpit server/utils/db.ts:5",
+    "server/utils/db.ts",
+    `export function db() {
+      const cfg = useRuntimeConfig()
+      return getDb(cfg.dbPath as string)
+    }`,
+  ],
+  [
+    "HugoRCD/f1-league server/services/resend.ts:9",
+    "server/services/resend.ts",
+    `let _resend: Resend | null = null
+    function getResend() {
+      if (_resend) return _resend
+      const config = useRuntimeConfig()
+      return _resend = new Resend(config.resendApiKey)
+    }`,
+  ],
+  [
+    "nuxt/nuxt.com server/utils/content/refs.ts:35",
+    "server/utils/content/refs.ts",
+    `export function contentGithubToken(): string | undefined {
+      return useRuntimeConfig().github.token || process.env.GITHUB_TOKEN || undefined
+    }`,
+  ],
+])("allows shared runtime config in %s", async (_reference, file, source) => {
+  const result = await runRuleFixture({
+    rule: requireEventRuntimeConfigInServer,
+    framework: "nuxt",
+    files: { [file]: source },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("names the event binding in the runtime config suggestion", async () => {
+  const result = await runRuleFixture({
+    rule: requireEventRuntimeConfigInServer,
+    framework: "nuxt",
+    files: {
+      "server/api/google-reviews.get.ts": `export default defineCachedEventHandler(
+        (request) => fetchGoogleReviews(useRuntimeConfig().googleReviews),
+        { maxAge: 3600 },
+      )`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]?.suggestion).toContain("useRuntimeConfig(request)");
+});
+
+test.each([
   "export default defineNitroPlugin(() => { console.log(useRuntimeConfig()) })",
   "export default defineNitroPlugin(() => { (() => useRuntimeConfig())() })",
   "export default defineNitroPlugin(async () => { await initialize(); configure(useRuntimeConfig()) })",

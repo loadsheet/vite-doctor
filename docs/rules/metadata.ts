@@ -374,8 +374,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nitro/runtime/require-event-runtime-config-in-server": {
-    description: "Checks that Nitro 2 server code passes the request event to useRuntimeConfig().",
-    why: "Nitro 2 resolves event-scoped runtime configuration through the handler event, so omitting it can lose request-specific overrides.",
+    description: "Checks that Nitro 2 request handlers pass the event to useRuntimeConfig().",
+    why: "Nitro 2 resolves event-scoped runtime configuration through the handler event. Module initializers and utilities without a request event can read shared configuration with useRuntimeConfig().",
     recommendedReplacement: "Pass the event to useRuntimeConfig(event) in Nitro server handlers.",
     examples: [
       {

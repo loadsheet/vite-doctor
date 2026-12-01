@@ -2,6 +2,48 @@ import { expect, test } from "vite-plus/test";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { noBrowserApiInServer } from "../../../src/rule-packs/nitro/rules/no-browser-api-in-server.ts";
 
+test("harlan-zw/requestindexing.com server/utils/public-transport.ts:39", async () => {
+  const source = `export async function fetchPublicDestination() {
+    if (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers') {
+      return 'worker'
+    }
+    return navigator.userAgent
+  }`;
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: noBrowserApiInServer,
+    files: { "server/utils/public-transport.ts": source },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.range?.start)).toEqual([
+    source.lastIndexOf("navigator"),
+  ]);
+});
+
+test.each([
+  "return typeof window === 'undefined' ? null : window.location",
+  "if ('undefined' !== typeof window) return window.location",
+  "return typeof document === 'undefined' || document.title",
+])("allows a browser global in a branch that proves it exists: %s", async (statement) => {
+  const result = await runRuleFixture({
+    framework: "nitro",
+    rule: noBrowserApiInServer,
+    files: { "server/api/globals.ts": `export default defineEventHandler(() => { ${statement} })` },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  "return typeof window === 'undefined' && window.location",
+  "return typeof location !== 'undefined' && window.location",
+])("still reports when the guard does not prove availability: %s", async (statement) => {
+  const result = await runRuleFixture({
+    framework: "nitro",
+    rule: noBrowserApiInServer,
+    files: { "server/api/globals.ts": `export default defineEventHandler(() => { ${statement} })` },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+});
+
 test("allows typeof checks for unavailable browser globals", async () => {
   const result = await runRuleFixture({
     framework: "nitro",

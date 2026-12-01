@@ -32,7 +32,8 @@ export const noBrowserApiInServer = createRule({
           ctx.helpers.isTypeOnlyContext(node) ||
           ctx.helpers.isTypeofOperand(node) ||
           isObjectPropertyKey(node) ||
-          ctx.helpers.hasLocalBinding(node)
+          ctx.helpers.hasLocalBinding(node) ||
+          isGuardedByTypeof(node, ctx.helpers.hasLocalBinding)
         )
           return;
         report(
@@ -48,3 +49,44 @@ export const noBrowserApiInServer = createRule({
     };
   },
 });
+
+function isGuardedByTypeof(node: AnyNode, hasLocalBinding: (node: AnyNode) => boolean) {
+  const provesDefined = (test: AnyNode, truthy: boolean): boolean => {
+    if (test?.type === "UnaryExpression" && test.operator === "!")
+      return provesDefined(test.argument, !truthy);
+    if (test?.type === "LogicalExpression") {
+      if (test.operator !== "&&" && test.operator !== "||") return false;
+      const left = provesDefined(test.left, truthy);
+      const right = provesDefined(test.right, truthy);
+      return (test.operator === "&&") === truthy ? left || right : left && right;
+    }
+    if (test?.type !== "BinaryExpression") return false;
+    if (!(truthy ? ["!=", "!=="] : ["==", "==="]).includes(test.operator)) return false;
+    const [operand, kind] =
+      test.left?.type === "UnaryExpression" ? [test.left, test.right] : [test.right, test.left];
+    return (
+      operand?.type === "UnaryExpression" &&
+      operand.operator === "typeof" &&
+      operand.argument?.type === "Identifier" &&
+      operand.argument.name === node.name &&
+      !hasLocalBinding(operand.argument) &&
+      kind?.type === "Literal" &&
+      kind.value === "undefined"
+    );
+  };
+
+  for (
+    let child = node, parent = child.__doctorParent;
+    parent;
+    child = parent, parent = child.__doctorParent
+  ) {
+    if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
+      if (parent.consequent === child && provesDefined(parent.test, true)) return true;
+      if (parent.alternate === child && provesDefined(parent.test, false)) return true;
+    } else if (parent.type === "LogicalExpression" && parent.right === child) {
+      if (parent.operator === "&&" && provesDefined(parent.left, true)) return true;
+      if (parent.operator === "||" && provesDefined(parent.left, false)) return true;
+    }
+  }
+  return false;
+}
