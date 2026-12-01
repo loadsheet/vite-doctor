@@ -139,6 +139,24 @@ export default { components: { AppButton: Button } }
   expect(diagnostics[0]?.suggestion).toContain("<AppButton>");
 });
 
+test.for(["AppButton", "app-button"])(
+  "an Options API alias %s is unavailable when shadowed by a setup binding",
+  async (alias) => {
+    const { diagnostics } = await diagnose({
+      "src/components/ui/Button.vue": `<template><button><slot /></button></template>`,
+      "src/App.vue": `<script>
+import Button from './components/ui/Button.vue'
+export default { components: { '${alias}': Button } }
+</script>
+<script setup>
+const AppButton = 'span'
+</script>
+<template><main><button>Save</button></main></template>`,
+    });
+    expect(diagnostics).toHaveLength(0);
+  },
+);
+
 test("visibility does not carry across a component boundary or a possible visibility override", async () => {
   const { diagnostics } = await diagnose(
     {
