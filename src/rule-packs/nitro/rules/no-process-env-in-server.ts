@@ -1,13 +1,42 @@
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope } from "../../../core/internal/script-scope.js";
-import { AnyNode, createRule, isNitroServerFile, report } from "./shared.js";
+import {
+  constInitializer,
+  isFunction,
+  memberName,
+  resolvesToImport,
+  unwrapExpression,
+} from "./nitro-handlers.js";
+import {
+  isServerEnvFile,
+  onlyDevOrOutsideWorkerd,
+  standaloneConsumers,
+} from "./process-env-context.js";
+import {
+  type AnyNode,
+  createRule,
+  nearestFunctionOrProgram,
+  report,
+  walkScriptLocal,
+} from "./shared.js";
+
+const RUNTIME_CONFIG_MODULES = new Set([
+  "#imports",
+  "#internal/nitro",
+  "nitropack/runtime",
+  "nitropack/runtime/config",
+  "nitro/runtime-config",
+]);
+const PLATFORM_ENV_KEYS = new Set(["NODE_ENV", "VERCEL_ENV"]);
+const RULE_ID = "nitro/runtime/no-process-env-in-server";
 
 export const noProcessEnvInServer = createRule({
   meta: {
-    id: "nitro/runtime/no-process-env-in-server",
-    title: "Read server settings from runtime config, not process.env",
-    description: "Flags process.env reads in Nitro server files.",
-    why: "Nitro maps NITRO_ and NUXT_ environment variables onto runtimeConfig at startup, with types and defaults in one place. process.env is empty on Cloudflare Workers and other runtimes without a Node process, and a key read straight from it bypasses that contract.",
+    id: RULE_ID,
+    title: "Read Nitro application settings from runtime config",
+    description:
+      "Flags direct reads of application settings from process.env in Nitro server files.",
+    why: "Runtime config gives application settings declared defaults and a runtime override convention. Direct process.env reads rely on the deployment providing that exact key through a Node-compatible process.",
     recommendedReplacement:
       "Declare the setting in runtimeConfig and read it with useRuntimeConfig(); override it with NUXT_<KEY> or NITRO_<KEY> at runtime.",
     category: "runtime-config",
@@ -15,43 +44,56 @@ export const noProcessEnvInServer = createRule({
     confidence: "heuristic-high",
     fixable: "suggestion",
     docsUrl: "https://nitro.build/guide/configuration#runtime-configuration",
-    requires: { script: true, nitro: true },
+    cacheScope: "none",
+    requires: { script: true, nitro: true, crossFile: true },
     prefilter: { names: ["process"] },
   },
-  create(ctx) {
-    const path = ctx.file.relativePath.replace(/\\/g, "/");
-    const nitroUtility =
-      ctx.project.framework === "nitro" &&
-      /^(?:server\/)?(?:plugins|utils)\/.+\.[cm]?[jt]s$/.test(path);
-    if (!isNitroServerFile(ctx) && !nitroUtility) return;
+  async create(ctx) {
+    if (!isServerEnvFile(ctx)) return;
+    const standalone = await standaloneConsumers(ctx);
+
     let processImports: Set<number> | undefined;
+    const isProcessEnv = (node: AnyNode) =>
+      memberName(node) === "env" &&
+      node.object?.type === "Identifier" &&
+      node.object.name === "process" &&
+      (!ctx.helpers.hasLocalBinding(node.object) ||
+        (processImports ??= importedProcessReferences(ctx)).has(node.object.start));
+
+    let configReads: ReturnType<typeof runtimeConfigReads> | undefined;
     return {
       MemberExpression(node: AnyNode) {
-        if (ctx.helpers.getNodeName(node) !== "process.env") return;
-        if (ctx.helpers.isTypeOnlyContext(node)) return;
-        if (
-          ctx.helpers.hasLocalBinding(node.object) &&
-          !(processImports ??= importedProcessReferences(ctx)).has(node.object.start)
-        )
-          return;
-        const parent = node.parent ?? node.__doctorParent;
+        if (!isProcessEnv(node) || ctx.helpers.isTypeOnlyContext(node)) return;
+        const parent = node.__doctorParent;
         const access =
           parent?.type === "MemberExpression" && parent.object === node ? parent : node;
         if (isWriteOnly(access)) return;
-        const key =
-          access !== node
-            ? parent.computed
-              ? parent.property?.type === "Literal"
-                ? parent.property.value
-                : undefined
-              : parent.property?.name
-            : undefined;
-        // NODE_ENV is the build mode libraries read; import.meta.dev says the same in app code.
-        if (key === "NODE_ENV") return;
+        const key = access === node ? undefined : memberName(access);
+        if (key && PLATFORM_ENV_KEYS.has(key)) return;
+        if (onlyDevOrOutsideWorkerd(access) || seedsSameEnvKey(access, key, isProcessEnv)) return;
+
+        if (standalone) {
+          const owner = nearestFunctionOrProgram(access);
+          if (
+            owner?.type === "Program" ||
+            (owner?.type === "FunctionDeclaration" &&
+              owner.__doctorParent?.type === "ExportNamedDeclaration" &&
+              standalone.has(owner.id?.name))
+          )
+            return;
+        }
+        if (ctx.file.text.includes("useRuntimeConfig")) {
+          configReads ??= runtimeConfigReads(ctx);
+          if (
+            isRuntimeConfigFallback(access, configReads.isCall) ||
+            (key && isRuntimeConfigAlias(access, key, configReads.isProperty))
+          )
+            return;
+        }
         report(
           ctx,
           node,
-          "nitro/runtime/no-process-env-in-server",
+          RULE_ID,
           "warn",
           "runtime-config",
           key
@@ -63,6 +105,121 @@ export const noProcessEnvInServer = createRule({
     };
   },
 });
+
+function runtimeConfigReads(ctx: RuleContext) {
+  const scope = fileTextScope(ctx);
+  const identifiers = new Map(
+    Array.from(
+      scope?.references.values() ?? [],
+      ({ identifier }) => [identifier.range[0], identifier] as const,
+    ),
+  );
+  const isCall = (input: AnyNode) => {
+    const node = unwrapExpression(input);
+    if (!scope || node?.type !== "CallExpression") return false;
+    const callee = unwrapExpression(node.callee);
+    if (callee?.type !== "Identifier") return false;
+    return resolvesToImport(
+      scope,
+      identifiers.get(callee.start ?? callee.range?.[0]),
+      "useRuntimeConfig",
+      RUNTIME_CONFIG_MODULES,
+    );
+  };
+  const isProperty = (input: AnyNode, key: string) => {
+    const node = unwrapExpression(input);
+    const property = memberName(node);
+    if (
+      !scope ||
+      !property ||
+      property
+        .replace(/([a-z\d])([A-Z])/g, "$1_$2")
+        .replace(/([A-Z])([A-Z][a-z])/g, "$1_$2")
+        .toUpperCase() !== key
+    )
+      return false;
+    const object = unwrapExpression(node.object);
+    return isCall(object) || isCall(constInitializer(scope, identifiers.get(object.start)));
+  };
+  return { isCall, isProperty };
+}
+
+function isRuntimeConfigFallback(access: AnyNode, isConfigCall: (node: AnyNode) => boolean) {
+  let returnsFallback = false;
+  const owner = nearestFunctionOrProgram(access);
+  for (
+    let parent = access.__doctorParent;
+    parent && parent !== owner;
+    parent = parent.__doctorParent
+  ) {
+    if (parent.type === "ReturnStatement") returnsFallback = true;
+    if (parent.type !== "CatchClause" || !returnsFallback) continue;
+    const tryBlock = parent.__doctorParent?.block;
+    let readsRuntimeConfig = false;
+    walkScriptLocal(tryBlock, (node) => {
+      if (
+        !readsRuntimeConfig &&
+        node.type === "CallExpression" &&
+        nearestFunctionOrProgram(node) === owner
+      )
+        readsRuntimeConfig = isConfigCall(node);
+    });
+    if (readsRuntimeConfig) return true;
+  }
+  return false;
+}
+
+function isRuntimeConfigAlias(
+  access: AnyNode,
+  key: string,
+  isConfigProperty: (node: AnyNode, key: string) => boolean,
+) {
+  if (!/^[A-Z][A-Z_0-9]+$/.test(key)) return false;
+  for (
+    let child = access, parent = access.__doctorParent;
+    parent;
+    child = parent, parent = parent.__doctorParent
+  ) {
+    if (isFunction(parent) || parent.type.endsWith("Statement")) return false;
+    if (
+      parent.type !== "LogicalExpression" ||
+      parent.right !== child ||
+      !["||", "??"].includes(parent.operator)
+    )
+      continue;
+    const left = unwrapExpression(parent.left);
+    if (isConfigProperty(left, key)) return true;
+    if (
+      left.type === "BinaryExpression" &&
+      ["===", "!==", "==", "!="].includes(left.operator) &&
+      (isConfigProperty(left.left, key) || isConfigProperty(left.right, key))
+    )
+      return true;
+  }
+  return false;
+}
+
+function seedsSameEnvKey(
+  access: AnyNode,
+  key: string | undefined,
+  isProcessEnv: (node: AnyNode) => boolean,
+) {
+  if (!key) return false;
+  const negation = access.__doctorParent;
+  if (negation?.type !== "UnaryExpression" || negation.operator !== "!") return false;
+  const guard = negation.__doctorParent;
+  if (guard?.type !== "IfStatement" || guard.test !== negation) return false;
+  const branch = guard.consequent;
+  const statement = branch.type === "BlockStatement" ? branch.body[0] : branch;
+  if (statement?.type !== "ExpressionStatement") return false;
+  const write = statement.expression;
+  return (
+    write.type === "AssignmentExpression" &&
+    write.operator === "=" &&
+    memberName(write.left) === key &&
+    isProcessEnv(write.left.object)
+  );
+}
 
 function importedProcessReferences(ctx: RuleContext): Set<number> {
   const result = new Set<number>();
