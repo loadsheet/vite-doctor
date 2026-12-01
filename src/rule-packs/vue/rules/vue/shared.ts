@@ -177,10 +177,7 @@ export function createEslintVueRule(options: {
   eslintOptions?: (ruleOptions: unknown, eslintId: string) => unknown;
   /** Drops eslint messages that Doctor does not treat as a defect, such as a style-only variant. */
   keepMessage?: (message: EslintMessage, ctx: RuleContext) => boolean;
-  messageOverrides?: (
-    message: EslintMessage,
-    ctx: RuleContext,
-  ) => EslintMessageOverrides | undefined;
+  messageOverrides?: EslintMessageClassifier;
   meta: DoctorRule["meta"];
   /** Set for rules that read template expressions, so TypeScript syntax in them is not lost. */
   templateReferences?: boolean;
@@ -197,9 +194,13 @@ export function createEslintVueRule(options: {
           options.eslintOptions ? options.eslintOptions(ctx.options, eslintId) : ctx.options,
         );
       const batch = joinEslintBatch(ctx.file, rules, Boolean(options.templateReferences));
+      if (options.messageOverrides) {
+        for (const id of eslintIds) batch.classifiers.set(id, options.messageOverrides);
+      }
       return {
         async SFC() {
-          for (const message of await runEslintBatch(batch)) {
+          const { messages, overrides } = await runEslintBatch(batch);
+          for (const message of messages) {
             if (!message.ruleId || !eslintIds.includes(message.ruleId)) continue;
             if (options.keepMessage && !options.keepMessage(message, ctx)) continue;
             reportEslintMessage(
@@ -207,7 +208,7 @@ export function createEslintVueRule(options: {
               options.doctorId,
               options.meta,
               message,
-              options.messageOverrides?.(message, ctx),
+              options.messageOverrides && overrides.get(message),
             );
           }
         },
@@ -218,16 +219,28 @@ export function createEslintVueRule(options: {
 
 type EslintRuleConfig = "error" | ["error", ...unknown[]];
 export type EslintMessage = import("eslint").Linter.LintMessage;
+export type EslintSource = {
+  code: import("eslint").SourceCode;
+  templateKeys: typeof import("vue-eslint-parser").AST.KEYS;
+};
 type EslintMessageOverrides = Pick<RuleReportMetadata, "severity" | "confidence"> & {
   why: string;
   fix: string;
 };
+type EslintMessageClassifier = (
+  message: EslintMessage,
+  source: EslintSource,
+) => EslintMessageOverrides | undefined;
 
 interface EslintBatch {
   text: string;
   filename: string;
   rules: Record<string, EslintRuleConfig>;
-  messages?: Promise<EslintMessage[]>;
+  classifiers: Map<string, EslintMessageClassifier>;
+  result?: Promise<{
+    messages: EslintMessage[];
+    overrides: Map<EslintMessage, EslintMessageOverrides>;
+  }>;
   templateReferences: boolean;
 }
 
@@ -241,7 +254,7 @@ function joinEslintBatch(
   templateReferences: boolean,
 ): EslintBatch {
   let batches = eslintBatches.get(file);
-  if (!batches || batches.some((batch) => batch.messages || batch.text !== file.text)) {
+  if (!batches || batches.some((batch) => batch.result || batch.text !== file.text)) {
     batches = [];
     eslintBatches.set(file, batches);
   }
@@ -255,7 +268,13 @@ function joinEslintBatch(
       ),
   );
   if (!batch) {
-    batch = { text: file.text, filename: file.relativePath, rules: {}, templateReferences };
+    batch = {
+      text: file.text,
+      filename: file.relativePath,
+      rules: {},
+      classifiers: new Map(),
+      templateReferences,
+    };
     batches.push(batch);
   }
   Object.assign(batch.rules, rules);
@@ -266,10 +285,10 @@ function sameConfig(left: EslintRuleConfig, right: EslintRuleConfig): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function runEslintBatch(batch: EslintBatch): Promise<EslintMessage[]> {
-  return (batch.messages ??= eslintVueRuntime(batch.templateReferences).then(
-    ({ linter, languageOptions, plugin }) =>
-      linter.verify(
+function runEslintBatch(batch: EslintBatch) {
+  return (batch.result ??= eslintVueRuntime(batch.templateReferences).then(
+    ({ linter, languageOptions, plugin, templateKeys }) => {
+      const messages = linter.verify(
         batch.text,
         [
           {
@@ -281,7 +300,18 @@ function runEslintBatch(batch: EslintBatch): Promise<EslintMessage[]> {
           },
         ],
         { filename: batch.filename },
-      ),
+      );
+      const overrides = new Map<EslintMessage, EslintMessageOverrides>();
+      const code = batch.classifiers.size && linter.getSourceCode();
+      if (code) {
+        for (const message of messages) {
+          if (!message.ruleId) continue;
+          const override = batch.classifiers.get(message.ruleId)?.(message, { code, templateKeys });
+          if (override) overrides.set(message, override);
+        }
+      }
+      return { messages, overrides };
+    },
   ));
 }
 
@@ -291,6 +321,7 @@ const eslintVueRuntimePromises = new Map<
     linter: import("eslint").Linter;
     languageOptions: import("eslint").Linter.LanguageOptions;
     plugin: any;
+    templateKeys: EslintSource["templateKeys"];
   }>
 >();
 
@@ -308,6 +339,7 @@ function eslintVueRuntime(templateReferences = false) {
     return {
       linter: new Linter({ configType: "flat" }),
       plugin: defaultExport(vuePlugin) as any,
+      templateKeys: vueParser.AST.KEYS,
       languageOptions: {
         parser: defaultExport(vueParser) as any,
         ecmaVersion: "latest" as const,

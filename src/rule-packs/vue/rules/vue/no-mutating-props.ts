@@ -1,16 +1,16 @@
-import { parseScript } from "../../../../core/internal/script.js";
 import {
   createEslintVueRule,
   rangeFromLintMessage,
   type AnyNode,
   type EslintMessage,
+  type EslintSource,
 } from "./shared.js";
 
 export const noMutatingProps = createEslintVueRule({
   doctorId: "vue/props/no-mutating-props",
   eslintId: "vue/no-mutating-props",
-  messageOverrides(message, ctx) {
-    if (!writesThroughRefValue(ctx.file.text, message)) return;
+  messageOverrides(message, source) {
+    if (!writesThroughRefValue(message, source)) return;
     return {
       severity: "warn",
       confidence: "heuristic-medium",
@@ -29,14 +29,13 @@ export const noMutatingProps = createEslintVueRule({
   },
 });
 
-function writesThroughRefValue(source: string, message: EslintMessage): boolean {
-  if (message.message === 'Unexpected mutation of "value" prop.') return false;
-  const { start, end } = rangeFromLintMessage(source, message);
-  const text = source.slice(start, end);
-  if (!text.includes("value")) return false;
-  const program: AnyNode = parseScript("prop-write.ts", `(${text})`);
-  const expression = unwrapExpression(program?.body[0]?.expression);
-  let target = expression;
+function writesThroughRefValue(message: EslintMessage, source: EslintSource): boolean {
+  const { code, templateKeys } = source;
+  const { start, end } = rangeFromLintMessage(code.text, message);
+  const template = (code.ast as AnyNode).templateBody;
+  const inTemplate = !!template && template.range[0] <= start && end <= template.range[1];
+  const expression = findMutation(inTemplate ? template : code.ast);
+  let target = unwrapExpression(expression);
   if (expression?.type === "AssignmentExpression") target = expression.left;
   else if (expression?.type === "UpdateExpression" || expression?.type === "UnaryExpression")
     target = expression.argument;
@@ -50,10 +49,62 @@ function writesThroughRefValue(source: string, message: EslintMessage): boolean 
     node?.type === "MemberExpression";
     node = unwrapExpression(node.object)
   ) {
-    const name = node.computed ? node.property.value : node.property.name;
-    if (name === "value") return true;
+    if (staticMemberName(node) !== "value") continue;
+    const object = unwrapExpression(node.object);
+    if (
+      object?.type === "MemberExpression" ||
+      message.message !== 'Unexpected mutation of "value" prop.' ||
+      isPropValueBinding(object)
+    )
+      return true;
   }
   return false;
+
+  function findMutation(node: AnyNode): AnyNode {
+    if (!node?.range || node.range[0] > start || node.range[1] < end) return;
+    if (node.range[0] === start && node.range[1] === end) {
+      if (
+        ["AssignmentExpression", "UpdateExpression", "UnaryExpression", "CallExpression"].includes(
+          node.type,
+        ) ||
+        (node.parent?.type === "VExpressionContainer" &&
+          unwrapExpression(node)?.type === "MemberExpression")
+      )
+        return node;
+    }
+    for (const key of code.visitorKeys[node.type] ?? templateKeys[node.type] ?? []) {
+      const value = node[key];
+      for (const child of Array.isArray(value) ? value : [value]) {
+        const found = findMutation(child);
+        if (found) return found;
+      }
+    }
+  }
+
+  function isPropValueBinding(object: AnyNode): boolean {
+    if (object?.type !== "Identifier") return false;
+    let scope = inTemplate
+      ? code.scopeManager?.scopes.find((scope) => scope.type === "module")
+      : code.getScope(object);
+    while (scope) {
+      const variable = scope.set.get(object.name);
+      if (variable) {
+        let parent = (variable.defs[0]?.name as AnyNode)?.parent;
+        if (parent?.type === "AssignmentPattern") parent = parent.parent;
+        return ["Property", "ArrayPattern"].includes(parent?.type);
+      }
+      scope = scope.upper ?? undefined;
+    }
+    return inTemplate && object.name === "value";
+  }
+}
+
+function staticMemberName(node: AnyNode): string | undefined {
+  const key = node.property;
+  if (!node.computed) return key.name;
+  if (key.type === "Literal" && typeof key.value === "string") return key.value;
+  if (key.type === "TemplateLiteral" && key.expressions.length === 0)
+    return key.quasis[0].value.cooked;
 }
 
 function unwrapExpression(node: AnyNode): AnyNode {

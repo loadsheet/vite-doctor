@@ -92,3 +92,71 @@ function update() {
     ["error", "proven"],
   ]);
 });
+
+test.each([
+  ["props.value.count.value++", "warn"],
+  ["props.value.count++", "error"],
+  ["props[`value`]++", "error"],
+  ["props.host.count[`value`]++", "warn"],
+  ["props.host.count['val\\u0075e']++", "warn"],
+  ["props.host.count['val&#117;e']++", "error"],
+])("classifies script target %s as %s", async (target, severity) => {
+  const { diagnostics } = await runRuleFixture({
+    rule: noMutatingProps,
+    files: {
+      "app.vue": `<script setup lang="ts">
+const props = defineProps<{ value: any; host: any }>()
+function update() { ${target} }
+</script>`,
+    },
+  });
+  expect(diagnostics.map(({ severity, confidence }) => [severity, confidence])).toEqual([
+    [severity, severity === "warn" ? "heuristic-medium" : "proven"],
+  ]);
+});
+
+test("classifies decoded template targets without changing their source ranges", async () => {
+  const handler = "host.count.value = host.count.value &lt; 10 ? 10 : 20";
+  const model = "host.count[&quot;value&quot;]";
+  const source = `<script setup lang="ts">
+defineProps<{ host: any; value: any }>()
+</script>
+<template>
+  <button @click="${handler}" />
+  <input v-model="${model}" />
+  <input v-model="value.value" />
+</template>`;
+  const { diagnostics } = await runRuleFixture({
+    rule: noMutatingProps,
+    files: { "app.vue": source },
+  });
+  expect(
+    diagnostics.map(({ severity, confidence, range }) => [
+      severity,
+      confidence,
+      range && source.slice(range.start, range.end),
+    ]),
+  ).toEqual([handler, model, "value.value"].map((target) => ["warn", "heuristic-medium", target]));
+});
+
+test("distinguishes selecting the value prop from writing through a destructured prop", async () => {
+  const { diagnostics } = await runRuleFixture({
+    rule: noMutatingProps,
+    files: {
+      "alias.vue": `<script setup lang="ts">
+const { value: host } = defineProps<{ value: { value: number } }>()
+function update() { host.value++ }
+</script>
+<template><input v-model="host.value" /></template>`,
+      "props.vue": `<script setup lang="ts">
+const props = defineProps<{ value: number }>()
+</script>
+<template><input v-model="props[&quot;value&quot;]" /></template>`,
+    },
+  });
+  expect(diagnostics.map(({ severity, confidence }) => [severity, confidence])).toEqual([
+    ["warn", "heuristic-medium"],
+    ["warn", "heuristic-medium"],
+    ["error", "proven"],
+  ]);
+});
