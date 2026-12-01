@@ -914,7 +914,6 @@ const HANDLER_FACTORY_SOURCES = [
   "nitro/runtime",
   "nitropack/runtime",
   "nuxt/server",
-  "#imports",
 ];
 
 interface RouteSecurityOptions {
@@ -988,15 +987,17 @@ function handlerFromFactory(ctx: RuleContext, program: AnyNode, factory: AnyNode
       node.specifiers.map((specifier: AnyNode) => ({ source: node.source.value, specifier })),
     )
     .find(({ specifier }: AnyNode) => specifier.local.name === factory.callee.name);
-  const explicit =
+  const directFrameworkImport =
     imported?.specifier.type === "ImportSpecifier" &&
     HANDLER_FACTORY_SOURCES.includes(imported.source);
-  const name = explicit
-    ? (imported.specifier.imported.name ?? imported.specifier.imported.value)
-    : factory.callee.name;
-  // A name the file imports from a framework source exists there, whatever version the
-  // project-wide graph resolved; only an auto-imported name depends on that version.
-  if (!(explicit ? ALL_HANDLER_FACTORIES : handlerFactories(ctx)).has(name)) return undefined;
+  const generatedImport =
+    imported?.specifier.type === "ImportSpecifier" && imported.source === "#imports";
+  const name =
+    directFrameworkImport || generatedImport
+      ? (imported.specifier.imported.name ?? imported.specifier.imported.value)
+      : factory.callee.name;
+  if (!(directFrameworkImport ? ALL_HANDLER_FACTORIES : handlerFactories(ctx)).has(name))
+    return undefined;
   const argument = factory.arguments[0];
   if (argument?.type !== "ObjectExpression") return argument;
   // Object form: defineHandler({ handler }), defineValidatedHandler({ validate, handler }).
