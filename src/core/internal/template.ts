@@ -207,6 +207,24 @@ function parseExpression(expression: TemplateExpressionNode): ScriptAstNode | nu
   }
 }
 
+/** The parameter pattern of a `v-slot` or `v-for` alias, which Vue leaves unparsed. */
+export function parseTemplateParameter(expression: TemplateExpressionNode): ScriptAstNode | null {
+  if (expression.isStatic || !expression.content.trim()) return null;
+  try {
+    const result = parseScriptSync("template-parameter.ts", `(${expression.content}) => 0`, {
+      lang: "ts",
+      sourceType: "module",
+    });
+    if (result.errors.some((error) => error.severity === "Error")) return null;
+    const statement = result.program.body[0];
+    const fn = statement?.type === "ExpressionStatement" ? statement.expression : null;
+    if (fn?.type !== "ArrowFunctionExpression" || fn.params.length !== 1) return null;
+    return fn.params[0] as unknown as ScriptAstNode;
+  } catch {
+    return null;
+  }
+}
+
 /** Inline event handlers may be a statement list instead of an expression. */
 export function parseTemplateHandler(expression: TemplateExpressionNode): ScriptAstNode | null {
   if ((expression as { ast?: { type?: string } }).ast?.type !== "Program")

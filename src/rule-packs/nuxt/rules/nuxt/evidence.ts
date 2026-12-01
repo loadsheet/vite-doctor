@@ -103,8 +103,9 @@ function isActionableUniversalBrowserGlobal(ctx: RuleContext, node: AnyNode) {
     hasPriorServerReturnGuard(ctx.file.text, node.start) ||
     isVueUseBrowserGlobalTarget(node) ||
     isNuxtUiShortcutCallback(ctx, node) ||
-    isClientCallableEvidence(ctx, node) ||
-    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text) ||
+    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt) ||
+    // An event handler or returned command still runs during SSR when the trace finds that call.
+    (isClientCallableEvidence(ctx, node) && !ssrCallerOf(ctx, node)) ||
     ssrCallerOf(ctx, node) === null
   );
 }
@@ -164,14 +165,15 @@ function isNuxtUiShortcutSource(source: string) {
 
 const ssrCallers = new WeakMap<AnyNode, SsrCaller | null | undefined>();
 
-// A helper function only runs when something calls it, so its browser globals are reported only
-// when Doctor finds a call that runs during SSR.
+/** The code holding this node runs only through calls, and none of them runs during SSR. */
+export function hasNoSsrCaller(ctx: RuleContext, node: AnyNode): boolean {
+  return ssrCallerOf(ctx, node) === null;
+}
+
+// Only an empty, resolved trace proves there is no SSR caller.
 function ssrCallerOf(ctx: RuleContext, node: AnyNode): SsrCaller | null | undefined {
   if (ssrCallers.has(node)) return ssrCallers.get(node);
-  const caller =
-    classifyExecutionEvidence(ctx, node) === "unknown"
-      ? browserGlobalSsrCaller(ctx, node)
-      : undefined;
+  const caller = browserGlobalSsrCaller(ctx, node);
   ssrCallers.set(node, caller);
   return caller;
 }
