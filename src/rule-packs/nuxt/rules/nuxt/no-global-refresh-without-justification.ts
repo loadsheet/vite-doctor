@@ -1,6 +1,7 @@
 import type { RuleContext } from "../../../../core/index.js";
 import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
+import { nuxtSourcePath } from "./file-classification.js";
 import {
   AnyNode,
   createRule,
@@ -72,19 +73,23 @@ type Lifecycle = "defineNuxtPlugin" | "defineNuxtRouteMiddleware";
 function fileLifecycle(ctx: RuleContext): Lifecycle | undefined {
   const manifest = ctx.project.nuxt?.manifest;
   if (
-    isExplicitPlugin(ctx) ||
-    manifest?.resolvedPlugins?.some(({ file }) => resolveSameFile(file, ctx.file.path))
+    manifest?.resolvedPlugins?.some(({ file }) => resolveSameFile(file, ctx.file.path)) ??
+    (manifest?.isCurrent && isExplicitPlugin(ctx))
   ) {
     return "defineNuxtPlugin";
   }
   if (manifest?.resolvedMiddleware?.some((file) => resolveSameFile(file, ctx.file.path))) {
     return "defineNuxtRouteMiddleware";
   }
-  const directory = /(?:^|\/)(plugins|middleware)\/[^/]+(?:\/index)?\.[cm]?[jt]sx?$/.exec(
-    ctx.file.relativePath,
+  const directory = /^(plugins|middleware)\/[^/]+(?:\/index)?\.[cm]?[jt]sx?$/.exec(
+    nuxtSourcePath(ctx) ?? "",
   )?.[1];
-  if (directory === "plugins") return "defineNuxtPlugin";
-  if (directory === "middleware") return "defineNuxtRouteMiddleware";
+  if (directory === "plugins" && manifest?.resolvedPlugins === undefined) {
+    return "defineNuxtPlugin";
+  }
+  if (directory === "middleware" && manifest?.resolvedMiddleware === undefined) {
+    return "defineNuxtRouteMiddleware";
+  }
 }
 
 function collectEntrypoints(program: AnyNode, lifecycle: Lifecycle | undefined): Set<AnyNode> {
@@ -133,12 +138,19 @@ function collectEntrypoints(program: AnyNode, lifecycle: Lifecycle | undefined):
 
 function effectiveSetup(plugin: AnyNode): AnyNode {
   for (const property of plugin.properties.toReversed()) {
+    if (property.type === "SpreadElement") {
+      const source = unwrapExpression(property.argument);
+      if (source?.type !== "ObjectExpression") return null;
+      const setup = effectiveSetup(source);
+      if (setup !== undefined) return setup;
+      continue;
+    }
     if (property.type !== "Property") return null;
     const name = propertyKeyName(property);
     if (name === null) return null;
     if (name === "setup") return property.kind === "init" ? property.value : null;
   }
-  return null;
+  return undefined;
 }
 
 function resolveLocalValue(input: AnyNode): AnyNode {
