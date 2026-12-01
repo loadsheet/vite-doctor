@@ -6,15 +6,26 @@ import { kill } from "node:process";
 import { fileURLToPath } from "node:url";
 import doctorPackage from "../package.json" with { type: "json" };
 import { RETIRED_DIAGNOSTIC_CODES } from "../src/core/diagnostic-constants.js";
+import { frameworkGuidePath, type Framework } from "./app/utils/rule-metadata.js";
 import { getDiagnosticDocuments, getRuleDocuments } from "./rules/source.js";
 
 const tempDir = env.TMPDIR || env.TMP || env.TEMP || "/tmp";
 const contentDatabasePath = join(tempDir, `nuxt-doctor-content-${process.pid}.sqlite`);
 const contentLocalDatabasePath = join(tempDir, `nuxt-doctor-content-local-${process.pid}.sqlite`);
 const contentLocalDatabaseFile = /^nuxt-doctor-content-local-(\d+)\.sqlite(?:-journal|-shm|-wal)?$/;
-const frameworks = ["typescript", "nuxt", "vue", "vite", "nitro", "h3", "pinia", "mcp", "package"];
+const frameworks: Framework[] = [
+  "typescript",
+  "nuxt",
+  "vue",
+  "vite",
+  "nitro",
+  "h3",
+  "pinia",
+  "mcp",
+  "package",
+];
 const docsRoutes = ["/", "/cli"];
-const frameworkRoutes = frameworks.map((framework) => `/${framework}`);
+const frameworkRoutes = frameworks.map(frameworkGuidePath);
 const ruleIndexRoutes = frameworks.map((framework) => `/${framework}/rules`);
 const legacyRuleIndexRoutes = frameworks.map((framework) => `/rules/${framework}`);
 const ruleDetailRoutes = getRuleDocuments().map((rule) => rule.path);
@@ -30,6 +41,11 @@ const retiredRedirects = Object.entries(RETIRED_DIAGNOSTIC_CODES).flatMap(
     ] as const;
   },
 );
+// The MCP guide was published at /mcp, where Docus serves the MCP endpoint.
+const movedGuideRedirects = {
+  "/mcp.md": { redirect: { to: "/model-context-protocol.md", statusCode: 301 } },
+  "/raw/mcp.md": { redirect: { to: "/raw/model-context-protocol.md", statusCode: 301 } },
+};
 const contentDumpRoutes = [
   "/__nuxt_content/diagnostics/sql_dump.txt",
   "/__nuxt_content/docs/sql_dump.txt",
@@ -70,6 +86,10 @@ export default defineNuxtConfig({
         "vscode-icons:file-type-nuxt",
       ],
     },
+  },
+
+  sitemap: {
+    urls: [...ruleIndexRoutes, ...ruleDetailRoutes, ...diagnosticRoutes],
   },
 
   runtimeConfig: {
@@ -140,6 +160,7 @@ export default defineNuxtConfig({
     ...Object.fromEntries(ruleIndexRoutes.map((route) => [route, { prerender: true }])),
     ...Object.fromEntries(legacyRuleIndexRoutes.map((route) => [route, { prerender: true }])),
     ...Object.fromEntries(retiredRedirects),
+    ...movedGuideRedirects,
     "/_nuxt/**": {
       headers: { "cache-control": "public, max-age=31536000, immutable" },
     },

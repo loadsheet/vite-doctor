@@ -52,6 +52,14 @@ export const FRAMEWORK_META: Record<Framework, { label: string; pack: string; ic
 
 export const FRAMEWORKS = Object.keys(FRAMEWORK_META) as Framework[];
 
+// Docus serves the site's MCP server at /mcp, and nuxt-agent-discovery serves no
+// markdown under that prefix, so the MCP guide lives outside it.
+const GUIDE_PATHS: Partial<Record<Framework, string>> = { mcp: "/model-context-protocol" };
+
+export function frameworkGuidePath(framework: Framework) {
+  return GUIDE_PATHS[framework] ?? `/${framework}`;
+}
+
 const CATEGORY_LABELS: Record<string, string> = {
   "app-config": "App config",
   architecture: "Architecture",

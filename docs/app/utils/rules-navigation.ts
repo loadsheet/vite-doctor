@@ -1,5 +1,11 @@
 import type { ContentNavigationItem } from "@nuxt/content";
-import { categoryLabel, FRAMEWORK_META, frameworkOfPack, type Framework } from "./rule-metadata.js";
+import {
+  categoryLabel,
+  FRAMEWORK_META,
+  frameworkGuidePath,
+  frameworkOfPack,
+  type Framework,
+} from "./rule-metadata.js";
 
 export type RuleNavigationEntry = {
   path: string;
@@ -48,6 +54,7 @@ export function createRulesNavigation(
 
   return frameworkNavigationOrder.map((framework) => {
     const meta = FRAMEWORK_META[framework];
+    const guidePath = frameworkGuidePath(framework);
     const rulesPath = `/${framework}/rules`;
     const frameworkRules = rules.filter((rule) => ruleFramework(rule) === framework);
     const categories = groupRulesByCategory(frameworkRules).map(([category, items]) => {
@@ -64,7 +71,7 @@ export function createRulesNavigation(
       };
     });
     const children: ContentNavigationItem[] = [
-      { title: "Installation", path: `/${framework}`, icon: "i-lucide-book-open" },
+      { title: "Installation", path: guidePath, icon: "i-lucide-book-open" },
       {
         title: `${meta.label} rules`,
         path: rulesPath,
@@ -96,9 +103,9 @@ export function createRulesNavigation(
 
     return {
       title: meta.label,
-      path: `/${framework}`,
+      path: guidePath,
       icon: meta.icon,
-      defaultOpen: isWithin(activePath, `/${framework}`),
+      defaultOpen: isWithin(activePath, guidePath) || isWithin(activePath, `/${framework}`),
       children,
     };
   });
