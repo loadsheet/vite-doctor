@@ -1,4 +1,10 @@
-import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
+import {
+  createRule,
+  defineRulePack,
+  type DoctorRule,
+  type TemplateElementNode,
+} from "../../../core/index.js";
+import { TemplateNodeType } from "../../../core/rule-authoring.js";
 import { diagnostics } from "../diagnostics.js";
 import { isUnoptimizedRemoteImage } from "./remote-image-source.js";
 
@@ -67,25 +73,38 @@ export const requireImageAlt = createRule({
     requires: { template: true, nuxt: true },
   },
   create(ctx) {
+    const hidden = new WeakSet<TemplateElementNode>();
     return {
       template: {
-        element(node) {
+        element(node, parent) {
+          const hiddenByParent = parent?.type === TemplateNodeType.ELEMENT && hidden.has(parent);
+          const ariaHidden = ctx.helpers.getStaticVueAttributeValue(node, "aria-hidden") === "true";
+          if (hiddenByParent || (node.tagType === 0 && ariaHidden)) hidden.add(node);
           if (node.tag !== "img" && !isNuxtImageTag(node.tag)) return;
           if (
             ctx.helpers.hasVueAttribute(node, "alt") ||
             ctx.helpers.hasVueDirective(node, "bind", "alt")
           )
             return;
+          const role = ctx.helpers.getStaticVueAttributeValue(node, "role");
+          const decorative =
+            hiddenByParent ||
+            ariaHidden ||
+            ((role === "presentation" || role === "none") &&
+              !ctx.helpers.hasVueAttribute(node, "tabindex") &&
+              !ctx.helpers.hasVueDirective(node, "bind", "tabindex"));
           ctx.helpers.report(
             ctx,
             node,
             diagnostics.NUXT0009({
               why: "Images need alt text or an explicit empty alt for decorative images.",
-              fix: "Add alt text that describes the image.",
+              fix: decorative
+                ? 'Add alt="" to mark the image as decorative.'
+                : 'Describe meaningful images in alt. Add alt="" when the image is decorative or repeats a visible label.',
             }),
             {
               ruleId: "nuxt-image/require-alt",
-              severity: "error",
+              severity: decorative ? "warn" : "error",
               category: "images",
             },
           );
