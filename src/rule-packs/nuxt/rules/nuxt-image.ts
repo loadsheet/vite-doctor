@@ -1,4 +1,12 @@
-import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
+import { subset, validRange } from "semver";
+import {
+  createRule,
+  defineRulePack,
+  type DoctorRule,
+  type RuleContext,
+} from "../../../core/index.js";
+import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
+import { ownerRoot } from "../../design-system/rules/inventory.js";
 import { diagnostics } from "../diagnostics.js";
 import { isUnoptimizedRemoteImage } from "./remote-image-source.js";
 
@@ -32,6 +40,7 @@ export const preferNuxtImg = createRule({
     requires: { template: true, nuxt: true },
   },
   create(ctx) {
+    if (isNuxtOgImageTemplate(ctx)) return {};
     return {
       template: {
         element(node) {
@@ -67,6 +76,7 @@ export const requireImageAlt = createRule({
     requires: { template: true, nuxt: true },
   },
   create(ctx) {
+    if (isNuxtOgImageTemplate(ctx)) return {};
     return {
       template: {
         element(node) {
@@ -94,6 +104,35 @@ export const requireImageAlt = createRule({
     };
   },
 });
+
+function isNuxtOgImageTemplate(ctx: RuleContext): boolean {
+  const path = ctx.file.relativePath;
+  if (
+    !/(?:^|\/)components\/(?:OgImage|OgImageCommunity|og-image|OgImageTemplate)\/.+\.vue$/.test(
+      path,
+    ) ||
+    path.endsWith(".browser.vue")
+  )
+    return false;
+
+  const project = ctx.project;
+  const root = ownerRoot(ctx);
+  const owner = projectWorkspacePackages(project).find((item) => item.root === root);
+  const nuxt =
+    project.workspaceNuxt?.find((item) => item.root === root)?.nuxt ??
+    ((project.runtimeGraphRoot ?? ".") === root ? project.nuxt : undefined);
+  const ogImage = nuxt?.modules?.find((module) => module.name === "nuxt-og-image");
+  const version = owner?.packages["nuxt-og-image"] ?? ogImage?.version;
+  if (/\.(?:satori|takumi)\.vue$/.test(path)) {
+    return Boolean(
+      ogImage ||
+      version ||
+      owner?.packages["@nuxtjs/seo"] ||
+      nuxt?.modules?.some((module) => module.name === "@nuxtjs/seo"),
+    );
+  }
+  return Boolean(version && validRange(version) && subset(version, "^5.0.0"));
+}
 
 export const preferResponsiveDimensions = createRule({
   meta: {
