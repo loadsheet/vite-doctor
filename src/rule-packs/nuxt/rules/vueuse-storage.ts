@@ -31,6 +31,9 @@ const DEFERRED_CALLBACKS = new Set([
   "onNuxtReady",
 ]);
 
+const PINIA_SOURCES = new Set(["pinia", "#imports"]);
+const PINIA_HELPERS = new Set(["defineStore", "skipHydrate"]);
+
 const WRAPPERS = new Set([
   "TSAsExpression",
   "TSSatisfiesExpression",
@@ -57,15 +60,26 @@ export const requireInitOnMountedStorage = createRule({
     if (!ctx.project.ssr) return;
     if (!isRuntimeAppFile(ctx) || isClientOnlyPath(ctx.file.relativePath)) return;
     const imported = new Map<string, string>();
+    const piniaImports = new Map<string, string>();
     const shadowed: Array<{ name: string; scope: AnyNode }> = [];
     const calls: AnyNode[] = [];
     const identifiers: AnyNode[] = [];
     return {
       ImportDeclaration(node: AnyNode) {
         if (node.source?.value !== "@vueuse/core" || node.importKind === "type") {
-          for (const specifier of node.specifiers ?? [])
-            if (specifier.local?.name)
-              shadowed.push({ name: specifier.local.name, scope: ownerFunction(node) });
+          for (const specifier of node.specifiers ?? []) {
+            if (!specifier.local?.name) continue;
+            const name = String(specifier.imported?.name ?? specifier.imported?.value);
+            if (
+              PINIA_SOURCES.has(node.source?.value) &&
+              PINIA_HELPERS.has(name) &&
+              node.importKind !== "type" &&
+              specifier.type === "ImportSpecifier" &&
+              specifier.importKind !== "type"
+            )
+              piniaImports.set(specifier.local.name, name);
+            else shadowed.push({ name: specifier.local.name, scope: ownerFunction(node) });
+          }
           return;
         }
         for (const specifier of node.specifiers ?? []) {
@@ -100,6 +114,12 @@ export const requireInitOnMountedStorage = createRule({
         identifiers.push(node);
       },
       "Program:exit"() {
+        const isPiniaCall = (call: AnyNode, name: string) => {
+          if (call?.type !== "CallExpression" || call.callee?.type !== "Identifier") return false;
+          const local = call.callee.name;
+          if (piniaImports.has(local)) return piniaImports.get(local) === name;
+          return local === name && !isShadowedAtCall(local, call, shadowed);
+        };
         for (const call of calls) {
           const name = call.callee.name;
           const composable = isShadowedAtCall(name, call, shadowed)
@@ -110,6 +130,12 @@ export const requireInitOnMountedStorage = createRule({
           if (isInsideDeferredFunction(call, calls)) continue;
           if (!reachesRender(ctx, call, identifiers)) continue;
           const storage = explicitBrowserStorage(ctx, call, composable);
+          const inSetupStore = isSetupStoreState(call, (node) => isPiniaCall(node, "defineStore"));
+          if (
+            inSetupStore &&
+            isPassedToSkipHydrate(call, identifiers, (node) => isPiniaCall(node, "skipHydrate"))
+          )
+            continue;
           ctx.helpers.report(
             ctx,
             call,
@@ -119,10 +145,15 @@ export const requireInitOnMountedStorage = createRule({
                     why: `${composable}() receives ${storage}, which does not exist on the server, so server rendering throws before initOnMounted can defer the read.`,
                     fix: `Use ${storage === "sessionStorage" || storage === "window.sessionStorage" ? "useSessionStorage" : "useLocalStorage"}(key, value, { initOnMounted: true }), which only touches browser storage on the client, or use useCookie() for state the server must render.`,
                   }
-                : {
-                    why: `${composable}() reads browser storage while the component hydrates, but the server rendered the default value, so the stored value causes a hydration mismatch.`,
-                    fix: `Pass { initOnMounted: true } to ${composable}() so it reads storage after mount, or use useCookie() for state the server must render.`,
-                  },
+                : inSetupStore
+                  ? {
+                      why: `${composable}() runs in a Pinia setup store. When the server creates the store, Pinia hydration writes the server's default value over the returned ref and ${composable}() saves it, so the user's stored value is erased. initOnMounted does not prevent this.`,
+                      fix: "Return the storage ref from the store wrapped in skipHydrate() from pinia, so hydration keeps the client's stored value, or use useCookie() for state the server must render.",
+                    }
+                  : {
+                      why: `${composable}() reads browser storage while the component hydrates, but the server rendered the default value, so the stored value causes a hydration mismatch.`,
+                      fix: `Pass { initOnMounted: true } to ${composable}() so it reads storage after mount, or use useCookie() for state the server must render.`,
+                    },
             ),
             { ruleId: RULE_ID, severity: ctx.severity, category: "hydration" },
           );
@@ -131,6 +162,36 @@ export const requireInitOnMountedStorage = createRule({
     };
   },
 });
+
+// Pinia hydrates the refs a setup store returns, so state created directly in the setup
+// function is overwritten by the server payload unless it goes through skipHydrate().
+function isSetupStoreState(call: AnyNode, isDefineStore: (node: AnyNode) => boolean) {
+  const setup = ownerFunction(call);
+  if (!setup || setup.type === "Program") return false;
+  const parent = setup.__doctorParent;
+  return parent?.arguments?.[1] === setup && isDefineStore(parent);
+}
+
+function isPassedToSkipHydrate(
+  call: AnyNode,
+  identifiers: AnyNode[],
+  isSkipHydrate: (node: AnyNode) => boolean,
+) {
+  let current = call;
+  while (WRAPPERS.has(current.__doctorParent?.type)) current = current.__doctorParent;
+  if (isSkipHydrate(current.__doctorParent) && current.__doctorParent.arguments[0] === current)
+    return true;
+  const binding = boundIdentifier(call);
+  if (!binding) return false;
+  const setup = ownerFunction(binding);
+  return identifiers.some(
+    (identifier) =>
+      identifier.name === binding.name &&
+      isWithin(identifier, setup) &&
+      isSkipHydrate(identifier.__doctorParent) &&
+      identifier.__doctorParent.arguments[0] === identifier,
+  );
+}
 
 function autoImportedComposable(ctx: RuleContext, name: string): string | undefined {
   if (name !== "useLocalStorage" && name !== "useSessionStorage") return undefined;

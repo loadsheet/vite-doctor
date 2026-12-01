@@ -405,3 +405,86 @@ test("only skips default useStorage() when the owning package has @vueuse/nuxt",
   });
   expect(result.diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual([3]);
 });
+
+test("tells setup stores to return storage refs through skipHydrate()", async () => {
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      // https://github.com/chaotic-art/app/blob/48a48207f67c69d6ec06254f139e2eb4d5471d9f/app/stores/shoppingCart.ts#L6
+      "app/stores/shoppingCart.ts": `import { useLocalStorage } from '@vueuse/core'
+export const useShoppingCartStore = defineStore('shoppingCart', () => {
+  const localStorage = useLocalStorage<ShoppingCartItem[]>('shoppingCart', [])
+  const { items, count } = useCart<ShoppingCartItem>({ items: localStorage })
+  return { items, count }
+})`,
+      "app/stores/theme.ts": `import { defineStore as createStore } from 'pinia'
+export const useThemeStore = createStore('theme', function () {
+  const theme = useLocalStorage('theme', 'light', { initOnMounted: false })
+  return { theme }
+})`,
+      "app/components/Search.vue": component(
+        `const settings = useLocalStorage('search', {})`,
+        "<input :value='settings.query'>",
+      ),
+    },
+  });
+  expect(
+    result.diagnostics.map((diagnostic) => [
+      diagnostic.file.split("/").pop(),
+      diagnostic.range?.line,
+    ]),
+  ).toEqual([
+    ["Search.vue", 2],
+    ["shoppingCart.ts", 3],
+    ["theme.ts", 3],
+  ]);
+  const [component_, cart, theme] = result.diagnostics;
+  expect(component_!.suggestion).toContain("initOnMounted: true");
+  expect(component_!.suggestion).not.toContain("skipHydrate");
+  for (const store of [cart!, theme!]) {
+    expect(store.why).toContain("Pinia hydration writes the server's default value");
+    expect(store.suggestion).toContain("skipHydrate()");
+    expect(store.suggestion).not.toContain("initOnMounted: true");
+  }
+});
+
+test("keeps the component message for options stores and plain composables", async () => {
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      "app/composables/useCart.ts": `export function useCart() {
+  const items = useLocalStorage('cart', [])
+  return { items }
+}`,
+      "app/stores/options.ts": `export const useOptionsStore = defineStore('options', {
+  state: () => ({ draft: useLocalStorage('draft', '') }),
+})`,
+      "app/stores/local.ts": `function defineStore(id: string, setup: () => unknown) { return setup }
+export const useLocalStore = defineStore('local', () => {
+  const draft = useLocalStorage('draft', '')
+  return { draft }
+})`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(3);
+  for (const diagnostic of result.diagnostics) {
+    expect(diagnostic.suggestion).toContain("initOnMounted: true");
+    expect(diagnostic.suggestion).not.toContain("skipHydrate");
+  }
+});
+
+test("accepts setup stores that return storage refs through skipHydrate()", async () => {
+  expect(
+    await lines({
+      "app/stores/cart.ts": `import { skipHydrate } from 'pinia'
+export const useCartStore = defineStore('cart', () => {
+  const items = useLocalStorage('cart', [])
+  const count = computed(() => items.value.length)
+  return { items: skipHydrate(items), count }
+})`,
+      "app/stores/color.ts": `export const useColorStore = defineStore('color', () => {
+  return { lastColor: skipHydrate(useLocalStorage('lastColor', 'red')) }
+})`,
+    }),
+  ).toEqual([]);
+});
