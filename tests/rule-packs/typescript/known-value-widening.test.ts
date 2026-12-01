@@ -57,6 +57,28 @@ const cases: [string, string, number][] = [
   ["satisfies", "const value = { id: 1 } satisfies Record<string, unknown>", 0],
   ["empty accumulator", "const value: Record<string, unknown> = {}", 0],
   ["finite keys", "const value: Record<'id', number> = { id: 1 }", 0],
+  [
+    "KaiShoya/drink-counter app/stores/pages/data/monthly/getters.ts:50",
+    `function chartOptions(drinks: Record<string, { color?: string; default_color: string }>) {
+  const options: any = { seriesType: 'bars', series: { 0: { type: 'line' } } }
+  for (const [i, drink] of Object.entries(drinks)) {
+    options.series[i + 1] = { color: drink.color ?? drink.default_color }
+  }
+  return options
+}`,
+    0,
+  ],
+  [
+    "harlan-zw/requestindexing.com layers/pro-gsc/server/utils/onboarding.ts:13",
+    `async function updateOnboardingState(userId: number, patch: Record<string, unknown>) {
+  const storage = useStorage('cache')
+  const key = \`onboarding:\${userId}\`
+  const existing = (await storage.getItem(key)) as Record<string, unknown> | null
+  const next: Record<string, unknown> = { ...(existing ?? {}), ...patch }
+  await storage.setItem(key, next)
+}`,
+    0,
+  ],
   ["runtime boundary", "const value: unknown = JSON.parse(text)", 0],
   ["imported factory", "const value: unknown = loadValue()", 0],
   ["mutable input", "let value = 1; value = input; const erased: unknown = value", 0],
@@ -207,6 +229,31 @@ test.each(cases)("checks %s", async (_name, source, expected) => {
     files: { "index.ts": source },
   });
   expect(result.diagnostics.map((item) => item.code)).toEqual(Array(expected).fill("TS0011"));
+});
+
+test("keeps contextual typing in advice (hslr-s/sun-panel config/proxy.ts:7)", async () => {
+  const result = await runProjectFixture({
+    framework: "vite",
+    rules: [noKnownValueWidening],
+    files: {
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true } }),
+      "config/proxy.ts": `import type { ProxyOptions } from 'vite'
+export function createViteProxy(isOpenProxy: boolean, viteEnv: ImportMetaEnv) {
+  if (!isOpenProxy) return
+  const proxy: Record<string, string | ProxyOptions> = {
+    '/api': {
+      target: viteEnv.VITE_APP_API_BASE_URL,
+      changeOrigin: true,
+      rewrite: path => path.replace('/api/', '/'),
+    },
+  }
+  return proxy
+}`,
+    },
+  });
+  expect(result.diagnostics.map((item) => item.code)).toEqual(["TS0011"]);
+  expect(result.diagnostics[0]?.message).toContain("discards");
+  expect(result.diagnostics[0]?.suggestion).toMatch(/^Move the annotation .*satisfies/);
 });
 
 test("exports an opt-in rule with generated rule and diagnostic documentation", () => {

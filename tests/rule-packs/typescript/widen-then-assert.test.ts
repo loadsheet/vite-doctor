@@ -25,6 +25,42 @@ const cases: [string, string, number][] = [
     "const erased: Record<string, unknown> = { id: 1 }; const claimed = erased as User",
     1,
   ],
+  [
+    "wolfstar-project/wolfstar.rocks server/database/settings/validation.ts:300",
+    `function validateSettings(entries: [string, unknown][]) {
+  const data: Record<string, unknown> = {};
+  const errors: string[] = [];
+  for (const [key, value] of entries) {
+    const validate = validatorFor(key);
+    try { data[key] = validate(value); }
+    catch (error) { if (error instanceof Error) errors.push(error.message); }
+  }
+  return errors.length === 0 ? { data: data as Partial<GuildData> } : { errors };
+}`,
+    0,
+  ],
+  [
+    "wolfstar-project/wolfstar.rocks shared/utils/automod-rules.ts:431",
+    `function normalize<Type>(defaults: Record<string, unknown>, input: Record<string, unknown>) {
+  const options: Record<string, unknown> = {};
+  for (const [key, fallback] of Object.entries(defaults)) {
+    const given = input[key];
+    if (typeof fallback === "boolean") options[key] = typeof given === "boolean" ? given : fallback;
+  }
+  return options as AutoModerationRuleOptionsMap[Type];
+}`,
+    0,
+  ],
+  [
+    "record changed through an alias before widening",
+    "const value = { props: { id: 1 } }; const alias = value; alias.props.id++; const erased: unknown = value; const claimed = erased as User",
+    0,
+  ],
+  [
+    "record changed through a member delete",
+    "const erased: Record<string, unknown> = { id: 1 }; delete erased.id; const claimed = erased as User",
+    0,
+  ],
   ["same function", "function f() { const erased: unknown = { id: 1 }; return erased as User }", 1],
   [
     "outer function evidence",
