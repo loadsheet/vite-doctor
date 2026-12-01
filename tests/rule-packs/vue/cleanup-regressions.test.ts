@@ -512,6 +512,42 @@ if (import.meta.client) onBeforeUnmount(() => clearInterval(timer))
       [path]: source.replace("watch(source", "if (import.meta.client) watch(source"),
     }),
   ).toEqual([]);
+  expect(
+    await diagnose({
+      [path]: source
+        .replace("watch(source", "if (!import.meta.server) watch(source")
+        .replace("if (import.meta.client) onBeforeUnmount", "onBeforeUnmount"),
+    }),
+  ).toEqual([]);
+});
+
+test("Nuxt client component registration does not cover real-path imports", async () => {
+  const path = "app/components/Timer.client.vue";
+  const files = {
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: new Date(Date.now() + 10000).toISOString(),
+      components: [{ name: "Timer", file: path, mode: "client" }],
+    }),
+    "app/app.vue": "<template><Timer /></template>",
+    [path]: `<script setup>
+let timer
+watch(source, () => { clearInterval(timer); timer = setInterval(tick, 1000) }, { immediate: true })
+onBeforeUnmount(() => clearInterval(timer))
+</script>`,
+  };
+  expect(await diagnose(files)).toEqual([]);
+  expect(await diagnose({ "app/app.vue": files["app/app.vue"], [path]: files[path] })).toEqual([
+    "VUE0021",
+  ]);
+  expect(
+    await diagnose({
+      ...files,
+      "app/app.vue": `<script setup>
+import DirectTimer from './components/Timer.client.vue'
+</script>
+<template><Timer /><DirectTimer /></template>`,
+    }),
+  ).toEqual(["VUE0021"]);
 });
 
 test("watcher teardown registration cannot assume the timer has been acquired", async () => {
@@ -616,5 +652,7 @@ onBeforeUnmount(() => { detach(); window.dispatchEvent(new Event('resize')) })
     },
   });
   expect(result.diagnostics).toHaveLength(1);
-  expect(result.diagnostics[0]?.suggestion).toContain("at the original removal point");
+  expect(result.diagnostics[0]?.suggestion).toContain(
+    "call its returned stop handle at the original removal point, including in lifecycle hooks",
+  );
 });

@@ -1,3 +1,4 @@
+import { resolve } from "pathe";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
 import {
@@ -66,15 +67,39 @@ export function uncleanedLifecycleResources(
     .map((resource) => ({ start: resource.node.start, end: resource.node.end }));
 }
 
-export function uncleanedWatcherResources(ctx: RuleContext): Array<{ start: number; end: number }> {
+export async function uncleanedWatcherResources(
+  ctx: RuleContext,
+): Promise<Array<{ start: number; end: number }>> {
   if (!scriptMayName(ctx, WATCHER_NAMES) || !fileMayAcquireResource(ctx)) return [];
-  const evidence = resourceEvidence(ctx);
+  const evidence = resourceEvidence(ctx, await isNuxtClientComponent(ctx));
   return evidence.watcherResources
     .filter(
       (resource) =>
         (!resource.event || resource.event.browser) && !evidence.cleansWatcher(resource),
     )
     .map((resource) => ({ start: resource.node.start, end: resource.node.end }));
+}
+
+async function isNuxtClientComponent(ctx: RuleContext): Promise<boolean> {
+  const nuxt = ctx.project.nuxt;
+  if (
+    ctx.project.framework !== "nuxt" ||
+    !nuxt?.manifest?.isCurrent ||
+    nuxt.ssr === false ||
+    !ctx.file.path.endsWith(".client.vue")
+  )
+    return false;
+  const entries = [...nuxt.components.values()].filter(
+    (entry) => resolve(ctx.project.root, entry.file) === ctx.file.path,
+  );
+  if (!entries.length || entries.some((entry) => entry.mode !== "client")) return false;
+  const graph = await ctx.inventory.importGraph();
+  return (
+    graph.files.includes(ctx.file.path) &&
+    !graph
+      .importersOf(ctx.file.path)
+      .some((edge) => !edge.typeOnly && edge.specifier !== "#components")
+  );
 }
 
 export function replaceableEventListeners(ctx: RuleContext): Array<{ start: number; end: number }> {
@@ -93,8 +118,12 @@ function fileMayAcquireResource(ctx: RuleContext): boolean {
   );
 }
 
-function resourceEvidence(ctx: RuleContext) {
-  return perFile(ctx, "resourceEvidence", () => createResourceEvidence(ctx));
+function resourceEvidence(ctx: RuleContext, clientComponent = false) {
+  return perFile(
+    ctx,
+    clientComponent ? "clientComponentResourceEvidence" : "resourceEvidence",
+    () => createResourceEvidence(ctx, clientComponent),
+  );
 }
 
 function mayAcquireResource(node: AnyNode): boolean {
@@ -119,7 +148,7 @@ function mayAcquireResource(node: AnyNode): boolean {
   return children(node).some(mayAcquireResource);
 }
 
-function createResourceEvidence(ctx: RuleContext) {
+function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   const nodes: AnyNode[] = [];
   const parents = new Map<AnyNode, AnyNode>();
   const bindings = new Map<AnyNode, Variable | null>();
@@ -491,7 +520,9 @@ function createResourceEvidence(ctx: RuleContext) {
   function conditionValue(node: AnyNode, resource?: ConditionEvidence): boolean | undefined {
     node = unwrap(node);
     if (node?.type === "Literal") return Boolean(node.value);
-    if (resource && isClientGuard(node) && acquiresOnlyOnClient(resource.node)) return true;
+    const clientValue = clientFlagValue(node);
+    if (resource && clientValue !== undefined && acquiresOnlyOnClient(resource.node))
+      return clientValue;
     if (node?.type === "UnaryExpression" && node.operator === "!") {
       const value = conditionValue(node.argument, resource);
       return value === undefined ? undefined : !value;
@@ -510,27 +541,34 @@ function createResourceEvidence(ctx: RuleContext) {
     return undefined;
   }
 
-  function isClientGuard(node: AnyNode): boolean {
+  function clientFlagValue(node: AnyNode): boolean | undefined {
     node = unwrap(node);
-    return (
-      ctx.project.framework === "nuxt" &&
-      node?.type === "MemberExpression" &&
-      memberName(node) === "client" &&
-      (node.object?.type === "MetaProperty" ||
-        (node.object?.name === "process" && !bindings.get(node.object)))
-    );
+    if (ctx.project.framework !== "nuxt" || !node) return undefined;
+    if (node.type === "UnaryExpression" && node.operator === "!") {
+      const value = clientFlagValue(node.argument);
+      return value === undefined ? undefined : !value;
+    }
+    if (node.type !== "MemberExpression") return undefined;
+    const object = unwrap(node.object);
+    if (
+      !(object?.type === "MetaProperty" && object.meta?.name === "import") &&
+      !(object?.name === "process" && !bindings.get(object))
+    )
+      return undefined;
+    const name = memberName(node);
+    return name === "client" ? true : name === "server" ? false : undefined;
   }
 
   function insideClientGuard(node: AnyNode): boolean {
     for (let parent = parents.get(node); parent; node = parent, parent = parents.get(node)) {
       if (
         (["IfStatement", "ConditionalExpression"].includes(parent.type) &&
-          parent.consequent === node &&
-          isClientGuard(parent.test)) ||
+          ((parent.consequent === node && clientFlagValue(parent.test) === true) ||
+            (parent.alternate === node && clientFlagValue(parent.test) === false))) ||
         (parent.type === "LogicalExpression" &&
-          parent.operator === "&&" &&
           parent.right === node &&
-          isClientGuard(parent.left))
+          ((parent.operator === "&&" && clientFlagValue(parent.left) === true) ||
+            (parent.operator === "||" && clientFlagValue(parent.left) === false)))
       )
         return true;
     }
@@ -553,7 +591,12 @@ function createResourceEvidence(ctx: RuleContext) {
       !!calls?.length &&
       calls.every((call) => {
         const callOwner = owner(call, false);
-        return insideClientGuard(call) || skipsDuringSsr(call) || isMountCallback(callOwner);
+        return (
+          insideClientGuard(call) ||
+          skipsDuringSsr(call) ||
+          isMountCallback(callOwner) ||
+          (clientComponent && (setupPrograms.has(callOwner) || isComponentSetup(callOwner)))
+        );
       })
     );
   }
