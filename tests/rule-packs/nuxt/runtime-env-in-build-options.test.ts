@@ -428,6 +428,43 @@ test("skips development options inside direct custom overrides", async () => {
   ]);
 });
 
+test.each([
+  ["$staging", "$production"],
+  ["$env.staging", "$production"],
+  ["$staging", "$env.production"],
+])("does not match runtime config in %s with build options in %s", async (declaration, option) => {
+  const result = await run(`export default defineNuxtConfig({
+  ${environmentOverride(declaration, "runtimeConfig: { public: { cdn: '' } }")},
+  ${environmentOverride(option, "app: { cdnURL: process.env.NUXT_PUBLIC_CDN }")},
+})`);
+
+  expect(result.diagnostics).toHaveLength(0);
+});
+
+test.each([
+  ["$staging", "$staging"],
+  ["$env.staging", "$staging"],
+  ["$staging", "$env.staging"],
+])("matches runtime config in %s with build options in %s", async (declaration, option) => {
+  const config = "nitro: { runtimeConfig: { cdn: '' } }";
+  const buildOption = "app: { cdnURL: process.env.NITRO_CDN }";
+  const properties =
+    declaration === option
+      ? environmentOverride(declaration, `${config}, ${buildOption}`)
+      : `${environmentOverride(declaration, config)}, ${environmentOverride(option, buildOption)}`;
+  const result = await run(`export default defineNuxtConfig({ ${properties} })`);
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining(`${option}.app.cdnURL reads NITRO_CDN`),
+  ]);
+});
+
+function environmentOverride(path: string, properties: string): string {
+  return path.startsWith("$env.")
+    ? `$env: { ${path.slice("$env.".length)}: { ${properties} } }`
+    : `${path}: { ${properties} }`;
+}
+
 test.each([true, false])("only checks the reachable branch of a %s spread", async (condition) => {
   const result = await run(`export default defineNuxtConfig({
   runtimeConfig: { public: { apiUrl: '', otherUrl: '' } },

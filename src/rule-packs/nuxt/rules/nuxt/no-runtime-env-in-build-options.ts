@@ -29,6 +29,9 @@ interface EnvReads {
   opaque: boolean;
 }
 
+type RuntimeEnvKeys = Record<"nuxt" | "nitro", Map<string, string>>;
+type RuntimeEnvScopes = Map<string | undefined, RuntimeEnvKeys>;
+
 export const noRuntimeEnvInBuildOptions = createRule({
   meta: {
     id: RULE_ID,
@@ -50,12 +53,8 @@ export const noRuntimeEnvInBuildOptions = createRule({
         if (bindings.has("process") || importsLocalProcess(program)) return;
         const config = exportedConfigObject(program, bindings);
         if (!config) return;
-        const runtimeEnvKeys = {
-          nuxt: new Map<string, string>(),
-          nitro: new Map<string, string>(),
-        };
-        collectRuntimeConfigKeys(config, bindings, runtimeEnvKeys, "nuxt");
-        if (!runtimeEnvKeys.nuxt.size && !runtimeEnvKeys.nitro.size) return;
+        const runtimeEnvScopes = collectRuntimeEnvScopes(config, bindings);
+        if (!runtimeEnvScopes.size) return;
         const readsFor = envReadsResolver(bindings);
 
         for (const { path: optionPath, value } of buildOptionValues(config, bindings)) {
@@ -64,11 +63,12 @@ export const noRuntimeEnvInBuildOptions = createRule({
           const names = [...reads.names];
           if (!names.every(isRuntimeEnvName)) continue;
           const normalized = configPath(optionPath);
+          const environment = configEnvironment(optionPath);
           const bindingIndex = wranglerVarsLength(normalized);
           const runtimeBinding = bindingIndex ? normalized[bindingIndex] : undefined;
           const overridden = names
             .filter((name) => name !== runtimeBinding)
-            .map((name) => ({ name, key: runtimeConfigKey(name, runtimeEnvKeys) }))
+            .map((name) => ({ name, key: runtimeConfigKey(name, runtimeEnvScopes, environment) }))
             .find((entry): entry is { name: string; key: string } => Boolean(entry.key));
           if (!overridden) continue;
           const path = optionPath.join(".");
@@ -104,12 +104,41 @@ function importsLocalProcess(program: AnyNode): boolean {
   });
 }
 
-// Only the places Nuxt reads runtime config from: the root, environment overrides, and nitro.
+function collectRuntimeEnvScopes(
+  config: AnyNode,
+  bindings: Map<string, AnyNode>,
+): RuntimeEnvScopes {
+  const scopes: RuntimeEnvScopes = new Map();
+  const collectScope = (node: AnyNode, environment: string | undefined) => {
+    const keys = scopes.get(environment) ?? { nuxt: new Map(), nitro: new Map() };
+    collectRuntimeConfigKeys(node, bindings, keys, "nuxt");
+    if (keys.nuxt.size || keys.nitro.size) scopes.set(environment, keys);
+  };
+  collectScope(config, undefined);
+  for (const property of config.properties ?? []) {
+    if (property.type !== "Property") continue;
+    const key = propertyName(property);
+    if (!key || (!isDirectOverride(key) && key !== "$env")) continue;
+    const value = objectExpression(property.value, bindings);
+    if (!value) continue;
+    if (key === "$env") {
+      for (const entry of value.properties ?? []) {
+        if (entry.type !== "Property") continue;
+        const environment = propertyName(entry);
+        if (environment) collectScope(objectExpression(entry.value, bindings), environment);
+      }
+    } else {
+      collectScope(value, key.slice(1));
+    }
+  }
+  return scopes;
+}
+
 function collectRuntimeConfigKeys(
   node: AnyNode,
   bindings: Map<string, AnyNode>,
-  keys: { nuxt: Map<string, string>; nitro: Map<string, string> },
-  owner: "nuxt" | "nitro",
+  keys: RuntimeEnvKeys,
+  owner: keyof RuntimeEnvKeys,
 ) {
   for (const property of node?.properties ?? []) {
     if (property.type !== "Property") continue;
@@ -118,21 +147,8 @@ function collectRuntimeConfigKeys(
     if (!key || !value) continue;
     if (key === "runtimeConfig") {
       collectDeclaredKeys(value, [], bindings, keys[owner]);
-    } else if (key === "nitro") {
+    } else if (key === "nitro" && owner === "nuxt") {
       collectRuntimeConfigKeys(value, bindings, keys, "nitro");
-    } else if (key === "$env") {
-      for (const environment of value.properties ?? []) {
-        if (environment.type === "Property") {
-          collectRuntimeConfigKeys(
-            objectExpression(environment.value, bindings),
-            bindings,
-            keys,
-            "nuxt",
-          );
-        }
-      }
-    } else if (isDirectOverride(key)) {
-      collectRuntimeConfigKeys(value, bindings, keys, "nuxt");
     }
   }
 }
@@ -192,6 +208,13 @@ function configPath(path: string[]): string[] {
   const root = path[0];
   const start = root === "$env" ? 2 : root && isDirectOverride(root) ? 1 : 0;
   return start ? path.slice(start) : path;
+}
+
+function configEnvironment(path: string[]): string | undefined {
+  const root = path[0];
+  if (root === "$env") return path[1];
+  if (root && isDirectOverride(root)) return root.slice(1);
+  return undefined;
 }
 
 function wranglerVarsLength(path: string[]): number {
@@ -293,10 +316,19 @@ function envMemberName(parent: AnyNode, env: AnyNode): string | null {
 
 function runtimeConfigKey(
   name: string,
-  keys: { nuxt: Map<string, string>; nitro: Map<string, string> },
+  scopes: RuntimeEnvScopes,
+  environment: string | undefined,
 ): string | undefined {
-  if (name.startsWith("NUXT_")) return keys.nuxt.get(name.slice("NUXT_".length));
-  if (name.startsWith("NITRO_")) return keys.nitro.get(name.slice("NITRO_".length));
+  const owner = name.startsWith("NUXT_") ? "nuxt" : name.startsWith("NITRO_") ? "nitro" : null;
+  if (!owner) return undefined;
+  const env = name.slice(owner.length + 1);
+  const baseKey = scopes.get(undefined)?.[owner].get(env);
+  if (environment !== undefined) return scopes.get(environment)?.[owner].get(env) ?? baseKey;
+  if (baseKey) return baseKey;
+  for (const keys of scopes.values()) {
+    const key = keys[owner].get(env);
+    if (key) return key;
+  }
   return undefined;
 }
 
