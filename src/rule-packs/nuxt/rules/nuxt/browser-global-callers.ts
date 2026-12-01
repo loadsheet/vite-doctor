@@ -1,7 +1,8 @@
-import { dirname, join, relative, resolve } from "pathe";
+import { dirname, isAbsolute, join, relative, resolve } from "pathe";
 import type {
   SourceRange,
   RuleContext,
+  NuxtProjectInfo,
   TemplateAstNode,
   TemplateRootNode,
 } from "../../../../core/index.js";
@@ -10,6 +11,7 @@ import { DEFAULT_EXCLUDE } from "../../../../core/internal/source-inventory.js";
 import {
   isClientOnlyNuxtHookCallback,
   isDeferredVueWatcherCallback,
+  isDeferredVueUseWatcherCallback,
   isFrameworkApiReference,
 } from "../../../../core/internal/doctor-helpers.js";
 import { createLocalEvidence, expression } from "../../../typescript/rules/local-evidence.js";
@@ -22,6 +24,7 @@ import {
   templateAstFromDescriptor,
 } from "../../../../core/internal/template.js";
 import { parseScript } from "../../../../core/internal/script.js";
+import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.js";
 import { getNodeVisitorKeys } from "../../../../core/internal/visitor-keys.js";
 import {
   nearestFunctionOrProgram,
@@ -331,6 +334,7 @@ function findSsrCaller(
   }
   if (!owner.exports.length || !source.isModule) return unresolved ? undefined : null;
   const root = sourceRoot(ctx, source.file);
+  const nuxt = callerNuxt(ctx, source.file);
   const publicNames = new Map(
     owner.exports.map((name) => [name, autoImportNames(ctx, source.file, root, name)]),
   );
@@ -338,15 +342,19 @@ function findSsrCaller(
   const mentions = new RegExp(
     `(?<![\\w$])(?:${[...names, ...[...publicNames.values()].flat(), moduleName(source.file)].map(escapeRegExp).join("|")})(?![\\w$])`,
   );
-  for (const file of sourceFiles(ctx, root)) {
+  const roots = new Set([root, ...registeredLayerRoots(ctx, nuxt)]);
+  for (const file of new Set([...roots].flatMap((dir) => sourceFiles(ctx, dir)))) {
     if (file === source.file) continue;
     const text = ctx.fs.readText(file);
     if (!text || !mentions.test(text)) continue;
     const caller = parsedSource(ctx, file, text);
     if (!caller) continue;
+    const callerInventory = callerNuxt(ctx, file);
+    const matchesImport = (specifier: string) =>
+      resolvesTo(ctx, specifier, file, source.file, callerInventory);
     for (const name of owner.exports) {
       const paths = owner.exportPaths?.name === name ? owner.exportPaths.paths : [[]];
-      const reexported = reexportedName(caller.program, name, file, source.file);
+      const reexported = reexportedName(caller.program, name, matchesImport);
       if (reexported && caller.isModule) {
         const found = findSsrCaller(
           ctx,
@@ -363,11 +371,11 @@ function findSsrCaller(
         if (found) return found;
         unresolved ||= found === undefined;
       }
-      const locals = importedNames(caller.program, name, file, source.file);
-      if (sourceRoot(ctx, file) === root) {
+      const locals = importedNames(caller.program, name, matchesImport);
+      if (nuxt ? callerInventory === nuxt : sourceRoot(ctx, file) === root) {
         for (const publicName of publicNames.get(name) ?? []) {
-          locals.push(...importedNames(caller.program, publicName, file, "#imports"));
-          if (callerNuxt(ctx, file)?.autoImportEnabled && !declares(caller.program, publicName))
+          locals.push(...importedNames(caller.program, publicName, (id) => id === "#imports"));
+          if (callerInventory?.autoImportEnabled && !declares(caller.program, publicName))
             locals.push(publicName);
         }
       }
@@ -441,11 +449,19 @@ function ssrCallSite(
     },
   });
   if (use.rendered) return site();
+  const nuxt = callerNuxt(ctx, source.file);
+  if (
+    !initialRender &&
+    !source.isModule &&
+    node.type === "Identifier" &&
+    isDeferredVueUseWatcherCallback(node, source.text, nuxt)
+  )
+    return null;
   if (
     ctx.helpers.isClientOnlyExecutionContext(node, source.text, {
       initialRender,
       vueSfc: !source.isModule,
-      nuxt: callerNuxt(ctx, source.file),
+      nuxt,
     })
   )
     return null;
@@ -1259,12 +1275,15 @@ function sourcesMentioning(ctx: RuleContext, file: string, pattern: RegExp): Sou
   });
 }
 
-function importedNames(program: AnyNode, name: string, from: string, target: string): string[] {
+function importedNames(
+  program: AnyNode,
+  name: string,
+  matchesImport: (specifier: string) => boolean,
+): string[] {
   const locals: string[] = [];
   for (const statement of program.body ?? []) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    const specifierPath = String(statement.source?.value ?? "");
-    if (specifierPath !== target && !resolvesTo(specifierPath, from, target)) continue;
+    if (!matchesImport(String(statement.source?.value ?? ""))) continue;
     for (const specifier of statement.specifiers ?? []) {
       if (specifier.importKind === "type") continue;
       if (specifier.type === "ImportDefaultSpecifier" && name === "default")
@@ -1283,14 +1302,13 @@ function importedNames(program: AnyNode, name: string, from: string, target: str
 function reexportedName(
   program: AnyNode,
   name: string,
-  from: string,
-  target: string,
+  matchesImport: (specifier: string) => boolean,
 ): string | null {
   for (const statement of program.body ?? []) {
     if (statement.exportKind === "type") continue;
     if (statement.type !== "ExportNamedDeclaration" && statement.type !== "ExportAllDeclaration")
       continue;
-    if (!statement.source || !resolvesTo(String(statement.source.value), from, target)) continue;
+    if (!statement.source || !matchesImport(String(statement.source.value))) continue;
     if (statement.type === "ExportAllDeclaration")
       return statement.exported || name === "default" ? null : name;
     for (const specifier of statement.specifiers ?? [])
@@ -1317,17 +1335,93 @@ function declares(program: AnyNode, name: string): boolean {
   return found;
 }
 
-function resolvesTo(specifier: string, from: string, target: string): boolean {
+function resolvesTo(
+  ctx: RuleContext,
+  specifier: string,
+  from: string,
+  target: string,
+  nuxt?: NuxtProjectInfo,
+): boolean {
+  if (specifier === target) return true;
   const targetPath = withoutExtension(target);
   const candidates = [targetPath, targetPath.replace(/\/index$/, "")];
   if (specifier.startsWith(".")) {
     const resolved = withoutExtension(resolve(dirname(from), specifier));
     return candidates.includes(resolved);
   }
-  const alias = /^(?:~~|@@|~|@)\/(.+)$/.exec(specifier);
+  const alias = /^(~~|@@|~|@)\/(.+)$/.exec(specifier);
   if (!alias) return false;
-  const rest = withoutExtension(alias[1]!);
-  return candidates.some((candidate) => candidate.endsWith(`/${rest}`));
+  const base = nuxtAliasBase(ctx, from, alias[1]!, nuxt);
+  if (!base) return false;
+  const resolved = resolve(base, alias[2]!);
+  if (withoutExtension(resolved) !== resolved) return resolved === target;
+  return candidates.includes(resolved);
+}
+
+function nuxtAliasBase(ctx: RuleContext, from: string, alias: string, nuxt?: NuxtProjectInfo) {
+  if (!nuxt) return;
+  const key = `nuxt:browser-global-callers:alias:${from}:${alias}`;
+  const cached = ctx.cache.get<string | null>(key);
+  if (cached !== undefined) return cached ?? undefined;
+  const base = resolveNuxtAliasBase(ctx, from, alias, nuxt);
+  ctx.cache.set(key, base ?? null);
+  return base;
+}
+
+function resolveNuxtAliasBase(
+  ctx: RuleContext,
+  from: string,
+  alias: string,
+  nuxt: NuxtProjectInfo,
+) {
+  const path = resolve(ctx.project.root, from);
+  const sources = nuxt.layers.map((layer) => {
+    const root = resolve(ctx.project.root, layer.root);
+    const config = NUXT_CONFIGS.map((name) => join(root, name)).find((file) => ctx.fs.exists(file));
+    const text = config && ctx.fs.readText(config);
+    const option = (name: string, nested?: string) =>
+      config && text !== undefined ? readExportedNuxtOption(config, text, name, nested) : undefined;
+    const src = layer.srcDir === undefined ? option("srcDir") : undefined;
+    const srcDir =
+      layer.srcDir !== undefined
+        ? resolve(root, layer.srcDir)
+        : typeof src?.value === "string"
+          ? resolve(root, src.value)
+          : src !== undefined
+            ? undefined
+            : layer.priority === 0 && nuxt.appDir
+              ? resolve(ctx.project.root, nuxt.appDir)
+              : ctx.fs.exists(join(root, "app"))
+                ? join(root, "app")
+                : root;
+    return { layer, root, srcDir, option };
+  });
+  const primary = sources.find(({ layer }) => layer.priority === 0);
+  const localAliases = primary?.option("experimental", "localLayerAliases");
+  const localLayers = sources.filter(({ layer }) => layer.priority !== 0);
+  const local = nuxt.localLayerAliases ?? (localAliases === undefined ? true : localAliases?.value);
+  if (
+    local !== false &&
+    localLayers.some(({ root, srcDir }) => !srcDir && path.startsWith(`${root}/`))
+  )
+    return;
+  const owner = localLayers
+    .map((source) => (source.srcDir && path.startsWith(`${source.srcDir}/`) ? source : undefined))
+    .filter((source) => source !== undefined)
+    .sort((left, right) => right.srcDir!.length - left.srcDir!.length)[0];
+  if (owner && local !== true && local !== false) return;
+  const source = local === true && owner ? owner : primary;
+  if (!source) return;
+  const configured =
+    (source === primary ? nuxt.manifest?.aliases[alias] : undefined) ??
+    source.layer.aliases?.[alias];
+  if (configured !== undefined) return isAbsolute(configured) ? configured : undefined;
+  const staticAlias = source.option("alias", alias);
+  if (staticAlias !== undefined) {
+    const value = staticAlias?.value;
+    return typeof value === "string" && isAbsolute(value) ? value : undefined;
+  }
+  return alias.length === 2 ? source.root : source.srcDir;
 }
 
 function withoutExtension(path: string) {
@@ -1352,11 +1446,31 @@ function sourceRoot(ctx: RuleContext, file: string): string {
 function callerNuxt(ctx: RuleContext, file: string) {
   if (file === ctx.file.path) return ctx.project.nuxt;
   const root = sourceRoot(ctx, file);
-  const workspace = ctx.project.workspaceNuxt?.find(
-    (entry) => resolve(ctx.project.root, entry.root) === root,
-  );
+  const active = ctx.project.nuxt;
+  if (belongsToRegisteredLayer(ctx, file, root, active)) return active;
+  const workspaces = ctx.project.workspaceNuxt ?? [];
+  const workspace = workspaces.find((entry) => resolve(ctx.project.root, entry.root) === root);
   return (
-    workspace?.nuxt ?? (root === sourceRoot(ctx, ctx.file.path) ? ctx.project.nuxt : undefined)
+    workspace?.nuxt ??
+    workspaces.find(({ nuxt }) => belongsToRegisteredLayer(ctx, file, root, nuxt))?.nuxt ??
+    (root === sourceRoot(ctx, ctx.file.path) ? active : undefined)
+  );
+}
+
+function registeredLayerRoots(ctx: RuleContext, nuxt?: NuxtProjectInfo): string[] {
+  return nuxt?.layers.map(({ root }) => resolve(ctx.project.root, root)) ?? [];
+}
+
+function belongsToRegisteredLayer(
+  ctx: RuleContext,
+  file: string,
+  sourceRoot: string,
+  nuxt?: NuxtProjectInfo,
+): boolean {
+  const path = resolve(ctx.project.root, file);
+  return registeredLayerRoots(ctx, nuxt).some(
+    (layer) =>
+      (layer === sourceRoot || layer.startsWith(`${sourceRoot}/`)) && path.startsWith(`${layer}/`),
   );
 }
 
