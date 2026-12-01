@@ -2,14 +2,60 @@ import { expect, test } from "vite-plus/test";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { noRouterNavigationInSetup } from "../../../src/rule-packs/nuxt/rules/nuxt/no-router-navigation-in-setup.ts";
 
-async function reportedLines(script: string) {
+async function reportedLines(script: string, extraFiles: Record<string, string> = {}) {
   const result = await runRuleFixture({
     framework: "nuxt",
     rule: noRouterNavigationInSetup,
-    files: { "app/components/Search.vue": `<script setup lang="ts">\n${script}\n</script>` },
+    files: {
+      ...extraFiles,
+      "app/components/Search.vue": `<script setup lang="ts">\n${script}\n</script>`,
+    },
   });
   return result.diagnostics.map((item) => item.range?.line);
 }
+
+test.each([
+  "",
+  "import { useTimeoutFn } from '#imports'\n",
+  "import * as helpers from '#imports'\n",
+])(
+  "reports a timer alias that resolves to a synchronous project function (%s)",
+  async (imports) => {
+    const timer = imports.includes("*") ? "helpers.useTimeoutFn" : "useTimeoutFn";
+    const runtimeAutoImports = [
+      { name: "runNow", as: "useTimeoutFn", from: "./app/utils/run-now" },
+      { name: "useTimeoutFn", as: "later", from: "@vueuse/core" },
+    ];
+    expect(
+      await reportedLines(`${imports}${timer}(() => router.replace('/login'), 1000)`, {
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: new Date().toISOString(),
+          autoImportEnabled: true,
+          runtimeAutoImports,
+          autoImports: [{ name: "useTimeoutFn", from: "@vueuse/core" }, ...runtimeAutoImports],
+        }),
+        "app/utils/run-now.ts": "export function runNow(cb: () => void) { cb() }",
+      }),
+    ).toEqual([imports ? 3 : 2]);
+  },
+);
+
+test("recognizes the original VueUse export behind a generated alias", async () => {
+  const runtimeAutoImports = [{ name: "useTimeoutFn", as: "later", from: "@vueuse/core" }];
+  expect(
+    await reportedLines(
+      "import { later as defer } from '#imports'\ndefer(() => router.replace('/login'), 1000)",
+      {
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: new Date().toISOString(),
+          autoImportEnabled: false,
+          runtimeAutoImports,
+          autoImports: runtimeAutoImports,
+        }),
+      },
+    ),
+  ).toEqual([]);
+});
 
 test.each([
   [

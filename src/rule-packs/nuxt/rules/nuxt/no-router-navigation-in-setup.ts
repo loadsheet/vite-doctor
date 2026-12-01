@@ -8,7 +8,7 @@ import {
 import { isFunctionNode } from "./async-data.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 import { unwrapExpression } from "../../../../core/internal/request-values.js";
-import { routingCalleeName, routingReferences } from "./routing-bindings.js";
+import { routingCalleeName } from "./routing-bindings.js";
 import type { RuleContext } from "../../../../core/index.js";
 
 export const noRouterNavigationInSetup = createRule({
@@ -66,18 +66,15 @@ const LATER_WATCH_CALLEES = new Set([
   "whenever",
 ]);
 const TIMER_CALLEES = new Set(["useIntervalFn", "useTimeoutFn"]);
-const VUEUSE_IMPORT_SOURCES = new Set(["@vueuse/core", "@vueuse/shared", "#imports"]);
+const VUEUSE_IMPORT_SOURCES =
+  /^(?:.*\/node_modules\/)?@vueuse\/(?:core|shared)(?:\/dist\/index\.[cm]?[jt]s)?$/;
 
 function isInsideLaterCallback(ctx: RuleContext, node: AnyNode): boolean {
   for (let child = node, parent = node.__doctorParent; parent;) {
     if (parent.type === "CallExpression" && isFunctionNode(unwrapExpression(child))) {
       const { arguments: args } = parent;
       if (args[0] === child || args[1] === child) {
-        const name = routingCalleeName(
-          parent.callee,
-          routingReferences(ctx),
-          VUEUSE_IMPORT_SOURCES,
-        );
+        const name = routingCalleeName(ctx, parent.callee, VUEUSE_IMPORT_SOURCES);
         if (name && !args.slice(0, 3).some((arg: AnyNode) => arg.type === "SpreadElement")) {
           if (
             args[0] === child &&

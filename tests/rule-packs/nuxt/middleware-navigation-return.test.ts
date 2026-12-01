@@ -3,6 +3,50 @@ import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { returnNavigateToInMiddleware } from "../../../src/rule-packs/nuxt/rules/nuxt/return-navigate-to-in-middleware.ts";
 
 test.each([
+  ["", "export default defineNuxtRouteMiddleware(guard)", false],
+  [
+    "import { defineNuxtRouteMiddleware as wrap } from '#imports'",
+    "export default wrap(guard)",
+    false,
+  ],
+  ["import * as helpers from '#imports'", "helpers.addRouteMiddleware('auth', guard)", false],
+  ["import { routeGuard as wrap } from '#imports'", "export default wrap(guard)", true],
+  [
+    "import { defineNuxtRouteMiddleware } from '#app'",
+    "export default defineNuxtRouteMiddleware(guard)",
+    true,
+  ],
+] as const)(
+  "checks middleware auto-import provenance (%s %s)",
+  async (imports, registration, safe) => {
+    const runtimeAutoImports = [
+      { name: "wrapGuard", as: "defineNuxtRouteMiddleware", from: "./app/utils/wrap-guard" },
+      { name: "wrapGuard", as: "addRouteMiddleware", from: "./app/utils/wrap-guard" },
+      { name: "defineNuxtRouteMiddleware", as: "routeGuard", from: "#app/composables/router" },
+    ];
+    const result = await runRuleFixture({
+      framework: "nuxt",
+      rule: returnNavigateToInMiddleware,
+      files: {
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: new Date().toISOString(),
+          autoImportEnabled: true,
+          runtimeAutoImports,
+          autoImports: runtimeAutoImports,
+        }),
+        "app/utils/wrap-guard.ts":
+          "export function wrapGuard(cb: () => void) { cb(); return false }",
+        "app/middleware/auth.ts": `${imports}\nconst guard = () => { navigateTo('/login'); console.info('audit') }\n${registration}`,
+      },
+    });
+    expect(result.project.nuxt?.autoImportsAuthoritative).toBe(true);
+    expect(result.diagnostics).toHaveLength(1);
+    if (safe) expect(result.diagnostics[0]?.fix?.kind).toBe("safe");
+    else expect(result.diagnostics[0]?.fix).toBeFalsy();
+  },
+);
+
+test.each([
   `() => navigateTo("/login")`,
   `async () => await navigateTo("/login")`,
   `() => { return /* preserve redirect result */ navigateTo("/login") }`,

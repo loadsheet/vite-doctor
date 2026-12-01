@@ -22,15 +22,10 @@ const headline = computed(() =>
   [meta.value.label, ...(rule.value?.diagnosticCodes ?? [])].join(" · "),
 );
 
-useHead(() => ({
-  title: rule.value?.title || "Rule",
-  meta: [
-    {
-      name: "description",
-      content: rule.value?.description || `${meta.value.label} Doctor rule reference.`,
-    },
-  ],
-}));
+useSeoMeta({
+  title: () => rule.value?.title || "Rule",
+  description: () => rule.value?.description || `${meta.value.label} Doctor rule reference.`,
+});
 </script>
 
 <template>

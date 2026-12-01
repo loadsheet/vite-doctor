@@ -6,7 +6,8 @@ import { routingCalleeName, routingReferences } from "./routing-bindings.js";
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
 import type { RuleContext } from "../../../../core/index.js";
 
-const NUXT_IMPORT_SOURCES = new Set(["#app", "#imports", "nuxt/app", "#app/composables/router"]);
+const NUXT_IMPORT_SOURCES =
+  /^(?:#app|nuxt\/app|(?:.*\/)?nuxt\/dist\/app)(?:\/(?:composables\/router|index)(?:\.[cm]?[jt]s)?)?$/;
 
 export const returnNavigateToInMiddleware = createRule({
   meta: {
@@ -85,8 +86,7 @@ function middlewareHandlers(ctx: RuleContext): Set<number> {
   const program = fileScriptScope(ctx)?.ast;
   if (!program) return handlers;
   const references = routingReferences(ctx);
-  const calleeName = (node: AnyNode) =>
-    routingCalleeName(node.callee, references, NUXT_IMPORT_SOURCES);
+  const calleeName = (node: AnyNode) => routingCalleeName(ctx, node.callee, NUXT_IMPORT_SOURCES);
 
   function resolve(input: AnyNode, seen = new Set<AnyNode>()): AnyNode {
     const node = unwrapExpression(input);

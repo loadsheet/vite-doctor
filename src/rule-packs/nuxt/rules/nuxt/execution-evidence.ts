@@ -21,6 +21,7 @@ import {
   memoizeAnalysis,
   scriptNodesOfType,
 } from "../../../../core/internal/script-index.js";
+import { isClientOnlyPath } from "./client-only-files.js";
 
 export type NuxtExecutionEvidence =
   | "setup-time"
@@ -44,9 +45,7 @@ const UNBOUNDED_REFERENCE = Object.freeze({ start: Infinity });
 const COMMAND_LIKE_RE =
   /^(on[A-Z]|handle|handler|callback|execute|run|open|close|toggle|submit|select|copy|download|navigate|scroll)/;
 
-export function isClientOnlyPath(path: string) {
-  return /\.client\.[cm]?[jt]sx?$/.test(path) || path.includes(".client.vue");
-}
+export { isClientOnlyPath };
 
 export function classifyExecutionEvidence(
   ctx: RuleContext,
@@ -112,7 +111,8 @@ export function isLikelyRenderedTimeExpression(ctx: RuleContext, node: AnyNode) 
       : text.slice(0, start) +
         templateBlock.content.replace(TEMPLATE_EVENT_RE_G, (event) => " ".repeat(event.length)) +
         text.slice(start + templateBlock.content.length);
-  if (ctx.helpers.isClientOnlyExecutionContext(node, executionSource)) return false;
+  if (ctx.helpers.isClientOnlyExecutionContext(node, executionSource, ctx.project.nuxt))
+    return false;
   const source = sourceForNode(node, text);
   if (!source) return false;
   const template = getServerRenderedTemplateSource(ctx);
@@ -225,7 +225,7 @@ function renderedSetupWrite(ctx: RuleContext, source: AnyNode, owner: AnyNode): 
           ))
       )
         return;
-      if (ctx.helpers.isClientOnlyExecutionContext(call, ctx.file.text)) return;
+      if (ctx.helpers.isClientOnlyExecutionContext(call, ctx.file.text, ctx.project.nuxt)) return;
       if (isInactivePath(call, containingFunction(call, parents), parents)) return;
       const caller = containingFunction(call, parents);
       if (caller) {
@@ -282,7 +282,7 @@ function functionFlowsToTemplate(
       !owner &&
       (callbackCall.callee.type === "MemberExpression" ||
         resolveLocalValue(callbackCall.callee, parents) === fn) &&
-      !ctx.helpers.isClientOnlyExecutionContext(callbackCall, ctx.file.text) &&
+      !ctx.helpers.isClientOnlyExecutionContext(callbackCall, ctx.file.text, ctx.project.nuxt) &&
       getRenderedReferences(ctx).some((reference) => {
         return (
           variable &&
@@ -2526,11 +2526,7 @@ function computeExecutionEvidence(
 ): NuxtExecutionEvidence {
   if (
     isClientOnlyPath(ctx.file.relativePath) ||
-    ctx.helpers.isClientOnlyExecutionContext(
-      node,
-      ctx.file.text,
-      watcherExecution && ((callback) => watcherExecution(callback) === true),
-    )
+    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt)
   )
     return "client-only";
   if (ctx.helpers.isNuxtServerFile(ctx.file.relativePath)) return "server-only";
@@ -2847,6 +2843,7 @@ function isReturnedCommandCallback(node: AnyNode) {
       fn,
       (parent) =>
         (parent.type === "Property" &&
+          parent.kind === "init" &&
           isCommandLikeName(String(parent.key?.name ?? parent.key?.value ?? ""))) ||
         parent.type === "ReturnStatement",
     ) !== null

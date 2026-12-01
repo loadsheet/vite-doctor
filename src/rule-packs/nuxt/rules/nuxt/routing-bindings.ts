@@ -18,29 +18,31 @@ export function routingReferences(ctx: RuleContext) {
 }
 
 export function routingCalleeName(
+  ctx: RuleContext,
   input: AnyNode,
-  references: ReturnType<typeof routingReferences>,
-  sources: ReadonlySet<string>,
+  sources: RegExp,
 ): string | undefined {
   const callee = unwrapExpression(input);
   const member = callee?.type === "MemberExpression";
   const identifier = member ? unwrapExpression(callee.object) : callee;
   if (identifier?.type !== "Identifier") return;
-  const reference = references.get(identifier.start);
+  const reference = routingReferences(ctx).get(identifier.start);
   if (!reference) return;
-  if (!reference.resolved) return member ? undefined : identifier.name;
+  if (!reference.resolved)
+    return member ? undefined : autoImportedName(ctx, identifier.name, sources, true);
   const definition = reference.resolved.defs[0];
   if (
     definition?.type !== "ImportBinding" ||
     definition.parent.type !== "ImportDeclaration" ||
-    definition.parent.importKind === "type" ||
-    !sources.has(definition.parent.source.value)
+    definition.parent.importKind === "type"
   )
     return;
+  const source = definition.parent.source.value;
+  let name: string | undefined;
   if (member && definition.node.type === "ImportNamespaceSpecifier") {
-    if (!callee.computed) return callee.property.name;
-    if (callee.property.type === "Literal" && typeof callee.property.value === "string")
-      return callee.property.value;
+    if (!callee.computed) name = callee.property.name;
+    else if (callee.property.type === "Literal" && typeof callee.property.value === "string")
+      name = callee.property.value;
   }
   if (
     !member &&
@@ -48,6 +50,27 @@ export function routingCalleeName(
     definition.node.importKind !== "type"
   ) {
     const imported = definition.node.imported;
-    return imported.type === "Identifier" ? imported.name : imported.value;
+    name = imported.type === "Identifier" ? imported.name : imported.value;
   }
+  if (name === undefined) return;
+  return source === "#imports"
+    ? autoImportedName(ctx, name, sources, false)
+    : sources.test(source)
+      ? name
+      : undefined;
+}
+
+function autoImportedName(
+  ctx: RuleContext,
+  name: string,
+  sources: RegExp,
+  implicit: boolean,
+): string | undefined {
+  const nuxt = ctx.project.nuxt;
+  if (!nuxt || (implicit && (!nuxt.autoImportEnabled || nuxt.autoImportHasResolver))) return;
+  if (!nuxt.autoImportsAuthoritative) return name;
+  const entry = nuxt.runtimeAutoImportEntries
+    ? nuxt.runtimeAutoImportEntries.find((entry) => (entry.as ?? entry.name) === name)
+    : nuxt.autoImports.get(name);
+  return entry && !entry.type && sources.test(entry.from) ? entry.name : undefined;
 }
