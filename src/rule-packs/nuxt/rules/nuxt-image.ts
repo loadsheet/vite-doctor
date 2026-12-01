@@ -1,5 +1,6 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
+import { isBundledImageSource } from "./bundled-image-source.js";
 import { isUnoptimizedRemoteImage } from "./remote-image-source.js";
 
 const nuxtImageTags = new Set([
@@ -37,7 +38,7 @@ export const preferNuxtImg = createRule({
         element(node) {
           if (node.tag !== "img") return;
           const src = ctx.helpers.getStaticVueAttributeValue(node, "src");
-          if (src && /^(?:\.{1,2}|~~?|@@?)\//.test(src)) return;
+          if (src && isBundledImageSource(ctx, src)) return;
           if (isUnoptimizedRemoteImage(ctx, node)) return;
           ctx.helpers.report(
             ctx,
