@@ -70,7 +70,7 @@ type ValuePredicate = (node: AnyNode) => boolean;
 type ResolveValue = (input: AnyNode, matches: ValuePredicate) => boolean;
 interface ValueReader {
   resolve: ResolveValue;
-  properties: (node: AnyNode) => Map<string, AnyNode>;
+  properties: (node: AnyNode, scriptEntry?: boolean) => Map<string, AnyNode>;
   elements: (node: AnyNode) => AnyNode[];
 }
 const MISSING_VALUE = { type: "MissingValue" };
@@ -143,13 +143,38 @@ function hasDynamicHeadScript(
       return relation ? [{ ...write, definite: relation === "definite" }] : [];
     });
 
-  const ownProperties = (node: AnyNode, read: AnyNode, deferred = false): Map<string, AnyNode> =>
+  const ownProperties = (
+    node: AnyNode,
+    read: AnyNode,
+    deferred = false,
+    scriptEntry = false,
+  ): Map<string, AnyNode> =>
     objectProperties(node, stored, (object, properties, readSite) => {
-      for (const { key, value, definite } of changes(
+      const replay = !readSite && deferred;
+      const plainStartupEntry =
+        replay && scriptEntry && phase.kind === "client-startup" && !reactiveContainers.has(object);
+      const registration = plainStartupEntry ? ownProperties(object, read) : undefined;
+      const retainsEntry =
+        registration &&
+        object.properties.every((property: AnyNode) => property.kind === "init") &&
+        [...registration.values()].every((value) => isPrimitiveLiteral(stored(value, read)));
+      const refreshAt = registration ? startupEntryRefresh(registration, read) : 0;
+      for (const { node: write, key, value, definite } of changes(
         object,
         readSite ?? read,
-        !readSite && deferred,
+        replay,
+        Boolean(retainsEntry || refreshAt),
       )) {
+        if (plainStartupEntry && write.start >= call.end && write.end > refreshAt) {
+          if (!retainsEntry || !key || value === UNKNOWN_VALUE) continue;
+          const direct = stored(value, write) ?? unwrapExpression(value);
+          if (
+            ["CallExpression", "ArrowFunctionExpression", "FunctionExpression"].includes(
+              direct?.type,
+            )
+          )
+            continue;
+        }
         if (key === undefined) {
           for (const [name, previous] of properties) {
             properties.set(name, alternatives(previous, value));
@@ -163,6 +188,26 @@ function hasDynamicHeadScript(
         }
       }
     });
+
+  function startupEntryRefresh(properties: Map<string, AnyNode>, read: AnyNode): number {
+    let refreshAt = 0;
+    for (const value of properties.values()) {
+      const ref = stored(value, read);
+      if (ref?.type !== "CallExpression" || !REF_WRAPPERS.has(wrapperName(ref) ?? "")) continue;
+      const initial = stored(refValue(ref, read, false), read);
+      if (!isPrimitiveLiteral(initial)) continue;
+      const writes = changes(ref, read, true, true).filter(
+        ({ key, node }) => (key === "value" || key === undefined) && node.start >= call.end,
+      );
+      const last = writes.at(-1);
+      if (!last?.definite || last.key !== "value") continue;
+      const next = stored(last.value, last.node);
+      if (isPrimitiveLiteral(next) && !Object.is(initial.value, next.value)) {
+        refreshAt = Math.max(refreshAt, last.node.start);
+      }
+    }
+    return refreshAt;
+  }
 
   const readingArrays = new Set<AnyNode>();
   function arrayLayouts(node: AnyNode, read: AnyNode, deferred = false): AnyNode[][] {
@@ -390,7 +435,7 @@ function hasDynamicHeadScript(
     });
   const reader: ValueReader = {
     resolve,
-    properties: (node) => ownProperties(node, at, true),
+    properties: (node, scriptEntry) => ownProperties(node, at, true, scriptEntry),
     elements: (node) => [...new Set(arrayLayouts(node, at, true).flatMap(arrayMembers))],
   };
   const inspect = () => resolve(call.arguments?.[0], (head) => hasDynamicScript(reader, head));
@@ -400,7 +445,7 @@ function hasDynamicHeadScript(
   const mode = plugin?.mode ?? PLUGIN_MODE_PATH.exec(ctx.file.relativePath)?.[1];
   if (mode !== "server") {
     if (isPluginSetup(ctx, call)) {
-      for (const before of startupErrorBoundaries(call)) {
+      for (const before of startupErrorBoundaries(ctx, call)) {
         reactiveContainers.clear();
         phase = { kind: "client-startup", before };
         if (inspect()) return true;
@@ -419,51 +464,36 @@ function hasDynamicHeadScript(
   return inspect();
 }
 
-function startupErrorBoundaries(call: AnyNode): AnyNode[] {
+function startupErrorBoundaries(ctx: RuleContext, call: AnyNode): AnyNode[] {
   const setup = nearestFunctionOrProgram(call);
   const boundaries: AnyNode[] = [];
-  const calls: AnyNode[] = [];
   walkScriptLocal(setup.body, (node) => {
-    const invokes = node.type === "CallExpression" || node.type === "NewExpression";
-    const canExit = node.type === "AwaitExpression" || node.type === "ThrowStatement";
-    if (!invokes && !canExit) return;
     if (node.start < call.end || nearestFunctionOrProgram(node) !== setup) return;
+    const showError = node.type === "CallExpression" && ctx.helpers.isCall(node, "showError");
+    const awaited = node.type === "AwaitExpression" && unwrapExpression(node.argument);
+    const canReject =
+      awaited && (awaited.type === "CallExpression" || awaited.type === "ImportExpression");
+    if (!showError && node.type !== "ThrowStatement" && !canReject) return;
+    if (!showError && caughtInside(node, setup)) return;
     if (!writeRelation(node, call, call, true)) return;
-    if (invokes) calls.push(node);
-    if (canExit) boundaries.push(node);
+    boundaries.push(node);
   });
-  return boundaries.filter(
-    (node) =>
-      node.type !== "AwaitExpression" ||
-      !isTimerPromise(node.argument) ||
-      calls.some((invocation) => invocation.end <= node.start),
-  );
+  return boundaries;
 }
 
-function isTimerPromise(input: AnyNode): boolean {
-  const node = unwrapExpression(input);
-  if (
-    node?.type !== "NewExpression" ||
-    node.callee.type !== "Identifier" ||
-    node.callee.name !== "Promise" ||
-    resolveLexicalBinding(node.callee)
-  )
-    return false;
-  const executor = node.arguments[0];
-  const timer = executor?.body;
-  return (
-    executor?.type === "ArrowFunctionExpression" &&
-    !executor.async &&
-    executor.params[0]?.type === "Identifier" &&
-    timer?.type === "CallExpression" &&
-    timer.callee.type === "Identifier" &&
-    timer.callee.name === "setTimeout" &&
-    !resolveLexicalBinding(timer.callee) &&
-    timer.arguments.length === 2 &&
-    timer.arguments[0].type === "Identifier" &&
-    timer.arguments[0].name === executor.params[0].name &&
-    typeof timer.arguments[1].value === "number"
-  );
+function caughtInside(node: AnyNode, setup: AnyNode): boolean {
+  for (
+    let child = node, parent = child.__doctorParent;
+    parent && parent !== setup;
+    child = parent, parent = parent.__doctorParent
+  ) {
+    if (parent.type === "TryStatement" && parent.block === child && parent.handler) return true;
+  }
+  return false;
+}
+
+function isPrimitiveLiteral(node: AnyNode): boolean {
+  return node?.type === "Literal" && !node.regex;
 }
 
 function isPluginSetup(ctx: RuleContext, call: AnyNode): boolean {
@@ -1036,7 +1066,7 @@ function hasDynamicScriptEntry(reader: ValueReader, node: AnyNode): boolean {
     );
   }
   const properties = new Map<string, AnyNode>();
-  for (const [key, value] of reader.properties(node)) {
+  for (const [key, value] of reader.properties(node, true)) {
     if (key === "innerHTML" || key === "textContent" || key === "children") {
       properties.set(key, value);
     } else {

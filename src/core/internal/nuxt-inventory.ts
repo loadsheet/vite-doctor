@@ -86,12 +86,13 @@ export function createNuxtProjectInventory(
     serverAppEntryFiles: discovery
       ? manifest?.serverAppEntryFiles?.map((file) => resolve(root, file))
       : undefined,
-    resolvedPlugins: current("plugins")
-      ? manifest?.resolvedPlugins?.map((plugin) => ({
-          ...plugin,
-          file: resolve(root, plugin.file),
-        }))
-      : undefined,
+    resolvedPlugins:
+      current("plugins") && pluginRegistrationInputsAreCurrent(root, manifest)
+        ? manifest?.resolvedPlugins?.map((plugin) => ({
+            ...plugin,
+            file: resolve(root, plugin.file),
+          }))
+        : undefined,
     resolvedComponents: current("components") ? manifest?.resolvedComponents : undefined,
     resolvedMiddleware: isCurrent ? manifest?.resolvedMiddleware : undefined,
     hasServerPageIslands: current("pages") ? manifest?.hasServerPageIslands : undefined,
@@ -278,4 +279,23 @@ function localExtensionsUnchanged(root: string, manifest: NuxtDoctorManifest | n
     JSON.stringify(inputs) === JSON.stringify(manifest?.nitroStorage?.inputs) &&
     inputs.every((file) => statSync(join(root, file)).mtimeMs <= generatedAt)
   );
+}
+
+function pluginRegistrationInputsAreCurrent(root: string, manifest: NuxtDoctorManifest | null) {
+  const generatedAt = Date.parse(manifest?.generatedAt ?? "");
+  const roots = new Set([
+    root,
+    ...(manifest?.layers ?? []).map((layer) => resolve(root, layer.root)),
+  ]);
+  try {
+    return [...roots].every((directory) => {
+      const inputs = nitroStorageInputs(directory);
+      if (existsSync(join(directory, "modules"))) inputs.push("modules");
+      return inputs.every(
+        (file) => Math.floor(statSync(join(directory, file)).mtimeMs) <= generatedAt,
+      );
+    });
+  } catch {
+    return false;
+  }
 }

@@ -329,6 +329,42 @@ test.each([
 
 test.each([
   [
+    false,
+    `const url = ref(config.public.widgetUrl);
+    useHead({ script: [{ src: url }] });
+    await 0;
+    url.value = '/fixed.js';`,
+  ],
+  [
+    false,
+    `const url = ref(config.public.widgetUrl);
+    useHead({ script: [{ src: url }] });
+    try { await loadWidget() } catch {}
+    url.value = '/fixed.js';`,
+  ],
+  [
+    true,
+    `const type = ref('application/json');
+    const entry = { type, src: '/fixed.js' };
+    useHead({ script: [entry] });
+    entry.src = config.public.widgetUrl;
+    type.value = 'module';`,
+  ],
+  [
+    false,
+    `const type = ref('application/json');
+    const entry = { type, src: '/fixed.js' };
+    useHead({ script: [entry] });
+    entry.src = config.public.widgetUrl;
+    type.value = 'application/json';`,
+  ],
+  [
+    true,
+    `const entry = { src: '/fixed.js' };
+    useHead({ script: [entry] });
+    entry.src = config.public.widgetUrl;`,
+  ],
+  [
     true,
     `const url = ref(config.public.widgetUrl);
     useHead({ script: [{ src: url }] });
@@ -432,6 +468,39 @@ test.each([
     expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0055"] : []);
   },
 );
+
+test.each([true, false])("only trusts a current saved plugin mode (%s)", async (current) => {
+  const file = "app/runtime/widget.ts";
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [noUnsafeUseHeadScript],
+    files: {
+      [file]: `import { ref } from 'vue';
+      export default defineNuxtPlugin(() => {
+        onNuxtReady(async () => {
+          const url = ref(useRuntimeConfig().public.widgetUrl);
+          useHead({ script: [{ src: url }] });
+          await 0;
+          url.value = '/fixed.js';
+        });
+      });`,
+      "modules/widget.ts": `export default defineNuxtModule(() => {
+        addPlugin({ src: '~/runtime/widget', mode: '${current ? "server" : "client"}' });
+      });`,
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date(Date.now() + (current ? 10_000 : -10_000)).toISOString(),
+        appDir: "app",
+        appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+        appRegistration: { plugins: { directories: [], files: [file] } },
+        resolvedPlugins: [{ file, mode: "server" }],
+      }),
+    },
+  });
+  expect(result.project.nuxt?.manifest?.resolvedPlugins?.[0]?.mode).toBe(
+    current ? "server" : undefined,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(current ? [] : ["NUXT0055"]);
+});
 
 test.each([
   "() => ({ script: [{ innerHTML: route.query.script }] })",
