@@ -16,8 +16,10 @@ import type { AnyNode } from "./nuxt/shared.js";
 const CONFIG_FILES = configFiles("nuxt.config");
 
 export function isBundledImageSource(ctx: RuleContext, src: string): boolean {
-  if (/^(?:\.{1,2}|~~?|@@?)\//.test(src)) return true;
   if (/^(?:\/\/|[a-z][a-z\d+.-]*:)/i.test(src)) return false;
+  const { viteRoot, aliases, transformsAssetUrls } = imageAssetPaths(ctx);
+  if (!transformsAssetUrls) return false;
+  if (/^(?:\.{1,2}|~~?|@@?)\//.test(src)) return true;
   const rawPath = src[0] + src.slice(1).split(/[?#]/, 1)[0];
   let path: string;
   try {
@@ -25,7 +27,6 @@ export function isBundledImageSource(ctx: RuleContext, src: string): boolean {
   } catch {
     return false;
   }
-  const { viteRoot, aliases } = imageAssetPaths(ctx);
   if (path.startsWith("/")) return ctx.fs.stat(resolve(viteRoot, `.${path}`))?.isFile() === true;
   const specifier = path.startsWith("~") ? path.slice(1) : path;
   const alias = aliases.find(([key]) => specifier === key || specifier.startsWith(`${key}/`));
@@ -38,6 +39,7 @@ export function isBundledImageSource(ctx: RuleContext, src: string): boolean {
 interface ImageAssetPaths {
   viteRoot: string;
   aliases: [string, string][];
+  transformsAssetUrls: boolean;
 }
 
 function imageAssetPaths(ctx: RuleContext): ImageAssetPaths {
@@ -59,6 +61,9 @@ function readImageAssetPaths(ctx: RuleContext): ImageAssetPaths {
   const config = scope && exportedConfigObject(scope.ast, bindings);
   const dir = objectExpression(propertyValue(config, "dir"), bindings);
   const vite = objectExpression(propertyValue(config, "vite"), bindings);
+  const vue = objectExpression(propertyValue(vite, "vue"), bindings);
+  const template = objectExpression(propertyValue(vue, "template"), bindings);
+  const transformAssetUrls = unwrap(propertyValue(template, "transformAssetUrls"));
   const srcDir =
     (manifest && nuxt?.appDir) ?? staticString(unwrap(propertyValue(config, "srcDir")));
   const app = srcDir ? resolve(root, srcDir) : (nuxt?.appDir ?? root);
@@ -82,6 +87,9 @@ function readImageAssetPaths(ctx: RuleContext): ImageAssetPaths {
   return {
     viteRoot: viteRoot ? resolve(root, viteRoot) : app,
     aliases: [...aliases].sort(([left], [right]) => right.length - left.length),
+    transformsAssetUrls: !(
+      transformAssetUrls?.type === "Literal" && transformAssetUrls.value === false
+    ),
   };
 }
 

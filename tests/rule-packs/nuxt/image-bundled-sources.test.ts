@@ -48,3 +48,23 @@ export default defineNuxtConfig({ alias: { '@brand': fileURLToPath(new URL('./br
   });
   expect(diagnostics.map(({ range }) => range?.line)).toEqual([7, 8, 9]);
 });
+
+test("reports the public URL when Vue asset transforms are disabled", async () => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferNuxtImg],
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({
+  vite: { vue: { template: { transformAssetUrls: false } } },
+});`,
+      "app/assets/collision.svg": svg,
+      "public/assets/collision.svg": svg,
+      "public/assets/figure.svg": svg,
+      "app/components/Images.vue": `<template>
+  <img src="/assets/collision.svg" alt="" />
+  <img src="/assets/figure.svg" alt="" />
+</template>`,
+    },
+  });
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([2, 3]);
+});
