@@ -647,3 +647,43 @@ describe("vite/env/no-empty-env-prefix", () => {
     ]);
   });
 });
+
+test("yeonjulee1005/dewdew_v5 app/app.vue:18 reads an unexposed Vercel key", async () => {
+  expect(
+    await run(
+      [noUnprefixedClientEnv, noUntypedEnv],
+      {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vite: { build: { sourcemap: true } } })",
+        "app/app.vue": `<script setup lang="ts">
+const isVercel = import.meta.env.VERCEL === '1'
+const isVercelProduction = import.meta.env.VERCEL_ENV === 'production' || (isVercel && import.meta.env.PROD)
+const publicValue = import.meta.env.VITE_API_URL
+</script>`,
+      },
+      "nuxt",
+    ),
+  ).toEqual([
+    "VITE0011: import.meta.env.VITE_API_URL is used but not declared on ImportMetaEnv.",
+    expect.stringMatching(/^VITE0030: import\.meta\.env\.VERCEL is undefined/),
+    expect.stringMatching(/^VITE0030: import\.meta\.env\.VERCEL_ENV is undefined/),
+  ]);
+});
+
+test("uses Nuxt's configured Vite client prefixes and defines", async () => {
+  expect(
+    await run(
+      [noUnprefixedClientEnv],
+      {
+        "nuxt.config.ts": `export default defineNuxtConfig({
+  vite: { envPrefix: ['APP_'], define: { 'import.meta.env.VERCEL': '"1"' } },
+})`,
+        "app/app.vue": `<script setup lang="ts">
+console.log(import.meta.env.APP_NAME, import.meta.env.VERCEL, import.meta.env.VITE_API_URL)
+</script>`,
+        "server/api/status.ts": "console.log(import.meta.env.SERVER_ONLY)",
+      },
+      "nuxt",
+    ),
+  ).toEqual([expect.stringMatching(/^VITE0030: import\.meta\.env\.VITE_API_URL is undefined/)]);
+});

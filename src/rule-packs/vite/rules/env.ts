@@ -338,6 +338,9 @@ const ENV_PLUGIN_RE =
   /import-meta-env|env-compatible|runtime-env|vite-plugin-(?:[\w-]*-)?env(?:ironment)?(?:-|$)/;
 // Keys that published plugins set through their own config hook, such as @vitejs/plugin-legacy.
 const PLUGIN_ENV_KEYS = new Set(["LEGACY"]);
+const NUXT_CONFIG_FILES = ["ts", "mts", "js", "mjs", "cjs", "cts"].map(
+  (extension) => `nuxt.config.${extension}`,
+);
 const NON_CLIENT_PATH_RE =
   /(?:^|\/)(?:server|api|scripts|\.storybook)\/|\.stories\.[cm]?[jt]sx?$|\.server\.[cm]?[jt]sx?$/;
 
@@ -348,8 +351,8 @@ const NON_CLIENT_PATH_RE =
 function clientEnvContract(ctx: RuleContext): ClientEnvContract | null {
   const path = ctx.file.relativePath;
   if (isViteConfigFile(path) || isLikelySsrFile(path) || NON_CLIENT_PATH_RE.test(path)) return null;
-  if (ctx.project.framework === "nuxt" || ctx.project.framework === "nitro" || ctx.project.nuxt)
-    return null;
+  const nuxt = ctx.project.nuxt;
+  if (nuxt && !isNuxtClientSource(ctx, nuxt.appDir)) return null;
   const exposure = envExposureEvidence(ctx.project.runtimeEvidence?.vite, ctx.project.root);
   if (exposure) {
     if (exposure.hasObjectDefine) return null;
@@ -361,12 +364,19 @@ function clientEnvContract(ctx: RuleContext): ClientEnvContract | null {
         exposure.prefixes.some((prefix) => name.startsWith(prefix)),
     };
   }
-  const configFile = projectViteConfig(ctx);
+  if (ctx.project.framework === "nitro") return null;
+  const configFile = nuxt
+    ? findConfig(
+        ctx,
+        resolve(ctx.project.root, owningWorkspacePackage(ctx)?.root ?? "."),
+        NUXT_CONFIG_FILES,
+      )
+    : projectViteConfig(ctx);
   if (!configFile) return null;
   const key = `vite:client-env-contract:${configFile}`;
   let facts = ctx.cache.get<StaticEnvFacts | null>(key);
   if (facts === undefined) {
-    facts = readStaticEnvFacts(ctx, configFile);
+    facts = readStaticEnvFacts(ctx, configFile, !!nuxt);
     ctx.cache.set(key, facts);
   }
   if (!facts) return null;
@@ -379,6 +389,18 @@ function clientEnvContract(ctx: RuleContext): ClientEnvContract | null {
       defineKeys.includes(name) ||
       prefixes.some((prefix) => name.startsWith(prefix)),
   };
+}
+
+function isNuxtClientSource(ctx: RuleContext, appDir: string): boolean {
+  if (ctx.file.sourceKind !== "app") return false;
+  const path = relative(appDir, ctx.file.path);
+  if (!path || path === ".." || path.startsWith("../")) return false;
+  if (appDir !== ctx.project.root) return true;
+  return (
+    path.endsWith(".vue") ||
+    /\.client\.[cm]?[jt]sx?$/.test(path) ||
+    /^(?:components|composables|layouts|middleware|pages|plugins|utils)\//.test(path)
+  );
 }
 
 function owningWorkspacePackage(ctx: RuleContext) {
@@ -534,7 +556,11 @@ interface StaticEnvFacts {
   defineKeys: string[];
 }
 
-function readStaticEnvFacts(ctx: RuleContext, configFile: string): StaticEnvFacts | null {
+function readStaticEnvFacts(
+  ctx: RuleContext,
+  configFile: string,
+  nuxt: boolean,
+): StaticEnvFacts | null {
   for (const dir of new Set([dirname(configFile), ctx.project.root])) {
     const manifest = ctx.fs.readJson(resolve(dir, "package.json"));
     if (!manifest || typeof manifest !== "object") continue;
@@ -542,7 +568,11 @@ function readStaticEnvFacts(ctx: RuleContext, configFile: string): StaticEnvFact
       const deps = (manifest as Record<string, unknown>)[field];
       if (!deps || typeof deps !== "object") continue;
       if (
-        Object.keys(deps).some((name) => ENV_OWNING_PACKAGES.has(name) || ENV_PLUGIN_RE.test(name))
+        Object.keys(deps).some(
+          (name) =>
+            (ENV_OWNING_PACKAGES.has(name) && !(nuxt && name === "nuxt")) ||
+            ENV_PLUGIN_RE.test(name),
+        )
       )
         return null;
     }
@@ -551,7 +581,20 @@ function readStaticEnvFacts(ctx: RuleContext, configFile: string): StaticEnvFact
   if (text === undefined) return null;
   const scope = analyzeScript(text, "ts");
   if (!scope) return null;
-  const config = staticConfig(scope);
+  const exported = staticConfig(scope, nuxt ? "nuxt" : "vite");
+  if (!exported) return null;
+  if (nuxt) {
+    if (exported.has("extends") || exported.has("hooks")) return null;
+    if (exported.has("builder")) {
+      const builder = staticString(resolveConst(scope, exported.get("builder")));
+      if (builder !== "vite" && builder !== "@nuxt/vite-builder") return null;
+    }
+  }
+  const config = nuxt
+    ? exported.has("vite")
+      ? objectProperties(scope, exported.get("vite"))
+      : new Map<string, AnyNode>()
+    : exported;
   if (!config || config.has("root")) return null;
   for (const node of scope.ast.body) {
     if (node.type === "ImportDeclaration" && String(node.source.value).startsWith(".")) {
