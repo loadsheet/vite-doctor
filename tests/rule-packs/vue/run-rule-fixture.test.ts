@@ -1345,6 +1345,12 @@ test("Mokkapps/nuxt-email-renderer playground/emails/StackOverflowNewsletter.vue
 const importedI18nConfig = `import i18n from '@nuxtjs/i18n'
 export default defineNuxtConfig({ modules: [[i18n, {}]] })`;
 
+const prioritizedI18nLayers = {
+  "layers/a/nuxt.config.ts": "export default defineNuxtConfig({ i18n: false })",
+  "layers/z/nuxt.config.ts":
+    "export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'], i18n: { locales: ['en', 'fr'] } })",
+};
+
 const nuxtI18nActivationCases: Array<Record<string, string>> = [
   { "nuxt.config.ts": importedI18nConfig },
   { "nuxt.config.ts": importedI18nConfig.replace("[i18n, {}]", "i18n") },
@@ -1358,10 +1364,11 @@ const nuxtI18nActivationCases: Array<Record<string, string>> = [
     "layers/localized/nuxt.config.ts":
       "export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'], i18n: false })",
   },
+  prioritizedI18nLayers,
   {
-    "layers/a/nuxt.config.ts": "export default defineNuxtConfig({ i18n: false })",
-    "layers/z/nuxt.config.ts":
-      "export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'], i18n: { locales: ['en', 'fr'] } })",
+    ...prioritizedI18nLayers,
+    "nuxt.config.ts": "export default defineNuxtConfig({ extends: ['./shared'] })",
+    "shared/nuxt.config.ts": "export default defineNuxtConfig({})",
   },
   {
     "nuxt.config.ts": "export default defineNuxtConfig({ extends: [['./shared', {}]] })",
@@ -1408,6 +1415,11 @@ test.each(nuxtI18nActivationCases)("i18n recognizes Nuxt activation in %j", asyn
 });
 
 const nuxtI18nInactiveCases: Array<Record<string, string>> = [
+  {
+    ...prioritizedI18nLayers,
+    "nuxt.config.ts": "export default defineNuxtConfig({ extends: ['./shared'] })",
+    "shared/nuxt.config.ts": "export default defineNuxtConfig({ i18n: false })",
+  },
   {
     "nuxt.config.ts": importedI18nConfig,
     ".nuxt/doctor.manifest.json": JSON.stringify({

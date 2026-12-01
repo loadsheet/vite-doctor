@@ -90,34 +90,27 @@ export function hasLocaleFiles(fs: RuleFileSystem, root: string): boolean {
 }
 
 export function hasNuxtI18nModule(fs: RuleFileSystem, root: string): boolean {
-  const pending = [
-    root,
-    ...autoRegisteredNuxtLayers(root, fs)
-      .filter((layer) => !layer.startsWith("."))
-      .sort((left, right) => `${right}/`.localeCompare(`${left}/`))
-      .map((layer) => resolve(root, "layers", layer)),
-  ];
+  const autoLayers = autoRegisteredNuxtLayers(root, fs)
+    .filter((layer) => !layer.startsWith("."))
+    .sort((left, right) => `${right}/`.localeCompare(`${left}/`))
+    .map((layer) => resolve(root, "layers", layer));
+  const pending = [root, ...autoLayers];
   const seen = new Set<string>();
+  const explicitLayers = new Set<string>();
+  const i18nSettings = new Map<string, boolean>();
   let registered = false;
-  let rootEnabled: boolean | undefined;
-  const layerSettings: boolean[] = [];
-  let hasExplicitLayers = false;
   for (const dir of pending) {
     if (seen.has(dir)) continue;
     seen.add(dir);
     const config = readNuxtConfigObject(fs, dir, true);
     if (!config || Object.hasOwn(config, "theme") || Object.hasOwn(config, "_extends"))
       return false;
-    if (Object.hasOwn(config, "i18n") && config.i18n !== null) {
-      const enabled = isRecord(config.i18n) || config.i18n === true;
-      if (dir === root) rootEnabled = enabled;
-      else layerSettings.push(enabled);
-    }
+    if (Object.hasOwn(config, "i18n") && config.i18n !== null)
+      i18nSettings.set(dir, isRecord(config.i18n) || config.i18n === true);
     const modules = config.modules;
     registered ||=
       Array.isArray(modules) && modules.some((entry) => entryHead(entry) === NUXT_I18N_MODULE);
     if (!Object.hasOwn(config, "extends")) continue;
-    hasExplicitLayers = true;
     for (const entry of Array.isArray(config.extends) ? config.extends : [config.extends]) {
       const layer = entryHead(entry);
       if (
@@ -126,13 +119,19 @@ export function hasNuxtI18nModule(fs: RuleFileSystem, root: string): boolean {
         !fs.stat(resolve(dir, layer))?.isDirectory()
       )
         return false;
-      pending.push(resolve(dir, layer));
+      const path = resolve(dir, layer);
+      explicitLayers.add(path);
+      pending.push(path);
     }
   }
-  const layersAllowActivation = hasExplicitLayers
-    ? layerSettings.every((enabled) => enabled)
-    : (layerSettings[0] ?? true);
-  return registered && (rootEnabled ?? layersAllowActivation);
+  if (!registered) return false;
+  const rootEnabled = i18nSettings.get(root);
+  if (rootEnabled !== undefined) return rootEnabled;
+  const firstAutoSetting = autoLayers.find((layer) => i18nSettings.has(layer));
+  return (
+    (firstAutoSetting === undefined || i18nSettings.get(firstAutoSetting) === true) &&
+    [...explicitLayers].every((layer) => i18nSettings.get(layer) !== false)
+  );
 }
 
 function entryHead(entry: unknown): unknown {

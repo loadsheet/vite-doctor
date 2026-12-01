@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import {
   designSystemRules,
   noArbitraryValues,
+  noInlineStyles,
   noRawColors,
 } from "../../../src/rule-packs/design-system/index.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
@@ -886,4 +887,82 @@ test("reads relative colors, color-mix, comments, and preprocessor interpolation
     ["DS0002", ...at(scanned, "#00ff00"), "#00ff00"],
     ["DS0002", ...at(scanned, "#0000ff"), "#0000ff"],
   ]);
+});
+
+test("does not count an arbitrary value whose only content is a theme variable", async () => {
+  const source = [
+    "<template>",
+    '  <p class="text-[var(--ui-text-muted)] hover:bg-[var(--ink-surface)]/50 p-[var(--gap)]" />',
+    '  <p class="text-[color:var(--ui-text-muted)]" />',
+    '  <p class="text-[var(--x,#ff0000)] w-[calc(100%-var(--gap))] p-[13px]" />',
+    '  <p class="data-[state=open]:text-[var(--color-muted)] [&>span]:p-[var(--gap)]" />',
+    '  <p class="data-[state=open]:text-[var(--color-muted)]/[.43]" />',
+    "</template>",
+    "",
+  ].join("\n");
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: tailwind,
+    rules: [noArbitraryValues],
+    files: { "src/styles.css": theme, "src/Stats.vue": source },
+  });
+  expect(result.diagnostics.map((d) => [d.code, d.range!.line, d.why.split(" ")[0]])).toEqual([
+    ["DS0003", 4, '"text-[var(--x,#ff0000)]"'],
+    ["DS0003", 4, '"w-[calc(100%-var(--gap))]"'],
+    ["DS0003", 4, '"p-[13px]"'],
+    ["DS0003", 6, '"data-[state=open]:text-[var(--color-muted)]/[.43]"'],
+  ]);
+});
+
+test("DS0004 uses neutral wording when a declaration cannot be identified", async () => {
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: tailwind,
+    rules: [noInlineStyles],
+    files: {
+      "src/styles.css": theme,
+      "src/Story.vue": [
+        '<script setup>const themeStyle = "color: var(--color-muted)"</script>',
+        "<template>",
+        '  <b style="color: var(--color-muted); color: #ff0000" />',
+        '  <b :style="themeStyle" />',
+        '  <b style="--label: &quot;;color: var(--color-muted);&quot;; color: #ff0000" />',
+        "  <b :style=\"{ color: 'var(${activeCssVar})' }\" />",
+        "  <b :style=\"{ color: 'color: var(--color-muted)' }\" />",
+        "</template>",
+      ].join("\n"),
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.range!.line)).toEqual([3, 4, 5, 6, 7]);
+  for (const diagnostic of result.diagnostics) {
+    expect(diagnostic.why).toContain("overrides the element's classes");
+    expect(diagnostic.why).not.toMatch(/comes from a theme variable|keeps the same look/);
+  }
+});
+
+test("DS0004 does not call a theme-variable inline style off-theme", async () => {
+  const source = [
+    "<template>",
+    '  <h2 style="color: var(--ink-muted)" />',
+    '  <i :style="{ backgroundColor: `var(${activeCssVar})` }" />',
+    '  <b style="color: #ff0000" />',
+    '  <b style="color: var(--ink-muted); margin: 4px" />',
+    "</template>",
+    "",
+  ].join("\n");
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: tailwind,
+    rules: [noInlineStyles],
+    files: { "src/styles.css": theme, "src/Story.vue": source },
+  });
+  const claimsTheme = "already comes from a theme variable";
+  expect(result.diagnostics.map((d) => [d.range!.line, d.why.includes(claimsTheme)])).toEqual([
+    [2, true],
+    [3, true],
+    [4, false],
+    [5, true],
+    [5, false],
+  ]);
+  expect(result.diagnostics[0]!.suggestion).toContain("reads the same variable");
 });
