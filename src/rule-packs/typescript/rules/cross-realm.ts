@@ -1,6 +1,11 @@
 import type { RuleContext } from "../../../core/index.js";
 import { parentOf, report, type AnyNode } from "./shared.js";
 import { createLocalEvidence, expression } from "./local-evidence.js";
+import {
+  isLibrary,
+  isPackageRuntimeSource,
+  owningPackage,
+} from "../../nitro/rules/nitro-package.js";
 
 export type LocalEvidence = ReturnType<typeof createLocalEvidence>;
 export type Origin = "unknown parameter" | "callback result" | "loaded module";
@@ -15,6 +20,10 @@ const brand = (name: string) =>
 const view = (name: string) =>
   `that returns ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === '[object ${name}]'`;
 const errorName = (name: string) => `that checks isError(value) and value.name === '${name}'`;
+// Object.prototype.toString reads Symbol.toStringTag, so a tag proves no internal slot. A method
+// that needs the slot throws for anything but a real instance, from any realm.
+const slot = (name: string, call: string) =>
+  `that returns true when ${call} does not throw. Unlike an Object.prototype.toString brand, which any object can fake with Symbol.toStringTag, only a real ${name} from any realm passes`;
 
 const TYPED_ARRAYS = [
   "Int8Array",
@@ -73,12 +82,18 @@ export const WEB_PLATFORM_CLASSES: Record<string, RealmSafeCheck> = {
 
 // JavaScript built-ins only differ across a real realm boundary, such as node:vm or an iframe.
 export const BUILTIN_CLASSES: Record<string, RealmSafeCheck> = {
-  Date: { guard: "isDate", check: brand("Date") },
-  Map: { guard: "isMap", check: brand("Map") },
-  Set: { guard: "isSet", check: brand("Set") },
-  WeakMap: { guard: "isWeakMap", check: brand("WeakMap") },
-  WeakSet: { guard: "isWeakSet", check: brand("WeakSet") },
-  RegExp: { guard: "isRegExp", check: brand("RegExp") },
+  Date: { guard: "isDate", check: slot("Date", "Date.prototype.getTime.call(value)") },
+  Map: { guard: "isMap", check: slot("Map", "Map.prototype.has.call(value, undefined)") },
+  Set: { guard: "isSet", check: slot("Set", "Set.prototype.has.call(value, undefined)") },
+  WeakMap: { guard: "isWeakMap", check: slot("WeakMap", "WeakMap.prototype.has.call(value, {})") },
+  WeakSet: { guard: "isWeakSet", check: slot("WeakSet", "WeakSet.prototype.has.call(value, {})") },
+  RegExp: {
+    guard: "isRegExp",
+    check: slot(
+      "RegExp",
+      "Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')!.get!.call(value)",
+    ),
+  },
   Promise: { guard: "isPromiseLike", check: "that checks typeof value.then === 'function'" },
   Error: {
     guard: "isError",
@@ -118,11 +133,14 @@ export function crossRealmInstanceofVisitor(
   sources: string,
 ) {
   let evidence: LocalEvidence;
+  let reachable = false;
   return {
     Program(node: AnyNode) {
       evidence = createLocalEvidence(node);
+      reachable = reachesForeignRealm(ctx, node, classes === WEB_PLATFORM_CLASSES);
     },
     BinaryExpression(node: AnyNode) {
+      if (!reachable) return;
       if (node.operator !== "instanceof" || node.right?.type !== "Identifier") return;
       const name = node.right.name;
       if (!Object.hasOwn(classes, name) || evidence.binding(node.right)) return;
@@ -200,6 +218,72 @@ function hasStringFallback(node: AnyNode, subject: AnyNode): boolean {
     subject?.type === "Identifier" &&
     argument?.type === "Identifier" &&
     argument.name === subject.name
+  );
+}
+
+const REALM_MODULES = new Set(["vm", "node:vm"]);
+// A second fetch implementation brings its own Response, Request, Headers and Blob.
+const WEB_COPY_MODULES = new Set(["miniflare", "wrangler", "undici"]);
+const OTHER_WINDOW_MEMBERS = new Set(["contentWindow", "contentDocument", "opener", "frames"]);
+
+// App code runs in one realm, so its unknown parameters hold that realm's values. A foreign value
+// arrives only through code another realm can call, the shipped source of a published library, or
+// through a file that opens another realm itself: node:vm, another window, a ShadowRealm, or for
+// web classes, a second fetch implementation.
+export function reachesForeignRealm(ctx: RuleContext, program: AnyNode, web: boolean): boolean {
+  const owner = owningPackage(ctx);
+  if (
+    owner &&
+    !owner.manifest.private &&
+    isLibrary(owner.manifest) &&
+    isPackageRuntimeSource(owner)
+  )
+    return true;
+  const modules = web ? new Set([...REALM_MODULES, ...WEB_COPY_MODULES]) : REALM_MODULES;
+  const opens = (node: AnyNode): boolean => {
+    if (!node || typeof node !== "object") return false;
+    if (Array.isArray(node)) return node.some(opens);
+    if (typeof node.type !== "string") return false;
+    const source =
+      node.type === "ImportDeclaration" || node.type === "ImportExpression"
+        ? node.source?.value
+        : node.type === "CallExpression" && node.callee?.name === "require"
+          ? node.arguments?.[0]?.value
+          : undefined;
+    if (typeof source === "string" && modules.has(source)) return true;
+    if (node.type === "Identifier" && node.name === "ShadowRealm") return true;
+    if (
+      node.type === "MemberExpression" &&
+      !node.computed &&
+      ((OTHER_WINDOW_MEMBERS.has(node.property?.name) && !onlyMessagesWindow(node)) ||
+        (node.object?.name === "window" && node.property?.name === "open"))
+    )
+      return true;
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "__doctorParent" || key === "parent" || !value || typeof value !== "object")
+        continue;
+      if (opens(value)) return true;
+    }
+    return false;
+  };
+  return opens(program);
+}
+
+// postMessage() clones its data into the receiving realm, and comparing a window with
+// event.source reads nothing from it, so neither hands this file a value from that window.
+function onlyMessagesWindow(member: AnyNode): boolean {
+  let current = member;
+  while (parentOf(current)?.type === "ChainExpression") current = parentOf(current);
+  const parent = parentOf(current);
+  if (parent?.type === "BinaryExpression")
+    return ["===", "!==", "==", "!="].includes(parent.operator);
+  return (
+    parent?.type === "MemberExpression" &&
+    parent.object === current &&
+    !parent.computed &&
+    parent.property?.name === "postMessage" &&
+    parentOf(parent)?.type === "CallExpression" &&
+    parentOf(parent).callee === parent
   );
 }
 

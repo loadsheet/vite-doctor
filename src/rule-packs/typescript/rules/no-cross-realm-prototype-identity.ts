@@ -5,6 +5,7 @@ import {
   REALM_CLASSES,
   crossRealmOrigin,
   hasRealmSafeAlternative,
+  reachesForeignRealm,
   realmSafeFix,
   type LocalEvidence,
   type Origin,
@@ -24,7 +25,7 @@ export const noCrossRealmPrototypeIdentity = createRule({
     title: "Do not compare prototypes of values from another realm",
     description:
       "Report prototype and constructor identity checks against built-in classes on values that may come from another JavaScript realm.",
-    why: "Every realm has its own Object.prototype, Array.prototype and built-in constructors. A plain object or array created by the Vite module runner, workerd or miniflare, or a Vitest environment has that realm's prototype, so Object.getPrototypeOf(value) === Object.prototype or value.constructor === Array is false and the check rejects or misroutes it. This rule only reports values that crossed a boundary in this file: parameters typed unknown or any, results of calling a parameter, and module namespaces from import() or ssrLoadModule().",
+    why: "Every realm has its own Object.prototype, Array.prototype and built-in constructors. A plain object or array created in a node:vm context, an iframe, or a Vitest vmThreads or vmForks pool has that realm's prototype, so Object.getPrototypeOf(value) === Object.prototype or value.constructor === Array is false and the check rejects or misroutes it. The Vite module runner, import() and ssrLoadModule() evaluate modules with this realm's built-ins. A foreign value only reaches the shipped source of a published library, which consumers may call from another realm, or a file that opens another realm itself through node:vm, another window or a ShadowRealm; app code runs in one realm and is not reported. In those files the rule reports values that crossed a boundary: parameters typed unknown or any, results of calling a parameter, and module namespaces from import() or ssrLoadModule().",
     recommendedReplacement:
       "Avoid realm identity: use Array.isArray(value) for arrays, Object.getPrototypeOf(prototype) === null for plain objects, or a tag shared by the implementations you support where applicable. Narrow only to the capabilities a member check verifies. If you need full class semantics, validate or normalize the value at the integration boundary.",
     examples: [
@@ -49,6 +50,7 @@ export const noCrossRealmPrototypeIdentity = createRule({
   create(ctx) {
     if (!isTypeScriptSource(ctx)) return;
     let evidence: LocalEvidence;
+    let reachable = false;
 
     // `Object.prototype` or `Array`, read from the global scope.
     function intrinsic(node: AnyNode): Intrinsic | undefined {
@@ -114,9 +116,10 @@ export const noCrossRealmPrototypeIdentity = createRule({
     return {
       Program(node: AnyNode) {
         evidence = createLocalEvidence(node);
+        reachable = reachesForeignRealm(ctx, node, false);
       },
       BinaryExpression(node: AnyNode) {
-        if (!["===", "!==", "==", "!="].includes(node.operator)) return;
+        if (!reachable || !["===", "!==", "==", "!="].includes(node.operator)) return;
         for (const [value, other] of [
           [node.left, node.right],
           [node.right, node.left],
@@ -137,7 +140,7 @@ export const noCrossRealmPrototypeIdentity = createRule({
             ctx,
             node,
             ruleId,
-            `This ${foreign.origin} can come from another realm (Vite module runner, workerd, or a Vitest environment), where its ${form} is that realm's ${compared}, so comparing it with this realm's ${compared} is false.`,
+            `This ${foreign.origin} can come from another realm (node:vm, an iframe, or a Vitest vm pool), where its ${form} is that realm's ${compared}, so comparing it with this realm's ${compared} is false.`,
             className === "Object"
               ? PLAIN_OBJECT_FIX
               : `Replace the ${form === "prototype" ? compared : `${className} constructor`} comparison with ${realmSafeFix(className)}`,
