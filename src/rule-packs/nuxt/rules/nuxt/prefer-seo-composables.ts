@@ -1,4 +1,5 @@
 import { AnyNode, createRule, report } from "./shared.js";
+import { isFunctionNode, unwrapExpression } from "./async-data.js";
 
 const SEO_META_NAMES = /^(?:description$|og:|twitter:)/i;
 
@@ -35,24 +36,121 @@ export const preferSeoComposables = createRule({
 
 // useSeoMeta() types the description and the Open Graph and Twitter tags. A title alone renders the
 // same <title> through either composable, and links, html attributes or viewport meta stay in useHead().
-function hasSeoHeadMetadata(node: AnyNode): boolean {
-  if (node?.type !== "ObjectExpression") return false;
-  return (node.properties ?? []).some(
-    (property: AnyNode) =>
-      property.type === "Property" &&
-      staticPropertyKey(property) === "meta" &&
-      metaEntries(property.value).some(isSeoMetaEntry),
-  );
+function hasSeoHeadMetadata(input: AnyNode): boolean {
+  for (const { node } of possibleValues(input)) {
+    if (isFunctionNode(node)) {
+      if (node.body.type !== "BlockStatement") {
+        if (hasSeoHeadMetadata(node.body)) return true;
+      } else {
+        for (const value of getterReturnValues(node.body)) {
+          if (hasSeoHeadMetadata(value)) return true;
+        }
+      }
+    } else if (
+      node?.type === "ObjectExpression" &&
+      node.properties.some(
+        (property: AnyNode) =>
+          property.type === "Property" &&
+          staticPropertyKey(property) === "meta" &&
+          metaEntries(property.value).some(isSeoMetaEntry),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
-/** Literal meta entries, including both branches of a conditional or logical expression. */
-function metaEntries(node: AnyNode): AnyNode[] {
-  if (node?.type === "ArrayExpression") return (node.elements ?? []).filter(Boolean);
-  if (node?.type === "ConditionalExpression")
-    return [...metaEntries(node.consequent), ...metaEntries(node.alternate)];
-  if (node?.type === "LogicalExpression")
-    return [...metaEntries(node.left), ...metaEntries(node.right)];
-  return [];
+const TRUTHY = 1;
+const FALSY = 2;
+const NULLISH = 4;
+const ANY_VALUE = TRUTHY | FALSY | NULLISH;
+
+function valueKinds(input: AnyNode): number {
+  let kinds = 0;
+  for (const value of possibleValues(input)) kinds |= value.kinds;
+  return kinds;
+}
+
+function* possibleValues(input: AnyNode): Generator<{ node: AnyNode; kinds: number }> {
+  const node = unwrapExpression(input);
+  if (!node) return;
+  if (node.type === "ConditionalExpression") {
+    const kinds = valueKinds(node.test);
+    if (kinds & TRUTHY) yield* possibleValues(node.consequent);
+    if (kinds & (FALSY | NULLISH)) yield* possibleValues(node.alternate);
+    return;
+  }
+  if (node.type === "LogicalExpression") {
+    const useRight =
+      node.operator === "&&" ? TRUTHY : node.operator === "??" ? NULLISH : FALSY | NULLISH;
+    let rightReachable = false;
+    for (const left of possibleValues(node.left)) {
+      rightReachable ||= Boolean(left.kinds & useRight);
+      const kinds = left.kinds & ~useRight;
+      if (kinds) yield { node: left.node, kinds };
+    }
+    if (rightReachable) yield* possibleValues(node.right);
+    return;
+  }
+
+  let kinds = ANY_VALUE;
+  if (node.type === "Literal") {
+    kinds = node.regex ? TRUTHY : node.value === null ? NULLISH : node.value ? TRUTHY : FALSY;
+  } else if (
+    node.type === "ObjectExpression" ||
+    node.type === "ArrayExpression" ||
+    isFunctionNode(node)
+  ) {
+    kinds = TRUTHY;
+  } else if (node.type === "UnaryExpression" && node.operator === "void") {
+    kinds = NULLISH;
+  } else if (node.type === "UnaryExpression" && node.operator === "!") {
+    const argumentKinds = valueKinds(node.argument);
+    kinds = (argumentKinds & TRUTHY ? FALSY : 0) | (argumentKinds & (FALSY | NULLISH) ? TRUTHY : 0);
+  }
+  yield { node, kinds };
+}
+
+function* getterReturnValues(node: AnyNode): Generator<AnyNode, boolean> {
+  switch (node.type) {
+    case "ReturnStatement":
+      yield node.argument;
+      return false;
+    case "ThrowStatement":
+      return false;
+    case "BlockStatement":
+      for (const statement of node.body) {
+        if (!(yield* getterReturnValues(statement))) return false;
+      }
+      return true;
+    case "IfStatement": {
+      const kinds = valueKinds(node.test);
+      const consequentFallsThrough =
+        Boolean(kinds & TRUTHY) && (yield* getterReturnValues(node.consequent));
+      if (kinds & (FALSY | NULLISH)) {
+        const alternateFallsThrough =
+          !node.alternate || (yield* getterReturnValues(node.alternate));
+        return consequentFallsThrough || alternateFallsThrough;
+      }
+      return consequentFallsThrough;
+    }
+    case "EmptyStatement":
+    case "ExpressionStatement":
+    case "VariableDeclaration":
+    case "FunctionDeclaration":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function metaEntries(input: AnyNode): AnyNode[] {
+  const entries: AnyNode[] = [];
+  for (const { node } of possibleValues(input)) {
+    if (node.type === "ArrayExpression") entries.push(...node.elements);
+  }
+  return entries;
 }
 
 function isSeoMetaEntry(entry: AnyNode): boolean {
