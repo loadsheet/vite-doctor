@@ -97,6 +97,41 @@ test.each([
   ).toEqual(expected);
 });
 
+test.each([false, true])("story helper through a support module (SSR import: %s)", async (ssr) => {
+  expect(
+    await reported({
+      "app/utils/size.stories.ts": "export const readWidth = () => window.innerWidth",
+      "app/story-support/viewport.ts":
+        "import { readWidth } from '../utils/size.stories'; export const width = readWidth()",
+      "app/story-support/index.ts": "export { width } from './viewport'",
+      "app/components/Card.stories.ts": "import '../story-support'",
+      "app/pages/index.vue": ssr
+        ? `<script setup lang="ts">import { width } from '~/story-support'</script>
+<template><p>{{ width }}</p></template>`
+        : "<template><p>Home</p></template>",
+    }),
+  ).toEqual(ssr ? ["app/utils/size.stories.ts:1"] : []);
+});
+
+test.each(["client", "all"] as const)("registered story plugin with mode %s", async (mode) => {
+  const plugin = "app/plugins/counter.stories.ts";
+  expect(
+    await reported({
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date(Date.now() + 10_000).toISOString(),
+        appDir: "app",
+        appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+        appRegistration: { plugins: { directories: [], files: [plugin] } },
+        pluginFiles: [plugin],
+        resolvedPlugins: [{ file: plugin, mode }],
+      }),
+      [plugin]: `import { readWidth } from '../utils/size.stories'
+export default defineNuxtPlugin(() => { console.log(document.title, readWidth()) })`,
+      "app/utils/size.stories.ts": "export const readWidth = () => window.innerWidth",
+    }),
+  ).toEqual(mode === "client" ? [] : [`${plugin}:2`, "app/utils/size.stories.ts:1"]);
+});
+
 test("an auto-imported helper called through another helper during setup is reported", async () => {
   expect(
     await reported({

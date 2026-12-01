@@ -8,6 +8,7 @@ import {
   report,
 } from "./shared.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
+import { requiresNuxtCaller } from "./browser-global-callers.js";
 
 export const noBrowserGlobalInUniversalCode = createRule({
   meta: {
@@ -20,11 +21,13 @@ export const noBrowserGlobalInUniversalCode = createRule({
     docsUrl:
       "https://nuxt.com/docs/4.x/guide/best-practices/hydration#browser-only-apis-in-server-context",
     reportScope: "project",
-    requires: { script: true, nuxt: true },
+    cacheScope: "none",
+    requires: { script: true, nuxt: true, crossFile: true },
   },
-  create(ctx) {
+  async create(ctx) {
     if (!rendersOnServer(ctx)) return;
-    const evidence = createNuxtRuntimeEvidence(ctx);
+    const graph = requiresNuxtCaller(ctx) ? await ctx.inventory.importGraph() : undefined;
+    const evidence = createNuxtRuntimeEvidence(ctx, graph);
     return {
       Identifier(node: AnyNode) {
         if (!BROWSER_GLOBALS.has(node.name)) return;

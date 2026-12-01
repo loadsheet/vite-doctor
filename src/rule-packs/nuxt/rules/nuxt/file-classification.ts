@@ -134,11 +134,28 @@ export function rendersOnServer(ctx: RuleContext, file = ctx.file.path) {
   return !ctx.project.nuxt?.ssrDisabled && !pageNeverRendersOnServer(ctx.project, file);
 }
 
-export function isNuxtSsrCallerPath(ctx: RuleContext, file: string) {
+export function isNuxtSsrEntryPath(ctx: RuleContext, file: string) {
+  if (
+    /(^|\/)\.storybook\//.test(toPosixPath(file)) ||
+    classifyNuxtPath(ctx, file) !== "runtime-app" ||
+    !rendersOnServer(ctx, file)
+  )
+    return false;
+  const manifest = ctx.project.nuxt?.manifest;
+  const plugins = manifest?.resolvedPlugins;
+  if (plugins?.some((plugin) => resolveSameFile(plugin.file, file) && plugin.mode !== "client"))
+    return true;
+  if (manifest?.serverAppEntryFiles?.some((entry) => resolveSameFile(entry, file))) return true;
+  if (!plugins && isExplicitPlugin(ctx, file)) return true;
+  const source = owningNuxtAppSource(ctx, file);
+  if (!source) return false;
+  const path = relative(source.srcDir, file);
   return (
-    !/(^|\/)\.storybook\//.test(toPosixPath(file)) &&
-    classifyNuxtPath(ctx, file) === "runtime-app" &&
-    rendersOnServer(ctx, file)
+    /^(?:(?:app|error)\.vue|pages\/.+\.vue)$/.test(path) ||
+    (!plugins && /^plugins\/(?:[^/]+|[^/]+\/index)\.[cm]?[jt]sx?$/.test(path)) ||
+    (manifest?.resolvedMiddleware
+      ? manifest.resolvedMiddleware.some((entry) => resolveSameFile(entry, file))
+      : /^middleware\/[^/]+\.global\.[cm]?[jt]sx?$/.test(path))
   );
 }
 
@@ -167,7 +184,18 @@ export function isExplicitlyScannedByNuxt(ctx: RuleContext, kind: "imports" | "s
 export function isExplicitPlugin(ctx: RuleContext, path = ctx.file.path) {
   const manifest = ctx.project.nuxt?.manifest;
   if (!manifest?.hasManifest) return false;
-  return manifest.pluginFiles.some((file) => resolveSameFile(file, path));
+  return (
+    manifest.resolvedPlugins?.some((plugin) => resolveSameFile(plugin.file, path)) ||
+    manifest.pluginFiles.some((file) => resolveSameFile(file, path))
+  );
+}
+
+export function isClientOnlyNuxtPlugin(ctx: RuleContext, path = ctx.file.path) {
+  const plugins = ctx.project.nuxt?.manifest?.resolvedPlugins;
+  return (
+    plugins?.some((plugin) => plugin.mode === "client" && resolveSameFile(plugin.file, path)) &&
+    !plugins.some((plugin) => plugin.mode !== "client" && resolveSameFile(plugin.file, path))
+  );
 }
 
 /** The file's path inside its Nuxt app's `pages/` directory, or null outside one. */
