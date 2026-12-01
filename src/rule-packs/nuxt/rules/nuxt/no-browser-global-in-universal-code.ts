@@ -8,6 +8,7 @@ import {
   replacementForBrowserGlobal,
   report,
 } from "./shared.js";
+import { rendersOnlyInClientOnlyPages } from "./browser-global-callers.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 
 export const noBrowserGlobalInUniversalCode = createRule({
@@ -24,7 +25,7 @@ export const noBrowserGlobalInUniversalCode = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    if (!rendersOnServer(ctx)) return;
+    if (!rendersOnServer(ctx) || rendersOnlyInClientOnlyPages(ctx)) return;
     const evidence = createNuxtRuntimeEvidence(ctx);
     return {
       Identifier(node: AnyNode) {

@@ -1307,7 +1307,12 @@ export interface DoctorHelpers {
     source: string,
     options?:
       | NuxtProjectInfo
-      | { nuxt?: NuxtProjectInfo; vueSfc?: boolean; initialRender?: boolean },
+      | {
+          nuxt?: NuxtProjectInfo;
+          vueSfc?: boolean;
+          initialRender?: boolean;
+          emptyOnServer?: (node: unknown, initialRender?: boolean) => boolean;
+        },
   ): boolean;
   isTypeOnlyContext(node: unknown): boolean;
   /**

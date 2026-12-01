@@ -23,7 +23,11 @@ import {
   type NuxtFileClass,
 } from "./shared.js";
 import { isClientOnlyPath } from "./client-only-files.js";
-import { browserGlobalSsrCaller, type SsrCaller } from "./browser-global-callers.js";
+import {
+  browserGlobalSsrCaller,
+  stateEmptyOnServer,
+  type SsrCaller,
+} from "./browser-global-callers.js";
 
 export interface NuxtRuntimeEvidence {
   fileClass: NuxtFileClass;
@@ -106,6 +110,7 @@ function isActionableUniversalBrowserGlobal(ctx: RuleContext, node: AnyNode) {
     ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, {
       nuxt: ctx.project.nuxt,
       vueSfc: ctx.file.isVueSfc,
+      emptyOnServer: stateEmptyOnServer(ctx),
     }) ||
     // An event handler or returned command still runs during SSR when the trace finds that call.
     (isClientCallableEvidence(ctx, node) && !ssrCallerOf(ctx, node)) ||
