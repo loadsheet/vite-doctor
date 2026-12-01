@@ -1,4 +1,4 @@
-import { relative, resolve } from "pathe";
+import { isAbsolute, relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
 import type { AnyNode } from "./shared.js";
 
@@ -219,23 +219,40 @@ export function setupContextSignal(
   fn: AnyNode,
   imports: Map<string, string>,
   program: AnyNode,
-  autoImports: ReadonlyMap<string, AutoImportEntry> | undefined,
+  autoImports: ReadonlyMap<string, AutoImportEntry>,
+  autoImportEnabled: boolean,
 ): string | null {
   const lexical = lexicalBindings(program);
-  const frameworkCall = (call: AnyNode) => {
+  const resolveCall = (call: AnyNode) => {
     const name = calleeName(call);
-    if (!name) return false;
+    if (!name) return null;
     const binding = lexical.resolve(call, name);
-    if (binding && !binding.type.startsWith("Import")) return false;
-    const source = imports.get(name);
-    return source === undefined || VUE_API_SOURCES.test(source);
+    const importedSource = imports.get(name);
+    if (binding ? !binding.type.startsWith("Import") || !importedSource : !autoImportEnabled)
+      return null;
+    const explicit = importedSource === "#imports" && binding?.type === "ImportSpecifier";
+    const registeredName = explicit ? (binding.imported.name ?? binding.imported.value) : name;
+    const entry = explicit || !importedSource ? autoImports.get(registeredName) : undefined;
+    if (entry?.type) return null;
+    return {
+      name,
+      registeredName,
+      exportName: entry?.name ?? registeredName,
+      source: entry?.from ?? importedSource,
+      entry,
+    };
+  };
+  const contextGuard = (call: AnyNode): string | null => {
+    const resolved = resolveCall(call);
+    return resolved &&
+      CONTEXT_GUARDS.has(resolved.exportName) &&
+      (!resolved.source || VUE_API_SOURCES.test(resolved.source))
+      ? resolved.exportName
+      : null;
   };
   const guardName = (expression: AnyNode): string | null => {
     const value = unwrapExpression(expression);
-    if (value?.type === "CallExpression" && frameworkCall(value)) {
-      const name = calleeName(value);
-      return name && CONTEXT_GUARDS.has(name) ? name : null;
-    }
+    if (value?.type === "CallExpression") return contextGuard(value);
     if (value?.type === "Identifier") {
       const binding = lexical.resolve(value, value.name);
       if (
@@ -243,10 +260,7 @@ export function setupContextSignal(
         lexical.parents.get(binding)?.kind === "const"
       ) {
         const init = unwrapExpression(binding.init);
-        if (init?.type === "CallExpression" && frameworkCall(init)) {
-          const name = calleeName(init);
-          return name && CONTEXT_GUARDS.has(name) ? name : null;
-        }
+        if (init?.type === "CallExpression") return contextGuard(init);
       }
     }
     return null;
@@ -307,30 +321,24 @@ export function setupContextSignal(
         return;
       }
       if (node.type !== "CallExpression") return;
-      const name = calleeName(node);
-      if (!name) return;
-      const binding = lexical.resolve(node, name);
-      if (binding && !binding.type.startsWith("Import")) return;
-      if (LIFECYCLE_HOOKS.has(name) || name === "inject" || name === "provide") {
-        if (frameworkCall(node)) signal = name;
+      const call = resolveCall(node);
+      if (!call) return;
+      const { name, registeredName, exportName, source, entry } = call;
+      if (LIFECYCLE_HOOKS.has(exportName) || exportName === "inject" || exportName === "provide") {
+        if (!source || VUE_API_SOURCES.test(source)) signal = name;
         return;
       }
-      if (!/^use[A-Z0-9]/.test(name)) return;
-      const importedSource = imports.get(name);
-      const autoImport = importedSource === undefined ? autoImports?.get(name) : undefined;
-      const exportName = autoImport?.name ?? name;
+      if (!/^use[A-Z0-9]/.test(registeredName)) return;
       if (APP_CONTEXT_ACCESSORS.has(exportName) || /^use\w*Store$/.test(exportName)) return;
-      const source = importedSource ?? autoImport?.from;
       if (!source) return;
       const packageSource = source.replace(/^(?:.*\/)?node_modules\//, "");
       if (NON_COMPOSABLE_SOURCES.test(packageSource)) return;
-      if (
-        autoImport &&
-        (autoImport.type ||
-          !/^use[A-Z0-9]/.test(exportName) ||
-          !(FRAMEWORK_SOURCES.test(packageSource) || /(?:^|\/)composables\//.test(source)))
-      )
-        return;
+      if (entry) {
+        const local = isAbsolute(packageSource) || PROJECT_SOURCES.test(packageSource);
+        const localComposable = local && /(?:^|\/)composables\//.test(source);
+        if (exportName === "default" ? !localComposable : !/^use[A-Z0-9]/.test(exportName)) return;
+        if (local && !localComposable) return;
+      }
       signal = name;
     },
     fn,

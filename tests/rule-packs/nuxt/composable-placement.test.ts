@@ -53,6 +53,78 @@ const webviewImport = {
   from: "@tauri-apps/api/webviewWindow",
 };
 
+test.each([
+  ["useLazyAsyncData", "'featured', fetchFeatured"],
+  ["useLazyFetch", "'/api/featured'"],
+  ["useHead", "{ title: 'Featured' }"],
+  ["useSeoMeta", "{ title: 'Featured' }"],
+])("NUXT0077 recognizes the built-in %s without a manifest", async (name, args) => {
+  const result = await runNuxt(noComposableInUtils, {
+    "app/utils/featured.ts": `export const getFeatured = () => ${name}(${args})`,
+  });
+  expect(result.diagnostics.map(({ code, why }) => ({ code, why }))).toEqual([
+    { code: "NUXT0077", why: expect.stringContaining(`getFeatured() calls ${name}()`) },
+  ]);
+});
+
+test("NUXT0077 recognizes default-export and third-party composables in the runtime registry", async () => {
+  const result = await runNuxt(noComposableInUtils, {
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      appDir: "app",
+      autoImportEnabled: true,
+      autoImports: [],
+      runtimeAutoImports: [
+        { name: "default", as: "useCatalog", from: "./app/composables/useCatalog.ts" },
+        { name: "useQuery", from: "@tanstack/vue-query" },
+        { name: "useLocalHelper", from: "./app/utils/useLocalHelper.ts" },
+        { name: "useTypeOnly", from: "@tanstack/vue-query", type: true },
+        webviewImport,
+      ],
+    }),
+    "app/composables/useCatalog.ts": `export default () => useAsyncData('catalog', fetchCatalog)`,
+    "app/utils/featured.ts": `export const getCatalog = () => useCatalog()
+export const getQuery = () => useQuery(options)
+export const getWindow = () => ${webviewImport.as}()
+export const getType = () => useTypeOnly()`,
+    "app/utils/useLocalHelper.ts": `export const useLocalHelper = () => 1`,
+    "app/utils/local.ts": `export const getLocal = () => useLocalHelper()`,
+  });
+  expect(result.diagnostics.map(({ code, why }) => ({ code, why }))).toEqual([
+    { code: "NUXT0077", why: expect.stringContaining("getCatalog() calls useCatalog()") },
+    { code: "NUXT0077", why: expect.stringContaining("getQuery() calls useQuery()") },
+  ]);
+});
+
+test.each([true, false])(
+  "NUXT0077 resolves named #imports bindings (autoImport: %s)",
+  async (autoImportEnabled) => {
+    const result = await runNuxt(noComposableInUtils, {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date().toISOString(),
+        appDir: "app",
+        autoImportEnabled,
+        autoImports: [],
+        runtimeAutoImports: [
+          webviewImport,
+          { name: "useAsyncData", from: "#app/composables/asyncData" },
+        ],
+      }),
+      "app/utils/featured.ts": `import { ${webviewImport.as}, ${webviewImport.as} as useWindow, useAsyncData as loadData } from '#imports'
+export const getWindow = () => ${webviewImport.as}()
+export const getAliasedWindow = () => useWindow()
+export const getFeatured = () => loadData('featured', fetchFeatured)
+export const getImplicit = () => useAsyncData('implicit', fetchFeatured)`,
+    });
+    expect(result.diagnostics.map(({ code, why }) => ({ code, why }))).toEqual([
+      { code: "NUXT0077", why: expect.stringContaining("getFeatured() calls loadData()") },
+      ...(autoImportEnabled
+        ? [{ code: "NUXT0077", why: expect.stringContaining("getImplicit() calls useAsyncData()") }]
+        : []),
+    ]);
+  },
+);
+
 test.each(["source only", "with a Nuxt manifest"])(
   "NUXT0077 ignores the plain auto-import alias in ventic/ventic app/utils/ground.ts:41 (%s)",
   async (inventory) => {

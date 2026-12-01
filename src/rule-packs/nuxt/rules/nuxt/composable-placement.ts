@@ -28,16 +28,21 @@ export const noComposableInUtils = createRule({
   create(ctx) {
     const nuxt = ctx.project.nuxt;
     if (!nuxt || !isAnalyzableScript(ctx) || nuxtSourceDirectory(ctx) !== "utils") return;
-    const autoImports = !nuxt.autoImportEnabled
-      ? undefined
-      : nuxt.autoImportsAuthoritative && nuxt.runtimeAutoImportEntries
+    const autoImports =
+      nuxt.autoImportsAuthoritative && nuxt.runtimeAutoImportEntries
         ? new Map(nuxt.runtimeAutoImportEntries.map((entry) => [entry.as ?? entry.name, entry]))
         : nuxt.autoImports;
     return {
       Program(node: AnyNode) {
         const imports = importSources(node);
         for (const exported of exportedFunctions(node)) {
-          const signal = setupContextSignal(exported.fn, imports, node, autoImports);
+          const signal = setupContextSignal(
+            exported.fn,
+            imports,
+            node,
+            autoImports,
+            nuxt.autoImportEnabled,
+          );
           if (!signal) continue;
           const name = exported.isDefault ? fileExportName(ctx.file.path) : exported.name;
           const fix = /^use[A-Z0-9]/.test(name)
