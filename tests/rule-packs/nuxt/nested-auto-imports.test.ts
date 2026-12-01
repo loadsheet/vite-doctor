@@ -119,6 +119,27 @@ test("source-only environment overrides leave app registration unknown", async (
 });
 
 test.each([
+  ["$meta: { name: 'example' }", ["NUXT0019", "NUXT0058"]],
+  ["'$meta': { 'name': 'example' }", ["NUXT0019", "NUXT0058"]],
+  ["$meta: metadata", []],
+  ["$meta: { name: 'example', imports: metadata }", []],
+])("source-only scan accepts only a known layer name: %s", async (config, codes) => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      "nuxt.config.ts": `const metadata = { imports: { scan: false } }
+        export default defineNuxtConfig({ ${config} })`,
+      "app/composables/deep/selected.ts": "export const useSelected = () => 1",
+      "app/app.vue": "<script setup>useSelected()</script>",
+      "shared/utils/deep/total.ts": "export const sharedTotal = () => 1",
+      "server/api/total.get.ts": "export default () => sharedTotal()",
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code).sort()).toEqual(codes);
+});
+
+test.each([
   ["imports: { autoImport: false, dirs }", ["NUXT0019", "NUXT0058"]],
   [
     "nitro: { imports: { autoImport: false, dirs: ['./shared/utils/deep'] } }",

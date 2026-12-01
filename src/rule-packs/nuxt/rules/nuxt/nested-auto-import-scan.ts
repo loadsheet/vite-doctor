@@ -77,9 +77,10 @@ export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: Nu
     configs.length === 1 &&
     staticSettings(config, []) &&
     !property(config, "extends") &&
-    !config?.properties.some((entry: AnyNode) =>
-      String(entry.key.name ?? entry.key.value).startsWith("$"),
-    );
+    !config?.properties.some((entry: AnyNode) => {
+      const key = String(entry.key.name ?? entry.key.value);
+      return key.startsWith("$") && !(key === "$meta" && isLayerNameOnly(entry.value));
+    });
   const appKnown =
     stableConfig && staticSettings(config, ["imports", "dir", "ignore", "ignorePrefix"]);
   const nitroKnown =
@@ -184,6 +185,14 @@ function staticSettings(node: AnyNode, keys: string[]): boolean {
         !entry.computed &&
         (!keys.includes(entry.key.name ?? entry.key.value) || isLiteralSetting(entry.value)),
     )
+  );
+}
+
+function isLayerNameOnly(node: AnyNode): boolean {
+  return (
+    node?.type === "ObjectExpression" &&
+    node.properties.length === 1 &&
+    typeof property(node, "name")?.value === "string"
   );
 }
 
