@@ -19,10 +19,10 @@ export const noNestedAutoimportAssumption = createRule({
   create(ctx) {
     return {
       async onWorkspaceEnd() {
-        for (const { file, name, related } of await nestedAutoImportAssumptions(ctx, "imports")) {
+        for (const { file, related } of await nestedAutoImportAssumptions(ctx, "imports")) {
           ctx.report(
             diagnostics.NUXT0019({
-              why: `\`${name}\` is used without an import. Nested composable files are outside the default Nuxt scan.`,
+              why: "A composable from this file is used without an import. Nested composable files are outside the default Nuxt scan.",
               fix: "Import the composable explicitly, re-export it from a top-level composables file, or configure imports.dirs.",
             }),
             {

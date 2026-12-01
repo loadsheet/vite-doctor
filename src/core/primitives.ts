@@ -367,6 +367,7 @@ export interface NuxtProjectInfo {
     componentIslands?: NuxtDoctorManifest["componentIslands"];
     keyedComposables: NuxtKeyedComposable[];
     aliases: Record<string, string>;
+    autoImportCommentsDisable?: string[];
     autoImportTransform?: {
       include: Array<{ source: string; flags: string }>;
       exclude: Array<{ source: string; flags: string }>;
@@ -512,6 +513,7 @@ export interface NuxtDoctorManifest {
   appDir: string;
   buildDir: string;
   autoImportEnabled?: boolean;
+  autoImportCommentsDisable?: string[];
   autoImportTransform?: {
     include: Array<{ source: string; flags: string }>;
     exclude: Array<{ source: string; flags: string }>;

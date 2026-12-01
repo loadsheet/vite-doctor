@@ -24,7 +24,7 @@ test("configured app scan roots and built-ins provide names without a manifest",
   expect(result.diagnostics).toEqual([]);
 });
 
-test.each(["disabled scan", "ignored barrel", "current registry", "disabled transform"])(
+test.each(["disabled scan", "ignored barrel", "disabled transform"])(
   "%s does not count the barrel as an implicit app import",
   async (mode) => {
     const result = await runProjectFixture({
@@ -51,6 +51,109 @@ test.each(["disabled scan", "ignored barrel", "current registry", "disabled tran
   },
 );
 
+test("an older app registry does not hide a new scanned export", async () => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      ".nuxt/doctor.manifest.json": manifest([], []),
+      "app/composables/index.ts": "export const useFresh = () => 1",
+      "app/composables/deep/useFresh.ts": "export const useFresh = () => 2",
+      "app/pages/index.vue": "<script setup>useFresh()</script>",
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("source-only app transform filters match the Vue script module ID", async () => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      "nuxt.config.ts": String.raw`export default defineNuxtConfig({
+        imports: { transform: { exclude: [/\?vue&type=script\b/] } },
+      })`,
+      "app/composables/index.ts": "export const useNested = () => 1",
+      "app/composables/deep/useNested.ts": "export const useNested = () => 2",
+      "app/pages/index.vue": '<script setup lang="tsx">useNested()</script>',
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["NUXT0019"]);
+});
+
+test.each([
+  [String.raw`\.vue$`, "ts", 0],
+  [String.raw`\?vue&type=script\b`, "ts", 0],
+  [String.raw`\?vue&type=script\b`, "tsx", 1],
+])("app transform exclude %s for %s checks possible module IDs", async (source, lang, count) => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        ...JSON.parse(manifest(["useNested"], [])),
+        autoImportTransform: { include: [], exclude: [{ source, flags: "" }] },
+      }),
+      "app/composables/deep/useNested.ts": "export const useNested = () => 2",
+      "app/pages/index.vue": `<script setup lang="${lang}">useNested()</script>`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(count);
+});
+
+test.each([false, true])("app opt-out markers can be disabled (manifest: %s)", async (resolved) => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      ...(resolved
+        ? {
+            ".nuxt/doctor.manifest.json": JSON.stringify({
+              ...JSON.parse(manifest(["useCookie"], [])),
+              autoImportCommentsDisable: [],
+            }),
+          }
+        : {
+            "nuxt.config.ts":
+              "export default defineNuxtConfig({ imports: { commentsDisable: [] } })",
+          }),
+      "app/composables/deep/useCookie.ts": "export const useCookie = () => 2",
+      "app/pages/index.vue": "<script setup>\n// @imports-disable\nuseCookie()\n</script>",
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each(["manifest disabled", "config disabled", "opt-out"])(
+  "Nitro source providers cannot cover a handler with %s",
+  async (mode) => {
+    const result = await runProjectFixture({
+      rules,
+      framework: "nuxt",
+      files: {
+        ...(mode === "manifest disabled"
+          ? {
+              ".nuxt/doctor.manifest.json": JSON.stringify({
+                ...JSON.parse(manifest([], [])),
+                nitroAutoImportEnabled: false,
+                nitroAutoImports: undefined,
+              }),
+            }
+          : mode === "config disabled"
+            ? {
+                "nuxt.config.ts":
+                  "export default defineNuxtConfig({ nitro: { imports: { autoImport: false } } })",
+              }
+            : {}),
+        "server/utils/total.ts": "export const sharedTotal = () => 1",
+        "shared/utils/deep/total.ts": "export const sharedTotal = () => 1",
+        "server/api/total.get.ts": `${mode === "opt-out" ? "// @imports-disable\n" : ""}export default () => sharedTotal()`,
+      },
+    });
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(["NUXT0058"]);
+  },
+);
+
 test.each(["app", "nitro", "nitro excluded"])(
   "%s registrations only cover eligible consumers",
   async (owner) => {
@@ -62,7 +165,9 @@ test.each(["app", "nitro", "nitro excluded"])(
           owner === "nitro" ? [] : ["sharedTotal"],
           owner === "app" ? [] : ["sharedTotal"],
         ),
-        "app/utils/total.ts": "export const sharedTotal = () => 1",
+        ...(owner === "nitro"
+          ? {}
+          : { "app/utils/total.ts": "export const sharedTotal = () => 1" }),
         "shared/utils/deep/total.ts": "export const sharedTotal = () => 1",
         "app/pages/index.vue": "<script setup>sharedTotal()</script>",
         "server/api/total.get.ts": `${owner === "nitro excluded" ? "// @imports-disable\n" : ""}export default () => sharedTotal()`,
@@ -83,14 +188,15 @@ test("scoping to a later consumer keeps the diagnostic and all its reference ran
     framework: "nuxt",
     run: { affectedFiles: ["app/pages/z.vue"] },
     files: {
-      "app/composables/deep/useNested.ts": "export const useNested = () => 1",
-      "app/pages/a.vue": "<script setup>useNested()</script>",
+      "app/composables/deep/useNested.ts": "export const useFirst = () => 1, useNested = () => 2",
+      "app/pages/a.vue": "<script setup>useFirst()</script>",
       "app/pages/z.vue": "<script setup>\nuseNested()\nuseNested()\n</script>",
     },
   });
   expect(result.diagnostics.map(({ code, related }) => [code, related?.length])).toEqual([
     ["NUXT0019", 3],
   ]);
+  expect(result.diagnostics[0]?.message).not.toContain("useFirst");
 });
 
 function manifest(app: string[], nitro: string[], excludeApp = false) {

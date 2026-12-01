@@ -1,5 +1,5 @@
 import ignore from "ignore";
-import { dirname, join, relative, resolve } from "pathe";
+import { dirname, isAbsolute, join, relative, resolve } from "pathe";
 import picomatch from "picomatch";
 import { normalizeScanDirs } from "unimport";
 import type { RuleContext } from "../../../../core/index.js";
@@ -74,6 +74,20 @@ export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: Nu
   const nitroUtils = configs.map((source) => `${join(source.serverDir, "utils")}/`);
   return {
     appEnabled: property(imports, "autoImport")?.value !== false,
+    appCommentsDisable: commentMarkers(imports),
+    appTransform: {
+      include: regexPatterns(property(property(imports, "transform"), "include")),
+      exclude: regexPatterns(property(property(imports, "transform"), "exclude")),
+    },
+    nitroEnabled:
+      nitroImports?.value !== false && property(nitroImports, "autoImport")?.value !== false,
+    nitroTransform: {
+      include: nitroPatterns(root, property(nitroImports, "include")) ?? [
+        { source: String.raw`\.[cm]?[jt]sx?$|\.vue$`, flags: "" },
+      ],
+      exclude: nitroPatterns(root, property(nitroImports, "exclude")) ?? [],
+      commentsDisable: commentMarkers(nitroImports) ?? ["@unimport-disable", "@imports-disable"],
+    },
     appScans(file: string) {
       const owner = configs.find((source) => file.startsWith(`${source.root}/`));
       if (!scan || !owner || excluded.ignores(relative(owner.root, file))) return false;
@@ -93,6 +107,33 @@ export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: Nu
       );
     },
   };
+}
+
+function regexPatterns(node: AnyNode): Array<{ source: string; flags: string }> {
+  if (node?.type !== "ArrayExpression") return [];
+  return node.elements.flatMap((entry: AnyNode) =>
+    entry?.regex ? [{ source: entry.regex.pattern, flags: entry.regex.flags }] : [],
+  );
+}
+
+function commentMarkers(node: AnyNode): string[] | undefined {
+  const markers = property(node, "commentsDisable");
+  if (markers?.type !== "ArrayExpression") return undefined;
+  return markers.elements.flatMap((entry: AnyNode) =>
+    typeof entry?.value === "string" ? [entry.value] : [],
+  );
+}
+
+function nitroPatterns(root: string, node: AnyNode) {
+  if (!node) return undefined;
+  const entries = node.type === "ArrayExpression" ? node.elements : [node];
+  return entries.flatMap((entry: AnyNode) => {
+    if (entry?.regex)
+      return [{ source: entry.regex.pattern as string, flags: entry.regex.flags as string }];
+    if (typeof entry?.value !== "string") return [];
+    const glob = entry.value;
+    return [{ glob: isAbsolute(glob) || glob.startsWith("**") ? glob : join(root, glob) }];
+  });
 }
 
 function configAt(ctx: RuleContext, root: string): AnyNode {

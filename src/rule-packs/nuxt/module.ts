@@ -517,6 +517,10 @@ export async function writeManifest(
     appDir,
     buildDir,
     autoImportEnabled: nuxt.options.imports?.autoImport !== false,
+    autoImportCommentsDisable: nuxt.options.imports?.commentsDisable ?? [
+      "@unimport-disable",
+      "@imports-disable",
+    ],
     autoImportTransform: serializeImportTransform(nuxt.options.imports?.transform),
     ...evidence?.nitroAutoImports,
     componentTransformExclude: serializeImportTransform(nuxt.options.components?.transform).exclude,

@@ -145,12 +145,7 @@ async function collect(
     }
     if (!entries) return;
     const text = handle.text;
-    if (
-      server
-        ? !isTransformedNitroFile(fact.path, text, nitro?.transform)
-        : !isTransformedAppFile(fact.path, nuxt)
-    )
-      return;
+    if (server && !isTransformedNitroFile(fact.path, text, nitro?.transform)) return;
     let registry = registries.get(key);
     if (!registry) {
       const scan = server ? nitro?.scan : undefined;
@@ -184,6 +179,13 @@ async function collect(
     // A Unicode escape can spell a registered name without its literal text.
     if (!text.includes("\\u") && ![...owned.keys()].some((name) => text.includes(name))) return;
     const script = await scriptSource(fact, handle);
+    if (
+      !server &&
+      script &&
+      (!isTransformedAppScript(fact.path, script.descriptor, nuxt.manifest?.autoImportTransform) ||
+        hasAutoImportOptOut(script.text, nuxt.manifest?.autoImportCommentsDisable))
+    )
+      return;
     const scope = script && analyzeScript(script.text, script.dialect);
     if (!scope) return;
     const seen = new Set<string>();
@@ -345,22 +347,32 @@ function sourcePath(
 }
 
 interface SfcBlock {
+  lang?: string;
+  src?: string;
+  attrs?: Record<string, string | true>;
   loc?: { start?: { offset?: number }; end?: { offset?: number } };
+}
+
+interface ScriptDescriptor {
+  script?: SfcBlock | null;
+  scriptSetup?: SfcBlock | null;
 }
 
 async function scriptSource(
   fact: FileFacts,
   handle: SourceFileHandle,
-): Promise<{ text: string; dialect: ScopeDialect; setup?: [number, number] } | undefined> {
+): Promise<
+  | { text: string; dialect: ScopeDialect; setup?: [number, number]; descriptor?: ScriptDescriptor }
+  | undefined
+> {
   if (fact.lang === "vue") {
     await loadSourceFile(handle);
-    const descriptor = handle.sfc?.descriptor as
-      | { script?: SfcBlock; scriptSetup?: SfcBlock }
-      | undefined;
+    const descriptor = handle.sfc?.descriptor as ScriptDescriptor | undefined;
     if (!descriptor?.script && !descriptor?.scriptSetup) return undefined;
     const script = createVueScriptForParsing(descriptor, handle.text);
     const setup = descriptor.scriptSetup?.loc;
     return {
+      descriptor,
       text: script.text,
       dialect: script.lang === "jsx" || script.lang === "tsx" ? "tsx" : "ts",
       ...(descriptor.script &&
@@ -415,15 +427,43 @@ export function isTransformedNitroFile(
   return (
     !transform.exclude.some(matches) &&
     transform.include.some(matches) &&
-    !transform.commentsDisable.some((marker) => text.includes(marker))
+    !hasAutoImportOptOut(text, transform.commentsDisable)
   );
 }
 
-export function isTransformedAppFile(file: string, nuxt: NuxtProjectInfo): boolean {
-  const transform = nuxt.manifest?.autoImportTransform;
+export function hasAutoImportOptOut(
+  text: string,
+  markers: string[] = ["@unimport-disable", "@imports-disable"],
+): boolean {
+  return markers.some((marker) => text.includes(marker));
+}
+
+export function isTransformedAppScript(
+  file: string,
+  descriptor: ScriptDescriptor | undefined,
+  transform: NonNullable<NuxtProjectInfo["manifest"]>["autoImportTransform"],
+): boolean | undefined {
   if (!transform) return true;
-  if (transform.include.some((pattern) => matchesPattern(file, pattern))) return true;
-  return !transform.exclude.some((pattern) => matchesPattern(file, pattern));
+  const eligible = (id: string) =>
+    transform.include.some((pattern) => matchesPattern(id, pattern)) ||
+    !transform.exclude.some((pattern) => matchesPattern(id, pattern));
+  const block = descriptor?.scriptSetup ?? descriptor?.script;
+  if (block?.src) return undefined;
+  const lang = descriptor?.script?.lang || descriptor?.scriptSetup?.lang;
+  if (!block || !lang || lang === "js") return eligible(file);
+  const attrs = Object.entries(block.attrs ?? {})
+    .filter(
+      ([name]) =>
+        !["id", "index", "src", "type", "lang", "module", "scoped", "generic"].includes(name),
+    )
+    .map(
+      ([name, value]) =>
+        `&${encodeURIComponent(name)}${value ? `=${encodeURIComponent(value)}` : ""}`,
+    )
+    .join("");
+  const scriptEligible = eligible(`${file}?vue&type=script${attrs}&lang.${lang}`);
+  if (lang === "ts" && eligible(file) !== scriptEligible) return undefined;
+  return scriptEligible;
 }
 
 function matchesPattern(file: string, pattern: { source: string; flags: string }): boolean {

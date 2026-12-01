@@ -1,7 +1,8 @@
 import { basename, dirname, join, relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext, SourceRange } from "../../../../core/index.js";
 import {
-  isTransformedAppFile,
+  hasAutoImportOptOut,
+  isTransformedAppScript,
   isTransformedNitroFile,
 } from "../../../../core/internal/auto-import-edges.js";
 import { parseScriptSync } from "../../../../core/internal/script.js";
@@ -25,7 +26,6 @@ interface ExportName {
 
 interface Assumption {
   file: string;
-  name: string;
   related: Array<{ file: string; range: SourceRange; message: string }>;
 }
 
@@ -75,10 +75,8 @@ export async function nestedAutoImportAssumptions(
   if (!names.length) return [];
 
   const nitro = nuxt.nitroAutoImports;
-  const scan =
-    !nuxt.autoImportsAuthoritative || (kind === "shared" && !nitro?.authoritative)
-      ? sourceAutoImportScan(ctx, root, sources)
-      : undefined;
+  const currentManifest = nuxt.manifest?.isCurrent ? nuxt.manifest : undefined;
+  const scan = sourceAutoImportScan(ctx, root, sources);
   const appNames = nuxt.autoImportsAuthoritative
     ? registryKeys(
         nuxt.runtimeAutoImportEntries
@@ -95,17 +93,25 @@ export async function nestedAutoImportAssumptions(
           .map((name) => (name.startsWith("type:") ? `t:${name.slice(5)}` : `v:${name}`)),
       );
   const nitroNames = registryKeys(nitro?.authoritative ? (nitro.entries ?? []) : []);
-  if (scan) {
-    for (const file of scripts) {
-      const app = !nuxt.autoImportsAuthoritative && scan.appScans(file);
-      const server = kind === "shared" && !nitro?.authoritative && scan.nitroScans(file);
-      if (!app && !server) continue;
-      for (const entry of exportedNames(ctx, file, scripts, new Set())) {
-        if (app) appNames.add(exportKey(entry));
-        if (server) nitroNames.add(exportKey(entry));
-      }
+  for (const file of scripts) {
+    const app = scan.appScans(file);
+    const server = kind === "shared" && !nitro?.authoritative && scan.nitroScans(file);
+    if (!app && !server) continue;
+    for (const entry of exportedNames(ctx, file, scripts, new Set())) {
+      if (app) appNames.add(exportKey(entry));
+      if (server) nitroNames.add(exportKey(entry));
     }
   }
+  const appEnabled = nuxt.autoImportsAuthoritative ? nuxt.autoImportEnabled : scan.appEnabled;
+  const appTransform = currentManifest?.autoImportTransform ?? scan.appTransform;
+  const appMarkers = currentManifest?.autoImportCommentsDisable ?? scan.appCommentsDisable;
+  const nitroEnabled =
+    currentManifest && nitro?.enabled === false
+      ? false
+      : nitro?.authoritative
+        ? nitro.enabled
+        : scan.nitroEnabled;
+  const nitroTransform = (currentManifest && nitro?.transform) ?? scan.nitroTransform;
 
   const findings = new Map<string, Assumption>();
   for (const consumer of files) {
@@ -118,16 +124,12 @@ export async function nestedAutoImportAssumptions(
     const descriptor = vue ? (await parseSfcFile(consumer, text)).descriptor : undefined;
     const script = descriptor ? createVueScriptForParsing(descriptor, text) : undefined;
     const scriptText = script?.text ?? text;
-    const available = server
-      ? !nitro?.authoritative ||
-        (nitro.enabled && isTransformedNitroFile(consumer, scriptText, nitro.transform))
-        ? nitroNames
-        : undefined
-      : (nuxt.autoImportsAuthoritative
-            ? nuxt.autoImportEnabled && isTransformedAppFile(consumer, nuxt)
-            : scan?.appEnabled) && !/@(?:unimport|imports)-disable/.test(scriptText)
-        ? appNames
-        : undefined;
+    const eligible = server
+      ? nitroEnabled && isTransformedNitroFile(consumer, scriptText, nitroTransform)
+      : appEnabled && !hasAutoImportOptOut(scriptText, appMarkers)
+        ? isTransformedAppScript(consumer, descriptor, appTransform)
+        : false;
+    const registered = server ? nitroNames : appNames;
     const scope = analyzeScript(
       scriptText,
       scopeDialect(consumer, script?.lang === "tsx" || script?.lang === "jsx"),
@@ -145,10 +147,10 @@ export async function nestedAutoImportAssumptions(
       } = reference.identifier;
       const key = exportKey({ name, type: !reference.isValueReference });
       const file = candidates.get(key);
-      if (!file || file === consumer || available?.has(key)) continue;
+      if (!file || file === consumer || (eligible !== false && registered.has(key))) continue;
       let finding = findings.get(file);
       if (!finding) {
-        finding = { file, name, related: [] };
+        finding = { file, related: [] };
         findings.set(file, finding);
       }
       finding.related.push({

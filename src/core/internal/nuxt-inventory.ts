@@ -29,6 +29,7 @@ export interface NuxtProjectInventory {
   componentIslands?: NuxtDoctorManifest["componentIslands"];
   keyedComposables: NuxtKeyedComposable[];
   aliases: Record<string, string>;
+  autoImportCommentsDisable?: string[];
   autoImportTransform?: {
     include: Array<{ source: string; flags: string }>;
     exclude: Array<{ source: string; flags: string }>;
@@ -100,6 +101,7 @@ export function createNuxtProjectInventory(
     componentIslands: isCurrent ? manifest?.componentIslands : undefined,
     keyedComposables: keyedComposables(root, manifest?.keyedComposables),
     aliases: manifest?.aliases ?? {},
+    autoImportCommentsDisable: manifest?.autoImportCommentsDisable,
     autoImportTransform: manifest?.autoImportTransform,
     appScanRoots: (manifest?.appScanRoots ?? [manifest?.appDir ?? "app"]).map((dir) =>
       resolve(root, dir),
