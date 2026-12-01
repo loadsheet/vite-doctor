@@ -344,17 +344,20 @@ export const useMe = () => useApi('/api/me', { key: 'me', immediate: ${flag} })`
     },
   );
 
-  test("does not report when a non-fetching caller can initialize a disabled shared entry", async () => {
-    expect(
-      await run({
-        "app/pages/index.vue": `<script setup lang="ts">
-await useAsyncData('me', load, { enabled: false, immediate: false })
+  test.each(["", ", immediate: false"])(
+    "does not report when the first caller can disable the shared entry (%s)",
+    async (options) => {
+      expect(
+        await run({
+          "app/pages/index.vue": `<script setup lang="ts">
+await useAsyncData('me', load, { enabled: false${options} })
 await useAsyncData('me', load, { enabled: ready })
 await useAsyncData('me', load, { enabled: ready })
 </script>`,
-      }),
-    ).toEqual([]);
-  });
+        }),
+      ).toEqual([]);
+    },
+  );
 
   test.each([true, false])(
     "keeps a wrapper's initializer and fetch with enabled: %s",
@@ -388,6 +391,56 @@ await useAsyncData('me', load, { enabled: ready })
     });
     expect(diagnostic?.why).toContain("2 callers");
     expect(diagnostic?.related).toHaveLength(2);
+  });
+
+  test.each([
+    ["false", "false", undefined],
+    ["false", "true", undefined],
+    ["true", "true", "heuristic-high"],
+    ["ready.value", "true", "heuristic-medium"],
+  ])("checks wrapper reachability for arguments %s and %s", async (appArg, pageArg, confidence) => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts": `export function useMe(fetchNow) {
+  if (!fetchNow) return useAsyncData('me', load, { immediate: false })
+  return useAsyncData('me', load)
+}`,
+      "app/app.vue": layout
+        .replace("useMe()", `useMe(${appArg})`)
+        .replace("<slot />", "<NuxtPage />"),
+      "app/pages/index.vue": layout.replace("useMe()", `useMe(${pageArg})`),
+    });
+    expect(diagnostic?.confidence).toBe(confidence);
+    if (confidence === "heuristic-medium") expect(diagnostic?.why).toContain("reaches the fetch");
+  });
+
+  test.each(["process.client", "!process.server", "process.browser"])(
+    "does not prune middleware using a local %s",
+    async (flag) => {
+      const source = `export default defineNuxtRouteMiddleware(async () => {
+  const process = { client: true, server: false, browser: true }
+  if (${flag}) { log() } else { return }
+  await useAsyncData('me', load)
+  await useAsyncData('me', load)
+})`;
+      expect(await run({ "app/middleware/auth.global.ts": source })).toHaveLength(1);
+      expect(
+        await run({
+          "app/middleware/auth.global.ts": source.replace(/  const process[^\n]*\n/, ""),
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  test.each([
+    "fetchNow = ready; if (fetchNow) return useAsyncData('me', load)",
+    "{ const fetchNow = ready; if (fetchNow) return useAsyncData('me', load) }",
+  ])("does not fold a reassigned or shadowed wrapper parameter: %s", async (body) => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts": `export function useMe(fetchNow) { ${body} }`,
+      "app/app.vue": layout.replace("useMe()", "useMe(false)").replace("<slot />", "<NuxtPage />"),
+      "app/pages/index.vue": layout.replace("useMe()", "useMe(false)"),
+    });
+    expect(diagnostic?.confidence).toBe("heuristic-medium");
   });
 
   test("names a dynamic gate shared by invocations of the same composable", async () => {

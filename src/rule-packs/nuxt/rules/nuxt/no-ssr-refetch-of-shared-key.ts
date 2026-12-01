@@ -6,7 +6,8 @@ import { parseSfcFile, parseVueScripts } from "../../../../core/internal/sfc.js"
 import { selectScanFiles } from "../../../../core/internal/source-inventory.js";
 import { diagnostics } from "../../diagnostics.js";
 import { exportedFunctions } from "./composable-analysis.js";
-import { patternNames } from "../../../../core/internal/script-index.js";
+import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
+import { patternNames, scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import type { AnyNode } from "./shared.js";
 
 const RULE_ID = "nuxt/fetch/no-ssr-refetch-of-shared-key";
@@ -88,6 +89,13 @@ interface CallSite {
   branches: Map<AnyNode, boolean | number[]>;
   inlineMiddleware: boolean;
   label: string;
+  reachability?: string;
+}
+
+interface Composable {
+  fn: AnyNode;
+  calls: Map<AnyNode, FetchCall>;
+  written: Set<string>;
 }
 
 interface PageMeta {
@@ -127,7 +135,7 @@ class SharedKeyAnalysis {
   private displayPaths = new Map<string, string>();
   private texts = new Map<string, string>();
   private factories = new Map<string, Factory>();
-  private composables = new Map<string, FetchCall[]>();
+  private composables = new Map<string, Composable>();
   private calls: FetchCall[] = [];
   private sites: CallSite[] = [];
   private pageMeta = new Map<string, PageMeta>();
@@ -256,16 +264,20 @@ class SharedKeyAnalysis {
   private collectComposables(file: SourceFile) {
     for (const exported of exportedFunctions(file.program)) {
       const locals = functionLocals(exported.fn);
-      const found: FetchCall[] = [];
-      walkServer(file.text, exported.fn.body, (node) => {
+      const found = new Map<AnyNode, FetchCall>();
+      walkServer(guardOf, exported.fn.body, (node) => {
         if (node.type !== "CallExpression") return;
         const call = this.fetchCall(file, node, (expression) =>
           isConstant(expression, file, locals),
         );
-        if (call) found.push({ ...call, composable: exported.name });
+        if (call) found.set(node, { ...call, composable: exported.name });
       });
-      if (found.length)
-        this.composables.set(`${withoutExtension(file.path)}#${exported.name}`, found);
+      if (found.size)
+        this.composables.set(`${withoutExtension(file.path)}#${exported.name}`, {
+          fn: exported.fn,
+          calls: found,
+          written: writtenNames(exported.fn),
+        });
     }
   }
 
@@ -354,7 +366,7 @@ class SharedKeyAnalysis {
       if (body) contexts.push({ body, inlineMiddleware: false });
     }
     for (const context of contexts) {
-      walkServer(file.text, context.body, (node, branches) => {
+      walkServer(guardOf, context.body, (node, branches) => {
         if (node.type !== "CallExpression") return;
         const callee = calleeName(node);
         if (!callee) return;
@@ -368,7 +380,21 @@ class SharedKeyAnalysis {
         };
         const composable = this.lookup(this.composables, this.resolve(file, callee));
         if (composable) {
-          for (const call of composable) this.sites.push({ ...site, call });
+          const args = booleanArguments(composable, node.arguments ?? []);
+          walkServer(
+            (test) => guardOf(test, args),
+            composable.fn.body,
+            (inner, _, certain) => {
+              const call = composable.calls.get(inner);
+              if (!call) return;
+              const invocation = file.text.slice(node.start, node.end);
+              this.sites.push({
+                ...site,
+                call,
+                reachability: certain ? undefined : `${invocation} reaches the fetch`,
+              });
+            },
+          );
           return;
         }
         const direct = this.fetchCall(
@@ -655,7 +681,10 @@ class SharedKeyAnalysis {
   }
 
   private async report() {
-    const calls = [...[...this.composables.values()].flat(), ...this.calls];
+    const calls = [
+      ...[...this.composables.values()].flatMap(({ calls }) => [...calls.values()]),
+      ...this.calls,
+    ];
     const groups = new Map<string, { calls: FetchCall[]; sites: CallSite[] }>();
     for (const call of calls) {
       const group = groups.get(call.groupKey) ?? { calls: [], sites: [] };
@@ -687,6 +716,8 @@ class SharedKeyAnalysis {
           if (enabled === false) continue;
           const conditions = [
             ...new Set([
+              ...(left.reachability ? [left.reachability] : []),
+              ...(right.reachability ? [right.reachability] : []),
               ...leftOptions.conditions,
               ...rightOptions.conditions,
               ...(enabled === true ? [] : [enabled]),
@@ -969,7 +1000,7 @@ function optionVerdict(
   const factoryOptions = unwrap(factory?.options);
   if (!factory || !factoryOptions) return classifyOptions(own);
   const overrides = FUNCTION_TYPES.has(factoryOptions.type);
-  const objects = overrides ? serverReturns(factory.text, factoryOptions) : [factoryOptions];
+  const objects = overrides ? serverReturns(factoryOptions) : [factoryOptions];
   if (!objects) return "unknown";
   let verdict: OptionVerdict | undefined;
   for (const object of objects.length ? objects : [null]) {
@@ -1000,7 +1031,7 @@ function readOptions({ node, text }: OptionValue): Map<string, OptionValue> | nu
     if (item.type === "SpreadElement") {
       const spread = unwrap(item.argument);
       if (spread?.type !== "LogicalExpression" || spread.operator !== "&&") return null;
-      const guard = guardOf(text, spread.left);
+      const guard = guardOf(spread.left);
       if (guard === "client") continue;
       if (guard !== "server") return null;
       const nested = readOptions({ text, node: unwrap(spread.right) });
@@ -1065,7 +1096,7 @@ function flagValue(
     node.type === "MemberExpression" ||
     (node.type === "UnaryExpression" && node.operator === "!")
   ) {
-    const guard = guardOf(text, node);
+    const guard = guardOf(node);
     if (guard === "server" || guard === "client") return guard === "server";
   }
   const label = flag === "enabled" ? "the shared entry's enabled" : flag;
@@ -1083,20 +1114,20 @@ function isDeferDedupe(node: AnyNode): boolean {
 }
 
 /** Object literals a factory function returns on the server; null when one is not a literal. */
-function serverReturns(text: string, fn: AnyNode): AnyNode[] | null {
+function serverReturns(fn: AnyNode): AnyNode[] | null {
   const body = unwrap(fn.body);
   if (body?.type !== "BlockStatement") return body?.type === "ObjectExpression" ? [body] : null;
   const objects: AnyNode[] = [];
   let unknown = false;
-  walkServer(text, body.body, (node) => {
-    if (node.type === "IfStatement" && guardOf(text, node.test) === "mixed") unknown = true;
+  walkServer(guardOf, body.body, (node) => {
+    if (node.type === "IfStatement" && guardOf(node.test) === "mixed") unknown = true;
     if (node.type !== "ReturnStatement") return;
     const value = unwrap(node.argument);
     if (!value || isUndefined(value)) objects.push(null);
     else if (value.type === "ObjectExpression") objects.push(value);
     else unknown = true;
   });
-  if (completions(body, text).has("normal")) objects.push(null);
+  if (completions(body, guardOf).has("normal")) objects.push(null);
   return unknown ? null : objects;
 }
 
@@ -1108,7 +1139,7 @@ function factoryKeepsKey(factory: Factory): boolean {
     options.type === "ObjectExpression"
       ? [options]
       : FUNCTION_TYPES.has(options.type)
-        ? (serverReturns(factory.text, options) ?? [])
+        ? (serverReturns(options) ?? [])
         : [];
   return objects.every(
     (object) => !["key", ...FETCH_KEY_OPTIONS].some((name) => property(object, name)),
@@ -1116,18 +1147,71 @@ function factoryKeepsKey(factory: Factory): boolean {
 }
 
 type Guard = "client" | "server" | "mixed" | null;
+type GuardReader = (test: AnyNode) => Guard;
 
-const CLIENT_FLAG =
-  /^(?:import\.meta\.(?:client|browser)|process\.(?:client|browser)|!(?:import\.meta|process)\.server)$/;
-const SERVER_FLAG =
-  /^(?:import\.meta\.server|process\.server|!(?:import\.meta\.(?:client|browser)|process\.(?:client|browser)))$/;
-const ANY_FLAG = /(?:import\.meta|process)\.(?:client|server|browser)/;
+function runtimeFlag(node: AnyNode): boolean | undefined {
+  if (node?.type !== "MemberExpression" || node.computed) return;
+  const { object, property } = node;
+  const importMeta =
+    object?.type === "MetaProperty" &&
+    object.meta.name === "import" &&
+    object.property.name === "meta";
+  const globalProcess =
+    object?.type === "Identifier" && object.name === "process" && !resolveLexicalBinding(object);
+  if (!importMeta && !globalProcess) return;
+  if (property?.name === "server") return true;
+  if (property?.name === "client" || property?.name === "browser") return false;
+}
 
-function guardOf(text: string, test: AnyNode): Guard {
-  const source = text.slice(test.start, test.end).replace(/[\s()]/g, "");
-  if (CLIENT_FLAG.test(source)) return "client";
-  if (SERVER_FLAG.test(source)) return "server";
-  return ANY_FLAG.test(source) ? "mixed" : null;
+function guardOf(test: AnyNode, args?: Map<AnyNode, boolean>): Guard {
+  const node = unwrap(test);
+  if (!node) return null;
+  if (node.type === "UnaryExpression" && node.operator === "!") {
+    const inner = guardOf(node.argument, args);
+    return inner === "client" ? "server" : inner === "server" ? "client" : inner;
+  }
+  const value =
+    node.type === "Literal" && typeof node.value === "boolean"
+      ? node.value
+      : args?.size && node.type === "Identifier"
+        ? args.get(resolveLexicalBinding(node))
+        : runtimeFlag(node);
+  if (typeof value === "boolean") return value ? "server" : "client";
+  return scriptNodesOfType(node, "MemberExpression").some(
+    (member) => runtimeFlag(member) !== undefined,
+  )
+    ? "mixed"
+    : null;
+}
+
+function writtenNames(fn: AnyNode): Set<string> {
+  const written = new Set<string>();
+  for (const node of scriptNodesOfType(
+    fn.body,
+    "AssignmentExpression",
+    "UpdateExpression",
+    "ForInStatement",
+    "ForOfStatement",
+  )) {
+    for (const name of patternNames(node.left ?? node.argument)) written.add(name);
+  }
+  return written;
+}
+
+function booleanArguments(composable: Composable, args: AnyNode[]): Map<AnyNode, boolean> {
+  const known = new Map<AnyNode, boolean>();
+  for (const [index, param] of (composable.fn.params ?? []).entries()) {
+    const arg = unwrap(args[index]);
+    if (!arg || arg.type === "SpreadElement") break;
+    if (
+      param.type === "Identifier" &&
+      !composable.written.has(param.name) &&
+      arg.type === "Literal" &&
+      typeof arg.value === "boolean"
+    )
+      known.set(param, arg.value);
+  }
+  return known;
 }
 
 /**
@@ -1135,18 +1219,21 @@ function guardOf(text: string, test: AnyNode): Guard {
  * and branches behind a client or mixed import.meta guard may not run on the server.
  */
 function walkServer(
-  text: string,
+  readGuard: GuardReader,
   node: AnyNode,
-  visit: (node: AnyNode, branches: Map<AnyNode, boolean | number[]>) => void,
+  visit: (node: AnyNode, branches: Map<AnyNode, boolean | number[]>, certain: boolean) => void,
   branches = new Map<AnyNode, boolean | number[]>(),
+  certain = true,
 ) {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
     for (const statement of node) {
-      walkServer(text, statement, visit, branches);
-      if (!completions(statement, text).has("normal")) return;
+      walkServer(readGuard, statement, visit, branches, certain);
+      const outcomes = completions(statement, readGuard);
+      if (!outcomes.has("normal")) return;
+      certain &&= outcomes.size === 1;
       if (statement?.type === "SwitchStatement") {
-        const continuing = switchPaths(statement, text).continuing;
+        const continuing = switchPaths(statement, readGuard).continuing;
         if (!continuing.length) return;
         branches = new Map([...branches, [statement, continuing]]);
       }
@@ -1155,7 +1242,7 @@ function walkServer(
         !statement.alternate &&
         alwaysExits(statement.consequent)
       ) {
-        const guard = guardOf(text, statement.test);
+        const guard = readGuard(statement.test);
         if (guard === "mixed") return;
       }
     }
@@ -1164,37 +1251,39 @@ function walkServer(
   if (typeof node.type !== "string") return;
   if (FUNCTION_TYPES.has(node.type) || node.type === "ClassBody") return;
   if (node.type.startsWith("TS") && !TS_EXPRESSIONS.has(node.type)) return;
-  visit(node, branches);
+  visit(node, branches, certain);
+  const walk = (child: AnyNode, reachable = certain, path = branches) =>
+    walkServer(readGuard, child, visit, path, reachable);
   if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
-    const guard = guardOf(text, node.test);
-    walkServer(text, node.test, visit, branches);
+    const guard = readGuard(node.test);
+    walk(node.test);
     if (guard !== "client" && guard !== "mixed")
-      walkServer(text, node.consequent, visit, new Map([...branches, [node, true]]));
+      walk(node.consequent, certain && guard === "server", new Map([...branches, [node, true]]));
     if (guard !== "server" && guard !== "mixed")
-      walkServer(text, node.alternate, visit, new Map([...branches, [node, false]]));
+      walk(node.alternate, certain && guard === "client", new Map([...branches, [node, false]]));
     return;
   }
   if (node.type === "SwitchStatement") {
-    walkServer(text, node.discriminant, visit, branches);
-    const { entries } = switchPaths(node, text);
+    walk(node.discriminant);
+    const { entries } = switchPaths(node, readGuard);
     node.cases.forEach((item: AnyNode, index: number) => {
-      walkServer(text, item.consequent, visit, new Map([...branches, [node, entries[index]!]]));
+      walk(item.consequent, false, new Map([...branches, [node, entries[index]!]]));
     });
     return;
   }
   if (node.type === "LogicalExpression") {
-    const guard = guardOf(text, node.left);
-    walkServer(text, node.left, visit, branches);
+    const guard = readGuard(node.left);
+    walk(node.left);
     const rightRuns =
-      guard === null ||
       (node.operator === "&&" && guard === "server") ||
       (node.operator === "||" && guard === "client");
-    if (rightRuns) walkServer(text, node.right, visit, branches);
+    if (rightRuns || guard === null) walk(node.right, certain && rightRuns);
     return;
   }
+  if (UNCERTAIN_STATEMENTS.has(node.type)) certain = false;
   for (const [key, value] of Object.entries(node)) {
     if (key === "__doctorParent" || key === "parent" || key === "typeAnnotation") continue;
-    if (value && typeof value === "object") walkServer(text, value, visit, branches);
+    if (value && typeof value === "object") walk(value);
   }
 }
 
@@ -1207,14 +1296,17 @@ const TS_EXPRESSIONS = new Set([
 ]);
 
 /** Possible switch entry labels for each body and for code after the switch. */
-function switchPaths(node: AnyNode, text: string): { entries: number[][]; continuing: number[] } {
+function switchPaths(
+  node: AnyNode,
+  readGuard: GuardReader,
+): { entries: number[][]; continuing: number[] } {
   const entries: number[][] = [];
   const continuing: number[] = node.cases.some((item: AnyNode) => !item.test) ? [] : [-1];
   let active: number[] = [];
   node.cases.forEach((item: AnyNode, index: number) => {
     active = [...active, index];
     entries.push(active);
-    const outcomes = completions(item.consequent, text);
+    const outcomes = completions(item.consequent, readGuard);
     if (outcomes.has("break")) continuing.push(...active);
     if (!outcomes.has("normal")) active = [];
   });
@@ -1222,40 +1314,52 @@ function switchPaths(node: AnyNode, text: string): { entries: number[][]; contin
 }
 
 type Completion = "normal" | "break" | "exit";
+const UNCERTAIN_STATEMENTS = new Set([
+  "ForStatement",
+  "ForOfStatement",
+  "ForInStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+  "TryStatement",
+  "LabeledStatement",
+]);
 
 /** Possible ways a statement finishes; nested switches consume their own breaks. */
-function completions(node: AnyNode, text: string): Set<Completion> {
+function completions(node: AnyNode, readGuard: GuardReader): Set<Completion> {
   if (!node) return new Set(["normal"]);
   if (Array.isArray(node)) {
     const result = new Set<Completion>(["normal"]);
     for (const statement of node) {
       if (!result.delete("normal")) break;
-      for (const outcome of completions(statement, text)) result.add(outcome);
+      for (const outcome of completions(statement, readGuard)) result.add(outcome);
     }
     return result;
   }
   if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return new Set(["exit"]);
   if (node.type === "BreakStatement" && !node.label) return new Set(["break"]);
-  if (node.type === "BlockStatement") return completions(node.body, text);
+  if (node.type === "BlockStatement") return completions(node.body, readGuard);
   if (node.type === "IfStatement") {
-    const guard = guardOf(text, node.test);
-    if (guard === "server") return completions(node.consequent, text);
-    if (guard === "client") return completions(node.alternate, text);
-    return new Set([...completions(node.consequent, text), ...completions(node.alternate, text)]);
+    const guard = readGuard(node.test);
+    if (guard === "server") return completions(node.consequent, readGuard);
+    if (guard === "client") return completions(node.alternate, readGuard);
+    return new Set([
+      ...completions(node.consequent, readGuard),
+      ...completions(node.alternate, readGuard),
+    ]);
   }
   if (node.type === "SwitchStatement") {
     const result = new Set<Completion>();
     if (!node.cases.some((item: AnyNode) => !item.test)) result.add("normal");
     let following = new Set<Completion>(["normal"]);
     for (const item of [...node.cases].reverse()) {
-      const outcomes = completions(item.consequent, text);
+      const outcomes = completions(item.consequent, readGuard);
       if (outcomes.delete("normal")) for (const outcome of following) outcomes.add(outcome);
       following = outcomes;
       for (const outcome of outcomes) result.add(outcome === "break" ? "normal" : outcome);
     }
     return result;
   }
-  return new Set(["normal"]);
+  return UNCERTAIN_STATEMENTS.has(node.type) ? new Set(["normal", "exit"]) : new Set(["normal"]);
 }
 
 function alwaysExits(node: AnyNode): boolean {
@@ -1464,10 +1568,11 @@ function describe(path: string, text: string, program: AnyNode, vue: boolean): S
     }
   }
   const shadowed = new Set<string>();
-  const visit = (node: AnyNode) => {
+  const visit = (node: AnyNode, parent: AnyNode) => {
     if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) return node.forEach(visit);
+    if (Array.isArray(node)) return node.forEach((child) => visit(child, parent));
     if (typeof node.type !== "string") return;
+    Object.defineProperty(node, "__doctorParent", { value: parent, configurable: true });
     if (FUNCTION_TYPES.has(node.type)) {
       if (node.id?.name) shadowed.add(node.id.name);
       for (const param of node.params ?? [])
@@ -1479,9 +1584,9 @@ function describe(path: string, text: string, program: AnyNode, vue: boolean): S
       for (const name of patternNames(node.param)) shadowed.add(name);
     for (const [key, value] of Object.entries(node))
       if (key !== "__doctorParent" && key !== "parent" && value && typeof value === "object")
-        visit(value);
+        visit(value, node);
   };
-  visit(program.body);
+  visit(program.body, program);
   return {
     path,
     displayPath: path,
