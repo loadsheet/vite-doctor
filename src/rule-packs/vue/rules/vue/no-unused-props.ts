@@ -5,6 +5,7 @@ import type {
   TemplateElementNode,
 } from "../../../../core/index.js";
 import { findTemplateDirective, TemplateNodeType } from "../../../../core/rule-authoring.js";
+import { camelize } from "./component-usage.js";
 import { createEslintVueRule, createRule, type AnyNode } from "./shared.js";
 
 const RULE_ID = "vue/props/no-unused-props";
@@ -233,6 +234,17 @@ function singleRoot(children: TemplateChildNode[]): TemplateElementNode[] | unde
 }
 
 function isRootAttribute(prop: string, root: TemplateElementNode[]): boolean {
+  for (const element of root) {
+    for (const attribute of element.props) {
+      const boundName =
+        attribute.type === TemplateNodeType.ATTRIBUTE
+          ? attribute.name
+          : attribute.name === "bind" && attribute.arg?.isStatic
+            ? attribute.arg.content
+            : undefined;
+      if (boundName !== undefined && camelize(boundName) === camelize(prop)) return true;
+    }
+  }
   const names = new Set([
     prop.toLowerCase(),
     prop.replace(/[A-Z]/g, (char) => `-${char}`).toLowerCase(),
