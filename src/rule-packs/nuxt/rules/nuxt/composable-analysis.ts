@@ -501,7 +501,10 @@ function headCanUseAmbientContext(
   lexical: ReturnType<typeof setupModule>["lexical"],
 ) {
   if (call.arguments[0]?.type === "SpreadElement") return false;
+  let remainingVisits = 256;
+  const visit = () => remainingVisits-- > 0;
   const resolveValue = (node: AnyNode, seen: Set<AnyNode>): AnyNode => {
+    if (!visit()) return undefined;
     const value = unwrapExpression(node, false);
     if (value?.type !== "Identifier") return value;
     const binding = lexical.resolve(value, value.name);
@@ -529,7 +532,9 @@ function headCanUseAmbientContext(
   ): ContextPresence | undefined => {
     const object = resolveValue(node, seen);
     if (object?.type !== "ObjectExpression") return "unknown";
-    for (const property of object.properties.toReversed()) {
+    for (let index = object.properties.length - 1; index >= 0; index--) {
+      if (!visit()) return "unknown";
+      const property = object.properties[index];
       if (property.type === "SpreadElement") {
         const spread = readProperty(property.argument, key, new Set(seen));
         if (spread !== undefined) return spread;
@@ -613,7 +618,7 @@ function headCanUseAmbientContext(
     const nuxt = readProperty(options, "nuxt", seen) ?? "absent";
     return (head === "absent" && canBeAbsent(nuxt)) || (nuxt === "absent" && canBeAbsent(head));
   };
-  return readsAmbientContext(call.arguments[1], new Set());
+  return readsAmbientContext(call.arguments[1], new Set()) && remainingVisits >= 0;
 }
 
 function alwaysExits(node: AnyNode): boolean {

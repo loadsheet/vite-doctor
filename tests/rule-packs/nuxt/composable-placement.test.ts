@@ -190,6 +190,22 @@ export const setWithDestructuredClient = (opts = {}) => {
   );
 });
 
+test("NUXT0077 bounds head option analysis across shared spreads", async () => {
+  const declarations = ["const defaults0 = {}"];
+  for (let layer = 1; layer <= 20; layer++) {
+    const previous = `defaults${layer - 1}`;
+    declarations.push(`const defaults${layer} = { ...${previous}, ...${previous} }`);
+  }
+  const result = await runNuxt(noComposableInUtils, {
+    "app/utils/head.ts": `${declarations.join("\n")}
+export const setShallow = () => useHead({ title: 'Catalog' }, defaults3)
+export const setDeep = () => useHead({ title: 'Catalog' }, defaults20)`,
+  });
+  expect(result.diagnostics.map(({ code, why }) => ({ code, why }))).toEqual([
+    { code: "NUXT0077", why: expect.stringContaining("setShallow() calls useHead()") },
+  ]);
+});
+
 test("NUXT0077 ignores unresolved named #imports bindings without a manifest", async () => {
   const result = await runNuxt(noComposableInUtils, {
     "app/utils/useLocalHelper.ts": `export const useLocalHelper = () => 1`,
