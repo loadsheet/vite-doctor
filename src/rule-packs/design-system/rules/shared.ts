@@ -85,6 +85,7 @@ export function createDesignSystemRule(options: {
           ?.className;
         if (typeof className !== "string" || !className) return true;
         if (defaultArbitraryPolicy && isCustomArbitraryUtility(className)) return false;
+        if (defaultArbitraryPolicy && isThemeVariableUtility(className)) return false;
         // Nuxt UI generates its color tokens at build time, where @shadcn/lint cannot read them.
         return (
           !nuxtUi || !nuxtUiTokenRules.has(options.rule) || !isNuxtUiColorClass(className, nuxtUi)
@@ -125,7 +126,16 @@ export function createDesignSystemRule(options: {
             suggested.fix.range[1] + bomOffset,
           );
         ctx.report(
-          diagnostic(designSystemCopy(options.rule, message, templates, options.docsUrl)),
+          diagnostic(
+            designSystemCopy(options.rule, message, templates, options.docsUrl, {
+              isThemeVariable: (property) =>
+                isThemeVariableStyle(
+                  ctx.file.text,
+                  lintRange(ctx.file.text, message, bomOffset),
+                  property,
+                ),
+            }),
+          ),
           {
             ruleId: options.id,
             severity: ctx.severity,
@@ -612,6 +622,37 @@ function isCustomArbitraryUtility(token: string): boolean {
   let tracks = value;
   while (/\([^()]*\)/.test(tracks)) tracks = tracks.replace(/\([^()]*\)/g, "");
   return /^.+_.+$/.test(tracks) && !/^(?:subgrid|none)_/i.test(tracks) && !/[()[\]\\]/.test(tracks);
+}
+
+// `text-[var(--ui-text-muted)]` reads a theme variable, so nothing in it sits off the scale or palette.
+function isThemeVariableUtility(token: string): boolean {
+  const values = [...token.matchAll(/\[([^[\]]*)\]/g)];
+  return (
+    values.length > 0 && values.every(([, value]) => /^(?:[\w-]+:)?var\(--[\w-]+\)$/.test(value!))
+  );
+}
+
+const themeVariable = /^var\(\s*(?:--[\w-]+|\$\{[^{}]*\})\s*\)$/;
+
+/** Whether the value an inline-style finding points at is only a `var(--…)` reference. */
+function isThemeVariableStyle(
+  source: string,
+  range: { start: number; end: number },
+  property: string,
+): boolean {
+  const text = source
+    .slice(range.start, range.end)
+    .trim()
+    .replace(/^(["'`])([\s\S]*)\1$/, "$2")
+    .trim();
+  // A style string covers every declaration, so the finding's property picks its own.
+  const value = text.includes(":")
+    ? text
+        .split(";")
+        .map((part) => part.split(/:(.*)/s))
+        .find(([name]) => name?.trim().toLowerCase() === property.toLowerCase())?.[1]
+    : text;
+  return value !== undefined && themeVariable.test(value.trim());
 }
 
 const colorTransition =

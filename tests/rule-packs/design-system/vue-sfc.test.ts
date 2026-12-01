@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import {
   designSystemRules,
   noArbitraryValues,
+  noInlineStyles,
   noRawColors,
 } from "../../../src/rule-packs/design-system/index.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
@@ -886,4 +887,53 @@ test("reads relative colors, color-mix, comments, and preprocessor interpolation
     ["DS0002", ...at(scanned, "#00ff00"), "#00ff00"],
     ["DS0002", ...at(scanned, "#0000ff"), "#0000ff"],
   ]);
+});
+
+test("does not count an arbitrary value whose only content is a theme variable", async () => {
+  const source = [
+    "<template>",
+    '  <p class="text-[var(--ui-text-muted)] hover:bg-[var(--ink-surface)]/50 p-[var(--gap)]" />',
+    '  <p class="text-[color:var(--ui-text-muted)]" />',
+    '  <p class="text-[var(--x,#ff0000)] w-[calc(100%-var(--gap))] p-[13px]" />',
+    "</template>",
+    "",
+  ].join("\n");
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: tailwind,
+    rules: [noArbitraryValues],
+    files: { "src/styles.css": theme, "src/Stats.vue": source },
+  });
+  expect(result.diagnostics.map((d) => [d.code, d.range!.line, d.why.split(" ")[0]])).toEqual([
+    ["DS0003", 4, '"text-[var(--x,#ff0000)]"'],
+    ["DS0003", 4, '"w-[calc(100%-var(--gap))]"'],
+    ["DS0003", 4, '"p-[13px]"'],
+  ]);
+});
+
+test("DS0004 does not call a theme-variable inline style off-theme", async () => {
+  const source = [
+    "<template>",
+    '  <h2 style="color: var(--ink-muted)" />',
+    '  <i :style="{ backgroundColor: `var(${activeCssVar})` }" />',
+    '  <b style="color: #ff0000" />',
+    '  <b style="color: var(--ink-muted); margin: 4px" />',
+    "</template>",
+    "",
+  ].join("\n");
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: tailwind,
+    rules: [noInlineStyles],
+    files: { "src/styles.css": theme, "src/Story.vue": source },
+  });
+  const claimsOffTheme = "keeps the same look when the theme";
+  expect(result.diagnostics.map((d) => [d.range!.line, d.why.includes(claimsOffTheme)])).toEqual([
+    [2, false],
+    [3, false],
+    [4, true],
+    [5, false],
+    [5, true],
+  ]);
+  expect(result.diagnostics[0]!.why).toContain("already comes from a theme variable");
 });

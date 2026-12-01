@@ -29,6 +29,14 @@ const relaidOut =
   "Layout classes on the component can fight the layout it sets itself, so this instance can render differently from the same component elsewhere in the app.";
 const noCss = "The element renders without the style that class was meant to add.";
 
+// The value is a `var(--…)` reference, so it follows the theme and only the inline placement is left to report.
+const themeVariableStyle: FindingCopy = {
+  consequence:
+    "The value already comes from a theme variable, but an inline declaration overrides the element's classes, so hover, breakpoint, and dark-mode class states cannot change it.",
+  fix: (d) =>
+    `Move ${d.property} into a class that reads the same variable, so the element's classes and variants can still change it.`,
+};
+
 /**
  * Doctor's copy for every @shadcn/lint messageId, keyed by upstream Rule name. A Diagnostic's `why`
  * is the upstream problem sentence plus `consequence`; its `fix` is `fix(data)` or the upstream remedy.
@@ -183,10 +191,19 @@ export function designSystemCopy(
   message: Linter.LintMessage,
   templates: Record<string, string>,
   docsUrl: string,
+  source?: { isThemeVariable(property: string): boolean },
 ): { why: string; fix: string } {
   const id = message.messageId;
-  const copy = id ? designSystemMessageCopy[rule]?.[id] : undefined;
   const parsed = findingData(message, templates);
+  const copy =
+    rule === "no-inline-styles" &&
+    id === "inlineStyle" &&
+    parsed &&
+    source?.isThemeVariable(parsed.data.property ?? "")
+      ? themeVariableStyle
+      : id
+        ? designSystemMessageCopy[rule]?.[id]
+        : undefined;
   // A custom `message` option or settings note drops the messageId, so the rendered text is opaque.
   if (!copy || copy === suggestion || !parsed) return customCopy(message, docsUrl);
   const { template, data } = parsed;
