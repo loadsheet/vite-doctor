@@ -1,9 +1,15 @@
-import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
+import {
+  createRule,
+  defineRulePack,
+  type DoctorHelpers,
+  type DoctorRule,
+} from "../../../core/index.js";
 import { subset, validRange } from "semver";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
+import { nearestFunctionOrProgram } from "../../../core/rule-authoring.js";
 
 export { requireInitOnMountedStorage };
 
@@ -269,6 +275,7 @@ export const preferUseTimers = createRule({
           ? VUEUSE_TIMER_REPLACEMENTS[callee as keyof typeof VUEUSE_TIMER_REPLACEMENTS]
           : null;
       if (!replacement || isWithinVueUseComposable(node)) return;
+      if (replacement !== "useIntervalFn" && isPromiseWait(node, ctx.helpers)) return;
       ctx.helpers.report(
         ctx,
         node,
@@ -286,6 +293,45 @@ export const preferUseTimers = createRule({
     return { CallExpression: visit, NewExpression: visit };
   },
 });
+
+function isPromiseWait(node: AnyNode, helpers: DoctorHelpers): boolean {
+  const executor = nearestFunctionOrProgram(node);
+  const promise = executor?.__doctorParent;
+  const resolver = executor?.params?.[0];
+  if (
+    resolver?.type !== "Identifier" ||
+    promise?.type !== "NewExpression" ||
+    promise.arguments[0] !== executor ||
+    promise.callee.type !== "Identifier" ||
+    promise.callee.name !== "Promise" ||
+    helpers.hasLocalBinding(promise.callee)
+  )
+    return false;
+  const callback = node.arguments[0];
+  if (callback?.type === "Identifier") return callback.name === resolver.name;
+  if (
+    (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression") ||
+    callback.params.length !== 0 ||
+    callback.id?.name === resolver.name
+  )
+    return false;
+  let action = callback.body;
+  if (action.type === "BlockStatement") {
+    if (action.body.length !== 1) return false;
+    const [statement] = action.body;
+    action =
+      statement.type === "ReturnStatement"
+        ? statement.argument
+        : statement.type === "ExpressionStatement"
+          ? statement.expression
+          : null;
+  }
+  return (
+    action?.type === "CallExpression" &&
+    action.callee.type === "Identifier" &&
+    action.callee.name === resolver.name
+  );
+}
 
 export const preferUseStorage = createRule({
   meta: {

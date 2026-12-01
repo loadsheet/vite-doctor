@@ -3696,7 +3696,7 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/prefer-use-timers": {
     description:
-      "Finds VueUse project code that should use the supported use timers pattern instead.",
+      "Finds timers and animation frames that can use VueUse lifecycle cleanup. It skips one-shot timers and frames used to resolve a promise.",
     why: "Effects that outlive their component create leaks and stale updates. Register cleanup where Vue or VueUse can dispose it automatically.",
     recommendedReplacement: "Use the VueUse-supported use timers pattern instead.",
     examples: [
