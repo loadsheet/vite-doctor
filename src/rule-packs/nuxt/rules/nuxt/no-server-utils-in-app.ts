@@ -15,6 +15,7 @@ import {
   type BoundaryFile,
 } from "./import-boundaries.js";
 import { diagnostics } from "../../diagnostics.js";
+import { importsInferredServerTypes } from "./server-type-origin.js";
 
 const VALUE_RULE_ID = "nuxt/structure/no-server-utils-in-app";
 const TYPE_RULE_ID = "nuxt/structure/no-server-types-in-app";
@@ -25,6 +26,9 @@ interface ServerImport {
   specifier: string;
   target: string;
   typeOnly: boolean;
+  declaration: AnyNode;
+  resolved: string;
+  importer: BoundaryFile;
 }
 
 type ClientSide = "app" | "shared";
@@ -72,6 +76,9 @@ export const noServerTypesInApp = createRule({
   },
   create(ctx) {
     return serverImportVisitor(ctx, true, (found, side) => {
+      // A type computed from a server value can't move to shared/types without the same import.
+      if (importsInferredServerTypes(ctx, found.declaration, found.resolved, found.importer))
+        return;
       ctx.report(
         diagnostics.NUXT0076({
           why: `${side === "app" ? "App" : "Shared"} code imports types from ${found.target}, which couples it to server internals.`,
@@ -131,6 +138,9 @@ function serverImport(
     specifier,
     target: toPosixPath(relative(ctx.project.root, resolved)) || ".",
     typeOnly: foundTypeOnly,
+    declaration: node,
+    resolved,
+    importer,
   };
 }
 

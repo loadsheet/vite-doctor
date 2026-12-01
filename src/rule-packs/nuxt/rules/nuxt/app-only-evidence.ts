@@ -171,7 +171,7 @@ function search(ctx: RuleContext, start: string, layers: LayerDirs[]): AppOnlyUs
   }
 }
 
-function existingModule(ctx: RuleContext, path: string) {
+export function existingModule(ctx: RuleContext, path: string) {
   if (/\.[cm]?[jt]sx?$|\.vue$/.test(path) && ctx.fs.stat(path)?.isFile()) return path;
   for (const candidate of [
     ...EXTENSIONS.map((extension) => `${path}${extension}`),

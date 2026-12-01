@@ -332,3 +332,37 @@ test("leaves protected server directories to Nuxt 3 with a root srcDir", async (
     }),
   ).toEqual([]);
 });
+
+test("NationalGenomicsInfrastructure/ngi-firn app/plugins/trpc.ts:2 types the client from typeof the router", async () => {
+  const diagnostics = await run({
+    "server/trpc/routers/index.ts": `import { router } from '../init'\nexport const firnRouter = router({})\n\n// export type definition of API\nexport type FirnRouter = typeof firnRouter\n`,
+    "app/plugins/trpc.ts": `import { createTRPCNuxtClient } from 'trpc-nuxt/client'\nimport type { FirnRouter } from '~~/server/trpc/routers'\nexport default defineNuxtPlugin(() => ({ provide: { trpc: createTRPCNuxtClient<FirnRouter>({ links: [] }) } }))\n`,
+  });
+  expect(diagnostics).toEqual([]);
+});
+
+test("linkcraftstudio/feedlog app/lib/auth-client.ts:8 imports the type of a Better Auth instance", async () => {
+  const diagnostics = await run({
+    "server/utils/better-auth.ts": `type AuthInstance = ReturnType<typeof betterAuth>\nexport const auth = new Proxy({} as AuthInstance, {})\n`,
+    "app/lib/auth-client.ts": `import { customSessionClient } from 'better-auth/client/plugins'\nimport type { auth } from '~~/server/utils/better-auth'\nexport const plugins = [customSessionClient<typeof auth>()]\n`,
+  });
+  expect(diagnostics).toEqual([]);
+});
+
+test("wolfstar-project/wolfstar.rocks app/composables/useGuildSettings.ts:1 imports a type derived from database columns", async () => {
+  const diagnostics = await run({
+    "server/database/index.ts": `export * from "#server/database/prisma";\nexport * from "#server/database/settings";\n`,
+    "server/database/prisma.ts": `export interface UniqueRoleSet { name: string; roles: string[] }\n`,
+    "server/database/settings/index.ts": `export * from "#server/database/settings/columns";\nexport * from "#server/database/settings/types";\n`,
+    "server/database/settings/columns.ts": `const columns = { prefix: "", language: "" };\ntype ColumnsMap = typeof columns;\ntype StoredKey = keyof ColumnsMap;\nexport type StoredGuildData = {\n  -readonly [Key in StoredKey]: ColumnsMap[Key] extends infer Value ? Value : never;\n};\n`,
+    "server/database/settings/types.ts": `import type { StoredGuildData } from "#server/database/settings/columns";\nexport interface GuildData extends Omit<StoredGuildData, "commandsRestrictions"> {\n  commandsRestrictions: string[];\n}\nexport type GuildDataKey = keyof GuildData;\n`,
+    "app/composables/useGuildSettings.ts": `import type { GuildData } from "#server/database";\nexport const useGuildSettings = () => useState<GuildData | null>("guild", () => null);\n`,
+    "shared/utils/guild-settings-map.ts": `import type { GuildData, GuildDataKey } from "#server/database";\nexport const keys: GuildDataKey[] = [];\nexport type Settings = GuildData;\n`,
+    "shared/types/prisma.ts": `import type { UniqueRoleSet } from "#server/database";\nexport type RoleSets = UniqueRoleSet[];\n`,
+    "app/utils/roles.ts": `import type { UniqueRoleSet, GuildData } from "#server/database";\nexport type Both = [UniqueRoleSet, GuildData];\n`,
+  });
+  expect(diagnostics).toEqual([
+    { code: "NUXT0076", file: "app/utils/roles.ts", line: 1 },
+    { code: "NUXT0076", file: "shared/types/prisma.ts", line: 1 },
+  ]);
+});
