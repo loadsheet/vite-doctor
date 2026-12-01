@@ -6,36 +6,45 @@ const nuxtProject = createProjectFixture({ framework: "nuxt", files: { "app/.git
 afterAll(() => nuxtProject.dispose());
 
 test.each([
-  '() => ({ script: [{ innerHTML: "window.ready = true" }] })',
-  '() => { try { return { script: [{ innerHTML: "window.ready = true" }] } } finally {} }',
-  '() => { try { throw new Error("failed") } catch { return { script: [{ innerHTML: "window.ready = true" }] } } }',
-  '() => { try { return { title: "Ready" } } finally { return { script: [{ innerHTML: "window.ready = true" }] } } }',
-  '() => ({ script: [{ src: "https://example.com/widget.js" }] })',
-  'function () { return { script: [{ innerHTML: "window.ready = true" }] } }',
-  '() => { if (enabled) return { script: [{ innerHTML: "window.ready = true" }] }; return { title: "Ready" } }',
-  '() => enabled ? { script: [{ innerHTML: "window.ready = true" }] } : { title: "Ready" }',
-  '() => enabled && { title: "Ready" } || { script: [{ innerHTML: "window.ready = true" }] }',
-  '() => ({ script: [{ innerHTML: "window.ready = true" }] } as const)',
-  '() => { if (enabled) { return { script: [{ innerHTML: "window.ready = true" }] } } }',
-  '() => { if (enabled) return { title: "Ready" }; return { script: [{ innerHTML: "window.ready = true" }] } }',
-  '() => { for (const item of items) { return { script: [{ innerHTML: "code" }] } } return { title: "Ready" } }',
-  '() => { while (enabled) { return { script: [{ innerHTML: "code" }] } } }',
-  '() => { do { return { script: [{ innerHTML: "code" }] } } while (enabled) }',
-  '() => { switch (mode) { case "ready": return { script: [{ innerHTML: "code" }] }; default: return { title: "Ready" } } }',
-  '() => { label: { return { script: [{ innerHTML: "code" }] } } }',
-  '() => { label: { break label } return { script: [{ innerHTML: "code" }] } }',
-  '() => { try { work(); return { title: "Ready" } } catch { return { script: [{ innerHTML: "code" }] } } }',
-  '() => enabled && { script: [{ innerHTML: "code" }] }',
-  '() => { for (const item of items) { return { title: "Ready" } } return { script: [{ innerHTML: "code" }] } }',
+  "() => ({ script: [{ innerHTML: route.query.script }] })",
+  "() => { try { return { script: [{ innerHTML: route.query.script }] } } finally {} }",
+  '() => { try { throw new Error("failed") } catch { return { script: [{ innerHTML: route.query.script }] } } }',
+  '() => { try { return { title: "Ready" } } finally { return { script: [{ innerHTML: route.query.script }] } } }',
+  "() => ({ script: [{ src: route.query.src }] })",
+  "function () { return { script: [{ innerHTML: route.query.script }] } }",
+  '() => { if (enabled) return { script: [{ innerHTML: route.query.script }] }; return { title: "Ready" } }',
+  '() => enabled ? { script: [{ innerHTML: route.query.script }] } : { title: "Ready" }',
+  '() => enabled && { title: "Ready" } || { script: [{ innerHTML: route.query.script }] }',
+  "() => ({ script: [{ innerHTML: route.query.script }] } as const)",
+  "() => { if (enabled) { return { script: [{ innerHTML: route.query.script }] } } }",
+  '() => { if (enabled) return { title: "Ready" }; return { script: [{ innerHTML: route.query.script }] } }',
+  '() => { for (const item of items) { return { script: [{ innerHTML: route.query.script }] } } return { title: "Ready" } }',
+  "() => { while (enabled) { return { script: [{ innerHTML: route.query.script }] } } }",
+  "() => { do { return { script: [{ innerHTML: route.query.script }] } } while (enabled) }",
+  '() => { switch (mode) { case "ready": return { script: [{ innerHTML: route.query.script }] }; default: return { title: "Ready" } } }',
+  "() => { label: { return { script: [{ innerHTML: route.query.script }] } } }",
+  "() => { label: { break label } return { script: [{ innerHTML: route.query.script }] } }",
+  '() => { try { work(); return { title: "Ready" } } catch { return { script: [{ innerHTML: route.query.script }] } } }',
+  "() => enabled && { script: [{ innerHTML: route.query.script }] }",
+  '() => { for (const item of items) { return { title: "Ready" } } return { script: [{ innerHTML: route.query.script }] } }',
+  "() => ({ script: computed(() => { if (!enabled) return []; return [{ children: route.query.script }] }) })",
+  "() => ({ script: ref([{ textContent: route.query.script }]) })",
 ])("reports executable script entries returned by reactive head getters: %s", async (getter) => {
   const result = await nuxtProject.run({
     rule: noUnsafeUseHeadScript,
     files: { "app/pages/head.vue": `<script setup lang="ts">useHead(${getter})</script>` },
   });
-  expect(result.diagnostics.map((d) => d.ruleId)).toEqual([noUnsafeUseHeadScript.meta.id]);
+  expect(result.diagnostics).toMatchObject([
+    { code: "NUXT0055", suggestion: expect.stringContaining("Use fixed code") },
+  ]);
+  expect(result.diagnostics[0]?.suggestion).not.toContain("useHeadSafe");
 });
 
 test.each([
+  '() => ({ script: ref([{ type: "application/ld+json", children: data }]) })',
+  '() => ({ script: toValue(() => [{ type: "application/ld+json", children: data }]) })',
+  "() => ({ script: buildScripts() })",
+  '() => { const leading = "window.ready"; const script = leading + " = true"; return { script: [{ innerHTML: script }] } }',
   '() => ({ title: "Ready" })',
   '() => { try { return { title: "Ready" } } finally {}; return { script: [{ innerHTML: "window.ready = true" }] } }',
   '() => { try { return { script: [{ innerHTML: "window.ready = true" }] } } finally { return { title: "Ready" } } }',
@@ -66,5 +75,83 @@ test.each([
     rule: noUnsafeUseHeadScript,
     files: { "app/pages/head.vue": `<script setup lang="ts">useHead(${getter})</script>` },
   });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  [
+    "debs-obrien/debbie.codes pages/blog/[slug].vue:140",
+    "pages/blog/[slug].vue",
+    `<script setup lang="ts">
+      useHead({
+        script: computed(() => {
+          if (!articleJsonLd.value) return []
+          return [{
+            key: 'article-json-ld',
+            type: 'application/ld+json',
+            children: JSON.stringify(articleJsonLd.value),
+          }]
+        }),
+      })
+    </script>`,
+  ],
+  [
+    "linkcraftstudio/feedlog app/app.vue:93",
+    "app/app.vue",
+    `<script setup lang="ts">
+      useHead(() => ({
+        script: themed.value && mode.value === 'system'
+          ? [{ key: 'portal-system-theme', innerHTML: "try{document.documentElement.classList.toggle('dark',window.matchMedia('(prefers-color-scheme: dark)').matches)}catch(e){}" }]
+          : [],
+      }))
+    </script>`,
+  ],
+  [
+    "linkcraftstudio/feedlog app/pages/widget/embed.vue:58",
+    "app/pages/widget/embed.vue",
+    `<script setup lang="ts">
+      useHead(() => ({
+        script: themeParam.value === 'auto'
+          ? [{ key: 'widget-embed-auto-theme', innerHTML: "try{document.documentElement.classList.toggle('dark',window.matchMedia('(prefers-color-scheme: dark)').matches)}catch(e){}" }]
+          : [],
+      }))
+    </script>`,
+  ],
+  [
+    "wolfstar-project/wolfstar.rocks app/app.vue:65",
+    "app/app.vue",
+    `<script setup lang="ts">
+      useHead({
+        script: [
+          { innerHTML: AUTH_HINT_SCRIPT, key: "auth-hint", tagPosition: "head" },
+          { innerHTML: THEME_SHADE_SCRIPT, key: "theme-shade", tagPosition: "head" },
+        ],
+      })
+    </script>`,
+  ],
+  [
+    "debs-obrien/debbie.codes plugins/cloudflare-web-analytics.ts:9",
+    "plugins/cloudflare-web-analytics.ts",
+    `export default defineNuxtPlugin(() => {
+      const config = useRuntimeConfig()
+      if (String(config.public.cfWebAnalytics) !== '1') return
+      useHead({
+        script: [{
+          'src': 'https://static.cloudflareinsights.com/beacon.min.js',
+          'defer': true,
+          'data-cf-beacon': '{"token":"public-token"}',
+        }],
+      })
+    })`,
+  ],
+])("accepts fixed and JSON-LD head scripts in %s", async (name, file, source) => {
+  const files: Record<string, string> = { [file]: source };
+  if (name.startsWith("wolfstar-project/")) {
+    files["app/utils/auth-hint.ts"] = `const AUTH_HINT_STORAGE_KEY = "wolfstar-auth-hint";
+      export const AUTH_HINT_SCRIPT = \`(function(){try{var h=JSON.parse(localStorage.getItem("\${AUTH_HINT_STORAGE_KEY}")||"null");if(h&&typeof h.name==="string"){var r=document.documentElement;r.setAttribute("data-auth","user");r.style.setProperty("--auth-name",JSON.stringify(h.name));}}catch(e){}})();\`;`;
+    files["app/utils/theme-shade.ts"] =
+      `export const THEME_SHADE_SCRIPT = \`(function(){try{var s=JSON.parse(localStorage.getItem("wolfstar-settings")||"null");if(s&&s.colorMode==="dark"&&s.darkShade==="dark"){document.documentElement.setAttribute("data-shade","dark");}}catch(e){}})();\`;`;
+  }
+  const result = await nuxtProject.run({ rule: noUnsafeUseHeadScript, files });
   expect(result.diagnostics).toEqual([]);
 });
