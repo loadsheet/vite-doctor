@@ -1,9 +1,5 @@
 import { relative, resolve } from "pathe";
-import type {
-  ComponentUsageEdge,
-  ComponentUsageGraph,
-  RuleContext,
-} from "../../../../core/index.js";
+import type { ComponentUsageGraph, RuleContext } from "../../../../core/index.js";
 import { pascalCase } from "../../../../core/internal/component-facts.js";
 import { pageNeverRendersOnServer } from "../../../../core/internal/route-rules.js";
 import { nuxtAppSources } from "./file-classification.js";
@@ -26,9 +22,8 @@ export function componentMounts(ctx: RuleContext, graph: ComponentUsageGraph) {
 
 class ComponentMounts {
   private incoming = new Map<string, Mount[]>();
-  private inferred = new Map<ComponentUsageEdge, string>();
   private entries = new Set<string>();
-  private globalTargets = new Set<string>();
+  private unknownNamedTargets = new Set<string>();
   private unknownDynamicMount = false;
 
   constructor(
@@ -37,19 +32,14 @@ class ComponentMounts {
   ) {
     const sources = [...nuxtAppSources(ctx)].sort((a, b) => b.root.length - a.root.length);
     const candidates = new Map<string, string[]>();
-    const owners = new Map<string, string>();
+    const appFiles = new Set<string>();
     for (const file of graph.components.keys()) {
       const owner = sources.find(({ root }) => file.startsWith(`${root}/`));
       if (!owner || !file.startsWith(`${owner.srcDir}/`)) continue;
-      owners.set(file, owner.root);
+      appFiles.add(file);
       const path = relative(owner.srcDir, file);
       if (/^(?:pages\/|layouts\/|(?:app|error)\.vue$)/.test(path)) this.entries.add(file);
       if (!path.startsWith("components/")) continue;
-      if (
-        /\.global\.(?:(?:client|server)\.)?vue$/.test(path) ||
-        path.startsWith("components/global/")
-      )
-        this.globalTargets.add(file);
       const parts = path.slice("components/".length).split("/");
       const name = parts.pop()!.replace(/(?:\.(?:global|client|server))*\.vue$/, "");
       if (name !== "index") parts.push(name);
@@ -58,10 +48,9 @@ class ComponentMounts {
         const prefix = pascalCase(part);
         if (tag.startsWith(prefix)) continue;
         tag = prefix + tag;
-        const key = `${owner.root}:${tag}`;
-        const files = candidates.get(key) ?? [];
+        const files = candidates.get(tag) ?? [];
         files.push(file);
-        candidates.set(key, files);
+        candidates.set(tag, files);
       }
     }
     const manifest = ctx.project.nuxt?.manifest;
@@ -71,8 +60,11 @@ class ComponentMounts {
       ...(manifest?.pages?.map((page) => page.file) ?? []),
     ])
       if (file) this.entries.add(resolve(ctx.project.root, file));
-    for (const { file, global } of ctx.project.nuxt?.components.values() ?? [])
-      if (global) this.globalTargets.add(resolve(ctx.project.root, file));
+    for (const { name, file } of ctx.project.nuxt?.manifest?.resolvedComponents ?? []) {
+      const path = resolve(ctx.project.root, file);
+      const files = candidates.get(name) ?? [];
+      if (!files.includes(path)) candidates.set(name, [...files, path]);
+    }
 
     const add = (target: string, from: string, clientOnly: boolean) => {
       const incoming = this.incoming.get(target) ?? [];
@@ -80,8 +72,11 @@ class ComponentMounts {
       this.incoming.set(target, incoming);
     };
     for (const node of graph.components.values()) {
-      const owner = owners.get(node.file);
-      if (owner && node.hasUnresolvedDynamicRender) this.unknownDynamicMount = true;
+      const inApp = appFiles.has(node.file);
+      if (inApp && node.hasUnresolvedDynamicRender) this.unknownDynamicMount = true;
+      if (inApp)
+        for (const name of node.unresolvedDynamicNames ?? [])
+          for (const file of candidates.get(name) ?? []) this.unknownNamedTargets.add(file);
       for (const edge of node.dynamicRenders ?? [])
         add(edge.target, node.file, edge.clientOnlySlot === true || edge.nuxtMode === "client");
       for (const edge of node.renders) {
@@ -90,17 +85,16 @@ class ComponentMounts {
           add(edge.target, node.file, clientOnly);
           continue;
         }
-        if (!edge.unresolvedNuxtName || !owner) continue;
-        const files = candidates.get(`${owner}:${edge.unresolvedNuxtName}`) ?? [];
-        if (files.length === 1) this.inferred.set(edge, files[0]!);
+        if (!edge.unresolvedNuxtName || !inApp) continue;
+        const files = candidates.get(edge.unresolvedNuxtName) ?? [];
         for (const file of files)
-          add(file, node.file, files.length === 1 && (clientOnly || /\.client\.vue$/.test(file)));
+          add(file, node.file, files.length === 1 && (clientOnly || file.endsWith(".client.vue")));
       }
     }
   }
 
-  target(edge: ComponentUsageEdge) {
-    return edge.target ?? this.inferred.get(edge);
+  hasUnknownMount(file: string) {
+    return this.unknownDynamicMount || this.unknownNamedTargets.has(file);
   }
 
   usage(file: string, start: number) {
@@ -117,7 +111,7 @@ class ComponentMounts {
       !incoming?.length ||
       node?.hasUntrackedImporter ||
       this.entries.has(file) ||
-      (this.unknownDynamicMount && this.globalTargets.has(file)) ||
+      this.hasUnknownMount(file) ||
       visiting.has(file)
     )
       return false;

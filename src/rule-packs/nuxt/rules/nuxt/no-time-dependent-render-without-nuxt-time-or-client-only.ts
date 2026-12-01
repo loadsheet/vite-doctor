@@ -1,17 +1,14 @@
 import { resolve } from "pathe";
-import type { RuleContext, TemplateElementNode } from "../../../../core/index.js";
-import { parseScript } from "../../../../core/internal/script.js";
+import type {
+  ComponentUsageFact,
+  RuleContext,
+  TemplateElementNode,
+} from "../../../../core/index.js";
+import { pascalCase, tagCandidates } from "../../../../core/internal/component-facts.js";
 import { TemplateNodeType, walkTemplate } from "../../../../core/rule-authoring.js";
 import { componentMounts } from "./component-mounts.js";
 import { initiallyInactiveTemplateBranches } from "./execution-evidence.js";
 import { nuxtAppSources } from "./file-classification.js";
-import {
-  exportedConfigObject,
-  objectExpression,
-  propertyValue,
-  topLevelBindings,
-  unwrap,
-} from "./nuxt-config-ast.js";
 import {
   AnyNode,
   createRule,
@@ -90,69 +87,55 @@ function rendersOnlyAsIsland(ctx: RuleContext, mounts: ReturnType<typeof compone
   const file = ctx.file.path;
   if (!file.endsWith(".server.vue")) return false;
   const target = mounts.graph.components.get(file);
-  if (!target || target.hasUntrackedImporter) return false;
-  const nuxt = ctx.project.nuxt;
-  const islandsEnabled = nuxt?.manifest?.componentIslands ?? hasComponentIslandsConfig(ctx);
-  if (!islandsEnabled) return false;
-  const global = [...(nuxt?.components.values() ?? [])].some(
-    (entry) => entry.global && resolve(ctx.project.root, entry.file) === file,
+  if (!target || target.hasUntrackedImporter || mounts.hasUnknownMount(file)) return false;
+  const manifest = ctx.project.nuxt?.manifest;
+  if (!manifest?.componentIslands || !manifest.resolvedComponents) return false;
+  const names = new Set(
+    manifest.resolvedComponents
+      .filter((entry) => resolve(ctx.project.root, entry.file) === file)
+      .map((entry) => pascalCase(entry.name)),
   );
+  if (!names.size) return false;
   let registered = false;
   for (const component of mounts.graph.components.values()) {
-    if (global && component.hasUnresolvedDynamicRender) return false;
     for (const edge of component.dynamicRenders ?? []) {
       if (edge.target !== file) continue;
       if (edge.nuxtMode !== "server") return false;
       registered = true;
     }
     for (const edge of component.renders) {
-      if (mounts.target(edge) !== file) continue;
-      if (edge.resolvedBy === "import" || (edge.resolvedBy && edge.nuxtMode !== "server"))
-        return false;
+      if (edge.unresolvedNuxtName && names.has(edge.unresolvedNuxtName)) return false;
+      if (edge.target !== file) continue;
+      if (edge.resolvedBy !== "nuxt-components" || edge.nuxtMode !== "server") return false;
       registered = true;
     }
   }
   return registered;
 }
 
-function hasComponentIslandsConfig(ctx: RuleContext) {
-  const app = nuxtAppSources(ctx)
-    .filter(
-      ({ root, srcDir }) =>
-        ctx.file.path.startsWith(`${root}/`) && ctx.file.path.startsWith(`${srcDir}/`),
-    )
-    .sort((a, b) => b.root.length - a.root.length)[0];
-  if (!app) return false;
-  const cacheKey = `nuxt:component-islands:${app.root}`;
-  const cached = ctx.cache.get<boolean>(cacheKey);
-  if (cached !== undefined) return cached;
-  const enabled = [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].some((extension) => {
-    const path = resolve(app.root, `nuxt.config${extension}`);
-    const text = ctx.fs.readText(path);
-    if (!text?.includes("componentIslands")) return false;
-    const program = parseScript(path, text);
-    if (!program) return false;
-    const bindings = topLevelBindings(program);
-    const config = exportedConfigObject(program, bindings);
-    if (["$production", "$development", "$test", "$env"].some((key) => propertyValue(config, key)))
-      return false;
-    const experimental = objectExpression(propertyValue(config, "experimental"), bindings);
-    const islands = unwrap(propertyValue(experimental, "componentIslands"));
-    return (
-      islands?.type === "ObjectExpression" ||
-      (islands?.type === "Literal" && (islands.value === true || islands.value === "auto"))
-    );
-  });
-  ctx.cache.set(cacheKey, enabled);
-  return enabled;
+function mayOverridePortal(usage: ComponentUsageFact) {
+  return (
+    usage.spreads.length > 0 ||
+    usage.bindings.some(({ name }) => name === "portal") ||
+    usage.attributes.some(({ name }) => name === "portal")
+  );
 }
+
+const UI_COMPONENT =
+  /(?:^|\/)@nuxt\/ui\/(?:dist\/|src\/)?runtime\/components\/(App|Theme|Slideover)\.vue$/;
 
 function portaledSlots(ctx: RuleContext, mounts: ReturnType<typeof componentMounts> | undefined) {
   const slots = new Set<TemplateElementNode>();
   const root = ctx.file.templateAst;
-  if (!root || !mounts || !/\b(?:USlideover|u-slideover)\b/.test(ctx.file.text)) return slots;
-  const ui = ctx.project.nuxt?.modules?.find(({ name }) => name === "@nuxt/ui");
-  if (!ui?.version?.startsWith("4.")) return slots;
+  const nuxt = ctx.project.nuxt;
+  const registrations = nuxt?.manifest?.resolvedComponents;
+  const ui = nuxt?.modules?.find(({ name }) => name === "@nuxt/ui");
+  if (!root || !mounts || !registrations || !ui?.version?.startsWith("4.")) return slots;
+  const registeredKind = (name: string) => {
+    const matches = registrations.filter((entry) => pascalCase(entry.name) === name);
+    if (matches.length !== 1) return;
+    return matches[0]!.file.match(UI_COMPONENT)?.[1];
+  };
   for (const { root, srcDir } of nuxtAppSources(ctx)) {
     for (const directory of new Set([root, srcDir])) {
       if (
@@ -160,34 +143,51 @@ function portaledSlots(ctx: RuleContext, mounts: ReturnType<typeof componentMoun
           .readDir(directory)
           ?.some(
             ({ name }) =>
-              /^app\.config\./.test(name) &&
+              name.startsWith("app.config.") &&
               /\b(?:slideover|portal)\b/.test(ctx.fs.readText(`${directory}/${name}`) ?? ""),
           )
       )
         return slots;
     }
   }
-  for (const node of mounts.graph.components.values()) {
+  for (const component of mounts.graph.components.values()) {
     if (
-      node.renders.some(
-        ({ unresolvedNuxtName, usage }) =>
+      component.renders.some(({ unresolvedNuxtName, usage }) => {
+        const tags = tagCandidates(usage.tag);
+        const binding = component.facts.imports.find(({ local }) => tags.includes(local));
+        const name = binding?.source === "#components" ? binding.imported : pascalCase(usage.tag);
+        const kind =
+          binding && binding.source !== "#components"
+            ? binding.source.match(UI_COMPONENT)?.[1]
+            : registeredKind(name.replace(/^Lazy(?=[A-Z])/, ""));
+        return (
+          kind === "Theme" ||
           unresolvedNuxtName === "UTheme" ||
-          (unresolvedNuxtName === "UApp" &&
-            (usage.spreads.length ||
-              usage.bindings.some(({ name }) => name === "portal") ||
-              usage.attributes.some(({ name }) => name === "portal"))),
-      )
+          ((kind === "App" || unresolvedNuxtName === "UApp") && mayOverridePortal(usage))
+        );
+      })
     )
       return slots;
   }
+  const component = mounts.graph.components.get(ctx.file.path);
+  if (!component) return slots;
   walkTemplate(root, (node) => {
     if (node.type !== TemplateNodeType.ELEMENT) return;
     const edge = mounts.usage(ctx.file.path, node.loc.start.offset);
-    if (edge?.unresolvedNuxtName !== "USlideover" || mounts.target(edge)) return;
+    if (!edge || mayOverridePortal(edge.usage)) return;
+    const tags = tagCandidates(node.tag);
+    const binding = component.facts.imports.find(({ local }) => tags.includes(local));
     if (
-      edge.usage.spreads.length ||
-      edge.usage.bindings.some(({ name }) => name === "portal") ||
-      edge.usage.attributes.some(({ name }) => name === "portal")
+      (binding && binding.source !== "#components") ||
+      tags.some((tag) => edge.usage.scope.includes(tag)) ||
+      (!binding && tags.some((tag) => component.facts.localComponents?.includes(tag))) ||
+      (!binding &&
+        nuxt?.componentTransformExclude?.some((pattern) => {
+          pattern.lastIndex = 0;
+          return pattern.test(ctx.file.path);
+        })) ||
+      registeredKind((binding?.imported ?? pascalCase(node.tag)).replace(/^Lazy(?=[A-Z])/, "")) !==
+        "Slideover"
     )
       return;
     // Reka's portal mounts its content after hydration when Nuxt UI's portal is enabled.

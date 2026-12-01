@@ -20,8 +20,9 @@ export const preferExplicitUseStateKeyInExportedComposables = createRule({
     return {
       CallExpression(node: AnyNode) {
         if (!ctx.helpers.isCall(node, "useState")) return;
-        if (typeof node.arguments?.[0]?.value === "string") return;
-        if ((constantKeys ??= constantStringKeys(ctx)).has(node.arguments?.[0]?.start)) return;
+        const [first, second] = node.arguments ?? [];
+        if (first && hasExplicitKey(first, second)) return;
+        if ((constantKeys ??= stringKeys(ctx)).has(first?.start)) return;
         if (!isInsideExportedFunction(ctx.file.text, node.start)) return;
         report(
           ctx,
@@ -37,7 +38,19 @@ export const preferExplicitUseStateKeyInExportedComposables = createRule({
   },
 });
 
-function constantStringKeys(ctx: RuleContext): Set<number> {
+// Nuxt's useState() takes a string first argument as its key, so a key followed by an
+// initializer is explicit even when its value is only known at runtime.
+function hasExplicitKey(first: AnyNode, second: AnyNode): boolean {
+  if (first.type === "SpreadElement") return false;
+  const value = unwrap(first);
+  if (value.type === "ArrowFunctionExpression" || value.type === "FunctionExpression") return false;
+  if (value.type === "TemplateLiteral") return true;
+  if (value.type === "Literal") return typeof value.value === "string";
+  return Boolean(second) && second.type !== "SpreadElement";
+}
+
+/** Start offsets of call arguments that are proven strings: constants or template strings. */
+function stringKeys(ctx: RuleContext): Set<number> {
   const result = new Set<number>();
   const scope = fileTextScope(ctx);
   if (!scope) return result;
@@ -105,9 +118,26 @@ function constantStringKeys(ctx: RuleContext): Set<number> {
         }
       }
     };
+    const isString = (node: AnyNode, seen = new Set<unknown>()): boolean => {
+      if (!node) return false;
+      const expression = unwrap(node);
+      if (expression.type === "TemplateLiteral") return true;
+      if (resolve(expression) !== undefined) return true;
+      if (expression.type !== "Identifier") return false;
+      const variable = references.get(expression)?.resolved;
+      if (!variable || seen.has(variable)) return false;
+      const definition = variable.defs[0];
+      return (
+        variable.defs.length === 1 &&
+        definition.type === "Variable" &&
+        definition.parent.kind === "const" &&
+        definition.node.id.type === "Identifier" &&
+        isString(definition.node.init, new Set([...seen, variable]))
+      );
+    };
     const visit = (node: AnyNode) => {
       if (!node?.type) return;
-      if (node.type === "CallExpression" && resolve(node.arguments[0]) !== undefined)
+      if (node.type === "CallExpression" && isString(node.arguments[0]))
         result.add(node.arguments[0].range[0]);
       for (const key of visitorKeys[node.type] ?? []) {
         const child = node[key];

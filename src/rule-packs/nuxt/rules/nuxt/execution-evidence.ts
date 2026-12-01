@@ -117,7 +117,8 @@ export function isLikelyRenderedTimeExpression(
       : text.slice(0, start) +
         templateBlock.content.replace(TEMPLATE_EVENT_RE_G, (event) => " ".repeat(event.length)) +
         text.slice(start + templateBlock.content.length);
-  if (ctx.helpers.isClientOnlyExecutionContext(node, executionSource)) return false;
+  if (ctx.helpers.isClientOnlyExecutionContext(node, executionSource, ctx.project.nuxt))
+    return false;
   const source = sourceForNode(node, text);
   if (!source) return false;
   const template = getServerRenderedTemplateSource(ctx, inactive);
@@ -236,7 +237,7 @@ function renderedSetupWrite(
           ))
       )
         return;
-      if (ctx.helpers.isClientOnlyExecutionContext(call, ctx.file.text)) return;
+      if (ctx.helpers.isClientOnlyExecutionContext(call, ctx.file.text, ctx.project.nuxt)) return;
       if (isInactivePath(call, containingFunction(call, parents), parents)) return;
       const caller = containingFunction(call, parents);
       if (caller) {
@@ -294,7 +295,7 @@ function functionFlowsToTemplate(
       !owner &&
       (callbackCall.callee.type === "MemberExpression" ||
         resolveLocalValue(callbackCall.callee, parents) === fn) &&
-      !ctx.helpers.isClientOnlyExecutionContext(callbackCall, ctx.file.text) &&
+      !ctx.helpers.isClientOnlyExecutionContext(callbackCall, ctx.file.text, ctx.project.nuxt) &&
       renderedReferences.some((reference) => {
         return (
           variable &&
@@ -2541,11 +2542,7 @@ function computeExecutionEvidence(
 ): NuxtExecutionEvidence {
   if (
     isClientOnlyPath(ctx.file.relativePath) ||
-    ctx.helpers.isClientOnlyExecutionContext(
-      node,
-      ctx.file.text,
-      watcherExecution && ((callback) => watcherExecution(callback) === true),
-    )
+    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt)
   )
     return "client-only";
   if (ctx.helpers.isNuxtServerFile(ctx.file.relativePath)) return "server-only";
@@ -2723,13 +2720,27 @@ function initialTemplateValues(ctx: RuleContext) {
   const templateAst = ctx.file.templateAst;
   if (!block || !templateAst) return values;
   let template = block.content;
-  walkTemplate(templateAst, (node) => {
-    if (node.type !== TemplateNodeType.COMMENT && node.type !== TemplateNodeType.TEXT) return;
+  walkTemplate(templateAst, (node, parent) => {
+    if (
+      node.type !== TemplateNodeType.COMMENT &&
+      node.type !== TemplateNodeType.TEXT &&
+      !(
+        node.type === TemplateNodeType.DIRECTIVE &&
+        node.name === "on" &&
+        parent?.type === TemplateNodeType.ELEMENT &&
+        parent.tagType === 0 &&
+        !parent.props.some((prop) =>
+          prop.type === TemplateNodeType.ATTRIBUTE
+            ? prop.name === "is"
+            : prop.name === "bind" && (!prop.arg?.isStatic || prop.arg.content === "is"),
+        )
+      )
+    )
+      return;
     const start = node.loc.start.offset - block.loc.start.offset;
     const end = node.loc.end.offset - block.loc.start.offset;
     template = template.slice(0, start) + " ".repeat(end - start) + template.slice(end);
   });
-  template = template.replace(TEMPLATE_EVENT_RE_G, "");
   const deferred = new Map<AnyNode, boolean>();
   const onMountedArg = (node: AnyNode, parent: AnyNode) =>
     parent?.type === "CallExpression" &&
@@ -2780,6 +2791,14 @@ function initialTemplateValues(ctx: RuleContext) {
     return clientOnly;
   };
 
+  const outerExpression = (node: AnyNode) => {
+    for (let parent = parents.get(node); parent?.expression === node; parent = parents.get(node)) {
+      if (unwrapExpression(parent) === parent) break;
+      node = parent;
+    }
+    return node;
+  };
+
   const stableRef = (binding: AnyNode, value: InitialValue) =>
     identifiers.every((ref) => {
       if (!referencesBinding(ref, binding)) return true;
@@ -2792,7 +2811,8 @@ function initialTemplateValues(ctx: RuleContext) {
         access.property?.name !== "value"
       )
         return false;
-      const use = parents.get(access);
+      const expression = outerExpression(access);
+      const use = parents.get(expression);
       if (
         [
           "UpdateExpression",
@@ -2802,7 +2822,7 @@ function initialTemplateValues(ctx: RuleContext) {
           "ForOfStatement",
           "ForInStatement",
         ].includes(use?.type) ||
-        (use?.type === "AssignmentExpression" && use.left === access) ||
+        (use?.type === "AssignmentExpression" && use.left === expression) ||
         (use?.type === "UnaryExpression" && use.operator === "delete") ||
         (use?.type === "Property" && parents.get(use)?.type === "ObjectPattern")
       )
@@ -2810,12 +2830,12 @@ function initialTemplateValues(ctx: RuleContext) {
       if (value !== "empty-array") return true;
       if (
         use?.type !== "MemberExpression" ||
-        use.object !== access ||
+        use.object !== expression ||
         use.computed ||
         use.property?.name !== "length"
       )
         return false;
-      const lengthUse = parents.get(use);
+      const lengthUse = parents.get(outerExpression(use));
       return (
         ![
           "AssignmentExpression",

@@ -283,6 +283,7 @@ export interface NuxtProjectInfo {
   appDir: string;
   appRoots: string[];
   autoImportEnabled: boolean;
+  autoImportHasResolver?: boolean;
   autoImportsAuthoritative: boolean;
   autoImports: Map<string, AutoImportEntry>;
   /** All resolved auto-import entries, including names shadowed in the lookup map. */
@@ -512,6 +513,7 @@ export interface NuxtDoctorManifest {
   appDir: string;
   buildDir: string;
   autoImportEnabled?: boolean;
+  autoImportHasResolver?: boolean;
   autoImportTransform?: {
     include: Array<{ source: string; flags: string }>;
     exclude: Array<{ source: string; flags: string }>;
@@ -1116,6 +1118,7 @@ export interface ComponentNode {
   >;
   /** A dynamic component outside a recognized client-only default slot may render other SFCs. */
   hasUnresolvedDynamicRender?: true;
+  unresolvedDynamicNames?: string[];
   /** An import can render this SFC outside the tracked static and dynamic usages. */
   hasUntrackedImporter?: true;
   /**
@@ -1300,11 +1303,7 @@ export interface RuleFileSystem {
 export interface DoctorHelpers {
   rangeFromOffsets(file: string, source: string, start: number, end?: number): SourceRange;
   isInSetupLikeContext(node: unknown): boolean;
-  isClientOnlyExecutionContext(
-    node: unknown,
-    source: string,
-    runsImmediately?: (callback: unknown) => boolean,
-  ): boolean;
+  isClientOnlyExecutionContext(node: unknown, source: string, nuxt?: NuxtProjectInfo): boolean;
   isTypeOnlyContext(node: unknown): boolean;
   /**
    * Whether the identifier names a binding declared in an enclosing scope (parameter, variable,
