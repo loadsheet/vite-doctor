@@ -1359,6 +1359,11 @@ const nuxtI18nActivationCases: Array<Record<string, string>> = [
       "export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'], i18n: false })",
   },
   {
+    "layers/a/nuxt.config.ts": "export default defineNuxtConfig({ i18n: false })",
+    "layers/z/nuxt.config.ts":
+      "export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'], i18n: { locales: ['en', 'fr'] } })",
+  },
+  {
     "nuxt.config.ts": "export default defineNuxtConfig({ extends: [['./shared', {}]] })",
     "shared/nuxt.config.ts": importedI18nConfig,
   },
@@ -1425,6 +1430,11 @@ const nuxtI18nInactiveCases: Array<Record<string, string>> = [
   {
     "layers/first/nuxt.config.ts": importedI18nConfig.replace("modules:", "i18n: {}, modules:"),
     "layers/second/nuxt.config.ts": "export default defineNuxtConfig({ i18n: false })",
+  },
+  {
+    "nuxt.config.ts":
+      "export default defineNuxtConfig({ extends: [['./shared', { overrides: { i18n: false } }]] })",
+    "shared/nuxt.config.ts": importedI18nConfig,
   },
   { "layers/.draft/nuxt.config.ts": importedI18nConfig },
   {

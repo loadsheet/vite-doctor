@@ -94,12 +94,14 @@ export function hasNuxtI18nModule(fs: RuleFileSystem, root: string): boolean {
     root,
     ...autoRegisteredNuxtLayers(root, fs)
       .filter((layer) => !layer.startsWith("."))
+      .sort((left, right) => `${right}/`.localeCompare(`${left}/`))
       .map((layer) => resolve(root, "layers", layer)),
   ];
   const seen = new Set<string>();
   let registered = false;
   let rootEnabled: boolean | undefined;
-  let layersAllowActivation = true;
+  const layerSettings: boolean[] = [];
+  let hasExplicitLayers = false;
   for (const dir of pending) {
     if (seen.has(dir)) continue;
     seen.add(dir);
@@ -109,12 +111,13 @@ export function hasNuxtI18nModule(fs: RuleFileSystem, root: string): boolean {
     if (Object.hasOwn(config, "i18n") && config.i18n !== null) {
       const enabled = isRecord(config.i18n) || config.i18n === true;
       if (dir === root) rootEnabled = enabled;
-      else layersAllowActivation &&= enabled;
+      else layerSettings.push(enabled);
     }
     const modules = config.modules;
     registered ||=
       Array.isArray(modules) && modules.some((entry) => entryHead(entry) === NUXT_I18N_MODULE);
     if (!Object.hasOwn(config, "extends")) continue;
+    hasExplicitLayers = true;
     for (const entry of Array.isArray(config.extends) ? config.extends : [config.extends]) {
       const layer = entryHead(entry);
       if (
@@ -126,6 +129,9 @@ export function hasNuxtI18nModule(fs: RuleFileSystem, root: string): boolean {
       pending.push(resolve(dir, layer));
     }
   }
+  const layersAllowActivation = hasExplicitLayers
+    ? layerSettings.every((enabled) => enabled)
+    : (layerSettings[0] ?? true);
   return registered && (rootEnabled ?? layersAllowActivation);
 }
 
@@ -267,6 +273,22 @@ function isStaticNuxtActivationConfig(config: AnyNode): boolean {
   return config.properties.every((property: AnyNode) => {
     const key = configPropertyKey(property);
     if (key === null) return false;
+    if (key === "extends") {
+      const value = unwrapExpression(property.value);
+      if (value?.type !== "ArrayExpression") return true;
+      return value.elements.every((element: AnyNode) => {
+        const entry = unwrapExpression(element);
+        if (entry?.type !== "ArrayExpression" || entry.elements.length < 2) return true;
+        const options = unwrapExpression(entry.elements[1]);
+        return (
+          options?.type === "ObjectExpression" &&
+          options.properties.every((option: AnyNode) => {
+            const optionKey = configPropertyKey(option);
+            return optionKey !== null && optionKey !== "overrides";
+          })
+        );
+      });
+    }
     if (!key.startsWith("$")) return true;
     const value = unwrapExpression(property.value);
     if (value?.type !== "ObjectExpression") return false;
