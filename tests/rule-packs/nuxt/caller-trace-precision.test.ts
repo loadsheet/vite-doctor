@@ -949,6 +949,19 @@ test.each([
   ["if (import.meta.server) {} else await app.callHook('app:mounted')", false],
   ["await app.callHook('page:finish')", false],
   ["const event = 'page:finish'; await app.callHook(event)", false],
+  [
+    "app.hooks.deprecateHook('app:mounted', 'page:finish'); await app.callHook('page:finish')",
+    true,
+  ],
+  ["app.hooks.deprecateHook('app:mounted', 'app:created')", true],
+  [
+    "if (import.meta.client) app.hooks.deprecateHook('app:mounted', 'page:finish'); await app.callHook('page:finish')",
+    false,
+  ],
+  [
+    "const other = createHooks(); other.deprecateHook('app:mounted', 'page:finish'); await app.callHook('page:finish')",
+    false,
+  ],
 ])("classifies explicit hook dispatch: %s", async (dispatch, reports) => {
   expect(
     await codes(
@@ -989,6 +1002,21 @@ test("dispatch evidence also applies to object-form hook registrations", async (
       fromPlugin(`export default defineNuxtPlugin({
         hooks: { 'app:mounted': read },
         setup(app) { return app.hooks.callHookParallel('app:mounted') },
+      })`),
+    ),
+  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+});
+
+test("bulk hook remapping makes an object-form registration potentially SSR-reachable", async () => {
+  expect(
+    await codes(
+      fromPlugin(`export default defineNuxtPlugin({
+        hooks: { 'app:mounted': read },
+        async setup(app) {
+          const { hooks } = app
+          hooks.deprecateHooks({ 'app:mounted': 'page:finish' })
+          await app.callHook('page:finish')
+        }
       })`),
     ),
   ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);

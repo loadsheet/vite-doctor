@@ -457,7 +457,7 @@ function isNuxtClientHookCallback(value: unknown, call: any, nuxt?: NuxtProjectI
   )
     return false;
   return (
-    isNuxtAppValue(member.object, nuxt, 0, true) && !mayDispatchHookOnServer(call, hook.value, nuxt)
+    isNuxtAppValue(member.object, nuxt, 0, true) && !mayRunHookOnServer(call, hook.value, nuxt)
   );
 }
 
@@ -471,9 +471,16 @@ const hookDispatchCache = new WeakMap<
   Map<NuxtProjectInfo | undefined, HookDispatchEvidence>
 >();
 const hookDispatchMethods = new Set(["callHook", "callHookWith", "callHookParallel"]);
-const hookMembers = new Set(["hooks", "hook", "hookOnce", ...hookDispatchMethods]);
+const hookRemapMethods = new Set(["deprecateHook", "deprecateHooks"]);
+const hookMembers = new Set([
+  "hooks",
+  "hook",
+  "hookOnce",
+  ...hookDispatchMethods,
+  ...hookRemapMethods,
+]);
 
-function mayDispatchHookOnServer(call: any, event: string, nuxt?: NuxtProjectInfo): boolean {
+function mayRunHookOnServer(call: any, event: string, nuxt?: NuxtProjectInfo): boolean {
   const program = (getDoctorParents(call) as any[]).find((parent) => parent.type === "Program");
   if (!program) return true;
   let byProject = hookDispatchCache.get(program);
@@ -524,8 +531,10 @@ function collectHookDispatchEvidence(program: any, nuxt?: NuxtProjectInfo): Hook
     let event: string | undefined;
     if (node.type === "MemberExpression" && isReceiver(node.object)) {
       const name = hookMemberName(node);
-      if (name === undefined || hookDispatchMethods.has(name)) {
-        event = name === undefined ? undefined : dispatchedHookName(node, name);
+      if (name === undefined || hookRemapMethods.has(name)) {
+        unknown = true;
+      } else if (hookDispatchMethods.has(name)) {
+        event = dispatchedHookName(node, name);
         unknown = event === undefined;
       }
     }
@@ -758,7 +767,7 @@ function isNuxtClientHookProperty(functionNode: unknown, nuxt?: NuxtProjectInfo)
     isNuxtAppCall(call, "defineNuxtPlugin", nuxt) &&
     call.arguments?.[0] === options &&
     CLIENT_HOOK.test(event) &&
-    !mayDispatchHookOnServer(call, event, nuxt)
+    !mayRunHookOnServer(call, event, nuxt)
   );
 }
 
