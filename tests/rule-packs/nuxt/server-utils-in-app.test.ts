@@ -150,6 +150,29 @@ import type { Shared } from '../server/index'`,
   expect(diagnostics).toEqual([{ code: "NUXT0076", file: "app/types.ts", line: 2 }]);
 });
 
+test("prefers explicit exports over same-named star exports", async () => {
+  const diagnostics = await run({
+    "shared/contracts.ts": `
+      export interface Router { port: number }
+      export interface Merged { fallback: boolean }
+    `,
+    "server/index.ts": `
+      export * from '../shared/contracts'
+      export const Router = { id: 1 }
+      export const Merged = { id: 1 }
+      export interface Merged { port: number }
+    `,
+    "server/barrel.ts": "export * from './index'",
+    "app/types.ts": `import type { Router } from '../server/index'
+import type { Router as ThroughStar } from '../server/barrel'
+import type { Merged } from '../server/index'
+export type Direct = typeof Router
+export type Indirect = typeof ThroughStar
+export type Portable = Merged`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0076", file: "app/types.ts", line: 3 }]);
+});
+
 test("resolves JavaScript specifiers to TypeScript sources for server types", async () => {
   const diagnostics = await run({
     "server/router.ts": "const router = { id: 1 }; export type Router = typeof router",

@@ -142,6 +142,7 @@ function moduleExportOrigin(
   server: boolean,
 ): Origin | undefined {
   const reExports: string[] = [];
+  let hasExplicitExport = false;
   for (const statement of module.body) {
     if (statement.type === "ExportAllDeclaration") {
       if (!statement.exported) reExports.push(statement.source.value);
@@ -158,12 +159,12 @@ function moduleExportOrigin(
       return server ? declarationOrigin(lookup, module, declaration) : "other";
     }
     if (statement.type !== "ExportNamedDeclaration") continue;
-    if (
-      statement.declaration &&
-      matchesNamespace(statement.declaration, namespace) &&
-      declaredNames(statement.declaration).includes(name)
-    )
-      return server ? declarationOrigin(lookup, module, statement.declaration) : "other";
+    const declaration = statement.declaration;
+    if (declaration && declaredNames(declaration).includes(name)) {
+      hasExplicitExport = true;
+      if (matchesNamespace(declaration, namespace))
+        return server ? declarationOrigin(lookup, module, declaration) : "other";
+    }
     for (const specifier of statement.specifiers ?? []) {
       if (nameOf(specifier.exported) !== name) continue;
       const local = nameOf(specifier.local);
@@ -172,7 +173,7 @@ function moduleExportOrigin(
       return target ? exportOrigin(lookup, target, local, namespace) : "other";
     }
   }
-  if (name === "default") return;
+  if (hasExplicitExport || name === "default") return;
   for (const source of reExports) {
     const target = resolveFrom(lookup, module.file, source);
     if (!target) continue;
