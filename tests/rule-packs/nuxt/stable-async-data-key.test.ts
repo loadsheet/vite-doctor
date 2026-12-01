@@ -81,6 +81,8 @@ test.each([
   "useFetch('/api/user', { key: String(/* Date.now() */ new Date(0)) })",
   "useFetch('/api/user', { key: 'date:' + `${Date.now}` })",
   "useFetch('/api/user', { key: 'search:' + String(/crypto.randomUUID()/) })",
+  "useFetch(new Request('https://example.com/api/user', { headers: { 'X-Request-Id': crypto.randomUUID() } }))",
+  "useFetch('/api/user', { key: 'search:' + encodeURIComponent('globalThis.Date.now()') })",
 ])("does not mistake explicit or unknown keys for generated keys: %s", async (body) => {
   expect(await run(`export function useUser() { ${body} }`)).toEqual([]);
 });
@@ -94,6 +96,8 @@ test.each([
   "useFetch(() => '/api/user', { ...getOptions(), key: '' })",
   "const key = ''; const options = { key }; useFetch(() => '/api/user', options)",
   "const load = () => $fetch('/api/user'); useAsyncData(load, { lazy: true })",
+  "useFetch(() => new Request('https://example.com/api/user', { headers: { 'X-Request-Id': crypto.randomUUID() } }))",
+  "const request = new Request('https://example.com/api/user', { headers: { 'X-Request-Id': crypto.randomUUID() } }); useFetch(() => { return request }, { key: '' })",
 ])("reports a proven generated key: %s", async (body) => {
   const diagnostics = await run(`export function useUser() { ${body} }`);
   expect(diagnostics.map(({ message }) => message)).toEqual([
@@ -114,6 +118,9 @@ test.each([
   "useAsyncData(() => 'search:' + encodeURIComponent(String(Date.now())), () => $fetch('/api/user'))",
   "useFetch('/api/user', { key: String(new Date()) })",
   "useFetch('/api/user', { key: crypto.randomUUID() })",
+  "useAsyncData('user:' + globalThis.Date.now(), () => $fetch('/api/user'))",
+  "useFetch('/api/user', { key: () => String(globalThis.Math.random()) })",
+  "useFetch(() => '/api/user?id=' + globalThis.crypto.randomUUID())",
 ])("reports instability in the actual key: %s", async (body) => {
   const diagnostics = await run(`export function useUser() { ${body} }`);
   expect(diagnostics.map(({ message }) => message)).toEqual([

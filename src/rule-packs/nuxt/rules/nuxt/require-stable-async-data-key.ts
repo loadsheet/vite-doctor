@@ -79,7 +79,8 @@ export const requireStableAsyncDataKey = createRule({
           const option = !second || isUndefined(options) ? undefined : fetchKeyOption(options);
           key = returnedValue(resolve(option));
           if (option === undefined || isFallback(resolve(key))) {
-            key = returnedValue(firstValue);
+            const request = returnedValue(firstValue);
+            key = isNonStringRequest(resolve(request)) ? null : request;
             generated = isFunctionNode(firstValue);
           }
         } else if (isFunctionNode(firstValue)) {
@@ -123,6 +124,15 @@ function isNonFunction(node: AnyNode): boolean {
   return ["ObjectExpression", "ArrayExpression", "Literal", "TemplateLiteral"].includes(node?.type);
 }
 
+function isNonStringRequest(node: AnyNode): boolean {
+  return (
+    node?.type === "NewExpression" ||
+    node?.type === "ObjectExpression" ||
+    node?.type === "ArrayExpression" ||
+    (node?.type === "Literal" && typeof node.value !== "string")
+  );
+}
+
 function fetchKeyOption(object: AnyNode): AnyNode {
   if (object?.type !== "ObjectExpression") return isNonFunction(object) ? undefined : null;
   for (let index = object.properties.length - 1; index >= 0; index--) {
@@ -156,9 +166,9 @@ function isUnstableKey(node: AnyNode): boolean {
   if (node.type === "CallExpression") {
     const callee = unwrapExpression(node.callee);
     if (callee?.type === "Identifier" && callee.name === "randomUUID") return true;
-    if (callee?.type === "MemberExpression" && callee.object.type === "Identifier") {
-      const member = callee.computed ? getStaticString(callee.property) : callee.property.name;
-      const object = callee.object.name;
+    if (callee?.type === "MemberExpression") {
+      const member = memberName(callee);
+      const object = builtinReceiverName(callee.object);
       if (
         (object === "Math" && member === "random") ||
         (object === "Date" && member === "now") ||
@@ -171,4 +181,18 @@ function isUnstableKey(node: AnyNode): boolean {
     const child = node[key];
     return Array.isArray(child) ? child.some(isUnstableKey) : isUnstableKey(child);
   });
+}
+
+function memberName(node: AnyNode): string | null {
+  return node.computed ? getStaticString(node.property) : node.property.name;
+}
+
+function builtinReceiverName(node: AnyNode): string | null {
+  const receiver = unwrapExpression(node);
+  if (receiver?.type === "Identifier") return receiver.name;
+  if (receiver?.type !== "MemberExpression") return null;
+  const object = unwrapExpression(receiver.object);
+  return object?.type === "Identifier" && object.name === "globalThis"
+    ? memberName(receiver)
+    : null;
 }
