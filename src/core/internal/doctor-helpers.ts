@@ -1,5 +1,6 @@
 import type { DoctorHelpers } from "../primitives.js";
 import { lineColumnAt } from "./line-index.js";
+import { vueModuleScopeForStatement } from "./sfc.js";
 import {
   findTemplateAttribute,
   findTemplateDirective,
@@ -685,8 +686,12 @@ function hasLocalBinding(node: unknown): boolean {
     (parent.parent ?? parent.__doctorParent)?.type === "ObjectPattern"
   )
     return true;
-  for (let scope = value.__doctorParent; scope; scope = scope.__doctorParent) {
-    if (scopeBindings(scope).has(value.name)) return true;
+  let child = value;
+  for (let scope = parent; scope; scope = scope.__doctorParent) {
+    const bindingScope =
+      scope.type === "Program" ? (vueModuleScopeForStatement(child) ?? scope) : scope;
+    if (scopeBindings(bindingScope).has(value.name)) return true;
+    child = scope;
   }
   return false;
 }
