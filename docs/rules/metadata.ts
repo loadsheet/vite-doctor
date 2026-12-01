@@ -3679,10 +3679,10 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/ssr/require-init-on-mounted-storage": {
     description:
-      "Finds VueUse useLocalStorage(), useSessionStorage() and browser-backed useStorage() calls in SSR Nuxt apps that read storage while the page hydrates.",
-    why: "VueUse reads browser storage synchronously when the composable runs. The server has no browser storage and renders the default value, so a stored value changes the first client render and Vue reports a hydration mismatch. Guarding the call with import.meta.client does not help, because the client branch still runs during hydration.",
+      "Finds eager browser storage reads in SSR Nuxt apps that can change the first client render.",
+    why: "The server renders the default value. When a component reads a different stored value before mount, the first client render can disagree with the server output. An import.meta.client guard still lets the client read run during hydration. Doctor reports lower confidence when it cannot trace the value to SSR output.",
     recommendedReplacement:
-      "Pass { initOnMounted: true } so VueUse reads storage after the component mounts, or use useCookie() for state the server must render. A useStorage() call that passes localStorage or sessionStorage explicitly throws on the server before initOnMounted can help, so use useLocalStorage() or useSessionStorage() with { initOnMounted: true } instead. Doctor skips .client files, calls inside onMounted(), apps with ssr: false, and refs that are only read in event handlers, watch callbacks, lifecycle hooks or unrendered computed values. With @vueuse/nuxt's ssrHandlers option, useStorage() without a storage argument uses cookies; Doctor cannot see that option, so it only reports useStorage() without a storage argument in apps without @vueuse/nuxt.",
+      "Pass { initOnMounted: true } so VueUse reads storage after the component mounts, or use useCookie() for state the server must render. Move any one-time setup read to onMounted() or a watcher that runs after storage initializes. A useStorage() call that passes localStorage or sessionStorage explicitly can throw on the server before initOnMounted can help. Use useLocalStorage() or useSessionStorage() with { initOnMounted: true } for those calls. Doctor skips known client-only render paths and returned refs whose callers only use them after mount. With @vueuse/nuxt's ssrHandlers option, useStorage() without a storage argument uses cookies. Doctor reports that call only in apps without @vueuse/nuxt.",
     examples: [
       {
         title: "Read stored preferences after mount",
@@ -3691,6 +3691,14 @@ export const ruleDocumentationMetadata = {
           "<script setup lang=\"ts\">\nconst granularity = useSessionStorage('plan-granularity', 'month')\n</script>\n\n<template>\n  <span>{{ granularity }}</span>\n</template>",
         valid:
           "<script setup lang=\"ts\">\nconst granularity = useSessionStorage('plan-granularity', 'month', { initOnMounted: true })\n</script>\n\n<template>\n  <span>{{ granularity }}</span>\n</template>",
+      },
+      {
+        title: "Keep one-time storage reads after initialization",
+        language: "vue",
+        invalid:
+          "<script setup lang=\"ts\">\nconst prefs = useLocalStorage('units', { springRate: 'nmm' })\nif (prefs.value.springRate === 'kgmm') prefs.value.springRate = 'nmm'\n</script>\n\n<template>\n  <span>{{ prefs.springRate }}</span>\n</template>",
+        valid:
+          "<script setup lang=\"ts\">\nconst prefs = useLocalStorage('units', { springRate: 'nmm' }, { initOnMounted: true })\nonMounted(() => {\n  if (prefs.value.springRate === 'kgmm') prefs.value.springRate = 'nmm'\n})\n</script>\n\n<template>\n  <span>{{ prefs.springRate }}</span>\n</template>",
       },
     ],
   },

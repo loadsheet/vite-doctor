@@ -225,7 +225,38 @@ function findSsrCaller(
     if (found) return found;
     unresolved ||= found === undefined;
   }
-  if (!owner.exports.length || !source.isModule) return unresolved ? undefined : null;
+  for (const consumer of exportedFunctionConsumers(ctx, source, owner)) {
+    const paths = owner.exportPaths?.name === consumer.name ? owner.exportPaths.paths : [[]];
+    if (consumer.reexported) {
+      const found = findSsrCaller(
+        ctx,
+        consumer.source,
+        {
+          name: `${consumer.reexported}#${consumer.name}`,
+          exports: [consumer.reexported],
+          exportPaths: { name: consumer.reexported, paths },
+        },
+        visited,
+        depth + 1,
+      );
+      if (found) return found;
+      unresolved ||= found === undefined;
+    }
+    for (const local of consumer.locals) {
+      for (const path of paths) {
+        for (const use of usesOf(trace, consumer.source, local, undefined, path)) {
+          const found = ssrCallSite(ctx, use, visited, depth);
+          if (found) return found;
+          unresolved ||= found === undefined;
+        }
+      }
+    }
+  }
+  return unresolved ? undefined : null;
+}
+
+function* exportedFunctionConsumers(ctx: RuleContext, source: Source, owner: Owner) {
+  if (!owner.exports.length || !source.isModule) return;
   const root = sourceRoot(ctx, source.file);
   const publicNames = new Map(
     owner.exports.map((name) => [name, autoImportNames(ctx, source.file, root, name)]),
@@ -241,41 +272,125 @@ function findSsrCaller(
     const caller = parsedSource(ctx, file, text);
     if (!caller) continue;
     for (const name of owner.exports) {
-      const paths = owner.exportPaths?.name === name ? owner.exportPaths.paths : [[]];
-      const reexported = reexportedName(caller.program, name, file, source.file);
-      if (reexported && caller.isModule) {
-        const found = findSsrCaller(
-          ctx,
-          caller,
-          {
-            name: `${reexported}#${name}`,
-            exports: [reexported],
-            exportPaths: { name: reexported, paths },
-          },
-          visited,
-          depth + 1,
-        );
-        if (found) return found;
-        unresolved ||= found === undefined;
-      }
+      const reexported = caller.isModule && reexportedName(caller.program, name, file, source.file);
       const locals = importedNames(caller.program, name, file, source.file);
       for (const publicName of publicNames.get(name) ?? []) {
         locals.push(...importedNames(caller.program, publicName, file, "#imports"));
         if (ctx.project.nuxt?.autoImportEnabled && !declares(caller.program, publicName))
           locals.push(publicName);
       }
-      for (const local of locals) {
-        for (const path of paths) {
-          for (const use of usesOf(trace, caller, local, undefined, path)) {
-            const found = ssrCallSite(ctx, use, visited, depth);
-            if (found) return found;
-            unresolved ||= found === undefined;
-          }
-        }
-      }
+      if (reexported || locals.length) yield { source: caller, name, reexported, locals };
     }
   }
-  return unresolved ? undefined : null;
+}
+
+export function composableCalls(ctx: RuleContext, fn: AnyNode) {
+  const owner =
+    functionOwner(fn) ??
+    (fn.__doctorParent?.type === "ExportDefaultDeclaration"
+      ? { name: "default", exports: ["default"] }
+      : null);
+  if (!owner?.exports.length || !ctx.file.scriptAst) return undefined;
+  const source: Source = {
+    file: ctx.file.path,
+    text: ctx.file.text,
+    program: ctx.file.scriptAst,
+    template: null,
+    isModule: true,
+  };
+  const trace: Trace = { ctx, seen: new Set(), hops: 0 };
+  const sites = new Map<string, Use>();
+  let partial = owner.target ? usesOf(trace, source, owner.name, owner.target).length > 0 : false;
+  for (const consumer of exportedFunctionConsumers(ctx, source, owner)) {
+    partial ||= Boolean(consumer.reexported) || consumer.source.isModule;
+    for (const local of consumer.locals) {
+      const { source: caller } = consumer;
+      const binding =
+        topLevelDeclarations(caller.program).find((node) => node?.name === local) ?? null;
+      const evidence = localEvidence(caller.program);
+      walk(caller.program, (node) => {
+        if (
+          node.type !== "Identifier" ||
+          node.name !== local ||
+          node === binding ||
+          !isReference(node)
+        )
+          return;
+        if ((evidence.binding(node)?.node ?? null) !== binding) return;
+        const parent = node.__doctorParent;
+        if (caller.isModule || parent?.type !== "CallExpression" || parent.callee !== node) {
+          partial = true;
+          return;
+        }
+        sites.set(`${caller.file}:${parent.start}`, {
+          source: caller,
+          node: parent,
+          callee: local,
+        });
+      });
+    }
+  }
+  return { sites: [...sites.values()], partial };
+}
+
+export function componentOnlyRendersOnClient(
+  ctx: RuleContext,
+  file: string,
+  clientOnlyPage: (file: string, program: AnyNode) => boolean,
+): boolean {
+  const seen = new Set<string>();
+  function visit(component: Source, depth: number): boolean {
+    if (isClientOnlyPath(component.file) || clientOnlyPage(component.file, component.program))
+      return true;
+    if (
+      depth > MAX_DEPTH ||
+      seen.has(component.file) ||
+      !nuxtComponentNames(ctx, component.file).size
+    )
+      return false;
+    seen.add(component.file);
+    try {
+      let found = false;
+      for (const consumer of componentConsumers(ctx, component)) {
+        if (!consumer.template) continue;
+        let serverUse = false;
+        walkTemplate(consumer.template.children, false, (node, skipped) => {
+          if (node.type !== TemplateNodeType.ELEMENT) return;
+          if (
+            node.tag === "component" &&
+            node.props.some(
+              (prop) =>
+                prop.type === TemplateNodeType.DIRECTIVE &&
+                prop.name === "bind" &&
+                prop.arg?.content === "is" &&
+                prop.exp?.content
+                  .split(/[^\w-]/)
+                  .some(
+                    (name) =>
+                      nuxtComponentNames(ctx, component.file).has(normalizeTag(name)) ||
+                      rendersComponent(
+                        ctx,
+                        consumer,
+                        { tag: name, tagType: COMPONENT },
+                        component.file,
+                      ),
+                  ),
+            )
+          )
+            serverUse ||= !skipped;
+          if (!rendersComponent(ctx, consumer, node, component.file)) return;
+          found = true;
+          serverUse ||= !skipped;
+        });
+        if (serverUse && !visit(consumer, depth + 1)) return false;
+      }
+      return found;
+    } finally {
+      seen.delete(component.file);
+    }
+  }
+  const source = readSource(ctx, file);
+  return source !== null && visit(source, 0);
 }
 
 function autoImportNames(ctx: RuleContext, file: string, root: string, exported: string) {
@@ -494,7 +609,7 @@ function bindingUses(trace: Trace, source: Source, root: Root, target: AnyNode, 
     templateUses(trace, source, source.template.children, [root], false, uses);
 }
 
-function localEvidence(program: AnyNode) {
+export function localEvidence(program: AnyNode) {
   let evidence = evidenceByProgram.get(program);
   if (!evidence) evidenceByProgram.set(program, (evidence = createLocalEvidence(program)));
   return evidence;
@@ -701,10 +816,14 @@ function walkTemplate(
   for (const node of nodes) {
     if (visit(node, clientOnly) === false) continue;
     if (node.type !== TemplateNodeType.ELEMENT) continue;
-    let inner = clientOnly;
-    if (CLIENT_ONLY_TAGS.has(node.tag)) inner = !isServerFallbackSlot(node);
-    else if (clientOnly && isServerFallbackSlot(node)) inner = false;
-    walkTemplate(node.children, inner, visit);
+    if (CLIENT_ONLY_TAGS.has(node.tag)) {
+      for (const child of node.children)
+        walkTemplate(
+          [child],
+          clientOnly || child.type !== TemplateNodeType.ELEMENT || !isServerFallbackSlot(child),
+          visit,
+        );
+    } else walkTemplate(node.children, clientOnly, visit);
   }
 }
 

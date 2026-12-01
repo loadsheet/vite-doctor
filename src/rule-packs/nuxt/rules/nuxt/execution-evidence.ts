@@ -1669,8 +1669,7 @@ export function isRenderedTemplateName(ctx: RuleContext, name: string) {
 }
 
 /** Identifiers that rendered template expressions read from script, skipping template locals. */
-function getRenderedReferences(ctx: RuleContext): AnyNode[] {
-  const root = ctx.file.templateAst;
+export function getRenderedReferences(ctx: RuleContext, root = ctx.file.templateAst): AnyNode[] {
   if (!root) return [];
   const cached = renderedReferenceCache.get(root);
   if (cached) return cached;
