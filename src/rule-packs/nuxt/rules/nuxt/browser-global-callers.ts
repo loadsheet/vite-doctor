@@ -96,6 +96,7 @@ export interface SsrCaller {
 export function browserGlobalSsrCaller(
   ctx: RuleContext,
   node: AnyNode,
+  initialRender = false,
 ): SsrCaller | null | undefined {
   if (!ctx.file.scriptAst) return undefined;
   const fn = outermostFunction(node);
@@ -115,7 +116,7 @@ export function browserGlobalSsrCaller(
     (!source.isModule && owner.exports.length)
   )
     return undefined;
-  return findSsrCaller(ctx, source, owner, new Set(), 0);
+  return findSsrCaller(ctx, source, owner, new Set(), 0, initialRender);
 }
 
 function outermostFunction(node: AnyNode): AnyNode {
@@ -142,7 +143,7 @@ function clientPluginEntryOwner(ctx: RuleContext, source: Source, fn: AnyNode): 
       entry.callee,
       "defineNuxtPlugin",
       /^(?:#app(?:\/nuxt)?|nuxt\/app)$/,
-      ctx.project.nuxt,
+      callerNuxt(ctx, source.file),
     );
   const plugin = wrapped ? expression(entry.arguments[0], true) : entry;
   const setup =
@@ -208,6 +209,7 @@ function findSsrCaller(
   owner: Owner,
   visited: Set<string>,
   depth: number,
+  initialRender: boolean,
 ): SsrCaller | null | undefined {
   const key = `${source.file}#${owner.target?.start ?? owner.name}`;
   if (depth > MAX_DEPTH) return undefined;
@@ -221,7 +223,7 @@ function findSsrCaller(
   };
   let unresolved = false;
   for (const use of usesOf(trace, source, owner.name, owner.target)) {
-    const found = ssrCallSite(ctx, use, visited, depth);
+    const found = ssrCallSite(ctx, use, visited, depth, initialRender);
     if (found) return found;
     unresolved ||= found === undefined;
   }
@@ -254,20 +256,23 @@ function findSsrCaller(
           },
           visited,
           depth + 1,
+          initialRender,
         );
         if (found) return found;
         unresolved ||= found === undefined;
       }
       const locals = importedNames(caller.program, name, file, source.file);
-      for (const publicName of publicNames.get(name) ?? []) {
-        locals.push(...importedNames(caller.program, publicName, file, "#imports"));
-        if (ctx.project.nuxt?.autoImportEnabled && !declares(caller.program, publicName))
-          locals.push(publicName);
+      if (sourceRoot(ctx, file) === root) {
+        for (const publicName of publicNames.get(name) ?? []) {
+          locals.push(...importedNames(caller.program, publicName, file, "#imports"));
+          if (callerNuxt(ctx, file)?.autoImportEnabled && !declares(caller.program, publicName))
+            locals.push(publicName);
+        }
       }
       for (const local of locals) {
         for (const path of paths) {
           for (const use of usesOf(trace, caller, local, undefined, path)) {
-            const found = ssrCallSite(ctx, use, visited, depth);
+            const found = ssrCallSite(ctx, use, visited, depth, initialRender);
             if (found) return found;
             unresolved ||= found === undefined;
           }
@@ -279,7 +284,7 @@ function findSsrCaller(
 }
 
 function autoImportNames(ctx: RuleContext, file: string, root: string, exported: string) {
-  const nuxt = ctx.project.nuxt;
+  const nuxt = callerNuxt(ctx, file);
   if (nuxt?.autoImportsAuthoritative) {
     const entries = nuxt.runtimeAutoImportEntries ?? [...nuxt.autoImports.values()];
     return entries.flatMap((entry) =>
@@ -314,6 +319,7 @@ function ssrCallSite(
   use: Use,
   visited: Set<string>,
   depth: number,
+  initialRender: boolean,
 ): SsrCaller | null | undefined {
   const { source, node } = use;
   if (
@@ -333,13 +339,20 @@ function ssrCallSite(
     },
   });
   if (use.rendered) return site();
-  if (ctx.helpers.isClientOnlyExecutionContext(node, source.text, ctx.project.nuxt)) return null;
+  if (
+    ctx.helpers.isClientOnlyExecutionContext(node, source.text, {
+      initialRender,
+      vueSfc: !source.isModule,
+      nuxt: callerNuxt(ctx, source.file),
+    })
+  )
+    return null;
   let fn = nearestFunctionOrProgram(node.__doctorParent);
   while (fn && fn.type !== "Program") {
     if (isRouterScrollBehavior(source, fn)) return null;
     const pluginEntry = clientPluginEntryOwner(ctx, source, fn);
     if (pluginEntry) {
-      const caller = findSsrCaller(ctx, source, pluginEntry, visited, depth + 1);
+      const caller = findSsrCaller(ctx, source, pluginEntry, visited, depth + 1, initialRender);
       return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : caller;
     }
     const holder = objectHolding(fn);
@@ -363,7 +376,7 @@ function ssrCallSite(
   const owner = functionOwner(fn);
   if (!owner) return undefined;
   if (isComposableName(owner.name)) return site();
-  const caller = findSsrCaller(ctx, source, owner, visited, depth + 1);
+  const caller = findSsrCaller(ctx, source, owner, visited, depth + 1, initialRender);
   return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : caller;
 }
 
@@ -552,7 +565,10 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
       return;
     }
     if (!parent.arguments?.includes(value)) return;
-    if (!path.length && isDeferredVueWatcherCallback(value, source.text, trace.ctx.project.nuxt))
+    if (
+      !path.length &&
+      isDeferredVueWatcherCallback(value, source.text, callerNuxt(trace.ctx, source.file))
+    )
       return;
     const callee = calleeName(parent);
     if (callee === "defineExpose") return;
@@ -1229,6 +1245,17 @@ function sourceRoot(ctx: RuleContext, file: string): string {
     dir = dirname(dir);
   }
   return projectRoot;
+}
+
+function callerNuxt(ctx: RuleContext, file: string) {
+  if (file === ctx.file.path) return ctx.project.nuxt;
+  const root = sourceRoot(ctx, file);
+  const workspace = ctx.project.workspaceNuxt?.find(
+    (entry) => resolve(ctx.project.root, entry.root) === root,
+  );
+  return (
+    workspace?.nuxt ?? (root === sourceRoot(ctx, ctx.file.path) ? ctx.project.nuxt : undefined)
+  );
 }
 
 function sourceFiles(ctx: RuleContext, root: string): string[] {

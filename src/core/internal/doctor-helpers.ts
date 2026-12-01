@@ -20,8 +20,11 @@ export function createHelpers(): DoctorHelpers {
     isInSetupLikeContext() {
       return false;
     },
-    isClientOnlyExecutionContext(node, source, nuxt) {
-      return isClientOnlyExecutionContext(node, source, nuxt);
+    isClientOnlyExecutionContext(node, source, options) {
+      return isClientOnlyExecutionContext(node, {
+        source,
+        ...(options && "autoImports" in options ? { nuxt: options } : options),
+      });
     },
     isTypeOnlyContext(node) {
       return isTypeOnlyContext(node);
@@ -63,7 +66,7 @@ export function createHelpers(): DoctorHelpers {
     },
     isLikelyEventHandler(text, offset) {
       const before = text.slice(Math.max(0, offset - 180), offset);
-      return /function\s+on[A-Z]\w+|const\s+on[A-Z]\w+\s*=|@click|v-on:click|addEventListener|onMounted\s*\(/.test(
+      return /function\s+on[A-Z]\w+|const\s+on[A-Z]\w+\s*=|@click|v-on:click|addEventListener/.test(
         before,
       );
     },
@@ -110,16 +113,39 @@ const TIMER_CALLBACK_CALLEES = new Set([
   "requestIdleCallback",
 ]);
 
+type GuardContext = {
+  source: string;
+  nuxt?: NuxtProjectInfo;
+  vueSfc?: boolean;
+  initialRender?: boolean;
+  availabilityGlobal?: string;
+};
+
+const sfcGuardFacts = new WeakMap<
+  object,
+  ReturnType<ReturnType<typeof loadVueCompilerSfc>["parse"]>
+>();
+
+function guardSfc(program: DoctorParent | undefined, context: GuardContext) {
+  if (!program || !context.vueSfc) return;
+  let facts = sfcGuardFacts.get(program);
+  if (!facts) {
+    facts = loadVueCompilerSfc().parse(context.source, { sourceMap: false });
+    sfcGuardFacts.set(program, facts);
+  }
+  return facts;
+}
+
 function isClientOnlyExecutionContext(
   node: unknown,
-  source: string,
-  nuxt?: NuxtProjectInfo,
+  context: GuardContext,
   seenCallChain = new Set<string>(),
 ): boolean {
+  const { source } = context;
   const parents = getDoctorParents(node);
-  if (parents.some((parent) => isClientGuardAncestor(parent, node, source))) return true;
-  if (parents.some((parent) => isShortCircuitedByClientGuard(parent, node, source))) return true;
-  if (isAfterServerExit(node)) return true;
+  if (parents.some((parent) => isClientGuardAncestor(parent, node, context))) return true;
+  if (parents.some((parent) => isShortCircuitedByClientGuard(parent, node, context))) return true;
+  if (isAfterServerExit(node, context)) return true;
   if (
     parents.some((parent) => {
       const callee = getCalleeName(parent);
@@ -137,10 +163,10 @@ function isClientOnlyExecutionContext(
   if (!functionAncestors.length) return false;
 
   return functionAncestors.some((functionAncestor) => {
-    if (isClientOnlyNuxtHookCallback(functionAncestor, nuxt)) return true;
+    if (isClientOnlyNuxtHookCallback(functionAncestor, context.nuxt)) return true;
     if (isClientOnlyCallback(functionAncestor, source)) return true;
-    if (isClientOnlyComponentOption(functionAncestor, source, nuxt)) return true;
-    if (isDeferredVueWatcherCallback(functionAncestor, source, nuxt)) return true;
+    if (isClientOnlyComponentOption(functionAncestor, source, context.nuxt)) return true;
+    if (isDeferredCallback(functionAncestor, context)) return true;
     if (isComputedSetter(functionAncestor)) return true;
     const propertyName = getObjectPropertyKeyName(functionAncestor);
     if (propertyName && /^on[A-Z]/.test(propertyName) && !FETCH_INTERCEPTORS.has(propertyName))
@@ -154,8 +180,7 @@ function isClientOnlyExecutionContext(
           name,
           functionAncestor,
           parents.at(-1),
-          source,
-          nuxt,
+          context,
           seenCallChain,
         ))
     );
@@ -186,24 +211,34 @@ type DoctorParent = { type?: string; __doctorParent?: unknown };
 
 const doctorParentChains = new WeakMap<object, { parent: unknown; parents: DoctorParent[] }>();
 
-function isClientGuardAncestor(parent: unknown, node: unknown, source: string): boolean {
+function isClientGuardAncestor(parent: unknown, node: unknown, context: GuardContext): boolean {
   const value = parent as any;
   if (value?.type !== "IfStatement" && value?.type !== "ConditionalExpression") return false;
   if (value.consequent && isDescendantOf(node, value.consequent))
-    return isClientGuardTest(value.test, source);
-  return !!value.alternate && isDescendantOf(node, value.alternate) && isTruthyOnServer(value.test);
+    return isClientGuardTest(value.test, context);
+  return (
+    !!value.alternate &&
+    isDescendantOf(node, value.alternate) &&
+    isTruthyOnServer(value.test, context)
+  );
 }
 
-function isShortCircuitedByClientGuard(parent: unknown, node: unknown, source: string): boolean {
+function isShortCircuitedByClientGuard(
+  parent: unknown,
+  node: unknown,
+  context: GuardContext,
+): boolean {
   const value = parent as any;
-  if (value?.type !== "LogicalExpression" || value.operator !== "&&") return false;
+  if (value?.type !== "LogicalExpression") return false;
   if (node !== value.right && !isDescendantOf((node as any)?.__doctorParent, value.right))
     return false;
-  return isClientGuardTest(value.left, source);
+  return value.operator === "&&"
+    ? isClientGuardTest(value.left, context)
+    : value.operator === "||" && isTruthyOnServer(value.left, context);
 }
 
 // Only `const` and getter-only `computed()` bindings count, so no later write can fill them on the server.
-function isEmptyOnServer(node: unknown, seen = new Set<unknown>()): boolean {
+function isEmptyOnServer(node: unknown, context: GuardContext, seen = new Set<unknown>()): boolean {
   const value = unwrapTsExpression(node);
   if (!value || typeof value !== "object" || seen.has(value)) return false;
   seen = new Set(seen);
@@ -214,18 +249,27 @@ function isEmptyOnServer(node: unknown, seen = new Set<unknown>()): boolean {
     case "Identifier":
       if (value.name === "undefined") return !hasLocalBinding(value);
       return (
-        isWatchedValueEmptyOnServer(value, seen) || isEmptyOnServer(constInitializer(value), seen)
+        isWatchedValueEmptyOnServer(value, context, seen) ||
+        isEmptyOnServer(constInitializer(value), context, seen)
       );
     case "UnaryExpression":
       return value.operator === "void";
+    case "BinaryExpression":
+      return (
+        !context.initialRender &&
+        typeofBrowserGlobalCheck(value, context.availabilityGlobal) === "defined"
+      );
     case "LogicalExpression":
       return value.operator === "&&"
-        ? isEmptyOnServer(value.left, seen) || isEmptyOnServer(value.right, seen)
-        : isEmptyOnServer(value.left, seen) && isEmptyOnServer(value.right, seen);
+        ? isEmptyOnServer(value.left, context, seen) || isEmptyOnServer(value.right, context, seen)
+        : ["||", "??"].includes(value.operator) &&
+            isEmptyOnServer(value.left, context, seen) &&
+            isEmptyOnServer(value.right, context, seen);
     case "ConditionalExpression":
       return (
-        isEmptyOnServer(value.alternate, seen) &&
-        (isEmptyOnServer(value.test, seen) || isEmptyOnServer(value.consequent, seen))
+        isEmptyOnServer(value.alternate, context, seen) &&
+        (isEmptyOnServer(value.test, context, seen) ||
+          isEmptyOnServer(value.consequent, context, seen))
       );
     case "MemberExpression":
     case "StaticMemberExpression": {
@@ -241,20 +285,196 @@ function isEmptyOnServer(node: unknown, seen = new Set<unknown>()): boolean {
       if (object?.type !== "Identifier") return false;
       const init = unwrapTsExpression(constInitializer(object));
       if (isVueCall(init, "useTemplateRef")) return true;
+      if (!context.initialRender && isRefFilledOnlyOnClient(object, init, context)) return true;
       if (!isVueCall(init, "computed") || init.arguments?.length !== 1) return false;
-      return functionResultIsEmptyOnServer(init.arguments[0], seen);
+      return functionResultIsEmptyOnServer(init.arguments[0], context, seen);
     }
     default:
       return false;
   }
 }
 
-function isTruthyOnServer(node: unknown): boolean {
+const BROWSER_GLOBAL_NAMES = new Set(["window", "document"]);
+
+/** `typeof window !== 'undefined'` is "defined", `typeof window === 'undefined'` is "undefined". */
+function typeofBrowserGlobalCheck(
+  node: any,
+  availabilityGlobal?: string,
+): "defined" | "undefined" | null {
+  if (!["===", "!==", "==", "!="].includes(node.operator)) return null;
+  const left = unwrapTsExpression(node.left);
+  const right = unwrapTsExpression(node.right);
+  const isTypeof = (side: any) => side?.type === "UnaryExpression" && side.operator === "typeof";
+  const typeofNode = isTypeof(left) ? left : isTypeof(right) ? right : null;
+  const other = typeofNode === left ? right : left;
+  if (!typeofNode || other?.type !== "Literal" || other.value !== "undefined") return null;
+  const argument = typeofNode.argument;
+  if (
+    argument?.type !== "Identifier" ||
+    !(BROWSER_GLOBAL_NAMES.has(argument.name) || argument.name === availabilityGlobal) ||
+    hasLocalBinding(argument)
+  )
+    return null;
+  return node.operator.startsWith("!") ? "defined" : "undefined";
+}
+
+function verifiedCallSource(node: any, api: string, context: GuardContext): string | undefined {
+  if (node?.type !== "CallExpression") return;
+  const callee = unwrapTsExpression(node.callee);
+  if (callee?.type === "MemberExpression" && !callee.computed && callee.property?.name === api)
+    return namedImportSource(callee.object, api, true);
+  if (callee?.type !== "Identifier") return;
+  const source = namedImportSource(callee, api);
+  if (source && source !== "#imports") return source;
+  const nuxt = context.nuxt;
+  if (!nuxt?.autoImportsAuthoritative) return;
+  if (source !== "#imports" && (!nuxt.autoImportEnabled || hasLocalBinding(callee))) return;
+  const entry = nuxt.autoImports.get(source === "#imports" ? api : callee.name);
+  if (entry?.name === api && !entry.type) return entry.from;
+}
+
+function isVueUseCall(node: any, api: string, context: GuardContext): boolean {
+  const source = verifiedCallSource(node, api, context)?.replace(/\\/g, "/") ?? "";
+  return /^@vueuse\/(?:core|shared)$|(?:^|\/)node_modules\/@vueuse\/(?:core|shared)(?:\/(?:dist\/)?index\.[cm]?[jt]s)?$/.test(
+    source,
+  );
+}
+
+function isRefFilledOnlyOnClient(identifier: any, init: any, context: GuardContext): boolean {
+  if (context.vueSfc === undefined) return false;
+  const mounted = isVueUseCall(init, "useMounted", context) && !init.arguments?.length;
+  if (!mounted) {
+    if (!["ref", "shallowRef"].some((api) => verifiedCallSource(init, api, context) === "vue"))
+      return false;
+    const arg = unwrapTsExpression(init.arguments?.[0]);
+    if (
+      arg &&
+      !(
+        (arg.type === "Literal" && !arg.regex && !arg.value) ||
+        (arg.type === "UnaryExpression" && arg.operator === "void") ||
+        (arg.type === "Identifier" && arg.name === "undefined" && !hasLocalBinding(arg))
+      )
+    )
+      return false;
+  }
+  const declarator = init.__doctorParent;
+  if (
+    declarator?.type !== "VariableDeclarator" ||
+    declarator.__doctorParent?.__doctorParent?.type === "ExportNamedDeclaration"
+  )
+    return false;
+  const program = getDoctorParents(identifier).at(-1);
+  if (context.vueSfc) {
+    const facts = guardSfc(program, context);
+    if (!facts || facts.errors.length) return false;
+    const { script, scriptSetup, template, cssVars } = facts.descriptor;
+    const name = new RegExp(`(?<![\\w$])${identifier.name.replace(/\$/g, "\\$")}(?![\\w$])`, "u");
+    const mayReferenceRef = (text: string) => name.test(text) || /\\u|&(?:#|\w+;)/.test(text);
+    if (
+      (script && scriptSetup) ||
+      template?.src ||
+      (template?.lang && template.lang !== "html") ||
+      mayReferenceRef(template?.content ?? "") ||
+      cssVars.some(mayReferenceRef)
+    )
+      return false;
+  }
+  let filledOnServer = false;
+  let filledOnClient = mounted;
+  walkAst(program, (node) => {
+    const reference = node as any;
+    if (
+      filledOnServer ||
+      reference.type !== "Identifier" ||
+      reference.name !== identifier.name ||
+      reference === declarator.id
+    )
+      return;
+    const parent = reference.__doctorParent;
+    if (parent?.type === "MemberExpression" && parent.property === reference && !parent.computed)
+      return;
+    if (parent?.type === "Property" && parent.key === reference && !parent.shorthand) return;
+    if (unwrapTsExpression(constInitializer(reference)) !== init) return;
+    if (
+      parent?.type !== "MemberExpression" ||
+      parent.object !== reference ||
+      parent.computed ||
+      getNodeName(parent.property) !== "value"
+    ) {
+      filledOnServer = true;
+      return;
+    }
+    if (!isWriteTarget(parent)) return;
+    if (isProvenClientWrite(parent, context)) filledOnClient = true;
+    else filledOnServer = true;
+  });
+  return filledOnClient && !filledOnServer;
+}
+
+function isWriteTarget(node: any): boolean {
+  let child = node;
+  for (const parent of getDoctorParents(node) as any[]) {
+    switch (parent.type) {
+      case "AssignmentExpression":
+      case "ForInStatement":
+      case "ForOfStatement":
+        return parent.left === child;
+      case "UpdateExpression":
+        return true;
+      case "AssignmentPattern":
+        if (parent.left !== child) return false;
+        break;
+      case "Property":
+        if (parent.value !== child || parent.__doctorParent?.type !== "ObjectPattern") return false;
+        break;
+      case "ObjectPattern":
+      case "ArrayPattern":
+      case "RestElement":
+        break;
+      default:
+        if (unwrapTsExpression(parent) === parent) return false;
+    }
+    child = parent;
+  }
+  return false;
+}
+
+function isProvenClientWrite(node: any, context: GuardContext): boolean {
+  return getDoctorParents(node).some((ancestor: any) => {
+    if (isFunctionLike(ancestor) && isDescendantOf(node, ancestor.body)) {
+      const call = ancestor.__doctorParent;
+      if (isProvenDeferredWatch(ancestor, context, true)) return true;
+      return (
+        call?.arguments?.[0] === ancestor &&
+        ["onMounted", "onBeforeMount", "onUnmounted", "onBeforeUnmount"].some(
+          (api) => verifiedCallSource(call, api, context) === "vue",
+        )
+      );
+    }
+    if (ancestor.type !== "IfStatement" && ancestor.type !== "ConditionalExpression") return false;
+    const test = unwrapTsExpression(ancestor.test);
+    return (
+      (["import.meta.client", "import.meta.browser", "process.client"].includes(
+        getRuntimeFlagName(test) ?? "",
+      ) ||
+        (test?.type === "BinaryExpression" && typeofBrowserGlobalCheck(test) === "defined")) &&
+      isDescendantOf(node, ancestor.consequent)
+    );
+  });
+}
+
+function isTruthyOnServer(node: unknown, context: GuardContext): boolean {
   const value = unwrapTsExpression(node);
+  if (
+    !context.initialRender &&
+    value?.type === "BinaryExpression" &&
+    typeofBrowserGlobalCheck(value, context.availabilityGlobal) === "undefined"
+  )
+    return true;
   if (value?.type === "UnaryExpression" && value.operator === "!")
-    return isEmptyOnServer(value.argument);
+    return isEmptyOnServer(value.argument, context);
   if (value?.type === "LogicalExpression" && value.operator === "||")
-    return isTruthyOnServer(value.left) || isTruthyOnServer(value.right);
+    return isTruthyOnServer(value.left, context) || isTruthyOnServer(value.right, context);
   const name = getRuntimeFlagName(value);
   return name === "import.meta.server" || name === "process.server";
 }
@@ -267,6 +487,65 @@ function getRuntimeFlagName(node: any): string | null {
   if (object?.type === "Identifier" && object.name === "process" && hasLocalBinding(object))
     return null;
   return getNodeName(node);
+}
+
+export function isBrowserGlobalAvailabilityGuarded(node: any, source: string): boolean {
+  const context = { source, availabilityGlobal: node.name };
+  return (
+    getDoctorParents(node).some(
+      (parent) =>
+        isClientGuardAncestor(parent, node, context) ||
+        isShortCircuitedByClientGuard(parent, node, context),
+    ) || isAfterServerExit(node, context)
+  );
+}
+
+export function returnsDefinedOnServer(initializer: any, source: string): boolean {
+  const context = { source };
+  function defined(node: any, seen = new Set<unknown>()): boolean {
+    const value = unwrapTsExpression(node);
+    if (!value || seen.has(value)) return false;
+    const next = new Set(seen).add(value);
+    switch (value.type) {
+      case "Literal":
+      case "TemplateLiteral":
+      case "BinaryExpression":
+        return true;
+      case "UnaryExpression":
+        return value.operator !== "void";
+      case "Identifier":
+        return defined(constInitializer(value), next);
+      case "ConditionalExpression":
+        return isEmptyOnServer(value.test, context)
+          ? defined(value.alternate, next)
+          : isTruthyOnServer(value.test, context)
+            ? defined(value.consequent, next)
+            : defined(value.consequent, next) && defined(value.alternate, next);
+      case "LogicalExpression":
+        if (value.operator === "??") return defined(value.right, next);
+        if (!defined(value.left, next)) return false;
+        return (
+          (value.operator === "&&" && isEmptyOnServer(value.left, context)) ||
+          (value.operator === "||" && isTruthyOnServer(value.left, context)) ||
+          defined(value.right, next)
+        );
+      default:
+        return false;
+    }
+  }
+  function blockReturnsDefined(block: any): boolean {
+    if (block?.body.length !== 1) return false;
+    const statement = block.body[0];
+    if (statement.type === "ReturnStatement") return defined(statement.argument);
+    return (
+      statement.type === "TryStatement" &&
+      !statement.finalizer &&
+      blockReturnsDefined(statement.block) &&
+      blockReturnsDefined(statement.handler?.body)
+    );
+  }
+  const body = initializer.body;
+  return body?.type === "BlockStatement" ? blockReturnsDefined(body) : defined(body);
 }
 
 function isVueCall(node: any, api: string): boolean {
@@ -305,10 +584,14 @@ export function namedImportSource(
   }
 }
 
-function functionResultIsEmptyOnServer(fn: unknown, seen: Set<unknown>): boolean {
+function functionResultIsEmptyOnServer(
+  fn: unknown,
+  context: GuardContext,
+  seen: Set<unknown>,
+): boolean {
   const value = fn as any;
   if (!isFunctionLike(value) || value.async || value.generator) return false;
-  if (value.body?.type !== "BlockStatement") return isEmptyOnServer(value.body, seen);
+  if (value.body?.type !== "BlockStatement") return isEmptyOnServer(value.body, context, seen);
   const returns: any[] = [];
   walkAst(value.body, (node) => {
     const current = node as any;
@@ -321,18 +604,18 @@ function functionResultIsEmptyOnServer(fn: unknown, seen: Set<unknown>): boolean
   return returns.every(
     (statement) =>
       !statement.argument ||
-      isEmptyOnServer(statement.argument, new Set(seen)) ||
-      isAfterServerExit(statement) ||
+      isEmptyOnServer(statement.argument, context, seen) ||
+      isAfterServerExit(statement, context) ||
       getDoctorParents(statement).some(
         (parent) =>
           (parent as any).type === "IfStatement" &&
           isDescendantOf(statement, (parent as any).consequent) &&
-          isEmptyOnServer((parent as any).test, new Set(seen)),
+          isEmptyOnServer((parent as any).test, context, seen),
       ),
   );
 }
 
-function isAfterServerExit(node: unknown): boolean {
+function isAfterServerExit(node: unknown, context: GuardContext): boolean {
   let child = node as any;
   for (const parent of getDoctorParents(node) as any[]) {
     if (isFunctionLike(parent)) return false;
@@ -342,7 +625,7 @@ function isAfterServerExit(node: unknown): boolean {
         if (
           statement.type === "IfStatement" &&
           alwaysExits(statement.consequent) &&
-          isTruthyOnServer(statement.test)
+          isTruthyOnServer(statement.test, context)
         )
           return true;
       }
@@ -406,21 +689,16 @@ function isDescendantOf(node: unknown, ancestor: unknown): boolean {
   return false;
 }
 
-function isClientGuardTest(node: unknown, source: string): boolean {
+function isClientGuardTest(node: unknown, context: GuardContext): boolean {
   const test = unwrapTsExpression(node);
-  if (isEmptyOnServer(test)) return true;
+  if (isEmptyOnServer(test, context)) return true;
   if (test?.type === "LogicalExpression") {
-    const left = isClientGuardTest(test.left, source);
-    const right = isClientGuardTest(test.right, source);
+    const left = isClientGuardTest(test.left, context);
+    const right = isClientGuardTest(test.right, context);
     return test.operator === "&&" ? left || right : test.operator === "||" && left && right;
   }
-  const text = source.slice(test?.start ?? 0, test?.end ?? 0);
-  return (
-    /^(?:isBrowser|isClient)(?:\(\))?$/.test(text) ||
-    /^typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*!==?\s*["']undefined["']$/.test(
-      text,
-    )
-  );
+  const text = context.source.slice(test?.start ?? 0, test?.end ?? 0);
+  return /^(?:isBrowser|isClient)(?:\(\))?$/.test(text);
 }
 
 function isFunctionLike(node: unknown): boolean {
@@ -822,11 +1100,60 @@ function isComputedSetter(functionNode: unknown): boolean {
   return objectExpression?.type === "ObjectExpression" && getCalleeName(call) === "computed";
 }
 
+function isDeferredCallback(functionNode: unknown, context: GuardContext): boolean {
+  return (
+    (!context.initialRender && isProvenDeferredWatch(functionNode, context)) ||
+    isDeferredVueWatcherCallback(functionNode, context.source, context.nuxt)
+  );
+}
+
 /**
  * During SSR component setup, Vue skips a watcher's getter and callback unless it runs
  * immediately (`immediate: true`, or a `watchEffect()` not flushed `post`) or flushes `sync`.
  * The argument must already be known to be a function; evaluating a value argument is eager.
  */
+function isProvenDeferredWatch(
+  functionNode: unknown,
+  context: GuardContext,
+  includeVueWatch = false,
+): boolean {
+  const call = (functionNode as any)?.__doctorParent;
+  if (
+    call?.arguments?.[1] !== functionNode ||
+    call.arguments[0]?.type === "SpreadElement" ||
+    !(
+      isVueUseCall(call, "whenever", context) ||
+      (includeVueWatch && verifiedCallSource(call, "watch", context) === "vue")
+    ) ||
+    !hasLazyWatchOptions(call.arguments[2], true)
+  )
+    return false;
+  const parents = getDoctorParents(call);
+  if (parents.some(isFunctionLike)) return false;
+  const program = parents.at(-1);
+  const facts = guardSfc(program, context);
+  const setup = facts?.descriptor.scriptSetup;
+  if (
+    !setup ||
+    facts.errors.length ||
+    call.start < setup.loc.start.offset ||
+    call.end > setup.loc.end.offset
+  )
+    return false;
+  let afterAwait = false;
+  walkAst(program, (node) => {
+    const value = node as any;
+    if (
+      (value.type === "AwaitExpression" || (value.type === "ForOfStatement" && value.await)) &&
+      value.start >= setup.loc.start.offset &&
+      value.start < call.start &&
+      !getDoctorParents(value).some(isFunctionLike)
+    )
+      afterAwait = true;
+  });
+  return !afterAwait;
+}
+
 export function isDeferredVueWatcherCallback(
   argument: unknown,
   source: string,
@@ -842,10 +1169,15 @@ export function isDeferredVueWatcherCallback(
     return false;
   if (!isSsrComponentSetup(call, source)) return false;
   if (callee === "watchPostEffect") return true;
-  const options = unwrapTsExpression(call.arguments[callee === "watch" ? 2 : 1]);
-  if (!options) return callee === "watch";
+  const watch = callee === "watch";
+  return hasLazyWatchOptions(call.arguments[watch ? 2 : 1], watch);
+}
+
+function hasLazyWatchOptions(node: unknown, watch: boolean): boolean {
+  const options = unwrapTsExpression(node);
+  if (!options) return watch;
   if (options.type !== "ObjectExpression") return false;
-  let flush: unknown = callee === "watch" ? "pre" : undefined;
+  let flush: unknown = watch ? "pre" : undefined;
   for (const property of options.properties ?? []) {
     if (property?.type !== "Property" || property.computed) return false;
     const key = property.key?.name ?? property.key?.value;
@@ -853,7 +1185,7 @@ export function isDeferredVueWatcherCallback(
     if (key === "flush") flush = value?.type === "Literal" ? value.value : null;
     if (key === "immediate" && !(value?.type === "Literal" && value.value === false)) return false;
   }
-  return callee === "watch" ? flush === "pre" || flush === "post" : flush === "post";
+  return watch ? flush === "pre" || flush === "post" : flush === "post";
 }
 
 function isVueWatcherCall(call: any, api: string, nuxt?: NuxtProjectInfo): boolean {
@@ -907,7 +1239,11 @@ function isSsrComponentSetup(call: any, source: string): boolean {
  * The value an immediate `watch(source, (value) => ...)` callback receives on its SSR run is the
  * source's value, so a source that is empty on the server makes that parameter empty too.
  */
-function isWatchedValueEmptyOnServer(identifier: any, seen: Set<unknown>): boolean {
+function isWatchedValueEmptyOnServer(
+  identifier: any,
+  context: GuardContext,
+  seen: Set<unknown>,
+): boolean {
   for (const scope of getDoctorParents(identifier) as any[]) {
     if (!scopeBindings(scope).has(identifier.name)) continue;
     const call = scope.__doctorParent;
@@ -928,14 +1264,14 @@ function isWatchedValueEmptyOnServer(identifier: any, seen: Set<unknown>): boole
     });
     if (reassigned) return false;
     const source = unwrapTsExpression(call.arguments[0]);
-    if (isFunctionLike(source)) return functionResultIsEmptyOnServer(source, seen);
+    if (isFunctionLike(source)) return functionResultIsEmptyOnServer(source, context, seen);
     if (source?.type !== "Identifier") return false;
     const init = unwrapTsExpression(constInitializer(source));
     if (isVueCall(init, "useTemplateRef")) return true;
     return (
       isVueCall(init, "computed") &&
       init.arguments?.length === 1 &&
-      functionResultIsEmptyOnServer(init.arguments[0], seen)
+      functionResultIsEmptyOnServer(init.arguments[0], context, seen)
     );
   }
   return false;
@@ -978,29 +1314,28 @@ function isOnlyCalledFromClientOnlyContext(
   name: string,
   declaration: unknown,
   root: unknown,
-  source: string,
-  nuxt: NuxtProjectInfo | undefined,
+  context: GuardContext,
   seen = new Set<string>(),
 ): boolean {
-  return isOnlyCalledFromClientOnlyContextInner(name, declaration, root, source, nuxt, seen);
+  return isOnlyCalledFromClientOnlyContextInner(name, declaration, root, context, seen);
 }
 
 function isOnlyCalledFromClientOnlyContextInner(
   name: string,
   declaration: unknown,
   root: unknown,
-  source: string,
-  nuxt: NuxtProjectInfo | undefined,
+  context: GuardContext,
   seen: Set<string>,
 ): boolean {
   if (!root || typeof root !== "object") return false;
   if (seen.has(name)) return false;
   const chain = new Set(seen).add(name);
   const declarationRange = getFunctionDeclarationRange(declaration);
-  const isMethod = componentOptionPath(declaration, source, nuxt)?.[0] === "methods";
+  const isMethod =
+    componentOptionPath(declaration, context.source, context.nuxt)?.[0] === "methods";
   // A template expression that renders it runs during SSR, and a method named in a string, such as
   // a `watch` handler, runs wherever Vue looks it up.
-  if (isMethod && isTemplateRenderReference(source, name)) return false;
+  if (isMethod && isTemplateRenderReference(context.source, name)) return false;
   const calls: any[] = [];
   let namedInString = false;
   walkAst(root, (node) => {
@@ -1018,20 +1353,21 @@ function isOnlyCalledFromClientOnlyContextInner(
   );
   if (!externalCalls.length) return false;
   return externalCalls.every((call) => {
-    if (isClientOnlyExecutionContext(call, source, nuxt, chain)) return true;
+    if (call.type === "Identifier" && isDeferredCallback(call, context)) return true;
+    if (isClientOnlyExecutionContext(call, context, chain)) return true;
     const parent = (call as any).__doctorParent;
     const callee = parent?.type === "CallExpression" ? getCalleeName(parent) : null;
     if (
       callee &&
       TIMER_CALLBACK_CALLEES.has(callee) &&
-      isClientOnlyExecutionContext(parent, source, nuxt, chain)
+      isClientOnlyExecutionContext(parent, context, chain)
     )
       return true;
     const caller = getDoctorParents(call).find((parent) => isFunctionLike(parent));
     const callerName = getFunctionLikeName(caller);
     return (
       !!callerName &&
-      isOnlyCalledFromClientOnlyContextInner(callerName, caller, root, source, nuxt, chain)
+      isOnlyCalledFromClientOnlyContextInner(callerName, caller, root, context, chain)
     );
   });
 }

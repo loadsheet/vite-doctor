@@ -1,19 +1,20 @@
 import type { RuleContext } from "../../../../core/index.js";
-import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
+import {
+  isBrowserGlobalAvailabilityGuarded,
+  namedImportSource,
+} from "../../../../core/internal/doctor-helpers.js";
 import {
   classifyExecutionEvidence,
   classifyNuxtFile,
   isClientCallableEvidence,
   isConfigBuildFile,
   isContentDocsFile,
-  isKnownGuardedBrowserGlobal,
   isPayloadSerializedEvidence,
   isReusableDataComposableContext,
   isRuntimeAppFile,
   isServerRuntimeFile,
   isSourceOnlyExecutionEvidence,
   isSsrExecutedEvidence,
-  hasPriorServerReturnGuard,
   isNuxtRuntimeFile,
   isObjectPropertyKey,
   isVueUseBrowserGlobalTarget,
@@ -99,11 +100,13 @@ function isActionableUniversalBrowserGlobal(ctx: RuleContext, node: AnyNode) {
     ctx.helpers.isTypeOnlyContext(node) ||
     ctx.helpers.isTypeofOperand(node) ||
     ctx.helpers.hasLocalBinding(node) ||
-    isKnownGuardedBrowserGlobal(ctx.file.text, node.start) ||
-    hasPriorServerReturnGuard(ctx.file.text, node.start) ||
     isVueUseBrowserGlobalTarget(node) ||
+    isBrowserGlobalAvailabilityGuarded(node, ctx.file.text) ||
     isNuxtUiShortcutCallback(ctx, node) ||
-    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt) ||
+    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, {
+      nuxt: ctx.project.nuxt,
+      vueSfc: ctx.file.isVueSfc,
+    }) ||
     // An event handler or returned command still runs during SSR when the trace finds that call.
     (isClientCallableEvidence(ctx, node) && !ssrCallerOf(ctx, node)) ||
     ssrCallerOf(ctx, node) === null
@@ -166,8 +169,10 @@ function isNuxtUiShortcutSource(source: string) {
 const ssrCallers = new WeakMap<AnyNode, SsrCaller | null | undefined>();
 
 /** The code holding this node runs only through calls, and none of them runs during SSR. */
-export function hasNoSsrCaller(ctx: RuleContext, node: AnyNode): boolean {
-  return ssrCallerOf(ctx, node) === null;
+export function hasNoSsrCaller(ctx: RuleContext, node: AnyNode, initialRender = false): boolean {
+  return (
+    (initialRender ? browserGlobalSsrCaller(ctx, node, true) : ssrCallerOf(ctx, node)) === null
+  );
 }
 
 // Only an empty, resolved trace proves there is no SSR caller.
