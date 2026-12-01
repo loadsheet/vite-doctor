@@ -1,4 +1,4 @@
-import { isOgImageTemplate } from "../../../design-system/rules/inventory.js";
+import { isServerOnlyOgImageTemplate } from "./og-image-template.js";
 import { AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
 
 export const noRawFetchInSetup = createRule({
@@ -11,15 +11,16 @@ export const noRawFetchInSetup = createRule({
     fixable: false,
     docsUrl:
       "https://nuxt.com/docs/4.x/getting-started/data-fetching#the-need-for-usefetch-and-useasyncdata",
-    requires: { script: true, nuxt: true },
+    cacheScope: "none",
+    requires: { script: true, nuxt: true, crossFile: true },
   },
-  create(ctx) {
+  async create(ctx) {
     const appSurface =
       ctx.file.isVueSfc &&
       (ctx.file.inAppDir("pages") ||
         ctx.file.inAppDir("components") ||
         ctx.file.inAppDir("layouts"));
-    if (!appSurface || isOgImageTemplate(ctx)) return;
+    if (!appSurface || (await isServerOnlyOgImageTemplate(ctx))) return;
     return {
       AwaitExpression(node: AnyNode) {
         const call = node.argument;

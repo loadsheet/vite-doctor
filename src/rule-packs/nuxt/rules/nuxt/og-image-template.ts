@@ -1,0 +1,72 @@
+import { join, relative } from "pathe";
+import type { RuleContext } from "../../../../core/index.js";
+import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.js";
+import { workspaceViewRoot } from "../../../../core/internal/workspace-nuxt.js";
+
+const defaultTemplatePath = /^components\/(?:OgImage|OgImageTemplate|OgImageCommunity|og-image)\//;
+
+export async function isServerOnlyOgImageTemplate(ctx: RuleContext): Promise<boolean> {
+  const nuxt = ctx.project.nuxt;
+  if (!nuxt || !defaultTemplatePath.test(relative(nuxt.appDir, ctx.file.path))) return false;
+  if (nuxt.ssrDisabled || nuxt.manifest?.componentIslands === false) return false;
+
+  const components = nuxt.manifest?.resolvedComponents;
+  if (components) {
+    const registrations = components.filter(({ file }) => file === ctx.file.path);
+    if (
+      !registrations.length ||
+      registrations.some(
+        ({ name, mode }) =>
+          mode !== "server" ||
+          components.some((entry) => entry.name === name && entry.mode === "client"),
+      )
+    )
+      return false;
+  } else {
+    const root = join(ctx.project.root, workspaceViewRoot(ctx.project) ?? ".");
+    if (!registersDefaultTemplates(ctx, root)) return false;
+  }
+
+  const graph = await ctx.inventory.importGraph();
+  return !graph
+    .importersOf(ctx.file.path)
+    .some((edge) => !edge.typeOnly && edge.clientReachable !== false);
+}
+
+function registersDefaultTemplates(ctx: RuleContext, root: string): boolean {
+  const key = `nuxt/fetch/no-raw-fetch-in-setup:og-image:${root}`;
+  const cached = ctx.cache.get<boolean>(key);
+  if (cached !== undefined) return cached;
+  const registered = readDefaultRegistration(ctx, root);
+  ctx.cache.set(key, registered);
+  return registered;
+}
+
+function readDefaultRegistration(ctx: RuleContext, root: string): boolean {
+  for (const extension of ["ts", "mts", "js", "mjs", "cjs", "cts"]) {
+    const file = join(root, `nuxt.config.${extension}`);
+    const text = ctx.fs.readText(file);
+    if (text === undefined) continue;
+    const read = (option: string, nested?: string) =>
+      readExportedNuxtOption(file, text, option, nested);
+    const modules = read("modules");
+    const ogImage = read("ogImage");
+    const enabled = read("ogImage", "enabled");
+    const islands = read("experimental", "componentIslands");
+    const ssr = read("ssr");
+    return (
+      modules?.type === "ArrayExpression" &&
+      modules.elements.some(
+        (entry: { type?: string; value?: unknown } | null) =>
+          entry?.type === "Literal" &&
+          (entry.value === "nuxt-og-image" || entry.value === "@nuxtjs/seo"),
+      ) &&
+      (ogImage === undefined || ogImage?.type === "ObjectExpression") &&
+      (enabled === undefined || enabled?.value === true) &&
+      read("ogImage", "componentDirs") === undefined &&
+      (ssr === undefined || ssr?.value === true) &&
+      (islands === undefined || islands?.value === true || islands?.value === "auto")
+    );
+  }
+  return false;
+}

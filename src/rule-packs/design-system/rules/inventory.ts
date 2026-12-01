@@ -18,14 +18,3 @@ export function ownerUses(ctx: RuleContext, names: readonly string[]): boolean {
   const modules = (ctx.project.nuxt?.modules ?? []).map((module) => module.name);
   return names.some((name) => (owner && name in owner.packages) || modules.includes(name));
 }
-
-// Nuxt OG Image templates and Next.js image routes render once on the server to a PNG through
-// Satori or Takumi: they never hydrate, and read inline styles only, never the app's theme.
-export function isOgImageTemplate(ctx: RuleContext): boolean {
-  const path = ctx.file.relativePath;
-  if (/(?:^|\/)components\/OgImage\//.test(path))
-    return ownerUses(ctx, ["nuxt-og-image", "@nuxtjs/seo"]);
-  if (/(?:^|\/)app\/(?:.+\/)?(?:opengraph|twitter)-image\.[jt]sx$/.test(path))
-    return ownerUses(ctx, ["next"]);
-  return false;
-}
