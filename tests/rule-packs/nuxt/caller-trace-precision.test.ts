@@ -937,13 +937,59 @@ test.each([
   ).toEqual([]);
 });
 
-test("an explicit server-side dispatch is not a client-only hook", async () => {
+test.each([
+  ["await app.callHook('app:mounted')", true],
+  ["await app.hooks.callHookParallel('app:mounted')", true],
+  ["await app.hooks.callHookWith(caller, 'app:mounted', [])", true],
+  ["await app.callHook(event)", true],
+  ["const event = 'app:mounted'; await app.callHook(event)", true],
+  ["if (import.meta.client) await app.callHook('app:mounted')", false],
+  ["import.meta.client && await app.hooks.callHookParallel('app:mounted')", false],
+  ["if (import.meta.server) return; await app.callHook('app:mounted')", false],
+  ["if (import.meta.server) {} else await app.callHook('app:mounted')", false],
+  ["await app.callHook('page:finish')", false],
+  ["const event = 'page:finish'; await app.callHook(event)", false],
+])("classifies explicit hook dispatch: %s", async (dispatch, reports) => {
   expect(
     await codes(
       fromPlugin(`export default defineNuxtPlugin(async app => {
       app.hook('app:mounted', read)
-      await app.callHook('app:mounted')
+      ${dispatch}
     })`),
+    ),
+  ).toEqual(reports ? ["NUXT0029", "NUXT0030", "NUXT0033"] : []);
+});
+
+test("dispatch affects only the matching registration in the same plugin", async () => {
+  const files = {
+    ...fromPlugin(`import { finish } from '~/state/finish'
+      export default defineNuxtPlugin(async app => {
+        app.hook('app:mounted', read)
+        app.hook('page:finish', finish)
+        await app.callHook('page:finish')
+      })`),
+    "app/state/finish.ts": `export function finish() {\n${helperBody}\n}`,
+  };
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    files,
+    rules: browserRules,
+  });
+  expect([...new Set(diagnostics.map(({ code }) => code))].sort()).toEqual([
+    "NUXT0029",
+    "NUXT0030",
+    "NUXT0033",
+  ]);
+  expect(diagnostics.every(({ file }) => file?.endsWith("app/state/finish.ts"))).toBe(true);
+});
+
+test("dispatch evidence also applies to object-form hook registrations", async () => {
+  expect(
+    await codes(
+      fromPlugin(`export default defineNuxtPlugin({
+        hooks: { 'app:mounted': read },
+        setup(app) { return app.hooks.callHookParallel('app:mounted') },
+      })`),
     ),
   ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
 });
