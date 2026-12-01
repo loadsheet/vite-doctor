@@ -155,12 +155,19 @@ const head = createHead()
 const options = { head }
 export const setAmbient = () => setHead({ title: 'Catalog' })
 export const setExplicit = () => setHead({ title: 'Catalog' }, { head })
+export const setWithClientParam = (client: ReturnType<typeof createHead>) => setHead({}, { head: client })
+export const setWithUnknownOptions = (options: HeadOptions) => setHead({}, options)
+export const setWithUnknownSpread = (opts: HeadOptions) => setHead({}, { head: undefined, ...opts })
+export const setWithAlternateSources = (standalone: boolean, nuxt: NuxtApp) =>
+  setHead({}, { head: standalone ? head : undefined, nuxt: standalone ? undefined : nuxt })
 export const setWithOptions = () => setHead({ title: 'Catalog' }, options)
 export const setWithApp = (nuxt: NuxtApp) => setHead({ title: 'Catalog' }, { nuxt })
 export const setWithChoice = (standalone: boolean) => setHead({}, { head: standalone ? head : createHead() })
+export const setWithUnreachableFallback = () => setHead({}, { head: true ? head : undefined })
 export const setWithUndefined = () => setHead({ title: 'Catalog' }, { head: undefined })
 export const setWithOverride = () => setHead({ title: 'Catalog' }, { ...options, head: null })
 export const setWithOptionalClient = (standalone = false) => setHead({}, { head: standalone ? head : undefined })
+export const setWithConditionalOptions = (standalone: boolean) => setHead({}, standalone ? options : {})
 export const setWithOptionalApp = (nuxt?: NuxtApp) => setHead({}, { nuxt })
 export const setWithDestructuredClient = (opts = {}) => {
   const { head } = opts
@@ -173,6 +180,7 @@ export const setWithDestructuredClient = (opts = {}) => {
       "setWithUndefined",
       "setWithOverride",
       "setWithOptionalClient",
+      "setWithConditionalOptions",
       "setWithOptionalApp",
       "setWithDestructuredClient",
     ].map((name) => ({

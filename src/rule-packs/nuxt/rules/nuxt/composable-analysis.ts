@@ -456,7 +456,7 @@ function scanSetupContext(
             ].includes(packageSource)) ||
           (exportName === "useRoute" && packageSource === "vue-router"))
       ) {
-        if (!headApi || !suppliesHeadContext(node, lexical)) signal = name;
+        if (!headApi || headCanUseAmbientContext(node, lexical)) signal = name;
         return;
       }
       if (entry) {
@@ -494,79 +494,126 @@ function packageImportSource(source: string) {
   return source.replace(/^(?:.*\/)?node_modules\//, "").replace(/\.[cm]?[jt]s$/, "");
 }
 
-function suppliesHeadContext(call: AnyNode, lexical: ReturnType<typeof setupModule>["lexical"]) {
+type ContextPresence = "absent" | "maybe-absent" | "present" | "unknown";
+
+function headCanUseAmbientContext(
+  call: AnyNode,
+  lexical: ReturnType<typeof setupModule>["lexical"],
+) {
   if (call.arguments[0]?.type === "SpreadElement") return false;
-  const resolveValue = (node: AnyNode, seen = new Set<AnyNode>()): AnyNode => {
+  const resolveValue = (node: AnyNode, seen: Set<AnyNode>): AnyNode => {
     const value = unwrapExpression(node, false);
     if (value?.type !== "Identifier") return value;
     const binding = lexical.resolve(value, value.name);
     if (
       binding?.type !== "VariableDeclarator" ||
       binding.id.type !== "Identifier" ||
+      !binding.init ||
       lexical.parents.get(binding)?.kind !== "const"
     )
       return value;
-    if (seen.has(binding)) return undefined;
+    if (seen.has(binding)) return value;
     seen.add(binding);
     return resolveValue(binding.init, seen);
   };
-  const provesValue = (node: AnyNode, key: string, seen = new Set<AnyNode>()): boolean => {
+  const propertyName = (property: AnyNode): string | undefined =>
+    property.key.type === "Literal"
+      ? String(property.key.value)
+      : !property.computed
+        ? property.key.name
+        : undefined;
+  const readProperty = (
+    node: AnyNode,
+    key: string,
+    seen: Set<AnyNode>,
+  ): ContextPresence | undefined => {
+    const object = resolveValue(node, seen);
+    if (object?.type !== "ObjectExpression") return "unknown";
+    for (const property of object.properties.toReversed()) {
+      if (property.type === "SpreadElement") {
+        const spread = readProperty(property.argument, key, new Set(seen));
+        if (spread !== undefined) return spread;
+        continue;
+      }
+      const name = propertyName(property);
+      if (name === undefined) return "unknown";
+      if (name === key)
+        return property.kind === "init" ? valuePresence(property.value, seen) : "unknown";
+    }
+    return undefined;
+  };
+  const canBeAbsent = (presence: ContextPresence) =>
+    presence === "absent" || presence === "maybe-absent";
+  const valuePresence = (node: AnyNode, seen: Set<AnyNode>): ContextPresence => {
     const value = resolveValue(node, seen);
     switch (value?.type) {
-      case "ConditionalExpression":
-        return (
-          provesValue(value.consequent, key, new Set(seen)) &&
-          provesValue(value.alternate, key, seen)
-        );
+      case "ConditionalExpression": {
+        const test = valuePresence(value.test, new Set(seen));
+        if (test === "present") return valuePresence(value.consequent, seen);
+        if (test === "absent") return valuePresence(value.alternate, seen);
+        const consequent = valuePresence(value.consequent, new Set(seen));
+        const alternate = valuePresence(value.alternate, seen);
+        if (consequent === alternate) return consequent;
+        return canBeAbsent(consequent) || canBeAbsent(alternate) ? "maybe-absent" : "unknown";
+      }
       case "ObjectExpression":
       case "NewExpression":
-        return true;
+        return "present";
+      case "Literal":
+        return value.value ? "present" : "absent";
+      case "UnaryExpression":
+        return value.operator === "void" ? "absent" : "unknown";
       case "Identifier": {
         const binding = lexical.resolve(value, value.name);
         const parent = lexical.parents.get(binding);
-        const type = binding?.typeAnnotation?.typeAnnotation;
-        return (
-          binding?.type === "Identifier" &&
-          !binding.optional &&
-          isFunctionNode(parent) &&
-          parent.params.includes(binding) &&
-          type?.type === "TSTypeReference" &&
-          type.typeName.name === (key === "nuxt" ? "NuxtApp" : "VueHeadClient")
-        );
-      }
-      case "CallExpression": {
-        const callee = unwrapExpression(value.callee, false);
-        if (key !== "head" || value.optional || callee?.type !== "Identifier") return false;
-        const binding = lexical.resolve(callee, callee.name);
-        const declaration = lexical.parents.get(binding);
-        return (
-          binding?.type === "ImportSpecifier" &&
-          binding.importKind !== "type" &&
-          declaration?.importKind !== "type" &&
-          binding.imported.name === "createHead" &&
-          /^@unhead\/vue(?:\/(?:server|client))?$/.test(declaration?.source?.value)
-        );
+        if (!binding && value.name === "undefined") return "absent";
+        if (binding?.optional && isFunctionNode(parent) && parent.params.includes(binding))
+          return "maybe-absent";
+        if (
+          binding?.type === "VariableDeclarator" &&
+          parent?.kind === "const" &&
+          binding.id.type === "ObjectPattern" &&
+          !seen.has(binding)
+        ) {
+          const property = binding.id.properties.find(
+            (entry: AnyNode) => entry.type === "Property" && entry.value.name === value.name,
+          );
+          const key = property && propertyName(property);
+          if (key === undefined) return "unknown";
+          seen.add(binding);
+          const source = resolveValue(binding.init, seen);
+          const parameter =
+            source?.type === "Identifier" ? lexical.resolve(source, source.name) : undefined;
+          if (parameter?.type === "AssignmentPattern") {
+            const fallback = readProperty(parameter.right, key, seen) ?? "absent";
+            return canBeAbsent(fallback) ? "maybe-absent" : "unknown";
+          }
+          return readProperty(source, key, seen) ?? "absent";
+        }
+        return "unknown";
       }
       default:
-        return false;
+        return "unknown";
     }
   };
-  const options = resolveValue(call.arguments[1]);
-  if (options?.type !== "ObjectExpression") return false;
-  const pending = new Set(["head", "nuxt"]);
-  for (const property of options.properties.toReversed()) {
-    if (property.type !== "Property") break;
-    const key =
-      property.key.type === "Literal"
-        ? property.key.value
-        : !property.computed
-          ? property.key.name
-          : undefined;
-    if (key === undefined) break;
-    if (!pending.delete(key) || property.kind !== "init") continue;
-    if (provesValue(property.value, key)) return true;
-  }
-  return false;
+  const readsAmbientContext = (node: AnyNode, seen: Set<AnyNode>): boolean => {
+    const options = resolveValue(node, seen);
+    if (options?.type === "ConditionalExpression") {
+      const test = valuePresence(options.test, new Set(seen));
+      return (
+        (test !== "absent" && readsAmbientContext(options.consequent, new Set(seen))) ||
+        (test !== "present" && readsAmbientContext(options.alternate, seen))
+      );
+    }
+    if (!options || (options.type === "UnaryExpression" && options.operator === "void"))
+      return true;
+    if (options.type === "Identifier" && options.name === "undefined")
+      return !lexical.resolve(options, options.name);
+    const head = readProperty(options, "head", new Set(seen)) ?? "absent";
+    const nuxt = readProperty(options, "nuxt", seen) ?? "absent";
+    return (head === "absent" && canBeAbsent(nuxt)) || (nuxt === "absent" && canBeAbsent(head));
+  };
+  return readsAmbientContext(call.arguments[1], new Set());
 }
 
 function alwaysExits(node: AnyNode): boolean {
