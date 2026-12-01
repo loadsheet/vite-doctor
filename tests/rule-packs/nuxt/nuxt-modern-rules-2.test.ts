@@ -613,6 +613,9 @@ test.each([
   "auth/reset-password.post.ts",
   "auth/verify-email.get.ts",
   "auth/sign-up.post.ts",
+  "auth/logout.post.ts",
+  "auth/token.post.ts",
+  "auth/password/reset.post.ts",
 ])("public authentication endpoint %s does not require a server guard", async (endpoint) => {
   const result = await runRuleFixture({
     rule: noRouteMiddlewareApiSecurity,
@@ -646,7 +649,7 @@ test.each([
   "auth/register.delete.ts",
   "auth/register.ts",
   "auth/callback.post.ts",
-  "auth/logout.post.ts",
+  "auth/logout.get.ts",
   "auth/revoke.post.ts",
   "auth/mfa.post.ts",
   "auth/[...all].ts",
