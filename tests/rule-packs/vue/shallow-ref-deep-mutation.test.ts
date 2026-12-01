@@ -474,3 +474,47 @@ function add(t: string) { todos.value.push(t) }
 <template><p>{{ todos.length }}</p></template>`),
   ).toEqual([]);
 });
+
+test("reports the onNuxtReady write in Rule-34/App app/pages/premium/sign-in.vue:51", async () => {
+  const signIn = component(
+    `const formData = shallowRef({ password: '' })
+onNuxtReady(() => {
+  const route = useRoute()
+  const license = Array.isArray(route.query.license) ? route.query.license[0] : route.query.license
+  if (typeof license === 'string' && license) {
+    formData.value.password = license
+    onSubmit()
+  }
+})`,
+    '<input v-model.trim="formData.password" />',
+  );
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: noShallowRefDeepMutation,
+    files: {
+      "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['@nuxt/image'], $test: {} })",
+      "app/pages/premium/sign-in.vue": signIn,
+      "app/pages/imported.vue": signIn
+        .replace("const formData", "import { onNuxtReady as ready } from '#app'\nconst formData")
+        .replace("onNuxtReady(()", "ready(()"),
+      "app/pages/shadowed.vue": signIn.replace(
+        "const formData",
+        "const onNuxtReady = (fn: () => void) => fn()\nconst formData",
+      ),
+      "app/pages/replaced.vue": signIn.replace(
+        "formData.value.password = license",
+        "formData.value = { password: license }",
+      ),
+    },
+  });
+
+  expect(
+    result.diagnostics.map(({ file, why }) => [
+      file.split("/").at(-1),
+      why?.includes("This changes formData.value.password in place after setup"),
+    ]),
+  ).toEqual([
+    ["imported.vue", true],
+    ["sign-in.vue", true],
+  ]);
+});

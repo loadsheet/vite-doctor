@@ -1,5 +1,5 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import type { RuleContext } from "../../../../core/index.js";
+import type { NuxtProjectInfo, RuleContext } from "../../../../core/index.js";
 import { scriptMayName, type ScopeVariable } from "../../../../core/internal/script-scope.js";
 import { AnyNode, createRule, namePattern, report } from "./shared.js";
 import {
@@ -159,6 +159,7 @@ function deepMutations(ctx: RuleContext): DeepMutation[] {
       if (!independentReader && !reactiveReaders.size) continue;
       const timing: SetupTiming = {
         declarationOwner,
+        nuxt: ctx.project.nuxt,
         asyncSetup: templateScope ? asyncSetup : undefined,
         hasReaderOutside: (effect) =>
           independentReader || reactiveReaders.size > Number(reactiveReaders.has(effect)),
@@ -399,6 +400,7 @@ function enclosingReader(script: IndexedScript, at: AnyNode): AnyNode {
 
 interface SetupTiming {
   declarationOwner: AnyNode;
+  nuxt?: NuxtProjectInfo;
   asyncSetup: NonNullable<SFCDescriptor["scriptSetup"]> | undefined;
   hasReaderOutside: (effect?: AnyNode) => boolean;
 }
@@ -477,7 +479,7 @@ function deferredCallback(
   argument: AnyNode,
   timing: SetupTiming,
 ): DeferredPath {
-  if (!callsLater(script, call, argument, timing.asyncSetup)) return undefined;
+  if (!callsLater(script, call, argument, timing)) return undefined;
   return readerEvidence(timing, call.arguments[0] === argument ? call : undefined);
 }
 
@@ -513,9 +515,10 @@ function callsLater(
   script: IndexedScript,
   call: AnyNode,
   argument: AnyNode,
-  asyncSetup: SetupTiming["asyncSetup"],
+  { asyncSetup, nuxt }: SetupTiming,
 ): boolean {
-  if (vueApiCall(script, call.callee, POST_RENDER_HOOKS)) return call.arguments[0] === argument;
+  if (vueApiCall(script, call.callee, POST_RENDER_HOOKS) || isNuxtReady(script, call.callee, nuxt))
+    return call.arguments[0] === argument;
   const watcher = vueApiCall(script, call.callee, SCHEDULED_VUE_CALLBACKS);
   if (watcher === "watch") {
     if (call.arguments[1] !== argument) return false;
@@ -552,6 +555,51 @@ function callsLater(
     (call.arguments[0] === argument || (method === "then" && call.arguments[1] === argument)) &&
     isNativePromise(script, callee.object)
   );
+}
+
+const NUXT_READY_SOURCE =
+  /^(?:#app|nuxt\/app|(?:.*\/)?nuxt\/dist\/app)(?:\/(?:index|composables\/ready)(?:\.[cm]?[jt]s)?)?$/;
+
+function isNuxtReady(
+  script: IndexedScript,
+  callee: AnyNode,
+  nuxt: NuxtProjectInfo | undefined,
+): boolean {
+  callee = unwrapTs(callee);
+  const namespace = callee?.type === "MemberExpression" ? unwrapTs(callee.object) : undefined;
+  const identifier = namespace ?? callee;
+  if (identifier?.type !== "Identifier") return false;
+
+  const registered = (name: string) => {
+    if (!nuxt) return false;
+    const runtime = nuxt.runtimeAutoImportEntries;
+    const entry = runtime
+      ? runtime.find((item) => (item.as ?? item.name) === name)
+      : nuxt.autoImports.get(name);
+    return entry
+      ? !entry.type &&
+          entry.name === "onNuxtReady" &&
+          (NUXT_READY_SOURCE.test(entry.from) ||
+            (entry.from === "#imports" && entry.kind === "nuxt"))
+      : !runtime && !nuxt.autoImportsAuthoritative && name === "onNuxtReady";
+  };
+
+  const binding = script.references.get(identifier)?.resolved;
+  if (!binding)
+    return !namespace && nuxt?.autoImportEnabled === true && registered(identifier.name);
+  const imported = binding.defs[0];
+  if (imported?.type !== "ImportBinding") return false;
+  const declaration: AnyNode = imported.parent;
+  const specifier: AnyNode = imported.node;
+  if (declaration.importKind === "type" || specifier.importKind === "type") return false;
+  const name = namespace
+    ? specifier.type === "ImportNamespaceSpecifier" && memberName(callee)
+    : specifier.type === "ImportSpecifier" && (specifier.imported.name ?? specifier.imported.value);
+  if (!name) return false;
+  const source = declaration.source.value;
+  return source === "#imports"
+    ? registered(name)
+    : name === "onNuxtReady" && NUXT_READY_SOURCE.test(source);
 }
 
 function watchOptions(node: AnyNode): Map<string, AnyNode> | undefined {
