@@ -210,7 +210,8 @@ export async function hasRuntimeImporter(ctx: RuleContext): Promise<boolean> {
 function resolvedPageEntries(ctx: RuleContext): Set<string> {
   const entries = new Set<string>();
   const manifest = ctx.project.nuxt?.manifest;
-  if (!manifest?.isCurrent || !manifest.routes || !manifest.routerOptionsFiles) return entries;
+  if (!manifest?.routeDiscoveryCurrent || !manifest.routes || !manifest.routerOptionsFiles)
+    return entries;
   if (!manifest.routerOptionsFiles.every((file) => preservesNuxtRoutes(ctx, file))) return entries;
   for (const { file, sourceHash, redirect, dynamic } of manifest.routes) {
     if (!file || !sourceHash || redirect != null || dynamic?.includes("redirect")) continue;

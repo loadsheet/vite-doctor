@@ -394,6 +394,7 @@ export interface NuxtProjectInfo {
     routes?: NuxtResolvedRoute[];
     /** Absolute router.options files Nuxt merges into the router. */
     routerOptionsFiles?: string[];
+    routeDiscoveryCurrent?: boolean;
     clientOnlyRoutePages?: string[];
     prerenderRoutes?: string[];
     buildManifest?: {
@@ -612,6 +613,7 @@ export interface NuxtDoctorManifest {
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
   routerOptionsFiles?: string[];
+  routeDiscoveryInputs?: NuxtAppInventoryInputs;
   /** Pages Nuxt stubs out of the server route table because of route rules. */
   clientOnlyRoutePages?: string[];
   clientOnlyRouteInputs?: { configHash: string; modulesDir: string; extensions: string[] };

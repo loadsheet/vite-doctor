@@ -50,6 +50,7 @@ export interface NuxtProjectInventory {
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
   routerOptionsFiles?: string[];
+  routeDiscoveryCurrent: boolean;
   clientOnlyRoutePages?: string[];
   resolvedApp?: NuxtDoctorManifest["resolvedApp"];
   resolvedAppCurrent: Record<NuxtAppInventoryKind, boolean>;
@@ -145,6 +146,12 @@ export function createNuxtProjectInventory(
       route.file ? { ...route, file: resolve(root, route.file) } : route,
     ),
     routerOptionsFiles: manifest?.routerOptionsFiles?.map((file) => resolve(root, file)),
+    routeDiscoveryCurrent: Boolean(
+      isCurrent &&
+      manifest?.routeDiscoveryInputs?.signature &&
+      manifest.routeDiscoveryInputs.signature ===
+        nuxtAppInputSignature(root, manifest.routeDiscoveryInputs),
+    ),
     clientOnlyRoutePages:
       isCurrent && clientOnlyRouteInputsCurrent(root, manifest?.clientOnlyRouteInputs)
         ? manifest?.clientOnlyRoutePages?.map((file) => resolve(root, file))

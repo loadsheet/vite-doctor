@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
-import { basename } from "pathe";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { buildNuxt, loadNuxt } from "nuxt/kit";
+import { basename, dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
+import { runViteDoctor } from "../../../src/doctor.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
+import nuxtDoctorModule from "../../../src/rule-packs/nuxt/module.ts";
 import {
   createUseFetchMustBeExportedInScannedDir,
   keyedComposableRegistrationRequired,
@@ -10,6 +16,89 @@ import {
 
 const factoryRules = [preferCreateUseFetch, createUseFetchMustBeExportedInScannedDir];
 const allFactoryRules = [...factoryRules, keyedComposableRegistrationRequired];
+
+test.each([
+  ["app/pages/index.client.vue", "<template><p>Replacement page</p></template>", false],
+  ["app/router.options/index.ts", "export default { routes: () => [] }", false],
+  ["app/shell/router.options/index.ts", "export default { routes: () => [] }", true],
+])(
+  "does not trust prepared routes after adding %s",
+  async (addedFile, addedSource, customAppDir) => {
+    const root = mkdtempSync(join(tmpdir(), "doctor-factory-routes-"));
+    const cwd = process.cwd();
+    const write = (file: string, text: string) => {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), text);
+    };
+    try {
+      symlinkSync(
+        fileURLToPath(new URL("../../../node_modules", import.meta.url)),
+        join(root, "node_modules"),
+        "junction",
+      );
+      write("package.json", JSON.stringify({ type: "module", dependencies: { nuxt: "4.7.0" } }));
+      write(
+        "nuxt.config.ts",
+        `export default defineNuxtConfig({ telemetry: false${customAppDir ? ", dir: { app: 'shell' }" : ""} })`,
+      );
+      write(".nuxtignore", "/app/composables/ignored.ts\n");
+      write("app/composables/ignored.ts", "export const useOrders = createUseAsyncData({})");
+      write(
+        "app/pages/index.vue",
+        `<script setup>
+import { useOrders } from '../composables/ignored'
+await useOrders(async () => [])
+</script><template><p>Orders</p></template>`,
+      );
+      if (addedFile.endsWith(".vue")) write("app/router.options.ts", "export default {}");
+
+      process.chdir(root);
+      const prepare = async () => {
+        const nuxt = await loadNuxt({
+          cwd: root,
+          overrides: {
+            _prepare: true,
+            modules: [nuxtDoctorModule],
+            experimental: { scanPageMeta: true },
+          },
+        });
+        try {
+          await buildNuxt(nuxt);
+        } finally {
+          await nuxt.close();
+        }
+      };
+      const codes = async () => {
+        const { diagnostics } = await runViteDoctor({
+          root,
+          framework: "nuxt",
+          cache: false,
+          rules: allFactoryRules.map(({ meta }) => meta.id).join(","),
+        });
+        return diagnostics
+          .map(({ code }) => code)
+          .filter((code) => code === "NUXT0022" || code === "NUXT0024")
+          .sort();
+      };
+      await prepare();
+      expect(await codes()).toEqual(["NUXT0022", "NUXT0024"]);
+      const manifestFile = ".nuxt/doctor.manifest.json";
+      const preparedManifest = readFileSync(join(root, manifestFile), "utf8");
+      const legacyManifest = JSON.parse(preparedManifest);
+      delete legacyManifest.routeDiscoveryInputs;
+      write(manifestFile, JSON.stringify(legacyManifest));
+      expect(await codes()).toEqual([]);
+      write(manifestFile, preparedManifest);
+      write(addedFile, addedSource);
+      expect(await codes()).toEqual([]);
+      await prepare();
+      expect(await codes()).toEqual([]);
+    } finally {
+      process.chdir(cwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 async function diagnose(files: Record<string, string>, version: string, rules = factoryRules) {
   const result = await runProjectFixture({
@@ -245,84 +334,23 @@ export const useShadowed = createUseAsyncData()`,
   ]);
 });
 
-test.each([
-  ["source-only page candidate", undefined, false, false],
-  ["source-only router override", "app/router.options/index.ts", false, false],
-  ["prepared router override", "app/router.options/index.ts", true, false],
-  ["prepared custom app directory override", "app/shell/router.options.ts", true, false],
-  ["prepared harmless router options", "app/router.options.ts", true, true],
-  ["prepared default router", undefined, true, true],
-  ["prepared without resolved routes", undefined, true, false],
-  ["prepared with changed page source", undefined, true, false],
-  ["prepared without router evidence", undefined, true, false],
-] as const)("checks page reachability with %s", async (kind, routerFile, prepared, reports) => {
+test("does not infer runtime reachability from a source-only page candidate", async () => {
   const file = "app/composables/ignored.ts";
-  const page = "app/pages/index.vue";
-  const pageSource = `<script setup>
-import { useOrders } from '../composables/ignored'
-await useOrders(async () => [])
-</script>`;
-  const ignore = `/${file}\n`;
   expect(
     await diagnose(
       {
         [file]: `import { createUseAsyncData } from '#app/composables/asyncData'
 export const useOrders = createUseAsyncData({})`,
-        [page]: pageSource,
-        ...(prepared && { "app/pages/[slug].vue": "<template><p>Other page</p></template>" }),
-        ".nuxtignore": ignore,
-        ...(routerFile && {
-          [routerFile]: reports ? "export default {}" : "export default { routes: () => [] }",
-        }),
-        ...(routerFile?.includes("/shell/") && {
-          "nuxt.config.ts": "export default defineNuxtConfig({ dir: { app: 'shell' } })",
-        }),
-        ...(prepared && {
-          ".nuxt/doctor.manifest.json": JSON.stringify({
-            generatedAt: new Date(Date.now() + 60_000).toISOString(),
-            nuxtVersion: "4.7.0",
-            appDir: "app",
-            layers: [{ root: ".", srcDir: "app", priority: 0 }],
-            pages: [{ path: "/", file: page }],
-            routes:
-              kind === "prepared without resolved routes"
-                ? undefined
-                : [
-                    {
-                      path: "/",
-                      file: page,
-                      sourceHash: createHash("sha256")
-                        .update(
-                          kind === "prepared with changed page source" ? "old source" : pageSource,
-                        )
-                        .digest("hex"),
-                    },
-                  ],
-            routerOptionsFiles:
-              kind === "prepared without router evidence"
-                ? undefined
-                : routerFile
-                  ? [routerFile]
-                  : [],
-            appRegistrationIgnore: {
-              patterns: [ignore.trim()],
-              layerRoots: ["."],
-              fileHash: createHash("sha256").update(ignore).digest("hex"),
-            },
-          }),
-        }),
+        "app/pages/index.vue": `<script setup>
+import { useOrders } from '../composables/ignored'
+await useOrders(async () => [])
+</script>`,
+        ".nuxtignore": `/${file}\n`,
       },
       "4.7.0",
       allFactoryRules,
     ),
-  ).toEqual(
-    reports
-      ? [
-          ["NUXT0022", "ignored.ts"],
-          ["NUXT0024", "ignored.ts"],
-        ]
-      : [],
-  );
+  ).toEqual([]);
 });
 
 const templateCases: Record<string, string> = {
