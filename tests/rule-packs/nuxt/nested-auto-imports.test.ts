@@ -126,6 +126,12 @@ test.each([
   ],
   ["imports: { autoImport: false, ...overrides, dirs }", []],
   ["imports: { autoImport: false, dirs }, $development: { imports: overrides }", []],
+  [
+    `imports: { autoImport: false, dirs },
+     nitro: { imports: { autoImport: false, dirs: ['./shared/utils/deep'] } },
+     '$staging': { imports: overrides, nitro: { imports: overrides } }`,
+    [],
+  ],
   ["imports: { autoImport: false, dirs }, nitro: { imports: overrides }", ["NUXT0019"]],
   [
     "imports: { autoImport: false, dirs }, nitro: { imports: { autoImport: true, dirs } }",
@@ -136,7 +142,7 @@ test.each([
     rules,
     framework: "nuxt",
     files: {
-      "nuxt.config.ts": `const dirs = ['./shared/utils/deep']
+      "nuxt.config.ts": `const dirs = ['./composables/deep']
         const overrides = { autoImport: true }
         export default defineNuxtConfig({ ${config} })`,
       "app/composables/deep/selected.ts": "export const useSelected = () => 1",

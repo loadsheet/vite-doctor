@@ -8,7 +8,6 @@ import { parseScript } from "../../../../core/internal/script.js";
 import type { NuxtAppSource } from "./file-classification.js";
 
 const configExtensions = ["ts", "mts", "js", "mjs", "cts", "cjs"];
-const configOverrides = ["extends", "$development", "$production", "$test", "$env"];
 const unknownSetting = { type: "Unknown" };
 
 export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: NuxtAppSource[]) {
@@ -77,7 +76,10 @@ export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: Nu
   const stableConfig =
     configs.length === 1 &&
     staticSettings(config, []) &&
-    !configOverrides.some((key) => property(config, key));
+    !property(config, "extends") &&
+    !config?.properties.some((entry: AnyNode) =>
+      String(entry.key.name ?? entry.key.value).startsWith("$"),
+    );
   const appKnown =
     stableConfig && staticSettings(config, ["imports", "dir", "ignore", "ignorePrefix"]);
   const nitroKnown =
