@@ -3711,7 +3711,7 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/prefer-usebreakpoints": {
     description: "Finds browser matchMedia() calls that can use reactive VueUse media queries.",
-    why: "A one-time matchMedia() read does not stay reactive when the media query changes.",
+    why: "VueUse composables expose reactive media query state and manage change listeners for you.",
     recommendedReplacement:
       "Use VueUse useBreakpoints() for simple minimum or maximum width queries. Pass other queries to useMediaQuery().",
     examples: [
@@ -3720,7 +3720,7 @@ export const ruleDocumentationMetadata = {
         language: "ts",
         invalid: "const isMobile = ref(matchMedia('(max-width: 640px)').matches)",
         valid:
-          "const breakpoints = useBreakpoints({ mobile: 640 })\nconst isMobile = breakpoints.smaller('mobile')",
+          "const breakpoints = useBreakpoints({ mobile: 640 })\nconst isMobile = breakpoints.smallerOrEqual('mobile')",
       },
     ],
   },

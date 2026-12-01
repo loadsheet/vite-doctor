@@ -28,3 +28,41 @@ mock.matchMedia()
     [8, expect.stringContaining("useMediaQuery()")],
   ]);
 });
+
+test("reports TypeScript-wrapped browser calls once without reporting shadowed callees", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferUseBreakpoints],
+    files: {
+      "app/components/Media.vue": `<script setup lang="ts">
+const dark = window.matchMedia!('(prefers-color-scheme: dark)').matches
+const compact = (matchMedia as typeof window.matchMedia)('(max-width: 640px)').matches
+function withLocalWindow(window: Window) {
+  return window.matchMedia!('(hover: hover)').matches
+}
+function withLocalMatchMedia(matchMedia: Window['matchMedia']) {
+  return matchMedia!('(hover: hover)').matches
+}
+</script>`,
+    },
+  });
+  expect(result.diagnostics.map(({ range, suggestion }) => [range?.line, suggestion])).toEqual([
+    [2, expect.stringContaining("useMediaQuery()")],
+    [3, expect.stringContaining("useBreakpoints()")],
+  ]);
+});
+
+test("explains listener management even if the caller already subscribes to changes", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferUseBreakpoints],
+    files: {
+      "app/components/Media.vue": `<script setup lang="ts">
+const media = window.matchMedia('(prefers-color-scheme: dark)')
+media.addEventListener('change', onChange)
+</script>`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]?.why).toContain("manage change listeners");
+});

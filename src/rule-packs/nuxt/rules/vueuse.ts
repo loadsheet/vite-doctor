@@ -1,6 +1,7 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
 import { subset, validRange } from "semver";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
+import { unwrapExpression } from "../../../core/internal/request-values.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
@@ -86,12 +87,11 @@ export const preferUseBreakpoints = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    const visit = (node: AnyNode) => {
-      if (node.type !== "Identifier" && node.type !== "MemberExpression") return;
+    const visit = (call: AnyNode) => {
+      const node = unwrapExpression(call.callee);
+      if (node?.type !== "Identifier" && node?.type !== "MemberExpression") return;
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.matchMedia" && name !== "matchMedia") return;
-      const call = node.__doctorParent;
-      if (call?.type !== "CallExpression" || call.callee !== node) return;
       if (
         ctx.helpers.hasLocalBinding(node.type === "MemberExpression" ? node.object : node) ||
         (node.type === "MemberExpression" && node.computed && node.property.type !== "Literal")
@@ -106,7 +106,7 @@ export const preferUseBreakpoints = createRule({
         ctx,
         node,
         diagnostics.NUXT0069({
-          why: "matchMedia() is a browser API. Reading matches once does not track later changes.",
+          why: "VueUse composables expose reactive media query state and manage change listeners for you.",
           fix: width
             ? "Use VueUse useBreakpoints() for reactive viewport width."
             : "Pass the same media query to VueUse useMediaQuery() for a reactive match.",
@@ -118,7 +118,7 @@ export const preferUseBreakpoints = createRule({
         },
       );
     };
-    return { Identifier: visit, Literal: visit, MemberExpression: visit };
+    return { CallExpression: visit };
   },
 });
 
