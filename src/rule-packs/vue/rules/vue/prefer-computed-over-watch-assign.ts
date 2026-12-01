@@ -22,6 +22,9 @@ const SIDE_EFFECT_TYPES = new Set([
   "UpdateExpression",
   "AwaitExpression",
   "YieldExpression",
+  "CallExpression",
+  "NewExpression",
+  "TaggedTemplateExpression",
 ]);
 
 interface DerivedWatch {
@@ -53,17 +56,21 @@ export const preferComputedOverWatchAssign = createRule({
         const { target, expression } = watch;
         const timing = watch.lazy
           ? `Without immediate, Vue does not run the callback until a source changes, and never during SSR, so ${target} keeps its initial value until then.`
-          : `The watcher writes ${target} in a later flush, so code that reads ${target}.value right after changing a source still sees the old value.`;
+          : `After the first run, the watcher writes ${target} in a later flush, so code that reads ${target}.value right after changing a source still sees the old value.`;
+        const replacement = watch.fromCallbackValue
+          ? `const ${target} = computed(() => ...), computing ${expression} from the watched source instead of the callback argument.`
+          : `const ${target} = computed(() => ${expression}).`;
+        const fix = watch.lazy
+          ? `Keep the watcher if the ref should keep its initial value until the source changes. If the value should be derived on the first read, replace the ref and the watcher with ${replacement}`
+          : `Replace the ref and the watcher with ${replacement}`;
         report(
           ctx,
           node,
           RULE_ID,
           "warn",
           "reactivity",
-          `This watcher only assigns ${target}.value = ${expression}, a value derived from reactive sources. ${timing} computed() derives the value on read and is never out of date.`,
-          watch.fromCallbackValue
-            ? `Replace the ref and the watcher with const ${target} = computed(() => ...), computing ${expression} from the watched source instead of the callback argument.`
-            : `Replace the ref and the watcher with const ${target} = computed(() => ${expression}).`,
+          `This watcher only assigns ${target}.value = ${expression}, a value derived from reactive sources. ${timing} computed() derives the value on read.`,
+          fix,
         );
       },
     };
@@ -96,7 +103,8 @@ function derivedWatches(ctx: RuleContext): Map<number, DerivedWatch> {
         target: target.name,
         expression: ctx.file.text.slice(assignment.right.range[0], assignment.right.range[1]),
         lazy: !effect && !isImmediate,
-        fromCallbackValue: !effect && readsParameter(script, callback, read, 0),
+        fromCallbackValue:
+          !effect && parameterBindings(script, callback, 0).some((variable) => read.has(variable)),
       });
     }
   } catch {
@@ -235,8 +243,8 @@ function readVariables(script: IndexedScript, expression: AnyNode): Set<ScopeVar
 }
 
 /**
- * Whether the assigned value comes from the watched value: the callback's first parameter or a
- * variable the source reads. Old values and onCleanup have no computed() equivalent.
+ * The assignment can read the watched value and constants. Reading other state takes a snapshot
+ * that a computed() would track independently.
  */
 function derivesFromSources(
   script: IndexedScript,
@@ -244,22 +252,32 @@ function derivesFromSources(
   callback: AnyNode,
   read: Set<ScopeVariable>,
 ): boolean {
-  if (readsParameter(script, callback, read, 1) || readsParameter(script, callback, read, 2))
-    return false;
-  if (readsParameter(script, callback, read, 0)) return true;
+  const otherParams = [
+    ...parameterBindings(script, callback, 1),
+    ...parameterBindings(script, callback, 2),
+  ];
+  if (otherParams.some((variable) => read.has(variable))) return false;
   const sources = readVariables(script, call.arguments[0]);
-  return [...(sources ?? [])].some((variable) => read.has(variable));
+  const watched = new Set([...(sources ?? []), ...parameterBindings(script, callback, 0)]);
+  if (![...read].some((variable) => watched.has(variable))) return false;
+  return [...read].every((variable) => {
+    if (watched.has(variable)) return true;
+    const definition = variable.defs[0];
+    if (definition?.type !== "Variable") return false;
+    const node: AnyNode = definition.node;
+    const init = unwrapTs(node.init);
+    return constBinding(script, node) === variable && init?.type === "Literal" && !init.regex;
+  });
 }
 
-function readsParameter(
+function parameterBindings(
   script: IndexedScript,
   callback: AnyNode,
-  read: Set<ScopeVariable>,
   index: number,
-): boolean {
+): ScopeVariable[] {
   const names = new Set(bindingNames(callback.params[index]));
-  if (!names.size) return false;
-  return (script.scopeManager.acquire(callback)?.variables ?? []).some(
-    (variable) => names.has(variable.name) && read.has(variable),
+  if (!names.size) return [];
+  return (script.scopeManager.acquire(callback)?.variables ?? []).filter((variable) =>
+    names.has(variable.name),
   );
 }
