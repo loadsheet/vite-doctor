@@ -2,6 +2,7 @@ import type { RuleContext } from "../../../../core/index.js";
 import { loadTypeScript, loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { createRule, type AnyNode } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { unwrapTs } from "./vue-api.js";
 
 const RULE_ID = "vue/component/max-props";
 const DEFAULT_MAX_PROPS = 12;
@@ -97,23 +98,31 @@ function scriptSetupPropSurface(ctx: RuleContext, descriptor: AnyNode): PropSurf
   }
   for (const dep of compiled.deps ?? []) sfc.invalidateTypeCache(dep);
 
-  const count =
-    Object.values(compiled.bindings ?? {}).filter((type) => type === "props").length +
-    countDefineModelModifiers(compiled.scriptSetupAst);
-  const macro = findMacroCall(compiled.scriptSetupAst);
+  const models = topLevelMacroCalls(compiled.scriptSetupAst, "defineModel");
+  const macro = topLevelMacroCalls(compiled.scriptSetupAst, "defineProps")[0] ?? models[0];
   if (!macro || runtimeDeclarationIsPartial(macro)) return null;
-  const offset = descriptor.scriptSetup.loc.start.offset;
-  return { count, start: offset + macro.start, end: offset + macro.end };
-}
 
-function countDefineModelModifiers(body: AnyNode[] | undefined): number {
-  return topLevelMacroCalls(body, "defineModel").length;
-}
-
-function findMacroCall(body: AnyNode[] | undefined): AnyNode {
-  return (
-    topLevelMacroCalls(body, "defineProps")[0] ?? topLevelMacroCalls(body, "defineModel")[0] ?? null
+  const props = new Set(
+    Object.entries(compiled.bindings ?? {})
+      .filter(([, type]) => type === "props")
+      .map(([name]) => name),
   );
+  // A local model ref can replace the prop's entry in compileScript's bindings.
+  for (const model of models) {
+    const name = modelPropName(model);
+    props.add(name);
+    props.add(name === "modelValue" ? "modelModifiers" : `${name}Modifiers`);
+  }
+  const offset = descriptor.scriptSetup.loc.start.offset;
+  return { count: props.size, start: offset + macro.start, end: offset + macro.end };
+}
+
+function modelPropName(call: AnyNode): string {
+  const name = unwrapTs(call.arguments[0]);
+  if (name?.type === "StringLiteral") return name.value;
+  if (name?.type === "TemplateLiteral" && name.expressions.length === 0)
+    return name.quasis[0].value.cooked;
+  return "modelValue";
 }
 
 /** Return compiler-macro calls in the top-level declaration/expression forms Vue recognizes. */
