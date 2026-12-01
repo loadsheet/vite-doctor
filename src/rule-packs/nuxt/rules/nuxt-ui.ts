@@ -9,6 +9,7 @@ import {
   type TemplateRootNode,
 } from "../../../core/index.js";
 import { loadVueCompilerSfc } from "../../../core/internal/lazy-parsers.js";
+import { splitByCase } from "../../../core/internal/split-by-case.js";
 import { TemplateNodeType, walkTemplate } from "../../../core/rule-authoring.js";
 import { diagnostics } from "../diagnostics.js";
 
@@ -28,9 +29,11 @@ export const requireUAppRoot = createRule({
   },
   create(ctx) {
     const usesAppService = /\b(useToast|useOverlay)\s*\(/.test(ctx.file.text);
-    if (!usesAppService || isModuleRuntimeFile(ctx)) return;
-    const tags = appProviderTags(ctx);
-    if (projectHasUAppRoot(ctx, tags) || hasUAppProvider(ctx.file.templateAst, tags)) return;
+    if (!usesAppService || isPackageModuleRuntimeFile(ctx)) return;
+    const layers = shellLayers(ctx);
+    const { pascalTag, matches } = appProviderTags(ctx.fs, layers);
+    if (projectHasUAppRoot(ctx, layers, matches) || hasUAppProvider(ctx.file.templateAst, matches))
+      return;
     let reported = false;
     return {
       CallExpression(node: AnyNode) {
@@ -42,8 +45,10 @@ export const requireUAppRoot = createRule({
         reported = true;
         ctx.report(
           diagnostics.NUXT0015({
-            why: "Nuxt UI toast and overlay services require a UApp root provider.",
-            fix: "Wrap the app shell with <UApp> before using useToast() or useOverlay().",
+            why: "Nuxt UI toast and overlay services require the Nuxt UI App component as a root provider.",
+            fix: pascalTag
+              ? `Wrap the app shell with <${pascalTag}> before using useToast() or useOverlay().`
+              : "Wrap the app shell with the Nuxt UI App component using the configured prefix.",
           }),
           {
             ruleId: "nuxt-ui/require-uapp-root",
@@ -77,56 +82,73 @@ const EXTENDS_ALIASES = ["~~", "@@", "~", "@"];
 
 type ProviderTag = (tag: string) => boolean;
 
-/**
- * Whether a tag renders Nuxt UI's App component under the project's `ui.prefix`. When nuxt.config
- * sets a prefix Doctor cannot read, any `<XApp>` or `<x-app>` may be it.
- */
-function appProviderTags(ctx: RuleContext): ProviderTag {
-  const prefix = uiPrefix(ctx.fs, ctx.project.root);
-  if (prefix === null) return (tag) => /^(?:[A-Z]\w*App|[a-z][\w-]*-app)$/.test(tag);
-  const kebab = prefix.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
-  return (tag) => tag === `${prefix}App` || tag === `${kebab}-app`;
+function appProviderTags(
+  fs: RuleFileSystem,
+  layers: ShellLayer[],
+): {
+  pascalTag?: string;
+  matches: ProviderTag;
+} {
+  const prefix = uiPrefix(fs, layers);
+  if (prefix === null)
+    return {
+      matches: (tag) => /^(?:App|app|\p{Lu}[\p{L}\p{N}_]*App|[\p{L}\p{N}_-]+-app)$/u.test(tag),
+    };
+  const segments = splitByCase(prefix).filter((part) => !/^\(.*\)$/.test(part.trim()));
+  const last = segments.at(-1);
+  if (last?.toLowerCase() === "app") {
+    segments.pop();
+    if (segments.at(-1) === last) segments.pop();
+  }
+  segments.push("App");
+  const pascalTag = segments.map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join("");
+  const kebabTag = segments.join("-").toLowerCase();
+  return { pascalTag, matches: (tag) => tag === pascalTag || tag === kebabTag };
 }
 
-function uiPrefix(fs: RuleFileSystem, root: string): string | null {
-  for (const name of NUXT_CONFIG_FILES) {
-    const file = join(root, name);
-    const text = fs.readText(file);
-    if (text === undefined) continue;
-    const config = configObject(file, text);
+/** Inline options override merged `ui` options; Nuxt registers modules from layers in reverse priority. */
+function uiPrefix(fs: RuleFileSystem, layers: ShellLayer[]): string | null {
+  const options = layers.map((layer) =>
+    layer === "unresolved" ? null : (layer.config ?? readLayerConfig(fs, layer.root)),
+  );
+  for (const config of options.toReversed()) {
+    if (!config || config.inlineUi === null) return null;
+    if (config.inlineUi) {
+      if (config.inlineUi.prefix !== undefined) return config.inlineUi.prefix;
+      break;
+    }
+  }
+  for (const config of options) {
     if (!config) return null;
-    const ui = configOption(config, "ui");
-    if (ui === undefined) return "U";
-    if (ui?.type !== "ObjectExpression") return null;
-    const prefix = configOption(ui, "prefix");
-    return prefix === undefined ? "U" : stringValue(prefix);
+    if (config.uiPrefix !== undefined) return config.uiPrefix;
   }
   return "U";
 }
 
-// A Nuxt module's runtime code runs inside the apps that install it, which own the app shell.
-function isModuleRuntimeFile(ctx: RuleContext): boolean {
+function isPackageModuleRuntimeFile(ctx: RuleContext): boolean {
   const file = resolve(ctx.project.root, ctx.file.path);
   return (ctx.project.nuxtModuleDefinitions ?? []).some(
-    ({ runtimeDir }) => runtimeDir !== undefined && file.startsWith(`${resolve(runtimeDir)}/`),
+    ({ kind, runtimeDir }) =>
+      kind === "package" && runtimeDir !== undefined && file.startsWith(`${resolve(runtimeDir)}/`),
   );
 }
 
 /** One Nuxt layer and its source directories, or a layer Doctor cannot read. */
-type ShellLayer = { root: string; dirs: string[] } | "unresolved";
+type ShellLayer = { root: string; dirs: string[]; config?: LayerConfig } | "unresolved";
 
 /** Statically readable layer options; `null` marks a value Doctor cannot evaluate. */
 interface LayerConfig {
   srcDir: string | undefined | null;
   extends: string[] | null;
+  uiPrefix?: string | null;
+  inlineUi?: { prefix: string | undefined | null } | null;
 }
 
 /**
  * True when the app shell Nuxt resolves across the project's layers renders UApp, or when a layer
  * or shell file that could supply it cannot be read, because a provider there would be invisible.
  */
-function projectHasUAppRoot(ctx: RuleContext, tags: ProviderTag): boolean {
-  const layers = shellLayers(ctx);
+function projectHasUAppRoot(ctx: RuleContext, layers: ShellLayer[], tags: ProviderTag): boolean {
   const app = findShellFile(ctx, layers, "app.vue");
   if (app === "unresolved") return true;
   if (app) {
@@ -225,7 +247,11 @@ function staticLayers(fs: RuleFileSystem, projectRoot: string): ShellLayer[] {
 
 function shellLayer(root: string, config: LayerConfig | null): ShellLayer {
   if (!config || config.srcDir === null) return "unresolved";
-  return { root, dirs: config.srcDir ? [resolve(root, config.srcDir)] : [join(root, "app"), root] };
+  return {
+    root,
+    dirs: config.srcDir ? [resolve(root, config.srcDir)] : [join(root, "app"), root],
+    config,
+  };
 }
 
 /** Roots of the layers a config extends; an entry Doctor cannot resolve is `undefined`. */
@@ -257,12 +283,39 @@ function readLayerConfig(fs: RuleFileSystem, root: string): LayerConfig | null {
         : extended?.type === "ArrayExpression"
           ? extended.elements.map(stringValue)
           : [stringValue(extended)];
+    const hasEnvironmentOverrides = ["$env", "$development", "$production", "$test"].some(
+      (key) => configOption(config, key) !== undefined,
+    );
     return {
       srcDir: srcDir === undefined ? undefined : stringValue(srcDir),
       extends: entries.every((entry) => entry !== null) ? (entries as string[]) : null,
+      uiPrefix: hasEnvironmentOverrides ? null : prefixOption(configOption(config, "ui")),
+      inlineUi: hasEnvironmentOverrides ? null : inlineUiOptions(configOption(config, "modules")),
     };
   }
   return { srcDir: undefined, extends: [] };
+}
+
+function prefixOption(ui: AnyNode): string | undefined | null {
+  if (ui === undefined || (ui?.type === "Literal" && ui.value === null)) return undefined;
+  if (ui?.type !== "ObjectExpression") return null;
+  const prefix = configOption(ui, "prefix");
+  if (prefix === undefined || (prefix?.type === "Literal" && prefix.value === null))
+    return undefined;
+  return stringValue(prefix);
+}
+
+function inlineUiOptions(modules: AnyNode): LayerConfig["inlineUi"] {
+  if (modules === undefined) return undefined;
+  if (modules?.type !== "ArrayExpression") return null;
+  for (const entry of modules.elements) {
+    if (!entry || (entry.type === "Literal" && !entry.value)) continue;
+    const tuple = entry.type === "ArrayExpression";
+    const name = stringValue(tuple ? entry.elements[0] : entry);
+    if (name === null) return null;
+    if (name === "@nuxt/ui") return { prefix: prefixOption(tuple ? entry.elements[1] : undefined) };
+  }
+  return undefined;
 }
 
 /** The object passed to `defineNuxtConfig()` or exported directly. */
