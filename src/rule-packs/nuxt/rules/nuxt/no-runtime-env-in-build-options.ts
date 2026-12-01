@@ -1,5 +1,4 @@
 import {
-  ENVIRONMENT_OVERRIDE_KEYS,
   FUNCTION_TYPES,
   declaredNames,
   exportedConfigObject,
@@ -22,7 +21,6 @@ const NON_BUILD_OPTIONS = new Set([
   "devServer",
   "nitro.devProxy",
   "vite.server",
-  "nitro.cloudflare.wrangler.vars",
 ]);
 
 interface EnvReads {
@@ -60,15 +58,20 @@ export const noRuntimeEnvInBuildOptions = createRule({
         if (!runtimeEnvKeys.nuxt.size && !runtimeEnvKeys.nitro.size) return;
         const readsFor = envReadsResolver(bindings);
 
-        for (const { path, value } of buildOptionValues(config, bindings)) {
+        for (const { path: optionPath, value } of buildOptionValues(config, bindings)) {
           const reads = readsFor(value);
           if (reads.opaque || !reads.names.size) continue;
           const names = [...reads.names];
           if (!names.every(isRuntimeEnvName)) continue;
+          const normalized = configPath(optionPath);
+          const bindingIndex = wranglerVarsLength(normalized);
+          const runtimeBinding = bindingIndex ? normalized[bindingIndex] : undefined;
           const overridden = names
+            .filter((name) => name !== runtimeBinding)
             .map((name) => ({ name, key: runtimeConfigKey(name, runtimeEnvKeys) }))
             .find((entry): entry is { name: string; key: string } => Boolean(entry.key));
           if (!overridden) continue;
+          const path = optionPath.join(".");
           ctx.report(
             diagnostics.NUXT0090({
               why: `${path} reads ${overridden.name} when nuxt.config loads, so the build keeps its build-time value. At runtime ${overridden.name} overrides runtimeConfig.${overridden.key}, but not ${path}, and a deployment that sets it only at runtime gets the stale value.`,
@@ -117,8 +120,6 @@ function collectRuntimeConfigKeys(
       collectDeclaredKeys(value, [], bindings, keys[owner]);
     } else if (key === "nitro") {
       collectRuntimeConfigKeys(value, bindings, keys, "nitro");
-    } else if (ENVIRONMENT_OVERRIDE_KEYS.has(key)) {
-      collectRuntimeConfigKeys(value, bindings, keys, "nuxt");
     } else if (key === "$env") {
       for (const environment of value.properties ?? []) {
         if (environment.type === "Property") {
@@ -130,6 +131,8 @@ function collectRuntimeConfigKeys(
           );
         }
       }
+    } else if (isDirectOverride(key)) {
+      collectRuntimeConfigKeys(value, bindings, keys, "nuxt");
     }
   }
 }
@@ -160,7 +163,7 @@ function* buildOptionValues(
   node: AnyNode,
   bindings: Map<string, AnyNode>,
   parents: string[] = [],
-): Generator<{ path: string; value: AnyNode }> {
+): Generator<{ path: string[]; value: AnyNode }> {
   for (const property of node.properties ?? []) {
     if (property.type === "SpreadElement") {
       const spread = objectExpression(property.argument, bindings);
@@ -171,24 +174,45 @@ function* buildOptionValues(
     const key = propertyName(property);
     if (!key) continue;
     const path = [...parents, key];
-    if (NON_BUILD_OPTIONS.has(configPath(path))) continue;
-    yield* buildOptionValue(property.value, bindings, path);
+    const normalized = configPath(path);
+    if (NON_BUILD_OPTIONS.has(normalized.join("."))) continue;
+    const vars =
+      wranglerVarsLength(normalized) === normalized.length && normalized.length > 0
+        ? objectExpression(property.value, bindings)
+        : null;
+    yield* buildOptionValue(vars ?? property.value, bindings, path);
   }
 }
 
-function configPath(path: string[]): string {
+function isDirectOverride(key: string): boolean {
+  return key.startsWith("$") && key.length > 1 && key !== "$env";
+}
+
+function configPath(path: string[]): string[] {
   const root = path[0];
-  const start = root === "$env" ? 2 : root && ENVIRONMENT_OVERRIDE_KEYS.has(root) ? 1 : 0;
-  return path.slice(start).join(".");
+  const start = root === "$env" ? 2 : root && isDirectOverride(root) ? 1 : 0;
+  return start ? path.slice(start) : path;
+}
+
+function wranglerVarsLength(path: string[]): number {
+  if (path[0] !== "nitro" || path[1] !== "cloudflare" || path[2] !== "wrangler") return 0;
+  if (path[3] === "vars") return 4;
+  if (path[3] === "env" && path[5] === "vars") return 6;
+  return 0;
 }
 
 function* buildOptionValue(
   node: AnyNode,
   bindings: Map<string, AnyNode>,
   path: string[],
-): Generator<{ path: string; value: AnyNode }> {
+): Generator<{ path: string[]; value: AnyNode }> {
   const value = unwrap(node);
   if (!value || FUNCTION_TYPES.has(value.type)) return;
+  const condition = value.type === "ConditionalExpression" ? unwrap(value.test) : null;
+  if (condition?.type === "Literal" && typeof condition.value === "boolean") {
+    yield* buildOptionValue(condition.value ? value.consequent : value.alternate, bindings, path);
+    return;
+  }
   if (value.type === "ObjectExpression") {
     yield* buildOptionValues(value, bindings, path);
   } else if (value.type === "ArrayExpression") {
@@ -203,7 +227,7 @@ function* buildOptionValue(
       }
     }
   } else {
-    yield { path: path.join("."), value: node };
+    yield { path, value: node };
   }
 }
 
