@@ -109,7 +109,7 @@ function isActionableUniversalBrowserGlobal(ctx: RuleContext, node: AnyNode) {
   );
 }
 
-function isNuxtUiShortcutCallback(ctx: RuleContext, node: AnyNode): boolean {
+export function isNuxtUiShortcutCallback(ctx: RuleContext, node: AnyNode): boolean {
   for (let ancestor = node.__doctorParent; ancestor; ancestor = ancestor.__doctorParent) {
     if (ancestor.type !== "ArrowFunctionExpression" && ancestor.type !== "FunctionExpression")
       continue;
@@ -157,7 +157,7 @@ function isNuxtUiShortcutMap(ctx: RuleContext, object: AnyNode): boolean {
 }
 
 function isNuxtUiShortcutSource(source: string) {
-  return /^(?:@nuxt\/ui\/composables(?:\/defineShortcuts(?:\.[cm]?[jt]s)?)?)$|(?:^|\/)node_modules\/@nuxt\/ui\/dist\/runtime\/composables\/defineShortcuts(?:\.[cm]?[jt]s)?$/.test(
+  return /^@nuxt\/ui\/(?:composables|(?:runtime\/)?composables\/defineShortcuts(?:\.[cm]?[jt]s)?)$|(?:^|\/)node_modules\/@nuxt\/ui\/dist\/runtime\/composables\/defineShortcuts(?:\.[cm]?[jt]s)?$/.test(
     source.replace(/\\/g, "/"),
   );
 }

@@ -142,13 +142,15 @@ async function browserGlobals(files: Record<string, string>) {
   return result.diagnostics.map((diagnostic) => diagnostic.range?.line);
 }
 
-test.each([false, true])(
-  "uses prepared SSR coverage unless custom router options exist (%s)",
-  async (customRouter) => {
+test.each(["plain", "custom-router", "edited-module", "added-module"])(
+  "uses prepared SSR coverage only when it is reliable (%s)",
+  async (scenario) => {
     const root = mkdtempSync(join(tmpdir(), "doctor-hydration-"));
     const cwd = process.cwd();
-    const config =
-      "export default { routeRules: { '/admin': { ssr: false }, '/aliased': { ssr: false }, '/parent': { ssr: false } } }";
+    const config = `export default { routeRules: { ${scenario === "edited-module" ? "" : "'/admin': { ssr: false },"} '/aliased': { ssr: false }, '/parent': { ssr: false } } }`;
+    const moduleFile = "modules/rendering.ts";
+    const moduleSource = `import { extendRouteRules } from 'nuxt/kit'
+export default () => extendRouteRules('/admin', { ssr: false })`;
     const page =
       "<script setup>const width = window.innerWidth</script><template>{{ width }}</template>";
     const files = {
@@ -161,9 +163,10 @@ test.each([false, true])(
       "app/pages/index.vue": page,
       "app/pages/parent.vue": page.replace("{{ width }}", "<div>{{ width }}<NuxtPage /></div>"),
       "app/pages/parent/settings.vue": "<template><div /></template>",
-      ...(customRouter
+      ...(scenario === "custom-router"
         ? { "app/router.options.ts": "export default { routes: routes => routes }" }
         : {}),
+      ...(scenario === "edited-module" ? { [moduleFile]: moduleSource } : {}),
     };
     let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
     try {
@@ -193,8 +196,12 @@ test.each([false, true])(
         expect.stringMatching(/nuxt\/dist\/pages\/runtime\/router\.options\./),
       );
       expect(manifest.clientOnlyRoutePages).toEqual(
-        customRouter ? undefined : [join(root, "app/pages/admin.vue")],
+        scenario === "custom-router" ? undefined : [join(root, "app/pages/admin.vue")],
       );
+      if (scenario === "edited-module" || scenario === "added-module") {
+        mkdirSync(dirname(join(root, moduleFile)), { recursive: true });
+        writeFileSync(join(root, moduleFile), moduleSource.replace("ssr: false", "ssr: true"));
+      }
       const result = await runDoctor({
         root,
         framework: "nuxt",
@@ -217,7 +224,12 @@ test.each([false, true])(
         result.diagnostics
           .filter(({ code }) => code === "NUXT0029")
           .map(({ file }) => file?.split("/").pop()),
-      ).toEqual([...(customRouter ? ["admin.vue"] : []), "aliased.vue", "index.vue", "parent.vue"]);
+      ).toEqual([
+        ...(scenario === "plain" ? [] : ["admin.vue"]),
+        "aliased.vue",
+        "index.vue",
+        "parent.vue",
+      ]);
     } finally {
       await nuxt?.close();
       process.chdir(cwd);
@@ -297,10 +309,11 @@ watchEffect(() => {
 test.each([
   "",
   "import { defineShortcuts } from '@nuxt/ui/composables'",
+  "import { defineShortcuts as shortcuts } from '@nuxt/ui/runtime/composables/defineShortcuts.js'",
   "import { defineShortcuts } from '#imports'",
 ])("callbacks passed to Nuxt UI defineShortcuts run on keydown (%s)", async (importLine) => {
   expect(
-    await browserGlobals({
+    await codes({
       ".nuxt/doctor.manifest.json": JSON.stringify({
         generatedAt: "2100-01-01T00:00:00.000Z",
         autoImportEnabled: true,
@@ -315,14 +328,16 @@ test.each([
       "app/pages/[...slug].vue": `<script setup lang="ts">
 ${importLine}
 const slug = ref('note')
-defineShortcuts({
+${importLine.includes(" as shortcuts") ? "shortcuts" : "defineShortcuts"}({
   o: () => {
     window.open('https://example.com', '_blank')
   },
   shift_l: {
     usingInput: true,
-    handler: () => {
+    handler() {
       void navigator.clipboard.writeText(slug.value)
+      localStorage.setItem('shortcut', 'on')
+      void localStorage.getItem('shortcut')
     },
   },
 })
@@ -334,7 +349,7 @@ defineShortcuts({
 
 test("a local defineShortcuts can call callbacks during setup", async () => {
   expect(
-    await browserGlobals({
+    await codes({
       ".nuxt/doctor.manifest.json": JSON.stringify({
         generatedAt: "2100-01-01T00:00:00.000Z",
         autoImportEnabled: true,
@@ -348,10 +363,14 @@ test("a local defineShortcuts can call callbacks during setup", async () => {
       }),
       "app/pages/index.vue": `<script setup>
 function defineShortcuts(map) { return map.k() }
-const width = defineShortcuts({ k: () => window.innerWidth })
+const width = defineShortcuts({ k: () => {
+  localStorage.setItem('shortcut', 'on')
+  void localStorage.getItem('shortcut')
+  return window.innerWidth
+} })
 </script>`,
     }),
-  ).toEqual([3]);
+  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
 });
 
 test.each([

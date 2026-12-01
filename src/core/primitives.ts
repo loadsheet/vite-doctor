@@ -611,6 +611,7 @@ export interface NuxtDoctorManifest {
   routerOptionsFiles?: string[];
   /** Pages Nuxt stubs out of the server route table because of route rules. */
   clientOnlyRoutePages?: string[];
+  clientOnlyRouteModuleDirs?: string[];
   prerenderRoutes?: string[];
   buildManifest?: {
     hasBuildManifest: boolean;

@@ -6,6 +6,7 @@ import {
   rendersOnServer,
   report,
 } from "./shared.js";
+import { isNuxtUiShortcutCallback } from "./evidence.js";
 
 export const preferUseCookieForInitialClientState = createRule({
   meta: {
@@ -31,7 +32,11 @@ export const preferUseCookieForInitialClientState = createRule({
           )
         )
           return;
-        if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
+        if (
+          isNuxtUiShortcutCallback(ctx, node) ||
+          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)
+        )
+          return;
         report(
           ctx,
           node,

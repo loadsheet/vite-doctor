@@ -652,6 +652,7 @@ export async function writeManifest(
           .map((path) => resolve(rootDir, path))
       : undefined,
     clientOnlyRoutePages: clientOnlyRoutePages(nuxt, evidence, srcDir),
+    clientOnlyRouteModuleDirs: clientOnlyRouteModuleDirs(nuxt),
     resolvedApp: evidence?.resolvedApp,
     prerenderRoutes: [
       ...new Set([
@@ -736,6 +737,25 @@ function clientOnlyRoutePages(
   )
     return;
   return pages.map((page) => resolve(srcDir, page));
+}
+
+function clientOnlyRouteModuleDirs(nuxt: Nuxt): string[] | undefined {
+  if (!nuxt.options._layers?.length || !nuxt.options._installedModules) return;
+  // Local modules can compute routes from arbitrary files. A manifest cannot establish that
+  // those inputs are unchanged, even if the module entry file itself has not changed.
+  if (
+    nuxt.options._installedModules.some(({ meta, entryPath }) => {
+      if (meta.name === "vite-doctor" || (!entryPath && meta.name?.startsWith("nuxt:")))
+        return false;
+      return !entryPath || isAbsolute(entryPath) || entryPath.startsWith(".");
+    })
+  )
+    return;
+  return [
+    ...new Set(
+      getLayerDirectories(nuxt).flatMap(({ root, modules }) => [modules, join(root, "modules")]),
+    ),
+  ];
 }
 
 const lastManifestWrite: { path: string; signature: string; generatedAt?: string } = {

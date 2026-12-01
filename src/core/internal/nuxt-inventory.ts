@@ -139,7 +139,10 @@ export function createNuxtProjectInventory(
       route.file ? { ...route, file: resolve(root, route.file) } : route,
     ),
     routerOptionsFiles: manifest?.routerOptionsFiles?.map((file) => resolve(root, file)),
-    clientOnlyRoutePages: manifest?.clientOnlyRoutePages?.map((file) => resolve(root, file)),
+    clientOnlyRoutePages:
+      isCurrent && clientOnlyRouteModuleDirsEmpty(root, manifest)
+        ? manifest?.clientOnlyRoutePages?.map((file) => resolve(root, file))
+        : undefined,
     prerenderRoutes: manifest?.prerenderRoutes ?? [],
     buildManifest: manifest?.buildManifest,
     evidence: {
@@ -149,6 +152,18 @@ export function createNuxtProjectInventory(
       serverRoutes: manifest?.serverHandlers?.length ?? 0,
     },
   };
+}
+
+function clientOnlyRouteModuleDirsEmpty(root: string, manifest: NuxtDoctorManifest | null) {
+  const dirs = manifest?.clientOnlyRouteModuleDirs;
+  if (!dirs?.length) return false;
+  try {
+    return dirs.every((dir) =>
+      nuxtServerInventory(resolve(root, dir)).every((entry) => !/\.[cm]?[jt]sx?$/.test(entry)),
+    );
+  } catch {
+    return false;
+  }
 }
 
 function routeRulePagesCurrent(root: string, manifest: NuxtDoctorManifest) {
