@@ -82,11 +82,11 @@ export const noProcessEnvInServer = createRule({
           )
             return;
         }
-        if (ctx.file.text.includes("useRuntimeConfig")) {
+        if (key && ctx.file.text.includes("useRuntimeConfig")) {
           configReads ??= runtimeConfigReads(ctx);
           if (
-            isRuntimeConfigFallback(access, configReads.isCall) ||
-            (key && isRuntimeConfigAlias(access, key, configReads.isProperty))
+            isRuntimeConfigFallback(access, key, configReads) ||
+            isRuntimeConfigAlias(access, key, configReads)
           )
             return;
         }
@@ -141,10 +141,14 @@ function runtimeConfigReads(ctx: RuleContext) {
     const object = unwrapExpression(node.object);
     return isCall(object) || isCall(constInitializer(scope, identifiers.get(object.start)));
   };
-  return { isCall, isProperty };
+  return isProperty;
 }
 
-function isRuntimeConfigFallback(access: AnyNode, isConfigCall: (node: AnyNode) => boolean) {
+function isRuntimeConfigFallback(
+  access: AnyNode,
+  key: string,
+  isConfigProperty: (node: AnyNode, key: string) => boolean,
+) {
   let returnsFallback = false;
   const owner = nearestFunctionOrProgram(access);
   for (
@@ -155,16 +159,17 @@ function isRuntimeConfigFallback(access: AnyNode, isConfigCall: (node: AnyNode) 
     if (parent.type === "ReturnStatement") returnsFallback = true;
     if (parent.type !== "CatchClause" || !returnsFallback) continue;
     const tryBlock = parent.__doctorParent?.block;
-    let readsRuntimeConfig = false;
+    let readsSameSetting = false;
     walkScriptLocal(tryBlock, (node) => {
       if (
-        !readsRuntimeConfig &&
-        node.type === "CallExpression" &&
-        nearestFunctionOrProgram(node) === owner
+        !readsSameSetting &&
+        node.type === "MemberExpression" &&
+        nearestFunctionOrProgram(node) === owner &&
+        !isWriteOnly(node)
       )
-        readsRuntimeConfig = isConfigCall(node);
+        readsSameSetting = isConfigProperty(node, key);
     });
-    if (readsRuntimeConfig) return true;
+    if (readsSameSetting) return true;
   }
   return false;
 }

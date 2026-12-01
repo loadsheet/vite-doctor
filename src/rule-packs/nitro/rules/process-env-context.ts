@@ -1,4 +1,4 @@
-import { resolve } from "pathe";
+import { relative, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { namedImportSource } from "../../../core/internal/doctor-helpers.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
@@ -10,23 +10,54 @@ import {
   unwrapExpression,
   walk,
 } from "./nitro-handlers.js";
-import { nitroServerFile, readStaticConfigOptions } from "./server-layout.js";
+import {
+  readStaticConfigOptions,
+  resolveStandaloneNitroDirectory,
+  runtimeMajor,
+  standaloneNitroDirectoryOption,
+  staticOptionValue,
+} from "./server-layout.js";
 import { type AnyNode, isNitroServerFile } from "./shared.js";
 
-const STANDALONE_SERVER_SCRIPT =
-  /^(?:server\/)?(?:api|routes|middleware|plugins|utils)\/.+\.[cm]?[jt]s$/;
+const STANDALONE_SERVER_SCRIPT = /^(?:api|routes|middleware|plugins|utils)\/.+\.[cm]?[jt]s$/;
 
 export function isServerEnvFile(ctx: RuleContext) {
   const path = ctx.file.relativePath.replace(/\\/g, "/");
-  if (ctx.project.framework !== "nitro") return isNitroServerFile(ctx);
-  if (owningWorkspacePackage(ctx.project.workspacePackages ?? [], path) !== ".")
-    return isNitroServerFile(ctx);
-  const configuredDir = readStaticConfigOptions(ctx, "nitro").some(
-    ({ path }) => ["srcDir", "serverDir"].includes(path.at(-1) ?? "") && path.at(-2) !== "output",
+  const packages = ctx.project.workspacePackages ?? [];
+  const ownerRoot = owningWorkspacePackage(packages, path);
+  const owner = packages.find((item) => item.root === ownerRoot);
+  if ((owner?.framework ?? ctx.project.framework) !== "nitro") return isNitroServerFile(ctx);
+
+  const root = resolve(ctx.project.root, ownerRoot);
+  const relativePath = relative(root, ctx.file.path);
+  const conventional = STANDALONE_SERVER_SCRIPT.test(relativePath.replace(/^server\//, ""));
+  const major =
+    ownerRoot === "." ? (runtimeMajor(ctx.project, "nitro") ?? 2) : owner?.packages.nitro ? 3 : 2;
+  const options = readStaticConfigOptions(ctx, "nitro", root);
+  const matchesOption = (path: string[], name: string) =>
+    path.at(-1) === name && path.at(-2) !== "output";
+  const rootDir = staticOptionValue(options, (path) => matchesOption(path, "rootDir"));
+  const directory = standaloneNitroDirectoryOption(options, major);
+  const scanDirs = options.findLast(({ path }) => matchesOption(path, "scanDirs"));
+  const uncertain =
+    options.some(
+      ({ path }) => !path.length || path.at(-1) === "extends" || path.at(-1)?.startsWith("$"),
+    ) ||
+    (rootDir !== undefined && typeof rootDir !== "string") ||
+    directory === null ||
+    (scanDirs && !scanDirs.strings);
+  if (conventional && (uncertain || (directory === undefined && rootDir === undefined)))
+    return true;
+
+  if (rootDir !== undefined && typeof rootDir !== "string") return false;
+  const configRoot = resolve(root, rootDir ?? ".");
+  const serverDir = resolveStandaloneNitroDirectory(configRoot, directory, major);
+  const scanBase = major >= 3 ? configRoot : serverDir;
+  const matchesRoot = (dir: string) => STANDALONE_SERVER_SCRIPT.test(relative(dir, ctx.file.path));
+  return Boolean(
+    (serverDir && matchesRoot(serverDir)) ||
+    (scanBase && scanDirs?.strings?.some((dir) => matchesRoot(resolve(scanBase, dir)))),
   );
-  if (!configuredDir) return STANDALONE_SERVER_SCRIPT.test(path);
-  const serverFile = nitroServerFile(ctx, ctx.file.path);
-  return !!serverFile && STANDALONE_SERVER_SCRIPT.test(serverFile.path);
 }
 
 const SCRIPT_ENTRY =

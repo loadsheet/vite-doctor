@@ -135,6 +135,19 @@ test.each<{ name: string; files: Record<string, string>; expected?: string[] }>(
     },
   },
   {
+    name: "a catch branch using a different application setting",
+    files: {
+      "server/routes/service.get.ts": `export default defineEventHandler(async (event) => {
+  try {
+    return await fetchPrimary(useRuntimeConfig(event).primaryUrl)
+  } catch {
+    return await fetchBackup(process.env.BACKUP_URL)
+  }
+})`,
+    },
+    expected: ["process.env.BACKUP_URL is read directly in Nitro server code."],
+  },
+  {
     name: "taovc/pr-cockpit server/plugins/automation.ts:21",
     files: {
       "nuxt.config.ts": `export default defineNuxtConfig({
@@ -260,5 +273,59 @@ export default defineEventHandler(() => resolveSiteUpdatedAt());`,
   });
   expect(diagnostics.map((diagnostic) => diagnostic.why)).toEqual([
     "process.env.SITE_UPDATED_AT is read directly in Nitro server code.",
+  ]);
+});
+
+test.each<{ name: string; config: string; dependencies?: Record<string, string> }>([
+  {
+    name: "Nitro 2 scanDirs relative to srcDir",
+    dependencies: { nitropack: "2.13.6" },
+    config: `export default { srcDir: 'src', scanDirs: ['../server'] }`,
+  },
+  {
+    name: "Nitro 3 scanDirs relative to rootDir",
+    dependencies: { nitro: "3.0.261103-rc" },
+    config: `export default { serverDir: 'src', scanDirs: ['server'] }`,
+  },
+  {
+    name: "an unresolved srcDir",
+    config: `const source = 'server'; export default { srcDir: source }`,
+  },
+  {
+    name: "unresolved scanDirs",
+    config: `const dirs = ['../server']; export default { srcDir: 'src', scanDirs: dirs }`,
+  },
+])("preserves standalone Nitro route coverage with $name", async ({ config, dependencies }) => {
+  const { diagnostics } = await runRuleFixture({
+    framework: "nitro",
+    dependencies,
+    rule: noProcessEnvInServer,
+    files: {
+      "nitro.config.ts": config,
+      "server/routes/mail.get.ts": `export default defineEventHandler(() => process.env.MAIL_FROM)`,
+      "scripts/mail.ts": `export const mail = process.env.MAIL_FROM`,
+    },
+  });
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    "process.env.MAIL_FROM is read directly in Nitro server code.",
+  ]);
+});
+
+test("reports plugin and utility reads in the owning Nitro workspace package", async () => {
+  const { diagnostics } = await runRuleFixture({
+    framework: "nitro",
+    rule: noProcessEnvInServer,
+    files: {
+      "package.json": JSON.stringify({ workspaces: ["server", "other"] }),
+      "server/package.json": JSON.stringify({ dependencies: { nitropack: "^2.0.0" } }),
+      "server/plugins/mail.ts": `export default defineNitroPlugin(() => sendMail(process.env.MAIL_FROM))`,
+      "server/utils/mail.ts": `export const sender = process.env.MAIL_SENDER`,
+      "other/package.json": JSON.stringify({ dependencies: { vue: "^3.0.0" } }),
+      "other/plugins/mail.ts": `export const sender = process.env.CLIENT_SETTING`,
+    },
+  });
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    "process.env.MAIL_FROM is read directly in Nitro server code.",
+    "process.env.MAIL_SENDER is read directly in Nitro server code.",
   ]);
 });
