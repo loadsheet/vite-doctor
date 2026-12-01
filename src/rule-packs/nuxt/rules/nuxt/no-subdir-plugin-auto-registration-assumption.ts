@@ -1,4 +1,4 @@
-import { createRule, isExplicitPlugin } from "./shared.js";
+import { AnyNode, createRule, isExplicitPlugin } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
 export const noSubdirPluginAutoRegistrationAssumption = createRule({
@@ -37,9 +37,23 @@ export const noSubdirPluginAutoRegistrationAssumption = createRule({
       );
     };
     return {
-      Program() {
-        reportOnce();
+      Program(node: AnyNode) {
+        if (hasDefaultExport(node)) reportOnce();
       },
     };
   },
 });
+
+// Nuxt registers a plugin file's default export. A nested module with only named exports is a
+// helper that a top-level plugin imports, not a plugin that went unregistered.
+function hasDefaultExport(program: AnyNode): boolean {
+  return (program.body ?? []).some(
+    (statement: AnyNode) =>
+      statement.type === "ExportDefaultDeclaration" ||
+      (statement.type === "ExportNamedDeclaration" &&
+        (statement.specifiers ?? []).some(
+          (specifier: AnyNode) =>
+            (specifier.exported?.name ?? specifier.exported?.value) === "default",
+        )),
+  );
+}

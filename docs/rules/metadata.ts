@@ -1637,10 +1637,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/plugins/no-subdir-auto-registration-assumption": {
     description:
-      "Flags subdir auto registration assumption in Nuxt plugins code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+      "Finds plugin files nested under app/plugins/ that Nuxt does not register on its own.",
+    why: "Nuxt registers the top-level files in app/plugins/ and the index file of each subdirectory. Any other nested file with a default export never runs unless something registers it. Nested files with only named exports are helpers that a top-level plugin imports, so Doctor skips them.",
     recommendedReplacement:
-      "Remove subdir auto registration assumption, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Move the plugin to app/plugins/, rename it to an index file, or register it in nuxt.config plugins.",
     examples: [
       {
         title: "Register nested plugins explicitly",

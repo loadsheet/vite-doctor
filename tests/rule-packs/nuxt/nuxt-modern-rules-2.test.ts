@@ -1729,3 +1729,27 @@ useRoute();
     },
   );
 });
+
+test("nested plugin rule skips helper modules with only named exports (Nagell/portfolio-nuxt app/plugins/constants/links.ts:1)", async () => {
+  const result = await runRuleFixture({
+    rule: noSubdirPluginAutoRegistrationAssumption,
+    framework: "nuxt",
+    files: {
+      "app/plugins/constants.ts": `import * as links from './constants/links'
+export default defineNuxtPlugin(() => {
+  return { provide: { const: { links } } }
+})`,
+      "app/plugins/constants/links.ts": `export const LINKEDIN = import.meta.env.VITE_LINK_LINKEDIN as string
+export const GITHUB = import.meta.env.VITE_LINK_GITHUB as string`,
+      "app/plugins/constants/assets.ts": `export const ASSETS_BUCKET = 'assets'
+export const MAX_FILE_SIZE = 1024 * 1024 * 5`,
+      "app/plugins/nested/analytics.ts": `export default defineNuxtPlugin(() => {})`,
+      "app/plugins/nested/reexport.ts": `export { default } from './impl'`,
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.file?.replace(/^.*app\//, "app/")).sort()).toEqual([
+    "app/plugins/nested/analytics.ts",
+    "app/plugins/nested/reexport.ts",
+  ]);
+});
