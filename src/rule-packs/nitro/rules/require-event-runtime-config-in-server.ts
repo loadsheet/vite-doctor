@@ -63,6 +63,7 @@ export const requireEventRuntimeConfigInServer = createRule({
 });
 
 const RUNTIME_MODULES = new Set(["nitropack/runtime", "#imports", "#internal/nitro"]);
+const RUNTIME_CONFIG_MODULES = new Set([...RUNTIME_MODULES, "nitropack/runtime/config"]);
 
 function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
   const advice = new Map<number, string>();
@@ -115,7 +116,7 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
     )
       continue;
     const reference = scope.references.get(callee);
-    if (!reference || !resolvesToImport(scope, callee, "useRuntimeConfig", RUNTIME_MODULES))
+    if (!reference || !resolvesToImport(scope, callee, "useRuntimeConfig", RUNTIME_CONFIG_MODULES))
       continue;
     for (
       let lexical: ScopeReference["from"] | null = reference.from;

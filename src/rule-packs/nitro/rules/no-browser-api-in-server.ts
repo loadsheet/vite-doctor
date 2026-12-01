@@ -31,17 +31,34 @@ export const noBrowserApiInServer = createRule({
         if (!BROWSER_GLOBALS.has(node.name)) return;
         const expression = outerParentheses(node);
         const parent = expression.__doctorParent;
-        const navigatorMember =
+        const navigatorAccess =
           node.name === "navigator" &&
           parent?.type === "MemberExpression" &&
-          parent.object === expression;
+          parent.object === expression
+            ? parent
+            : undefined;
+        const member = memberName(navigatorAccess);
         if (
           ctx.helpers.isTypeOnlyContext(node) ||
           ctx.helpers.isTypeofOperand(expression) ||
           isObjectPropertyKey(node) ||
-          ctx.helpers.hasLocalBinding(node) ||
-          ((!navigatorMember || memberName(parent) === "userAgent") &&
-            isGuardedByTypeof(node, (identifier) => ctx.helpers.hasLocalBinding(identifier)))
+          ctx.helpers.hasLocalBinding(node)
+        )
+          return;
+        const isSameGlobal = (identifier: AnyNode) =>
+          identifier?.type === "Identifier" &&
+          identifier.name === node.name &&
+          !ctx.helpers.hasLocalBinding(identifier);
+        if (
+          hasEnclosingGuard(node, (test, truthy) => provesDefined(test, truthy, isSameGlobal)) &&
+          (!navigatorAccess ||
+            member === "userAgent" ||
+            hasOptionalContinuation(navigatorAccess) ||
+            (member !== undefined &&
+              hasEnclosingGuard(
+                node,
+                (test, truthy) => truthy && testsMemberPresence(test, member, isSameGlobal),
+              )))
         )
           return;
         report(
@@ -50,7 +67,7 @@ export const noBrowserApiInServer = createRule({
           "nitro/server/no-browser-api",
           "error",
           "server",
-          navigatorMember && memberName(parent) !== "userAgent"
+          navigatorAccess && member !== "userAgent"
             ? "This navigator member is not guaranteed to be available in Nitro server runtime."
             : `${node.name} is not available in Nitro server runtime.`,
           "Use request/event data, server utilities, or move browser work to app client code.",
@@ -70,32 +87,60 @@ function unwrapParentheses(node: AnyNode): AnyNode {
   return node;
 }
 
-function isGuardedByTypeof(node: AnyNode, hasLocalBinding: (node: AnyNode) => boolean) {
-  const provesDefined = (test: AnyNode, truthy: boolean): boolean => {
+function hasOptionalContinuation(access: AnyNode): boolean {
+  const expression = outerParentheses(access);
+  const parent = expression.__doctorParent;
+  return (
+    parent?.optional === true &&
+    ((parent.type === "MemberExpression" && parent.object === expression) ||
+      (parent.type === "CallExpression" && parent.callee === expression))
+  );
+}
+
+function testsMemberPresence(
+  test: AnyNode,
+  member: string,
+  isSameGlobal: (node: AnyNode) => boolean,
+): boolean {
+  if (test.type !== "BinaryExpression" || test.operator !== "in") return false;
+  const key = unwrapParentheses(test.left);
+  return (
+    key?.type === "Literal" && key.value === member && isSameGlobal(unwrapParentheses(test.right))
+  );
+}
+
+function provesDefined(
+  test: AnyNode,
+  truthy: boolean,
+  isSameGlobal: (node: AnyNode) => boolean,
+): boolean {
+  if (test.type !== "BinaryExpression") return false;
+  if (!(truthy ? ["!=", "!=="] : ["==", "==="]).includes(test.operator)) return false;
+  const left = unwrapParentheses(test.left);
+  const right = unwrapParentheses(test.right);
+  const [operand, kind] = left?.type === "UnaryExpression" ? [left, right] : [right, left];
+  return (
+    operand?.type === "UnaryExpression" &&
+    operand.operator === "typeof" &&
+    isSameGlobal(unwrapParentheses(operand.argument)) &&
+    kind?.type === "Literal" &&
+    kind.value === "undefined"
+  );
+}
+
+function hasEnclosingGuard(node: AnyNode, proves: (test: AnyNode, truthy: boolean) => boolean) {
+  const implies = (test: AnyNode, truthy: boolean): boolean => {
     test = unwrapParentheses(test);
-    if (test?.type === "UnaryExpression" && test.operator === "!")
-      return provesDefined(test.argument, !truthy);
-    if (test?.type === "LogicalExpression") {
+    if (!test) return false;
+    if (test.type === "UnaryExpression" && test.operator === "!")
+      return implies(test.argument, !truthy);
+    if (test.type === "LogicalExpression") {
       if (test.operator !== "&&" && test.operator !== "||") return false;
-      const left = provesDefined(test.left, truthy);
-      const right = provesDefined(test.right, truthy);
+      const left = implies(test.left, truthy);
+      const right = implies(test.right, truthy);
       return (test.operator === "&&") === truthy ? left || right : left && right;
     }
-    if (test?.type !== "BinaryExpression") return false;
-    if (!(truthy ? ["!=", "!=="] : ["==", "==="]).includes(test.operator)) return false;
-    const left = unwrapParentheses(test.left);
-    const right = unwrapParentheses(test.right);
-    const [operand, kind] = left?.type === "UnaryExpression" ? [left, right] : [right, left];
-    const argument = unwrapParentheses(operand?.argument);
-    return (
-      operand?.type === "UnaryExpression" &&
-      operand.operator === "typeof" &&
-      argument?.type === "Identifier" &&
-      argument.name === node.name &&
-      !hasLocalBinding(argument) &&
-      kind?.type === "Literal" &&
-      kind.value === "undefined"
-    );
+    return proves(test, truthy);
   };
 
   for (
@@ -104,11 +149,11 @@ function isGuardedByTypeof(node: AnyNode, hasLocalBinding: (node: AnyNode) => bo
     child = parent, parent = child.__doctorParent
   ) {
     if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
-      if (parent.consequent === child && provesDefined(parent.test, true)) return true;
-      if (parent.alternate === child && provesDefined(parent.test, false)) return true;
+      if (parent.consequent === child && implies(parent.test, true)) return true;
+      if (parent.alternate === child && implies(parent.test, false)) return true;
     } else if (parent.type === "LogicalExpression" && parent.right === child) {
-      if (parent.operator === "&&" && provesDefined(parent.left, true)) return true;
-      if (parent.operator === "||" && provesDefined(parent.left, false)) return true;
+      if (parent.operator === "&&" && implies(parent.left, true)) return true;
+      if (parent.operator === "||" && implies(parent.left, false)) return true;
     }
   }
   return false;

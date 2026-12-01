@@ -24,6 +24,10 @@ test.each([
   "if ('undefined' !== typeof window) return window.location",
   "return typeof document === 'undefined' || document.title",
   "return ((typeof (navigator)) !== ('undefined')) && navigator.userAgent",
+  "if (typeof navigator !== 'undefined') navigator.geolocation?.getCurrentPosition(handler)",
+  "return typeof navigator !== 'undefined' && (navigator['clipboard'])?.readText()",
+  "if (typeof navigator !== 'undefined' && 'geolocation' in navigator) navigator.geolocation.getCurrentPosition(handler)",
+  "return typeof navigator === 'undefined' || !('clipboard' in navigator) || navigator.clipboard.readText()",
 ])("allows a browser global in a branch that proves it exists: %s", async (statement) => {
   const result = await runRuleFixture({
     framework: "nitro",
@@ -38,6 +42,11 @@ test.each([
   "return typeof location !== 'undefined' && window.location",
   "if (typeof navigator !== 'undefined') navigator.geolocation.getCurrentPosition(handler)",
   "return typeof navigator === 'undefined' ? null : navigator['clipboard'].readText()",
+  "return navigator.geolocation?.getCurrentPosition(handler)",
+  "if (typeof navigator !== 'undefined') navigator?.geolocation.getCurrentPosition(handler)",
+  "if (typeof navigator !== 'undefined' && 'clipboard' in navigator) navigator.geolocation.getCurrentPosition(handler)",
+  "if (typeof navigator !== 'undefined' && !('geolocation' in navigator)) navigator.geolocation.getCurrentPosition(handler)",
+  "if ('geolocation' in navigator) return true",
 ])("still reports when the guard does not prove availability: %s", async (statement) => {
   const result = await runRuleFixture({
     framework: "nitro",

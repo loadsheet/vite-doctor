@@ -84,6 +84,10 @@ test.each([
     "req",
   ],
   [
+    "import { useRuntimeConfig } from 'nitropack/runtime/config'; export default defineEventHandler(req => useRuntimeConfig().limit)",
+    "req",
+  ],
+  [
     "export default defineEventHandler(() => { const event = 'local'; return [event].map(event2 => useRuntimeConfig().label) })",
     "event3",
   ],
@@ -109,6 +113,10 @@ test.each([
   [
     "server/api/config.ts",
     "import { defineEventHandler } from './unrelated'; export default defineEventHandler(event => useRuntimeConfig())",
+  ],
+  [
+    "server/api/config.ts",
+    "import { useRuntimeConfig } from './unrelated'; export default defineEventHandler(event => useRuntimeConfig())",
   ],
   [
     "server/api/config.ts",
