@@ -8,7 +8,7 @@ import { tagCandidates } from "../../../../core/internal/component-facts.js";
 import { parseSfcFile, sfcSetupBindings } from "../../../../core/internal/sfc.js";
 import { TemplateNodeType, walkTemplate } from "../../../../core/rule-authoring.js";
 import { diagnostics } from "../../diagnostics.js";
-import { componentMounts } from "./component-mounts.js";
+import { componentLayoutTargets } from "./component-layout-targets.js";
 import { createRule, isClientOnlyPath, isNuxtRuntimeFile, rendersOnServer } from "./shared.js";
 
 const RULE_ID = "nuxt/hydration/require-clientonly-fallback";
@@ -46,16 +46,15 @@ export const requireClientOnlyFallback = createRule({
     )
       return;
     const graph = await ctx.inventory.componentUsage();
-    const mounts = componentMounts(ctx, graph);
-    if (mounts.clientOnly(ctx.file.path)) return;
+    const targets = componentLayoutTargets(ctx, graph);
     const candidates: Array<{ node: TemplateElementNode; parent?: TemplateParentNode }> = [];
     walkTemplate(root, (node, parent) => {
       if (node.type !== TemplateNodeType.ELEMENT || !CLIENT_ONLY_TAGS.has(node.tag)) return;
       if (!hasContent(node) || hasFallback(ctx.helpers, node)) return;
-      const edge = mounts.usage(ctx.file.path, node.loc.start.offset);
+      const edge = targets.usage(ctx.file.path, node.loc.start.offset);
       if (!edge?.clientOnlySlot) candidates.push({ node, parent });
     });
-    const layout = new ClientOnlyLayout(ctx, mounts);
+    const layout = new ClientOnlyLayout(ctx, targets);
     for (const { node, parent } of candidates) {
       if (reservesIframeSpace(ctx, node, parent)) continue;
       if (
@@ -137,7 +136,7 @@ class ClientOnlyLayout {
 
   constructor(
     private ctx: RuleContext,
-    private mounts: ReturnType<typeof componentMounts>,
+    private targets: ReturnType<typeof componentLayoutTargets>,
   ) {}
 
   async rendersOutsideFlow(
@@ -163,8 +162,8 @@ class ClientOnlyLayout {
     forwardedAttrs: boolean,
   ): Promise<boolean> {
     const { helpers } = this.ctx;
-    const edge = this.mounts.usage(file, node.loc.start.offset);
-    const target = edge && this.mounts.target(edge);
+    const edge = this.targets.usage(file, node.loc.start.offset);
+    const target = edge && this.targets.target(edge);
     if (node.tag === "template") return this.rendersOutsideFlow(node, file, seen, forwardedAttrs);
     if (node.tag === "Teleport" || node.tag === "teleport") {
       const disabled = node.props.find(
@@ -232,7 +231,7 @@ class ClientOnlyLayout {
   private rendersVercelSdk(node: TemplateElementNode, file: string) {
     if (node.tagType !== 1) return false;
     const candidates = tagCandidates(node.tag);
-    const sdkImports = this.mounts.graph.components
+    const sdkImports = this.targets.graph.components
       .get(file)
       ?.facts.imports.filter(
         ({ local, source, imported }) =>

@@ -9,16 +9,16 @@ const ruleId = "nuxt/hydration/require-clientonly-fallback";
 const project = createProjectFixture({ framework: "nuxt", files: { "app/.gitkeep": "" } });
 afterAll(() => project.dispose());
 
-function registration(components: Record<string, string>, files: string[] = []) {
+function registration(components: Record<string, string>, mode = "all") {
   return JSON.stringify({
     generatedAt: new Date(Date.now() + 10_000).toISOString(),
     appDir: "app",
     appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
-    appRegistration: { components: { directories: [], files } },
+    appRegistration: { components: { directories: [], files: [] } },
     resolvedComponents: Object.entries(components).map(([name, file]) => ({
       name,
       file,
-      mode: "all",
+      mode,
     })),
   });
 }
@@ -146,7 +146,7 @@ import { SpeedInsights as Insights } from '@vercel/speed-insights/vue'
   expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(["index.vue"]);
 });
 
-test("chaotic-art/app app/components/drop/GenerativeDrop.vue:131 is already inside ClientOnly", async () => {
+test("keeps a diagnostic when only a cross-file mount is inside ClientOnly", async () => {
   const panel = "app/components/drop/GenerativeDrop.vue";
   const result = await runRuleFixture({
     rule: requireClientOnlyFallback,
@@ -160,7 +160,19 @@ test("chaotic-art/app app/components/drop/GenerativeDrop.vue:131 is already insi
         "<template><ClientOnly><GenerativeDrop /></ClientOnly></template>",
     },
   });
-  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(["[slug].vue"]);
+  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(
+    expect.arrayContaining(["GenerativeDrop.vue", "[slug].vue"]),
+  );
+});
+
+test("only skips nested wrappers in the same template's client-only slot", async () => {
+  const diagnostics = await reported(`<ClientOnly>
+    <ClientOnly><div>Client chart</div></ClientOnly>
+    <template #fallback>
+      <ClientOnly><div>Fallback chart</div></ClientOnly>
+    </template>
+  </ClientOnly>`);
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([5]);
 });
 
 test("wolfstar-project/wolfstar.rocks app/layouts/default.vue:29 renders a fixed prompt through a slot", async () => {
@@ -288,63 +300,35 @@ export default defineNuxtModule({ setup(_, nuxt) {
   },
 );
 
-test.each([
-  ["<NuxtPage />", "ReportPanel", false],
-  ['<NuxtLink to="/">Home</NuxtLink>', "Link", false],
-  ["<SiteHeader />", "ReportPanel", true],
-])(
-  "ignores unrelated SSR mounts with current registration: %s",
-  async (sibling, name, autoScan) => {
-    const panel = `app/components/${name}.vue`;
-    const header = "app/components/SiteHeader.vue";
-    const result = await runRuleFixture({
-      rule: requireClientOnlyFallback,
-      framework: "nuxt",
-      files: {
-        ".nuxt/doctor.manifest.json": registration(autoScan ? { SiteHeader: header } : {}),
-        [panel]: "<template><ClientOnly><div>Chart</div></ClientOnly></template>",
-        "app/app.vue": `<script setup>
-import ImportedPanel from './components/${name}.vue'
-</script>
-<template>
-  ${sibling}
-  <ClientOnly><ImportedPanel /></ClientOnly>
-</template>`,
-        ...(autoScan
-          ? { [header]: "<template><header>Home</header></template>" }
-          : { "nuxt.config.ts": "export default defineNuxtConfig({ components: false })" }),
-      },
-    });
-    expect(result.diagnostics.map(({ file }) => file)).toHaveLength(1);
-    expect(result.diagnostics[0]?.file).toMatch(/app\/app\.vue$/);
-  },
-);
-
-test.each(["current", "stale", "server-mount"])(
-  "uses %s registration evidence for a module-registered alias",
-  async (kind) => {
+test.each(["all", "client"])(
+  "does not use a prepared %s registration as proof of SSR call sites",
+  async (mode) => {
     const panel = "app/components/ReportPanel.vue";
     const result = await runRuleFixture({
       rule: requireClientOnlyFallback,
       framework: "nuxt",
       files: {
         [panel]: "<template><ClientOnly><div>Chart</div></ClientOnly></template>",
-        ".nuxt/doctor.manifest.json": registration(
-          { Dashboard: panel },
-          kind === "stale" ? [panel, "app/components/Removed.vue"] : [panel],
-        ),
-        "app/app.vue": `<template>
-  ${kind === "server-mount" ? "<Dashboard />" : "<NuxtPage />"}
-  <ClientOnly><Dashboard /></ClientOnly>
+        ".nuxt/doctor.manifest.json": registration({ Dashboard: panel }, mode),
+        "modules/dashboard.ts": `import { addComponent } from '@nuxt/kit'
+export default defineNuxtModule({ setup() {
+  addComponent({ name: 'Dashboard', filePath: '~/components/ReportPanel.vue', mode: 'all' })
+} })`,
+        "app/app.vue": `<script setup>
+import ImportedPanel from './components/ReportPanel.vue'
+</script>
+<template>
+  <Dashboard />
+  <ClientOnly><ImportedPanel /></ClientOnly>
 </template>`,
       },
     });
-    expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(kind !== "current");
+    expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(true);
   },
 );
 
 test.each(["prefixed", "dynamic", "client-only-dynamic"])(
-  "keeps the inner diagnostic only if the alternate %s mount may render on the server",
+  "keeps the inner diagnostic without proof for the alternate %s mount",
   async (kind) => {
     const panel = "app/components/ReportPanel.vue";
     const isPrefixed = kind === "prefixed";
@@ -372,8 +356,6 @@ ${isPrefixed ? "" : "const resolvedPanel = resolveComponent('ReportPanel')"}
             }),
       },
     });
-    expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(
-      kind !== "client-only-dynamic",
-    );
+    expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(true);
   },
 );
