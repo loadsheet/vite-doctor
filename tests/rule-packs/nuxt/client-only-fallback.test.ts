@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "vite-plus/test";
-import { createProjectFixture } from "../../../src/core/testkit.ts";
+import { createProjectFixture, runRuleFixture } from "../../../src/core/testkit.ts";
 import nuxtRulePack, {
   requireClientOnlyFallback,
 } from "../../../src/rule-packs/nuxt/rules/nuxt/index.ts";
@@ -74,5 +74,102 @@ test.each([
 test("ignores .client components", async () => {
   expect(
     await reported("<ClientOnly><Chart /></ClientOnly>", "app/components/Chart.client.vue"),
+  ).toEqual([]);
+});
+
+test("TechWatching/techwatching.dev app/app.vue:107 and Reaparr/Docs app/layouts/docs.vue:4 mount a search palette", async () => {
+  const result = await runRuleFixture({
+    rule: requireClientOnlyFallback,
+    framework: "nuxt",
+    dependencies: { "@nuxt/ui": "4.4.0" },
+    files: {
+      "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['@nuxt/ui'] })",
+      "app/app.vue": `<template>
+  <ClientOnly><LazyUContentSearch :files="files" :navigation="navigation" shortcut="meta_k" /></ClientOnly>
+  <ClientOnly><LazyUContentSearch /><Chart /></ClientOnly>
+</template>`,
+    },
+  });
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([3]);
+});
+
+test("Rule-34/App app/layouts/default.vue:90 mounts a dialog manager with no in-flow root", async () => {
+  const result = await runRuleFixture({
+    rule: requireClientOnlyFallback,
+    framework: "nuxt",
+    dependencies: { "nuxt-headlessui": "^1.2.2" },
+    files: {
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ components: [{ path: '~/components', pathPrefix: false }] })",
+      "app/layouts/default.vue": `<template>
+  <ClientOnly><LazyClientToaster v-if="shouldRenderToaster" /><LazyDialogManager /></ClientOnly>
+</template>`,
+      "app/components/layout/DialogManager.vue": `<template>
+  <HeadlessTransitionRoot :show="dialog != undefined && isDialogReady" as="template">
+    <HeadlessDialog as="div" @close="closeCurrentDialog" />
+  </HeadlessTransitionRoot>
+</template>`,
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("yeonjulee1005/dewdew_v5 app/app.vue:174 mounts renderless Vercel SDKs", async () => {
+  const result = await runRuleFixture({
+    rule: requireClientOnlyFallback,
+    framework: "nuxt",
+    files: {
+      "app/app.vue": `<script setup>
+import { Analytics } from '@vercel/analytics/vue'
+import { SpeedInsights as Insights } from '@vercel/speed-insights/vue'
+</script>
+<template>
+  <ClientOnly><Analytics :debug="!isVercelProduction" /><Insights :debug="!isVercelProduction" /></ClientOnly>
+</template>`,
+      "app/pages/index.vue": "<template><ClientOnly><Analytics /></ClientOnly></template>",
+    },
+  });
+  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(["index.vue"]);
+});
+
+test("chaotic-art/app app/components/drop/GenerativeDrop.vue:131 is already inside ClientOnly", async () => {
+  const result = await runRuleFixture({
+    rule: requireClientOnlyFallback,
+    framework: "nuxt",
+    files: {
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ components: { dirs: [{ path: '~/components', pathPrefix: false }] } })",
+      "app/components/drop/GenerativeDrop.vue":
+        "<template><ClientOnly><div><DropPreviewItem /></div></ClientOnly></template>",
+      "app/pages/[chain]/drops/[slug].vue":
+        "<template><ClientOnly><GenerativeDrop /></ClientOnly></template>",
+    },
+  });
+  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(["[slug].vue"]);
+});
+
+test("wolfstar-project/wolfstar.rocks app/layouts/default.vue:29 renders a fixed prompt through a slot", async () => {
+  const result = await runRuleFixture({
+    rule: requireClientOnlyFallback,
+    framework: "nuxt",
+    files: {
+      "app/components/DeferredMount.client.vue": '<template><slot v-if="ready" /></template>',
+      "app/layouts/default.vue": `<template>
+  <ClientOnly><DeferredMount><div class="fixed bottom-4 left-4"><LazySkewPrompt /></div></DeferredMount></ClientOnly>
+  <ClientOnly><div class="fixed md:static"><LazySkewPrompt /></div></ClientOnly>
+</template>`,
+    },
+  });
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([3]);
+});
+
+test("Mokkapps/nuxt-email-renderer docs/app/pages/playground.vue:19 gives the iframe server-rendered space", async () => {
+  expect(
+    await reported(
+      `<div class="h-[calc(100vh-var(--ui-header-height))]">
+    <ClientOnly><iframe :src="url" width="100%" height="100%" /></ClientOnly>
+  </div>`,
+      "app/pages/playground.vue",
+    ),
   ).toEqual([]);
 });

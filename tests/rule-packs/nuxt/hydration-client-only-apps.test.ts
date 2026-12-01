@@ -13,6 +13,7 @@ import {
   noClientConditionalInTemplate,
   noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
   preferUseCookieForInitialClientState,
+  requireClientOnlyFallback,
 } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
 
 const rules = [
@@ -164,14 +165,18 @@ test.each([
 export default () => extendRouteRules('/admin', { ssr: false })`;
   const page =
     "<script setup>const width = window.innerWidth</script><template>{{ width }}</template>";
+  const withClientOnly = page.replace(
+    "{{ width }}",
+    '<ClientOnly v-else-if="!activeGuildId"><DashboardDirectMessageThread /></ClientOnly>{{ width }}',
+  );
   const files = {
     "nuxt.config.ts": config,
-    "app/pages/admin.vue": page,
+    "app/pages/admin.vue": scenario === "plain" ? withClientOnly : page,
     "app/pages/aliased.vue": page.replace(
       "const width",
       "definePageMeta({ alias: '/public' }); const width",
     ),
-    "app/pages/index.vue": page,
+    "app/pages/index.vue": scenario === "plain" ? withClientOnly : page,
     "app/pages/parent.vue": page.replace("{{ width }}", "<div>{{ width }}<NuxtPage /></div>"),
     "app/pages/parent/settings.vue": "<template><div /></template>",
     ...(scenario === "custom-router"
@@ -248,8 +253,13 @@ export default () => extendRouteRules('/admin', { ssr: false })`;
             defineRulePack({
               name: "fixture",
               version: "0.0.0",
-              rules: [noBrowserGlobalInUniversalCode],
-              presets: { recommended: [noBrowserGlobalInUniversalCode.meta.id] },
+              rules: [noBrowserGlobalInUniversalCode, requireClientOnlyFallback],
+              presets: {
+                recommended: [
+                  noBrowserGlobalInUniversalCode.meta.id,
+                  requireClientOnlyFallback.meta.id,
+                ],
+              },
             }),
           ],
         }),
@@ -265,6 +275,14 @@ export default () => extendRouteRules('/admin', { ssr: false })`;
       "index.vue",
       "parent.vue",
     ]);
+    if (scenario === "plain") {
+      expect(
+        result.diagnostics
+          .filter(({ code }) => code === "NUXT0086")
+          .map(({ file }) => file?.split("/").pop()),
+        "wolfstar-project/wolfstar.rocks app/pages/app.vue:42",
+      ).toEqual(["index.vue"]);
+    }
   } finally {
     await nuxt?.close();
     process.chdir(cwd);

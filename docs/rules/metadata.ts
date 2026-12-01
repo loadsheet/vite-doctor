@@ -1386,10 +1386,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/hydration/require-clientonly-fallback": {
     description:
-      "Finds <ClientOnly> components without a server fallback, which render an empty element on the server and shift the layout once their content mounts.",
-    why: "On the server, and until the component mounts, <ClientOnly> renders only its fallback. Without a #fallback slot or a fallback, placeholder or fallback-tag prop that is an empty <span>, so the client-only content appears after hydration and pushes the surrounding layout.",
+      "Finds <ClientOnly> components without a server fallback whose content may shift the layout when it mounts.",
+    why: "On the server, and until the component mounts, <ClientOnly> renders its fallback. The default fallback is an empty <span>. Content that enters the document flow after hydration may shift the surrounding layout.",
     recommendedReplacement:
-      "Add a #fallback slot with a placeholder of the same size, such as a skeleton, or set fallback-tag with classes that reserve the space. Prefer server-rendered markup when the content does not need the browser. Doctor skips <ClientOnly> wrappers whose only children are Teleport or overlay components such as modals, dialogs, drawers and toasts, and <ClientOnly> with a v-bind object, because those can pass a fallback Doctor cannot see. This Rule is opinionated, so it is only in the Strict Preset.",
+      "Add a #fallback slot with a placeholder of the same size, such as a skeleton, or set fallback-tag with classes that reserve the space. Prefer server-rendered markup when the content does not need the browser. Doctor skips wrappers that mount only on the client and wrappers whose children it recognizes as overlays, renderless components, or fixed or absolute content. It also skips wrappers that can receive an unreadable fallback through v-bind. This Rule is only in the Strict Preset.",
     examples: [
       {
         title: "Reserve the space with a fallback",

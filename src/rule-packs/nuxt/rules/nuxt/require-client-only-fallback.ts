@@ -1,7 +1,14 @@
-import type { RuleContext, TemplateElementNode } from "../../../../core/index.js";
-import { TemplateNodeType } from "../../../../core/rule-authoring.js";
+import type {
+  RuleContext,
+  TemplateElementNode,
+  TemplateParentNode,
+} from "../../../../core/index.js";
+import { pascalCase } from "../../../../core/internal/component-facts.js";
+import { parseSfcFile } from "../../../../core/internal/sfc.js";
+import { TemplateNodeType, walkTemplate } from "../../../../core/rule-authoring.js";
 import { diagnostics } from "../../diagnostics.js";
-import { createRule, isClientOnlyPath, isNuxtRuntimeFile } from "./shared.js";
+import { componentMounts } from "./component-mounts.js";
+import { createRule, isClientOnlyPath, isNuxtRuntimeFile, rendersOnServer } from "./shared.js";
 
 const RULE_ID = "nuxt/hydration/require-clientonly-fallback";
 
@@ -12,6 +19,7 @@ const FALLBACK_SLOTS = ["fallback", "placeholder"];
 // Overlays render outside the layout, so an empty server placeholder does not move content.
 const OVERLAY_TAG_RE =
   /^(?:teleport|Teleport|.*(?:Modal|Dialog|Drawer|Slideover|Toast|Toaster|Notifications)|.*-(?:modal|dialog|drawer|slideover|toast|toaster|notifications))$/;
+const CLIENT_ONLY_TAGS = new Set(["ClientOnly", "client-only"]);
 
 export const requireClientOnlyFallback = createRule({
   meta: {
@@ -22,33 +30,44 @@ export const requireClientOnlyFallback = createRule({
     confidence: "heuristic-high",
     fixable: "suggestion",
     docsUrl: "https://nuxt.com/docs/4.x/api/components/client-only",
-    requires: { template: true, nuxt: true },
+    requires: { template: true, nuxt: true, crossFile: true },
+    cacheScope: "none",
   },
-  create(ctx) {
+  async create(ctx) {
+    const root = ctx.file.templateAst;
     if (
+      !root ||
+      !/\b(?:ClientOnly|client-only)\b/.test(ctx.file.text) ||
       !isNuxtRuntimeFile(ctx) ||
       isClientOnlyPath(ctx.file.relativePath) ||
-      ctx.helpers.isNuxtServerFile(ctx.file.relativePath)
+      ctx.helpers.isNuxtServerFile(ctx.file.relativePath) ||
+      !rendersOnServer(ctx)
     )
       return;
-    return {
-      template: {
-        element(node) {
-          if (node.tag !== "ClientOnly" && node.tag !== "client-only") return;
-          if (!hasContent(node) || hasFallback(ctx.helpers, node) || rendersOnlyOverlays(node))
-            return;
-          ctx.helpers.report(
-            ctx,
-            node,
-            diagnostics.NUXT0086({
-              why: "<ClientOnly> without a fallback renders an empty <span> on the server, so its content appears after hydration and moves the layout.",
-              fix: "Add a #fallback slot with a placeholder of the same size, such as a skeleton, or a fallback-tag with classes that reserve the space.",
-            }),
-            { ruleId: RULE_ID, severity: ctx.severity, category: "hydration" },
-          );
-        },
-      },
-    };
+    const graph = await ctx.inventory.componentUsage();
+    const mounts = componentMounts(ctx, graph);
+    if (mounts.clientOnly(ctx.file.path)) return;
+    const candidates: Array<{ node: TemplateElementNode; parent?: TemplateParentNode }> = [];
+    walkTemplate(root, (node, parent) => {
+      if (node.type !== TemplateNodeType.ELEMENT || !CLIENT_ONLY_TAGS.has(node.tag)) return;
+      if (!hasContent(node) || hasFallback(ctx.helpers, node)) return;
+      const edge = mounts.usage(ctx.file.path, node.loc.start.offset);
+      if (!edge?.clientOnlySlot) candidates.push({ node, parent });
+    });
+    const layout = new ClientOnlyLayout(ctx, mounts);
+    for (const { node, parent } of candidates) {
+      if (reservesIframeSpace(ctx, node, parent)) continue;
+      if (await layout.rendersOutsideFlow(node, ctx.file.path, new Set([ctx.file.path]))) continue;
+      ctx.helpers.report(
+        ctx,
+        node,
+        diagnostics.NUXT0086({
+          why: "<ClientOnly> without a fallback renders an empty <span> on the server. Its content appears after hydration and may shift the surrounding layout.",
+          fix: "Add a #fallback slot with a placeholder of the same size, such as a skeleton, or a fallback-tag with classes that reserve the space.",
+        }),
+        { ruleId: RULE_ID, severity: ctx.severity, category: "hydration" },
+      );
+    }
   },
 });
 
@@ -103,18 +122,121 @@ function hasContent(node: TemplateElementNode) {
   );
 }
 
-function rendersOnlyOverlays(node: TemplateElementNode): boolean {
-  const rendered = node.children.filter(
+class ClientOnlyLayout {
+  private templates = new Map<string, TemplateParentNode | null>();
+
+  constructor(
+    private ctx: RuleContext,
+    private mounts: ReturnType<typeof componentMounts>,
+  ) {}
+
+  async rendersOutsideFlow(node: TemplateParentNode, file: string, seen: ReadonlySet<string>) {
+    for (const child of visibleChildren(node)) {
+      if (child.type !== TemplateNodeType.ELEMENT || !(await this.outsideFlow(child, file, seen)))
+        return false;
+    }
+    return true;
+  }
+
+  private async outsideFlow(
+    node: TemplateElementNode,
+    file: string,
+    seen: ReadonlySet<string>,
+  ): Promise<boolean> {
+    const { helpers } = this.ctx;
+    const caller = this.mounts.graph.components.get(file);
+    const edge = this.mounts.usage(file, node.loc.start.offset);
+    const target = edge && this.mounts.target(edge);
+    const binding = caller?.facts.imports.find(({ local }) => local === pascalCase(node.tag));
+    if (node.tag === "template") return this.rendersOutsideFlow(node, file, seen);
+    if (node.tagType === 0 && hasOutOfFlowPosition(this.ctx, node)) return true;
+    if (target) {
+      if (seen.has(target)) return false;
+      if (!this.templates.has(target)) {
+        const text = this.ctx.fs.readText(target);
+        const template = text && (await parseSfcFile(target, text)).getTemplateAst();
+        this.templates.set(target, template || null);
+      }
+      const template = this.templates.get(target);
+      if (!template) return false;
+      const children = visibleChildren(template);
+      const root = children.length === 1 ? children[0] : undefined;
+      if (
+        root?.type === TemplateNodeType.ELEMENT &&
+        root.tag === "slot" &&
+        !hasContent(root) &&
+        !helpers.hasVueAttribute(root, "name") &&
+        !helpers.hasVueDirective(root, "bind")
+      )
+        return this.rendersOutsideFlow(node, file, seen);
+      return this.rendersOutsideFlow(template, target, new Set([...seen, target]));
+    }
+    if (
+      (binding?.source === "@vercel/analytics/vue" && binding.imported === "Analytics") ||
+      (binding?.source === "@vercel/speed-insights/vue" && binding.imported === "SpeedInsights")
+    )
+      return true;
+    const hasModule = (name: string) =>
+      this.ctx.project.nuxt?.modules?.some((module) => module.name === name);
+    if (edge?.unresolvedNuxtName === "UContentSearch" && hasModule("@nuxt/ui") && !hasContent(node))
+      return true;
+    if (
+      edge?.unresolvedNuxtName === "HeadlessTransitionRoot" &&
+      hasModule("nuxt-headlessui") &&
+      helpers.getStaticVueAttributeValue(node, "as") === "template" &&
+      !helpers.hasVueDirective(node, "bind", "as") &&
+      !hasUnknownArgument(node, "bind")
+    )
+      return this.rendersOutsideFlow(node, file, seen);
+    return OVERLAY_TAG_RE.test(node.tag);
+  }
+}
+
+function visibleChildren(node: TemplateParentNode) {
+  return node.children.filter(
     (child) => child.type !== TemplateNodeType.COMMENT && !isWhitespace(child),
   );
+}
+
+function hasOutOfFlowPosition(ctx: RuleContext, node: TemplateElementNode) {
+  const { helpers } = ctx;
+  if (
+    hasUnknownArgument(node, "bind") ||
+    helpers.hasVueDirective(node, "bind", "class") ||
+    helpers.hasVueDirective(node, "bind", "style") ||
+    /\bposition\s*:/.test(helpers.getStaticVueAttributeValue(node, "style") ?? "")
+  )
+    return false;
+  const classes = ctx.helpers.getStaticVueAttributeValue(node, "class")?.split(/\s+/) ?? [];
   return (
-    rendered.length > 0 &&
-    rendered.every((child) => {
-      if (child.type !== TemplateNodeType.ELEMENT) return false;
-      // A plain <template v-if> or v-for only groups its children.
-      if (child.tag === "template") return rendersOnlyOverlays(child);
-      return OVERLAY_TAG_RE.test(child.tag);
-    })
+    classes.some((name) => name === "fixed" || name === "absolute") &&
+    !classes.some((name) => /(?:^|:)(?:static|relative|sticky)$/.test(name))
+  );
+}
+
+function reservesIframeSpace(
+  ctx: RuleContext,
+  node: TemplateElementNode,
+  parent: TemplateParentNode | undefined,
+) {
+  if (parent?.type !== TemplateNodeType.ELEMENT || parent.tag !== "div") return false;
+  const { helpers } = ctx;
+  const child = visibleChildren(node)[0];
+  if (
+    visibleChildren(parent).length !== 1 ||
+    visibleChildren(node).length !== 1 ||
+    child?.type !== TemplateNodeType.ELEMENT ||
+    child.tag !== "iframe" ||
+    helpers.hasVueDirective(parent, "bind", "class") ||
+    hasUnknownArgument(parent, "bind")
+  )
+    return false;
+  const height = helpers.getStaticVueAttributeValue(parent, "class")?.split(/\s+/) ?? [];
+  return (
+    height.some((name) => /^h-(?:\d+(?:\.\d+)?|\[(?!auto\])[^\]]+\])$/.test(name)) &&
+    !height.some((name) => /(?:^|:)h-(?:auto|fit|min|max)$/.test(name)) &&
+    helpers.getStaticVueAttributeValue(child, "height") === "100%" &&
+    helpers.getStaticVueAttributeValue(child, "width") === "100%"
   );
 }
 
