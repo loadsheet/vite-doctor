@@ -1,5 +1,9 @@
 import type { RuleContext } from "../../../../core/index.js";
-import { analyzeScript, scopeDialect } from "../../../../core/internal/script-scope.js";
+import {
+  analyzeScript,
+  scopeDialect,
+  type ScriptScope,
+} from "../../../../core/internal/script-scope.js";
 import type { AnyNode } from "./shared.js";
 import {
   isInside,
@@ -18,12 +22,20 @@ const VALUE_DECLARATIONS = new Set([
   "ClassDeclaration",
 ]);
 const AST_SKIPPED_KEYS = new Set(["loc", "range", "parent", "__doctorParent"]);
+const TS_EXTENSIONS: Record<string, string[]> = {
+  ".js": [".ts", ".tsx", ".d.ts"],
+  ".jsx": [".tsx", ".ts", ".d.ts"],
+  ".mjs": [".mts", ".d.mts"],
+  ".cjs": [".cts", ".d.cts"],
+};
+
+type Origin = "value" | "inferred" | "other";
 
 interface Lookup {
   ctx: RuleContext;
   layers: LayerDirs[];
-  /** Finished lookups, and `null` for one in progress, which a cycle reads as hand-written. */
-  results: Map<string, boolean | undefined | null>;
+  active: Set<string>;
+  remaining: number;
 }
 
 /**
@@ -38,8 +50,13 @@ export function importsInferredServerTypes(
 ): boolean {
   const names = importedNames(node);
   if (!names?.length) return false;
-  const lookup: Lookup = { ctx, layers: importer.layers, results: new Map() };
-  return names.every((name) => exportInferred(lookup, resolved, name) === true);
+  const lookup: Lookup = {
+    ctx,
+    layers: importer.layers,
+    active: new Set(),
+    remaining: MAX_LOOKUPS,
+  };
+  return names.every((name) => isInferred(exportOrigin(lookup, resolved, name)));
 }
 
 function importedNames(node: AnyNode): string[] | undefined {
@@ -54,129 +71,155 @@ function importedNames(node: AnyNode): string[] | undefined {
   return names;
 }
 
-/**
- * `true` or `false` once the export is found, nothing when Doctor cannot follow it. Types outside
- * server directories (app, shared, packages) can already be imported from shared/.
- */
-function exportInferred(lookup: Lookup, path: string, name: string): boolean | undefined {
-  const file = existingModule(lookup.ctx, path);
-  if (!file || file.endsWith(".vue")) return;
-  const layer = layerFor(lookup.ctx, file, lookup.layers);
-  if (!layer.serverDirs.some((dir) => isInside(file, dir))) return false;
-  const module = serverModule(lookup.ctx, file);
-  if (!module) return;
-  const key = `${module.file}#${name}`;
-  if (lookup.results.has(key)) return lookup.results.get(key) ?? false;
-  if (lookup.results.size > MAX_LOOKUPS) return;
-  lookup.results.set(key, null);
-  const inferred = moduleExportInferred(lookup, module, name);
-  lookup.results.set(key, inferred);
-  return inferred;
+function isInferred(origin: Origin | undefined): boolean {
+  return origin === "value" || origin === "inferred";
 }
 
-function moduleExportInferred(
+function boundedLookup(lookup: Lookup, key: string, resolve: () => Origin | undefined) {
+  if (lookup.remaining <= 0 || lookup.active.has(key)) return;
+  lookup.remaining--;
+  lookup.active.add(key);
+  try {
+    return resolve();
+  } finally {
+    lookup.active.delete(key);
+  }
+}
+
+function typeModuleFile(ctx: RuleContext, path: string) {
+  const extension = /\.[cm]?jsx?$/.exec(path)?.[0];
+  if (extension) {
+    const stem = path.slice(0, -extension.length);
+    for (const substitution of TS_EXTENSIONS[extension] ?? []) {
+      const candidate = `${stem}${substitution}`;
+      if (ctx.fs.stat(candidate)?.isFile()) return candidate;
+    }
+  }
+  return existingModule(ctx, path);
+}
+
+/** An unmatched or cyclic star branch has no origin; a found export can have origin `other`. */
+function exportOrigin(lookup: Lookup, path: string, name: string): Origin | undefined {
+  const file = typeModuleFile(lookup.ctx, path);
+  if (!file || file.endsWith(".vue")) return;
+  return boundedLookup(lookup, `export:${file}#${name}`, () => {
+    const module = loadModule(lookup.ctx, file);
+    if (!module) return;
+    const layer = layerFor(lookup.ctx, file, lookup.layers);
+    const server = layer.serverDirs.some((dir) => isInside(file, dir));
+    const origin = moduleExportOrigin(lookup, module, name, server);
+    return origin && !server ? "other" : origin;
+  });
+}
+
+function moduleExportOrigin(
   lookup: Lookup,
-  module: ServerModule,
+  module: TypeModule,
   name: string,
-): boolean | undefined {
+  server: boolean,
+): Origin | undefined {
   const reExports: string[] = [];
   for (const statement of module.body) {
     if (statement.type === "ExportAllDeclaration") {
       if (!statement.exported) reExports.push(statement.source.value);
+      else if (nameOf(statement.exported) === name) return "other";
       continue;
     }
     if (statement.type === "ExportDefaultDeclaration" && name === "default") {
+      if (!server) return "other";
       const declaration = statement.declaration;
-      return declaration.type === "Identifier"
-        ? localInferred(lookup, module, declaration.name)
-        : declarationInferred(lookup, module, declaration);
+      if (declaration.type === "Identifier")
+        return localOrigin(lookup, module, declaration.name) ?? "other";
+      return declaration.type.endsWith("Declaration")
+        ? declarationOrigin(lookup, module, declaration)
+        : "value";
     }
     if (statement.type !== "ExportNamedDeclaration") continue;
     if (statement.declaration && declaredNames(statement.declaration).includes(name))
-      return declarationInferred(lookup, module, statement.declaration);
+      return server ? (localOrigin(lookup, module, name) ?? "other") : "other";
     for (const specifier of statement.specifiers ?? []) {
       if (nameOf(specifier.exported) !== name) continue;
+      if (!server) return "other";
       const local = nameOf(specifier.local);
-      if (!statement.source) return localInferred(lookup, module, local);
+      if (!statement.source) return localOrigin(lookup, module, local) ?? "other";
       const target = resolveFrom(lookup, module.file, statement.source.value);
-      return target ? exportInferred(lookup, target, local) : false;
+      return (target && exportOrigin(lookup, target, local)) || "other";
     }
   }
+  if (name === "default") return;
   for (const source of reExports) {
     const target = resolveFrom(lookup, module.file, source);
     if (!target) continue;
-    const inferred = exportInferred(lookup, target, name);
-    if (inferred !== undefined) return inferred;
+    const origin = exportOrigin(lookup, target, name);
+    if (origin) return origin;
   }
 }
 
-function localInferred(lookup: Lookup, module: ServerModule, name: string): boolean | undefined {
-  for (const statement of module.body) {
-    const declaration =
-      statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-    if (declaration && declaredNames(declaration).includes(name))
-      return declarationInferred(lookup, module, declaration);
-    if (statement.type !== "ImportDeclaration") continue;
-    for (const specifier of statement.specifiers ?? []) {
-      if (specifier.local?.name !== name) continue;
-      if (specifier.type === "ImportNamespaceSpecifier") return;
-      const target = resolveFrom(lookup, module.file, statement.source.value);
-      const imported =
-        specifier.type === "ImportDefaultSpecifier" ? "default" : nameOf(specifier.imported);
-      return target ? exportInferred(lookup, target, imported) : false;
-    }
-  }
-}
-
-function declarationInferred(
+function localOrigin(
   lookup: Lookup,
-  module: ServerModule,
-  declaration: AnyNode,
-): boolean | undefined {
-  if (VALUE_DECLARATIONS.has(declaration.type)) return true;
+  module: TypeModule,
+  name: string,
+  member?: string,
+): Origin | undefined {
+  return boundedLookup(lookup, `local:${module.file}#${name}:${member ?? ""}`, () => {
+    for (const statement of module.body) {
+      const declaration =
+        statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration"
+          ? statement.declaration
+          : statement;
+      if (declaration && declaredNames(declaration).includes(name))
+        return declarationOrigin(lookup, module, declaration);
+      if (statement.type !== "ImportDeclaration") continue;
+      for (const specifier of statement.specifiers ?? []) {
+        if (specifier.local?.name !== name) continue;
+        const imported =
+          specifier.type === "ImportNamespaceSpecifier"
+            ? member
+            : specifier.type === "ImportDefaultSpecifier"
+              ? "default"
+              : nameOf(specifier.imported);
+        if (!imported) return;
+        const target = resolveFrom(lookup, module.file, statement.source.value);
+        return target ? exportOrigin(lookup, target, imported) : undefined;
+      }
+    }
+  });
+}
+
+function declarationOrigin(lookup: Lookup, module: TypeModule, declaration: AnyNode): Origin {
+  if (VALUE_DECLARATIONS.has(declaration.type)) return "value";
   if (
     declaration.type !== "TSTypeAliasDeclaration" &&
     declaration.type !== "TSInterfaceDeclaration"
   )
+    return "other";
+  return walk(declaration, (node) => {
+    if (node.type === "TSTypeQuery") return queryOrigin(lookup, module, node.exprName) === "value";
+    if (node.type === "TSTypeReference")
+      return isInferred(bindingOrigin(lookup, module, node.typeName));
+    if (node.type === "TSInterfaceHeritage")
+      return isInferred(bindingOrigin(lookup, module, node.expression));
     return false;
-  const { queries, references, bound } = typeReferences(declaration);
-  if (queries) return true;
-  let unknown = false;
-  for (const name of references) {
-    if (bound.has(name)) continue;
-    // A name declared nowhere in the module is a global such as Omit or Record.
-    const inferred = localInferred(lookup, module, name);
-    if (inferred) return true;
-    if (inferred === undefined && declaresOrImports(module, name)) unknown = true;
+  })
+    ? "inferred"
+    : "other";
+}
+
+function queryOrigin(lookup: Lookup, module: TypeModule, operand: AnyNode) {
+  if (operand.type !== "TSImportType") return bindingOrigin(lookup, module, operand);
+  if (!operand.qualifier || typeof operand.source?.value !== "string") return;
+  const target = resolveFrom(lookup, module.file, operand.source.value);
+  return target ? exportOrigin(lookup, target, nameOf(leftmost(operand.qualifier))) : undefined;
+}
+
+function bindingOrigin(lookup: Lookup, module: TypeModule, operand: AnyNode) {
+  let member: string | undefined;
+  while (operand?.type === "TSQualifiedName") {
+    member = nameOf(operand.right);
+    operand = operand.left;
   }
-  return unknown ? undefined : false;
-}
-
-function typeReferences(declaration: AnyNode) {
-  const references = new Set<string>();
-  const bound = new Set<string>();
-  let queries = false;
-  walk(declaration, (node) => {
-    if (node.type === "TSTypeQuery") queries = true;
-    else if (node.type === "TSTypeParameter") bound.add(nameOf(node.name));
-    else if (node.type === "TSMappedType" && node.key) bound.add(nameOf(node.key));
-    else if (node.type === "TSTypeReference") references.add(leftmost(node.typeName));
-    else if (node.type === "TSInterfaceHeritage" || node.type === "TSClassImplements")
-      references.add(leftmost(node.expression));
-  });
-  return { queries, references, bound };
-}
-
-function declaresOrImports(module: ServerModule, name: string) {
-  return module.body.some((statement) => {
-    const declaration =
-      statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-    if (declaration && declaredNames(declaration).includes(name)) return true;
-    return (
-      statement.type === "ImportDeclaration" &&
-      statement.specifiers?.some((specifier: AnyNode) => specifier.local?.name === name)
-    );
-  });
+  if (module.scope.references.get(operand)?.resolved?.scope.type === "module")
+    return localOrigin(lookup, module, nameOf(operand), member);
 }
 
 function declaredNames(declaration: AnyNode): string[] {
@@ -187,18 +230,19 @@ function declaredNames(declaration: AnyNode): string[] {
   return declaration.id?.name ? [declaration.id.name] : [];
 }
 
-interface ServerModule {
+interface TypeModule {
   file: string;
   body: AnyNode[];
+  scope: ScriptScope;
 }
 
-function serverModule(ctx: RuleContext, file: string): ServerModule | undefined {
+function loadModule(ctx: RuleContext, file: string): TypeModule | undefined {
   const key = `nuxt:server-type-module:${file}`;
-  const cached = ctx.cache.get<{ module?: ServerModule }>(key);
+  const cached = ctx.cache.get<{ module?: TypeModule }>(key);
   if (cached) return cached.module;
   const text = ctx.fs.readText(file);
   const scope = text === undefined ? null : analyzeScript(text, scopeDialect(file));
-  const module = scope ? { file, body: scope.ast.body as AnyNode[] } : undefined;
+  const module = scope ? { file, body: scope.ast.body as AnyNode[], scope } : undefined;
   ctx.cache.set(key, { module });
   return module;
 }
@@ -217,18 +261,16 @@ function nameOf(node: AnyNode): string {
   return node?.type === "Identifier" ? node.name : String(node?.value);
 }
 
-function leftmost(node: AnyNode): string {
+function leftmost(node: AnyNode): AnyNode {
   while (node?.type === "TSQualifiedName") node = node.left;
-  return nameOf(node);
+  return node;
 }
 
-function walk(node: AnyNode, visit: (node: AnyNode) => void): void {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const child of node) walk(child, visit);
-    return;
-  }
-  if (typeof node.type === "string") visit(node);
+function walk(node: AnyNode, visit: (node: AnyNode) => boolean): boolean {
+  if (!node || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some((child) => walk(child, visit));
+  if (typeof node.type === "string" && visit(node)) return true;
   for (const [key, value] of Object.entries(node))
-    if (!AST_SKIPPED_KEYS.has(key) && value && typeof value === "object") walk(value, visit);
+    if (!AST_SKIPPED_KEYS.has(key) && walk(value, visit)) return true;
+  return false;
 }

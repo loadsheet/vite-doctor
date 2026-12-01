@@ -28,6 +28,89 @@ function fixturePath(file: string | undefined) {
   return file?.replace(/^.*\/(?:vue-doctor|vite-doctor-fixture)-[^/]+\//, "");
 }
 
+test("terminates recursive types and still finds a server dependency on another branch", async () => {
+  const diagnostics = await run({
+    "server/types.ts": `
+      const value = { id: 1 }
+      type Value = typeof value
+      export type Folder = { children: Folder[] }
+      export interface Plain { child: PlainChild }
+      type PlainChild = { parent: Plain }
+      export interface Derived { child: DerivedChild; value: Value }
+      export type DerivedChild = { parent: Derived }
+    `,
+    "app/types.ts": `import type { Folder } from '../server/types'
+import type { Plain } from '../server/types'
+import type { Derived, DerivedChild } from '../server/types'`,
+  });
+  expect(diagnostics).toEqual([
+    { code: "NUXT0076", file: "app/types.ts", line: 1 },
+    { code: "NUXT0076", file: "app/types.ts", line: 2 },
+  ]);
+});
+
+test("requires a proven server value for typeof queries", async () => {
+  const diagnostics = await run({
+    "shared/defaults.ts": "export const defaults = { id: 1 }",
+    "server/defaults.ts": "export const defaults = { id: 2 }",
+    "server/types.ts": `
+      import { defaults as shared } from '../shared/defaults'
+      import { defaults as server } from './defaults'
+      import * as ns from './defaults'
+      export type Shared = typeof shared
+      export type SharedInline = typeof import('../shared/defaults').defaults
+      export type RuntimeGlobal = typeof Math
+      export type Shadowed = (server: number) => typeof server
+      export type Server = typeof server
+      export type ServerInline = typeof import('./defaults').defaults
+      export type ServerNamespace = typeof ns.defaults.id
+    `,
+    "app/types.ts": `import type { Shared } from '../server/types'
+import type { SharedInline } from '../server/types'
+import type { RuntimeGlobal } from '../server/types'
+import type { Shadowed } from '../server/types'
+import type { Server, ServerInline, ServerNamespace } from '../server/types'`,
+  });
+  expect(diagnostics).toEqual(
+    [1, 2, 3, 4].map((line) => ({ code: "NUXT0076", file: "app/types.ts", line })),
+  );
+});
+
+test("continues past star exports that do not supply the requested name", async () => {
+  const diagnostics = await run({
+    "shared/types.ts": "export interface Shared { id: number }",
+    "server/cycle.ts": "export * from './index'",
+    "server/index.ts": `export * from '../shared/types'\nexport * from './cycle'\nexport * from './router'`,
+    "server/router.ts": "const router = { id: 1 }; export type Router = typeof router",
+    "app/types.ts": `import type { Router } from '../server/index'
+import type { Shared } from '../server/index'`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0076", file: "app/types.ts", line: 2 }]);
+});
+
+test("resolves JavaScript specifiers to TypeScript sources for server types", async () => {
+  const diagnostics = await run({
+    "server/router.ts": "const router = { id: 1 }; export type Router = typeof router",
+    "server/defaults.mts": "export const defaults = { id: 2 }",
+    "server/types.ts": "export type Defaults = typeof import('./defaults.mjs').defaults",
+    "app/types.ts": `import type { Router } from '../server/router.js'
+import type { Defaults } from '../server/types'`,
+  });
+  expect(diagnostics).toEqual([]);
+});
+
+test("recognizes default server value expressions, but not default interfaces", async () => {
+  const diagnostics = await run({
+    "server/router.ts": "export default { id: 1 }",
+    "server/types.ts": `import router from './router'; export type Router = typeof router`,
+    "server/shape.ts": "export default interface Shape { id: number }",
+    "app/types.ts": `import type router from '../server/router'
+import type { Router } from '../server/types'
+import type Shape from '../server/shape'`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0076", file: "app/types.ts", line: 3 }]);
+});
+
 test.each([
   [
     "app/components/PriceTag.vue",
