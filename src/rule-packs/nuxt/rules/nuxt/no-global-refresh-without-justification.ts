@@ -1,4 +1,4 @@
-import { AnyNode, createRule, report } from "./shared.js";
+import { AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
 import { hasGlobalRefreshIntentionalMarker, isInsideRouteHook } from "./async-data.js";
 
 export const noGlobalRefreshWithoutJustification = createRule({
@@ -20,7 +20,8 @@ export const noGlobalRefreshWithoutJustification = createRule({
         if ((node.arguments?.length ?? 0) > 0) return;
         if (hasGlobalRefreshIntentionalMarker(ctx, node)) return;
         const highBlastRadius =
-          /(^|\/)(plugins|middleware)\//.test(ctx.file.relativePath) ||
+          (/(^|\/)(plugins|middleware)\//.test(ctx.file.relativePath) &&
+            runsInPluginOrMiddlewareBody(node)) ||
           isInsideRouteHook(ctx, node);
         report(
           ctx,
@@ -35,3 +36,20 @@ export const noGlobalRefreshWithoutJustification = createRule({
     };
   },
 });
+
+// Plugin setup runs on every app start and middleware on every navigation. A nested callback
+// runs when its own event fires, which the path says nothing about.
+function runsInPluginOrMiddlewareBody(node: AnyNode): boolean {
+  const fn = nearestFunctionOrProgram(node);
+  if (!fn || fn.type === "Program") return true;
+  let owner = fn.__doctorParent;
+  if (owner?.type === "Property" && owner.value === fn && !owner.computed) {
+    if ((owner.key?.name ?? owner.key?.value) !== "setup") return false;
+    owner = owner.__doctorParent?.__doctorParent;
+  }
+  return (
+    owner?.type === "CallExpression" &&
+    owner.callee?.type === "Identifier" &&
+    (owner.callee.name === "defineNuxtPlugin" || owner.callee.name === "defineNuxtRouteMiddleware")
+  );
+}
