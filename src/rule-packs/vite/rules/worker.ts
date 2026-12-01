@@ -1,6 +1,9 @@
 import { isBuiltin } from "node:module";
-import { dirname, resolve } from "pathe";
+import { dirname, isAbsolute, relative, resolve } from "pathe";
 import { createRule, type RuleContext } from "../../../core/index.js";
+import { analyzeScript } from "../../../core/internal/script-scope.js";
+import { VITE_CONFIG_FILES } from "../../../core/internal/vite-config-file.js";
+import { resolveConst, staticConfig } from "./static-config.js";
 import {
   globalReferenceStarts,
   memberPath,
@@ -28,6 +31,8 @@ export const requireWorkerUrlPattern = createRule({
         const first = node.arguments?.[0];
         if (isStaticNewUrlWithImportMeta(first)) return;
         if (!isStaticStringOrNewUrl(first)) return;
+        const path = staticString(first);
+        if (path && isPublicWorker(ctx, path)) return;
         ctx.report(
           diagnostics.VITE0021({
             why: "Worker paths should use new URL('./worker', import.meta.url) for Vite bundling.",
@@ -139,6 +144,55 @@ export const noNodeApiInWorker = createRule({
     };
   },
 });
+
+function isPublicWorker(ctx: RuleContext, url: string): boolean {
+  if (!url.startsWith("/") || url.startsWith("//")) return false;
+  const path = url.split(/[?#]/, 1)[0]!;
+  if (path.includes("\\")) return false;
+  const { root, inventory, workspacePackages } = ctx.project;
+  const vite = inventory?.vite as { root?: string; publicDir?: string } | undefined;
+  const owner = (workspacePackages ?? [])
+    .filter((pkg) => ctx.file.relativePath.startsWith(`${pkg.root}/`))
+    .sort((left, right) => right.root.length - left.root.length)[0];
+  const projectRoot = resolve(root, owner?.root ?? ".");
+  const key = `vite:worker-public-dir:${projectRoot}`;
+  let publicDir = ctx.cache.get<string | false>(key);
+  if (publicDir === undefined) {
+    publicDir =
+      vite?.publicDir !== undefined && (!vite.root || vite.root === projectRoot)
+        ? vite.publicDir && resolve(projectRoot, vite.publicDir)
+        : staticPublicDir(ctx, projectRoot);
+    ctx.cache.set(key, publicDir);
+  }
+  if (!publicDir) return false;
+  const target = resolve(publicDir, `.${path}`);
+  const subpath = relative(publicDir, target);
+  return (
+    !!subpath &&
+    subpath !== ".." &&
+    !subpath.startsWith("../") &&
+    !isAbsolute(subpath) &&
+    ctx.fs.stat(target)?.isFile() === true
+  );
+}
+
+function staticPublicDir(ctx: RuleContext, root: string): string | false {
+  const file = VITE_CONFIG_FILES.map((name) => resolve(root, name)).find((candidate) =>
+    ctx.fs.stat(candidate)?.isFile(),
+  );
+  if (!file) return resolve(root, "public");
+  const scope = analyzeScript(ctx.fs.readText(file) ?? "", "ts");
+  if (!scope) return false;
+  const config = staticConfig(scope);
+  if (!config) return false;
+  const rootOption = config.has("root")
+    ? staticString(resolveConst(scope, config.get("root")))
+    : ".";
+  const publicDir = config.has("publicDir")
+    ? staticString(resolveConst(scope, config.get("publicDir")))
+    : "public";
+  return rootOption !== null && publicDir ? resolve(root, rootOption, publicDir) : false;
+}
 
 function isWorkerConstructor(node: AnyNode): boolean {
   return (
