@@ -1,6 +1,8 @@
 import { basename, dirname, join, relative, resolve } from "pathe";
+import { scanExports } from "unimport";
 import type { DiagnosticEvidence, RuleContext, SourceRange } from "../../../core/index.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
+import { isTransformedNitroFile } from "../../../core/internal/auto-import-edges.js";
 import { parseScript } from "../../../core/internal/script.js";
 import {
   parseScriptScope,
@@ -91,6 +93,7 @@ export const MCP_PACKAGES = [
 ];
 
 const SCRIPT_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const AUTO_IMPORT_UTIL = /(?:^|\/)(?:server|shared)\/utils\//;
 const TOOL_CALLEES = /\b(?:defineMcpTool|defineTool|registerTool)\b/;
 const TRANSPARENT_WRAPPERS = new Set([
   "ParenthesizedExpression",
@@ -180,6 +183,7 @@ interface ProjectModules {
   byPath: Map<string, ParsedModule | null>;
   /** Exported constants in auto-imported `utils` directories, for unbound identifiers. */
   autoImported?: Map<string, Array<{ module: ParsedModule; node: AnyNode }>>;
+  toolkitJsonResultAutoImport?: boolean;
   scanned: Array<{ path: string; displayPath: string }>;
   ctx: RuleContext;
 }
@@ -205,6 +209,9 @@ async function readMcpTools(ctx: RuleContext): Promise<McpToolDefinition[]> {
     const module = loadModule(modules, entry.path, entry.displayPath);
     if (!module) continue;
     for (const found of findToolCalls(module, autoImportsNuxtToolkit)) {
+      if (found.library === "@nuxtjs/mcp-toolkit") {
+        modules.toolkitJsonResultAutoImport ??= await hasToolkitJsonResultAutoImport(modules);
+      }
       definitions.push(readDefinition(modules, module, found));
     }
   }
@@ -709,12 +716,46 @@ function isCompactJsonLiteral(expression: AnyNode): boolean {
   );
 }
 
-/** The toolkit module auto-imports `jsonResult` unless the project's own utils export one. */
+async function hasToolkitJsonResultAutoImport(modules: ProjectModules): Promise<boolean> {
+  const nuxt = modules.ctx.project.nuxt;
+  const nitro = nuxt?.nitroAutoImports;
+  if (nuxt?.manifest?.isCurrent && nitro?.enabled === false) return false;
+  if (nitro?.authoritative) {
+    const entry = nitro.entries?.find(
+      ({ as, name, type }) => !type && (as ?? name) === "jsonResult",
+    );
+    return (
+      nitro.customResolver !== true &&
+      entry?.name === "jsonResult" &&
+      TOOLKIT_IMPORT.test(entry.from.replace(/^.*\/node_modules\//, ""))
+    );
+  }
+  for (const entry of modules.scanned) {
+    if (!AUTO_IMPORT_UTIL.test(entry.displayPath)) continue;
+    try {
+      const exports = await scanExports(entry.path, false);
+      if (exports.some(({ as, name, type }) => !type && (as ?? name) === "jsonResult"))
+        return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isToolkitJsonResult(modules: ProjectModules, module: ParsedModule, callee: AnyNode) {
   if (callee?.type !== "Identifier") return false;
   const reference = module.references.get(callee.start);
-  if (reference && !reference.resolved)
-    return callee.name === "jsonResult" && !autoImportedConstants(modules).has("jsonResult");
+  if (reference && !reference.resolved) {
+    const nitro = modules.ctx.project.nuxt?.nitroAutoImports;
+    return (
+      callee.name === "jsonResult" &&
+      modules.toolkitJsonResultAutoImport === true &&
+      (!nitro?.authoritative ||
+        !nitro.transform ||
+        isTransformedNitroFile(module.file, module.text, nitro.transform))
+    );
+  }
   return reference?.resolved?.defs.some(
     (definition) =>
       definition.type === "ImportBinding" &&
@@ -942,7 +983,7 @@ function autoImportedConstants(modules: ProjectModules) {
   if (modules.autoImported) return modules.autoImported;
   const index = new Map<string, Array<{ module: ParsedModule; node: AnyNode }>>();
   for (const entry of modules.scanned) {
-    if (!/(?:^|\/)(?:server|shared)\/utils\//.test(entry.displayPath)) continue;
+    if (!AUTO_IMPORT_UTIL.test(entry.displayPath)) continue;
     const text = modules.ctx.fs.readText(entry.path);
     if (!text?.includes("export")) continue;
     const module = loadModule(modules, entry.path, entry.displayPath);
