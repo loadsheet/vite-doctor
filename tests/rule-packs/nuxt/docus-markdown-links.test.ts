@@ -42,6 +42,25 @@ test("reports a markdown link to a missing content page", async () => {
   ]);
 });
 
+test.each(["\n", "\r\n"])("skips frontmatter and preserves body link ranges (%j)", async (eol) => {
+  const bodyLink = "[body](/guide/body-missing)";
+  const markdown = [
+    "---",
+    'description: "Read [guide](/not-a-page)"',
+    "example: 'to=\"/not-a-component\"'",
+    "---",
+    "",
+    bodyLink,
+  ].join(eol);
+  const result = await project.run({
+    rule: noBrokenInternalToLink,
+    files: { "content/guide/pogris.md": markdown },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+  const range = result.diagnostics[0]?.range;
+  expect(markdown.slice(range?.start, range?.end)).toBe(bodyLink);
+});
+
 test.each([
   ["content page with a hash", "[bugs](/miscellaneous/bugs#animation-bug)"],
   ["redirected route", "[old builds](/codex/creating-builds.html)"],
@@ -121,6 +140,20 @@ test("uses the current manifest's merged route rules and resolved pages and hand
   expect(
     result.diagnostics.map((diagnostic) => diagnostic.message.match(/"([^"]+)"/)?.[1]),
   ).toEqual(["/elsewhere/typo.html"]);
+});
+
+test("matches Nuxt's empty parameter regex in resolved paths and aliases", async () => {
+  const result = await runNuxtManifestRuleFixture(noBrokenInternalToLink, {
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: "2100-01-01T00:00:00.000Z",
+      routes: [{ path: "/team/:id()", alias: "/staff/:id()?" }],
+    }),
+    "content/index.md":
+      "[member](/team/42) [alias](/staff/42) [optional](/staff) [typo](/team/42/typo)",
+  });
+  expect(
+    result.diagnostics.map((diagnostic) => diagnostic.message.match(/"([^"]+)"/)?.[1]),
+  ).toEqual(["/team/42/typo"]);
 });
 
 test("preserves query and fragment in the suggestion for a titled link", async () => {

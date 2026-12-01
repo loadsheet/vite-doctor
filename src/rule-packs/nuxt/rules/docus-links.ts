@@ -46,6 +46,9 @@ type MarkdownNode = {
 };
 
 export function findInternalLinks(text: string): FoundLink[] {
+  const frontmatter = /^\uFEFF?---[ \t]*\r?\n(?:[^\r\n]*\r?\n)*?---[ \t]*(?:\r?\n|$)/.exec(text);
+  const bodyOffset = frontmatter?.[0].length ?? 0;
+  text = text.slice(bodyOffset);
   const tree = fromMarkdown(text);
   const definitions = new Map<string, string>();
   const references: Array<Span & { identifier: string }> = [];
@@ -104,7 +107,9 @@ export function findInternalLinks(text: string): FoundLink[] {
       links.push({ value, start, end: start + value.length });
     }
   }
-  return links.sort((left, right) => left.start - right.start);
+  return links
+    .sort((left, right) => left.start - right.start)
+    .map(({ value, start, end }) => ({ value, start: start + bodyOffset, end: end + bodyOffset }));
 }
 
 export function otherRouteOwners(fs: RuleFileSystem, project: ProjectInfo) {
@@ -176,7 +181,10 @@ function pagePatterns(
     if (typeof path !== "string" || !path.startsWith("/") || /^\/:\w+\(\.\*\)[*+?]?\/?$/.test(path))
       return [];
     try {
-      return [pathToRegexp(path, [], { delimiter: "/" })];
+      const pattern = path.replace(/\\.|(:\w+)\(\)/g, (token, parameter) =>
+        parameter ? `${parameter}([^/]+?)` : token,
+      );
+      return [pathToRegexp(pattern, [], { delimiter: "/" })];
     } catch {
       return [];
     }
