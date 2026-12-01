@@ -123,6 +123,7 @@ function mayOverridePortal(usage: ComponentUsageFact) {
 
 const UI_COMPONENT =
   /(?:^|\/)@nuxt\/ui\/(?:dist\/|src\/)?runtime\/components\/(App|Theme|Slideover)\.vue$/;
+const UI_PROVIDER_EXPORT = /^@nuxt\/ui\/components\/(App|Theme)\.vue$/;
 
 function portaledSlots(ctx: RuleContext, mounts: ReturnType<typeof componentMounts> | undefined) {
   const slots = new Set<TemplateElementNode>();
@@ -158,7 +159,8 @@ function portaledSlots(ctx: RuleContext, mounts: ReturnType<typeof componentMoun
         const name = binding?.source === "#components" ? binding.imported : pascalCase(usage.tag);
         const kind =
           binding && binding.source !== "#components"
-            ? binding.source.match(UI_COMPONENT)?.[1]
+            ? (binding.source.match(UI_PROVIDER_EXPORT)?.[1] ??
+              binding.source.match(UI_COMPONENT)?.[1])
             : registeredKind(name.replace(/^Lazy(?=[A-Z])/, ""));
         return (
           kind === "Theme" ||

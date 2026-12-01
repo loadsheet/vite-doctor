@@ -264,23 +264,43 @@ function rel(iso) {
     "DrawerTrigger.vue",
     "InlineDrawer.vue",
   ]);
+  const custom = {
+    ...files,
+    "nuxt.config.ts": `export default defineNuxtConfig({ modules: ['@nuxt/ui'], components: [{ path: '~/overlays', prefix: 'U' }] })`,
+    "app/overlays/Slideover.vue": "<template><slot name='content' /></template>",
+  };
+  const inlineFindings = ["DrawerTrigger.vue", "InlineDrawer.vue", "PrDetailDrawer.vue"];
+  expect(await findings(custom)).toEqual(inlineFindings);
   expect(
     await findings({
-      ...files,
-      "nuxt.config.ts": `export default defineNuxtConfig({ modules: ['@nuxt/ui'], components: [{ path: '~/overlays', prefix: 'U' }] })`,
-      "app/overlays/Slideover.vue": "<template><slot name='content' /></template>",
+      ...custom,
+      ".nuxt/doctor.manifest.json": registrations([
+        { name: "USlideover", file: "app/overlays/Slideover.vue", mode: "all" },
+      ]),
     }),
-  ).toEqual(["DrawerTrigger.vue", "InlineDrawer.vue", "PrDetailDrawer.vue"]);
+  ).toEqual(inlineFindings);
+});
+
+test.each([
+  ["@nuxt/ui/runtime/components/App.vue", ':portal="false"'],
+  ["@nuxt/ui/components/App.vue", ':portal="false"'],
+  ["@nuxt/ui/components/Theme.vue", ':props="{ slideover: { portal: false } }"'],
+])("a Nuxt UI provider imported from %s can disable the portal", async (source, props) => {
   expect(
     await findings({
-      ...files,
-      ".nuxt/doctor.manifest.json": resolved,
-      "app/app.vue": `<script setup>import Provider from '@nuxt/ui/runtime/components/App.vue'</script>
-<template><Provider :portal="false"><NuxtPage /></Provider></template>`,
-      "app/components/PrDetailDrawer.vue": drawer.replace(
-        'v-model:open="open"',
-        'default-open :unmount-on-hide="false"',
-      ),
+      "package.json": JSON.stringify({ dependencies: { nuxt: "^4.6.4", "@nuxt/ui": "^4.13.1" } }),
+      "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['@nuxt/ui'] })",
+      ".nuxt/doctor.manifest.json": registrations([
+        {
+          name: "USlideover",
+          file: "node_modules/@nuxt/ui/dist/runtime/components/Slideover.vue",
+          mode: "all",
+        },
+      ]),
+      "app/app.vue": `<script setup>import Provider from '${source}'</script>
+<template><Provider ${props}><NuxtPage /></Provider></template>`,
+      "app/pages/index.vue": `<script setup>function stamp() { return Math.random() }</script>
+<template><USlideover default-open :unmount-on-hide="false"><template #content>{{ stamp() }}</template></USlideover></template>`,
     }),
-  ).toEqual(["DrawerTrigger.vue", "InlineDrawer.vue", "PrDetailDrawer.vue"]);
+  ).toEqual(["index.vue"]);
 });
