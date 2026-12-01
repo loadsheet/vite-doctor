@@ -62,3 +62,47 @@ test.each([
     "This keyed composable relies on a generated location key.",
   ]);
 });
+
+test.each([
+  "const load = () => $fetch('/api/user'); useAsyncData(() => 'user', load)",
+  "function load() { return $fetch('/api/user') } useAsyncData(() => 'user', load)",
+  "useAsyncData(() => 'user', (() => $fetch('/api/user')) as () => Promise<unknown>)",
+  "useAsyncData(() => 'user', getHandler())",
+  "const options = { key: 'user' }; useFetch(() => '/api/user', options)",
+  "useFetch(() => '/api/user', { key: 'user' } satisfies { key: string })",
+  "useFetch(() => '/api/user', { ['key']: 'user' })",
+  "useFetch(() => '/api/user', { key: '', ...getOptions() })",
+  "useFetch(() => '/api/user', getOptions())",
+  "const options = { key: '' }; options.key = 'user'; useFetch(() => '/api/user', options)",
+  "useFetch(Date.now().toString(), { key: 'user' })",
+])("does not mistake explicit or unknown keys for generated keys: %s", async (body) => {
+  expect(await run(`export function useUser() { ${body} }`)).toEqual([]);
+});
+
+test.each([
+  "useFetch(() => '/api/user', { key: '' })",
+  "useFetch(() => '/api/user', { key: undefined })",
+  "useFetch(() => '/api/user', undefined)",
+  "useFetch(() => '/api/user', { key: () => '' })",
+  "useFetch(() => '/api/user', { key: 'user', ['key']: undefined })",
+  "useFetch(() => '/api/user', { ...getOptions(), key: '' })",
+  "const key = ''; const options = { key }; useFetch(() => '/api/user', options)",
+  "const load = () => $fetch('/api/user'); useAsyncData(load, { lazy: true })",
+])("reports a proven generated key: %s", async (body) => {
+  const diagnostics = await run(`export function useUser() { ${body} }`);
+  expect(diagnostics.map(({ message }) => message)).toEqual([
+    "This keyed composable relies on a generated location key.",
+  ]);
+});
+
+test.each([
+  "useAsyncData(() => Date.now().toString(), () => $fetch('/api/user'))",
+  "const key = () => { return `${Date.now()}` }; useAsyncData(key, () => $fetch('/api/user'))",
+  "useFetch(() => '/api/user', { key: () => Date.now().toString() })",
+  "useFetch('/api/user', { key: Math.random().toString() })",
+])("reports instability in the actual key: %s", async (body) => {
+  const diagnostics = await run(`export function useUser() { ${body} }`);
+  expect(diagnostics.map(({ message }) => message)).toEqual([
+    "This async data key is dynamic and may not resolve to the same payload entry across builds or prerenders.",
+  ]);
+});
