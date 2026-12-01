@@ -96,6 +96,25 @@ test("follows app runtime re-exports through a root utility outside app/", async
   expect(diagnostics).toEqual([{ code: "NUXT0108", file: "server/api/price.get.ts" }]);
 });
 
+test.each([
+  ["typeof window === 'undefined' ? 0 : window.innerWidth", false],
+  ["'undefined' !== typeof window && window.innerWidth", false],
+  ["typeof window === 'undefined' || window.innerWidth", false],
+  ["{ if (typeof window !== 'undefined') return window.innerWidth; return 0 }", false],
+  ["typeof window === 'undefined' ? window.innerWidth : 0", true],
+  ["typeof document === 'undefined' ? 0 : window.innerWidth", true],
+  ["{ const window = {}; return typeof window === 'undefined' ? 0 : document.title }", true],
+])("checks browser guards in re-exported helpers: %s", async (body, reports) => {
+  const file = "server/api/width.get.ts";
+  const diagnostics = await run({
+    [file]:
+      "import { width } from '~~/app/utils/width'\nexport default defineEventHandler(() => width())",
+    "app/utils/width.ts": "export { width } from '~~/lib/width'",
+    "lib/width.ts": `export const width = () => ${body}`,
+  });
+  expect(diagnostics).toEqual(reports ? [{ code: "NUXT0108", file }] : []);
+});
+
 test("reports app code imported into a layer's server directory", async () => {
   const diagnostics = await run({
     "layers/billing/app/utils/tax.ts": "export const tax = () => useRoute().query.tax",

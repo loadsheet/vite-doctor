@@ -197,7 +197,7 @@ function scanModule(scope: ScriptScope, nitroNames: Set<string>, ctx: RuleContex
   };
   let reason: string | undefined;
   let use: string | undefined;
-  walk(scope.ast, undefined, (node, parent) => {
+  walk(scope.ast, [], (node, ancestors) => {
     if (reason) return;
     switch (node.type) {
       case "ImportDeclaration":
@@ -242,7 +242,12 @@ function scanModule(scope: ScriptScope, nitroNames: Set<string>, ctx: RuleContex
           use ??= `calls ${node.callee.name}()`;
         return;
       case "Identifier":
-        if (BROWSER_GLOBALS.has(node.name) && isUnboundValue(node) && isGlobalRead(node, parent))
+        if (
+          BROWSER_GLOBALS.has(node.name) &&
+          isUnboundValue(node) &&
+          isGlobalRead(node, ancestors.at(-1)) &&
+          !isGuardedGlobalRead(node, ancestors, isUnboundValue)
+        )
           use ??= `reads the browser global ${node.name}`;
     }
   });
@@ -270,20 +275,73 @@ function isGlobalRead(node: AnyNode, parent: AnyNode) {
   return true;
 }
 
+function isGuardedGlobalRead(
+  node: AnyNode,
+  ancestors: AnyNode[],
+  isUnboundValue: (node: AnyNode) => boolean | undefined,
+) {
+  let child = node;
+  for (let index = ancestors.length - 1; index >= 0; index--) {
+    const parent = ancestors[index];
+    if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
+      if (
+        (child === parent.consequent || child === parent.alternate) &&
+        testsGlobalPresence(parent.test, node.name, child === parent.consequent, isUnboundValue)
+      )
+        return true;
+    } else if (
+      parent.type === "LogicalExpression" &&
+      child === parent.right &&
+      (parent.operator === "&&" || parent.operator === "||") &&
+      testsGlobalPresence(parent.left, node.name, parent.operator === "&&", isUnboundValue)
+    )
+      return true;
+    child = parent;
+  }
+  return false;
+}
+
+function testsGlobalPresence(
+  test: AnyNode,
+  name: string,
+  outcome: boolean,
+  isUnboundValue: (node: AnyNode) => boolean | undefined,
+) {
+  if (test.type !== "BinaryExpression") return false;
+  const operator = test.operator;
+  if (outcome ? operator !== "!==" && operator !== "!=" : operator !== "===" && operator !== "==")
+    return false;
+  const isTypeofGlobal = (operand: AnyNode) =>
+    operand.type === "UnaryExpression" &&
+    operand.operator === "typeof" &&
+    operand.argument?.type === "Identifier" &&
+    operand.argument.name === name &&
+    isUnboundValue(operand.argument);
+  return (
+    (isTypeofGlobal(test.left) && staticString(test.right) === "undefined") ||
+    (isTypeofGlobal(test.right) && staticString(test.left) === "undefined")
+  );
+}
+
 function walk(
   node: AnyNode,
-  parent: AnyNode,
-  visit: (node: AnyNode, parent: AnyNode) => void,
+  ancestors: AnyNode[],
+  visit: (node: AnyNode, ancestors: AnyNode[]) => void,
 ): void {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
-    for (const child of node) walk(child, parent, visit);
+    for (const child of node) walk(child, ancestors, visit);
     return;
   }
   if (TYPE_DECLARATIONS.has(node.type)) return;
-  if (typeof node.type === "string") visit(node, parent);
+  const isNode = typeof node.type === "string";
+  if (isNode) {
+    visit(node, ancestors);
+    ancestors.push(node);
+  }
   for (const [key, value] of Object.entries(node)) {
     if (SKIPPED_KEYS.has(key) || !value || typeof value !== "object") continue;
-    walk(value, typeof node.type === "string" ? node : parent, visit);
+    walk(value, ancestors, visit);
   }
+  if (isNode) ancestors.pop();
 }
