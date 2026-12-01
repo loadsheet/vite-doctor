@@ -188,6 +188,33 @@ const url = computed(() => route.fullPath)
   expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([6, 10, 12]);
 });
 
+test("checks ClientOnly slots that can render before mount", async () => {
+  const result = await run(
+    "app/pages/index.vue",
+    `<script setup>
+const slotName = 'fallback'
+</script>
+<template>
+  <ClientOnly>
+    <template v-if="showFallback" #fallback><a :href="$route.fullPath" /></template>
+    <template v-else-if="showAlternate" #fallback><a :href="$route.fullPath" /></template>
+    <template #placeholder><a :href="$route.fullPath" /></template>
+  </ClientOnly>
+  <ClientOnly>
+    <template v-for="entry in entries" #fallback><a :href="$route.fullPath" /></template>
+    <template #placeholder><a :href="$route.fullPath" /></template>
+  </ClientOnly>
+  <ClientOnly>
+    <template #[slotName]><a :href="$route.fullPath" /></template>
+    <template #placeholder><a :href="$route.fullPath" /></template>
+    <template #default><a :href="$route.fullPath" /></template>
+    <template #other><a :href="$route.fullPath" /></template>
+  </ClientOnly>
+</template>`,
+  );
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([6, 7, 8, 11, 12, 15, 16]);
+});
+
 test.each([
   { config: "{ ssr: false }", lines: [] },
   { config: "{ routeRules: { '/admin': { ssr: false } } }", lines: [5] },

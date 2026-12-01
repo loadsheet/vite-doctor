@@ -2575,7 +2575,7 @@ function isServerFallbackSlot(element: TemplateElementNode) {
 }
 
 /** Nuxt renders the fallback slot when present, otherwise the placeholder slot. */
-export function getServerFallbackSlot(element: TemplateElementNode) {
+function getServerFallbackSlot(element: TemplateElementNode) {
   const slots = element.children.filter(
     (child): child is TemplateElementNode =>
       child.type === TemplateNodeType.ELEMENT && isServerFallbackSlot(child),

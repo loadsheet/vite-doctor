@@ -18,7 +18,7 @@ import {
   templateDirectiveBindings,
   templateExpressionReferences,
 } from "../../../../core/rule-authoring.js";
-import { CLIENT_ONLY_TAGS, getServerFallbackSlot } from "./execution-evidence.js";
+import { CLIENT_ONLY_TAGS } from "./execution-evidence.js";
 import {
   createRule,
   isClientOnlyPath,
@@ -42,12 +42,39 @@ const RENDERED_DIRECTIVES = new Set([
   "text",
 ]);
 const DYNAMIC_ARGUMENT_DIRECTIVES = new Set(["bind", "model", "on", "slot"]);
+const CONDITIONAL_SLOT_DIRECTIVES = new Set(["if", "else-if", "else", "for"]);
 
 interface TemplateScope {
   locals: ReadonlySet<string>;
   rendered: boolean;
-  fallback?: TemplateElementNode;
-  clientOnly?: boolean;
+  serverSlots?: ReadonlySet<TemplateElementNode>;
+}
+
+function getPossibleServerSlots(element: TemplateElementNode): ReadonlySet<TemplateElementNode> {
+  const slots = new Set<TemplateElementNode>();
+  const placeholders = new Set<TemplateElementNode>();
+  let hasUnconditionalFallback = false;
+  for (const child of element.children) {
+    if (child.type !== TemplateNodeType.ELEMENT || child.tag !== "template") continue;
+    const slot = child.props.find(
+      (prop) => prop.type === TemplateNodeType.DIRECTIVE && prop.name === "slot",
+    );
+    const arg = slot?.type === TemplateNodeType.DIRECTIVE ? slot.arg : undefined;
+    if (!arg) continue;
+    if (!arg.isStatic || arg.content === "fallback") {
+      slots.add(child);
+      if (
+        arg.isStatic &&
+        !child.props.some(
+          (prop) =>
+            prop.type === TemplateNodeType.DIRECTIVE && CONDITIONAL_SLOT_DIRECTIVES.has(prop.name),
+        )
+      )
+        hasUnconditionalFallback = true;
+    } else if (arg.content === "placeholder") placeholders.add(child);
+  }
+  if (!hasUnconditionalFallback) for (const slot of placeholders) slots.add(slot);
+  return slots;
 }
 
 export const noHashSensitiveRouteFullpathInSsrMarkup = createRule({
@@ -95,7 +122,10 @@ export const noHashSensitiveRouteFullpathInSsrMarkup = createRule({
       template: {
         element(node) {
           const parent = scopes.at(-1);
-          if (parent && (!parent.rendered || (parent.clientOnly && parent.fallback !== node))) {
+          if (
+            parent &&
+            (!parent.rendered || (parent.serverSlots && !parent.serverSlots.has(node)))
+          ) {
             scopes.push({ rendered: false, locals: parent.locals });
             return;
           }
@@ -133,12 +163,10 @@ export const noHashSensitiveRouteFullpathInSsrMarkup = createRule({
             const beforeBindings = ["for", "if", "else-if"].includes(directive.name);
             check(expression, beforeBindings ? outer : locals, pageKey);
           }
-          const clientOnly = CLIENT_ONLY_TAGS.has(node.tag);
           scopes.push({
             rendered: true,
             locals: slotBindings.length ? new Set([...locals, ...slotBindings]) : locals,
-            clientOnly,
-            fallback: clientOnly ? getServerFallbackSlot(node) : undefined,
+            serverSlots: CLIENT_ONLY_TAGS.has(node.tag) ? getPossibleServerSlots(node) : undefined,
           });
         },
         "element:exit"() {
@@ -146,7 +174,7 @@ export const noHashSensitiveRouteFullpathInSsrMarkup = createRule({
         },
         interpolation(node) {
           const parent = scopes.at(-1);
-          if (!parent || (parent.rendered && !parent.clientOnly))
+          if (!parent || (parent.rendered && !parent.serverSlots))
             check(node.content, parent?.locals ?? NO_LOCALS);
         },
       },
