@@ -304,6 +304,32 @@ const draft = import.meta.client ? useStorage('draft', '', localStorage) : ''`,
   expect(result.diagnostics[0]!.why).toContain("hydration mismatch");
 });
 
+test("recognizes bound VueUse guards and SSR expressions in templates with aliases", async () => {
+  const handler = `import { useStorage } from '@vueuse/core'
+function save() { useStorage('draft', '', localStorage); return [] }`;
+  expect(
+    await lines({
+      "app/components/VueUseGuard.vue": component(
+        `import { isClient as browser, useStorage } from '@vueuse/core'
+if (browser) useStorage('draft', '', window.localStorage)`,
+      ),
+      "app/components/ShadowedImport.vue": component(
+        `import { isClient as browser, useStorage } from '@vueuse/core'
+{ const browser = true; if (browser) useStorage('draft', '', window.localStorage) }`,
+      ),
+      "app/components/DeferredWithAliases.vue": component(
+        handler,
+        '<button @click="save" /><li v-for="(row, index) in rows" /><Child v-slot="{ label }" />',
+      ),
+      "app/components/RenderedLoop.vue": component(
+        handler,
+        '<button @click="save" /><li v-for="(row, index) in save()" />',
+      ),
+      "app/components/Uncalled.vue": component(handler),
+    }),
+  ).toEqual(["RenderedLoop.vue:3", "ShadowedImport.vue:3"]);
+});
+
 test("does not trust client guard names or a shadowed browser global", async () => {
   expect(
     await lines({

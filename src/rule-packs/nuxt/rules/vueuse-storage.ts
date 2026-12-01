@@ -1,10 +1,8 @@
-import type { SFCDescriptor } from "@vue/compiler-sfc";
 import {
   createRule,
   type ImportGraph,
   type RuleContext,
   type RuleVisitor,
-  type TemplateExpressionNode,
 } from "../../../core/index.js";
 import { isClientGuardedExecution } from "../../../core/internal/doctor-helpers.js";
 import { runVisitors } from "../../../core/internal/rule-runner.js";
@@ -14,16 +12,7 @@ import {
   type ScopeReference,
 } from "../../../core/internal/script-scope.js";
 import { createVueScriptForParsing, parseSfcFile } from "../../../core/internal/sfc.js";
-import {
-  parseTemplateHandler,
-  templateExpressionReferences,
-} from "../../../core/internal/template.js";
-import {
-  TemplateNodeType,
-  walkScriptLocal,
-  walkTemplate,
-  type AnyNode,
-} from "../../../core/rule-authoring.js";
+import { walkScriptLocal, type AnyNode } from "../../../core/rule-authoring.js";
 import {
   isPiniaSource,
   isTransformedAppFile,
@@ -31,6 +20,7 @@ import {
   resolvedCalleeImport,
 } from "../../pinia/rules/shared.js";
 import { diagnostics } from "../diagnostics.js";
+import { browserGlobalSsrCaller } from "./nuxt/browser-global-callers.js";
 import { isClientOnlyPath, isRenderedTemplateName, isRuntimeAppFile } from "./nuxt/shared.js";
 
 const RULE_ID = "vueuse/ssr/require-init-on-mounted-storage";
@@ -154,6 +144,14 @@ function storageVisitor(
         references.set(reference.identifier.range[0], reference);
       const referenceOf = (identifier: AnyNode) => references.get(identifier.start);
       const isPiniaCall = piniaCallResolver(ctx, referenceOf);
+      const nuxt = nuxtForFile(ctx, ctx.file.path);
+      const isVueUseClientFlag = (node: AnyNode) => {
+        const binding = resolvedCalleeImport(node, referenceOf, nuxt);
+        return (
+          binding?.name === "isClient" &&
+          (binding.from === "@vueuse/core" || binding.from === "@vueuse/shared")
+        );
+      };
       for (const call of calls) {
         if (call.callee?.type !== "Identifier") continue;
         const name = call.callee.name;
@@ -164,20 +162,21 @@ function storageVisitor(
           continue;
         if (isInsideCallback(call, DEFERRED_CALLBACKS)) continue;
         if (isInsideDeferredFunction(call, calls)) continue;
+        const setup = ownerFunction(call);
+        const store = setup?.__doctorParent;
+        const inPiniaSetup = store?.arguments?.[1] === setup && isPiniaCall(store, "defineStore");
         const storage = explicitBrowserStorage(ctx, call, composable);
-        if (storage && isTemplateEventOnly(ctx, call, references)) continue;
-        if (storage && !isClientGuardedExecution(call)) {
-          reportStorage(ctx, call, {
-            why: `${composable}() receives ${storage}, which does not exist on the server, so server rendering throws before initOnMounted can defer the read.`,
-            fix: `Use ${storage.endsWith("sessionStorage") ? "useSessionStorage" : "useLocalStorage"}(key, value, { initOnMounted: true }), which only touches browser storage on the client, or use useCookie() for state the server must render.`,
-          });
+        if (storage && !isClientGuardedExecution(call, isVueUseClientFlag)) {
+          if (setup?.type === "Program" || inPiniaSetup || browserGlobalSsrCaller(ctx, call))
+            reportStorage(ctx, call, {
+              why: `${composable}() receives ${storage}, which does not exist on the server, so server rendering throws before initOnMounted can defer the read.`,
+              fix: `Use ${storage.endsWith("sessionStorage") ? "useSessionStorage" : "useLocalStorage"}(key, value, { initOnMounted: true }), which only touches browser storage on the client, or use useCookie() for state the server must render.`,
+            });
           continue;
         }
         if (!usesBrowserStorage(ctx, call, composable)) continue;
         const eager = readsOnSetup(call, composable);
-        const setup = ownerFunction(call);
-        const store = setup?.__doctorParent;
-        if (store?.arguments?.[1] === setup && isPiniaCall(store, "defineStore")) {
+        if (inPiniaSetup) {
           const state = returnedStorage(call, setup, returns, calls, referenceOf, isPiniaCall);
           if (state.unprotected || state.delegated) {
             reportStorage(ctx, call, {
@@ -216,67 +215,6 @@ function renderMismatch(composable: string, store = false) {
 }
 
 type ReferenceOf = (identifier: AnyNode) => ScopeReference | undefined;
-
-function isTemplateEventOnly(
-  ctx: RuleContext,
-  call: AnyNode,
-  references: ReadonlyMap<number, ScopeReference>,
-) {
-  const template = ctx.file.templateAst;
-  const setup = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup;
-  const callback = ownerFunction(call);
-  const binding =
-    callback?.type === "FunctionDeclaration"
-      ? callback.id
-      : callback?.__doctorParent?.type === "VariableDeclarator" &&
-          callback.__doctorParent.init === callback
-        ? callback.__doctorParent.id
-        : undefined;
-  if (
-    !template ||
-    !setup ||
-    binding?.type !== "Identifier" ||
-    binding.start < setup.loc.start.offset ||
-    binding.end > setup.loc.end.offset ||
-    ownerFunction(callback)?.type !== "Program"
-  )
-    return false;
-  for (const reference of references.values()) {
-    if (
-      reference.isRead() &&
-      reference.resolved?.identifiers.some((id) => id.range[0] === binding.start)
-    )
-      return false;
-  }
-  let event = false;
-  let mayRunDuringRender = false;
-  const check = (
-    expression: TemplateExpressionNode | undefined,
-    deferred = false,
-    handler = false,
-  ) => {
-    if (!expression || expression.isStatic || !expression.content.trim()) return;
-    const ast = handler
-      ? parseTemplateHandler(expression)
-      : ctx.helpers.parseTemplateExpression(expression);
-    if (!ast) {
-      if (!deferred) mayRunDuringRender = true;
-      return;
-    }
-    if (!templateExpressionReferences(ast).some(({ id }) => id.name === binding.name)) return;
-    if (deferred) event = true;
-    else mayRunDuringRender = true;
-  };
-  walkTemplate(template, (node, parent) => {
-    if (node.type === TemplateNodeType.INTERPOLATION) check(node.content);
-    if (node.type !== TemplateNodeType.DIRECTIVE) return;
-    check(node.arg);
-    const handler = node.name === "on" && !!node.arg;
-    const deferred = handler && parent?.type === TemplateNodeType.ELEMENT && parent.tagType === 0;
-    check(node.exp, deferred, handler);
-  });
-  return event && !mayRunDuringRender;
-}
 
 function piniaCallResolver(ctx: RuleContext, referenceOf: ReferenceOf) {
   const nuxt = nuxtForFile(ctx, ctx.file.path);
