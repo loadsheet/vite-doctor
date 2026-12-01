@@ -427,6 +427,19 @@ test("rules navigation keeps framework overview pages above category groups", ()
   ).toEqual(["CLI", "TypeScript", "Nuxt", "Vue", "Vite", "Nitro", "H3", "Pinia", "MCP", "Package"]);
 });
 
+test("rules navigation keeps the MCP guide off the MCP endpoint", () => {
+  const mcp = createRulesNavigation(sampleRules, [], {
+    activePath: "/mcp/rules/tools/valid-name",
+  }).find((item) => item.title === "MCP");
+
+  expect(mcp?.path).toBe("/model-context-protocol");
+  expect(mcp?.defaultOpen).toBe(true);
+  expect(mcp?.children?.map((child) => child.path)).toEqual([
+    "/model-context-protocol",
+    "/mcp/rules",
+  ]);
+});
+
 test("rule examples do not reuse generic placeholders", () => {
   const placeholderExamples = getRuleDocuments().flatMap((rule) =>
     rule.examples

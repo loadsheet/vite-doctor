@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import type { RawRuleEntry } from "../utils/rule-catalog";
-import { FRAMEWORK_META, type Framework } from "../utils/rule-metadata";
+import { FRAMEWORK_META, frameworkGuidePath, type Framework } from "../utils/rule-metadata";
 
 const props = defineProps<{
   framework: Framework;
 }>();
 
 const meta = computed(() => FRAMEWORK_META[props.framework]);
-const installPath = computed(() => `/${props.framework}`);
+const installPath = computed(() => frameworkGuidePath(props.framework));
 const rulesPath = computed(() => `/${props.framework}/rules`);
 
 const descriptions: Record<Framework, string> = {
