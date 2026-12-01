@@ -169,3 +169,116 @@ test("reports a root page with explicit conventional srcDir even without app.vue
   });
   expect(diagnostics).toHaveLength(1);
 });
+
+const modules = "modules: ['@nuxt/content', '@pinia/nuxt', '@nuxtjs/i18n']";
+
+function files(diagnostics: Array<{ file: string }>) {
+  return diagnostics.map(({ file }) => file.replace(/^.*?\/(?=(?:components|pages|utils)\/)/, ""));
+}
+
+test("reports a root page in an app/ project that lists modules", async () => {
+  const diagnostics = await diagnose({
+    "nuxt.config.ts": `export default defineNuxtConfig({
+  ${modules},
+  hooks: { 'nitro:config': (config) => { config.srcDir = 'server' } },
+})`,
+    ".nuxtrc": 'setups.@nuxt/test-utils="4.1.0"',
+    ".nuxtignore": "pages/drafts/**",
+    "app/app.vue": app,
+    ...rootPage,
+  });
+  expect(files(diagnostics)).toEqual(["pages/index.vue"]);
+});
+
+test.each([
+  ["debs-obrien/debbie.codes components/AppIntro.vue:1", "srcDir: '.'", "app/app.vue"],
+  ["heroheman/rssr components/Feed.vue:1", "srcDir: '.'", "app.vue"],
+])("%s stays silent when the config also lists modules", async (_name, option, appFile) => {
+  expect(
+    await diagnose({
+      "nuxt.config.ts": `export default defineNuxtConfig({ ${option}, ${modules} })`,
+      [appFile]: app,
+      "components/AppIntro.vue": "<template><p><slot /></p></template>",
+    }),
+  ).toEqual([]);
+});
+
+test("matijaoe/website composables/projects.ts:1 stays silent when the config also lists modules", async () => {
+  expect(
+    await diagnose({
+      "nuxt.config.ts": `export default defineNuxtConfig({ ${modules}, imports: { dirs: ['models'] } })`,
+      "app.vue": app,
+      "app/router.options.ts": "export default {}",
+      "composables/projects.ts": "export const useProjects = () => ({})",
+      ...rootPage,
+    }),
+  ).toEqual([]);
+});
+
+test("skips only the directories that config or a local module registers", async () => {
+  const diagnostics = await diagnose({
+    "nuxt.config.ts": `export default defineNuxtConfig({
+  ${modules},
+  components: { dirs: ['~~/components'] },
+})`,
+    "modules/legacy-utils.ts": `import { addImportsDir, createResolver, defineNuxtModule } from '@nuxt/kit'
+export default defineNuxtModule({ setup() { addImportsDir(createResolver(import.meta.url).resolve('../utils')) } })`,
+    "app/app.vue": app,
+    "components/AppHeader.vue": "<template><header /></template>",
+    "utils/format.ts": "export const format = (value: number) => value.toFixed(2)",
+    ...rootPage,
+  });
+  expect(files(diagnostics)).toEqual(["pages/index.vue"]);
+});
+
+test("reads a local layer and reports when it leaves srcDir alone", async () => {
+  const diagnostics = await diagnose({
+    "nuxt.config.ts": `export default defineNuxtConfig({ extends: ['./layers/base'], ${modules} })`,
+    "layers/base/nuxt.config.ts":
+      "export default defineNuxtConfig({ $meta: { name: 'base' }, modules: ['@comark/vue'] })",
+    "app/app.vue": app,
+    ...rootPage,
+  });
+  expect(files(diagnostics)).toEqual(["pages/index.vue"]);
+});
+
+test("does not assume a remote layer leaves srcDir alone", async () => {
+  expect(
+    await diagnose({
+      "nuxt.config.ts": "export default defineNuxtConfig({ extends: ['github:acme/base'] })",
+      "app/app.vue": app,
+      ...rootPage,
+    }),
+  ).toEqual([]);
+});
+
+test("nuxt/hackernews utils/api.ts:1 is shared with server routes, so it stays at the root", async () => {
+  const diagnostics = await diagnose({
+    "nuxt.config.ts": `export default defineNuxtConfig({ ${modules} })`,
+    "app/app.vue": app,
+    "app/pages/index.vue":
+      "<script setup lang=\"ts\">import { validFeeds } from '~~/utils/api'</script><template><p>{{ validFeeds }}</p></template>",
+    "server/api/hn/feeds.get.ts":
+      "import { validFeeds } from '../../../utils/api'\nexport default defineEventHandler(() => validFeeds)",
+    "utils/api.ts": "// Shared between app & server\nexport const validFeeds = ['news', 'newest']",
+    "utils/format.ts": "export const format = (value: number) => value.toFixed(2)",
+  });
+  expect(files(diagnostics)).toEqual(["utils/format.ts"]);
+});
+
+test("reads environment overrides instead of giving up on them", async () => {
+  const config = (override: string) => ({
+    "nuxt.config.ts": `export default defineNuxtConfig({
+  ${modules},
+  $development: { site: { url: 'http://localhost:3000' } },
+  $production: { ${override} },
+})`,
+    "app/app.vue": app,
+    ...rootPage,
+  });
+  expect(files(await diagnose(config("image: { ipx: { baseURL: '/ipx' } }")))).toEqual([
+    "pages/index.vue",
+  ]);
+  expect(await diagnose(config("srcDir: '.'"))).toEqual([]);
+  expect(await diagnose(config("pages: false"))).toEqual([]);
+});

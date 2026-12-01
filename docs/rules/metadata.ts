@@ -1683,7 +1683,7 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/project/prefer-app-directory-placement": {
     description:
-      "Reports root-level app files when current source evidence points to Nuxt 4 using app/ and conventional registration. It skips files that prepared Nuxt already registered and projects where layers or unreadable configuration make placement uncertain.",
+      "Reports root-level app files when Nuxt 4 uses app/ as its source directory. It skips files that prepared Nuxt registered, directories that config, a local layer or a local module registers, files that server or module code imports, and projects where an unreadable config or remote layer could set srcDir. A plain modules list does not silence it.",
     why: "Nuxt looks under its source directory for app files. When the source directory is the project root, moving one file can take it out of registration or make Nuxt switch the whole app to app/.",
     recommendedReplacement: "Move the file under app/ if Nuxt should discover it there.",
     examples: [
