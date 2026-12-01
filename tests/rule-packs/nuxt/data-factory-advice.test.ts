@@ -252,32 +252,63 @@ test.each([
   ["disabled options", "app/pages/index.vue", "pages: { enabled: false }", "", false],
   ["ignored", "app/pages/index.vue", "", "/app/pages/index.vue\n", false],
   ["outside pages", "app/unused/index.vue", "", "", false],
-] as const)("checks source-only pages: %s", async (_kind, page, config, ignore, reports) => {
-  const file = "app/composables/ignored.ts";
-  expect(
-    await diagnose(
-      {
-        [page]: `<script setup>
+  ["additional extensions", "app/pages/index.vue", "extensions: ['.md']", "", true],
+  ["client variant", "app/pages/index.vue", "", "", false, "app/pages/index.client.vue"],
+  ["other extension", "app/pages/index.vue", "", "", false, "app/pages/index.ts"],
+  [
+    "custom extension collision",
+    "app/pages/index.vue",
+    "extensions: ['.md']",
+    "",
+    false,
+    "app/pages/index.md",
+  ],
+  [
+    "ignored variant",
+    "app/pages/index.vue",
+    "",
+    "/app/pages/index.client.vue\n",
+    true,
+    "app/pages/index.client.vue",
+  ],
+  ["unrelated page", "app/pages/index.vue", "", "", true, "app/pages/about.vue"],
+  [
+    "page hook",
+    "app/pages/draft.vue",
+    "hooks: { 'pages:extend': (pages) => { pages.splice(0, pages.length) } }",
+    "",
+    false,
+  ],
+] as const)(
+  "checks source-only pages: %s",
+  async (_kind, page, config, ignore, reports, sibling?: string) => {
+    const file = "app/composables/ignored.ts";
+    expect(
+      await diagnose(
+        {
+          [page]: `<script setup>
 import { useOrders } from '../composables/ignored'
 await useOrders(async () => [])
 </script>`,
-        [file]: `import { createUseAsyncData } from '#app/composables/asyncData'
+          [file]: `import { createUseAsyncData } from '#app/composables/asyncData'
 export const useOrders = createUseAsyncData({})`,
-        "nuxt.config.ts": `export default defineNuxtConfig({ ${config} })`,
-        ".nuxtignore": `/${file}\n${ignore}`,
-      },
-      "4.7.0",
-      allFactoryRules,
-    ),
-  ).toEqual(
-    reports
-      ? [
-          ["NUXT0022", "ignored.ts"],
-          ["NUXT0024", "ignored.ts"],
-        ]
-      : [],
-  );
-});
+          "nuxt.config.ts": `export default defineNuxtConfig({ ${config} })`,
+          ".nuxtignore": `/${file}\n${ignore}`,
+          ...(sibling ? { [sibling]: "<template><p>Other page</p></template>" } : {}),
+        },
+        "4.7.0",
+        allFactoryRules,
+      ),
+    ).toEqual(
+      reports
+        ? [
+            ["NUXT0022", "ignored.ts"],
+            ["NUXT0024", "ignored.ts"],
+          ]
+        : [],
+    );
+  },
+);
 
 const templateCases: Record<string, string> = {
   "template read with elision enabled": '<button @click="loadOrders(async () => [])" />',

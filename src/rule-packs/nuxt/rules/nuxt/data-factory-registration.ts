@@ -174,13 +174,18 @@ export async function hasRuntimeImporter(ctx: RuleContext): Promise<boolean> {
   const sourceDirs = manifest
     ? [nuxt.appDir, ...nuxt.layers.flatMap((layer) => (layer.srcDir ? [layer.srcDir] : []))]
     : [sourceAppDir];
-  const pages = sourceAppDir && conventionalPagesDir(ctx, mainRoot, sourceAppDir);
+  const pages =
+    sourceAppDir && included
+      ? cached(ctx, `nuxt:data-factory-page-entries:${mainRoot}`, () =>
+          conventionalPageEntries(ctx, mainRoot, sourceAppDir, included),
+        )
+      : undefined;
   const isEntry = (file: string) => {
     const includedFile = included?.(file);
     return (
       includedFile !== false &&
       (entries.has(file) ||
-        (includedFile === true && pages && file.startsWith(`${pages}/`) && file.endsWith(".vue")) ||
+        pages?.has(file) ||
         sourceDirs.some(
           (dir) => dir && /^(?:(?:app|error)\.vue$|layouts\/.*\.vue$)/.test(relative(dir, file)),
         ))
@@ -206,8 +211,28 @@ export async function hasRuntimeImporter(ctx: RuleContext): Promise<boolean> {
   return false;
 }
 
-function conventionalPagesDir(ctx: RuleContext, root: string, appDir: string) {
+function conventionalPageEntries(
+  ctx: RuleContext,
+  root: string,
+  appDir: string,
+  included: (file: string) => boolean,
+) {
   if (!hasStaticRootConfig(ctx, root)) return;
+  if (
+    ["hooks", "router", "alias", "future", "theme", "_modules"].some(
+      (option) => sourceOption(ctx, root, option) !== undefined,
+    )
+  )
+    return;
+  const modules = sourceOption(ctx, root, "modules");
+  if (modules !== undefined && !(modules?.type === "ArrayExpression" && !modules.elements.length))
+    return;
+  if (sourceOption(ctx, root, "dir", "modules") !== undefined) return;
+  for (const dir of new Set([root, appDir])) {
+    if (ctx.fs.exists(join(dir, "modules"))) return;
+    const files = ctx.fs.readDir(dir);
+    if (!files || files.some(({ name }) => name.startsWith("router.options."))) return;
+  }
   const pages = sourceOption(ctx, root, "pages");
   if (pages?.type === "ObjectExpression") {
     const enabled = sourceOption(ctx, root, "pages", "enabled");
@@ -216,21 +241,53 @@ function conventionalPagesDir(ctx: RuleContext, root: string, appDir: string) {
   } else if (pages !== undefined && !(pages?.type === "Literal" && pages.value === true)) {
     return;
   }
-  const extensions = sourceOption(ctx, root, "extensions");
-  if (
-    extensions !== undefined &&
-    !(
-      extensions?.type === "ArrayExpression" &&
-      extensions.elements.some(
-        (entry: AnyNode) => entry?.type === "Literal" && entry.value === ".vue",
-      )
+  const extensions = new Set([
+    ".vue",
+    ".mjs",
+    ".js",
+    ".cjs",
+    ".mts",
+    ".ts",
+    ".cts",
+    ".tsx",
+    ".jsx",
+  ]);
+  const extraExtensions = sourceOption(ctx, root, "extensions");
+  if (extraExtensions !== undefined && extraExtensions?.type !== "ArrayExpression") return;
+  for (const entry of extraExtensions?.elements ?? []) {
+    if (
+      entry?.type !== "Literal" ||
+      typeof entry.value !== "string" ||
+      !/^\.\w+$/.test(entry.value)
     )
-  )
-    return;
+      return;
+    extensions.add(entry.value);
+  }
   const dir = sourceOption(ctx, root, "dir", "pages");
-  if (dir === undefined) return resolve(appDir, "pages");
-  if (dir?.type === "Literal" && typeof dir.value === "string")
-    return resolve(appDir, dir.value || "pages");
+  if (dir !== undefined && !(dir?.type === "Literal" && typeof dir.value === "string")) return;
+  const pagesDir = resolve(appDir, dir?.value || "pages");
+  const files = ctx.fs.readDirRecursive(pagesDir);
+  if (!files) return;
+
+  const entries = new Map<string, string | undefined>();
+  for (const path of files) {
+    const ext = path.slice(path.lastIndexOf("."));
+    if (!extensions.has(ext)) continue;
+    const file = join(pagesDir, path);
+    if (!included(file) || !ctx.fs.stat(file)?.isFile()) continue;
+    const stem = path.slice(0, -ext.length).replace(/\.(?:client|server)$/, "");
+    if (!/^[\w-]+(?:\/[\w-]+)*$/.test(stem)) return;
+    const text = ctx.fs.readText(file);
+    if (text === undefined || /\bdefinePageMeta\b/.test(text)) return;
+    const name = stem.replace(/(?:^|\/)index$/, "").replaceAll("/", "-");
+    entries.set(
+      name,
+      entries.has(name) || !path.endsWith(".vue") || path.endsWith(".server.vue")
+        ? undefined
+        : file,
+    );
+  }
+  return new Set([...entries.values()].filter((file) => file !== undefined));
 }
 
 function preservesValueImports(ctx: RuleContext, root: string): boolean {
