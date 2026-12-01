@@ -3728,9 +3728,9 @@ export const ruleDocumentationMetadata = {
   "vueuse/prefer-useclipboard": {
     description:
       "Finds navigator.clipboard.writeText() and write() calls in projects that depend on @vueuse/core or @vueuse/nuxt. Files that already call useClipboard() are skipped, since a direct write there is usually a deliberate fallback.",
-    why: "useClipboard() checks isSupported for insecure contexts and browsers without the Clipboard API, keeps a copied ref that resets after copiedDuring, and can fall back to execCommand with legacy: true. A direct call leaves each component to rebuild the copied flag and its timer.",
+    why: "VueUse exposes isSupported and a copied ref that resets after copiedDuring. useClipboard() can fall back to a legacy copy and set copied without confirming a successful write.",
     recommendedReplacement:
-      "Use VueUse useClipboard() for text and useClipboardItems() for ClipboardItem writes.",
+      "Use VueUse useClipboard() for best-effort text copies and useClipboardItems() for ClipboardItem writes. Keep the direct text write if rejection controls success or error handling.",
     examples: [
       {
         title: "Use VueUse clipboard",
