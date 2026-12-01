@@ -55,7 +55,7 @@ export const preferUseWindowSize = createRule({
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.innerWidth" && name !== "window.innerHeight") return;
       if (ctx.helpers.isTypeOnlyContext(node)) return;
-      if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
+      if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt)) return;
       ctx.helpers.report(
         ctx,
         node,
