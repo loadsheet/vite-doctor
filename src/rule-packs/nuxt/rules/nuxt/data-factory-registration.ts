@@ -3,8 +3,10 @@ import { dirname, join, relative, resolve } from "pathe";
 import { minVersion, satisfies, valid, validRange } from "semver";
 import type { RuleContext } from "../../../../core/index.js";
 import { nuxtRegistrationFilter } from "../../../../core/internal/nuxt-inventory.js";
+import { preservesNuxtRoutes } from "../../../../core/internal/nuxt-route-evidence.js";
 import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.js";
 import { scopeDialect, scriptScope } from "../../../../core/internal/script-scope.js";
+import { sha256 } from "../../../../core/internal/utils.js";
 import { isAnalyzableScript } from "./composable-analysis.js";
 import { isNuxtAppExport } from "./nuxt-app-binding.js";
 import type { AnyNode } from "./shared.js";
@@ -160,7 +162,6 @@ export async function hasRuntimeImporter(ctx: RuleContext): Promise<boolean> {
       ...(manifest?.pluginFiles ?? []),
       ...(manifest?.resolvedPlugins ?? []).map(({ file }) => file),
       ...(manifest?.resolvedComponents ?? []).map(({ file }) => file),
-      ...(manifest?.pages ?? []).map(({ file }) => file),
       ...(manifest?.resolvedMiddleware ?? []),
       ...(manifest?.resolvedAppCurrent?.mainComponent ? [manifest.resolvedApp?.mainComponent] : []),
       ...Object.values(
@@ -174,18 +175,13 @@ export async function hasRuntimeImporter(ctx: RuleContext): Promise<boolean> {
   const sourceDirs = manifest
     ? [nuxt.appDir, ...nuxt.layers.flatMap((layer) => (layer.srcDir ? [layer.srcDir] : []))]
     : [sourceAppDir];
-  const pages =
-    sourceAppDir && included
-      ? cached(ctx, `nuxt:data-factory-page-entries:${mainRoot}`, () =>
-          conventionalPageEntries(ctx, mainRoot, sourceAppDir, included),
-        )
-      : undefined;
+  const pages = cached(ctx, "nuxt:data-factory-page-entries", () => resolvedPageEntries(ctx));
   const isEntry = (file: string) => {
     const includedFile = included?.(file);
     return (
       includedFile !== false &&
       (entries.has(file) ||
-        pages?.has(file) ||
+        pages.has(file) ||
         sourceDirs.some(
           (dir) => dir && /^(?:(?:app|error)\.vue$|layouts\/.*\.vue$)/.test(relative(dir, file)),
         ))
@@ -211,83 +207,17 @@ export async function hasRuntimeImporter(ctx: RuleContext): Promise<boolean> {
   return false;
 }
 
-function conventionalPageEntries(
-  ctx: RuleContext,
-  root: string,
-  appDir: string,
-  included: (file: string) => boolean,
-) {
-  if (!hasStaticRootConfig(ctx, root)) return;
-  if (
-    ["hooks", "router", "alias", "future", "theme", "_modules"].some(
-      (option) => sourceOption(ctx, root, option) !== undefined,
-    )
-  )
-    return;
-  const modules = sourceOption(ctx, root, "modules");
-  if (modules !== undefined && !(modules?.type === "ArrayExpression" && !modules.elements.length))
-    return;
-  if (sourceOption(ctx, root, "dir", "modules") !== undefined) return;
-  for (const dir of new Set([root, appDir])) {
-    if (ctx.fs.exists(join(dir, "modules"))) return;
-    const files = ctx.fs.readDir(dir);
-    if (!files || files.some(({ name }) => name.startsWith("router.options."))) return;
+function resolvedPageEntries(ctx: RuleContext): Set<string> {
+  const entries = new Set<string>();
+  const manifest = ctx.project.nuxt?.manifest;
+  if (!manifest?.isCurrent || !manifest.routes || !manifest.routerOptionsFiles) return entries;
+  if (!manifest.routerOptionsFiles.every((file) => preservesNuxtRoutes(ctx, file))) return entries;
+  for (const { file, sourceHash, redirect, dynamic } of manifest.routes) {
+    if (!file || !sourceHash || redirect != null || dynamic?.includes("redirect")) continue;
+    const source = ctx.fs.readText(file);
+    if (source !== undefined && sha256(source) === sourceHash) entries.add(file);
   }
-  const pages = sourceOption(ctx, root, "pages");
-  if (pages?.type === "ObjectExpression") {
-    const enabled = sourceOption(ctx, root, "pages", "enabled");
-    if (enabled !== undefined && !(enabled?.type === "Literal" && enabled.value === true)) return;
-    if (sourceOption(ctx, root, "pages", "pattern") !== undefined) return;
-  } else if (pages !== undefined && !(pages?.type === "Literal" && pages.value === true)) {
-    return;
-  }
-  const extensions = new Set([
-    ".vue",
-    ".mjs",
-    ".js",
-    ".cjs",
-    ".mts",
-    ".ts",
-    ".cts",
-    ".tsx",
-    ".jsx",
-  ]);
-  const extraExtensions = sourceOption(ctx, root, "extensions");
-  if (extraExtensions !== undefined && extraExtensions?.type !== "ArrayExpression") return;
-  for (const entry of extraExtensions?.elements ?? []) {
-    if (
-      entry?.type !== "Literal" ||
-      typeof entry.value !== "string" ||
-      !/^\.\w+$/.test(entry.value)
-    )
-      return;
-    extensions.add(entry.value);
-  }
-  const dir = sourceOption(ctx, root, "dir", "pages");
-  if (dir !== undefined && !(dir?.type === "Literal" && typeof dir.value === "string")) return;
-  const pagesDir = resolve(appDir, dir?.value || "pages");
-  const files = ctx.fs.readDirRecursive(pagesDir);
-  if (!files) return;
-
-  const entries = new Map<string, string | undefined>();
-  for (const path of files) {
-    const ext = path.slice(path.lastIndexOf("."));
-    if (!extensions.has(ext)) continue;
-    const file = join(pagesDir, path);
-    if (!included(file) || !ctx.fs.stat(file)?.isFile()) continue;
-    const stem = path.slice(0, -ext.length).replace(/\.(?:client|server)$/, "");
-    if (!/^[\w-]+(?:\/[\w-]+)*$/.test(stem)) return;
-    const text = ctx.fs.readText(file);
-    if (text === undefined || /\bdefinePageMeta\b/.test(text)) return;
-    const name = stem.replace(/(?:^|\/)index$/, "").replaceAll("/", "-");
-    entries.set(
-      name,
-      entries.has(name) || !path.endsWith(".vue") || path.endsWith(".server.vue")
-        ? undefined
-        : file,
-    );
-  }
-  return new Set([...entries.values()].filter((file) => file !== undefined));
+  return entries;
 }
 
 function preservesValueImports(ctx: RuleContext, root: string): boolean {

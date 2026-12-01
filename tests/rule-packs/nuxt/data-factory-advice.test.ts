@@ -246,69 +246,84 @@ export const useShadowed = createUseAsyncData()`,
 });
 
 test.each([
-  ["default", "app/pages/index.vue", "", "", true],
-  ["custom", "app/views/index.vue", "dir: { pages: 'views' }", "", true],
-  ["disabled", "app/pages/index.vue", "pages: false", "", false],
-  ["disabled options", "app/pages/index.vue", "pages: { enabled: false }", "", false],
-  ["ignored", "app/pages/index.vue", "", "/app/pages/index.vue\n", false],
-  ["outside pages", "app/unused/index.vue", "", "", false],
-  ["additional extensions", "app/pages/index.vue", "extensions: ['.md']", "", true],
-  ["client variant", "app/pages/index.vue", "", "", false, "app/pages/index.client.vue"],
-  ["other extension", "app/pages/index.vue", "", "", false, "app/pages/index.ts"],
-  [
-    "custom extension collision",
-    "app/pages/index.vue",
-    "extensions: ['.md']",
-    "",
-    false,
-    "app/pages/index.md",
-  ],
-  [
-    "ignored variant",
-    "app/pages/index.vue",
-    "",
-    "/app/pages/index.client.vue\n",
-    true,
-    "app/pages/index.client.vue",
-  ],
-  ["unrelated page", "app/pages/index.vue", "", "", true, "app/pages/about.vue"],
-  [
-    "page hook",
-    "app/pages/draft.vue",
-    "hooks: { 'pages:extend': (pages) => { pages.splice(0, pages.length) } }",
-    "",
-    false,
-  ],
-] as const)(
-  "checks source-only pages: %s",
-  async (_kind, page, config, ignore, reports, sibling?: string) => {
-    const file = "app/composables/ignored.ts";
-    expect(
-      await diagnose(
-        {
-          [page]: `<script setup>
+  ["source-only page candidate", undefined, false, false],
+  ["source-only router override", "app/router.options/index.ts", false, false],
+  ["prepared router override", "app/router.options/index.ts", true, false],
+  ["prepared custom app directory override", "app/shell/router.options.ts", true, false],
+  ["prepared harmless router options", "app/router.options.ts", true, true],
+  ["prepared default router", undefined, true, true],
+  ["prepared without resolved routes", undefined, true, false],
+  ["prepared with changed page source", undefined, true, false],
+  ["prepared without router evidence", undefined, true, false],
+] as const)("checks page reachability with %s", async (kind, routerFile, prepared, reports) => {
+  const file = "app/composables/ignored.ts";
+  const page = "app/pages/index.vue";
+  const pageSource = `<script setup>
 import { useOrders } from '../composables/ignored'
 await useOrders(async () => [])
-</script>`,
-          [file]: `import { createUseAsyncData } from '#app/composables/asyncData'
+</script>`;
+  const ignore = `/${file}\n`;
+  expect(
+    await diagnose(
+      {
+        [file]: `import { createUseAsyncData } from '#app/composables/asyncData'
 export const useOrders = createUseAsyncData({})`,
-          "nuxt.config.ts": `export default defineNuxtConfig({ ${config} })`,
-          ".nuxtignore": `/${file}\n${ignore}`,
-          ...(sibling ? { [sibling]: "<template><p>Other page</p></template>" } : {}),
-        },
-        "4.7.0",
-        allFactoryRules,
-      ),
-    ).toEqual(
-      reports
-        ? [
-            ["NUXT0022", "ignored.ts"],
-            ["NUXT0024", "ignored.ts"],
-          ]
-        : [],
-    );
-  },
-);
+        [page]: pageSource,
+        ...(prepared && { "app/pages/[slug].vue": "<template><p>Other page</p></template>" }),
+        ".nuxtignore": ignore,
+        ...(routerFile && {
+          [routerFile]: reports ? "export default {}" : "export default { routes: () => [] }",
+        }),
+        ...(routerFile?.includes("/shell/") && {
+          "nuxt.config.ts": "export default defineNuxtConfig({ dir: { app: 'shell' } })",
+        }),
+        ...(prepared && {
+          ".nuxt/doctor.manifest.json": JSON.stringify({
+            generatedAt: new Date(Date.now() + 60_000).toISOString(),
+            nuxtVersion: "4.7.0",
+            appDir: "app",
+            layers: [{ root: ".", srcDir: "app", priority: 0 }],
+            pages: [{ path: "/", file: page }],
+            routes:
+              kind === "prepared without resolved routes"
+                ? undefined
+                : [
+                    {
+                      path: "/",
+                      file: page,
+                      sourceHash: createHash("sha256")
+                        .update(
+                          kind === "prepared with changed page source" ? "old source" : pageSource,
+                        )
+                        .digest("hex"),
+                    },
+                  ],
+            routerOptionsFiles:
+              kind === "prepared without router evidence"
+                ? undefined
+                : routerFile
+                  ? [routerFile]
+                  : [],
+            appRegistrationIgnore: {
+              patterns: [ignore.trim()],
+              layerRoots: ["."],
+              fileHash: createHash("sha256").update(ignore).digest("hex"),
+            },
+          }),
+        }),
+      },
+      "4.7.0",
+      allFactoryRules,
+    ),
+  ).toEqual(
+    reports
+      ? [
+          ["NUXT0022", "ignored.ts"],
+          ["NUXT0024", "ignored.ts"],
+        ]
+      : [],
+  );
+});
 
 const templateCases: Record<string, string> = {
   "template read with elision enabled": '<button @click="loadOrders(async () => [])" />',
