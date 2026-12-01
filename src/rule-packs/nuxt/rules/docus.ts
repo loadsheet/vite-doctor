@@ -5,7 +5,15 @@ import {
   type DoctorRule,
   type RuleFileSystem,
 } from "../../../core/index.js";
+import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
 import { diagnostics } from "../diagnostics.js";
+import {
+  exportedConfigObject,
+  objectExpression,
+  propertyName,
+  propertyValue,
+  topLevelBindings,
+} from "./nuxt/nuxt-config-ast.js";
 
 type AnyNode = any;
 
@@ -38,15 +46,24 @@ export const noBrokenInternalToLink = createRule({
         const contentRoot = join(ctx.project.root, "content");
         if (!ctx.fs.exists(contentRoot)) return;
         const routes = collectContentRoutes(ctx.fs, contentRoot);
+        const servedElsewhere = otherRouteOwners(
+          ctx.fs,
+          ctx.project.root,
+          redirectPatterns(ctx.fs, ctx.project.root, ctx.project.nuxt?.routeRules),
+        );
         for (const file of collectMarkdownFiles(ctx.fs, contentRoot)) {
           const text = ctx.fs.readText(file) ?? "";
-          for (const link of findInternalToLinks(text)) {
+          for (const link of findInternalLinks(text)) {
             const route = normalizeRoute(link.value);
-            if (!route || routes.has(route)) continue;
+            if (!route || routes.has(route) || servedElsewhere(route)) continue;
+            const withoutHtml = route.replace(/\.html$/, "");
+            const htmlSuffix = withoutHtml !== route && routes.has(withoutHtml || "/");
             ctx.report(
               diagnostics.NUXT0004({
                 why: `Internal content link "${link.value}" does not resolve to a content route.`,
-                fix: "Update the `to` target or add the missing content page.",
+                fix: htmlSuffix
+                  ? `Link to "${withoutHtml}" without ".html"; content pages are served without the extension.`
+                  : "Update the link target or add the missing content page.",
               }),
               {
                 ruleId: "nuxt-content/links/no-broken-internal-to-link",
@@ -176,11 +193,18 @@ function contentFileToRoute(root: string, file: string): string {
   return normalizeRoute(`/${segments.join("/")}`) ?? "/";
 }
 
-function findInternalToLinks(text: string): Array<{ value: string; start: number; end: number }> {
+function findInternalLinks(text: string): Array<{ value: string; start: number; end: number }> {
+  const prose = text.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$|`[^`\n]*`/gm, (code) =>
+    " ".repeat(code.length),
+  );
   const links: Array<{ value: string; start: number; end: number }> = [];
-  const patterns = [/\bto:\s*(["']?)(\/[^"'\s}\]]*)\1/g, /\bto=(["'])(\/[^"']+)\1/g];
+  const patterns = [
+    /\bto:\s*(["']?)(\/[^"'\s}\]]*)\1/g,
+    /\bto=(["'])(\/[^"']+)\1/g,
+    /(?<!!)\[[^\]\n]*\]\(()(\/[^)\s]*)(?:\s+"[^"\n]*")?\)/g,
+  ];
   for (const pattern of patterns) {
-    for (const match of text.matchAll(pattern)) {
+    for (const match of prose.matchAll(pattern)) {
       const value = match[2];
       if (!value) continue;
       const start = (match.index ?? 0) + match[0].indexOf(value);
@@ -188,6 +212,92 @@ function findInternalToLinks(text: string): Array<{ value: string; start: number
     }
   }
   return links;
+}
+
+/**
+ * Whether something other than a content page can answer a route: a public file, a server route,
+ * an app page or a redirect or proxy route rule.
+ */
+function otherRouteOwners(
+  fs: RuleFileSystem,
+  root: string,
+  redirects: string[] | null,
+): (route: string) => boolean {
+  const topLevel = (dir: string) => {
+    const names = (fs.readDir(join(root, dir)) ?? []).map((entry) =>
+      entry.name.replace(/\.[^.]+$/, ""),
+    );
+    return {
+      names: new Set(names),
+      dynamic: names.some((name) => name.startsWith("[") && !name.startsWith("[...")),
+    };
+  };
+  const owners = ["app/pages", "pages", "server/routes"].map(topLevel);
+  return (route) => {
+    if (!redirects) return true;
+    const last = route.slice(route.lastIndexOf("/") + 1);
+    if (/\.(?!html$)[^.]+$/.test(last)) return true;
+    if (fs.exists(join(root, "public", decodeURI(route)))) return true;
+    if (
+      redirects.some((pattern) =>
+        pattern.endsWith("/**")
+          ? route === pattern.slice(0, -3) || route.startsWith(pattern.slice(0, -2))
+          : route === pattern.replace(/\/+$/, "") || pattern.includes(":") || pattern.includes("*"),
+      )
+    )
+      return true;
+    const first = route.split("/")[1] ?? "";
+    return owners.some(({ names, dynamic }) => dynamic || names.has(first || "index"));
+  };
+}
+
+/**
+ * Route rule patterns that redirect or proxy, from the resolved rules or a literal `routeRules`
+ * in nuxt.config; `null` when Doctor cannot read them.
+ */
+function redirectPatterns(
+  fs: RuleFileSystem,
+  root: string,
+  routeRules: Record<string, unknown> | undefined,
+): string[] | null {
+  if (!routeRules?.__staticDetection)
+    return Object.entries(routeRules ?? {})
+      .filter(([, rule]) => !isPlainRule(rule) || "redirect" in rule || "proxy" in rule)
+      .map(([pattern]) => pattern);
+  const files = NUXT_CONFIG_FILES.map((name) => join(root, name)).filter((file) => fs.exists(file));
+  const file = files[0];
+  const text = files.length === 1 && file ? fs.readText(file) : undefined;
+  const scope = text ? analyzeScript(text, scopeDialect(file!)) : undefined;
+  if (!scope) return null;
+  const bindings = topLevelBindings(scope.ast);
+  const rules = objectExpression(
+    propertyValue(exportedConfigObject(scope.ast, bindings), "routeRules"),
+    bindings,
+  );
+  if (!rules) return null;
+  const patterns: string[] = [];
+  for (const property of rules.properties) {
+    const pattern = property.type === "Property" ? propertyName(property) : null;
+    if (pattern === null) return null;
+    const rule = objectExpression(property.value, bindings);
+    if (
+      !rule ||
+      rule.properties.some(
+        (entry: AnyNode) =>
+          entry.type !== "Property" || ["redirect", "proxy"].includes(propertyName(entry) ?? ""),
+      )
+    )
+      patterns.push(pattern);
+  }
+  return patterns;
+}
+
+const NUXT_CONFIG_FILES = ["ts", "mts", "cts", "js", "mjs", "cjs"].map(
+  (extension) => `nuxt.config.${extension}`,
+);
+
+function isPlainRule(rule: unknown): rule is Record<string, unknown> {
+  return typeof rule === "object" && rule !== null && !Array.isArray(rule);
 }
 
 function normalizeRoute(value: string): string | null {
