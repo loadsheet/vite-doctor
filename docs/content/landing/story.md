@@ -1,7 +1,5 @@
 # Brand story: Vite Doctor
 
-**Status: draft**
-
 Based on: `product.md`, `features.md`, `pages/homepage/brief.md`, `research/icp.md`, `competitors.md`, `proof/proof.md`, and the founder's picks P1–P7 on the steps 4–6 review (2026-12-01). No customer quotes on what changed after using it, so the win comes from the founder and from the pain quotes.
 
 ## One-liner
@@ -111,6 +109,6 @@ Based on: `product.md`, `features.md`, `pages/homepage/brief.md`, `research/icp.
 
 - Claim 1b is weak: there is no Doctor rule for the clipboard example yet. The precision thread adds it; until then the page shows the clipboard as the problem, not as a finding.
 - The internal problem rests on one quote about versions. More quotes about the generic API (VueUse, `$fetch`) would make it stronger.
-- Who they become and the empathy line come from the founder, not from customers. Confirm both.
+- Who they become and the empathy line come from the founder, not from customers. The founder approved the story on 2026-12-01 without changing them.
 - No testimonials, by choice. Cases 1–4 carry the proof.
 - The page launches after the false-positive fixes ship (proof.md: Missing), so a first run doesn't show dozens of wrong errors.
