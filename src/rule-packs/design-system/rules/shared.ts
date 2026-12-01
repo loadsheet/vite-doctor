@@ -335,11 +335,23 @@ function styleCallOf(source: ScopeSource, node: AnyNode): StyleCall | undefined 
     target = node.object;
   }
   if (target?.type !== "Identifier") return;
+  const template = node.parent?.type === "VExpressionContainer" ? node.parent : undefined;
+  if (
+    template?.references.some(
+      (reference: { id: AnyNode; variable: unknown }) =>
+        reference.id === target && reference.variable,
+    )
+  )
+    return;
   const global = source.scopeManager?.globalScope;
   // Vue template expressions are outside the script's scopes, so they read `<script setup>` bindings.
   const variable =
     findVariable(source.getScope(target), target.name) ??
-    findVariable(global?.childScopes.find((scope) => scope.type === "module") ?? null, target.name);
+    (template &&
+      findVariable(
+        global?.childScopes.find((scope) => scope.type === "module") ?? null,
+        target.name,
+      ));
   const [definition] = variable?.defs ?? [];
   if (variable?.defs.length !== 1 || definition?.type !== "Variable") return;
   if (definition.parent?.kind !== "const") return;

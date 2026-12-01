@@ -48,22 +48,33 @@ export function nuxtUiColors(ctx: RuleContext): ReadonlySet<string> | undefined 
   return colors ?? undefined;
 }
 
-/** A call whose result a dynamic style reads; `source` is unset for an auto-import. */
+/** A call whose result a dynamic style reads; `source` is unset for an unbound identifier. */
 export type StyleCall = { callee: string; source?: string; property?: string };
 
 // Nuxt UI composables, by the returned property that holds a style object Nuxt UI computes.
 // `useScrollShadow` returns a `maskImage` fade from the scroll position (4.13.1).
 const styleComposables: Record<string, string> = { useScrollShadow: "style" };
-const nuxtUiSource = /^(?:#imports|@nuxt\/ui(?:-pro)?(?:\/.*)?)$/;
+const nuxtUiSource = /^@nuxt\/ui(?:-pro)?(?:\/.*)?$/;
 
 /** Whether a dynamic style is the style object a Nuxt UI composable returns. */
 export function isNuxtUiStyle(ctx: RuleContext, call: StyleCall): boolean {
-  return (
-    Object.hasOwn(styleComposables, call.callee) &&
-    styleComposables[call.callee] === call.property &&
-    (call.source === undefined || nuxtUiSource.test(call.source)) &&
-    ownerUses(ctx, nuxtUiPackages)
+  if (!call.property || !ownerUses(ctx, nuxtUiPackages)) return false;
+  if (call.source !== undefined && call.source !== "#imports")
+    return styleComposables[call.callee] === call.property && nuxtUiSource.test(call.source);
+
+  const nuxt = ctx.project.nuxt;
+  if (
+    !nuxt?.autoImportsAuthoritative ||
+    nuxt.autoImportHasResolver ||
+    (call.source === undefined && !nuxt.autoImportEnabled)
+  )
+    return false;
+  const entry = nuxt.runtimeAutoImportEntries?.find(
+    (entry) => !entry.type && (entry.as ?? entry.name) === call.callee,
   );
+  if (!entry || styleComposables[entry.name] !== call.property) return false;
+  const from = entry.from.replaceAll("\\", "/");
+  return nuxtUiSource.test(from) || /^(?:.*\/)?node_modules\/@nuxt\/ui(?:-pro)?\//.test(from);
 }
 
 function themeColors(ctx: RuleContext, root: string): string[] {

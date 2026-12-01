@@ -991,13 +991,86 @@ test("directus/docs app/components/DocsSearchPalette.vue:759 binds the scroll ma
   ].join("\n");
   const run = (dependencies: Record<string, string>) =>
     runProjectFixture({
-      framework: "vue",
+      framework: "nuxt",
       dependencies,
       rules: [noInlineStyles],
-      files: { "src/assets/main.css": nuxtUiCss, "src/components/DocsSearchPalette.vue": source },
+      files: {
+        ".nuxt/doctor.manifest.json": scrollShadowManifest(
+          "/project/node_modules/.pnpm/@nuxt+ui@4.13.1/node_modules/@nuxt/ui/dist/runtime/composables/useScrollShadow.js",
+        ),
+        "app/assets/main.css": nuxtUiCss,
+        "app/components/DocsSearchPalette.vue": source,
+      },
     });
   const lines = (result: Awaited<ReturnType<typeof run>>) =>
     result.diagnostics.map((diagnostic) => diagnostic.range!.line);
   expect(lines(await run({ ...tailwind, "@nuxt/ui": "^4.12.0" }))).toEqual([17, 18]);
   expect(lines(await run(tailwind))).toEqual([14, 15, 16, 17, 18]);
+});
+
+function scrollShadowManifest(from: string, autoImportEnabled = true) {
+  return JSON.stringify({
+    generatedAt: new Date().toISOString(),
+    appDir: "app",
+    autoImportEnabled,
+    runtimeAutoImports: [{ name: "useScrollShadow", from }],
+  });
+}
+
+test("DS0004 retains styles from template locals that shadow Nuxt UI bindings", async () => {
+  const file = "app/components/Panel.vue";
+  const source = `<script setup lang="ts">
+import { useScrollShadow } from '@nuxt/ui/composables'
+const { style } = useScrollShadow()
+const item = useScrollShadow()
+const styles = getStyles()
+</script>
+<template>
+  <div :style="style" />
+  <div :style="item.style" />
+  <div v-for="style in styles" :style="style" />
+  <List v-slot="{ item }"><div :style="item.style" /></List>
+</template>`;
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    dependencies: { ...tailwind, "@nuxt/ui": "^4.13.1" },
+    rules: [noInlineStyles],
+    files: { "app/assets/main.css": nuxtUiCss, [file]: source },
+  });
+  expect(result.diagnostics.map(({ range }) => range!.line)).toEqual([10, 11]);
+});
+
+test.each([
+  ["project winner", "./app/composables/useScrollShadow.ts", true, [2, 3]],
+  ["missing registry", undefined, true, [2, 3]],
+  ["package winner", "@nuxt/ui/dist/runtime/composables/useScrollShadow", true, []],
+  ["implicit imports disabled", "@nuxt/ui/dist/runtime/composables/useScrollShadow", false, [2]],
+] as const)("DS0004 uses the Nuxt import registry: %s", async (_, from, enabled, expected) => {
+  const sfc = (importStatement: string, call: string) => `<script setup lang="ts">
+${importStatement}
+const { style } = ${call}()
+</script>
+<template><div :style="style" /></template>`;
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    dependencies: { ...tailwind, "@nuxt/ui": "^4.13.1" },
+    rules: [noInlineStyles],
+    files: {
+      ...(from && { ".nuxt/doctor.manifest.json": scrollShadowManifest(from, enabled) }),
+      "app/assets/main.css": nuxtUiCss,
+      "app/composables/useScrollShadow.ts": "export const useScrollShadow = () => ({ style: {} })",
+      "app/components/1.vue": sfc(
+        "import { useScrollShadow } from '@nuxt/ui/composables'",
+        "useScrollShadow",
+      ),
+      "app/components/2.vue": sfc("", "useScrollShadow"),
+      "app/components/3.vue": sfc(
+        "import { useScrollShadow as useShadow } from '#imports'",
+        "useShadow",
+      ),
+    },
+  });
+  expect(result.diagnostics.map(({ file }) => Number(/(\d)\.vue$/.exec(file)?.[1]))).toEqual(
+    expected,
+  );
 });
