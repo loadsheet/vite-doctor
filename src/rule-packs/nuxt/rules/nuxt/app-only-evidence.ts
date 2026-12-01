@@ -127,6 +127,13 @@ const BROWSER_EXCLUSIVE_GLOBALS = new Set([
   "ResizeObserver",
   "IntersectionObserver",
 ]);
+const NODE_NAVIGATOR_MEMBERS = new Set([
+  "hardwareConcurrency",
+  "language",
+  "languages",
+  "platform",
+  "userAgent",
+]);
 
 /**
  * The first app-only API that `file` or its local app or unclassified dependencies use. Nothing
@@ -286,7 +293,8 @@ function isGuardedGlobalRead(
   ancestors: AnyNode[],
   isUnboundValue: (node: AnyNode) => boolean | undefined,
 ) {
-  if (!BROWSER_EXCLUSIVE_GLOBALS.has(node.name)) return false;
+  if (!BROWSER_EXCLUSIVE_GLOBALS.has(node.name) && !isNodeNavigatorMember(node, ancestors.at(-1)))
+    return false;
   let child = node;
   for (let index = ancestors.length - 1; index >= 0; index--) {
     const parent = ancestors[index];
@@ -306,6 +314,13 @@ function isGuardedGlobalRead(
     child = parent;
   }
   return false;
+}
+
+function isNodeNavigatorMember(node: AnyNode, parent: AnyNode) {
+  if (node.name !== "navigator" || parent?.type !== "MemberExpression" || parent.object !== node)
+    return false;
+  const member = parent.computed ? staticString(parent.property) : parent.property.name;
+  return member !== undefined && NODE_NAVIGATOR_MEMBERS.has(member);
 }
 
 function testsGlobalPresence(

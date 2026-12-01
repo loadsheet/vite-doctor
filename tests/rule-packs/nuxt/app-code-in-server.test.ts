@@ -103,6 +103,9 @@ test.each([
   ["{ if (typeof window !== 'undefined') return window.innerWidth; return 0 }", false],
   ["typeof window === 'undefined' ? window.innerWidth : 0", true],
   ["typeof document === 'undefined' ? 0 : window.innerWidth", true],
+  ["typeof navigator === 'undefined' ? '' : navigator.userAgent", false],
+  ["typeof navigator !== 'undefined' && navigator['language']", false],
+  ["typeof navigator === 'undefined' ? navigator.userAgent : ''", true],
   [
     "typeof navigator !== 'undefined' ? navigator.geolocation.getCurrentPosition(() => {}) : null",
     true,
