@@ -248,6 +248,16 @@ export function isWriteLikePath(path: string | null, options: AsyncDataRuleOptio
     .some((part) => segments.some((segment) => part.toLowerCase() === segment.toLowerCase()));
 }
 
+function getStaticRequestPathname(node: AnyNode): string | null {
+  const request = unwrapExpression(node);
+  if (!request || isMemberExpression(request)) return null;
+  const prefix =
+    request.type === "TemplateLiteral" && request.expressions?.length
+      ? request.quasis?.[0]?.value?.cooked?.match(/^[^?#]*[?#]|^.*[/\\]/s)?.[0]
+      : getStaticString(request);
+  return prefix ? (URL.parse(prefix, "https://example.invalid/")?.pathname ?? null) : null;
+}
+
 export function collectReplayableSideEffects(ctx: RuleContext, root: AnyNode): SideEffectMatch[] {
   const matches: SideEffectMatch[] = [];
   const options = asyncDataRuleOptions(ctx);
@@ -276,9 +286,9 @@ export function collectReplayableSideEffects(ctx: RuleContext, root: AnyNode): S
           kind: "mutating-fetch",
           method,
           path,
-          // A POST often carries a read query in its body; only the path can prove it writes.
           confidence:
-            method !== "POST" || isWriteLikePath(path, options)
+            method !== "POST" ||
+            isWriteLikePath(getStaticRequestPathname(node.arguments?.[0]), options)
               ? "proven-write"
               : "heuristic-side-effect",
         });

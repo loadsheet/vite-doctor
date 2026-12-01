@@ -973,7 +973,7 @@ export const ruleDocumentationMetadata = {
   "nuxt/async-data-handler-pure": {
     description:
       "Finds side effects inside useAsyncData() handlers, which Nuxt can run again on refresh, watch, or key changes.",
-    why: "Nuxt reruns an async-data handler whenever it refreshes the data, so a write or a toast inside it repeats. PUT, PATCH, and DELETE requests, and POST requests to a write-like path such as /save or /delete, are errors. A POST to any other path is a warning, because many endpoints use POST only to carry a read query in the body. Mark a read-only call with meta: { readonly: true } or list its path in readonlyPaths.",
+    why: "Nuxt reruns an async-data handler whenever it refreshes the data, so a write or a toast inside it repeats. PUT, PATCH, and DELETE requests, and POST requests with a write-like pathname segment such as /save or /delete, are errors. Other POSTs are warnings, because many endpoints use POST only to carry a read query in the body. List a read-only endpoint in this rule's readonlyPaths, or place /* nuxt-doctor: async-data-readonly */ inside the useAsyncData() call if all POSTs in that handler are read-only.",
     recommendedReplacement:
       "Return data from the handler and move writes to explicit event handlers or callOnce().",
     examples: [

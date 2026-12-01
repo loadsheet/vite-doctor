@@ -2192,3 +2192,64 @@ useAsyncData('save', () => $fetch('/api/drafts/save', { method: 'POST', body: da
     "This async-data handler sends a POST $fetch() request that may write and can replay.",
   );
 });
+
+test("async data handler purity prefers the first non-exempt write over warnings", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/composables/useDraft.ts": `useAsyncData('draft', async () => {
+  await $fetch('/api/render', { method: 'POST' })
+  await $fetch('/api/drafts/save', { method: 'POST' })
+  return $fetch('/api/drafts', { method: 'DELETE' })
+})
+useAsyncData('marked', async () => {
+  /* nuxt-doctor: async-data-readonly */
+  await $fetch('/api/render', { method: 'POST' })
+  return $fetch('/api/drafts', { method: 'DELETE' })
+})`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ range, severity }) => [range?.line, severity])).toEqual([
+    [3, "error"],
+    [9, "error"],
+  ]);
+});
+
+test.each([
+  ["'/api/render?template=order-update'", "warn"],
+  ["'https://update-service.example.com/api/render'", "warn"],
+  ["'//update-service.example.com/api/render'", "warn"],
+  ["'/api/render#update'", "warn"],
+  ["endpoints.update", "warn"],
+  ["`https://${host}/api/render?template=order-update`", "warn"],
+  ["`/api/render/${query}/update`", "warn"],
+  ["'https://example.com/api/drafts/save?template=preview'", "error"],
+  ["`/api/drafts/save?template=${query}`", "error"],
+])("async data handler purity uses pathname evidence from %s", async (endpoint, severity) => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/composables/useDraft.ts": `const endpoints = { update: '/api/render' }
+useAsyncData('draft', () => $fetch(${endpoint}, { method: 'POST' }))`,
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.severity)).toEqual([severity]);
+});
+
+test("async data handler purity suggests a working handler-wide readonly marker", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/composables/usePreview.ts": `useAsyncData('preview', () => $fetch('/api/render', { method: 'POST' }))
+useAsyncData('marked', /* nuxt-doctor: async-data-readonly */ () => $fetch('/api/render', { method: 'POST' }))`,
+    },
+  });
+
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]?.suggestion).toContain("/* nuxt-doctor: async-data-readonly */");
+});
