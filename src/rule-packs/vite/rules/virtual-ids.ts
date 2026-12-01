@@ -6,7 +6,7 @@ import { createRule, type RuleContext, type SourceRange } from "../../../core/in
 import { parseScript } from "../../../core/internal/script.js";
 import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { propertyName, type AnyNode } from "./shared.js";
+import { memberPath, propertyName, type AnyNode } from "./shared.js";
 
 const RULE_ID = "vite/plugin/no-fragment-in-virtual-id";
 const UNKNOWN = Symbol("unknown");
@@ -59,8 +59,9 @@ export const noFragmentInVirtualId = createRule({
         const files = new Set(await ctx.inventory.sourcePaths());
         const modules = new ModuleReader(ctx, files);
         const apps = viteApps(modules, files);
-        if (!apps.some((app) => app.hooks?.length)) return;
-        const importers = await findBrowserImports(ctx, files, modules, apps);
+        const storybooks = storybookApps(modules, files);
+        if (!storybooks.length && !apps.some((app) => app.hooks?.length)) return;
+        const importers = await findBrowserImports(ctx, files, modules, apps, storybooks);
         if (!importers.length) return;
 
         const findings = new Map<string, Finding>();
@@ -577,6 +578,109 @@ function viteApps(modules: ModuleReader, files: ReadonlySet<string>): ViteApp[] 
   });
 }
 
+interface StorybookApp extends ViteApp {
+  config: string;
+  matchesStory: (path: string) => boolean;
+}
+
+function storybookApps(modules: ModuleReader, files: Set<string>): StorybookApp[] {
+  const { ctx } = modules;
+  const roots = new Set([
+    ctx.project.root,
+    ...(ctx.project.workspacePackages ?? []).map(({ root }) => resolve(ctx.project.root, root)),
+  ]);
+  const apps: StorybookApp[] = [];
+  for (const root of roots) {
+    const directory = resolve(root, ".storybook");
+    const candidates = scriptExtensions
+      .map((extension) => resolve(directory, `main${extension}`))
+      .filter((file) => ctx.fs.stat(file)?.isFile());
+    if (candidates.length !== 1) continue;
+    const configFile = candidates[0]!;
+    files.add(configFile);
+    const module = modules.read(configFile);
+    if (!module) continue;
+    const exported = module.program.body.find(
+      (node: AnyNode) => node.type === "ExportDefaultDeclaration",
+    );
+    let config = unwrap(exported?.declaration);
+    if (config?.type === "Identifier") config = unwrap(module.consts.get(config.name)?.init);
+    if (!staticObject(config)) continue;
+    const scope: Scope = { module, modules, locals: new Map(), depth: 0 };
+    const framework = filterProperty(config, "framework");
+    const name = evaluate(filterProperty(framework, "name") ?? framework, scope);
+    if (typeof name !== "string" || !/^@storybook(?:-vue\/nuxt|\/[^/]+-vite)$/.test(name)) continue;
+    const stories = evaluate(filterProperty(config, "stories"), scope);
+    if (!Array.isArray(stories)) continue;
+    const patterns = stories.filter((story): story is string => typeof story === "string");
+    if (!patterns.length) continue;
+    const matchesStory = picomatch(patterns, { dot: true });
+    const hooks = storybookPreHooks(filterProperty(config, "viteFinal"), scope);
+    if (hooks.length) apps.push({ directory, root, config: configFile, matchesStory, hooks });
+  }
+  return apps;
+}
+
+function storybookPreHooks(hook: AnyNode, scope: Scope): ResolveIdHook[] {
+  if (
+    !["FunctionExpression", "ArrowFunctionExpression"].includes(hook?.type) ||
+    hook.params[0]?.type !== "Identifier" ||
+    hook.body.type !== "BlockStatement"
+  )
+    return [];
+  const param = hook.params[0].name;
+  const statements = hook.body.body;
+  const last = statements.at(-1);
+  if (last?.type !== "ReturnStatement" || last.argument?.name !== param) return [];
+
+  const hooks: ResolveIdHook[] = [];
+  for (const statement of statements.slice(0, -1)) {
+    if (statement.type === "ReturnStatement") return [];
+    const call = statement.expression;
+    const method = memberPath(call?.callee);
+    if (method !== `${param}.plugins.unshift` && method !== `${param}.plugins.push`) continue;
+    const added: ResolveIdHook[] = [];
+    if (!call.arguments.every((plugin: AnyNode) => collectPlugins(plugin, scope, added))) return [];
+    if (method.endsWith(".unshift")) hooks.unshift(...added);
+    else hooks.push(...added);
+  }
+  // viteFinal inherits Storybook's plugins. A prepend with enforce: pre runs before ordinary hooks.
+  return hooks.sort(
+    (left, right) => left.priority - right.priority || left.enforce - right.enforce,
+  );
+}
+
+async function storybookModules(
+  ctx: RuleContext,
+  files: ReadonlySet<string>,
+  apps: StorybookApp[],
+): Promise<Map<string, Map<ViteApp, string>>> {
+  const reachable = new Map<string, Map<ViteApp, string>>();
+  if (!apps.length) return reachable;
+  const [graph, components] = await Promise.all([
+    ctx.inventory.importGraph(),
+    ctx.inventory.componentUsage(),
+  ]);
+  for (const app of apps) {
+    const sources = [...files].filter((file) => app.matchesStory(relative(app.directory, file)));
+    const evidence = `reachable from a story selected by ${displayPath(ctx, app.config)}`;
+    const visited = new Set(sources);
+    for (const file of visited) {
+      const current = reachable.get(file) ?? new Map<ViteApp, string>();
+      current.set(app, evidence);
+      reachable.set(file, current);
+      for (const edge of graph.importsOf(file)) {
+        if (edge.to && !edge.typeOnly && edge.clientReachable !== false) visited.add(edge.to);
+      }
+      const component = components.components.get(file);
+      for (const edge of [...(component?.renders ?? []), ...(component?.dynamicRenders ?? [])]) {
+        if (edge.target && edge.nuxtMode !== "server") visited.add(edge.target);
+      }
+    }
+  }
+  return reachable;
+}
+
 function owningApp(apps: ViteApp[], file: string): ViteApp | undefined {
   return apps
     .filter((app) => within(app.directory, file) || within(app.root, file))
@@ -965,12 +1069,14 @@ async function findBrowserImports(
   files: ReadonlySet<string>,
   modules: ModuleReader,
   apps: ViteApp[],
+  storybooks: StorybookApp[],
 ): Promise<BrowserImport[]> {
   const found: BrowserImport[] = [];
   const htmlReachable = await htmlEntryModules(ctx, modules, apps, found);
+  const storybookReachable = await storybookModules(ctx, files, storybooks);
   for (const file of files) {
     const app = owningApp(apps, file);
-    if (!app?.hooks?.length && !htmlReachable.has(file)) continue;
+    if (!app?.hooks?.length && !htmlReachable.has(file) && !storybookReachable.has(file)) continue;
     const text = ctx.fs.readText(file);
     if (!text || !hashImportRe.test(text)) continue;
     const program = file.endsWith(".vue")
@@ -978,7 +1084,10 @@ async function findBrowserImports(
       : modules.read(file)?.program;
     if (!program) continue;
     const sites = importSites(program);
-    const contexts = htmlReachable.get(file) ?? new Map<ViteApp, string>();
+    const contexts = new Map([
+      ...(htmlReachable.get(file) ?? []),
+      ...(storybookReachable.get(file) ?? []),
+    ]);
     const evidence = directBrowserEvidence(file, sites);
     if (evidence && app && !contexts.has(app)) contexts.set(app, evidence);
     for (const site of sites) {

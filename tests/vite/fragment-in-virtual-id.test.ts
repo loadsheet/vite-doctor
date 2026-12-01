@@ -512,3 +512,39 @@ export default function plugin(): Plugin {
     expect(result.diagnostics).toEqual([]);
   });
 });
+
+test("wolfstar-project/wolfstar.rocks .storybook/main.ts:143 resolves #components in viteFinal", async () => {
+  const result = await run({
+    ".storybook/main.ts": `const config = {
+  framework: "@storybook-vue/nuxt",
+  stories: ["../app/**/*.stories.ts"],
+  async viteFinal(newConfig) {
+    newConfig.plugins ??= [];
+    newConfig.plugins.unshift({
+      name: "storybook-nuxt-components",
+      enforce: "pre",
+      resolveId(id) {
+        if (id === "#components") return "\\0virtual:#components";
+        return null;
+      },
+    });
+    return newConfig;
+  },
+} satisfies StorybookConfig;
+export default config;`,
+    "app/components/mana/Button.vue": `<script setup lang="ts">
+import { NuxtLink } from "#components";
+</script>
+<template><NuxtLink to="/" /></template>`,
+    "app/components/mana/Button.stories.ts": `import Button from "./Button.vue";
+export default { component: Button };`,
+    "server/status.ts": 'import "#components";',
+  });
+  expect(result.diagnostics).toMatchObject([
+    {
+      code: "VITE0028",
+      file: expect.stringMatching(/\.storybook\/main\.ts$/),
+      related: [{ file: expect.stringMatching(/Button\.vue$/) }],
+    },
+  ]);
+});
