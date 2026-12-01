@@ -1,3 +1,4 @@
+import { memberName } from "./nitro-handlers.js";
 import {
   AnyNode,
   BROWSER_GLOBALS,
@@ -28,12 +29,19 @@ export const noBrowserApiInServer = createRule({
     return {
       Identifier(node: AnyNode) {
         if (!BROWSER_GLOBALS.has(node.name)) return;
+        const expression = outerParentheses(node);
+        const parent = expression.__doctorParent;
+        const navigatorMember =
+          node.name === "navigator" &&
+          parent?.type === "MemberExpression" &&
+          parent.object === expression;
         if (
           ctx.helpers.isTypeOnlyContext(node) ||
-          ctx.helpers.isTypeofOperand(node) ||
+          ctx.helpers.isTypeofOperand(expression) ||
           isObjectPropertyKey(node) ||
           ctx.helpers.hasLocalBinding(node) ||
-          isGuardedByTypeof(node, ctx.helpers.hasLocalBinding)
+          ((!navigatorMember || memberName(parent) === "userAgent") &&
+            isGuardedByTypeof(node, (identifier) => ctx.helpers.hasLocalBinding(identifier)))
         )
           return;
         report(
@@ -42,7 +50,9 @@ export const noBrowserApiInServer = createRule({
           "nitro/server/no-browser-api",
           "error",
           "server",
-          `${node.name} is not available in Nitro server runtime.`,
+          navigatorMember && memberName(parent) !== "userAgent"
+            ? "This navigator member is not guaranteed to be available in Nitro server runtime."
+            : `${node.name} is not available in Nitro server runtime.`,
           "Use request/event data, server utilities, or move browser work to app client code.",
         );
       },
@@ -50,8 +60,19 @@ export const noBrowserApiInServer = createRule({
   },
 });
 
+function outerParentheses(node: AnyNode): AnyNode {
+  while (node.__doctorParent?.type === "ParenthesizedExpression") node = node.__doctorParent;
+  return node;
+}
+
+function unwrapParentheses(node: AnyNode): AnyNode {
+  while (node?.type === "ParenthesizedExpression") node = node.expression;
+  return node;
+}
+
 function isGuardedByTypeof(node: AnyNode, hasLocalBinding: (node: AnyNode) => boolean) {
   const provesDefined = (test: AnyNode, truthy: boolean): boolean => {
+    test = unwrapParentheses(test);
     if (test?.type === "UnaryExpression" && test.operator === "!")
       return provesDefined(test.argument, !truthy);
     if (test?.type === "LogicalExpression") {
@@ -62,14 +83,16 @@ function isGuardedByTypeof(node: AnyNode, hasLocalBinding: (node: AnyNode) => bo
     }
     if (test?.type !== "BinaryExpression") return false;
     if (!(truthy ? ["!=", "!=="] : ["==", "==="]).includes(test.operator)) return false;
-    const [operand, kind] =
-      test.left?.type === "UnaryExpression" ? [test.left, test.right] : [test.right, test.left];
+    const left = unwrapParentheses(test.left);
+    const right = unwrapParentheses(test.right);
+    const [operand, kind] = left?.type === "UnaryExpression" ? [left, right] : [right, left];
+    const argument = unwrapParentheses(operand?.argument);
     return (
       operand?.type === "UnaryExpression" &&
       operand.operator === "typeof" &&
-      operand.argument?.type === "Identifier" &&
-      operand.argument.name === node.name &&
-      !hasLocalBinding(operand.argument) &&
+      argument?.type === "Identifier" &&
+      argument.name === node.name &&
+      !hasLocalBinding(argument) &&
       kind?.type === "Literal" &&
       kind.value === "undefined"
     );

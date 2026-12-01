@@ -23,6 +23,7 @@ test.each([
   "return typeof window === 'undefined' ? null : window.location",
   "if ('undefined' !== typeof window) return window.location",
   "return typeof document === 'undefined' || document.title",
+  "return ((typeof (navigator)) !== ('undefined')) && navigator.userAgent",
 ])("allows a browser global in a branch that proves it exists: %s", async (statement) => {
   const result = await runRuleFixture({
     framework: "nitro",
@@ -35,6 +36,8 @@ test.each([
 test.each([
   "return typeof window === 'undefined' && window.location",
   "return typeof location !== 'undefined' && window.location",
+  "if (typeof navigator !== 'undefined') navigator.geolocation.getCurrentPosition(handler)",
+  "return typeof navigator === 'undefined' ? null : navigator['clipboard'].readText()",
 ])("still reports when the guard does not prove availability: %s", async (statement) => {
   const result = await runRuleFixture({
     framework: "nitro",

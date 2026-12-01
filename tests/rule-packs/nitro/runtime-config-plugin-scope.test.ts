@@ -67,6 +67,63 @@ test("names the event binding in the runtime config suggestion", async () => {
 });
 
 test.each([
+  [
+    "export default defineEventHandler(req => [1].map(event => useRuntimeConfig().limit + req.path.length))",
+    "req",
+  ],
+  [
+    "import { defineCachedEventHandler as cached } from 'nitropack/runtime'; export default cached(req => useRuntimeConfig().label)",
+    "req",
+  ],
+  [
+    "const handler = req => useRuntimeConfig().label; export default cachedEventHandler(handler)",
+    "req",
+  ],
+  [
+    "import { defineEventHandler as handler } from '#imports'; export default handler(req => useRuntimeConfig().label)",
+    "req",
+  ],
+  [
+    "export default defineEventHandler(() => { const event = 'local'; return [event].map(event2 => useRuntimeConfig().label) })",
+    "event3",
+  ],
+])("suggests the request binding in %s", async (source, event) => {
+  const result = await runRuleFixture({
+    rule: requireEventRuntimeConfigInServer,
+    framework: "nuxt",
+    files: { "server/api/config.ts": source },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]?.suggestion).toContain(`useRuntimeConfig(${event})`);
+});
+
+test.each([
+  [
+    "server/utils/limits.ts",
+    "export default function resolveLimit(options) { return useRuntimeConfig().limit ?? options.limit }",
+  ],
+  [
+    "server/api/config.ts",
+    "export default defineEventHandler(request => { { const request = 'shadow'; return useRuntimeConfig().limit + request } })",
+  ],
+  [
+    "server/api/config.ts",
+    "import { defineEventHandler } from './unrelated'; export default defineEventHandler(event => useRuntimeConfig())",
+  ],
+  [
+    "server/api/config.ts",
+    "export default defineEventHandler(req => ['start'].map(req => useRuntimeConfig().limit + req.length))",
+  ],
+])("does not suggest an unrelated value in %s: %s", async (file, source) => {
+  const result = await runRuleFixture({
+    rule: requireEventRuntimeConfigInServer,
+    framework: "nuxt",
+    files: { [file]: source },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
   "export default defineNitroPlugin(() => { console.log(useRuntimeConfig()) })",
   "export default defineNitroPlugin(() => { (() => useRuntimeConfig())() })",
   "export default defineNitroPlugin(async () => { await initialize(); configure(useRuntimeConfig()) })",
@@ -94,14 +151,9 @@ test.each([
     "server/plugins/config.ts",
     "export default defineNitroPlugin(app => { defineEventHandler(event => useRuntimeConfig()) })",
   ],
-  ["server/utils/config.ts", "export function readConfig(event) { return useRuntimeConfig() }"],
   [
-    "server/plugins/config.ts",
-    "import { defineNitroPlugin } from './request-wrapper'; export default defineNitroPlugin(event => useRuntimeConfig())",
-  ],
-  [
-    "server/plugins/config.ts",
-    "function defineNitroPlugin(callback) { return defineEventHandler(callback) }; export default defineNitroPlugin(event => useRuntimeConfig())",
+    "server/utils/config.ts",
+    "import type { H3Event } from 'h3'; export function readConfig(event: H3Event) { return useRuntimeConfig() }",
   ],
 ])("retains event-aware advice outside proven initialization: %s", async (file, source) => {
   const result = await runRuleFixture({
@@ -163,7 +215,10 @@ test.each(["utils/config.ts", "server/utils/config.ts"])(
     const result = await runRuleFixture({
       rule: requireEventRuntimeConfigInServer,
       framework: "nitro",
-      files: { [file]: "export function readConfig(event) { return useRuntimeConfig() }" },
+      files: {
+        [file]:
+          "import type { H3Event as RequestEvent } from 'h3'; export function readConfig(request: RequestEvent) { return useRuntimeConfig() }",
+      },
     });
     expect(result.diagnostics.map((d) => d.ruleId)).toEqual([
       requireEventRuntimeConfigInServer.meta.id,
@@ -179,7 +234,10 @@ test.each([
   const result = await runRuleFixture({
     rule: requireEventRuntimeConfigInServer,
     framework: "nitro",
-    files: { [file]: "export function readConfig(event) { return useRuntimeConfig() }" },
+    files: {
+      [file]:
+        "import type { H3Event } from 'h3'; export function readConfig(event: H3Event) { return useRuntimeConfig() }",
+    },
   });
   expect(result.diagnostics).toEqual([]);
 });

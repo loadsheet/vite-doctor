@@ -1,14 +1,20 @@
-import { fileTextScope } from "../../../core/internal/script-scope.js";
 import type { RuleContext } from "../../../core/index.js";
-import { handlerFor, resolveVariable } from "../../h3/rules/shared.js";
 import {
-  type AnyNode,
-  createRule,
-  isNitroRouteFile,
-  isNitroServerFile,
-  nearestFunctionOrProgram,
-  report,
-} from "./shared.js";
+  fileTextScope,
+  type ScopeReference,
+  type ScopeVariable,
+  type ScriptScope,
+} from "../../../core/internal/script-scope.js";
+import {
+  memberName,
+  nitroHandlerFunction,
+  nitroHandlerFunctions,
+  resolvesToImport,
+  resolvedVariable,
+  unwrapExpression,
+  walk,
+} from "./nitro-handlers.js";
+import { type AnyNode, createRule, isNitroRouteFile, isNitroServerFile, report } from "./shared.js";
 
 export const requireEventRuntimeConfigInServer = createRule({
   meta: {
@@ -34,36 +40,14 @@ export const requireEventRuntimeConfigInServer = createRule({
     if (!isNitroServerFile(ctx) && !nitroUtility) return;
     const isRouteOrMiddleware =
       isNitroRouteFile(ctx) || /^(?:(?:app\/)?server\/)?middleware\//.test(path);
-    let startupCalls: Set<number> | undefined;
+    let requestScope: ReturnType<typeof collectRequestScope> | undefined;
     return {
       CallExpression(node: AnyNode) {
         if (!ctx.helpers.isCall(node, "useRuntimeConfig")) return;
         if (node.callee?.type !== "Identifier" || node.arguments?.length) return;
-        const source = resolveVariable(ctx, node.callee)?.defs[0];
-        if (
-          source?.type === "ImportBinding" &&
-          source.parent.type === "ImportDeclaration" &&
-          source.parent.source.value === "nuxt/server"
-        )
-          return;
-        const fn = nearestFunctionOrProgram(node);
-        if (!fn?.params || node.start < fn.body.start) return;
-        if ((startupCalls ??= pluginStartupCalls(ctx)).has(node.start)) return;
-        const handler = handlerFor(ctx, fn);
-        const parent = fn.__doctorParent;
-        const factory = parent?.type === "CallExpression" ? parent.callee : null;
-        const cachedHandler =
-          parent?.arguments?.[0] === fn &&
-          factory?.type === "Identifier" &&
-          /^(?:defineCachedEventHandler|cachedEventHandler)$/.test(factory.name) &&
-          !ctx.helpers.hasLocalBinding(factory);
-        const param = fn.params[0];
-        const event =
-          param?.type === "Identifier" && (param.name === "event" || handler || cachedHandler)
-            ? param.name
-            : null;
-        const canAddEvent = !fn.params.length && isRouteOrMiddleware && (handler || cachedHandler);
-        if (!event && !canAddEvent) return;
+        requestScope ??= collectRequestScope(ctx, isRouteOrMiddleware);
+        const advice = requestScope?.get(node.callee.start);
+        if (!advice) return;
         report(
           ctx,
           node,
@@ -71,65 +55,145 @@ export const requireEventRuntimeConfigInServer = createRule({
           "warn",
           "runtime-config",
           "Server handlers should read runtime config with the request event.",
-          event
-            ? `Use useRuntimeConfig(${event}).`
-            : "Add the request event as a handler parameter and pass it to useRuntimeConfig(event).",
+          advice,
         );
       },
     };
   },
 });
 
-function pluginStartupCalls(ctx: RuleContext): Set<number> {
+const RUNTIME_MODULES = new Set(["nitropack/runtime", "#imports", "#internal/nitro"]);
+
+function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
+  const advice = new Map<number, string>();
   const scope = fileTextScope(ctx);
-  if (!scope) return new Set();
-  try {
-    const { ast, references, visitorKeys } = scope;
-    const isPluginFactory = (node: AnyNode): boolean => {
-      if (node?.type !== "Identifier") return false;
-      const variable = references.get(node)?.resolved;
-      if (!variable) return node.name === "defineNitroPlugin";
-      return variable.defs.some(
-        (definition) =>
-          definition.type === "ImportBinding" &&
-          definition.parent.type === "ImportDeclaration" &&
-          definition.parent.importKind !== "type" &&
-          ["nitropack/runtime", "#imports"].includes(String(definition.parent.source.value)) &&
-          definition.node.type === "ImportSpecifier" &&
-          definition.node.importKind !== "type" &&
-          (definition.node.imported.type === "Identifier"
-            ? definition.node.imported.name
-            : definition.node.imported.value) === "defineNitroPlugin",
-      );
-    };
-    const path = ctx.file.relativePath.replace(/\\/g, "/");
-    const pluginFile =
-      ctx.project.framework === "nitro"
-        ? /^(?:server\/)?plugins\//.test(path)
-        : /^(?:app\/)?server\/plugins\//.test(path);
-    const result = new Set<number>();
-    const visit = (node: AnyNode, parent?: AnyNode, startup = false) => {
-      if (!node?.type) return;
-      if (
-        ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
-      ) {
-        startup =
-          (pluginFile && parent?.type === "ExportDefaultDeclaration") ||
-          (parent?.type === "CallExpression" &&
-            parent.arguments[0] === node &&
-            isPluginFactory(parent.callee)) ||
-          (startup && parent?.type === "CallExpression" && parent.callee === node);
-      }
-      if (startup && node.type === "CallExpression") result.add(node.range[0]);
-      for (const key of visitorKeys[node.type] ?? []) {
-        const value = node[key];
-        if (Array.isArray(value)) value.forEach((child) => visit(child, node, startup));
-        else visit(value, node, startup);
-      }
-    };
-    visit(ast);
-    return result;
-  } catch {
-    return new Set();
+  if (!scope) return advice;
+  const registered = isRouteOrMiddleware ? nitroHandlerFunctions(scope) : [];
+  const handlers = new Set(registered);
+  const pluginApps = new Set<ScopeVariable>();
+  const calls: AnyNode[] = [];
+  const names = new Set<string>();
+  walk(scope, scope.ast, (node) => {
+    if (node.type === "Identifier") names.add(node.name);
+    if (node.type !== "CallExpression") return;
+    calls.push(node);
+    const handler = nitroHandlerFunction(scope, node);
+    if (handler) handlers.add(handler);
+    if (
+      !resolvesToImport(scope, unwrapExpression(node.callee), "defineNitroPlugin", RUNTIME_MODULES)
+    )
+      return;
+    const plugin = nitroHandlerFunction(scope, node.arguments[0]);
+    const app = parameterBinding(scope, plugin, plugin?.params[0]);
+    if (app) pluginApps.add(app);
+  });
+  for (const call of calls) {
+    const hook = unwrapExpression(call.callee);
+    const hooks = unwrapExpression(hook?.object);
+    const app = resolvedVariable(scope, unwrapExpression(hooks?.object));
+    if (
+      app &&
+      pluginApps.has(app) &&
+      memberName(hook) === "hook" &&
+      memberName(hooks) === "hooks" &&
+      call.arguments[0]?.type === "Literal" &&
+      call.arguments[0].value === "request"
+    ) {
+      const handler = nitroHandlerFunction(scope, call.arguments[1]);
+      if (handler) handlers.add(handler);
+    }
   }
+  let newName = "event";
+  for (let suffix = 2; names.has(newName); suffix++) newName = `event${suffix}`;
+
+  for (const call of calls) {
+    const callee = call.callee;
+    if (
+      callee?.type !== "Identifier" ||
+      callee.name !== "useRuntimeConfig" ||
+      call.arguments.length
+    )
+      continue;
+    const reference = scope.references.get(callee);
+    if (!reference || !resolvesToImport(scope, callee, "useRuntimeConfig", RUNTIME_MODULES))
+      continue;
+    for (
+      let lexical: ScopeReference["from"] | null = reference.from;
+      lexical;
+      lexical = lexical.upper
+    ) {
+      const fn = lexical.block;
+      if (
+        (fn.type !== "FunctionDeclaration" &&
+          fn.type !== "FunctionExpression" &&
+          fn.type !== "ArrowFunctionExpression") ||
+        call.range[0] < fn.body.range[0]
+      )
+        continue;
+      const handler = handlers.has(fn);
+      const params = handler
+        ? fn.params.slice(0, 1)
+        : fn.params.filter((param: AnyNode) => isH3EventParameter(scope, param));
+      const event = params
+        .map((param: AnyNode) => parameterBinding(scope, fn, param))
+        .find(
+          (param: ScopeVariable | undefined) =>
+            param && visibleValue(reference, param.name) === param,
+        );
+      if (event) {
+        advice.set(callee.range[0], `Use useRuntimeConfig(${event.name}).`);
+        break;
+      }
+      if (handler && isRouteOrMiddleware && !fn.params.length) {
+        advice.set(
+          callee.range[0],
+          `Add ${newName} as a handler parameter and pass it to useRuntimeConfig(${newName}).`,
+        );
+        break;
+      }
+    }
+  }
+  return advice;
+}
+
+function parameterBinding(scope: ScriptScope, fn: AnyNode, param: AnyNode) {
+  if (param?.type !== "Identifier") return;
+  const binding = scope.scopeManager
+    .getDeclaredVariables(fn)
+    .find(
+      (variable) =>
+        variable.defs.length === 1 &&
+        variable.defs[0]?.type === "Parameter" &&
+        variable.defs[0].name === param,
+    );
+  return binding && !binding.references.some((reference) => reference.isWrite())
+    ? binding
+    : undefined;
+}
+
+function visibleValue(reference: ScopeReference, name: string) {
+  for (
+    let lexical: ScopeReference["from"] | null = reference.from;
+    lexical;
+    lexical = lexical.upper
+  ) {
+    const variable = lexical.set.get(name);
+    if (variable?.isValueVariable) return variable;
+  }
+}
+
+function isH3EventParameter(scope: ScriptScope, param: AnyNode) {
+  const annotation = param?.typeAnnotation?.typeAnnotation;
+  const name = annotation?.typeName;
+  if (annotation?.type !== "TSTypeReference" || name?.type !== "Identifier") return false;
+  return resolvedVariable(scope, name)?.defs.some(
+    (definition) =>
+      definition.type === "ImportBinding" &&
+      definition.parent.type === "ImportDeclaration" &&
+      ["h3", "nitro/h3"].includes(String(definition.parent.source.value)) &&
+      definition.node.type === "ImportSpecifier" &&
+      (definition.node.imported.type === "Identifier"
+        ? definition.node.imported.name
+        : definition.node.imported.value) === "H3Event",
+  );
 }
