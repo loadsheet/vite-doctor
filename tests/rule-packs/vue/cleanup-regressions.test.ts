@@ -568,7 +568,7 @@ const DirectTimer = Object.values(timers)[0]
 </script>
 <template><Timer /><component :is="DirectTimer" /></template>`;
   expect(await diagnose({ ...files, "app/app.vue": globApp })).toEqual(["VUE0021"]);
-  for (const prefix of ["~/", "@/", "~~/app/", "@@/app/", "/app/"]) {
+  for (const prefix of ["~/", "@/", "~~/app/", "@@/app/", "/app/", "/app/../app/"]) {
     expect(
       await diagnose({
         ...files,
@@ -594,6 +594,21 @@ const utils = import.meta.glob('${prefix}utils/*.ts', { eager: true })
       "app/app.vue": globApp.replace("./components/*.client.vue", "./components/*.server.vue"),
     }),
   ).toEqual([]);
+  for (const [pattern, options] of [
+    ["./*/../components/*.client.vue", ""],
+    ["./*.client.vue", ", base: './components'"],
+    ["./components/timer.client.vue", ", caseSensitive: false"],
+  ] as const) {
+    expect(
+      await diagnose({
+        ...files,
+        "app/app.vue": globApp
+          .replace("./components/*.client.vue", pattern)
+          .replace("import: 'default'", `import: 'default'${options}`),
+      }),
+      pattern,
+    ).toEqual(["VUE0021"]);
+  }
   expect(
     await diagnose({
       ...files,

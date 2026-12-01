@@ -117,7 +117,11 @@ function globImportsFor(ctx: RuleContext, graph: ImportGraph, nuxt: NuxtProjectI
   const matchers: Array<(path: string) => boolean> = [];
   for (const file of graph.files) {
     const text = ctx.fs.readText(file);
-    if (!text?.includes("import.meta.glob")) continue;
+    if (text == null) {
+      matchers.push(() => true);
+      break;
+    }
+    if (!text.includes("import.meta.glob")) continue;
     const script = file.endsWith(".vue")
       ? parseGlobImporterSfc(file, text)
       : parseScriptResult(file, text);
@@ -174,6 +178,19 @@ function globPathResolver(root: string, nuxt: NuxtProjectInfo, file: string) {
   };
 }
 
+function resolvedGlobMatcher(base: string, pattern: string) {
+  if (!/^[\w./*?-]+$/.test(pattern)) return;
+  const segments = pattern.split("/");
+  const wildcard = segments.findIndex((segment) => /[*?]/.test(segment));
+  const prefix = wildcard === -1 ? segments.slice(0, -1) : segments.slice(0, wildcard);
+  const suffix = segments.slice(prefix.length);
+  if (suffix.some((segment) => !segment || segment === "." || segment === "..")) return;
+
+  const directory = `${resolve(base, ...prefix).replace(/\/$/, "")}/`;
+  const matches = picomatch(suffix.join("/"), { dot: true });
+  return (path: string) => path.startsWith(directory) && matches(path.slice(directory.length));
+}
+
 function collectGlobImports(
   node: AnyNode,
   resolveGlob: ReturnType<typeof globPathResolver>,
@@ -188,15 +205,18 @@ function collectGlobImports(
   ) {
     const [arg, options] = node.arguments;
     const patterns = arg?.type === "ArrayExpression" ? arg.elements : [arg];
-    const customBase =
+    const unknownResolution =
       options &&
       (options.type !== "ObjectExpression" ||
         options.properties.some(
           (prop: AnyNode) =>
-            propertyName(prop) === "base" || prop.computed || prop.type === "SpreadElement",
+            ["base", "caseSensitive"].includes(propertyName(prop) ?? "") ||
+            prop.computed ||
+            prop.type === "SpreadElement",
         ));
     const includes: Array<(path: string) => boolean> = [];
     const excludes: Array<(path: string) => boolean> = [];
+    let unknownInclude = false;
     for (const patternNode of patterns) {
       const pattern =
         patternNode?.type === "TemplateLiteral" && !patternNode.expressions.length
@@ -204,21 +224,22 @@ function collectGlobImports(
           : patternNode?.type === "Literal"
             ? patternNode.value
             : undefined;
-      if (typeof pattern !== "string") continue;
-      const excluded = pattern.startsWith("!");
-      const glob = excluded ? pattern.slice(1) : pattern;
-      const resolved = customBase ? undefined : resolveGlob(glob);
-      if (!resolved) {
-        if (!excluded) includes.push(() => true);
+      if (typeof pattern !== "string") {
+        if (patternNode) unknownInclude = true;
         continue;
       }
-      const base = `${resolved.base.replace(/\/$/, "")}/`;
-      const matches = picomatch(resolved.pattern, { dot: true });
-      (excluded ? excludes : includes).push(
-        (path) => path.startsWith(base) && matches(path.slice(base.length)),
-      );
+      const excluded = pattern.startsWith("!");
+      const glob = excluded ? pattern.slice(1) : pattern;
+      const resolved = unknownResolution ? undefined : resolveGlob(glob);
+      const match = resolved && resolvedGlobMatcher(resolved.base, resolved.pattern);
+      if (!match) {
+        if (!excluded) unknownInclude = true;
+        continue;
+      }
+      (excluded ? excludes : includes).push(match);
     }
-    if (includes.length)
+    if (unknownInclude) matchers.push(() => true);
+    else if (includes.length)
       matchers.push(
         (path) => includes.some((match) => match(path)) && !excludes.some((match) => match(path)),
       );
