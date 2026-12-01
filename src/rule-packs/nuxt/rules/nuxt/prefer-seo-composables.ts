@@ -42,8 +42,8 @@ function hasSeoHeadMetadata(input: AnyNode): boolean {
       if (node.body.type !== "BlockStatement") {
         if (hasSeoHeadMetadata(node.body)) return true;
       } else {
-        for (const exit of completions(node.body)) {
-          if (exit.kind === "return" && hasSeoHeadMetadata(exit.value)) return true;
+        for (const value of getterReturnValues(node.body)) {
+          if (hasSeoHeadMetadata(value)) return true;
         }
       }
     } else if (
@@ -112,108 +112,36 @@ function* possibleValues(input: AnyNode): Generator<{ node: AnyNode; kinds: numb
   yield { node, kinds };
 }
 
-type Completion =
-  | { kind: "normal" | "throw" }
-  | { kind: "return"; value: AnyNode }
-  | { kind: "break" | "continue"; label?: string };
-
-const normal: Completion = { kind: "normal" };
-
-function* blockCompletions(statements: AnyNode[]): Generator<Completion> {
-  for (const statement of statements) {
-    let continues = false;
-    for (const exit of completions(statement)) {
-      if (exit.kind === "normal") continues = true;
-      else yield exit;
-    }
-    if (!continues) return;
-  }
-  yield normal;
-}
-
-function* completions(node: AnyNode, loopLabel?: string): Generator<Completion> {
-  switch (node?.type) {
+function* getterReturnValues(node: AnyNode): Generator<AnyNode, boolean> {
+  switch (node.type) {
     case "ReturnStatement":
-      yield { kind: "return", value: node.argument };
-      return;
+      yield node.argument;
+      return false;
     case "ThrowStatement":
-      yield { kind: "throw" };
-      return;
-    case "BreakStatement":
-    case "ContinueStatement":
-      yield {
-        kind: node.type === "BreakStatement" ? "break" : "continue",
-        label: node.label?.name,
-      };
-      return;
+      return false;
     case "BlockStatement":
-      yield* blockCompletions(node.body);
-      return;
+      for (const statement of node.body) {
+        if (!(yield* getterReturnValues(statement))) return false;
+      }
+      return true;
     case "IfStatement": {
       const kinds = valueKinds(node.test);
-      if (kinds & TRUTHY) yield* completions(node.consequent);
-      if (kinds & (FALSY | NULLISH)) yield* completions(node.alternate);
-      return;
+      const consequentFallsThrough =
+        Boolean(kinds & TRUTHY) && (yield* getterReturnValues(node.consequent));
+      if (kinds & (FALSY | NULLISH)) {
+        const alternateFallsThrough =
+          !node.alternate || (yield* getterReturnValues(node.alternate));
+        return consequentFallsThrough || alternateFallsThrough;
+      }
+      return consequentFallsThrough;
     }
-    case "TryStatement": {
-      let preservesCompletion = false;
-      for (const exit of completions(node.finalizer)) {
-        if (exit.kind === "normal") preservesCompletion = true;
-        else yield exit;
-      }
-      if (!preservesCompletion) return;
-      for (const exit of completions(node.block)) {
-        if (exit.kind !== "throw" || !node.handler) yield exit;
-      }
-      if (node.handler) yield* completions(node.handler.body);
-      return;
-    }
-    case "LabeledStatement":
-      for (const exit of completions(node.body, node.label.name)) {
-        yield exit.kind === "break" && exit.label === node.label.name ? normal : exit;
-      }
-      return;
-    case "ForStatement":
-    case "WhileStatement":
-    case "DoWhileStatement":
-    case "ForInStatement":
-    case "ForOfStatement": {
-      const kinds = node.test
-        ? valueKinds(node.test)
-        : node.type === "ForStatement"
-          ? TRUTHY
-          : ANY_VALUE;
-      const canExit = Boolean(kinds & (FALSY | NULLISH));
-      if (node.type !== "DoWhileStatement" && canExit) yield normal;
-      if (node.type !== "DoWhileStatement" && !(kinds & TRUTHY)) return;
-      for (const exit of completions(node.body)) {
-        if (exit.kind === "break" && (!exit.label || exit.label === loopLabel)) yield normal;
-        else if (
-          exit.kind === "normal" ||
-          (exit.kind === "continue" && (!exit.label || exit.label === loopLabel))
-        ) {
-          if (canExit) yield normal;
-        } else yield exit;
-      }
-      return;
-    }
-    case "SwitchStatement": {
-      let fallsThrough = true;
-      for (const branch of [...node.cases].reverse()) {
-        let next = false;
-        for (const exit of blockCompletions(branch.consequent)) {
-          if (exit.kind === "normal") next = fallsThrough;
-          else if (exit.kind === "break" && !exit.label) yield normal;
-          else yield exit;
-        }
-        fallsThrough = next;
-        if (fallsThrough) yield normal;
-      }
-      if (!node.cases.some((branch: AnyNode) => !branch.test)) yield normal;
-      return;
-    }
+    case "EmptyStatement":
+    case "ExpressionStatement":
+    case "VariableDeclaration":
+    case "FunctionDeclaration":
+      return true;
     default:
-      yield normal;
+      return false;
   }
 }
 

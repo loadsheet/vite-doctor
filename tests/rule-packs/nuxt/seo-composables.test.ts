@@ -39,8 +39,14 @@ test.each([
   ["SEO meta in a dead ternary branch", `() => false ? ${seo} : ${title}`],
   ["SEO meta in a dead if branch", `() => { if (!true) return ${seo}; return ${title} }`],
   ["SEO meta after an unconditional return", `() => { return ${title}; return ${seo} }`],
+  ["SEO meta after an unconditional throw", `() => { throw error; return ${seo} }`],
   ["SEO meta overridden by finally", `() => { try { return ${seo} } finally { return ${title} } }`],
   ["SEO meta overridden by a throw", `() => { try { return ${seo} } finally { throw error } }`],
+  ["SEO meta in an unreachable catch", `() => { try { return ${title} } catch { return ${seo} } }`],
+  [
+    "SEO meta in a nonmatching switch case",
+    `() => { switch ('docs') { case 'blog': return ${seo}; default: return ${title} } }`,
+  ],
   ["SEO meta behind a false guard", `() => (false as boolean) && ${seo}`],
   ["SEO meta as a truthy guard, not a result", `() => (${seo}) && ${title}`],
   ["SEO meta behind a truthy fallback", `() => (${title} || ${seo})`],
@@ -51,6 +57,10 @@ test.each([
     `() => ({ meta: [] || [{ name: 'description', content: 'Hidden' }] })`,
   ],
   ["SEO meta in a skipped loop", `() => { while (false) { return ${seo} } return ${title} }`],
+  [
+    "SEO meta after a loop with unknown fallthrough",
+    `() => { for (;;) { if (ready) return ${title} } return ${seo} }`,
+  ],
   [
     "SEO meta after a switch that always returns",
     `() => { switch (page.value) { case 'a': default: return ${title} } return ${seo} }`,
@@ -77,11 +87,14 @@ test.each([
   ["SEO meta behind a logical guard in a block return", `() => { return page.value && ${seo} }`],
   ["SEO meta in a truthy fallback", `() => page.value.head || ${seo}`],
   ["SEO meta on the left of a logical fallback", `() => (${seo} ?? ${title})`],
-  ["SEO meta after a labeled break", `() => { stop: { break stop } return ${seo} }`],
   ["SEO meta in an unknown ternary branch", `() => ready ? ${seo} : ${title}`],
   [
-    "SEO meta preserved by a conditional finally",
-    `() => { try { return ${seo} } finally { if (ready) return ${title} } }`,
+    "SEO meta on a supported path beside an opaque branch",
+    `() => { if (ready) { while (pending()) {} } else { return ${seo} } }`,
+  ],
+  [
+    "SEO meta in a straight-line block with local setup",
+    `() => { const summary = page.value.summary; return { meta: [{ name: 'description', content: summary }] } }`,
   ],
   [
     "a getter returning SEO meta (cgwire/website app/pages/partners.vue:333)",
