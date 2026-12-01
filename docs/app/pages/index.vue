@@ -83,7 +83,7 @@ const surfaces = [
     title: "Agents",
     to: "/cli#use-doctor-from-an-agent",
     description:
-      "Coding agents get a compact report with remediation, docs links, and verify commands. The skill tells them when to run it.",
+      "Coding agents get a compact report with remediation, docs links, and verify commands.",
   },
   {
     id: "migrate",
@@ -103,13 +103,6 @@ const surfaces = [
   },
 ] as const;
 
-const skillHub = {
-  url: "https://nuxt-skill.onmax.me",
-  github: "https://github.com/onmax/nuxt-skill-hub",
-  skillCommand: "npx skills add https://nuxt-skill.onmax.me/",
-  moduleCommand: "npx nuxi module add nuxt-skill-hub",
-};
-
 const externalNavLinks = [
   {
     id: "x",
@@ -124,17 +117,6 @@ const externalNavLinks = [
     href: "https://github.com/words-with-agents/vite-doctor",
     icon: "i-simple-icons-github",
     ariaLabel: "GitHub repository",
-  },
-] as const;
-
-const footerLinks = [
-  ...externalNavLinks,
-  {
-    id: "nuxt-skill",
-    label: "Nuxt Skill Hub",
-    href: skillHub.url,
-    icon: "i-logos-nuxt-icon",
-    ariaLabel: "Nuxt Skill Hub",
   },
 ] as const;
 
@@ -414,65 +396,6 @@ const focusRing =
           <HomeQuickStart />
         </div>
       </section>
-
-      <section aria-labelledby="skill-hub-title" class="pt-8 pb-20 sm:pb-28">
-        <div
-          class="rounded-[1rem] border border-neutral-950/10 bg-neutral-100/70 px-6 py-16 text-center sm:px-12 sm:py-24 dark:border-white/10 dark:bg-white/[0.03]"
-        >
-          <p class="home-eyebrow inline-flex items-center gap-2">
-            <UIcon name="i-logos-nuxt-icon" class="size-3.5" aria-hidden="true" />
-            Nuxt Skill Hub
-          </p>
-          <h2 id="skill-hub-title" class="home-title mx-auto mt-6 max-w-[22ch]">
-            Teach your agent the Nuxt way before it writes code
-          </h2>
-          <p
-            class="mx-auto mt-4 max-w-[56ch] text-base/7 text-pretty text-neutral-600 sm:text-lg/8 dark:text-neutral-400"
-          >
-            Nuxt Skill Hub gives your agent Nuxt best practices, module APIs, and guidance generated
-            from your stack. Doctor checks what it ships. Install the skill, or add the module to
-            keep it in sync with your modules.
-          </p>
-
-          <div class="mx-auto mt-8 grid max-w-lg grid-cols-[minmax(0,1fr)] gap-4 text-left">
-            <div>
-              <p class="mb-1.5 text-xs font-medium text-neutral-500 dark:text-neutral-400">
-                Nuxt Skill
-              </p>
-              <HomeCopyCommand :command="skillHub.skillCommand" />
-            </div>
-            <div>
-              <p class="mb-1.5 text-xs font-medium text-neutral-500 dark:text-neutral-400">
-                Nuxt Skill Hub module
-              </p>
-              <HomeCopyCommand :command="skillHub.moduleCommand" />
-            </div>
-          </div>
-
-          <div class="mt-9 flex flex-wrap items-center justify-center gap-3">
-            <a
-              :href="skillHub.url"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex items-center gap-2 rounded-[0.375rem] bg-neutral-950 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-neutral-800 dark:bg-white dark:text-neutral-950 dark:hover:bg-neutral-200"
-              :class="focusRing"
-            >
-              Open Nuxt Skill Hub
-              <UIcon name="i-lucide-arrow-up-right" class="size-4" aria-hidden="true" />
-            </a>
-            <a
-              :href="skillHub.github"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex items-center gap-2 rounded-[0.375rem] border border-neutral-950/10 bg-neutral-200/60 px-3.5 py-2 text-sm font-medium text-neutral-950 transition-colors hover:bg-neutral-200 dark:border-white/10 dark:bg-white/5 dark:text-neutral-50 dark:hover:bg-white/10"
-              :class="focusRing"
-            >
-              <UIcon name="i-simple-icons-github" class="size-4" aria-hidden="true" />
-              nuxt-skill-hub
-            </a>
-          </div>
-        </div>
-      </section>
     </main>
 
     <footer class="border-t border-neutral-950/10 dark:border-white/10">
@@ -482,7 +405,7 @@ const focusRing =
         <p class="text-neutral-500 dark:text-neutral-400">Doctor diagnostics for framework code.</p>
         <nav class="flex flex-wrap items-center gap-1" aria-label="External links">
           <a
-            v-for="link in footerLinks"
+            v-for="link in externalNavLinks"
             :key="link.id"
             :href="link.href"
             :aria-label="link.ariaLabel"
