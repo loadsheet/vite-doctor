@@ -12,6 +12,80 @@ async function run(files: Record<string, string>) {
 }
 
 describe("nuxt/fetch/no-await-inside-custom-wrapper", () => {
+  test("resolves the awaited const in its lexical scope", async () => {
+    const diagnostics = await run({
+      "app/composables/scope.ts": `const pending = Promise.resolve(null)
+async function useOutOfScope(flag: boolean) {
+  if (flag) {
+    const pending = useFetch('/api/user')
+  }
+  await pending
+}
+async function useInScope(flag: boolean) {
+  const pending = useFetch('/api/user')
+  if (flag) {
+    const pending = useAsyncData('user', () => $fetch('/api/user'))
+    await pending
+  }
+  await pending
+}
+async function useShadowed() {
+  const pending = useFetch('/api/user')
+  try { throw Promise.resolve(null) } catch (pending) {
+    await pending
+  }
+  {
+    const { pending } = { pending: Promise.resolve(null) }
+    await pending
+  }
+  await pending
+}
+`,
+    });
+
+    expect(diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual([12, 14, 25]);
+  });
+
+  test("uses the Nuxt API binding for direct and indirect awaits", async () => {
+    const diagnostics = await run({
+      "app/composables/bindings.ts": `import { useAsyncData } from './other'
+import { useFetch as fetchFromNuxt } from '#app'
+import { useAsyncData as asyncDataFromNuxt } from '#imports'
+async function useParameter(useFetch: () => Promise<string>) {
+  const pending = useFetch()
+  await pending
+  await useFetch()
+}
+async function useUnrelated() {
+  await useAsyncData()
+  const useFetch = () => Promise.resolve(null)
+  const pending = useFetch()
+  await pending
+}
+async function useExplicitImports() {
+  const pending = fetchFromNuxt('/api/user')
+  await pending
+  await asyncDataFromNuxt('user', () => $fetch('/api/user'))
+}
+`,
+    });
+
+    expect(diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual([17, 18]);
+  });
+
+  test("sees through transparent TypeScript expressions", async () => {
+    const diagnostics = await run({
+      "app/composables/typed.ts": `const useTyped = (async () => {
+  const pending = useFetch('/api/user') as PromiseLike<unknown>
+  await pending!
+  await (useFetch('/api/user') satisfies PromiseLike<unknown>)
+}) satisfies () => Promise<void>
+`,
+    });
+
+    expect(diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual([3, 4]);
+  });
+
   test("reports awaits far below the wrapper declaration", async () => {
     // incubrain/foundry layer/app/composables/useNavigation.ts
     const diagnostics = await run({
