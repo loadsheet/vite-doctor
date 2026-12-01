@@ -187,7 +187,15 @@ async function hasBrowserImporter(ctx: RuleContext, graph: ImportGraph, importer
     for (const { file, mode } of manifest.pages ?? [])
       if (file && mode !== "server") browserEntries.add(resolve(root, file));
     for (const file of manifest.resolvedMiddleware ?? []) browserEntries.add(resolve(root, file));
+    const registrations = manifest.resolvedComponents ?? [...(nuxt?.components.values() ?? [])];
+    const globalNames = new Set(
+      registrations.filter((entry) => entry.global).map(({ name }) => name),
+    );
+    for (const { name, file, mode } of registrations)
+      if ((mode === "all" || mode === "client") && globalNames.has(name))
+        browserEntries.add(resolve(root, file));
   }
+  if (browserEntries.has(importer.file)) return true;
   const paths = [importer.file];
   const visited = new Set(paths);
   const visit = (from: string) => {

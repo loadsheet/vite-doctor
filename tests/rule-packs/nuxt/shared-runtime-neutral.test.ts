@@ -297,11 +297,18 @@ test.each([
   ["server-only registration", "", "<BrowserLabel />", "server", "warn"],
   ["excluded template", "", "<BrowserLabel />", "all", "warn", true],
   [
-    "setup binding shadows even a global component",
+    "setup binding shadows a non-global component",
     `<script setup>const BrowserLabel = () => 'local'</script>`,
     "<browser-label />",
     "all",
     "warn",
+  ],
+  [
+    "setup binding shadows the tag but not global registration",
+    `<script setup>const BrowserLabel = () => 'local'</script>`,
+    "<browser-label />",
+    "all",
+    "error",
     false,
     true,
   ],
@@ -314,19 +321,38 @@ test.each([
     true,
   ],
   ["global in an excluded template", "", "<BrowserLabel />", "all", "error", true, true],
+  ["unused global with client and server variants", "", "<div />", "client", "error", false, true],
+  ["unused server-only global", "", "<div />", "server", "warn", false, true],
 ] as const)(
-  "uses template component evidence: %s",
+  "uses component evidence: %s",
   async (...[_name, script, template, mode, severity, excluded, global]) => {
+    const component = {
+      name: "BrowserLabel",
+      file: "app/components/BrowserLabel.vue",
+      mode,
+      global,
+    };
+    const pairedServerFile = "app/components/BrowserLabel.server.vue";
     const result = await runProjectFixture({
       framework: "nuxt",
       files: {
         ".nuxt/doctor.manifest.json": JSON.stringify({
           generatedAt: "2999-01-01T00:00:00.000Z",
           componentTransformExclude: excluded ? [{ source: "/app/app\\.vue$", flags: "" }] : [],
-          components: [
-            { name: "BrowserLabel", file: "app/components/BrowserLabel.vue", mode, global },
-          ],
+          ...(mode === "client"
+            ? {
+                appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+                appRegistration: {
+                  components: { directories: [], files: [component.file, pairedServerFile] },
+                },
+                resolvedComponents: [
+                  { ...component, global: undefined },
+                  { ...component, file: pairedServerFile, mode: "server" },
+                ],
+              }
+            : { components: [component] }),
         }),
+        ...(mode === "client" && { [pairedServerFile]: "<template><div /></template>" }),
         "app/app.vue": `${script}<template>${template}</template>`,
         "app/components/BrowserLabel.vue": `<script setup>
 import { label } from '#shared/label'
