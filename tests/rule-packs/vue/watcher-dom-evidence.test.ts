@@ -74,6 +74,7 @@ test.each([
   "await new Promise((resolve) => { window.setTimeout(() => resolve(), 0) })",
   "await new Promise(r => requestAnimationFrame(r))",
   "await new Promise(r => requestAnimationFrame(() => r()))",
+  "await new Promise((resolve, reject) => setTimeout(resolve, 50))",
 ])("VUE0020 accepts DOM reads after %s", async (wait) => {
   const result = await vue0020(
     `watch(count, async () => { ${wait}; console.log(el.value.offsetWidth) })`,
@@ -89,6 +90,7 @@ test.each([
   "await new Promise(r => { if (cached) r(); else setTimeout(r, 50) }); console.log(el.value.offsetWidth)",
   "await new Promise(r => setTimeout(r, (r(), 50))); console.log(el.value.offsetWidth)",
   "await new Promise(r => setTimeout(r => r(), 50)); console.log(el.value.offsetWidth)",
+  "await new Promise((resolve, reject, early = resolve()) => setTimeout(resolve, 50)); console.log(el.value.offsetWidth)",
 ])("VUE0020 still reports DOM reads not behind a timer: %s", async (body) => {
   const result = await vue0020(`watch(count, async () => { ${body} }, { flush: 'sync' })`);
   expect(result.diagnostics).toHaveLength(1);
@@ -253,3 +255,41 @@ test.each([
     "This watcher reads the template ref box before Vue mounts its v-if element.",
   ]);
 });
+
+test.each([
+  ["state", "", "state.panel.open"],
+  ["[other, state]", "", "state.panel.open"],
+  ["state", ", { deep: 2 }", "state.panel.open"],
+  ["[other, state]", ", { deep: 3 }", "state.panel.open"],
+  ["state", ", { deep: false }", "state.panel"],
+])("VUE0020 connects reactive source %s%s to v-if=%s", async (source, options, condition) => {
+  const result = await vue0020(
+    `import { reactive as makeReactive } from 'vue'
+const state = makeReactive({ panel: { open: false } })
+const other = ref(false)
+const box = ref(null)
+watch(${source}, () => { if (${condition}) box.value?.focus() }${options})`,
+    `<input v-if="${condition}" ref="box" />`,
+  );
+  expect(result.diagnostics.map((item) => item.message)).toEqual([
+    "This watcher reads the template ref box before Vue mounts its v-if element.",
+  ]);
+});
+
+test.each([
+  ["reactive", "() => state.panel", ""],
+  ["reactive", "state", ", { deep: false }"],
+  ["reactive", "state", ", { deep: 1 }"],
+  ["reactive", "[state]", ", { deep: 2 }"],
+  ["shallowRef", "state", ""],
+  ["shallowReactive", "state", ""],
+])(
+  "VUE0020 does not assume nested changes trigger %s with %s%s",
+  async (factory, source, options) => {
+    const result = await vue0020(
+      `const state = ${factory}({ panel: { open: false } }); const box = ref(null); watch(${source}, () => box.value?.focus()${options})`,
+      `<input v-if="state.panel.open" ref="box" />`,
+    );
+    expect(result.diagnostics).toEqual([]);
+  },
+);

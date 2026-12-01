@@ -401,10 +401,11 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
         ),
     );
     const watchedPaths = new Set<string>();
+    const reactiveDepths = new Map<string, number>();
     let earlyTemplateRef: string | undefined;
     const earlyDomReads = new Set<AnyNode>();
     const lateDomReads = new Set<AnyNode>();
-    const collectSource = (node: AnyNode, getter = false) => {
+    const collectSource = (node: AnyNode, options: AnyNode, getter = false, multi = false) => {
       if (!node?.type) return;
       const path = staticPath(node);
       if (path) {
@@ -420,18 +421,26 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
             vueFunction(init.callee, ["ref", "shallowRef", "computed"]);
           if (getter || path.parts.length === 0)
             watchedPaths.add(pathKey(binding.name, unwrapped ? path.parts.slice(1) : path.parts));
+          if (
+            !getter &&
+            path.parts.length === 0 &&
+            init?.type === "CallExpression" &&
+            vueFunction(init.callee, ["reactive"]) &&
+            !binding.references.some((reference) => reference.isWrite() && !reference.init)
+          )
+            reactiveDepths.set(binding.name, reactiveWatchDepth(options, multi));
         }
         return;
       }
       if (node.type === "MemberExpression") return;
       if (FUNCTION_TYPES.includes(node.type)) {
-        if (!getter) collectSource(node.body, true);
+        if (!getter) collectSource(node.body, options, true);
         return;
       }
       if (!getter && node.type !== "ArrayExpression") return;
       for (const key of visitorKeys[node.type] ?? []) {
         const children = Array.isArray(node[key]) ? node[key] : [node[key]];
-        for (const child of children) collectSource(child, getter);
+        for (const child of children) collectSource(child, options, getter, !getter);
       }
     };
     const watchedTemplateRef = (node: AnyNode): string | undefined => {
@@ -455,8 +464,11 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
           ? node.object.name
           : undefined;
       const conditions = refName ? vIfRefs.get(refName) : undefined;
-      if (!conditions || ![...conditions].some((path) => watchedPaths.has(path))) return;
-      return node.object.name;
+      if (!conditions) return;
+      for (const [key, { name, parts }] of conditions) {
+        if (watchedPaths.has(key) || parts.length <= (reactiveDepths.get(name) ?? -1))
+          return node.object.name;
+      }
     };
     const result = new Map<number, EarlyRead>();
     const visit = (node: AnyNode) => {
@@ -464,7 +476,8 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
       if (node.type === "CallExpression" && vueFunction(node.callee, ["watch"])) {
         const callback = node.arguments[1];
         watchedPaths.clear();
-        if (vIfRefs.size) collectSource(node.arguments[0]);
+        reactiveDepths.clear();
+        if (vIfRefs.size) collectSource(node.arguments[0], node.arguments[2]);
         earlyTemplateRef = undefined;
         earlyDomReads.clear();
         lateDomReads.clear();
@@ -509,7 +522,11 @@ function isTimerPromise(node: AnyNode, bindingOf: BindingOf): boolean {
     return false;
   const executor = node.arguments[0];
   const resolve = executor?.params?.[0];
-  if (executor?.params?.length !== 1 || resolve?.type !== "Identifier") return false;
+  if (
+    resolve?.type !== "Identifier" ||
+    !executor.params.every((param: AnyNode) => param.type === "Identifier")
+  )
+    return false;
   const timer = soleExpression(executor);
   if (timer?.type !== "CallExpression" || timer.optional) return false;
   const { callee } = timer;
@@ -604,11 +621,13 @@ function pinsMeasuredHeight(
   );
 }
 
-function templateRefsUnderVIf(ctx: RuleContext): Map<string, Set<string>> {
-  const refs = new Map<string, Set<string>>();
+type ConditionPaths = Map<string, { name: string; parts: string[] }>;
+
+function templateRefsUnderVIf(ctx: RuleContext): Map<string, ConditionPaths> {
+  const refs = new Map<string, ConditionPaths>();
   const root = ctx.file.templateAst;
   if (!root) return refs;
-  const walk = (node: TemplateParentNode, conditions: Set<string>, aliases: Set<string>) => {
+  const walk = (node: TemplateParentNode, conditions: ConditionPaths, aliases: Set<string>) => {
     for (const child of node.children ?? []) {
       if (child.type !== TemplateNodeType.ELEMENT) continue;
       const element = child as TemplateElementNode;
@@ -623,7 +642,7 @@ function templateRefsUnderVIf(ctx: RuleContext): Map<string, Set<string>> {
         if (prop.name !== "if" && prop.name !== "else-if") continue;
         const expression = ctx.helpers.parseTemplateExpression(prop.exp);
         if (!expression) continue;
-        scoped = new Set(scoped);
+        scoped = new Map(scoped);
         for (const { id, mode } of templateExpressionReferences(expression)) {
           if (mode === "w" || local.has(id.name)) continue;
           let member: AnyNode = id;
@@ -633,16 +652,36 @@ function templateRefsUnderVIf(ctx: RuleContext): Map<string, Set<string>> {
           )
             member = member.__doctorParent;
           const path = staticPath(member);
-          if (path) scoped.add(pathKey(id.name, path.parts));
+          if (path) scoped.set(pathKey(id.name, path.parts), { name: id.name, parts: path.parts });
         }
       }
       const ref = ctx.helpers.getStaticVueAttributeValue(element, "ref");
-      if (ref && scoped.size > 0) refs.set(ref, new Set([...(refs.get(ref) ?? []), ...scoped]));
+      if (ref && scoped.size > 0) refs.set(ref, new Map([...(refs.get(ref) ?? []), ...scoped]));
       walk(element, scoped, local);
     }
   };
-  walk(root, new Set(), new Set());
+  walk(root, new Map(), new Set());
   return refs;
+}
+
+function reactiveWatchDepth(options: AnyNode, multi: boolean): number {
+  if (!options) return Infinity;
+  if (options.type !== "ObjectExpression") return 0;
+  let depth = Infinity;
+  for (const property of options.properties) {
+    if (property.type === "SpreadElement" || (property.computed && property.key.type !== "Literal"))
+      depth = 0;
+    else if (
+      (property.computed ? property.key.value : (property.key.name ?? property.key.value)) ===
+      "deep"
+    ) {
+      const value = property.value.type === "Literal" ? property.value.value : undefined;
+      if (value === true) depth = Infinity;
+      else if (value === false || value === 0) depth = 1;
+      else depth = typeof value === "number" && value > 0 ? Math.ceil(value) - Number(multi) : 0;
+    }
+  }
+  return depth;
 }
 
 function hasPostFlush(options: AnyNode): boolean {
