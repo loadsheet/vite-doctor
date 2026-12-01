@@ -1,5 +1,6 @@
 import { AnyNode, createRule, nearestFunctionOrProgram } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import type { RuleContext } from "../../../../core/index.js";
 
 export const returnNavigateToInMiddleware = createRule({
   meta: {
@@ -27,11 +28,16 @@ export const returnNavigateToInMiddleware = createRule({
         if (isReturned(expression)) return;
         const statement = expression.__doctorParent;
         const scope = nearestFunctionOrProgram(expression);
+        const inCallback = scope?.type !== "Program" && !isMiddlewareFunction(ctx, scope);
         const fixStart = expression.start;
         ctx.report(
           diagnostics.NUXT0052({
-            why: "Route middleware must return navigateTo() so Nuxt can stop or redirect the navigation.",
-            fix: "Return the navigateTo() result from the route middleware.",
+            why: inCallback
+              ? "This navigateTo() runs inside a nested function, so its result never reaches the route middleware and Nuxt cannot stop or redirect the navigation."
+              : "Route middleware must return navigateTo() so Nuxt can stop or redirect the navigation.",
+            fix: inCallback
+              ? "Move the check out of the nested function and return navigateTo() from the route middleware itself."
+              : "Return the navigateTo() result from the route middleware.",
           }),
           {
             ruleId: "nuxt/routing/return-navigateto-in-middleware",
@@ -40,7 +46,10 @@ export const returnNavigateToInMiddleware = createRule({
             file: ctx.file.path,
             range: ctx.range(node),
             fix:
-              statement?.type === "ExpressionStatement" && scope && scope.type !== "Program"
+              statement?.type === "ExpressionStatement" &&
+              scope &&
+              scope.type !== "Program" &&
+              !inCallback
                 ? {
                     kind: "safe",
                     edits: [{ range: { start: fixStart, end: fixStart }, text: "return " }],
@@ -52,6 +61,16 @@ export const returnNavigateToInMiddleware = createRule({
     };
   },
 });
+
+// A `return` added inside a watcher or other callback returns from that callback, not from the
+// middleware, so only the middleware function itself gets the safe fix.
+function isMiddlewareFunction(ctx: RuleContext, fn: AnyNode): boolean {
+  const parent = fn?.__doctorParent;
+  if (parent?.type === "ExportDefaultDeclaration") return true;
+  if (parent?.type !== "CallExpression" || !parent.arguments?.includes(fn)) return false;
+  const callee = ctx.helpers.getCalleeName(parent);
+  return callee === "defineNuxtRouteMiddleware" || callee === "addRouteMiddleware";
+}
 
 function navigationExpression(node: AnyNode): AnyNode {
   let current = node;

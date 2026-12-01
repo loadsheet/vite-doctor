@@ -86,3 +86,34 @@ test("does not insert a top-level return in a middleware module", async () => {
   expect(result.diagnostics).toHaveLength(1);
   expect(result.diagnostics[0]?.fix).toBeFalsy();
 });
+
+test("offers no safe return inside a watcher callback (NationalGenomicsInfrastructure/ngi-firn app/middleware/authadmin.ts:8)", async () => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: returnNavigateToInMiddleware,
+    files: {
+      "app/middleware/authadmin.ts": `export default defineNuxtRouteMiddleware(() => {
+  const { session } = useUserSession()
+  watch(session, () => {
+    if (!session.value?.user?.isAdminClientside) {
+      navigateTo('/firn')
+    }
+  }, { immediate: true })
+})`,
+      "app/middleware/auth.ts": `export default defineNuxtRouteMiddleware(() => {
+  const { loggedIn } = useUserSession()
+  if (!loggedIn.value) {
+    navigateTo('/login')
+  }
+})`,
+    },
+  });
+
+  const byFile = Object.fromEntries(
+    result.diagnostics.map((item) => [item.file?.split("/").at(-1), item]),
+  );
+  expect(byFile["authadmin.ts"]?.fix).toBeFalsy();
+  expect(byFile["authadmin.ts"]?.suggestion).toContain("Move the check out of the nested function");
+  expect(byFile["auth.ts"]?.fix?.kind).toBe("safe");
+  expect(byFile["auth.ts"]?.fix?.edits?.[0]?.text).toBe("return ");
+});
