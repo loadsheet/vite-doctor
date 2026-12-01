@@ -3321,14 +3321,16 @@ export const ruleDocumentationMetadata = {
   "vue/style/prefer-define-model": {
     description: "Finds Vue style code that should use the supported define model pattern instead.",
     why: "defineModel() keeps a component's model prop, update event, modifiers, and type in one compiler-checked declaration.",
-    recommendedReplacement: "Use the Vue-supported define model pattern instead.",
+    recommendedReplacement:
+      "Use defineModel() and keep the prop's type, required, and default options in its options object.",
     examples: [
       {
         title: "Use defineModel",
         language: "vue",
         invalid:
           "<script setup lang=\"ts\">\ndefineProps<{ modelValue: string }>()\nconst emit = defineEmits<{ 'update:modelValue': [value: string] }>()\n</script>",
-        valid: '<script setup lang="ts">\nconst modelValue = defineModel<string>()\n</script>',
+        valid:
+          '<script setup lang="ts">\nconst modelValue = defineModel<string>({ required: true })\n</script>',
       },
     ],
   },

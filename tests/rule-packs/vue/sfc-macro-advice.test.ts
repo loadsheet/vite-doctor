@@ -1,0 +1,285 @@
+import { expect, test } from "vite-plus/test";
+import { runProjectFixture } from "../../../src/core/testkit.ts";
+import { runVueSfcRuleFixture } from "../../rule-fixtures.ts";
+import { preferDefineModel } from "../../../src/rule-packs/vue/rules/vue/prefer-define-model.ts";
+import { preferPropsDestructureDefaults } from "../../../src/rule-packs/vue/rules/vue/prefer-props-destructure-defaults.ts";
+import { preferTypeProps } from "../../../src/rule-packs/vue/rules/vue/prefer-type-props.ts";
+import { preferUseTemplateRef } from "../../../src/rule-packs/vue/rules/vue/prefer-use-template-ref.ts";
+
+test("tranxuanthang/lrcget src/components/common/CheckboxButton.vue:30 keeps the prop options in the defineModel() fix", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup>
+defineProps({
+  modelValue: {
+    type: Boolean,
+    required: true,
+  },
+  name: {
+    type: String,
+    required: true,
+  },
+})
+
+defineEmits(['update:modelValue'])
+</script>`,
+  );
+
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineModel({ type: Boolean, required: true }).",
+  ]);
+});
+
+test("VUE0014 keeps constructor shorthand and names the model in its fix", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup>
+defineProps({ modelValue: Boolean, title: { type: String, required: true }, tags: Array })
+defineEmits(['update:modelValue', 'update:title', 'update:tags'])
+</script>`,
+  );
+
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineModel({ type: Boolean }).",
+    "Use defineModel('title', { type: String, required: true }).",
+    "Use defineModel('tags', { type: Array }).",
+  ]);
+});
+
+test("VUE0014 suggests a bare defineModel() for array props", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup>
+defineProps(['modelValue'])
+defineEmits(['update:modelValue'])
+</script>`,
+  );
+
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual(["Use defineModel()."]);
+});
+
+test("ventic/ventic app/components/PlayerSlider.vue:6 reports a type-only modelValue", async () => {
+  const source = `<script lang="ts" setup>
+const props = withDefaults(defineProps<{
+  modelValue: number
+  max?: number
+  buffered?: number
+}>(), { max: 100, buffered: 0 })
+
+const emit = defineEmits<{
+  /** Live, every frame of a drag. */
+  'update:modelValue': [value: number]
+  seek: [value: number]
+}>()
+</script>`;
+  const result = await runVueSfcRuleFixture(preferDefineModel, source);
+
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineModel<number>({ required: true }).",
+  ]);
+  const range = result.diagnostics[0]!.range!;
+  expect(source.slice(range.start, range.end)).toBe("modelValue: number");
+});
+
+test("VUE0014 reads type-only props from local interfaces and call-signature emits", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+interface Props {
+  open?: boolean
+  title: string
+}
+defineProps<Props>()
+const emit = defineEmits<{
+  (event: 'update:open', value: boolean): void
+  (event: 'update:title' | 'close', value: string): void
+}>()
+</script>`,
+  );
+
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineModel<boolean>('open').",
+    "Use defineModel<string>('title', { required: true }).",
+  ]);
+});
+
+test('VUE0015 reads <script lang="ts" setup>', async () => {
+  const result = await runVueSfcRuleFixture(
+    preferPropsDestructureDefaults,
+    `<script lang="ts" setup>
+const props = withDefaults(defineProps<{ label?: string }>(), { label: 'Name' })
+</script>`,
+  );
+  expect(result.diagnostics).toHaveLength(1);
+});
+
+test("linkcraftstudio/feedlog app/components/shared/FilterChip.vue:12 keeps a withDefaults default in the advice", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+const props = withDefaults(defineProps<{
+  op: string
+  values?: string[]
+  searchable?: boolean
+}>(), {
+  values: () => [],
+  searchable: false,
+})
+const emit = defineEmits<{
+  'update:op': [value: string]
+  'update:values': [value: string[]]
+}>()
+</script>`,
+  );
+
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineModel<string>('op', { required: true }).",
+    "Use defineModel<string[]>('values', { default: () => [] }).",
+  ]);
+});
+
+test("VUE0014 skips a type-only modelValue with a withDefaults default", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+withDefaults(defineProps<{ modelValue?: number }>(), { modelValue: 0 })
+defineEmits<{ 'update:modelValue': [value: number] }>()
+</script>`,
+  );
+
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("Nagell/portfolio-nuxt app/components/ui/tooltip/TooltipContent.vue:20 skips withDefaults when the props object is forwarded", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferPropsDestructureDefaults,
+    `<template>
+  <TooltipContent v-bind="{ ...forwarded, ...$attrs }" :class="props.class"><slot /></TooltipContent>
+</template>
+
+<script setup lang="ts">
+import { TooltipContent, type TooltipContentEmits, type TooltipContentProps, useForwardPropsEmits } from 'reka-ui'
+import { type HTMLAttributes, computed } from 'vue'
+
+const props = withDefaults(defineProps<TooltipContentProps & { class?: HTMLAttributes['class'] }>(), {
+  sideOffset: 4,
+})
+
+const emits = defineEmits<TooltipContentEmits>()
+
+const delegatedProps = computed(() => {
+  const { class: _, ...delegated } = props
+
+  return delegated
+})
+
+const forwarded = useForwardPropsEmits(delegatedProps, emits)
+</script>`,
+  );
+
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  ["a spread in script", "const copy = { ...props }"],
+  ["a call argument", "useForwardProps(props)"],
+  ["an alias", "const all = props"],
+])("VUE0015 skips props forwarded through %s", async (_, use) => {
+  const result = await runVueSfcRuleFixture(
+    preferPropsDestructureDefaults,
+    `<script setup lang="ts">
+const props = withDefaults(defineProps<{ label?: string }>(), { label: 'Name' })
+${use}
+</script>`,
+  );
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  ['<Child v-bind="props" />'],
+  ['<Child v-bind="$props" />'],
+  ['<Child v-bind="{ ...props, extra: 1 }" />'],
+])("VUE0015 skips props forwarded from the template: %s", async (template) => {
+  const result = await runVueSfcRuleFixture(
+    preferPropsDestructureDefaults,
+    `<template>${template}</template>
+<script setup lang="ts">
+const props = withDefaults(defineProps<{ label?: string }>(), { label: 'Name' })
+</script>`,
+  );
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("VUE0015 still reports props read by property", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferPropsDestructureDefaults,
+    `<template><p :title="props.label">{{ label }}</p></template>
+<script setup lang="ts">
+const props = withDefaults(defineProps<{ label?: string }>(), { label: 'Name' })
+const upper = computed(() => props.label.toUpperCase())
+const label = toRef(props, 'label')
+</script>`,
+  );
+  expect(result.diagnostics.map((item) => item.ruleId)).toEqual([
+    "vue/style/prefer-props-destructure-defaults",
+  ]);
+});
+
+test("nuxt-themes/typography components/global/ProseImg.vue:5 keeps runtime defaults in the VUE0016 fix", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferTypeProps,
+    `<script setup lang="ts">
+const props = defineProps({
+  src: {
+    type: String,
+    default: ''
+  },
+  alt: {
+    type: String,
+    default: ''
+  },
+})
+</script>`,
+  );
+
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineProps<Props>() and keep the defaults for src and alt with withDefaults() or props destructure defaults.",
+  ]);
+});
+
+test("VUE0016 keeps the plain fix when no prop has a default", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferTypeProps,
+    `<script setup lang="ts">
+defineProps({ label: String, count: { type: Number, required: true } })
+</script>`,
+  );
+
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineProps<Props>() instead of a runtime props declaration.",
+  ]);
+});
+
+test("CorentinTh/it-tools src/ui/c-input-text/c-input-text.vue:80 gets no useTemplateRef() advice on Vue 3.3", async () => {
+  const source = `<template><input ref="inputRef"></template>
+<script setup lang="ts">
+const inputRef = ref()
+</script>`;
+  const vue33 = await runProjectFixture({
+    framework: "vue",
+    dependencies: { vue: "^3.3.4" },
+    rules: [preferUseTemplateRef],
+    files: { "app.vue": source },
+  });
+  const vue35 = await runProjectFixture({
+    framework: "vue",
+    dependencies: { vue: "^3.5.0" },
+    rules: [preferUseTemplateRef],
+    files: { "app.vue": source },
+  });
+
+  expect(vue33.diagnostics).toEqual([]);
+  expect(vue35.diagnostics.map((item) => item.ruleId)).toEqual([
+    "vue/template/prefer-use-template-ref",
+  ]);
+});
