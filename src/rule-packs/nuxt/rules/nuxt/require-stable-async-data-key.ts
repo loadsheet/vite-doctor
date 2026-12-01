@@ -23,11 +23,15 @@ export const requireStableAsyncDataKey = createRule({
     const evidence = createNuxtRuntimeEvidence(ctx);
     return {
       CallExpression(node: AnyNode) {
-        if (!ctx.helpers.isCall(node, "useAsyncData") && !ctx.helpers.isCall(node, "useFetch"))
-          return;
-        const first = node.arguments?.[0];
+        const fetch = ctx.helpers.isCall(node, "useFetch");
+        if (!fetch && !ctx.helpers.isCall(node, "useAsyncData")) return;
+        const [first, second] = node.arguments ?? [];
         if (!first) return;
-        if (first.type === "ArrowFunctionExpression" || first.type === "FunctionExpression") {
+        // useFetch's first argument is the URL; its key, when there is one, is an option.
+        if (fetch && hasKeyOption(second)) return;
+        if (isFunction(first)) {
+          // useAsyncData(key, handler) accepts a key getter.
+          if (!fetch && isFunction(second)) return;
           if (!evidence.isReusableDataComposable(node)) return;
           report(
             ctx,
@@ -36,7 +40,9 @@ export const requireStableAsyncDataKey = createRule({
             "warn",
             "fetching",
             "This keyed composable relies on a generated location key.",
-            "Pass an explicit stable key before the data handler when data may be shared, prerendered, or wrapped.",
+            fetch
+              ? "Pass an explicit stable key option when data may be shared, prerendered, or wrapped."
+              : "Pass an explicit stable key before the data handler when data may be shared, prerendered, or wrapped.",
           );
           return;
         }
@@ -55,3 +61,19 @@ export const requireStableAsyncDataKey = createRule({
     };
   },
 });
+
+function isFunction(node: AnyNode): boolean {
+  return node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression";
+}
+
+function hasKeyOption(options: AnyNode): boolean {
+  return (
+    options?.type === "ObjectExpression" &&
+    options.properties.some(
+      (property: AnyNode) =>
+        property.type === "Property" &&
+        !property.computed &&
+        (property.key.name ?? property.key.value) === "key",
+    )
+  );
+}
