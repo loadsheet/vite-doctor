@@ -1,0 +1,197 @@
+import { expect, test } from "vite-plus/test";
+import { runVueSfcRuleFixture } from "../../rule-fixtures.ts";
+import { noAsyncWatchEffectAfterAwaitRead } from "../../../src/rule-packs/vue/rules/vue/no-async-watch-effect-after-await-read.ts";
+import { requirePostFlushForDomWatch } from "../../../src/rule-packs/vue/rules/vue/require-post-flush-for-dom-watch.ts";
+
+const vue0020 = (script: string, template = "") =>
+  runVueSfcRuleFixture(
+    requirePostFlushForDomWatch,
+    `<script setup>${script}</script>${template ? `<template>${template}</template>` : ""}`,
+  );
+
+test("chaotic-art/app app/composables/create/useCollectionForm.ts:59 skips a read of the effect's own write", async () => {
+  const result = await runVueSfcRuleFixture(
+    noAsyncWatchEffectAfterAwaitRead,
+    `<script setup>
+const state = reactive({ blockchain: 'ahp' })
+const balance = reactive({ userBalance: 0n, userBalanceFormatted: '0' })
+const isWalletConnected = ref(false)
+const isFetchingBalance = ref(false)
+watchEffect(async () => {
+  if (!isWalletConnected.value)
+    return
+
+  isFetchingBalance.value = true
+
+  try {
+    const { tokenDecimals, tokenSymbol } = chainSpec[state.blockchain]
+    balance.userBalance = await userBalance(state.blockchain)
+    balance.userBalanceFormatted = formatBalance(balance.userBalance, { decimals: tokenDecimals, symbol: tokenSymbol })
+  }
+  finally {
+    isFetchingBalance.value = false
+  }
+})
+</script>`,
+  );
+
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  "balance.total = await load(); console.log(balance.userBalance)",
+  "console.log(balance.userBalance); await load(); console.log(balance.userBalance)",
+  "await load(); console.log(balance.userBalance); balance.userBalance = 1n",
+])("VUE0018 still reports other reads after await: %s", async (body) => {
+  const result = await runVueSfcRuleFixture(
+    noAsyncWatchEffectAfterAwaitRead,
+    `<script setup>
+const balance = reactive({ userBalance: 0n, total: 0n })
+watchEffect(async () => { ${body} })
+</script>`,
+  );
+  expect(result.diagnostics).toHaveLength(1);
+});
+
+test("ventic/ventic app/pages/settings.vue:60 treats an awaited timer as after the flush", async () => {
+  const result = await vue0020(`
+watch(() => [route.query.find, route.query.label], async ([find, label]) => {
+  if (!find) return
+  for (let tries = 0; tries < 30; tries++) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const heading = [...document.querySelectorAll('section h2')].find(h => h.textContent === find)
+    if (heading) break
+  }
+})`);
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  "await new Promise((resolve) => { window.setTimeout(() => resolve(), 0) })",
+  "await new Promise(r => requestAnimationFrame(r))",
+  "await new Promise(r => requestAnimationFrame(() => r()))",
+])("VUE0020 accepts DOM reads after %s", async (wait) => {
+  const result = await vue0020(
+    `watch(count, async () => { ${wait}; console.log(el.value.offsetWidth) })`,
+  );
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  "await new Promise(r => r()); console.log(el.value.offsetWidth)",
+  "setTimeout(() => {}, 50); console.log(el.value.offsetWidth)",
+  "await new Promise(r => setTimeout(done, 50)); console.log(el.value.offsetWidth)",
+  "console.log(el.value.offsetWidth); await new Promise(r => setTimeout(r, 50))",
+])("VUE0020 still reports DOM reads not behind a timer: %s", async (body) => {
+  const result = await vue0020(`watch(count, async () => { ${body} })`);
+  expect(result.diagnostics).toHaveLength(1);
+});
+
+test.each([
+  [
+    "ventic/ventic app/components/MpvPlayer.vue:2277",
+    "watch(() => behind && started.value, on => { document.documentElement.classList.toggle('ventic-video', on) })",
+  ],
+  [
+    "ventic/ventic app/components/PinDialog.vue:34",
+    "let opener; watch(() => profiles.asking, (asking, was) => { const el = document.activeElement; if (asking && !was && el instanceof HTMLElement && el !== document.body) opener = el })",
+  ],
+  [
+    "Ark-Aak/cp-oauth layouts/default.vue:114",
+    "watch(open, value => { document.body.style.overflow = value ? 'hidden' : '' })",
+  ],
+])("%s: writing to or comparing document.body is not a DOM read", async (_, script) => {
+  const result = await vue0020(script);
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  "watch(open, () => console.log(document.body.scrollHeight))",
+  "watch(open, () => console.log(document.documentElement.getBoundingClientRect()))",
+  "watch(open, () => console.log(document.querySelector('.panel')))",
+])("VUE0020 still reports layout reads on the root elements: %s", async (script) => {
+  const result = await vue0020(script);
+  expect(result.diagnostics).toHaveLength(1);
+});
+
+test("L33Z22L11/blog-v3 app/components/util/ListTransition.vue:11 skips a FLIP measurement around nextTick", async () => {
+  const result = await vue0020(`
+watch(() => [props.items, props.state], async () => {
+  const outer = container.value
+  const inner = content.value
+  if (!outer || !inner)
+    return
+  const elements = () => Array.from(inner.querySelectorAll('[data-list-key]'))
+  const before = new Map(elements().map(element => [element.dataset.listKey, element.getBoundingClientRect()]))
+  const height = outer.getBoundingClientRect().height
+  outer.style.height = \`\${height}px\`
+  await nextTick()
+  const target = inner.getBoundingClientRect().height
+  const after = elements().map(element => ({ element, rect: element.getBoundingClientRect() }))
+})`);
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  "watch(items, async () => { const height = el.value.offsetHeight; await nextTick(); log(height) })",
+  "watch(items, async () => { const height = el.value.offsetHeight; await load(); const after = el.value.offsetHeight })",
+])("VUE0020 still reports early reads without a measurement after nextTick: %s", async (script) => {
+  const result = await vue0020(script);
+  expect(result.diagnostics).toHaveLength(1);
+});
+
+test("aksharahegde/ink app/components/presence/VisitorPresence.vue:70 reports the template ref under v-if, not matchMedia", async () => {
+  const result = await vue0020(
+    `
+const showGlobe = ref(false)
+const globeCanvas = ref(null)
+watch(showGlobe, async (visible) => {
+  if (!visible) return
+  if (!import.meta.client || !globeCanvas.value) return
+  const createGlobe = (await import("cobe")).default
+  const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  createGlobe(globeCanvas.value, { prefersReducedMotion })
+})`,
+    `<div v-if="showGlobe"><canvas ref="globeCanvas" /></div><button @click="showGlobe = !showGlobe" />`,
+  );
+
+  expect(result.diagnostics.map((item) => item.message)).toEqual([
+    "This watcher reads the template ref globeCanvas before Vue mounts its v-if element.",
+  ]);
+});
+
+test.each([
+  [
+    "matchMedia alone",
+    `const visible = ref(false); watch(visible, () => console.log(window.matchMedia('(min-width: 600px)').matches))`,
+    "",
+  ],
+  [
+    "a ref under an unrelated v-if",
+    `const open = ref(false); const ready = ref(false); const box = ref(null); watch(open, () => { if (box.value) box.value.focus() })`,
+    `<div v-if="ready"><input ref="box" /></div>`,
+  ],
+  [
+    "a ref outside any v-if",
+    `const open = ref(false); const box = ref(null); watch(open, () => { if (box.value) box.value.focus() })`,
+    `<input ref="box" />`,
+  ],
+  [
+    "a ref read after nextTick",
+    `const open = ref(false); const box = useTemplateRef('box'); watch(open, async () => { await nextTick(); box.value?.focus() })`,
+    `<input v-if="open" ref="box" />`,
+  ],
+])("VUE0020 ignores %s", async (_, script, template) => {
+  const result = await vue0020(script, template);
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("VUE0020 reports a useTemplateRef() binding under the watched v-if", async () => {
+  const result = await vue0020(
+    `const open = ref(false); const field = useTemplateRef('box'); watch(open, () => { field.value?.focus() })`,
+    `<input v-if="open" ref="box" />`,
+  );
+  expect(result.diagnostics.map((item) => item.message)).toEqual([
+    "This watcher reads the template ref field before Vue mounts its v-if element.",
+  ]);
+});

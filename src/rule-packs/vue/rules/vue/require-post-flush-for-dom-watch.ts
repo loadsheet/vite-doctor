@@ -1,5 +1,10 @@
-import type { RuleContext } from "../../../../core/index.js";
+import type {
+  RuleContext,
+  TemplateElementNode,
+  TemplateParentNode,
+} from "../../../../core/index.js";
 import { fileScriptScope, scriptMayName } from "../../../../core/internal/script-scope.js";
+import { templateExpressionReferences, TemplateNodeType } from "../../../../core/rule-authoring.js";
 import { AnyNode, createRule, namePattern, report } from "./shared.js";
 
 const WATCH_NAMES = namePattern(["watch"]);
@@ -18,18 +23,21 @@ export const requirePostFlushForDomWatch = createRule({
   create(ctx) {
     if (ctx.project.framework === "nuxt" && !isNuxtVueRuntimePath(ctx.file.relativePath)) return;
     if (!scriptMayName(ctx, WATCH_NAMES)) return;
-    let unsafeWatchers: Set<number> | undefined;
+    let unsafeWatchers: Map<number, EarlyRead> | undefined;
     return {
       CallExpression(node: AnyNode) {
-        if (!(unsafeWatchers ??= watchersWithEarlyDomReads(ctx)).has(node.start)) return;
+        const read = (unsafeWatchers ??= watchersWithEarlyDomReads(ctx)).get(node.start);
+        if (!read) return;
         report(
           ctx,
           node,
           "vue/watch/require-post-flush-for-dom-read",
           "warn",
           "watchers",
-          "This watcher reads DOM state before Vue has flushed owner DOM updates.",
-          "Pass { flush: 'post' }, use watchPostEffect(), or await nextTick() before reading DOM state.",
+          read.templateRef
+            ? `This watcher reads the template ref ${read.templateRef} before Vue mounts its v-if element.`
+            : "This watcher reads DOM state before Vue has flushed owner DOM updates.",
+          `Pass { flush: 'post' }, use watchPostEffect(), or await nextTick() before reading ${read.templateRef ?? "DOM state"}.`,
         );
       },
     };
@@ -46,9 +54,13 @@ function isNuxtVueRuntimePath(path: string) {
   return /^(app\/)?(components|composables|layouts|middleware|pages|plugins|utils)\//.test(path);
 }
 
-function watchersWithEarlyDomReads(ctx: RuleContext): Set<number> {
+interface EarlyRead {
+  templateRef?: string;
+}
+
+function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
   const scope = fileScriptScope(ctx);
-  if (!scope) return new Set();
+  if (!scope) return new Map();
   try {
     const { ast, visitorKeys, references } = scope;
     const vueFunction = (node: AnyNode, names: string[]): boolean => {
@@ -110,13 +122,7 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Set<number> {
         return state;
       if (node.type === "AwaitExpression") {
         const argument = scan(node.argument, ready, node);
-        return {
-          ...argument,
-          ready:
-            argument.ready ||
-            (node.argument.type === "CallExpression" &&
-              vueFunction(node.argument.callee, ["nextTick"])),
-        };
+        return { ...argument, ready: argument.ready || waitsForFlush(node.argument) };
       }
       if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
         const condition = scan(node.test, ready, node);
@@ -280,7 +286,14 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Set<number> {
           state.continueReady &&= next.continueReady;
         }
       }
-      if (!state.ready && isDomRead(node, parent)) state.found = true;
+      if (!state.ready) {
+        const templateRef = watchedTemplateRef(node);
+        if (templateRef) earlyTemplateRef ??= templateRef;
+        if (templateRef || isDomRead(node, parent)) {
+          state.found = true;
+          lastEarlyRead = Math.max(lastEarlyRead, node.range[1]);
+        }
+      }
       if (
         ["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(
           node.type,
@@ -311,13 +324,67 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Set<number> {
         };
       return state;
     };
-    const result = new Set<number>();
+    const waitsForFlush = (node: AnyNode): boolean =>
+      (node?.type === "CallExpression" && vueFunction(node.callee, ["nextTick"])) ||
+      isTimerPromise(node);
+    const measuresAcrossFlush = (body: AnyNode): boolean => {
+      let flushedAt: number | undefined;
+      let measured = false;
+      const walk = (node: AnyNode, parent?: AnyNode) => {
+        if (measured || !node?.type || FUNCTION_TYPES.includes(node.type)) return;
+        if (
+          flushedAt === undefined &&
+          node.type === "AwaitExpression" &&
+          node.range[0] >= lastEarlyRead &&
+          waitsForFlush(node.argument)
+        )
+          flushedAt = node.range[1];
+        else if (flushedAt !== undefined && node.range[0] >= flushedAt && isDomRead(node, parent))
+          measured = true;
+        for (const key of visitorKeys[node.type] ?? []) {
+          const children = Array.isArray(node[key]) ? node[key] : [node[key]];
+          for (const child of children) walk(child, node);
+        }
+      };
+      walk(body);
+      return measured;
+    };
+    const vIfRefs = templateRefsUnderVIf(ctx);
+    let watchedNames = new Set<string>();
+    let earlyTemplateRef: string | undefined;
+    let lastEarlyRead = 0;
+    const watchedTemplateRef = (node: AnyNode): string | undefined => {
+      if (vIfRefs.size === 0 || node.type !== "MemberExpression" || node.computed) return;
+      if (node.property.name !== "value" || node.object.type !== "Identifier") return;
+      const declarator = references.get(node.object)?.resolved?.defs[0]?.node;
+      const init = declarator?.type === "VariableDeclarator" ? declarator.init : undefined;
+      if (init?.type !== "CallExpression") return;
+      const refName = vueFunction(init.callee, ["useTemplateRef"])
+        ? init.arguments[0]?.type === "Literal" && typeof init.arguments[0].value === "string"
+          ? init.arguments[0].value
+          : undefined
+        : vueFunction(init.callee, ["ref", "shallowRef"])
+          ? node.object.name
+          : undefined;
+      const conditions = refName ? vIfRefs.get(refName) : undefined;
+      if (!conditions || ![...conditions].some((name) => watchedNames.has(name))) return;
+      return node.object.name;
+    };
+    const result = new Map<number, EarlyRead>();
     const visit = (node: AnyNode) => {
       if (!node?.type) return;
       if (node.type === "CallExpression" && vueFunction(node.callee, ["watch"])) {
         const callback = node.arguments[1];
-        if (callback?.body && !hasPostFlush(node.arguments[2]) && scan(callback.body).found)
-          result.add(node.range[0]);
+        watchedNames = identifierNames(node.arguments[0], visitorKeys);
+        earlyTemplateRef = undefined;
+        lastEarlyRead = 0;
+        if (
+          callback?.body &&
+          !hasPostFlush(node.arguments[2]) &&
+          scan(callback.body).found &&
+          (earlyTemplateRef || !measuresAcrossFlush(callback.body))
+        )
+          result.set(node.range[0], { templateRef: earlyTemplateRef });
       }
       for (const key of visitorKeys[node.type] ?? []) {
         const value = node[key];
@@ -328,8 +395,89 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Set<number> {
     visit(ast);
     return result;
   } catch {
-    return new Set();
+    return new Map();
   }
+}
+
+const FUNCTION_TYPES = ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"];
+const TIMERS = ["setTimeout", "requestAnimationFrame"];
+
+function isTimerPromise(node: AnyNode): boolean {
+  if (node?.type !== "NewExpression" || node.callee?.name !== "Promise") return false;
+  const executor = node.arguments?.[0];
+  const resolve = executor?.params?.[0];
+  if (!FUNCTION_TYPES.includes(executor?.type) || resolve?.type !== "Identifier") return false;
+  const callsResolve = (callback: AnyNode): boolean =>
+    (callback?.type === "Identifier" && callback.name === resolve.name) ||
+    (FUNCTION_TYPES.includes(callback?.type) && containsCall(callback.body, resolve.name));
+  return someNode(executor.body, (current) => {
+    if (current.type !== "CallExpression") return false;
+    const callee = current.callee;
+    const name =
+      callee?.type === "MemberExpression" && callee.object?.name === "window"
+        ? callee.property?.name
+        : callee?.name;
+    return TIMERS.includes(name) && callsResolve(current.arguments?.[0]);
+  });
+}
+
+function containsCall(node: AnyNode, name: string): boolean {
+  return someNode(
+    node,
+    (current) => current.type === "CallExpression" && current.callee?.name === name,
+  );
+}
+
+function someNode(node: AnyNode, test: (node: AnyNode) => boolean): boolean {
+  if (!node || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some((child) => someNode(child, test));
+  if (typeof node.type === "string" && test(node)) return true;
+  return Object.entries(node).some(
+    ([key, value]) => key !== "__doctorParent" && key !== "parent" && someNode(value, test),
+  );
+}
+
+function identifierNames(
+  node: AnyNode,
+  visitorKeys: Readonly<Record<string, readonly string[] | undefined>>,
+): Set<string> {
+  const names = new Set<string>();
+  const walk = (current: AnyNode) => {
+    if (!current?.type) return;
+    if (current.type === "Identifier") names.add(current.name);
+    for (const key of visitorKeys[current.type] ?? []) {
+      const children = Array.isArray(current[key]) ? current[key] : [current[key]];
+      children.forEach(walk);
+    }
+  };
+  walk(node);
+  return names;
+}
+
+function templateRefsUnderVIf(ctx: RuleContext): Map<string, Set<string>> {
+  const refs = new Map<string, Set<string>>();
+  const root = ctx.file.templateAst;
+  if (!root) return refs;
+  const walk = (node: TemplateParentNode, conditions: Set<string>) => {
+    for (const child of node.children ?? []) {
+      if (child.type !== TemplateNodeType.ELEMENT) continue;
+      const element = child as TemplateElementNode;
+      let scoped = conditions;
+      for (const prop of element.props) {
+        if (prop.type !== TemplateNodeType.DIRECTIVE || !prop.exp) continue;
+        if (prop.name !== "if" && prop.name !== "else-if") continue;
+        const expression = ctx.helpers.parseTemplateExpression(prop.exp);
+        if (!expression) continue;
+        scoped = new Set(scoped);
+        for (const { id } of templateExpressionReferences(expression)) scoped.add(id.name);
+      }
+      const ref = ctx.helpers.getStaticVueAttributeValue(element, "ref");
+      if (ref && scoped.size > 0) refs.set(ref, new Set([...(refs.get(ref) ?? []), ...scoped]));
+      walk(element, scoped);
+    }
+  };
+  walk(root, new Set());
+  return refs;
 }
 
 function hasPostFlush(options: AnyNode): boolean {
@@ -360,13 +508,8 @@ function isDomRead(node: AnyNode, parent: AnyNode): boolean {
     (/^(getBoundingClientRect|offset(?:Width|Height|Left|Top)|client(?:Width|Height|Left|Top)|scroll(?:Width|Height|Left|Top))$/.test(
       property,
     ) ||
-      (node.object.name === "window" &&
-        /^(innerWidth|innerHeight|outerWidth|outerHeight|getComputedStyle|matchMedia)$/.test(
-          property,
-        )) ||
+      (node.object.name === "window" && property === "getComputedStyle") ||
       (node.object.name === "document" &&
-        /^(querySelector|querySelectorAll|getElementById|getElementsBy.*|documentElement|body)$/.test(
-          property,
-        )))
+        /^(querySelector|querySelectorAll|getElementById|getElementsBy.*)$/.test(property)))
   );
 }

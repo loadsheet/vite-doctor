@@ -264,7 +264,13 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
           state.continueAfter = mergeContinuations(state.continueAfter, next.continueAfter);
         }
       }
-      if (state.after && reactiveRead(node, parent)) state.found = true;
+      if (state.after && reactiveRead(node, parent) && !writtenAfterAwait.has(memberPath(node)))
+        state.found = true;
+      // Reading back a value the effect assigned after the await is not a missed dependency.
+      if (state.after && node.type === "AssignmentExpression" && node.operator === "=") {
+        const path = memberPath(node.left);
+        if (path) writtenAfterAwait.add(path);
+      }
       if (
         ["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(
           node.type,
@@ -276,11 +282,13 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
         state.continueAfter = new Map([[node.label?.name ?? null, state.after]]);
       return state;
     };
+    const writtenAfterAwait = new Set<string | undefined>();
     const result = new Set<number>();
     const visit = (node: AnyNode) => {
       if (!node?.type) return;
       if (node.type === "CallExpression" && vueFunction(node.callee, ["watchEffect"])) {
         const callback = node.arguments[0];
+        writtenAfterAwait.clear();
         if (callback?.async && callback.body && scan(callback.body).found)
           result.add(node.range[0]);
       }
@@ -295,4 +303,10 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
   } catch {
     return new Set();
   }
+}
+
+function memberPath(node: AnyNode): string | undefined {
+  if (node?.type !== "MemberExpression" || node.object.type !== "Identifier") return undefined;
+  const property = node.computed ? node.property.value : node.property.name;
+  return typeof property === "string" ? `${node.object.name}.${property}` : undefined;
 }
