@@ -86,6 +86,41 @@ async function useExplicitImports() {
     expect(diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual([3, 4]);
   });
 
+  test.each([
+    { current: false, enabled: false, expected: [3, 5, 6] },
+    { current: false, enabled: true, expected: [3, 5, 6] },
+    { current: true, enabled: false, expected: [6] },
+    { current: true, enabled: true, expected: [5, 6] },
+  ])(
+    "uses only current manifest decisions (current=$current, enabled=$enabled)",
+    async ({ current, enabled, expected }) => {
+      const diagnostics = await run({
+        "nuxt.config.ts":
+          current && !enabled
+            ? "export default defineNuxtConfig({ imports: { autoImport: false } })"
+            : "export default defineNuxtConfig({})",
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: current ? new Date(Date.now() + 60_000).toISOString() : "2000-01-01",
+          autoImportEnabled: enabled,
+          autoImports: [
+            { name: "useFetch", from: "app/utils/custom-fetch.ts" },
+            { name: "useAsyncData", from: "#app/composables/asyncData" },
+          ],
+        }),
+        "app/composables/useData.ts": `import { useAsyncData as explicitData } from '#imports'
+async function useData() {
+  await useFetch('/api/user')
+  const pending = useAsyncData('user', () => $fetch('/api/user'))
+  await pending
+  await explicitData('posts', () => $fetch('/api/posts'))
+}
+`,
+      });
+
+      expect(diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual(expected);
+    },
+  );
+
   test("reports awaits far below the wrapper declaration", async () => {
     // incubrain/foundry layer/app/composables/useNavigation.ts
     const diagnostics = await run({

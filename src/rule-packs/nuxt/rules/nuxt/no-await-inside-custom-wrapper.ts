@@ -54,8 +54,11 @@ function functionName(fn: AnyNode): string | null {
 function isDataComposableCall(ctx: RuleContext, expression: AnyNode) {
   const node = unwrapExpression(expression);
   if (node?.type !== "CallExpression") return false;
-  const name = importedName(ctx, unwrapExpression(node.callee), (source) =>
-    NUXT_SOURCES.test(source.replace(/^(?:.*\/)?node_modules\//, "")),
+  const name = importedName(
+    ctx,
+    unwrapExpression(node.callee),
+    (source) => NUXT_SOURCES.test(source.replace(/^(?:.*\/)?node_modules\//, "")),
+    { ignoreStaleAutoImports: true },
   );
   return name !== null && DATA_COMPOSABLES.has(name);
 }
