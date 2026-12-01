@@ -897,13 +897,15 @@ export function readExportedNuxtOption(
   file: string,
   text: string,
   option: string,
-  nested?: string,
+  nested?: string | readonly string[],
   requireReadableExport = false,
 ): AnyRuntimeNode | null | undefined {
+  const path = [option, ...(typeof nested === "string" ? [nested] : (nested ?? []))];
+  const leaf = path.at(-1)!;
   const parsed = parseScriptResult(file, text);
   if (requireReadableExport && (!parsed.ast || parsed.errors.length)) return null;
   const program = parsed.ast as { body?: AnyRuntimeNode[] } | null;
-  if (!program) return new RegExp(`\\b${nested ?? option}\\b`).test(text) ? null : undefined;
+  if (!program) return new RegExp(`\\b${leaf}\\b`).test(text) ? null : undefined;
   const exported = program.body?.find((node) => node.type === "ExportDefaultDeclaration");
   if (!exported) return requireReadableExport ? null : undefined;
   let config = unwrapExpression(exported.declaration);
@@ -919,17 +921,17 @@ export function readExportedNuxtOption(
     const value = unwrapExpression(override.value);
     if (value?.type !== "ObjectExpression") return null;
     const source = text.slice(value.start, value.end);
-    if (source.includes(nested ?? option) || source.includes("...")) return null;
+    if (source.includes(leaf) || source.includes("...")) return null;
   }
-  const parent = nested ? objectProperty(config, option) : undefined;
-  if (parent?.state === "absent") return undefined;
-  if (parent?.state === "unknown") return null;
-  const object = parent ? unwrapExpression(parent.value) : config;
-  if (object?.type !== "ObjectExpression") return null;
-  const flag = objectProperty(object, nested ?? option);
-  if (flag.state === "absent") return undefined;
-  if (flag.state === "unknown") return null;
-  return unwrapExpression(flag.value) ?? null;
+  let value: AnyRuntimeNode | undefined = config;
+  for (const key of path) {
+    if (value?.type !== "ObjectExpression") return null;
+    const property = objectProperty(value, key);
+    if (property.state === "absent") return undefined;
+    if (property.state === "unknown") return null;
+    value = unwrapExpression(property.value);
+  }
+  return value ?? null;
 }
 
 type AnyRuntimeNode = Record<string, any>;

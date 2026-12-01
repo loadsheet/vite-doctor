@@ -1162,6 +1162,8 @@ export interface ImportGraphEdge {
   autoImportBundle?: "nuxt" | "nitro";
   /** Nuxt client participation; absent when unknown or not applicable. */
   clientReachable?: boolean;
+  /** A written TypeScript auto-import with no value read in the script. */
+  requiresVerbatimModuleSyntax?: boolean;
   /** Whether TypeScript erases the dependency: `import type` or `export type ... from`. */
   typeOnly: boolean;
   /**

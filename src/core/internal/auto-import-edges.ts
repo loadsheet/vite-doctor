@@ -31,6 +31,7 @@ export interface AutoImportEdge {
   name: string;
   /** The imported name in `#imports`, or the file's first unshadowed read of `name`. */
   range: SourceRange;
+  requiresVerbatimModuleSyntax?: boolean;
 }
 
 const edgesBySession = new WeakMap<ScanSession, Promise<readonly AutoImportEdge[]>>();
@@ -185,21 +186,35 @@ async function collect(
     const script = await scriptSource(fact, handle);
     const scope = script && analyzeScript(script.text, script.dialect);
     if (!scope) return;
-    const seen = new Set<string>();
-    const addEdge = (name: string, start: number, end: number) => {
+    const seen = new Map<string, AutoImportEdge>();
+    const addEdge = (
+      name: string,
+      start: number,
+      end: number,
+      requiresVerbatimModuleSyntax = false,
+    ) => {
       const to = owned.get(name);
-      if (to === undefined || to === fact.fileId || seen.has(name)) return;
-      seen.add(name);
+      if (to === undefined || to === fact.fileId) return;
+      const previous = seen.get(name);
+      if (previous) {
+        if (!requiresVerbatimModuleSyntax) delete previous.requiresVerbatimModuleSyntax;
+        return;
+      }
       if (followDependencies) enqueue(to, nuxt, server);
-      edges.push({
+      const edge: AutoImportEdge = {
         from: fact.fileId,
         to,
         autoImportBundle: server ? "nitro" : "nuxt",
         name,
         range: session.helpers.rangeFromOffsets(fact.path, text, start, end),
-      });
+        ...(requiresVerbatimModuleSyntax && { requiresVerbatimModuleSyntax }),
+      };
+      seen.set(name, edge);
+      edges.push(edge);
     };
     if (written) {
+      const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
+      const typeQueries = typeQueryRanges(scope);
       for (const node of scope.ast.body) {
         if (
           node.type !== "ImportDeclaration" ||
@@ -210,7 +225,12 @@ async function collect(
         for (const specifier of node.specifiers) {
           if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
           const imported = specifier.imported;
-          addEdge(imported.name ?? imported.value, ...(imported.range as [number, number]));
+          const [start, end] = imported.range as [number, number];
+          const binding = moduleScope?.set.get(specifier.local.name);
+          const needsPreservation =
+            script.typescript &&
+            !binding?.references.some((reference) => isRuntimeRead(reference, typeQueries));
+          addEdge(imported.name ?? imported.value, start, end, needsPreservation);
         }
       }
     }
@@ -294,19 +314,27 @@ function runtimeReads(scope: ScriptScope, setup: [number, number] | undefined): 
       for (const reference of variable.references)
         if (!within(reference.identifier.range[0], setup)) references.push(reference);
     }
-  const typeQueries: Array<[number, number]> = [];
+  const typeQueries = typeQueryRanges(scope);
+  return references
+    .filter((reference) => isRuntimeRead(reference, typeQueries))
+    .sort((left, right) => left.identifier.range[0] - right.identifier.range[0]);
+}
+
+function typeQueryRanges(scope: ScriptScope): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
   walkAstFacts(scope.ast, (node) => {
     const typed = node as { type: string; range?: [number, number] };
-    if (typed.type === "TSTypeQuery" && typed.range) typeQueries.push(typed.range);
+    if (typed.type === "TSTypeQuery" && typed.range) ranges.push(typed.range);
   });
-  return references
-    .filter(
-      (reference) =>
-        reference.isValueReference &&
-        reference.isRead() &&
-        !typeQueries.some((range) => within(reference.identifier.range[0], range)),
-    )
-    .sort((left, right) => left.identifier.range[0] - right.identifier.range[0]);
+  return ranges;
+}
+
+function isRuntimeRead(reference: ScopeReference, typeQueries: Array<[number, number]>) {
+  return (
+    reference.isValueReference &&
+    reference.isRead() &&
+    !typeQueries.some((range) => within(reference.identifier.range[0], range))
+  );
 }
 
 function within(offset: number, [start, end]: readonly [number, number]): boolean {
@@ -381,7 +409,9 @@ interface SfcBlock {
 async function scriptSource(
   fact: FileFacts,
   handle: SourceFileHandle,
-): Promise<{ text: string; dialect: ScopeDialect; setup?: [number, number] } | undefined> {
+): Promise<
+  { text: string; dialect: ScopeDialect; typescript: boolean; setup?: [number, number] } | undefined
+> {
   if (fact.lang === "vue") {
     await loadSourceFile(handle);
     const descriptor = handle.sfc?.descriptor as
@@ -393,6 +423,7 @@ async function scriptSource(
     return {
       text: script.text,
       dialect: script.lang === "jsx" || script.lang === "tsx" ? "tsx" : "ts",
+      typescript: script.lang === "ts" || script.lang === "tsx",
       ...(descriptor.script &&
       typeof setup?.start?.offset === "number" &&
       typeof setup.end?.offset === "number"
@@ -401,7 +432,11 @@ async function scriptSource(
     };
   }
   if (!["ts", "tsx", "js", "jsx"].includes(fact.lang)) return undefined;
-  return { text: handle.text, dialect: scopeDialect(fact.path) };
+  return {
+    text: handle.text,
+    dialect: scopeDialect(fact.path),
+    typescript: fact.lang === "ts" || fact.lang === "tsx",
+  };
 }
 
 function isServerFile(fact: FileFacts, nuxt: NuxtProjectInfo): boolean {

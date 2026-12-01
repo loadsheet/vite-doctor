@@ -262,22 +262,57 @@ test.each([
     true,
   ],
   ["type-only", "import { type useIgnoredOrders } from '#imports'", true, false, false],
+  [
+    "preserved",
+    "import { useIgnoredOrders } from '#imports'\ntype Orders = ReturnType<typeof useIgnoredOrders>",
+    true,
+    false,
+    true,
+  ],
+  [
+    "erased",
+    "import { useIgnoredOrders } from '#imports'\ntype Orders = ReturnType<typeof useIgnoredOrders>",
+    true,
+    false,
+    false,
+  ],
+  [
+    "value read with elision enabled",
+    "import { useIgnoredOrders } from '#imports'\nawait useIgnoredOrders(async () => [])",
+    false,
+    false,
+    true,
+  ],
+  ["unreachable", "await useIgnoredOrders(async () => [])", true, false, false],
+  [
+    "reachable through an ignored helper",
+    "await useIgnoredOrders(async () => [])",
+    true,
+    false,
+    true,
+  ],
   ["unused", "const value = 1", true, false, false],
   ["keyed", "await useIgnoredOrders(async () => [])", true, true, false],
 ] as const)(
-  "checks ignored factory registration with a %s reference",
-  async (_kind, caller, autoImportEnabled, keyed, reports) => {
+  "checks ignored factory registration with reference: %s",
+  async (kind, caller, autoImportEnabled, keyed, reports) => {
     const file = "app/composables/ignored.ts";
-    const ignoreFile = `/${file}\n`;
+    const helper = kind === "unreachable" || kind === "reachable through an ignored helper";
+    const ignoreFile = `/${file}\n/app/composables/draft.ts\n`;
     expect(
       await diagnose(
         {
-          "app/app.vue": `<script setup lang="ts">\n${caller}\n</script>`,
+          "app/app.vue": `<script setup lang="ts">\n${helper ? (kind === "unreachable" ? "" : "import './composables/draft'") : caller}\n</script>`,
+          ...(helper && { "app/composables/draft.ts": caller }),
+          ...((kind === "erased" || kind === "value read with elision enabled") && {
+            "nuxt.config.ts":
+              "export default defineNuxtConfig({ typescript: { appTsConfig: { compilerOptions: { verbatimModuleSyntax: false } } } })",
+          }),
           [file]: `import { createUseAsyncData } from '#app/composables/asyncData'
 export const useIgnoredOrders = createUseAsyncData({})`,
           ".nuxtignore": ignoreFile,
           ".nuxt/doctor.manifest.json": JSON.stringify({
-            generatedAt: new Date().toISOString(),
+            generatedAt: new Date(Date.now() + 60_000).toISOString(),
             nuxtVersion: "4.7.0",
             appDir: "app",
             compilerScan: true,
@@ -287,7 +322,7 @@ export const useIgnoredOrders = createUseAsyncData({})`,
             layers: [{ root: ".", srcDir: "app", priority: 0, compilerScan: true }],
             keyedComposables: keyed ? [{ name: "useIgnoredOrders", source: file }] : [],
             appRegistrationIgnore: {
-              patterns: [ignoreFile.trim()],
+              patterns: ignoreFile.trim().split("\n"),
               layerRoots: ["."],
               fileHash: createHash("sha256").update(ignoreFile).digest("hex"),
             },

@@ -148,9 +148,65 @@ export function nuxtDataFactoryScan(ctx: RuleContext): boolean | "ignored" | und
 
 export async function hasRuntimeImporter(ctx: RuleContext): Promise<boolean> {
   const graph = await ctx.inventory.importGraph();
-  return graph
-    .importersOf(ctx.file.path)
-    .some((edge) => edge.from !== ctx.file.path && !edge.typeOnly);
+  const nuxt = ctx.project.nuxt;
+  if (!nuxt) return false;
+  const root = ctx.project.root;
+  const layers = nuxt.layers.map((entry) => resolve(root, entry.root));
+  const mainRoot = resolve(root, nuxt.layers.find((layer) => layer.priority === 0)?.root ?? root);
+  const included = scanFilter(ctx, mainRoot, layers);
+  const manifest = nuxt.manifest?.isCurrent ? nuxt.manifest : undefined;
+  const entries = new Set(
+    [
+      ...(manifest?.pluginFiles ?? []),
+      ...(manifest?.resolvedPlugins ?? []).map(({ file }) => file),
+      ...(manifest?.resolvedComponents ?? []).map(({ file }) => file),
+      ...(manifest?.pages ?? []).map(({ file }) => file),
+      ...(manifest?.resolvedMiddleware ?? []),
+      ...(manifest?.resolvedAppCurrent?.mainComponent ? [manifest.resolvedApp?.mainComponent] : []),
+      ...Object.values(
+        manifest?.resolvedAppCurrent?.layouts ? (manifest.resolvedApp?.layouts ?? {}) : {},
+      ),
+    ].flatMap((file) => (file ? [resolve(root, file)] : [])),
+  );
+  const sourceDirs = manifest
+    ? [nuxt.appDir, ...nuxt.layers.flatMap((layer) => (layer.srcDir ? [layer.srcDir] : []))]
+    : [sourceDir(ctx, mainRoot, defaultSourceDir(ctx, mainRoot))];
+  const isEntry = (file: string) =>
+    included?.(file) !== false &&
+    (entries.has(file) ||
+      sourceDirs.some(
+        (dir) => dir && /^(?:(?:app|error)\.vue$|layouts\/.*\.vue$)/.test(relative(dir, file)),
+      ));
+
+  const reachable = [ctx.file.path];
+  const seen = new Set(reachable);
+  for (const target of reachable) {
+    for (const edge of graph.importersOf(target)) {
+      if (
+        edge.typeOnly ||
+        edge.autoImportBundle === "nitro" ||
+        seen.has(edge.from) ||
+        (edge.requiresVerbatimModuleSyntax && !preservesValueImports(ctx, mainRoot))
+      )
+        continue;
+      if (isEntry(edge.from)) return true;
+      seen.add(edge.from);
+      reachable.push(edge.from);
+    }
+  }
+  return false;
+}
+
+function preservesValueImports(ctx: RuleContext, root: string): boolean {
+  for (const config of ["appTsConfig", "tsConfig"]) {
+    const option = sourceOption(ctx, root, "typescript", [
+      config,
+      "compilerOptions",
+      "verbatimModuleSyntax",
+    ]);
+    if (option !== undefined) return option?.type === "Literal" && option.value === true;
+  }
+  return hasStaticRootConfig(ctx, root);
 }
 
 function defaultSourceDir(ctx: RuleContext, root: string): string {
@@ -182,11 +238,17 @@ function sourceFlag(ctx: RuleContext, root: string, parent: string, name: string
   if (option?.type === "Literal" && typeof option.value === "boolean") return option.value;
 }
 
-function sourceOption(ctx: RuleContext, root: string, name: string, nested?: string) {
+function sourceOption(
+  ctx: RuleContext,
+  root: string,
+  name: string,
+  nested?: string | readonly string[],
+) {
   const config = cached(ctx, `nuxt:data-factory-config:${root}`, () => readConfig(ctx, root));
   if (config === null) return null;
   if (!config) return;
-  return cached(ctx, `nuxt:data-factory-option:${root}:${name}:${nested ?? ""}`, () =>
+  const key = typeof nested === "string" ? nested : (nested?.join(".") ?? "");
+  return cached(ctx, `nuxt:data-factory-option:${root}:${name}:${key}`, () =>
     readExportedNuxtOption(config.file, config.text, name, nested, true),
   );
 }
