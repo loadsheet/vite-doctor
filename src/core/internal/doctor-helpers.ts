@@ -105,7 +105,7 @@ function isClientOnlyExecutionContext(
   runsImmediately?: (callback: unknown) => boolean,
 ): boolean {
   const parents = getDoctorParents(node);
-  if (isClientGuardedExecution(node, source)) return true;
+  if (hasClientGuard(node, (test) => isClientGuardTest(test, source))) return true;
   if (
     parents.some((parent) => {
       const callee = getCalleeName(parent);
@@ -144,12 +144,16 @@ function isClientOnlyExecutionContext(
   });
 }
 
-export function isClientGuardedExecution(node: unknown, source: string): boolean {
+export function isClientGuardedExecution(node: unknown): boolean {
+  return hasClientGuard(node, isProvenClientGuard);
+}
+
+function hasClientGuard(node: unknown, guard: (test: unknown) => boolean): boolean {
   return (
     getDoctorParents(node).some(
       (parent) =>
-        isClientGuardAncestor(parent, node, source) ||
-        isShortCircuitedByClientGuard(parent, node, source),
+        isClientGuardAncestor(parent, node, guard) ||
+        isShortCircuitedByClientGuard(parent, node, guard),
     ) || isAfterServerExit(node)
   );
 }
@@ -178,20 +182,27 @@ type DoctorParent = { type?: string; __doctorParent?: unknown };
 
 const doctorParentChains = new WeakMap<object, { parent: unknown; parents: DoctorParent[] }>();
 
-function isClientGuardAncestor(parent: unknown, node: unknown, source: string): boolean {
+function isClientGuardAncestor(
+  parent: unknown,
+  node: unknown,
+  guard: (test: unknown) => boolean,
+): boolean {
   const value = parent as any;
   if (value?.type !== "IfStatement" && value?.type !== "ConditionalExpression") return false;
-  if (value.consequent && isDescendantOf(node, value.consequent))
-    return isClientGuardTest(value.test, source);
+  if (value.consequent && isDescendantOf(node, value.consequent)) return guard(value.test);
   return !!value.alternate && isDescendantOf(node, value.alternate) && isTruthyOnServer(value.test);
 }
 
-function isShortCircuitedByClientGuard(parent: unknown, node: unknown, source: string): boolean {
+function isShortCircuitedByClientGuard(
+  parent: unknown,
+  node: unknown,
+  guard: (test: unknown) => boolean,
+): boolean {
   const value = parent as any;
   if (value?.type !== "LogicalExpression" || value.operator !== "&&") return false;
   if (node !== value.right && !isDescendantOf((node as any)?.__doctorParent, value.right))
     return false;
-  return isClientGuardTest(value.left, source);
+  return guard(value.left);
 }
 
 // Only `const` and getter-only `computed()` bindings count, so no later write can fill them on the server.
@@ -402,6 +413,28 @@ function isClientGuardTest(node: unknown, source: string): boolean {
     /^typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*!==?\s*["']undefined["']$/.test(
       text,
     )
+  );
+}
+
+function isProvenClientGuard(node: unknown): boolean {
+  const test = unwrapTsExpression(node);
+  if (isEmptyOnServer(test)) return true;
+  if (test?.type === "LogicalExpression") {
+    if (test.operator === "&&")
+      return isProvenClientGuard(test.left) || isProvenClientGuard(test.right);
+    if (test.operator === "||")
+      return isProvenClientGuard(test.left) && isProvenClientGuard(test.right);
+  }
+  return (
+    test?.type === "BinaryExpression" &&
+    (test.operator === "!==" || test.operator === "!=") &&
+    test.right?.type === "Literal" &&
+    test.right.value === "undefined" &&
+    test.left?.type === "UnaryExpression" &&
+    test.left.operator === "typeof" &&
+    test.left.argument?.type === "Identifier" &&
+    /^(window|document|localStorage|sessionStorage)$/.test(test.left.argument.name) &&
+    !hasLocalBinding(test.left.argument)
   );
 }
 

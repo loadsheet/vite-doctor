@@ -304,6 +304,48 @@ const draft = import.meta.client ? useStorage('draft', '', localStorage) : ''`,
   expect(result.diagnostics[0]!.why).toContain("hydration mismatch");
 });
 
+test("does not trust client guard names or a shadowed browser global", async () => {
+  expect(
+    await lines({
+      "app/components/NamedGuard.vue": component(
+        `import { useStorage } from '@vueuse/core'
+function isClient() { return true }
+if (isClient()) useStorage('draft', '', localStorage)`,
+      ),
+      "app/components/ShadowedGlobal.vue": component(
+        `import { useStorage } from '@vueuse/core'
+const window = {}
+if (typeof window !== 'undefined') useStorage('draft', '', localStorage)`,
+      ),
+      "app/components/GlobalGuard.vue": component(
+        `import { useStorage } from '@vueuse/core'
+if (typeof window !== 'undefined') useStorage('draft', '', localStorage)`,
+      ),
+    }),
+  ).toEqual(["NamedGuard.vue:4", "ShadowedGlobal.vue:4"]);
+});
+
+test("does not exempt a DOM listener also referenced by SSR template expressions", async () => {
+  const script = `import { useStorage } from '@vueuse/core'
+function eventName() { useStorage('draft', '', localStorage); return 'save' }`;
+  expect(
+    await lines({
+      "app/components/DynamicEvent.vue": component(
+        script,
+        '<button @click="eventName" /><Child @[eventName()]="eventName" />',
+      ),
+      "app/components/CustomDirective.vue": component(
+        script,
+        '<button @click="eventName" /><div v-observe="eventName()" />',
+      ),
+      "app/components/DeferredEvents.vue": component(
+        script,
+        '<button @click="eventName" @focus="eventName(); eventName()" />',
+      ),
+    }),
+  ).toEqual(["CustomDirective.vue:3", "DynamicEvent.vue:3"]);
+});
+
 test("skips local or other-package bindings and functions only run on mount", async () => {
   expect(
     await lines({
