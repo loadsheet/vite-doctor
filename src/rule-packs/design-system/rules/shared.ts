@@ -11,7 +11,13 @@ import {
 import { TemplateNodeType, walkTemplate } from "../../../core/internal/template.js";
 import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
-import { designSystemCopy, findingData, fixedColorConsequence } from "./copy.js";
+import {
+  designSystemCopy,
+  findingData,
+  fixedColorConsequence,
+  suggestsZeroLineHeight,
+} from "./copy.js";
+import { projectClassEvidence } from "./class-evidence.js";
 import { ownerUses } from "./inventory.js";
 import { isUiKitFile } from "../contracts.js";
 import { isNuxtUiColorClass, nuxtUiColors } from "./nuxt-ui.js";
@@ -67,6 +73,10 @@ export function createDesignSystemRule(options: {
       // Linting in create() instead of node visitors avoids a full Doctor AST walk per file.
       const linted = await lintShadcnRule(ctx, ruleName(options.id));
       if (!linted.length && !styleColors.length) return;
+      const classEvidence =
+        options.rule === "no-unknown-classes" && linted.length
+          ? await projectClassEvidence(ctx)
+          : undefined;
       const code = codeForRuleId(diagnosticCodesByRuleId, options.id);
       const diagnostic = diagnosticForCode(diagnostics, code);
       if (!code || !diagnostic) throw doctorInternalDiagnostics.DOC0013({ ruleId: options.id });
@@ -84,6 +94,7 @@ export function createDesignSystemRule(options: {
         const className = (reportedData.get(message) ?? findingData(message, templates)?.data)
           ?.className;
         if (typeof className !== "string" || !className) return true;
+        if (classEvidence?.has(className)) return false;
         if (defaultArbitraryPolicy && isCustomArbitraryUtility(className)) return false;
         // Nuxt UI generates its color tokens at build time, where @shadcn/lint cannot read them.
         return (
@@ -116,7 +127,12 @@ export function createDesignSystemRule(options: {
           },
         );
       for (const message of messages) {
-        const suggested = message.suggestions?.[0];
+        const data = reportedData.get(message);
+        const suggested =
+          options.rule === "no-unknown-classes" &&
+          suggestsZeroLineHeight(data?.className, data?.suggestion)
+            ? undefined
+            : message.suggestions?.[0];
         const editable =
           suggested &&
           preservesSource(

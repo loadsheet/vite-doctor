@@ -3,6 +3,7 @@ import type { Linter } from "eslint";
 type MessageData = Record<string, string>;
 
 interface FindingCopy {
+  problem?: (data: MessageData) => string;
   /** What people using the app see or lose because of the finding. */
   consequence: string;
   /** The remedy, when the upstream message has none or only hints at it. Defaults to the upstream remedy. */
@@ -27,7 +28,22 @@ const respaced =
   "The class overrides the component's own spacing, so this instance is sized differently from the same component elsewhere in the app.";
 const relaidOut =
   "Layout classes on the component can fight the layout it sets itself, so this instance can render differently from the same component elsewhere in the app.";
-const noCss = "The element renders without the style that class was meant to add.";
+const unknownClassCopy: FindingCopy = {
+  problem: (d) =>
+    `Doctor could not resolve "${d.className}" as a Tailwind utility or find a matching class selector.`,
+  consequence: "A misspelled utility has no styling effect.",
+  fix: (d) =>
+    `Keep the class if it is an intentional hook. For styling, check the spelling or declare it with @utility in ${d.file}.`,
+};
+
+export function suggestsZeroLineHeight(className: unknown, replacement: unknown): boolean {
+  return (
+    typeof className === "string" &&
+    /(?:^|:)!?leading-[a-z][a-z-]*!?$/.test(className) &&
+    typeof replacement === "string" &&
+    /(?:^|:)!?leading-0!?$/.test(replacement)
+  );
+}
 
 /**
  * Doctor's copy for every @shadcn/lint messageId, keyed by upstream Rule name. A Diagnostic's `why`
@@ -117,10 +133,13 @@ export const designSystemMessageCopy: Record<string, Record<string, MessageCopy>
     },
   },
   "no-unknown-classes": {
-    unknownClass: { consequence: noCss },
+    unknownClass: unknownClassCopy,
     unknownClassSuggest: {
-      consequence: noCss,
-      fix: (d) => `Replace "${d.className}" with "${d.suggestion}".`,
+      ...unknownClassCopy,
+      fix: (d) =>
+        suggestsZeroLineHeight(d.className, d.suggestion)
+          ? `Check the intended line height for "${d.className}" and remove it if the font size utility already sets the desired line height.`
+          : `If "${d.className}" is a typo, replace it with "${d.suggestion}". Keep it if it is an intentional hook.`,
     },
     unknownVariant: { consequence: "The styles behind that variant never apply." },
     useSuggestion: suggestion,
@@ -190,8 +209,9 @@ export function designSystemCopy(
   // A custom `message` option or settings note drops the messageId, so the rendered text is opaque.
   if (!copy || copy === suggestion || !parsed) return customCopy(message, docsUrl);
   const { template, data } = parsed;
+  const problem = copy.problem?.(data) ?? interpolate(template.problem, data);
   return {
-    why: `${interpolate(template.problem, data)} ${copy.consequence}`,
+    why: `${problem} ${copy.consequence}`,
     fix: copy.fix?.(data) ?? interpolate(template.remedy, data),
   };
 }

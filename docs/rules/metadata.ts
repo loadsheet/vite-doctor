@@ -83,10 +83,10 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "design-system/no-unknown-classes": {
-    description: "Avoid classes that are not declared by the project's Tailwind theme.",
-    why: "Misspelled or unsupported class names generate no CSS. Without a resolvable Tailwind theme, the Rule uses a reduced fallback that includes bundled utility names plus discovered @utility names and CSS class selectors, as in the example below. That fallback cannot validate theme tokens or provide spelling suggestions.",
+    description: "Flag class names that Doctor cannot resolve as utilities or known selectors.",
+    why: "Misspelled utilities have no styling effect. Doctor checks the Tailwind theme, class selectors in project CSS and resolvable CSS imports, literal DOM selectors, and exact class selectors documented in Markdown. When the Tailwind theme cannot be built, Doctor uses the bundled utility grammar, which cannot validate theme tokens or suggest spellings.",
     recommendedReplacement:
-      "Correct the class name or declare the intended utility in the theme. Allow external stylesheet classes by exact name only when the application loads their CSS.",
+      "Keep intentional hooks. For styling, verify the intended utility against the theme and correct its spelling or declare a new utility.",
     examples: [
       {
         title: "Correct a utility name using the fallback grammar",
