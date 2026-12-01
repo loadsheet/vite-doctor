@@ -1,0 +1,6 @@
+FormContentCode.vue · NUXT0032
+
+  const date = new Date().toDateString()
+  …
+-   "{{ date }}"
++   <ClientOnly>"{{ date }}"</ClientOnly>

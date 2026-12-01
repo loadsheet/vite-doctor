@@ -1,0 +1,36 @@
+Claude Code
+
+> Run `npx -y vite-doctor@0.3.1 . --since main --format agent` in this repo. Fix each finding with its fix and docs link, then run the same command again until it reports clean.
+
+● Bash  npx -y vite-doctor@0.3.1 . --since main --format agent
+
+  ⎿ status: findings · 2 warnings
+     NUXT0026 app/pages/[chain]/drops/featured.vue:4
+     NUXT0050 app/pages/[chain]/drops/featured.vue:9
+
+● Read  app/pages/[chain]/drops/featured.vue
+
+● Edit  app/pages/[chain]/drops/featured.vue
+    - const featured = await $fetch('/api/genart/list', { query: { featured: true } })
+    + const { data: featured } = await useFetch('/api/genart/list', { query: { featured: true } })
+
+● Edit  app/pages/[chain]/drops/featured.vue
+    - <a href="/">Back to home</a>
+    + <NuxtLink to="/">Back to home</NuxtLink>
+
+● Edit  app/pages/[chain]/drops/featured.vue
+    - in featured.data"
+    + in featured?.data"
+
+● Bash  npx -y vite-doctor@0.3.1 . --since main --format agent 2>&1 | grep -v '^npm warn' | head -c 1500
+
+  ⎿ status: clean
+
+vite-doctor now reports `clean`. I didn't run lint or typecheck, and I haven't committed anything.
+
+The first run flagged two warnings, both in `app/pages/[chain]/drops/featured.vue`:
+
+- **NUXT0026:** the page called `$fetch` directly in setup. I replaced it with `useFetch('/api/genart/list', { query: { featured: true } })`. The template now reads `featured?.data`, because `data` can be null.
+- **NUXT0050:** the "Back to home" link was a raw `<a href="/">`. I changed it to `<NuxtLink to="/">`.
+
+(real Claude Code run, 7 turns, 28 s)

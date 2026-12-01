@@ -1,0 +1,34 @@
+$ npx vite-doctor . --since main
+
+Detected: Nuxt 4.4.5 + Vue 3.5.34
+Project: ~/app
+Runtime: project -> nuxt nuxt@4.4.5
+Runtime: nuxt -> nitro nitropack@2.13.4
+Runtime: nitro -> h3 h3@1.15.11
+Runtime: project -> vue vue@3.5.34
+Nuxt compatibility: 4 (config)
+Evidence used: manifest missing, route graph missing, build manifest missing, 0 prerender routes, 0 server routes
+Confidence mix: 0 proven, 2 probable, 0 source-only
+
+Summary
+  0 blockers, 0 errors, 2 warnings, 0 info
+  1 safe fixes available
+  Codes: NUXT0026 ×1, NUXT0050 ×1
+
+Warnings (2)
+
+NUXT0026  Use Nuxt data fetching primitives for SSR render data · 1 Diagnostic · heuristic-high
+  [NUXT0026] This fetch runs in setup for SSR-rendered data. Use useFetch() or useAsyncData() to avoid duplicate fetching and hydration issues.
+  ├▶ fix: Replace with await useFetch(...) or await useAsyncData(key, () => $fetch(...)).
+  ╰▶ see: https://vite-doctor.onmax.me/diagnostics/NUXT0026
+    rule: nuxt/fetch/no-raw-fetch-in-setup
+    source: app/pages/[chain]/drops/featured.vue:4:24
+    confidence: heuristic-high
+
+NUXT0050  Use NuxtLink for internal navigation · 1 Diagnostic · heuristic-high
+  [NUXT0050] Raw <a> tags skip NuxtLink routing behavior for internal navigation.
+  ├▶ fix: Use <NuxtLink> with a to prop for internal app links.
+  ╰▶ see: https://vite-doctor.onmax.me/diagnostics/NUXT0050
+    rule: nuxt/routing/prefer-nuxtlink
+    source: app/pages/[chain]/drops/featured.vue:9:5
+    confidence: heuristic-high
