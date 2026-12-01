@@ -23,6 +23,7 @@ import {
   type NuxtFileClass,
 } from "./shared.js";
 import { browserGlobalSsrCaller, type SsrCaller } from "./browser-global-callers.js";
+import { isNuxtStoryPath } from "./file-classification.js";
 
 export interface NuxtRuntimeEvidence {
   fileClass: NuxtFileClass;
@@ -88,8 +89,10 @@ export function createNuxtRuntimeEvidence(ctx: RuleContext): NuxtRuntimeEvidence
 }
 
 function isActionableUniversalBrowserGlobal(ctx: RuleContext, node: AnyNode) {
+  const runtime = isNuxtRuntimeFile(ctx);
   if (
-    !isNuxtRuntimeFile(ctx) ||
+    (!runtime &&
+      !(isNuxtStoryPath(ctx.file.relativePath) && classifyNuxtFile(ctx, true) === "runtime-app")) ||
     isClientOnlyPath(ctx.file.relativePath) ||
     ctx.helpers.isNuxtServerFile(ctx.file.relativePath)
   )
@@ -105,7 +108,7 @@ function isActionableUniversalBrowserGlobal(ctx: RuleContext, node: AnyNode) {
     isNuxtUiShortcutCallback(ctx, node) ||
     isClientCallableEvidence(ctx, node) ||
     ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text) ||
-    ssrCallerOf(ctx, node) === null
+    (runtime ? ssrCallerOf(ctx, node) === null : !ssrCallerOf(ctx, node))
   );
 }
 

@@ -84,6 +84,19 @@ const width = readWidth()
   ).toEqual(["app/utils/size.ts:2"]);
 });
 
+test.each([
+  ["app/pages/index.vue", '<script setup lang="ts">', "</script>", ["app/utils/size.stories.ts:1"]],
+  [".storybook/preview.ts", "", "", []],
+  ["app/utils/other.stories.ts", "", "", []],
+])("story helper called from %s only reports for Nuxt SSR", async (path, start, end, expected) => {
+  expect(
+    await reported({
+      "app/utils/size.stories.ts": "export const readWidth = () => window.innerWidth",
+      [path]: `${start}\nimport { readWidth } from '~/utils/size.stories'\nreadWidth()\n${end}`,
+    }),
+  ).toEqual(expected);
+});
+
 test("an auto-imported helper called through another helper during setup is reported", async () => {
   expect(
     await reported({

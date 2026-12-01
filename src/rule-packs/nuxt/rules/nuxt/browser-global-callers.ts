@@ -7,8 +7,9 @@ import { parseScript } from "../../../../core/internal/script.js";
 import { getNodeVisitorKeys } from "../../../../core/internal/visitor-keys.js";
 import { nearestFunctionOrProgram, type AnyNode } from "../../../../core/rule-authoring.js";
 import { isClientOnlyPath } from "./execution-evidence.js";
+import { isExplicitPlugin, isNuxtSsrCallerPath, isNuxtStoryPath } from "./file-classification.js";
 
-const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,js,jsx,mjs}";
+const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 const SOURCE_EXCLUDE = [...DEFAULT_EXCLUDE, "**/*.config.*", "**/{scripts,build}/**"];
 const NUXT_CONFIGS = ["nuxt.config.ts", "nuxt.config.js", "nuxt.config.mjs", "nuxt.config.mts"];
 // Nuxt runs these callbacks while it renders a request on the server.
@@ -55,7 +56,7 @@ export function browserGlobalSsrCaller(
   const fn = nearestFunctionOrProgram(node);
   if (!fn || fn.type === "Program") return undefined;
   const owner = topLevelFunction(fn);
-  if (!owner || isComposableName(owner.name)) return undefined;
+  if (!owner || (isComposableName(owner.name) && !requiresNuxtCaller(ctx))) return undefined;
   const source: Source = {
     file: ctx.file.path,
     text: ctx.file.text,
@@ -63,6 +64,10 @@ export function browserGlobalSsrCaller(
     isModule: true,
   };
   return findSsrCaller(ctx, source, owner, new Set(), 0);
+}
+
+function requiresNuxtCaller(ctx: RuleContext) {
+  return isNuxtStoryPath(ctx.file.relativePath) && !isExplicitPlugin(ctx);
 }
 
 function findSsrCaller(
@@ -81,7 +86,8 @@ function findSsrCaller(
   }
   if (!owner.exported || !source.isModule) return null;
   const root = sourceRoot(ctx, source.file);
-  const autoImported = AUTO_IMPORTED_PATH.test(relative(root, source.file));
+  const autoImported =
+    !requiresNuxtCaller(ctx) && AUTO_IMPORTED_PATH.test(relative(root, source.file));
   const mentions = new RegExp(`(?<![\\w$])${owner.name.replace(/\$/g, "\\$")}(?![\\w$])`);
   for (const file of sourceFiles(ctx, root)) {
     if (file === source.file) continue;
@@ -121,19 +127,21 @@ function ssrCallSite(
       column: call.start - source.text.lastIndexOf("\n", call.start - 1),
     },
   });
+  const runtimeSite = () =>
+    !requiresNuxtCaller(ctx) || isNuxtSsrCallerPath(ctx, source.file) ? site() : null;
   const fn = nearestFunctionOrProgram(call.__doctorParent);
   if (!fn) return null;
-  if (fn.type === "Program") return site();
+  if (fn.type === "Program") return runtimeSite();
   const parent = fn.__doctorParent;
   if (
     parent?.type === "CallExpression" &&
     parent.callee?.type === "Identifier" &&
     SSR_CALLBACK_CALLEES.has(parent.callee.name)
   )
-    return site();
+    return runtimeSite();
   const owner = topLevelFunction(fn);
   if (!owner) return null;
-  if (isComposableName(owner.name)) return site();
+  if (isComposableName(owner.name) && !requiresNuxtCaller(ctx)) return site();
   const caller = findSsrCaller(ctx, source, owner, visited, depth + 1);
   return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : null;
 }
