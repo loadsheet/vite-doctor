@@ -310,7 +310,7 @@ test.each([
   ["widget.server.ts", "unref(() => url.value)", "", false],
   ["widget.server.ts", "toValue(() => url.value)", "", true],
   ["widget.server.ts", "url", "if (enabled) return;", true],
-  ["widget.ts", "url", "", true],
+  ["widget.ts", "url", "", false],
 ])("classifies %s with source %s and exit %s", async (file, source, exit, reports) => {
   const result = await nuxtProject.run({
     rule: noUnsafeUseHeadScript,
@@ -328,42 +328,57 @@ test.each([
 });
 
 test.each([
-  ["widget.server.ts", "client", true],
-  ["widget.server.ts", "all", true],
-  ["widget.client.ts", "server", false],
-])("uses the resolved mode of %s (%s)", async (file, mode, reports) => {
-  const path = `app/plugins/${file}`;
-  const result = await runProjectFixture({
-    framework: "nuxt",
-    rules: [noUnsafeUseHeadScript],
-    files: {
-      [path]: `import { ref } from 'vue';
-      export default defineNuxtPlugin(async () => {
-        const config = useRuntimeConfig();
-        const url = ref(config.public.widgetUrl);
-        useHead({ script: [{ src: url }] });
-        await new Promise(resolve => setTimeout(resolve, 100));
-        url.value = '/fixed.js';
-      });`,
-      ".nuxt/doctor.manifest.json": JSON.stringify({
-        generatedAt: new Date(Date.now() + 10_000).toISOString(),
-        appDir: "app",
-        appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
-        appRegistration: {
-          plugins: {
-            directories: [{ path: "app/plugins", patterns: ["*.ts"], entries: [file] }],
-            files: [],
+  ["widget.server.ts", "client", "ready", "url", true],
+  ["widget.server.ts", "all", "ready", "url", true],
+  ["widget.client.ts", "server", "ready", "url", false],
+  ["widget.server.ts", "client", "startup", "url", false],
+  ["widget.server.ts", "all", "startup", "() => url.value", false],
+  ["widget.server.ts", "client", "startup", "url.value", true],
+  ["widget.server.ts", "client", "object setup", "url", false],
+  ["widget.server.ts", "client", "object setup", "unref(url)", true],
+])(
+  "uses the resolved mode of %s (%s) during %s with %s",
+  async (file, mode, phase, source, reports) => {
+    const path = `app/plugins/${file}`;
+    const body = `
+    const config = useRuntimeConfig();
+    const url = ref(config.public.widgetUrl);
+    useHead({ script: [{ src: ${source} }] });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    url.value = '/fixed.js';
+  `;
+    const pluginInput =
+      phase === "ready"
+        ? `() => { onNuxtReady(async () => { ${body} }); }`
+        : phase === "object setup"
+          ? `{ async setup() { ${body} } }`
+          : `async () => { ${body} }`;
+    const result = await runProjectFixture({
+      framework: "nuxt",
+      rules: [noUnsafeUseHeadScript],
+      files: {
+        [path]: `import { ref, unref } from 'vue';
+      export default defineNuxtPlugin(${pluginInput});`,
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: new Date(Date.now() + 10_000).toISOString(),
+          appDir: "app",
+          appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+          appRegistration: {
+            plugins: {
+              directories: [{ path: "app/plugins", patterns: ["*.ts"], entries: [file] }],
+              files: [],
+            },
           },
-        },
-        resolvedPlugins: [{ file: path, mode }],
-      }),
-    },
-  });
-  expect(result.project.nuxt?.manifest?.resolvedPlugins).toEqual([
-    { file: expect.stringContaining(path), mode },
-  ]);
-  expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0055"] : []);
-});
+          resolvedPlugins: [{ file: path, mode }],
+        }),
+      },
+    });
+    expect(result.project.nuxt?.manifest?.resolvedPlugins).toEqual([
+      { file: expect.stringContaining(path), mode },
+    ]);
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0055"] : []);
+  },
+);
 
 test.each([
   "() => ({ script: [{ innerHTML: route.query.script }] })",

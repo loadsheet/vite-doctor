@@ -105,11 +105,12 @@ function hasDynamicHeadScript(
 ): boolean {
   let at = call;
   let late = false;
+  const startup = isPluginSetup(ctx, call);
   const captures = new Map<AnyNode, AnyNode>();
   const mutations = new Map<AnyNode, HeadWrite[]>();
   const wrapperName = (node: AnyNode) =>
     importedName(ctx, node.callee, (source) => source === "vue");
-  const changes = (node: AnyNode, read: AnyNode, deferred = false) =>
+  const changes = (node: AnyNode, read: AnyNode, deferred = false, observeLate = late) =>
     (mutations.get(node) ?? []).flatMap((write) => {
       const owner = nearestFunctionOrProgram(write.node);
       let anchor = read;
@@ -124,7 +125,7 @@ function hasDynamicHeadScript(
         write.node,
         anchor,
         call,
-        late && deferred && (anchor === read || scope !== owner),
+        observeLate && deferred && (anchor === read || scope !== owner),
       );
       return relation ? [{ ...write, definite: relation === "definite" }] : [];
     });
@@ -201,7 +202,9 @@ function hasDynamicHeadScript(
       const setter = options.get("set");
       if (
         setter &&
-        changes(node, read, deferred).some(({ key }) => key === "value" || key === undefined) &&
+        changes(node, read, deferred, late || startup).some(
+          ({ key }) => key === "value" || key === undefined,
+        ) &&
         mayChangeComputedDependencies(setter) &&
         someValue(
           getter,
@@ -214,7 +217,7 @@ function hasDynamicHeadScript(
       return getter;
     }
     let value = node.arguments[0];
-    for (const write of changes(node, read, deferred)) {
+    for (const write of changes(node, read, deferred, late || startup)) {
       if (write.key !== "value" && write.key !== undefined) continue;
       value =
         write.definite && write.key === "value" ? write.value : alternatives(value, write.value);
@@ -374,6 +377,27 @@ function hasDynamicHeadScript(
   if (!serverOnly && inspect()) return true;
   late = true;
   return inspect();
+}
+
+function isPluginSetup(ctx: RuleContext, call: AnyNode): boolean {
+  const setup = nearestFunctionOrProgram(call);
+  if (setup.type !== "ArrowFunctionExpression" && setup.type !== "FunctionExpression") return false;
+  const parent = setup.__doctorParent;
+  const options = parent?.__doctorParent;
+  const input =
+    parent?.type === "Property" &&
+    parent.value === setup &&
+    !parent.computed &&
+    (parent.key.name ?? parent.key.value) === "setup" &&
+    options?.type === "ObjectExpression"
+      ? options
+      : setup;
+  const registration = input.__doctorParent;
+  return (
+    registration?.type === "CallExpression" &&
+    registration.arguments[0] === input &&
+    ctx.helpers.isCall(registration, "defineNuxtPlugin")
+  );
 }
 
 function getterUsesSetupState(read: AnyNode, call: AnyNode, currentRead: AnyNode): boolean {
