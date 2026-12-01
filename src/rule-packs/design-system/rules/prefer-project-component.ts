@@ -110,6 +110,8 @@ export const preferProjectComponent = createRule({
       async onWorkspaceEnd() {
         const graph = await ctx.inventory.componentUsage();
         const { parse: parseCss } = await import("postcss");
+        const { default: selectorParser } = await import("postcss-selector-parser");
+        const parser = selectorParser();
         const scopes = componentScopes(ctx, graph);
         const templates = new Map<string, ParsedSfc | null>();
         const parsed = (file: string) => {
@@ -173,7 +175,11 @@ export const preferProjectComponent = createRule({
               (tag === "input" || tag === "textarea") &&
               classes.length
             ) {
-              const placeholders = (nativeClasses ??= placeholderClasses(sfc.styles, parseCss));
+              const placeholders = (nativeClasses ??= placeholderClasses(
+                sfc.styles,
+                parseCss,
+                parser,
+              ));
               if (classes.some((name) => placeholders.has(name))) return;
             }
             const start = element.loc.start.offset;
@@ -270,12 +276,20 @@ function isInvisible(
   classes: readonly string[],
   inherited: boolean,
 ): boolean {
-  if (element.tag.toLowerCase() === "teleport") return false;
+  if (
+    element.tagType !== 0 ||
+    ctx.helpers.getStaticVueAttributeValue(element, "is")?.startsWith("vue:")
+  )
+    return false;
   if (classes.some((name) => /(?:^|:)!?visible!?$/.test(name))) return false;
   if (
     ctx.helpers.hasVueAttribute(element, "style") ||
-    ctx.helpers.hasVueDirective(element, "bind", "class") ||
-    ctx.helpers.hasVueDirective(element, "bind", "style")
+    element.props.some(
+      (prop) =>
+        prop.type === TemplateNodeType.DIRECTIVE &&
+        prop.name === "bind" &&
+        (!prop.arg?.isStatic || ["class", "style", "is"].includes(prop.arg.content)),
+    )
   )
     return false;
   return inherited || classes.some((name) => /^!?invisible!?$/.test(name));
@@ -284,6 +298,7 @@ function isInvisible(
 function placeholderClasses(
   styles: string[],
   parseCss: typeof import("postcss").parse,
+  parser: import("postcss-selector-parser").Processor,
 ): Set<string> {
   const classes = new Set<string>();
   for (const style of styles) {
@@ -295,8 +310,21 @@ function placeholderClasses(
       throw error;
     }
     css.walkRules(({ selector }) => {
-      for (const [, name] of selector.matchAll(/\.([-_a-zA-Z][\w-]*)::placeholder\b/g)) {
-        if (name) classes.add(name);
+      if (!selector.toLowerCase().includes("::placeholder")) return;
+      let parsed;
+      try {
+        parsed = parser.astSync(selector);
+      } catch {
+        return;
+      }
+      for (const branch of parsed.nodes) {
+        const compound: string[] = [];
+        for (const node of branch.nodes) {
+          if (node.type === "combinator") compound.length = 0;
+          else if (node.type === "class") compound.push(node.value);
+          else if (node.type === "pseudo" && node.value.toLowerCase() === "::placeholder")
+            for (const name of compound) classes.add(name);
+        }
       }
     });
   }

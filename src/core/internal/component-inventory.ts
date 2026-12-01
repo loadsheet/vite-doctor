@@ -50,10 +50,9 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
       callers: [],
       indirectImporters: [],
       importedComponents: new Map(
-        fact.component.imports.map(({ local, source, imported }) => [
-          local,
-          resolveSfc(fact, source, imported),
-        ]),
+        [...fact.component.registeredComponentImports, ...fact.component.imports].map(
+          ({ local, source, imported }) => [local, resolveSfc(fact, source, imported)],
+        ),
       ),
     });
   }

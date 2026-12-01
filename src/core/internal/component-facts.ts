@@ -74,6 +74,7 @@ export function createComponentFactsCollector(
     localComponentLookupKnown: false,
     models: [],
     imports: [],
+    registeredComponentImports: [],
     setupBindings: [],
     registeredComponentNames: [],
     ownLogic: false,
@@ -214,6 +215,7 @@ function readScriptDeclarations(
 ): void {
   const body: AnyNode[] = program?.body ?? [];
   const setup = blockRange(descriptor?.scriptSetup);
+  const normalImports: ComponentFacts["imports"] = [];
   const types = new Map<string, AnyNode>();
   for (const statement of body) {
     const declaration =
@@ -235,7 +237,8 @@ function readScriptDeclarations(
     const inSetup = setup !== undefined && statement.start >= setup[0] && statement.end <= setup[1];
     if (isTypeOnlyStatement(statement)) continue;
     if (statement.type === "ImportDeclaration") {
-      if (inSetup && statement.importKind !== "type") readImport(facts, statement);
+      if (statement.importKind !== "type")
+        readImport(inSetup ? facts.imports : normalImports, statement);
       continue;
     }
     if (!inSetup) {
@@ -269,7 +272,7 @@ function readScriptDeclarations(
   const registry =
     components === "absent" || components === "unknown"
       ? undefined
-      : localComponentRegistry(program, components.value);
+      : localComponentRegistry(program, unwrapOptions(components.value));
   const name = option("name");
   if (
     name !== "absent" &&
@@ -312,14 +315,26 @@ function readScriptDeclarations(
         }
       : readDoctorOption(declaredDoctor, rangeOf);
   }
-  const registered = option("components");
-  if (registered !== "absent" && registered !== "unknown") {
-    const object = unwrapOptions(registered.value);
-    if (object?.type === "ObjectExpression")
-      for (const property of object.properties) {
-        const key = optionKey(property);
-        if (key !== undefined) facts.registeredComponentNames.push(key);
+  if (registry) {
+    const registrations = new Map<string, ComponentFacts["imports"][number] | undefined>();
+    for (const property of registry.properties) {
+      const key = optionKey(property);
+      if (key === undefined) {
+        for (const name of registrations.keys()) registrations.set(name, undefined);
+        continue;
       }
+      const value = unwrapOptions(property.value);
+      const binding =
+        property.kind === "init" && value?.type === "Identifier"
+          ? (normalImports.find(({ local }) => local === value.name) ??
+            facts.imports.find(({ local }) => local === value.name))
+          : undefined;
+      registrations.set(key, binding);
+    }
+    facts.registeredComponentNames = [...registrations.keys()];
+    for (const [local, binding] of registrations) {
+      if (binding) facts.registeredComponentImports.push({ ...binding, local });
+    }
   }
   if (delegated) {
     facts.props = undefined;
@@ -500,7 +515,7 @@ function isOptionsWithoutLogic(statement: AnyNode): boolean {
   );
 }
 
-function readImport(facts: ComponentFacts, statement: AnyNode): void {
+function readImport(imports: ComponentFacts["imports"], statement: AnyNode): void {
   const source = String(statement.source?.value ?? "");
   for (const specifier of statement.specifiers ?? []) {
     if (specifier.importKind === "type" || !specifier.local?.name) continue;
@@ -510,7 +525,7 @@ function readImport(facts: ComponentFacts, statement: AnyNode): void {
         : specifier.type === "ImportNamespaceSpecifier"
           ? "*"
           : String(specifier.imported?.name ?? specifier.imported?.value ?? "default");
-    facts.imports.push({ local: specifier.local.name, imported, source });
+    imports.push({ local: specifier.local.name, imported, source });
   }
 }
 

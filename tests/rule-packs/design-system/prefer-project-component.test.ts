@@ -122,6 +122,60 @@ test("bpolaszek/meiliweb app/components/layout/TopNavigation.vue:71", async () =
   expect(diagnostics.map(({ range }) => range?.line)).toEqual([7]);
 });
 
+test("an Options API registration makes the imported SFC available under its alias", async () => {
+  const { diagnostics } = await diagnose({
+    "src/components/ui/Button.vue": `<template><button><slot /></button></template>`,
+    "src/private/Button.vue": `<template><button><slot /></button></template>`,
+    "src/App.vue": `<script>
+import Button from './components/ui/Button.vue'
+import PrivateButton from './private/Button.vue'
+export default { components: { AppButton: Button } }
+</script>
+<template><main><AppButton>Cancel</AppButton><button>Save</button></main></template>`,
+    "src/Other.vue": `<template><main><button>Save</button></main></template>`,
+  });
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]?.file).toMatch(/\/App\.vue$/);
+  expect(diagnostics[0]?.suggestion).toContain("<AppButton>");
+});
+
+test("visibility does not carry across a component boundary or a possible visibility override", async () => {
+  const { diagnostics } = await diagnose(
+    {
+      "app/components/Shell.vue": `<script setup>defineOptions({ inheritAttrs: false })</script>
+<template><div><slot /></div></template>`,
+      "app/pages/index.vue": `<template>
+  <Shell class="invisible"><button>Save</button></Shell>
+  <div class="invisible">
+    <div v-bind="{ style: { visibility: 'visible' } }"><button>Save</button></div>
+    <div :[attr]="value"><button>Save</button></div>
+    <div><button>Hidden</button></div>
+  </div>
+</template>`,
+    },
+    { framework: "nuxt", dependencies: NUXT_UI },
+  );
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([2, 4, 5]);
+});
+
+test("Nuxt UI preserves scoped placeholder styles even when the class is state-qualified", async () => {
+  const { diagnostics } = await diagnose(
+    {
+      "app/pages/index.vue": `<template>
+  <input class="field" />
+  <textarea class="notes" />
+  <div class="field"><input class="other" /></div>
+</template>
+<style scoped>
+.field:focus::placeholder, textarea.notes[data-mode="large value"]:hover::placeholder { opacity: 0 }
+.other + input::placeholder { opacity: 0 }
+</style>`,
+    },
+    { framework: "nuxt", dependencies: NUXT_UI },
+  );
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([4]);
+});
+
 test("Nuxt UI form controls map to UInput, UTextarea and USelect", async () => {
   const result = await diagnose(
     {
