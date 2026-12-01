@@ -1593,6 +1593,7 @@ test("Nuxt module records the resolved auto-import registry", async () => {
         imports: {
           autoImport: true,
           imports: [],
+          resolveId: (id: string) => id,
           transform: { exclude: [/generated/] },
         },
       },
@@ -1620,6 +1621,7 @@ test("Nuxt module records the resolved auto-import registry", async () => {
     ).toMatchObject({
       appDir: join(root, "app"),
       autoImportEnabled: true,
+      autoImportHasResolver: true,
       autoImportTransform: {
         exclude: [{ source: "generated", flags: "" }],
       },

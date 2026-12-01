@@ -868,6 +868,12 @@ export function readNuxtConfigGranularCachedData(
   return config ? readExportedGranularCachedData(config.file, config.text) : undefined;
 }
 
+export function readNuxtConfigImportResolver(root: string, configs: NuxtConfigCache): boolean {
+  const config = readNuxtConfig(root, configs);
+  if (!config || !/\bresolveId\b/.test(config.text)) return false;
+  return readExportedNuxtOption(config.file, config.text, "imports", "resolveId") !== undefined;
+}
+
 const NUXT_ENVIRONMENT_OVERRIDES = ["$development", "$production", "$test", "$env"];
 
 function readExportedGranularCachedData(

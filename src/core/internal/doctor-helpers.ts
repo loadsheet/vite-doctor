@@ -352,16 +352,24 @@ function alwaysExits(statement: any): boolean {
 }
 
 function constInitializer(identifier: any): any {
+  const declarator = constDeclarator(identifier);
+  return declarator?.id.type === "Identifier" ? declarator.init : null;
+}
+
+function constDeclarator(identifier: any): any {
   for (let scope = identifier.__doctorParent; scope; scope = scope.__doctorParent) {
     if (!scopeBindings(scope).has(identifier.name)) continue;
     if (!Array.isArray(scope.body)) return null;
     for (let statement of scope.body) {
       if (statement?.type === "ExportNamedDeclaration") statement = statement.declaration;
       if (statement?.type !== "VariableDeclaration") continue;
-      const declarator = statement.declarations.find(
-        (item: any) => item.id?.type === "Identifier" && item.id.name === identifier.name,
-      );
-      if (declarator) return statement.kind === "const" ? declarator.init : null;
+      const declarator = statement.declarations.find((item: any) => {
+        if (item.id?.type === "Identifier") return item.id.name === identifier.name;
+        const names = new Set<string>();
+        addPatternNames(item.id, names);
+        return names.has(identifier.name);
+      });
+      if (declarator) return statement.kind === "const" ? declarator : null;
     }
     return null;
   }
@@ -447,20 +455,25 @@ function isNuxtClientHookCallback(value: unknown, call: any, nuxt?: NuxtProjectI
     !CLIENT_HOOK.test(hook.value)
   )
     return false;
-  const receiver = unwrapTsExpression(member.object);
-  const app =
-    receiver?.type === "MemberExpression" &&
-    !receiver.computed &&
-    receiver.property?.name === "hooks"
-      ? receiver.object
-      : receiver;
-  return isNuxtAppValue(app, nuxt);
+  return isNuxtAppValue(member.object, nuxt, 0, true);
 }
 
-function isNuxtAppValue(value: unknown, nuxt?: NuxtProjectInfo, depth = 0): boolean {
+function isNuxtAppValue(
+  value: unknown,
+  nuxt?: NuxtProjectInfo,
+  depth = 0,
+  allowHooks = false,
+): boolean {
   if (depth > 4) return false;
   const node = unwrapTsExpression(value);
   if (isNuxtAppCall(node, "useNuxtApp", nuxt)) return true;
+  if (
+    allowHooks &&
+    node?.type === "MemberExpression" &&
+    !node.computed &&
+    node.property?.name === "hooks"
+  )
+    return isNuxtAppValue(node.object, nuxt, depth + 1);
   if (node?.type !== "Identifier") return false;
 
   const scope = (getDoctorParents(node) as any[]).find((parent) =>
@@ -472,7 +485,7 @@ function isNuxtAppValue(value: unknown, nuxt?: NuxtProjectInfo, depth = 0): bool
     scope.params?.[0]?.type === "Identifier" &&
     scope.params[0].name === node.name
   ) {
-    if (assignedNames(scope).has(node.name)) return false;
+    if (isParameterReassigned(scope, node.name)) return false;
     const parent = scope.__doctorParent;
     if (isNuxtAppCall(parent, "defineNuxtPlugin", nuxt) && parent.arguments[0] === scope)
       return true;
@@ -489,51 +502,88 @@ function isNuxtAppValue(value: unknown, nuxt?: NuxtProjectInfo, depth = 0): bool
       call.arguments[0] === options
     );
   }
-  return isNuxtAppValue(constInitializer(node), nuxt, depth + 1);
+  const declarator = constDeclarator(node);
+  if (declarator?.id.type === "Identifier")
+    return isNuxtAppValue(declarator.init, nuxt, depth + 1, allowHooks);
+  return (
+    allowHooks &&
+    declarator?.id.type === "ObjectPattern" &&
+    declarator.id.properties.some(
+      (prop: any) =>
+        prop.type === "Property" &&
+        !prop.computed &&
+        getNodeName(prop.key) === "hooks" &&
+        prop.value?.type === "Identifier" &&
+        prop.value.name === node.name,
+    ) &&
+    isNuxtAppValue(declarator.init, nuxt, depth + 1)
+  );
 }
 
-const assignedNameCache = new WeakMap<object, Set<string>>();
+const reassignedParameterCache = new WeakMap<object, boolean>();
 
-function assignedNames(scope: any): Set<string> {
-  const cached = assignedNameCache.get(scope);
-  if (cached) return cached;
-  const names = new Set<string>();
+function isParameterReassigned(scope: any, name: string): boolean {
+  const cached = reassignedParameterCache.get(scope);
+  if (cached !== undefined) return cached;
+  let reassigned = false;
+  const checkWrite = (pattern: any) => {
+    const names = new Set<string>();
+    addPatternNames(unwrapTsExpression(pattern), names);
+    if (!names.has(name)) return;
+    reassigned =
+      (getDoctorParents(pattern) as any[]).find((parent) => scopeBindings(parent).has(name)) ===
+      scope;
+  };
   walkAst(scope, (node: any) => {
-    if (node.type === "AssignmentExpression") addPatternNames(node.left, names);
-    if (node.type === "UpdateExpression") addPatternNames(node.argument, names);
-    if (node.type === "ForInStatement" || node.type === "ForOfStatement")
-      addPatternNames(node.left, names);
+    if (reassigned) return;
+    if (node.type === "AssignmentExpression") checkWrite(node.left);
+    if (node.type === "UpdateExpression") checkWrite(node.argument);
+    if (node.type === "ForInStatement" || node.type === "ForOfStatement") {
+      if (node.left.type !== "VariableDeclaration") checkWrite(node.left);
+      else if (node.left.kind === "var") {
+        for (const declarator of node.left.declarations) checkWrite(declarator.id);
+      }
+    }
     if (node.type === "VariableDeclarator" && node.init && node.__doctorParent?.kind === "var")
-      addPatternNames(node.id, names);
+      checkWrite(node.id);
   });
-  assignedNameCache.set(scope, names);
-  return names;
+  reassignedParameterCache.set(scope, reassigned);
+  return reassigned;
 }
 
 function isNuxtAppCall(node: any, api: string, nuxt?: NuxtProjectInfo): boolean {
   if (node?.type !== "CallExpression") return false;
   const callee = unwrapTsExpression(node.callee);
-  if (callee?.type !== "Identifier") return false;
   const appSource =
     /^(?:#app|nuxt\/app|(?:.*\/)?nuxt\/dist\/app)(?:\/(?:index|nuxt)(?:\.[cm]?[jt]s)?)?$/;
+  if (callee?.type === "MemberExpression" && !callee.computed) {
+    return (
+      getNodeName(callee.property) === api &&
+      appSource.test(namedImportSource(callee.object, api, true) ?? "")
+    );
+  }
+  if (callee?.type !== "Identifier") return false;
+  const runtime = nuxt?.runtimeAutoImportEntries;
+  const isNuxtEntry = (entry: NonNullable<NuxtProjectInfo["autoImportEntries"]>[number]) =>
+    !entry.type &&
+    entry.name === api &&
+    (appSource.test(entry.from) || (entry.from === "#imports" && entry.kind === "nuxt"));
   const isNuxtImport = (name: string) => {
-    const entry = nuxt?.autoImports.get(name);
+    if (nuxt?.autoImportHasResolver) return false;
+    const entry = runtime
+      ? runtime.find((entry) => (entry.as ?? entry.name) === name)
+      : nuxt?.autoImports.get(name);
     return entry
-      ? !entry.type &&
-          entry.name === api &&
-          (appSource.test(entry.from) || (entry.from === "#imports" && entry.kind === "nuxt"))
-      : !!nuxt && !nuxt.autoImportsAuthoritative && name === api;
+      ? isNuxtEntry(entry)
+      : !runtime && !!nuxt && !nuxt.autoImportsAuthoritative && name === api;
   };
   if (hasLocalBinding(callee)) {
     const source = namedImportSource(callee, api);
     if (appSource.test(source ?? "") || (source === "#imports" && isNuxtImport(api))) return true;
-    for (const [name, entry] of nuxt?.autoImports ?? []) {
-      if (
-        entry.name === api &&
-        isNuxtImport(name) &&
-        namedImportSource(callee, name) === "#imports"
-      )
-        return true;
+    if (nuxt?.autoImportHasResolver) return false;
+    for (const entry of runtime ?? nuxt?.autoImports.values() ?? []) {
+      const name = entry.as ?? entry.name;
+      if (isNuxtEntry(entry) && namedImportSource(callee, name) === "#imports") return true;
     }
     return false;
   }
@@ -998,11 +1048,11 @@ function scopeBindings(scope: any): Set<string> {
         addStatementBindings(switchCase.consequent, names, false);
       break;
     case "ForStatement":
-      addDeclarationNames(scope.init, names);
+      if (scope.init?.kind !== "var") addDeclarationNames(scope.init, names);
       break;
     case "ForInStatement":
     case "ForOfStatement":
-      addDeclarationNames(scope.left, names);
+      if (scope.left?.kind !== "var") addDeclarationNames(scope.left, names);
       break;
     case "CatchClause":
       if (scope.param) addPatternNames(scope.param, names);

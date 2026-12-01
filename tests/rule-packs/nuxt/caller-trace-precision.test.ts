@@ -6,6 +6,7 @@ import {
   noBrowserSideEffectsInSetup,
   preferUseCookieForInitialClientState,
 } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
+import { vueUseRulePack } from "../../../src/rule-packs/nuxt/rules/vueuse.ts";
 import { runProjectFixture, runRuleFixture } from "../../../src/core/testkit.ts";
 
 type Rule = typeof noBrowserGlobalInUniversalCode;
@@ -541,6 +542,25 @@ export default { get scrollBehavior() { read(); return () => ({ top: 0 }) } }`,
     },
   ],
   [
+    "a var loop rebinding the plugin parameter to an independent bus",
+    {
+      [modulePath]: helper,
+      "app/plugins/browser.js": `${importRead}
+import { createHooks } from 'hookable'
+export default defineNuxtPlugin(async app => {
+  for (var app of [createHooks()]) {}
+  app.hook('app:mounted', read)
+  await app.callHook('app:mounted')
+})`,
+    },
+  ],
+  [
+    "a namespace app hook alias registered for app:created",
+    fromPage(`import * as Nuxt from '#app'
+const { hooks: bus } = Nuxt.useNuxtApp()
+bus.hook('app:created', read)`),
+  ],
+  [
     "a plugin's post effect",
     fromPlugin(
       "export default defineNuxtPlugin(() => watchEffect(() => read(), { flush: 'post' }))",
@@ -774,6 +794,22 @@ async function codes(files: Record<string, string>) {
 }
 
 test.each([
+  fromPage(`import * as Nuxt from '#app'
+const app = Nuxt.useNuxtApp()
+app.hook('app:mounted', read)`),
+  fromPage(`import * as Nuxt from 'nuxt/app'
+const app = Nuxt.useNuxtApp()
+const hooks = app.hooks
+hooks.hook('app:mounted', read)`),
+  fromPlugin(`import * as Nuxt from '#app'
+export default Nuxt.defineNuxtPlugin({ setup(app) {
+  function nested(app) { app = null }
+  for (let app of [null]) { app = null }
+  const { hooks: bus } = app
+  bus.hook('app:mounted', read)
+} })`),
+  fromPlugin(`import * as Nuxt from '#app'
+export default Nuxt.defineNuxtPlugin({ hooks: { 'app:mounted': read } })`),
   fromPlugin("export default defineNuxtPlugin(app => app.hook('app:mounted', read))"),
   fromPlugin("export default defineNuxtPlugin({ hooks: { 'app:mounted': read } })"),
   fromPlugin(`import { defineNuxtPlugin as plugin } from '#app'
@@ -793,6 +829,94 @@ export default defineNuxtPlugin(() => {
   },
 ])("does not report a proven non-SSR storage caller %#", async (files) => {
   expect(await codes(files)).toEqual([]);
+});
+
+const nuxtHookImports = [
+  { name: "useNuxtApp", from: "#app/nuxt" },
+  { name: "defineNuxtPlugin", from: "#app/nuxt" },
+];
+
+function hookManifest(evidence: Record<string, unknown> = {}) {
+  return JSON.stringify({
+    generatedAt: new Date().toISOString(),
+    appDir: "app",
+    autoImportEnabled: true,
+    autoImports: nuxtHookImports,
+    runtimeAutoImports: nuxtHookImports,
+    ...evidence,
+  });
+}
+
+test.each([
+  fromPage("const app = useNuxtApp(); app.hook('app:mounted', read)"),
+  fromPage(`import { useNuxtApp as getApp } from '#imports'
+const app = getApp(); app.hook('app:mounted', read)`),
+  fromPlugin("export default defineNuxtPlugin({ hooks: { 'app:mounted': read } })"),
+  fromPlugin(`import { defineNuxtPlugin as plugin } from '#imports'
+export default plugin({ hooks: { 'app:mounted': read } })`),
+])("uses runtime auto-import winners despite type-only collisions %#", async (files) => {
+  expect(
+    await codes({
+      ...files,
+      ".nuxt/doctor.manifest.json": hookManifest({
+        autoImports: [
+          ...nuxtHookImports,
+          ...nuxtHookImports.map(({ from, name }) => ({
+            from,
+            name: "NuxtApp",
+            as: name,
+            type: true,
+          })),
+        ],
+      }),
+    }),
+  ).toEqual([]);
+});
+
+test.each([
+  fromPlugin("export default defineNuxtPlugin({ hooks: { 'app:mounted': read } })"),
+  fromPage(`import { useNuxtApp as getApp } from '#imports'
+const app = getApp(); app.hook('app:mounted', read)`),
+])("does not assume registry bindings when Nuxt can redirect imports %#", async (files) => {
+  expect(
+    await codes({
+      ...files,
+      ".nuxt/doctor.manifest.json": hookManifest({ autoImportHasResolver: true }),
+    }),
+  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+});
+
+test("an unprepared imports resolver invalidates the assumed Nuxt auto-import, not explicit #app imports", async () => {
+  const files = {
+    ...fromPage("const app = useNuxtApp(); app.hook('app:mounted', read)"),
+    "nuxt.config.ts": `export default defineNuxtConfig({
+      imports: { resolveId: id => id === '#app/nuxt' ? '~/state/custom-app' : id },
+    })`,
+  };
+  expect(await codes(files)).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+  files[pagePath] = files[pagePath].replace(
+    "const app = useNuxtApp()",
+    "import { useNuxtApp } from '#app'; const app = useNuxtApp()",
+  );
+  expect(await codes(files)).toEqual([]);
+});
+
+test("VueUse strict recognizes bare Nuxt hooks but still reports universal ones", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    dependencies: { "@vueuse/core": "^14.0.0" },
+    extensions: [{ name: "fixture/vueuse", rulePacks: [vueUseRulePack] }],
+    config: { extends: ["vite-doctor/vueuse/strict"] },
+    run: { severity: "info" },
+    files: {
+      [pagePath]: sfc(`const app = useNuxtApp()
+app.hook('app:mounted', () => console.log(window.innerWidth))
+app.hook('app:created', () => console.log(window.innerWidth))`),
+    },
+  });
+  expect(
+    result.diagnostics.filter(({ code }) => code === "NUXT0072").map(({ range }) => range?.line),
+  ).toEqual([4]);
 });
 
 test("an eager watcher argument still evaluates browser globals", async () => {

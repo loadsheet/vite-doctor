@@ -517,6 +517,7 @@ export async function writeManifest(
     appDir,
     buildDir,
     autoImportEnabled: nuxt.options.imports?.autoImport !== false,
+    autoImportHasResolver: typeof nuxt.options.imports?.resolveId === "function",
     autoImportTransform: serializeImportTransform(nuxt.options.imports?.transform),
     ...evidence?.nitroAutoImports,
     componentTransformExclude: serializeImportTransform(nuxt.options.components?.transform).exclude,

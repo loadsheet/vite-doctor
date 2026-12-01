@@ -283,6 +283,7 @@ export interface NuxtProjectInfo {
   appDir: string;
   appRoots: string[];
   autoImportEnabled: boolean;
+  autoImportHasResolver?: boolean;
   autoImportsAuthoritative: boolean;
   autoImports: Map<string, AutoImportEntry>;
   /** All resolved auto-import entries, including names shadowed in the lookup map. */
@@ -512,6 +513,7 @@ export interface NuxtDoctorManifest {
   appDir: string;
   buildDir: string;
   autoImportEnabled?: boolean;
+  autoImportHasResolver?: boolean;
   autoImportTransform?: {
     include: Array<{ source: string; flags: string }>;
     exclude: Array<{ source: string; flags: string }>;
