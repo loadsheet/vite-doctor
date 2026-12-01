@@ -20,12 +20,12 @@ const fixedColor: FindingCopy = { consequence: fixedColorConsequence };
 const missingColor =
   "Tailwind generates no CSS for an undeclared color, so the element renders without it.";
 const offScale =
-  "One-off values sit off the spacing and sizing scale, so this element lines up differently from the rest of the interface.";
+  "The value differs from the compared scale steps, so adopting one of them can change the appearance.";
 // No scale step was compared, so the value may well match one.
 const bypassesTheme =
   "An arbitrary value bypasses the theme, so this element keeps it when the theme's tokens or scale change.";
 const onScale =
-  "The value equals a scale step, so the element renders the same either way, but the arbitrary form hides that it uses the scale.";
+  "A named utility is a candidate for this value, but it can use different units or set additional properties.";
 const restyled =
   "The class overrides the component's own styles, so this instance looks different from the same component elsewhere in the app.";
 const respaced =
@@ -93,11 +93,13 @@ export const designSystemMessageCopy: Record<string, Record<string, MessageCopy>
     arbitraryValue: { consequence: bypassesTheme },
     arbitraryValueWithScale: {
       consequence: onScale,
-      fix: (d) => `Replace "${d.className}" with "${d.replacement}" (same value, on the scale).`,
+      fix: (d) =>
+        `Consider "${d.replacement}"${d.scaleBasis ?? ""}; check the generated styles before replacing "${d.className}".`,
     },
     arbitraryValueNearScale: {
       consequence: offScale,
-      fix: (d) => `Replace "${d.className}" with ${nearest(d.suggestions, "scale value")}.`,
+      fix: (d) =>
+        `Replace "${d.className}" with ${nearest(d.suggestions, "scale value")}${d.scaleBasis ?? ""}.`,
     },
     arbitraryColorNear: {
       ...fixedColor,
@@ -198,6 +200,7 @@ export function designSystemCopy(
   templates: Record<string, string>,
   docsUrl: string,
   readsThemeVariable?: boolean,
+  scaleBasis?: string,
 ): { why: string; fix: string } {
   const id = message.messageId;
   const parsed = findingData(message, templates);
@@ -212,7 +215,8 @@ export function designSystemCopy(
   const { template, data } = parsed;
   return {
     why: `${interpolate(template.problem, data)} ${copy.consequence}`,
-    fix: copy.fix?.(data) ?? interpolate(template.remedy, data),
+    fix:
+      copy.fix?.(scaleBasis ? { ...data, scaleBasis } : data) ?? interpolate(template.remedy, data),
   };
 }
 

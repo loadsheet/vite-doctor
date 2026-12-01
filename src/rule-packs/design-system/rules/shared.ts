@@ -14,7 +14,7 @@ import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-han
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
 import { designSystemCopy, findingData, fixedColorConsequence } from "./copy.js";
 import { ownerUses } from "./inventory.js";
-import { readScale } from "./scale.js";
+import { readScale, tailwindVersion } from "./scale.js";
 import { isUiKitFile } from "../contracts.js";
 import { isNuxtUiColorClass, nuxtUiColors } from "./nuxt-ui.js";
 import { styleBlockColors } from "./style-blocks.js";
@@ -76,9 +76,10 @@ export function createDesignSystemRule(options: {
       const bomOffset = ctx.file.text.startsWith("\uFEFF") ? 1 : 0;
       // A mask's colors set its luminance, which is never painted.
       const masks = options.rule === "no-raw-colors" ? svgMasks(ctx) : [];
+      const version = options.rule === "no-arbitrary-values" ? tailwindVersion(ctx) : undefined;
       const read =
         options.rule === "no-arbitrary-values"
-          ? linted.map((message) => rescaled(ctx, message, templates))
+          ? linted.map((message) => rescaled(ctx, version, message, templates))
           : linted;
       const messages = read.filter((message) => {
         if (masks.length) {
@@ -90,7 +91,7 @@ export function createDesignSystemRule(options: {
         if (typeof className !== "string" || !className) return true;
         if (
           report?.defaultArbitraryPolicy &&
-          (isCustomArbitraryUtility(className) || isThemeVariableUtility(className))
+          (isCustomArbitraryUtility(className, version?.major) || isThemeVariableUtility(className))
         )
           return false;
         // Nuxt UI generates its color tokens at build time, where @shadcn/lint cannot read them.
@@ -124,6 +125,7 @@ export function createDesignSystemRule(options: {
           },
         );
       for (const message of messages) {
+        const report = recordedReports.get(message);
         const suggested = message.suggestions?.[0];
         const editable =
           suggested &&
@@ -139,7 +141,8 @@ export function createDesignSystemRule(options: {
               message,
               templates,
               options.docsUrl,
-              recordedReports.get(message)?.themeVariableStyle,
+              report?.themeVariableStyle,
+              typeof report?.data.scaleBasis === "string" ? report.data.scaleBasis : undefined,
             ),
           ),
           {
@@ -460,15 +463,22 @@ function addEvidenceGap(ctx: RuleContext, message: string): void {
 /** The finding as Doctor reads the project's scale, which can differ from @shadcn/lint's reading. */
 function rescaled(
   ctx: RuleContext,
+  version: ReturnType<typeof tailwindVersion>,
   message: Linter.LintMessage,
   templates: Record<string, string>,
 ): Linter.LintMessage {
   const report = recordedReports.get(message);
+  const proseOnly = () => {
+    if (!message.suggestions?.some(({ messageId }) => messageId === "useScale")) return message;
+    const read = { ...message, suggestions: undefined };
+    if (report) recordedReports.set(read, report);
+    return read;
+  };
   // A custom message replaces the upstream text, so the project's own wording stays.
-  if (!report || !findingData(message, templates)) return message;
-  const reading = readScale(ctx, message.messageId, report.data);
+  if (!report || !findingData(message, templates)) return proseOnly();
+  const reading = readScale(ctx, version, message.messageId, report.data);
   const template = reading && templates[reading.messageId];
-  if (!reading || !template) return message;
+  if (!reading || !template) return proseOnly();
   const { messageId, ...found } = reading;
   const data: Record<string, unknown> = { ...report.data, ...found };
   const read: Linter.LintMessage = {
@@ -656,7 +666,7 @@ function boundId(expression: string | undefined): string | undefined {
   return /^[\w$.]+$/.test(source) ? `\${${source}}` : undefined;
 }
 
-function isCustomArbitraryUtility(token: string): boolean {
+function isCustomArbitraryUtility(token: string, tailwindMajor: number | undefined): boolean {
   const match = /(?:^|:)!?(content|grid-cols|grid-rows|transition)-\[(.*)\]!?$/.exec(token);
   if (!match) return false;
   const [, utility, value = ""] = match;
@@ -669,7 +679,10 @@ function isCustomArbitraryUtility(token: string): boolean {
     if (!properties.every((property) => /^(?:--[\w-]+|-?[a-z][\w-]*)$/i.test(property)))
       return false;
     // `transition-duration` and the other transition lists pair with these entries by index.
-    return !namedTransitionLists.includes(properties.join(" "));
+    const list = properties.join(" ");
+    if (list === "transform") return tailwindMajor === 4;
+    if (list === "none") return tailwindMajor !== 3;
+    return !namedTransitionLists.includes(list);
   }
   let tracks = value;
   while (/\([^()]*\)/.test(tracks)) tracks = tracks.replace(/\([^()]*\)/g, "");
@@ -742,7 +755,6 @@ const namedTransitionLists = [
   "all",
   "opacity",
   "box-shadow",
-  "transform",
   `${colorTransition} opacity box-shadow ${transformTransition} filter -webkit-backdrop-filter ` +
     "backdrop-filter display content-visibility overlay pointer-events",
   colorTransition,

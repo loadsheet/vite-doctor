@@ -1,13 +1,13 @@
 import { join } from "pathe";
-import { minVersion, validRange } from "semver";
+import { minVersion, satisfies, subset, validRange } from "semver";
 import type { RuleContext } from "../../../core/index.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { ownerRoot } from "./inventory.js";
 
 /** How Doctor reads an arbitrary value against the project's scale, when it differs from @shadcn/lint. */
 export type ScaleReading =
-  | { messageId: "arbitraryValueWithScale"; replacement: string }
-  | { messageId: "arbitraryValueNearScale"; suggestions: string }
+  | { messageId: "arbitraryValueWithScale"; replacement: string; scaleBasis?: string }
+  | { messageId: "arbitraryValueNearScale"; suggestions: string; scaleBasis?: string }
   | { messageId: "arbitraryValue" };
 
 /**
@@ -17,42 +17,65 @@ export type ScaleReading =
  */
 export function readScale(
   ctx: RuleContext,
+  version: TailwindVersion | undefined,
   messageId: string | undefined,
   data: Record<string, unknown>,
 ): ScaleReading | undefined {
   const className = data.className;
-  if (typeof className !== "string") return undefined;
-  const v3 = tailwindMajor(ctx) === 3;
-  if (messageId === "arbitraryValueWithScale" && v3) {
-    const replacement = data.replacement;
-    return typeof replacement === "string" ? v3Spacing(ctx, className, replacement) : undefined;
+  const scaleComparison =
+    messageId === "arbitraryValueWithScale" || messageId === "arbitraryValueNearScale";
+  if (typeof className !== "string" || (!scaleComparison && messageId !== "arbitraryValue"))
+    return undefined;
+  const generic = { messageId: "arbitraryValue" } as const;
+  if (!version) return scaleComparison ? generic : undefined;
+  if (version.major === 3) {
+    const spacing = v3Spacing(ctx, className, version.minor);
+    if (spacing) return spacing;
   }
-  if (messageId !== "arbitraryValue") return undefined;
-  const replacement = namedEquivalent(className, v3);
+  if (scaleComparison) {
+    const utility = arbitraryParts.exec(className)?.[4] ?? "";
+    const key = themeKey(utility) ?? (/^text$/.test(utility) ? "fontSize" : "borderRadius");
+    return version.major === 3 || customizesTheme(ctx, key) ? generic : undefined;
+  }
+  const replacement = namedCandidate(ctx, className, version.major);
   return replacement ? { messageId: "arbitraryValueWithScale", replacement } : undefined;
 }
 
-function tailwindMajor(ctx: RuleContext): number | undefined {
+type TailwindVersion = { major: 3 | 4; minor: number };
+
+export function tailwindVersion(ctx: RuleContext): TailwindVersion | undefined {
   const root = ownerRoot(ctx);
   const packages = projectWorkspacePackages(ctx.project);
-  for (const owner of [
-    packages.find((item) => item.root === root),
-    packages.find((item) => item.root === "."),
-  ]) {
-    const deps = owner?.packages ?? {};
-    const tailwind = major(deps.tailwindcss);
-    if (tailwind) return tailwind;
-    const module = major(deps["@nuxtjs/tailwindcss"]);
-    if (module) return module < 7 ? 3 : 4;
-    const ui = major(deps["@nuxt/ui"]) ?? major(deps["@nuxt/ui-pro"]);
-    if (ui) return ui < 3 ? 3 : 4;
+  for (const dir of new Set([root, "."])) {
+    const deps = packages.find((item) => item.root === dir)?.packages ?? {};
+    if ("tailwindcss" in deps) {
+      const version = rangeInMajor(deps.tailwindcss);
+      if (version?.major !== 3 && version?.major !== 4) return undefined;
+      return { major: version.major, minor: version.minor };
+    }
+    for (const [name, firstV4] of [
+      ["@nuxtjs/tailwindcss", 7],
+      ["@nuxt/ui", 3],
+      ["@nuxt/ui-pro", 3],
+    ] as const) {
+      if (!(name in deps)) continue;
+      const version = rangeInMajor(deps[name]);
+      if (!version) return undefined;
+      return { major: version.major < firstV4 ? 3 : 4, minor: 0 };
+    }
   }
   return undefined;
 }
 
-function major(range: string | undefined): number | undefined {
+function rangeInMajor(range: string | undefined) {
   if (!range || !validRange(range)) return undefined;
-  return minVersion(range)?.major;
+  const minimum = minVersion(range);
+  return minimum &&
+    !minimum.prerelease.length &&
+    satisfies(minimum, range) &&
+    subset(range, `${minimum.major}.x`)
+    ? minimum
+    : undefined;
 }
 
 // Tailwind v3's default spacing keys, in px.
@@ -69,12 +92,15 @@ const v3LeadingSteps = new Map(
 
 // The v3 theme key each spacing utility reads, which a config can extend or replace.
 const v3ThemeKeys: [RegExp, string][] = [
-  [/^scroll-m/, "scrollMargin"],
-  [/^scroll-p/, "scrollPadding"],
+  [/^scroll-m[xytrblse]?$/, "scrollMargin"],
+  [/^scroll-p[xytrblse]?$/, "scrollPadding"],
   [/^(?:m[xytrblse]?)$/, "margin"],
   [/^(?:p[xytrblse]?)$/, "padding"],
   [/^w$/, "width"],
   [/^h$/, "height"],
+  [/^min-w$/, "minWidth"],
+  [/^max-w$/, "maxWidth"],
+  [/^min-h$/, "minHeight"],
   [/^max-h$/, "maxHeight"],
   [/^size$/, "size"],
   [/^(?:inset(?:-[xy])?|top|right|bottom|left|start|end)$/, "inset"],
@@ -86,30 +112,42 @@ const v3ThemeKeys: [RegExp, string][] = [
   [/^leading$/, "lineHeight"],
 ];
 
-function v3Spacing(
-  ctx: RuleContext,
-  className: string,
-  replacement: string,
-): ScaleReading | undefined {
-  const parts = /^(.*?)(!?)(-?)([a-z]+(?:-[a-z]+)*)-\[(\d+(?:\.\d+)?)px\](!?)$/.exec(className);
-  const step = /-([\d.]+)!?$/.exec(replacement)?.[1];
-  if (!parts || !step) return { messageId: "arbitraryValue" };
+const arbitraryParts = /^(.*?)(!?)(-?)([a-z]+(?:-[a-z]+)*)-\[([^\]]+)\](!?)$/;
+const themeKey = (utility: string) => v3ThemeKeys.find(([pattern]) => pattern.test(utility))?.[1];
+const at16px = " (assuming a 16px root font size)";
+
+function v3Spacing(ctx: RuleContext, className: string, minor: number): ScaleReading | undefined {
+  const parts = arbitraryParts.exec(className);
+  if (!parts || !/^\d+(?:\.\d+)?px$/.test(parts[5]!)) return undefined;
   const [, variants, leading, negative, utility, value, trailing] = parts;
-  const key = v3ThemeKeys.find(([pattern]) => pattern.test(utility!))?.[1];
-  // min-w, min-h and max-w only read the spacing scale from v3.4 on.
-  if (!key || customizesTheme(ctx, key)) return { messageId: "arbitraryValue" };
+  const key = themeKey(utility!);
+  if (!key) return undefined;
+  if (
+    (minor < 3 && /^(?:(?:scroll-)?[mp][se]|start|end)$/.test(utility!)) ||
+    (minor < 4 && /^(?:size|min-w|min-h|max-w)$/.test(utility!)) ||
+    (negative &&
+      !/^(?:m|scroll-m|inset|top|right|bottom|left|start|end|translate-|space-|indent)/.test(
+        utility!,
+      )) ||
+    customizesTheme(ctx, key)
+  )
+    return { messageId: "arbitraryValue" };
   const steps = key === "lineHeight" ? v3LeadingSteps : v3SpacingSteps;
-  if (steps.has(step)) return undefined;
-  const px = Number(value);
+  const px = Number.parseFloat(value!);
   const toClass = (name: string) => `${variants}${leading}${negative}${utility}-${name}${trailing}`;
   const exact = [...steps].find(([, stepPx]) => stepPx === px);
-  if (exact) return { messageId: "arbitraryValueWithScale", replacement: toClass(exact[0]) };
+  if (exact)
+    return {
+      messageId: "arbitraryValueWithScale",
+      replacement: toClass(exact[0]),
+      scaleBasis: exact[0] === "px" || exact[0] === "0" ? "" : at16px,
+    };
   const suggestions = [...steps]
     .toSorted(([, a], [, b]) => Math.abs(a - px) - Math.abs(b - px) || a - b)
     .slice(0, 2)
-    .map(([name, stepPx]) => `${toClass(name)} (${stepPx}px)`)
+    .map(([name, stepPx]) => `${toClass(name)} (${negative ? -stepPx : stepPx}px)`)
     .join(", ");
-  return { messageId: "arbitraryValueNearScale", suggestions };
+  return { messageId: "arbitraryValueNearScale", suggestions, scaleBasis: at16px };
 }
 
 const configFiles = ["tailwind.config", "nuxt.config"].flatMap((name) =>
@@ -118,7 +156,7 @@ const configFiles = ["tailwind.config", "nuxt.config"].flatMap((name) =>
 
 /** Whether a Tailwind config may change the v3 steps `key` reads. Doctor never runs the config. */
 function customizesTheme(ctx: RuleContext, key: string): boolean {
-  const pattern = new RegExp(`\\b(?:spacing|presets|${key})\\b`);
+  const pattern = new RegExp(`\\b(?:spacing|presets|corePlugins|${key})\\b`);
   const roots = new Set([join(ctx.project.root, ownerRoot(ctx)), ctx.project.root]);
   return [...roots].some((root) =>
     configFiles.some((file) => pattern.test(ctx.fs.readText(join(root, file)) ?? "")),
@@ -131,18 +169,13 @@ const fractions = new Map([
   [75, "3/4"],
   [100, "full"],
 ]);
-const thirds = new Map([
-  [100 / 3, "1/3"],
-  [200 / 3, "2/3"],
-]);
 // Utilities that name these fractions in both Tailwind v3 and v4.
 const fractionUtilities = /^(?:inset(?:-[xy])?|top|right|bottom|left|translate-[xy]|w|h|basis)$/;
 const signedUtilities = /^(?:inset(?:-[xy])?|top|right|bottom|left|translate-[xy])$/;
 const v3ScaleSteps = new Set([0, 50, 75, 90, 95, 100, 105, 110, 125, 150]);
 
-/** The named class that sets exactly the same value as `className`, such as `top-1/2` for `top-[50%]`. */
-function namedEquivalent(className: string, v3: boolean): string | undefined {
-  const parts = /^(.*?)(!?)(-?)([a-z]+(?:-[a-z]+)*)-\[([^\]]+)\](!?)$/.exec(className);
+function namedCandidate(ctx: RuleContext, className: string, major: 3 | 4): string | undefined {
+  const parts = arbitraryParts.exec(className);
   if (!parts) return undefined;
   const [, variants, leading, outerSign, utility, inner, trailing] = parts;
   const named = (sign: string, name: string) =>
@@ -151,16 +184,17 @@ function namedEquivalent(className: string, v3: boolean): string | undefined {
   if (percent && fractionUtilities.test(utility!)) {
     const negative = (outerSign === "-") !== (percent[1] === "-");
     if (negative && !signedUtilities.test(utility!)) return undefined;
-    const value = Number(percent[2]);
-    const name =
-      fractions.get(value) ?? [...thirds].find(([third]) => Math.abs(third - value) < 0.001)?.[1];
-    return name && value ? named(negative ? "-" : "", name) : undefined;
+    const name = fractions.get(Number(percent[2]));
+    return name && !customizesTheme(ctx, themeKey(utility!)!)
+      ? named(negative ? "-" : "", name)
+      : undefined;
   }
   const factor = /^(\d*\.?\d+)$/.exec(inner!);
-  if (factor && !outerSign && /^scale(?:-[xy])?$/.test(utility!)) {
-    const step = Math.round(Number(factor[1]) * 100);
-    if (Math.abs(step - Number(factor[1]) * 100) > 1e-9) return undefined;
-    return !v3 || v3ScaleSteps.has(step) ? named("", String(step)) : undefined;
+  if (factor && !outerSign && (major === 3 ? /^scale(?:-[xy])?$/ : /^scale-[xy]$/).test(utility!)) {
+    const value = Number(factor[1]);
+    const step = Math.round(value * 100);
+    if (step / 100 !== value || customizesTheme(ctx, "scale")) return undefined;
+    return major === 4 || v3ScaleSteps.has(step) ? named("", String(step)) : undefined;
   }
   return undefined;
 }
