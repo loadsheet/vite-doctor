@@ -1,5 +1,6 @@
-import { dirname, relative, resolve } from "pathe";
+import { dirname, isAbsolute, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
+import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-paths.js";
 import {
   analyzeScript,
   fileScriptScope,
@@ -56,7 +57,14 @@ const NUXT_APP_CONTEXT_ACCESSORS = new Set(["useRouter", "useState", "useNuxtDat
 const VUE_API_SOURCES =
   /^(vue|vue-demi|vue-router|@vue\/(runtime-core|runtime-dom|composition-api)|#imports|#app(\/.*)?|nuxt\/app)$/;
 const NON_COMPOSABLE_SOURCES = /^(@nuxt\/kit|nuxt\/kit|h3|nitropack|nitro|unstorage)(\/|$)/;
-const VUE_COMPOSABLE_SOURCES = /^(?:@vueuse\/|@pinia\/|pinia(?:\/|$)|vue-demi(?:\/|$))/;
+const VUE_COMPOSABLE_SOURCES = /^(?:@pinia\/|pinia(?:\/|$)|vue-demi(?:\/|$))/;
+const VUEUSE_SETUP_APIS = new Set([
+  "computedInject",
+  "createInjectionState",
+  "injectLocal",
+  "provideLocal",
+  "useTemplateRefsList",
+]);
 // The APIs that need the current component instance. Reactivity (ref, computed, watch) works
 // in any scope, so creating state is not evidence that a function only works during setup.
 const SETUP_BOUND_APIS = new Set([
@@ -65,12 +73,7 @@ const SETUP_BOUND_APIS = new Set([
   "getCurrentInstance",
   "resolveComponent",
   "resolveDirective",
-  "provideLocal",
-  "injectLocal",
-  "computedInject",
 ]);
-// VueUse's createInjectionState returns a composable that calls inject().
-const COMPOSABLE_FACTORIES = new Set(["createInjectionState"]);
 const EXEMPT_NAME =
   /^_*(use|on|tryOn|provide|inject|define|create|ref|computed|watch)[A-Z0-9_$]|^_*[A-Z]/;
 const EXEMPT_NAMES = new Set(["setup", "render", "install"]);
@@ -228,6 +231,15 @@ interface ModuleAnalysis {
 // so a server-side API that happens to be named useX() is not one. Bare packages are not read.
 function composableEvidence(ctx: RuleContext, current: ModuleAnalysis) {
   const nuxt = ctx.project.nuxt;
+  const aliases = nuxt ? appAliases(nuxt) : [];
+  const autoImports =
+    nuxt?.autoImportsAuthoritative && nuxt.runtimeAutoImportEntries
+      ? new Map(
+          nuxt.runtimeAutoImportEntries
+            .filter((entry) => !entry.type)
+            .map((entry) => [entry.as ?? entry.name, entry]),
+        )
+      : nuxt?.autoImports;
   const modules = new Map<string, ModuleAnalysis | null>();
   // Cycles resolve to false while their first visit is still in progress.
   const results = new Map<unknown, boolean>();
@@ -239,63 +251,63 @@ function composableEvidence(ctx: RuleContext, current: ModuleAnalysis) {
     return results.get(key)!;
   };
 
-  function isComposable(api: ApiIdentity): boolean {
-    if (api.fn) return usesVue(api.fn, current);
-    if (!api.source)
-      return !(
-        nuxt?.autoImportEnabled &&
-        nuxt.autoImportsAuthoritative &&
-        !nuxt.autoImports.has(api.name)
-      );
-    return sourceUsesVue(api.source, api.exportName ?? api.name, current);
+  function apiUsesVue(api: ApiIdentity, module: ModuleAnalysis): boolean {
+    if (isContextAccessor(api.name, api.source, Boolean(nuxt))) return false;
+    if (api.fn) return usesVue(api.fn, module);
+    const name = api.exportName ?? api.name;
+    if (api.source && api.source !== "#imports") return sourceUsesVue(api.source, name, module);
+    if (nuxt && (nuxt.autoImportEnabled || api.source === "#imports")) {
+      const entry = autoImports?.get(name);
+      if (entry) {
+        if (entry.type || isContextAccessor(entry.name, entry.from, true)) return false;
+        const from = ctx.project.root;
+        const path =
+          sourcePath(entry.from, aliases, from) ??
+          (entry.from.includes("/") ? resolve(from, entry.from) : undefined);
+        const file =
+          path && !path.split("/").includes("node_modules")
+            ? resolveLocalModule(ctx, from, path)
+            : undefined;
+        if (file) return exportsComposable(file, entry.name);
+        return sourceUsesVue(entry.from, entry.name, module);
+      }
+      if (nuxt.autoImportsAuthoritative) return false;
+    }
+    return SETUP_BOUND_APIS.has(name);
   }
 
-  function usesVue(node: AnyNode, module: ModuleAnalysis, conservative = true): boolean {
+  function usesVue(node: AnyNode, module: ModuleAnalysis): boolean {
     return memo(node, () => {
       let found = false;
       walkScriptLocal(node, (child) => {
-        if (!found && child.type === "CallExpression")
-          found = callUsesVue(child, module, conservative);
+        if (!found && child.type === "CallExpression") found = callUsesVue(child, module);
       });
       return found;
     });
   }
 
-  function callUsesVue(call: AnyNode, module: ModuleAnalysis, conservative = true): boolean {
+  function callUsesVue(call: AnyNode, module: ModuleAnalysis): boolean {
     const api = callIdentity(call, module.bindings);
     if (!api) {
       const callee = unwrapExpression(call.callee);
       const fn = callee?.type === "Identifier" && localFunction(callee, module.bindings);
-      return Boolean(fn) && usesVue(fn, module, false);
+      return Boolean(fn) && usesVue(fn, module);
     }
-    if (isContextAccessor(api.name, api.source, Boolean(nuxt))) return false;
-    if (api.fn) return usesVue(api.fn, module);
-    if (!api.source)
-      return (
-        SETUP_BOUND_APIS.has(api.name) ||
-        (/^use[A-Z0-9]/.test(api.name) &&
-          Boolean(nuxt?.autoImportsAuthoritative && nuxt.autoImports.has(api.name)))
-      );
-    return sourceUsesVue(api.source, api.exportName ?? api.name, module, conservative);
+    return apiUsesVue(api, module);
   }
 
-  function sourceUsesVue(
-    source: string,
-    name: string,
-    module: ModuleAnalysis,
-    conservative = true,
-  ): boolean {
-    if (NON_COMPOSABLE_SOURCES.test(source)) return false;
-    if (VUE_API_SOURCES.test(source) || VUE_COMPOSABLE_SOURCES.test(source))
-      return (
-        SETUP_BOUND_APIS.has(name) || COMPOSABLE_FACTORIES.has(name) || /^use[A-Z0-9]/.test(name)
-      );
+  function sourceUsesVue(source: string, name: string, module: ModuleAnalysis): boolean {
+    const provider = source.replace(/^(?:.*\/)?node_modules\//, "").replace(/\.[cm]?[jt]s$/, "");
+    if (NON_COMPOSABLE_SOURCES.test(provider)) return false;
+    if (provider.startsWith("@vueuse/")) return VUEUSE_SETUP_APIS.has(name);
+    if (
+      VUE_API_SOURCES.test(provider) ||
+      VUE_COMPOSABLE_SOURCES.test(provider) ||
+      /^nuxt\/dist\/app(?:\/|$)/.test(provider)
+    )
+      return SETUP_BOUND_APIS.has(name) || /^use[A-Z0-9]/.test(name);
     const file = resolveLocalModule(ctx, dirname(module.file), source);
-    // Local imports are conservative when their target cannot be inspected. This
-    // preserves the rule's historical behavior for unresolved relative/Nuxt
-    // aliases while unresolved package imports remain non-evidence.
-    if (file) return exportsComposable(file, name);
-    return conservative && isLocalSpecifier(source, Boolean(ctx.project.nuxt));
+    return file !== undefined && exportsComposable(file, name);
   }
 
   function exportsComposable(file: string, name: string): boolean {
@@ -303,31 +315,23 @@ function composableEvidence(ctx: RuleContext, current: ModuleAnalysis) {
   }
 
   function moduleExportsComposable(file: string, name: string): boolean {
-    // Nuxt's composables directory is auto-imported. Other app directories (plugins,
-    // utils, pages, and so on) are not composable evidence by location alone.
-    if (nuxtAppPaths(ctx, file).some((path) => path.startsWith("composables/"))) return true;
     const module = analyzeModule(file);
     if (!module) return false;
     const definition = exportedDefinition(module.program, name);
     if (definition?.type === "ImportBinding")
       return sourceUsesVue(definition.source, definition.imported, module);
-    if (definition) return usesVue(definition, module, false);
+    if (definition) return usesVue(definition, module);
     for (const statement of module.program.body ?? []) {
       if (!statement.source || statement.exportKind === "type") continue;
       if (statement.type === "ExportAllDeclaration" && !statement.exported) {
-        if (sourceUsesVue(statement.source.value, name, module, false)) return true;
+        if (sourceUsesVue(statement.source.value, name, module)) return true;
       } else if (statement.type === "ExportNamedDeclaration") {
         const specifier = (statement.specifiers ?? []).find(
           (candidate: AnyNode) =>
             candidate.exportKind !== "type" && moduleExportName(candidate.exported) === name,
         );
         if (specifier)
-          return sourceUsesVue(
-            statement.source.value,
-            moduleExportName(specifier.local),
-            module,
-            false,
-          );
+          return sourceUsesVue(statement.source.value, moduleExportName(specifier.local), module);
       }
     }
     return false;
@@ -346,7 +350,7 @@ function composableEvidence(ctx: RuleContext, current: ModuleAnalysis) {
     return modules.get(file)!;
   }
 
-  return isComposable;
+  return (api: ApiIdentity) => apiUsesVue(api, current);
 }
 
 function exportedDefinition(program: AnyNode, name: string): AnyNode {
@@ -435,13 +439,15 @@ function localFunction(identifier: AnyNode, bindings: Bindings): AnyNode {
 
 function resolveLocalModule(ctx: RuleContext, from: string, source: string): string | undefined {
   const nuxt = ctx.project.nuxt;
-  const base = source.startsWith(".")
-    ? resolve(from, source)
-    : nuxt && /^(~~|@@)\//.test(source)
-      ? resolve(ctx.project.root, source.slice(3))
-      : nuxt && /^[~@]\//.test(source)
-        ? resolve(ctx.project.root, nuxt.appDir, source.slice(2))
-        : undefined;
+  const base = isAbsolute(source)
+    ? source
+    : source.startsWith(".")
+      ? resolve(from, source)
+      : nuxt && /^(~~|@@)\//.test(source)
+        ? resolve(ctx.project.root, source.slice(3))
+        : nuxt && /^[~@]\//.test(source)
+          ? resolve(ctx.project.root, nuxt.appDir, source.slice(2))
+          : undefined;
   if (!base) return;
   // Keep an explicit script extension as-is. Stripping only JavaScript
   // extensions here used to turn `./use.ts` into `./use.ts.ts` for the
@@ -455,12 +461,6 @@ function resolveLocalModule(ctx: RuleContext, from: string, source: string): str
   return candidates.find(
     (candidate) => SCRIPT_FILE.test(candidate) && ctx.fs.stat(candidate)?.isFile(),
   );
-}
-
-function isLocalSpecifier(source: string, hasNuxt: boolean): boolean {
-  if (source.startsWith(".")) return true;
-  if (!hasNuxt) return false;
-  return /^(?:~~|@@|~|@)\//.test(source);
 }
 
 function exportedFunctions(program: AnyNode): ExportedFunction[] {

@@ -2876,7 +2876,7 @@ export const ruleDocumentationMetadata = {
   "vue/composables/require-use-prefix": {
     description:
       "Finds exported functions that need a component setup context but are not named like composables.",
-    why: "Vue composables are named with a use prefix so readers know a function must run synchronously during setup or inside another composable. Lifecycle hooks, inject(), provide(), getCurrentInstance(), and other composables fail or leak when a plainly named helper is called from an event handler, timer, or module scope.",
+    why: "Vue composables are named with a use prefix so readers know a function must run synchronously during setup or inside another composable. Lifecycle hooks, inject(), provide(), and access to the current component instance can fail when a helper runs from an event handler, timer, or module scope. Doctor follows local composables to their definitions, including resolved Nuxt auto-imports, and recognizes a small set of VueUse APIs that rely on setup.",
     recommendedReplacement:
       "Rename the function with a use prefix and call it only from setup or another composable. Functions that only create ref(), reactive(), or computed() state, only read Nuxt app context such as useNuxtApp() or useState(), define*/create* factories, Pinia stores, and on*/provide*/inject* helpers are not reported.",
     examples: [
