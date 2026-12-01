@@ -751,8 +751,9 @@ function clientOnlyRouteInputs(nuxt: Nuxt) {
       ({ meta, entryPath }) =>
         meta.name !== "vite-doctor" &&
         !(
+          entryPath &&
           entryPath === meta.name &&
-          (entryPath === "@nuxt/devtools" || entryPath === "@nuxt/devtools-onboard")
+          ["@nuxt/devtools", "@nuxt/devtools-onboard", "@nuxt/telemetry"].includes(entryPath)
         ) &&
         (entryPath || !meta.name?.startsWith("nuxt:")),
     )

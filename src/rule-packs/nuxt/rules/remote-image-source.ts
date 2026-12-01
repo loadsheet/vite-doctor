@@ -1,4 +1,4 @@
-import { join, resolve } from "pathe";
+import { dirname, join, resolve } from "pathe";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type {
   RuleContext,
@@ -225,11 +225,13 @@ function imageConfig(ctx: RuleContext): ImageConfig | undefined {
 }
 
 function readImageConfig(ctx: RuleContext): ImageConfig | undefined {
-  if (
-    autoRegisteredNuxtLayers(ctx.project.root, ctx.fs).length ||
-    (ctx.project.nuxt?.layers.length ?? 0) > 1
-  )
+  const { root } = ctx.project;
+  if (autoRegisteredNuxtLayers(root, ctx.fs).length || (ctx.project.nuxt?.layers.length ?? 0) > 1)
     return;
+  for (let dir = root; ; dir = dirname(dir)) {
+    if (ctx.fs.exists(join(dir, ".nuxtrc"))) return;
+    if (dir === dirname(dir)) break;
+  }
   if (
     (ctx.fs.readDir(ctx.project.root) ?? []).some(
       (entry) =>
@@ -258,6 +260,15 @@ function readImageConfig(ctx: RuleContext): ImageConfig | undefined {
         key === "extends" || key === "theme" || (typeof key === "string" && key.startsWith("$"))
       );
     })
+  )
+    return;
+  const modules = unwrap(propertyValue(config, "modules"));
+  if (
+    modules &&
+    (modules.type !== "ArrayExpression" ||
+      !modules.elements.every(
+        (entry: AnyNode) => entry?.type === "Literal" && typeof entry.value === "string",
+      ))
   )
     return;
   const option = unwrap(propertyValue(config, "image"));

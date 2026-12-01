@@ -151,10 +151,14 @@ test.each([
   "added-index-module",
   "changed-module-directory",
   "unrelated-module",
+  "edited-nitro-config",
+  "added-nitro-config",
 ])("uses prepared SSR coverage only when it is reliable (%s)", async (scenario) => {
   const root = mkdtempSync(join(tmpdir(), "doctor-hydration-"));
   const cwd = process.cwd();
-  const config = `export default { routeRules: { ${scenario === "edited-module" ? "" : "'/admin': { ssr: false },"} '/aliased': { ssr: false }, '/parent': { ssr: false } } }`;
+  const externalAdminRule = ["edited-module", "edited-nitro-config"].includes(scenario);
+  const config = `export default { routeRules: { ${externalAdminRule ? "" : "'/admin': { ssr: false },"} '/aliased': { ssr: false }, '/parent': { ssr: false } } }`;
+  const nitroConfig = "export default { routeRules: { '/admin': { ssr: false } } }";
   const moduleFile = "modules/rendering.ts";
   const moduleSource = `import { extendRouteRules } from 'nuxt/kit'
 export default () => extendRouteRules('/admin', { ssr: false })`;
@@ -174,6 +178,7 @@ export default () => extendRouteRules('/admin', { ssr: false })`;
       ? { "app/router.options.ts": "export default { routes: routes => routes }" }
       : {}),
     ...(scenario === "edited-module" ? { [moduleFile]: moduleSource } : {}),
+    ...(scenario === "edited-nitro-config" ? { "nitro.config.ts": nitroConfig } : {}),
     ...(scenario === "nested-helper"
       ? { "modules/helpers/format.ts": "export const format = (n: number) => String(n)" }
       : {}),
@@ -199,7 +204,11 @@ export default () => extendRouteRules('/admin', { ssr: false })`;
     process.chdir(root);
     nuxt = await loadNuxt({
       cwd: root,
-      overrides: { _prepare: true, modules: [nuxtDoctorModule], telemetry: false },
+      overrides: {
+        _prepare: true,
+        modules: [nuxtDoctorModule],
+        ...(scenario === "plain" ? {} : { telemetry: false }),
+      },
     });
     await buildNuxt(nuxt);
     await nuxt.close();
@@ -211,6 +220,8 @@ export default () => extendRouteRules('/admin', { ssr: false })`;
     expect(manifest.clientOnlyRoutePages).toEqual(
       scenario === "custom-router" ? undefined : [join(root, "app/pages/admin.vue")],
     );
+    if (["edited-nitro-config", "added-nitro-config"].includes(scenario))
+      writeFileSync(join(root, "nitro.config.ts"), nitroConfig.replace("ssr: false", "ssr: true"));
     if (scenario === "edited-module" || scenario === "added-module") {
       mkdirSync(dirname(join(root, moduleFile)), { recursive: true });
       writeFileSync(join(root, moduleFile), moduleSource.replace("ssr: false", "ssr: true"));

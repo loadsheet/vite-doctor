@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "pathe";
 import { globSync } from "tinyglobby";
@@ -15,7 +15,7 @@ export function captureClientOnlyRouteInputs(
   extensions: string[],
 ): RouteInputs | undefined {
   try {
-    const configHash = declarativeConfigHash(root);
+    const configHash = hasExternalNitroConfig(root) ? undefined : declarativeConfigHash(root);
     if (!configHash || !extensions.length || extensions.some((ext) => !/^\.[a-z]+$/i.test(ext)))
       return;
     const suffix = extensions.length === 1 ? extensions[0] : `{${extensions.join(",")}}`;
@@ -25,6 +25,14 @@ export function captureClientOnlyRouteInputs(
   } catch {
     return undefined;
   }
+}
+
+function hasExternalNitroConfig(root: string) {
+  return (
+    readdirSync(root).some((name) => /^(?:nitro\.config|\.nitrorc)(?:\.|$)/.test(name)) ||
+    (lstatSync(join(root, ".config"), { throwIfNoEntry: false }) &&
+      readdirSync(join(root, ".config")).some((name) => /^nitro(?:\.|$)/.test(name)))
+  );
 }
 
 export function clientOnlyRouteInputsCurrent(root: string, inputs: RouteInputs | undefined) {
@@ -77,13 +85,21 @@ function declarativeConfigHash(root: string): string | undefined {
     const key = prop.key.name ?? prop.key.value;
     if (key.startsWith("$") || key.startsWith("_") || key === "extends" || key === "theme") return;
     if (
+      key === "nitro" &&
+      (prop.value.type !== "ObjectExpression" ||
+        prop.value.properties.some((option: ConfigNode) =>
+          ["rootDir", "extends", "preset"].includes(option.key.name ?? option.key.value),
+        ))
+    )
+      return;
+    if (
       key === "modules" &&
       (prop.value.type !== "ArrayExpression" ||
         !prop.value.elements.every((item: ConfigNode) => item?.value === "vite-doctor/nuxt"))
     )
       return;
   }
-  return sha256(`${file}\0${text}`);
+  return sha256(`standalone-route-inputs-v2\0${file}\0${text}`);
 }
 
 function isLiteralConfig(node: ConfigNode): boolean {

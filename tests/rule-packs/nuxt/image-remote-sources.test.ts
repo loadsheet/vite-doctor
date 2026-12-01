@@ -126,6 +126,7 @@ test.each([
   "export default defineNuxtConfig({ ...otherConfig })",
   "export default defineNuxtConfig({ extends: ['./layer'] })",
   "export default defineNuxtConfig({ image: { provider: 'auto' } })",
+  "export default defineNuxtConfig({ modules: [['@nuxt/image', { provider: 'cloudinary' }]], image: { provider: 'ipx' } })",
 ])("keeps remote diagnostics with %s", async (config) => {
   expect(
     await lines({
@@ -163,6 +164,19 @@ src = '/avatar.png'
 </template>`,
     }),
   ).toEqual(["NUXT0006:9", "NUXT0006:10", "NUXT0006:11", "NUXT0007:12"]);
+});
+
+test("keeps remote diagnostics when Nuxt RC can supply domains", async () => {
+  expect(
+    await lines({
+      "nuxt.config.ts": ipx,
+      ".nuxtrc": 'image.domains=["example.com"]',
+      "app/components/Logo.vue": `<template>
+<img src="https://example.com/avatar.png" alt="" />
+<NuxtImg src="https://example.com/avatar.png" format="webp" alt="" />
+</template>`,
+    }),
+  ).toEqual(["NUXT0006:2", "NUXT0007:3"]);
 });
 
 test("reports a remote source only when every branch of the binding is remote", async () => {
