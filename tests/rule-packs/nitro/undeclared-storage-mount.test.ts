@@ -212,18 +212,13 @@ describe("with a current Nuxt manifest", () => {
   });
 
   test.each([
-    ["reads", "globalThis.config = undefined\nexport default function evlogConfig() {}\n", true],
-    [
-      "stays quiet when",
-      "export default defineNitroPlugin(() => { useStorage().mount('content', {}) })\n",
-      false,
-    ],
-  ])("%s a virtual plugin whose source the manifest records", async (_, source, complete) => {
+    ["no-mounts", true],
+    ["unknown", false],
+  ])("reads a virtual plugin assessment of %s", async (assessment, complete) => {
     const { diagnostics, inventory } = await run({
       ...files,
       ".nuxt/doctor.manifest.json": manifest({
-        nitroPlugins: ["#evlog/config"],
-        nitroVirtualPlugins: { "#evlog/config": source },
+        nitroVirtualPluginMounts: { "#evlog/config": assessment },
       }),
     });
     expect(diagnostics).toEqual(

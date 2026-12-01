@@ -1,5 +1,7 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { buildNuxt, defineNuxtModule, loadNuxt } from "nuxt/kit";
 import { join, resolve } from "pathe";
 import { expect, test } from "vite-plus/test";
 import {
@@ -15,6 +17,8 @@ import {
 } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
 import nuxtDoctorModule, { writeManifest } from "../../../src/rule-packs/nuxt/module.ts";
+import { noUndeclaredStorageMount } from "../../../src/rule-packs/nitro/index.ts";
+import { runViteDoctor } from "../../../src/doctor.ts";
 import { createRulesReport, createTextReport, explainRule } from "../../../src/core/index.ts";
 import { nuxtDoctorExtensions, nuxtRulePacks } from "../../../src/rule-packs/nuxt/rules/index.ts";
 import { createNuxtRuntimeEvidence } from "../../../src/rule-packs/nuxt/rules/nuxt/evidence.ts";
@@ -1315,34 +1319,91 @@ test("Nuxt expands cached routes using the first registered wildcard handler", a
   });
 });
 
-test("Nuxt records the source of virtual Nitro plugins", async () => {
-  await withFixture({}, {}, async (root) => {
-    const hooks = new Map<string, (payload?: any) => unknown>();
-    await nuxtDoctorModule({}, {
-      _version: "4.5.1",
-      options: { rootDir: root, srcDir: "app", buildDir: ".nuxt", modules: [] },
-      hook: (name: string, callback: (payload?: any) => unknown) => hooks.set(name, callback),
-      async callHook() {},
-    } as any);
-    await hooks.get("nitro:init")!({
-      options: {
-        handlers: [],
-        plugins: ["#evlog/config", "#generated", join(root, "server/plugins/auth.ts")],
-        virtual: {
-          "#evlog/config": "export default function evlogConfig() {}\n",
-          "#generated": () => "export default () => {}\n",
-          "#unused": "export default 1\n",
-        },
+test.each(["data-only", "delegated", "generated", "direct mount"])(
+  "Nuxt prepare records only virtual plugin assessments (%s)",
+  async (kind) => {
+    await withFixture(
+      {
+        "nuxt.config.ts": "export default {}",
+        "server/api/content.ts":
+          "export default defineEventHandler(() => useStorage('content').getKeys())",
+        "runtime/storage.mjs": "export default () => useStorage().mount('content', {})",
       },
-      scannedHandlers: [],
-      hooks: { hook() {} },
-    });
-    const manifest = JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"));
-    expect(manifest.nitroVirtualPlugins).toEqual({
-      "#evlog/config": "export default function evlogConfig() {}\n",
-    });
-  });
-});
+      {},
+      async (root) => {
+        rmSync(join(root, "node_modules"), { recursive: true });
+        symlinkSync(
+          fileURLToPath(new URL("../../../node_modules", import.meta.url)),
+          join(root, "node_modules"),
+          "junction",
+        );
+        const cwd = process.cwd();
+        let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
+        const secret = "doctor-virtual-plugin-server-only-placeholder";
+        const absolute = join(root, ".nuxt/virtual/startup.mjs");
+        const fallback = join(root, ".nuxt/virtual/fallback.mjs");
+        let generatorCalled = false;
+        const register = defineNuxtModule({
+          setup(_options, app) {
+            app.hook("nitro:init", (nitro) => {
+              nitro.options.plugins.push(absolute, fallback, "#addon/./config");
+              nitro.options.virtual[absolute] =
+                `globalThis.config = ${JSON.stringify({ secret })}\nexport default function evlogConfig() {}`;
+              nitro.options.virtual["./.nuxt/virtual/fallback.mjs"] = "export default () => {}";
+              nitro.options.virtual["#addon/./config"] = "export default function config() {}";
+              nitro.options.virtual["#addon/config"] =
+                "export default () => useStorage().mount('content', {})";
+              if (kind !== "data-only") nitro.options.plugins.push("#startup");
+              if (kind === "delegated") {
+                nitro.options.virtual["#startup"] =
+                  `export { default } from ${JSON.stringify(join(root, "runtime/storage.mjs"))}`;
+              } else if (kind === "generated") {
+                nitro.options.virtual["#startup"] = () => {
+                  generatorCalled = true;
+                  return "export default () => {}";
+                };
+              } else if (kind === "direct mount") {
+                nitro.options.virtual["#startup"] = nitro.options.virtual["#addon/config"];
+              }
+            });
+          },
+        });
+        try {
+          process.chdir(root);
+          nuxt = await loadNuxt({
+            cwd: root,
+            overrides: { _prepare: true, telemetry: false, modules: [nuxtDoctorModule, register] },
+          });
+          await buildNuxt(nuxt);
+          await nuxt.close();
+          nuxt = undefined;
+          const text = readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8");
+          const complete = kind === "data-only";
+          expect.soft(generatorCalled).toBe(false);
+          expect.soft(text.includes(secret)).toBe(false);
+          expect.soft(JSON.parse(text).nitroVirtualPluginMounts).toEqual({
+            [absolute]: "no-mounts",
+            [fallback]: "no-mounts",
+            "#addon/./config": "no-mounts",
+            ...(complete ? {} : { "#startup": "unknown" }),
+          });
+          const result = await runViteDoctor({
+            root,
+            framework: "nuxt",
+            config: { rules: { [noUndeclaredStorageMount.meta.id]: "error" } },
+            rules: noUndeclaredStorageMount.meta.id,
+            cache: false,
+          });
+          expect.soft(result.project.inventory?.nitroStorage).toMatchObject({ complete });
+          expect(result.diagnostics.map(({ code }) => code)).toEqual(complete ? ["NITRO0034"] : []);
+        } finally {
+          process.chdir(cwd);
+          await nuxt?.close();
+        }
+      },
+    );
+  },
+);
 
 test("Nuxt inventories registered handlers outside server directories", async () => {
   await withFixture(

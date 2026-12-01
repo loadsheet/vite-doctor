@@ -122,15 +122,13 @@ function readResolvedMounts(
     mounts.push({ base: normalizeBase(base), source: "bundledStorage" });
   const gaps: string[] = [];
   const nitro = ctx.project.nuxt?.nitroAutoImports;
+  for (const [id, assessment] of Object.entries(nitro?.virtualPluginMounts ?? {})) {
+    if (assessment !== "no-mounts") gaps.push(id);
+  }
   for (const plugin of nitro?.plugins ?? []) {
     const id = relative(ctx.project.root, plugin);
     // Nitro's own virtual plugins, such as `#nitro/virtual/tracing`, have no file and mount nothing.
     if (id.startsWith("#nitro/")) continue;
-    const source = nitro?.virtualPlugins?.[id];
-    if (source !== undefined) {
-      if (sourceMayMountStorage(source, id)) gaps.push(id);
-      continue;
-    }
     const files = moduleFiles(ctx, plugin);
     if (!files || files.some((file) => mayMountStorage(ctx, file))) gaps.push(id);
   }
@@ -356,10 +354,7 @@ function runtimeMountGaps(ctx: RuleContext, resolvedScanDirs: string[]): string[
 
 function mayMountStorage(ctx: RuleContext, file: string, module = false): boolean {
   const text = ctx.fs.readText(file);
-  return text === undefined || sourceMayMountStorage(text, file, module);
-}
-
-function sourceMayMountStorage(text: string, file: string, module = false): boolean {
+  if (text === undefined) return true;
   if (!/\bmount\b/.test(text) && !(module && /\b(?:storage|devStorage|kv|nitro)\b/.test(text)))
     return false;
   const scope = analyzeScript(text, scopeDialect(file));
