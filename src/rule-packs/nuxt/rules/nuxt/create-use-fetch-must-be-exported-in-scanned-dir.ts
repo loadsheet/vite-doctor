@@ -1,7 +1,8 @@
 import {
   dataFactoryExport,
-  inNuxtDataFactoryScan,
+  isExplicitlyImported,
   isKeyedComposableRegistered,
+  nuxtDataFactoryScan,
 } from "./data-factory-registration.js";
 import { createRule, isRuntimeAppFile, report, type AnyNode } from "./shared.js";
 
@@ -14,11 +15,13 @@ export const createUseFetchMustBeExportedInScannedDir = createRule({
     confidence: "heuristic-medium",
     fixable: "suggestion",
     docsUrl: "https://nuxt.com/docs/4.x/api/composables/create-use-fetch#usage",
-    requires: { script: true, nuxt: true },
+    cacheScope: "none",
+    requires: { script: true, nuxt: true, crossFile: true },
     prefilter: { names: ["createUseFetch", "createUseAsyncData"] },
   },
-  create(ctx) {
-    const scanned = inNuxtDataFactoryScan(ctx);
+  async create(ctx) {
+    const scanned = nuxtDataFactoryScan(ctx);
+    if (scanned === "ignored" && !(await isExplicitlyImported(ctx))) return;
     if (scanned !== true && !isRuntimeAppFile(ctx)) return;
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getCalleeName(node);
@@ -26,7 +29,9 @@ export const createUseFetchMustBeExportedInScannedDir = createRule({
       const { name: composable, exported } = dataFactoryExport(node);
       if (
         exported &&
-        (scanned !== false || (composable && isKeyedComposableRegistered(ctx, composable)))
+        (scanned === true ||
+          scanned === undefined ||
+          (composable && isKeyedComposableRegistered(ctx, composable)))
       )
         return;
       report(

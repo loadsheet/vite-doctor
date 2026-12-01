@@ -1,8 +1,9 @@
 import {
   dataFactoryExport,
-  inNuxtDataFactoryScan,
+  isExplicitlyImported,
   isKeyedComposableRegistered,
   nuxtDataCallBinding,
+  nuxtDataFactoryScan,
   supportsNuxtDataFactories,
 } from "./data-factory-registration.js";
 import { AnyNode, createRule, report } from "./shared.js";
@@ -16,10 +17,13 @@ export const keyedComposableRegistrationRequired = createRule({
     confidence: "heuristic-medium",
     fixable: "suggestion",
     docsUrl: "https://nuxt.com/docs/4.x/api/composables/create-use-fetch#usage",
-    requires: { script: true, nuxt: true },
+    cacheScope: "none",
+    requires: { script: true, nuxt: true, crossFile: true },
     prefilter: { names: ["createUseFetch", "createUseAsyncData"] },
   },
-  create(ctx) {
+  async create(ctx) {
+    const scanned = nuxtDataFactoryScan(ctx);
+    if (scanned === "ignored" && !(await isExplicitlyImported(ctx))) return;
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getCalleeName(node);
       if (name !== "createUseFetch" && name !== "createUseAsyncData") return;
@@ -27,7 +31,7 @@ export const keyedComposableRegistrationRequired = createRule({
       if (composable && isKeyedComposableRegistered(ctx, composable)) return;
       if (
         exported &&
-        inNuxtDataFactoryScan(ctx) !== false &&
+        (scanned === true || scanned === undefined) &&
         (ctx.project.nuxt?.autoImportsAuthoritative ||
           supportsNuxtDataFactories(ctx) ||
           ctx.helpers.hasLocalBinding(node.callee)) &&

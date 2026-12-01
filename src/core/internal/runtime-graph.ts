@@ -11,7 +11,7 @@ import {
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "pathe";
 import { valid } from "semver";
-import { parseScript } from "./script.js";
+import { parseScript, parseScriptResult } from "./script.js";
 import { RuleInputs } from "./rule-inputs.js";
 import { declaredRuntimes, runtimePackageNames } from "./runtime-packages.js";
 import type {
@@ -898,11 +898,14 @@ export function readExportedNuxtOption(
   text: string,
   option: string,
   nested?: string,
+  requireReadableExport = false,
 ): AnyRuntimeNode | null | undefined {
-  const program = parseScript(file, text) as { body?: AnyRuntimeNode[] } | null;
+  const parsed = parseScriptResult(file, text);
+  if (requireReadableExport && (!parsed.ast || parsed.errors.length)) return null;
+  const program = parsed.ast as { body?: AnyRuntimeNode[] } | null;
   if (!program) return new RegExp(`\\b${nested ?? option}\\b`).test(text) ? null : undefined;
   const exported = program.body?.find((node) => node.type === "ExportDefaultDeclaration");
-  if (!exported) return undefined;
+  if (!exported) return requireReadableExport ? null : undefined;
   let config = unwrapExpression(exported.declaration);
   if (config?.type === "CallExpression" && config.callee?.name === "defineNuxtConfig") {
     config = unwrapExpression(config.arguments?.[0]);

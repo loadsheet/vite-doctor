@@ -1,4 +1,5 @@
-import { join, relative, resolve } from "pathe";
+import { SUPPORTED_EXTENSIONS } from "c12";
+import { dirname, join, relative, resolve } from "pathe";
 import { minVersion, satisfies, valid, validRange } from "semver";
 import type { RuleContext } from "../../../../core/index.js";
 import { nuxtRegistrationFilter } from "../../../../core/internal/nuxt-inventory.js";
@@ -87,34 +88,42 @@ function isExported(declarator: AnyNode, name: string): boolean {
   );
 }
 
-export function inNuxtDataFactoryScan(ctx: RuleContext): boolean | undefined {
+export function nuxtDataFactoryScan(ctx: RuleContext): boolean | "ignored" | undefined {
   if (!isAnalyzableScript(ctx)) return false;
   const nuxt = ctx.project.nuxt;
   if (!nuxt) return false;
   const root = ctx.project.root;
-  const layers: typeof nuxt.layers = nuxt.manifest?.isCurrent
-    ? nuxt.layers
-    : [{ root, priority: 0 }];
+  const prepared = nuxt.manifest?.isCurrent === true;
+  const layers: typeof nuxt.layers = prepared ? nuxt.layers : [{ root, priority: 0 }];
   const main = layers.find((layer) => layer.priority === 0);
   const mainRoot = resolve(root, main?.root ?? root);
+  const knownRoot = prepared || hasStaticRootConfig(ctx, mainRoot);
+  const includes = knownRoot
+    ? scanFilter(
+        ctx,
+        mainRoot,
+        layers.map((entry) => resolve(root, entry.root)),
+      )?.(ctx.file.path)
+    : undefined;
+  if (includes === false) return "ignored";
+
   const globalScan =
     nuxt.manifest?.compilerScan ??
     main?.compilerScan ??
     sourceFlag(ctx, mainRoot, "compiler", "scan");
-  if (globalScan !== true) return globalScan;
-  if (!nuxt.manifest?.isCurrent && !hasStaticRootConfig(ctx, mainRoot)) return;
+  if (globalScan === false) return false;
+  if (!dirname(ctx.file.path).split("/").includes("composables")) return false;
+  if (!knownRoot) return;
 
   let unknown = false;
   for (const layer of layers) {
     const layerRoot = resolve(root, layer.root);
+    const scan = layer.compilerScan ?? sourceFlag(ctx, layerRoot, "compiler", "scan");
+    if (scan === false) continue;
     const srcDir = layer.srcDir
       ? resolve(root, layer.srcDir)
       : layerRoot === mainRoot
-        ? sourceDir(
-            ctx,
-            mainRoot,
-            nuxt.manifest?.isCurrent ? nuxt.appDir : defaultSourceDir(ctx, mainRoot),
-          )
+        ? sourceDir(ctx, mainRoot, prepared ? nuxt.appDir : defaultSourceDir(ctx, mainRoot))
         : undefined;
     if (!srcDir) {
       unknown = true;
@@ -128,20 +137,20 @@ export function inNuxtDataFactoryScan(ctx: RuleContext): boolean | undefined {
       path.split("/").some((part) => part.startsWith("."))
     )
       continue;
-    const scan = layer.compilerScan ?? sourceFlag(ctx, layerRoot, "compiler", "scan");
-    if (scan === false) continue;
-    if (scan === undefined) {
+    if (globalScan === undefined || scan === undefined || includes === undefined) {
       unknown = true;
       continue;
     }
-    const includes = scanFilter(
-      ctx,
-      mainRoot,
-      layers.map((entry) => resolve(root, entry.root)),
-    );
-    return includes?.(ctx.file.path);
+    return true;
   }
   return unknown ? undefined : false;
+}
+
+export async function isExplicitlyImported(ctx: RuleContext): Promise<boolean> {
+  const graph = await ctx.inventory.importGraph();
+  return graph
+    .importersOf(ctx.file.path)
+    .some((edge) => edge.from !== ctx.file.path && !edge.typeOnly && edge.kind !== "auto-import");
 }
 
 function defaultSourceDir(ctx: RuleContext, root: string): string {
@@ -178,16 +187,21 @@ function sourceOption(ctx: RuleContext, root: string, name: string, nested?: str
   if (config === null) return null;
   if (!config) return;
   return cached(ctx, `nuxt:data-factory-option:${root}:${name}:${nested ?? ""}`, () =>
-    readExportedNuxtOption(config.file, config.text, name, nested),
+    readExportedNuxtOption(config.file, config.text, name, nested, true),
   );
 }
 
 function readConfig(ctx: RuleContext, root: string) {
-  for (const ext of ["ts", "mts", "js", "mjs", "cjs", "cts"]) {
-    const file = join(root, `nuxt.config.${ext}`);
-    const text = ctx.fs.readText(file);
-    if (text !== undefined) return { file, text };
-    if (ctx.fs.exists(file)) return null;
+  for (const base of ["nuxt.config", ".config/nuxt", ".config/nuxt.config"]) {
+    for (const suffix of ["", "/index"]) {
+      for (const ext of ["", ...SUPPORTED_EXTENSIONS]) {
+        const file = join(root, `${base}${suffix}${ext}`);
+        if (!ctx.fs.stat(file)?.isFile()) continue;
+        if (ext && !/^[.][cm]?[jt]s$/.test(ext)) return null;
+        const text = ctx.fs.readText(file);
+        return text === undefined ? null : { file, text };
+      }
+    }
   }
 }
 

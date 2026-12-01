@@ -77,16 +77,71 @@ test("does not infer scan membership from an unreadable compiler option", async 
   ).toEqual([]);
 });
 
-test.each([false, true])("applies Nuxt ignores with a manifest: %s", async (prepared) => {
-  const ignoreFile = "/app/composables/ignored.ts\n";
+test.each<Record<string, string>>([
+  { "nuxt.config.json": '{"compiler":{"scan":false}}' },
+  { "nuxt.config.cjs": "module.exports = { compiler: { scan: false } }" },
+  {
+    "nuxt.config.js": "export default { compiler: { scan: false } }",
+    "nuxt.config.ts": "export default defineNuxtConfig({ compiler: { scan: true } })",
+  },
+  { ".config/nuxt.yaml": "compiler:\n  scan: false\n" },
+])("does not assume scanning is enabled for %j", async (config) => {
   expect(
     await diagnose(
       {
-        "nuxt.config.ts": "export default defineNuxtConfig({ ignore: ['**/configured.ts'] })",
+        ...config,
+        "app/composables/orders.ts": "export const useOrders = () => useFetch('/orders')",
+      },
+      "4.7.0",
+    ),
+  ).toEqual([]);
+});
+
+test.each<Record<string, string>>([
+  {
+    "nuxt.config.ts":
+      "const compiler = { scan: true }; export default defineNuxtConfig({ compiler })",
+  },
+  { "layers/empty/nuxt.config.ts": "export default defineNuxtConfig({})" },
+])("keeps known non-members outside the scan with %j", async (config) => {
+  expect(
+    await diagnose(
+      {
+        ...config,
+        "app/app.vue": `<script setup>
+import { useOrders } from './utils/orders'
+await useOrders(async () => [])
+</script>`,
+        "app/utils/orders.ts": `import { createUseAsyncData } from '#app/composables/asyncData'
+export const useOrders = createUseAsyncData({})`,
+        "app/composables/maybe.ts": `import { createUseFetch } from '#app/composables/fetch'
+export const useMaybe = createUseFetch({})`,
+      },
+      "4.7.0",
+      allFactoryRules,
+    ),
+  ).toEqual([
+    ["NUXT0022", "orders.ts"],
+    ["NUXT0024", "orders.ts"],
+  ]);
+});
+
+test.each([false, true])("applies Nuxt ignores with a manifest: %s", async (prepared) => {
+  const ignoreFile = "/app/composables/ignored.ts\n/app/composables/imported.ts\n";
+  expect(
+    await diagnose(
+      {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ ignorePrefix: '_', ignore: ['**/configured.ts'] })",
         ".nuxtignore": ignoreFile,
+        "app/app.vue": `<script setup>
+import { useImported } from './composables/imported'
+await useImported('/orders')
+</script>`,
         "app/composables/active.ts": "export const useActive = () => useFetch('/active')",
         "app/composables/ignored.ts": "export const useIgnored = createUseFetch({})",
-        "app/composables/-disabled.ts": "export const useDisabled = () => useFetch('/disabled')",
+        "app/composables/imported.ts": "export const useImported = createUseFetch({})",
+        "app/composables/_disabled.ts": "export const useDisabled = createUseFetch({})",
         "app/composables/configured.ts":
           "export const useConfigured = () => useFetch('/configured')",
         ...(prepared && {
@@ -102,7 +157,7 @@ test.each([false, true])("applies Nuxt ignores with a manifest: %s", async (prep
             ],
             layers: [{ root: ".", srcDir: "app", priority: 0, compilerScan: true }],
             appRegistrationIgnore: {
-              patterns: ["**/-*.*", "**/configured.ts", ignoreFile.trim()],
+              patterns: ["**/_*.*", "**/configured.ts", ...ignoreFile.trim().split("\n")],
               layerRoots: ["."],
               fileHash: createHash("sha256").update(ignoreFile).digest("hex"),
             },
@@ -113,8 +168,8 @@ test.each([false, true])("applies Nuxt ignores with a manifest: %s", async (prep
       allFactoryRules,
     ),
   ).toEqual([
-    ["NUXT0022", "ignored.ts"],
-    ["NUXT0024", "ignored.ts"],
+    ["NUXT0022", "imported.ts"],
+    ["NUXT0024", "imported.ts"],
     ["NUXT0027", "active.ts"],
   ]);
 });

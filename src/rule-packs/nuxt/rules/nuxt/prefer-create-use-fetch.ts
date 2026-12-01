@@ -1,7 +1,7 @@
 import { getAsyncDataCall } from "./async-data.js";
 import { exportedFunctions } from "./composable-analysis.js";
 import {
-  inNuxtDataFactoryScan,
+  nuxtDataFactoryScan,
   nuxtDataCallBinding,
   supportsNuxtDataFactories,
 } from "./data-factory-registration.js";
@@ -20,7 +20,7 @@ export const preferCreateUseFetch = createRule({
     prefilter: { calls: ["useFetch", "useAsyncData"] },
   },
   create(ctx) {
-    if (!supportsNuxtDataFactories(ctx) || !inNuxtDataFactoryScan(ctx)) return;
+    if (!supportsNuxtDataFactories(ctx) || nuxtDataFactoryScan(ctx) !== true) return;
     const composables = new Set<AnyNode>();
     return {
       Program(program) {
