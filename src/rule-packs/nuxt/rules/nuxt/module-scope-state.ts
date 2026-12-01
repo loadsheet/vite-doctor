@@ -29,7 +29,7 @@ export function setupBinding(program: AnyNode, name: string, setup: SourceRange 
   return setup ? bindingInRange(program, name, setup) : null;
 }
 
-function bindingInRange(program: AnyNode, name: string, range: SourceRange) {
+export function bindingInRange(program: AnyNode, name: string, range: SourceRange) {
   let scopes = sfcScopes.get(program);
   if (!scopes) sfcScopes.set(program, (scopes = new Map()));
   const key = `${range.start}:${range.end}`;
