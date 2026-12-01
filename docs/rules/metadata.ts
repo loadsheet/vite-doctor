@@ -3727,17 +3727,17 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/prefer-useclipboard": {
     description:
-      "Finds VueUse project code that should use the supported useClipboard pattern instead.",
-    why: "Direct clipboard calls require support checks, permission handling, copied state, and cleanup that useClipboard() already provides.",
+      "Finds navigator.clipboard.writeText() and write() calls in projects that depend on @vueuse/core or @vueuse/nuxt. Files that already call useClipboard() are skipped, since a direct write there is usually a deliberate fallback.",
+    why: "useClipboard() checks isSupported for insecure contexts and browsers without the Clipboard API, keeps a copied ref that resets after copiedDuring, and can fall back to execCommand with legacy: true. A direct call leaves each component to rebuild the copied flag and its timer.",
     recommendedReplacement:
-      "Use VueUse useClipboard() instead of wiring navigator.clipboard directly.",
+      "Use VueUse useClipboard() for text and useClipboardItems() for ClipboardItem writes.",
     examples: [
       {
         title: "Use VueUse clipboard",
         language: "ts",
         invalid:
-          "async function copy(text: string) {\n  await navigator.clipboard.writeText(text)\n}",
-        valid: "const { copy } = useClipboard()",
+          "const copied = ref(false)\nasync function copy(text: string) {\n  await navigator.clipboard.writeText(text)\n  copied.value = true\n  setTimeout(() => (copied.value = false), 2000)\n}",
+        valid: "const { copy, copied, isSupported } = useClipboard({ copiedDuring: 2000 })",
       },
     ],
   },
