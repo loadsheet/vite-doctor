@@ -3710,11 +3710,10 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vueuse/prefer-usebreakpoints": {
-    description:
-      "Finds VueUse project code that should use the supported useBreakpoints pattern instead.",
-    why: "A one-time matchMedia() read does not stay reactive as the viewport changes; useBreakpoints() owns the media-query listeners and reactive state.",
+    description: "Finds browser matchMedia() calls that can use reactive VueUse media queries.",
+    why: "A one-time matchMedia() read does not stay reactive when the media query changes.",
     recommendedReplacement:
-      "Use VueUse useBreakpoints() for responsive state that stays reactive and testable.",
+      "Use VueUse useBreakpoints() for simple minimum or maximum width queries. Pass other queries to useMediaQuery().",
     examples: [
       {
         title: "Use VueUse breakpoints",

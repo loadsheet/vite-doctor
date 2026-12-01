@@ -87,14 +87,29 @@ export const preferUseBreakpoints = createRule({
   },
   create(ctx) {
     const visit = (node: AnyNode) => {
+      if (node.type !== "Identifier" && node.type !== "MemberExpression") return;
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.matchMedia" && name !== "matchMedia") return;
+      const call = node.__doctorParent;
+      if (call?.type !== "CallExpression" || call.callee !== node) return;
+      if (
+        ctx.helpers.hasLocalBinding(node.type === "MemberExpression" ? node.object : node) ||
+        (node.type === "MemberExpression" && node.computed && node.property.type !== "Literal")
+      )
+        return;
+      const query = call.arguments[0];
+      const width =
+        query?.type === "Literal" &&
+        typeof query.value === "string" &&
+        /^\(\s*(?:min|max)-width\s*:\s*\d+(?:\.\d+)?(?:px|em|rem)\s*\)$/i.test(query.value.trim());
       ctx.helpers.report(
         ctx,
         node,
         diagnostics.NUXT0069({
-          why: "Raw media query reads are browser-only and not semantic app state.",
-          fix: "Use VueUse useBreakpoints() for responsive state.",
+          why: "matchMedia() is a browser API. Reading matches once does not track later changes.",
+          fix: width
+            ? "Use VueUse useBreakpoints() for reactive viewport width."
+            : "Pass the same media query to VueUse useMediaQuery() for a reactive match.",
         }),
         {
           ruleId: "vueuse/prefer-usebreakpoints",
