@@ -526,8 +526,21 @@ ${update}
 
 test.each([
   ["", "useI18n", "vue-i18n", []],
+  ["", "useI18n", "/workspace/node_modules/vue-i18n/dist/vue-i18n.mjs", []],
   ["", "useI18n", "~/composables/i18n-wrapper", ["warn", "warn"]],
   ["import { useI18n as createComposer } from '#imports'", "createComposer", "vue-i18n", []],
+  [
+    "import { useI18n as createComposer } from '#imports'",
+    "createComposer",
+    "C:\\workspace\\node_modules\\vue-i18n\\dist\\vue-i18n.runtime.mjs",
+    [],
+  ],
+  [
+    "import { useI18n as createComposer } from '#imports'",
+    "createComposer",
+    "/workspace/app/vendor/vue-i18n/dist/vue-i18n.mjs",
+    ["warn", "warn"],
+  ],
   [
     "import { useI18n as createComposer } from '#imports'",
     "createComposer",

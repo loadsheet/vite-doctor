@@ -1,5 +1,5 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import { basename, dirname, extname, isAbsolute, join, resolve } from "pathe";
+import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from "pathe";
 import { minVersion, validRange } from "semver";
 import { parseDocument } from "yaml";
 import type { RuleContext } from "../../../../core/index.js";
@@ -764,7 +764,13 @@ export class HtmlSourceTracer {
     const entries = (nuxt.runtimeAutoImportEntries ?? nuxt.autoImportEntries ?? []).filter(
       (entry) => !entry.type && (entry.as ?? entry.name) === name,
     );
-    return entries.length === 1 && entries[0].name === "useI18n" && entries[0].from === "vue-i18n";
+    if (entries.length !== 1 || entries[0].name !== "useI18n") return false;
+    const { from } = entries[0];
+    return (
+      from === "vue-i18n" ||
+      (isAbsolute(from) &&
+        /\/node_modules\/vue-i18n\/dist\/vue-i18n(?:\.runtime)?\.mjs$/.test(normalize(from)))
+    );
   }
 
   private translationParameter(node: AnyNode, where: Where): HtmlSource {
