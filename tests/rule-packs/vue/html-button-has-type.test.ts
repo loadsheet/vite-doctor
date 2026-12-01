@@ -18,3 +18,28 @@ const appsButton = computed(() => ({ "type": "button" }))
   );
   expect(diagnostics.map(({ code, range }) => [code, range?.line])).toEqual([["VUE0022", 9]]);
 });
+
+test("reports when an inline object binding cannot supply type", async () => {
+  const { diagnostics } = await runVueSfcRuleFixture(
+    htmlButtonHasType,
+    `<template>
+  <form>
+    <button v-bind="{ class: 'secondary' }">Cancel</button>
+    <button v-bind="{ ['class']: buttonClass }" />
+    <button v-bind="{}" />
+    <button v-bind="{ type: 'button' }" />
+    <button v-bind="{ '^TYPE': 'button' }" />
+    <button v-bind="{ [\`type\`]: 'button' }" />
+    <button v-bind="{ [key]: value }" />
+    <button v-bind="{ ...attrs, class: 'secondary' }" />
+    <button v-bind="{ class: 'secondary' }" :type="buttonType" />
+    <button v-bind="{ __proto__: attrs }" />
+  </form>
+</template>`,
+  );
+  expect(diagnostics.map(({ code, range }) => [code, range?.line])).toEqual([
+    ["VUE0022", 3],
+    ["VUE0022", 4],
+    ["VUE0022", 5],
+  ]);
+});
