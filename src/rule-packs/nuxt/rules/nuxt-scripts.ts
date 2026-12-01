@@ -85,11 +85,16 @@ const NON_EXECUTABLE_SCRIPT_TYPES = new Set([
   "speculationrules",
 ]);
 const REMOTE_URL = /^(?:https?:)?\/\//i;
+const UNKNOWN_PROPERTY = Symbol("unknown property");
 
 function hasThirdPartyScriptEntry(argument: AnyNode, text: string): boolean {
-  return someValue(argument, (head) =>
-    hasScriptEntry(entryProperty(head, "script"), (entry) => isThirdPartyScriptEntry(entry, text)),
-  );
+  return someValue(argument, (head) => {
+    const scripts = entryProperty(head, "script");
+    return (
+      scripts !== UNKNOWN_PROPERTY &&
+      hasScriptEntry(scripts, (entry) => isThirdPartyScriptEntry(entry, text))
+    );
+  });
 }
 
 function hasScriptEntry(node: AnyNode, matches: (entry: AnyNode) => boolean): boolean {
@@ -139,21 +144,39 @@ function someValue(node: AnyNode, matches: (value: AnyNode) => boolean): boolean
 }
 
 function isThirdPartyScriptEntry(entry: AnyNode, text: string): boolean {
-  const type = staticString(entryProperty(entry, "type"))?.toLowerCase();
-  if (type && NON_EXECUTABLE_SCRIPT_TYPES.has(type)) return false;
+  const type = entryProperty(entry, "type");
+  if (type === UNKNOWN_PROPERTY) return false;
+  if (NON_EXECUTABLE_SCRIPT_TYPES.has(staticString(type)?.toLowerCase() ?? "")) return false;
   const src = entryProperty(entry, "src");
+  if (src === UNKNOWN_PROPERTY) return false;
   if (src) return someValue(src, (value) => REMOTE_URL.test(staticString(value, true) ?? ""));
   return ["innerHTML", "textContent", "children"].some((name) => {
     const value = entryProperty(entry, name);
-    return value ? /https?:\/\//.test(text.slice(value.start, value.end)) : false;
+    return (
+      value && value !== UNKNOWN_PROPERTY && /https?:\/\//.test(text.slice(value.start, value.end))
+    );
   });
 }
 
 function entryProperty(entry: AnyNode, name: string): AnyNode {
   if (entry.type !== "ObjectExpression") return undefined;
-  return entry.properties.findLast(
-    (property: AnyNode) => property.type === "Property" && propertyName(property) === name,
-  )?.value;
+  for (let index = entry.properties.length - 1; index >= 0; index--) {
+    const property = entry.properties[index];
+    if (property.type === "SpreadElement") {
+      const spread = unwrapExpression(property.argument);
+      if (spread.type === "Literal") continue;
+      if (spread.type !== "ObjectExpression") return UNKNOWN_PROPERTY;
+      const value = entryProperty(spread, name);
+      if (value !== undefined) return value;
+    } else if (property.type === "Property") {
+      const key = propertyName(property) ?? (property.computed ? staticString(property.key) : null);
+      if (key === name) return property.value;
+      if (key === null && property.computed && property.key.type !== "Literal") {
+        return UNKNOWN_PROPERTY;
+      }
+    }
+  }
+  return undefined;
 }
 
 function staticString(node: AnyNode, allowPrefix = false): string | null {

@@ -56,6 +56,22 @@ test.each([
     `useHead({ script: ids.map((id) => ({ src: "https://widget.example.com/" + id })) })`,
   ],
   [
+    "spread-supplied script array",
+    `useHead({ ...{ script: [{ src: 'https://cdn.example.com/widget.js' }] }, ...{ title: 'Widget' } })`,
+  ],
+  [
+    "spread-supplied src in a mapped entry",
+    `useHead({ script: ids.map(id => ({ src: '/local.js', ...({ ...{ src: 'https://cdn.example.com/' + id } } as const) })) })`,
+  ],
+  [
+    "explicit fields after unresolved spreads",
+    `useHead({ ...head, script: [{ ...attrs, type: 'module', src: 'https://cdn.example.com/widget.js' }] })`,
+  ],
+  [
+    "spread-supplied inline content",
+    `useHead({ script: [{ ...{ innerHTML: 'load("https://cdn.example.com/widget.js")' } }] })`,
+  ],
+  [
     "loader snippet",
     `useHead({ script: [{ innerHTML: "(function(w,d){var j=d.createElement('script');j.src='https://www.googletagmanager.com/gtm.js';d.head.appendChild(j)})(window,document)" }] })`,
   ],
@@ -84,6 +100,34 @@ test.each([
   [
     "JSON script with a URL",
     `useHead({ script: [{ type: "application/json", innerHTML: '{"api":"https://api.example.com"}' }] })`,
+  ],
+  [
+    "script array overwritten by a spread",
+    `useHead({ script: [{ src: 'https://cdn.example.com/widget.js' }], ...{ script: [] } })`,
+  ],
+  [
+    "remote src overwritten by a local spread src",
+    `useHead({ script: [{ src: 'https://cdn.example.com/widget.js', ...{ src: '/widget.js' } }] })`,
+  ],
+  [
+    "JSON-LD type supplied by a spread",
+    `useHead({ script: [{ type: 'module', innerHTML: '{"@context":"https://schema.org/"}', ...{ type: 'application/ld+json' } }] })`,
+  ],
+  [
+    "potential script array override in a nested spread",
+    `useHead({ script: [{ src: 'https://cdn.example.com/widget.js' }], ...{ ...head } })`,
+  ],
+  [
+    "potential src override",
+    `useHead({ script: [{ src: 'https://cdn.example.com/widget.js', ...attrs, type: 'module' }] })`,
+  ],
+  [
+    "potential data-script type supplied by a spread",
+    `useHead({ script: [{ ...attrs, src: 'https://cdn.example.com/widget.js' }] })`,
+  ],
+  [
+    "inline content overwritten by a spread",
+    `useHead({ script: [{ innerHTML: 'load("https://cdn.example.com/widget.js")', ...{ innerHTML: 'ready()' } }] })`,
   ],
   [
     "link href",
