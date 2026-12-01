@@ -155,10 +155,6 @@ export function useMe() {
       "immediate: false",
       "export const useMe = () => useFetch('/api/me', { key: 'me', immediate: false })",
     ],
-    [
-      "a dynamic enabled flag",
-      "export const useMe = () => useFetch('/api/me', { key: 'me', enabled: useSignedIn() })",
-    ],
   ])("accepts %s", async (_name, composable) => {
     expect(
       await run({
@@ -191,7 +187,62 @@ export function useMe() {
     });
 
     expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0]?.why).toContain("the key Nuxt generates for useLazyFetch() here");
+    expect(diagnostics[0]?.why).toContain(
+      "useMe() fetches with the key Nuxt generates for useLazyFetch() here,",
+    );
+    expect(diagnostics[0]?.why).not.toContain("fetches key the key");
+  });
+
+  test("names an explicit key as a key", async () => {
+    const diagnostics = await run({
+      "app/composables/useMe.ts": useMe,
+      "app/middleware/auth.global.ts": middleware,
+      "app/layouts/default.vue": layout,
+    });
+
+    expect(diagnostics[0]?.why).toContain("useMe() fetches key 'me',");
+  });
+
+  // chronosis/kanji-map app/composables/useWordMapTimeline.ts:21, awaited by app.vue:39 and
+  // pages/word-map.vue:41, where onWordMap is true on /word-map.
+  test("reports a shared key whose immediate flag is dynamic, naming the condition", async () => {
+    const diagnostics = await run({
+      "app/composables/useWordMapTimeline.ts": `export async function useWordMapTimeline() {
+  const route = useRoute()
+  const onWordMap = computed(() => route.path.startsWith('/word-map'))
+  const pendingFetch = useFetch('/api/word-map', {
+    key: 'word-map',
+    immediate: onWordMap.value
+  })
+  if (onWordMap.value) await pendingFetch
+  return pendingFetch
+}`,
+      "app/app.vue": `<script setup lang="ts">
+const wordTimeline = await useWordMapTimeline()
+</script>
+<template><NuxtPage /></template>`,
+      "app/pages/word-map.vue": `<script setup lang="ts">
+const { data } = await useWordMapTimeline()
+</script>
+<template><div>{{ data }}</div></template>`,
+    });
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.code).toBe("NUXT0095");
+    expect(diagnostics[0]?.range?.line).toBe(4);
+    expect(diagnostics[0]?.confidence).toBe("heuristic-medium");
+    expect(diagnostics[0]?.why).toContain("when immediate (onWordMap.value) is true");
+  });
+
+  test("still skips a dynamic flag when another flag is literally false", async () => {
+    expect(
+      await run({
+        "app/composables/useMe.ts":
+          "export const useMe = () => useFetch('/api/me', { key: 'me', immediate: useSignedIn(), server: false })",
+        "app/middleware/auth.global.ts": middleware,
+        "app/layouts/default.vue": layout,
+      }),
+    ).toEqual([]);
   });
 
   test("ignores a composable with a single call site", async () => {

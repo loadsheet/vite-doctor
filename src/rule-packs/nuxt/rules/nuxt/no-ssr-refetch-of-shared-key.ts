@@ -64,6 +64,8 @@ interface OptionVerdict {
   defer: boolean;
   cached: boolean;
   cacheReference?: string;
+  /** Flags whose value Doctor cannot read, as `flag (expression)`; the call fetches when they are true. */
+  conditions: string[];
 }
 
 interface FetchCall {
@@ -317,8 +319,8 @@ class SharedKeyAnalysis {
     const groupKey =
       literal !== null ? `key:${literal}` : `call:${file.path}:${node.start}:${node.end}`;
     const keyLabel = keyNode
-      ? file.text.slice(keyNode.start, keyNode.end)
-      : `the key Nuxt generates for ${callee}() here`;
+      ? `key ${file.text.slice(keyNode.start, keyNode.end)}`
+      : `with the key Nuxt generates for ${callee}() here`;
     return {
       groupKey,
       keyLabel,
@@ -731,6 +733,12 @@ class SharedKeyAnalysis {
       calls[0]!;
     const defer = calls.every((call) => (call.verdict as OptionVerdict).defer);
     const name = primary.composable ? `${primary.composable}()` : `${primary.callee}()`;
+    const conditions = [
+      ...new Set(calls.flatMap((call) => (call.verdict as OptionVerdict).conditions)),
+    ];
+    const when = conditions.length
+      ? ` when ${conditions.join(" and ")} ${conditions.length > 1 ? "are" : "is"} true`
+      : "";
     const where = sites
       .slice(0, 4)
       .map((site) => `${site.file.displayPath} (${site.label})`)
@@ -756,7 +764,7 @@ class SharedKeyAnalysis {
     const location = (path: string, at: SourceRange) => `${path}:${at.line}:${at.column}`;
     this.ctx.report(
       diagnostics.NUXT0095({
-        why: `${name} fetches key ${primary.keyLabel}, and ${sites.length} callers can run during the same server render: ${where}${more}. During SSR, Nuxt's default getCachedData returns payload data only while hydrating in the browser, so ${mechanism}. Each caller adds a request to the render.`,
+        why: `${name} fetches ${primary.keyLabel}, and ${sites.length} callers can run during the same server render: ${where}${more}. During SSR, Nuxt's default getCachedData returns payload data only while hydrating in the browser, so ${mechanism}. Each caller adds a request to the render${when}.`,
         fix: calls.length === 1 ? fixFor(primary, defer) : this.groupFix(calls, location),
         sources: [
           location(primary.file.displayPath, range),
@@ -771,7 +779,7 @@ class SharedKeyAnalysis {
         category: "fetching",
         file: primary.file.path,
         range,
-        confidence: "heuristic-high",
+        confidence: conditions.length ? "heuristic-medium" : "heuristic-high",
         related: sites.slice(0, MAX_RELATED).map((site) => ({
           file: site.file.path,
           range: rangeOf(site),
@@ -884,7 +892,7 @@ function layoutName(path: string) {
 
 /**
  * The verdict for the options a call resolves: null when the call never fetches during SSR,
- * "unknown" when an unresolved spread or a dynamic flag decides it.
+ * "unknown" when an unresolved spread decides it. A dynamic flag becomes a condition.
  */
 function optionVerdict(
   text: string,
@@ -928,12 +936,13 @@ function optionVerdict(
   if (objects.some((object) => object.properties.some((item: AnyNode) => item.type !== "Property")))
     return "unknown";
   const cached = objects.some((object) => property(object, "getCachedData"));
+  const conditions: string[] = [];
   for (const flag of ["server", "immediate", "enabled"]) {
     for (const object of objects) {
       const value = unwrap(property(object, flag));
-      if (!value) continue;
+      if (!value || (value.type === "Literal" && value.value === true)) continue;
       if (value.type === "Literal" && value.value === false) return null;
-      if (!(value.type === "Literal" && value.value === true)) return "unknown";
+      conditions.push(`${flag} (${text.slice(value.start, value.end)})`);
     }
   }
   const dedupe = objects
@@ -950,6 +959,7 @@ function optionVerdict(
     defer: dedupe.length > 0 && dedupe.every(Boolean),
     cached,
     cacheReference: cache?.type === "Identifier" ? cache.name : undefined,
+    conditions,
   };
 }
 
