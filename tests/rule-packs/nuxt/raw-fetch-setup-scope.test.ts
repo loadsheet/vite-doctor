@@ -148,8 +148,27 @@ import Example from '../components/OgImage/Example.vue'
 </script>
 <template><Example username="example" /></template>`;
 
+test.each<[string, string[]]>([
+  ["satori", []],
+  ["browser", []],
+  ["takumi", []],
+  ["chromium", [rule]],
+])("checks the .%s.vue renderer suffix without a manifest", async (suffix, expected) => {
+  const result = await runRuleFixture({
+    rule: noRawFetchInSetup,
+    framework: "nuxt",
+    dependencies: { "nuxt-og-image": "6.0.0" },
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({
+        modules: ['nuxt-og-image'], experimental: { componentIslands: false }
+      })`,
+      [`app/components/OgImage/Example.${suffix}.vue`]: ogImageTemplate,
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.ruleId)).toEqual(expected);
+});
+
 test.each<[string, Record<string, string>, string[]]>([
-  ["without a manifest", {}, []],
   [
     "with islands disabled in the resolved manifest",
     {

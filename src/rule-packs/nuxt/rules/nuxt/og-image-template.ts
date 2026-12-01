@@ -4,7 +4,7 @@ import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.
 import { workspaceViewRoot } from "../../../../core/internal/workspace-nuxt.js";
 
 const defaultTemplatePath = /^components\/(?:OgImage|OgImageTemplate|OgImageCommunity|og-image)\//;
-const rendererTemplateSuffix = /\.(?:satori|takumi|chromium)\.vue$/;
+const rendererTemplateSuffix = /\.(?:satori|browser|takumi)\.vue$/;
 
 export async function isServerOnlyOgImageTemplate(ctx: RuleContext): Promise<boolean> {
   const nuxt = ctx.project.nuxt;
