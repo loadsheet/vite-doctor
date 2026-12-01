@@ -419,10 +419,46 @@ test("still reports when the computed array spreads a changing list", async () =
   expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0035"]);
 });
 
-test("still reports bound values in a reorderable input list", async () => {
+test("still reports when a computed array selects records from a reorderable list", async () => {
   const result = await diagnose(
-    '<input v-for="(tag, index) in tags" :key="index" :id="`tag-` + index" :value="tag">',
-    "const tags = ref<string[]>([])",
+    '<Row v-for="(row, index) in rows" :key="index" :row="row" />',
+    `import { computed, ref } from 'vue'
+    const items = ref([{ id: 'alpha' }, { id: 'beta' }])
+    const rows = computed(() => [items.value[0], items.value[1]])
+    function reverse() { items.value.reverse() }`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0035"]);
+});
+
+test("still reports reorderable inputs even when their ID, ref and handler use the index", async () => {
+  const result = await diagnose(
+    `<input v-for="(tag, index) in tags" :key="index" :id="'tag-' + index"
+      :ref="el => inputs[index] = el" :value="tag" @input="updateTag(index, $event)">`,
+    `const tags = ref(['alpha', 'beta'])
+    const inputs = []
+    function reverse() { tags.value.reverse() }
+    function updateTag(index, event) { tags.value[index] = event.target.value }`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0035"]);
+});
+
+test("still reports when character slots are mapped to changing items", async () => {
+  const result = await diagnose(
+    `<input v-for="(tag, index) in tags" :key="index" :id="'tag-' + index"
+      :ref="el => inputs[index] = el" :value="tag" @input="updateTag(index, $event)">`,
+    `const model = ref('01')
+    const items = ref(['alpha', 'beta'])
+    const tags = computed(() => model.value.padEnd(2, '0').slice(0, 2).split('').map(char => items.value[Number(char)]))`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0035"]);
+});
+
+test("still reports when a slot prop shadows a fixed computed list", async () => {
+  const result = await diagnose(
+    `<Provider v-slot="{ rows }">
+      <Row v-for="(row, index) in rows" :key="index" :row="row" />
+    </Provider>`,
+    `const rows = computed(() => [{ id: 'alpha' }, { id: 'beta' }])`,
   );
   expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0035"]);
 });

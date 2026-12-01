@@ -1,15 +1,16 @@
 import type { TemplateDirectiveNode } from "../../../../core/index.js";
 import {
   findTemplateDirective,
+  templateDirectiveBindings,
   templateExpressionReferences,
 } from "../../../../core/rule-authoring.js";
 import { parseScriptSync } from "../../../../core/internal/script.js";
 import {
   aliasIdentifier,
+  listSourceChecks,
   stableKeyExpression,
   statefulReason,
   statefulReportOptions,
-  unchangingSourceCheck,
   type Stateful,
 } from "./list-item-state.js";
 import { createRule, type AnyNode } from "./shared.js";
@@ -48,15 +49,24 @@ export const noIndexKeyOnStatefulList = createRule({
     requires: { template: true, vue: true },
   },
   create(ctx) {
-    const isUnchangingSource = unchangingSourceCheck(ctx);
+    const sources = listSourceChecks(ctx);
+    const scopes: ReadonlySet<string>[] = [new Set()];
 
     return {
       template: {
         element(node, parent) {
           const vFor = findTemplateDirective(node, "for");
+          const slot = findTemplateDirective(node, "slot");
+          const inherited = scopes.at(-1)!;
+          const locals = [vFor, slot].flatMap((directive) =>
+            directive ? templateDirectiveBindings(directive) : [],
+          );
+          scopes.push(locals.length ? new Set([...inherited, ...locals]) : inherited);
           const key = findTemplateDirective(node, "bind", "key");
           if (!vFor?.forParseResult || !key?.exp) return;
-          if (isUnchangingSource(vFor)) return;
+          const source = vFor.forParseResult.source.content.trim();
+          const fromScript = !inherited.has(source);
+          if (sources.isUnchanging(source, fromScript)) return;
 
           const indexAlias = indexAliasUsedByKey(vFor, key, (expression) =>
             ctx.helpers.parseTemplateExpression(expression),
@@ -69,6 +79,7 @@ export const noIndexKeyOnStatefulList = createRule({
             parent,
             aliasIdentifier(vFor.forParseResult.value),
             indexAlias,
+            fromScript && sources.hasCharacterSlots(source),
           );
           if (!stateful) return;
 
@@ -89,6 +100,9 @@ export const noIndexKeyOnStatefulList = createRule({
               ...statefulReportOptions(stateful),
             },
           );
+        },
+        "element:exit"() {
+          scopes.pop();
         },
       },
     };
