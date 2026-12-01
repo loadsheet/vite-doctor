@@ -253,6 +253,7 @@ export function expectedStoreName(id: string): string {
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean);
   if (words.at(-1)?.toLowerCase() === "store") words.pop();
+  if (words.length > 1 && words[0]!.toLowerCase() === "use") words.shift();
   return `use${words.map((word) => word[0]!.toUpperCase() + word.slice(1)).join("")}Store`;
 }
 

@@ -413,3 +413,21 @@ async function withProject(
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+test("accepts srcdev/nuxt-components app/stores/useServicesStore.ts:3 and useSettingsStore.ts:3", async () => {
+  const result = await names({
+    "app/stores/useServicesStore.ts": `export const useServicesStore = defineStore("useServicesStore", () => {
+  const servicesData = ref([])
+  return { servicesData }
+})`,
+    "app/stores/useSettingsStore.ts": `export const useSettingsStore = defineStore("useSettingsStore", () => {
+  const colourScheme = ref("system")
+  return { colourScheme }
+})`,
+    "app/stores/wrong.ts": 'export const useBasket = defineStore("useCartStore", {})',
+  });
+
+  expect(result.diagnostics.map(({ suggestion }) => suggestion)).toEqual([
+    'Rename "useBasket" to "useCartStore" and update its call sites, or change the store id to match the composable.',
+  ]);
+});
