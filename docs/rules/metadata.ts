@@ -375,17 +375,17 @@ export const ruleDocumentationMetadata = {
   },
   "nitro/request/prefer-route-method-suffix": {
     description: "Finds manual HTTP method dispatch in file-routed Nitro handlers.",
-    why: "Nitro can select a method-suffixed file before running the handler. Moving an entire handler can drop responses from branches that run before a later guard.",
+    why: "Nitro can select a method-suffixed file before running the handler. Moving an entire handler can skip work before a guard and drop responses for other methods.",
     recommendedReplacement:
-      "Extract method-specific branches to suffixed files and keep other methods and fallback responses. Move the whole handler only when a leading guard limits it to those methods.",
+      "Extract method-specific branches to suffixed files while preserving shared setup, other methods, and fallback responses. Move the whole handler only when the guard limits it to those methods and no observable work runs before it.",
     examples: [
       {
-        title: "Keep both methods when splitting a route",
+        title: "Keep the fallback when splitting a route",
         language: "ts",
         invalid:
           "// server/api/me.ts\nexport default defineEventHandler(event => {\n  if (event.method === 'GET') return getMe(event)\n  if (event.method !== 'PATCH') throw createError({ statusCode: 405 })\n  return updateMe(event)\n})",
         valid:
-          "// server/api/me.get.ts\nexport default defineEventHandler(event => getMe(event))\n\n// server/api/me.patch.ts\nexport default defineEventHandler(event => updateMe(event))",
+          "// server/api/me.ts\nexport default defineEventHandler(event => {\n  if (event.method === 'GET') return getMe(event)\n  throw createError({ statusCode: 405 })\n})\n\n// server/api/me.patch.ts\nexport default defineEventHandler(event => updateMe(event))",
       },
     ],
   },

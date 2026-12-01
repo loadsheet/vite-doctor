@@ -127,17 +127,26 @@ function wholeHandlerAllowed(ctx: RuleContext, node: AnyNode, checks: MethodChec
     return false;
   for (const statement of block.body) {
     if (statement === node) return true;
-    if (
-      ![
-        "ExpressionStatement",
-        "VariableDeclaration",
-        "FunctionDeclaration",
-        "EmptyStatement",
-      ].includes(statement.type)
-    )
-      return false;
+    if (!isSafeGuardPrefix(statement, handler.params?.[0])) return false;
   }
   return false;
+}
+
+function isSafeGuardPrefix(statement: AnyNode, event: AnyNode) {
+  if (statement.type === "EmptyStatement" || statement.type === "FunctionDeclaration") return true;
+  if (statement.type !== "VariableDeclaration" || statement.kind !== "const") return false;
+  return statement.declarations.every((declaration: AnyNode) => {
+    const init = declaration.init;
+    return (
+      declaration.id.type === "Identifier" &&
+      event?.type === "Identifier" &&
+      (init?.type === "MemberExpression" || init?.type === "StaticMemberExpression") &&
+      !init.computed &&
+      init.object.type === "Identifier" &&
+      init.object.name === event.name &&
+      init.property.name === "method"
+    );
+  });
 }
 
 function selectsResponse(node: AnyNode, seen = new Set<AnyNode>()): boolean {

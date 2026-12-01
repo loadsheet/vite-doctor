@@ -31,6 +31,34 @@ test.each([
   expect(mutation?.suggestion).toContain(`.${method.toLowerCase()}.ts`);
 });
 
+test.each([
+  [
+    "preflight header",
+    "event.method === 'OPTIONS' && setResponseHeader(event, 'X-Preflight-Policy', 'strict')",
+  ],
+  [
+    "session initializer alongside a method alias",
+    "const method = event.method, user = await requireUserSession(event)",
+  ],
+  ["destructuring initializer", "const { method } = event"],
+  ["method read from another object", "const method = getRequest().method"],
+])("preserves pre-guard work: %s", async (_label, prefix) => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: preferRouteMethodSuffix,
+    files: {
+      "server/api/auth/me.ts": `export default defineEventHandler(async (event) => {
+        ${prefix}
+        if (event.method !== 'PATCH') throw createError({ statusCode: 405 })
+        return updateMe(event)
+      })`,
+    },
+  });
+  expect(result.diagnostics.map(({ suggestion }) => suggestion)).toEqual([
+    "Move the PATCH-specific branch to server/api/auth/me.patch.ts and keep the remaining method behavior in this handler.",
+  ]);
+});
+
 test("recommends moving the whole route when a leading guard limits every response", async () => {
   const result = await runRuleFixture({
     framework: "nuxt",
