@@ -135,6 +135,59 @@ export default defineHandler(async (event) => { await adminOnly(event); return [
   });
 
   test.each([
+    "const expected = useRuntimeConfig(event).adminSecret",
+    "const { adminSecret: expected } = useRuntimeConfig(event)",
+    "const config = useRuntimeConfig(event); const expected = config.adminSecret",
+  ])("accepts a fail-closed runtime config credential check: %s", async (declaration) => {
+    expect(
+      await reported(
+        {
+          "server/api/admin/index.get.ts": `function requireAdmin(event) {
+  ${declaration}
+  if (!expected) throw createError({ statusCode: 500 })
+  if (getRequestHeader(event, 'authorization') !== expected) throw createError({ statusCode: 401 })
+}
+export default defineEventHandler(event => { requireAdmin(event); return [] })`,
+        },
+        { dependencies: { nuxt: "4.0.0" } },
+      ),
+    ).toEqual([]);
+  });
+
+  test.each([
+    ['getRequestHeader(event, "x-api-key")', "if (!expected) throw new Error()"],
+    ["useRuntimeConfig(event).public.adminSecret", "if (!expected) throw new Error()"],
+    ["useRuntimeConfig(event).adminSecret", ""],
+    ["useRuntimeConfig(event).adminSecret", "if (!expected) return null"],
+  ])("does not prove a secret check from %s with %s", async (source, check) => {
+    const file = "server/api/admin/index.get.ts";
+    expect(
+      await reported({
+        [file]: `function requireAdmin(event) {
+  const expected = ${source}
+  ${check}
+  if (getRequestHeader(event, 'authorization') !== expected) throw createError({ statusCode: 401 })
+}
+export default defineEventHandler(event => { requireAdmin(event); return [] })`,
+      }),
+    ).toEqual([file]);
+  });
+
+  test("requires the same private key that is compared to the credential", async () => {
+    const file = "server/api/admin/index.get.ts";
+    expect(
+      await reported({
+        [file]: `function requireAdmin(event) {
+  const { primary, secondary } = useRuntimeConfig(event)
+  if (!primary) throw new Error()
+  if (getRequestHeader(event, 'authorization') !== secondary) throw createError({ statusCode: 401 })
+}
+export default defineEventHandler(event => { requireAdmin(event); return [] })`,
+      }),
+    ).toEqual([file]);
+  });
+
+  test.each([
     [
       "throws a non-auth status",
       "export async function requireAdmin(event) { if (!event.context.user) throw new HTTPError({ status: 400 }); return event.context.user }",
@@ -688,4 +741,23 @@ export default defineEventHandler(async event => {
   ])("still reports %s", async (file, handler) => {
     expect(await reported({ [file]: handler })).toEqual([file]);
   });
+
+  test.each([
+    ["const { authorization: credential } = getRequestHeaders(event); return credential", true],
+    ['return getHeaders(event)["x-api-key"]', true],
+    ["const headers = getRequestHeaders(event); return headers.cookie", true],
+    ["const { accept } = getRequestHeaders(event); return accept", false],
+    ["return getHeaders(event).host", false],
+  ])(
+    "distinguishes caller credentials from other bulk header reads: %s",
+    async (body, sensitive) => {
+      const file = "server/api/users/orders.get.ts";
+      expect(
+        await reported(
+          { [file]: `export default defineEventHandler(event => { ${body} })` },
+          { dependencies: { h3: "1.15.0", nuxt: "4.0.0" } },
+        ),
+      ).toEqual(sensitive ? [file] : []);
+    },
+  );
 });

@@ -1,6 +1,10 @@
 import type { RuleContext, RuleFileSystem } from "../../../../core/primitives.js";
 import { dirname, extname, join, relative, resolve } from "pathe";
 import { parseScriptSync } from "../../../../core/internal/script.js";
+import {
+  analyzeScriptProgram,
+  type ScopeReference,
+} from "../../../../core/internal/script-scope.js";
 import { AnyNode, createRule, toPosixPath, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
@@ -362,11 +366,70 @@ function staticPropertyName(node: AnyNode): string {
   return key?.type === "Literal" && typeof key.value === "string" ? key.value : "";
 }
 
+type ScriptReferences = Map<unknown, ScopeReference>;
+
+const referencesByProgram = new WeakMap<object, ScriptReferences>();
+
+function scriptReferences(program: AnyNode): ScriptReferences {
+  let references = referencesByProgram.get(program);
+  if (!references) {
+    references = new Map(
+      analyzeScriptProgram(program, "module").scopes.flatMap((scope) =>
+        scope.references.map((reference) => [reference.identifier, reference] as const),
+      ),
+    );
+    referencesByProgram.set(program, references);
+  }
+  return references;
+}
+
+function serverImportName(
+  references: ScriptReferences,
+  callee: AnyNode,
+  sources: string[],
+): string | undefined {
+  if (callee?.type !== "Identifier") return;
+  const reference = references.get(callee);
+  if (!reference) return;
+  if (!reference.resolved) return callee.name;
+  const definition = reference.resolved.defs[0];
+  if (
+    definition?.type === "ImportBinding" &&
+    definition.node.type === "ImportSpecifier" &&
+    definition.node.importKind !== "type" &&
+    definition.parent.type === "ImportDeclaration" &&
+    definition.parent.importKind !== "type" &&
+    sources.includes(definition.parent.source.value)
+  ) {
+    const imported = definition.node.imported;
+    return imported.type === "Identifier" ? imported.name : imported.value;
+  }
+}
+
+function localConst(references: ScriptReferences, node: AnyNode): AnyNode {
+  if (node?.type !== "Identifier") return;
+  const definition = references.get(node)?.resolved?.defs[0];
+  if (definition?.type === "Variable" && definition.parent.kind === "const") return definition.node;
+}
+
 function readsCaller(ctx: RuleContext, file: string): boolean {
-  const parsed = parseScriptSync(file, readProjectFile(ctx.fs, file));
+  const parsed = parseScriptSync(file, readProjectFile(ctx.fs, file), { range: true });
   if (parsed.errors.length) return true;
   const readsFrom = (node: AnyNode, property: string) =>
     node?.type === "MemberExpression" && staticPropertyName(node) === property;
+  const readsHeaders = (node: AnyNode): boolean => {
+    if (readsFrom(node, "headers")) return true;
+    if (!node || !["Identifier", "CallExpression"].includes(node.type)) return false;
+    const references = scriptReferences(parsed.program);
+    if (node.type === "Identifier") {
+      const declaration = localConst(references, node);
+      if (declaration?.id.type !== "Identifier") return false;
+      node = declaration.init;
+    }
+    if (node?.type !== "CallExpression" || node.arguments.length !== 1) return false;
+    const name = serverImportName(references, node.callee, ["h3", "#imports"]);
+    return name === "getRequestHeaders" || name === "getHeaders";
+  };
   let found = false;
   walkScriptLocal(parsed.program, (node) => {
     if (found) return;
@@ -374,11 +437,11 @@ function readsCaller(ctx: RuleContext, file: string): boolean {
       const property = staticPropertyName(node);
       found =
         (readsFrom(node.object, "context") && CALLER_FIELD.test(property)) ||
-        (readsFrom(node.object, "headers") && CALLER_HEADER.test(property));
+        (CALLER_HEADER.test(property) && readsHeaders(node.object));
     } else if (node.type === "VariableDeclarator" && node.id.type === "ObjectPattern") {
       const fields = readsFrom(node.init, "context")
         ? CALLER_FIELD
-        : readsFrom(node.init, "headers")
+        : readsHeaders(node.init)
           ? CALLER_HEADER
           : null;
       found = Boolean(
@@ -931,7 +994,7 @@ function handlerFromFactory(ctx: RuleContext, program: AnyNode, factory: AnyNode
 function hasGuardOrPublicMarker(ctx: RuleContext, file: string, { route = false } = {}): boolean {
   try {
     const source = readProjectFile(ctx.fs, file);
-    const parsed = parseScriptSync(file, source);
+    const parsed = parseScriptSync(file, source, { range: true });
     if (parsed.errors.length) return false;
     if (route && isMarkedPublic(source, parsed.comments)) return true;
     const resolver = guardResolver(ctx);
@@ -1172,8 +1235,98 @@ function guardFunctionVerdict(resolver: GuardResolver, guard: GuardFunction): Gu
   if (fn.body.type !== "BlockStatement")
     return isGuardedFunction(resolver, guard.module, fn) ? { sync: false } : null;
   if (returnsEmpty(fn.body)) return null;
-  if (throwsAuthError(fn.body.body)) return { sync: !fn.async };
+  if (throwsAuthError(fn.body.body) || rejectsWrongRuntimeCredential(guard))
+    return { sync: !fn.async };
   return isGuardedFunction(resolver, guard.module, fn) ? { sync: false } : null;
+}
+
+function rejectsWrongRuntimeCredential({ module, fn }: GuardFunction): boolean {
+  if (fn.generator) return false;
+  const statements: AnyNode[] = fn.body.body;
+  const declarations = new Set<AnyNode>();
+  const required = new Set<string>();
+  const isRuntimeConfig = (references: ScriptReferences, node: AnyNode): boolean =>
+    isCurrentRequest(node, fn.params[0].name) &&
+    serverImportName(references, node.callee, ["#imports", "#app", "nuxt/app"]) ===
+      "useRuntimeConfig";
+  const isPrivateKey = (key: string) => key !== "" && key !== "app" && key !== "public";
+  const isPrivateConfig = (references: ScriptReferences, node: AnyNode): boolean => {
+    const declaration = localConst(references, node);
+    if (!declarations.has(declaration)) return false;
+    const { id, init } = declaration;
+    if (id.type === "ObjectPattern") {
+      return (
+        isRuntimeConfig(references, init) &&
+        id.properties.some(
+          (entry: AnyNode) =>
+            entry.type === "Property" &&
+            entry.value.type === "Identifier" &&
+            entry.value.name === node.name &&
+            isPrivateKey(staticPropertyName(entry)),
+        )
+      );
+    }
+    if (init?.type !== "MemberExpression" || !isPrivateKey(staticPropertyName(init))) return false;
+    if (isRuntimeConfig(references, init.object)) return true;
+    const config = localConst(references, init.object);
+    return (
+      declarations.has(config) &&
+      config.id.type === "Identifier" &&
+      config.start < declaration.start &&
+      isRuntimeConfig(references, config.init) &&
+      references.get(init.object)?.resolved?.references.filter((ref) => ref.isRead()).length === 1
+    );
+  };
+  const isRequestCredential = (references: ScriptReferences, node: AnyNode): boolean => {
+    const declaration = localConst(references, node);
+    if (declarations.has(declaration) && declaration.id.type === "Identifier")
+      node = declaration.init;
+    if (node?.type !== "CallExpression" || node.arguments.length !== 2) return false;
+    const [event, field] = node.arguments;
+    const eventBinding = references.get(event)?.resolved;
+    if (
+      eventBinding?.defs[0]?.name !== fn.params[0] ||
+      eventBinding?.references.some((ref) => ref.isWrite())
+    )
+      return false;
+    if (field.type !== "Literal" || typeof field.value !== "string") return false;
+    const name = serverImportName(references, node.callee, ["h3", "#imports"]);
+    return (
+      name === "getCookie" ||
+      ((name === "getRequestHeader" || name === "getHeader") && CALLER_HEADER.test(field.value))
+    );
+  };
+  for (const statement of statements) {
+    if (statement.type === "VariableDeclaration") {
+      if (statement.kind === "const") {
+        for (const declaration of statement.declarations) declarations.add(declaration);
+      }
+      continue;
+    }
+    if (statement.type === "EmptyStatement") continue;
+    if (statement.type !== "IfStatement" || statement.alternate) return false;
+    const branch = statement.consequent;
+    const failure =
+      branch.type === "BlockStatement" && branch.body.length === 1 ? branch.body[0] : branch;
+    if (failure.type !== "ThrowStatement") return false;
+    const test = statement.test;
+    if (test.type === "UnaryExpression" && test.operator === "!") {
+      const references = scriptReferences(module.program);
+      if (isPrivateConfig(references, test.argument)) required.add(test.argument.name);
+    } else if (
+      test.type === "BinaryExpression" &&
+      test.operator === "!==" &&
+      isAuthHttpError(failure.argument)
+    ) {
+      const references = scriptReferences(module.program);
+      const matches = (credential: AnyNode, secret: AnyNode) =>
+        secret.type === "Identifier" &&
+        required.has(secret.name) &&
+        isRequestCredential(references, credential);
+      if (matches(test.left, test.right) || matches(test.right, test.left)) return true;
+    }
+  }
+  return false;
 }
 
 function throwsAuthError(statements: AnyNode[]): boolean {
@@ -1377,7 +1530,7 @@ function parseModule(resolver: GuardResolver, file: string): ParsedModule | null
   if (resolver.modules.has(file)) return resolver.modules.get(file)!;
   let module: ParsedModule | null = null;
   try {
-    const parsed = parseScriptSync(file, readProjectFile(resolver.ctx.fs, file));
+    const parsed = parseScriptSync(file, readProjectFile(resolver.ctx.fs, file), { range: true });
     if (!parsed.errors.length) module = { file, program: parsed.program };
   } catch {
     module = null;
