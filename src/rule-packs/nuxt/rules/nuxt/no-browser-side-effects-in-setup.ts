@@ -6,7 +6,7 @@ import {
   rendersOnServer,
   report,
 } from "./shared.js";
-import { hasNoSsrCaller, isNuxtUiShortcutCallback } from "./evidence.js";
+import { createNuxtRuntimeEvidence, hasNoSsrCaller, isNuxtUiShortcutCallback } from "./evidence.js";
 
 export const noBrowserSideEffectsInSetup = createRule({
   meta: {
@@ -27,6 +27,7 @@ export const noBrowserSideEffectsInSetup = createRule({
       !rendersOnServer(ctx)
     )
       return;
+    const evidence = createNuxtRuntimeEvidence(ctx);
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getCalleeName(node);
       if (name && BROWSER_SIDE_EFFECTS.has(name)) {
@@ -41,7 +42,7 @@ export const noBrowserSideEffectsInSetup = createRule({
           ctx,
           node,
           "nuxt/hydration/no-browser-side-effects-in-setup",
-          "error",
+          evidence.universalBrowserGlobalSeverity(node),
           "hydration",
           `${name} is a browser-only side effect in universal code. Move it to onMounted() or a client-only plugin.`,
           `Move ${name} into onMounted(), a client-only plugin, or a client-only execution branch.`,

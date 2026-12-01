@@ -202,7 +202,27 @@ export function isVueUseBrowserGlobalTarget(node: AnyNode) {
   );
 }
 
-export function replacementForBrowserGlobal(name: string) {
+/** A read outside any function in a plain module runs on import, before any component exists. */
+export function isModuleScopeRead(ctx: RuleContext, node: AnyNode) {
+  return (
+    !ctx.file.relativePath.endsWith(".vue") && nearestFunctionOrProgram(node)?.type === "Program"
+  );
+}
+
+export function replacementForBrowserGlobal(node: AnyNode, moduleScope = false) {
+  const name: string = node.name;
+  if (moduleScope) {
+    const parent = node.__doctorParent;
+    const readsLocation =
+      name === "location" ||
+      (parent?.type === "MemberExpression" &&
+        parent.object === node &&
+        !parent.computed &&
+        parent.property?.name === "location");
+    return readsLocation
+      ? "This read runs when the module is imported, which <ClientOnly> and onMounted() can't defer. Turn the value into a function that reads useRequestURL(), which works on the server and the client, and call it from setup, a plugin or middleware."
+      : `This read runs when the module is imported, which <ClientOnly> and onMounted() can't defer. Turn the value into a function that reads ${name} at call time behind import.meta.client, or move the module to a .client plugin.`;
+  }
   if (name === "localStorage" || name === "sessionStorage")
     return "Use useCookie() for SSR-visible preference state, or read browser storage inside onMounted().";
   if (name === "window" || name === "document")

@@ -3,6 +3,7 @@ import {
   AnyNode,
   BROWSER_GLOBALS,
   createRule,
+  isModuleScopeRead,
   rendersOnServer,
   replacementForBrowserGlobal,
   report,
@@ -39,7 +40,7 @@ export const noBrowserGlobalInUniversalCode = createRule({
           caller
             ? `${node.name} is browser-only, and ${relative(ctx.project.root, caller.file)}:${caller.line} calls ${caller.callee}() while Nuxt renders on the server.`
             : `${node.name} is browser-only and this file can run during SSR.`,
-          replacementForBrowserGlobal(node.name),
+          replacementForBrowserGlobal(node, isModuleScopeRead(ctx, node)),
           undefined,
           caller
             ? [caller, ...(caller.via ?? [])].map((site) => ({
