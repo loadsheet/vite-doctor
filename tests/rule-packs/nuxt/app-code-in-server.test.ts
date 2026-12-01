@@ -123,15 +123,48 @@ test.each([
   expect(diagnostics).toEqual(reports ? [{ code: "NUXT0108", file }] : []);
 });
 
+const workers = "preset: 'cloudflare_module', compatibilityDate: '2024-09-19'";
+
 test.each([
-  ["navigator.languages.join(',')", true],
-  ["navigator.language.toLowerCase()", true],
-  ["navigator.userAgent", false],
-])("checks guarded %s on Cloudflare Workers", async (access, reports) => {
+  [workers, "navigator.languages.join(',')", true],
+  [workers, "navigator.language.toLowerCase()", true],
+  [workers, "navigator.userAgent", false],
+  [workers, "navigator.hardwareConcurrency", false],
+  [
+    `${workers}, cloudflare: { wrangler: { compatibility_flags: ['enable_navigator_language'] } }`,
+    "navigator.languages.join(',')",
+    false,
+  ],
+  [
+    `${workers}, cloudflare: { wrangler: { compatibility_date: '2025-05-19' } }`,
+    "navigator.languages.join(',')",
+    false,
+  ],
+  [
+    "preset: 'cloudflare_module', compatibilityDate: '2025-05-19', cloudflare: { wrangler: { compatibility_flags: ['disable_navigator_language'] } }",
+    "navigator.languages.join(',')",
+    true,
+  ],
+  [
+    `${workers}, cloudflare: { wrangler: { compatibility_flags: ['no_global_navigator'] } }`,
+    "navigator.languages.join(',')",
+    false,
+  ],
+  [
+    `${workers}, cloudflare: { wrangler: { compatibility_flags: flags } }`,
+    "navigator.languages.join(',')",
+    false,
+  ],
+  ["preset: 'node-server'", "navigator.languages.join(',')", false],
+  ["preset: 'node-server'", "navigator.language.toLowerCase()", false],
+  ["preset: 'node-server'", "navigator.platform", false],
+  ["preset: 'node-server'", "navigator.hardwareConcurrency", false],
+  ["preset: 'node-server'", "navigator.geolocation.getCurrentPosition(() => {})", true],
+  ["preset: process.env.DEPLOY_PRESET", "navigator.languages.join(',')", false],
+])("checks guarded navigator members (%s): %s", async (nitro, access, reports) => {
   const file = "server/api/locale.get.ts";
   const diagnostics = await run({
-    "nuxt.config.ts":
-      "export default defineNuxtConfig({ nitro: { preset: 'cloudflare_module', compatibilityDate: '2024-09-19' } })",
+    "nuxt.config.ts": `export default defineNuxtConfig({ nitro: { ${nitro} } })`,
     [file]:
       "import { locale } from '~~/app/utils/locale'\nexport default defineEventHandler(() => locale())",
     "app/utils/locale.ts": "export { locale } from '~~/lib/locale'",

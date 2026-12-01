@@ -528,9 +528,10 @@ export function unwrapConfig(node: any): any {
 
 function collectOptions(node: any, path: string[], options: StaticConfigOption[]) {
   if (node?.type !== "ObjectExpression") return;
+  const cloudflare = path[0] === "nitro" && path[1] === "cloudflare";
   for (const property of node.properties) {
     if (property.type !== "Property" || property.computed) {
-      options.push({ path: [], value: null });
+      options.push({ path: cloudflare ? path : [], value: null });
       continue;
     }
     const key = propertyKey(property.key);
@@ -538,6 +539,29 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
     if (key === "extends" || key.startsWith("$")) {
       options.push({ path: [...path, key], value: null });
       continue;
+    }
+    const configPath = [...path, key];
+    switch (configPath.join(".")) {
+      case "nitro.cloudflare.wrangler.compatibility_flags":
+        options.push({
+          path: configPath,
+          value: null,
+          strings: literalStringArray(property.value),
+        });
+        continue;
+      case "compatibilityDate":
+      case "nitro.preset":
+      case "nitro.compatibilityDate":
+      case "nitro.cloudflare.wrangler.compatibility_date":
+        options.push({ path: configPath, value: literalValue(property.value) });
+        continue;
+      case "nitro.cloudflare":
+      case "nitro.cloudflare.wrangler": {
+        const nested = unwrapConfig(property.value);
+        if (nested) collectOptions(nested, configPath, options);
+        else options.push({ path: configPath, value: null });
+        continue;
+      }
     }
     if (key === "imports" || key === "experimental" || key === "dir") {
       const nestedKey =

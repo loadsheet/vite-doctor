@@ -1,10 +1,14 @@
-import { relative } from "pathe";
+import { relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
 import {
   analyzeScript,
   scopeDialect,
   type ScriptScope,
 } from "../../../../core/internal/script-scope.js";
+import {
+  hasUnresolvedNitroConfig,
+  readStaticConfigOptions,
+} from "../../../nitro/rules/server-layout.js";
 import { BROWSER_GLOBALS, toPosixPath, type AnyNode } from "./shared.js";
 import {
   isInside,
@@ -127,6 +131,18 @@ const BROWSER_EXCLUSIVE_GLOBALS = new Set([
   "ResizeObserver",
   "IntersectionObserver",
 ]);
+const SHARED_NAVIGATOR_MEMBERS = new Set(["userAgent", "platform", "hardwareConcurrency"]);
+const BROWSER_ONLY_NAVIGATOR_MEMBERS = new Set([
+  "clipboard",
+  "credentials",
+  "geolocation",
+  "getGamepads",
+  "mediaDevices",
+  "permissions",
+  "serviceWorker",
+]);
+type Availability = "available" | "unavailable" | "unknown";
+type NavigatorLocale = Availability | "no-navigator";
 
 /**
  * The first app-only API that `file` or its local app or unclassified dependencies use. Nothing
@@ -252,7 +268,7 @@ function scanModule(scope: ScriptScope, nitroNames: Set<string>, ctx: RuleContex
           BROWSER_GLOBALS.has(node.name) &&
           isUnboundValue(node) &&
           isGlobalRead(node, ancestors.at(-1)) &&
-          !isGuardedGlobalRead(node, ancestors, isUnboundValue)
+          !isGuardedGlobalRead(ctx, node, ancestors, isUnboundValue)
         )
           use ??= `reads the browser global ${node.name}`;
     }
@@ -282,11 +298,16 @@ function isGlobalRead(node: AnyNode, parent: AnyNode) {
 }
 
 function isGuardedGlobalRead(
+  ctx: RuleContext,
   node: AnyNode,
   ancestors: AnyNode[],
   isUnboundValue: (node: AnyNode) => boolean | undefined,
 ) {
-  if (!BROWSER_EXCLUSIVE_GLOBALS.has(node.name) && !isNavigatorUserAgent(node, ancestors.at(-1)))
+  if (!BROWSER_EXCLUSIVE_GLOBALS.has(node.name) && node.name !== "navigator") return false;
+  if (
+    node.name === "navigator" &&
+    navigatorAvailability(ctx, navigatorMember(node, ancestors.at(-1))) === "unavailable"
+  )
     return false;
   let child = node;
   for (let index = ancestors.length - 1; index >= 0; index--) {
@@ -309,11 +330,73 @@ function isGuardedGlobalRead(
   return false;
 }
 
-function isNavigatorUserAgent(node: AnyNode, parent: AnyNode) {
+function navigatorMember(node: AnyNode, parent: AnyNode): string | undefined {
   if (node.name !== "navigator" || parent?.type !== "MemberExpression" || parent.object !== node)
-    return false;
-  const member = parent.computed ? staticString(parent.property) : parent.property.name;
-  return member === "userAgent";
+    return;
+  return parent.computed ? staticString(parent.property) : parent.property.name;
+}
+
+function navigatorAvailability(ctx: RuleContext, member: string | undefined): Availability {
+  const locale = navigatorLocale(ctx);
+  if (locale === "no-navigator") return "available";
+  if (member && BROWSER_ONLY_NAVIGATOR_MEMBERS.has(member)) return "unavailable";
+  if (member === "language" || member === "languages") return locale;
+  if (member && SHARED_NAVIGATOR_MEMBERS.has(member)) return "available";
+  return "unknown";
+}
+
+function navigatorLocale(ctx: RuleContext): NavigatorLocale {
+  const key = "nuxt:nitro-navigator-locale";
+  const cached = ctx.cache.get<NavigatorLocale>(key);
+  if (cached) return cached;
+  const locale = configuredNavigatorLocale(ctx);
+  ctx.cache.set(key, locale);
+  return locale;
+}
+
+function configuredNavigatorLocale(ctx: RuleContext): NavigatorLocale {
+  const options = readStaticConfigOptions(ctx, "nuxt");
+  if (hasUnresolvedNitroConfig(ctx, options)) return "unknown";
+  const option = (path: string) => options.findLast((entry) => entry.path.join(".") === path);
+  const preset = option("nitro.preset")?.value;
+  if (typeof preset !== "string") return "unknown";
+  const name = preset.replaceAll("_", "-");
+  if (name === "node-server") return "available";
+  if (
+    !["cloudflare-module", "cloudflare-workers", "cloudflare-durable", "cloudflare-pages"].includes(
+      name,
+    )
+  )
+    return "unknown";
+
+  if (
+    option("nitro.cloudflare") ||
+    option("nitro.cloudflare.wrangler") ||
+    ["wrangler.toml", "wrangler.json", "wrangler.jsonc"].some((file) =>
+      ctx.fs.exists(resolve(ctx.project.root, file)),
+    )
+  )
+    return "unknown";
+  const date = (
+    option("nitro.cloudflare.wrangler.compatibility_date") ??
+    option("nitro.compatibilityDate") ??
+    option("compatibilityDate")
+  )?.value;
+  const flagOption = option("nitro.cloudflare.wrangler.compatibility_flags");
+  if (flagOption && !flagOption.strings) return "unknown";
+  const flags = flagOption?.strings ?? [];
+  const knownDate = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : undefined;
+  if (flags.includes("global_navigator") && flags.includes("no_global_navigator")) return "unknown";
+  if (flags.includes("enable_navigator_language") && flags.includes("disable_navigator_language"))
+    return "unknown";
+  if (flags.includes("no_global_navigator")) return "no-navigator";
+  if (!flags.includes("global_navigator") && knownDate && knownDate < "2022-03-21")
+    return "no-navigator";
+  if (flags.includes("enable_navigator_language")) return "available";
+  if (!knownDate && !flags.includes("global_navigator")) return "unknown";
+  if (flags.includes("disable_navigator_language")) return "unavailable";
+  if (!knownDate) return "unknown";
+  return knownDate >= "2025-05-19" ? "available" : "unavailable";
 }
 
 function testsGlobalPresence(
