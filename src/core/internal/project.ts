@@ -30,6 +30,7 @@ import {
   applyRuntimeTarget,
   autoRegisteredNuxtLayers,
   isNuxtManifestCurrent,
+  readNuxtConfigAsyncContext,
   readNuxtConfigGranularCachedData,
   readNuxtConfigHydrationSsr,
   readNuxtConfigSsr,
@@ -456,6 +457,9 @@ async function detectNuxt(
     layers: manifest?.layers ?? [{ root, priority: 0 }],
     localLayerAliases: manifest?.localLayerAliases,
     productionBuildCache: manifestCurrent ? manifest?.productionBuildCache : undefined,
+    asyncContext:
+      (manifestCurrent ? manifest?.asyncContext : undefined) ??
+      readNuxtConfigAsyncContext(root, configs),
     granularCachedData:
       manifestCurrent && typeof manifest?.granularCachedData === "boolean"
         ? { enabled: manifest.granularCachedData, source: "manifest" }

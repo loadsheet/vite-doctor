@@ -115,15 +115,17 @@ export function report(
   });
 }
 
-export function hasPriorAwaitInSameExecutionScope(node: AnyNode): boolean {
+export function hasPriorAwaitInSameExecutionScope(node: AnyNode, awaitMustFinish = false): boolean {
   const scope = nearestFunctionOrProgram(node);
   if (!scope) return false;
   let seenAwait = false;
   const targetStart = node.start ?? node.range?.[0] ?? 0;
   walkScriptLocal(scope.body ?? scope, (current) => {
     if (seenAwait || current.type !== "AwaitExpression") return;
-    const currentStart = current.start ?? current.range?.[0] ?? Number.POSITIVE_INFINITY;
-    if (currentStart >= targetStart) return;
+    const offset = awaitMustFinish
+      ? (current.end ?? current.range?.[1])
+      : (current.start ?? current.range?.[0]);
+    if (offset === undefined || offset >= targetStart) return;
     if (nearestFunctionOrProgram(current) !== scope) return;
     seenAwait = true;
   });

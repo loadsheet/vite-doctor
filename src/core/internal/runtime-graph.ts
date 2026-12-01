@@ -868,6 +868,13 @@ export function readNuxtConfigGranularCachedData(
   return config ? readExportedGranularCachedData(config.file, config.text) : undefined;
 }
 
+export function readNuxtConfigAsyncContext(root: string, configs: NuxtConfigCache) {
+  const config = readNuxtConfig(root, configs);
+  if (!config) return undefined;
+  const value = readExportedExperimentalOption(config.file, config.text, "asyncContext");
+  return value?.type === "Literal" && typeof value.value === "boolean" ? value.value : undefined;
+}
+
 const NUXT_ENVIRONMENT_OVERRIDES = ["$development", "$production", "$test", "$env"];
 
 function readExportedGranularCachedData(

@@ -8,10 +8,20 @@ import {
   isNuxtRuntimeFile,
   isTopLevelVueScriptSetupCall,
   nearestFunctionOrProgram,
+  rendersOnServer,
   report,
   resolveLocalCalleeName,
 } from "./shared.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
+import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
+
+const COMPONENT_SCOPED = new Set([
+  "useAsyncData",
+  "useFetch",
+  "useHead",
+  "useHeadSafe",
+  "useSeoMeta",
+]);
 
 export const noComposableAfterAwait = createRule({
   meta: {
@@ -23,11 +33,14 @@ export const noComposableAfterAwait = createRule({
     fixable: "suggestion",
     docsUrl:
       "https://nuxt.com/docs/4.x/api/composables/use-nuxt-app#a-deeper-explanation-of-context",
+    cacheScope: "none",
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
     const evidence = createNuxtRuntimeEvidence(ctx);
-    if (!isNuxtRuntimeFile(ctx) || isClientOnlyPath(ctx.file.relativePath)) return;
+    if (!isNuxtRuntimeFile(ctx) || isClientOnlyPath(ctx.file.relativePath) || !rendersOnServer(ctx))
+      return;
+    const nativeAsyncContext = ctx.project.nuxt?.asyncContext === true;
     const composables = new Set([...NUXT_AUTO_IMPORTS, "useSeoMeta", "useHead", "useHeadSafe"]);
     const visit = (node: AnyNode) => {
       const name = resolveLocalCalleeName(ctx, node);
@@ -39,6 +52,21 @@ export const noComposableAfterAwait = createRule({
         return;
       if (evidence.isClientCallable(node)) return;
       if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
+      if (isInsideRestoredNuxtContext(node) && !hasPriorAwaitInSameExecutionScope(node, true))
+        return;
+      if (nativeAsyncContext) {
+        if (!COMPONENT_SCOPED.has(name) || !hasPriorAwaitInSameExecutionScope(node, true)) return;
+        report(
+          ctx,
+          node,
+          "nuxt/context/no-composable-after-await",
+          "warn",
+          "context",
+          `${name}() is called after await and may lose Vue component scope.`,
+          "Call the composable before awaiting inside the helper, or call it from the component's top-level <script setup>.",
+        );
+        return;
+      }
       report(
         ctx,
         node,
@@ -52,6 +80,32 @@ export const noComposableAfterAwait = createRule({
     return { CallExpression: visit, NewExpression: visit };
   },
 });
+
+function isInsideRestoredNuxtContext(node: AnyNode): boolean {
+  const callback = nearestFunctionOrProgram(node);
+  const call = callback?.__doctorParent;
+  if (call?.type !== "CallExpression" || call.arguments[0] !== callback) return false;
+  const method = call.callee;
+  if (
+    method?.type !== "MemberExpression" ||
+    method.computed ||
+    method.property?.name !== "runWithContext" ||
+    method.object?.type !== "Identifier"
+  )
+    return false;
+  const binding = resolveLexicalBinding(method.object);
+  if (binding?.__doctorParent?.kind !== "const" || binding.init?.type !== "CallExpression")
+    return false;
+  const getApp = binding.init.callee;
+  if (getApp?.type !== "Identifier") return false;
+  const imported = resolveLexicalBinding(getApp);
+  if (!imported) return getApp.name === "useNuxtApp";
+  return (
+    imported.type === "ImportSpecifier" &&
+    imported.imported?.name === "useNuxtApp" &&
+    /^(?:#app(?:\/nuxt)?|#imports|nuxt\/app)$/.test(imported.__doctorParent?.source?.value)
+  );
+}
 
 function isReturnedFromRouteMiddleware(path: string, node: AnyNode): boolean {
   if (!/app\/middleware\/.+\.[cm]?[jt]s$/.test(path)) return false;

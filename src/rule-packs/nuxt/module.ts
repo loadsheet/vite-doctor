@@ -597,6 +597,7 @@ export async function writeManifest(
       ? undefined
       : nuxt.options.experimental?.buildCache === true,
     granularCachedData: nuxt.options.experimental?.granularCachedData === true,
+    asyncContext: nuxt.options.experimental?.asyncContext === true,
     aliases: Object.fromEntries(
       Object.entries(nuxt.options.alias ?? {}).map(([key, value]) => [key, String(value)]),
     ),
