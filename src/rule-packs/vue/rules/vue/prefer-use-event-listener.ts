@@ -38,7 +38,7 @@ export const preferUseEventListener = createRule({
             "warn",
             "lifecycle",
             "This Vue scope manually pairs addEventListener() with cleanup even though VueUse is available.",
-            "Use useEventListener() so listener disposal is bound to the Vue scope; keep the returned stop handle in watcher cleanup when the listener lifetime is per watcher run.",
+            "Use useEventListener() and call its returned stop handle at the original removal point, including in lifecycle hooks or per-run watcher cleanup. Do not rely on automatic scope disposal if it changes listener timing.",
           );
         }
       },

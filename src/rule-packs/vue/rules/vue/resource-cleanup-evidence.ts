@@ -34,7 +34,7 @@ const VUE_SOURCES = new Set(["vue"]);
 const VUEUSE_SOURCES = new Set(["@vueuse/core", "@vueuse/shared"]);
 const MOUNT_HOOKS = new Set(["onMounted", "onBeforeMount"]);
 const OPTIONS_ACQUIRE = new Set(["beforeCreate", "created", "beforeMount", "mounted"]);
-const OPTIONS_CLEANUP = new Set(["beforeUnmount", "unmounted", "beforeDestroy", "destroyed"]);
+const OPTIONS_CLEANUP = new Set(["beforeUnmount", "unmounted"]);
 const WATCHERS = new Set(["watch", "watchEffect", "watchPostEffect", "watchSyncEffect"]);
 const RESOURCE_NAMES = namePattern([
   "setInterval",
@@ -308,6 +308,28 @@ function createResourceEvidence(ctx: RuleContext) {
       return { options, name };
   }
 
+  function isComponentSetup(fn: AnyNode): boolean {
+    if (componentOption(fn)?.name === "setup") return true;
+    const isSetupArgument = (node: AnyNode) => {
+      let argument = node;
+      let call = parents.get(argument);
+      while (call && unwrap(call) === node) {
+        argument = call;
+        call = parents.get(argument);
+      }
+      return (
+        call?.type === "CallExpression" &&
+        call.arguments[0] === argument &&
+        vueApi(call.callee) === "defineComponent" &&
+        callback(argument) === fn
+      );
+    };
+    return (
+      isSetupArgument(fn) ||
+      !!functionBinding(fn)?.references.some((reference) => isSetupArgument(reference.identifier))
+    );
+  }
+
   function functionBinding(fn: AnyNode): Variable | null | undefined {
     const declarator = parents.get(fn);
     return bindings.get(
@@ -414,7 +436,7 @@ function createResourceEvidence(ctx: RuleContext) {
     );
   }
 
-  function callback(expression: AnyNode, seen = new Set<AnyNode>()): AnyNode {
+  function callback(expression: AnyNode, deferred = false, seen = new Set<Variable>()): AnyNode {
     const node = unwrap(expression);
     if (isFunction(node)) return node;
     if (node?.type !== "Identifier") return undefined;
@@ -428,12 +450,12 @@ function createResourceEvidence(ctx: RuleContext) {
           (reference) =>
             reference.isWrite() &&
             reference.writeExpr !== init &&
-            (reference.identifier as AnyNode).start < node.start,
+            (deferred || (reference.identifier as AnyNode).start < node.start),
         )
       )
         return undefined;
       if (definition.type === "FunctionName") return definition.node;
-      if (definition.type === "Variable") return callback(init, seen);
+      if (definition.type === "Variable") return callback(init, false, seen);
     }
   }
 
@@ -467,14 +489,7 @@ function createResourceEvidence(ctx: RuleContext) {
   function conditionValue(node: AnyNode, resource?: Resource): boolean | undefined {
     node = unwrap(node);
     if (node?.type === "Literal") return Boolean(node.value);
-    if (
-      ctx.project.framework === "nuxt" &&
-      node?.type === "MemberExpression" &&
-      memberName(node) === "client" &&
-      (node.object?.type === "MetaProperty" ||
-        (node.object?.name === "process" && !bindings.get(node.object)))
-    )
-      return true;
+    if (resource && isClientGuard(node) && acquiresOnlyOnClient(resource)) return true;
     if (node?.type === "UnaryExpression" && node.operator === "!") {
       const value = conditionValue(node.argument, resource);
       return value === undefined ? undefined : !value;
@@ -491,6 +506,46 @@ function createResourceEvidence(ctx: RuleContext) {
       }
     }
     return undefined;
+  }
+
+  function isClientGuard(node: AnyNode): boolean {
+    node = unwrap(node);
+    return (
+      ctx.project.framework === "nuxt" &&
+      node?.type === "MemberExpression" &&
+      memberName(node) === "client" &&
+      (node.object?.type === "MetaProperty" ||
+        (node.object?.name === "process" && !bindings.get(node.object)))
+    );
+  }
+
+  function insideClientGuard(node: AnyNode): boolean {
+    for (let parent = parents.get(node); parent; node = parent, parent = parents.get(node)) {
+      if (
+        (["IfStatement", "ConditionalExpression"].includes(parent.type) &&
+          parent.consequent === node &&
+          isClientGuard(parent.test)) ||
+        (parent.type === "LogicalExpression" &&
+          parent.operator === "&&" &&
+          parent.right === node &&
+          isClientGuard(parent.left))
+      )
+        return true;
+    }
+    return false;
+  }
+
+  function acquiresOnlyOnClient(resource: Resource): boolean {
+    const callee = unwrap(resource.node.callee);
+    const receiver = unwrap(callee.object);
+    if (browserApi(callee) && ["window", "document", "self"].includes(receiver?.name)) return true;
+    const scope = owner(resource.node, false);
+    const hook = parents.get(scope);
+    if (isScopeHook(hook, scope) && MOUNT_HOOKS.has(vueApi(hook.callee) ?? "")) return true;
+    if (["beforeMount", "mounted"].includes(componentOption(scope)?.name ?? "")) return true;
+    if (insideClientGuard(resource.node)) return true;
+    const calls = watcherCalls.get(scope);
+    return !!calls?.length && calls.every(insideClientGuard);
   }
 
   function mayExit(node: AnyNode, resource?: Resource, reached?: AnyNode): boolean {
@@ -668,6 +723,7 @@ function createResourceEvidence(ctx: RuleContext) {
   function optionsCleanup(resource: Resource): boolean {
     const option = componentOption(resource.owner);
     if (!option || !OPTIONS_ACQUIRE.has(option.name)) return false;
+    if (!acquiresOnlyOnClient(resource) || !runsSynchronously(resource.node)) return false;
     return option.options.properties.some((property: AnyNode) => {
       if (!OPTIONS_CLEANUP.has(propertyName(property) ?? "") || !isFunction(property.value))
         return false;
@@ -676,6 +732,7 @@ function createResourceEvidence(ctx: RuleContext) {
   }
 
   function lifecycleCleanup(scope: AnyNode, resource: Resource, reached?: AnyNode): boolean {
+    if (!acquiresBeforeTeardown(resource.node)) return false;
     return executes(
       bodyOf(scope),
       (node) => {
@@ -733,6 +790,7 @@ function createResourceEvidence(ctx: RuleContext) {
       if (
         watchers.has(scope) ||
         componentOption(scope) ||
+        isComponentSetup(scope) ||
         isComposable(scope) ||
         isScopeHook(parents.get(scope), scope)
       )
@@ -790,7 +848,7 @@ function createResourceEvidence(ctx: RuleContext) {
     if (!runsSynchronously(node)) return undefined;
     if (setupPrograms.has(fn)) return fn;
     if (!isFunction(fn) || seen.has(fn) || watchers.has(fn)) return undefined;
-    if (isComposable(fn) || componentOption(fn)?.name === "setup") return fn;
+    if (isComposable(fn) || isComponentSetup(fn)) return fn;
     const call = parents.get(fn);
     if (isScopeHook(call, fn)) {
       if (vueApi(call.callee) === "defineNuxtPlugin") return fn;
@@ -808,6 +866,19 @@ function createResourceEvidence(ctx: RuleContext) {
     return setupPrograms.has(scope) || !suspendsBefore(bodyOf(scope), node, resource);
   }
 
+  function acquiresBeforeTeardown(node: AnyNode, seen = new Set<AnyNode>()): boolean {
+    if (!runsSynchronously(node)) return false;
+    const scope = owner(node, false);
+    if (seen.has(scope)) return false;
+    if (!isFunction(scope)) return true;
+    const next = new Set(seen).add(scope);
+    const registrations = watcherCalls.get(scope);
+    if (registrations) return registrations.every((site) => acquiresBeforeTeardown(site, next));
+    const hook = parents.get(scope);
+    if (isScopeHook(hook, scope)) return acquiresBeforeTeardown(hook, next);
+    return (callSites(scope) ?? []).every((call) => acquiresBeforeTeardown(call, next));
+  }
+
   function canUseEventListener(resource: Resource): boolean {
     if (watchers.has(resource.owner) && owner(resource.node, false) === resource.owner)
       return watcherCleanup(resource);
@@ -818,6 +889,10 @@ function createResourceEvidence(ctx: RuleContext) {
   function sharedListenerCleanup(resource: Resource): boolean {
     const mounted = owner(resource.node, false);
     if (!isScopeHook(parents.get(mounted), mounted) || resource.owner === mounted) return false;
+    if (!acquiresBeforeTeardown(resource.node)) return false;
+    const callee = unwrap(resource.node.callee);
+    if (![callee.object, ...resource.node.arguments.slice(0, 2)].every(stableAcrossInstances))
+      return false;
     for (
       let guard = parents.get(resource.node);
       guard && guard !== mounted;
@@ -872,6 +947,18 @@ function createResourceEvidence(ctx: RuleContext) {
       );
     }
     return false;
+  }
+
+  function stableAcrossInstances(expression: AnyNode): boolean {
+    const node = unwrap(expression);
+    if (node?.type === "Literal") return true;
+    if (node?.type !== "Identifier") return false;
+    const binding = bindings.get(node);
+    return (
+      !binding ||
+      (moduleBindings.get(binding.name) === binding &&
+        binding.references.every((reference) => !reference.isWrite() || reference.init))
+    );
   }
 
   function counterGuard(guard: AnyNode, count: number, operator: "+=" | "-=") {
@@ -1016,7 +1103,7 @@ function createResourceEvidence(ctx: RuleContext) {
   function disposesThrough(node: AnyNode, resource: Resource, seen = new Set<AnyNode>()): boolean {
     if (node.type !== "CallExpression") return false;
     if (disposes(node, resource)) return true;
-    const helper = callback(node.callee);
+    const helper = callback(node.callee, true);
     if (!helper || helper.async || seen.has(helper)) return false;
     const next = new Set(seen).add(helper);
     return executes(helper.body, (call) => disposesThrough(call, resource, next), resource);
@@ -1024,13 +1111,22 @@ function createResourceEvidence(ctx: RuleContext) {
 
   // Helpers must release on every path through their own body: a `return` inside a helper
   // returns to the caller, which still goes on to reuse the handle.
-  function releasesThrough(node: AnyNode, resource: Resource, seen = new Set<AnyNode>()): boolean {
+  function releasesThrough(
+    node: AnyNode,
+    resource: Resource,
+    deferred = false,
+    seen = new Set<AnyNode>(),
+  ): boolean {
     if (node.type !== "CallExpression") return false;
     if (releases(node, resource)) return !emptiedBefore(node, resource);
-    const helper = callback(node.callee);
+    const helper = callback(node.callee, deferred);
     if (!helper || seen.has(helper)) return false;
     seen.add(helper);
-    return executes(helper.body, (call) => releasesThrough(call, resource, seen), resource);
+    return executes(
+      helper.body,
+      (call) => releasesThrough(call, resource, deferred, seen),
+      resource,
+    );
   }
 
   // `timer = undefined; clearInterval(timer)` releases nothing.
@@ -1284,6 +1380,7 @@ function createResourceEvidence(ctx: RuleContext) {
   }
 
   function releasedOnTeardown(resource: Resource): boolean {
+    if (!acquiresBeforeTeardown(resource.node)) return false;
     const walk = (body: AnyNode, predicate: (node: AnyNode) => boolean) =>
       executes(body, predicate, resource);
     return nodes.some((node) => {
@@ -1293,14 +1390,14 @@ function createResourceEvidence(ctx: RuleContext) {
       const calls = watcherCalls.get(resource.owner) ?? [];
       if (!calls.every((call) => owner(call) === registeredIn)) return false;
       if (
-        !executes(bodyOf(registeredIn), (n) => n === node) &&
+        !executes(bodyOf(registeredIn), (n) => n === node, resource) &&
         !registeredWithWatcher(node, resource)
       )
         return false;
       const teardown = callback(node.arguments[0]);
       if (!teardown) return false;
       return walk(withoutRunOnceGuard(teardown, resource), (call) =>
-        resource.event ? disposesThrough(call, resource) : releasesThrough(call, resource),
+        resource.event ? disposesThrough(call, resource) : releasesThrough(call, resource, true),
       );
     });
   }

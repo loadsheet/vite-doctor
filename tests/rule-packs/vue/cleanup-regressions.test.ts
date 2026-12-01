@@ -223,13 +223,20 @@ test("yeonjulee1005/dewdew_v5 app/composables/ui/useOffline.ts:14 and Ojansen/co
   return sustained
 }`;
   expect(await diagnose({ [offlinePath]: offline, [timerPath]: timer })).toEqual([
+    "VUE0021",
     "VUE0025",
     "VUE0025",
   ]);
   expect(
     await diagnose({
+      [offlinePath]: offline,
+      [timerPath]: timer.replace("watch(source", "if (import.meta.client) watch(source"),
+    }),
+  ).toEqual(["VUE0025", "VUE0025"]);
+  expect(
+    await diagnose({
       [offlinePath]: offline.replace("    onUnmounted", "    if (skip) return\n    onUnmounted"),
-      [timerPath]: timer.replace("if (import.meta.client)", "if (skip)"),
+      [timerPath]: timer.replace("if (import.meta.client) {", "if (skip) {"),
     }),
   ).toEqual(["VUE0004", "VUE0004", "VUE0021"]);
 });
@@ -420,6 +427,14 @@ export function usePresence() {
   expect(await diagnose({ [path]: source })).toEqual([]);
   expect(
     await diagnose({
+      [path]: source.replace(
+        "export function usePresence() {",
+        "export function usePresence() {\n  const disconnect = () => {}",
+      ),
+    }),
+  ).toEqual(["VUE0004"]);
+  expect(
+    await diagnose({
       [path]: source.replace("subscribers += 1", "subscribers += 2"),
     }),
   ).toEqual(["VUE0004", "VUE0004"]);
@@ -431,4 +446,131 @@ export function usePresence() {
         .replaceAll(/subscribers === [01]/g, "true"),
     }),
   ).toEqual(["VUE0025", "VUE0025"]);
+});
+
+test("deferred cleanup calls a helper by reference, but direct registration captures its value", async () => {
+  const path = "app/components/Listener.vue";
+  const source = `<script setup>
+const handler = () => {}
+window.addEventListener('resize', handler)
+let detach = () => window.removeEventListener('resize', handler)
+onUnmounted(() => detach())
+detach = () => {}
+</script>`;
+  expect(await diagnose({ [path]: source })).toEqual(["VUE0004"]);
+  expect(await diagnose({ [path]: source.replace("() => detach()", "detach") })).toEqual([
+    "VUE0025",
+  ]);
+});
+
+test.each(["watchEffect", "onMounted", "mounted"])(
+  "%s can acquire a listener after teardown if it suspends first",
+  async (hook) => {
+    const path = "app/components/Listener.vue";
+    const body = `await ready; window.addEventListener('resize', handler)`;
+    const remove = `window.removeEventListener('resize', handler)`;
+    const source =
+      hook === "mounted"
+        ? `<script>
+const handler = () => {}
+export default { async mounted() { ${body} }, beforeUnmount() { ${remove} } }
+</script>`
+        : `<script setup>
+const handler = () => {}
+${hook}(async () => { ${body} })
+onUnmounted(() => ${remove})
+</script>`;
+    expect(await diagnose({ [path]: source })).toEqual(
+      hook === "watchEffect" ? ["VUE0004", "VUE0021"] : ["VUE0004"],
+    );
+    expect(await diagnose({ [path]: source.replace("await ready; ", "") })).toEqual(
+      hook === "onMounted" ? ["VUE0025"] : [],
+    );
+  },
+);
+
+test("client teardown cannot release an interval acquired on the server", async () => {
+  const path = "app/components/Timer.vue";
+  const source = `<script setup>
+let timer
+watch(source, () => { clearInterval(timer); timer = setInterval(tick, 1000) }, { immediate: true })
+if (import.meta.client) onBeforeUnmount(() => clearInterval(timer))
+</script>`;
+  expect(await diagnose({ [path]: source })).toEqual(["VUE0004", "VUE0021"]);
+  expect(
+    await diagnose({
+      [path]: source.replace("watch(source", "if (import.meta.client) watch(source"),
+    }),
+  ).toEqual([]);
+});
+
+test.each(["created", "beforeCreate"])(
+  "Options API %s can acquire a timer during SSR",
+  async (hook) => {
+    const path = "app/components/Timer.vue";
+    const source = `<script>
+export default {
+  ${hook}() { this.timer = setInterval(tick, 1000) },
+  beforeUnmount() { clearInterval(this.timer) },
+}
+</script>`;
+    expect(await diagnose({ [path]: source })).toEqual(["VUE0004"]);
+    expect(
+      await diagnose({
+        [path]: source.replace("this.timer =", "if (import.meta.client) this.timer ="),
+      }),
+    ).toEqual([]);
+  },
+);
+
+test.each(["beforeDestroy", "destroyed"])("Vue 3 does not call %s", async (hook) => {
+  const path = "src/App.vue";
+  const source = `<script>
+export default {
+  mounted() { window.addEventListener('resize', this.handle) },
+  ${hook}() { window.removeEventListener('resize', this.handle) },
+}
+</script>`;
+  expect(await diagnose({ [path]: source }, "vue")).toEqual(["VUE0004"]);
+  expect(await diagnose({ [path]: source.replace(hook, "beforeUnmount") }, "vue")).toEqual([]);
+});
+
+test("standalone defineComponent function signatures own a Vue scope", async () => {
+  const path = "src/App.ts";
+  const source = `import { defineComponent as component, h, onUnmounted } from 'vue'
+export default component(() => {
+  const handler = () => {}
+  window.addEventListener('resize', handler)
+  return () => h('div')
+})`;
+  expect(await diagnose({ [path]: source }, "vue")).toEqual(["VUE0004"]);
+  expect(
+    await diagnose(
+      {
+        [path]: source.replace(
+          "  return",
+          "  onUnmounted(() => window.removeEventListener('resize', handler))\n  return",
+        ),
+      },
+      "vue",
+    ),
+  ).toEqual(["VUE0025"]);
+});
+
+test("VueUse advice preserves explicit listener removal points", async () => {
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: { "@vueuse/core": "^14.0.0" },
+    rules: [preferUseEventListener],
+    files: {
+      "src/App.vue": `<script setup>
+const handler = () => {}
+window.addEventListener('resize', handler)
+const detach = () => window.removeEventListener('resize', handler)
+onBeforeUnmount(() => { detach(); window.dispatchEvent(new Event('resize')) })
+</script>`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]?.suggestion).toContain("at the original removal point");
 });
