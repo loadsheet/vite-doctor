@@ -4,6 +4,63 @@ import { runNuxtAppRuleFixture } from "../../rule-fixtures.ts";
 import { preferUseHeadSafeForUntrustedValues as rule } from "../../../src/rule-packs/nuxt/rules/nuxt/prefer-use-head-safe-for-untrusted-values.ts";
 
 test.each([
+  ["title: 'Preview'", []],
+  ["bodyAttrs: { class: useRoute().query.theme }", ["NUXT0056"]],
+])("traces siblings of a recursive head spread: %s", async (field, codes) => {
+  const result = await runNuxtAppRuleFixture(
+    rule,
+    `<script setup lang="ts">
+      const inheritDefaults = false
+      const head = computed(() => ({ ...(inheritDefaults ? head.value : {}), ${field} }))
+      useHead(head)
+    </script>`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(codes);
+});
+
+test.each([
+  ["https://example.test/preview/%pageTitle", "", true],
+  ["https://example.test/preview/%pageTitle", ", processTemplateParams: false", false],
+  ["https://example.test/preview/%pageTitleSuffix", "", false],
+])("traces runtime titles substituted into links: %s %s", async (href, options, warns) => {
+  const result = await runNuxtAppRuleFixture(
+    rule,
+    `<script setup lang="ts">
+      const links = [{ rel: 'alternate', href: '${href}' ${options} }]
+      useHead(() => ({ title: useRoute().query.title, link: links }))
+    </script>`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(warns ? ["NUXT0056"] : []);
+});
+
+test.each(["http-equiv", "HTTP-Equiv", "httpEquiv"])(
+  "traces meta directives with attribute spelling %s",
+  async (key) => {
+    const result = await runNuxtAppRuleFixture(
+      rule,
+      `<script setup lang="ts">
+        useHead({ meta: [{ '${key}': 'content-language', content: useRoute().query.locale }] })
+      </script>`,
+    );
+    expect(result.diagnostics).toMatchObject([{ code: "NUXT0056" }]);
+  },
+);
+
+test.each([
+  ["[{ name: 'description', content: useRoute().query.description }]", false],
+  ["useRoute().query.tags", true],
+])("classifies entries in meta array spreads: %s", async (input, warns) => {
+  const result = await runNuxtAppRuleFixture(
+    rule,
+    `<script setup lang="ts">
+      const tags = ${input}
+      useHead({ meta: [...tags] })
+    </script>`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(warns ? ["NUXT0056"] : []);
+});
+
+test.each([
   [
     "aksharahegde/ink app/app.vue:50",
     `const route = useRoute()

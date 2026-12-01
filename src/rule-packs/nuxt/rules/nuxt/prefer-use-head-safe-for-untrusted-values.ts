@@ -51,39 +51,73 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
         let blockedRel: string | undefined;
         let validateOnly = false;
         let runtimeHref = false;
-        const checkLink: ValueVisitor = (link, path, depth) => {
-          if (!link || (link.type === "Literal" && link.value == null)) return false;
-          if (!path.length && link.type === "ArrayExpression")
-            return link.elements.some((entry: AnyNode) =>
-              someValue(ctx, entry, [], checkLink, depth),
-            );
+        const checkHeadLinks: ValueVisitor = (entry, headPath, headDepth, headBindings) => {
+          const checkLink: ValueVisitor = (link, path, depth, bindings) => {
+            if (!link || (link.type === "Literal" && link.value == null)) return false;
+            if (!path.length && link.type === "ArrayExpression")
+              return link.elements.some((entry: AnyNode) =>
+                someValue(ctx, entry, [], checkLink, depth + 1, bindings),
+              );
 
-          validateOnly = true;
-          if (path.length || link.type !== "ObjectExpression") return false;
-          const blocked = new Set<string>();
-          someValue(
-            ctx,
-            link,
-            ["rel"],
-            (value, remaining) => {
-              if (remaining.length) return false;
-              const rel = staticRequestString(value)?.toLowerCase();
-              for (const token of rel?.split(/[\t\n\f\r ]+/) ?? []) {
-                if (BLOCKED_LINK_RELS.has(token)) blocked.add(token);
-              }
+            validateOnly = true;
+            if (path.length || link.type !== "ObjectExpression") return false;
+            const blocked = new Set<string>();
+            someValue(
+              ctx,
+              link,
+              ["rel"],
+              (value, remaining) => {
+                if (remaining.length) return false;
+                const rel = staticRequestString(value)?.toLowerCase();
+                for (const token of rel?.split(/[\t\n\f\r ]+/) ?? []) {
+                  if (BLOCKED_LINK_RELS.has(token)) blocked.add(token);
+                }
+                return false;
+              },
+              depth + 1,
+              bindings,
+            );
+            const urlOptions = { url: true, parameters: blocked.size > 0 };
+            if (
+              !hasUntrustedValue(ctx, link, ["href"], urlOptions, depth + 1, bindings) &&
+              !(
+                referencesPageTitle(ctx, link, depth + 1, bindings) &&
+                hasUntrustedValue(
+                  ctx,
+                  entry,
+                  [...headPath, "title"],
+                  urlOptions,
+                  headDepth + 1,
+                  headBindings,
+                ) &&
+                someValue(
+                  ctx,
+                  entry,
+                  [...headPath, "templateParams", "pageTitle"],
+                  (value, remaining) =>
+                    !!remaining.length || value?.type !== "Literal" || !value.value,
+                  headDepth + 1,
+                  headBindings,
+                )
+              )
+            )
               return false;
-            },
-            depth,
+            runtimeHref = true;
+            blockedRel = blocked.has("canonical")
+              ? "canonical"
+              : (blockedRel ?? blocked.values().next().value);
+            return blockedRel === "canonical";
+          };
+          return someValue(
+            ctx,
+            entry,
+            [...headPath, "link"],
+            checkLink,
+            headDepth + 1,
+            headBindings,
           );
-          if (!hasUntrustedValue(ctx, link, ["href"], { url: true, parameters: blocked.size > 0 }))
-            return false;
-          runtimeHref = true;
-          blockedRel = blocked.has("canonical")
-            ? "canonical"
-            : (blockedRel ?? blocked.values().next().value);
-          return blockedRel === "canonical";
         };
-        someValue(ctx, head, ["link"], checkLink);
+        someValue(ctx, head, [], checkHeadLinks);
         if (!runtimeHref && !hasUntrustedHeadField(ctx, head)) return;
         const suggestion =
           blockedRel === "canonical"
@@ -107,7 +141,12 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
   },
 });
 
-type ValueVisitor = (node: AnyNode, remaining: string[], depth: number) => boolean;
+type ValueVisitor = (
+  node: AnyNode,
+  remaining: string[],
+  depth: number,
+  bindings: ReadonlySet<AnyNode>,
+) => boolean;
 
 function someValue(
   ctx: RuleContext,
@@ -118,7 +157,7 @@ function someValue(
   bindings: ReadonlySet<AnyNode> = new Set(),
 ): boolean {
   const node = unwrapExpression(input);
-  if (!node || depth >= 24) return visit(node, path, depth);
+  if (!node || depth >= 24) return visit(undefined, path, depth, bindings);
   const project = (value: AnyNode, keys = path) =>
     someValue(ctx, value, keys, visit, depth + 1, bindings);
   const branches = returnedValues(node);
@@ -171,11 +210,11 @@ function someValue(
           ctx,
           entry.argument,
           [key],
-          (value, remaining, valueDepth) => {
+          (value, remaining, valueDepth, valueBindings) => {
             if (!value || remaining.length) mayBeMissing = true;
             return (
               !!value &&
-              someValue(ctx, value, [...remaining, ...rest], visit, valueDepth + 1, bindings)
+              someValue(ctx, value, [...remaining, ...rest], visit, valueDepth + 1, valueBindings)
             );
           },
           nextDepth,
@@ -185,36 +224,78 @@ function someValue(
         nextDepth++;
       }
     }
-    return visit(undefined, rest, nextDepth);
+    return visit(undefined, rest, nextDepth, bindings);
   }
-  return visit(node, path, depth);
+  return visit(node, path, depth, bindings);
 }
 
-// Unhead escapes title text and quoted attribute values, and useHeadSafe() passes both through.
+function referencesPageTitle(
+  ctx: RuleContext,
+  link: AnyNode,
+  depth: number,
+  bindings: ReadonlySet<AnyNode>,
+): boolean {
+  return (
+    someValue(
+      ctx,
+      link,
+      ["href"],
+      (value, path) => {
+        const tokens = !path.length && staticRequestString(value)?.match(/%\w+(?:\.\w+)?/g);
+        return !!tokens && (tokens.includes("%pageTitle") || tokens.includes("%s"));
+      },
+      depth,
+      bindings,
+    ) &&
+    someValue(
+      ctx,
+      link,
+      ["processTemplateParams"],
+      (value, path) => !!path.length || value?.type !== "Literal" || value.value !== false,
+      depth,
+      bindings,
+    )
+  );
+}
+
 const ESCAPED_HEAD_FIELDS = new Set(["title", "titleTemplate"]);
-const HTTP_EQUIV_KEYS = new Set(["http-equiv", "httpEquiv"]);
+const ESCAPED_META_FIELDS = new Set(["name", "property", "charset", "content", "media"]);
 
 function hasUntrustedHeadField(ctx: RuleContext, head: AnyNode): boolean {
-  return someValue(ctx, head, [], (node, path) => {
-    if (path.length || node?.type !== "ObjectExpression") return hasUntrustedValue(ctx, node, path);
+  const visit: ValueVisitor = (node, path, depth, bindings) => {
+    if (path.length || node?.type !== "ObjectExpression")
+      return hasUntrustedValue(ctx, node, path, {}, depth + 1, bindings);
     return node.properties.some((entry: AnyNode) => {
-      if (entry.type === "SpreadElement") return hasUntrustedHeadField(ctx, entry.argument);
+      if (entry.type === "SpreadElement")
+        return someValue(ctx, entry.argument, [], visit, depth + 1, bindings);
       const key = propertyName(entry);
       if (key && ESCAPED_HEAD_FIELDS.has(key)) return false;
-      if (key === "meta") return hasUntrustedMeta(ctx, entry.value);
-      return hasUntrustedValue(ctx, entry.value);
+      if (key === "meta")
+        return someValue(ctx, entry.value, [], metaVisitor(ctx), depth + 1, bindings);
+      return hasUntrustedValue(ctx, entry.value, [], {}, depth + 1, bindings);
     });
-  });
+  };
+  return someValue(ctx, head, [], visit);
 }
 
-function hasUntrustedMeta(ctx: RuleContext, meta: AnyNode): boolean {
-  const visitEntry: ValueVisitor = (entry, path) =>
-    path.length || !isEscapedMetaEntry(entry) ? hasUntrustedValue(ctx, entry, path) : false;
-  return someValue(ctx, meta, [], (node, path, depth) =>
+function metaVisitor(ctx: RuleContext): ValueVisitor {
+  const visitEntry: ValueVisitor = (entry, path, depth, bindings) =>
+    (path.length > 0 || !isEscapedMetaEntry(entry)) &&
+    hasUntrustedValue(ctx, entry, path, {}, depth + 1, bindings);
+  const visitArray: ValueVisitor = (node, path, depth, bindings) =>
     !path.length && node?.type === "ArrayExpression"
-      ? node.elements.some((entry: AnyNode) => someValue(ctx, entry, [], visitEntry, depth))
-      : hasUntrustedValue(ctx, node, path),
-  );
+      ? node.elements.some((entry: AnyNode) =>
+          someValue(
+            ctx,
+            entry,
+            [],
+            entry?.type === "SpreadElement" ? visitArray : visitEntry,
+            depth + 1,
+            bindings,
+          ),
+        )
+      : hasUntrustedValue(ctx, node, path, {}, depth + 1, bindings);
+  return visitArray;
 }
 
 function isEscapedMetaEntry(entry: AnyNode): boolean {
@@ -222,7 +303,7 @@ function isEscapedMetaEntry(entry: AnyNode): boolean {
     entry?.type === "ObjectExpression" &&
     entry.properties.every((property: AnyNode) => {
       const key = propertyName(property);
-      return key !== undefined && !HTTP_EQUIV_KEYS.has(key);
+      return key !== undefined && ESCAPED_META_FIELDS.has(key.toLowerCase());
     })
   );
 }
@@ -232,10 +313,12 @@ function hasUntrustedValue(
   input: AnyNode,
   path: string[] = [],
   options: { url?: boolean; parameters?: boolean } = {},
+  depth = 0,
+  bindings: ReadonlySet<AnyNode> = new Set(),
 ) {
-  const visit: ValueVisitor = (node, path, depth) => {
-    if (!node || depth >= 24) return false;
-    const trace = (value: AnyNode) => someValue(ctx, value, [], visit, depth + 1);
+  const visit: ValueVisitor = (node, path, depth, bindings) => {
+    if (!node) return false;
+    const trace = (value: AnyNode) => someValue(ctx, value, [], visit, depth + 1, bindings);
     switch (node.type) {
       case "Identifier": {
         const binding = resolveLexicalBinding(node);
@@ -286,7 +369,7 @@ function hasUntrustedValue(
     }
   };
 
-  return someValue(ctx, input, path, visit);
+  return someValue(ctx, input, path, visit, depth, bindings);
 }
 
 const localEvidence = new WeakMap<object, ReturnType<typeof createLocalEvidence>>();

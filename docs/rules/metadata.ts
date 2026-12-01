@@ -1951,7 +1951,7 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/security/prefer-useheadsafe-for-untrusted-values": {
     description:
-      "Reports route parameters, query values, fetched data, or other runtime input that reaches a head field Unhead does not escape, such as a script, style, link, html or body attribute, or http-equiv meta. Titles and meta content are not reported.",
+      "Reports runtime input that reaches sensitive head fields such as scripts, styles, link URLs, html or body attributes, and http-equiv meta directives. Display-only titles and meta entries with only ordinary attributes (name, property, charset, content, media) are exempt. A runtime title substituted into a link URL in the same call is still reported.",
     why: "Unhead escapes title text and quoted meta content, but not inline scripts and styles, event handler attributes, link URLs, or http-equiv directives. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
     recommendedReplacement:
       "Validate values in useHead(), or use useHeadSafe() for fields it supports. Validate canonical URLs against the site's origin.",
