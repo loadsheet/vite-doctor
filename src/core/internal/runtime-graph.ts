@@ -927,11 +927,11 @@ export function readNuxtConfigBuiltinImports(root: string, configs: NuxtConfigCa
   )
     return null;
   const injection = objectProperty(value, "autoImport");
-  return {
-    autoImport:
-      injection.state === "absent" ||
-      (injection.state === "resolved" && unwrapExpression(injection.value)?.value === true),
-  };
+  if (injection.state === "absent") return { autoImport: true };
+  const setting = injection.state === "resolved" ? unwrapExpression(injection.value) : null;
+  if (setting?.type === "Literal" && typeof setting.value === "boolean")
+    return { autoImport: setting.value };
+  return null;
 }
 
 function readExportedGranularCachedData(
