@@ -837,7 +837,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt-image/prefer-nuxtimg": {
-    description: "Finds Nuxt project code that should use the supported NuxtImg pattern instead.",
+    description:
+      "Finds raw <img> elements in projects that use Nuxt Image. Images whose source is a remote URL on a host that image.domains does not list are skipped, since Nuxt Image passes those URLs through unchanged.",
     why: "Images affect accessibility, layout stability, and performance. Nuxt Image gives the framework enough information to optimize them.",
     recommendedReplacement: "Use <NuxtImg> with alt text and dimensions for optimized Nuxt images.",
     examples: [
@@ -852,7 +853,7 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt-image/prefer-nuxtpicture-for-formats": {
     description:
-      "Finds Nuxt project code that should use the supported NuxtPicture for formats pattern instead.",
+      "Finds <NuxtImg> elements that request WebP or AVIF, where <NuxtPicture> adds a fallback source. Remote sources on a host that image.domains does not list are skipped, since Nuxt Image does not convert them.",
     why: "Images affect accessibility, layout stability, and performance. Nuxt Image gives the framework enough information to optimize them.",
     recommendedReplacement: "Use <NuxtPicture> when you need format or source-set control.",
     examples: [
