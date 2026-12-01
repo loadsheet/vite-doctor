@@ -1,8 +1,33 @@
-import { startTagEnd } from "../../../../core/rule-authoring.js";
+import type { ScriptAstNode } from "../../../../core/index.js";
+import { startTagEnd, TemplateNodeType } from "../../../../core/rule-authoring.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
 const RULE_ID = "vue/template/html-button-has-type";
+
+function mayBindType(expression: ScriptAstNode | null): boolean {
+  if (expression?.type !== "ObjectExpression") return true;
+  return expression.properties.some((property) => {
+    if (property.type === "SpreadElement") return true;
+    const { key } = property;
+    let name: string | undefined;
+    if (!property.computed && key.type === "Identifier") name = key.name;
+    else if (key.type === "Literal") name = String(key.value);
+    else if (key.type === "TemplateLiteral" && key.expressions.length === 0)
+      name = key.quasis[0]?.value.cooked ?? undefined;
+
+    return (
+      name === undefined ||
+      name === ".type" ||
+      /^\^?type$/i.test(name) ||
+      (name === "__proto__" &&
+        !property.computed &&
+        !property.shorthand &&
+        !property.method &&
+        property.kind === "init")
+    );
+  });
+}
 
 export const htmlButtonHasType = createRule({
   meta: {
@@ -33,7 +58,14 @@ export const htmlButtonHasType = createRule({
           if (node.tag !== "button") return;
           if (
             ctx.helpers.hasVueAttribute(node, "type") ||
-            ctx.helpers.hasVueDirective(node, "bind", "type")
+            ctx.helpers.hasVueDirective(node, "bind", "type") ||
+            node.props.some(
+              (prop) =>
+                prop.type === TemplateNodeType.DIRECTIVE &&
+                prop.name === "bind" &&
+                !prop.arg &&
+                mayBindType(prop.exp ? ctx.helpers.parseTemplateExpression(prop.exp) : null),
+            )
           )
             return;
 
