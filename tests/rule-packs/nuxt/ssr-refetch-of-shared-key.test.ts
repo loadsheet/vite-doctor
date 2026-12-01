@@ -413,6 +413,40 @@ await useAsyncData('me', load, { enabled: ready })
     if (confidence === "heuristic-medium") expect(diagnostic?.why).toContain("reaches the fetch");
   });
 
+  test.each([
+    ["false, true", undefined],
+    ["true, false", "heuristic-high"],
+  ])("ignores the erased this parameter for wrapper arguments %s", async (args, confidence) => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts": `export function useMe(this: void, fetchNow: boolean, debug: boolean) {
+  if (fetchNow) return useAsyncData('me', load)
+}`,
+      "app/app.vue": layout
+        .replace("useMe()", `useMe(${args})`)
+        .replace("<slot />", "<NuxtPage />"),
+      "app/pages/index.vue": layout.replace("useMe()", `useMe(${args})`),
+    });
+    expect(diagnostic?.confidence).toBe(confidence);
+  });
+
+  test.each([
+    ["fetchNow: boolean, enabled = (fetchNow = true)", ""],
+    ["fetchNow: boolean", "if (true) { var fetchNow = true }"],
+    ["fetchNow: boolean", "for (var fetchNow of [true]) {}"],
+    ["fetchNow: boolean | string", "for (var fetchNow in { enabled: true }) {}"],
+  ])("keeps wrapper branches conditional when %s can be written by %s", async (params, body) => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts": `export function useMe(${params}) {
+  ${body}
+  if (fetchNow) return useAsyncData('me', load)
+}`,
+      "app/app.vue": layout.replace("useMe()", "useMe(false)").replace("<slot />", "<NuxtPage />"),
+      "app/pages/index.vue": layout.replace("useMe()", "useMe(false)"),
+    });
+    expect(diagnostic?.confidence).toBe("heuristic-medium");
+    expect(diagnostic?.why).toContain("reaches the fetch");
+  });
+
   test.each(["process.client", "!process.server", "process.browser"])(
     "does not prune middleware using a local %s",
     async (flag) => {

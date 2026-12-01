@@ -1187,20 +1187,35 @@ function guardOf(test: AnyNode, args?: Map<AnyNode, boolean>): Guard {
 function writtenNames(fn: AnyNode): Set<string> {
   const written = new Set<string>();
   for (const node of scriptNodesOfType(
-    fn.body,
+    fn,
     "AssignmentExpression",
     "UpdateExpression",
+    "VariableDeclaration",
     "ForInStatement",
     "ForOfStatement",
   )) {
-    for (const name of patternNames(node.left ?? node.argument)) written.add(name);
+    const target = node.left ?? node.argument;
+    if (node.type === "VariableDeclaration") {
+      if (node.kind === "var")
+        for (const declaration of node.declarations)
+          if (declaration.init) for (const name of patternNames(declaration.id)) written.add(name);
+    } else if (target?.type === "VariableDeclaration") {
+      if (target.kind === "var")
+        for (const declaration of target.declarations)
+          for (const name of patternNames(declaration.id)) written.add(name);
+    } else {
+      for (const name of patternNames(target)) written.add(name);
+    }
   }
   return written;
 }
 
 function booleanArguments(composable: Composable, args: AnyNode[]): Map<AnyNode, boolean> {
   const known = new Map<AnyNode, boolean>();
-  for (const [index, param] of (composable.fn.params ?? []).entries()) {
+  const params: AnyNode[] = composable.fn.params ?? [];
+  const runtimeParams =
+    params[0]?.type === "Identifier" && params[0].name === "this" ? params.slice(1) : params;
+  for (const [index, param] of runtimeParams.entries()) {
     const arg = unwrap(args[index]);
     if (!arg || arg.type === "SpreadElement") break;
     if (
