@@ -321,10 +321,10 @@ describe("handlers marked public on purpose", () => {
   ])("accepts a marked handler: %s", async (handler) => {
     expect(
       await reported({
-        "server/api/users/count.get.ts": handler,
-        "server/api/users/index.get.ts": "export default defineHandler(() => [])",
+        "server/api/account/count.get.ts": handler,
+        "server/api/account/index.get.ts": "export default defineHandler(() => [])",
       }),
-    ).toEqual(["server/api/users/index.get.ts"]);
+    ).toEqual(["server/api/account/index.get.ts"]);
   });
 
   test.each([
@@ -340,8 +340,8 @@ describe("handlers marked public on purpose", () => {
       "export default defineHandler(() => 'é😀') // nuxt-doctor: public-route",
     ],
   ])("reports a handler with the marker %s", async (_, handler) => {
-    expect(await reported({ "server/api/users/count.get.ts": handler })).toEqual([
-      "server/api/users/count.get.ts",
+    expect(await reported({ "server/api/account/count.get.ts": handler })).toEqual([
+      "server/api/account/count.get.ts",
     ]);
   });
 
@@ -377,5 +377,264 @@ describe("handlers marked public on purpose", () => {
         .filter((diagnostic) => diagnostic.ruleId === RULE_ID)
         .map((diagnostic) => diagnostic.file?.replace(/^.*?(?=node_modules\/)/, "")),
     ).toEqual(["node_modules/tools/dist/account.mjs"]);
+  });
+});
+
+describe("project helpers that return a guarded handler", () => {
+  const feedlog = (route: string) => ({
+    "server/utils/auth.ts": `import type { H3Event } from 'h3'
+export async function requireOrgPermission(event: H3Event, permissions: Record<string, string[]>) {
+  const session = await requireAuth(event)
+  const orgId = event.context.orgId
+  if (!orgId) {
+    throw createError({ statusCode: 500, message: 'orgId missing from request context' })
+  }
+  return { session, orgId }
+}`,
+    "server/lib/agent/runtime.ts": `import type { H3Event } from 'h3'
+export async function withAgentRuntime<T>(event: H3Event, action: () => Promise<T>): Promise<T> {
+  try { return await action() }
+  finally { event.context.feedlogAgentRuntime?.close() }
+}`,
+    "server/lib/inbox/http.ts": `import { defineEventHandler, getRouterParam, setResponseHeader, type H3Event } from 'h3'
+import { withAgentRuntime } from '../agent/runtime'
+export function inboxRoute<T>(
+  handler: (context: { event: H3Event; orgId: string; userId: string; id: string }) => Promise<T>,
+) {
+  return defineEventHandler((event) =>
+    withAgentRuntime(event, async () => {
+${route}
+    }),
+  )
+}`,
+    "server/api/admin/inbox/summary.get.ts": `import { inboxRoute } from '../../../lib/inbox/http'
+import { inboxOpenActivity } from '../../../lib/inbox/unread'
+export default inboxRoute(async ({ orgId }) => {
+  const openConversations = await inboxOpenActivity(orgId)
+  return { openCount: openConversations.length, openConversations }
+})`,
+    "server/api/admin/inbox/conversations/[id]/index.get.ts": `import { inboxRoute } from '../../../../../lib/inbox/http'
+export default inboxRoute(({ event, orgId, id }) => readInbox(orgId, id, getQuery(event)))`,
+  });
+
+  test("linkcraftstudio/feedlog server/api/admin/inbox/summary.get.ts:3 and conversations/[id]/index.get.ts:1", async () => {
+    expect(
+      await reported(
+        feedlog(`      const { orgId, session } = await requireOrgPermission(event, { feedlog: ['inbox'] })
+      const parameter = getRouterParam(event, 'id')
+      setResponseHeader(event, 'Cache-Control', 'no-store')
+      return handler({ event, orgId, userId: session.user.id, id: parameter ?? '' })`),
+      ),
+    ).toEqual([]);
+  });
+
+  test("accepts a helper that guards in the handler it returns", async () => {
+    expect(
+      await reported({
+        "server/utils/identity.ts": identity,
+        "server/utils/admin-route.ts": `import { defineEventHandler } from 'h3'
+export function adminRoute(run) {
+  return defineEventHandler(async (event) => {
+    const who = await requireAdmin(event)
+    return run({ event, who })
+  })
+}`,
+        "server/api/admin/reports.get.ts": `import { adminRoute } from '../../utils/admin-route'
+export default adminRoute(async ({ who }) => who.reports)`,
+      }),
+    ).toEqual([]);
+  });
+
+  test.each([
+    [
+      "runs the route before the guard",
+      `      const result = await handler({ event, orgId: '', userId: '', id: '' })
+      await requireOrgPermission(event, { feedlog: ['inbox'] })
+      return result`,
+    ],
+    [
+      "never guards",
+      `      return handler({ event, orgId: event.context.orgId, userId: '', id: '' })`,
+    ],
+    [
+      "guards after control flow",
+      `      if (event.method === 'GET') return handler({ event, orgId: '', userId: '', id: '' })
+      await requireOrgPermission(event, { feedlog: ['inbox'] })
+      return handler({ event, orgId: '', userId: '', id: '' })`,
+    ],
+    [
+      "passes the route's code into the guard",
+      `      await requireOrgPermission(event, handler)
+      return handler({ event, orgId: '', userId: '', id: '' })`,
+    ],
+  ])("reports routes when the helper %s", async (_, route) => {
+    expect((await reported(feedlog(route))).sort()).toEqual([
+      "server/api/admin/inbox/conversations/[id]/index.get.ts",
+      "server/api/admin/inbox/summary.get.ts",
+    ]);
+  });
+
+  test("reports a route whose helper hands the route to the wrapper", async () => {
+    expect(
+      await reported({
+        "server/utils/identity.ts": identity,
+        "server/utils/admin-route.ts": `import { defineEventHandler } from 'h3'
+export function adminRoute(run) {
+  return defineEventHandler((event) => withRuntime(event, run, async () => { await requireAdmin(event) }))
+}`,
+        "server/api/admin/reports.get.ts": `import { adminRoute } from '../../utils/admin-route'
+export default adminRoute(async ({ who }) => who.reports)`,
+      }),
+    ).toEqual(["server/api/admin/reports.get.ts"]);
+  });
+});
+
+describe("app guards with a compound condition", () => {
+  const requireAdmin = (condition: string) => `import { createError, type H3Event } from 'h3'
+export async function requireAdmin(event: H3Event): Promise<string> {
+    const userId = getUserIdFromEvent(event);
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true } });
+    if (${condition}) {
+        throw createError({ statusCode: 403, message: 'Admin access required' });
+    }
+    return userId;
+}`;
+  const config = `import { requireAdmin } from '~~/server/utils/admin';
+export default defineEventHandler(async event => {
+    setResponseHeader(event, 'Cache-Control', 'no-store');
+    const adminId = await requireAdmin(event);
+    if (event.method === 'GET') return await getAdminConfig();
+    throw createError({ statusCode: 405, message: 'Method not allowed' });
+});`;
+
+  test("Ark-Aak/cp-oauth server/api/admin/config.ts:1", async () => {
+    expect(
+      await reported({
+        "server/utils/admin.ts": requireAdmin("!user || user.role !== 'admin'"),
+        "server/api/admin/config.ts": config,
+      }),
+    ).toEqual([]);
+  });
+
+  test("reports a guard whose condition lets a missing user through", async () => {
+    expect(
+      await reported({
+        "server/utils/admin.ts": requireAdmin("user && user.role !== 'admin'"),
+        "server/api/admin/config.ts": config,
+      }),
+    ).toEqual(["server/api/admin/config.ts"]);
+  });
+});
+
+describe("routes that are public by design", () => {
+  test.each([
+    [
+      "Ark-Aak/cp-oauth server/api/users/index.get.ts:1",
+      "server/api/users/index.get.ts",
+      `import prisma from '~/server/utils/prisma';
+export default defineEventHandler(async event => {
+    const query = getQuery<{ limit?: string }>(event);
+    const take = Math.min(50, Number.parseInt(query.limit ?? '50', 10));
+    const cacheKey = \`public:users:list:\${take}\`;
+    return prisma.user.findMany({ select: { id: true, username: true, avatarUrl: true }, take });
+});`,
+    ],
+    [
+      "Ark-Aak/cp-oauth server/api/users/[username].get.ts:1",
+      "server/api/users/[username].get.ts",
+      `import { defineEventHandler, getRouterParam, createError } from 'h3';
+import { getPublicProfile } from '~/server/utils/public-profile';
+export default defineEventHandler(async event => {
+    const username = getRouterParam(event, 'username');
+    if (!username) throw createError({ statusCode: 400, message: 'Username required' });
+    return (await getPublicProfile(username)).profile;
+});`,
+    ],
+    [
+      "florianjs/nagare server/api/auth/logout.post.ts:1",
+      "server/api/auth/logout.post.ts",
+      `export default defineEventHandler(async (event) => {
+  await clearUserSession(event)
+  return { ok: true }
+})`,
+    ],
+    [
+      "NationalGenomicsInfrastructure/ngi-firn server/api/auth/token.post.ts:1",
+      "server/api/auth/token.post.ts",
+      `export default defineEventHandler(async (event: H3Event) => {
+  const token = await tokenHandler.extractTokenFromHeader(event)
+  const result = await tokenHandler.verifyFirnUserToken(token, 'User Login')
+  if (result.error) return sendRedirect(event, '/', 403)
+  await replaceUserSession(event, { user: result.user })
+  return sendRedirect(event, '/')
+})`,
+    ],
+    [
+      "Ark-Aak/cp-oauth server/api/auth/password/reset.post.ts:31",
+      "server/api/auth/password/reset.post.ts",
+      `export default defineEventHandler(async event => {
+    const body = await parseBody(event, passwordResetSchema);
+    const user = await prisma.user.findUnique({ where: { passwordResetToken: hashToken(body.token) } });
+    if (!user || !user.passwordResetExpiresAt || user.passwordResetExpiresAt <= new Date()) {
+        throw createError(invalidResetToken);
+    }
+    return { success: true };
+});`,
+    ],
+    [
+      "Ark-Aak/cp-oauth server/api/auth/password/forgot.post.ts:1",
+      "server/api/auth/password/forgot.post.ts",
+      `export default defineEventHandler(async event => {
+    const body = await parseBody(event, passwordForgotSchema);
+    await enforceRateLimit(event, 'email', body.email);
+    return { success: true };
+});`,
+    ],
+    [
+      "linkcraftstudio/feedlog server/api/auth-config.get.ts:1",
+      "server/api/auth-config.get.ts",
+      `// Public read-only summary of which sign-in methods are enabled for this install.
+// Sits at /api/auth-config (not /api/auth/config) to avoid shadowing the
+// better-auth catch-all route at /api/auth/[...all].
+export default defineEventHandler(() => authConfig)`,
+    ],
+    [
+      "Ark-Aak/cp-oauth server/api/users/[username]/card.svg.get.ts:1",
+      "server/api/users/[username]/card.svg.get.ts",
+      `import { getPublicProfile } from '~/server/utils/public-profile';
+const CP_OAUTH_LOGO = '<text>CP</text>';
+export default defineEventHandler(async event => {
+    const profile = await getPublicProfile(getRouterParam(event, 'username'));
+    setResponseHeader(event, 'Content-Type', 'image/svg+xml');
+    return \`<svg>\${CP_OAUTH_LOGO}<text>CP OAuth</text>\${profile.username}</svg>\`;
+});`,
+    ],
+  ])("does not report %s", async (_, file, handler) => {
+    expect(await reported({ [file]: handler })).toEqual([]);
+  });
+
+  test.each([
+    ["server/api/users/[id].patch.ts", "export default defineEventHandler(() => ({}))"],
+    ["server/api/users.ts", "export default defineEventHandler(() => [])"],
+    [
+      "server/api/users/settings.get.ts",
+      "export default defineEventHandler(async (event) => (await getUserSession(event)).user)",
+    ],
+    [
+      "server/api/users/[id].get.ts",
+      "export default defineEventHandler((event) => findUser(event.context.user.id))",
+    ],
+    ["server/api/user.get.ts", "export default defineEventHandler(() => currentUser())"],
+    [
+      "server/api/users/[id]/notes.get.ts",
+      "export default defineEventHandler((event) => listNotes(authUserId(event)))",
+    ],
+    ["server/api/auth/password/change.post.ts", "export default defineEventHandler(() => ({}))"],
+    ["server/api/auth/logout.get.ts", "export default defineEventHandler(() => ({}))"],
+    ["server/api/auth/token.get.ts", "export default defineEventHandler(() => ({}))"],
+    ["server/api/auth/config.get.ts", "export default defineEventHandler(() => authConfig)"],
+    ["server/api/admin/users.get.ts", "export default defineEventHandler(() => [])"],
+  ])("still reports %s", async (file, handler) => {
+    expect(await reported({ [file]: handler })).toEqual([file]);
   });
 });
