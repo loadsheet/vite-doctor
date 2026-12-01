@@ -298,3 +298,127 @@ cache[label] = String(route.query.html)
   expect(diagnostics.map(({ severity }) => severity)).toEqual(["error"]);
   expect(diagnostics[0]!.why).toContain("`useRoute()`");
 });
+
+test("L33Z22L11/blog-v3 app/components/content/ProsePre.vue:93 trusts the es-toolkit escaped initial HTML", async () => {
+  const diagnostics = await vHtml({
+    "app/components/content/ProsePre.vue": `<script setup lang="ts">
+import { escape } from 'es-toolkit/string'
+import { escape as escapeCompat } from 'es-toolkit/compat'
+import { escape as escapeLodash } from 'lodash-es'
+import escapeDefault from 'lodash/escape'
+import lodash from 'lodash'
+import { escape as customEscape } from './custom'
+const props = defineProps<{ code: string }>()
+const rawHtml = ref(escape(props.code))
+</script>
+<template>
+  <code v-html="rawHtml" />
+  <code v-html="escapeCompat(props.code)" />
+  <code v-html="escapeLodash(props.code)" />
+  <code v-html="escapeDefault(props.code)" />
+  <code v-html="lodash.escape(props.code)" />
+  <code v-html="customEscape($route.query.code)" />
+</template>`,
+    "app/components/content/custom.ts": "export const escape = (value: string) => value",
+  });
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual([[17, "error"]]);
+});
+
+test("L33Z22L11/blog-v3 app/components/popover/SearchItem.vue:23 follows a shared Nuxt utility", async () => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": "export default defineNuxtConfig({})",
+      "app/components/popover/SearchItem.vue": `<script setup lang="ts">
+defineProps<{ content: string; queryTerms: string[] }>()
+</script>
+<template>
+  <p v-html="highlightHtml(content, queryTerms)" />
+  <p v-html="highlightHtml(content, queryTerms, $route.query.style)" />
+</template>`,
+      "shared/utils/str.ts": `import { escape, escapeRegExp } from 'es-toolkit/string'
+export function highlightHtml(text: string, words: string[], className?: string) {
+  const validTerms = words.filter(t => !!t?.trim()).map(t => t.toLowerCase())
+  const highlightRegex = new RegExp(\`(\${Array.from(validTerms, escapeRegExp).join('|')})\`, 'gi')
+  return text
+    .split(highlightRegex)
+    .map(part => part && validTerms.includes(part.toLowerCase())
+      ? \`<mark\${className ? \` class="\${className}"\` : ''}>\${escape(part)}</mark>\`
+      : escape(part))
+    .join('')
+    .replace(/\\n+/g, '<br>')
+}`,
+    },
+    "nuxt",
+  );
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual([[6, "error"]]);
+  expect(diagnostics[0]?.why).toContain("$route");
+});
+
+test("taovc/pr-cockpit app/components/ProjectConfig.vue:605 traces local locale messages and checks interpolation", async () => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": `export default defineNuxtConfig({
+  modules: ['@nuxtjs/i18n'],
+  i18n: { langDir: 'locales', locales: [{ code: 'en', file: 'en.json' }] },
+})`,
+      "i18n/locales/en.json": JSON.stringify({
+        config: {
+          warnModal: {
+            body: "“{name}” contains terms that <b>look like an “operations flow”</b>.",
+            note: "Most are “descriptive mentions” with no impact.<br />This is a warning.",
+          },
+          genModal: {
+            intro: "The result is saved as a <b>new candidate</b>. {mode}",
+            modeOptimize: "Optimizing from the active skill.",
+            modeGenerate: "Generating from scratch.",
+          },
+        },
+      }),
+      "app/components/ProjectConfig.vue": `<script setup lang="ts">
+const { t } = useI18n()
+const warnModal = reactive({ name: '' })
+Object.assign(warnModal, { name: useRoute().query.name })
+</script>
+<template>
+  <p v-html="$t('config.warnModal.body', { name: warnModal.name })" />
+  <p v-html="$t('config.warnModal.note')" />
+  <p v-html="$t('config.genModal.intro', { mode: genBaseId ? $t('config.genModal.modeOptimize') : $t('config.genModal.modeGenerate') })" />
+  <p v-html="$t('config.warnModal.body', { name: $route.query.name })" />
+  <p v-html="$t('remote.html')" />
+  <p v-html="t('config.warnModal.note')" />
+</template>`,
+    },
+    "nuxt",
+  );
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual([
+    [7, "warn"],
+    [10, "error"],
+    [11, "warn"],
+  ]);
+});
+
+test("swingmx/webclient src/components/Contextmenu/ContextItem.vue:12 follows the Vite alias to a raw SVG re-export", async () => {
+  const diagnostics = await vHtml({
+    "vite.config.ts": `import { defineConfig } from "vite"
+const path = require("path")
+export default defineConfig({ resolve: { alias: { "@": path.resolve(__dirname, "src") } } })`,
+    "src/icons.ts": `export { default as ExpandIcon } from "@/assets/icons/expand.svg?raw";
+export { default as MissingIcon } from "@/assets/icons/missing.svg?raw";`,
+    "src/assets/icons/expand.svg": "<svg><path d='M0 0' /></svg>",
+    "src/components/Contextmenu/ContextItem.vue": `<script setup>
+import { ExpandIcon, MissingIcon } from '@/icons'
+</script>
+<template>
+  <div v-if="hasChildren && !option.singleChild" class="more" v-html="ExpandIcon"></div>
+  <div v-html="MissingIcon" />
+  <div v-html="option.icon" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual([
+    [6, "warn"],
+    [7, "warn"],
+  ]);
+});
