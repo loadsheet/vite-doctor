@@ -128,7 +128,6 @@ function isClientOnlyExecutionContext(
     if (isClientOnlyCallback(functionAncestor, source)) return true;
     if (isDeferredCallback(functionAncestor) && !runsImmediately?.(functionAncestor)) return true;
     if (isComputedSetter(functionAncestor)) return true;
-    if (isClientOnlyObjectCallback(functionAncestor)) return true;
     const propertyName = getObjectPropertyKeyName(functionAncestor);
     if (propertyName && /^on[A-Z]/.test(propertyName)) return true;
     const name = getFunctionLikeName(functionAncestor);
@@ -174,16 +173,9 @@ const doctorParentChains = new WeakMap<object, { parent: unknown; parents: Docto
 function isClientGuardAncestor(parent: unknown, node: unknown, source: string): boolean {
   const value = parent as any;
   if (value?.type !== "IfStatement" && value?.type !== "ConditionalExpression") return false;
-  if (
-    (node as any) !== value.consequent &&
-    !isDescendantOf((node as any)?.__doctorParent, value.consequent)
-  )
-    return false;
-  return (
-    isClientGuardText(source.slice(value.test?.start ?? 0, value.test?.end ?? 0)) ||
-    isClientGuardText(source.slice(value.start ?? 0, value.consequent?.start ?? value.end ?? 0)) ||
-    isEmptyOnServer(value.test)
-  );
+  if (value.consequent && isDescendantOf(node, value.consequent))
+    return isClientGuardTest(value.test, source);
+  return !!value.alternate && isDescendantOf(node, value.alternate) && isTruthyOnServer(value.test);
 }
 
 function isShortCircuitedByClientGuard(parent: unknown, node: unknown, source: string): boolean {
@@ -191,10 +183,7 @@ function isShortCircuitedByClientGuard(parent: unknown, node: unknown, source: s
   if (value?.type !== "LogicalExpression" || value.operator !== "&&") return false;
   if (node !== value.right && !isDescendantOf((node as any)?.__doctorParent, value.right))
     return false;
-  return (
-    isClientGuardText(source.slice(value.left?.start ?? 0, value.left?.end ?? 0)) ||
-    isEmptyOnServer(value.left)
-  );
+  return isClientGuardTest(value.left, source);
 }
 
 // Only `const` and getter-only `computed()` bindings count, so no later write can fill them on the server.
@@ -223,12 +212,18 @@ function isEmptyOnServer(node: unknown, seen = new Set<unknown>()): boolean {
     case "MemberExpression":
     case "StaticMemberExpression": {
       const name = getRuntimeFlagName(value);
-      if (name === "import.meta.client" || name === "process.client") return true;
+      if (
+        name === "import.meta.client" ||
+        name === "import.meta.browser" ||
+        name === "process.client"
+      )
+        return true;
       if (value.computed || getNodeName(value.property) !== "value") return false;
       const object = unwrapTsExpression(value.object);
       if (object?.type !== "Identifier") return false;
       const init = unwrapTsExpression(constInitializer(object));
-      if (!isVueComputedCall(init) || init.arguments?.length !== 1) return false;
+      if (isVueCall(init, "useTemplateRef")) return true;
+      if (!isVueCall(init, "computed") || init.arguments?.length !== 1) return false;
       return functionResultIsEmptyOnServer(init.arguments[0], seen);
     }
     default:
@@ -256,22 +251,29 @@ function getRuntimeFlagName(node: any): string | null {
   return getNodeName(node);
 }
 
-function isVueComputedCall(node: any): boolean {
+function isVueCall(node: any, api: string): boolean {
   if (node?.type !== "CallExpression") return false;
   const callee = unwrapTsExpression(node.callee);
   const namespace =
-    callee?.type === "MemberExpression" &&
-    !callee.computed &&
-    getNodeName(callee.property) === "computed";
+    callee?.type === "MemberExpression" && !callee.computed && getNodeName(callee.property) === api;
   const identifier = namespace ? callee.object : callee;
   if (identifier?.type !== "Identifier") return false;
+  if (!hasLocalBinding(identifier)) return !namespace && identifier.name === api;
+  return namedImportSource(identifier, api, namespace) === "vue";
+}
+
+export function namedImportSource(
+  identifier: any,
+  api: string,
+  namespace = false,
+): string | undefined {
+  if (identifier?.type !== "Identifier") return;
   for (const scope of getDoctorParents(identifier) as any[]) {
     if (!scopeBindings(scope).has(identifier.name)) continue;
-    if (scope.type !== "Program") return false;
-    return scope.body.some(
+    if (scope.type !== "Program") return;
+    return scope.body.find(
       (statement: any) =>
         statement.type === "ImportDeclaration" &&
-        statement.source?.value === "vue" &&
         statement.importKind !== "type" &&
         statement.specifiers.some(
           (specifier: any) =>
@@ -279,12 +281,10 @@ function isVueComputedCall(node: any): boolean {
             specifier.importKind !== "type" &&
             (namespace
               ? specifier.type === "ImportNamespaceSpecifier"
-              : specifier.type === "ImportSpecifier" &&
-                getNodeName(specifier.imported) === "computed"),
+              : specifier.type === "ImportSpecifier" && getNodeName(specifier.imported) === api),
         ),
-    );
+    )?.source?.value;
   }
-  return !namespace && identifier.name === "computed";
 }
 
 function functionResultIsEmptyOnServer(fn: unknown, seen: Set<unknown>): boolean {
@@ -380,12 +380,18 @@ function isDescendantOf(node: unknown, ancestor: unknown): boolean {
   return false;
 }
 
-function isClientGuardText(text: string): boolean {
+function isClientGuardTest(node: unknown, source: string): boolean {
+  const test = unwrapTsExpression(node);
+  if (isEmptyOnServer(test)) return true;
+  if (test?.type === "LogicalExpression") {
+    const left = isClientGuardTest(test.left, source);
+    const right = isClientGuardTest(test.right, source);
+    return test.operator === "&&" ? left || right : test.operator === "||" && left && right;
+  }
+  const text = source.slice(test?.start ?? 0, test?.end ?? 0);
   return (
-    /\b(import\.meta\.client|process\.client)\b|(?:^|[^\w$])(isBrowser|isClient)(?:\(\)|[^\w$]|$)/.test(
-      text,
-    ) ||
-    /typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*!==?\s*["']undefined["']/.test(
+    /^(?:isBrowser|isClient)(?:\(\))?$/.test(text) ||
+    /^typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*!==?\s*["']undefined["']$/.test(
       text,
     )
   );
@@ -430,13 +436,6 @@ function isComputedSetter(functionNode: unknown): boolean {
   const objectExpression = property.__doctorParent;
   const call = objectExpression?.__doctorParent;
   return objectExpression?.type === "ObjectExpression" && getCalleeName(call) === "computed";
-}
-
-function isClientOnlyObjectCallback(functionNode: unknown): boolean {
-  const property = (functionNode as any)?.__doctorParent;
-  const key = property?.key?.name ?? property?.key?.value;
-  if (property?.type !== "Property" || key !== "handler") return false;
-  return getDoctorParents(property).some((parent) => getCalleeName(parent) === "defineShortcuts");
 }
 
 function isDeferredCallback(functionNode: unknown): boolean {

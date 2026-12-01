@@ -60,6 +60,14 @@ export const title = () => document.title`,
   export const title = document.title
 }
 export const title = () => Documents.title`,
+  // co-driver server/utils/rolling-window.ts:52
+  "class member keys": `export class RollingWindow<F> {
+  private window: F[] = []
+  static location = "eu"
+  #document = ""
+  navigator(): F[] { return this.window }
+  get localStorage() { return this.#document }
+}`,
   "a catch parameter": `export function title(read: () => string) {
   try { return read() }
   catch (document) { return String(document) }

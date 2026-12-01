@@ -194,6 +194,16 @@ function samePath(root: string, file: string) {
   return resolve(root, file).replace(/\\/g, "/");
 }
 
+export function pageNeverRendersOnServer(project: RouteRulesProject, file: string): boolean {
+  const manifest = project.nuxt?.manifest;
+  return (
+    manifest?.isCurrent === true &&
+    manifest.routeRulePagesCurrent === true &&
+    manifest.resolvedAppCurrent?.pages === true &&
+    manifest.clientOnlyRoutePages?.includes(samePath(project.root, file)) === true
+  );
+}
+
 function stalePageRules(): RouteRulesFact {
   return { state: "unknown", reason: "Nuxt page inputs changed or were not recorded" };
 }
