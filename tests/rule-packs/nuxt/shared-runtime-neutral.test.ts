@@ -241,3 +241,108 @@ export { COMPARE_OPTIONS } from '@gscdump/sdk/period-presets'`,
     [3, expect.stringContaining("useProGscFilters")],
   ]);
 });
+
+test.each([
+  ["#shared alias", { "app/app.vue": `<script setup>import '#shared/label'</script>` }, "error"],
+  ["unreferenced app utility", { "app/utils/read.ts": `import '../../shared/label'` }, "warn"],
+  [
+    "universal plugin chain",
+    {
+      "app/plugins/read.ts": `import '../utils/read'`,
+      "app/utils/read.ts": `import '../../shared/label'`,
+    },
+    "error",
+  ],
+  [
+    "server plugin chain",
+    {
+      "app/plugins/read.server.ts": `import '../utils/read'`,
+      "app/utils/read.ts": `import '../../shared/label'`,
+    },
+    "warn",
+  ],
+  [
+    "guarded dynamic import",
+    {
+      "app/app.vue": `<script setup>if (import.meta.server) await import('../shared/label')</script>`,
+    },
+    "warn",
+  ],
+  [
+    "unguarded dynamic import",
+    {
+      "app/app.vue": `<script setup>await import('../shared/label')</script>`,
+    },
+    "error",
+  ],
+] as const)("uses browser entry evidence: %s", async (_name, files, severity) => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    files: { "shared/label.ts": `import 'node:path'`, ...files },
+    rules: [noVueOrNitroContextInShared],
+  });
+  expect(result.diagnostics.map((item) => item.severity)).toEqual([severity]);
+});
+
+test("follows a manifest alias through app code", async () => {
+  expect(
+    await run({
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        nuxtVersion: "4.6.4",
+        appDir: "app",
+        aliases: { "#utils": "app/utils" },
+      }),
+      "shared/public.ts": `export { label } from '#utils/label'`,
+      "app/utils/label.ts": `import { useNuxtApp } from 'nuxt/app'; export const label = useNuxtApp`,
+    }),
+  ).toEqual([{ code: "NUXT0059", file: "shared/public.ts" }]);
+});
+
+test.each([
+  ["Vue preset", "", "", true],
+  ["local binding", "const ref = (n: number) => n;", "", false],
+  [
+    "disabled transform",
+    "",
+    "export default defineNuxtConfig({ imports: { autoImport: false } })",
+    false,
+  ],
+] as const)(
+  "detects implicit runtime dependencies: %s",
+  async (_name, prelude, config, reports) => {
+    expect(
+      await run({
+        "nuxt.config.ts": config,
+        "shared/public.ts": `export { label } from '../app/utils/label'`,
+        "app/utils/label.ts": `${prelude} export const label = () => ref(0)`,
+        "server/api/label.ts": `import { label } from '../../shared/public'; export default () => label()`,
+      }),
+    ).toEqual(reports ? [{ code: "NUXT0059", file: "shared/public.ts" }] : []);
+  },
+);
+
+test.each([
+  ["resolved Vue alias", "vue", false, true],
+  ["resolved SDK alias", "pure-sdk", false, false],
+  ["excluded resolved Vue alias", "vue", true, false],
+] as const)("honors the app auto-import registry: %s", async (_name, from, excluded, reports) => {
+  const entries = [{ name: "ref", as: "makeLabel", from }];
+  expect(
+    await run({
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2999-01-01T00:00:00.000Z",
+        nuxtVersion: "4.6.4",
+        appDir: "app",
+        autoImportEnabled: true,
+        autoImports: entries,
+        runtimeAutoImports: entries,
+        autoImportTransform: {
+          include: [],
+          exclude: excluded ? [{ source: "/app/utils/label\\.ts$", flags: "" }] : [],
+        },
+      }),
+      "shared/public.ts": `export { label } from '../app/utils/label'`,
+      "app/utils/label.ts": `export const label = () => makeLabel(0)`,
+    }),
+  ).toEqual(reports ? [{ code: "NUXT0059", file: "shared/public.ts" }] : []);
+});

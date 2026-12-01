@@ -1,8 +1,13 @@
 import { builtinModules } from "node:module";
-import { relative } from "pathe";
+import { parse } from "@vue/compiler-sfc";
+import { relative, resolve } from "pathe";
 import type { ImportGraph, RuleContext } from "../../../../core/index.js";
+import { isTransformedAppFile, runtimeReads } from "../../../../core/internal/auto-import-edges.js";
 import { analyzeScript, scopeDialect } from "../../../../core/internal/script-scope.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
+import { createVueScriptForParsing } from "../../../../core/internal/sfc.js";
+import { readStaticConfigOptions, staticOptionValue } from "../../../nitro/rules/server-layout.js";
+import { excludesRuntime, scriptParents } from "./runtime-branches.js";
 import { AnyNode, NUXT_AUTO_IMPORTS, createRule, namePattern, report } from "./shared.js";
 import {
   boundaryFile,
@@ -20,7 +25,10 @@ import {
 const RULE_ID = "nuxt/shared/no-vue-or-nitro-context-in-shared";
 const RUNTIME_PACKAGES = new Set(["vue", "nuxt", "nuxt/app", "h3", "nitropack"]);
 const RUNTIME_ALIASES = /^(?:#app|#imports|#ui|nitropack\/runtime|nitro)(?:\/|$)/;
-const COMPOSABLE_NAMES = namePattern([...NUXT_AUTO_IMPORTS]);
+const VUE_PRESET_NAMES =
+  "withCtx withDirectives withKeys withMemo withModifiers withScopeId onActivated onBeforeMount onBeforeUnmount onBeforeUpdate onDeactivated onErrorCaptured onMounted onRenderTracked onRenderTriggered onServerPrefetch onUnmounted onUpdated computed customRef isProxy isReactive isReadonly isRef markRaw proxyRefs reactive readonly ref shallowReactive shallowReadonly shallowRef toRaw toRef toRefs triggerRef unref watch watchEffect watchPostEffect watchSyncEffect onWatcherCleanup isShallow effect effectScope getCurrentScope onScopeDispose defineComponent defineAsyncComponent resolveComponent getCurrentInstance h inject hasInjectionContext nextTick provide toValue useModel useAttrs useCssModule useCssVars useSlots useTransitionState useId useTemplateRef useShadowRoot".split(
+    " ",
+  );
 // Bare names that browser polyfill packages also publish, such as `events` or `buffer`; only
 // their `node:` form is unambiguous.
 const POLYFILLED = new Set(
@@ -104,7 +112,7 @@ export const noVueOrNitroContextInShared = createRule({
     const finish = () => {
       if (!graph) return;
       const firstProblem = nodeProblems[0];
-      if (firstProblem && hasAppImporter(ctx, graph, importer)) {
+      if (firstProblem && hasBrowserImporter(ctx, graph, importer)) {
         for (const problem of nodeProblems) emit(problem);
       } else if (firstProblem) {
         report(
@@ -113,7 +121,7 @@ export const noVueOrNitroContextInShared = createRule({
           RULE_ID,
           "warn",
           "architecture",
-          "shared/ code uses Node APIs or reads process.env. Doctor found no app importer in this run.",
+          "shared/ code uses Node APIs or reads process.env. Doctor found no app importer reachable from a browser entry in this run.",
           "Move this code to server/utils/, or pass the values into a runtime-neutral shared helper.",
         );
       }
@@ -168,23 +176,71 @@ function isAppImport(ctx: RuleContext, specifier: string, importer: BoundaryFile
   return !!resolved && sideOf(resolved, layerFor(ctx, resolved, importer.layers)) === "app";
 }
 
-function hasAppImporter(ctx: RuleContext, graph: ImportGraph, importer: BoundaryFile) {
+function hasBrowserImporter(ctx: RuleContext, graph: ImportGraph, importer: BoundaryFile) {
+  const { root, nuxt } = ctx.project;
+  const manifest = nuxt?.manifest;
+  const browserEntries = new Set<string>();
+  const serverPlugins = new Set<string>();
+  if (manifest?.isCurrent) {
+    for (const { file, mode } of manifest.resolvedPlugins ?? [])
+      (mode === "server" ? serverPlugins : browserEntries).add(resolve(root, file));
+    for (const { file, mode } of manifest.pages ?? [])
+      if (file && mode !== "server") browserEntries.add(resolve(root, file));
+    for (const file of manifest.resolvedMiddleware ?? []) browserEntries.add(resolve(root, file));
+  }
   const paths = [importer.file];
   const visited = new Set(paths);
   for (const file of paths) {
     for (const edge of graph.importersOf(file)) {
       if (edge.typeOnly || edge.clientReachable === false || visited.has(edge.from)) continue;
-      const path = relative(ctx.project.root, edge.from);
-      if (TEST_FILE.test(path)) continue;
-      const layer = layerFor(ctx, edge.from, importer.layers);
-      const side = sideOf(edge.from, layer);
-      if (side === "app" && !/\.(?:server|island(?:\.global)?)\.[^/]+$/.test(path)) return true;
-      if (side === "server") continue;
-      visited.add(edge.from);
-      paths.push(edge.from);
+      const { from, range } = edge;
+      if (serverPlugins.has(from) || /\.(?:server|island)(?:\.global)?\.[^/]+$/.test(from))
+        continue;
+      if (TEST_FILE.test(relative(root, from))) continue;
+      const layer = layerFor(ctx, from, importer.layers);
+      if (sideOf(from, layer) === "server") continue;
+      if (edge.kind === "dynamic-import" && range && serverOnlyImports(ctx, from).has(range.start))
+        continue;
+      if (browserEntries.has(from) || isConventionalBrowserEntry(from, layer)) return true;
+      visited.add(from);
+      paths.push(from);
     }
   }
   return false;
+}
+
+function isConventionalBrowserEntry(file: string, layer: BoundaryFile["layer"]) {
+  const srcDir = layer.srcDir;
+  const dirs = srcDir ? [srcDir] : [resolve(layer.root, "app"), layer.root];
+  return dirs.some((dir) => {
+    const path = relative(dir, file);
+    return (
+      /^(?:(?:app|error)\.vue|(?:pages|layouts)\/.+\.vue)$/.test(path) ||
+      /^(?:plugins\/(?:[^/]+\/index|[^/]+)|middleware\/[^/]+)\.[cm]?[jt]sx?$/.test(path)
+    );
+  });
+}
+
+function serverOnlyImports(ctx: RuleContext, file: string): Set<number> {
+  const key = `${RULE_ID}:server-only-imports:${file}`;
+  const cached = ctx.cache.get<Set<number>>(key);
+  if (cached) return cached;
+  const serverOnly = new Set<number>();
+  ctx.cache.set(key, serverOnly);
+  const text = ctx.fs.readText(file);
+  if (!text) return serverOnly;
+  const script = file.endsWith(".vue")
+    ? createVueScriptForParsing(parse(text, { filename: file }).descriptor, text)
+    : undefined;
+  const scope = analyzeScript(
+    script?.text ?? text,
+    scopeDialect(file, script?.lang === "jsx" || script?.lang === "tsx"),
+  );
+  if (!scope) return serverOnly;
+  const parents = scriptParents(scope);
+  for (const node of scriptNodesOfType(scope.ast, "ImportExpression"))
+    if (excludesRuntime(parents, node, scope, "client", () => false)) serverOnly.add(node.start);
+  return serverOnly;
 }
 
 function needsFrameworkRuntime(ctx: RuleContext, graph: ImportGraph, root: string): boolean {
@@ -204,17 +260,46 @@ function needsFrameworkRuntime(ctx: RuleContext, graph: ImportGraph, root: strin
 }
 
 function callsContextHelper(ctx: RuleContext, file: string): boolean {
+  const nuxt = ctx.project.nuxt;
+  if (!nuxt || !isTransformedAppFile(file, nuxt)) return false;
+  if (
+    nuxt.autoImportsAuthoritative
+      ? !nuxt.autoImportEnabled
+      : staticOptionValue(
+          readStaticConfigOptions(ctx, "nuxt"),
+          (path) => path.join(".") === "imports.autoImport",
+        ) === false
+  )
+    return false;
+  const key = `${RULE_ID}:framework-auto-imports`;
+  let names = ctx.cache.get<{ pattern: RegExp; values: Set<string> }>(key);
+  if (!names) {
+    const entries = nuxt.runtimeAutoImportEntries ?? nuxt.autoImportEntries ?? [];
+    const registry = new Map(
+      entries.filter((entry) => !entry.type).map((entry) => [entry.as ?? entry.name, entry]),
+    );
+    const values = new Set(
+      nuxt.autoImportsAuthoritative ? [] : [...NUXT_AUTO_IMPORTS, ...VUE_PRESET_NAMES],
+    );
+    if (nuxt.autoImportsAuthoritative || !nuxt.manifest?.hasManifest) {
+      for (const [name, entry] of registry) {
+        if (
+          isRuntimePackage(entry.from) ||
+          /(?:^|\/)node_modules\/(?:vue|nuxt|h3|nitropack)(?:\/|$)/.test(entry.from)
+        )
+          values.add(name);
+      }
+    }
+    if (!values.size) return false;
+    names = { pattern: namePattern([...values]), values };
+    ctx.cache.set(key, names);
+  }
   const text = ctx.fs.readText(file);
-  if (!text || !COMPOSABLE_NAMES.test(text)) return false;
+  if (!text || /@(?:unimport|imports)-disable\b/.test(text)) return false;
+  if (!text.includes("\\u") && !names.pattern.test(text)) return false;
   const scope = analyzeScript(text, scopeDialect(file));
   return (
-    !!scope &&
-    [...scope.references.values()].some(
-      (reference) =>
-        !reference.resolved &&
-        reference.isValueReference &&
-        NUXT_AUTO_IMPORTS.has(reference.identifier.name),
-    )
+    !!scope && runtimeReads(scope).some((reference) => names.values.has(reference.identifier.name))
   );
 }
 
