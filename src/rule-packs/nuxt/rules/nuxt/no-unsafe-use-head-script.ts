@@ -443,6 +443,8 @@ function hasDynamicHeadScript(
     ({ file }) => file === ctx.file.path,
   );
   const mode = plugin?.mode ?? PLUGIN_MODE_PATH.exec(ctx.file.relativePath)?.[1];
+  const clientOnly = isNuxtReadyCallback(ctx, call);
+  if (mode === "server" && clientOnly) return false;
   if (mode !== "server") {
     if (isPluginSetup(ctx, call)) {
       for (const before of startupErrorBoundaries(ctx, call)) {
@@ -459,7 +461,7 @@ function hasDynamicHeadScript(
       if (inspect()) return true;
     }
   }
-  if (mode === "client") return false;
+  if (mode === "client" || clientOnly) return false;
   phase = { kind: "server" };
   return inspect();
 }
@@ -515,6 +517,20 @@ function isPluginSetup(ctx: RuleContext, call: AnyNode): boolean {
     registration.arguments[0] === input &&
     ctx.helpers.isCall(registration, "defineNuxtPlugin")
   );
+}
+
+function isNuxtReadyCallback(ctx: RuleContext, call: AnyNode): boolean {
+  for (let node = call.__doctorParent; node; node = node.__doctorParent) {
+    const parent = node.__doctorParent;
+    if (
+      (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") &&
+      parent?.type === "CallExpression" &&
+      parent.arguments[0] === node &&
+      ctx.helpers.isCall(parent, "onNuxtReady")
+    )
+      return true;
+  }
+  return false;
 }
 
 function getterUsesSetupState(read: AnyNode, call: AnyNode, currentRead: AnyNode): boolean {

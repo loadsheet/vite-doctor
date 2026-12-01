@@ -106,6 +106,7 @@ type NuxtDoctorEvidence = {
   routeRulePageInventory?: NuxtDoctorManifest["routeRulePageInventory"];
   appRegistration?: NuxtDoctorManifest["appRegistration"];
   appRegistrationIgnore?: NuxtDoctorManifest["appRegistrationIgnore"];
+  pluginRegistrationInputs?: NuxtDoctorManifest["pluginRegistrationInputs"];
   resolvedServerHandlers?: NuxtDoctorManifest["serverHandlers"];
   serverInventory?: Record<string, string[]>;
   serverHandlerMtimes?: Record<string, number>;
@@ -135,6 +136,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
     routeRulePageMtimes: undefined as NuxtDoctorEvidence["routeRulePageMtimes"],
     routeRulePageInventory: undefined as NuxtDoctorEvidence["routeRulePageInventory"],
     appRegistration: undefined as NuxtDoctorManifest["appRegistration"],
+    pluginRegistrationInputs: undefined as NuxtDoctorManifest["pluginRegistrationInputs"],
     resolvedServerHandlers: undefined as NuxtDoctorManifest["serverHandlers"] | undefined,
     serverInventory: undefined as Record<string, string[]> | undefined,
     serverHandlerMtimes: undefined as Record<string, number> | undefined,
@@ -432,6 +434,23 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
       mainComponent: capture([app.mainComponent ?? undefined, ...entryCandidates("App", "app")]),
     };
     Object.assign(evidence, await appRegistration(nuxt, evidence.componentDirs));
+    const moduleExtensions = `{${nuxt.options.extensions.join(",")}}`;
+    evidence.pluginRegistrationInputs = capture(
+      [
+        ...layers.map((layer) => join(layer.root, ".nuxtrc")),
+        ...((nuxt as Nuxt).options._installedModules ?? []).map(({ entryPath }) => entryPath),
+      ],
+      (nuxt as Nuxt).options._layers.map(({ config }) => ({
+        directory: relative(
+          root,
+          resolve(
+            config.srcDir,
+            (config.rootDir === root ? nuxt.options.dir : config.dir)?.modules || "modules",
+          ),
+        ),
+        patterns: [`*${moduleExtensions}`, `*/index${moduleExtensions}`],
+      })),
+    );
     await writeManifest(nuxt, evidence);
   });
 
@@ -532,6 +551,7 @@ export async function writeManifest(
       : undefined,
     appRegistration: evidence?.appRegistration,
     appRegistrationIgnore: evidence?.appRegistrationIgnore,
+    pluginRegistrationInputs: evidence?.pluginRegistrationInputs,
     hasServerPageIslands: evidence?.appRegistration?.pages
       ? Boolean(
           (app as Nuxt["apps"][string] | undefined)?.pages?.some(

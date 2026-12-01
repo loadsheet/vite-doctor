@@ -282,16 +282,30 @@ function localExtensionsUnchanged(root: string, manifest: NuxtDoctorManifest | n
 }
 
 function pluginRegistrationInputsAreCurrent(root: string, manifest: NuxtDoctorManifest | null) {
+  const inputs = manifest?.pluginRegistrationInputs;
+  if (inputs) return inputs.signature === nuxtAppInputSignature(root, inputs);
+
   const generatedAt = Date.parse(manifest?.generatedAt ?? "");
+  const extensions = manifest?.extensions ?? [
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".mts",
+    ".cts",
+    ".jsx",
+    ".tsx",
+  ];
+  const patterns = extensions.flatMap((ext) => [`modules/*${ext}`, `modules/*/index${ext}`]);
   const roots = new Set([
     root,
     ...(manifest?.layers ?? []).map((layer) => resolve(root, layer.root)),
   ]);
   try {
     return [...roots].every((directory) => {
-      const inputs = nitroStorageInputs(directory);
-      if (existsSync(join(directory, "modules"))) inputs.push("modules");
-      return inputs.every(
+      const files = globSync(patterns, { cwd: directory });
+      if (existsSync(join(directory, ".nuxtrc"))) files.push(".nuxtrc");
+      return files.every(
         (file) => Math.floor(statSync(join(directory, file)).mtimeMs) <= generatedAt,
       );
     });
