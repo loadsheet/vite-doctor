@@ -164,14 +164,16 @@ function isNuxtUiShortcutSource(source: string) {
 
 const ssrCallers = new WeakMap<AnyNode, SsrCaller | null | undefined>();
 
+/** The code holding this node runs only through calls, and none of them runs during SSR. */
+export function hasNoSsrCaller(ctx: RuleContext, node: AnyNode): boolean {
+  return ssrCallerOf(ctx, node) === null;
+}
+
 // A helper function only runs when something calls it, so its browser globals are reported only
 // when Doctor finds a call that runs during SSR.
 function ssrCallerOf(ctx: RuleContext, node: AnyNode): SsrCaller | null | undefined {
   if (ssrCallers.has(node)) return ssrCallers.get(node);
-  const caller =
-    classifyExecutionEvidence(ctx, node) === "unknown"
-      ? browserGlobalSsrCaller(ctx, node)
-      : undefined;
+  const caller = browserGlobalSsrCaller(ctx, node);
   ssrCallers.set(node, caller);
   return caller;
 }

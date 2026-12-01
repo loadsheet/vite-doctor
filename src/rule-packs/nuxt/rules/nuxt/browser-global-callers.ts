@@ -1,11 +1,29 @@
 import { dirname, join, relative, resolve } from "pathe";
-import type { SourceRange, RuleContext } from "../../../../core/index.js";
+import type {
+  SourceRange,
+  RuleContext,
+  TemplateAstNode,
+  TemplateRootNode,
+} from "../../../../core/index.js";
 // oxlint-disable-next-line no-restricted-imports -- callers must respect the authored source exclusions.
 import { DEFAULT_EXCLUDE } from "../../../../core/internal/source-inventory.js";
 import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
+import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
+import { parseVueScripts } from "../../../../core/internal/sfc.js";
+import { isImmediateWatchCallback } from "../../../../core/internal/doctor-helpers.js";
+import {
+  parseTemplateExpression,
+  SFC_TEMPLATE_PARSE_OPTIONS,
+  templateAstFromDescriptor,
+} from "../../../../core/internal/template.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import { getNodeVisitorKeys } from "../../../../core/internal/visitor-keys.js";
-import { nearestFunctionOrProgram, type AnyNode } from "../../../../core/rule-authoring.js";
+import {
+  nearestFunctionOrProgram,
+  TemplateNodeType,
+  templateExpressionReferences,
+  type AnyNode,
+} from "../../../../core/rule-authoring.js";
 import { isClientOnlyPath } from "./execution-evidence.js";
 
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,js,jsx,mjs}";
@@ -20,7 +38,15 @@ interface Source {
   file: string;
   text: string;
   program: AnyNode;
+  template: TemplateRootNode | null;
   isModule: boolean;
+}
+
+/** Where a function is used: a call, a reference passed to a call, or a template render call. */
+interface Use {
+  node: AnyNode;
+  callee: string;
+  rendered?: boolean;
 }
 
 interface Owner {
@@ -38,31 +64,41 @@ export interface SsrCaller {
 }
 
 /**
- * For a browser global directly inside a top-level plain function of a script module, the call
- * that runs that function during SSR, or `null` when Doctor finds none. `undefined` means the
- * global is not inside such a function, so its own execution evidence decides.
- *
- * A call counts during SSR when it sits at the top level of a script, in a composable body, or in
- * a plugin or route middleware callback, outside client guards. Calls through other top-level
- * plain functions are followed across the file and its importers, including Nuxt auto-imports.
- * Callers Doctor cannot resolve, such as a function passed as a value, are not SSR evidence.
+ * The call that runs the plain function holding this browser global during SSR, `null` when no
+ * call does, or `undefined` when the global is not inside such a function. A function passed as an
+ * argument or bound to a component prop counts as used there; one stored in an object, exposed, or
+ * provided is not SSR evidence, because Doctor cannot resolve who calls it.
  */
 export function browserGlobalSsrCaller(
   ctx: RuleContext,
   node: AnyNode,
 ): SsrCaller | null | undefined {
-  if (ctx.file.isVueSfc || !ctx.file.scriptAst) return undefined;
-  const fn = nearestFunctionOrProgram(node);
-  if (!fn || fn.type === "Program") return undefined;
+  if (!ctx.file.scriptAst) return undefined;
+  const fn = outermostFunction(node);
+  if (!fn) return undefined;
   const owner = topLevelFunction(fn);
-  if (!owner || isComposableName(owner.name)) return undefined;
+  if (!owner || isComposableName(owner.name) || (ctx.file.isVueSfc && owner.exported))
+    return undefined;
   const source: Source = {
     file: ctx.file.path,
     text: ctx.file.text,
     program: ctx.file.scriptAst,
-    isModule: true,
+    template: ctx.file.templateAst ?? null,
+    isModule: !ctx.file.isVueSfc,
   };
   return findSsrCaller(ctx, source, owner, new Set(), 0);
+}
+
+function outermostFunction(node: AnyNode): AnyNode {
+  let fn = nearestFunctionOrProgram(node);
+  if (!fn || fn.type === "Program") return null;
+  for (
+    let outer = nearestFunctionOrProgram(fn.__doctorParent);
+    outer && outer.type !== "Program";
+    outer = nearestFunctionOrProgram(outer.__doctorParent)
+  )
+    fn = outer;
+  return fn;
 }
 
 function findSsrCaller(
@@ -75,8 +111,8 @@ function findSsrCaller(
   const key = `${source.file}#${owner.name}`;
   if (visited.has(key) || depth > MAX_DEPTH) return null;
   visited.add(key);
-  for (const call of callsOf(source.program, owner.name)) {
-    const found = ssrCallSite(ctx, source, call, visited, depth);
+  for (const use of usesOf(source, owner.name)) {
+    const found = ssrCallSite(ctx, source, use, visited, depth);
     if (found) return found;
   }
   if (!owner.exported || !source.isModule) return null;
@@ -93,8 +129,8 @@ function findSsrCaller(
     const name =
       local ?? (autoImported && !declares(caller.program, owner.name) ? owner.name : null);
     if (!name) continue;
-    for (const call of callsOf(caller.program, name)) {
-      const found = ssrCallSite(ctx, caller, call, visited, depth);
+    for (const use of usesOf(caller, name)) {
+      const found = ssrCallSite(ctx, caller, use, visited, depth);
       if (found) return found;
     }
   }
@@ -104,33 +140,44 @@ function findSsrCaller(
 function ssrCallSite(
   ctx: RuleContext,
   source: Source,
-  call: AnyNode,
+  use: Use,
   visited: Set<string>,
   depth: number,
 ): SsrCaller | null {
-  if (isClientOnlyPath(source.file)) return null;
-  if (ctx.helpers.isClientOnlyExecutionContext(call, source.text)) return null;
+  if (
+    isClientOnlyPath(source.file) ||
+    ctx.helpers.isNuxtServerFile(relative(ctx.project.root, source.file))
+  )
+    return null;
+  const { node } = use;
   const site = () => ({
     file: source.file,
-    line: source.text.slice(0, call.start).split("\n").length,
-    callee: call.callee.name,
+    line: source.text.slice(0, node.start).split("\n").length,
+    callee: use.callee,
     range: {
-      start: call.start,
-      end: call.end,
-      line: source.text.slice(0, call.start).split("\n").length,
-      column: call.start - source.text.lastIndexOf("\n", call.start - 1),
+      start: node.start,
+      end: node.end,
+      line: source.text.slice(0, node.start).split("\n").length,
+      column: node.start - source.text.lastIndexOf("\n", node.start - 1),
     },
   });
-  const fn = nearestFunctionOrProgram(call.__doctorParent);
+  if (use.rendered) return site();
+  if (ctx.helpers.isClientOnlyExecutionContext(node, source.text, isImmediateWatchCallback))
+    return null;
+  let fn = nearestFunctionOrProgram(node.__doctorParent);
+  while (fn && fn.type !== "Program") {
+    const parent = fn.__doctorParent;
+    if (
+      (parent?.type !== "CallExpression" && parent?.type !== "NewExpression") ||
+      !parent.arguments?.includes(fn)
+    )
+      break;
+    if (parent.callee?.type === "Identifier" && SSR_CALLBACK_CALLEES.has(parent.callee.name))
+      return site();
+    fn = nearestFunctionOrProgram(parent);
+  }
   if (!fn) return null;
   if (fn.type === "Program") return site();
-  const parent = fn.__doctorParent;
-  if (
-    parent?.type === "CallExpression" &&
-    parent.callee?.type === "Identifier" &&
-    SSR_CALLBACK_CALLEES.has(parent.callee.name)
-  )
-    return site();
   const owner = topLevelFunction(fn);
   if (!owner) return null;
   if (isComposableName(owner.name)) return site();
@@ -171,8 +218,9 @@ function isComposableName(name: string) {
   return /^use[A-Z0-9]/.test(name);
 }
 
-function callsOf(program: AnyNode, name: string): AnyNode[] {
-  const calls: AnyNode[] = [];
+function usesOf(source: Source, name: string): Use[] {
+  const uses: Use[] = [];
+  const { program } = source;
   const evidence = createLocalEvidence(program);
   const declarations = (program.body ?? []).flatMap((statement: AnyNode) => {
     const declaration = statement.declaration ?? statement;
@@ -183,18 +231,98 @@ function callsOf(program: AnyNode, name: string): AnyNode[] {
     return [declaration.id];
   });
   const target = declarations.find((declaration: AnyNode) => declaration?.name === name);
+  const resolves = (identifier: AnyNode) => {
+    const binding = evidence.binding(identifier);
+    return target ? binding && binding.node === target && !binding.written : !binding;
+  };
   walk(program, (node) => {
     if (
-      node.type !== "CallExpression" ||
-      node.callee?.type !== "Identifier" ||
-      node.callee.name !== name
-    )
+      node.type === "CallExpression" &&
+      node.callee?.type === "Identifier" &&
+      node.callee.name === name
+    ) {
+      if (resolves(node.callee)) uses.push({ node, callee: name });
       return;
-    const binding = evidence.binding(node.callee);
-    if (target ? binding && binding.node === target && !binding.written : !binding)
-      calls.push(node);
+    }
+    const call = node.__doctorParent;
+    if (
+      node.type === "Identifier" &&
+      node.name === name &&
+      (call?.type === "CallExpression" || call?.type === "NewExpression") &&
+      call.arguments?.includes(node) &&
+      resolves(node)
+    )
+      uses.push({ node, callee: calleeName(call) ?? name });
   });
-  return calls;
+  if (source.template) uses.push(...templateCalls(source.template, name));
+  return uses;
+}
+
+function calleeName(call: AnyNode): string | null {
+  const callee = call.callee;
+  if (callee?.type === "Identifier") return callee.name;
+  if (callee?.type === "MemberExpression" && !callee.computed) return callee.property?.name ?? null;
+  return null;
+}
+
+const CLIENT_ONLY_TAGS = new Set(["ClientOnly", "client-only"]);
+
+/** Calls the template makes while it renders, which SSR does outside `<ClientOnly>`. */
+function templateCalls(template: TemplateRootNode, name: string): Use[] {
+  const uses: Use[] = [];
+  const visit = (node: TemplateAstNode, clientOnly: boolean) => {
+    if (node.type === TemplateNodeType.INTERPOLATION) {
+      if (!clientOnly) uses.push(...expressionCalls(node.content, name));
+      return;
+    }
+    if (node.type !== TemplateNodeType.ELEMENT && node.type !== TemplateNodeType.ROOT) return;
+    if (node.type === TemplateNodeType.ELEMENT) {
+      if (CLIENT_ONLY_TAGS.has(node.tag)) clientOnly = !isServerFallbackSlot(node);
+      else if (clientOnly && isServerFallbackSlot(node)) clientOnly = false;
+      for (const prop of node.props) {
+        if (prop.type !== TemplateNodeType.DIRECTIVE || prop.name === "on" || clientOnly) continue;
+        if (prop.exp)
+          uses.push(
+            ...expressionCalls(prop.exp, name, prop.name === "bind" && node.tagType === COMPONENT),
+          );
+      }
+    }
+    for (const child of node.children) visit(child, clientOnly);
+  };
+  visit(template, false);
+  return uses;
+}
+
+const COMPONENT = 1;
+
+function isServerFallbackSlot(element: AnyNode): boolean {
+  return element.props.some(
+    (prop: AnyNode) =>
+      prop.type === TemplateNodeType.DIRECTIVE &&
+      prop.name === "slot" &&
+      prop.arg?.isStatic &&
+      ["fallback", "placeholder"].includes(prop.arg.content),
+  );
+}
+
+// A function bound to a component prop can be called by that component while it renders.
+function expressionCalls(expression: AnyNode, name: string, passedToComponent = false): Use[] {
+  const parsed = parseTemplateExpression(expression);
+  if (!parsed) return [];
+  const references = new Set(
+    templateExpressionReferences(parsed)
+      .map((reference) => reference.id)
+      .filter((id) => id.name === name),
+  );
+  if (!references.size) return [];
+  if (passedToComponent)
+    return [...references].map((node) => ({ node, callee: name, rendered: true }));
+  const uses: Use[] = [];
+  walk(parsed, (node) => {
+    if (node.type === "CallExpression" && references.has(node.callee))
+      uses.push({ node, callee: name, rendered: true });
+  });
+  return uses;
 }
 
 function importedName(program: AnyNode, name: string, from: string, target: string): string | null {
@@ -276,24 +404,35 @@ function parsedSource(ctx: RuleContext, file: string, text: string): Source | nu
   const key = `nuxt:browser-global-callers:source:${file}`;
   const cached = ctx.cache.get<Source | null>(key);
   if (cached !== undefined) return cached;
-  const isModule = !file.endsWith(".vue");
-  const scriptText = isModule ? text : sfcScriptText(text);
-  const program = scriptText ? parseScript(isModule ? file : `${file}.tsx`, scriptText) : null;
-  const source = program ? { file, text, program: withParents(program), isModule } : null;
+  const source = file.endsWith(".vue") ? parsedSfc(file, text) : parsedModule(file, text);
   ctx.cache.set(key, source);
   return source;
 }
 
-/** The SFC's script blocks with everything else blanked, so script offsets are SFC offsets. */
-function sfcScriptText(text: string): string | null {
-  let masked = "";
-  let last = 0;
-  for (const match of text.matchAll(/(<script\b[^>]*>)([\s\S]*?)<\/script>/g)) {
-    const start = match.index + match[1]!.length;
-    masked += text.slice(last, start).replace(/[^\n]/g, " ") + match[2];
-    last = start + match[2]!.length;
-  }
-  return last ? masked : null;
+function parsedModule(file: string, text: string): Source | null {
+  const program = parseScript(file, text);
+  return program
+    ? { file, text, program: withParents(program), template: null, isModule: true }
+    : null;
+}
+
+function parsedSfc(file: string, text: string): Source | null {
+  const { descriptor, errors } = loadVueCompilerSfc().parse(text, {
+    filename: file,
+    sourceMap: false,
+    templateParseOptions: SFC_TEMPLATE_PARSE_OPTIONS,
+  });
+  if (errors.length) return null;
+  const program = parseVueScripts(file, descriptor, text);
+  const template = templateAstFromDescriptor(descriptor);
+  if (!program && !template) return null;
+  return {
+    file,
+    text,
+    program: withParents(program ?? { type: "Program", body: [], start: 0, end: 0 }),
+    template,
+    isModule: false,
+  };
 }
 
 function withParents(program: AnyNode): AnyNode {

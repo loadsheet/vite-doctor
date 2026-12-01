@@ -6,7 +6,7 @@ import {
   rendersOnServer,
   report,
 } from "./shared.js";
-import { isNuxtUiShortcutCallback } from "./evidence.js";
+import { hasNoSsrCaller, isNuxtUiShortcutCallback } from "./evidence.js";
 
 export const preferUseCookieForInitialClientState = createRule({
   meta: {
@@ -34,7 +34,8 @@ export const preferUseCookieForInitialClientState = createRule({
           return;
         if (
           isNuxtUiShortcutCallback(ctx, node) ||
-          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)
+          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text) ||
+          hasNoSsrCaller(ctx, node)
         )
           return;
         report(

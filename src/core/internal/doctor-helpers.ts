@@ -108,6 +108,7 @@ function isClientOnlyExecutionContext(
   if (parents.some((parent) => isClientGuardAncestor(parent, node, source))) return true;
   if (parents.some((parent) => isShortCircuitedByClientGuard(parent, node, source))) return true;
   if (isAfterServerExit(node)) return true;
+  if (isDeferredWatchReference(node)) return true;
   if (
     parents.some((parent) => {
       const callee = getCalleeName(parent);
@@ -141,6 +142,7 @@ function isClientOnlyExecutionContext(
           parents.at(-1),
           source,
           seenCallChain,
+          runsImmediately,
         ))
     );
   });
@@ -426,7 +428,9 @@ function isNuxtClientHookCallback(functionNode: unknown, call: unknown, source: 
     first?.type === "Literal" && typeof first.value === "string"
       ? first.value
       : source.slice(first?.start ?? 0, first?.end ?? 0).replace(/^['"]|['"]$/g, "");
-  return /^(app:mounted|page:loading:end|page:finish|page:transition:finish)$/.test(hookName);
+  return /^(app:beforeMount|app:mounted|page:loading:end|page:finish|page:transition:finish)$/.test(
+    hookName,
+  );
 }
 
 function isComputedSetter(functionNode: unknown): boolean {
@@ -443,6 +447,36 @@ function isDeferredCallback(functionNode: unknown): boolean {
   if (!parent || parent.type !== "CallExpression") return false;
   const callee = getCalleeName(parent);
   return !!callee && DEFERRED_CALLBACK_CALLEES.has(callee);
+}
+
+// During SSR, Vue sets up a watch() or watchPostEffect() without running its source or callback,
+// unless `immediate: true` asks for the first run.
+function isDeferredWatchReference(node: unknown): boolean {
+  const value = node as any;
+  return value?.type === "Identifier" && watchSkipsFirstRun(value.__doctorParent, value);
+}
+
+export function isImmediateWatchCallback(callback: unknown): boolean {
+  const call = (callback as any)?.__doctorParent;
+  const callee = getCalleeName(call);
+  return !!callee && DEFERRED_CALLBACK_CALLEES.has(callee) && !watchSkipsFirstRun(call, callback);
+}
+
+function watchSkipsFirstRun(call: any, argument: unknown): boolean {
+  if (call?.type !== "CallExpression") return false;
+  const callee = getCalleeName(call);
+  if (!callee || !DEFERRED_CALLBACK_CALLEES.has(callee) || !call.arguments?.includes(argument))
+    return false;
+  const options = unwrapTsExpression(call.arguments[callee === "watch" ? 2 : 1]);
+  if (!options) return true;
+  if (options.type !== "ObjectExpression") return false;
+  return !options.properties?.some(
+    (property: any) =>
+      property?.type !== "Property" ||
+      property.computed ||
+      ((property.key?.name ?? property.key?.value) === "immediate" &&
+        !(property.value?.type === "Literal" && property.value.value === false)),
+  );
 }
 
 function isReturnedComposableFunction(functionNode: unknown): boolean {
@@ -484,8 +518,16 @@ function isOnlyCalledFromClientOnlyContext(
   root: unknown,
   source: string,
   seen = new Set<string>(),
+  runsImmediately?: (callback: unknown) => boolean,
 ): boolean {
-  return isOnlyCalledFromClientOnlyContextInner(name, declaration, root, source, seen);
+  return isOnlyCalledFromClientOnlyContextInner(
+    name,
+    declaration,
+    root,
+    source,
+    seen,
+    runsImmediately,
+  );
 }
 
 function isOnlyCalledFromClientOnlyContextInner(
@@ -494,23 +536,17 @@ function isOnlyCalledFromClientOnlyContextInner(
   root: unknown,
   source: string,
   seen: Set<string>,
+  runsImmediately?: (callback: unknown) => boolean,
 ): boolean {
   if (!root || typeof root !== "object") return false;
   if (seen.has(name)) return false;
   seen.add(name);
-  const declarationNames = collectDeclarations(root);
   const declarationRange = getFunctionDeclarationRange(declaration);
   const calls: any[] = [];
   walkAst(root, (node) => {
     const value = node as any;
     if (value?.type === "CallExpression" && getCalleeName(node) === name) calls.push(node);
-    if (
-      value?.type === "Identifier" &&
-      value.name === name &&
-      !isInsideDeclaration(value, declaration) &&
-      !isInsideRange(value, declarationRange) &&
-      !declarationNames.has(value.name)
-    )
+    else if (value?.type === "Identifier" && value.name === name && isValueReference(value))
       calls.push(value);
   });
   const externalCalls = calls.filter(
@@ -518,30 +554,59 @@ function isOnlyCalledFromClientOnlyContextInner(
   );
   if (!externalCalls.length) return false;
   return externalCalls.every((call) => {
-    if (isClientOnlyExecutionContext(call, source, seen)) return true;
+    if (isClientOnlyExecutionContext(call, source, seen, runsImmediately)) return true;
     const parent = (call as any).__doctorParent;
     const callee = parent?.type === "CallExpression" ? getCalleeName(parent) : null;
     if (
       callee &&
       TIMER_CALLBACK_CALLEES.has(callee) &&
-      isClientOnlyExecutionContext(parent, source, seen)
+      isClientOnlyExecutionContext(parent, source, seen, runsImmediately)
     )
       return true;
     const caller = getDoctorParents(call).find((parent) => isFunctionLike(parent));
     const callerName = getFunctionLikeName(caller);
     return (
-      !!callerName && isOnlyCalledFromClientOnlyContextInner(callerName, caller, root, source, seen)
+      !!callerName &&
+      isOnlyCalledFromClientOnlyContextInner(
+        callerName,
+        caller,
+        root,
+        source,
+        seen,
+        runsImmediately,
+      )
     );
   });
 }
 
-function collectDeclarations(root: unknown): Set<string> {
-  const names = new Set<string>();
-  walkAst(root, (node) => {
-    const name = getDeclaredName(node);
-    if (name) names.add(name);
-  });
-  return names;
+/**
+ * A bare use of a function, such as `onMounted(load)` or `{ load }`, that hands it to code which
+ * may call it. Calls, declarations, property names, module specifiers, and types are not.
+ */
+function isValueReference(node: any): boolean {
+  const parent = node.__doctorParent;
+  if (!parent || getDeclaredName(node) || isTypeOnlyContext(node)) return false;
+  switch (parent.type) {
+    case "CallExpression":
+    case "NewExpression":
+      return parent.callee !== node;
+    case "MemberExpression":
+      return parent.computed || parent.object === node;
+    case "Property":
+      return parent.value === node || (parent.computed && parent.key === node);
+    case "MethodDefinition":
+    case "PropertyDefinition":
+    case "LabeledStatement":
+    case "BreakStatement":
+    case "ContinueStatement":
+    case "ImportSpecifier":
+    case "ImportDefaultSpecifier":
+    case "ImportNamespaceSpecifier":
+    case "ExportSpecifier":
+      return false;
+    default:
+      return !(isFunctionLike(parent) && parent.params?.includes(node));
+  }
 }
 
 function getDeclaredName(node: unknown): string | null {
