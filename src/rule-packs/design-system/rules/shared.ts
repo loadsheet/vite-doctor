@@ -17,6 +17,7 @@ import { ownerUses } from "./inventory.js";
 import { isUiKitFile } from "../contracts.js";
 import { isNuxtUiColorClass, nuxtUiColors } from "./nuxt-ui.js";
 import { styleBlockColors } from "./style-blocks.js";
+import { baseUtility } from "./tailwind.js";
 
 // Upstream ESLint rule names keep the `shadcn/` plugin key, so `eslint-disable shadcn/...` comments still apply.
 const ruleName = (id: string) => `shadcn/${id.slice("design-system/".length)}`;
@@ -224,7 +225,7 @@ function loadShadcnLint(): Promise<ShadcnLint> {
 type RecordedReport = {
   data: Record<string, unknown>;
   defaultArbitraryPolicy: boolean;
-  defaultRestylePolicy: boolean;
+  baselineRestylePolicy?: "default" | "configured";
   themeVariableStyle: boolean;
 };
 const recordedReports = new WeakMap<Linter.LintMessage, RecordedReport>();
@@ -257,8 +258,8 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
           create(context: { options: unknown[]; report(descriptor: unknown): void }) {
             const defaultArbitraryPolicy =
               name === "no-arbitrary-values" && !hasVocabularyPolicy(context.options[0]);
-            const defaultRestylePolicy =
-              name === "no-restyle" && !hasVocabularyPolicy(context.options[0]);
+            const layoutBaseline =
+              name === "no-restyle" ? restyleLayoutBaseline(context.options[0]) : undefined;
             const recording = Object.create(context, {
               report: {
                 value(descriptor: ReportDescriptor) {
@@ -273,7 +274,11 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
                     const report = {
                       data,
                       defaultArbitraryPolicy,
-                      defaultRestylePolicy,
+                      baselineRestylePolicy:
+                        descriptor.messageId === "layoutClassClosed" &&
+                        typeof data.component === "string"
+                          ? layoutBaseline?.(data.component)
+                          : undefined,
                       themeVariableStyle:
                         name === "no-inline-styles" &&
                         descriptor.messageId === "inlineStyle" &&
@@ -659,23 +664,6 @@ function isThemeVariableUtility(token: string): boolean {
   return withoutVariables !== base && !/[[\]]/.test(withoutVariables);
 }
 
-function baseUtility(token: string): string {
-  let start = 0;
-  let depth = 0;
-  let quote = "";
-  for (let index = 0; index < token.length; index++) {
-    const char = token[index];
-    if (char === "\\") index++;
-    else if (quote) {
-      if (char === quote) quote = "";
-    } else if (depth && (char === '"' || char === "'")) quote = char;
-    else if (char === "[" || char === "(") depth++;
-    else if (char === "]" || char === ")") depth--;
-    else if (char === ":" && depth === 0) start = index + 1;
-  }
-  return token.slice(start);
-}
-
 const themeVariable = /^var\(\s*--[\w-]+\s*\)$/i;
 
 function isThemeVariableStyle(node: ReportDescriptor["node"], property: string): boolean {
@@ -727,6 +715,21 @@ function hasVocabularyPolicy(options: unknown): boolean {
     options !== null &&
     ("allow" in options || "deny" in options || "contracts" in options)
   );
+}
+
+function restyleLayoutBaseline(
+  options: unknown,
+): ((component: string) => RecordedReport["baselineRestylePolicy"]) | undefined {
+  const config = options as { allow?: string[]; contracts?: { pattern: string }[] } | undefined;
+  const baseline = config?.allow === undefined ? "default" : "configured";
+  let patterns: RegExp[];
+  try {
+    patterns = (config?.contracts ?? []).map(({ pattern }) => new RegExp(pattern));
+  } catch {
+    return undefined;
+  }
+  return (component: string) =>
+    patterns.some((pattern) => pattern.test(component)) ? undefined : baseline;
 }
 
 function unwrapRuleOptions(options: unknown): { ruleOptions: unknown; settings: unknown } {

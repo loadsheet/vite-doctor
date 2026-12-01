@@ -37,7 +37,7 @@ const duodmv = {
   ].join("\n"),
 };
 
-async function restyles(options?: unknown) {
+async function restyles(options?: unknown, files: Record<string, string> = duodmv) {
   const result = await runProjectFixture({
     framework: "vite",
     dependencies: { tailwindcss: "^4.0.0", react: "^19.0.0" },
@@ -45,7 +45,7 @@ async function restyles(options?: unknown) {
     ...(options !== undefined && {
       config: { rules: { "design-system/no-restyle": ["warn", options] } },
     }),
-    files: duodmv,
+    files,
   });
   return Object.fromEntries(
     result.diagnostics.map((d) => [
@@ -86,8 +86,49 @@ test("pondorasti/duodmv LearnContainer.tsx:99 keeps the size and padding of an i
 });
 
 test("a configured contract that allows no classes keeps upstream's contract wording", async () => {
-  const found = await restyles({ contracts: [{ pattern: "Button", allow: [] }] });
+  const found = await restyles({
+    contracts: [
+      { pattern: "^Card$", allow: ["w-5"] },
+      { pattern: "^Button$", allow: [] },
+    ],
+  });
   expect(found["LearnContainer.tsx w-14"]?.why).toMatch(
     /^"w-14" is not allowed on <Button>: its contract allows no classes\./,
   );
+});
+
+test("an unrelated contract does not replace the default layout policy", async () => {
+  const found = await restyles({ contracts: [{ pattern: "^Card$", allow: ["w-5"] }] });
+  expect(found["LearnContainer.tsx w-14"]?.why).toContain(
+    "no contract lists classes for it, and by default no-restyle allows none",
+  );
+  expect(found["LearnContainer.tsx w-14"]?.fix).toContain("allow it in the Rule's `allow` option");
+});
+
+test("a rule-wide empty allow list is not a component contract", async () => {
+  const found = await restyles({ allow: [] });
+  expect(found["LearnContainer.tsx w-14"]?.why).toContain(
+    "the Rule's `allow` option allows no classes",
+  );
+});
+
+test.each([
+  ["w-[length:var(--button-width)]", "a parent element cannot set the size"],
+  ["sm:w-(length:--button-width)!", "a parent element cannot set the size"],
+  ["[&:focus]:[width:var(--button-width)]", "a parent element cannot set the size"],
+  ["inline-12", "a parent element cannot set the size"],
+  ["min-inline-12", "a parent element cannot set the size"],
+  ["sm:!p-[length:var(--button-padding)]", "cannot change the padding inside it"],
+  ["pbs-4", "cannot change the padding inside it"],
+  ["[padding-inline:1rem]", "cannot change the padding inside it"],
+  ["sm:mt-[length:var(--button-margin)]", "Put layout classes on a parent element"],
+])("gives appropriate box guidance for %s", async (className, guidance) => {
+  const found = await restyles(undefined, {
+    ...duodmv,
+    "src/components/learn/LearnContainer.tsx": [
+      'import { Button } from "@/components/ui/Button";',
+      `export const LearnContainer = () => <Button className="${className}" />;`,
+    ].join("\n"),
+  });
+  expect(found[`LearnContainer.tsx ${className}`]?.fix).toContain(guidance);
 });

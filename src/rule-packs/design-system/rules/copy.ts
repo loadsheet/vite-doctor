@@ -1,4 +1,5 @@
 import type { Linter } from "eslint";
+import { baseUtility } from "./tailwind.js";
 
 type MessageData = Record<string, string>;
 
@@ -32,14 +33,15 @@ const noCss = "The element renders without the style that class was meant to add
 
 // A size or padding class changes the component's own box, which nothing outside it can change.
 function boxFix(d: MessageData): string | undefined {
-  const base = (d.className ?? "")
-    .slice((d.className ?? "").search(/[^:]*$/))
-    .replace(/^!|!$/g, "");
-  const box = /^-?(?:size|(?:min-|max-)?[wh])-/.test(base)
-    ? "size"
-    : /^-?p[xytrblse]?-/.test(base)
-      ? "padding"
-      : undefined;
+  const base = baseUtility(d.className ?? "").replace(/^!|!$/g, "");
+  const box =
+    /^-?(?:size|(?:min-|max-)?(?:[wh]|inline|block))-/.test(base) ||
+    /^\[(?:min-|max-)?(?:width|height|inline-size|block-size):/i.test(base)
+      ? "size"
+      : /^-?p(?:[xytrblse]|bs|be)?-/.test(base) ||
+          /^\[padding(?:-(?:top|right|bottom|left|(?:inline|block)(?:-start|-end)?))?:/i.test(base)
+        ? "padding"
+        : undefined;
   if (!box) return undefined;
   const use = d.sizes ? `Use a size (${d.sizes}), or add one ${d.where}` : `Add a size ${d.where}`;
   const outside =
@@ -49,15 +51,18 @@ function boxFix(d: MessageData): string | undefined {
   return `${use} if the design calls for this ${box}: ${outside}.`;
 }
 
-// Without `allow`, `deny`, or `contracts`, @shadcn/lint allows no layout class on any component,
-// so "its contract" names a default policy rather than anything the component declares.
-const defaultClosedLayout: FindingCopy = {
-  problem: (d) =>
-    `"${d.className}" is not allowed on <${d.component}>: no contract lists classes for it, and by default no-restyle allows none.`,
-  consequence: relaidOut,
-  fix: (d) =>
-    `${boxFix(d) ?? "Put layout classes on a parent element instead."} If callers are meant to set this on <${d.component}>, allow it in the Rule's \`allow\` option or a contract for <${d.component}>.`,
-};
+function baselineClosedLayout(policy: "default" | "configured"): FindingCopy {
+  const reason =
+    policy === "default"
+      ? "no contract lists classes for it, and by default no-restyle allows none"
+      : "the Rule's `allow` option allows no classes";
+  return {
+    problem: (d) => `"${d.className}" is not allowed on <${d.component}>: ${reason}.`,
+    consequence: relaidOut,
+    fix: (d) =>
+      `${boxFix(d) ?? "Put layout classes on a parent element instead."} If callers are meant to set this on <${d.component}>, allow it in the Rule's \`allow\` option or a contract for <${d.component}>.`,
+  };
+}
 
 // The value is a `var(--…)` reference, so it follows the theme and only the inline placement is left to report.
 const inlineOverride =
@@ -225,7 +230,7 @@ export function designSystemCopy(
   report?: {
     data: Record<string, unknown>;
     themeVariableStyle: boolean;
-    defaultRestylePolicy: boolean;
+    baselineRestylePolicy?: "default" | "configured";
   },
 ): { why: string; fix: string } {
   const id = message.messageId;
@@ -233,8 +238,8 @@ export function designSystemCopy(
   const copy =
     rule === "no-inline-styles" && id === "inlineStyle" && report?.themeVariableStyle
       ? themeVariableStyle
-      : rule === "no-restyle" && id === "layoutClassClosed" && report?.defaultRestylePolicy
-        ? defaultClosedLayout
+      : rule === "no-restyle" && id === "layoutClassClosed" && report?.baselineRestylePolicy
+        ? baselineClosedLayout(report.baselineRestylePolicy)
         : id
           ? designSystemMessageCopy[rule]?.[id]
           : undefined;
