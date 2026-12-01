@@ -338,3 +338,54 @@ test.each([
 
   expect(result.diagnostics).toHaveLength(1);
 });
+
+test("wolfstar-project/wolfstar.rocks nuxt.config.ts:555 proxies only in development", async () => {
+  const result = await run(`export default defineNuxtConfig({
+  runtimeConfig: { public: { apiBaseUrl: '' } },
+  nitro: {
+    devProxy: { '/__bot-api': { target: process.env.NUXT_PUBLIC_API_BASE_URL || 'http://localhost:8282', changeOrigin: true } },
+    routeRules: { '/__bot-api': { proxy: process.env.NUXT_PUBLIC_API_BASE_URL } },
+  },
+  devServer: { host: process.env.NUXT_PUBLIC_API_BASE_URL },
+  vite: { server: { origin: process.env.NUXT_PUBLIC_API_BASE_URL } },
+})`);
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("nitro.routeRules./__bot-api.proxy"),
+  ]);
+});
+
+test("Rule-34/App nuxt.config.ts:111 spreads conditional resource hints", async () => {
+  const result = await run(`
+function getExternalOrigin(value) {
+  const url = value ? URL.parse(value) : null
+  return url?.origin
+}
+const externalApiOrigin = getExternalOrigin(process.env.NUXT_PUBLIC_API_URL)
+const resourceHints = [
+  ...(externalApiOrigin
+    ? [{ rel: 'preconnect', href: externalApiOrigin }, { rel: 'dns-prefetch', href: externalApiOrigin }]
+    : [])
+]
+export default defineNuxtConfig({
+  app: { head: { link: [{ rel: 'icon', href: '/favicon.ico' }, ...resourceHints] } },
+  runtimeConfig: { public: { apiUrl: undefined } },
+})`);
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("app.head.link reads NUXT_PUBLIC_API_URL"),
+  ]);
+});
+
+test("harlan-zw/requestindexing.com nuxt.config.ts:325 sets a Worker runtime variable", async () => {
+  const result = await run(`export default defineNuxtConfig({
+  runtimeConfig: { googleIndexing: { clientId: '' } },
+  $production: {
+    nitro: { cloudflare: { wrangler: {
+      vars: { NUXT_GOOGLE_INDEXING_CLIENT_ID: process.env.NUXT_GOOGLE_INDEXING_CLIENT_ID || '' },
+      name: process.env.NUXT_GOOGLE_INDEXING_CLIENT_ID,
+    } } },
+  },
+})`);
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("wrangler.name reads NUXT_GOOGLE_INDEXING_CLIENT_ID"),
+  ]);
+});

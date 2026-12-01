@@ -16,6 +16,14 @@ import { diagnostics } from "../../diagnostics.js";
 
 const RULE_ID = "nuxt/config/no-runtime-env-in-build-options";
 const RUNTIME_ENV_PREFIXES = ["NUXT_", "NITRO_"];
+const NON_BUILD_OPTIONS = new Set([
+  "runtimeConfig",
+  "nitro.runtimeConfig",
+  "devServer",
+  "nitro.devProxy",
+  "vite.server",
+  "nitro.cloudflare.wrangler.vars",
+]);
 
 interface EnvReads {
   names: Set<string>;
@@ -161,16 +169,17 @@ function* buildOptionValues(
     }
     if (property.type !== "Property") continue;
     const key = propertyName(property);
-    if (!key || (key === "runtimeConfig" && isRuntimeConfigOwner(parents))) continue;
-    yield* buildOptionValue(property.value, bindings, [...parents, key]);
+    if (!key) continue;
+    const path = [...parents, key];
+    if (NON_BUILD_OPTIONS.has(configPath(path))) continue;
+    yield* buildOptionValue(property.value, bindings, path);
   }
 }
 
-function isRuntimeConfigOwner(path: string[]): boolean {
-  let rest = path;
-  if (rest[0] && ENVIRONMENT_OVERRIDE_KEYS.has(rest[0])) rest = rest.slice(1);
-  else if (rest[0] === "$env" && rest.length >= 2) rest = rest.slice(2);
-  return rest.length === 0 || (rest.length === 1 && rest[0] === "nitro");
+function configPath(path: string[]): string {
+  const root = path[0];
+  const start = root === "$env" ? 2 : root && ENVIRONMENT_OVERRIDE_KEYS.has(root) ? 1 : 0;
+  return path.slice(start).join(".");
 }
 
 function* buildOptionValue(
@@ -185,9 +194,12 @@ function* buildOptionValue(
   } else if (value.type === "ArrayExpression") {
     for (const element of value.elements ?? []) {
       if (element?.type !== "SpreadElement") yield* buildOptionValue(element, bindings, path);
-      else if (element.argument?.type === "Identifier") {
-        const spread = unwrap(bindings.get(element.argument.name));
-        if (spread?.type === "ArrayExpression") yield* buildOptionValue(spread, bindings, path);
+      else {
+        const argument = unwrap(element.argument);
+        const spread =
+          argument?.type === "Identifier" ? unwrap(bindings.get(argument.name)) : argument;
+        if (spread?.type === "ArrayExpression" || spread?.type === "ConditionalExpression")
+          yield* buildOptionValue(spread, bindings, path);
       }
     }
   } else {
