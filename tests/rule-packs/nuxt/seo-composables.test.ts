@@ -11,6 +11,9 @@ async function count(head: string) {
   return result.diagnostics.length;
 }
 
+const seo = `{ meta: [{ name: 'description', content: 'Docs' }] }`;
+const title = `{ title: 'Docs' }`;
+
 test.each([
   [
     "head that needs useHead next to a title template (vitehub DocsAppShell.vue:24)",
@@ -33,6 +36,25 @@ test.each([
   ["meta built elsewhere", `{ meta: headMeta }`],
   ["meta names useSeoMeta does not own", `{ meta: [{ name: 'keywords', content: 'nuxt' }] }`],
   ["a getter returning a title alone", `() => ({ title: t.value.seoTitle })`],
+  ["SEO meta in a dead ternary branch", `() => false ? ${seo} : ${title}`],
+  ["SEO meta in a dead if branch", `() => { if (!true) return ${seo}; return ${title} }`],
+  ["SEO meta after an unconditional return", `() => { return ${title}; return ${seo} }`],
+  ["SEO meta overridden by finally", `() => { try { return ${seo} } finally { return ${title} } }`],
+  ["SEO meta overridden by a throw", `() => { try { return ${seo} } finally { throw error } }`],
+  ["SEO meta behind a false guard", `() => (false as boolean) && ${seo}`],
+  ["SEO meta as a truthy guard, not a result", `() => (${seo}) && ${title}`],
+  ["SEO meta behind a truthy fallback", `() => (${title} || ${seo})`],
+  ["SEO meta behind a non-nullish fallback", `() => (false ?? ${seo})`],
+  ["SEO meta behind a nested false guard", `() => (ready && false) && ${seo}`],
+  [
+    "SEO meta in an inactive meta array",
+    `() => ({ meta: [] || [{ name: 'description', content: 'Hidden' }] })`,
+  ],
+  ["SEO meta in a skipped loop", `() => { while (false) { return ${seo} } return ${title} }`],
+  [
+    "SEO meta after a switch that always returns",
+    `() => { switch (page.value) { case 'a': default: return ${title} } return ${seo} }`,
+  ],
   [
     "SEO meta in a callback nested inside the getter",
     `() => ({ title: 'Home', meta: entries.map(() => { return { meta: [{ name: 'description' }] } }) })`,
@@ -51,6 +73,16 @@ test.each([
     `{ meta: shared ? [] : [{ property: 'og:title', content: 'Docs' }] }`,
   ],
   ["Twitter meta", `{ meta: [{ name: 'twitter:card', content: 'summary' }] }`],
+  ["SEO meta in a nullish fallback", `() => page.value.head ?? ${seo}`],
+  ["SEO meta behind a logical guard in a block return", `() => { return page.value && ${seo} }`],
+  ["SEO meta in a truthy fallback", `() => page.value.head || ${seo}`],
+  ["SEO meta on the left of a logical fallback", `() => (${seo} ?? ${title})`],
+  ["SEO meta after a labeled break", `() => { stop: { break stop } return ${seo} }`],
+  ["SEO meta in an unknown ternary branch", `() => ready ? ${seo} : ${title}`],
+  [
+    "SEO meta preserved by a conditional finally",
+    `() => { try { return ${seo} } finally { if (ready) return ${title} } }`,
+  ],
   [
     "a getter returning SEO meta (cgwire/website app/pages/partners.vue:333)",
     `() => ({
