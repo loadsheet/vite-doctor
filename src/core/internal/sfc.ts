@@ -3,7 +3,7 @@ import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleFileSystem, SfcBlockHashes, SfcHandle, SourceRange } from "../primitives.js";
 import { loadTypeScript, loadVueCompilerSfc } from "./lazy-parsers.js";
 import { lineColumnAt } from "./line-index.js";
-import { parseScriptResult, type ScriptParseLang } from "./script.js";
+import { parseScriptResult, type ParsedScriptAst, type ScriptParseLang } from "./script.js";
 import { SFC_TEMPLATE_PARSE_OPTIONS, templateAstFromDescriptor } from "./template.js";
 
 const optionalImport = <T>(specifier: string) => import(/* @vite-ignore */ specifier) as Promise<T>;
@@ -202,12 +202,12 @@ export function parseVueScriptsResult(
   file: string,
   descriptor: any,
   source: string,
-): { ast: Record<string, unknown> | null; errors: string[]; incomplete: boolean } {
+): { ast: ParsedScriptAst | null; errors: string[]; incomplete: boolean } {
   const blocks = [descriptor?.script, descriptor?.scriptSetup]
     .filter(Boolean)
     .sort((left, right) => (left.loc?.start?.offset ?? 0) - (right.loc?.start?.offset ?? 0));
   const lang = vueScriptLang(blocks);
-  let program: Record<string, unknown> | null = null;
+  let program: ParsedScriptAst | null = null;
   const errors: string[] = [];
   let incomplete = false;
   for (const block of blocks) {
@@ -223,8 +223,8 @@ export function parseVueScriptsResult(
     if (!ast) continue;
     if (!program) program = ast;
     else {
-      (program.body as unknown[]).push(...(ast.body as unknown[]));
-      (program.comments as unknown[]).push(...(ast.comments as unknown[]));
+      program.body.push(...ast.body);
+      program.comments.push(...ast.comments);
     }
   }
   if (program) program.end = source.length;

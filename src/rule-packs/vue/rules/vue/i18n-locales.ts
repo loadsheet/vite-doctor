@@ -80,6 +80,14 @@ export function hasLocaleFiles(fs: RuleFileSystem, root: string): boolean {
   return collectLocaleSources(fs, root, readNuxtI18nOptions(fs, root)).length > 0;
 }
 
+export function hasNuxtI18nModule(fs: RuleFileSystem, root: string): boolean {
+  const modules = readNuxtConfigObject(fs, root)?.modules;
+  return (
+    Array.isArray(modules) &&
+    modules.some((entry) => (Array.isArray(entry) ? entry[0] : entry) === "@nuxtjs/i18n")
+  );
+}
+
 function collectLocaleSources(
   fs: RuleFileSystem,
   root: string,
@@ -135,29 +143,35 @@ function selectBaseLocale(messages: LocaleMessage[], defaultLocale: string | und
 }
 
 function readNuxtI18nOptions(fs: RuleFileSystem, root: string): NuxtI18nOptions | undefined {
+  const config = readNuxtConfigObject(fs, root);
+  if (!config) return undefined;
+  const merged: Record<string, unknown> = {};
+  for (const entry of Array.isArray(config.modules) ? config.modules : [])
+    if (Array.isArray(entry) && entry[0] === "@nuxtjs/i18n" && isRecord(entry[1]))
+      Object.assign(merged, entry[1]);
+  if (isRecord(config.i18n)) Object.assign(merged, config.i18n);
+  return {
+    restructureDir: stringOrUndefined(merged.restructureDir),
+    langDir: stringOrUndefined(merged.langDir),
+    defaultLocale: stringOrUndefined(merged.defaultLocale),
+    locales: (Array.isArray(merged.locales) ? merged.locales : []).flatMap((locale) => {
+      if (!isRecord(locale) || typeof locale.code !== "string") return [];
+      const files = [locale.file, ...(Array.isArray(locale.files) ? locale.files : [])]
+        .map((file) => (isRecord(file) ? file.path : file))
+        .filter((file): file is string => typeof file === "string");
+      return [{ code: locale.code, files }];
+    }),
+  };
+}
+
+function readNuxtConfigObject(
+  fs: RuleFileSystem,
+  root: string,
+): Record<string, unknown> | undefined {
   for (const name of NUXT_CONFIG_FILES) {
     const file = resolve(root, name);
     const text = fs.readText(file);
-    if (text === undefined) continue;
-    const config = nuxtConfigObject(file, text);
-    if (!config) return undefined;
-    const merged: Record<string, unknown> = {};
-    for (const entry of Array.isArray(config.modules) ? config.modules : [])
-      if (Array.isArray(entry) && entry[0] === "@nuxtjs/i18n" && isRecord(entry[1]))
-        Object.assign(merged, entry[1]);
-    if (isRecord(config.i18n)) Object.assign(merged, config.i18n);
-    return {
-      restructureDir: stringOrUndefined(merged.restructureDir),
-      langDir: stringOrUndefined(merged.langDir),
-      defaultLocale: stringOrUndefined(merged.defaultLocale),
-      locales: (Array.isArray(merged.locales) ? merged.locales : []).flatMap((locale) => {
-        if (!isRecord(locale) || typeof locale.code !== "string") return [];
-        const files = [locale.file, ...(Array.isArray(locale.files) ? locale.files : [])]
-          .map((file) => (isRecord(file) ? file.path : file))
-          .filter((file): file is string => typeof file === "string");
-        return [{ code: locale.code, files }];
-      }),
-    };
+    if (text !== undefined) return nuxtConfigObject(file, text);
   }
   return undefined;
 }

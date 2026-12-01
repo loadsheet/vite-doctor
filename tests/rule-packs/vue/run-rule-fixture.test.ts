@@ -1271,3 +1271,73 @@ test.each([
   );
   expect(result.diagnostics).toHaveLength(expected);
 });
+
+test("sfxcode/nuxt-ui-formkit playground/app/pages/form/input-editor.vue:62 keeps code names and reports copy", async () => {
+  const result = await runRuleFixture({
+    rule: noUntranslatedText,
+    framework: "vue",
+    dependencies: { "vue-i18n": "^11.0.0" },
+    files: {
+      "playground/app/pages/form/input-editor.vue": `<template>
+  <p class="text-muted">
+    <code>useFormKitEditor</code> converts between the edited form data and a real FormKit schema node;
+    <code>useFormKitEditorSchema</code> builds the property-editor form itself.
+  </p>
+  <pre><code title="Example command"><span>RunExample</span></code></pre>
+  <kbd>Control Shift</kbd><samp>Example output</samp>
+</template>`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ message }) => message)).toEqual([
+    'Visible text "converts between the edited form data and a real FormKit ..." should come from Vue i18n.',
+    'Visible text "builds the property-editor form itself." should come from Vue i18n.',
+    'Attribute "title" contains untranslated text "Example command".',
+  ]);
+});
+
+test("Mokkapps/nuxt-email-renderer playground/emails/StackOverflowNewsletter.vue:177 needs app i18n activation", async () => {
+  const files = {
+    "package.json": JSON.stringify({
+      dependencies: { nuxt: "^4.6.4" },
+      devDependencies: { "@nuxtjs/i18n": "^10.6.0", "vue-i18n": "^11.4.18" },
+      peerDependencies: { "@nuxtjs/i18n": ">=10.0.0", "vue-i18n": ">=11.0.0" },
+      peerDependenciesMeta: {
+        "@nuxtjs/i18n": { optional: true },
+        "vue-i18n": { optional: true },
+      },
+    }),
+    "src/runtime/server/utils/render.ts": `import { createI18n } from 'vue-i18n'; app.use(createI18n({ messages }))`,
+    "playground/emails/StackOverflowNewsletter.vue": `<template><EHeading>Searching for solutions</EHeading></template>`,
+  };
+  const withoutModule = await runRuleFixture({
+    rule: noUntranslatedText,
+    framework: "nuxt",
+    files: { ...files, "nuxt.config.ts": "export default defineNuxtConfig({ modules: [] })" },
+  });
+  const withModule = await runRuleFixture({
+    rule: noUntranslatedText,
+    framework: "nuxt",
+    files: {
+      ...files,
+      "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'] })",
+    },
+  });
+  const withVueEntry = await runRuleFixture({
+    rule: noUntranslatedText,
+    framework: "vue",
+    files: {
+      ...files,
+      "src/main.ts":
+        "import { createI18n as install } from 'vue-i18n'; app.use(install({ messages }))",
+    },
+  });
+
+  expect(withoutModule.diagnostics).toHaveLength(0);
+  expect(withModule.diagnostics.map(({ message }) => message)).toEqual([
+    'Visible text "Searching for solutions" should come from Vue i18n.',
+  ]);
+  expect(withVueEntry.diagnostics.map(({ message }) => message)).toEqual([
+    'Visible text "Searching for solutions" should come from Vue i18n.',
+  ]);
+});

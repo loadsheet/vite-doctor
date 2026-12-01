@@ -476,3 +476,89 @@ test("indirect source literals decode JavaScript escapes", async () => {
   });
   expect(result.diagnostics).toEqual([]);
 });
+
+test("yeonjulee1005/dewdew_v5 app/components/a/Forecast.client.vue:9 translates the first field of weather data", async () => {
+  const result = await runNuxt({
+    "i18n/locales/ko.ts": "export default { weather: { wind: { se: '남동', s: '남', e: '동' } } }",
+    "app/composables/data/weather.ts": `export const vec = {
+  5: 'weather.wind.se,i-wi-wind-direction-se',
+  8: 'weather.wind.s|i-wi-wind-direction-s',
+  9: 'i-wi-wind-direction-e,weather.wind.e',
+}`,
+    "app/components/a/Forecast.client.vue": `<script setup lang="ts">
+const { t, te } = useI18n()
+const label = (raw: string | undefined) => {
+  const key = raw?.split(',')[0] ?? ''
+  return key && te(key) ? t(key) : key
+}
+</script><template>{{ label(vec[5]) }}</template>`,
+  });
+
+  expect(reportedKeys(result)).toEqual(["weather.wind.s", "weather.wind.e"]);
+});
+
+test("linkcraftstudio/feedlog app/composables/useAiTraining.ts:22 keeps keys passed through the translation callback", async () => {
+  const result = await runNuxt({
+    "i18n/locales/en.json": JSON.stringify({
+      aiTraining: { errors: { robots_has_no_sitemap: "No sitemap" }, heading: "Training" },
+    }),
+    "app/composables/useAiTraining.ts": `export function aiTrainingError(code: string, translate?: (key: string) => string) {
+  if (translate && code) {
+    const status = /^(http|provider|cleanup_provider)_(\\d{3})$/.exec(code)
+    const key = 'aiTraining.errors.' + (status ? status[1] : code)
+    const message = translate(key)
+    if (message !== key) return message
+  }
+}
+export function useAiTraining() {
+  const { t } = useI18n()
+  return (error: string) => aiTrainingError(error, t)
+}`,
+  });
+
+  expect(reportedKeys(result)).toEqual(["aiTraining.heading"]);
+});
+
+test("taovc/pr-cockpit app/components/PrDetailDrawer.vue:44 resolves the local key prefix", async () => {
+  const result = await runNuxt({
+    "i18n/locales/en.json": JSON.stringify({
+      automation: { note: { fix_unverified: "Fix unverified" }, event: { posted: "Posted" } },
+      shadowed: { unused: "Unused" },
+      mutable: { unused: "Unused" },
+    }),
+    "app/components/PrDetailDrawer.vue": `<script setup lang="ts">
+const { t, te } = useI18n()
+const autoNoteText = computed(() => {
+  if (!props.autoNote) return ''
+  const k = \`automation.note.\${props.autoNote}\`
+  return te(k) ? t(k, { round: props.autoRound ?? 0 }) : ''
+})
+function wfLabel(ev) {
+  const k = \`automation.event.\${ev.kind}\`
+  if (!te(k)) return ev.message
+  return t(k, { info: ev.message ?? '' })
+}
+const k = \`shadowed.\${status}\`
+function other(k) { return t(k) }
+let key = \`mutable.\${status}\`
+key = getKey()
+t(key)
+</script>`,
+  });
+
+  expect(reportedKeys(result)).toEqual(["shadowed.unused", "mutable.unused"]);
+});
+
+test("wolfstar-project/wolfstar.rocks i18n/locales/en-US/guilds.json:393 ignores tooling bundle calls", async () => {
+  const result = await runNuxt({
+    ".agents/skills/impeccable/scripts/modern-screenshot.umd.js": `function $t(e,t){const r=[];return e.replace(t,""),r}for(const[i,a]of $t(e,t)){}`,
+    ".hidden-ui.vue": "<template>{{ $t('other.used') }}</template>",
+    "app/App.vue": "<template>{{ $t('guild_settings.real') }}</template>",
+    "i18n/locales/en-US/guilds.json": JSON.stringify({
+      guild_settings: { autodelete: { add: "Add" }, real: "Used" },
+      other: { used: "Used by a dotfile" },
+    }),
+  });
+  expect(reportedKeys(result)).toEqual(["guild_settings.autodelete.add"]);
+  expect(result.diagnostics[0]?.confidence).toBe("heuristic-high");
+});

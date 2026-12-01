@@ -5,7 +5,11 @@ import type {
   TemplateExpressionNode,
 } from "../../../../core/index.js";
 import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
-import { parseScriptResult } from "../../../../core/internal/script.js";
+import {
+  analyzeScriptProgram,
+  type ScopeVariable,
+} from "../../../../core/internal/script-scope.js";
+import { parseScriptResult, type ParsedScriptAst } from "../../../../core/internal/script.js";
 import { parseVueScriptsResult } from "../../../../core/internal/sfc.js";
 import {
   SFC_TEMPLATE_PARSE_OPTIONS,
@@ -32,6 +36,7 @@ export interface TranslationUsage {
   patterns: RegExp[];
   /** String literals in source that may hold a key passed around before it reaches `t()`. */
   literals: Set<string>;
+  firstFieldSeparators: Set<string>;
   dynamic: DynamicReference[];
   /** Files whose usage Doctor could only scan with a fallback pattern. */
   unparsedFiles: string[];
@@ -42,22 +47,12 @@ type KeyFunction = "t" | "tm";
 interface FileScope {
   aliases: Map<string, KeyFunction>;
   i18nObjects: Set<string>;
+  bindings: Map<unknown, ScopeVariable>;
+  callbacks: Map<ScopeVariable, KeyFunction>;
 }
 
 const SOURCE_EXTENSIONS = [".vue", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"];
-const SOURCE_IGNORED_ENTRIES = new Set([
-  "node_modules",
-  ".git",
-  ".nuxt",
-  ".output",
-  ".vercel",
-  ".netlify",
-  ".data",
-  ".cache",
-  "dist",
-  "coverage",
-  "public",
-]);
+const SOURCE_IGNORED_ENTRIES = new Set(["node_modules", "dist", "coverage", "public"]);
 // rt() renders an already resolved message and d()/n() format values, so none of them names a key.
 const KEY_FUNCTIONS = new Map<string, KeyFunction>([
   ["t", "t"],
@@ -89,6 +84,7 @@ export function collectTranslationUsage(
     keys: new Set(),
     patterns: [],
     literals: new Set(),
+    firstFieldSeparators: new Set(),
     dynamic: [],
     unparsedFiles: [],
   };
@@ -101,6 +97,16 @@ export function collectTranslationUsage(
     if (!I18N_HINT.test(text)) continue;
     if (file.endsWith(".vue")) scanVueFile(file, text, usage);
     else scanScriptFile(file, text, usage);
+  }
+  if (usage.firstFieldSeparators.size) {
+    const fields = new Set<string>();
+    for (const literal of usage.literals) {
+      for (const separator of usage.firstFieldSeparators) {
+        const index = literal.indexOf(separator);
+        if (index > 0) fields.add(literal.slice(0, index));
+      }
+    }
+    for (const field of fields) usage.literals.add(field);
   }
   for (const message of messages) collectLinkedKeys(message, usage);
   usage.dynamic.sort(
@@ -118,7 +124,7 @@ export function isKeyUsed(usage: TranslationUsage, key: string): boolean {
 }
 
 function scanScriptFile(file: string, text: string, usage: TranslationUsage) {
-  const parsed = parseScriptResult(file, text);
+  const parsed = parseScriptResult(file, text, undefined, { astType: "ts", range: true });
   if (!parsed.ast || parsed.incomplete) return scanUnparsed(file, text, usage);
   const scope = collectScope(parsed.ast);
   walkCalls(parsed.ast, file, scope, usage, 0);
@@ -251,6 +257,7 @@ function walkCalls(
       { start: node.start + offset, end: node.end + offset },
       kind,
       usage,
+      scope.bindings,
     );
   });
 }
@@ -261,9 +268,10 @@ function recordKeyArgument(
   location: { start: number; end: number },
   kind: KeyFunction,
   usage: TranslationUsage,
+  bindings?: FileScope["bindings"],
 ) {
   usage.references++;
-  const candidates = argument ? keyCandidates(argument) : [[null]];
+  const candidates = keyCandidates(argument, bindings, usage.firstFieldSeparators);
   let dynamic = candidates.length > MAX_KEY_CANDIDATES;
   for (const parts of dynamic ? [] : candidates) {
     if (parts.every((part) => typeof part === "string")) {
@@ -290,9 +298,46 @@ function expressionLocation(
 }
 
 /** Each candidate is the key as literal parts, with `null` where a runtime value goes. */
-function keyCandidates(node: AnyNode): Array<Array<string | null>> {
+function keyCandidates(
+  node: AnyNode,
+  bindings: FileScope["bindings"] | undefined,
+  firstFieldSeparators: Set<string>,
+  seen = new Set<ScopeVariable>(),
+): Array<Array<string | null>> {
   node = unwrap(node);
   if (!node) return [[null]];
+  const candidates = (child: AnyNode) => keyCandidates(child, bindings, firstFieldSeparators, seen);
+  if (node.type === "Identifier") {
+    const binding = bindings?.get(node);
+    const definition = binding?.defs[0];
+    if (
+      !binding ||
+      binding.defs.length !== 1 ||
+      definition?.type !== "Variable" ||
+      definition.parent.kind !== "const" ||
+      definition.node.id.type !== "Identifier" ||
+      seen.has(binding) ||
+      seen.size >= MAX_KEY_CANDIDATES
+    )
+      return [[null]];
+    seen.add(binding);
+    const result = candidates(definition.node.init);
+    seen.delete(binding);
+    return result;
+  }
+  if (node.type === "MemberExpression" && node.computed && node.property?.value === 0) {
+    const call = unwrap(node.object);
+    const callee = unwrap(call?.callee);
+    const separator = call?.arguments?.[0]?.value;
+    if (
+      call?.type === "CallExpression" &&
+      callee?.type === "MemberExpression" &&
+      !callee.computed &&
+      callee.property.name === "split" &&
+      (separator === "," || separator === "|" || separator === ":")
+    )
+      firstFieldSeparators.add(separator);
+  }
   if (typeof node.value === "string" && (node.type === "Literal" || node.type === "StringLiteral"))
     return [[node.value]];
   if (node.type === "TemplateLiteral") {
@@ -304,22 +349,25 @@ function keyCandidates(node: AnyNode): Array<Array<string | null>> {
     return [parts];
   }
   if (node.type === "BinaryExpression" && node.operator === "+") {
-    const left = keyCandidates(node.left);
-    const right = keyCandidates(node.right);
+    const left = candidates(node.left);
+    const right = candidates(node.right);
     if (left.length * right.length > MAX_KEY_CANDIDATES) return [[null]];
     return left.flatMap((head) => right.map((tail) => [...head, ...tail]));
   }
   if (node.type === "ConditionalExpression")
-    return [...keyCandidates(node.consequent), ...keyCandidates(node.alternate)];
+    return [...candidates(node.consequent), ...candidates(node.alternate)];
   if (node.type === "LogicalExpression")
-    return [...keyCandidates(node.left), ...keyCandidates(node.right)];
+    return [...candidates(node.left), ...candidates(node.right)];
   return [[null]];
 }
 
 function calleeKind(callee: AnyNode, scope: FileScope): KeyFunction | null {
   callee = unwrap(callee);
-  if (callee?.type === "Identifier")
-    return scope.aliases.get(callee.name) ?? KEY_FUNCTIONS.get(callee.name) ?? null;
+  if (callee?.type === "Identifier") {
+    const binding = scope.bindings.get(callee);
+    const callback = binding && scope.callbacks.get(binding);
+    return callback ?? scope.aliases.get(callee.name) ?? KEY_FUNCTIONS.get(callee.name) ?? null;
+  }
   if (callee?.type !== "MemberExpression" || callee.computed) return null;
   const name = staticName(callee.property);
   const kind = name ? KEY_FUNCTIONS.get(name) : undefined;
@@ -329,9 +377,16 @@ function calleeKind(callee: AnyNode, scope: FileScope): KeyFunction | null {
   return object?.type === "Identifier" && scope.i18nObjects.has(object.name) ? kind : null;
 }
 
-function collectScope(ast: unknown): FileScope {
+function collectScope(ast: ParsedScriptAst): FileScope {
   const scope = emptyScope();
+  const manager = analyzeScriptProgram(ast, "module");
+  const translators = new Map<ScopeVariable, KeyFunction>();
+  const calls: AnyNode[] = [];
+  for (const item of manager.scopes)
+    for (const { identifier, resolved } of item.references)
+      if (resolved) scope.bindings.set(identifier, resolved);
   walk(ast, (node) => {
+    if (node.type === "CallExpression") calls.push(node);
     if (node.type !== "VariableDeclarator") return;
     const init = unwrap(node.init);
     const fromUseI18n =
@@ -346,9 +401,38 @@ function collectScope(ast: unknown): FileScope {
       const kind = name ? KEY_FUNCTIONS.get(name) : undefined;
       const value =
         property.value?.type === "AssignmentPattern" ? property.value.left : property.value;
-      if (kind && value?.type === "Identifier") scope.aliases.set(value.name, kind);
+      if (kind && value?.type === "Identifier") {
+        scope.aliases.set(value.name, kind);
+        const binding = scope.bindings.get(value);
+        if (binding && fromUseI18n) translators.set(binding, kind);
+      }
     }
   });
+  if (!translators.size) return scope;
+  for (const call of calls) {
+    const callee = scope.bindings.get(unwrap(call.callee));
+    const definition = callee?.defs[0];
+    if (
+      !callee ||
+      definition?.type !== "FunctionName" ||
+      definition.node.type !== "FunctionDeclaration" ||
+      callee.references.some((reference) => reference.isWrite())
+    )
+      continue;
+    const fn = definition.node;
+    for (const [index, argument] of call.arguments.entries()) {
+      if (argument.type === "SpreadElement") break;
+      const binding = scope.bindings.get(unwrap(argument));
+      const kind = binding && translators.get(binding);
+      const param = fn.params[index];
+      if (!kind || param?.type !== "Identifier") continue;
+      const callback = manager
+        .getDeclaredVariables(fn)
+        .find((variable) => variable.identifiers.includes(param));
+      if (callback && !callback.references.some((reference) => reference.isWrite()))
+        scope.callbacks.set(callback, kind);
+    }
+  }
   return scope;
 }
 
@@ -367,7 +451,7 @@ function mentionsI18n(node: AnyNode): boolean {
 }
 
 function emptyScope(): FileScope {
-  return { aliases: new Map(), i18nObjects: new Set() };
+  return { aliases: new Map(), i18nObjects: new Set(), bindings: new Map(), callbacks: new Map() };
 }
 
 function scanUnparsed(file: string, text: string, usage: TranslationUsage) {
@@ -415,8 +499,9 @@ function collectSourceFiles(fs: RuleFileSystem, root: string): string[] {
     for (const entry of fs.readDir(dir) ?? []) {
       if (SOURCE_IGNORED_ENTRIES.has(entry.name)) continue;
       const absolute = resolve(dir, entry.name);
-      if (entry.isDirectory()) visit(absolute);
-      else if (
+      if (entry.isDirectory()) {
+        if (!entry.name.startsWith(".")) visit(absolute);
+      } else if (
         entry.isFile() &&
         SOURCE_EXTENSIONS.some((extension) => absolute.endsWith(extension))
       )
