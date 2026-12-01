@@ -194,6 +194,39 @@ function samePath(root: string, file: string) {
   return resolve(root, file).replace(/\\/g, "/");
 }
 
+export function pageNeverRendersOnServer(project: RouteRulesProject, file: string): boolean {
+  const manifest = project.nuxt?.manifest;
+  const routes = manifest?.routes;
+  if (
+    !manifest?.isCurrent ||
+    manifest.routeRulePagesCurrent !== true ||
+    !routes?.length ||
+    routes.some((route) => !route.parentFiles || route.alias || route.dynamic?.includes("alias")) ||
+    manifest.routerOptionsFiles?.length
+  )
+    return false;
+  const target = samePath(project.root, file);
+  const matches = routes.filter((route) =>
+    [route.file, ...route.parentFiles!].some(
+      (entry) => entry && samePath(project.root, entry) === target,
+    ),
+  );
+  const matcher = routeRulesMatcher(project);
+  return (
+    !!matcher &&
+    matches.length > 0 &&
+    matches.every(
+      ({ path, dynamic }) =>
+        path.startsWith("/") &&
+        !/[:*\\]/.test(path) &&
+        !dynamic?.includes("path") &&
+        match(matcher, path).rules.ssr === false &&
+        match(matcher, path.endsWith("/") ? path.slice(0, -1) || "/" : `${path}/`).rules.ssr ===
+          false,
+    )
+  );
+}
+
 function stalePageRules(): RouteRulesFact {
   return { state: "unknown", reason: "Nuxt page inputs changed or were not recorded" };
 }

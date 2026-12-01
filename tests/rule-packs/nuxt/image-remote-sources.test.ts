@@ -12,7 +12,7 @@ async function lines(files: Record<string, string>) {
     rules: [preferNuxtImg, preferNuxtPictureForFormats],
   });
   return result.diagnostics
-    .toSorted((a, b) => (a.range?.line ?? 0) - (b.range?.line ?? 0))
+    .toSorted((a, b) => (a.range?.line ?? 0) - (b.range?.line ?? 0) || a.code.localeCompare(b.code))
     .map((diagnostic) => `${diagnostic.code}:${diagnostic.range?.line}`);
 }
 
@@ -54,15 +54,23 @@ const avatar = 'https://avatars.githubusercontent.com/u/1?v=4'
   <NuxtImg src="/images/broken-connection.webp" format="webp" alt="" />
 </template>`;
 
+const ipx = "export default defineNuxtConfig({ image: { provider: 'ipx' } })";
+
 test("skips images whose source is a remote URL that Nuxt Image would not optimize", async () => {
   expect(
     await lines({
+      "nuxt.config.ts": ipx,
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2100-01-01T00:00:00.000Z",
+        autoImportEnabled: true,
+        autoImports: [{ name: "youtubeThumbnail", from: "app/utils/youtube.ts", kind: "app" }],
+      }),
       "app/composables/useFaviconUrl.ts": faviconUrl,
       "app/components/PaymentMethods.vue": paymentMethods,
       "app/utils/youtube.ts": youtube,
       "app/components/FeaturedVideo.vue": featured,
     }),
-  ).toEqual(["NUXT0006:10", "NUXT0006:11", "NUXT0007:12"]);
+  ).toEqual(["NUXT0006:10", "NUXT0006:10", "NUXT0006:11", "NUXT0006:12", "NUXT0007:12"]);
 });
 
 test("still reports remote images on a host that image.domains lists", async () => {
@@ -70,7 +78,7 @@ test("still reports remote images on a host that image.domains lists", async () 
     await lines({
       "nuxt.config.ts": `export default defineNuxtConfig({
   modules: ['@nuxt/image'],
-  image: { domains: ['i.ytimg.com'] },
+  image: { provider: 'ipx', domains: ['i.ytimg.com'] },
 })`,
       "app/utils/youtube.ts": youtube,
       "app/components/FeaturedVideo.vue": featured,
@@ -89,15 +97,78 @@ test("still reports remote images when image.domains is computed", async () => {
   expect(
     await lines({
       "nuxt.config.ts": `import { hosts } from './hosts'
-export default defineNuxtConfig({ image: { domains: hosts } })`,
+export default defineNuxtConfig({ image: { provider: 'ipx', domains: hosts } })`,
       "app/components/Avatar.vue": `<template><img src="https://avatars.githubusercontent.com/u/1" alt="" /></template>`,
     }),
   ).toEqual(["NUXT0006:1"]);
 });
 
+test("matches exact IPX hosts and leaves scoped template bindings unresolved", async () => {
+  expect(
+    await lines({
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ image: { provider: 'ipx', domains: ['example.com'] } })",
+      "app/components/Logo.vue": `<script setup>
+const src = 'https://cdn.example.com/avatar.png'
+</script>
+<template>
+<img src="https://example.com/avatar.png" alt="" />
+<img :src="src" alt="" />
+<img v-for="src in ['/avatar.png']" :src="src" alt="" />
+</template>`,
+    }),
+  ).toEqual(["NUXT0006:5", "NUXT0006:7"]);
+});
+
+test.each([
+  "const image = { provider: 'ipx', domains: ['example.com'] }; export default defineNuxtConfig({ image })",
+  "export default defineNuxtConfig({ image: { provider: 'cloudinary' } })",
+  "export default defineNuxtConfig({ ...otherConfig })",
+  "export default defineNuxtConfig({ extends: ['./layer'] })",
+  "export default defineNuxtConfig({ image: { provider: 'auto' } })",
+])("keeps remote diagnostics with %s", async (config) => {
+  expect(
+    await lines({
+      "nuxt.config.ts": config,
+      "app/components/Logo.vue": `<template>
+<img src="https://example.com/avatar.png" alt="" />
+<NuxtImg src="https://example.com/avatar.png" format="webp" alt="" />
+</template>`,
+    }),
+  ).toEqual(["NUXT0006:2", "NUXT0007:3"]);
+});
+
+test("keeps diagnostics for provider overrides and unresolved source bindings", async () => {
+  expect(
+    await lines({
+      "nuxt.config.ts": ipx,
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2100-01-01T00:00:00.000Z",
+        autoImportEnabled: true,
+        autoImports: [{ name: "getLogo", from: "app/utils/getLogo.ts", kind: "app" }],
+      }),
+      "app/utils/getLogo.ts": "export const getLogo = () => 'https://example.com/avatar.png'",
+      "app/components/Logo.vue": `<script setup>
+import { getLogo } from './local'
+const props = defineProps(['profile'])
+const fallback = { icon: 'https://example.com/avatar.png' }
+let src = 'https://example.com/avatar.png'
+src = '/avatar.png'
+</script>
+<template>
+<img :src="props.profile.icon" alt="" />
+<img :src="src" alt="" />
+<img :src="getLogo()" alt="" />
+<NuxtImg src="https://example.com/avatar.png" provider="cloudinary" format="webp" alt="" />
+</template>`,
+    }),
+  ).toEqual(["NUXT0006:9", "NUXT0006:10", "NUXT0006:11", "NUXT0007:12"]);
+});
+
 test("reports a remote source only when every branch of the binding is remote", async () => {
   expect(
     await lines({
+      "nuxt.config.ts": ipx,
       "app/components/Logo.vue": `<script setup lang="ts">
 const props = defineProps<{ dark: boolean; logo?: string }>()
 const both = { icon: 'https://cdn.example.com/a.svg' }

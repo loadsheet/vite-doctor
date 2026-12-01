@@ -32,11 +32,15 @@ async function codes(files: Record<string, string>) {
   return [...new Set(result.diagnostics.map((diagnostic) => diagnostic.code))].sort();
 }
 
-function manifest(pages: Array<{ path: string; file: string }>, routeRules: object) {
+function manifest(
+  pages: Array<{ path: string; file: string; alias?: string; parentFiles?: string[] }>,
+  routeRules: object,
+) {
   return JSON.stringify({
     generatedAt: "2100-01-01T00:00:00.000Z",
     appDir: "app",
     pages,
+    routes: pages.map((page) => ({ parentFiles: [], ...page })),
     routeRules,
     resolvedRouteRules: routeRules,
     routeRulePageMtimes: {},
@@ -61,6 +65,38 @@ test("hydration rules skip an app with ssr: false", async () => {
         "export default defineNuxtConfig({ ssr: false, devtools: { enabled: true } })",
     }),
   ).toEqual([]);
+});
+
+test("hydration rules stay enabled when an environment can turn SSR back on", async () => {
+  expect(
+    await codes({
+      ...hydrationFindings,
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ ssr: false, $production: { ssr: true } })",
+    }),
+  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0031", "NUXT0032", "NUXT0033"]);
+});
+
+test.each(
+  [
+    [{ path: "/admin", file: "app/pages/admin.vue", alias: "/public" }],
+    [
+      { path: "/admin", file: "app/pages/admin.vue" },
+      {
+        path: "/admin/settings",
+        file: "app/pages/admin/settings.vue",
+        parentFiles: ["app/pages/admin.vue"],
+      },
+    ],
+  ].map((pages) => [pages] as const),
+)("checks SSR outside the canonical page path", async (pages) => {
+  expect(
+    await browserGlobals({
+      "app/pages/admin.vue": `<script setup>const width = window.innerWidth</script><template><div>{{ width }}</div></template>`,
+      "app/pages/admin/settings.vue": `<template><div /></template>`,
+      ".nuxt/doctor.manifest.json": manifest(pages, { "/admin": { ssr: false } }),
+    }),
+  ).toEqual([1]);
 });
 
 test("hydration rules skip a page whose every route turns SSR off", async () => {
@@ -110,12 +146,38 @@ export const language = navigator.language`,
   ).toEqual([5]);
 });
 
+test("a browser flag must actually exclude the expression from SSR", async () => {
+  expect(
+    await browserGlobals({
+      "app/utils/environment.ts": `export const width = !import.meta.browser ? window.innerWidth : 0
+export const other = (import.meta.browser || Math.random() > 0) ? window.innerWidth : 0
+export const browser = import.meta.browser
+export const language = navigator.language`,
+    }),
+  ).toEqual([1, 2, 4]);
+});
+
+test("a ref with a DOM type can already be populated on the server", async () => {
+  expect(
+    await browserGlobals({
+      "app/components/Portal.vue": `<script setup lang="ts">
+const target = ref<HTMLElement | string | null>(null)
+target.value = '#portal'
+watchEffect(() => {
+  if (!target.value) return
+  window.scrollTo(0, 0)
+})
+</script>`,
+    }),
+  ).toEqual([6]);
+});
+
 test("a watchEffect that returns while its template refs are empty does not run on the server", async () => {
   expect(
     await browserGlobals({
       "app/components/barcode/ZxingReader.vue": `<script setup lang="ts">
-const video = ref<HTMLVideoElement | null>(null)
-const overlay = ref<HTMLCanvasElement | null>(null)
+const video = useTemplateRef<HTMLVideoElement>('video')
+const overlay = useTemplateRef<HTMLCanvasElement>('overlay')
 const panel = useTemplateRef('panel')
 const count = ref<number | null>(null)
 watchEffect(() => {

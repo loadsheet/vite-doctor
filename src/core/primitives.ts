@@ -342,6 +342,8 @@ export interface NuxtProjectInfo {
   ssr?: boolean;
   /** Whether the resolved config or statically known defaults enable SSR for hydration rules. */
   hydrationSsr?: boolean;
+  /** Resolved or statically proven app-wide opt-out, not an inconclusive config read. */
+  ssrDisabled?: boolean;
   runtimeConfig?: unknown;
   serverDirs: {
     api: string[];
@@ -417,6 +419,8 @@ export interface NuxtResolvedMiddleware {
  */
 export interface NuxtResolvedRoute {
   path: string;
+  /** Files of parent route records, even for children with absolute paths. */
+  parentFiles?: string[];
   name?: string;
   file?: string;
   sourceHash?: string;

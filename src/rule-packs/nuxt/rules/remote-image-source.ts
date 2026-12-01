@@ -1,227 +1,299 @@
 import { join, resolve } from "pathe";
-import type { RuleContext, TemplateElementNode } from "../../../core/index.js";
-import { parseScript } from "../../../core/internal/script.js";
+import type { SFCDescriptor } from "@vue/compiler-sfc";
+import type {
+  RuleContext,
+  TemplateElementNode,
+  TemplateParentNode,
+  TemplateRootNode,
+} from "../../../core/index.js";
+import { autoRegisteredNuxtLayers } from "../../../core/internal/runtime-graph.js";
+import { TemplateNodeType } from "../../../core/internal/template.js";
+import {
+  analyzeScript,
+  fileScriptScope,
+  scopeDialect,
+  type ScopeVariable,
+  type ScriptScope,
+} from "../../../core/internal/script-scope.js";
 import {
   exportedConfigObject,
   objectExpression,
   propertyValue,
-  topLevelBindings,
   unwrap,
 } from "./nuxt/nuxt-config-ast.js";
 
 type AnyNode = any;
 
-const ABSOLUTE_URL = /^(?:https?:)?\/\/([^/?#$]+)(?:[/?#]|$)/i;
-const MAX_DEPTH = 4;
+const MAX_DEPTH = 6;
+const CONFIG_FILES = ["ts", "mts", "cts", "js", "mjs", "cjs"].map((ext) => `nuxt.config.${ext}`);
 
-/**
- * The remote hosts an image element loads from, when every source Doctor can trace is an absolute
- * URL on a host that `image.domains` does not list. Nuxt Image passes such URLs through unchanged,
- * so a component adds nothing. Nothing when any source is local, unknown, or optimized.
- */
-export function unoptimizedRemoteHosts(
-  ctx: RuleContext,
-  element: TemplateElementNode,
-): string[] | undefined {
-  const urls = imageUrls(ctx, element);
-  if (!urls?.length) return;
-  const domains = imageDomains(ctx);
-  if (!domains) return;
-  const hosts = urls.map((url) => ABSOLUTE_URL.exec(url)?.[1]?.toLowerCase());
-  if (hosts.some((host) => !host || domains.some((domain) => matchesDomain(host, domain)))) return;
-  return [...new Set(hosts as string[])];
-}
+export function isUnoptimizedRemoteImage(ctx: RuleContext, element: TemplateElementNode): boolean {
+  const config = imageConfig(ctx);
+  if (!config || hasDynamicBinding(element, "src")) return false;
+  if (
+    element.tag !== "img" &&
+    (hasDynamicBinding(element, "provider") ||
+      ctx.helpers.hasVueDirective(element, "bind", "provider"))
+  )
+    return false;
+  const provider =
+    (element.tag === "img" ? null : ctx.helpers.getStaticVueAttributeValue(element, "provider")) ??
+    config.provider;
+  if (provider !== "ipx" && provider !== "ipxStatic") return false;
 
-function imageUrls(ctx: RuleContext, element: TemplateElementNode): string[] | undefined {
-  const value = ctx.helpers.getStaticVueAttributeValue(element, "src");
-  if (value !== null) return ABSOLUTE_URL.test(value) ? [value] : undefined;
-  const bound = (element.props as AnyNode[]).find(
-    (prop) => prop.name === "bind" && prop.arg?.isStatic && prop.arg.content === "src" && prop.exp,
+  const staticSrc = ctx.helpers.getStaticVueAttributeValue(element, "src");
+  const bound = (element.props as AnyNode[]).filter(
+    (prop) => prop.name === "bind" && prop.arg?.isStatic && prop.arg.content === "src",
   );
-  const expression = bound && ctx.helpers.parseTemplateExpression(bound.exp);
-  if (!expression) return;
-  const script = ctx.file.scriptAst as AnyNode;
-  return urlsOf(ctx, expression, script, 0);
+  if (bound.length > 1 || (bound.length && staticSrc !== null)) return false;
+  const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
+  const scope = staticSrc === null && !descriptor?.script ? fileScriptScope(ctx) : null;
+  const inTemplateScope = hasTemplateLocalScope(ctx.file.templateAst, element);
+  const hosts =
+    staticSrc !== null
+      ? hostOf(staticSrc)
+      : hostsOf(
+          ctx,
+          bound[0]?.exp && ctx.helpers.parseTemplateExpression(bound[0].exp),
+          scope,
+          true,
+          inTemplateScope,
+          0,
+        );
+  return !!hosts?.length && hosts.every((host) => !config.domains.includes(host));
 }
 
-// Absolute URL prefixes an expression can evaluate to, or nothing when one branch is unknown.
-function urlsOf(
+function hasDynamicBinding(element: TemplateElementNode, name: string) {
+  return (element.props as AnyNode[]).some(
+    (prop) =>
+      prop.name === "bind" && (!prop.arg?.isStatic || (prop.arg.content === name && !prop.exp)),
+  );
+}
+
+const scopedTemplates = new WeakMap<TemplateRootNode, WeakSet<TemplateElementNode>>();
+
+function hasTemplateLocalScope(
+  root: TemplateRootNode | null | undefined,
+  element: TemplateElementNode,
+): boolean {
+  if (!root) return true;
+  let scoped = scopedTemplates.get(root);
+  if (!scoped) {
+    const elements = new WeakSet<TemplateElementNode>();
+    function visit(parent: TemplateParentNode, inLocalScope: boolean) {
+      for (const child of parent.children) {
+        if (child.type !== TemplateNodeType.ELEMENT) continue;
+        const childScope =
+          inLocalScope ||
+          child.props.some(
+            (prop) =>
+              prop.type === TemplateNodeType.DIRECTIVE &&
+              (prop.name === "for" || prop.name === "slot"),
+          );
+        if (childScope) elements.add(child);
+        visit(child, childScope);
+      }
+    }
+    visit(root, false);
+    scopedTemplates.set(root, (scoped = elements));
+  }
+  return scoped.has(element);
+}
+
+function hostOf(value: unknown): string[] | undefined {
+  if (typeof value !== "string") return;
+  // Avoid URL-parser normalization differences (ports, escapes, userinfo, trailing dots).
+  const host = /^https?:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?:[/?#]|$)/i.exec(value)?.[1];
+  if (host) return [host];
+}
+
+function hostsOf(
   ctx: RuleContext,
-  node: AnyNode,
-  scope: AnyNode,
+  expression: AnyNode,
+  scope: ScriptScope | null,
+  template: boolean,
+  inTemplateScope: boolean,
   depth: number,
 ): string[] | undefined {
+  const node = unwrap(expression);
   if (!node || depth > MAX_DEPTH) return;
+  const follow = (child: AnyNode) =>
+    hostsOf(ctx, child, scope, template, inTemplateScope, depth + 1);
   switch (node.type) {
-    case "ParenthesizedExpression":
-    case "TSAsExpression":
-    case "TSNonNullExpression":
-      return urlsOf(ctx, node.expression, scope, depth);
     case "Literal":
-    case "StringLiteral":
-      return typeof node.value === "string" && ABSOLUTE_URL.test(node.value)
-        ? [node.value]
-        : undefined;
+      return hostOf(node.value);
     case "TemplateLiteral": {
-      const head = node.quasis?.[0]?.value?.cooked;
-      return typeof head === "string" && ABSOLUTE_URL.test(head) ? [head] : undefined;
+      const head = node.quasis[0]?.value.cooked;
+      if (node.expressions.length && !/^(?:https?:)?\/\/[^/?#]+[/?#]/i.test(head ?? "")) return;
+      return hostOf(head);
     }
-    case "ConditionalExpression":
-      return both(
-        urlsOf(ctx, node.consequent, scope, depth),
-        urlsOf(ctx, node.alternate, scope, depth),
-      );
-    case "Identifier": {
-      const init = declarationOf(scope, node.name);
-      return init && init.type !== "FunctionDeclaration"
-        ? urlsOf(ctx, init, scope, depth + 1)
-        : undefined;
+    case "ConditionalExpression": {
+      const left = follow(node.consequent);
+      const right = follow(node.alternate);
+      if (left && right) return [...left, ...right];
+      return;
     }
+    case "Identifier":
+      if (scope && !inTemplateScope)
+        return hostsOf(
+          ctx,
+          immutableBinding(variableOf(scope, node, template)),
+          scope,
+          false,
+          false,
+          depth + 1,
+        );
+      return;
     case "CallExpression": {
-      if (node.callee?.type !== "Identifier") return;
-      const found = functionNamed(ctx, scope, node.callee.name);
-      if (!found) return;
-      return all(
-        returnedValues(found.fn).map((value) => urlsOf(ctx, value, found.scope, depth + 1)),
-      );
-    }
-    case "MemberExpression":
-    case "StaticMemberExpression": {
-      if (node.computed || node.property?.type !== "Identifier") return;
-      // `group.method.icon` reads an object this file builds; every `icon:` it writes must be remote.
-      const values = propertyValues(scope, node.property.name);
-      return values.length
-        ? all(values.map((value) => urlsOf(ctx, value, scope, depth + 1)))
-        : undefined;
+      if (!scope || inTemplateScope || node.optional || node.callee.type !== "Identifier") return;
+      const variable = variableOf(scope, node.callee, template);
+      const found = variable
+        ? { scope, fn: immutableBinding(variable) }
+        : autoImportedFunction(ctx, node.callee.name);
+      const fn = found?.fn;
+      if (!fn || !found || fn.async || fn.generator) return;
+      if (
+        !["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(fn.type)
+      )
+        return;
+      const body = fn.body;
+      const value =
+        body.type === "BlockStatement"
+          ? body.body.at(-1)?.type === "ReturnStatement" &&
+            body.body
+              .slice(0, -1)
+              .every(
+                (statement: AnyNode) =>
+                  statement.type === "VariableDeclaration" && statement.kind === "const",
+              )
+            ? body.body.at(-1).argument
+            : undefined
+          : body;
+      return hostsOf(ctx, value, found.scope, false, false, depth + 1);
     }
   }
 }
 
-function both(left: string[] | undefined, right: string[] | undefined) {
-  return left && right ? [...left, ...right] : undefined;
+function moduleBinding(scope: ScriptScope, name: string) {
+  return scope.scopeManager.scopes.find((item) => item.type === "module")?.set.get(name);
 }
 
-function all(lists: Array<string[] | undefined>) {
-  if (!lists.length || lists.some((list) => !list)) return;
-  return lists.flat() as string[];
+function variableOf(scope: ScriptScope, node: AnyNode, template: boolean) {
+  return template
+    ? moduleBinding(scope, node.name)
+    : (scope.references.get(node)?.resolved ?? undefined);
 }
 
-function declarationOf(scope: AnyNode, name: string): AnyNode {
-  let found: AnyNode;
-  walk(scope, (node) => {
-    if (found) return false;
-    if (node.type === "FunctionDeclaration" && node.id?.name === name) found = node;
-    else if (
-      node.type === "VariableDeclarator" &&
-      node.id?.type === "Identifier" &&
-      node.id.name === name
+function immutableBinding(variable: ScopeVariable | undefined): AnyNode {
+  if (variable?.defs.length !== 1 || variable.references.some((ref) => ref.isWrite() && !ref.init))
+    return;
+  const def = variable.defs[0]!;
+  if (def.type === "FunctionName") return def.node;
+  if (def.type === "Variable" && def.parent.kind === "const" && def.node.id.type === "Identifier")
+    return def.node.init;
+}
+
+function autoImportedFunction(ctx: RuleContext, name: string) {
+  const nuxt = ctx.project.nuxt;
+  const entry = nuxt?.autoImports.get(name);
+  if (
+    !nuxt?.autoImportsAuthoritative ||
+    !nuxt.autoImportEnabled ||
+    !entry ||
+    entry.type ||
+    (entry.kind !== "app" && entry.kind !== "layer")
+  )
+    return;
+  const file = resolve(ctx.project.root, entry.from);
+  const text = ctx.fs.readText(file);
+  const scope = text && analyzeScript(text, scopeDialect(file));
+  if (scope) return { scope, fn: immutableBinding(moduleBinding(scope, entry.name)) };
+}
+
+interface ImageConfig {
+  provider?: string;
+  domains: string[];
+}
+
+function imageConfig(ctx: RuleContext): ImageConfig | undefined {
+  const key = `nuxt-image:config:${ctx.project.root}`;
+  const cached = ctx.cache.get<{ config?: ImageConfig }>(key);
+  if (cached) return cached.config;
+  const config = readImageConfig(ctx);
+  ctx.cache.set(key, { config });
+  return config;
+}
+
+function readImageConfig(ctx: RuleContext): ImageConfig | undefined {
+  if (
+    autoRegisteredNuxtLayers(ctx.project.root, ctx.fs).length ||
+    (ctx.project.nuxt?.layers.length ?? 0) > 1
+  )
+    return;
+  if (
+    (ctx.fs.readDir(ctx.project.root) ?? []).some(
+      (entry) =>
+        /^\.env(?:\.|$)/.test(entry.name) &&
+        /\bNUXT_IMAGE_(?:DOMAINS|PROVIDER)\b/.test(
+          ctx.fs.readText(join(ctx.project.root, entry.name)) ?? "",
+        ),
     )
-      found = node.init;
-    return true;
-  });
-  return found;
-}
-
-function functionNamed(ctx: RuleContext, scope: AnyNode, name: string) {
-  const local = declarationOf(scope, name);
-  if (isFunction(local)) return { fn: local, scope };
-  if (local) return;
-  for (const file of autoImportCandidates(ctx, name)) {
-    const text = ctx.fs.readText(file);
-    if (!text || !new RegExp(`\\b(?:function|const|let)\\s+${name}\\b`).test(text)) continue;
-    const program = parseScript(file, text);
-    const fn = declarationOf(program, name);
-    if (isFunction(fn)) return { fn, scope: program };
-  }
-}
-
-// Without a Nuxt manifest, fall back to the files Nuxt scans for auto-imports by default.
-function autoImportCandidates(ctx: RuleContext, name: string): string[] {
-  const entry = ctx.project.nuxt?.autoImports.get(name);
-  if (entry && (entry.kind === "app" || entry.kind === "layer"))
-    return [resolve(ctx.project.root, entry.from)];
-  if (entry) return [];
-  const appDir = ctx.project.nuxt?.appDir ?? ctx.project.root;
-  return ["composables", "utils"].flatMap((dir) =>
-    (ctx.fs.readDir(join(appDir, dir)) ?? [])
-      .filter((item) => item.isFile() && /\.[cm]?[jt]s$/.test(item.name))
-      .map((item) => join(appDir, dir, item.name)),
-  );
-}
-
-function isFunction(node: AnyNode) {
-  return (
-    node?.type === "FunctionDeclaration" ||
-    node?.type === "FunctionExpression" ||
-    node?.type === "ArrowFunctionExpression"
-  );
-}
-
-function returnedValues(fn: AnyNode): AnyNode[] {
-  if (fn.body?.type !== "BlockStatement" && fn.body?.type !== "FunctionBody") return [fn.body];
-  const values: AnyNode[] = [];
-  walk(fn.body, (node) => {
-    if (isFunction(node)) return false;
-    if (node.type === "ReturnStatement") values.push(node.argument);
-    return true;
-  });
-  return values;
-}
-
-function propertyValues(scope: AnyNode, key: string): AnyNode[] {
-  const values: AnyNode[] = [];
-  walk(scope, (node) => {
-    if (node.type === "Property" && !node.computed && (node.key?.name ?? node.key?.value) === key)
-      values.push(node.shorthand ? undefined : node.value);
-    return true;
-  });
-  return values;
-}
-
-const NUXT_CONFIG_FILES = ["ts", "mts", "js", "mjs"].map((extension) => `nuxt.config.${extension}`);
-
-/** Static `image.domains`, empty when unset, or nothing when Doctor cannot read the list. */
-function imageDomains(ctx: RuleContext): string[] | undefined {
-  const key = "nuxt-image:domains";
-  const cached = ctx.cache.get<{ domains?: string[] }>(key);
-  if (cached) return cached.domains;
-  const domains = readImageDomains(ctx);
-  ctx.cache.set(key, { domains });
-  return domains;
-}
-
-function readImageDomains(ctx: RuleContext): string[] | undefined {
-  const file = NUXT_CONFIG_FILES.map((name) => join(ctx.project.root, name)).find((path) =>
+  )
+    return;
+  const files = CONFIG_FILES.map((name) => join(ctx.project.root, name)).filter((path) =>
     ctx.fs.exists(path),
   );
-  const text = file && ctx.fs.readText(file);
-  if (!file || !text) return [];
-  if (!/\bimage\s*:/.test(text)) return [];
-  const program = parseScript(file, text) as AnyNode;
-  const bindings = program ? topLevelBindings(program) : new Map();
-  const config = program && exportedConfigObject(program, bindings);
-  const image = propertyValue(config, "image");
-  if (!config || (image && !objectExpression(image, bindings))) return;
-  const domains = unwrap(propertyValue(objectExpression(image, bindings), "domains"));
-  if (!domains) return [];
-  if (domains.type !== "ArrayExpression") return;
-  const values = domains.elements.map((element: AnyNode) => unwrap(element)?.value);
-  if (values.some((value: unknown) => typeof value !== "string")) return;
-  return values.map((domain: string) => domain.replace(/^https?:\/\//, "").toLowerCase());
-}
-
-function matchesDomain(host: string, domain: string) {
-  return host === domain || host.endsWith(`.${domain}`);
-}
-
-function walk(node: AnyNode, visit: (node: AnyNode) => boolean): void {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const child of node) walk(child, visit);
+  if (files.length > 1) return;
+  const file = files[0];
+  if (!file) return;
+  const text = ctx.fs.readText(file);
+  const scope = text && analyzeScript(text, scopeDialect(file));
+  if (!scope) return;
+  const config = exportedConfigObject(scope.ast, new Map());
+  if (
+    !hasStaticProperties(config) ||
+    config.properties.some((prop: AnyNode) => {
+      const key = prop.key.name ?? prop.key.value;
+      return (
+        key === "extends" || key === "theme" || (typeof key === "string" && key.startsWith("$"))
+      );
+    })
+  )
     return;
+  const option = unwrap(propertyValue(config, "image"));
+  if (!option) return { domains: [] };
+  const image = objectExpression(option, new Map());
+  if (!hasStaticProperties(image) || propertyValue(image, "providers")) return;
+  const provider = unwrap(propertyValue(image, "provider"));
+  if (provider && (provider.type !== "Literal" || typeof provider.value !== "string")) return;
+  const domains = unwrap(propertyValue(image, "domains"));
+  if (!domains) return { provider: provider?.value, domains: [] };
+  if (domains.type !== "ArrayExpression") return;
+  const hosts: string[] = [];
+  for (const element of domains.elements) {
+    const value = unwrap(element)?.value;
+    if (typeof value !== "string") return;
+    const domain = hostOf(value.startsWith("http") ? value : `http://${value}`)?.[0];
+    if (!domain) return;
+    hosts.push(domain);
   }
-  if (typeof node.type === "string" && !visit(node)) return;
-  for (const [key, value] of Object.entries(node))
-    if (key !== "__doctorParent" && key !== "parent" && value && typeof value === "object")
-      walk(value, visit);
+  return { provider: provider?.value, domains: hosts };
+}
+
+function hasStaticProperties(node: AnyNode) {
+  if (node?.type !== "ObjectExpression") return false;
+  const names = new Set<string>();
+  return node.properties.every((prop: AnyNode) => {
+    const key = prop.key?.name ?? prop.key?.value;
+    if (
+      prop.type !== "Property" ||
+      prop.computed ||
+      prop.kind !== "init" ||
+      typeof key !== "string" ||
+      names.has(key)
+    )
+      return false;
+    names.add(key);
+    return true;
+  });
 }

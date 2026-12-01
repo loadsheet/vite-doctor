@@ -1,6 +1,10 @@
 import { relative } from "pathe";
 import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
-import { parseScript } from "../../../../core/internal/script.js";
+import {
+  analyzeScript,
+  scopeDialect,
+  type ScriptScope,
+} from "../../../../core/internal/script-scope.js";
 import { BROWSER_GLOBALS, toPosixPath, type AnyNode } from "./shared.js";
 import {
   layerFor,
@@ -22,7 +26,30 @@ export interface AppOnlyUse {
 }
 
 const APP_ONLY_PACKAGE =
-  /^(?:vue|vue-router|pinia|nuxt\/app|#app|#components|@vueuse\/(?:core|nuxt)|@nuxt\/ui)(?:\/|$)/;
+  /^(?:vue-router|pinia|nuxt\/app|#app|#components|@vueuse\/(?:core|nuxt)|@nuxt\/ui)(?:\/|$)/;
+const VUE_CONTEXT_APIS = new Set([
+  "getCurrentInstance",
+  "inject",
+  "provide",
+  "useAttrs",
+  "useSlots",
+  "useTemplateRef",
+  "useCssModule",
+  "useCssVars",
+  "useId",
+  "onBeforeMount",
+  "onMounted",
+  "onBeforeUpdate",
+  "onUpdated",
+  "onBeforeUnmount",
+  "onUnmounted",
+  "onActivated",
+  "onDeactivated",
+  "onErrorCaptured",
+  "onServerPrefetch",
+  "onRenderTracked",
+  "onRenderTriggered",
+]);
 // Vue and Nuxt app APIs. Nitro auto-imports none of them.
 const APP_ONLY_CALLS = new Set([
   "ref",
@@ -126,9 +153,9 @@ function search(ctx: RuleContext, start: string, layers: LayerDirs[]): AppOnlyUs
     if (file.endsWith(".vue")) return { file: path, reason: "is a Vue component", via };
     const text = ctx.fs.readText(file);
     if (text === undefined) continue;
-    const ast = parseScript(file, text);
-    if (!ast) continue;
-    const scan = scanModule(ast, nitroNames, ctx);
+    const scope = analyzeScript(text, scopeDialect(file));
+    if (!scope) continue;
+    const scan = scanModule(scope, nitroNames, ctx);
     if (scan.reason) return { file: path, reason: scan.reason, via };
     const importer: BoundaryFile = {
       file,
@@ -153,13 +180,20 @@ function existingModule(ctx: RuleContext, path: string) {
     if (ctx.fs.stat(candidate)?.isFile()) return candidate;
 }
 
-function scanModule(ast: AnyNode, nitroNames: Set<string>, ctx: RuleContext) {
-  const declared = new Set<string>();
+function scanModule(scope: ScriptScope, nitroNames: Set<string>, ctx: RuleContext) {
   const imports: string[] = [];
-  const references: Array<{ node: AnyNode; parent: AnyNode }> = [];
-  const calls: string[] = [];
+  const appNames = ctx.project.nuxt?.autoImports;
+  const appOnlyName = (name: string) =>
+    !nitroNames.has(name) &&
+    !BOTH_SIDES.has(name) &&
+    (APP_ONLY_CALLS.has(name) || isAppAutoImport(appNames?.get(name)));
+  const isUnboundValue = (node: AnyNode) => {
+    const reference = scope.references.get(node);
+    return reference?.isValueReference && !reference.resolved && reference.isRead();
+  };
   let reason: string | undefined;
-  walk(ast, undefined, (node, parent) => {
+  let use: string | undefined;
+  walk(scope.ast, undefined, (node, parent) => {
     if (reason) return;
     switch (node.type) {
       case "ImportDeclaration":
@@ -172,8 +206,21 @@ function scanModule(ast: AnyNode, nitroNames: Set<string>, ctx: RuleContext) {
         );
         if (node.specifiers?.length && !values.length) return;
         if (APP_ONLY_PACKAGE.test(specifier)) reason = `imports ${specifier}`;
-        else imports.push(specifier);
-        for (const item of values) if (item.local?.name) declared.add(item.local.name);
+        else if (specifier === "#imports" || specifier === "vue") {
+          for (const item of values) {
+            const name =
+              staticString(
+                item.imported ?? (node.type === "ExportNamedDeclaration" ? item.local : undefined),
+              ) ??
+              (item.imported ?? (node.type === "ExportNamedDeclaration" ? item.local : undefined))
+                ?.name;
+            if (!name) continue;
+            if (specifier === "#imports" && appOnlyName(name))
+              reason = `imports ${name} from #imports`;
+            if (specifier === "vue" && VUE_CONTEXT_APIS.has(name)) reason = `imports vue (${name})`;
+            if (reason) break;
+          }
+        } else imports.push(specifier);
         return;
       }
       case "ImportExpression": {
@@ -182,43 +229,20 @@ function scanModule(ast: AnyNode, nitroNames: Set<string>, ctx: RuleContext) {
         else if (specifier) imports.push(specifier);
         return;
       }
-      case "VariableDeclarator":
-        collectNames(node.id, declared);
-        return;
-      case "FunctionDeclaration":
-      case "FunctionExpression":
-      case "ArrowFunctionExpression":
-        if (node.id?.name) declared.add(node.id.name);
-        for (const param of node.params ?? []) collectNames(param, declared);
-        return;
-      case "ClassDeclaration":
-        if (node.id?.name) declared.add(node.id.name);
-        return;
-      case "CatchClause":
-        collectNames(node.param, declared);
-        return;
       case "CallExpression":
-        if (node.callee?.type === "Identifier") calls.push(node.callee.name);
+        if (
+          node.callee?.type === "Identifier" &&
+          appOnlyName(node.callee.name) &&
+          isUnboundValue(node.callee)
+        )
+          use ??= `calls ${node.callee.name}()`;
         return;
       case "Identifier":
-        if (BROWSER_GLOBALS.has(node.name)) references.push({ node, parent });
+        if (BROWSER_GLOBALS.has(node.name) && isUnboundValue(node) && isGlobalRead(node, parent))
+          use ??= `reads the browser global ${node.name}`;
     }
   });
-  if (reason) return { reason, imports };
-  const appNames = ctx.project.nuxt?.autoImports;
-  const call = calls.find(
-    (name) =>
-      !declared.has(name) &&
-      !nitroNames.has(name) &&
-      !BOTH_SIDES.has(name) &&
-      (APP_ONLY_CALLS.has(name) || isAppAutoImport(appNames?.get(name))),
-  );
-  if (call) return { reason: `calls ${call}()`, imports };
-  const global = references.find(
-    ({ node, parent }) => !declared.has(node.name) && isGlobalRead(node, parent),
-  );
-  if (global) return { reason: `reads the browser global ${global.node.name}`, imports };
-  return { imports };
+  return { reason: reason ?? use, imports };
 }
 
 // Nitro does not auto-import the app's names, except shared/ code, which both sides scan.
@@ -240,18 +264,6 @@ function isGlobalRead(node: AnyNode, parent: AnyNode) {
     return parent.computed || parent.shorthand;
   if (parent.type === "PropertyDefinition" && parent.key === node) return parent.computed;
   return true;
-}
-
-function collectNames(pattern: AnyNode, names: Set<string>) {
-  if (!pattern) return;
-  if (pattern.type === "Identifier") names.add(pattern.name);
-  else if (pattern.type === "ObjectPattern")
-    for (const property of pattern.properties ?? [])
-      collectNames(property.type === "RestElement" ? property.argument : property.value, names);
-  else if (pattern.type === "ArrayPattern")
-    for (const element of pattern.elements ?? []) collectNames(element, names);
-  else if (pattern.type === "RestElement") collectNames(pattern.argument, names);
-  else if (pattern.type === "AssignmentPattern") collectNames(pattern.left, names);
 }
 
 function walk(

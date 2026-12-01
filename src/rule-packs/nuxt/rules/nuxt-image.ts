@@ -1,6 +1,6 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
-import { unoptimizedRemoteHosts } from "./remote-image-source.js";
+import { isUnoptimizedRemoteImage } from "./remote-image-source.js";
 
 const nuxtImageTags = new Set([
   "NuxtImg",
@@ -35,7 +35,7 @@ export const preferNuxtImg = createRule({
     return {
       template: {
         element(node) {
-          if (node.tag !== "img" || unoptimizedRemoteHosts(ctx, node)) return;
+          if (node.tag !== "img" || isUnoptimizedRemoteImage(ctx, node)) return;
           ctx.helpers.report(
             ctx,
             node,
@@ -153,7 +153,8 @@ export const preferNuxtPictureForFormats = createRule({
         element(node) {
           if (!isNuxtImgTag(node.tag)) return;
           const format = ctx.helpers.getStaticVueAttributeValue(node, "format");
-          if (!format || !/(webp|avif)/i.test(format) || unoptimizedRemoteHosts(ctx, node)) return;
+          if (!format || !/(webp|avif)/i.test(format) || isUnoptimizedRemoteImage(ctx, node))
+            return;
           ctx.helpers.report(
             ctx,
             node,

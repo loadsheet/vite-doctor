@@ -168,6 +168,40 @@ async function why(files: Record<string, string>) {
 
 test.each([
   [
+    "import { useState as state } from '#imports'; export const price = () => state('price')",
+    "useState",
+  ],
+  [
+    "export const price = () => useState('price'); export const apply = (useState: () => number) => useState()",
+    "useState",
+  ],
+  [
+    "export const price = () => window.innerWidth; export const apply = (window: number) => window",
+    "window",
+  ],
+])("finds app evidence in %s", async (source, evidence) => {
+  expect(
+    await why({
+      "app/utils/price.ts": source,
+      "server/api/price.ts": "import { price } from '~/utils/price'",
+    }),
+  ).toEqual([expect.stringContaining(evidence)]);
+});
+
+test.each([
+  "import { ref } from 'vue'; export const price = () => ref(2).value",
+  "import { useRuntimeConfig } from '#imports'; export const price = () => useRuntimeConfig()",
+])("allows Nitro-safe explicit imports in %s", async (source) => {
+  expect(
+    await why({
+      "app/utils/price.ts": source,
+      "server/api/price.ts": "import { price } from '~/utils/price'",
+    }),
+  ).toEqual([]);
+});
+
+test.each([
+  [
     "a zod schema",
     `import { z } from 'zod'\nimport { httpUrlSchema } from './validation'\nexport const adminUsersQuerySchema = z.object({ search: z.string().max(100).default(''), url: httpUrlSchema })`,
   ],
@@ -197,7 +231,10 @@ test.each([
 });
 
 test.each([
-  ["imports vue", `import { ref } from 'vue'\nexport const count = ref(0)`],
+  [
+    "imports vue (inject)",
+    `import { inject } from 'vue'\nexport const count = () => inject('count')`,
+  ],
   ["imports #app", `import { useNuxtApp } from '#app'\nexport const app = () => useNuxtApp()`],
   [
     "imports pinia",

@@ -190,7 +190,7 @@ export function isObjectPropertyKey(node: AnyNode) {
 export function isKnownGuardedBrowserGlobal(text: string, offset: number) {
   const before = text.slice(Math.max(0, offset - 80), offset);
   return (
-    /import\.meta\.(?:client|browser)|process\.client|typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*!==?\s*["']undefined["']/.test(
+    /typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*!==?\s*["']undefined["']/.test(
       before,
     ) ||
     /if\s*\([^)\n]*typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*={2,3}\s*["']undefined["'][^)\n]*$/.test(

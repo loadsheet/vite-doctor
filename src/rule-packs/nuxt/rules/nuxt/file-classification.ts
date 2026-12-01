@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { projectWorkspacePackages } from "../../../../core/internal/applicability.js";
 import { owningWorkspacePackage } from "../../../../core/internal/workspace-packages.js";
-import { pageRouteRules } from "../../../../core/internal/route-rules.js";
+import { pageNeverRendersOnServer } from "../../../../core/internal/route-rules.js";
 
 export const NUXT_APP_DIRS = new Set([
   "assets",
@@ -117,13 +117,7 @@ export function isNuxtRuntimeFile(ctx: RuleContext) {
  * pages Doctor maps to routes use route rules.
  */
 export function rendersOnServer(ctx: RuleContext) {
-  if (!ctx.project.ssr || ctx.project.nuxt?.ssr === false) return false;
-  const page = pageRouteRules(ctx.project, ctx.file.path);
-  return !(
-    page.state === "resolved" &&
-    page.routes.length > 0 &&
-    page.routes.every((route) => route.rules.ssr === false)
-  );
+  return !ctx.project.nuxt?.ssrDisabled && !pageNeverRendersOnServer(ctx.project, ctx.file.path);
 }
 
 export function isExplicitlyScannedByNuxt(ctx: RuleContext, kind: "imports" | "shared") {

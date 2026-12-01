@@ -1,4 +1,7 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
+import { subset, validRange } from "semver";
+import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
+import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
 
@@ -131,13 +134,19 @@ export const preferUseClipboard = createRule({
       return {};
     // A file that already calls useClipboard keeps a direct write on purpose, usually as a fallback.
     if (/\buseClipboard(?:Items)?\s*\(/.test(ctx.file.text)) return {};
+    const packages = projectWorkspacePackages(ctx.project);
+    const owner = owningWorkspacePackage(packages, ctx.file.relativePath);
+    const deps = packages.find((item) => item.root === owner)?.packages;
+    const range = deps?.["@vueuse/core"] ?? deps?.["@vueuse/nuxt"];
+    const hasItems = range && validRange(range) && subset(range, ">=10.6.0");
     return {
       CallExpression(node: AnyNode) {
         const method = /^(?:window\.)?navigator\.clipboard\.(\w+)$/.exec(
           ctx.helpers.getCalleeName(node) ?? "",
         )?.[1];
         const write = method ? CLIPBOARD_WRITES[method] : undefined;
-        if (!write || ctx.helpers.isTypeOnlyContext(node)) return;
+        if (!write || (method === "write" && !hasItems) || ctx.helpers.isTypeOnlyContext(node))
+          return;
         ctx.helpers.report(
           ctx,
           node,

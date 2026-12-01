@@ -54,6 +54,12 @@ test("leaves projects without VueUse alone", async () => {
   expect(await clipboard({ "app/components/CopyButton.vue": copyButton }, {})).toEqual([]);
 });
 
+test("recommends only the text API when the VueUse version predates useClipboardItems", async () => {
+  expect(
+    await clipboard({ "app/components/CopyButton.vue": copyButton }, { "@vueuse/core": "^10.5.0" }),
+  ).toEqual(["CopyButton.vue:4", "CopyButton.vue:8"]);
+});
+
 test("leaves files that already use useClipboard and keep a direct call as a fallback", async () => {
   expect(
     await clipboard(

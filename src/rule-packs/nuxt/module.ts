@@ -921,6 +921,7 @@ function serializeRoutes(
   pages: unknown[],
   sources: Map<string, ResolvedPageSource>,
   parentPath?: string,
+  parentFiles: string[] = [],
 ): NuxtResolvedRoute[] {
   return pages.flatMap((page: any) => {
     const own = typeof page?.path === "string" ? page.path : "";
@@ -933,7 +934,7 @@ function serializeRoutes(
       legacyDynamic instanceof Set ? [...legacyDynamic].map(String) : [],
     );
     const alias = (Array.isArray(page?.alias) ? page.alias : [page?.alias]).filter(Boolean);
-    const route: NuxtResolvedRoute = { path };
+    const route: NuxtResolvedRoute = { path, parentFiles };
     if (typeof page?.name === "string") route.name = page.name;
     if (typeof page?.file === "string") {
       route.file = resolve(rootDir, page.file);
@@ -944,7 +945,8 @@ function serializeRoutes(
     if (page?.redirect !== undefined) route.redirect = page.redirect;
     if (alias.length) route.alias = alias;
     if (dynamic.size) route.dynamic = [...dynamic];
-    return [route, ...serializeRoutes(rootDir, toArray(page?.children), sources, path)];
+    const ancestors = route.file ? [...parentFiles, route.file] : parentFiles;
+    return [route, ...serializeRoutes(rootDir, toArray(page?.children), sources, path, ancestors)];
   });
 }
 
