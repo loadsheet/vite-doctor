@@ -1,10 +1,10 @@
-import { basename, dirname, extname, join, relative, resolve } from "pathe";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "pathe";
 import type ts from "typescript";
-import { createRule, type RuleContext } from "../../../core/index.js";
+import { createRule, type ImportGraph, type RuleContext } from "../../../core/index.js";
 import { loadTypeScript } from "../../../core/internal/lazy-parsers.js";
 import { parseScript } from "../../../core/internal/script.js";
 import { diagnostics } from "../../../diagnostics.js";
-import type { AnyNode } from "./shared.js";
+import { isLikelySsrFile, type AnyNode } from "./shared.js";
 
 const MIN_BARREL_MODULES = 3;
 const MAX_TRACE_DEPTH = 8;
@@ -41,10 +41,19 @@ export const noBarrelFiles = createRule({
     severity: "info",
     confidence: "heuristic-high",
     docsUrl: "https://vite.dev/guide/performance#avoid-barrel-files",
-    requires: { script: true },
+    requires: { script: true, crossFile: true },
+    requiresContext: ["cross-file"],
+    cacheScope: "none",
   },
-  create(ctx) {
+  async create(ctx) {
     if (isGenerated(ctx.file.relativePath, ctx.file.text)) return;
+    const key = "vite:barrel-build-only-files";
+    let buildOnly = ctx.cache.get<Promise<Set<string>>>(key);
+    if (!buildOnly) {
+      buildOnly = buildOnlyFiles(ctx);
+      ctx.cache.set(key, buildOnly);
+    }
+    if ((await buildOnly).has(ctx.file.path)) return;
     return {
       ImportDeclaration(node: AnyNode) {
         if (node.importKind === "type") return;
@@ -67,15 +76,17 @@ export const noBarrelFiles = createRule({
           if (!origin.type) imports.push({ local: item.local.name, origin });
         }
         const needed = new Set(imports.map((entry) => entry.origin.file));
-        if (!needed.size || needed.size >= info.barrelModules.size) return;
-        if (needed.has(ctx.file.path)) return;
+        if (!needed.size || needed.has(ctx.file.path)) return;
+        const reexportsImporter = info.barrelModules.has(ctx.file.path);
+        const otherModules = info.barrelModules.size - Number(reexportsImporter);
+        if (needed.size >= otherModules) return;
 
         const rewrite = directImports(ctx, specifier, barrel, imports);
         const barrelPath = relative(ctx.project.root, barrel);
         const range = ctx.range(node.source);
         ctx.report(
           diagnostics.VITE0023({
-            why: `"${specifier}" resolves to the barrel file ${barrelPath}, which re-exports ${info.barrelModules.size} modules. In dev, Vite fetches and transforms every module the barrel re-exports even though this import only needs ${needed.size}.`,
+            why: `"${specifier}" resolves to the barrel file ${barrelPath}, which re-exports ${info.barrelModules.size} modules. In dev, Vite fetches and transforms ${reexportsImporter ? `the ${otherModules} other modules the barrel re-exports` : "every module the barrel re-exports"} even though this import only needs ${needed.size}.`,
             fix: `Import each binding from the module that defines it:\n${rewrite}`,
             sources: range ? [`${ctx.file.path}:${range.line}:${range.column}`] : undefined,
           }),
@@ -98,6 +109,71 @@ export const noBarrelFiles = createRule({
     };
   },
 });
+
+async function buildOnlyFiles(ctx: RuleContext): Promise<Set<string>> {
+  const { root, nuxt, nuxtModuleDefinitions, workspaceNuxt } = ctx.project;
+  const modules = [
+    ...(nuxtModuleDefinitions ?? []),
+    ...(workspaceNuxt ?? []).flatMap((owner) => owner.nuxtModuleDefinitions ?? []),
+  ];
+  const apps = [nuxt, ...(workspaceNuxt ?? []).map((owner) => owner.nuxt)].filter(
+    (app) => app !== undefined,
+  );
+  const serverDirs = apps.flatMap((app) =>
+    app.layers.map((layer) => resolve(layer.root, layer.serverDir ?? "server")),
+  );
+  const sharedDirs = apps.flatMap((app) =>
+    app.layers.map((layer) => resolve(layer.root, layer.sharedDir ?? "shared")),
+  );
+  const runtimeDirs = [
+    ...modules.flatMap((module) => (module.runtimeDir ? [module.runtimeDir] : [])),
+    ...sharedDirs,
+  ];
+  const graph = await ctx.inventory.importGraph();
+  const buildEntries = new Set(modules.map(({ entry }) => entry));
+  for (const file of graph.files) {
+    const path = relative(root, file);
+    if (
+      /(?:^|\/)(?:nuxt|nitro|vite|vitest)\.config\.[cm]?[jt]s$/.test(path) ||
+      /\.server\.[cm]?[jt]sx?$/.test(path) ||
+      isLikelySsrFile(path) ||
+      serverDirs.some((dir) => within(dir, file))
+    )
+      buildEntries.add(file);
+  }
+  if (!buildEntries.size) return buildEntries;
+
+  const fromBuild = reachableFiles(graph, buildEntries);
+  const maybeClient = graph.files.filter(
+    (file) =>
+      !buildEntries.has(file) &&
+      (!fromBuild.has(file) ||
+        file.endsWith(".vue") ||
+        /\.client\.[cm]?[jt]sx?$/.test(file) ||
+        runtimeDirs.some((dir) => within(dir, file))),
+  );
+  for (const file of reachableFiles(graph, maybeClient, buildEntries)) fromBuild.delete(file);
+  return fromBuild;
+}
+
+function reachableFiles(
+  graph: ImportGraph,
+  entries: Iterable<string>,
+  stopAt: ReadonlySet<string> = new Set(),
+) {
+  const visited = new Set(entries);
+  for (const file of visited) {
+    for (const edge of graph.importsOf(file)) {
+      if (edge.to && !edge.typeOnly && !stopAt.has(edge.to)) visited.add(edge.to);
+    }
+  }
+  return visited;
+}
+
+function within(root: string, file: string): boolean {
+  const path = relative(root, file);
+  return path !== ".." && !path.startsWith("../") && !isAbsolute(path);
+}
 
 function moduleInfo(ctx: RuleContext, file: string): ModuleInfo | null {
   const key = `vite:barrel-module:${file}`;

@@ -382,3 +382,73 @@ export * from './charts'`,
     expect(page).toContain("fetches and transforms every module");
   });
 });
+
+test("victorgarciaesgi/nuxt-typed-router src/core/parser/walkRoutes.ts:8 uses a barrel in the Nuxt module", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [noBarrelFiles],
+    files: {
+      "package.json": JSON.stringify({
+        name: "nuxt-typed-router",
+        exports: { ".": "./dist/module.mjs" },
+        devDependencies: { "@nuxt/module-builder": "*" },
+      }),
+      "src/module.ts": `import { defineNuxtModule } from "@nuxt/kit";
+import { walkRoutes } from "./core/parser/walkRoutes";
+export default defineNuxtModule({ setup() { walkRoutes() } });`,
+      "src/core/parser/walkRoutes.ts": `import { extractRouteParamsFromPath } from "./params";
+export function walkRoutes() { return extractRouteParamsFromPath() }`,
+      "src/core/parser/params/index.ts":
+        "export * from './extractRouteParamsFromPath';\nexport * from './findParamTarget';\nexport * from './pathParams';",
+      "src/core/parser/params/extractRouteParamsFromPath.ts":
+        "export function extractRouteParamsFromPath() {}",
+      "src/core/parser/params/findParamTarget.ts": "export function findParamTarget() {}",
+      "src/core/parser/params/pathParams.ts": "export function pathParams() {}",
+      "src/runtime/Routes.vue": `<script setup lang="ts">
+import { extractRouteParamsFromPath } from "../core/parser/params";
+extractRouteParamsFromPath()
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics).toMatchObject([
+    { code: "VITE0023", file: expect.stringMatching(/src\/runtime\/Routes\.vue$/) },
+  ]);
+});
+
+test("Nagell/portfolio-nuxt app/components/ui/calendar/Calendar.vue:55 already loads every other barrel module", async () => {
+  const directory = "app/components/ui/calendar";
+  const siblings = [
+    "CalendarCell",
+    "CalendarCellTrigger",
+    "CalendarGrid",
+    "CalendarGridBody",
+    "CalendarGridHead",
+    "CalendarGridRow",
+    "CalendarHeadCell",
+    "CalendarHeader",
+    "CalendarHeading",
+    "CalendarNextButton",
+    "CalendarPrevButton",
+  ];
+  const result = await run({
+    [`${directory}/Calendar.vue`]: `<script setup lang="ts">
+import { ${siblings.join(", ")} } from '.'
+</script>
+<template><CalendarGrid /></template>`,
+    [`${directory}/index.ts`]: ["Calendar", ...siblings]
+      .map((name) => `export { default as ${name} } from './${name}.vue'`)
+      .join("\n"),
+    ...Object.fromEntries(
+      siblings.map((name) => [`${directory}/${name}.vue`, "<template><div /></template>"]),
+    ),
+    "app/app.vue": `<script setup lang="ts">
+import { Calendar } from './components/ui/calendar'
+</script>
+<template><Calendar /></template>`,
+  });
+
+  expect(result.diagnostics).toMatchObject([
+    { code: "VITE0023", file: expect.stringMatching(/app\/app\.vue$/) },
+  ]);
+});
