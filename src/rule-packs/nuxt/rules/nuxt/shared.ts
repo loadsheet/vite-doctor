@@ -11,6 +11,7 @@ import { doctorInternalDiagnostics } from "../../../../core/internal-diagnostic-
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
 import {
   namePattern,
+  findAncestor,
   nearestFunctionOrProgram,
   walkScriptLocal,
   type AnyNode,
@@ -115,19 +116,18 @@ export function report(
   });
 }
 
-export function hasPriorAwaitInSameExecutionScope(node: AnyNode, awaitMustFinish = false): boolean {
+export function hasPriorAwaitInSameExecutionScope(node: AnyNode): boolean {
   const scope = nearestFunctionOrProgram(node);
   if (!scope) return false;
   let seenAwait = false;
   const targetStart = node.start ?? node.range?.[0] ?? 0;
   walkScriptLocal(scope.body ?? scope, (current) => {
     if (seenAwait || current.type !== "AwaitExpression") return;
-    const offset = awaitMustFinish
-      ? (current.end ?? current.range?.[1])
-      : (current.start ?? current.range?.[0]);
-    if (offset === undefined || offset >= targetStart) return;
     if (nearestFunctionOrProgram(current) !== scope) return;
-    seenAwait = true;
+    const end = current.end ?? current.range?.[1];
+    seenAwait =
+      (end !== undefined && end <= targetStart) ||
+      findAncestor(current, (parent) => parent === node) !== null;
   });
   return seenAwait;
 }

@@ -14,6 +14,7 @@ import {
 } from "./shared.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
+import { nativeSetupContext } from "./native-async-context.js";
 
 const COMPONENT_SCOPED = new Set([
   "useAsyncData",
@@ -34,28 +35,50 @@ export const noComposableAfterAwait = createRule({
     docsUrl:
       "https://nuxt.com/docs/4.x/api/composables/use-nuxt-app#a-deeper-explanation-of-context",
     cacheScope: "none",
-    requires: { script: true, nuxt: true },
+    requires: { script: true, nuxt: true, crossFile: true },
   },
-  create(ctx) {
+  async create(ctx) {
+    if (!isNuxtRuntimeFile(ctx) || !ctx.file.text.includes("await")) return;
     const evidence = createNuxtRuntimeEvidence(ctx);
-    if (!isNuxtRuntimeFile(ctx) || isClientOnlyPath(ctx.file.relativePath) || !rendersOnServer(ctx))
-      return;
+    const clientFile = isClientOnlyPath(ctx.file.relativePath) || !rendersOnServer(ctx);
     const nativeAsyncContext = ctx.project.nuxt?.asyncContext === true;
+    const hasNativeSetupContext =
+      nativeAsyncContext && !clientFile ? await nativeSetupContext(ctx) : () => false;
     const composables = new Set([...NUXT_AUTO_IMPORTS, "useSeoMeta", "useHead", "useHeadSafe"]);
     const visit = (node: AnyNode) => {
       const name = resolveLocalCalleeName(ctx, node);
-      if (!name || !composables.has(name) || !hasPriorAwaitInSameExecutionScope(node)) return;
+      if (!name || !composables.has(name)) return;
       if (isTopLevelVueScriptSetupCall(ctx, node)) return;
       if (name === "navigateTo" && isReturnedFromRouteMiddleware(ctx.file.relativePath, node))
         return;
       if (name === "navigateTo" && isVueComponentFunctionNavigation(ctx.file.relativePath, node))
         return;
-      if (evidence.isClientCallable(node)) return;
-      if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
-      if (isInsideRestoredNuxtContext(node) && !hasPriorAwaitInSameExecutionScope(node, true))
-        return;
-      if (nativeAsyncContext) {
-        if (!COMPONENT_SCOPED.has(name) || !hasPriorAwaitInSameExecutionScope(node, true)) return;
+      const callback = nearestFunctionOrProgram(node);
+      const wrapper = contextWrapper(callback);
+      const restored = wrapper && restoresNuxtApp(wrapper);
+      const afterAwait = hasPriorAwaitInSameExecutionScope(node);
+      let enteredAfterAwait = false;
+      for (
+        let call = wrapper;
+        call && !isTopLevelVueScriptSetupCall(ctx, call);
+        call = contextWrapper(nearestFunctionOrProgram(call))
+      ) {
+        if (hasPriorAwaitInSameExecutionScope(call)) {
+          enteredAfterAwait = true;
+          break;
+        }
+      }
+      if (!afterAwait && !enteredAfterAwait) return;
+      const execution = evidence.executionFor(node);
+      if (execution === "event-handler" || execution === "returned-command") return;
+      const appAvailable =
+        clientFile ||
+        execution === "client-only" ||
+        ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text) ||
+        (restored && (!afterAwait || nativeAsyncContext)) ||
+        hasNativeSetupContext(callback);
+      if (appAvailable) {
+        if (!COMPONENT_SCOPED.has(name)) return;
         report(
           ctx,
           node,
@@ -81,20 +104,26 @@ export const noComposableAfterAwait = createRule({
   },
 });
 
-function isInsideRestoredNuxtContext(node: AnyNode): boolean {
-  const callback = nearestFunctionOrProgram(node);
+function contextWrapper(callback: AnyNode): AnyNode {
   const call = callback?.__doctorParent;
-  if (call?.type !== "CallExpression" || call.arguments[0] !== callback) return false;
+  if (call?.type !== "CallExpression" || call.arguments[0] !== callback) return null;
   const method = call.callee;
+  return method?.type === "MemberExpression" &&
+    !method.computed &&
+    method.property?.name === "runWithContext"
+    ? call
+    : null;
+}
+
+function restoresNuxtApp(call: AnyNode): boolean {
+  const receiver = call.callee.object;
+  if (receiver?.type !== "Identifier") return false;
+  const binding = resolveLexicalBinding(receiver);
   if (
-    method?.type !== "MemberExpression" ||
-    method.computed ||
-    method.property?.name !== "runWithContext" ||
-    method.object?.type !== "Identifier"
+    binding?.__doctorParent?.kind !== "const" ||
+    binding.id?.type !== "Identifier" ||
+    binding.init?.type !== "CallExpression"
   )
-    return false;
-  const binding = resolveLexicalBinding(method.object);
-  if (binding?.__doctorParent?.kind !== "const" || binding.init?.type !== "CallExpression")
     return false;
   const getApp = binding.init.callee;
   if (getApp?.type !== "Identifier") return false;

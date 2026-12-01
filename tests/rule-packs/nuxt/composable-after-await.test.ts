@@ -66,3 +66,97 @@ test("harlan-zw/requestindexing.com layers/pro-saas/app/composables/auth.ts:24 r
     expect.stringContaining("useRuntimeConfig() is called after await"),
   ]);
 });
+
+const nativeConfig = "export default defineNuxtConfig({ experimental: { asyncContext: true } })";
+
+test.each([
+  ["await useExample()", []],
+  ["import { useExample as loadExample } from './composables/useExample'; await loadExample()", []],
+  ["const pending = useExample(); await pending", ["error"]],
+  ["await useExample(); useExample()", ["error"]],
+])("requires the native context wrapper at each helper call: %s", async (setup, severities) => {
+  const result = await run({
+    "nuxt.config.ts": nativeConfig,
+    "app/app.vue": `<script setup>${setup}</script>`,
+    "app/composables/useExample.ts": `export async function useExample() {
+      await load()
+      return useNuxtApp()
+    }`,
+  });
+  expect(result.diagnostics.map((item) => item.severity)).toEqual(severities);
+});
+
+test.each(["app/pages/index.vue", "app/components/Details.client.vue"])(
+  "keeps Vue scope warnings in client-only setup helpers: %s",
+  async (file) => {
+    const result = await run({
+      "nuxt.config.ts": file.includes(".client.") ? "" : "export default { ssr: false }",
+      [file]: `<script setup>
+        async function useDetails() {
+          await load()
+          useHead({ title: 'Details' })
+          navigateTo('/details')
+        }
+        await useDetails()
+      </script>`,
+    });
+    expect(result.diagnostics.map((item) => [item.severity, item.message])).toEqual([
+      [
+        "warn",
+        expect.stringContaining("useHead() is called after await and may lose Vue component scope"),
+      ],
+    ]);
+  },
+);
+
+test("restoring the Nuxt app after suspension does not restore Vue component scope", async () => {
+  const result = await run({
+    "app/composables/useDetails.ts": `export async function useDetails() {
+      const nuxtApp = useNuxtApp()
+      await load()
+      nuxtApp.runWithContext(() => useHead({ title: 'Details' }))
+    }`,
+  });
+  expect(result.diagnostics.map((item) => item.severity)).toEqual(["warn"]);
+});
+
+test("a destructured Vue app does not restore Nuxt context", async () => {
+  const result = await run({
+    "app/composables/useExample.ts": `export async function useExample() {
+      const { vueApp } = useNuxtApp()
+      await load()
+      await vueApp.runWithContext(async () => await useNuxtApp())
+    }`,
+  });
+  expect(result.diagnostics.map((item) => item.severity)).toEqual(["error"]);
+});
+
+test.each([
+  [false, "error"],
+  [true, "warn"],
+])(
+  "await in a call argument suspends before invocation (native context: %s)",
+  async (native, severity) => {
+    const result = await run({
+      "nuxt.config.ts": `export default { experimental: { asyncContext: ${native} } }`,
+      "app/composables/useExample.ts": `export async function useExample() {
+        const nuxtApp = useNuxtApp()
+        nuxtApp.runWithContext(async () => await useAsyncData('sync-key', () => 1))
+        await nuxtApp.runWithContext(async () => await useAsyncData(await key(), () => 1))
+      }`,
+    });
+    expect(result.diagnostics.map((item) => item.severity)).toEqual([severity]);
+  },
+);
+
+test("a later computed config key can override the native async context setting", async () => {
+  const result = await run({
+    "nuxt.config.ts": `export default { experimental: { asyncContext: true, ['async' + 'Context']: false } }`,
+    "app/app.vue": `<script setup>await useExample()</script>`,
+    "app/composables/useExample.ts": `export async function useExample() {
+      await load()
+      return useNuxtApp()
+    }`,
+  });
+  expect(result.diagnostics.map((item) => item.severity)).toEqual(["error"]);
+});
