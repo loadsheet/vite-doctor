@@ -79,7 +79,7 @@ export function createNuxtProjectInventory(
     );
   };
   const discovery = isCurrent && registrationFilter(root, manifest?.appRegistrationIgnore);
-  const current = (kind: "components" | "pages" | "plugins") =>
+  const current = (kind: keyof NonNullable<NuxtDoctorManifest["appRegistration"]>) =>
     discovery && registrationIsCurrent(root, discovery, manifest?.appRegistration?.[kind]);
   return {
     scannedComposableFiles: manifest?.scannedComposableFiles?.map((file) => resolve(root, file)),
@@ -95,7 +95,9 @@ export function createNuxtProjectInventory(
         }))
       : undefined,
     resolvedComponents: current("components") ? manifest?.resolvedComponents : undefined,
-    resolvedMiddleware: isCurrent ? manifest?.resolvedMiddleware : undefined,
+    resolvedMiddleware: current("middleware")
+      ? manifest?.resolvedMiddleware?.map((file) => resolve(root, file))
+      : undefined,
     hasServerPageIslands: current("pages") ? manifest?.hasServerPageIslands : undefined,
     componentIslands: isCurrent ? manifest?.componentIslands : undefined,
     keyedComposables: keyedComposables(root, manifest?.keyedComposables),

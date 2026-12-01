@@ -1091,6 +1091,15 @@ async function appRegistration(
           files(app.plugins.map(({ src }) => src)),
         )
       : undefined,
+    middleware: Array.isArray(app.middleware)
+      ? await snapshot(
+          layers.map(({ appMiddleware }) => ({
+            path: appMiddleware,
+            patterns: [...patterns("*"), ...patterns("*/index")],
+          })),
+          files(app.middleware.map(({ path }) => path)),
+        )
+      : undefined,
   };
   return { appRegistration, appRegistrationIgnore };
 }

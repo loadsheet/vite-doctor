@@ -551,9 +551,8 @@ export interface NuxtDoctorManifest {
   }>;
   hasServerPageIslands?: boolean;
   appRegistrationIgnore?: NuxtAppRegistrationIgnore;
-  appRegistration?: Record<
-    "components" | "pages" | "plugins",
-    NuxtAppRegistrationSnapshot | undefined
+  appRegistration?: Partial<
+    Record<"components" | "pages" | "plugins" | "middleware", NuxtAppRegistrationSnapshot>
   >;
   componentIslands?: boolean | "auto";
   componentTransformExclude?: Array<{ source: string; flags: string }>;

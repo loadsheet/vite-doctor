@@ -46,11 +46,37 @@ export default defineNuxtPlugin(() => {
 test("uses an empty middleware list without disabling plugin path inference", async () => {
   expect(
     await fixtureSeverities({
-      ".nuxt/doctor.manifest.json": manifest({ resolvedMiddleware: [] }),
+      "nuxt.config.ts": "export default defineNuxtConfig({ dir: { middleware: 'guards' } })",
+      ".nuxt/doctor.manifest.json": manifest({
+        resolvedMiddleware: [],
+        appRegistration: {
+          middleware: {
+            directories: [{ path: "app/guards", patterns: ["*.ts"], entries: [] }],
+            files: [],
+          },
+        },
+      }),
       "app/middleware/resync.ts": `export default () => refreshNuxtData()`,
       "app/plugins/main.ts": `export default defineNuxtPlugin(() => refreshNuxtData())`,
     }),
   ).toEqual(["warn", "error"]);
+});
+
+test("falls back to middleware discovery for files added after prepare", async () => {
+  expect(
+    await fixtureSeverities({
+      ".nuxt/doctor.manifest.json": manifest({
+        resolvedMiddleware: [],
+        appRegistration: {
+          middleware: {
+            directories: [{ path: "app/middleware", patterns: ["*.ts"], entries: [] }],
+            files: [],
+          },
+        },
+      }),
+      "app/middleware/refresh.global.ts": `export default defineNuxtRouteMiddleware(() => refreshNuxtData())`,
+    }),
+  ).toEqual(["error"]);
 });
 
 test("recognizes directory-index plugins in detected layers", async () => {
