@@ -2225,9 +2225,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxthub/prefer-cached-event-handler": {
     description:
-      "Finds Nuxthub project code that should use the supported cached event handler pattern instead.",
-    why: "Cached server responses are shared beyond one request. Personalized data in a shared cache can leak state or serve stale content.",
-    recommendedReplacement: "Use the Nuxthub-supported cached event handler pattern instead.",
+      "Suggests response caching for NuxtHub routes that fetch upstream data or query content, database, or KV storage.",
+    why: "Caching can avoid repeating expensive work for public responses. Doctor looks for work in the exported event handler and local functions it calls. It skips handlers that read request bodies, cookies, headers, or session data, and routes with observed prerender or cache configuration.",
+    recommendedReplacement:
+      "Consider cachedEventHandler() or a Nitro cache route rule when the response is public.",
     examples: [
       {
         title: "Cache public expensive handlers",

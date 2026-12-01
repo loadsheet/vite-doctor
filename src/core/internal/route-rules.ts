@@ -100,9 +100,13 @@ export function handlerRouteRules(project: RouteRulesProject, file: string): Rou
     state: "resolved",
     routes: [...new Set(routes)].map((route) => ({
       route,
-      ...match(matcher, route.replace(/:\w+|\*\*/g, "_")),
+      ...match(matcher, nitroHandlerRulePath(route)),
     })),
   };
+}
+
+export function nitroHandlerRulePath(route: string) {
+  return route.replace(/\*\*(?::\w+)?|:\w+/g, "_");
 }
 
 /**
@@ -161,7 +165,14 @@ function match(matcher: Matcher, path: string): Omit<RouteRulesForRoute, "route"
 
 function routeRulesMatcher(project: RouteRulesProject): Matcher | null {
   const source = project.nuxt?.manifest?.resolvedRouteRules;
-  if (!source) return null;
+  return source ? matcherFor(source) : null;
+}
+
+export function matchNitroRouteRules(source: Record<string, unknown>, path: string) {
+  return match(matcherFor(source), path).rules;
+}
+
+function matcherFor(source: Record<string, unknown>): Matcher {
   let cached = matchers.get(source);
   if (cached) return cached;
   const rules = new Map<string, NitroRouteRules>();
@@ -186,7 +197,7 @@ function normalizeRouteRules(input: NitroRouteRules): NitroRouteRules {
     rules.cache = { ...rules.cache, swr: true };
     if (typeof input.swr === "number") rules.cache.maxAge = input.swr;
   }
-  if (input.cache === false) rules.cache = false;
+  if (input.cache === false || (input.swr === false && !input.cache)) rules.cache = false;
   return rules;
 }
 
