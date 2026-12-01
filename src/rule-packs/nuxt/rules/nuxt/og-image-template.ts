@@ -4,6 +4,7 @@ import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.
 import { workspaceViewRoot } from "../../../../core/internal/workspace-nuxt.js";
 
 const defaultTemplatePath = /^components\/(?:OgImage|OgImageTemplate|OgImageCommunity|og-image)\//;
+const rendererTemplateSuffix = /\.(?:satori|takumi|chromium)\.vue$/;
 
 export async function isServerOnlyOgImageTemplate(ctx: RuleContext): Promise<boolean> {
   const nuxt = ctx.project.nuxt;
@@ -24,7 +25,12 @@ export async function isServerOnlyOgImageTemplate(ctx: RuleContext): Promise<boo
       return false;
   } else {
     const root = join(ctx.project.root, workspaceViewRoot(ctx.project) ?? ".");
-    if (!registersDefaultTemplates(ctx, root)) return false;
+    const registration = defaultTemplateRegistration(ctx, root);
+    if (
+      !registration ||
+      (registration === "renderer-only" && !rendererTemplateSuffix.test(ctx.file.path))
+    )
+      return false;
   }
 
   const graph = await ctx.inventory.importGraph();
@@ -33,16 +39,18 @@ export async function isServerOnlyOgImageTemplate(ctx: RuleContext): Promise<boo
     .some((edge) => !edge.typeOnly && edge.clientReachable !== false);
 }
 
-function registersDefaultTemplates(ctx: RuleContext, root: string): boolean {
+type DefaultRegistration = "all" | "renderer-only" | false;
+
+function defaultTemplateRegistration(ctx: RuleContext, root: string): DefaultRegistration {
   const key = `nuxt/fetch/no-raw-fetch-in-setup:og-image:${root}`;
-  const cached = ctx.cache.get<boolean>(key);
+  const cached = ctx.cache.get<DefaultRegistration>(key);
   if (cached !== undefined) return cached;
   const registered = readDefaultRegistration(ctx, root);
   ctx.cache.set(key, registered);
   return registered;
 }
 
-function readDefaultRegistration(ctx: RuleContext, root: string): boolean {
+function readDefaultRegistration(ctx: RuleContext, root: string): DefaultRegistration {
   for (const extension of ["ts", "mts", "js", "mjs", "cjs", "cts"]) {
     const file = join(root, `nuxt.config.${extension}`);
     const text = ctx.fs.readText(file);
@@ -54,7 +62,7 @@ function readDefaultRegistration(ctx: RuleContext, root: string): boolean {
     const enabled = read("ogImage", "enabled");
     const islands = read("experimental", "componentIslands");
     const ssr = read("ssr");
-    return (
+    const active =
       modules?.type === "ArrayExpression" &&
       modules.elements.some(
         (entry: { type?: string; value?: unknown } | null) =>
@@ -64,9 +72,12 @@ function readDefaultRegistration(ctx: RuleContext, root: string): boolean {
       (ogImage === undefined || ogImage?.type === "ObjectExpression") &&
       (enabled === undefined || enabled?.value === true) &&
       read("ogImage", "componentDirs") === undefined &&
-      (ssr === undefined || ssr?.value === true) &&
-      (islands === undefined || islands?.value === true || islands?.value === "auto")
-    );
+      (ssr === undefined || ssr?.value === true);
+    if (!active) return false;
+    if (islands?.value === false) return "renderer-only";
+    return islands === undefined || islands?.value === true || islands?.value === "auto"
+      ? "all"
+      : false;
   }
   return false;
 }

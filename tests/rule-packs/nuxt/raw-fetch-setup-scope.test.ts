@@ -148,6 +148,47 @@ import Example from '../components/OgImage/Example.vue'
 </script>
 <template><Example username="example" /></template>`;
 
+test.each<[string, Record<string, string>, string[]]>([
+  ["without a manifest", {}, []],
+  [
+    "with islands disabled in the resolved manifest",
+    {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date(Date.now() + 10_000).toISOString(),
+        appDir: "app",
+        componentIslands: false,
+        resolvedComponents: [
+          {
+            name: "OgImageExample",
+            file: "app/components/OgImage/Example.takumi.vue",
+            mode: "server",
+          },
+        ],
+      }),
+    },
+    [rule],
+  ],
+  [
+    "with a direct client import",
+    { "app/pages/index.vue": importingPage.replace("Example.vue", "Example.takumi.vue") },
+    [rule],
+  ],
+])("uses effective OG Image island registration %s", async (_, files, expected) => {
+  const result = await runRuleFixture({
+    rule: noRawFetchInSetup,
+    framework: "nuxt",
+    dependencies: { "nuxt-og-image": "6.0.0" },
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({
+        modules: ['nuxt-og-image'], experimental: { componentIslands: false }
+      })`,
+      "app/components/OgImage/Example.takumi.vue": ogImageTemplate,
+      ...files,
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.ruleId)).toEqual(expected);
+});
+
 test.each([
   ["disabled", `{ modules: ['nuxt-og-image'], ogImage: { enabled: false } }`, importingPage],
   [
