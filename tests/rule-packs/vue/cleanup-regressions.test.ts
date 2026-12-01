@@ -521,6 +521,20 @@ if (import.meta.client) onBeforeUnmount(() => clearInterval(timer))
   ).toEqual([]);
 });
 
+test("computed import.meta properties do not prove a watcher is client-only", async () => {
+  expect(
+    await diagnose({
+      "app/components/Timer.vue": `<script setup>
+let timer
+if (!import.meta['server']) {
+  watch(source, () => { clearInterval(timer); timer = setInterval(tick, 1000) }, { immediate: true })
+}
+onBeforeUnmount(() => clearInterval(timer))
+</script>`,
+    }),
+  ).toEqual(["VUE0004", "VUE0021"]);
+});
+
 test("Nuxt client component registration does not cover real-path imports", async () => {
   const path = "app/components/Timer.client.vue";
   const files = {
@@ -548,6 +562,27 @@ import DirectTimer from './components/Timer.client.vue'
 <template><Timer /><DirectTimer /></template>`,
     }),
   ).toEqual(["VUE0021"]);
+  const globApp = `<script setup>
+const timers = import.meta.glob('./components/*.client.vue', { eager: true, import: 'default' })
+const DirectTimer = timers['./components/Timer.client.vue']
+</script>
+<template><Timer /><component :is="DirectTimer" /></template>`;
+  expect(await diagnose({ ...files, "app/app.vue": globApp })).toEqual(["VUE0021"]);
+  expect(
+    await diagnose({
+      ...files,
+      "app/app.vue": globApp.replace("./components/*.client.vue", "./components/*.server.vue"),
+    }),
+  ).toEqual([]);
+  expect(
+    await diagnose({
+      ...files,
+      "app/app.vue": globApp.replace(
+        "'./components/*.client.vue'",
+        "[`./components/*.client.vue`, '!./components/Timer.client.vue']",
+      ),
+    }),
+  ).toEqual([]);
 });
 
 test("watcher teardown registration cannot assume the timer has been acquired", async () => {

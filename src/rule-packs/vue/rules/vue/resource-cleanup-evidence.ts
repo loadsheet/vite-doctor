@@ -1,6 +1,9 @@
-import { resolve } from "pathe";
+import { dirname, resolve } from "pathe";
+import picomatch from "picomatch";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import type { RuleContext } from "../../../../core/index.js";
+import type { ImportGraph, RuleContext } from "../../../../core/index.js";
+import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
+import { parseScriptResult } from "../../../../core/internal/script.js";
 import {
   analyzeScript,
   perFile,
@@ -8,6 +11,8 @@ import {
   scriptScope,
   type ScopeVariable as Variable,
 } from "../../../../core/internal/script-scope.js";
+import { parseVueScriptsResult } from "../../../../core/internal/sfc.js";
+import { SFC_TEMPLATE_PARSE_OPTIONS } from "../../../../core/internal/template.js";
 import { renderTemplateReads, templateHandlerReads } from "./template-reads.js";
 import { type AnyNode, namePattern } from "./shared.js";
 
@@ -98,8 +103,90 @@ async function isNuxtClientComponent(ctx: RuleContext): Promise<boolean> {
     graph.files.includes(ctx.file.path) &&
     !graph
       .importersOf(ctx.file.path)
-      .some((edge) => !edge.typeOnly && edge.specifier !== "#components")
+      .some((edge) => !edge.typeOnly && edge.specifier !== "#components") &&
+    !globImportsFor(ctx, graph).some((matches) => matches(ctx.file.path))
   );
+}
+
+const globImportsByGraph = new WeakMap<ImportGraph, Array<(path: string) => boolean>>();
+
+function globImportsFor(ctx: RuleContext, graph: ImportGraph) {
+  const cached = globImportsByGraph.get(graph);
+  if (cached) return cached;
+  const matchers: Array<(path: string) => boolean> = [];
+  for (const file of graph.files) {
+    const text = ctx.fs.readText(file);
+    if (!text?.includes("import.meta.glob")) continue;
+    const script = file.endsWith(".vue")
+      ? parseGlobImporterSfc(file, text)
+      : parseScriptResult(file, text);
+    if (script.incomplete) matchers.push(() => true);
+    if (script.ast) collectGlobImports(script.ast, file, matchers);
+  }
+  globImportsByGraph.set(graph, matchers);
+  return matchers;
+}
+
+function parseGlobImporterSfc(file: string, text: string) {
+  const { descriptor, errors } = loadVueCompilerSfc().parse(text, {
+    filename: file,
+    sourceMap: false,
+    templateParseOptions: SFC_TEMPLATE_PARSE_OPTIONS,
+  });
+  const script = parseVueScriptsResult(file, descriptor, text);
+  return { ast: script.ast, incomplete: errors.length > 0 || script.incomplete };
+}
+
+function collectGlobImports(
+  node: AnyNode,
+  file: string,
+  matchers: Array<(path: string) => boolean>,
+) {
+  const callee = node.type === "CallExpression" ? unwrap(node.callee) : undefined;
+  if (
+    callee?.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.property?.name === "glob" &&
+    isImportMeta(callee.object)
+  ) {
+    const [arg, options] = node.arguments;
+    const patterns = arg?.type === "ArrayExpression" ? arg.elements : [arg];
+    const customBase =
+      options &&
+      (options.type !== "ObjectExpression" ||
+        options.properties.some(
+          (prop: AnyNode) =>
+            propertyName(prop) === "base" || prop.computed || prop.type === "SpreadElement",
+        ));
+    const includes: Array<(path: string) => boolean> = [];
+    const excludes: Array<(path: string) => boolean> = [];
+    for (const patternNode of patterns) {
+      const pattern =
+        patternNode?.type === "TemplateLiteral" && !patternNode.expressions.length
+          ? patternNode.quasis[0].value.raw
+          : patternNode?.type === "Literal"
+            ? patternNode.value
+            : undefined;
+      if (typeof pattern !== "string") continue;
+      const excluded = pattern.startsWith("!");
+      const glob = excluded ? pattern.slice(1) : pattern;
+      const prefix = /^(?:\.\.?\/)+/.exec(glob)?.[0];
+      if (customBase || !prefix) {
+        if (!excluded) includes.push(() => true);
+        continue;
+      }
+      const base = `${resolve(dirname(file), prefix).replace(/\/$/, "")}/`;
+      const matches = picomatch(glob.slice(prefix.length), { dot: true });
+      (excluded ? excludes : includes).push(
+        (path) => path.startsWith(base) && matches(path.slice(base.length)),
+      );
+    }
+    if (includes.length)
+      matchers.push(
+        (path) => includes.some((match) => match(path)) && !excludes.some((match) => match(path)),
+      );
+  }
+  for (const child of children(node)) collectGlobImports(child, file, matchers);
 }
 
 export function replaceableEventListeners(ctx: RuleContext): Array<{ start: number; end: number }> {
@@ -550,10 +637,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     }
     if (node.type !== "MemberExpression") return undefined;
     const object = unwrap(node.object);
-    if (
-      !(object?.type === "MetaProperty" && object.meta?.name === "import") &&
-      !(object?.name === "process" && !bindings.get(object))
-    )
+    if (isImportMeta(object) ? node.computed : object?.name !== "process" || bindings.get(object))
       return undefined;
     const name = memberName(node);
     return name === "client" ? true : name === "server" ? false : undefined;
@@ -1651,6 +1735,12 @@ function memberName(node: AnyNode): string | undefined {
   if (!node.computed && node.property?.type === "Identifier") return node.property.name;
   if (node.property?.type === "Literal" && typeof node.property.value === "string")
     return node.property.value;
+}
+
+function isImportMeta(node: AnyNode): boolean {
+  return (
+    node?.type === "MetaProperty" && node.meta?.name === "import" && node.property?.name === "meta"
+  );
 }
 
 function propertyName(node: AnyNode): string | undefined {
