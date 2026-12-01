@@ -22,6 +22,10 @@ test.each([
     "const label = ref('')\nwatch(() => count.value, () => { label.value = `#${count.value}` })",
   ],
   [
+    "a direct read of a ref source in a source array",
+    "const doubled = ref(0)\nwatch([count], () => { doubled.value = count.value * 2 })",
+  ],
+  [
     "an immediate watch",
     "const doubled = ref(0)\nwatch(count, (value) => { doubled.value = value * 2 }, { immediate: true })",
   ],
@@ -113,6 +117,14 @@ test.each([
     "const stamp = ref(0)\nwatch(count, () => { stamp.value = Date.now() })",
   ],
   [
+    "a nested property of a watched ref value",
+    "const draft = ref({ source: 'TwitchLive' })\nconst snapshot = ref('')\nwatch(draft, () => { snapshot.value = draft.value.source })",
+  ],
+  [
+    "a nested property of the current callback value",
+    "const draft = ref({ source: 'TwitchLive' })\nconst snapshot = ref('')\nwatch(draft, (value) => { snapshot.value = value.source })",
+  ],
+  [
     "an effect that reads nothing local",
     "const stamp = ref(0)\nwatchEffect(() => { stamp.value = Date.now() })",
   ],
@@ -202,6 +214,27 @@ test("wolfstar-project/wolfstar.rocks app/components/guild/social/Editor.vue:229
     ),
   );
   expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  ["a sibling property", "draft.source", []],
+  ["a dynamic property", "draft[key]", []],
+  ["the watched property", "draft['errorCode']", ["VUE0034"]],
+])("checks whether the watcher tracks %s on the same object", async (_, read, codes) => {
+  const result = await runVueSfcRuleFixture(
+    preferComputedOverWatchAssign,
+    setup(
+      `const draft = reactive({ errorCode: 'refused', source: 'TwitchLive' })
+      const key = 'source'
+      const refusedSource = ref<string | null>(null)
+      watch(() => draft.errorCode, (code) => {
+        refusedSource.value = code ? ${read} : null
+      }, { immediate: true })`,
+      "{{ refusedSource }}",
+      `${IMPORTS}\nimport { reactive } from 'vue'`,
+    ),
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(codes);
 });
 
 test("wolfstar-project/wolfstar.rocks app/components/mana/Checkbox.vue:126 keeps the first paint unanimated", async () => {

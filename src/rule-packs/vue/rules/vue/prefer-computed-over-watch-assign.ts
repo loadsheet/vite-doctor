@@ -1,7 +1,7 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName, type ScopeVariable } from "../../../../core/internal/script-scope.js";
-import { AnyNode, bindingNames, createRule, namePattern, report } from "./shared.js";
+import { AnyNode, createRule, namePattern, report } from "./shared.js";
 import {
   constBinding,
   indexedScript,
@@ -16,6 +16,7 @@ import {
 const RULE_ID = "vue/reactivity/prefer-computed-over-watch-assign";
 const WATCHERS = new Set(["watch", "watchEffect"]);
 const REFS = new Set(["ref", "shallowRef"]);
+const REF_SOURCES = new Set([...REFS, "computed", "customRef", "toRef"]);
 const FUNCTION_TYPES = new Set(["ArrowFunctionExpression", "FunctionExpression"]);
 const SIDE_EFFECT_TYPES = new Set([
   "AssignmentExpression",
@@ -94,17 +95,27 @@ function derivedWatches(ctx: RuleContext): Map<number, DerivedWatch> {
       if (!assignment) continue;
       const target = derivedRef(script, assignment.left, call);
       if (!target || writtenByTemplate(template, target.name)) continue;
-      const read = readVariables(script, assignment.right);
-      if (!read || read.has(target)) continue;
-      if (effect ? !read.size : !derivesFromSources(script, call, callback, read)) continue;
+      const reads = readReferences(script, assignment.right);
+      if (!reads) continue;
+      const variables = new Set(reads.values());
+      if (variables.has(target)) continue;
+      const currentValue =
+        !effect && callback.params[0]?.type === "Identifier"
+          ? script.scopeManager.acquire(callback, true)?.set.get(callback.params[0].name)
+          : undefined;
+      if (
+        effect
+          ? ![...variables].some(Boolean)
+          : !derivesFromSources(script, call, currentValue, reads)
+      )
+        continue;
       const isImmediate = effect ? false : immediate(call.arguments[2]);
       if (isImmediate === undefined) continue;
       result.set(call.range[0], {
         target: target.name,
         expression: ctx.file.text.slice(assignment.right.range[0], assignment.right.range[1]),
         lazy: !effect && !isImmediate,
-        fromCallbackValue:
-          !effect && parameterBindings(script, callback, 0).some((variable) => read.has(variable)),
+        fromCallbackValue: currentValue !== undefined && variables.has(currentValue),
       });
     }
   } catch {
@@ -218,19 +229,20 @@ function writtenByTemplate(template: string, name: string): boolean {
   return false;
 }
 
-/** Variables the expression reads, or `undefined` when evaluating it has side effects. */
-function readVariables(script: IndexedScript, expression: AnyNode): Set<ScopeVariable> | undefined {
-  const read = new Set<ScopeVariable>();
+/** References the expression reads, or `undefined` when evaluating it has side effects. */
+function readReferences(script: IndexedScript, expression: AnyNode) {
+  const reads = new Map<AnyNode, ScopeVariable | null>();
   let pure = true;
   const visit = (node: AnyNode) => {
+    node = unwrapTs(node);
     if (!pure || !node?.type) return;
     if (SIDE_EFFECT_TYPES.has(node.type)) {
       pure = false;
       return;
     }
     if (node.type === "Identifier") {
-      const variable = script.references.get(node)?.resolved;
-      if (variable) read.add(variable);
+      const reference = script.references.get(node);
+      if (reference) reads.set(node, reference.resolved);
     }
     for (const key of script.visitorKeys[node.type] ?? []) {
       const value = node[key];
@@ -239,7 +251,7 @@ function readVariables(script: IndexedScript, expression: AnyNode): Set<ScopeVar
     }
   };
   visit(expression);
-  return pure ? read : undefined;
+  return pure ? reads : undefined;
 }
 
 /**
@@ -249,35 +261,84 @@ function readVariables(script: IndexedScript, expression: AnyNode): Set<ScopeVar
 function derivesFromSources(
   script: IndexedScript,
   call: AnyNode,
-  callback: AnyNode,
-  read: Set<ScopeVariable>,
+  currentValue: ScopeVariable | undefined,
+  reads: Map<AnyNode, ScopeVariable | null>,
 ): boolean {
-  const otherParams = [
-    ...parameterBindings(script, callback, 1),
-    ...parameterBindings(script, callback, 2),
-  ];
-  if (otherParams.some((variable) => read.has(variable))) return false;
-  const sources = readVariables(script, call.arguments[0]);
-  const watched = new Set([...(sources ?? []), ...parameterBindings(script, callback, 0)]);
-  if (![...read].some((variable) => watched.has(variable))) return false;
-  return [...read].every((variable) => {
-    if (watched.has(variable)) return true;
+  const source = unwrapTs(call.arguments[0]);
+  const sources: AnyNode[] = source?.type === "ArrayExpression" ? source.elements : [source];
+  const watched = sources.flatMap((source) => watchedAccess(script, source) ?? []);
+  if (currentValue) watched.push({ variable: currentValue, path: [] });
+  let usesWatchedValue = false;
+  for (const [identifier, variable] of reads) {
+    if (!variable) return false;
+    const path = readPath(script, identifier);
+    if (!path) return false;
+    if (
+      watched.some(
+        (access) =>
+          access.variable === variable &&
+          access.path.length === path.length &&
+          access.path.every((key, index) => key === path[index]),
+      )
+    ) {
+      usesWatchedValue = true;
+      continue;
+    }
     const definition = variable.defs[0];
-    if (definition?.type !== "Variable") return false;
+    if (path.length || definition?.type !== "Variable") return false;
     const node: AnyNode = definition.node;
     const init = unwrapTs(node.init);
-    return constBinding(script, node) === variable && init?.type === "Literal" && !init.regex;
-  });
+    if (constBinding(script, node) !== variable || init?.type !== "Literal" || init.regex)
+      return false;
+  }
+  return usesWatchedValue;
 }
 
-function parameterBindings(
-  script: IndexedScript,
-  callback: AnyNode,
-  index: number,
-): ScopeVariable[] {
-  const names = new Set(bindingNames(callback.params[index]));
-  if (!names.size) return [];
-  return (script.scopeManager.acquire(callback)?.variables ?? []).filter((variable) =>
-    names.has(variable.name),
-  );
+interface WatchedAccess {
+  variable: ScopeVariable;
+  path: string[];
+}
+
+function watchedAccess(script: IndexedScript, source: AnyNode): WatchedAccess | undefined {
+  source = unwrapTs(source);
+  if (source?.type === "Identifier") {
+    const variable = script.references.get(source)?.resolved;
+    const definition = variable?.defs[0];
+    if (!variable || definition?.type !== "Variable") return;
+    const declarator: AnyNode = definition.node;
+    const init = unwrapTs(declarator.init);
+    return constBinding(script, declarator) === variable &&
+      init?.type === "CallExpression" &&
+      vueApiCall(script, init.callee, REF_SOURCES)
+      ? { variable, path: ["value"] }
+      : undefined;
+  }
+  if (!FUNCTION_TYPES.has(source?.type) || source.async || source.generator) return;
+  let value = source.body;
+  if (value.type === "BlockStatement") {
+    if (value.body.length !== 1 || value.body[0].type !== "ReturnStatement") return;
+    value = value.body[0].argument;
+  }
+  const path: string[] = [];
+  value = unwrapTs(value);
+  while (value?.type === "MemberExpression") {
+    const key = memberName(value);
+    if (value.optional || key === undefined) return;
+    path.unshift(key);
+    value = unwrapTs(value.object);
+  }
+  const variable = value?.type === "Identifier" && script.references.get(value)?.resolved;
+  return variable ? { variable, path } : undefined;
+}
+
+function readPath(script: IndexedScript, identifier: AnyNode): string[] | undefined {
+  const path: string[] = [];
+  let [parent, child] = valueParent(script, identifier);
+  while (parent?.type === "MemberExpression" && parent.object === child) {
+    const key = memberName(parent);
+    if (parent.optional || key === undefined) return;
+    path.push(key);
+    [parent, child] = valueParent(script, parent);
+  }
+  return path;
 }
