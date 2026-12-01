@@ -1,5 +1,6 @@
-import { isAbsolute, relative, resolve } from "pathe";
+import { relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
+import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-paths.js";
 import { parseScriptResult } from "../../../../core/internal/script.js";
 import type { AnyNode } from "./shared.js";
 
@@ -72,6 +73,7 @@ const FRAMEWORK_SOURCES =
   /^(#|nuxt(\/|$)|vue(-|\/|$)|@vue\/|@vueuse\/|@nuxt\/|@nuxtjs\/|pinia|@pinia\/|@unhead\/|unhead)/;
 const NON_COMPOSABLE_SOURCES = /^(@nuxt\/kit|nuxt\/kit|h3|nitropack|nitro|unstorage)(\/|$)/;
 const PROJECT_SOURCES = /^(\.|~|@\/|@@\/|~~\/)/;
+const SCRIPT_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"];
 
 const PLAIN_GLOBALS = new Set([
   "Array",
@@ -238,6 +240,7 @@ export function createSetupContextAnalyzer(ctx: RuleContext) {
       : nuxt.autoImports;
   const modules = new WeakMap<object, ReturnType<typeof setupModule>>();
   const active = new Set<AnyNode>();
+  const aliases = appAliases(nuxt);
 
   function moduleScope(program: AnyNode) {
     let scope = modules.get(program);
@@ -249,13 +252,21 @@ export function createSetupContextAnalyzer(ctx: RuleContext) {
   }
 
   function localExportRequiresContext(source: string, name: string) {
-    const root = ctx.project.root;
-    const path = /^(~|@)\//.test(source)
-      ? resolve(nuxt.appDir, source.slice(2))
-      : /^(~~|@@)\//.test(source)
-        ? resolve(root, source.slice(3))
-        : resolve(root, source);
-    if (!/\.(?:[cm]?[jt]s|[jt]sx)$/.test(path) || active.size >= 8) return false;
+    if (active.size >= 8) return false;
+    const base = sourcePath(source, aliases, ctx.project.root);
+    if (!base || base.split("/").includes("node_modules")) return false;
+    const resolutionKey = `nuxt/setup-context-path:${base}`;
+    let path = ctx.cache.get<string | null>(resolutionKey);
+    if (path === undefined) {
+      const candidates = [
+        ...SCRIPT_EXTENSIONS.map((ext) => `${base}${ext}`),
+        ...SCRIPT_EXTENSIONS.map((ext) => `${base}/index${ext}`),
+      ];
+      if (SCRIPT_EXTENSIONS.some((ext) => base.endsWith(ext))) candidates.unshift(base);
+      path = candidates.find((candidate) => ctx.fs.stat(candidate)?.isFile()) ?? null;
+      ctx.cache.set(resolutionKey, path);
+    }
+    if (!path) return false;
     const key = `nuxt/setup-context-ast:${path}`;
     let program = ctx.cache.get<Record<string, unknown> | null>(key);
     if (program === undefined) {
@@ -418,18 +429,11 @@ function scanSetupContext(
       }
       if (APP_CONTEXT_ACCESSORS.has(exportName) || /^use\w*Store$/.test(exportName)) return;
       if (exportName === "useQuery" && /^@tanstack\/vue-query(?:$|\/)/.test(packageSource)) {
-        const client = unwrapExpression(node.arguments[1]);
-        const spread = node.arguments.some((arg: AnyNode) => arg.type === "SpreadElement");
-        if (
-          !spread &&
-          (!client ||
-            (client.type === "Identifier" && client.name === "undefined") ||
-            (client.type === "Literal" && client.value === null))
-        )
-          signal = name;
+        signal = name;
         return;
       }
       const nuxtModule = NUXT_CONTEXT_APIS.get(exportName);
+      const headApi = nuxtModule === "composables/head";
       if (
         nuxtModule &&
         (packageSource === "#imports" ||
@@ -437,12 +441,18 @@ function scanSetupContext(
           packageSource === "nuxt/app" ||
           packageSource === `#app/${nuxtModule}` ||
           packageSource === `nuxt/dist/app/${nuxtModule}` ||
+          (headApi &&
+            [
+              "nuxt/app/composables/head",
+              "nuxt/dist/head/runtime/composables",
+              "#unhead/composables",
+            ].includes(packageSource)) ||
           (exportName === "useRoute" && packageSource === "vue-router"))
       ) {
-        signal = name;
+        if (!headApi || !suppliesHeadContext(node, lexical)) signal = name;
         return;
       }
-      if (entry && (isAbsolute(packageSource) || PROJECT_SOURCES.test(packageSource))) {
+      if (entry) {
         if (localExportRequiresContext(source, exportName)) signal = name;
         return;
       }
@@ -475,6 +485,41 @@ function setupModule(program: AnyNode) {
 
 function packageImportSource(source: string) {
   return source.replace(/^(?:.*\/)?node_modules\//, "").replace(/\.[cm]?[jt]s$/, "");
+}
+
+function suppliesHeadContext(call: AnyNode, lexical: ReturnType<typeof setupModule>["lexical"]) {
+  if (call.arguments[0]?.type === "SpreadElement") return false;
+  const resolveValue = (node: AnyNode) => {
+    const value = unwrapExpression(node);
+    if (value?.type !== "Identifier") return value;
+    const binding = lexical.resolve(value, value.name);
+    return binding?.type === "VariableDeclarator" && lexical.parents.get(binding)?.kind === "const"
+      ? (unwrapExpression(binding.init) ?? value)
+      : value;
+  };
+  const options = resolveValue(call.arguments[1]);
+  if (options?.type !== "ObjectExpression") return false;
+  const pending = new Set(["head", "nuxt"]);
+  for (const property of options.properties.toReversed()) {
+    if (property.type !== "Property") break;
+    const key =
+      property.key.type === "Literal"
+        ? property.key.value
+        : !property.computed
+          ? property.key.name
+          : undefined;
+    if (key === undefined) break;
+    if (!pending.delete(key) || property.kind !== "init") continue;
+    const value = resolveValue(property.value);
+    if (
+      value &&
+      (value.type !== "Literal" || Boolean(value.value)) &&
+      !(value.type === "Identifier" && value.name === "undefined") &&
+      !(value.type === "UnaryExpression" && value.operator === "void")
+    )
+      return true;
+  }
+  return false;
 }
 
 function alwaysExits(node: AnyNode): boolean {

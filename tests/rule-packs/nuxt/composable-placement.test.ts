@@ -89,7 +89,7 @@ test("NUXT0077 recognizes default-export and third-party composables in the runt
     "app/composables/useLabel.ts": `export default (label: string) => label.trim()`,
     "app/utils/featured.ts": `export const getCatalog = () => useCatalog()
 export const getQuery = () => useQuery(options)
-export const getQueryWithClient = () => useQuery(options, client)
+export const getQueryWithClient = () => useQuery(options, new QueryClient())
 export const getPosition = (initial = 0) => useMotionValue(initial)
 export const getLabel = () => useLabel(' Featured ')
 export const getWindow = () => ${webviewImport.as}()
@@ -100,7 +100,64 @@ export const getType = () => useTypeOnly()`,
   expect(result.diagnostics.map(({ code, why }) => ({ code, why }))).toEqual([
     { code: "NUXT0077", why: expect.stringContaining("getCatalog() calls useCatalog()") },
     { code: "NUXT0077", why: expect.stringContaining("getQuery() calls useQuery()") },
+    { code: "NUXT0077", why: expect.stringContaining("getQueryWithClient() calls useQuery()") },
   ]);
+});
+
+test.each(["~/deps/catalog", "#catalog/catalog.ts"])(
+  "NUXT0077 inspects local runtime auto-imports from %s",
+  async (from) => {
+    const result = await runNuxt(noComposableInUtils, {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date().toISOString(),
+        appDir: "app",
+        aliases: { "#catalog": "app/deps" },
+        autoImportEnabled: true,
+        autoImports: [],
+        runtimeAutoImports: [
+          { name: "useCatalog", from },
+          { name: "useLabel", from },
+          { name: "useAsyncData", from: "#app/composables/asyncData" },
+          { name: "useUnknown", from: "#unknown/catalog.ts" },
+        ],
+      }),
+      "app/deps/catalog.ts": `export const useCatalog = () => useAsyncData('catalog', fetchCatalog)
+export const useLabel = (label: string) => label.trim()`,
+      "app/utils/catalog.ts": `export const getCatalog = () => useCatalog()
+export const getLabel = () => useLabel(' Featured ')
+export const getUnknown = () => useUnknown()`,
+    });
+    expect(result.diagnostics.map(({ code, why }) => ({ code, why }))).toEqual([
+      { code: "NUXT0077", why: expect.stringContaining("getCatalog() calls useCatalog()") },
+    ]);
+  },
+);
+
+test("NUXT0077 reports Nuxt head calls only when they use ambient context", async () => {
+  const result = await runNuxt(noComposableInUtils, {
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      appDir: "app",
+      autoImportEnabled: true,
+      autoImports: [],
+      runtimeAutoImports: [{ name: "useHead", as: "setHead", from: "#app/composables/head" }],
+    }),
+    "app/utils/head.ts": `import { createHead } from '@unhead/vue/server'
+const head = createHead()
+const options = { head }
+export const setAmbient = () => setHead({ title: 'Catalog' })
+export const setExplicit = () => setHead({ title: 'Catalog' }, { head })
+export const setWithOptions = () => setHead({ title: 'Catalog' }, options)
+export const setWithApp = (nuxt: NuxtApp) => setHead({ title: 'Catalog' }, { nuxt })
+export const setWithUndefined = () => setHead({ title: 'Catalog' }, { head: undefined })
+export const setWithOverride = () => setHead({ title: 'Catalog' }, { ...options, head: null })`,
+  });
+  expect(result.diagnostics.map(({ code, why }) => ({ code, why }))).toEqual(
+    ["setAmbient", "setWithUndefined", "setWithOverride"].map((name) => ({
+      code: "NUXT0077",
+      why: expect.stringContaining(`${name}() calls setHead()`),
+    })),
+  );
 });
 
 test("NUXT0077 ignores unresolved named #imports bindings without a manifest", async () => {
