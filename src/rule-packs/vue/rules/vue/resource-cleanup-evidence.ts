@@ -26,6 +26,8 @@ interface Resource {
   };
 }
 
+type ConditionEvidence = Pick<Resource, "node" | "handle" | "event">;
+
 const GLOBAL_RECEIVERS = new Set(["window", "document", "globalThis", "self"]);
 const LIFECYCLE_CLEANUP = new Set(["onUnmounted", "onBeforeUnmount", "onScopeDispose"]);
 // VueUse's tryOn* helpers register the same Vue hook when a component or effect scope is active.
@@ -291,13 +293,13 @@ function createResourceEvidence(ctx: RuleContext) {
     }
     if (!name || options?.type !== "ObjectExpression") return undefined;
     const container = parents.get(options);
+    const factory =
+      container?.type === "CallExpression" && container.arguments[0] === options
+        ? vueApi(container.callee)
+        : undefined;
     if (
       container?.type === "ExportDefaultDeclaration" ||
-      (container?.type === "CallExpression" &&
-        container.arguments[0] === options &&
-        ["defineComponent", "createApp", "createSSRApp"].includes(
-          vueApi(container.callee) ?? "",
-        )) ||
+      ["defineComponent", "createApp", "createSSRApp"].includes(factory ?? "") ||
       (container?.type === "VariableDeclarator" &&
         bindings
           .get(container.id)
@@ -305,7 +307,7 @@ function createResourceEvidence(ctx: RuleContext) {
             (reference) => parents.get(reference.identifier)?.type === "ExportDefaultDeclaration",
           ))
     )
-      return { options, name };
+      return { options, name, factory };
   }
 
   function isComponentSetup(fn: AnyNode): boolean {
@@ -486,10 +488,10 @@ function createResourceEvidence(ctx: RuleContext) {
     return written !== undefined && (written === captured || captured.startsWith(`${written}[`));
   }
 
-  function conditionValue(node: AnyNode, resource?: Resource): boolean | undefined {
+  function conditionValue(node: AnyNode, resource?: ConditionEvidence): boolean | undefined {
     node = unwrap(node);
     if (node?.type === "Literal") return Boolean(node.value);
-    if (resource && isClientGuard(node) && acquiresOnlyOnClient(resource)) return true;
+    if (resource && isClientGuard(node) && acquiresOnlyOnClient(resource.node)) return true;
     if (node?.type === "UnaryExpression" && node.operator === "!") {
       const value = conditionValue(node.argument, resource);
       return value === undefined ? undefined : !value;
@@ -535,20 +537,52 @@ function createResourceEvidence(ctx: RuleContext) {
     return false;
   }
 
-  function acquiresOnlyOnClient(resource: Resource): boolean {
-    const callee = unwrap(resource.node.callee);
+  function acquiresOnlyOnClient(acquisition: AnyNode): boolean {
+    const callee = unwrap(acquisition.callee);
     const receiver = unwrap(callee.object);
+    if (callee.type === "Identifier" && browserApi(callee) === "addEventListener") return true;
     if (browserApi(callee) && ["window", "document", "self"].includes(receiver?.name)) return true;
-    const scope = owner(resource.node, false);
-    const hook = parents.get(scope);
-    if (isScopeHook(hook, scope) && MOUNT_HOOKS.has(vueApi(hook.callee) ?? "")) return true;
-    if (["beforeMount", "mounted"].includes(componentOption(scope)?.name ?? "")) return true;
-    if (insideClientGuard(resource.node)) return true;
+    const scope = owner(acquisition, false);
+    if (isMountCallback(scope)) return true;
+    const option = componentOption(scope);
+    if (option?.factory === "createApp" || ["beforeMount", "mounted"].includes(option?.name ?? ""))
+      return true;
+    if (insideClientGuard(acquisition)) return true;
     const calls = watcherCalls.get(scope);
-    return !!calls?.length && calls.every(insideClientGuard);
+    return (
+      !!calls?.length &&
+      calls.every((call) => {
+        const callOwner = owner(call, false);
+        return insideClientGuard(call) || skipsDuringSsr(call) || isMountCallback(callOwner);
+      })
+    );
   }
 
-  function mayExit(node: AnyNode, resource?: Resource, reached?: AnyNode): boolean {
+  function isMountCallback(scope: AnyNode): boolean {
+    const hook = parents.get(scope);
+    return isScopeHook(hook, scope) && MOUNT_HOOKS.has(vueApi(hook.callee) ?? "");
+  }
+
+  function skipsDuringSsr(call: AnyNode): boolean {
+    const api = vueApi(call.callee);
+    if (api === "watchPostEffect") return true;
+    if (api !== "watch") return false;
+    const options = unwrap(call.arguments[2]);
+    if (!options) return true;
+    return (
+      options.type === "ObjectExpression" &&
+      options.properties.every((property: AnyNode) => {
+        const name = propertyName(property);
+        if (property.type !== "Property" || property.computed || name === undefined) return false;
+        const value = unwrap(property.value);
+        if (name === "immediate") return value?.type === "Literal" && !value.value;
+        if (name === "flush") return value?.type === "Literal" && value.value !== "sync";
+        return true;
+      })
+    );
+  }
+
+  function mayExit(node: AnyNode, resource?: ConditionEvidence, reached?: AnyNode): boolean {
     if (!node || isFunction(node)) return false;
     if (reached && node.end <= reached.start) return false;
     if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
@@ -567,8 +601,8 @@ function createResourceEvidence(ctx: RuleContext) {
   function executes(
     node: AnyNode,
     predicate: (node: AnyNode) => boolean,
-    resource?: Resource,
-    exits: (node: AnyNode, resource?: Resource, reached?: AnyNode) => boolean = mayExit,
+    resource?: ConditionEvidence,
+    exits: (node: AnyNode, resource?: ConditionEvidence, reached?: AnyNode) => boolean = mayExit,
     reached?: AnyNode,
   ): boolean {
     if (!node || isFunction(node)) return false;
@@ -723,7 +757,7 @@ function createResourceEvidence(ctx: RuleContext) {
   function optionsCleanup(resource: Resource): boolean {
     const option = componentOption(resource.owner);
     if (!option || !OPTIONS_ACQUIRE.has(option.name)) return false;
-    if (!acquiresOnlyOnClient(resource) || !runsSynchronously(resource.node)) return false;
+    if (!acquiresOnlyOnClient(resource.node) || !runsSynchronously(resource.node)) return false;
     return option.options.properties.some((property: AnyNode) => {
       if (!OPTIONS_CLEANUP.has(propertyName(property) ?? "") || !isFunction(property.value))
         return false;
@@ -861,7 +895,7 @@ function createResourceEvidence(ctx: RuleContext) {
     return scopes.every((scope) => scope === scopes[0]) ? scopes[0] : undefined;
   }
 
-  function runsSynchronously(node: AnyNode, resource?: Resource): boolean {
+  function runsSynchronously(node: AnyNode, resource?: ConditionEvidence): boolean {
     const scope = owner(node, false);
     return setupPrograms.has(scope) || !suspendsBefore(bodyOf(scope), node, resource);
   }
@@ -891,7 +925,11 @@ function createResourceEvidence(ctx: RuleContext) {
     if (!isScopeHook(parents.get(mounted), mounted) || resource.owner === mounted) return false;
     if (!acquiresBeforeTeardown(resource.node)) return false;
     const callee = unwrap(resource.node.callee);
-    if (![callee.object, ...resource.node.arguments.slice(0, 2)].every(stableAcrossInstances))
+    const implicitWindow = callee.type === "Identifier" && resource.event?.browser;
+    if (
+      (!implicitWindow && !stableAcrossInstances(callee.object)) ||
+      !resource.node.arguments.slice(0, 2).every(stableAcrossInstances)
+    )
       return false;
     for (
       let guard = parents.get(resource.node);
@@ -985,7 +1023,11 @@ function createResourceEvidence(ctx: RuleContext) {
       return { binding, write: change.left };
   }
 
-  function suspendsBefore(node: AnyNode, registration: AnyNode, resource?: Resource): boolean {
+  function suspendsBefore(
+    node: AnyNode,
+    registration: AnyNode,
+    resource?: ConditionEvidence,
+  ): boolean {
     if (!node || isFunction(node) || node.start >= registration.end) return false;
     const containsRegistration = (candidate: AnyNode) =>
       candidate && candidate.start <= registration.start && candidate.end >= registration.end;
@@ -1365,7 +1407,7 @@ function createResourceEvidence(ctx: RuleContext) {
     return branch !== common.test && child !== common.test && branch !== child;
   }
 
-  function alwaysExits(node: AnyNode, resource?: Resource): boolean {
+  function alwaysExits(node: AnyNode, resource?: ConditionEvidence): boolean {
     if (!node || isFunction(node)) return false;
     if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
     if (node.type === "IfStatement") {
@@ -1381,17 +1423,28 @@ function createResourceEvidence(ctx: RuleContext) {
 
   function releasedOnTeardown(resource: Resource): boolean {
     if (!acquiresBeforeTeardown(resource.node)) return false;
+    if (
+      ctx.project.framework === "nuxt" &&
+      ctx.project.nuxt?.ssr !== false &&
+      !acquiresOnlyOnClient(resource.node)
+    )
+      return false;
+    const registrationEvidence = { node: resource.node };
     const walk = (body: AnyNode, predicate: (node: AnyNode) => boolean) =>
       executes(body, predicate, resource);
     return nodes.some((node) => {
-      if (!isCleanupRegistration(node) || insideWatcher(node) || !runsSynchronously(node, resource))
+      if (
+        !isCleanupRegistration(node) ||
+        insideWatcher(node) ||
+        !runsSynchronously(node, registrationEvidence)
+      )
         return false;
       const registeredIn = owner(node);
       const calls = watcherCalls.get(resource.owner) ?? [];
       if (!calls.every((call) => owner(call) === registeredIn)) return false;
       if (
-        !executes(bodyOf(registeredIn), (n) => n === node, resource) &&
-        !registeredWithWatcher(node, resource)
+        !executes(bodyOf(registeredIn), (n) => n === node, registrationEvidence) &&
+        !registeredWithWatcher(node, calls, registrationEvidence)
       )
         return false;
       const teardown = callback(node.arguments[0]);
@@ -1403,8 +1456,11 @@ function createResourceEvidence(ctx: RuleContext) {
   }
 
   // `if (live) { watch(...); onBeforeUnmount(...) }`: the teardown registers whenever the watcher does.
-  function registeredWithWatcher(registration: AnyNode, resource: Resource): boolean {
-    const calls = watcherCalls.get(resource.owner) ?? [];
+  function registeredWithWatcher(
+    registration: AnyNode,
+    calls: AnyNode[],
+    evidence: ConditionEvidence,
+  ): boolean {
     return (
       calls.length > 0 &&
       calls.every((call) => {
@@ -1415,7 +1471,7 @@ function createResourceEvidence(ctx: RuleContext) {
         ) {
           if (
             (current.type === "BlockStatement" || current.type === "Program") &&
-            executes(current, (node) => node === registration, undefined, mayExit, call)
+            executes(current, (node) => node === registration, evidence, mayExit, call)
           )
             return true;
         }

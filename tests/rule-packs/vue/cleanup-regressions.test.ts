@@ -427,6 +427,11 @@ export function usePresence() {
   expect(await diagnose({ [path]: source })).toEqual([]);
   expect(
     await diagnose({
+      [path]: source.replaceAll(/window\.(add|remove)EventListener/g, "$1EventListener"),
+    }),
+  ).toEqual([]);
+  expect(
+    await diagnose({
       [path]: source.replace(
         "export function usePresence() {",
         "export function usePresence() {\n  const disconnect = () => {}",
@@ -499,10 +504,49 @@ if (import.meta.client) onBeforeUnmount(() => clearInterval(timer))
   expect(await diagnose({ [path]: source })).toEqual(["VUE0004", "VUE0021"]);
   expect(
     await diagnose({
+      [path]: source.replace("if (import.meta.client) onBeforeUnmount", "onBeforeUnmount"),
+    }),
+  ).toEqual(["VUE0004", "VUE0021"]);
+  expect(
+    await diagnose({
       [path]: source.replace("watch(source", "if (import.meta.client) watch(source"),
     }),
   ).toEqual([]);
 });
+
+test("watcher teardown registration cannot assume the timer has been acquired", async () => {
+  const path = "app/components/Timer.vue";
+  const source = `<script setup>
+let timer
+watch(source, () => { clearInterval(timer); timer = setInterval(tick, 1000) })
+if (import.meta.client) {
+  if (timer) onBeforeUnmount(() => clearInterval(timer))
+}
+</script>`;
+  expect(await diagnose({ [path]: source })).toEqual(["VUE0004", "VUE0021"]);
+  expect(
+    await diagnose({
+      [path]: source.replace(
+        "if (timer) onBeforeUnmount(() => clearInterval(timer))",
+        "onBeforeUnmount(() => { if (timer) clearInterval(timer) })",
+      ),
+    }),
+  ).toEqual([]);
+});
+
+test.each(["createApp", "createSSRApp", "defineComponent"])(
+  "Options API created hook respects the %s constructor",
+  async (factory) => {
+    const source = `import { ${factory} as make } from 'vue'
+export const app = make({
+  created() { this.timer = setInterval(tick, 1000) },
+  beforeUnmount() { clearInterval(this.timer) },
+})`;
+    expect(await diagnose({ "src/App.ts": source }, "vue")).toEqual(
+      factory === "createApp" ? [] : ["VUE0004"],
+    );
+  },
+);
 
 test.each(["created", "beforeCreate"])(
   "Options API %s can acquire a timer during SSR",
