@@ -36,6 +36,17 @@ export function setAccount(app: object, read: () => string) {
 export function visit(value: object) { if (seen.has(value)) return; seen.add(value) }`,
   ],
   ["the right side of in", `export const hasId = (value: object) => 'id' in value`],
+  [
+    "a guarded numeric key",
+    `export function first(value: object) { if (0 in value) return value[0] }`,
+  ],
+  [
+    "a guarded unknown alias",
+    `export function read(doc: object) {
+  const current: unknown = doc
+  if (current && typeof current === 'object' && 'id' in current) return current.id
+}`,
+  ],
   ["Object.keys", `export const size = (value: object) => Object.keys(value).length`],
   [
     "a JSON.stringify argument (CorentinTh/it-tools src/composable/queryParams.ts:24)",
@@ -79,7 +90,7 @@ export const run = async (payload: object) => {
   return typeof current === 'string' ? current : null
 }`,
   ],
-])("does not report object used only for identity or reflection: %s", async (_name, source) => {
+])("does not report when no particular object shape is required: %s", async (_name, source) => {
   expect(await lines(source)).toEqual([]);
 });
 
@@ -103,6 +114,57 @@ function bindingsOf(event: object) { return (event as { env?: Record<string, unk
     `export function mode(binding: object) {
   if (!("mode" in binding)) return undefined
   return (binding as { kind: unknown }).kind
+}`,
+    [1],
+  ],
+  [
+    "a debug-only probe",
+    `export function read(value: object, debug: boolean) {
+  if (debug) console.log('id' in value)
+  return (value as { id: unknown }).id
+}`,
+    [1],
+  ],
+  [
+    "a probe after the asserted read",
+    `export function read(value: object) {
+  const { id } = value as { id: unknown }
+  if (!('id' in value)) return undefined
+  return id
+}`,
+    [1],
+  ],
+  [
+    "a probe that need not succeed on the asserted branch",
+    `export function read(value: object, debug: boolean) {
+  if ('id' in value || debug) return (value as { id: unknown }).id
+}`,
+    [1],
+  ],
+  [
+    "a guard on a shadowing binding",
+    `export function read(value: object) {
+  const original: unknown = value
+  {
+    const value = { id: 'local' }
+    if ('id' in value) return (original as { id: unknown }).id
+  }
+}`,
+    [1],
+  ],
+  [
+    "a concrete assertion through an unknown alias",
+    `export function read(doc: object) {
+  const current: unknown = doc
+  return (current as { id: string }).id.trim()
+}`,
+    [1],
+  ],
+  [
+    "an unchecked record assertion through an unknown alias",
+    `export function read(doc: object, key: string) {
+  const current: unknown = doc
+  return (current as Record<string, unknown>)[key]
 }`,
     [1],
   ],
