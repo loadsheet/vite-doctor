@@ -353,4 +353,42 @@ console.log(logo)`,
       "vite/server/no-disabled-fs-strict: Vite dev server filesystem strict mode is disabled.",
     ]);
   });
+
+  test("does not report API keys that ship to the browser by design as secrets", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noClientSecretPattern, noSecretDefine],
+      files: {
+        "vite.config.ts": `export default {
+  define: {
+    'import.meta.env.FIREBASE_API_KEY': JSON.stringify(process.env.FIREBASE_API_KEY),
+    'import.meta.env.OPENAI_API_KEY': JSON.stringify(process.env.OPENAI_API_KEY),
+  },
+}`,
+        // AhoyLemon/kinda.fun firebaseConfig.public.js:5, the Firebase web config.
+        "src/firebase.ts": `export const firebaseConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+}`,
+        "src/keys.ts": `console.log(
+  import.meta.env.VITE_ALGOLIA_SEARCH_API_KEY,
+  import.meta.env.VITE_RECAPTCHA_SITE_API_KEY,
+  import.meta.env.VITE_PUBLIC_API_KEY,
+  import.meta.env.VITE_OPENAI_API_KEY,
+  import.meta.env.VITE_FIREBASE_ADMIN_API_KEY,
+  import.meta.env.VITE_ALGOLIA_WRITE_API_KEY,
+  import.meta.env.VITE_PUBLIC_API_SECRET,
+)`,
+      },
+    });
+
+    expect(result.diagnostics.map(({ ruleId, why }) => `${ruleId}: ${why}`).sort()).toEqual([
+      'vite/define/no-secret-define: Vite define "import.meta.env.OPENAI_API_KEY" looks like a secret and will be bundled into client code.',
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_ALGOLIA_WRITE_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_FIREBASE_ADMIN_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_OPENAI_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_PUBLIC_API_SECRET looks like a secret and may be exposed to the browser.",
+    ]);
+  });
 });
