@@ -267,7 +267,7 @@ test("splits upstream findings into problem and consequence, then the remedy", a
   });
   const [diagnostic] = result.diagnostics;
   expect(diagnostic?.why).toBe(
-    "Inline style sets color. Inline styles skip the theme, so this element keeps the same look when the theme, dark mode, or a hover or breakpoint state changes.",
+    "Inline style sets color. An inline declaration overrides the element's classes, so hover, breakpoint, and dark-mode classes may not be able to change this property.",
   );
   expect(diagnostic?.suggestion).toBe(
     "Style through classes; use CSS custom properties for dynamic values.",
@@ -295,6 +295,26 @@ test("carries the upstream suggestion as a structured suggestion edit", async ()
   expect(diagnostic?.suggestion).toBe(
     'Replace "p-[13px]" with "p-3.25" (same value, on the scale).',
   );
+});
+
+test("DS0003 preserves an explicit inline ESLint deny", async () => {
+  const source = 'export const Note = () => <p className="text-[var(--color-muted)]" />';
+  const result = await runProjectFixture({
+    framework: "vite",
+    dependencies: { tailwindcss: "^4.0.0" },
+    rules: [noArbitraryValues],
+    files: {
+      "src/Default.tsx": source,
+      "src/Denied.tsx": [
+        '/* eslint shadcn/no-arbitrary-values: ["error", {"deny": ["text-*"], "message": "Project text utility ban"}] */',
+        source,
+      ].join("\n"),
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => [diagnostic.code, diagnostic.why])).toEqual([
+    ["DS0003", "Project text utility ban"],
+  ]);
+  expect(result.diagnostics[0]!.file).toMatch(/Denied\.tsx$/);
 });
 
 test("a custom upstream message keeps its text as the why and points the fix at the Rule docs", async () => {
