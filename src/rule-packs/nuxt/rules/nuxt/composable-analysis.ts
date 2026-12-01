@@ -1,5 +1,6 @@
 import { isAbsolute, relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
+import { parseScriptResult } from "../../../../core/internal/script.js";
 import type { AnyNode } from "./shared.js";
 
 export interface ExportedFunction {
@@ -31,6 +32,20 @@ const CONTEXT_GUARDS = new Set([
   "getCurrentScope",
   "hasInjectionContext",
   "tryUseNuxtApp",
+]);
+
+const NUXT_CONTEXT_APIS = new Map([
+  ["useAsyncData", "composables/asyncData"],
+  ["useLazyAsyncData", "composables/asyncData"],
+  ["useFetch", "composables/fetch"],
+  ["useLazyFetch", "composables/fetch"],
+  ["useHead", "composables/head"],
+  ["useHeadSafe", "composables/head"],
+  ["useSeoMeta", "composables/head"],
+  ["useServerHead", "composables/head"],
+  ["useServerHeadSafe", "composables/head"],
+  ["useServerSeoMeta", "composables/head"],
+  ["useRoute", "composables/router"],
 ]);
 
 // Nuxt resolves these through useNuxtApp(), so plugins, middleware and Nuxt's own
@@ -215,38 +230,108 @@ export function importSources(program: AnyNode): Map<string, string> {
  * Returns the API that binds the function to a Vue or Nuxt context, considering only calls in
  * the function's own body; nested callbacks run later and are not part of the contract.
  */
-export function setupContextSignal(
+export function createSetupContextAnalyzer(ctx: RuleContext) {
+  const nuxt = ctx.project.nuxt!;
+  const autoImports: ReadonlyMap<string, AutoImportEntry> =
+    nuxt.autoImportsAuthoritative && nuxt.runtimeAutoImportEntries
+      ? new Map(nuxt.runtimeAutoImportEntries.map((entry) => [entry.as ?? entry.name, entry]))
+      : nuxt.autoImports;
+  const modules = new WeakMap<object, ReturnType<typeof setupModule>>();
+  const active = new Set<AnyNode>();
+
+  function moduleScope(program: AnyNode) {
+    let scope = modules.get(program);
+    if (!scope) {
+      scope = setupModule(program);
+      modules.set(program, scope);
+    }
+    return scope;
+  }
+
+  function localExportRequiresContext(source: string, name: string) {
+    const root = ctx.project.root;
+    const path = /^(~|@)\//.test(source)
+      ? resolve(nuxt.appDir, source.slice(2))
+      : /^(~~|@@)\//.test(source)
+        ? resolve(root, source.slice(3))
+        : resolve(root, source);
+    if (!/\.(?:[cm]?[jt]s|[jt]sx)$/.test(path) || active.size >= 8) return false;
+    const key = `nuxt/setup-context-ast:${path}`;
+    let program = ctx.cache.get<Record<string, unknown> | null>(key);
+    if (program === undefined) {
+      const text = ctx.fs.readText(path);
+      const parsed = text === undefined ? null : parseScriptResult(path, text);
+      program = parsed && !parsed.errors.length ? parsed.ast : null;
+      ctx.cache.set(key, program);
+    }
+    if (!program) return false;
+    const scope = moduleScope(program);
+    const exported = scope.exports.get(name);
+    if (!exported || active.has(exported)) return false;
+    active.add(exported);
+    try {
+      return scanSetupContext(exported, scope, options, true) !== null;
+    } finally {
+      active.delete(exported);
+    }
+  }
+
+  const options = { nuxt, autoImports, localExportRequiresContext };
+  return (fn: AnyNode, program: AnyNode) => scanSetupContext(fn, moduleScope(program), options);
+}
+
+function scanSetupContext(
   fn: AnyNode,
-  imports: Map<string, string>,
-  program: AnyNode,
-  autoImports: ReadonlyMap<string, AutoImportEntry>,
-  autoImportEnabled: boolean,
+  { imports, lexical }: ReturnType<typeof setupModule>,
+  {
+    nuxt,
+    autoImports,
+    localExportRequiresContext,
+  }: {
+    nuxt: NonNullable<RuleContext["project"]["nuxt"]>;
+    autoImports: ReadonlyMap<string, AutoImportEntry>;
+    localExportRequiresContext: (source: string, name: string) => boolean;
+  },
+  strict = false,
 ): string | null {
-  const lexical = lexicalBindings(program);
   const resolveCall = (call: AnyNode) => {
     const name = calleeName(call);
     if (!name) return null;
     const binding = lexical.resolve(call, name);
     const importedSource = imports.get(name);
-    if (binding ? !binding.type.startsWith("Import") || !importedSource : !autoImportEnabled)
+    if (binding ? !binding.type.startsWith("Import") || !importedSource : !nuxt.autoImportEnabled)
       return null;
-    const explicit = importedSource === "#imports" && binding?.type === "ImportSpecifier";
-    const registeredName = explicit ? (binding.imported.name ?? binding.imported.value) : name;
-    const entry = explicit || !importedSource ? autoImports.get(registeredName) : undefined;
+    if (importedSource === "#imports" && binding?.type !== "ImportSpecifier") return null;
+    const exportName =
+      binding?.type === "ImportSpecifier"
+        ? (binding.imported.name ?? binding.imported.value)
+        : name;
+    const autoImported = !importedSource || importedSource === "#imports";
+    const entry = autoImported ? autoImports.get(exportName) : undefined;
     if (entry?.type) return null;
+    if (autoImported && !entry) {
+      if (nuxt.autoImportsAuthoritative) return null;
+      if (
+        !LIFECYCLE_HOOKS.has(exportName) &&
+        !CONTEXT_GUARDS.has(exportName) &&
+        exportName !== "inject" &&
+        exportName !== "provide"
+      )
+        return null;
+    }
     return {
       name,
-      registeredName,
-      exportName: entry?.name ?? registeredName,
-      source: entry?.from ?? importedSource,
+      exportName: entry?.name ?? exportName,
+      source: entry?.from ?? importedSource ?? "vue",
       entry,
+      autoImported,
     };
   };
   const contextGuard = (call: AnyNode): string | null => {
     const resolved = resolveCall(call);
     return resolved &&
       CONTEXT_GUARDS.has(resolved.exportName) &&
-      (!resolved.source || VUE_API_SOURCES.test(resolved.source))
+      VUE_API_SOURCES.test(packageImportSource(resolved.source))
       ? resolved.exportName
       : null;
   };
@@ -323,28 +408,73 @@ export function setupContextSignal(
       if (node.type !== "CallExpression") return;
       const call = resolveCall(node);
       if (!call) return;
-      const { name, registeredName, exportName, source, entry } = call;
+      const { name, exportName, source, entry, autoImported } = call;
+      const packageSource = packageImportSource(source);
       if (LIFECYCLE_HOOKS.has(exportName) || exportName === "inject" || exportName === "provide") {
-        if (!source || VUE_API_SOURCES.test(source)) signal = name;
+        if (VUE_API_SOURCES.test(packageSource)) {
+          signal = name;
+          return;
+        }
+      }
+      if (APP_CONTEXT_ACCESSORS.has(exportName) || /^use\w*Store$/.test(exportName)) return;
+      if (exportName === "useQuery" && /^@tanstack\/vue-query(?:$|\/)/.test(packageSource)) {
+        const client = unwrapExpression(node.arguments[1]);
+        const spread = node.arguments.some((arg: AnyNode) => arg.type === "SpreadElement");
+        if (
+          !spread &&
+          (!client ||
+            (client.type === "Identifier" && client.name === "undefined") ||
+            (client.type === "Literal" && client.value === null))
+        )
+          signal = name;
         return;
       }
-      if (!/^use[A-Z0-9]/.test(registeredName)) return;
-      if (APP_CONTEXT_ACCESSORS.has(exportName) || /^use\w*Store$/.test(exportName)) return;
-      if (!source) return;
-      const packageSource = source.replace(/^(?:.*\/)?node_modules\//, "");
-      if (NON_COMPOSABLE_SOURCES.test(packageSource)) return;
-      if (entry) {
-        const local = isAbsolute(packageSource) || PROJECT_SOURCES.test(packageSource);
-        const localComposable = local && /(?:^|\/)composables\//.test(source);
-        if (exportName === "default" ? !localComposable : !/^use[A-Z0-9]/.test(exportName)) return;
-        if (local && !localComposable) return;
+      const nuxtModule = NUXT_CONTEXT_APIS.get(exportName);
+      if (
+        nuxtModule &&
+        (packageSource === "#imports" ||
+          packageSource === "#app" ||
+          packageSource === "nuxt/app" ||
+          packageSource === `#app/${nuxtModule}` ||
+          packageSource === `nuxt/dist/app/${nuxtModule}` ||
+          (exportName === "useRoute" && packageSource === "vue-router"))
+      ) {
+        signal = name;
+        return;
       }
-      signal = name;
+      if (entry && (isAbsolute(packageSource) || PROJECT_SOURCES.test(packageSource))) {
+        if (localExportRequiresContext(source, exportName)) signal = name;
+        return;
+      }
+      if (
+        !strict &&
+        !autoImported &&
+        /^use[A-Z0-9]/.test(name) &&
+        !NON_COMPOSABLE_SOURCES.test(packageSource)
+      )
+        signal = name;
     },
     fn,
     "body",
   );
   return signal;
+}
+
+function setupModule(program: AnyNode) {
+  return {
+    imports: importSources(program),
+    lexical: lexicalBindings(program),
+    exports: new Map(
+      exportedFunctions(program).map(({ fn, name, isDefault }) => [
+        isDefault ? "default" : name,
+        fn,
+      ]),
+    ),
+  };
+}
+
+function packageImportSource(source: string) {
+  return source.replace(/^(?:.*\/)?node_modules\//, "").replace(/\.[cm]?[jt]s$/, "");
 }
 
 function alwaysExits(node: AnyNode): boolean {

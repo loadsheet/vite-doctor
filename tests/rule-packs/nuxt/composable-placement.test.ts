@@ -76,15 +76,22 @@ test("NUXT0077 recognizes default-export and third-party composables in the runt
       autoImports: [],
       runtimeAutoImports: [
         { name: "default", as: "useCatalog", from: "./app/composables/useCatalog.ts" },
+        { name: "default", as: "useLabel", from: "./app/composables/useLabel.ts" },
+        { name: "useAsyncData", from: "#app/composables/asyncData" },
         { name: "useQuery", from: "@tanstack/vue-query" },
+        { name: "useMotionValue", from: "motion-v" },
         { name: "useLocalHelper", from: "./app/utils/useLocalHelper.ts" },
         { name: "useTypeOnly", from: "@tanstack/vue-query", type: true },
         webviewImport,
       ],
     }),
     "app/composables/useCatalog.ts": `export default () => useAsyncData('catalog', fetchCatalog)`,
+    "app/composables/useLabel.ts": `export default (label: string) => label.trim()`,
     "app/utils/featured.ts": `export const getCatalog = () => useCatalog()
 export const getQuery = () => useQuery(options)
+export const getQueryWithClient = () => useQuery(options, client)
+export const getPosition = (initial = 0) => useMotionValue(initial)
+export const getLabel = () => useLabel(' Featured ')
 export const getWindow = () => ${webviewImport.as}()
 export const getType = () => useTypeOnly()`,
     "app/utils/useLocalHelper.ts": `export const useLocalHelper = () => 1`,
@@ -94,6 +101,15 @@ export const getType = () => useTypeOnly()`,
     { code: "NUXT0077", why: expect.stringContaining("getCatalog() calls useCatalog()") },
     { code: "NUXT0077", why: expect.stringContaining("getQuery() calls useQuery()") },
   ]);
+});
+
+test("NUXT0077 ignores unresolved named #imports bindings without a manifest", async () => {
+  const result = await runNuxt(noComposableInUtils, {
+    "app/utils/useLocalHelper.ts": `export const useLocalHelper = () => 1`,
+    "app/utils/featured.ts": `import { useLocalHelper as makeThing } from '#imports'
+export const getThing = () => makeThing()`,
+  });
+  expect(result.diagnostics).toEqual([]);
 });
 
 test.each([true, false])(
@@ -189,6 +205,11 @@ test.each([
 
 test.each([
   ["inject", `export const theme = () => inject(ThemeKey)`],
+  [
+    "a known Vue API explicitly imported via #imports without a manifest",
+    `import { onMounted as onReady } from '#imports'
+export const track = () => onReady(() => {})`,
+  ],
   [
     "provide",
     `import { provide } from 'vue'\nexport function shareTheme(theme: Theme) { provide(ThemeKey, theme) }`,

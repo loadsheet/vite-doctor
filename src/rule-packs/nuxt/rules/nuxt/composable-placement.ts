@@ -3,12 +3,11 @@ import { AnyNode, createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
   createModuleScope,
+  createSetupContextAnalyzer,
   exportedFunctions,
-  importSources,
   isAnalyzableScript,
   mayUseFrameworkApi,
   nuxtSourceDirectory,
-  setupContextSignal,
 } from "./composable-analysis.js";
 
 const COMPOSABLE_IN_UTILS = "nuxt/structure/no-composable-in-utils";
@@ -28,21 +27,11 @@ export const noComposableInUtils = createRule({
   create(ctx) {
     const nuxt = ctx.project.nuxt;
     if (!nuxt || !isAnalyzableScript(ctx) || nuxtSourceDirectory(ctx) !== "utils") return;
-    const autoImports =
-      nuxt.autoImportsAuthoritative && nuxt.runtimeAutoImportEntries
-        ? new Map(nuxt.runtimeAutoImportEntries.map((entry) => [entry.as ?? entry.name, entry]))
-        : nuxt.autoImports;
+    const setupContextSignal = createSetupContextAnalyzer(ctx);
     return {
       Program(node: AnyNode) {
-        const imports = importSources(node);
         for (const exported of exportedFunctions(node)) {
-          const signal = setupContextSignal(
-            exported.fn,
-            imports,
-            node,
-            autoImports,
-            nuxt.autoImportEnabled,
-          );
+          const signal = setupContextSignal(exported.fn, node);
           if (!signal) continue;
           const name = exported.isDefault ? fileExportName(ctx.file.path) : exported.name;
           const fix = /^use[A-Z0-9]/.test(name)
