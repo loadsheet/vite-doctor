@@ -211,6 +211,31 @@ describe("with a current Nuxt manifest", () => {
     expect(inventory?.complete).toBe(false);
   });
 
+  test.each([
+    ["no-mounts", true],
+    ["unknown", false],
+  ])("reads a virtual plugin assessment of %s", async (assessment, complete) => {
+    const { diagnostics, inventory } = await run({
+      ...files,
+      ".nuxt/doctor.manifest.json": manifest({
+        nitroVirtualPluginMounts: { "#evlog/config": assessment },
+      }),
+    });
+    expect(diagnostics).toEqual(
+      complete ? [{ code: "NITRO0034", file: "server/api/stats.get.ts", line: 3 }] : [],
+    );
+    expect(inventory?.complete).toBe(complete);
+  });
+
+  test("stays quiet with a virtual plugin whose source the manifest lacks", async () => {
+    const { diagnostics, inventory } = await run({
+      ...files,
+      ".nuxt/doctor.manifest.json": manifest({ nitroPlugins: ["#evlog/config"] }),
+    });
+    expect(diagnostics).toEqual([]);
+    expect(inventory?.complete).toBe(false);
+  });
+
   test("stays quiet when a plugin in a layer's server dir mounts storage", async () => {
     const { diagnostics, inventory } = await run({
       ...files,
