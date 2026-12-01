@@ -48,12 +48,17 @@ export const noUnpassedProps = createRule({
           const callerFiles = [...new Set(node.callers.map((edge) => edge.from))];
           for (const prop of props) {
             if (passed.has(prop.name)) continue;
+            const absentValue = prop.default
+              ? "its default value"
+              : prop.booleanCast
+                ? "false"
+                : "undefined";
             const renderedValue = prop.localFallback
               ? ""
-              : ` Every instance renders with ${prop.default ? "its default value" : "undefined"}, so the prop is contract surface and branching that no caller exercises.`;
+              : ` Every instance renders with ${absentValue}, so the prop is contract surface and branching that no caller exercises.`;
             const removal = prop.localFallback
               ? `Verify how ${name} behaves when "${prop.name}" is omitted before removing it from defineProps.`
-              : `Remove "${prop.name}" from ${name}'s defineProps and use ${prop.default ? "the default value directly" : "the value it always has"} in the component.`;
+              : `Remove "${prop.name}" from ${name}'s defineProps and use ${prop.default ? "the default value directly" : prop.booleanCast ? "false directly" : "the value it always has"} in the component.`;
             ctx.report(
               diagnostics.VUE0039({
                 why: `No caller passes prop "${prop.name}" to ${name}: Doctor resolved ${node.callers.length} ${node.callers.length === 1 ? "usage" : "usages"} in ${callerFiles.length} ${callerFiles.length === 1 ? "file" : "files"}, none of which binds it or spreads props into ${name}.${renderedValue}`,

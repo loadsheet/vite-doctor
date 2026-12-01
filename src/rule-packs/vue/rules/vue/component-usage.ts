@@ -19,7 +19,7 @@ export function displayName(node: ComponentNode): string {
   const base = node.relativePath
     .split("/")
     .pop()!
-    .replace(/\.vue$/, "");
+    .replace(/(?:\.(?:client|server))?\.vue$/, "");
   return base === "index" ? (node.relativePath.split("/").at(-2) ?? base) : base;
 }
 

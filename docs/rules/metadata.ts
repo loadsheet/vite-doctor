@@ -2997,7 +2997,7 @@ export const ruleDocumentationMetadata = {
   },
   "vue/props/no-unpassed-props": {
     description: "Finds declared Vue props that no resolved caller in the project ever passes.",
-    why: "A prop that no caller passes always renders with its default value or undefined, so its type, default, and the branches that read it are contract surface no caller exercises. Doctor reports it only when every usage of the component is visible: the component has resolved template callers, none spreads props into it with v-bind, no script module, re-export, dynamic import, or render function reaches it, no unresolved tag could render it, and it is not part of a package that declares entry points. Test files are outside the analyzed source, so a prop only tests pass is still reported.",
+    why: "An omitted prop gets its declared default, false if Vue casts it as a Boolean, or undefined otherwise. Local destructuring can supply its own fallback. Doctor reports it only when every usage of the component is visible: the component has resolved template callers, none spreads props into it with v-bind, no script module, re-export, dynamic import, or render function reaches it, no unresolved tag could render it, and it is not part of a package that declares entry points. Test files are outside the analyzed source, so a prop only tests pass is still reported.",
     recommendedReplacement:
       "Remove the prop from defineProps and use the value it always has inside the component, or pass it from the caller that needs it. Keep it when code Doctor cannot see renders the component, such as another package, a global registration, or a render function.",
     examples: [

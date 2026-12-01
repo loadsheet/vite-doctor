@@ -647,6 +647,10 @@ function propsFromRuntime(argument: AnyNode, rangeOf: RangeOf): ComponentPropFac
     const fallback = findOption(property.value, "default");
     if (fallback.value)
       setDefault(prop, "unknown" in fallback ? undefined : stringLiteral(fallback.value));
+    const options = unwrapOptions(property.value);
+    const type =
+      options?.type === "ObjectExpression" ? readOption(options, "type") : { value: options };
+    if (typeof type !== "string" && runtimeTypeIncludesBoolean(type.value)) prop.booleanCast = true;
     props.push(prop);
   }
   return props;
@@ -671,6 +675,8 @@ function propsFromType(
       default: false,
       range: rangeOf(member.start, member.end),
     };
+    if (typeIncludesBoolean(member.typeAnnotation?.typeAnnotation, types, new Set()))
+      prop.booleanCast = true;
     if (defaults) {
       const fallback = findOption(defaults, key);
       if (fallback.value)
@@ -679,6 +685,36 @@ function propsFromType(
     props.push(prop);
   }
   return props;
+}
+
+function runtimeTypeIncludesBoolean(type: AnyNode): boolean {
+  type = unwrapOptions(type);
+  if (type?.type === "ArrayExpression")
+    return type.elements.some((item: AnyNode) => {
+      const constructor = unwrapOptions(item);
+      return constructor?.type === "Identifier" && constructor.name === "Boolean";
+    });
+  return type?.type === "Identifier" && type.name === "Boolean";
+}
+
+function typeIncludesBoolean(
+  type: AnyNode,
+  types: Map<string, AnyNode>,
+  seen: Set<string>,
+): boolean {
+  if (type?.type === "TSBooleanKeyword") return true;
+  if (type?.type === "TSLiteralType") return typeof type.literal.value === "boolean";
+  if (type?.type === "TSUnionType" || type?.type === "TSIntersectionType")
+    return type.types.some((part: AnyNode) => typeIncludesBoolean(part, types, seen));
+  if (type?.type === "TSParenthesizedType")
+    return typeIncludesBoolean(type.typeAnnotation, types, seen);
+  if (type?.type !== "TSTypeReference" || type.typeName.type !== "Identifier") return false;
+  const name = type.typeName.name;
+  if (seen.has(name)) return false;
+  const declaration = types.get(name);
+  if (declaration?.type !== "TSTypeAliasDeclaration" || declaration.typeParameters) return false;
+  seen.add(name);
+  return typeIncludesBoolean(declaration.typeAnnotation, types, seen);
 }
 
 function typeMembers(
