@@ -334,7 +334,7 @@ function keyCandidates(
       callee?.type === "MemberExpression" &&
       !callee.computed &&
       callee.property.name === "split" &&
-      call.arguments.length === 1 &&
+      hasFirstSplitField(call.arguments) &&
       (separator === "," || separator === "|" || separator === ":")
     ) {
       const receivers = candidates(callee.object);
@@ -367,6 +367,18 @@ function keyCandidates(
   if (node.type === "LogicalExpression")
     return [...candidates(node.left), ...candidates(node.right)];
   return [[null]];
+}
+
+function hasFirstSplitField(args: AnyNode[]): boolean {
+  if (args.length === 1) return true;
+  const limit = unwrap(args[1])?.value;
+  return (
+    args.length === 2 &&
+    typeof limit === "number" &&
+    Number.isInteger(limit) &&
+    limit > 0 &&
+    limit >>> 0 !== 0
+  );
 }
 
 function calleeKind(callee: AnyNode, scope: FileScope): KeyFunction | null {

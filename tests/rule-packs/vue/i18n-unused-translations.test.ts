@@ -534,18 +534,27 @@ const messages = [${calls}][${calls.startsWith("read(tm)") ? 0 : 1}]
   },
 );
 
-test("a known first split field only references the exact key", async () => {
-  const result = await runVue({
-    "locales/en.json": JSON.stringify({ menu: { home: "Home", old: "Old" } }),
-    "src/App.vue": `<script setup>
+test.each([
+  ["", ["menu.old"]],
+  [", 1", ["menu.old"]],
+  [", 0", ["menu.home", "menu.old"]],
+  [", 4294967296", ["menu.home", "menu.old"]],
+  [", limit", ["menu.home", "menu.old"]],
+])(
+  "a known first split field references the exact key with split suffix %j",
+  async (suffix, keys) => {
+    const result = await runVue({
+      "locales/en.json": JSON.stringify({ menu: { home: "Home", old: "Old" } }),
+      "src/App.vue": `<script setup>
 const data = 'menu.home,icon'
 const event = 'menu.old,telemetry'
 const { t } = useI18n()
-const label = t(data.split(',')[0])
+const label = t(data.split(','${suffix})[0])
 </script><template>{{ label }}</template>`,
-  });
-  expect(reportedKeys(result)).toEqual(["menu.old"]);
-});
+    });
+    expect(reportedKeys(result)).toEqual(keys);
+  },
+);
 
 test("taovc/pr-cockpit app/components/PrDetailDrawer.vue:44 resolves the local key prefix", async () => {
   const result = await runNuxt({

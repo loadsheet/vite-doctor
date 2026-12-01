@@ -1354,8 +1354,25 @@ const nuxtI18nActivationCases: Array<Record<string, string>> = [
     "shared/nuxt.config.ts": importedI18nConfig,
   },
   {
+    "nuxt.config.ts": "export default defineNuxtConfig({ extends: './layers/.draft' })",
+    "layers/.draft/nuxt.config.ts": importedI18nConfig,
+  },
+  {
+    "nuxt.config.ts": importedI18nConfig.replace(
+      "modules:",
+      "$production: { devtools: false }, modules:",
+    ),
+  },
+  {
+    "nuxt.config.ts": importedI18nConfig,
     ".nuxt/doctor.manifest.json": JSON.stringify({
-      generatedAt: new Date().toISOString(),
+      generatedAt: "2000-01-01T00:00:00.000Z",
+      installedModules: [],
+    }),
+  },
+  {
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: "2099-01-01T00:00:00.000Z",
       installedModules: ["@nuxtjs/i18n"],
     }),
   },
@@ -1375,3 +1392,52 @@ test.each(nuxtI18nActivationCases)("i18n recognizes Nuxt activation in %j", asyn
     'Visible text "Hardcoded title" should come from Vue i18n.',
   ]);
 });
+
+const nuxtI18nInactiveCases: Array<Record<string, string>> = [
+  {
+    "nuxt.config.ts": importedI18nConfig,
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: "2099-01-01T00:00:00.000Z",
+      installedModules: [],
+    }),
+  },
+  { "nuxt.config.ts": importedI18nConfig.replace("modules:", "i18n: false, modules:") },
+  {
+    "nuxt.config.ts": "export default defineNuxtConfig({ i18n: false })",
+    "layers/localized/nuxt.config.ts": importedI18nConfig,
+  },
+  { "layers/.draft/nuxt.config.ts": importedI18nConfig },
+  {
+    "layers/localized/nuxt.config.js": "export default defineNuxtConfig({})",
+    "layers/localized/nuxt.config.ts": importedI18nConfig,
+  },
+  {
+    "nuxt.config.ts": `export default defineNuxtConfig({
+      extends: './localized', $production: { extends: './plain' },
+    })`,
+    "localized/nuxt.config.ts": importedI18nConfig,
+    "plain/nuxt.config.ts": "export default defineNuxtConfig({})",
+  },
+  {
+    "nuxt.config.ts": importedI18nConfig.replace(
+      "modules:",
+      "$env: { production: { i18n: false } }, modules:",
+    ),
+  },
+];
+
+test.each(nuxtI18nInactiveCases)(
+  "i18n ignores unconfirmed Nuxt activation in %j",
+  async (config) => {
+    const result = await runRuleFixture({
+      rule: noUntranslatedText,
+      framework: "nuxt",
+      files: {
+        ...config,
+        "package.json": JSON.stringify({ devDependencies: { "@nuxtjs/i18n": "^10.0.0" } }),
+        "app/app.vue": "<template><div>Hardcoded title</div></template>",
+      },
+    });
+    expect(result.diagnostics).toHaveLength(0);
+  },
+);

@@ -2892,7 +2892,7 @@ export const ruleDocumentationMetadata = {
   },
   "vue/i18n/no-untranslated-text": {
     description:
-      "Flags hardcoded template copy in localized Vue projects. Locale files, Nuxt module registration, createI18n in a Vue main entry, or a required i18n dependency can activate the rule. Text inside code, kbd, pre, and samp is exempt. User-facing attributes are still checked.",
+      "Flags hardcoded template copy in localized Vue projects. Locale files, an enabled Nuxt i18n module, createI18n in a Vue main entry, or a required vue-i18n dependency can activate the rule. Doctor uses a current Nuxt module inventory when available and checks static registration otherwise. Text inside code, kbd, pre, and samp is exempt. User-facing attributes are still checked.",
     why: "Hardcoded copy stays the same when the user changes languages.",
     recommendedReplacement:
       "Move copy into a locale file and render it with t(), $t(), or <i18n-t>.",

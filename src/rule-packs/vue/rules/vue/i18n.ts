@@ -21,7 +21,6 @@ import { collectTranslationUsage, isKeyUsed, type TranslationUsage } from "./i18
 import { analyzeScript, scopeDialect } from "../../../../core/internal/script-scope.js";
 import { indexScriptScope } from "./vue-api.js";
 
-const I18N_PACKAGE_NAMES = ["vue-i18n", NUXT_I18N_MODULE];
 const CODE_ELEMENTS = new Set(["code", "kbd", "pre", "samp"]);
 const STATIC_TEXT_ATTRIBUTES = new Set(["alt", "aria-label", "label", "placeholder", "title"]);
 
@@ -195,24 +194,24 @@ export const noUntranslatedText = createRule({
 
 function projectHasI18n({ fs, project }: RuleContext): boolean {
   const { root } = project;
+  const installedModules = project.nuxt?.installedModules;
   return (
     hasLocaleFiles(fs, root) ||
-    projectHasI18nPackage(fs, root) ||
-    project.nuxt?.installedModules?.includes(NUXT_I18N_MODULE) ||
-    hasNuxtI18nModule(fs, root) ||
+    projectHasVueI18nPackage(fs, root) ||
+    (installedModules?.includes(NUXT_I18N_MODULE) ?? hasNuxtI18nModule(fs, root)) ||
     hasVueI18nEntry(fs)
   );
 }
 
-function projectHasI18nPackage(fs: RuleFileSystem, root: string): boolean {
+function projectHasVueI18nPackage(fs: RuleFileSystem, root: string): boolean {
   const pkg = fs.readJson(resolve(root, "package.json"));
   const dependencies = field(pkg, "dependencies");
   const peers = field(pkg, "peerDependencies");
   const peerMeta = field(pkg, "peerDependenciesMeta");
-  return I18N_PACKAGE_NAMES.some(
-    (name) =>
-      typeof field(dependencies, name) === "string" ||
-      (typeof field(peers, name) === "string" && field(field(peerMeta, name), "optional") !== true),
+  return (
+    typeof field(dependencies, "vue-i18n") === "string" ||
+    (typeof field(peers, "vue-i18n") === "string" &&
+      field(field(peerMeta, "vue-i18n"), "optional") !== true)
   );
 }
 
