@@ -328,6 +328,59 @@ test.each([
 });
 
 test.each([
+  [
+    true,
+    `const url = ref(config.public.widgetUrl);
+    useHead({ script: [{ src: url }] });
+    showError('startup failed');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    url.value = '/fixed.js';`,
+  ],
+  [
+    true,
+    `const url = ref(config.public.widgetUrl);
+    useHead({ script: [{ src: url }] });
+    await loadWidget();
+    url.value = '/fixed.js';`,
+  ],
+  [
+    false,
+    `const type = ref('application/json');
+    const entry = shallowReactive({ type, src: config.public.widgetUrl });
+    useHead({ script: [entry] });
+    entry.src = '/fixed.js';
+    type.value = 'module';`,
+  ],
+  [
+    false,
+    `const type = ref('application/json');
+    const scripts = shallowReactive([{ type, src: config.public.widgetUrl }]);
+    useHead({ script: scripts });
+    scripts.splice(0, 1, { type, src: '/fixed.js' });
+    type.value = 'module';`,
+  ],
+  [
+    true,
+    `const type = ref('application/json');
+    const entry = shallowReactive({ type, src: '/fixed.js' });
+    useHead({ script: [entry] });
+    entry.src = config.public.widgetUrl;
+    type.value = 'module';`,
+  ],
+])("reads startup scripts at a consistent render point (%#)", async (reports, body) => {
+  const result = await nuxtProject.run({
+    rule: noUnsafeUseHeadScript,
+    files: {
+      "app/plugins/widget.client.ts": `export default defineNuxtPlugin(async () => {
+        const config = useRuntimeConfig();
+        ${body}
+      });`,
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0055"] : []);
+});
+
+test.each([
   ["widget.server.ts", "client", "ready", "url", true],
   ["widget.server.ts", "all", "ready", "url", true],
   ["widget.client.ts", "server", "ready", "url", false],

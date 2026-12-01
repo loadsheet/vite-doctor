@@ -76,7 +76,7 @@ interface ValueReader {
 const MISSING_VALUE = { type: "MissingValue" };
 const UNKNOWN_VALUE = { type: "UnknownValue" };
 const REF_WRAPPERS = new Set(["ref", "shallowRef"]);
-const SERVER_PLUGIN_PATH = /(?:^|\/)plugins\/(?:[^/]+\/)*[^/]+\.server\.[cm]?[jt]sx?$/;
+const PLUGIN_MODE_PATH = /(?:^|\/)plugins\/(?:[^/]+\/)*[^/]+\.(server|client)\.[cm]?[jt]sx?$/;
 const OPAQUE_ENTRIES = { type: "UnorderedEntries", entries: [] };
 const MAX_ARRAY_LAYOUTS = 16;
 const ARRAY_MUTATORS = new Set([
@@ -98,19 +98,23 @@ interface HeadWrite {
   method?: string;
 }
 
+type ReadPhase =
+  | { kind: "registration" | "server" | "client-update" }
+  | { kind: "client-startup"; before?: AnyNode };
+
 function hasDynamicHeadScript(
   ctx: RuleContext,
   call: AnyNode,
   cache: WeakMap<object, AnyNode[]>,
 ): boolean {
   let at = call;
-  let late = false;
-  const startup = isPluginSetup(ctx, call);
+  let phase: ReadPhase = { kind: "registration" };
   const captures = new Map<AnyNode, AnyNode>();
   const mutations = new Map<AnyNode, HeadWrite[]>();
+  const reactiveContainers = new Map<AnyNode, boolean>();
   const wrapperName = (node: AnyNode) =>
     importedName(ctx, node.callee, (source) => source === "vue");
-  const changes = (node: AnyNode, read: AnyNode, deferred = false, observeLate = late) =>
+  const changes = (node: AnyNode, read: AnyNode, deferred = false, live = false) =>
     (mutations.get(node) ?? []).flatMap((write) => {
       const owner = nearestFunctionOrProgram(write.node);
       let anchor = read;
@@ -121,12 +125,21 @@ function hasDynamicHeadScript(
         anchor = capture;
         scope = nearestFunctionOrProgram(anchor);
       }
-      const relation = writeRelation(
-        write.node,
-        anchor,
-        call,
-        observeLate && deferred && (anchor === read || scope !== owner),
-      );
+      const replay =
+        deferred &&
+        (phase.kind === "server" ||
+          ((phase.kind === "client-startup" || phase.kind === "client-update") &&
+            (live || reactiveContainers.has(node)))) &&
+        (anchor === read || scope !== owner);
+      if (
+        replay &&
+        phase.kind === "client-startup" &&
+        phase.before &&
+        owner === nearestFunctionOrProgram(call) &&
+        write.node.end > phase.before.start
+      )
+        return [];
+      const relation = writeRelation(write.node, anchor, call, replay);
       return relation ? [{ ...write, definite: relation === "definite" }] : [];
     });
 
@@ -202,7 +215,7 @@ function hasDynamicHeadScript(
       const setter = options.get("set");
       if (
         setter &&
-        changes(node, read, deferred, late || startup).some(
+        changes(node, read, deferred, true).some(
           ({ key }) => key === "value" || key === undefined,
         ) &&
         mayChangeComputedDependencies(setter) &&
@@ -217,7 +230,7 @@ function hasDynamicHeadScript(
       return getter;
     }
     let value = node.arguments[0];
-    for (const write of changes(node, read, deferred, late || startup)) {
+    for (const write of changes(node, read, deferred, true)) {
       if (write.key !== "value" && write.key !== undefined) continue;
       value =
         write.definite && write.key === "value" ? write.value : alternatives(value, write.value);
@@ -266,6 +279,20 @@ function hasDynamicHeadScript(
     } finally {
       projecting.delete(node);
     }
+  }
+
+  function trackReactive(input: AnyNode, deep: boolean) {
+    if (phase.kind !== "client-startup" && phase.kind !== "client-update") return;
+    const node = stored(input, at);
+    if (node?.type !== "ObjectExpression" && node?.type !== "ArrayExpression") return;
+    if (reactiveContainers.get(node) === true || (!deep && reactiveContainers.has(node))) return;
+    reactiveContainers.set(node, deep);
+    if (!deep) return;
+    const members =
+      node.type === "ObjectExpression"
+        ? ownProperties(node, at, true).values()
+        : arrayLayouts(node, at, true).flatMap(arrayMembers);
+    for (const member of members) trackReactive(member, true);
   }
 
   for (const operation of precedingWrites(call, cache)) {
@@ -344,12 +371,11 @@ function hasDynamicHeadScript(
               const capture = (!getterRead && unwrapRefAt) || eagerRead;
               const read = capture ?? at;
               const deferred = !capture || getterUsesSetupState(read, call, at);
-              return resolve(
-                refValue(node, read, deferred),
-                matches,
-                wrapper === "computed" ? capture : undefined,
-              );
+              const value = refValue(node, read, deferred);
+              if (wrapper === "ref") trackReactive(value, true);
+              return resolve(value, matches, wrapper === "computed" ? capture : undefined);
             }
+            trackReactive(node.arguments[0], wrapper === "reactive");
             return resolve(node.arguments[0], matches);
           }
         }
@@ -371,12 +397,73 @@ function hasDynamicHeadScript(
   const plugin = ctx.project.nuxt?.manifest?.resolvedPlugins?.find(
     ({ file }) => file === ctx.file.path,
   );
-  const serverOnly = plugin
-    ? plugin.mode === "server"
-    : SERVER_PLUGIN_PATH.test(ctx.file.relativePath);
-  if (!serverOnly && inspect()) return true;
-  late = true;
+  const mode = plugin?.mode ?? PLUGIN_MODE_PATH.exec(ctx.file.relativePath)?.[1];
+  if (mode !== "server") {
+    if (isPluginSetup(ctx, call)) {
+      for (const before of startupErrorBoundaries(call)) {
+        reactiveContainers.clear();
+        phase = { kind: "client-startup", before };
+        if (inspect()) return true;
+      }
+      reactiveContainers.clear();
+      phase = { kind: "client-startup" };
+      if (inspect()) return true;
+    } else {
+      if (inspect()) return true;
+      phase = { kind: "client-update" };
+      if (inspect()) return true;
+    }
+  }
+  if (mode === "client") return false;
+  phase = { kind: "server" };
   return inspect();
+}
+
+function startupErrorBoundaries(call: AnyNode): AnyNode[] {
+  const setup = nearestFunctionOrProgram(call);
+  const boundaries: AnyNode[] = [];
+  const calls: AnyNode[] = [];
+  walkScriptLocal(setup.body, (node) => {
+    const invokes = node.type === "CallExpression" || node.type === "NewExpression";
+    const canExit = node.type === "AwaitExpression" || node.type === "ThrowStatement";
+    if (!invokes && !canExit) return;
+    if (node.start < call.end || nearestFunctionOrProgram(node) !== setup) return;
+    if (!writeRelation(node, call, call, true)) return;
+    if (invokes) calls.push(node);
+    if (canExit) boundaries.push(node);
+  });
+  return boundaries.filter(
+    (node) =>
+      node.type !== "AwaitExpression" ||
+      !isTimerPromise(node.argument) ||
+      calls.some((invocation) => invocation.end <= node.start),
+  );
+}
+
+function isTimerPromise(input: AnyNode): boolean {
+  const node = unwrapExpression(input);
+  if (
+    node?.type !== "NewExpression" ||
+    node.callee.type !== "Identifier" ||
+    node.callee.name !== "Promise" ||
+    resolveLexicalBinding(node.callee)
+  )
+    return false;
+  const executor = node.arguments[0];
+  const timer = executor?.body;
+  return (
+    executor?.type === "ArrowFunctionExpression" &&
+    !executor.async &&
+    executor.params[0]?.type === "Identifier" &&
+    timer?.type === "CallExpression" &&
+    timer.callee.type === "Identifier" &&
+    timer.callee.name === "setTimeout" &&
+    !resolveLexicalBinding(timer.callee) &&
+    timer.arguments.length === 2 &&
+    timer.arguments[0].type === "Identifier" &&
+    timer.arguments[0].name === executor.params[0].name &&
+    typeof timer.arguments[1].value === "number"
+  );
 }
 
 function isPluginSetup(ctx: RuleContext, call: AnyNode): boolean {
