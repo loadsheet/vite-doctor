@@ -12,7 +12,7 @@ import { TemplateNodeType, walkTemplate } from "../../../core/internal/template.
 import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
 import { designSystemCopy, findingData, fixedColorConsequence } from "./copy.js";
-import { ownerUses } from "./inventory.js";
+import { isOgImageTemplate } from "./inventory.js";
 import { isUiKitFile } from "../contracts.js";
 import { isNuxtUiColorClass, nuxtUiColors } from "./nuxt-ui.js";
 import { styleBlockColors } from "./style-blocks.js";
@@ -425,17 +425,6 @@ function preservesSource(ctx: RuleContext, start: number, end: number): boolean 
     !ctx.file.path.endsWith(".vue") ||
     !/&(?:#\d+|#x[\da-f]+|\w+);/i.test(ctx.file.text.slice(start, end))
   );
-}
-
-// Nuxt OG Image templates and Next.js image routes render to a PNG through Satori or Takumi, which
-// read inline styles only and never see the theme.
-function isOgImageTemplate(ctx: RuleContext): boolean {
-  const path = ctx.file.relativePath;
-  if (/(?:^|\/)components\/OgImage\//.test(path))
-    return ownerUses(ctx, ["nuxt-og-image", "@nuxtjs/seo"]);
-  if (/(?:^|\/)app\/(?:.+\/)?(?:opengraph|twitter)-image\.[jt]sx$/.test(path))
-    return ownerUses(ctx, ["next"]);
-  return false;
 }
 
 interface SourceSpan {

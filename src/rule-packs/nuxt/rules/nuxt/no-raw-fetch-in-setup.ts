@@ -1,3 +1,4 @@
+import { isOgImageTemplate } from "../../../design-system/rules/inventory.js";
 import { AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
 
 export const noRawFetchInSetup = createRule({
@@ -18,7 +19,7 @@ export const noRawFetchInSetup = createRule({
       (ctx.file.inAppDir("pages") ||
         ctx.file.inAppDir("components") ||
         ctx.file.inAppDir("layouts"));
-    if (!appSurface) return;
+    if (!appSurface || isOgImageTemplate(ctx)) return;
     return {
       AwaitExpression(node: AnyNode) {
         const call = node.argument;

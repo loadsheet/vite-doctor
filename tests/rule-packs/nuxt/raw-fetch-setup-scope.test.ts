@@ -1,4 +1,5 @@
 import { expect, test } from "vite-plus/test";
+import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { runNuxtAppRuleFixture } from "../../rule-fixtures.ts";
 import { noRawFetchInSetup } from "../../../src/rule-packs/nuxt/rules/nuxt/no-raw-fetch-in-setup.ts";
 
@@ -84,4 +85,42 @@ test.each([
 ])("ignores raw fetches inside nested functions: %s", async (_, source) => {
   const result = await runNuxtAppRuleFixture(noRawFetchInSetup, source);
   expect(result.diagnostics).toEqual([]);
+});
+
+const ogImageTemplate = `<script lang="ts" setup>
+import type { NuxterProfile } from '#shared/types'
+
+const props = defineProps<{
+  username: string
+  period?: string
+}>()
+
+const profile = await $fetch<NuxterProfile>(\`/api/nuxters/\${props.username}\`)
+</script>
+
+<template>
+  <div>{{ profile.name }}</div>
+</template>
+`;
+
+test("nuxt/nuxt.com app/components/OgImage/Nuxter.takumi.vue:13 renders once to an image with nuxt-og-image", async () => {
+  const result = await runRuleFixture({
+    rule: noRawFetchInSetup,
+    framework: "nuxt",
+    dependencies: { "nuxt-og-image": "^6.0.0" },
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({ modules: ["nuxt-og-image"] })\n`,
+      "app/components/OgImage/Nuxter.takumi.vue": ogImageTemplate,
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("reports an OgImage directory when nuxt-og-image is not installed", async () => {
+  const result = await runRuleFixture({
+    rule: noRawFetchInSetup,
+    framework: "nuxt",
+    files: { "app/components/OgImage/Nuxter.takumi.vue": ogImageTemplate },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.ruleId)).toEqual([rule]);
 });
