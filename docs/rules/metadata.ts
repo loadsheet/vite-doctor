@@ -1637,10 +1637,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/plugins/no-subdir-auto-registration-assumption": {
     description:
-      "Flags subdir auto registration assumption in Nuxt plugins code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+      "Finds plugin files nested under app/plugins/ that Nuxt does not register on its own.",
+    why: "Nuxt auto-registers top-level plugin files and subdirectory index files. Doctor checks other nested files for a default export that could be a plugin, including re-exports. It skips modules with only named exports, type-only defaults, and defaults that are clearly non-callable data. Helpers can stay nested and be imported normally.",
     recommendedReplacement:
-      "Remove subdir auto registration assumption, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Move the plugin to app/plugins/, rename it to an index file, or register it in nuxt.config plugins.",
     examples: [
       {
         title: "Register nested plugins explicitly",
@@ -1951,10 +1951,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/security/prefer-useheadsafe-for-untrusted-values": {
     description:
-      "Finds Nuxt security code that should use the supported useheadsafe for untrusted values pattern instead.",
-    why: "Values derived from routes, content, or users can inject unsafe head attributes when passed through unrestricted useHead().",
+      "Reports route parameters, query values, or other runtime input that reaches head metadata.",
+    why: "Runtime input can supply unsafe head attributes or URLs. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
     recommendedReplacement:
-      "Use the Nuxt-supported useheadsafe for untrusted values pattern instead.",
+      "Validate values in useHead(), or use useHeadSafe() for fields it supports. Validate canonical URLs against the site's origin.",
     examples: [
       {
         title: "Use useHeadSafe for untrusted values",
@@ -2014,11 +2014,10 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/structure/no-composable-in-utils": {
-    description:
-      "Finds functions in Nuxt utils/ that need a component setup context and belong in composables/.",
-    why: "Nuxt auto-imports both composables/ and utils/, so the directory is how readers know whether a function must run during setup. A utils/ function that calls lifecycle hooks, inject(), provide(), or other composables breaks when it is called from an event handler, timer, or plugin the way plain utilities are.",
+    description: "Finds functions in Nuxt utils/ that call APIs requiring a Vue or Nuxt context.",
+    why: "Nuxt auto-imports both composables/ and utils/. The composables/ directory signals that callers may need to supply a context. Vue lifecycle hooks need a component instance. Depending on the API, Nuxt composables can run in component setup, a Nuxt plugin, or route middleware.",
     recommendedReplacement:
-      "Move the function to composables/ and name it with the use prefix. Functions that only read Nuxt app context, such as useNuxtApp(), useRuntimeConfig(), useRouter(), or useState(), can stay in utils/, like Nuxt's own navigateTo().",
+      "Move the function to composables/ and name it with the use prefix. Functions that only read Nuxt app context, such as useNuxtApp(), useRuntimeConfig(), useRouter(), or useState(), can stay in utils/, like Nuxt's own navigateTo(). For auto-imported calls, the rule checks known APIs and inspects resolved local exports when their source is available. The use prefix alone does not establish a context requirement.",
     examples: [
       {
         title: "Move setup-bound tracking into a composable",

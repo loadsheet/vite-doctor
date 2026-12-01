@@ -815,7 +815,15 @@ async function globFiles(root: string, patterns: string[]): Promise<string[]> {
 function coreAutoImports(): AutoImportEntry[] {
   return [
     "useFetch",
+    "useLazyFetch",
     "useAsyncData",
+    "useLazyAsyncData",
+    "useHead",
+    "useHeadSafe",
+    "useSeoMeta",
+    "useServerHead",
+    "useServerHeadSafe",
+    "useServerSeoMeta",
     "useRoute",
     "useRouter",
     "useRuntimeConfig",
