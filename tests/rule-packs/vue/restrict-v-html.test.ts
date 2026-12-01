@@ -298,3 +298,28 @@ cache[label] = String(route.query.html)
   expect(diagnostics.map(({ severity }) => severity)).toEqual(["error"]);
   expect(diagnostics[0]!.why).toContain("`useRoute()`");
 });
+
+test("trusts text that a hand-written escape replaced every < in", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup lang="ts">
+import { useRoute } from "vue-router"
+const route = useRoute()
+const raw = String(route.query.note ?? "")
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
+const md = (s: string) => esc(s).replace(/\`([^\`]+)\`/g, "<code>$1</code>")
+const chained = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+const partial = (s: string) => s.replace(/<script>/g, "")
+const once = (s: string) => s.replace("<", "&lt;")
+const back = (s: string) => s.replace(/</g, "$&")
+</script>
+<template>
+  <p v-html="md(raw)" />
+  <p v-html="chained(raw)" />
+  <p v-html="partial(raw)" />
+  <p v-html="once(raw)" />
+  <p v-html="back(raw)" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line }) => line)).toEqual([15, 16, 17]);
+});

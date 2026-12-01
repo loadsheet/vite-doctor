@@ -541,6 +541,7 @@ export class HtmlSourceTracer {
     if (method === "then" && FUNCTION_TYPES.has(unwrap(args[0])?.type))
       return this.returns(args[0], path, where);
     if (STRING_METHODS.has(method)) {
+      if (escapesMarkup(method, args)) return TRUSTED;
       const receiver = this.classify(object, [], where);
       return ARGUMENT_METHODS.has(method) ? worst(receiver, this.all(args, [], where)) : receiver;
     }
@@ -973,6 +974,34 @@ function contains(outer: AnyNode, inner: AnyNode): boolean {
   const [start, end] = outer.range ?? [outer.start, outer.end];
   const [innerStart, innerEnd] = inner.range ?? [inner.start, inner.end];
   return start <= innerStart && innerEnd <= end;
+}
+
+/**
+ * A hand-written HTML escape: `s.replace(/</g, "&lt;")` or `s.replace(/[&<>"]/g, (c) => ({ ... })[c])`.
+ * It replaces every `<` with text that holds none, so its result opens no element, whatever `s` held.
+ */
+function escapesMarkup(method: string, args: AnyNode[]): boolean {
+  const pattern = unwrap(args[0])?.regex as { pattern: string; flags: string } | undefined;
+  if (!pattern || (method !== "replaceAll" && !pattern.flags.includes("g"))) return false;
+  // Only `<` itself or a plain character class with it, so every `<` is matched on its own.
+  if (pattern.pattern !== "<" && !/^\[[^\]^\\]*<[^\]\\]*\]$/.test(pattern.pattern)) return false;
+  const markupFree = (node: AnyNode) => {
+    node = unwrap(node);
+    return node?.type === "Literal" && typeof node.value === "string" && !/[<$]/.test(node.value);
+  };
+  const replacement = unwrap(args[1]);
+  if (markupFree(replacement)) return true;
+  if (!FUNCTION_TYPES.has(replacement?.type) || replacement.body?.type === "BlockStatement")
+    return false;
+  // `(c) => ({ "<": "&lt;", ... })[c]`: a lookup in a table of markup-free strings.
+  const lookup = unwrap(replacement.body);
+  const table = unwrap(lookup?.object);
+  return (
+    lookup?.type === "MemberExpression" &&
+    lookup.computed &&
+    table?.type === "ObjectExpression" &&
+    table.properties.every((property: AnyNode) => markupFree(property.value))
+  );
 }
 
 function unwrap(node: AnyNode): AnyNode {
