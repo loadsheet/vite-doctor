@@ -595,7 +595,7 @@ function findIndentedJsonOutput(
       return;
     }
     const callee = unwrap(node.callee);
-    if (nuxtToolkit && position === "result" && isToolkitJsonResult(current, callee)) {
+    if (nuxtToolkit && position === "result" && isToolkitJsonResult(modules, current, callee)) {
       if (isPrettyJsonResult(node) && !isCompactJsonLiteral(node.arguments[0]))
         found.push({ anchor: anchor ?? node, module: current, node, source: "json-result" });
       return;
@@ -709,20 +709,22 @@ function isCompactJsonLiteral(expression: AnyNode): boolean {
   );
 }
 
-function isToolkitJsonResult(module: ParsedModule, callee: AnyNode) {
+/** The toolkit module auto-imports `jsonResult` unless the project's own utils export one. */
+function isToolkitJsonResult(modules: ProjectModules, module: ParsedModule, callee: AnyNode) {
   if (callee?.type !== "Identifier") return false;
-  return module.references
-    .get(callee.start)
-    ?.resolved?.defs.some(
-      (definition) =>
-        definition.type === "ImportBinding" &&
-        definition.parent.type === "ImportDeclaration" &&
-        definition.parent.importKind !== "type" &&
-        TOOLKIT_IMPORT.test(definition.parent.source.value) &&
-        definition.node.type === "ImportSpecifier" &&
-        definition.node.importKind !== "type" &&
-        specifierName(definition.node.imported) === "jsonResult",
-    );
+  const reference = module.references.get(callee.start);
+  if (reference && !reference.resolved)
+    return callee.name === "jsonResult" && !autoImportedConstants(modules).has("jsonResult");
+  return reference?.resolved?.defs.some(
+    (definition) =>
+      definition.type === "ImportBinding" &&
+      definition.parent.type === "ImportDeclaration" &&
+      definition.parent.importKind !== "type" &&
+      TOOLKIT_IMPORT.test(definition.parent.source.value) &&
+      definition.node.type === "ImportSpecifier" &&
+      definition.node.importKind !== "type" &&
+      specifierName(definition.node.imported) === "jsonResult",
+  );
 }
 
 /** `jsonResult(data)` and `jsonResult(data, true)`; any other second argument is not read. */
