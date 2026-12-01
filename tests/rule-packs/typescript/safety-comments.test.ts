@@ -179,3 +179,36 @@ test.each([false, true])("isolates safety comments with setup first: %s", async 
   });
   expect(result.diagnostics.map((item) => item.code)).toEqual(["TS0008"]);
 });
+
+test("exempts PropType that Nuxt auto-imports from vue (L33Z22L11/blog-v3 app/components/widget/Toc.vue:6)", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [requireSafetyCommentForTypeAssertion],
+    files: {
+      "app/components/widget/Toc.vue": `<script setup lang="ts">
+import type { TocLink } from '@nuxt/content'
+
+const [DefineTemplate, ReuseTemplate] = createReusableTemplate({
+\tprops: {
+\t\ttocTree: { type: Array as PropType<TocLink[]> },
+\t},
+})
+</script>`,
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  ["a Vite project, where nothing auto-imports PropType", "vite", "type Unknown = unknown"],
+  ["a local type named PropType in a Nuxt project", "nuxt", "type PropType<T> = T"],
+])("still reports an unimported PropType in %s", async (_name, framework, extra) => {
+  const result = await runProjectFixture({
+    framework: framework as "vite" | "nuxt",
+    rules: [requireSafetyCommentForTypeAssertion],
+    files: {
+      "app/components/Toc.vue": `<script setup lang="ts">\n${extra}\ndefineProps({ tree: { type: Array as PropType<string[]> } })\n</script>`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+});
