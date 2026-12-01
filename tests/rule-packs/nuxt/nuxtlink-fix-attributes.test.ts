@@ -24,6 +24,8 @@ test.each([
         generatedAt: "2100-01-01T00:00:00.000Z",
         rootPageRouter: true,
         resolvedServerHandlers: [],
+        resolvedRouteRules: {},
+        routeRulePageMtimes: {},
         routes: [{ path: "/about", file: "app/pages/about.vue" }],
         resolvedApp: {
           pagesResolved: true,

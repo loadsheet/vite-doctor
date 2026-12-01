@@ -7,6 +7,7 @@ import type {
   TemplateElementNode,
 } from "../../../../core/index.js";
 import { findTemplateAttribute } from "../../../../core/rule-authoring.js";
+import { resolvedRouteRulesForPath } from "../../../../core/internal/route-rules.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import { createRule, isNuxtRoutedAppFile } from "./shared.js";
 import { nuxtAppSources, nuxtInventoryRoot } from "./file-classification.js";
@@ -63,9 +64,13 @@ export const preferNuxtLink = createRule({
                 ]
               : [];
           if (paths.includes(null)) return;
+          const routeRules = paths.map((path) =>
+            path ? resolvedRouteRulesForPath(ctx.project, path) : undefined,
+          );
           const knownPage =
             paths.length > 0 && paths.every((path) => path && destinations.pages.has(path));
           if (
+            routeRules.some((rules) => rules?.proxy) ||
             paths.some(
               (path) =>
                 path &&
@@ -80,6 +85,7 @@ export const preferNuxtLink = createRule({
           const safe =
             rootRelative &&
             path &&
+            routeRules[0] !== undefined &&
             destinations.rewritablePages.has(path) &&
             hrefValue.split(/[?#]/, 1)[0] === path &&
             new URL(hrefValue, LINK_ORIGIN).href === `${LINK_ORIGIN}${hrefValue}`;

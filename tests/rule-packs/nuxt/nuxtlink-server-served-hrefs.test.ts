@@ -26,12 +26,25 @@ describe("NUXT0050 links that the server answers", () => {
       );
       const files = {
         "package.json": JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
-        "nuxt.config.ts": `export default defineNuxtConfig({ app: { baseURL: ${JSON.stringify(baseURL)} }, telemetry: false })`,
+        "nuxt.config.ts": `export default defineNuxtConfig({
+          app: { baseURL: ${JSON.stringify(baseURL)} },
+          telemetry: false,
+          routeRules: {
+            '/proxied': { proxy: '/api/content' },
+            '/feed/**': { proxy: '/api/content' },
+            '/feed/remote': { headers: { 'x-source': 'feed' } },
+          },
+        })`,
         "app/pages/index.vue": `<template>
   <a href="/about.html?tab=1#top">Direct</a>
   <a href="/one/../about.html">Dot segment</a>
+  <a href="/proxied?tab=1#top">Proxied</a>
+  <a href="/feed/remote">Wildcard proxy</a>
 </template>`,
         "app/pages/about.html.vue": `<template><main>About</main></template>`,
+        "app/pages/proxied.vue": `<template><main>Proxied page</main></template>`,
+        "app/pages/feed/remote.vue": `<template><main>Remote page</main></template>`,
+        "server/api/content.ts": `export default defineEventHandler(() => "proxied content")`,
       };
       for (const [file, text] of Object.entries(files)) {
         const path = join(root, file);
