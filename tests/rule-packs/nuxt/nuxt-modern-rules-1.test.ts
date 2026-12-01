@@ -2161,3 +2161,34 @@ test("page-local missing async data key is suppressed while reusable composable 
   expect(page.diagnostics).toHaveLength(0);
   expect(composable.diagnostics[0]?.ruleId).toBe("nuxt/fetch/require-stable-asyncdata-key");
 });
+
+test("async data handler purity warns, not errors, on a POST with no write evidence (Mokkapps/nuxt-email-renderer client/app/components/EmailTemplateViewer.vue:21)", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/components/EmailTemplateViewer.vue": `<script setup lang="ts">
+const props = defineProps<{ template: { filename: string } | null }>()
+const url = useRequestURL()
+const { data } = useAsyncData(async () => {
+  const { html, subject } = await $fetch(\`\${url.origin}/__nuxt-email-renderer/api/render\`, {
+    method: 'POST',
+    body: { name: props.template.filename, pretty: true },
+  })
+  return { html, subject }
+}, { watch: [() => props.template] })
+useAsyncData('save', () => $fetch('/api/drafts/save', { method: 'POST', body: data.value }))
+</script>`,
+    },
+  });
+
+  expect(
+    result.diagnostics.map((item) => [item.range?.line, item.severity, item.confidence]),
+  ).toEqual([
+    [5, "warn", "heuristic-medium"],
+    [11, "error", "heuristic-high"],
+  ]);
+  expect(result.diagnostics[0]?.message).toBe(
+    "This async-data handler sends a POST $fetch() request that may write and can replay.",
+  );
+});

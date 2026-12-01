@@ -270,12 +270,17 @@ export function collectReplayableSideEffects(ctx: RuleContext, root: AnyNode): S
     if (callee === "$fetch") {
       const method = resolveHttpMethod(getObjectPropertyValue(getFetchOptions(node), "method"));
       if (method && WRITE_METHODS.has(method)) {
+        const path = getStaticRequestPath(node.arguments?.[0]);
         matches.push({
           node,
           kind: "mutating-fetch",
           method,
-          path: getStaticRequestPath(node.arguments?.[0]),
-          confidence: "proven-write",
+          path,
+          // A POST often carries a read query in its body; only the path can prove it writes.
+          confidence:
+            method !== "POST" || isWriteLikePath(path, options)
+              ? "proven-write"
+              : "heuristic-side-effect",
         });
       }
       return;

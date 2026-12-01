@@ -972,9 +972,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/async-data-handler-pure": {
     description:
-      "Finds Nuxt project code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
-    recommendedReplacement: "Use the Nuxt-supported async data handler pure pattern instead.",
+      "Finds side effects inside useAsyncData() handlers, which Nuxt can run again on refresh, watch, or key changes.",
+    why: "Nuxt reruns an async-data handler whenever it refreshes the data, so a write or a toast inside it repeats. PUT, PATCH, and DELETE requests, and POST requests to a write-like path such as /save or /delete, are errors. A POST to any other path is a warning, because many endpoints use POST only to carry a read query in the body. Mark a read-only call with meta: { readonly: true } or list its path in readonlyPaths.",
+    recommendedReplacement:
+      "Return data from the handler and move writes to explicit event handlers or callOnce().",
     examples: [
       {
         title: "Keep async data handlers pure",
