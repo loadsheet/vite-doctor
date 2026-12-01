@@ -14,6 +14,11 @@ permissions:
 # Open pull requests run Linux only: the org's free plan runs 5 macOS jobs at a time, so a full
 # matrix on every PR kept them queued for hours. Pushes to main and a merged release PR still
 # run macOS and Windows.
+#
+# macOS runs one Node version. GitHub's arm64 macOS pool is capacity-constrained: when main asked
+# for two macOS jobs at once, one often waited 15 minutes, was never acquired by a runner, and
+# was cancelled, failing main and blocking verify-release. Linux and Windows still cover Node 24;
+# macOS keeps the engines floor, where a platform difference is most likely to show.
 
 jobs:
   package:
@@ -23,6 +28,9 @@ jobs:
       matrix:
         os: ${{ fromJSON((github.event_name == 'pull_request' && !github.event.pull_request.merged) && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         node: ["22.20.0", "24"]
+        exclude:
+          - os: macos-latest
+            node: "24"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
