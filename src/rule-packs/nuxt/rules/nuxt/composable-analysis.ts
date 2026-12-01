@@ -258,12 +258,19 @@ export function createSetupContextAnalyzer(ctx: RuleContext) {
     const resolutionKey = `nuxt/setup-context-path:${base}`;
     let path = ctx.cache.get<string | null>(resolutionKey);
     if (path === undefined) {
-      const candidates = [
-        ...SCRIPT_EXTENSIONS.map((ext) => `${base}${ext}`),
-        ...SCRIPT_EXTENSIONS.map((ext) => `${base}/index${ext}`),
-      ];
-      if (SCRIPT_EXTENSIONS.some((ext) => base.endsWith(ext))) candidates.unshift(base);
-      path = candidates.find((candidate) => ctx.fs.stat(candidate)?.isFile()) ?? null;
+      if (ctx.fs.stat(base)?.isFile()) {
+        path = SCRIPT_EXTENSIONS.some((ext) => base.endsWith(ext)) ? base : null;
+      } else {
+        const candidates = [...SCRIPT_EXTENSIONS, ".json", ".vue"].flatMap((ext) => [
+          `${base}${ext}`,
+          `${base}/index${ext}`,
+        ]);
+        const matches = candidates.filter((candidate) => ctx.fs.stat(candidate)?.isFile());
+        path =
+          matches.length === 1 && SCRIPT_EXTENSIONS.some((ext) => matches[0]!.endsWith(ext))
+            ? matches[0]!
+            : null;
+      }
       ctx.cache.set(resolutionKey, path);
     }
     if (!path) return false;
@@ -489,13 +496,60 @@ function packageImportSource(source: string) {
 
 function suppliesHeadContext(call: AnyNode, lexical: ReturnType<typeof setupModule>["lexical"]) {
   if (call.arguments[0]?.type === "SpreadElement") return false;
-  const resolveValue = (node: AnyNode) => {
-    const value = unwrapExpression(node);
+  const resolveValue = (node: AnyNode, seen = new Set<AnyNode>()): AnyNode => {
+    const value = unwrapExpression(node, false);
     if (value?.type !== "Identifier") return value;
     const binding = lexical.resolve(value, value.name);
-    return binding?.type === "VariableDeclarator" && lexical.parents.get(binding)?.kind === "const"
-      ? (unwrapExpression(binding.init) ?? value)
-      : value;
+    if (
+      binding?.type !== "VariableDeclarator" ||
+      binding.id.type !== "Identifier" ||
+      lexical.parents.get(binding)?.kind !== "const"
+    )
+      return value;
+    if (seen.has(binding)) return undefined;
+    seen.add(binding);
+    return resolveValue(binding.init, seen);
+  };
+  const provesValue = (node: AnyNode, key: string, seen = new Set<AnyNode>()): boolean => {
+    const value = resolveValue(node, seen);
+    switch (value?.type) {
+      case "ConditionalExpression":
+        return (
+          provesValue(value.consequent, key, new Set(seen)) &&
+          provesValue(value.alternate, key, seen)
+        );
+      case "ObjectExpression":
+      case "NewExpression":
+        return true;
+      case "Identifier": {
+        const binding = lexical.resolve(value, value.name);
+        const parent = lexical.parents.get(binding);
+        const type = binding?.typeAnnotation?.typeAnnotation;
+        return (
+          binding?.type === "Identifier" &&
+          !binding.optional &&
+          isFunctionNode(parent) &&
+          parent.params.includes(binding) &&
+          type?.type === "TSTypeReference" &&
+          type.typeName.name === (key === "nuxt" ? "NuxtApp" : "VueHeadClient")
+        );
+      }
+      case "CallExpression": {
+        const callee = unwrapExpression(value.callee, false);
+        if (key !== "head" || value.optional || callee?.type !== "Identifier") return false;
+        const binding = lexical.resolve(callee, callee.name);
+        const declaration = lexical.parents.get(binding);
+        return (
+          binding?.type === "ImportSpecifier" &&
+          binding.importKind !== "type" &&
+          declaration?.importKind !== "type" &&
+          binding.imported.name === "createHead" &&
+          /^@unhead\/vue(?:\/(?:server|client))?$/.test(declaration?.source?.value)
+        );
+      }
+      default:
+        return false;
+    }
   };
   const options = resolveValue(call.arguments[1]);
   if (options?.type !== "ObjectExpression") return false;
@@ -510,14 +564,7 @@ function suppliesHeadContext(call: AnyNode, lexical: ReturnType<typeof setupModu
           : undefined;
     if (key === undefined) break;
     if (!pending.delete(key) || property.kind !== "init") continue;
-    const value = resolveValue(property.value);
-    if (
-      value &&
-      (value.type !== "Literal" || Boolean(value.value)) &&
-      !(value.type === "Identifier" && value.name === "undefined") &&
-      !(value.type === "UnaryExpression" && value.operator === "void")
-    )
-      return true;
+    if (provesValue(property.value, key)) return true;
   }
   return false;
 }
@@ -735,13 +782,13 @@ function isFunctionNode(node: AnyNode) {
   );
 }
 
-function unwrapExpression(node: AnyNode): AnyNode {
+function unwrapExpression(node: AnyNode, unwrapChain = true): AnyNode {
   let current = node;
   while (
     current &&
     (TYPE_EXPRESSION_WRAPPERS.has(current.type) ||
       current.type === "ParenthesizedExpression" ||
-      current.type === "ChainExpression")
+      (unwrapChain && current.type === "ChainExpression"))
   )
     current = current.expression;
   return current;

@@ -116,6 +116,8 @@ test.each(["~/deps/catalog", "#catalog/catalog.ts"])(
         autoImports: [],
         runtimeAutoImports: [
           { name: "useCatalog", from },
+          { name: "useAmbiguous", from: "~/deps/ambiguous" },
+          { name: "useExact", from: "~/deps/ambiguous.ts", as: "useExactCatalog" },
           { name: "useLabel", from },
           { name: "useAsyncData", from: "#app/composables/asyncData" },
           { name: "useUnknown", from: "#unknown/catalog.ts" },
@@ -123,12 +125,18 @@ test.each(["~/deps/catalog", "#catalog/catalog.ts"])(
       }),
       "app/deps/catalog.ts": `export const useCatalog = () => useAsyncData('catalog', fetchCatalog)
 export const useLabel = (label: string) => label.trim()`,
+      "app/deps/ambiguous.js": `export const useAmbiguous = () => 1`,
+      "app/deps/ambiguous.ts": `export const useAmbiguous = () => useAsyncData('catalog', fetchCatalog)
+export const useExact = () => useAsyncData('catalog', fetchCatalog)`,
       "app/utils/catalog.ts": `export const getCatalog = () => useCatalog()
+export const getAmbiguous = () => useAmbiguous()
+export const getExact = () => useExactCatalog()
 export const getLabel = () => useLabel(' Featured ')
 export const getUnknown = () => useUnknown()`,
     });
     expect(result.diagnostics.map(({ code, why }) => ({ code, why }))).toEqual([
       { code: "NUXT0077", why: expect.stringContaining("getCatalog() calls useCatalog()") },
+      { code: "NUXT0077", why: expect.stringContaining("getExact() calls useExactCatalog()") },
     ]);
   },
 );
@@ -149,11 +157,25 @@ export const setAmbient = () => setHead({ title: 'Catalog' })
 export const setExplicit = () => setHead({ title: 'Catalog' }, { head })
 export const setWithOptions = () => setHead({ title: 'Catalog' }, options)
 export const setWithApp = (nuxt: NuxtApp) => setHead({ title: 'Catalog' }, { nuxt })
+export const setWithChoice = (standalone: boolean) => setHead({}, { head: standalone ? head : createHead() })
 export const setWithUndefined = () => setHead({ title: 'Catalog' }, { head: undefined })
-export const setWithOverride = () => setHead({ title: 'Catalog' }, { ...options, head: null })`,
+export const setWithOverride = () => setHead({ title: 'Catalog' }, { ...options, head: null })
+export const setWithOptionalClient = (standalone = false) => setHead({}, { head: standalone ? head : undefined })
+export const setWithOptionalApp = (nuxt?: NuxtApp) => setHead({}, { nuxt })
+export const setWithDestructuredClient = (opts = {}) => {
+  const { head } = opts
+  return setHead({}, { head })
+}`,
   });
   expect(result.diagnostics.map(({ code, why }) => ({ code, why }))).toEqual(
-    ["setAmbient", "setWithUndefined", "setWithOverride"].map((name) => ({
+    [
+      "setAmbient",
+      "setWithUndefined",
+      "setWithOverride",
+      "setWithOptionalClient",
+      "setWithOptionalApp",
+      "setWithDestructuredClient",
+    ].map((name) => ({
       code: "NUXT0077",
       why: expect.stringContaining(`${name}() calls setHead()`),
     })),
