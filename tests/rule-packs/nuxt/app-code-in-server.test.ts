@@ -1,4 +1,8 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
+import { defineDoctorExtension, runDoctor } from "../../../src/core/index.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import {
   noAppCodeInServer,
@@ -171,6 +175,93 @@ test.each([
     "lib/locale.ts": `export const locale = () => typeof navigator === 'undefined' ? '' : ${access}`,
   });
   expect(diagnostics).toEqual(reports ? [{ code: "NUXT0108", file }] : []);
+});
+
+const localeHandler = "server/api/locale.get.ts";
+const guardedLocale = {
+  [localeHandler]:
+    "import { locale } from '~~/app/utils/locale'\nexport default defineEventHandler(() => locale())",
+  "app/utils/locale.ts": "export { locale } from '~~/lib/locale'",
+  "lib/locale.ts": `export const locale = () => typeof navigator === 'undefined' ? '' : navigator.languages.join(',')`,
+};
+
+test.each([
+  [
+    `nitro: { ${workers}, cloudflare: { deployConfig: true } }`,
+    {
+      "nitro.config.ts": `export default defineNitroConfig({ cloudflare: { wrangler: { compatibility_flags: ['enable_navigator_language'] } } })`,
+    },
+    false,
+  ],
+  [
+    `compatibilityDate: { default: '2025-07-15', cloudflare: '2024-09-19' }, nitro: { preset: 'cloudflare_module', cloudflare: { deployConfig: true } }`,
+    {},
+    true,
+  ],
+  [
+    `nitro: { preset: 'cloudflare_module', compatibilityDate: { default: '2025-07-15', cloudflare: '2024-09-19' } }`,
+    {},
+    true,
+  ],
+  [
+    `nitro: { preset: 'cloudflare_module', compatibilityDate: { default: '2024-09-19', cloudflare: '2025-07-15' } }`,
+    {},
+    false,
+  ],
+  [
+    `nitro: { preset: 'cloudflare_module', compatibilityDate: { default: '2025-07-15' } }`,
+    { "nitro.config.ts": `export default { compatibilityDate: { cloudflare: '2024-09-19' } }` },
+    true,
+  ],
+  [
+    `nitro: { ${workers} }`,
+    { "nitro.config.ts": `export default defineNitroConfig({ cloudflare: deploymentSettings })` },
+    false,
+  ],
+] satisfies [string, Record<string, string>, boolean][])(
+  "checks effective Workers compatibility settings: %s",
+  async (config, extraFiles, reports) => {
+    const diagnostics = await run({
+      ...extraFiles,
+      ...guardedLocale,
+      "nuxt.config.ts": `export default defineNuxtConfig({ ${config} })`,
+    });
+    expect(diagnostics).toEqual(reports ? [{ code: "NUXT0108", file: localeHandler }] : []);
+  },
+);
+
+test("keeps availability unknown when Wrangler configuration is in a parent directory", async () => {
+  const parent = await mkdtemp(join(tmpdir(), "doctor-wrangler-"));
+  const root = join(parent, "app");
+  try {
+    const files = {
+      ...guardedLocale,
+      "package.json": JSON.stringify({ dependencies: { nuxt: "^4.0.0", vue: "^3.5.0" } }),
+      "nuxt.config.ts": `export default defineNuxtConfig({ nitro: { ${workers} } })`,
+    };
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), text);
+    }
+    const diagnose = async () => {
+      const result = await runDoctor({
+        root,
+        framework: "nuxt",
+        runtimeTarget: { nuxt: "4.0.0", nitro: "2.14.0", h3: "1.0.0", vue: "3.5.0" },
+        cache: false,
+        extensions: [defineDoctorExtension({ name: "fixture", rulePacks: [nuxtRulePack] })],
+      });
+      return result.diagnostics.filter(({ code }) => code === "NUXT0108");
+    };
+    expect(await diagnose()).toHaveLength(1);
+    await writeFile(
+      join(parent, "wrangler.toml"),
+      `compatibility_flags = ["enable_navigator_language"]`,
+    );
+    expect(await diagnose()).toEqual([]);
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
 });
 
 test("reports app code imported into a layer's server directory", async () => {

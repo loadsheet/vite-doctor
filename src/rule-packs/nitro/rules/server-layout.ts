@@ -7,6 +7,7 @@ export interface StaticConfigOption {
   path: string[];
   value: string | boolean | null;
   strings?: string[];
+  dates?: Record<string, string | null>;
   routes?: { handler: string; method: string }[];
 }
 
@@ -243,14 +244,29 @@ export function hasUnresolvedNitroConfig(ctx: RuleContext, options: StaticConfig
 
 export function readStaticConfigOptions(
   ctx: RuleContext,
-  kind: "nitro" | "nuxt",
+  kind: "nitro" | "nuxt" | "nitro-file",
 ): StaticConfigOption[] {
   const key = `nitro:static-config-options:${kind}`;
   let options = ctx.cache.get<StaticConfigOption[]>(key);
   if (!options) {
     const files =
-      kind === "nuxt" ? NUXT_CONFIG_FILES : [...NITRO_CONFIG_FILES, ...VITE_CONFIG_FILES];
-    options = files.flatMap((file) => configOptions(ctx.fs, resolve(ctx.project.root, file)));
+      kind === "nuxt"
+        ? NUXT_CONFIG_FILES
+        : kind === "nitro-file"
+          ? NITRO_CONFIG_FILES.filter((file) =>
+              ctx.fs.stat(resolve(ctx.project.root, file))?.isFile(),
+            )
+          : [...NITRO_CONFIG_FILES, ...VITE_CONFIG_FILES];
+    options =
+      kind === "nitro-file" && files.length > 1
+        ? [{ path: [], value: null }]
+        : files.flatMap((file) =>
+            configOptions(
+              ctx.fs,
+              resolve(ctx.project.root, file),
+              kind === "nitro-file" ? ["nitro"] : [],
+            ),
+          );
     ctx.cache.set(key, options);
   }
   return options;
@@ -334,9 +350,9 @@ export function configFiles(base: string) {
   return ["ts", "mts", "cts", "js", "mjs", "cjs"].map((extension) => `${base}.${extension}`);
 }
 
-function configOptions(fs: RuleFileSystem, file: string): StaticConfigOption[] {
+function configOptions(fs: RuleFileSystem, file: string, path: string[]): StaticConfigOption[] {
   const text = fs.readText(file);
-  if (text === undefined) return [];
+  if (text === undefined) return path.length ? [{ path: [], value: null }] : [];
   let program: unknown;
   try {
     const parsed = parseSync(file, text, { sourceType: "module", lang: "ts" });
@@ -352,7 +368,7 @@ function configOptions(fs: RuleFileSystem, file: string): StaticConfigOption[] {
   )?.declaration;
   const config = unwrapConfig(expression);
   if (!config) return [{ path: [], value: null }];
-  collectOptions(config, [], options);
+  collectOptions(config, path, options);
   return options;
 }
 
@@ -550,8 +566,16 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
         });
         continue;
       case "compatibilityDate":
-      case "nitro.preset":
       case "nitro.compatibilityDate":
+        options.push({
+          path: configPath,
+          value: literalValue(property.value),
+          dates: literalDateMap(property.value),
+        });
+        continue;
+      case "nitro.preset":
+      case "nitro.rootDir":
+      case "nitro.cloudflare.deployConfig":
       case "nitro.cloudflare.wrangler.compatibility_date":
         options.push({ path: configPath, value: literalValue(property.value) });
         continue;
@@ -663,6 +687,20 @@ export function literalValue(node: any): string | boolean | null {
   if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
     return node.quasis[0]?.value?.cooked ?? null;
   return null;
+}
+
+function literalDateMap(node: any): Record<string, string | null> | undefined {
+  const config = unwrapConfig(node);
+  if (!config) return;
+  const dates: Array<[string, string | null]> = [];
+  for (const property of config.properties) {
+    if (property.type !== "Property" || property.computed) return;
+    const key = propertyKey(property.key);
+    if (key === null) return;
+    const date = literalValue(property.value);
+    dates.push([key, typeof date === "string" && date ? date : null]);
+  }
+  return Object.fromEntries(dates);
 }
 
 function literalStringArray(node: any): string[] | undefined {

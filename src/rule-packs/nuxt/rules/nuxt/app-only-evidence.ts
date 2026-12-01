@@ -1,4 +1,4 @@
-import { relative, resolve } from "pathe";
+import { dirname, relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
 import {
   analyzeScript,
@@ -8,6 +8,7 @@ import {
 import {
   hasUnresolvedNitroConfig,
   readStaticConfigOptions,
+  type StaticConfigOption,
 } from "../../../nitro/rules/server-layout.js";
 import { BROWSER_GLOBALS, toPosixPath, type AnyNode } from "./shared.js";
 import {
@@ -357,8 +358,12 @@ function navigatorLocale(ctx: RuleContext): NavigatorLocale {
 function configuredNavigatorLocale(ctx: RuleContext): NavigatorLocale {
   const options = readStaticConfigOptions(ctx, "nuxt");
   if (hasUnresolvedNitroConfig(ctx, options)) return "unknown";
-  const option = (path: string) => options.findLast((entry) => entry.path.join(".") === path);
-  const preset = option("nitro.preset")?.value;
+  const option = configLookup(options);
+  const standaloneOptions = readStaticConfigOptions(ctx, "nitro-file");
+  if (hasUnresolvedNitroConfig(ctx, standaloneOptions)) return "unknown";
+  const standalone = configLookup(standaloneOptions);
+  const merged = (path: string) => option(path) ?? standalone(path);
+  const preset = merged("nitro.preset")?.value;
   if (typeof preset !== "string") return "unknown";
   const name = preset.replaceAll("_", "-");
   if (name === "node-server") return "available";
@@ -369,22 +374,23 @@ function configuredNavigatorLocale(ctx: RuleContext): NavigatorLocale {
   )
     return "unknown";
 
-  if (
-    option("nitro.cloudflare") ||
-    option("nitro.cloudflare.wrangler") ||
-    ["wrangler.toml", "wrangler.json", "wrangler.jsonc"].some((file) =>
-      ctx.fs.exists(resolve(ctx.project.root, file)),
-    )
-  )
+  if (["nitro.rootDir", "nitro.cloudflare", "nitro.cloudflare.wrangler"].some(merged))
     return "unknown";
-  const date = (
-    option("nitro.cloudflare.wrangler.compatibility_date") ??
-    option("nitro.compatibilityDate") ??
-    option("compatibilityDate")
-  )?.value;
-  const flagOption = option("nitro.cloudflare.wrangler.compatibility_flags");
-  if (flagOption && !flagOption.strings) return "unknown";
-  const flags = flagOption?.strings ?? [];
+  if (hasExternalWorkersConfig(ctx)) return "unknown";
+  const deploy = merged("nitro.cloudflare.deployConfig");
+  if (deploy && deploy.value !== true) return "unknown";
+  const dateOverride = merged("nitro.cloudflare.wrangler.compatibility_date");
+  const date = dateOverride
+    ? dateOverride.value
+    : workersDate(
+        option("nitro.compatibilityDate"),
+        option("compatibilityDate"),
+        standalone("nitro.compatibilityDate"),
+      );
+  const flagPath = "nitro.cloudflare.wrangler.compatibility_flags";
+  const flagOptions = [option(flagPath), standalone(flagPath)];
+  if (flagOptions.some((entry) => entry && !entry.strings)) return "unknown";
+  const flags = flagOptions.flatMap((entry) => entry?.strings ?? []);
   const knownDate = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : undefined;
   if (flags.includes("global_navigator") && flags.includes("no_global_navigator")) return "unknown";
   if (flags.includes("enable_navigator_language") && flags.includes("disable_navigator_language"))
@@ -397,6 +403,42 @@ function configuredNavigatorLocale(ctx: RuleContext): NavigatorLocale {
   if (flags.includes("disable_navigator_language")) return "unavailable";
   if (!knownDate) return "unknown";
   return knownDate >= "2025-05-19" ? "available" : "unavailable";
+}
+
+function configLookup(options: StaticConfigOption[]) {
+  return (path: string) => options.findLast((entry) => entry.path.join(".") === path);
+}
+
+function workersDate(
+  inline: StaticConfigOption | undefined,
+  nuxt: StaticConfigOption | undefined,
+  standalone: StaticConfigOption | undefined,
+) {
+  const toDates = (option: StaticConfigOption | undefined) =>
+    !option
+      ? {}
+      : typeof option.value === "string" && option.value
+        ? { default: option.value }
+        : option.dates;
+  const input = toDates(inline ?? nuxt ?? standalone);
+  const defaults = toDates(standalone);
+  if (!input || (!defaults && (!inline || inline.dates))) return;
+  const dates = inline && !inline.dates ? input : { ...defaults, ...input };
+  return Object.hasOwn(dates, "cloudflare") ? dates.cloudflare : dates.default;
+}
+
+function hasExternalWorkersConfig(ctx: RuleContext) {
+  if (
+    ["", ".json", ".jsonc", ".json5", ".yaml", ".yml", ".toml"].some((ext) =>
+      ctx.fs.exists(resolve(ctx.project.root, `nitro.config${ext}`)),
+    )
+  )
+    return true;
+  const files = ["wrangler.toml", "wrangler.json", "wrangler.jsonc", ".nitrorc"];
+  for (let dir = ctx.project.root; ; dir = dirname(dir)) {
+    if (files.some((file) => ctx.fs.exists(resolve(dir, file)))) return true;
+    if (dir === dirname(dir)) return false;
+  }
 }
 
 function testsGlobalPresence(
