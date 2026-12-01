@@ -1,4 +1,5 @@
 import { AnyNode, createRule, report } from "./shared.js";
+import { isFunctionNode, unwrapExpression } from "./async-data.js";
 
 const SEO_META_NAMES = /^(?:description$|og:|twitter:)/i;
 
@@ -35,7 +36,11 @@ export const preferSeoComposables = createRule({
 
 // useSeoMeta() types the description and the Open Graph and Twitter tags. A title alone renders the
 // same <title> through either composable, and links, html attributes or viewport meta stay in useHead().
-function hasSeoHeadMetadata(node: AnyNode): boolean {
+function hasSeoHeadMetadata(input: AnyNode): boolean {
+  const node = unwrapExpression(input);
+  if (isFunctionNode(node)) return returnedValues(node).some(hasSeoHeadMetadata);
+  if (node?.type === "ConditionalExpression")
+    return hasSeoHeadMetadata(node.consequent) || hasSeoHeadMetadata(node.alternate);
   if (node?.type !== "ObjectExpression") return false;
   return (node.properties ?? []).some(
     (property: AnyNode) =>
@@ -43,6 +48,22 @@ function hasSeoHeadMetadata(node: AnyNode): boolean {
       staticPropertyKey(property) === "meta" &&
       metaEntries(property.value).some(isSeoMetaEntry),
   );
+}
+
+// useHead() also takes a getter; its returned objects are the head input.
+function returnedValues(fn: AnyNode): AnyNode[] {
+  if (fn.body?.type !== "BlockStatement") return [fn.body];
+  const values: AnyNode[] = [];
+  const visit = (node: AnyNode) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) return node.forEach(visit);
+    if (node !== fn.body && isFunctionNode(node)) return;
+    if (node.type === "ReturnStatement" && node.argument) values.push(node.argument);
+    for (const [key, value] of Object.entries(node))
+      if (key !== "__doctorParent" && value && typeof value === "object") visit(value);
+  };
+  visit(fn.body);
+  return values;
 }
 
 /** Literal meta entries, including both branches of a conditional or logical expression. */

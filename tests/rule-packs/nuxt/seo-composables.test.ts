@@ -32,6 +32,11 @@ test.each([
   ],
   ["meta built elsewhere", `{ meta: headMeta }`],
   ["meta names useSeoMeta does not own", `{ meta: [{ name: 'keywords', content: 'nuxt' }] }`],
+  ["a getter returning a title alone", `() => ({ title: t.value.seoTitle })`],
+  [
+    "SEO meta in a callback nested inside the getter",
+    `() => ({ title: 'Home', meta: entries.map(() => { return { meta: [{ name: 'description' }] } }) })`,
+  ],
 ])("does not report %s", async (_name, head) => {
   expect(await count(head)).toBe(0);
 });
@@ -46,6 +51,26 @@ test.each([
     `{ meta: shared ? [] : [{ property: 'og:title', content: 'Docs' }] }`,
   ],
   ["Twitter meta", `{ meta: [{ name: 'twitter:card', content: 'summary' }] }`],
+  [
+    "a getter returning SEO meta (cgwire/website app/pages/partners.vue:333)",
+    `() => ({
+  title: t.value.seoTitle,
+  meta: [
+    { name: 'robots', content: 'noindex' },
+    { name: 'description', content: t.value.seoDescription },
+    { property: 'og:title', content: t.value.seoTitle },
+    { name: 'twitter:card', content: 'summary_large_image' },
+  ],
+  link: [{ rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=Caveat' }],
+})`,
+  ],
+  [
+    "a function body returning SEO meta on one branch",
+    `function () {
+  if (!page.value) return { title: 'Loading' }
+  return { meta: [{ name: 'description', content: page.value.summary }] }
+}`,
+  ],
 ])("reports %s", async (_name, head) => {
   expect(await count(head)).toBe(1);
 });
