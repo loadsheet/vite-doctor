@@ -26,7 +26,12 @@ export const preferAppDirectoryPlacement = createRule({
     const [first] = ctx.file.relativePath.split("/");
     if (!first || !NUXT_APP_DIRS.has(first)) return;
     const evidence = placementEvidence(ctx);
-    if (!evidence || evidence.registered.has(ctx.file.path) || evidence.configured.has(first))
+    if (
+      !evidence ||
+      evidence.registered.has(ctx.file.path) ||
+      evidence.configured.has(first) ||
+      evidence.layerScanPrefixes.some((prefix) => ctx.file.path.startsWith(prefix))
+    )
       return;
     if ((await nonAppRuntimeFiles(ctx, evidence)).has(ctx.file.path)) return;
     let reported = false;
@@ -90,6 +95,8 @@ interface PlacementEvidence {
   configured: Set<string>;
   /** Files a current Nuxt manifest registered. */
   registered: Set<string>;
+  /** Layer scan paths where an absent manifest entry is not proof of non-registration. */
+  layerScanPrefixes: string[];
   serverDirectories: Set<string>;
   modules: Set<string>;
 }
@@ -113,6 +120,7 @@ function readPlacementEvidence(ctx: RuleContext): PlacementEvidence | null {
   const app = join(root, "app");
   const configured = new Set<string>();
   const registered = new Set<string>();
+  const layerScanPrefixes: string[] = [];
   const serverDirectories = new Set([join(root, "server")]);
   const modules = new Set<string>();
   const prepared = nuxt?.manifest?.isCurrent ? nuxt : undefined;
@@ -141,6 +149,10 @@ function readPlacementEvidence(ctx: RuleContext): PlacementEvidence | null {
           (layer) => resolve(root, layer.root) === directory,
         );
         if (!preparedLayer?.srcDir) return null;
+        const layerSource = resolve(directory, preparedLayer.srcDir);
+        for (const name of NUXT_APP_DIRS) {
+          layerScanPrefixes.push(`${join(layerSource, name)}/`);
+        }
       }
     }
     const rc = readNuxtrc(ctx, directory);
@@ -172,13 +184,14 @@ function readPlacementEvidence(ctx: RuleContext): PlacementEvidence | null {
       ...Object.values(manifest.resolvedApp?.layouts ?? {}),
       ...Array.from(prepared.components.values(), ({ file }) => file),
       ...manifest.pluginFiles,
+      ...(manifest.resolvedPlugins ?? []).map(({ file }) => file),
       ...(manifest.middleware ?? []).map(({ path }) => path),
       ...(manifest.scannedComposableFiles ?? []),
     ]) {
       if (file) registered.add(resolve(root, file));
     }
   }
-  return { source: app, configured, registered, serverDirectories, modules };
+  return { source: app, configured, registered, layerScanPrefixes, serverDirectories, modules };
 }
 
 /**

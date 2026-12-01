@@ -328,6 +328,66 @@ test("reports an unregistered root page with a prepared layer's custom srcDir", 
   );
 });
 
+test("keeps files in the scan directories of a prepared layer that uses the project root", async () => {
+  const legacyPlugin = "plugins/99.legacy.ts";
+  const firstPlugin = "app/plugins/00.first.ts";
+  const plugin = "export default defineNuxtPlugin(() => {})";
+  await withNuxtFixture(
+    {
+      "nuxt.config.ts": "export default { srcDir: 'app', extends: ['./base'] }",
+      "base/nuxt.config.ts": "export default { srcDir: '..' }",
+      "app/pages/index.vue": rootPage["pages/index.vue"],
+      [firstPlugin]: plugin,
+      [legacyPlugin]: plugin,
+    },
+    async (root) => {
+      const nuxt = await loadNuxt({
+        cwd: root,
+        overrides: { _prepare: true, telemetry: false, modules: [nuxtDoctorModule] },
+      });
+      try {
+        await buildNuxt(nuxt);
+      } finally {
+        await nuxt.close();
+      }
+      const rule = preferAppDirectoryPlacement.meta.id;
+      const scan = () =>
+        runViteDoctor({
+          root,
+          framework: "nuxt",
+          rules: rule,
+          config: { rules: { [rule]: "info" } },
+          cache: false,
+        });
+      const prepared = await scan();
+      const manifest = prepared.project.nuxt?.manifest;
+      expect(manifest?.isCurrent).toBe(true);
+      expect(manifest?.pluginFiles).not.toContain(join(root, legacyPlugin));
+      expect(
+        manifest?.resolvedPlugins
+          ?.map(({ file }) => file)
+          .filter((file) => [join(root, legacyPlugin), join(root, firstPlugin)].includes(file)),
+      ).toEqual([join(root, legacyPlugin), join(root, firstPlugin)]);
+      expect(prepared.diagnostics).toEqual([]);
+
+      for (const [file, text] of Object.entries({
+        "pages/contact.vue": rootPage["pages/index.vue"],
+        "layouts/legacy.vue": rootPage["pages/index.vue"],
+        "components/Legacy.vue": rootPage["pages/index.vue"],
+        "middleware/legacy.ts": "export default defineNuxtRouteMiddleware(() => {})",
+        "composables/useLegacy.ts": "export const useLegacy = () => true",
+      })) {
+        mkdirSync(dirname(join(root, file)), { recursive: true });
+        writeFileSync(join(root, file), text);
+      }
+      const stale = await scan();
+      expect(stale.project.nuxt?.manifest?.isCurrent).toBe(true);
+      expect(stale.project.nuxt?.manifest?.resolvedAppCurrent?.pages).toBe(false);
+      expect(stale.diagnostics).toEqual([]);
+    },
+  );
+});
+
 test.each(["modules", "local"])(
   "uses the project root for the %s module scan",
   async (directory) => {
