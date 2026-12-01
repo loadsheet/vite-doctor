@@ -22,6 +22,9 @@ test.each([
 }`,
   ],
   ["a title template alone", `{ titleTemplate: '%s · Site' }`],
+  // cp-oauth pages/admin/index.vue:136 and meiliweb chat/[workspace]/index.vue:95: useSeoMeta({ title }) renders the same <title>.
+  ["a title alone", `{ title: t('common.nav.adminUsers') }`],
+  ["a template literal title alone", "{ title: `${workspace} - ${t('title')}` }"],
   ["a title next to a link", `{ title: 'Home', link: [{ rel: 'icon', href: '/favicon.ico' }] }`],
   [
     "a title next to non-SEO meta",
@@ -34,7 +37,6 @@ test.each([
 });
 
 test.each([
-  ["a title alone", `{ title: 'Home' }`],
   [
     "a description next to a link",
     `{ meta: [{ name: 'description', content: 'Docs' }], link: [{ rel: 'canonical', href: '/' }] }`,

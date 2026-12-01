@@ -33,26 +33,16 @@ export const preferSeoComposables = createRule({
   },
 });
 
-// useSeoMeta() owns the title, the description, and Open Graph and Twitter tags. Everything else in
-// useHead() (links, html attributes, a title template, viewport or charset meta) stays there.
+// useSeoMeta() types the description and the Open Graph and Twitter tags. A title alone renders the
+// same <title> through either composable, and links, html attributes or viewport meta stay in useHead().
 function hasSeoHeadMetadata(node: AnyNode): boolean {
   if (node?.type !== "ObjectExpression") return false;
-  let title = false;
-  let needsUseHead = false;
-  for (const property of node.properties ?? []) {
-    if (property.type !== "Property") {
-      needsUseHead = true;
-      continue;
-    }
-    const key = staticPropertyKey(property);
-    if (key === "meta") {
-      const meta = metaEntries(property.value);
-      if (meta.some(isSeoMetaEntry)) return true;
-      if (meta.length || !isEmptyArray(property.value)) needsUseHead = true;
-    } else if (key === "title") title = true;
-    else needsUseHead = true;
-  }
-  return title && !needsUseHead;
+  return (node.properties ?? []).some(
+    (property: AnyNode) =>
+      property.type === "Property" &&
+      staticPropertyKey(property) === "meta" &&
+      metaEntries(property.value).some(isSeoMetaEntry),
+  );
 }
 
 /** Literal meta entries, including both branches of a conditional or logical expression. */
@@ -63,10 +53,6 @@ function metaEntries(node: AnyNode): AnyNode[] {
   if (node?.type === "LogicalExpression")
     return [...metaEntries(node.left), ...metaEntries(node.right)];
   return [];
-}
-
-function isEmptyArray(node: AnyNode): boolean {
-  return node?.type === "ArrayExpression" && !(node.elements ?? []).length;
 }
 
 function isSeoMetaEntry(entry: AnyNode): boolean {
