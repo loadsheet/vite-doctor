@@ -284,7 +284,11 @@ function getKnownTemplatePrefix(
     }
     if (!isEncodedURIComponent(ctx, expression)) return undefined;
     const argument = unwrapExpression(unwrapExpression(expression)?.arguments?.[0]);
-    const value = isMemberExpression(argument) ? null : getStaticString(argument);
+    const value = !argument
+      ? "undefined"
+      : isMemberExpression(argument)
+        ? null
+        : getStaticString(argument);
     if (value !== null && value.isWellFormed()) {
       prefix += encodeURIComponent(value) + quasis[index + 1];
       continue;

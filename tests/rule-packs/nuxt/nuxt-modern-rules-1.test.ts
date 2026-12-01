@@ -2258,6 +2258,20 @@ useAsyncData('draft', () => $fetch(${endpoint}, { method: 'POST' }))`,
   ]);
 });
 
+test("async data handler purity recognizes a write path after a zero-argument encoder", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/composables/useDraft.js": `useAsyncData('draft', () => $fetch(\`/api/drafts/\${encodeURIComponent()}/save\`, { method: 'POST' }))`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ severity, confidence }) => [severity, confidence])).toEqual([
+    ["error", "heuristic-high"],
+  ]);
+});
+
 test("async data handler purity does not treat a shadowed encoder as pathname evidence", async () => {
   const result = await runRuleFixture({
     rule: asyncDataHandlerPure,
