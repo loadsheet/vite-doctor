@@ -365,6 +365,68 @@ import { label } from '#shared/label'
   },
 );
 
+test.each(["<div />", "<BrowserLabel />"])(
+  "rejects stale global component evidence with template %s",
+  async (template) => {
+    const root = mkdtempSync(join(tmpdir(), "doctor-shared-component-"));
+    const primaryDir = join(root, "app/components/primary");
+    const fallbackDir = join(root, "app/components/fallback");
+    const globalFile = join(fallbackDir, "BrowserLabel.global.vue");
+    const options = { root, rules: noVueOrNitroContextInShared.meta.id, cache: false };
+    const severities = async () =>
+      (await runViteDoctor(options)).diagnostics
+        .filter((item) => item.code === "NUXT0059")
+        .map((item) => item.severity);
+
+    try {
+      for (const dir of [primaryDir, fallbackDir, join(root, "shared"), join(root, ".nuxt")])
+        mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(root, "package.json"),
+        JSON.stringify({ dependencies: { nuxt: "4.6.4" } }),
+      );
+      writeFileSync(
+        join(root, "nuxt.config.ts"),
+        `export default defineNuxtConfig({ components: [
+          { path: '~/components/primary', priority: 1 },
+          { path: '~/components/fallback' },
+        ] })`,
+      );
+      writeFileSync(join(root, "app/app.vue"), `<template>${template}</template>`);
+      writeFileSync(join(root, "shared/label.ts"), `export const label = process.env.LABEL`);
+      writeFileSync(
+        globalFile,
+        `<script setup>import { label } from '#shared/label'</script><template>{{ label }}</template>`,
+      );
+      writeFileSync(
+        join(root, ".nuxt/doctor.manifest.json"),
+        JSON.stringify({
+          generatedAt: "2999-01-01T00:00:00.000Z",
+          appRegistrationIgnore: { patterns: [], layerRoots: [root], fileHash: null },
+          appRegistration: {
+            components: {
+              files: [globalFile],
+              directories: [
+                { path: primaryDir, patterns: ["**/*.vue"], entries: [] },
+                { path: fallbackDir, patterns: ["**/*.vue"], entries: ["BrowserLabel.global.vue"] },
+              ],
+            },
+          },
+          resolvedComponents: [
+            { name: "BrowserLabel", file: globalFile, mode: "all", global: true },
+          ],
+        }),
+      );
+      expect(await severities()).toEqual(["error"]);
+
+      writeFileSync(join(primaryDir, "BrowserLabel.vue"), "<template><div /></template>");
+      expect(await severities()).toEqual(["warn"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
 test("follows a manifest alias through app code", async () => {
   expect(
     await run({
