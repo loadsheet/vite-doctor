@@ -104,7 +104,7 @@ test.each([
   ["typeof window === 'undefined' ? window.innerWidth : 0", true],
   ["typeof document === 'undefined' ? 0 : window.innerWidth", true],
   ["typeof navigator === 'undefined' ? '' : navigator.userAgent", false],
-  ["typeof navigator !== 'undefined' && navigator['language']", false],
+  ["typeof navigator !== 'undefined' && navigator['userAgent']", false],
   ["typeof navigator === 'undefined' ? navigator.userAgent : ''", true],
   [
     "typeof navigator !== 'undefined' ? navigator.geolocation.getCurrentPosition(() => {}) : null",
@@ -119,6 +119,23 @@ test.each([
       "import { width } from '~~/app/utils/width'\nexport default defineEventHandler(() => width())",
     "app/utils/width.ts": "export { width } from '~~/lib/width'",
     "lib/width.ts": `export const width = () => ${body}`,
+  });
+  expect(diagnostics).toEqual(reports ? [{ code: "NUXT0108", file }] : []);
+});
+
+test.each([
+  ["navigator.languages.join(',')", true],
+  ["navigator.language.toLowerCase()", true],
+  ["navigator.userAgent", false],
+])("checks guarded %s on Cloudflare Workers", async (access, reports) => {
+  const file = "server/api/locale.get.ts";
+  const diagnostics = await run({
+    "nuxt.config.ts":
+      "export default defineNuxtConfig({ nitro: { preset: 'cloudflare_module', compatibilityDate: '2024-09-19' } })",
+    [file]:
+      "import { locale } from '~~/app/utils/locale'\nexport default defineEventHandler(() => locale())",
+    "app/utils/locale.ts": "export { locale } from '~~/lib/locale'",
+    "lib/locale.ts": `export const locale = () => typeof navigator === 'undefined' ? '' : ${access}`,
   });
   expect(diagnostics).toEqual(reports ? [{ code: "NUXT0108", file }] : []);
 });
