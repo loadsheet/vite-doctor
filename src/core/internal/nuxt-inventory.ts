@@ -4,6 +4,7 @@ import { join, relative, resolve } from "pathe";
 import { globSync } from "tinyglobby";
 import { isNuxtManifestCurrent, nuxtServerInventory } from "./runtime-graph.js";
 import { nuxtAppInputSignature } from "./nuxt-app-inputs.js";
+import { clientOnlyRouteInputsCurrent } from "./nuxt-route-inputs.js";
 import { sha256 } from "./utils.js";
 import type {
   NuxtAppInventoryKind,
@@ -140,7 +141,7 @@ export function createNuxtProjectInventory(
     ),
     routerOptionsFiles: manifest?.routerOptionsFiles?.map((file) => resolve(root, file)),
     clientOnlyRoutePages:
-      isCurrent && clientOnlyRouteModuleDirsEmpty(root, manifest)
+      isCurrent && clientOnlyRouteInputsCurrent(root, manifest?.clientOnlyRouteInputs)
         ? manifest?.clientOnlyRoutePages?.map((file) => resolve(root, file))
         : undefined,
     prerenderRoutes: manifest?.prerenderRoutes ?? [],
@@ -152,18 +153,6 @@ export function createNuxtProjectInventory(
       serverRoutes: manifest?.serverHandlers?.length ?? 0,
     },
   };
-}
-
-function clientOnlyRouteModuleDirsEmpty(root: string, manifest: NuxtDoctorManifest | null) {
-  const dirs = manifest?.clientOnlyRouteModuleDirs;
-  if (!dirs?.length) return false;
-  try {
-    return dirs.every((dir) =>
-      nuxtServerInventory(resolve(root, dir)).every((entry) => !/\.[cm]?[jt]sx?$/.test(entry)),
-    );
-  } catch {
-    return false;
-  }
 }
 
 function routeRulePagesCurrent(root: string, manifest: NuxtDoctorManifest) {

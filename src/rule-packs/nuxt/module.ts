@@ -4,6 +4,7 @@ import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Expression } from "oxc-parser";
 import { nuxtAppInputSignature } from "../../core/internal/nuxt-app-inputs.js";
+import { captureClientOnlyRouteInputs } from "../../core/internal/nuxt-route-inputs.js";
 import { walkAstFacts } from "../../core/internal/facts.js";
 import { unwrapExpression } from "../../core/internal/nuxt-module-inventory.js";
 import { langFromFile, parseScriptResult, parseScriptSync } from "../../core/internal/script.js";
@@ -124,6 +125,7 @@ type NuxtDoctorEvidence = {
   app?: { middleware?: unknown[] };
   routes?: NuxtResolvedRoute[];
   routerOptions?: { files?: unknown[] };
+  clientOnlyRouteInputs?: NuxtDoctorManifest["clientOnlyRouteInputs"];
 };
 
 async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
@@ -153,10 +155,12 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
     app: undefined as NuxtDoctorEvidence["app"],
     routes: undefined as NuxtDoctorEvidence["routes"],
     routerOptions: undefined as NuxtDoctorEvidence["routerOptions"],
+    clientOnlyRouteInputs: undefined as NuxtDoctorEvidence["clientOnlyRouteInputs"],
   };
 
   // Nuxt removes every hook when it starts closing, so the final manifest write cannot call them.
   nuxt.hook?.("modules:done", async () => {
+    evidence.clientOnlyRouteInputs = clientOnlyRouteInputs(nuxt);
     evidence.moduleSources = await collectModuleSources(nuxt);
     evidence.extensions = await collectExtensionEntries(nuxt);
   });
@@ -652,7 +656,7 @@ export async function writeManifest(
           .map((path) => resolve(rootDir, path))
       : undefined,
     clientOnlyRoutePages: clientOnlyRoutePages(nuxt, evidence, srcDir),
-    clientOnlyRouteModuleDirs: clientOnlyRouteModuleDirs(nuxt),
+    clientOnlyRouteInputs: evidence?.clientOnlyRouteInputs,
     resolvedApp: evidence?.resolvedApp,
     prerenderRoutes: [
       ...new Set([
@@ -739,23 +743,26 @@ function clientOnlyRoutePages(
   return pages.map((page) => resolve(srcDir, page));
 }
 
-function clientOnlyRouteModuleDirs(nuxt: Nuxt): string[] | undefined {
-  if (!nuxt.options._layers?.length || !nuxt.options._installedModules) return;
-  // Local modules can compute routes from arbitrary files. A manifest cannot establish that
-  // those inputs are unchanged, even if the module entry file itself has not changed.
+function clientOnlyRouteInputs(nuxt: Nuxt) {
+  const { _layers, _installedModules, rootDir, srcDir, dir, extensions } = nuxt.options;
+  if (_layers?.length !== 1 || !_installedModules) return;
   if (
-    nuxt.options._installedModules.some(({ meta, entryPath }) => {
-      if (meta.name === "vite-doctor" || (!entryPath && meta.name?.startsWith("nuxt:")))
-        return false;
-      return !entryPath || isAbsolute(entryPath) || entryPath.startsWith(".");
-    })
+    _installedModules.some(
+      ({ meta, entryPath }) =>
+        meta.name !== "vite-doctor" &&
+        !(
+          entryPath === meta.name &&
+          (entryPath === "@nuxt/devtools" || entryPath === "@nuxt/devtools-onboard")
+        ) &&
+        (entryPath || !meta.name?.startsWith("nuxt:")),
+    )
   )
     return;
-  return [
-    ...new Set(
-      getLayerDirectories(nuxt).flatMap(({ root, modules }) => [modules, join(root, "modules")]),
-    ),
-  ];
+  return captureClientOnlyRouteInputs(
+    rootDir,
+    resolve(srcDir, dir.modules || "modules"),
+    extensions,
+  );
 }
 
 const lastManifestWrite: { path: string; signature: string; generatedAt?: string } = {

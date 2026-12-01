@@ -142,101 +142,124 @@ async function browserGlobals(files: Record<string, string>) {
   return result.diagnostics.map((diagnostic) => diagnostic.range?.line);
 }
 
-test.each(["plain", "custom-router", "edited-module", "added-module"])(
-  "uses prepared SSR coverage only when it is reliable (%s)",
-  async (scenario) => {
-    const root = mkdtempSync(join(tmpdir(), "doctor-hydration-"));
-    const cwd = process.cwd();
-    const config = `export default { routeRules: { ${scenario === "edited-module" ? "" : "'/admin': { ssr: false },"} '/aliased': { ssr: false }, '/parent': { ssr: false } } }`;
-    const moduleFile = "modules/rendering.ts";
-    const moduleSource = `import { extendRouteRules } from 'nuxt/kit'
+test.each([
+  "plain",
+  "nested-helper",
+  "custom-router",
+  "edited-module",
+  "added-module",
+  "added-index-module",
+  "changed-module-directory",
+  "unrelated-module",
+])("uses prepared SSR coverage only when it is reliable (%s)", async (scenario) => {
+  const root = mkdtempSync(join(tmpdir(), "doctor-hydration-"));
+  const cwd = process.cwd();
+  const config = `export default { routeRules: { ${scenario === "edited-module" ? "" : "'/admin': { ssr: false },"} '/aliased': { ssr: false }, '/parent': { ssr: false } } }`;
+  const moduleFile = "modules/rendering.ts";
+  const moduleSource = `import { extendRouteRules } from 'nuxt/kit'
 export default () => extendRouteRules('/admin', { ssr: false })`;
-    const page =
-      "<script setup>const width = window.innerWidth</script><template>{{ width }}</template>";
-    const files = {
-      "nuxt.config.ts": config,
-      "app/pages/admin.vue": page,
-      "app/pages/aliased.vue": page.replace(
-        "const width",
-        "definePageMeta({ alias: '/public' }); const width",
-      ),
-      "app/pages/index.vue": page,
-      "app/pages/parent.vue": page.replace("{{ width }}", "<div>{{ width }}<NuxtPage /></div>"),
-      "app/pages/parent/settings.vue": "<template><div /></template>",
-      ...(scenario === "custom-router"
-        ? { "app/router.options.ts": "export default { routes: routes => routes }" }
-        : {}),
-      ...(scenario === "edited-module" ? { [moduleFile]: moduleSource } : {}),
-    };
-    let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
-    try {
-      symlinkSync(
-        fileURLToPath(new URL("../../../node_modules", import.meta.url)),
-        join(root, "node_modules"),
-        "junction",
-      );
-      writeFileSync(
-        join(root, "package.json"),
-        JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
-      );
-      for (const [file, text] of Object.entries(files)) {
-        mkdirSync(dirname(join(root, file)), { recursive: true });
-        writeFileSync(join(root, file), text);
-      }
-      process.chdir(root);
-      nuxt = await loadNuxt({
-        cwd: root,
-        overrides: { _prepare: true, modules: [nuxtDoctorModule], telemetry: false },
-      });
-      await buildNuxt(nuxt);
-      await nuxt.close();
-      nuxt = undefined;
-      const manifest = JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"));
-      expect(manifest.routerOptionsFiles).toContainEqual(
-        expect.stringMatching(/nuxt\/dist\/pages\/runtime\/router\.options\./),
-      );
-      expect(manifest.clientOnlyRoutePages).toEqual(
-        scenario === "custom-router" ? undefined : [join(root, "app/pages/admin.vue")],
-      );
-      if (scenario === "edited-module" || scenario === "added-module") {
-        mkdirSync(dirname(join(root, moduleFile)), { recursive: true });
-        writeFileSync(join(root, moduleFile), moduleSource.replace("ssr: false", "ssr: true"));
-      }
-      const result = await runDoctor({
-        root,
-        framework: "nuxt",
-        cache: false,
-        extensions: [
-          defineDoctorExtension({
-            name: "fixture",
-            rulePacks: [
-              defineRulePack({
-                name: "fixture",
-                version: "0.0.0",
-                rules: [noBrowserGlobalInUniversalCode],
-                presets: { recommended: [noBrowserGlobalInUniversalCode.meta.id] },
-              }),
-            ],
-          }),
-        ],
-      });
-      expect(
-        result.diagnostics
-          .filter(({ code }) => code === "NUXT0029")
-          .map(({ file }) => file?.split("/").pop()),
-      ).toEqual([
-        ...(scenario === "plain" ? [] : ["admin.vue"]),
-        "aliased.vue",
-        "index.vue",
-        "parent.vue",
-      ]);
-    } finally {
-      await nuxt?.close();
-      process.chdir(cwd);
-      rmSync(root, { recursive: true, force: true });
+  const page =
+    "<script setup>const width = window.innerWidth</script><template>{{ width }}</template>";
+  const files = {
+    "nuxt.config.ts": config,
+    "app/pages/admin.vue": page,
+    "app/pages/aliased.vue": page.replace(
+      "const width",
+      "definePageMeta({ alias: '/public' }); const width",
+    ),
+    "app/pages/index.vue": page,
+    "app/pages/parent.vue": page.replace("{{ width }}", "<div>{{ width }}<NuxtPage /></div>"),
+    "app/pages/parent/settings.vue": "<template><div /></template>",
+    ...(scenario === "custom-router"
+      ? { "app/router.options.ts": "export default { routes: routes => routes }" }
+      : {}),
+    ...(scenario === "edited-module" ? { [moduleFile]: moduleSource } : {}),
+    ...(scenario === "nested-helper"
+      ? { "modules/helpers/format.ts": "export const format = (n: number) => String(n)" }
+      : {}),
+    ...(scenario === "unrelated-module"
+      ? { "modules/unrelated.ts": "export default () => {}" }
+      : {}),
+  };
+  let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
+  try {
+    symlinkSync(
+      fileURLToPath(new URL("../../../node_modules", import.meta.url)),
+      join(root, "node_modules"),
+      "junction",
+    );
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
+    );
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), text);
     }
-  },
-);
+    process.chdir(root);
+    nuxt = await loadNuxt({
+      cwd: root,
+      overrides: { _prepare: true, modules: [nuxtDoctorModule], telemetry: false },
+    });
+    await buildNuxt(nuxt);
+    await nuxt.close();
+    nuxt = undefined;
+    const manifest = JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"));
+    expect(manifest.routerOptionsFiles).toContainEqual(
+      expect.stringMatching(/nuxt\/dist\/pages\/runtime\/router\.options\./),
+    );
+    expect(manifest.clientOnlyRoutePages).toEqual(
+      scenario === "custom-router" ? undefined : [join(root, "app/pages/admin.vue")],
+    );
+    if (scenario === "edited-module" || scenario === "added-module") {
+      mkdirSync(dirname(join(root, moduleFile)), { recursive: true });
+      writeFileSync(join(root, moduleFile), moduleSource.replace("ssr: false", "ssr: true"));
+    }
+    if (scenario === "added-index-module" || scenario === "changed-module-directory") {
+      const directory =
+        scenario === "added-index-module" ? "modules/rendering" : "alternate-modules";
+      mkdirSync(join(root, directory), { recursive: true });
+      writeFileSync(
+        join(root, directory, "index.ts"),
+        moduleSource.replace("ssr: false", "ssr: true"),
+      );
+      if (scenario === "changed-module-directory")
+        writeFileSync(join(root, ".nuxtrc"), "dir.modules=alternate-modules\n");
+    }
+    const result = await runDoctor({
+      root,
+      framework: "nuxt",
+      cache: false,
+      extensions: [
+        defineDoctorExtension({
+          name: "fixture",
+          rulePacks: [
+            defineRulePack({
+              name: "fixture",
+              version: "0.0.0",
+              rules: [noBrowserGlobalInUniversalCode],
+              presets: { recommended: [noBrowserGlobalInUniversalCode.meta.id] },
+            }),
+          ],
+        }),
+      ],
+    });
+    expect(
+      result.diagnostics
+        .filter(({ code }) => code === "NUXT0029")
+        .map(({ file }) => file?.split("/").pop()),
+    ).toEqual([
+      ...(["plain", "nested-helper"].includes(scenario) ? [] : ["admin.vue"]),
+      "aliased.vue",
+      "index.vue",
+      "parent.vue",
+    ]);
+  } finally {
+    await nuxt?.close();
+    process.chdir(cwd);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("an import.meta.browser ternary guards the browser global", async () => {
   expect(
