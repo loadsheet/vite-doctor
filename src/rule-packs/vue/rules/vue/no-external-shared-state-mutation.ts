@@ -8,6 +8,7 @@ import {
 import {
   findLocalStateWrites,
   findSharedStateWrites,
+  ownPropertyName,
   stateCollections,
   type LocalStateWrite,
   type SharedStateWrite,
@@ -78,7 +79,7 @@ export const noExternalSharedStateMutation = createRule({
               state.shape,
               collectionAt,
             );
-            const mutators = ownMutators(scope, state, mutatorFunctions, local);
+            const mutators = ownMutators(scope, state, mutatorFunctions, local, text);
             if (!mutators.length) continue;
             const writes = new Map<string, SharedStateWrite>();
             for (const exportName of state.exportNames) {
@@ -126,7 +127,7 @@ function report(
   ctx.report(
     diagnostics.VUE0048({
       why: `"${name}" is shared ${factory} state exported from ${path(file)}, which also exports ${mutatorList} to change it, yet ${byFile.size} other files write it directly (${total} ${total === 1 ? "write" : "writes"}): ${files.join("; ")}. Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.`,
-      fix: `Replace each direct write with a call to ${mutatorList}, or add an action to ${path(file)} for a change it does not cover yet (such as a reset) and call that. Keep the state in ${path(file)}: do not copy it into each component or move ownership into one component.`,
+      fix: `Replace each direct write with a call to ${mutatorList}, or add an action to ${path(file)} for a change it does not cover yet and call that. Keep the state in ${path(file)}: do not copy it into each component or move ownership into one component.`,
     }),
     {
       file,
@@ -172,6 +173,7 @@ function ownMutators(
   state: ExportedState,
   functions: Mutator[],
   local: LocalStateWrite[],
+  text: string,
 ): Mutator[] {
   const writers = new Set(local.map((write) => write.enclosingFunction));
   const mutators = functions.filter((fn) => writers.has(fn.node));
@@ -196,7 +198,36 @@ function ownMutators(
       });
     }
   }
-  return [...new Map(mutators.map((mutator) => [mutator.label, mutator])).values()];
+  const actionable = mutators.filter(({ label, node }) => {
+    if (!/(?:^|\.)reset(?=[A-Z_0-9(])/.test(label)) return true;
+    return !local
+      .filter((write) => write.enclosingFunction === node)
+      .every((write) => restoresInitialValue(state.init.arguments[0], write, text));
+  });
+  return [...new Map(actionable.map((mutator) => [mutator.label, mutator])).values()];
+}
+
+function restoresInitialValue(initial: AnyNode, write: LocalStateWrite, text: string): boolean {
+  if (write.node.type !== "AssignmentExpression" || write.node.operator !== "=") return false;
+  for (const key of write.path) {
+    initial = unwrap(initial);
+    if (key === null || initial?.type !== "ObjectExpression") return false;
+    const property = initial.properties.findLast(
+      (entry: AnyNode) =>
+        entry.type !== "Property" ||
+        ownPropertyName(entry) === null ||
+        ownPropertyName(entry) === key,
+    );
+    if (!property || property.kind !== "init" || ownPropertyName(property) !== key) return false;
+    initial = property.value;
+  }
+  const value = unwrap(write.node.right);
+  initial = unwrap(initial);
+  return (
+    !!initial &&
+    text.slice(...(initial.range as [number, number])) ===
+      text.slice(...(value.range as [number, number]))
+  );
 }
 
 function actionKey(scope: ScriptScope, property: AnyNode): string | undefined {

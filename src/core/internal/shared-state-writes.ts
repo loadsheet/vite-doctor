@@ -51,6 +51,7 @@ export interface SharedStateWrite {
 }
 
 export interface LocalStateWrite extends SharedStateWrite {
+  node: Node;
   enclosingFunction?: Node;
 }
 
@@ -268,6 +269,7 @@ export function findLocalStateWrites(
     }
     writes.push({
       ...toWrite(ctx, file, text, text, 0, write, "script"),
+      node: write.node,
       enclosingFunction: enclosing,
     });
   };

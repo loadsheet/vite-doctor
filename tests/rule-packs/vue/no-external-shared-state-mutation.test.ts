@@ -372,3 +372,35 @@ function local(store: { count: number }) {
   });
   expect(result.diagnostics).toEqual([]);
 });
+
+test("skips the reset-only state in AhoyLemon/kinda.fun src/views/invalid/ts/_variables.ts:62", async () => {
+  const result = await run({
+    "src/views/invalid/ts/_variables.ts": `import { reactive } from 'vue'
+const defaultSettings = { settings: { timer: { hurryTime: 20 } } }
+export const round = reactive({
+  challenge: {} as Challenge,
+  rules: [],
+  hurryTime: defaultSettings.settings.timer.hurryTime,
+  crash: { active: false },
+})
+export function resetRoundVariables() {
+  round.challenge = {} as Challenge
+  round.rules = []
+  round.hurryTime = defaultSettings.settings.timer.hurryTime
+  round.crash.active = false
+}
+export const score = reactive({ count: 0 })
+export function addScore(points: number) { score.count += points }
+`,
+    "src/views/invalid/ts/_useInvalidGame.ts": `import { round, score } from './_variables'
+round.rules = data.currentRules
+score.count += points`,
+    "src/views/invalid/ts/_useInvalidHelpers.ts": `import { round, score } from './_variables'
+round.hurryTime = timeLeft
+score.count += timeLeft`,
+  });
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("which also exports addScore() to change it"),
+  ]);
+});
