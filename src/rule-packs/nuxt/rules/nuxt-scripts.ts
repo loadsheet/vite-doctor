@@ -56,8 +56,7 @@ export const noThirdPartyUseHeadScript = createRule({
     return {
       CallExpression(node: AnyNode) {
         if (!ctx.helpers.isCall(node, "useHead")) return;
-        const snippet = ctx.file.text.slice(node.start, node.end);
-        if (!/script\s*:/.test(snippet) || !/https?:\/\//.test(snippet)) return;
+        if (!hasThirdPartyScriptEntry(node.arguments?.[0], false, ctx.file.text)) return;
         ctx.helpers.report(
           ctx,
           node,
@@ -75,6 +74,58 @@ export const noThirdPartyUseHeadScript = createRule({
     };
   },
 });
+
+const NON_EXECUTABLE_SCRIPT_TYPES = new Set([
+  "application/importmap+json",
+  "application/json",
+  "application/ld+json",
+  "importmap",
+  "speculationrules",
+]);
+const REMOTE_URL = /^(?:https?:)?\/\//i;
+
+function hasThirdPartyScriptEntry(node: AnyNode, inScript: boolean, text: string): boolean {
+  if (!node || typeof node !== "object") return false;
+  if (Array.isArray(node))
+    return node.some((child) => hasThirdPartyScriptEntry(child, inScript, text));
+  if (node.type === "Property") {
+    const key = node.key?.name ?? node.key?.value;
+    return hasThirdPartyScriptEntry(node.value, inScript || key === "script", text);
+  }
+  if (inScript && node.type === "ObjectExpression" && isThirdPartyScriptEntry(node, text))
+    return true;
+  return Object.entries(node).some(
+    ([key, child]) =>
+      !["parent", "loc", "range"].includes(key) &&
+      typeof child === "object" &&
+      hasThirdPartyScriptEntry(child, inScript, text),
+  );
+}
+
+function isThirdPartyScriptEntry(entry: AnyNode, text: string): boolean {
+  const src = entryProperty(entry, "src");
+  if (src) return REMOTE_URL.test(staticPrefix(src) ?? "");
+  const type = staticPrefix(entryProperty(entry, "type"))?.toLowerCase();
+  if (type && NON_EXECUTABLE_SCRIPT_TYPES.has(type)) return false;
+  return ["innerHTML", "textContent", "children"].some((name) => {
+    const value = entryProperty(entry, name);
+    return value ? /https?:\/\//.test(text.slice(value.start, value.end)) : false;
+  });
+}
+
+function entryProperty(entry: AnyNode, name: string): AnyNode | undefined {
+  return entry.properties?.find(
+    (property: AnyNode) =>
+      property?.type === "Property" && (property.key?.name ?? property.key?.value) === name,
+  )?.value;
+}
+
+function staticPrefix(node: AnyNode): string | null {
+  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node?.type === "TemplateLiteral") return node.quasis?.[0]?.value?.cooked ?? null;
+  if (node?.type === "BinaryExpression" && node.operator === "+") return staticPrefix(node.left);
+  return null;
+}
 
 export const noThirdPartyConfigScript = createRule({
   meta: {
