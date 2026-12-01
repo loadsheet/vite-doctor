@@ -37,6 +37,21 @@ test.each([
   ],
   ["getter", `useHead(() => ({ script: [{ src: "https://widget.example.com/embed.js" }] }))`],
   [
+    "block-bodied getter and map callback",
+    `useHead(() => { return { script: ids.map(function (id) {
+      return { src: "https://widget.example.com/" + id };
+    }) }; })`,
+  ],
+  [
+    "computed src",
+    `useHead({ script: [{ src: computed(() => { return "https://widget.example.com/embed.js" }) }] })`,
+  ],
+  ["ref src", `useHead({ script: [{ src: ref("https://widget.example.com/embed.js") }] })`],
+  [
+    "asserted src",
+    `useHead({ script: [{ src: "https://widget.example.com/embed.js" as const }] })`,
+  ],
+  [
     "mapped entries",
     `useHead({ script: ids.map((id) => ({ src: "https://widget.example.com/" + id })) })`,
   ],
@@ -50,6 +65,22 @@ test.each([
 
 test.each([
   ["local src", `useHead({ script: [{ src: "/js/local.js" }] })`],
+  [
+    "nested src inside JSON-LD content",
+    `useHead({ script: [{ type: 'application/ld+json', innerHTML: JSON.stringify({ video: { src: 'https://cdn.example.com/video.mp4' } }) }] })`,
+  ],
+  [
+    "script object not returned by the head getter",
+    `useHead(() => { const unused = () => { return { script: [{ src: 'https://cdn.example.com/widget.js' }] } }; return { title: 'Widget' }; })`,
+  ],
+  [
+    "script entry not returned by the map callback",
+    `useHead({ script: ids.map(id => { const unused = { src: 'https://cdn.example.com/widget.js' }; return { src: '/local/' + id }; }) })`,
+  ],
+  [
+    "concatenated JSON-LD type",
+    `useHead({ script: [{ type: 'application/' + 'ld+json', innerHTML: '{"@context":"https://schema.org/"}' }] })`,
+  ],
   [
     "JSON script with a URL",
     `useHead({ script: [{ type: "application/json", innerHTML: '{"api":"https://api.example.com"}' }] })`,

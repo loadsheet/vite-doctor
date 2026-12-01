@@ -1,5 +1,7 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
+import { unwrapExpression } from "../../../core/internal/nuxt-module-inventory.js";
 import { diagnostics } from "../diagnostics.js";
+import { FUNCTION_TYPES, propertyName, walkWhileLoading } from "./nuxt/nuxt-config-ast.js";
 
 type AnyNode = any;
 
@@ -56,7 +58,7 @@ export const noThirdPartyUseHeadScript = createRule({
     return {
       CallExpression(node: AnyNode) {
         if (!ctx.helpers.isCall(node, "useHead")) return;
-        if (!hasThirdPartyScriptEntry(node.arguments?.[0], false, ctx.file.text)) return;
+        if (!hasThirdPartyScriptEntry(node.arguments?.[0], ctx.file.text)) return;
         ctx.helpers.report(
           ctx,
           node,
@@ -84,46 +86,94 @@ const NON_EXECUTABLE_SCRIPT_TYPES = new Set([
 ]);
 const REMOTE_URL = /^(?:https?:)?\/\//i;
 
-function hasThirdPartyScriptEntry(node: AnyNode, inScript: boolean, text: string): boolean {
-  if (!node || typeof node !== "object") return false;
-  if (Array.isArray(node))
-    return node.some((child) => hasThirdPartyScriptEntry(child, inScript, text));
-  if (node.type === "Property") {
-    const key = node.key?.name ?? node.key?.value;
-    return hasThirdPartyScriptEntry(node.value, inScript || key === "script", text);
-  }
-  if (inScript && node.type === "ObjectExpression" && isThirdPartyScriptEntry(node, text))
-    return true;
-  return Object.entries(node).some(
-    ([key, child]) =>
-      !["parent", "loc", "range"].includes(key) &&
-      typeof child === "object" &&
-      hasThirdPartyScriptEntry(child, inScript, text),
+function hasThirdPartyScriptEntry(argument: AnyNode, text: string): boolean {
+  return someValue(argument, (head) =>
+    hasScriptEntry(entryProperty(head, "script"), (entry) => isThirdPartyScriptEntry(entry, text)),
   );
 }
 
+function hasScriptEntry(node: AnyNode, matches: (entry: AnyNode) => boolean): boolean {
+  return someValue(node, (value) => {
+    if (value.type === "ArrayExpression") {
+      return value.elements.some((element: AnyNode) =>
+        element?.type === "SpreadElement"
+          ? hasScriptEntry(element.argument, matches)
+          : someValue(element, matches),
+      );
+    }
+    const callee = value.callee;
+    return (
+      value.type === "CallExpression" &&
+      callee?.type === "MemberExpression" &&
+      propertyName({ key: callee.property, computed: callee.computed }) === "map" &&
+      someValue(value.arguments[0], matches)
+    );
+  });
+}
+
+function someValue(node: AnyNode, matches: (value: AnyNode) => boolean): boolean {
+  const value = unwrapExpression(node);
+  if (!value) return false;
+  if (FUNCTION_TYPES.has(value.type)) {
+    if (value.body.type !== "BlockStatement") return someValue(value.body, matches);
+    let matched = false;
+    walkWhileLoading(value.body, (statement) => {
+      if (statement.type === "ReturnStatement") matched ||= someValue(statement.argument, matches);
+    });
+    return matched;
+  }
+  if (value.type === "ConditionalExpression") {
+    if (value.test.type === "Literal") {
+      return someValue(value.test.value ? value.consequent : value.alternate, matches);
+    }
+    return someValue(value.consequent, matches) || someValue(value.alternate, matches);
+  }
+  if (
+    value.type === "CallExpression" &&
+    value.callee?.type === "Identifier" &&
+    ["computed", "ref", "shallowRef"].includes(value.callee.name)
+  ) {
+    return someValue(value.arguments[0], matches);
+  }
+  return matches(value);
+}
+
 function isThirdPartyScriptEntry(entry: AnyNode, text: string): boolean {
-  const src = entryProperty(entry, "src");
-  if (src) return REMOTE_URL.test(staticPrefix(src) ?? "");
-  const type = staticPrefix(entryProperty(entry, "type"))?.toLowerCase();
+  const type = staticString(entryProperty(entry, "type"))?.toLowerCase();
   if (type && NON_EXECUTABLE_SCRIPT_TYPES.has(type)) return false;
+  const src = entryProperty(entry, "src");
+  if (src) return someValue(src, (value) => REMOTE_URL.test(staticString(value, true) ?? ""));
   return ["innerHTML", "textContent", "children"].some((name) => {
     const value = entryProperty(entry, name);
     return value ? /https?:\/\//.test(text.slice(value.start, value.end)) : false;
   });
 }
 
-function entryProperty(entry: AnyNode, name: string): AnyNode | undefined {
-  return entry.properties?.find(
-    (property: AnyNode) =>
-      property?.type === "Property" && (property.key?.name ?? property.key?.value) === name,
+function entryProperty(entry: AnyNode, name: string): AnyNode {
+  if (entry.type !== "ObjectExpression") return undefined;
+  return entry.properties.findLast(
+    (property: AnyNode) => property.type === "Property" && propertyName(property) === name,
   )?.value;
 }
 
-function staticPrefix(node: AnyNode): string | null {
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node?.type === "TemplateLiteral") return node.quasis?.[0]?.value?.cooked ?? null;
-  if (node?.type === "BinaryExpression" && node.operator === "+") return staticPrefix(node.left);
+function staticString(node: AnyNode, allowPrefix = false): string | null {
+  const value = unwrapExpression(node);
+  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
+  if (value?.type === "TemplateLiteral") {
+    let result = value.quasis[0].value.cooked;
+    for (const [index, expression] of value.expressions.entries()) {
+      const part = staticString(expression);
+      if (part === null) return allowPrefix ? result : null;
+      result += part + value.quasis[index + 1].value.cooked;
+    }
+    return result;
+  }
+  if (value?.type === "BinaryExpression" && value.operator === "+") {
+    const left = staticString(value.left);
+    if (left === null) return allowPrefix ? staticString(value.left, true) : null;
+    const right = staticString(value.right, allowPrefix);
+    return right === null ? (allowPrefix ? left : null) : left + right;
+  }
   return null;
 }
 
