@@ -18,7 +18,7 @@ export const noRouterNavigationInSetup = createRule({
     const visit = (node: AnyNode) => {
       if (!["router.push", "router.replace"].includes(ctx.helpers.getCalleeName(node) ?? ""))
         return;
-      if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
+      if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt)) return;
       if (evidence.isClientCallable(node)) return;
       if (ctx.file.isVueSfc && !ctx.helpers.isLikelyEventHandler(ctx.file.text, node.start)) {
         report(

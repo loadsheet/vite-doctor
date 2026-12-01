@@ -31,6 +31,7 @@ import {
   autoRegisteredNuxtLayers,
   isNuxtManifestCurrent,
   readNuxtConfigGranularCachedData,
+  readNuxtConfigImportResolver,
   readNuxtConfigHydrationSsr,
   readNuxtConfigSsr,
   resolveNuxtCompatibility,
@@ -420,6 +421,9 @@ async function detectNuxt(
     appDir: resolve(root, manifest?.appDir ?? (existsSync(join(root, "app")) ? "app" : ".")),
     appRoots: [...new Set(appRoots)].sort(),
     autoImportEnabled: manifest ? manifest.autoImportEnabled === true : true,
+    autoImportHasResolver:
+      (manifestCurrent && manifest?.autoImportHasResolver === true) ||
+      readNuxtConfigImportResolver(root, configs),
     autoImportsAuthoritative: manifest?.autoImportEnabled !== undefined && manifestCurrent,
     autoImports: new Map(autoImportEntries.map((entry) => [entry.as ?? entry.name, entry])),
     autoImportEntries,
