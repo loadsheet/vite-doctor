@@ -242,12 +242,12 @@ export function createNuxtAuthorizationReviewExtension(reviewer: AuthorizationRe
                     ),
                 ]),
               ].filter((file) =>
-                fallbackHandlerDirs.some(
-                  (directory) =>
-                    isWithin(directory, file) &&
-                    sensitivePath.test(`/${relative(directory, file)}`) &&
-                    !isPublicAuthOperation(relative(directory, file)),
-                ),
+                fallbackHandlerDirs.some((directory) => {
+                  if (!isWithin(directory, file)) return false;
+                  const path = relative(directory, file);
+                  const route = `${directory.endsWith("/api") ? "/api" : ""}/${path}`;
+                  return sensitivePath.test(`/${path}`) && !isPublicAuthOperation(route);
+                }),
               );
           const handlers = projectSources(ctx.fs, root, handlerFiles);
           const collectedHandlers = new Set(handlers.map((source) => resolve(root, source.path)));

@@ -13,6 +13,7 @@ import type { ScanSession } from "./scan-session.js";
 import type { GraphIndex } from "./workspace-graph.js";
 import { loadSourceFile, walkAstFacts } from "./facts.js";
 import { verifyNitroAutoImportScan } from "./nitro-auto-import-scan.js";
+import { appAliases, sourcePath } from "./nuxt-import-paths.js";
 import {
   analyzeScript,
   scopeDialect,
@@ -334,33 +335,11 @@ function projectOwnedAutoImports(
   return { owned };
 }
 
-function appAliases(nuxt: NuxtProjectInfo): Array<[string, string | undefined]> {
-  return Object.entries({
-    "~~": nuxt.layers[0]?.root,
-    "@@": nuxt.layers[0]?.root,
-    "~": nuxt.appDir,
-    "@": nuxt.appDir,
-    ...(nuxt.manifest?.isCurrent ? nuxt.manifest.aliases : {}),
-  }).sort(([left], [right]) => right.length - left.length);
-}
-
 // A star re-export can provide any name, so it cannot disprove the registry.
 function exportsValue(fact: FileFacts, name: string): boolean {
   return fact.exports.some(
     (item) => item.name === "*" || (item.name === name && item.kind !== "type"),
   );
-}
-
-function sourcePath(
-  source: string,
-  aliases: ReadonlyArray<[string, string | undefined]>,
-): string | undefined {
-  if (isAbsolute(source)) return resolve(source);
-  for (const [alias, target] of aliases) {
-    if (!target || (source !== alias && !source.startsWith(`${alias}/`))) continue;
-    return resolve(target, source.slice(alias.length).replace(/^\//, ""));
-  }
-  return undefined;
 }
 
 interface SfcBlock {

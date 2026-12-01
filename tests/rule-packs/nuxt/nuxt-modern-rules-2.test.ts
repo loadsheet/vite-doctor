@@ -443,6 +443,36 @@ target.value?.getBoundingClientRect()
   ]);
 });
 
+test("nested plugin rule ignores non-callable and type-only defaults", async () => {
+  const result = await runRuleFixture({
+    rule: noSubdirPluginAutoRegistrationAssumption,
+    framework: "nuxt",
+    files: {
+      "app/plugins/nested/files.ts": `export default ['logo.svg'] as const`,
+      "app/plugins/nested/alias.ts": `const files = ['logo.svg']; const assets = files; export { assets as default }`,
+      "app/plugins/nested/identifier.ts": `export const files = ['logo.svg']; export default files`,
+      "app/plugins/nested/interface.ts": `export default interface Options {}`,
+      "app/plugins/nested/type-declaration.ts": `type Options = {}; export type { Options as default }`,
+      "app/plugins/nested/type-specifier.ts": `export { type Options as default } from './interface'`,
+      "app/plugins/nested/type-local.ts": `interface Options {}; export { Options as default }`,
+      "app/plugins/nested/type-import.ts": `import type Options from './interface'; export default Options`,
+      "app/plugins/nested/plugin.ts": `export default function plugin() {}`,
+      "app/plugins/nested/plugin-alias.ts": `const plugin = () => {}; export { plugin as default }`,
+      "app/plugins/nested/plugin-object.ts": `export default defineNuxtPlugin({ setup() {} })`,
+      "app/plugins/nested/plugin-mutable.ts": `let plugin; plugin = () => {}; export { plugin as default }`,
+      "app/plugins/nested/plugin-reexport.ts": `export { plugin as default } from './implementation'`,
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.file?.replace(/^.*app\//, "app/")).sort()).toEqual([
+    "app/plugins/nested/plugin-alias.ts",
+    "app/plugins/nested/plugin-mutable.ts",
+    "app/plugins/nested/plugin-object.ts",
+    "app/plugins/nested/plugin-reexport.ts",
+    "app/plugins/nested/plugin.ts",
+  ]);
+});
+
 test("VueUse preference rules skip existing composables and non-runtime files", async () => {
   const timers = await runRuleFixture({
     rule: preferUseTimers,
@@ -614,6 +644,9 @@ test.each([
   "auth/reset-password.post.ts",
   "auth/verify-email.get.ts",
   "auth/sign-up.post.ts",
+  "auth/logout.post.ts",
+  "auth/token.post.ts",
+  "auth/password/reset.post.ts",
 ])("public authentication endpoint %s does not require a server guard", async (endpoint) => {
   const result = await runRuleFixture({
     rule: noRouteMiddlewareApiSecurity,
@@ -647,7 +680,7 @@ test.each([
   "auth/register.delete.ts",
   "auth/register.ts",
   "auth/callback.post.ts",
-  "auth/logout.post.ts",
+  "auth/logout.get.ts",
   "auth/revoke.post.ts",
   "auth/mfa.post.ts",
   "auth/[...all].ts",
@@ -1733,4 +1766,28 @@ useRoute();
       expect(existsSync(join(root, ".vite-doctor"))).toBe(false);
     },
   );
+});
+
+test("nested plugin rule skips helper modules with only named exports (Nagell/portfolio-nuxt app/plugins/constants/links.ts:1)", async () => {
+  const result = await runRuleFixture({
+    rule: noSubdirPluginAutoRegistrationAssumption,
+    framework: "nuxt",
+    files: {
+      "app/plugins/constants.ts": `import * as links from './constants/links'
+export default defineNuxtPlugin(() => {
+  return { provide: { const: { links } } }
+})`,
+      "app/plugins/constants/links.ts": `export const LINKEDIN = import.meta.env.VITE_LINK_LINKEDIN as string
+export const GITHUB = import.meta.env.VITE_LINK_GITHUB as string`,
+      "app/plugins/constants/assets.ts": `export const ASSETS_BUCKET = 'assets'
+export const MAX_FILE_SIZE = 1024 * 1024 * 5`,
+      "app/plugins/nested/analytics.ts": `export default defineNuxtPlugin(() => {})`,
+      "app/plugins/nested/reexport.ts": `export { default } from './impl'`,
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.file?.replace(/^.*app\//, "app/")).sort()).toEqual([
+    "app/plugins/nested/analytics.ts",
+    "app/plugins/nested/reexport.ts",
+  ]);
 });
