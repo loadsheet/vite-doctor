@@ -15,6 +15,30 @@ async function diagnose(declaration: string) {
   });
 }
 
+test("hslr-s/sun-panel src/utils/request/axios.ts:5 uses a key declared in src/typings/env.d.ts", async () => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "vite",
+    rules: [noUntypedEnv],
+    files: {
+      "tsconfig.json": '{ "exclude": ["node_modules", "dist", "service"] }',
+      "src/typings/env.d.ts": `/// <reference types="vite/client" />
+interface ImportMetaEnv {
+  readonly VITE_GLOB_API_URL: string;
+}`,
+      "src/utils/request/axios.ts": `import axios from 'axios'
+const service = axios.create({
+  baseURL: import.meta.env.VITE_GLOB_API_URL,
+})
+export default service`,
+      "src/main.ts": "console.log(import.meta.env.VITE_UNDECLARED)",
+    },
+  });
+
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    "import.meta.env.VITE_UNDECLARED is used but not declared on ImportMetaEnv.",
+  ]);
+});
+
 test.each([
   "declare global { const __BUILD__: string; interface ImportMetaEnv { VITE_API_URL: string } }\nexport = function legacy(): T;",
   "declare global { const __BUILD__: string }\nexport = function legacy(): T;\ndeclare global { interface ImportMetaEnv { VITE_API_URL: string } }",

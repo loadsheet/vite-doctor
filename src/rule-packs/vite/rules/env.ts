@@ -42,7 +42,7 @@ export const noUntypedEnv = createRule({
         ctx.report(
           diagnostics.VITE0011({
             why: `import.meta.env.${name} is used but not declared on ImportMetaEnv.`,
-            fix: `Declare ${name} in vite-env.d.ts or env.d.ts.`,
+            fix: `Add ${name} to the global ImportMetaEnv interface in a project .d.ts file.`,
           }),
           {
             ruleId: "vite/env/no-untyped-env",

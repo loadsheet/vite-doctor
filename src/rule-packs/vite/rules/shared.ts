@@ -1,4 +1,3 @@
-import { resolve } from "pathe";
 import { parseSync } from "oxc-parser";
 import type { RuleContext, SourceRange } from "../../../core/index.js";
 import { fileScriptScope } from "../../../core/internal/script-scope.js";
@@ -38,13 +37,12 @@ export function looksLikeSecretName(text: string): boolean {
 
 export const VITE_CONFIG_RE = /(?:^|\/)(?:vite|vitest)\.config\.[cm]?[jt]s$/;
 export const SOURCE_GLOB = "**/*.{vue,ts,tsx,js,jsx,mjs,cjs,mts,cts}";
-export const SOURCE_EXCLUDE = [
+const GENERATED_SOURCE_EXCLUDE = [
   "**/node_modules/**",
   "**/.nuxt/**",
   "**/.output/**",
   "**/dist/**",
   "**/coverage/**",
-  "**/*.d.ts",
 ];
 
 export interface ViteConfigFact {
@@ -77,7 +75,9 @@ export async function readProjectSources(
   ctx: RuleContext,
 ): Promise<Array<{ file: string; text: string }>> {
   const files: Array<{ file: string; text: string }> = [];
-  for (const file of ctx.fs.glob(SOURCE_GLOB, { exclude: SOURCE_EXCLUDE })) {
+  for (const file of ctx.fs.glob(SOURCE_GLOB, {
+    exclude: [...GENERATED_SOURCE_EXCLUDE, "**/*.d.ts"],
+  })) {
     if (!ctx.fs.stat(file)?.isFile()) continue;
     files.push({ file, text: ctx.fs.readText(file) ?? "" });
   }
@@ -167,7 +167,7 @@ export function hasTypeDeclaration(ctx: RuleContext, name: string, env = false):
         ]);
     }
   };
-  for (const file of findDeclarationFiles(ctx)) {
+  for (const file of ctx.fs.glob("**/*.d.ts", { exclude: GENERATED_SOURCE_EXCLUDE })) {
     const { program, errors } = parseSync(file, ctx.fs.readText(file) ?? "", {
       lang: "dts",
       sourceType: "module",
@@ -285,11 +285,4 @@ function isExternalModule(statements: AnyNode[]): boolean {
       (statement.type === "TSImportEqualsDeclaration" &&
         statement.moduleReference.type === "TSExternalModuleReference"),
   );
-}
-
-function findDeclarationFiles(ctx: RuleContext): string[] {
-  const candidates = ["vite-env.d.ts", "env.d.ts", "src/vite-env.d.ts", "src/env.d.ts"];
-  return candidates
-    .map((file) => resolve(ctx.project.root, file))
-    .filter((file) => ctx.fs.exists(file));
 }

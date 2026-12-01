@@ -2498,10 +2498,11 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vite/env/no-untyped-env": {
-    description: "Flags untyped env in Vite env code before it leaks into runtime behavior.",
-    why: "Runtime configuration has different server and client visibility. Using the framework API keeps environment data typed and scoped.",
+    description:
+      "Reports import.meta.env keys missing from the project's global ImportMetaEnv interface.",
+    why: "A global declaration gives TypeScript the type of the env key. Doctor looks for ambient declarations and global augmentations in the project's source .d.ts files.",
     recommendedReplacement:
-      "Remove untyped env, or move it to the Vite runtime/API that owns that behavior.",
+      "Add the key to the global ImportMetaEnv interface in a .d.ts file included in your TypeScript project.",
     examples: [
       {
         title: "Type import.meta.env access",
