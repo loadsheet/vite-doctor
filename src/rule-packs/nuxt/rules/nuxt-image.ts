@@ -35,7 +35,10 @@ export const preferNuxtImg = createRule({
     return {
       template: {
         element(node) {
-          if (node.tag !== "img" || isUnoptimizedRemoteImage(ctx, node)) return;
+          if (node.tag !== "img") return;
+          const src = ctx.helpers.getStaticVueAttributeValue(node, "src");
+          if (src && /^(?:\.{1,2}|~~?|@@?)\//.test(src)) return;
+          if (isUnoptimizedRemoteImage(ctx, node)) return;
           ctx.helpers.report(
             ctx,
             node,
