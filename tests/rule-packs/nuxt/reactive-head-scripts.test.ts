@@ -90,6 +90,40 @@ test.each([
     false,
     `const url = ref('/fixed.js'); useHead({ script: [{ src: unref(url) }] }); url.value = config.public.widgetUrl`,
   ],
+  ...[
+    "toValue(() => url.value)",
+    "computed(() => url.value).value",
+    "unref(computed(() => url.value))",
+  ].flatMap((source): [boolean, string][] => [
+    [
+      true,
+      `const url = ref(config.public.widgetUrl); useHead({ script: [{ src: ${source} }] }); url.value = '/fixed.js'`,
+    ],
+    [
+      false,
+      `const url = ref('/fixed.js'); const captured = ${source}; url.value = config.public.widgetUrl; useHead({ script: [{ src: captured }] })`,
+    ],
+    [
+      true,
+      `const url = ref('/fixed.js'); useHead(() => ({ script: [{ src: ${source} }] })); url.value = config.public.widgetUrl`,
+    ],
+  ]),
+  [
+    true,
+    `const scripts = [{ src: () => config.public.widgetUrl }]; useHead({ script: scripts }); scripts.splice(0, 1, { src: () => '/fixed.js' })`,
+  ],
+  [
+    true,
+    `defineNuxtPlugin(() => { const url = ref('/fixed.js'); useHead({ script: [{ src: url }] }); url.value = config.public.widgetUrl; if (enabled) return; url.value = '/fixed.js' })`,
+  ],
+  [
+    true,
+    `defineNuxtPlugin(() => { const url = ref('/fixed.js'); try { useHead({ script: [{ src: url }] }); return } finally { url.value = config.public.widgetUrl } })`,
+  ],
+  [
+    false,
+    `defineNuxtPlugin(() => { const url = ref('/fixed.js'); useHead({ script: [{ src: url }] }); return; url.value = config.public.widgetUrl })`,
+  ],
   [
     false,
     `const url = ref('/fixed.js'); const captured = url.value; url.value = config.public.widgetUrl; useHead({ script: [{ src: captured }] })`,

@@ -44,8 +44,7 @@ export const noUnsafeUseHeadScript = createRule({
     return {
       CallExpression(node: AnyNode) {
         if (!ctx.helpers.isCall(node, "useHead")) return;
-        const reader = createValueReader(ctx, node, writes);
-        if (!reader.resolve(node.arguments?.[0], (head) => hasDynamicScript(reader, head))) return;
+        if (!hasDynamicHeadScript(ctx, node, writes)) return;
         report(
           ctx,
           node,
@@ -98,18 +97,34 @@ interface HeadWrite {
   method?: string;
 }
 
-function createValueReader(
+function hasDynamicHeadScript(
   ctx: RuleContext,
   call: AnyNode,
   cache: WeakMap<object, AnyNode[]>,
-): ValueReader {
+): boolean {
   let at = call;
+  let late = false;
+  const captures = new Map<AnyNode, AnyNode>();
   const mutations = new Map<AnyNode, HeadWrite[]>();
   const wrapperName = (node: AnyNode) =>
     importedName(ctx, node.callee, (source) => source === "vue");
   const changes = (node: AnyNode, read: AnyNode, deferred = false) =>
     (mutations.get(node) ?? []).flatMap((write) => {
-      const relation = writeRelation(write.node, read, call, deferred);
+      const owner = nearestFunctionOrProgram(write.node);
+      let anchor = read;
+      let scope = nearestFunctionOrProgram(anchor);
+      for (let depth = 0; depth < captures.size && scope !== owner; depth++) {
+        const capture = captures.get(scope);
+        if (!capture) break;
+        anchor = capture;
+        scope = nearestFunctionOrProgram(anchor);
+      }
+      const relation = writeRelation(
+        write.node,
+        anchor,
+        call,
+        late && deferred && (anchor === read || scope !== owner),
+      );
       return relation ? [{ ...write, definite: relation === "definite" }] : [];
     });
 
@@ -273,18 +288,21 @@ function createValueReader(
   }
 
   const seen = new Set<AnyNode>();
-  let eagerAt: AnyNode = null;
-  const resolve: ResolveValue = (input, matches) =>
+  const resolve = (input: AnyNode, matches: ValuePredicate, captureAt?: AnyNode): boolean =>
     someValue(input, (node, getterRead) => {
       const previous = at;
       if (getterRead) at = getterRead;
+      const getter = getterRead && captureAt ? nearestFunctionOrProgram(getterRead) : null;
+      const previousCapture = getter && captures.get(getter);
+      if (getter) captures.set(getter, captureAt);
+      const eagerRead = getterRead ? undefined : captureAt;
       try {
         if (node.type === "Identifier") {
           const binding = resolveLexicalBinding(node);
           if (isConstant(binding)) {
             if (seen.has(binding)) return matches(MISSING_VALUE);
             seen.add(binding);
-            const found = resolve(binding.init, matches);
+            const found = resolve(binding.init, matches, eagerRead);
             seen.delete(binding);
             return found;
           }
@@ -294,7 +312,11 @@ function createValueReader(
           if (ref?.type === "CallExpression" && !seen.has(node)) {
             seen.add(node);
             const deferred = getterUsesSetupState(node, call, at);
-            const found = resolve(refValue(ref, node, deferred), matches);
+            const found = resolve(
+              refValue(ref, node, deferred),
+              matches,
+              wrapperName(ref) === "computed" ? node : undefined,
+            );
             seen.delete(node);
             return found;
           }
@@ -302,33 +324,38 @@ function createValueReader(
         if (node.type === "CallExpression") {
           const wrapper = wrapperName(node);
           if (wrapper && VUE_VALUE_WRAPPERS.has(wrapper)) {
-            if (wrapper === "unref" || wrapper === "toValue") {
-              const previousEager = eagerAt;
-              eagerAt = node;
-              try {
-                return resolve(node.arguments[0], matches);
-              } finally {
-                eagerAt = previousEager;
-              }
-            }
+            if (wrapper === "unref" || wrapper === "toValue")
+              return resolve(node.arguments[0], matches, node);
             if (wrapper === "computed" || REF_WRAPPERS.has(wrapper)) {
-              const read = eagerAt ?? at;
-              const deferred = !eagerAt || getterUsesSetupState(read, call, at);
-              return resolve(refValue(node, read, deferred), matches);
+              const read = eagerRead ?? at;
+              const deferred = !eagerRead || getterUsesSetupState(read, call, at);
+              return resolve(
+                refValue(node, read, deferred),
+                matches,
+                wrapper === "computed" ? eagerRead : undefined,
+              );
             }
             return resolve(node.arguments[0], matches);
           }
         }
         return matches(node);
       } finally {
+        if (getter) {
+          if (previousCapture) captures.set(getter, previousCapture);
+          else captures.delete(getter);
+        }
         at = previous;
       }
     });
-  return {
+  const reader: ValueReader = {
     resolve,
     properties: (node) => ownProperties(node, at, true),
     elements: (node) => [...new Set(arrayLayouts(node, at, true).flatMap(arrayMembers))],
   };
+  const inspect = () => resolve(call.arguments?.[0], (head) => hasDynamicScript(reader, head));
+  if (inspect()) return true;
+  late = true;
+  return inspect();
 }
 
 function getterUsesSetupState(read: AnyNode, call: AnyNode, currentRead: AnyNode): boolean {
@@ -572,24 +599,34 @@ function writeRelation(
   }
   const setupRead = deferred && scope === nearestFunctionOrProgram(call) && anchor === call;
   if (!ancestors.has(scope) || (!setupRead && write.end > anchor.start)) return;
-  if (setupRead && write.start >= call.end) {
+  let definite = true;
+  if (
+    setupRead &&
+    write.start >= call.end &&
+    ![...ancestors].some(
+      (node) => node.type === "TryStatement" && containsNode(node.finalizer, write),
+    )
+  ) {
     for (
       let child = call, parent = child.__doctorParent;
       parent;
       child = parent, parent = parent.__doctorParent
     ) {
       if (parent.type === "BlockStatement" || parent.type === "Program") {
-        const exit = parent.body.find(
-          (statement: AnyNode) =>
-            statement.start >= child.end &&
-            (statement.type === "ReturnStatement" || statement.type === "ThrowStatement"),
-        );
-        if (exit && write.start > exit.end) return;
+        for (const statement of parent.body) {
+          if (statement.start < child.end || statement.end > write.start) continue;
+          const exit = returnedValue(statement, () => true);
+          if (
+            exit.terminates &&
+            (containsNode(parent, write) || statement.type === "ReturnStatement")
+          )
+            return;
+          if (exit.found || exit.terminates) definite = false;
+        }
       }
       if (parent === scope) break;
     }
   }
-  let definite = true;
   for (
     let child = write, parent = child.__doctorParent;
     parent && parent !== scope;
@@ -597,6 +634,8 @@ function writeRelation(
   ) {
     if (ancestors.has(child)) return;
     if (ancestors.has(parent) && (parent.type === "BlockStatement" || parent.type === "Program"))
+      break;
+    if (parent.type === "TryStatement" && child === parent.finalizer && ancestors.has(parent))
       break;
     if (
       (parent.type === "IfStatement" || parent.type === "ConditionalExpression") &&
@@ -627,6 +666,10 @@ function writeRelation(
     }
   }
   return definite ? "definite" : "possible";
+}
+
+function containsNode(container: AnyNode, node: AnyNode): boolean {
+  return container && container.start <= node.start && node.end <= container.end;
 }
 
 type ReadPredicate = (node: AnyNode, getterRead?: AnyNode) => boolean;
