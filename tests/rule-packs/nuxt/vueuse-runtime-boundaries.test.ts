@@ -87,37 +87,41 @@ export function Widget() {
   ]);
 });
 
-test.each(["config", "manifest"])(
+test.each(["config", "current manifest", "stale manifest"])(
   "keeps advice for an external app plugin from %s",
   async (source) => {
     const { diagnostics } = await runProjectFixture({
       framework: "nuxt",
       rules: [preferUseBreakpoints],
       files: {
-        "nuxt.config.js":
-          source === "config"
-            ? "export default defineNuxtConfig({ plugins: ['~~/client/viewport.ts'] })"
-            : "export default defineNuxtConfig({})",
+        "nuxt.config.js": "export default defineNuxtConfig({ plugins: ['~~/client/viewport.ts'] })",
         "nuxt.config.ts":
           "export default defineNuxtConfig({ plugins: ['~~/client/unregistered.ts'] })",
-        ...(source === "manifest"
+        ...(source !== "config"
           ? {
               ".nuxt/doctor.manifest.json": JSON.stringify({
-                generatedAt: "2999-01-01T00:00:00.000Z",
+                generatedAt:
+                  source === "current manifest"
+                    ? "2999-01-01T00:00:00.000Z"
+                    : "2000-01-01T00:00:00.000Z",
                 appDir: "app",
-                pluginFiles: ["client/viewport.ts"],
+                pluginFiles: ["client/previous.ts"],
               }),
             }
           : {}),
         "app/app.vue": "<template><div /></template>",
         "client/viewport.ts":
           "export default defineNuxtPlugin(() => window.matchMedia('(max-width: 767px)'))",
+        "client/previous.ts":
+          "export default defineNuxtPlugin(() => window.matchMedia('(max-width: 767px)'))",
         "client/unregistered.ts": "window.matchMedia('(max-width: 767px)')",
       },
     });
     expect(
       new Set(diagnostics.map(({ code, file }) => `${code}:${file.split("/").pop()}`)),
-    ).toEqual(new Set(["NUXT0069:viewport.ts"]));
+    ).toEqual(
+      new Set([source === "current manifest" ? "NUXT0069:previous.ts" : "NUXT0069:viewport.ts"]),
+    );
   },
 );
 

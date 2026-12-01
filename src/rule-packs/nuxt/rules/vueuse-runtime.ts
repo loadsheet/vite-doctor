@@ -40,7 +40,8 @@ function isVueUseAppFile(ctx: RuleContext): boolean {
   const kind = classifyNuxtFile(ctx);
   if (kind === "runtime-app") return true;
   if (kind !== "unknown" && kind !== "external-package") return false;
-  if (ctx.project.nuxt?.manifest?.hasManifest) return isExplicitPlugin(ctx);
+  const manifest = ctx.project.nuxt?.manifest;
+  if (manifest?.hasManifest && manifest.isCurrent) return isExplicitPlugin(ctx);
   return nuxtAppSources(ctx).some((source) =>
     vueUseConfigFiles(ctx, source).plugins.has(ctx.file.path),
   );
