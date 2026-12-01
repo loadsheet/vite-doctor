@@ -1,8 +1,13 @@
-import { join, resolve } from "pathe";
+import { dirname, isAbsolute, join, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { parseScript } from "../../../core/internal/script.js";
 import type { AnyNode } from "../../../core/rule-authoring.js";
-import { isRuntimeAppFile, nuxtAppSources } from "./nuxt/file-classification.js";
+import {
+  classifyNuxtFile,
+  isExplicitPlugin,
+  nuxtAppSources,
+  type NuxtAppSource,
+} from "./nuxt/file-classification.js";
 import {
   exportedConfigObject,
   objectExpression,
@@ -11,22 +16,34 @@ import {
   unwrap,
 } from "./nuxt/nuxt-config-ast.js";
 
-const configNames = ["nuxt.config.ts", "nuxt.config.js", "nuxt.config.mjs", "nuxt.config.mts"];
+const configExtensions = [".js", ".ts", ".mjs", ".cjs", ".mts", ".cts"];
 
 export function isVueUseRuntimeFile(ctx: RuleContext): boolean {
-  if (!isRuntimeAppFile(ctx)) return false;
   const file = ctx.file.path;
   const key = `vueuse:runtime:${file}`;
   const cached = ctx.cache.get<boolean>(key);
   if (cached !== undefined) return cached;
 
   const runtime =
+    isVueUseAppFile(ctx) &&
     !isReactJsx(ctx) &&
     !nuxtAppSources(ctx).some(
-      ({ root }) => file.startsWith(`${root}/`) && inlinedHeadScripts(ctx, root).has(file),
+      (source) =>
+        file.startsWith(`${source.root}/`) &&
+        vueUseConfigFiles(ctx, source).inlinedScripts.has(file),
     );
   ctx.cache.set(key, runtime);
   return runtime;
+}
+
+function isVueUseAppFile(ctx: RuleContext): boolean {
+  const kind = classifyNuxtFile(ctx);
+  if (kind === "runtime-app") return true;
+  if (kind !== "unknown" && kind !== "external-package") return false;
+  if (ctx.project.nuxt?.manifest?.hasManifest) return isExplicitPlugin(ctx);
+  return nuxtAppSources(ctx).some((source) =>
+    vueUseConfigFiles(ctx, source).plugins.has(ctx.file.path),
+  );
 }
 
 function isReactJsx(ctx: RuleContext): boolean {
@@ -40,16 +57,18 @@ function isReactJsx(ctx: RuleContext): boolean {
   );
 }
 
-function inlinedHeadScripts(ctx: RuleContext, root: string): ReadonlySet<string> {
-  const key = `vueuse:inlined-head-scripts:${root}`;
-  const cached = ctx.cache.get<ReadonlySet<string>>(key);
+function vueUseConfigFiles(ctx: RuleContext, { root, srcDir }: NuxtAppSource) {
+  const key = `vueuse:config-files:${root}`;
+  const cached = ctx.cache.get<{ inlinedScripts: Set<string>; plugins: Set<string> }>(key);
   if (cached) return cached;
 
-  const files = new Set<string>();
-  const config = configNames.map((name) => join(root, name)).find((path) => ctx.fs.exists(path));
+  const files = { inlinedScripts: new Set<string>(), plugins: new Set<string>() };
+  const config = configExtensions
+    .map((extension) => join(root, `nuxt.config${extension}`))
+    .find((path) => ctx.fs.exists(path));
   const source = config && ctx.fs.readText(config);
   const program: AnyNode = config && source ? parseScript(config, source) : null;
-  if (program) {
+  if (config && program) {
     const readFileNames = new Set<string>();
     for (const statement of program.body) {
       if (
@@ -64,23 +83,49 @@ function inlinedHeadScripts(ctx: RuleContext, root: string): ReadonlySet<string>
     }
 
     const bindings = topLevelBindings(program);
-    const app = objectExpression(
-      propertyValue(exportedConfigObject(program, bindings), "app"),
-      bindings,
-    );
+    const options = exportedConfigObject(program, bindings);
+    const plugins = boundValue(propertyValue(options, "plugins"), bindings);
+    if (plugins?.type === "ArrayExpression") {
+      for (const element of plugins.elements) {
+        const entry = boundValue(element, bindings);
+        const src =
+          entry?.type === "ObjectExpression"
+            ? boundValue(propertyValue(entry, "src"), bindings)
+            : entry;
+        if (src?.type !== "Literal" || typeof src.value !== "string") continue;
+        const path = localPluginPath(src.value, root, srcDir);
+        if (path) files.plugins.add(path);
+      }
+    }
+
+    const app = objectExpression(propertyValue(options, "app"), bindings);
     const head = objectExpression(propertyValue(app, "head"), bindings);
     const script = unwrap(propertyValue(head, "script"));
     if (script?.type === "ArrayExpression") {
       for (const element of script.elements) {
-        const inner = unwrap(propertyValue(objectExpression(element, bindings), "innerHTML"));
-        const value = inner?.type === "Identifier" ? bindings.get(inner.name) : inner;
+        const value = boundValue(
+          propertyValue(objectExpression(element, bindings), "innerHTML"),
+          bindings,
+        );
         const path = inlinedFilePath(value, readFileNames);
-        if (path) files.add(resolve(root, path));
+        if (path) files.inlinedScripts.add(resolve(dirname(config), path));
       }
     }
   }
   ctx.cache.set(key, files);
   return files;
+}
+
+function boundValue(node: AnyNode, bindings: Map<string, AnyNode>): AnyNode {
+  const value = unwrap(node);
+  return value?.type === "Identifier" ? unwrap(bindings.get(value.name)) : value;
+}
+
+function localPluginPath(path: string, root: string, srcDir: string): string | undefined {
+  if (isAbsolute(path)) return resolve(path);
+  if (/^(~~|@@)\//.test(path)) return resolve(root, path.slice(3));
+  if (/^[~@]\//.test(path)) return resolve(srcDir, path.slice(2));
+  if (/^\.{1,2}\//.test(path)) return resolve(root, path);
 }
 
 function inlinedFilePath(node: AnyNode, readers: ReadonlySet<string>): string | undefined {

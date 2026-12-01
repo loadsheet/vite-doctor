@@ -230,6 +230,7 @@ export const preferUseObservers = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     return {
       NewExpression(node: AnyNode) {
         if (!shouldCheckVueUsePreference(ctx, node)) return;

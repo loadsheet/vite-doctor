@@ -3,6 +3,7 @@ import { runProjectFixture } from "../../../src/core/testkit.ts";
 import {
   preferUseBreakpoints,
   preferUseEventListener,
+  preferUseObservers,
   preferUseScrollAndElement,
   preferUseTimers,
   preferUseWindowSize,
@@ -26,6 +27,7 @@ const bootDiagnostics = readFileSync(new URL('app/boot-diagnostics.js', import.m
 export default defineNuxtConfig({ app: { head: { script: [{ innerHTML: bootDiagnostics }] } } })`,
       "app/boot-diagnostics.js": `setTimeout(check, HINT_MS)
 window.addEventListener('error', onError)
+new ResizeObserver(onResize).observe(document.body)
 const width = window.innerWidth`,
     },
   ],
@@ -70,6 +72,7 @@ export function Widget() {
     rules: [
       preferUseBreakpoints,
       preferUseEventListener,
+      preferUseObservers,
       preferUseScrollAndElement,
       preferUseTimers,
       preferUseWindowSize,
@@ -82,4 +85,57 @@ export function Widget() {
   expect(diagnostics.map(({ code, file }) => [code, file.split("/").pop()])).toEqual([
     ["NUXT0069", "useUI.ts"],
   ]);
+});
+
+test.each(["config", "manifest"])(
+  "keeps advice for an external app plugin from %s",
+  async (source) => {
+    const { diagnostics } = await runProjectFixture({
+      framework: "nuxt",
+      rules: [preferUseBreakpoints],
+      files: {
+        "nuxt.config.js":
+          source === "config"
+            ? "export default defineNuxtConfig({ plugins: ['~~/client/viewport.ts'] })"
+            : "export default defineNuxtConfig({})",
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ plugins: ['~~/client/unregistered.ts'] })",
+        ...(source === "manifest"
+          ? {
+              ".nuxt/doctor.manifest.json": JSON.stringify({
+                generatedAt: "2999-01-01T00:00:00.000Z",
+                appDir: "app",
+                pluginFiles: ["client/viewport.ts"],
+              }),
+            }
+          : {}),
+        "app/app.vue": "<template><div /></template>",
+        "client/viewport.ts":
+          "export default defineNuxtPlugin(() => window.matchMedia('(max-width: 767px)'))",
+        "client/unregistered.ts": "window.matchMedia('(max-width: 767px)')",
+      },
+    });
+    expect(
+      new Set(diagnostics.map(({ code, file }) => `${code}:${file.split("/").pop()}`)),
+    ).toEqual(new Set(["NUXT0069:viewport.ts"]));
+  },
+);
+
+test("uses the JS config before TS to identify inlined head scripts", async () => {
+  const config = (file: string) => `import { readFileSync } from 'node:fs'
+export default defineNuxtConfig({ app: { head: { script: [
+  { innerHTML: readFileSync(new URL('${file}', import.meta.url), 'utf8') }
+] } } })`;
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferUseTimers],
+    files: {
+      "nuxt.config.js": config("app/boot.js"),
+      "nuxt.config.ts": config("app/utils/useTimer.js"),
+      "app/boot.js": "setTimeout(boot, 500)",
+      "app/utils/useTimer.js":
+        "import { ref } from 'vue'; export const useTimer = () => setTimeout(() => ref(0), 500)",
+    },
+  });
+  expect(diagnostics.map(({ file }) => file.split("/").pop())).toEqual(["useTimer.js"]);
 });
