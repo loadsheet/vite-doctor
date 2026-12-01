@@ -88,3 +88,88 @@ export function listRefs() { return useTemplateRefsList() }`,
     expect.stringContaining("listRefs() calls useTemplateRefsList()"),
   ]);
 });
+
+test("recognizes known Vue auto-imports without a Nuxt registry", async () => {
+  const { diagnostics } = await runRuleFixture({
+    rule: requireUsePrefix,
+    framework: "nuxt",
+    files: {
+      "app/read.ts": `import { useAttrs } from '#imports'
+export function readAttrs() { return useAttrs() }
+export function readSlots() { return useSlots() }
+export function skipUnknown() { return useIdleTask() }`,
+    },
+  });
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("readAttrs() calls useAttrs()"),
+    expect.stringContaining("readSlots() calls useSlots()"),
+  ]);
+});
+
+test("honors the Nuxt registry for explicit imports, implicit imports, and barrels", async () => {
+  const { diagnostics } = await runRuleFixture({
+    rule: requireUsePrefix,
+    framework: "nuxt",
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date(Date.now() + 10000).toISOString(),
+        nuxtVersion: "4.5.2",
+        appDir: "app",
+        autoImportEnabled: true,
+        autoImports: [
+          { name: "useAttrs", from: "app/helpers.ts" },
+          { name: "useSlots", from: "app/helpers.ts" },
+          { name: "useWorkspace", from: "app/helpers.ts" },
+        ],
+        components: [],
+        layers: [],
+      }),
+      "app/helpers.ts": `import { inject } from 'vue'
+export function useAttrs() { return {} }
+export function useSlots() { return {} }
+export function useWorkspace() { return inject('workspace') }`,
+      "app/barrel.ts": `export { useAttrs as useBarrelAttrs, useWorkspace } from '#imports'
+import { useSlots } from '#imports'
+export { useSlots as useBarrelSlots }`,
+      "app/read.ts": `import { useAttrs } from '#imports'
+import { useBarrelAttrs, useBarrelSlots, useWorkspace } from './barrel'
+export function readAttrs() { return useAttrs() }
+export function readSlots() { return useSlots() }
+export function readBarrelAttrs() { return useBarrelAttrs() }
+export function readBarrelSlots() { return useBarrelSlots() }
+export function readWorkspace() { return useWorkspace() }`,
+    },
+  });
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("readWorkspace() calls useWorkspace()"),
+  ]);
+});
+
+test.each([
+  ["useRouteHash", "", "undefined, { route }", "undefined, { route, router }"],
+  ["useRouteParams", "'id'", "'id', '', { router }", "'id', '', { route, router }"],
+  ["useRouteQuery", "'q'", "'q', '', { mode: 'push' }", "'q', '', { route, router }"],
+])(
+  "traces %s only when the call needs default router injection",
+  async (api, omitted, partial, explicit) => {
+    const { diagnostics } = await runRuleFixture({
+      rule: requireUsePrefix,
+      framework: "vue",
+      files: {
+        "src/barrel.ts": `export { ${api} } from '@vueuse/router'`,
+        "src/read.ts": `import { ${api} } from '@vueuse/router'
+import { ${api} as useFromBarrel } from './barrel'
+export function defaults() { return ${api}(${omitted}) }
+export function partial(route, router) { return ${api}(${partial}) }
+export function supplied(route, router) { return ${api}(${explicit}) }
+export function barrelSupplied(route, router) { return useFromBarrel(${explicit}) }
+export function barrelDefaults() { return useFromBarrel(${omitted}) }`,
+      },
+    });
+    expect(diagnostics.map(({ why }) => why)).toEqual([
+      expect.stringContaining(`defaults() calls ${api}()`),
+      expect.stringContaining(`partial() calls ${api}()`),
+      expect.stringContaining(`barrelDefaults() calls ${api}()`),
+    ]);
+  },
+);

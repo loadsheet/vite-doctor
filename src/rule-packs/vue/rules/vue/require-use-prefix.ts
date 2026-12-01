@@ -65,6 +65,7 @@ const VUEUSE_SETUP_APIS = new Set([
   "provideLocal",
   "useTemplateRefsList",
 ]);
+const NUXT_VUE_SETUP_PRESETS = new Set(["useAttrs", "useSlots"]);
 // The APIs that need the current component instance. Reactivity (ref, computed, watch) works
 // in any scope, so creating state is not evidence that a function only works during setup.
 const SETUP_BOUND_APIS = new Set([
@@ -251,29 +252,37 @@ function composableEvidence(ctx: RuleContext, current: ModuleAnalysis) {
     return results.get(key)!;
   };
 
-  function apiUsesVue(api: ApiIdentity, module: ModuleAnalysis): boolean {
+  function apiUsesVue(api: ApiIdentity, call: AnyNode, module: ModuleAnalysis): boolean {
     if (isContextAccessor(api.name, api.source, Boolean(nuxt))) return false;
     if (api.fn) return usesVue(api.fn, module);
     const name = api.exportName ?? api.name;
-    if (api.source && api.source !== "#imports") return sourceUsesVue(api.source, name, module);
-    if (nuxt && (nuxt.autoImportEnabled || api.source === "#imports")) {
-      const entry = autoImports?.get(name);
-      if (entry) {
-        if (entry.type || isContextAccessor(entry.name, entry.from, true)) return false;
-        const from = ctx.project.root;
-        const path =
-          sourcePath(entry.from, aliases, from) ??
-          (entry.from.includes("/") ? resolve(from, entry.from) : undefined);
-        const file =
-          path && !path.split("/").includes("node_modules")
-            ? resolveLocalModule(ctx, from, path)
-            : undefined;
-        if (file) return exportsComposable(file, entry.name);
-        return sourceUsesVue(entry.from, entry.name, module);
-      }
-      if (nuxt.autoImportsAuthoritative) return false;
-    }
+    const routerDefaults = routerDefaultOptions(call.arguments ?? [], module.bindings);
+    if (api.source) return sourceUsesVue(api.source, name, module, routerDefaults);
+    if (nuxt?.autoImportEnabled) return autoImportUsesVue(name, module, routerDefaults);
     return SETUP_BOUND_APIS.has(name);
+  }
+
+  function autoImportUsesVue(name: string, module: ModuleAnalysis, routerDefaults: number) {
+    if (!nuxt || isContextAccessor(name, "#imports", true)) return false;
+    const entry = autoImports?.get(name);
+    if (!entry)
+      return (
+        !nuxt.autoImportsAuthoritative &&
+        (SETUP_BOUND_APIS.has(name) || NUXT_VUE_SETUP_PRESETS.has(name))
+      );
+    if (entry.type || isContextAccessor(entry.name, entry.from, true)) return false;
+    if (entry.from === "#imports")
+      return !nuxt.autoImportsAuthoritative && /^use[A-Z0-9]/.test(entry.name);
+    const from = ctx.project.root;
+    const path =
+      sourcePath(entry.from, aliases, from) ??
+      (entry.from.includes("/") ? resolve(from, entry.from) : undefined);
+    const file =
+      path && !path.split("/").includes("node_modules")
+        ? resolveLocalModule(ctx, from, path)
+        : undefined;
+    if (file) return exportsComposable(file, entry.name, routerDefaults);
+    return sourceUsesVue(entry.from, entry.name, module, routerDefaults);
   }
 
   function usesVue(node: AnyNode, module: ModuleAnalysis): boolean {
@@ -293,12 +302,24 @@ function composableEvidence(ctx: RuleContext, current: ModuleAnalysis) {
       const fn = callee?.type === "Identifier" && localFunction(callee, module.bindings);
       return Boolean(fn) && usesVue(fn, module);
     }
-    return apiUsesVue(api, module);
+    return apiUsesVue(api, call, module);
   }
 
-  function sourceUsesVue(source: string, name: string, module: ModuleAnalysis): boolean {
+  function sourceUsesVue(
+    source: string,
+    name: string,
+    module: ModuleAnalysis,
+    routerDefaults: number,
+  ): boolean {
     const provider = source.replace(/^(?:.*\/)?node_modules\//, "").replace(/\.[cm]?[jt]s$/, "");
+    if (provider === "#imports") return autoImportUsesVue(name, module, routerDefaults);
     if (NON_COMPOSABLE_SOURCES.test(provider)) return false;
+    if (provider === "@vueuse/router") {
+      if (name === "useRouteHash") return Boolean(routerDefaults & (1 << 1));
+      if (name === "useRouteParams" || name === "useRouteQuery")
+        return Boolean(routerDefaults & (1 << 2));
+      return false;
+    }
     if (provider.startsWith("@vueuse/")) return VUEUSE_SETUP_APIS.has(name);
     if (
       VUE_API_SOURCES.test(provider) ||
@@ -307,31 +328,38 @@ function composableEvidence(ctx: RuleContext, current: ModuleAnalysis) {
     )
       return SETUP_BOUND_APIS.has(name) || /^use[A-Z0-9]/.test(name);
     const file = resolveLocalModule(ctx, dirname(module.file), source);
-    return file !== undefined && exportsComposable(file, name);
+    return file !== undefined && exportsComposable(file, name, routerDefaults);
   }
 
-  function exportsComposable(file: string, name: string): boolean {
-    return memo(`${file}\0${name}`, () => moduleExportsComposable(file, name));
+  function exportsComposable(file: string, name: string, routerDefaults: number): boolean {
+    return memo(`${file}\0${name}\0${routerDefaults}`, () =>
+      moduleExportsComposable(file, name, routerDefaults),
+    );
   }
 
-  function moduleExportsComposable(file: string, name: string): boolean {
+  function moduleExportsComposable(file: string, name: string, routerDefaults: number): boolean {
     const module = analyzeModule(file);
     if (!module) return false;
     const definition = exportedDefinition(module.program, name);
     if (definition?.type === "ImportBinding")
-      return sourceUsesVue(definition.source, definition.imported, module);
+      return sourceUsesVue(definition.source, definition.imported, module, routerDefaults);
     if (definition) return usesVue(definition, module);
     for (const statement of module.program.body ?? []) {
       if (!statement.source || statement.exportKind === "type") continue;
       if (statement.type === "ExportAllDeclaration" && !statement.exported) {
-        if (sourceUsesVue(statement.source.value, name, module)) return true;
+        if (sourceUsesVue(statement.source.value, name, module, routerDefaults)) return true;
       } else if (statement.type === "ExportNamedDeclaration") {
         const specifier = (statement.specifiers ?? []).find(
           (candidate: AnyNode) =>
             candidate.exportKind !== "type" && moduleExportName(candidate.exported) === name,
         );
         if (specifier)
-          return sourceUsesVue(statement.source.value, moduleExportName(specifier.local), module);
+          return sourceUsesVue(
+            statement.source.value,
+            moduleExportName(specifier.local),
+            module,
+            routerDefaults,
+          );
       }
     }
     return false;
@@ -350,7 +378,32 @@ function composableEvidence(ctx: RuleContext, current: ModuleAnalysis) {
     return modules.get(file)!;
   }
 
-  return (api: ApiIdentity) => apiUsesVue(api, current);
+  return (api: ApiIdentity, call: AnyNode) => apiUsesVue(api, call, current);
+}
+
+function routerDefaultOptions(args: AnyNode[], bindings: Bindings): number {
+  const isUndefined = (node: AnyNode) =>
+    (node?.type === "UnaryExpression" && node.operator === "void") ||
+    (node?.type === "Identifier" &&
+      node.name === "undefined" &&
+      !bindings.get(offset(node))?.defs.length);
+  const usesDefault = (index: number) => {
+    if (args.slice(0, index + 1).some((arg) => arg.type === "SpreadElement")) return false;
+    const options = unwrapExpression(args[index]);
+    if (!options || isUndefined(options)) return true;
+    if (options.type !== "ObjectExpression") return false;
+    const properties = new Map<string, AnyNode>();
+    for (const property of options.properties) {
+      if (property.type === "SpreadElement") return false;
+      const key = property.computed ? property.key.value : moduleExportName(property.key);
+      if (typeof key !== "string" && typeof key !== "number") return false;
+      properties.set(String(key), property.value);
+    }
+    return ["route", "router"].some(
+      (key) => !properties.has(key) || isUndefined(unwrapExpression(properties.get(key))),
+    );
+  };
+  return (usesDefault(1) ? 1 << 1 : 0) | (usesDefault(2) ? 1 << 2 : 0);
 }
 
 function exportedDefinition(program: AnyNode, name: string): AnyNode {
@@ -622,7 +675,7 @@ function setupContextSignal(
   fn: AnyNode,
   bindings: Bindings,
   isNuxt: boolean,
-  composable: (api: ApiIdentity) => boolean,
+  composable: (api: ApiIdentity, call: AnyNode) => boolean,
 ): SetupSignal | null {
   let signal: SetupSignal | null = null;
   // null means the path exits; only facts shared by all surviving paths carry on.
@@ -685,7 +738,7 @@ function setupContextSignal(
             /^use[A-Z0-9]/.test(name) &&
             !isContextAccessor(name, source, isNuxt) &&
             !(source && NON_COMPOSABLE_SOURCES.test(source)) &&
-            composable(api)
+            composable(api, node)
           )
             signal = { name };
         }
