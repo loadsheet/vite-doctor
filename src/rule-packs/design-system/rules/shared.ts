@@ -14,6 +14,7 @@ import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-han
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
 import { designSystemCopy, findingData, fixedColorConsequence } from "./copy.js";
 import { ownerUses } from "./inventory.js";
+import { readScale } from "./scale.js";
 import { isUiKitFile } from "../contracts.js";
 import { isNuxtUiColorClass, nuxtUiColors } from "./nuxt-ui.js";
 import { styleBlockColors } from "./style-blocks.js";
@@ -75,7 +76,11 @@ export function createDesignSystemRule(options: {
       const bomOffset = ctx.file.text.startsWith("\uFEFF") ? 1 : 0;
       // A mask's colors set its luminance, which is never painted.
       const masks = options.rule === "no-raw-colors" ? svgMasks(ctx) : [];
-      const messages = linted.filter((message) => {
+      const read =
+        options.rule === "no-arbitrary-values"
+          ? linted.map((message) => rescaled(ctx, message, templates))
+          : linted;
+      const messages = read.filter((message) => {
         if (masks.length) {
           const { start } = lintRange(ctx.file.text, message, bomOffset);
           if (masks.some((mask) => start >= mask.start && start < mask.end)) return false;
@@ -452,6 +457,32 @@ function addEvidenceGap(ctx: RuleContext, message: string): void {
   ];
 }
 
+/** The finding as Doctor reads the project's scale, which can differ from @shadcn/lint's reading. */
+function rescaled(
+  ctx: RuleContext,
+  message: Linter.LintMessage,
+  templates: Record<string, string>,
+): Linter.LintMessage {
+  const report = recordedReports.get(message);
+  // A custom message replaces the upstream text, so the project's own wording stays.
+  if (!report || !findingData(message, templates)) return message;
+  const reading = readScale(ctx, message.messageId, report.data);
+  const template = reading && templates[reading.messageId];
+  if (!reading || !template) return message;
+  const { messageId, ...found } = reading;
+  const data: Record<string, unknown> = { ...report.data, ...found };
+  const read: Linter.LintMessage = {
+    ...message,
+    messageId,
+    message: template.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, name: string) =>
+      name in data ? String(data[name]) : match,
+    ),
+    suggestions: undefined,
+  };
+  recordedReports.set(read, { ...report, data });
+  return read;
+}
+
 // vue-eslint-parser decodes template entities, so an edit over `&quot;` would write a raw quote
 // into the attribute. Such findings keep their prose fix without an edit.
 function preservesSource(ctx: RuleContext, start: number, end: number): boolean {
@@ -635,10 +666,7 @@ function isCustomArbitraryUtility(token: string): boolean {
       .split(",")
       .map((property) => property.replace(/^_+|_+$/g, ""))
       .map((property) => (property.startsWith("--") ? property : property.toLowerCase()));
-    if (
-      properties.length < 2 ||
-      !properties.every((property) => /^(?:--[\w-]+|-?[a-z][\w-]*)$/i.test(property))
-    )
+    if (!properties.every((property) => /^(?:--[\w-]+|-?[a-z][\w-]*)$/i.test(property)))
       return false;
     // `transition-duration` and the other transition lists pair with these entries by index.
     return !namedTransitionLists.includes(properties.join(" "));
@@ -711,6 +739,10 @@ const colorTransition =
 const transformTransition = "transform translate scale rotate";
 // The property lists Tailwind's named `transition-*` utilities emit, in their order.
 const namedTransitionLists = [
+  "all",
+  "opacity",
+  "box-shadow",
+  "transform",
   `${colorTransition} opacity box-shadow ${transformTransition} filter -webkit-backdrop-filter ` +
     "backdrop-filter display content-visibility overlay pointer-events",
   colorTransition,

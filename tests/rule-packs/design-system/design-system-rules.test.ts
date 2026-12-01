@@ -290,7 +290,7 @@ test("carries the upstream suggestion as a structured suggestion edit", async ()
     edits: [{ range: { start, end: start + '"p-[13px]"'.length }, text: '"p-3.25"' }],
   });
   expect(diagnostic?.why).toBe(
-    '"p-[13px]" hardcodes an off-token value. One-off values sit off the spacing and sizing scale, so this element lines up differently from the rest of the interface.',
+    '"p-[13px]" hardcodes an off-token value. The value equals a scale step, so the element renders the same either way, but the arbitrary form hides that it uses the scale.',
   );
   expect(diagnostic?.suggestion).toBe(
     'Replace "p-[13px]" with "p-3.25" (same value, on the scale).',

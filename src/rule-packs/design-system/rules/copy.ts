@@ -21,6 +21,11 @@ const missingColor =
   "Tailwind generates no CSS for an undeclared color, so the element renders without it.";
 const offScale =
   "One-off values sit off the spacing and sizing scale, so this element lines up differently from the rest of the interface.";
+// No scale step was compared, so the value may well match one.
+const bypassesTheme =
+  "An arbitrary value bypasses the theme, so this element keeps it when the theme's tokens or scale change.";
+const onScale =
+  "The value equals a scale step, so the element renders the same either way, but the arbitrary form hides that it uses the scale.";
 const restyled =
   "The class overrides the component's own styles, so this instance looks different from the same component elsewhere in the app.";
 const respaced =
@@ -85,9 +90,9 @@ export const designSystemMessageCopy: Record<string, Record<string, MessageCopy>
     useToken: suggestion,
   },
   "no-arbitrary-values": {
-    arbitraryValue: { consequence: offScale },
+    arbitraryValue: { consequence: bypassesTheme },
     arbitraryValueWithScale: {
-      consequence: offScale,
+      consequence: onScale,
       fix: (d) => `Replace "${d.className}" with "${d.replacement}" (same value, on the scale).`,
     },
     arbitraryValueNearScale: {
