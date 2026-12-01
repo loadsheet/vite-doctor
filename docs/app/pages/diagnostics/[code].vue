@@ -25,7 +25,7 @@ const headline = computed(() =>
 );
 const tocPage = computed(() => diagnostic.value as any);
 
-useHead(() => ({
+useHeadSafe(() => ({
   title: diagnostic.value?.title || code.value,
   meta: [
     {
