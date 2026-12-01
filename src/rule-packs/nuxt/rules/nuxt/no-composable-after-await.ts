@@ -38,7 +38,7 @@ export const noComposableAfterAwait = createRule({
       if (name === "navigateTo" && isVueComponentFunctionNavigation(ctx.file.relativePath, node))
         return;
       if (evidence.isClientCallable(node)) return;
-      if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
+      if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt)) return;
       report(
         ctx,
         node,
