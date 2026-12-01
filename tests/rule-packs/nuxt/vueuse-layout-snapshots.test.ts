@@ -46,3 +46,91 @@ useEventListener("scroll", update)
   });
   expect(diagnostics.map(({ range }) => range?.line)).toEqual([3]);
 });
+
+test("only reads reached after awaiting nextTick are snapshots", async () => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferUseScrollAndElement],
+    files: {
+      "app/components/Anchored.vue": `<script setup lang="ts">
+import { nextTick as tick } from 'vue'
+watch(rows, async () => {
+  const before = element.getBoundingClientRect()
+  if (restore) await tick()
+  const maybeBefore = element.getBoundingClientRect()
+  await tick()
+  const after = element.getBoundingClientRect()
+  window.addEventListener('scroll', () => window.scrollY)
+})
+function readBounds() { return element.getBoundingClientRect() }
+tick(readBounds)
+const readAgain = () => element.getBoundingClientRect()
+tick(readAgain)
+const alsoLive = () => window.scrollY
+tick(alsoLive)
+useEventListener('scroll', alsoLive)
+watch(rows, async () => {
+  if (restore) {
+    await nextTick()
+    const branch = element.getBoundingClientRect()
+  } else {
+    await nextTick()
+  }
+  const afterEither = element.getBoundingClientRect()
+})
+</script>`,
+    },
+  });
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([4, 6, 9, 15]);
+});
+
+test("scheduler exemptions require Vue bindings and an effective pre/post option", async () => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferUseScrollAndElement],
+    files: {
+      "app/components/Watchers.vue": `<script setup lang="ts">
+import { watch as watchRows } from 'vue'
+import * as Vue from 'vue'
+const options = { flush: 'sync' }
+watchRows(rows, () => window.scrollY, { flush: 'post' })
+Vue.nextTick(() => window.scrollY)
+watchRows(rows, () => window.scrollY, { flush: 'post', ...options })
+watchRows(rows, () => window.scrollY, { ...options, ['flush']: 'pre' })
+watchRows(rows, () => window.scrollY, { flush: 'post', flush: 'sync' })
+function nextTick(fn) { useEventListener('scroll', fn) }
+nextTick(() => window.scrollY)
+function setupOther(watch) {
+  watch(rows, () => window.scrollY, { flush: 'pre' })
+}
+</script>`,
+    },
+  });
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([7, 9, 11, 13]);
+});
+
+test("gesture exemptions use template locals and the exposed script setup binding", async () => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferUseScrollAndElement],
+    files: {
+      "app/components/Gestures.vue": `<script setup lang="ts">
+function update() { return window.scrollY }
+function inspect() { return element.getBoundingClientRect() }
+function measure() { return window.scrollY }
+function register() {
+  function inspect() { return window.scrollY }
+  useEventListener('scroll', inspect)
+}
+useEventListener('scroll', update)
+useEventListener('scroll', measure)
+</script>
+<template>
+  <button v-for="(update, i) in handlers" :key="i" @click="update" />
+  <Child v-slot="{ measure }"><button @click="measure()" /></Child>
+  <button @click="inspect()" />
+</template>`,
+    },
+  });
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([2, 4, 6]);
+});
