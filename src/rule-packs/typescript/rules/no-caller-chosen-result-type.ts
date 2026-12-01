@@ -52,7 +52,10 @@ export const noCallerChosenResultType = createRule({
         collectTypeIdentifiers(parameter, inputTypes);
       }
       expandInputEvidence(inputTypes, typeParameters);
-      const resultTypes = collectUnprovenResultTypeIdentifiers(returnType);
+      const resultTypes = collectUnprovenResultTypeIdentifiers(returnType, new Set(), {
+        types: localTypes(ctx.file.scriptAst),
+        results: new Map(),
+      });
       for (const parameter of typeParameters) {
         const name = parameter.name?.name ?? parameter.name;
         if (typeof name !== "string" || !resultTypes.has(name) || inputTypes.has(name)) continue;
@@ -80,17 +83,69 @@ export const noCallerChosenResultType = createRule({
   },
 });
 
+type LocalTypes = {
+  types: Map<string, AnyNode>;
+  // The type parameters of each local type that reach a result without being an input there.
+  results: Map<AnyNode, Set<string>>;
+};
+
+const localTypeCache = new WeakMap<object, Map<string, AnyNode>>();
+
+// Interfaces and type aliases declared once at the top of the file.
+function localTypes(program: AnyNode): Map<string, AnyNode> {
+  if (!program) return new Map();
+  let types = localTypeCache.get(program);
+  if (types) return types;
+  const found = new Map<string, AnyNode[]>();
+  for (const statement of program.body ?? []) {
+    const declaration = statement.type?.startsWith("Export") ? statement.declaration : statement;
+    if (
+      ["TSInterfaceDeclaration", "TSTypeAliasDeclaration"].includes(declaration?.type) &&
+      declaration.id?.name
+    )
+      found.set(declaration.id.name, [...(found.get(declaration.id.name) ?? []), declaration]);
+  }
+  types = new Map(
+    [...found]
+      .filter(([, list]) => list.length === 1)
+      .map(([name, [declaration]]) => [name, declaration]),
+  );
+  localTypeCache.set(program, types);
+  return types;
+}
+
+// `OpenFetchClient<Paths>` proves Paths when the client's own signatures take it as input, the
+// way `createClient<paths>()` configures which routes a client accepts.
+function unprovenTypeParameters(declaration: AnyNode, local: LocalTypes): Set<string> {
+  const known = local.results.get(declaration);
+  if (known) return known;
+  const names = new Set<string>();
+  // A type that refers to itself proves its parameters the same way where it refers back.
+  local.results.set(declaration, names);
+  const body =
+    declaration.type === "TSInterfaceDeclaration"
+      ? [declaration.body, declaration.extends]
+      : declaration.typeAnnotation;
+  collectUnprovenResultTypeIdentifiers(body, names, local);
+  return names;
+}
+
 function collectUnprovenResultTypeIdentifiers(
   node: AnyNode,
   names = new Set<string>(),
+  local?: LocalTypes,
 ): Set<string> {
   if (!node || typeof node !== "object") return names;
   if (Array.isArray(node)) {
-    for (const child of node) collectUnprovenResultTypeIdentifiers(child, names);
+    for (const child of node) collectUnprovenResultTypeIdentifiers(child, names, local);
     return names;
   }
   if (functionTypes.has(node.type)) {
-    const callableResults = collectUnprovenResultTypeIdentifiers(node.returnType?.typeAnnotation);
+    const callableResults = collectUnprovenResultTypeIdentifiers(
+      node.returnType?.typeAnnotation,
+      new Set(),
+      local,
+    );
     const callableInputs = new Set<string>();
     for (const parameter of node.params ?? []) collectTypeIdentifiers(parameter, callableInputs);
     for (const name of callableResults) {
@@ -100,13 +155,25 @@ function collectUnprovenResultTypeIdentifiers(
   }
   if (node.type === "TSTypeReference" && node.typeName?.type === "Identifier") {
     names.add(node.typeName.name);
+    const declaration = local?.types.get(node.typeName.name);
+    const typeArguments = node.typeArguments?.params ?? [];
+    if (declaration && typeArguments.length) {
+      const parameters = declaration.typeParameters?.params ?? [];
+      const unproven = unprovenTypeParameters(declaration, local!);
+      typeArguments.forEach((argument: AnyNode, index: number) => {
+        const parameter = parameters[index]?.name?.name ?? parameters[index]?.name;
+        if (typeof parameter !== "string" || unproven.has(parameter))
+          collectUnprovenResultTypeIdentifiers(argument, names, local);
+      });
+      return names;
+    }
   }
   if (node.type === "Identifier" && parentOf(node)?.type === "TSTypeQuery") {
     names.add(node.name);
   }
   for (const [key, value] of Object.entries(node)) {
     if (key === "__doctorParent" || key === "parent") continue;
-    collectUnprovenResultTypeIdentifiers(value, names);
+    collectUnprovenResultTypeIdentifiers(value, names, local);
   }
   return names;
 }
