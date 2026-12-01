@@ -148,7 +148,7 @@ async function collect(
     if (
       server
         ? !isTransformedNitroFile(fact.path, text, nitro?.transform)
-        : !isTransformedAppFile(fact, nuxt)
+        : !isTransformedAppFile(fact.path, nuxt)
     )
       return;
     let registry = registries.get(key);
@@ -419,11 +419,11 @@ export function isTransformedNitroFile(
   );
 }
 
-function isTransformedAppFile(fact: FileFacts, nuxt: NuxtProjectInfo): boolean {
+export function isTransformedAppFile(file: string, nuxt: NuxtProjectInfo): boolean {
   const transform = nuxt.manifest?.autoImportTransform;
   if (!transform) return true;
-  if (transform.include.some((pattern) => matchesPattern(fact.path, pattern))) return true;
-  return !transform.exclude.some((pattern) => matchesPattern(fact.path, pattern));
+  if (transform.include.some((pattern) => matchesPattern(file, pattern))) return true;
+  return !transform.exclude.some((pattern) => matchesPattern(file, pattern));
 }
 
 function matchesPattern(file: string, pattern: { source: string; flags: string }): boolean {

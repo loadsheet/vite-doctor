@@ -1,9 +1,119 @@
 import { expect, test } from "vite-plus/test";
-import { runRuleFixture } from "../../../src/core/testkit.ts";
+import { runProjectFixture, runRuleFixture } from "../../../src/core/testkit.ts";
 import {
   noNestedAutoimportAssumption,
   noNestedSharedAutoimportAssumption,
 } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
+
+const rules = [noNestedAutoimportAssumption, noNestedSharedAutoimportAssumption];
+
+test("configured app scan roots and built-ins provide names without a manifest", async () => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ imports: { dirs: ['~/utils/configured'] } })",
+      "app/utils/configured/exports.ts":
+        "export const useNested = () => 1; export const sharedTotal = () => 2",
+      "app/composables/deep/exports.ts": "export const useNested = () => 2, useCookie = () => 3",
+      "shared/utils/deep/total.ts": "export const sharedTotal = () => 3",
+      "app/pages/index.vue": "<script setup>useNested(); sharedTotal(); useCookie('id')</script>",
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each(["disabled scan", "ignored barrel", "current registry", "disabled transform"])(
+  "%s does not count the barrel as an implicit app import",
+  async (mode) => {
+    const result = await runProjectFixture({
+      rules,
+      framework: "nuxt",
+      files: {
+        "app/composables/index.ts": "export * from './deep/useNested'",
+        "app/composables/deep/useNested.ts": "export const useNested = () => 1",
+        "app/pages/index.vue": "<script setup>useNested()</script>",
+        ...(mode === "disabled scan"
+          ? { "nuxt.config.ts": "export default defineNuxtConfig({ imports: { scan: false } })" }
+          : mode === "ignored barrel"
+            ? { ".nuxtignore": "app/composables/index.ts" }
+            : {
+                ".nuxt/doctor.manifest.json": manifest(
+                  mode === "disabled transform" ? ["useNested"] : [],
+                  [],
+                  mode === "disabled transform",
+                ),
+              }),
+      },
+    });
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(["NUXT0019"]);
+  },
+);
+
+test.each(["app", "nitro", "nitro excluded"])(
+  "%s registrations only cover eligible consumers",
+  async (owner) => {
+    const result = await runProjectFixture({
+      rules,
+      framework: "nuxt",
+      files: {
+        ".nuxt/doctor.manifest.json": manifest(
+          owner === "nitro" ? [] : ["sharedTotal"],
+          owner === "app" ? [] : ["sharedTotal"],
+        ),
+        "app/utils/total.ts": "export const sharedTotal = () => 1",
+        "shared/utils/deep/total.ts": "export const sharedTotal = () => 1",
+        "app/pages/index.vue": "<script setup>sharedTotal()</script>",
+        "server/api/total.get.ts": `${owner === "nitro excluded" ? "// @imports-disable\n" : ""}export default () => sharedTotal()`,
+      },
+    });
+    expect(
+      result.diagnostics.map(({ code, related }) => [
+        code,
+        related?.map(({ file }) => file?.split(/[/\\]/).at(-1)),
+      ]),
+    ).toEqual([["NUXT0058", [owner === "nitro" ? "index.vue" : "total.get.ts"]]]);
+  },
+);
+
+test("scoping to a later consumer keeps the diagnostic and all its reference ranges", async () => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    run: { affectedFiles: ["app/pages/z.vue"] },
+    files: {
+      "app/composables/deep/useNested.ts": "export const useNested = () => 1",
+      "app/pages/a.vue": "<script setup>useNested()</script>",
+      "app/pages/z.vue": "<script setup>\nuseNested()\nuseNested()\n</script>",
+    },
+  });
+  expect(result.diagnostics.map(({ code, related }) => [code, related?.length])).toEqual([
+    ["NUXT0019", 3],
+  ]);
+});
+
+function manifest(app: string[], nitro: string[], excludeApp = false) {
+  const entries = (names: string[]) =>
+    names.map((name) => ({ name, from: "test-module", kind: "module" }));
+  return JSON.stringify({
+    generatedAt: new Date(Date.now() + 1000).toISOString(),
+    autoImportEnabled: true,
+    autoImports: entries(app),
+    autoImportTransform: {
+      include: [],
+      exclude: excludeApp ? [{ source: "/pages/", flags: "" }] : [],
+    },
+    nitroAutoImportEnabled: true,
+    nitroAutoImports: entries(nitro),
+    nitroAutoImportTransform: {
+      include: [{ glob: "**/*.ts" }],
+      exclude: [],
+      commentsDisable: ["@imports-disable"],
+    },
+    components: [],
+  });
+}
 
 test("chaotic-art/app app/components/create/NftMintForm.vue:4 imports useNftForm explicitly", async () => {
   const result = await runRuleFixture({

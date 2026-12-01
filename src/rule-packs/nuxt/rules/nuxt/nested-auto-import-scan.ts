@@ -1,0 +1,132 @@
+import ignore from "ignore";
+import { dirname, join, relative, resolve } from "pathe";
+import picomatch from "picomatch";
+import { normalizeScanDirs } from "unimport";
+import type { RuleContext } from "../../../../core/index.js";
+import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { parseScript } from "../../../../core/internal/script.js";
+import { isExplicitlyScannedByNuxt, type NuxtAppSource } from "./file-classification.js";
+
+const configExtensions = ["ts", "mts", "js", "mjs", "cts", "cjs"];
+
+export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: NuxtAppSource[]) {
+  const configs = sources
+    .map((source) => {
+      const config = configAt(ctx, source.root);
+      const imports = property(config, "imports");
+      const shared = property(property(config, "dir"), "shared")?.value;
+      return {
+        ...source,
+        config,
+        imports,
+        scans: property(imports, "scan")?.value !== false,
+        sharedDirs: ["utils", "types"].map((dir) => resolve(source.root, shared || "shared", dir)),
+      };
+    })
+    .sort((left, right) => right.root.length - left.root.length);
+  const config = configs.find((source) => source.root === root)?.config;
+  const imports = property(config, "imports");
+  const scan = property(imports, "scan")?.value !== false;
+  const prefix = property(config, "ignorePrefix")?.value || "-";
+  const excluded = ignore().add([
+    ...["js", "cts", "mts", "ts", "jsx", "tsx"].flatMap((ext) =>
+      ["stories", "spec", "test", "d", "d.vue"].map((suffix) => `**/*.${suffix}.${ext}`),
+    ),
+    "/vendor",
+    `**/${prefix}*.*`,
+    ...strings(property(config, "ignore")).flatMap(expandIgnoreGroups),
+    ctx.fs.readText(join(root, ".nuxtignore")) ?? "",
+  ]);
+  const appGlobs = scan
+    ? normalizeScanDirs(
+        configs.flatMap((source) => {
+          if (!source.scans) return [];
+          return [
+            ...["composables", "utils", "types"].map((dir) => join(source.srcDir, dir)),
+            ...source.sharedDirs,
+            ...strings(property(source.imports, "dirs")).map((dir) => {
+              const negate = dir.startsWith("!");
+              const path = negate ? dir.slice(1) : dir;
+              const absolute = /^(~~|@@)\//.test(path)
+                ? resolve(root, path.replace(/^(~~|@@)\//, ""))
+                : resolve(source.srcDir, path.replace(/^[~@]\//, ""));
+              return negate ? `!${absolute}` : absolute;
+            }),
+          ];
+        }),
+        { cwd: root },
+      )
+    : [];
+  const positive = appGlobs.filter(({ glob }) => !glob.startsWith("!")).map(({ glob }) => glob);
+  const negative = appGlobs
+    .filter(({ glob }) => glob.startsWith("!"))
+    .map(({ glob }) => glob.slice(1));
+  const appMatchers = positive.map((glob) => picomatch(glob, { dot: false }));
+  const appExclusions = negative.map((glob) => picomatch(glob, { dot: false }));
+  const nitroImports = property(property(config, "nitro"), "imports");
+  const nitroDirs = new Set(
+    scan
+      ? configs
+          .filter((source) => source.scans)
+          .flatMap((source) => [...source.sharedDirs, join(source.serverDir, "types")])
+      : [],
+  );
+  const nitroUtils = configs.map((source) => `${join(source.serverDir, "utils")}/`);
+  return {
+    appEnabled: property(imports, "autoImport")?.value !== false,
+    appScans(file: string) {
+      const owner = configs.find((source) => file.startsWith(`${source.root}/`));
+      if (!scan || !owner || excluded.ignores(relative(owner.root, file))) return false;
+      return (
+        !appExclusions.some((matches) => matches(file)) &&
+        (appMatchers.some((matches) => matches(file)) ||
+          (owner.scans &&
+            !owner.imports &&
+            ctx.project.nuxt?.manifest?.hasManifest === true &&
+            isExplicitlyScannedByNuxt(ctx, "shared", file)))
+      );
+    },
+    nitroScans(file: string) {
+      return (
+        nitroImports?.value !== false &&
+        (nitroDirs.has(dirname(file)) || nitroUtils.some((dir) => file.startsWith(dir)))
+      );
+    },
+  };
+}
+
+function configAt(ctx: RuleContext, root: string): AnyNode {
+  for (const ext of configExtensions) {
+    const file = join(root, `nuxt.config.${ext}`);
+    const text = ctx.fs.readText(file);
+    if (text === undefined) continue;
+    const body = parseScript(file, text)?.body as AnyNode[] | undefined;
+    const config = body?.find((node) => node.type === "ExportDefaultDeclaration");
+    if (config?.type !== "ExportDefaultDeclaration") return;
+    const declaration = config.declaration;
+    return declaration.type === "CallExpression" ? declaration.arguments[0] : declaration;
+  }
+}
+
+function property(node: AnyNode, name: string): AnyNode {
+  if (node?.type !== "ObjectExpression") return;
+  for (const entry of [...node.properties].reverse()) {
+    if (entry.type === "SpreadElement" || entry.computed) return;
+    if ((entry.key.name ?? entry.key.value) === name) return entry.value;
+  }
+}
+
+function strings(node: AnyNode): string[] {
+  if (node?.type !== "ArrayExpression") return [];
+  return node.elements.flatMap((entry: AnyNode) =>
+    typeof entry?.value === "string" && entry.value ? [entry.value] : [],
+  );
+}
+
+function expandIgnoreGroups(pattern: string): string[] {
+  const group = /\{([^{}]+)\}/.exec(pattern);
+  if (!group) return [pattern];
+  return group[1]!
+    .split(",")
+    .flatMap((part) => expandIgnoreGroups(pattern.replace(group[0], part)));
+}

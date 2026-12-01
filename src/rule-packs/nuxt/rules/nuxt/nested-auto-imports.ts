@@ -1,5 +1,9 @@
 import { basename, dirname, join, relative, resolve } from "pathe";
-import type { RuleContext, SourceRange } from "../../../../core/index.js";
+import type { AutoImportEntry, RuleContext, SourceRange } from "../../../../core/index.js";
+import {
+  isTransformedAppFile,
+  isTransformedNitroFile,
+} from "../../../../core/internal/auto-import-edges.js";
 import { parseScriptSync } from "../../../../core/internal/script.js";
 import {
   analyzeScript,
@@ -8,12 +12,8 @@ import {
 } from "../../../../core/internal/script-scope.js";
 import { createVueScriptForParsing, parseSfcFile } from "../../../../core/internal/sfc.js";
 import { workspaceNuxtRoots } from "../../../../core/internal/workspace-nuxt.js";
-import {
-  isExplicitlyScannedByNuxt,
-  isGeneratedSource,
-  nuxtAppSources,
-  nuxtInventoryRoot,
-} from "./file-classification.js";
+import { isGeneratedSource, nuxtAppSources, nuxtInventoryRoot } from "./file-classification.js";
+import { sourceAutoImportScan } from "./nested-auto-import-scan.js";
 
 const SCRIPT_EXTENSION = /\.[cm]?[jt]sx?$/;
 const LOOKUP_EXTENSIONS = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
@@ -26,8 +26,7 @@ interface ExportName {
 interface Assumption {
   file: string;
   name: string;
-  consumer: string;
-  range: SourceRange;
+  related: Array<{ file: string; range: SourceRange; message: string }>;
 }
 
 export async function nestedAutoImportAssumptions(
@@ -49,11 +48,6 @@ export async function nestedAutoImportAssumptions(
   const shared = sources.flatMap(({ root }) =>
     ["utils", "types"].map((dir) => join(root, "shared", dir)),
   );
-  const scanDirs = new Set([
-    ...composables,
-    ...shared,
-    ...sources.flatMap(({ srcDir }) => ["utils", "types"].map((dir) => join(srcDir, dir))),
-  ]);
   const candidateDirs = kind === "imports" ? composables : shared;
   const runRoots = [...ownRoots];
   const files = (await ctx.inventory.sourcePaths()).filter(
@@ -65,7 +59,6 @@ export async function nestedAutoImportAssumptions(
   const candidates = new Map<string, string | null>();
   for (const file of scripts) {
     if (!candidateDirs.some((dir) => dirname(file).startsWith(`${dir}/`))) continue;
-    if (isExplicitlyScannedByNuxt(ctx, kind, file)) continue;
     const text = ctx.fs.readText(file);
     if (!text || isGeneratedSource(relative(ctx.project.root, file), text)) continue;
     for (const entry of exportedNames(ctx, file, scripts, new Set())) {
@@ -78,33 +71,65 @@ export async function nestedAutoImportAssumptions(
 
   if (!candidates.size) return [];
 
-  const available = new Set<string>();
-  if (!nuxt.manifest?.hasManifest || nuxt.manifest.isCurrent) {
-    for (const entry of nuxt.autoImports.values())
-      available.add(exportKey({ name: entry.as ?? entry.name, type: entry.type === true }));
-  }
-  for (const file of scripts) {
-    if (!scanDirs.has(dirname(file))) continue;
-    for (const entry of exportedNames(ctx, file, scripts, new Set()))
-      available.add(exportKey(entry));
-  }
-
-  for (const key of available) candidates.delete(key);
   const names = [...candidates].filter(([, file]) => file !== null).map(([key]) => key.slice(2));
   if (!names.length) return [];
+
+  const nitro = nuxt.nitroAutoImports;
+  const scan =
+    !nuxt.autoImportsAuthoritative || (kind === "shared" && !nitro?.authoritative)
+      ? sourceAutoImportScan(ctx, root, sources)
+      : undefined;
+  const appNames = nuxt.autoImportsAuthoritative
+    ? registryKeys(
+        nuxt.runtimeAutoImportEntries
+          ? [
+              ...nuxt.runtimeAutoImportEntries,
+              ...(nuxt.autoImportEntries ?? []).filter((entry) => entry.type),
+            ]
+          : (nuxt.autoImportEntries ?? nuxt.autoImports.values()),
+      )
+    : new Set(
+        defaultAppImports
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((name) => (name.startsWith("type:") ? `t:${name.slice(5)}` : `v:${name}`)),
+      );
+  const nitroNames = registryKeys(nitro?.authoritative ? (nitro.entries ?? []) : []);
+  if (scan) {
+    for (const file of scripts) {
+      const app = !nuxt.autoImportsAuthoritative && scan.appScans(file);
+      const server = kind === "shared" && !nitro?.authoritative && scan.nitroScans(file);
+      if (!app && !server) continue;
+      for (const entry of exportedNames(ctx, file, scripts, new Set())) {
+        if (app) appNames.add(exportKey(entry));
+        if (server) nitroNames.add(exportKey(entry));
+      }
+    }
+  }
 
   const findings = new Map<string, Assumption>();
   for (const consumer of files) {
     const vue = consumer.endsWith(".vue");
     if (!vue && !scripts.has(consumer)) continue;
-    if (kind === "imports" && sources.some(({ serverDir }) => consumer.startsWith(`${serverDir}/`)))
-      continue;
+    const server = sources.some(({ serverDir }) => consumer.startsWith(`${serverDir}/`));
+    if (server && kind === "imports") continue;
     const text = ctx.fs.readText(consumer);
     if (!text || (!text.includes("\\u") && !names.some((name) => text.includes(name)))) continue;
     const descriptor = vue ? (await parseSfcFile(consumer, text)).descriptor : undefined;
     const script = descriptor ? createVueScriptForParsing(descriptor, text) : undefined;
+    const scriptText = script?.text ?? text;
+    const available = server
+      ? !nitro?.authoritative ||
+        (nitro.enabled && isTransformedNitroFile(consumer, scriptText, nitro.transform))
+        ? nitroNames
+        : undefined
+      : (nuxt.autoImportsAuthoritative
+            ? nuxt.autoImportEnabled && isTransformedAppFile(consumer, nuxt)
+            : scan?.appEnabled) && !/@(?:unimport|imports)-disable/.test(scriptText)
+        ? appNames
+        : undefined;
     const scope = analyzeScript(
-      script?.text ?? text,
+      scriptText,
       scopeDialect(consumer, script?.lang === "tsx" || script?.lang === "jsx"),
     );
     if (!scope) continue;
@@ -120,17 +145,55 @@ export async function nestedAutoImportAssumptions(
       } = reference.identifier;
       const key = exportKey({ name, type: !reference.isValueReference });
       const file = candidates.get(key);
-      if (!file || file === consumer || findings.has(file)) continue;
-      findings.set(file, {
-        file,
-        name,
-        consumer,
+      if (!file || file === consumer || available?.has(key)) continue;
+      let finding = findings.get(file);
+      if (!finding) {
+        finding = { file, name, related: [] };
+        findings.set(file, finding);
+      }
+      finding.related.push({
+        file: consumer,
         range: ctx.helpers.rangeFromOffsets(consumer, text, start, end),
+        message: `Unbound reference to ${name}.`,
       });
     }
   }
   return [...findings.values()];
 }
+
+function registryKeys(entries: Iterable<AutoImportEntry>) {
+  return new Set(
+    Array.from(entries, (entry) =>
+      exportKey({ name: entry.as ?? entry.name, type: entry.type === true }),
+    ),
+  );
+}
+
+const defaultAppImports = `
+  $fetch abortNavigation addRouteMiddleware callOnce clearError clearNuxtData clearNuxtState
+  createError createUseFetch defineAsyncComponent defineComponent defineNuxtComponent
+  defineNuxtLink defineNuxtPlugin defineNuxtRouteMiddleware definePageMeta definePayloadPlugin
+  definePayloadReducer definePayloadReviver defineUseFetchAddon isNuxtError isPrerendered
+  loadPayload navigateTo onBeforeRouteLeave onBeforeRouteUpdate onNuxtReady onPrehydrate
+  preloadComponents preloadPayload prefetchComponents preloadRouteComponents prerenderRoutes
+  refreshCookie refreshNuxtData reloadNuxtApp setPageLayout setResponseStatus showError
+  tryUseNuxtApp useAnnouncer useAppConfig useAsyncData useCookie useError useFetch useHead
+  useHeadSafe useHydration useLazyAsyncData useLazyFetch useLoadingIndicator useNuxtApp useNuxtData
+  useRequestEvent useRequestFetch useRequestHeader useRequestHeaders useRequestURL useResponseHeader
+  useRoute useRouteAnnouncer useRouter useRuntimeConfig useRuntimeHook useSeoMeta useServerHead
+  useServerHeadSafe useServerSeoMeta useState usePreviewMode useLayout
+  computed customRef effect effectScope getCurrentInstance getCurrentScope h hasInjectionContext
+  inject isProxy isReactive isReadonly isRef isShallow markRaw nextTick onActivated onBeforeMount
+  onBeforeUnmount onBeforeUpdate onDeactivated onErrorCaptured onMounted onRenderTracked
+  onRenderTriggered onScopeDispose onServerPrefetch onUnmounted onUpdated onWatcherCleanup
+  provide proxyRefs reactive readonly ref resolveComponent shallowReactive shallowReadonly shallowRef
+  toRaw toRef toRefs toValue triggerRef unref useAttrs useCssModule useCssVars useId useModel
+  useShadowRoot useSlots useTemplateRef useTransitionState watch watchEffect watchPostEffect
+  watchSyncEffect withCtx withDirectives withKeys withMemo withModifiers withScopeId
+  type:Component type:ComponentPublicInstance type:ComputedRef type:DirectiveBinding
+  type:ExtractDefaultPropTypes type:ExtractPropTypes type:ExtractPublicPropTypes type:InjectionKey
+  type:MaybeRef type:MaybeRefOrGetter type:Ref type:ShallowRef type:VNode type:WritableComputedRef
+`;
 
 function exportKey(entry: ExportName) {
   return `${entry.type ? "t" : "v"}:${entry.name}`;
