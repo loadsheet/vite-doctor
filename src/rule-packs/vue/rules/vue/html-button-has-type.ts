@@ -1,4 +1,4 @@
-import { startTagEnd } from "../../../../core/rule-authoring.js";
+import { startTagEnd, TemplateNodeType } from "../../../../core/rule-authoring.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
@@ -33,7 +33,11 @@ export const htmlButtonHasType = createRule({
           if (node.tag !== "button") return;
           if (
             ctx.helpers.hasVueAttribute(node, "type") ||
-            ctx.helpers.hasVueDirective(node, "bind", "type")
+            ctx.helpers.hasVueDirective(node, "bind", "type") ||
+            node.props.some(
+              (prop) =>
+                prop.type === TemplateNodeType.DIRECTIVE && prop.name === "bind" && !prop.arg,
+            )
           )
             return;
 
