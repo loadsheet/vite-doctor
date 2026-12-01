@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { useClipboard } from "@vueuse/core";
+import { trackEvent } from "../../utils/analytics";
 
 const { command } = defineProps<{ command: string }>();
 
 const { copy, copied } = useClipboard({ legacy: true, copiedDuring: 1500 });
+
+function copyCommand() {
+  copy(command);
+  trackEvent("copy_command", command);
+}
 </script>
 
 <template>
@@ -17,7 +23,7 @@ const { copy, copied } = useClipboard({ legacy: true, copiedDuring: 1500 });
       type="button"
       :aria-label="copied ? 'Copied command' : 'Copy command'"
       class="inline-flex size-7 shrink-0 items-center justify-center rounded-[0.375rem] text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500 dark:text-neutral-400 dark:hover:bg-white/10 dark:hover:text-neutral-100"
-      @click="copy(command)"
+      @click="copyCommand"
     >
       <UIcon
         :name="copied ? 'i-lucide-check' : 'i-lucide-copy'"
