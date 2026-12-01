@@ -340,6 +340,7 @@ test("Nuxt runtime rules skip content, config, generated, client-only, and exter
     files: {
       "shared/types/lexicons/app/bsky/actor.ts": `// @generated\nexport interface Actor { did: string }`,
       "shared/utils/nested/math.ts": `export const one = 1`,
+      "app/composables/useActor.ts": `export function useActor(actor: Actor) { return actor.did || one }`,
     },
   });
   const clientAwait = await runRuleFixture({
@@ -1133,6 +1134,7 @@ test("NuxtManifest visitors run once per rule", async () => {
       "app/pages/one.vue": `<template><div /></template>`,
       "app/pages/two.vue": `<template><div /></template>`,
       "app/composables/nested/useThing.ts": `export function useThing() { return true }`,
+      "app/pages/index.vue": `<script setup lang="ts">useThing()</script>`,
     },
     {},
     async (root) => {
@@ -1163,6 +1165,7 @@ test("manifest import dirs suppress configured nested composable warning", async
   await withFixture(
     {
       "app/composables/nested/useThing.ts": `export function useThing() { return true }`,
+      "app/pages/index.vue": `<script setup lang="ts">useThing()</script>`,
     },
     {},
     async (root) => {
@@ -1216,6 +1219,7 @@ test.each([
       {
         "shared/utils/errors/direct.ts": `export const direct = {}`,
         "shared/utils/errors/deeper/auth.ts": `export const authErrors = {}`,
+        "app/pages/index.vue": `<script setup lang="ts">use(authErrors, direct)</script>`,
       },
       {},
       async (root) => {
@@ -1254,6 +1258,7 @@ test("manifest import globs suppress configured nested composable warning", asyn
   await withFixture(
     {
       "app/composables/npm/usePackage.ts": `export function usePackage() { return true }`,
+      "app/pages/index.vue": `<script setup lang="ts">usePackage()</script>`,
     },
     {},
     async (root) => {
@@ -1292,6 +1297,7 @@ test("nuxt config import globs suppress nested composable warning without manife
   },
 })`,
       "app/composables/npm/usePackage.ts": `export function usePackage() { return true }`,
+      "app/pages/index.vue": `<script setup lang="ts">usePackage()</script>`,
     },
     {},
     async (root) => {
@@ -1327,6 +1333,7 @@ test("app-relative nuxt config import dirs suppress nested composable warning", 
   },
 })`,
       "app/composables/masto/account.ts": `export function useAccount() { return true }`,
+      "app/pages/index.vue": `<script setup lang="ts">useAccount()</script>`,
     },
     {},
     async (root) => {
@@ -1358,6 +1365,7 @@ test("nested composable warning ignores helper modules in composables folders", 
     {
       "app/composables/tiptap/emoji.ts": `export const TiptapPluginEmoji = Node.create({ name: "emoji" })`,
       "app/composables/idb/index.ts": `export async function useAsyncIDBKeyval() { return true }`,
+      "app/pages/index.vue": `<script setup lang="ts">useAsyncIDBKeyval(); TiptapPluginEmoji</script>`,
     },
     {},
     async (root) => {

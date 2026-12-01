@@ -1030,17 +1030,17 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/composables/no-nested-autoimport-assumption": {
     description:
-      "Flags nested autoimport assumption in Nuxt composables code before it leaks into runtime behavior.",
-    why: "Auto-imports are global within a project. Explicit names and imports prevent local code from shadowing framework composables.",
+      "Reports a nested composable when a script references its name without an import and Nuxt does not register that name.",
+    why: "Nuxt scans top-level composable files and follows their re-exports. A nested export outside that scan needs an explicit import.",
     recommendedReplacement:
-      "Remove nested autoimport assumption, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Import the composable explicitly, re-export it from a top-level composables file, or configure imports.dirs.",
     examples: [
       {
-        title: "Export nested composables explicitly",
+        title: "Re-export a nested composable",
         language: "ts",
         invalid:
-          "// app/composables/nested/useThing.ts\nexport function useThing() {\n  return useState('thing')\n}",
-        valid: "// app/composables/useThing.ts\nexport { useThing } from './nested/useThing'",
+          "// app/composables/nested/useThing.ts\nexport function useThing() { return useState('thing') }\n// app/pages/index.vue (script setup)\nuseThing()",
+        valid: "// app/composables/index.ts\nexport { useThing } from './nested/useThing'",
       },
     ],
   },
@@ -1982,17 +1982,18 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/shared/no-nested-shared-autoimport-assumption": {
     description:
-      "Flags nested shared autoimport assumption in Nuxt shared code before it leaks into runtime behavior.",
-    why: "Auto-imports are global within a project. Explicit names and imports prevent local code from shadowing framework composables.",
+      "Reports a nested shared utility or type when a script references its name without an import and Nuxt does not register that name.",
+    why: "Nuxt scans the top level of shared/utils and shared/types. A nested export outside that scan needs an explicit import.",
     recommendedReplacement:
-      "Remove nested shared autoimport assumption, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Import the export explicitly or re-export it from a top-level shared/utils or shared/types file.",
     examples: [
       {
-        title: "Export nested shared utilities explicitly",
+        title: "Import a nested shared utility",
         language: "ts",
         invalid:
-          "// shared/utils/nested/math.ts\nexport const add = (a: number, b: number) => a + b",
-        valid: "// shared/utils/math.ts\nexport { add } from './nested/math'",
+          "// shared/utils/nested/math.ts\nexport const add = (a: number, b: number) => a + b\n// app/composables/useTotal.ts\nexport const useTotal = () => add(1, 2)",
+        valid:
+          "// app/composables/useTotal.ts\nimport { add } from '#shared/utils/nested/math'\nexport const useTotal = () => add(1, 2)",
       },
     ],
   },

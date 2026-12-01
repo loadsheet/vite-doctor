@@ -16,6 +16,7 @@ import { verifyNitroAutoImportScan } from "./nitro-auto-import-scan.js";
 import {
   analyzeScript,
   scopeDialect,
+  unresolvedScriptReferences,
   type ScopeDialect,
   type ScopeReference,
   type ScriptScope,
@@ -262,19 +263,7 @@ async function collect(
  * normal `<script>`; imports from either block are hoisted and still shadow.
  */
 function runtimeReads(scope: ScriptScope, setup: [number, number] | undefined): ScopeReference[] {
-  const references = [...(scope.scopeManager.globalScope?.through ?? [])];
-  const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
-  if (setup && moduleScope)
-    for (const variable of moduleScope.variables) {
-      const setupLocal =
-        variable.defs.length > 0 &&
-        variable.defs.every(
-          (def) => def.type !== "ImportBinding" && within(def.name.range[0], setup),
-        );
-      if (!setupLocal) continue;
-      for (const reference of variable.references)
-        if (!within(reference.identifier.range[0], setup)) references.push(reference);
-    }
+  const references = unresolvedScriptReferences(scope, setup);
   const typeQueries: Array<[number, number]> = [];
   walkAstFacts(scope.ast, (node) => {
     const typed = node as { type: string; range?: [number, number] };
