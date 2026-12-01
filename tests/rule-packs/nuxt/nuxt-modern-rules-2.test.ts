@@ -436,9 +436,8 @@ target.value?.getBoundingClientRect()
     "Use VueUse useSessionStorage() for reactive client storage state. In SSR apps, pass { initOnMounted: true } so the first client render matches the server, or use useCookie() for state the server must render.",
   ]);
   expect(scroll.diagnostics.map((item) => item.suggestion)).toEqual([
-    "Use VueUse useScroll() for reactive browser state.",
-    "Use VueUse useScroll() for reactive browser state.",
-    "Use VueUse useElementBounding() for reactive browser state.",
+    expect.stringContaining("useWindowScroll()"),
+    expect.stringContaining("useElementBounding()"),
   ]);
 });
 

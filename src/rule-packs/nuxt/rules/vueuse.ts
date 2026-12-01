@@ -4,6 +4,13 @@ import { projectWorkspacePackages } from "../../../core/internal/applicability.j
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
+import {
+  nearestFunctionOrProgram,
+  TemplateNodeType,
+  walkTemplate,
+} from "../../../core/rule-authoring.js";
+import { propertyValue } from "./nuxt/nuxt-config-ast.js";
+import type { RuleContext } from "../../../core/index.js";
 
 export { requireInitOnMountedStorage };
 
@@ -338,6 +345,25 @@ export const preferUseScrollAndElement = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    const gestureHandlers = new Set<string>();
+    const template = ctx.sfc?.getTemplateAst();
+    if (template) {
+      walkTemplate(template, (node) => {
+        if (
+          node.type !== TemplateNodeType.DIRECTIVE ||
+          node.name !== "on" ||
+          !node.arg?.isStatic ||
+          !/^(?:click|dblclick|contextmenu|submit|focus|blur|change|pointerup|pointerdown)$/.test(
+            node.arg.content,
+          ) ||
+          !node.exp
+        )
+          return;
+        const expression = ctx.helpers.parseTemplateExpression(node.exp);
+        const target = expression?.type === "CallExpression" ? expression.callee : expression;
+        if (target?.type === "Identifier") gestureHandlers.add(target.name);
+      });
+    }
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       if (isWithinVueUseComposable(node)) return;
@@ -346,28 +372,21 @@ export const preferUseScrollAndElement = createRule({
       const callee = ctx.helpers.getCalleeName(node);
       let replacement: string | null = null;
 
-      if (name === "window.scrollX" || name === "window.scrollY") replacement = "useScroll";
-      if (
-        callee === "window.scrollTo" ||
-        callee === "window.scrollBy" ||
-        callee === "scrollTo" ||
-        callee === "scrollBy"
-      )
-        replacement = "useScroll";
+      if (name === "window.scrollX" || name === "window.scrollY") replacement = "useWindowScroll";
       if (
         callee === "getBoundingClientRect" ||
         callee === "Element.getBoundingClientRect" ||
         callee?.endsWith(".getBoundingClientRect")
       )
         replacement = "useElementBounding";
-      if (!replacement) return;
+      if (!replacement || isLayoutSnapshot(ctx, node, gestureHandlers)) return;
 
       ctx.helpers.report(
         ctx,
         node,
         diagnostics.NUXT0066({
           why: `${callee || name} is browser-only and imperative.`,
-          fix: `Use VueUse ${replacement}() for reactive browser state.`,
+          fix: `Use VueUse ${replacement}() if the value needs to stay reactive. Keep native reads for one-time measurements.`,
         }),
         {
           ruleId: "vueuse/prefer-use-scroll-and-element",
@@ -379,6 +398,20 @@ export const preferUseScrollAndElement = createRule({
     return { MemberExpression: visit, Literal: visit, CallExpression: visit, NewExpression: visit };
   },
 });
+
+function isLayoutSnapshot(ctx: RuleContext, node: AnyNode, gestureHandlers: Set<string>): boolean {
+  const callback = nearestFunctionOrProgram(node);
+  const parent = callback?.__doctorParent;
+  const name =
+    callback?.id?.name ?? (parent?.type === "VariableDeclarator" ? parent.id.name : undefined);
+  if (gestureHandlers.has(name)) return true;
+  if (parent?.type !== "CallExpression") return false;
+  const callee = ctx.helpers.getCalleeName(parent);
+  if (callee === "nextTick" && parent.arguments[0] === callback) return true;
+  if (callee !== "watch" || parent.arguments[1] !== callback) return false;
+  const flush = propertyValue(parent.arguments[2], "flush");
+  return flush?.type === "Literal" && (flush.value === "pre" || flush.value === "post");
+}
 
 export const noVueUseNuxtAutoImportCollision = createRule({
   meta: {
