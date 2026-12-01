@@ -15,6 +15,7 @@ import {
   TemplateNodeType,
 } from "../../../../core/rule-authoring.js";
 import { AnyNode, createRule, namePattern, report } from "./shared.js";
+import { unwrapTs } from "./vue-api.js";
 
 const WATCH_NAMES = namePattern(["watch"]);
 
@@ -405,18 +406,18 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
     const tracksReactivePath = (object: AnyNode, parts: string[]): boolean => {
       let shallow = false;
       for (const part of parts) {
+        object = unwrapTs(object);
         if (
           object?.type === "CallExpression" &&
           vueFunction(object.callee, ["shallowReactive", "reactive"])
         ) {
           shallow = vueFunction(object.callee, ["shallowReactive"]);
-          object = object.arguments[0];
+          object = unwrapTs(object.arguments[0]);
         } else if (shallow) {
           return false;
         }
-        const property = literalProperty(object, part);
-        if (!property) return false;
-        object = property.value;
+        object = literalEntry(object, part);
+        if (!object) return false;
       }
       return true;
     };
@@ -431,7 +432,8 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
         const binding = reference?.resolved;
         if (reference?.isRead() && binding && setupBindings.has(binding)) {
           const declaration = binding.defs[0]?.node;
-          const init = declaration?.type === "VariableDeclarator" ? declaration.init : undefined;
+          const init =
+            declaration?.type === "VariableDeclarator" ? unwrapTs(declaration.init) : undefined;
           const unwrapped =
             getter &&
             path.parts[0] === "value" &&
@@ -446,7 +448,7 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
             vueFunction(init.callee, ["reactive"]) &&
             !binding.references.some((reference) => reference.isWrite() && !reference.init)
           ) {
-            const object = init.arguments[0];
+            const object = unwrapTs(init.arguments[0]);
             const shallow =
               object?.type === "CallExpression" && vueFunction(object.callee, ["shallowReactive"]);
             reactiveSources.set(binding.name, {
@@ -585,7 +587,9 @@ function isTimerPromise(node: AnyNode, bindingOf: BindingOf): boolean {
 
 function staticProperty(node: AnyNode): string | undefined {
   const property = node.computed ? node.property.value : node.property.name;
-  return typeof property === "string" ? property : undefined;
+  return typeof property === "string" || typeof property === "number"
+    ? String(property)
+    : undefined;
 }
 
 function staticPath(node: AnyNode): { root: AnyNode; parts: string[] } | undefined {
@@ -693,7 +697,18 @@ function templateRefsUnderVIf(ctx: RuleContext): Map<string, ConditionPaths> {
   return refs;
 }
 
-function literalProperty(object: AnyNode, name: string): AnyNode {
+function literalEntry(object: AnyNode, name: string): AnyNode {
+  if (object?.type === "ArrayExpression") {
+    if (!/^(?:0|[1-9]\d*)$/.test(name)) return;
+    const index = Number(name);
+    if (index >= object.elements.length) return;
+    for (let offset = 0; offset <= index; offset++) {
+      const element = object.elements[offset];
+      if (element?.type === "SpreadElement") return;
+      if (offset === index) return element;
+    }
+    return;
+  }
   if (object?.type !== "ObjectExpression") return;
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const property = object.properties[index];
@@ -702,7 +717,7 @@ function literalProperty(object: AnyNode, name: string): AnyNode {
     const key = property.key.type === "Identifier" ? property.key.name : property.key.value;
     if (String(key) === name)
       return property.kind === "init" && (name !== "__proto__" || property.computed)
-        ? property
+        ? property.value
         : undefined;
   }
 }

@@ -6,7 +6,7 @@ import { requirePostFlushForDomWatch } from "../../../src/rule-packs/vue/rules/v
 const vue0020 = (script: string, template = "") =>
   runVueSfcRuleFixture(
     requirePostFlushForDomWatch,
-    `<script setup>${script}</script>${template ? `<template>${template}</template>` : ""}`,
+    `<script setup lang="ts">${script}</script>${template ? `<template>${template}</template>` : ""}`,
   );
 
 test("chaotic-art/app app/composables/create/useCollectionForm.ts:59 skips a read of the effect's own write", async () => {
@@ -317,6 +317,26 @@ test.each([
     "reactive({ panel: { open: true }, ...other })",
     "state.panel.open",
   ],
+  [
+    "an array entry with a non-index key",
+    "reactive({ panels: [{ open: true }] })",
+    "state.panels['00'].open",
+  ],
+  [
+    "an array entry after a spread",
+    "reactive({ panels: [...other, { open: true }] })",
+    "state.panels[0].open",
+  ],
+  [
+    "a raw array entry under an assertion",
+    "reactive({ panels: [markRaw({ open: true }) as { open: boolean }] })",
+    "state.panels[0].open",
+  ],
+  [
+    "a shallow source under an assertion",
+    "reactive(makeShallow({ panel: reactive({ open: true }) }) as { panel: { open: boolean } })",
+    "state.panel.open",
+  ],
 ])("VUE0020 ignores a deep watch path through %s", async (_, initializer, condition) => {
   const result = await vue0020(
     `import { reactive, shallowReactive as makeShallow, markRaw, ref, watch } from 'vue'
@@ -333,6 +353,13 @@ test.each([
   ["reactive({ panel: shallowReactive({ open: true }) })", "state.panel.open"],
   ["reactive(shallowReactive({ panel: { open: true } }))", "state.panel"],
   ["reactive({ ...other, panel: { open: true } })", "state.panel.open"],
+  ["reactive({ panels: [{ open: false }] })", "state.panels['0'].open"],
+  ["reactive({ panels: [{ open: false }, ...other] })", "state.panels[0].open"],
+  [
+    "reactive({ panel: { open: false } } satisfies { panel: { open: boolean } })",
+    "state.panel.open",
+  ],
+  ["reactive({ panel: ({ open: false } as const) })!", "state.panel.open"],
 ])("VUE0020 still connects %s to v-if=%s", async (initializer, condition) => {
   const result = await vue0020(
     `const state = ${initializer}; const box = ref(null); watch(state, () => box.value?.focus())`,
