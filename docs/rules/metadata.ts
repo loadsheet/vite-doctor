@@ -1950,10 +1950,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/security/prefer-useheadsafe-for-untrusted-values": {
     description:
-      "Finds Nuxt security code that should use the supported useheadsafe for untrusted values pattern instead.",
-    why: "Values derived from routes, content, or users can inject unsafe head attributes when passed through unrestricted useHead().",
+      "Reports route parameters, query values, or other runtime input that reaches head metadata.",
+    why: "Runtime input can supply unsafe head attributes or URLs. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
     recommendedReplacement:
-      "Use the Nuxt-supported useheadsafe for untrusted values pattern instead.",
+      "Validate values in useHead(), or use useHeadSafe() for fields it supports. Validate canonical URLs against the site's origin.",
     examples: [
       {
         title: "Use useHeadSafe for untrusted values",
