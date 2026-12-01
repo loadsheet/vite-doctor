@@ -174,7 +174,7 @@ export function createGraphIndex(session: ScanSession, fs: RuleFileSystem): Grap
 
   const resolveUncached = (from: FileFacts, specifier: string): number | undefined => {
     const packageRoot = packageRootForFile(session, from.path);
-    if (specifier.startsWith("~~/")) {
+    if (specifier.startsWith("~~/") || specifier.startsWith("@@/")) {
       const roots = packageRoot ? [packageRoot] : ["", ...workspacePackageRoots(session)];
       return firstMatch(rootAliasImportBases(roots, specifier.slice(3)));
     }
@@ -919,7 +919,8 @@ function isLocalSpecifier(specifier: string): boolean {
     specifier.startsWith(".") ||
     specifier.startsWith("~/") ||
     specifier.startsWith("@/") ||
-    specifier.startsWith("~~/")
+    specifier.startsWith("~~/") ||
+    specifier.startsWith("@@/")
   );
 }
 

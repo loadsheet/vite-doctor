@@ -3,12 +3,11 @@ import { AnyNode, createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
   createModuleScope,
+  createSetupContextAnalyzer,
   exportedFunctions,
-  importSources,
   isAnalyzableScript,
   mayUseFrameworkApi,
   nuxtSourceDirectory,
-  setupContextSignal,
 } from "./composable-analysis.js";
 
 const COMPOSABLE_IN_UTILS = "nuxt/structure/no-composable-in-utils";
@@ -17,7 +16,7 @@ const STATELESS_COMPOSABLE = "nuxt/structure/no-stateless-composable";
 export const noComposableInUtils = createRule({
   meta: {
     id: COMPOSABLE_IN_UTILS,
-    title: "Keep setup-bound functions out of utils/",
+    title: "Keep context-bound composables out of utils/",
     category: "architecture",
     severity: "warn",
     confidence: "heuristic-medium",
@@ -26,20 +25,21 @@ export const noComposableInUtils = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    if (!isAnalyzableScript(ctx) || nuxtSourceDirectory(ctx) !== "utils") return;
+    const nuxt = ctx.project.nuxt;
+    if (!nuxt || !isAnalyzableScript(ctx) || nuxtSourceDirectory(ctx) !== "utils") return;
+    const setupContextSignal = createSetupContextAnalyzer(ctx);
     return {
       Program(node: AnyNode) {
-        const imports = importSources(node);
         for (const exported of exportedFunctions(node)) {
-          const signal = setupContextSignal(exported.fn, imports, node);
+          const signal = setupContextSignal(exported.fn, node);
           if (!signal) continue;
           const name = exported.isDefault ? fileExportName(ctx.file.path) : exported.name;
           const fix = /^use[A-Z0-9]/.test(name)
-            ? `Move ${name} to composables/ so Nuxt auto-imports it as a composable and callers know to call it from setup.`
-            : `Move ${name} to composables/ and name it use${upperFirst(name)} so callers know to call it from setup.`;
+            ? `Move ${name} to composables/ to make its context requirement clear to callers.`
+            : `Move ${name} to composables/ and name it use${upperFirst(name)} to make its context requirement clear to callers.`;
           ctx.report(
             diagnostics.NUXT0077({
-              why: `${name}() calls ${signal}(), so it only works during component setup or inside another composable, but utils/ is where Nuxt auto-imports plain helpers.`,
+              why: `${name}() calls ${signal}(). Callers need the Vue or Nuxt context that API requires. Depending on the API, that can be component setup, a Nuxt plugin, or route middleware.`,
               fix,
             }),
             {

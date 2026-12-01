@@ -290,9 +290,42 @@ export const ruleDocumentationMetadata = {
       },
     ],
   },
+  "h3/request/prefer-validated-body": {
+    description:
+      "Suggests readValidatedBody when code already reads and validates the request body.",
+    why: "The helper combines two operations. Its body parsing and error handling can differ from a separate read and validator.",
+    recommendedReplacement:
+      "Use readValidatedBody when its parsing and validation behavior matches the handler. Keep custom parsing or error handling where the helper would change it.",
+    examples: [
+      {
+        title: "Combine a strict body read and validation in H3 v1",
+        language: "ts",
+        invalid:
+          "export default defineEventHandler(async event => UserSchema.parse(await readBody(event, { strict: true })))",
+        valid:
+          "export default defineEventHandler(event => readValidatedBody(event, input => UserSchema.parse(input)))",
+      },
+    ],
+  },
+  "h3/request/prefer-validated-query": {
+    description:
+      "Suggests getValidatedQuery in H3 handlers and async functions that read and validate the query.",
+    why: "getValidatedQuery returns a promise. H3 can await a handler, while a synchronous helper's callers may rely on getting a value immediately.",
+    recommendedReplacement:
+      "Use getValidatedQuery when the callback preserves validation behavior and the caller can await the result.",
+    examples: [
+      {
+        title: "Combine a query read and validation in a handler",
+        language: "ts",
+        invalid: "export default defineEventHandler(event => SearchSchema.parse(getQuery(event)))",
+        valid:
+          "export default defineEventHandler(event => getValidatedQuery(event, input => SearchSchema.parse(input)))",
+      },
+    ],
+  },
   "h3/request/prefer-get-request-ip": {
     description:
-      "Finds request-sensitive H3 code, such as rate limiting, that reads a forwarded client IP header directly.",
+      "Finds forwarded client IP header reads passed to request-sensitive operations such as rate limiting, including values returned by a local helper.",
     why: "Reading x-forwarded-for directly trusts raw proxy input and may return a spoofed or comma-separated value instead of the client address. On H3 v2, srvx's trustProxy option decides which proxies may set the client address, and getRequestIP(event) and event.req.ip read the result.",
     recommendedReplacement:
       "Use getRequestIP(event) and configure trusted proxies centrally: srvx's trustProxy option on H3 v2.",
@@ -1483,7 +1516,7 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/middleware/no-route-middleware-api-security": {
     description:
-      'Reports auth-sensitive server handlers, such as server/api/admin/** or server/api/me.get.ts, in projects whose auth route middleware suggests the API is protected, when the handler has no visible server guard. A handler counts as guarded when its defineEventHandler, eventHandler, defineHandler, defineValidatedHandler (including the handler method of its options object), or cached handler awaits a guard with the event before any control flow, either as a statement or as const user = await guard(event). Built-in guard names are requireUserSession, requireAuth, requireMcpAdminToken, authGuard, and protectRoute. Doctor also follows imported and auto-imported app guards into server/utils and accepts a function that throws a 401 or 403 HTTPError or createError on a failing branch, or that first awaits another guard, and never returns nothing, null, or false. Name guards Doctor cannot follow, such as ones from a package, in the guards option under rules in doctor.config.json or the doctor key of nuxt.config: "nuxt/middleware/no-route-middleware-api-security": ["warn", { "guards": ["requireAdmin"] }]. Named guards still have to be awaited with the event before any control flow. An auth catch-all route that only re-exports a default handler from an installed auth package that depends on Better Auth, such as export { default } from "vite-hub/auth/server", counts as the provider mount. A handler that is public on purpose, such as a public count or a list of tools that check access on their own routes, says so with a comment line that starts with nuxt-doctor: public-route, followed by -- and the reason. The marker must start its own comment line, so a string or an inline comment does not count.',
+      'Reports auth-sensitive server handlers, such as server/api/admin/** or server/api/me.get.ts, in projects whose auth route middleware suggests the API is protected, when the handler has no visible server guard. Top-level auth steps under / or /api are public: POST auth/login, auth/register, auth/forgot-password, auth/reset-password, auth/password/forgot, auth/password/reset, auth/logout, auth/token, and their sign-in, sign-up and sign-out spellings, plus GET auth/callback and auth/verify-email. A GET handler under users/ counts as sensitive only when its file reads a session, cookie, token, or the current user, because public profiles and member lists live there too. Comments and standalone strings do not count as caller reads. A handler counts as guarded when its defineEventHandler, eventHandler, defineHandler, defineValidatedHandler (including the handler method of its options object), or cached handler awaits a guard with the event before any control flow, either as a statement or as const user = await guard(event). Built-in guard names are requireUserSession, requireAuth, requireMcpAdminToken, authGuard, and protectRoute. Doctor also follows imported and auto-imported app guards into server/utils and accepts a function that throws a 401 or 403 HTTPError or createError on a failing branch, or that first awaits another guard, and never returns nothing, null, or false. A route that exports a call to a project helper, such as export default adminRoute(async ({ orgId }) => ...), counts as guarded when the helper returns a handler that awaits a guard with its event before any control flow and before it touches the callback the route passes in, in the handler itself or in the one callback the handler passes to a project wrapper such as withContext(event, async () => ...). The helper must have no earlier handler return, and the wrapper must return the callback result without a bypass; try/finally cleanup is supported. Name guards Doctor cannot follow, such as ones from a package, in the guards option under rules in doctor.config.json or the doctor key of nuxt.config: "nuxt/middleware/no-route-middleware-api-security": ["warn", { "guards": ["requireAdmin"] }]. Named guards still have to be awaited with the event before any control flow. An auth catch-all route that only re-exports a default handler from an installed auth package that depends on Better Auth, such as export { default } from "vite-hub/auth/server", counts as the provider mount. A handler that is public on purpose, such as a public count or a list of tools that check access on their own routes, says so with a comment line that starts with nuxt-doctor: public-route, followed by -- and the reason. The marker must start its own comment line, so a string or an inline comment does not count.',
     why: "Nuxt route middleware runs only during app navigation. Requests to server/api go straight to Nitro, so an API handler without its own server guard is public even when every page that calls it is protected.",
     recommendedReplacement:
       "Call a server guard at the top of the handler, or protect the route with server middleware. If the handler already calls an app guard Doctor cannot follow, add its name to the rule's guards option. If the route is public on purpose, add a nuxt-doctor: public-route comment with the reason to the handler file.",
@@ -1639,10 +1672,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/plugins/no-subdir-auto-registration-assumption": {
     description:
-      "Flags subdir auto registration assumption in Nuxt plugins code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+      "Finds plugin files nested under app/plugins/ that Nuxt does not register on its own.",
+    why: "Nuxt auto-registers top-level plugin files and subdirectory index files. Doctor checks other nested files for a default export that could be a plugin, including re-exports. It skips modules with only named exports, type-only defaults, and defaults that are clearly non-callable data. Helpers can stay nested and be imported normally.",
     recommendedReplacement:
-      "Remove subdir auto registration assumption, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Move the plugin to app/plugins/, rename it to an index file, or register it in nuxt.config plugins.",
     examples: [
       {
         title: "Register nested plugins explicitly",
@@ -1685,15 +1718,15 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/project/prefer-app-directory-placement": {
     description:
-      "Finds Nuxt project code that should use the supported app directory placement pattern instead.",
-    why: "Nuxt 4 scans app code under app/. Keeping legacy top-level directories can make ownership unclear and diverge from the current directory contract.",
-    recommendedReplacement: "Use the Nuxt-supported app directory placement pattern instead.",
+      "Reports root-level app files when Nuxt 4 uses app/ as its source directory. It skips files that prepared Nuxt registered, directories that config, a local layer or a local module registers, files that server or module code imports, and projects where an unreadable config or remote layer could set srcDir. A plain modules list does not silence it.",
+    why: "Nuxt looks under its source directory for app files. When the source directory is the project root, moving one file can take it out of registration or make Nuxt switch the whole app to app/.",
+    recommendedReplacement: "Move the file under app/ if Nuxt should discover it there.",
     examples: [
       {
         title: "Place app files in app directory",
         language: "text",
-        invalid: "pages/index.vue\ncomponents/AppHeader.vue",
-        valid: "app/pages/index.vue\napp/components/AppHeader.vue",
+        invalid: "app/app.vue\npages/index.vue\ncomponents/AppHeader.vue",
+        valid: "app/app.vue\napp/pages/index.vue\napp/components/AppHeader.vue",
       },
     ],
   },
@@ -1953,10 +1986,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/security/prefer-useheadsafe-for-untrusted-values": {
     description:
-      "Finds Nuxt security code that should use the supported useheadsafe for untrusted values pattern instead.",
-    why: "Values derived from routes, content, or users can inject unsafe head attributes when passed through unrestricted useHead().",
+      "Reports route parameters, query values, or other runtime input that reaches head metadata.",
+    why: "Runtime input can supply unsafe head attributes or URLs. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
     recommendedReplacement:
-      "Use the Nuxt-supported useheadsafe for untrusted values pattern instead.",
+      "Validate values in useHead(), or use useHeadSafe() for fields it supports. Validate canonical URLs against the site's origin.",
     examples: [
       {
         title: "Use useHeadSafe for untrusted values",
@@ -2016,11 +2049,10 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/structure/no-composable-in-utils": {
-    description:
-      "Finds functions in Nuxt utils/ that need a component setup context and belong in composables/.",
-    why: "Nuxt auto-imports both composables/ and utils/, so the directory is how readers know whether a function must run during setup. A utils/ function that calls lifecycle hooks, inject(), provide(), or other composables breaks when it is called from an event handler, timer, or plugin the way plain utilities are.",
+    description: "Finds functions in Nuxt utils/ that call APIs requiring a Vue or Nuxt context.",
+    why: "Nuxt auto-imports both composables/ and utils/. The composables/ directory signals that callers may need to supply a context. Vue lifecycle hooks need a component instance. Depending on the API, Nuxt composables can run in component setup, a Nuxt plugin, or route middleware.",
     recommendedReplacement:
-      "Move the function to composables/ and name it with the use prefix. Functions that only read Nuxt app context, such as useNuxtApp(), useRuntimeConfig(), useRouter(), or useState(), can stay in utils/, like Nuxt's own navigateTo().",
+      "Move the function to composables/ and name it with the use prefix. Functions that only read Nuxt app context, such as useNuxtApp(), useRuntimeConfig(), useRouter(), or useState(), can stay in utils/, like Nuxt's own navigateTo(). For auto-imported calls, the rule checks known APIs and inspects resolved local exports when their source is available. The use prefix alone does not establish a context requirement.",
     examples: [
       {
         title: "Move setup-bound tracking into a composable",

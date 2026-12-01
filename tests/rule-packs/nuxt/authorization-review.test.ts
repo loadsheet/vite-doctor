@@ -123,6 +123,8 @@ test.each([false, true])(
         ...files,
         "server/api/auth/sign-in.post.ts": files["server/api/account.get.ts"],
         "server/api/auth/callback.get.ts": files["server/api/account.get.ts"],
+        "server/api/auth/token.post.ts": files["server/api/account.get.ts"],
+        "server/api/admin/auth/token.post.ts": files["server/api/account.get.ts"],
         ...(manifest
           ? {
               ".nuxt/doctor.manifest.json": JSON.stringify({
@@ -139,6 +141,16 @@ test.each([false, true])(
                     route: "/api/auth/callback",
                     method: "get",
                   },
+                  {
+                    file: "server/api/auth/token.post.ts",
+                    route: "/api/auth/token",
+                    method: "post",
+                  },
+                  {
+                    file: "server/api/admin/auth/token.post.ts",
+                    route: "/api/admin/auth/token",
+                    method: "post",
+                  },
                 ],
               }),
             }
@@ -147,8 +159,11 @@ test.each([false, true])(
       rules: extension.rulePacks![0]!.rules,
     });
 
-    expect(reviewed).toEqual(["server/api/account.get.ts"]);
-    expect(result.diagnostics.filter((item) => item.code === "NUXT0074")).toHaveLength(1);
+    expect(reviewed.sort()).toEqual([
+      "server/api/account.get.ts",
+      "server/api/admin/auth/token.post.ts",
+    ]);
+    expect(result.diagnostics.filter((item) => item.code === "NUXT0074")).toHaveLength(2);
   },
 );
 
