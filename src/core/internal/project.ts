@@ -820,7 +820,15 @@ async function globFiles(root: string, patterns: string[]): Promise<string[]> {
 function coreAutoImports(includeWrappers: boolean): AutoImportEntry[] {
   const composables = [
     "useFetch",
+    "useLazyFetch",
     "useAsyncData",
+    "useLazyAsyncData",
+    "useHead",
+    "useHeadSafe",
+    "useSeoMeta",
+    "useServerHead",
+    "useServerHeadSafe",
+    "useServerSeoMeta",
     "useRoute",
     "useRouter",
     "useRuntimeConfig",

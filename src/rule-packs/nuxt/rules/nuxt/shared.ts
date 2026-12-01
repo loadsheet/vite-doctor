@@ -12,7 +12,6 @@ import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
 import {
   namePattern,
   nearestFunctionOrProgram,
-  sourceForNode,
   walkScriptLocal,
   type AnyNode,
 } from "../../../../core/rule-authoring.js";
@@ -247,13 +246,4 @@ export function simpleTagRenameFix(text: string, node: TemplateElementNode, repl
 
 export function isNewDate(node: AnyNode) {
   return node.type === "NewExpression" && node.callee?.name === "Date" && !node.arguments?.length;
-}
-
-export function isStableKeyNode(node: AnyNode) {
-  return node.type === "Literal" || node.type === "TemplateLiteral";
-}
-
-export function isObviouslyUnstableKeyNode(node: AnyNode, source: string) {
-  const text = sourceForNode(node, source);
-  return /(?:Math\.random|Date\.now|new\s+Date|randomUUID|crypto\.randomUUID)\s*\(/.test(text);
 }
