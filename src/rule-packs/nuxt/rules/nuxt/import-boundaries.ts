@@ -75,6 +75,12 @@ export function isTypeOnly(node: AnyNode): boolean {
   );
 }
 
+/** Whether a declaration that also imports values names a type inline, as in `{ value, type Shape }`. */
+export function hasTypeSpecifier(node: AnyNode): boolean {
+  const specifiers: AnyNode[] = node.specifiers ?? [];
+  return specifiers.some((specifier) => (specifier.importKind ?? specifier.exportKind) === "type");
+}
+
 /** An absolute path for a relative or aliased specifier, or nothing for a bare package. */
 export function resolveSpecifier(
   ctx: RuleContext,
@@ -167,7 +173,8 @@ export function projectLayers(ctx: RuleContext): LayerDirs[] {
     const srcDir =
       layer.srcDir ??
       (isRoot && nuxt?.manifest?.hasManifest ? nuxt.appDir : staticSrcDir) ??
-      (isRoot ? nuxt?.appDir : undefined);
+      // Nuxt 3 keeps app code at the root unless srcDir says otherwise, even when app/ exists.
+      (isRoot && major >= 4 ? nuxt?.appDir : undefined);
     const serverDir = layer.serverDir ?? (isRoot ? configuredServer : undefined);
     const sharedDir =
       layer.sharedDir ??
@@ -225,7 +232,8 @@ export function sideOf(file: string, layer: LayerDirs): Side | undefined {
   if (isInside(file, layer.sharedDir)) return "shared";
   const path = toPosixPath(relative(layer.root, file));
   if (path.startsWith("app/") || /^(?:app|error)\.vue$/.test(path)) return "app";
-  if (layer.srcDir && layer.srcDir !== layer.root && isInside(file, layer.srcDir)) return "app";
+  if (layer.srcDir && layer.srcDir !== layer.root)
+    return isInside(file, layer.srcDir) ? "app" : undefined;
   const [first] = path.split("/");
   return first && NUXT_APP_DIRS.has(first) && path.includes("/") ? "app" : undefined;
 }

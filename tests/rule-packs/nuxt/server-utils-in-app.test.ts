@@ -332,3 +332,16 @@ test("leaves protected server directories to Nuxt 3 with a root srcDir", async (
     }),
   ).toEqual([]);
 });
+
+test("nuxt/nuxt.com utils/factory.ts:11 is a root build helper, not app code, when app/ is the source directory", async () => {
+  const diagnostics = await run(
+    {
+      "app/app.vue": "<template><NuxtPage /></template>",
+      "server/utils/content/plugins.ts": "export const comarkPlugins = []",
+      "utils/factory.ts": `import { comarkPlugins } from '../server/utils/content/plugins'\nexport const createContent = () => comarkPlugins\n`,
+      "app/utils/content.ts": `import { comarkPlugins } from '../../server/utils/content/plugins'\n`,
+    },
+    { nuxt: "^4.7.0" },
+  );
+  expect(diagnostics).toMatchObject([{ code: "NUXT0075", file: "app/utils/content.ts" }]);
+});

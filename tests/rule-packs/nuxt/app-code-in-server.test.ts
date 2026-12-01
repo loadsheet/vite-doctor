@@ -271,3 +271,41 @@ test("names the app module that uses an app-only API through pure-looking import
     ),
   ]);
 });
+
+test("Ojansen/co-driver server/api/tune-data.get.ts:5 imports an app type next to a pure app value", async () => {
+  const diagnostics = await run({
+    "app/utils/tune-signals.ts": `export interface FrameAggregates { laps: number }\nexport function summarizeFrames(frames: unknown[]): FrameAggregates { return { laps: frames.length } }\n`,
+    "app/utils/histogram-core.ts": `export type BinnedValues = number[]\n`,
+    "server/api/tune-data.get.ts": `import { summarizeFrames, type FrameAggregates } from '~~/app/utils/tune-signals'\nimport type { BinnedValues } from '~~/app/utils/histogram-core'\nexport default defineEventHandler(() => ({ signals: summarizeFrames([]) as FrameAggregates, bins: [] as BinnedValues }))\n`,
+  });
+  expect(diagnostics).toEqual([
+    { code: "NUXT0109", file: "server/api/tune-data.get.ts" },
+    { code: "NUXT0109", file: "server/api/tune-data.get.ts" },
+  ]);
+});
+
+test("nuxt/hackernews server/api/hn/feeds.get.ts:2 imports a root utils/ module when app/ is the source directory", async () => {
+  const diagnostics = await run(
+    {
+      "app/app.vue": "<template><NuxtPage /></template>",
+      "utils/api.ts": `// Shared between app & server\nexport const feedsInfo = { news: { title: 'News', pages: 10 } }\nexport const validFeeds = Object.keys(feedsInfo)\n`,
+      "server/api/hn/feeds.get.ts": `import type { feedsInfo } from '~~/utils/api'\nimport { validFeeds } from '~~/utils/api'\nexport default defineEventHandler(() => validFeeds as Array<keyof typeof feedsInfo>)\n`,
+      "server/api/cart.get.ts": `import type { Cents } from '~/utils/format'\n`,
+    },
+    { nuxt: "^4.7.0" },
+  );
+  expect(diagnostics).toEqual([{ code: "NUXT0109", file: "server/api/cart.get.ts" }]);
+});
+
+test("keeps root utils/ as app code in a Nuxt 3 app with an app/ directory", async () => {
+  const diagnostics = await run(
+    {
+      "app/router.options.ts": "export default {}",
+      "utils/format.ts":
+        "export const formatPrice = (cents: number) => `${useNuxtApp().$currency}${cents}`",
+      "server/api/cart.get.ts": `import type { Cents } from '~~/utils/format'\n`,
+    },
+    { nuxt: "^3.17.0" },
+  );
+  expect(diagnostics).toEqual([{ code: "NUXT0109", file: "server/api/cart.get.ts" }]);
+});
