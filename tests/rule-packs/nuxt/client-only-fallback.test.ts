@@ -238,6 +238,33 @@ const analytics = RevenueChart
   expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([8]);
 });
 
+test.each([
+  ["<NuxtPage />", false],
+  ['<NuxtLink to="/">Home</NuxtLink>', false],
+  ["<SiteHeader />", true],
+])("ignores unrelated SSR mounts: %s", async (sibling, autoScan) => {
+  const panel = "app/components/ReportPanel.vue";
+  const result = await runRuleFixture({
+    rule: requireClientOnlyFallback,
+    framework: "nuxt",
+    files: {
+      [panel]: "<template><ClientOnly><div>Chart</div></ClientOnly></template>",
+      "app/app.vue": `<script setup>
+import ReportPanel from './components/ReportPanel.vue'
+</script>
+<template>
+  ${sibling}
+  <ClientOnly><ReportPanel /></ClientOnly>
+</template>`,
+      ...(autoScan
+        ? { "app/components/SiteHeader.vue": "<template><header>Home</header></template>" }
+        : { "nuxt.config.ts": "export default defineNuxtConfig({ components: false })" }),
+    },
+  });
+  expect(result.diagnostics.map(({ file }) => file)).toHaveLength(1);
+  expect(result.diagnostics[0]?.file).toMatch(/app\/app\.vue$/);
+});
+
 test.each(["prefixed", "dynamic", "client-only-dynamic"])(
   "keeps the inner diagnostic only if the alternate %s mount may render on the server",
   async (kind) => {

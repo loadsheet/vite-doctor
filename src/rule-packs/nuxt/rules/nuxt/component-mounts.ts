@@ -36,6 +36,7 @@ class ComponentMounts {
   ) {
     const sources = [...nuxtAppSources(ctx)].sort((a, b) => b.root.length - a.root.length);
     const candidates = new Map<string, string[]>();
+    const registrationSuffixes = new Map<string, string[]>();
     const owners = new Map<string, string>();
     for (const file of graph.components.keys()) {
       const owner = sources.find(({ root }) => file.startsWith(`${root}/`));
@@ -43,10 +44,22 @@ class ComponentMounts {
       owners.set(file, owner.root);
       const path = relative(owner.srcDir, file);
       if (/^(?:pages\/|layouts\/|(?:app|error)\.vue$)/.test(path)) this.entries.add(file);
+      const directories = path.split("/");
+      const name = directories.pop()!.replace(/(?:\.(?:global|client|server|island))*\.vue$/, "");
+      const suffix = pascalCase(
+        name.toLowerCase() === "index"
+          ? (directories.filter((part) => !/^\(.*\)$/.test(part)).at(-1) ?? "")
+          : name,
+      );
+      if (suffix) {
+        const key = `${owner.root}:${suffix}`;
+        const files = registrationSuffixes.get(key) ?? [];
+        files.push(file);
+        registrationSuffixes.set(key, files);
+      }
       if (!path.startsWith("components/")) continue;
-      const parts = path.slice("components/".length).split("/");
-      const name = parts.pop()!.replace(/(?:\.(?:global|client|server))*\.vue$/, "");
-      if (name !== "index") parts.push(name);
+      const parts = directories.slice(1);
+      if (name.toLowerCase() !== "index") parts.push(name);
       let tag = "";
       for (const part of parts.reverse()) {
         const prefix = pascalCase(part);
@@ -65,7 +78,7 @@ class ComponentMounts {
       ...(manifest?.pages?.map((page) => page.file) ?? []),
     ])
       if (file) this.entries.add(resolve(ctx.project.root, file));
-    const unknownMountSources = new Set<string>();
+    const unknownDynamicSources = new Set<string>();
     const add = (target: string, from: string, clientOnly: boolean) => {
       const incoming = this.incoming.get(target) ?? [];
       incoming.push({ from, clientOnly });
@@ -73,7 +86,7 @@ class ComponentMounts {
     };
     for (const node of graph.components.values()) {
       const owner = owners.get(node.file);
-      if (owner && node.hasUnresolvedDynamicRender) unknownMountSources.add(node.file);
+      if (owner && node.hasUnresolvedDynamicRender) unknownDynamicSources.add(node.file);
       for (const edge of node.dynamicRenders ?? [])
         add(edge.target, node.file, edge.clientOnlySlot === true || edge.nuxtMode === "client");
       for (const edge of node.renders) {
@@ -82,17 +95,24 @@ class ComponentMounts {
           add(edge.target, node.file, clientOnly);
           continue;
         }
-        if (!edge.unresolvedNuxtName || !owner) continue;
+        const name = edge.unresolvedNuxtName;
+        if (!name || !owner) continue;
         if (manifest?.resolvedComponents !== undefined) continue;
-        if (!clientOnly && edge.unresolvedNuxtName !== "ClientOnly")
-          unknownMountSources.add(node.file);
-        const files = candidates.get(`${owner}:${edge.unresolvedNuxtName}`) ?? [];
+        const files = candidates.get(`${owner}:${name}`) ?? [];
         if (files.length === 1) this.inferred.set(edge, files[0]!);
         for (const file of files)
           add(file, node.file, files.length === 1 && (clientOnly || file.endsWith(".client.vue")));
+        if (clientOnly) continue;
+        for (let offset = 0; offset < name.length; offset++) {
+          if (offset > 0 && !/[A-Z0-9]/.test(name[offset]!)) continue;
+          const possible = registrationSuffixes.get(`${owner}:${name.slice(offset)}`) ?? [];
+          for (const file of possible) {
+            if (!files.includes(file) && !file.endsWith(".client.vue")) add(file, node.file, false);
+          }
+        }
       }
     }
-    this.hasUnknownServerMount = [...unknownMountSources].some(
+    this.hasUnknownServerMount = [...unknownDynamicSources].some(
       (file) => !this.knownMountsAreClientOnly(file, new Set()),
     );
   }
