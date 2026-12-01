@@ -132,6 +132,7 @@ function isClientOnlyExecutionContext(
   if (!functionAncestors.length) return false;
 
   return functionAncestors.some((functionAncestor) => {
+    if (isClientOnlyNuxtHookCallback(functionAncestor, nuxt)) return true;
     if (isClientOnlyCallback(functionAncestor, source)) return true;
     if (isDeferredVueWatcherCallback(functionAncestor, source, nuxt)) return true;
     if (isComputedSetter(functionAncestor)) return true;
@@ -415,7 +416,6 @@ function isFunctionLike(node: unknown): boolean {
 }
 
 function isClientOnlyCallback(functionNode: unknown, source: string): boolean {
-  if (isClientOnlyNuxtHookCallback(functionNode, source)) return true;
   const parent = (functionNode as any)?.__doctorParent;
   if (!parent || parent.type !== "CallExpression") return false;
   const callee = getCalleeName(parent);
@@ -426,43 +426,142 @@ function isClientOnlyCallback(functionNode: unknown, source: string): boolean {
   return /@[\w:-]+\s*=|v-on:[\w:-]+\s*=/.test(before);
 }
 
-export function isClientOnlyNuxtHookCallback(value: unknown, source: string): boolean {
+export function isClientOnlyNuxtHookCallback(value: unknown, nuxt?: NuxtProjectInfo): boolean {
   return (
-    isNuxtClientHookProperty(value) ||
-    isNuxtClientHookCallback(value, (value as any)?.__doctorParent, source)
+    isNuxtClientHookProperty(value, nuxt) ||
+    isNuxtClientHookCallback(value, (value as any)?.__doctorParent, nuxt)
   );
 }
 
-function isNuxtClientHookCallback(functionNode: unknown, call: unknown, source: string): boolean {
-  const value = call as any;
-  const callee = getCalleeName(value);
-  if (!callee?.endsWith(".hook") && !callee?.endsWith(".hookOnce")) return false;
-  if (value.arguments?.[1] !== functionNode) return false;
-  const first = value.arguments?.[0];
-  const hookName =
-    first?.type === "Literal" && typeof first.value === "string"
-      ? first.value
-      : source.slice(first?.start ?? 0, first?.end ?? 0).replace(/^['"]|['"]$/g, "");
-  return CLIENT_HOOK.test(hookName);
+function isNuxtClientHookCallback(value: unknown, call: any, nuxt?: NuxtProjectInfo): boolean {
+  const member = call?.callee;
+  const hook = call?.arguments?.[0];
+  if (
+    call?.type !== "CallExpression" ||
+    member?.type !== "MemberExpression" ||
+    member.computed ||
+    !["hook", "hookOnce"].includes(member.property?.name) ||
+    call.arguments[1] !== value ||
+    hook?.type !== "Literal" ||
+    typeof hook.value !== "string" ||
+    !CLIENT_HOOK.test(hook.value)
+  )
+    return false;
+  const receiver = unwrapTsExpression(member.object);
+  const app =
+    receiver?.type === "MemberExpression" &&
+    !receiver.computed &&
+    receiver.property?.name === "hooks"
+      ? receiver.object
+      : receiver;
+  return isNuxtAppValue(app, nuxt);
+}
+
+function isNuxtAppValue(value: unknown, nuxt?: NuxtProjectInfo, depth = 0): boolean {
+  if (depth > 4) return false;
+  const node = unwrapTsExpression(value);
+  if (isNuxtAppCall(node, "useNuxtApp", nuxt)) return true;
+  if (node?.type !== "Identifier") return false;
+
+  const scope = (getDoctorParents(node) as any[]).find((parent) =>
+    scopeBindings(parent).has(node.name),
+  );
+  if (!scope) return false;
+  if (
+    isFunctionLike(scope) &&
+    scope.params?.[0]?.type === "Identifier" &&
+    scope.params[0].name === node.name
+  ) {
+    if (assignedNames(scope).has(node.name)) return false;
+    const parent = scope.__doctorParent;
+    if (isNuxtAppCall(parent, "defineNuxtPlugin", nuxt) && parent.arguments[0] === scope)
+      return true;
+    const options = parent?.__doctorParent;
+    const call = options?.__doctorParent;
+    return (
+      parent?.type === "Property" &&
+      parent.kind === "init" &&
+      !parent.computed &&
+      parent.value === scope &&
+      getNodeName(parent.key) === "setup" &&
+      options?.type === "ObjectExpression" &&
+      isNuxtAppCall(call, "defineNuxtPlugin", nuxt) &&
+      call.arguments[0] === options
+    );
+  }
+  return isNuxtAppValue(constInitializer(node), nuxt, depth + 1);
+}
+
+const assignedNameCache = new WeakMap<object, Set<string>>();
+
+function assignedNames(scope: any): Set<string> {
+  const cached = assignedNameCache.get(scope);
+  if (cached) return cached;
+  const names = new Set<string>();
+  walkAst(scope, (node: any) => {
+    if (node.type === "AssignmentExpression") addPatternNames(node.left, names);
+    if (node.type === "UpdateExpression") addPatternNames(node.argument, names);
+    if (node.type === "ForInStatement" || node.type === "ForOfStatement")
+      addPatternNames(node.left, names);
+    if (node.type === "VariableDeclarator" && node.init && node.__doctorParent?.kind === "var")
+      addPatternNames(node.id, names);
+  });
+  assignedNameCache.set(scope, names);
+  return names;
+}
+
+function isNuxtAppCall(node: any, api: string, nuxt?: NuxtProjectInfo): boolean {
+  if (node?.type !== "CallExpression") return false;
+  const callee = unwrapTsExpression(node.callee);
+  if (callee?.type !== "Identifier") return false;
+  const appSource =
+    /^(?:#app|nuxt\/app|(?:.*\/)?nuxt\/dist\/app)(?:\/(?:index|nuxt)(?:\.[cm]?[jt]s)?)?$/;
+  const isNuxtImport = (name: string) => {
+    const entry = nuxt?.autoImports.get(name);
+    return entry
+      ? !entry.type &&
+          entry.name === api &&
+          (appSource.test(entry.from) || (entry.from === "#imports" && entry.kind === "nuxt"))
+      : !!nuxt && !nuxt.autoImportsAuthoritative && name === api;
+  };
+  if (hasLocalBinding(callee)) {
+    const source = namedImportSource(callee, api);
+    if (appSource.test(source ?? "") || (source === "#imports" && isNuxtImport(api))) return true;
+    for (const [name, entry] of nuxt?.autoImports ?? []) {
+      if (
+        entry.name === api &&
+        isNuxtImport(name) &&
+        namedImportSource(callee, name) === "#imports"
+      )
+        return true;
+    }
+    return false;
+  }
+  return !!nuxt?.autoImportEnabled && isNuxtImport(callee.name);
 }
 
 const CLIENT_HOOK =
   /^(app:beforeMount|app:mounted|page:loading:end|page:finish|page:transition:finish)$/;
 
 // `defineNuxtPlugin({ hooks: { 'app:mounted'() {} } })`
-function isNuxtClientHookProperty(functionNode: unknown): boolean {
+function isNuxtClientHookProperty(functionNode: unknown, nuxt?: NuxtProjectInfo): boolean {
   const property = (functionNode as any)?.__doctorParent;
-  if (property?.type !== "Property" || property.value !== functionNode || property.computed)
+  if (
+    property?.type !== "Property" ||
+    property.kind !== "init" ||
+    property.value !== functionNode ||
+    property.computed
+  )
     return false;
   const hooks = property.__doctorParent?.__doctorParent;
   const options = hooks?.__doctorParent;
   const call = options?.__doctorParent;
   return (
     hooks?.type === "Property" &&
+    hooks.kind === "init" &&
     !hooks.computed &&
     getNodeName(hooks.key) === "hooks" &&
-    call?.type === "CallExpression" &&
-    getCalleeName(call) === "defineNuxtPlugin" &&
+    isNuxtAppCall(call, "defineNuxtPlugin", nuxt) &&
     call.arguments?.[0] === options &&
     CLIENT_HOOK.test(String(property.key?.name ?? property.key?.value))
   );

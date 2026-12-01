@@ -500,6 +500,47 @@ const ssrCalls: Array<[string, Record<string, string>]> = [
   ],
   ["a setup IIFE", fromPage("(() => read())()")],
   [
+    "an independent Hookable bus",
+    fromPlugin(`import { createHooks } from 'hookable'
+export default defineNuxtPlugin(async () => {
+  const bus = createHooks()
+  bus.hook('app:mounted', read)
+  await bus.callHook('app:mounted')
+})`),
+  ],
+  [
+    "a shadowed Nuxt plugin factory",
+    fromPlugin(`function defineNuxtPlugin(options) { options.hooks['app:mounted']() }
+export default defineNuxtPlugin({ hooks: { 'app:mounted': read } })`),
+  ],
+  [
+    "an inline callback on a bus returned by a local useNuxtApp",
+    fromPlugin(`import { createHooks } from 'hookable'
+const useNuxtApp = () => createHooks()
+export default defineNuxtPlugin(async () => {
+  const bus = useNuxtApp()
+  bus.hook('app:mounted', () => read())
+  await bus.callHook('app:mounted')
+})`),
+  ],
+  [
+    "a plugin parameter reassigned to an independent bus",
+    fromPlugin(`import { createHooks } from 'hookable'
+export default defineNuxtPlugin(async app => {
+  app = createHooks()
+  app.hook('app:mounted', read)
+  await app.callHook('app:mounted')
+})`),
+  ],
+  [
+    "an eager router scrollBehavior getter",
+    {
+      [modulePath]: helper,
+      "app/router.options.ts": `${importRead}
+export default { get scrollBehavior() { read(); return () => ({ top: 0 }) } }`,
+    },
+  ],
+  [
     "a plugin's post effect",
     fromPlugin(
       "export default defineNuxtPlugin(() => watchEffect(() => read(), { flush: 'post' }))",
@@ -735,6 +776,15 @@ async function codes(files: Record<string, string>) {
 test.each([
   fromPlugin("export default defineNuxtPlugin(app => app.hook('app:mounted', read))"),
   fromPlugin("export default defineNuxtPlugin({ hooks: { 'app:mounted': read } })"),
+  fromPlugin(`import { defineNuxtPlugin as plugin } from '#app'
+export default plugin({ setup(app) { app.hooks.hookOnce('app:mounted', read) } })`),
+  fromPlugin(`import { defineNuxtPlugin as plugin } from '#app'
+export default plugin({ hooks: { 'app:mounted': read } })`),
+  fromPlugin(`import { useNuxtApp as getApp } from '#imports'
+export default defineNuxtPlugin(() => {
+  const app = getApp()
+  app.hook('app:mounted', read)
+})`),
   fromPage("import { watchPostEffect as post } from 'vue'\npost(() => read())"),
   fromPage("", '<div @[read()]="read()" />'),
   {

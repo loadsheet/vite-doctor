@@ -274,6 +274,7 @@ function isRouterScrollBehavior(source: Source, fn: AnyNode): boolean {
   const property = fn.__doctorParent;
   if (
     property?.type !== "Property" ||
+    property.kind !== "init" ||
     property.computed ||
     property.value !== fn ||
     propertyName(property.key) !== "scrollBehavior"
@@ -439,7 +440,7 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
     path = path.slice(1);
   }
   const parent = value.__doctorParent;
-  if (!path.length && isClientOnlyNuxtHookCallback(value, source.text)) return;
+  if (!path.length && isClientOnlyNuxtHookCallback(value, trace.ctx.project.nuxt)) return;
   if ((parent?.type === "CallExpression" || parent?.type === "NewExpression") && parent) {
     if (parent.callee === value) {
       if (!path.length)
