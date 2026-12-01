@@ -1,6 +1,7 @@
 declare module "picomatch" {
-  export default function picomatch(
-    pattern: string,
-    options: { dot: boolean },
-  ): (id: string) => boolean;
+  const picomatch: {
+    (pattern: string, options: { dot: boolean }): (id: string) => boolean;
+    scan(pattern: string): { isGlob: boolean };
+  };
+  export default picomatch;
 }

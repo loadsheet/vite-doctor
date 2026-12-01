@@ -1,7 +1,8 @@
-import { parseSync } from "oxc-parser";
+import { parseSync, type Program } from "oxc-parser";
 import picomatch from "picomatch";
 import { basename, dirname, relative, resolve } from "pathe";
 import type { ProjectInfo, RuleContext } from "../../../core/index.js";
+import { patternNames } from "../../../core/internal/script-index.js";
 import { diagnostics } from "../diagnostics.js";
 import { type AnyNode, createRule, walkScriptLocal } from "./shared.js";
 import {
@@ -131,7 +132,9 @@ function isConfiguredImport(ctx: RuleContext, target: string) {
     .flatMap(({ strings }) => strings ?? []);
   const matches = (dir: string) => {
     const pattern = resolve(ctx.project.root, dir);
-    return [pattern, `${pattern}/*`].some((glob) => picomatch(glob, { dot: false })(target));
+    return picomatch.scan(pattern).isGlob
+      ? picomatch(pattern, { dot: false })(target)
+      : target === pattern || picomatch(`${pattern}/*`, { dot: false })(target);
   };
   return (
     dirs.some((dir) => !dir.startsWith("!") && matches(dir)) &&
@@ -140,6 +143,7 @@ function isConfiguredImport(ctx: RuleContext, target: string) {
 }
 
 function canMoveModule(ctx: RuleContext, file: string, names: string[]) {
+  if (/\.d\.[cm]?ts$/.test(file)) return false;
   const source = ctx.fs.readText(file);
   if (source === undefined) return false;
   const parsed = parseSync(file, source, { sourceType: "module" });
@@ -153,26 +157,50 @@ function canMoveModule(ctx: RuleContext, file: string, names: string[]) {
     if (workflow) return false;
   }
 
-  const localTypes = new Set(
-    parsed.program.body.flatMap((statement) =>
-      statement.type === "TSInterfaceDeclaration" || statement.type === "TSTypeAliasDeclaration"
-        ? [statement.id.name]
-        : [],
-    ),
-  );
-  const valueExports = new Set(
-    parsed.module.staticExports.flatMap(({ entries }) =>
-      entries.flatMap((entry) =>
-        !entry.isType &&
-        entry.exportName.kind === "Name" &&
-        entry.exportName.name !== null &&
-        (entry.localName.name === null || !localTypes.has(entry.localName.name))
-          ? [entry.exportName.name]
-          : [],
-      ),
-    ),
-  );
+  const runtimeBindings = localRuntimeBindings(parsed.program);
+  const valueExports = new Set<string>();
+  for (const { entries } of parsed.module.staticExports) {
+    for (const { isType, moduleRequest, localName, exportName } of entries) {
+      if (
+        !isType &&
+        moduleRequest === null &&
+        localName.name !== null &&
+        runtimeBindings.has(localName.name) &&
+        exportName.kind === "Name" &&
+        exportName.name !== null
+      ) {
+        valueExports.add(exportName.name);
+      }
+    }
+  }
   return names.every((name) => valueExports.has(name));
+}
+
+function localRuntimeBindings(program: Program) {
+  const names = new Set<string>();
+  for (const statement of program.body) {
+    const declaration =
+      statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration"
+        ? statement.declaration
+        : statement;
+    switch (declaration?.type) {
+      case "VariableDeclaration":
+        if (!declaration.declare) {
+          for (const item of declaration.declarations) {
+            for (const name of patternNames(item.id)) names.add(name);
+          }
+        }
+        break;
+      case "ClassDeclaration":
+      case "FunctionDeclaration":
+        if (!declaration.declare && declaration.id) names.add(declaration.id.name);
+        break;
+      case "TSEnumDeclaration":
+        if (!declaration.declare && !declaration.const) names.add(declaration.id.name);
+        break;
+    }
+  }
+  return names;
 }
 
 function resolveImport(ctx: RuleContext, source: string): string | null {

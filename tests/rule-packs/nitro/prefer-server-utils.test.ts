@@ -414,3 +414,52 @@ test("still proposes moving an available runtime helper outside the configured s
     }),
   ).toEqual(["NITRO0021"]);
 });
+
+test.each([
+  ["./server/services/*", "format", []],
+  ["./server/services/*", "auth/format", ["NITRO0021"]],
+  ["./server/services/**", "auth/format", []],
+])("matches the configured scan %s for %s", async (glob, helper, expected) => {
+  expect(
+    await codes({
+      "nuxt.config.ts": `export default defineNuxtConfig({ nitro: { imports: { dirs: ['${glob}'] } } })`,
+      "server/api/users.ts": `import { format } from '../services/${helper}'
+        export default defineEventHandler(() => format())`,
+      [`server/services/${helper}.ts`]: "export function format() { return 'user' }",
+    }),
+  ).toEqual(expected);
+});
+
+test.each([
+  ["an unresolved re-export", "export { Session } from '../models/session'"],
+  [
+    "a local export of an imported type",
+    "import { Session } from '../models/session'; export { Session }",
+  ],
+  [
+    "an interface exported under another name",
+    "export interface Model {}; export { Model as Session }",
+  ],
+  ["an ambient binding", "declare const Session: { id: string }; export { Session }"],
+  ["a const enum", "export const enum Session { Active }"],
+])("preserves an explicit import for %s", async (_label, source) => {
+  expect(
+    await codes({
+      "server/api/users.ts": `import { Session } from '../lib/contracts'
+        export default defineEventHandler(() => ({} as Session))`,
+      "server/lib/contracts.ts": source,
+      "server/models/session.ts": "export interface Session { id: string }",
+    }),
+  ).toEqual([]);
+});
+
+test("recognizes renamed exports of local runtime declarations", async () => {
+  expect(
+    await codes({
+      "server/api/users.ts": `import { requireAdmin } from '../lib/auth'
+        export default defineEventHandler(() => requireAdmin())`,
+      "server/lib/auth.ts":
+        "const { check } = { check: () => true }; export { check as requireAdmin }",
+    }),
+  ).toEqual(["NITRO0021"]);
+});
