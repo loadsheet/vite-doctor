@@ -86,7 +86,6 @@ test("Nuxt all-issues fixture reports Nuxt and ecosystem rule packs", async () =
     "nuxt/state/no-nonserializable-usestate:app/pages/state.vue",
     "nuxt/state/prefer-explicit-usestate-key-in-exported-composables:app/composables/useCounter.ts",
     "vue/template/html-button-has-type:app/pages/account.vue",
-    "vueuse/no-nuxt-auto-import-collision:app/components/IssuePanel.vue",
   ]);
 });
 

@@ -3614,23 +3614,6 @@ export const ruleDocumentationMetadata = {
       },
     ],
   },
-  "vueuse/no-nuxt-auto-import-collision": {
-    description:
-      "Flags nuxt auto import collision in VueUse project code before it leaks into runtime behavior.",
-    why: "Auto-imports are global within a project. Explicit names and imports prevent local code from shadowing framework composables.",
-    recommendedReplacement:
-      "Remove nuxt auto import collision, or move it to the VueUse runtime/API that owns that behavior.",
-    examples: [
-      {
-        title: "Alias VueUse Nuxt collisions",
-        language: "ts",
-        invalid:
-          "import { useFetch } from '@vueuse/core'\n\nconst response = useFetch('/api/user')",
-        valid:
-          "import { useFetch as useVueUseFetch } from '@vueuse/core'\n\nconst response = useVueUseFetch('/api/user')",
-      },
-    ],
-  },
   "vueuse/prefer-use-observers": {
     description:
       "Finds VueUse project code that should use the supported use observers pattern instead.",

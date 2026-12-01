@@ -380,45 +380,6 @@ export const preferUseScrollAndElement = createRule({
   },
 });
 
-export const noVueUseNuxtAutoImportCollision = createRule({
-  meta: {
-    id: "vueuse/no-nuxt-auto-import-collision",
-    title: "Avoid VueUse names that collide with Nuxt auto-imports",
-    category: "imports",
-    severity: "warn",
-    confidence: "proven",
-    fixable: "suggestion",
-    docsUrl:
-      "https://nuxt.com/docs/4.x/guide/concepts/auto-imports#auto-import-from-third-party-packages",
-    requires: { script: true, nuxt: true },
-  },
-  create(ctx) {
-    const colliding = new Set(["useFetch", "useCookie", "useHead", "useStorage", "useImage"]);
-    return {
-      ImportDeclaration(node: AnyNode) {
-        if (node.source?.value !== "@vueuse/core" && node.source?.value !== "@vueuse/nuxt") return;
-        for (const specifier of node.specifiers ?? []) {
-          const name = specifier.imported?.name;
-          if (!colliding.has(name)) continue;
-          ctx.helpers.report(
-            ctx,
-            specifier,
-            diagnostics.NUXT0064({
-              why: `${name} collides with a Nuxt built-in name.`,
-              fix: `Alias the VueUse import, or prefer Nuxt's ${name} when you need Nuxt runtime semantics.`,
-            }),
-            {
-              ruleId: "vueuse/no-nuxt-auto-import-collision",
-              severity: "warn",
-              category: "imports",
-            },
-          );
-        }
-      },
-    };
-  },
-});
-
 export const rules: DoctorRule[] = [
   preferUseWindowSize,
   preferUseBreakpoints,
@@ -428,7 +389,6 @@ export const rules: DoctorRule[] = [
   preferUseTimers,
   preferUseStorage,
   preferUseScrollAndElement,
-  noVueUseNuxtAutoImportCollision,
   requireInitOnMountedStorage,
 ];
 
@@ -438,11 +398,7 @@ export const vueUseRulePack = defineRulePack({
   activation: { nuxt: ">=4", packages: ["@vueuse/core", "@vueuse/nuxt"] },
   rules,
   presets: {
-    recommended: [
-      noVueUseNuxtAutoImportCollision.meta.id,
-      requireInitOnMountedStorage.meta.id,
-      preferUseClipboard.meta.id,
-    ],
+    recommended: [requireInitOnMountedStorage.meta.id, preferUseClipboard.meta.id],
     strict: rules.map((rule) => rule.meta.id),
   },
 });
