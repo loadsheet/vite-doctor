@@ -7,6 +7,16 @@ export npm_config_cache=$B/.npm-cache YARN_CACHE_FOLDER=$B/.yarn-cache COREPACK_
   npm_config_store_dir=$B/.pnpm-store BUN_INSTALL_CACHE_DIR=$B/.bun-cache COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
   CI=1 AI_AGENT=0 NUXT_TELEMETRY_DISABLED=1
 LOG=$B/results/_scanlog.jsonl
+install_yarn() {
+  local version
+  version=$(yarn --version) || return
+  case $version in
+    1.*) yarn install --frozen-lockfile --ignore-scripts --non-interactive ||
+         yarn install --ignore-scripts --non-interactive ;;
+    *) yarn install --immutable --mode=skip-build ||
+       yarn install --no-immutable --mode=skip-build ;;
+  esac
+}
 for r in "$@"; do
   d=$B/repos/${r/\//__}
   out=$B/results/${r/\//__}.json
@@ -17,7 +27,7 @@ for r in "$@"; do
   t0=$(date +%s)
   case $pm in
     pnpm) pnpm install --ignore-scripts --frozen-lockfile > "$install_log" 2>&1 || pnpm install --ignore-scripts --no-frozen-lockfile >> "$install_log" 2>&1 ;;
-    yarn) yarn install --ignore-scripts --frozen-lockfile --non-interactive > "$install_log" 2>&1 || yarn install --mode=skip-build >> "$install_log" 2>&1 ;;
+    yarn) install_yarn > "$install_log" 2>&1 ;;
     bun) npx -y bun@1.3 install --ignore-scripts --frozen-lockfile > "$install_log" 2>&1 || npx -y bun@1.3 install --ignore-scripts >> "$install_log" 2>&1 ;;
     npm) npm ci --ignore-scripts --no-audit --no-fund > "$install_log" 2>&1 || npm install --ignore-scripts --no-audit --no-fund --legacy-peer-deps >> "$install_log" 2>&1 ;;
   esac

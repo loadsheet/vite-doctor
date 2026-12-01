@@ -56,7 +56,7 @@ Based on: `pages/homepage/brief.md`, `product.md`, `features.md`, `story.md`, `r
 **Next to the button:** "Free and MIT. The Terminal command doesn't edit source; the copied prompt asks your agent to make changes."
 **CTA Secondary:** `Get started` → Get started page for manual install
 
-> **Visual:** NUXT0026 CLI text report with a separate before/after diff (draft capture: `captures/hero-nuxt0026.png`; use the [route-keyed example](../../proof/benchmark/api-check.md#page-candidates) for the final diff)
+> **Visual:** NUXT0026 CLI text report with a separate route-keyed before/after diff (`captures/hero-nuxt0026.png`).
 
 ---
 
@@ -235,7 +235,7 @@ After: wrap the request in `await useAsyncData(...)` so the server result travel
 
 Rule NUXT0026.
 
-> **Visual:** Before/after code card for NUXT0026, using the [route-keyed example](../../proof/benchmark/api-check.md#page-candidates). `captures/case-3-nuxt0026.png` is an earlier layout reference, not the replacement code.
+> **Visual:** Before/after code card for NUXT0026 (`captures/case-3-nuxt0026.png`). The [route-keyed example](../../proof/benchmark/api-check.md#page-candidates) shows the downstream collection lookup.
 
 ### Header logo reloading the whole SPA
 

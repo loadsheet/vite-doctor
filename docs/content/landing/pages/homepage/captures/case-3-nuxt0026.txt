@@ -1,5 +1,9 @@
 [slug].vue · NUXT0026
 
 - const dropData = await $fetch('/api/genart/list', { query: { alias: params.slug?.toString() ?? '' } })
-+ const { data: dropData } = await useAsyncData('drop', () =>
-+   $fetch('/api/genart/list', { query: { alias: params.slug?.toString() ?? '' } }))
++ const chain = params.chain?.toString() ?? ''
++ const slug = params.slug?.toString() ?? ''
++ const { data, error } = await useAsyncData(`drop:${JSON.stringify([chain, slug])}`, () =>
++   $fetch('/api/genart/list', { query: { alias: slug } }))
++ if (error.value) throw error.value
++ const dropData = data.value

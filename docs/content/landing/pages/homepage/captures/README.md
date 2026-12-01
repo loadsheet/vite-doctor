@@ -6,7 +6,7 @@ Edits made to the output:
 
 - The project path is `~/app` and the package name is `app`, so no capture names a repo.
 - `npm warn` lines from the repo's `.npmrc` and the shared-lock (`heavy`) lines are removed.
-- `agent-report` is a selected excerpt, not the full JSON schema; it omits fields such as `commandArgs` and each group’s `rule`. For focused verification, use `commandArgs.verify` from the full report and substitute the group’s `rule` for `<rule>`. For example, `npx vite-doctor . --since <ref> --rules nuxt/fetch/no-raw-fetch-in-setup --format agent`, using the same baseline as the original run.
+- `agent-report` is a selected excerpt, not the full JSON schema. For focused verification, use `commandArgs.verify` and substitute the group’s `rule` for `<rule>`. For example, `npx vite-doctor . --framework nuxt --since main --rules nuxt/fetch/no-raw-fetch-in-setup --format agent`, using the same baseline as the original run.
 - `agent-fix` and `agent-rerun` summarize Claude Code's stream: each tool call, the result's status and the agent's last message, word for word.
 
 ## Two kinds of capture
@@ -33,4 +33,4 @@ Edits made to the output:
 
 ## Retake before launch
 
-Retake them all on the release with the precision fixes, so the version and the output match what a visitor installs. The commands are in each `.txt` header. The CI and clean-rerun captures are diff-scoped demos against local `main`, not full-project results. For the hero and case 3, replace the draft diff with the [route-keyed example](../../../proof/benchmark/api-check.md#page-candidates) before reuse.
+Retake them all on the release with the precision fixes, so the version and the output match what a visitor installs. The commands are in each `.txt` header. The CI and clean-rerun captures are diff-scoped demos against local `main`, not full-project results. The hero and case 3 show only the drop list change; the [route-keyed example](../../../proof/benchmark/api-check.md#page-candidates) includes the downstream collection lookup.

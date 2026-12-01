@@ -34,6 +34,43 @@ printf '%s\n' '{"version":"0.3.1","diagnostics":[]}' ''',
             self.assertTrue((results / '_logs' / 'fixture__app.install.log').is_file())
             self.assertEqual(json.loads((results / 'fixture__app.json').read_text())['version'], '0.3.1')
 
+    def test_yarn_uses_version_specific_flags_and_allows_lockfile_fallback(self):
+        for version, immutable, mutable in (
+            ('1.22.22', '--frozen-lockfile --ignore-scripts --non-interactive', '--ignore-scripts --non-interactive'),
+            ('4.18.0', '--immutable --mode=skip-build', '--no-immutable --mode=skip-build'),
+        ):
+            for stale in (False, True):
+                with self.subTest(version=version, stale=stale), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    repo = root / 'repos' / 'fixture__app'
+                    repo.mkdir(parents=True)
+                    (repo / 'yarn.lock').write_text('original\n')
+                    commands = root / 'bin'
+                    commands.mkdir()
+                    for name, script in {
+                        'yarn': '''test "$CI" = 1 || exit 2
+case "$*" in
+  --version) echo "$YARN_VERSION" ;;
+  "install $IMMUTABLE") echo immutable; test "$STALE" = 0 ;;
+  "install $MUTABLE") echo mutable; echo updated > yarn.lock ;;
+  *) exit 2 ;;
+esac''',
+                        'npx': '''printf '%s\n' '{"version":"0.3.1","diagnostics":[]}' ''',
+                    }.items():
+                        stub = commands / name
+                        stub.write_text('#!/bin/sh\n' + script + '\n')
+                        stub.chmod(0o755)
+                    subprocess.run(['bash', SCRIPTS / 'scan.sh', 'fixture/app'], check=True, env={
+                        **os.environ, 'BENCH_DIR': directory, 'PATH': f'{commands}:{os.environ["PATH"]}',
+                        'YARN_VERSION': version, 'IMMUTABLE': immutable, 'MUTABLE': mutable, 'STALE': str(int(stale)),
+                    })
+                    results = root / 'results'
+                    scan = json.loads((results / '_scanlog.jsonl').read_text())
+                    self.assertEqual((scan['installExit'], scan['doctorExit']), (0, 0))
+                    self.assertEqual((repo / 'yarn.lock').read_text(), 'updated\n' if stale else 'original\n')
+                    self.assertEqual((results / '_logs' / 'fixture__app.install.log').read_text(),
+                                     'immutable\nmutable\n' if stale else 'immutable\n')
+
     def test_mixed_severity_counts_are_independent_of_report_order(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / 'results'

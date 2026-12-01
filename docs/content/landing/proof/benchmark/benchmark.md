@@ -286,6 +286,8 @@ All paths are relative to this file's directory. The repository keeps `results/s
 
 From this directory, use Bash, Git, Python 3, Node 24 with npm/npx, and the versions of pnpm and Yarn required by the pinned repositories on `PATH`. Bun is fetched by `npx`. Use disposable checkouts: the script installs dependencies with scripts disabled, may update a lockfile on fallback, and removes `node_modules` afterward. Registry changes and unfrozen installs can affect the results; run times also depend on the machine.
 
+For modern Yarn, the first attempt uses `--immutable --mode=skip-build`; the fallback uses `--no-immutable --mode=skip-build` to permit lockfile updates even in CI. Yarn Classic uses `--ignore-scripts` for both attempts and `--frozen-lockfile` only on the first.
+
 ```bash
 set -e
 bench=$(mktemp -d)

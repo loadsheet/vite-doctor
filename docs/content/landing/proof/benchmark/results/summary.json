@@ -26,168 +26,144 @@
     {
       "rule": "design-system/no-raw-colors",
       "code": "DS0002",
-      "severity": "warn",
       "repos": 23,
       "findings": 3008
     },
     {
       "rule": "design-system/no-inline-styles",
       "code": "DS0004",
-      "severity": "warn",
       "repos": 23,
       "findings": 589
     },
     {
       "rule": "typescript/boundaries/no-unvalidated-deserialization",
       "code": "TS0005",
-      "severity": "warn",
       "repos": 23,
       "findings": 103
     },
     {
       "rule": "design-system/no-arbitrary-values",
       "code": "DS0003",
-      "severity": "warn",
       "repos": 22,
       "findings": 2588
     },
     {
       "rule": "nuxt/hydration/no-browser-global-in-universal-code",
       "code": "NUXT0029",
-      "severity": "warn",
       "repos": 21,
       "findings": 149
     },
     {
       "rule": "vue/lifecycle/require-cleanup",
       "code": "VUE0004",
-      "severity": "warn",
       "repos": 20,
       "findings": 65
     },
     {
       "rule": "typescript/evidence/no-chained-type-assertions",
       "code": "TS0001",
-      "severity": "warn",
       "repos": 18,
       "findings": 113
     },
     {
       "rule": "design-system/prefer-project-component",
       "code": "DS0007",
-      "severity": "info",
       "repos": 17,
       "findings": 734
     },
     {
       "rule": "vue/security/restrict-v-html",
       "code": "VUE0009",
-      "severity": "warn",
       "repos": 17,
       "findings": 38
     },
     {
       "rule": "nuxt/imports/prefer-alias-over-relative-parent",
       "code": "NUXT0096",
-      "severity": "warn",
       "repos": 16,
       "findings": 496
     },
     {
       "rule": "nuxt/seo/prefer-seo-composables",
       "code": "NUXT0057",
-      "severity": "warn",
       "repos": 15,
       "findings": 108
     },
     {
       "rule": "nuxt/hydration/no-time-dependent-render-without-nuxttime-or-clientonly",
       "code": "NUXT0032",
-      "severity": "warn",
       "repos": 15,
       "findings": 26
     },
     {
       "rule": "vue/watch/require-side-effect-cleanup",
       "code": "VUE0021",
-      "severity": "warn",
       "repos": 13,
       "findings": 28
     },
     {
       "rule": "nuxt-image/prefer-nuxtimg",
       "code": "NUXT0006",
-      "severity": "info",
       "repos": 12,
       "findings": 124
     },
     {
       "rule": "nitro/runtime/no-process-env-in-server",
       "code": "NITRO0026",
-      "severity": "warn",
       "repos": 10,
       "findings": 163
     },
     {
       "rule": "nuxt/structure/no-app-code-in-server",
       "code": "NUXT0108",
-      "severity": "error",
       "repos": 10,
       "findings": 74
     },
     {
       "rule": "nitro/runtime/require-event-runtime-config-in-server",
       "code": "NITRO0008",
-      "severity": "warn",
       "repos": 9,
       "findings": 52
     },
     {
       "rule": "nuxt-image/prefer-nuxtpicture-for-formats",
       "code": "NUXT0007",
-      "severity": "info",
       "repos": 7,
       "findings": 80
     },
     {
       "rule": "nuxt/hydration/prefer-usecookie-for-initial-client-state",
       "code": "NUXT0033",
-      "severity": "warn",
       "repos": 7,
       "findings": 15
     },
     {
       "rule": "nuxt-image/prefer-responsive-dimensions",
       "code": "NUXT0008",
-      "severity": "warn",
       "repos": 6,
       "findings": 87
     },
     {
       "rule": "nuxt/fetch/prefer-create-use-fetch",
       "code": "NUXT0027",
-      "severity": "info",
       "repos": 6,
       "findings": 18
     },
     {
       "rule": "nuxt/security/no-unsafe-usehead-script",
       "code": "NUXT0055",
-      "severity": "error",
       "repos": 6,
       "findings": 8
     },
     {
       "rule": "nuxt/project/prefer-app-directory-placement",
       "code": "NUXT0044",
-      "severity": "info",
       "repos": 5,
       "findings": 310
     },
     {
       "rule": "nuxt/middleware/no-route-middleware-api-security",
       "code": "NUXT0037",
-      "severity": "warn",
       "repos": 5,
       "findings": 61
     }
@@ -203,105 +179,90 @@
       {
         "rule": "vue/template/html-button-has-type",
         "code": "VUE0022",
-        "severity": "warn",
         "repos": 28,
         "findings": 646
       },
       {
         "rule": "typescript/boundaries/no-unvalidated-deserialization",
         "code": "TS0005",
-        "severity": "warn",
         "repos": 23,
         "findings": 103
       },
       {
         "rule": "nuxt/hydration/no-browser-global-in-universal-code",
         "code": "NUXT0029",
-        "severity": "warn",
         "repos": 21,
         "findings": 149
       },
       {
         "rule": "vue/lifecycle/require-cleanup",
         "code": "VUE0004",
-        "severity": "warn",
         "repos": 20,
         "findings": 65
       },
       {
         "rule": "typescript/evidence/no-chained-type-assertions",
         "code": "TS0001",
-        "severity": "warn",
         "repos": 18,
         "findings": 113
       },
       {
         "rule": "vue/security/restrict-v-html",
         "code": "VUE0009",
-        "severity": "warn",
         "repos": 17,
         "findings": 38
       },
       {
         "rule": "nuxt/imports/prefer-alias-over-relative-parent",
         "code": "NUXT0096",
-        "severity": "warn",
         "repos": 16,
         "findings": 496
       },
       {
         "rule": "nuxt/seo/prefer-seo-composables",
         "code": "NUXT0057",
-        "severity": "warn",
         "repos": 15,
         "findings": 108
       },
       {
         "rule": "nuxt/hydration/no-time-dependent-render-without-nuxttime-or-clientonly",
         "code": "NUXT0032",
-        "severity": "warn",
         "repos": 15,
         "findings": 26
       },
       {
         "rule": "vue/watch/require-side-effect-cleanup",
         "code": "VUE0021",
-        "severity": "warn",
         "repos": 13,
         "findings": 28
       },
       {
         "rule": "nitro/runtime/no-process-env-in-server",
         "code": "NITRO0026",
-        "severity": "warn",
         "repos": 10,
         "findings": 163
       },
       {
         "rule": "nuxt/structure/no-app-code-in-server",
         "code": "NUXT0108",
-        "severity": "error",
         "repos": 10,
         "findings": 74
       },
       {
         "rule": "nitro/runtime/require-event-runtime-config-in-server",
         "code": "NITRO0008",
-        "severity": "warn",
         "repos": 9,
         "findings": 52
       },
       {
         "rule": "nuxt/hydration/prefer-usecookie-for-initial-client-state",
         "code": "NUXT0033",
-        "severity": "warn",
         "repos": 7,
         "findings": 15
       },
       {
         "rule": "nuxt-image/prefer-responsive-dimensions",
         "code": "NUXT0008",
-        "severity": "warn",
         "repos": 6,
         "findings": 87
       }

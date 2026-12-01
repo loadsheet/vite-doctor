@@ -1,8 +1,14 @@
-$ npx vite-doctor . --since main --format agent   (trimmed: project, rulePacks, commands)
+$ npx vite-doctor . --since main --format agent   (selected excerpt)
 
 {
   "schema": "vite-doctor.agent/v3",
   "status": "findings",
+  "commandArgs": {
+    "verify": [
+      "vite-doctor", ".", "--framework", "nuxt", "--since", "main",
+      "--rules", "<rule>", "--format", "agent"
+    ]
+  },
   "summary": {
     "blocker": 0,
     "error": 0,
@@ -13,6 +19,7 @@ $ npx vite-doctor . --since main --format agent   (trimmed: project, rulePacks, 
   "groups": [
     {
       "code": "NUXT0026",
+      "rule": "nuxt/fetch/no-raw-fetch-in-setup",
       "title": "Use Nuxt data fetching primitives for SSR render data",
       "severity": "warn",
       "docs": "https://vite-doctor.onmax.me/diagnostics/NUXT0026",
@@ -30,6 +37,7 @@ $ npx vite-doctor . --since main --format agent   (trimmed: project, rulePacks, 
     },
     {
       "code": "NUXT0050",
+      "rule": "nuxt/routing/prefer-nuxtlink",
       "title": "Use NuxtLink for internal navigation",
       "severity": "warn",
       "docs": "https://vite-doctor.onmax.me/diagnostics/NUXT0050",
