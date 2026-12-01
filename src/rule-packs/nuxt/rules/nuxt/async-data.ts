@@ -269,24 +269,55 @@ function getKnownTemplatePrefix(
   request: AnyNode,
   options: AsyncDataRuleOptions,
 ): string | undefined {
-  let prefix = request.quasis[0].value.cooked ?? "";
-  let placeholder: string | undefined;
+  const quasis: string[] = request.quasis.map((quasi: AnyNode) =>
+    (quasi.value.cooked ?? "").replace(/[\t\n\r]/g, ""),
+  );
+  let prefix = quasis[0];
+  const segments = options.writeLikePathSegments ?? DEFAULT_WRITE_LIKE_PATH_SEGMENTS;
+  let placeholder = "^" + "_".repeat(segments.reduce((max, part) => Math.max(max, part.length), 0));
+  while (quasis.some((quasi) => quasi.includes(placeholder))) placeholder += "_";
   for (const [index, expression] of request.expressions.entries()) {
-    const completePrefix = prefix.match(/^[^?#]*[?#]|^.*[/\\]/s)?.[0];
+    const queryOrFragment = prefix.search(/[?#]/);
+    if (queryOrFragment >= 0) {
+      prefix = prefix.slice(0, queryOrFragment + 1);
+      break;
+    }
+    if (!isEncodedURIComponent(ctx, expression)) return undefined;
+    const argument = unwrapExpression(unwrapExpression(expression)?.arguments?.[0]);
+    const value = isMemberExpression(argument) ? null : getStaticString(argument);
+    if (value !== null && value.isWellFormed()) {
+      prefix += encodeURIComponent(value) + quasis[index + 1];
+      continue;
+    }
+    const completePrefix = prefix.match(/^.*[/\\]/s)?.[0];
     if (
       !completePrefix ||
-      /[?#]/.test(prefix) ||
-      completePrefix === "/" ||
-      !URL.parse(completePrefix, REQUEST_URL_BASE) ||
-      !isEncodedURIComponent(ctx, expression)
+      completePrefix.trim() === "/" ||
+      completePrefix.trim() === "\\" ||
+      !URL.parse(completePrefix, REQUEST_URL_BASE)
     ) {
-      return completePrefix;
+      return undefined;
     }
-    const segments = options.writeLikePathSegments ?? DEFAULT_WRITE_LIKE_PATH_SEGMENTS;
-    placeholder ??= "_".repeat(1 + segments.reduce((max, part) => Math.max(max, part.length), 0));
-    prefix += placeholder + (request.quasis[index + 1].value.cooked ?? "");
+    prefix += placeholder + quasis[index + 1];
   }
-  return prefix;
+  return prefix.replace(/^[^?#]*/, (path) =>
+    path.replace(/[^/\\]+/g, (segment) => {
+      if (!segment.includes(placeholder)) return segment;
+      const parts = segment.split(placeholder);
+      const literal = parts.join("");
+      if (literal.length > 6 || /[^.%2e]/i.test(literal)) return segment;
+      const pattern = new RegExp(
+        `^${parts
+          .filter((part, index) => part || index === 0 || index === parts.length - 1)
+          .map((part) => part.replaceAll(".", "\\."))
+          .join("[.2e]*")}$`,
+        "i",
+      );
+      if (["..", ".%2e", "%2e.", "%2e%2e"].some((dots) => pattern.test(dots))) return "..";
+      if ([".", "%2e"].some((dots) => pattern.test(dots))) return ".";
+      return segment;
+    }),
+  );
 }
 
 function isEncodedURIComponent(ctx: RuleContext, expression: AnyNode): boolean {
