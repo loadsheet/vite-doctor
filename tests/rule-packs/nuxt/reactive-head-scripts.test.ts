@@ -90,6 +90,18 @@ test.each([
     false,
     `const url = ref('/fixed.js'); useHead({ script: [{ src: unref(url) }] }); url.value = config.public.widgetUrl`,
   ],
+  [
+    true,
+    `const url = ref('/fixed.js'); useHead({ script: [{ src: unref(() => url.value) }] }); url.value = config.public.widgetUrl`,
+  ],
+  [
+    true,
+    `const url = ref('/fixed.js'); const getUrl = () => url.value; useHead({ script: [{ src: unref(getUrl) }] }); url.value = config.public.widgetUrl`,
+  ],
+  [
+    true,
+    `const url = ref('/fixed.js'); useHead(unref(() => ({ script: [{ src: url.value }] }))); url.value = config.public.widgetUrl`,
+  ],
   ...[
     "toValue(() => url.value)",
     "computed(() => url.value).value",
@@ -287,6 +299,29 @@ test.each([
       const config = useRuntimeConfig();
       ${source}
     </script>`,
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0055"] : []);
+});
+
+test.each([
+  ["widget.server.ts", "url", "", false],
+  ["widget.server.ts", "url.value", "", true],
+  ["widget.server.ts", "unref(() => url.value)", "", false],
+  ["widget.server.ts", "toValue(() => url.value)", "", true],
+  ["widget.server.ts", "url", "if (enabled) return;", true],
+  ["widget.ts", "url", "", true],
+])("classifies %s with source %s and exit %s", async (file, source, exit, reports) => {
+  const result = await nuxtProject.run({
+    rule: noUnsafeUseHeadScript,
+    files: {
+      [`app/plugins/${file}`]: `export default defineNuxtPlugin(() => {
+        const config = useRuntimeConfig();
+        const url = ref(config.public.widgetUrl);
+        useHead({ script: [{ src: ${source} }] });
+        ${exit}
+        url.value = '/fixed.js';
+      });`,
     },
   });
   expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0055"] : []);

@@ -76,6 +76,7 @@ interface ValueReader {
 const MISSING_VALUE = { type: "MissingValue" };
 const UNKNOWN_VALUE = { type: "UnknownValue" };
 const REF_WRAPPERS = new Set(["ref", "shallowRef"]);
+const SERVER_PLUGIN_PATH = /(?:^|\/)plugins\/(?:[^/]+\/)*[^/]+\.server\.[cm]?[jt]sx?$/;
 const OPAQUE_ENTRIES = { type: "UnorderedEntries", entries: [] };
 const MAX_ARRAY_LAYOUTS = 16;
 const ARRAY_MUTATORS = new Set([
@@ -288,7 +289,12 @@ function hasDynamicHeadScript(
   }
 
   const seen = new Set<AnyNode>();
-  const resolve = (input: AnyNode, matches: ValuePredicate, captureAt?: AnyNode): boolean =>
+  const resolve = (
+    input: AnyNode,
+    matches: ValuePredicate,
+    captureAt?: AnyNode,
+    unwrapRefAt?: AnyNode,
+  ): boolean =>
     someValue(input, (node, getterRead) => {
       const previous = at;
       if (getterRead) at = getterRead;
@@ -302,7 +308,12 @@ function hasDynamicHeadScript(
           if (isConstant(binding)) {
             if (seen.has(binding)) return matches(MISSING_VALUE);
             seen.add(binding);
-            const found = resolve(binding.init, matches, eagerRead);
+            const found = resolve(
+              binding.init,
+              matches,
+              eagerRead,
+              getterRead ? undefined : unwrapRefAt,
+            );
             seen.delete(binding);
             return found;
           }
@@ -324,15 +335,16 @@ function hasDynamicHeadScript(
         if (node.type === "CallExpression") {
           const wrapper = wrapperName(node);
           if (wrapper && VUE_VALUE_WRAPPERS.has(wrapper)) {
-            if (wrapper === "unref" || wrapper === "toValue")
-              return resolve(node.arguments[0], matches, node);
+            if (wrapper === "unref") return resolve(node.arguments[0], matches, eagerRead, node);
+            if (wrapper === "toValue") return resolve(node.arguments[0], matches, node);
             if (wrapper === "computed" || REF_WRAPPERS.has(wrapper)) {
-              const read = eagerRead ?? at;
-              const deferred = !eagerRead || getterUsesSetupState(read, call, at);
+              const capture = (!getterRead && unwrapRefAt) || eagerRead;
+              const read = capture ?? at;
+              const deferred = !capture || getterUsesSetupState(read, call, at);
               return resolve(
                 refValue(node, read, deferred),
                 matches,
-                wrapper === "computed" ? eagerRead : undefined,
+                wrapper === "computed" ? capture : undefined,
               );
             }
             return resolve(node.arguments[0], matches);
@@ -353,7 +365,7 @@ function hasDynamicHeadScript(
     elements: (node) => [...new Set(arrayLayouts(node, at, true).flatMap(arrayMembers))],
   };
   const inspect = () => resolve(call.arguments?.[0], (head) => hasDynamicScript(reader, head));
-  if (inspect()) return true;
+  if (!SERVER_PLUGIN_PATH.test(ctx.file.relativePath) && inspect()) return true;
   late = true;
   return inspect();
 }
