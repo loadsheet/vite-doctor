@@ -293,3 +293,50 @@ test.each([
     expect(result.diagnostics).toEqual([]);
   },
 );
+
+test.each([
+  ["a raw branch", "reactive({ panel: markRaw({ open: true }), status: 0 })", "state.panel.open"],
+  [
+    "a plain child of a shallow branch",
+    "reactive({ panel: makeShallow({ details: { open: true } }), status: 0 })",
+    "state.panel.details.open",
+  ],
+  [
+    "a shallow source wrapped in reactive",
+    "reactive(makeShallow({ panel: { open: true }, status: 0 }))",
+    "state.panel.open",
+  ],
+  [
+    "a reactive child of a shallow source without deep",
+    "reactive(makeShallow({ panel: reactive({ open: true }), status: 0 }))",
+    "state.panel.open",
+  ],
+  ["an opaque initializer", "reactive(makeState())", "state.panel.open"],
+  [
+    "a branch possibly overwritten by a spread",
+    "reactive({ panel: { open: true }, ...other })",
+    "state.panel.open",
+  ],
+])("VUE0020 ignores a deep watch path through %s", async (_, initializer, condition) => {
+  const result = await vue0020(
+    `import { reactive, shallowReactive as makeShallow, markRaw, ref, watch } from 'vue'
+const state = ${initializer}
+const box = ref(null)
+watch(state, () => box.value?.focus())`,
+    `<input v-if="${condition}" ref="box" />`,
+  );
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  ["reactive({ panel: markRaw({ open: true }) })", "state.panel"],
+  ["reactive({ panel: shallowReactive({ open: true }) })", "state.panel.open"],
+  ["reactive(shallowReactive({ panel: { open: true } }))", "state.panel"],
+  ["reactive({ ...other, panel: { open: true } })", "state.panel.open"],
+])("VUE0020 still connects %s to v-if=%s", async (initializer, condition) => {
+  const result = await vue0020(
+    `const state = ${initializer}; const box = ref(null); watch(state, () => box.value?.focus())`,
+    `<input v-if="${condition}" ref="box" />`,
+  );
+  expect(result.diagnostics).toHaveLength(1);
+});

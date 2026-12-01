@@ -401,7 +401,25 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
         ),
     );
     const watchedPaths = new Set<string>();
-    const reactiveDepths = new Map<string, number>();
+    const reactiveSources = new Map<string, { object: AnyNode; depth: number }>();
+    const tracksReactivePath = (object: AnyNode, parts: string[]): boolean => {
+      let shallow = false;
+      for (const part of parts) {
+        if (
+          object?.type === "CallExpression" &&
+          vueFunction(object.callee, ["shallowReactive", "reactive"])
+        ) {
+          shallow = vueFunction(object.callee, ["shallowReactive"]);
+          object = object.arguments[0];
+        } else if (shallow) {
+          return false;
+        }
+        const property = literalProperty(object, part);
+        if (!property) return false;
+        object = property.value;
+      }
+      return true;
+    };
     let earlyTemplateRef: string | undefined;
     const earlyDomReads = new Set<AnyNode>();
     const lateDomReads = new Set<AnyNode>();
@@ -427,8 +445,15 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
             init?.type === "CallExpression" &&
             vueFunction(init.callee, ["reactive"]) &&
             !binding.references.some((reference) => reference.isWrite() && !reference.init)
-          )
-            reactiveDepths.set(binding.name, reactiveWatchDepth(options, multi));
+          ) {
+            const object = init.arguments[0];
+            const shallow =
+              object?.type === "CallExpression" && vueFunction(object.callee, ["shallowReactive"]);
+            reactiveSources.set(binding.name, {
+              object,
+              depth: reactiveWatchDepth(options, multi, shallow),
+            });
+          }
         }
         return;
       }
@@ -466,7 +491,11 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
       const conditions = refName ? vIfRefs.get(refName) : undefined;
       if (!conditions) return;
       for (const [key, { name, parts }] of conditions) {
-        if (watchedPaths.has(key) || parts.length <= (reactiveDepths.get(name) ?? -1))
+        const source = reactiveSources.get(name);
+        if (
+          watchedPaths.has(key) ||
+          (source && parts.length <= source.depth && tracksReactivePath(source.object, parts))
+        )
           return node.object.name;
       }
     };
@@ -476,7 +505,7 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
       if (node.type === "CallExpression" && vueFunction(node.callee, ["watch"])) {
         const callback = node.arguments[1];
         watchedPaths.clear();
-        reactiveDepths.clear();
+        reactiveSources.clear();
         if (vIfRefs.size) collectSource(node.arguments[0], node.arguments[2]);
         earlyTemplateRef = undefined;
         earlyDomReads.clear();
@@ -664,10 +693,25 @@ function templateRefsUnderVIf(ctx: RuleContext): Map<string, ConditionPaths> {
   return refs;
 }
 
-function reactiveWatchDepth(options: AnyNode, multi: boolean): number {
-  if (!options) return Infinity;
+function literalProperty(object: AnyNode, name: string): AnyNode {
+  if (object?.type !== "ObjectExpression") return;
+  for (let index = object.properties.length - 1; index >= 0; index--) {
+    const property = object.properties[index];
+    if (property.type !== "Property" || (property.computed && property.key.type !== "Literal"))
+      return;
+    const key = property.key.type === "Identifier" ? property.key.name : property.key.value;
+    if (String(key) === name)
+      return property.kind === "init" && (name !== "__proto__" || property.computed)
+        ? property
+        : undefined;
+  }
+}
+
+function reactiveWatchDepth(options: AnyNode, multi: boolean, shallow: boolean): number {
+  const defaultDepth = shallow ? 1 : Infinity;
+  if (!options) return defaultDepth;
   if (options.type !== "ObjectExpression") return 0;
-  let depth = Infinity;
+  let depth = defaultDepth;
   for (const property of options.properties) {
     if (property.type === "SpreadElement" || (property.computed && property.key.type !== "Literal"))
       depth = 0;
