@@ -119,6 +119,36 @@ test("source-only environment overrides leave app registration unknown", async (
 });
 
 test.each([
+  ["imports: { autoImport: false, dirs }", ["NUXT0019", "NUXT0058"]],
+  [
+    "nitro: { imports: { autoImport: false, dirs: ['./shared/utils/deep'] } }",
+    ["NUXT0019", "NUXT0058"],
+  ],
+  ["imports: { autoImport: false, ...overrides, dirs }", []],
+  ["imports: { autoImport: false, dirs }, $development: { imports: overrides }", []],
+  ["imports: { autoImport: false, dirs }, nitro: { imports: overrides }", ["NUXT0019"]],
+  [
+    "imports: { autoImport: false, dirs }, nitro: { imports: { autoImport: true, dirs } }",
+    ["NUXT0019"],
+  ],
+])("source-only disablement is independent of scan dirs: %s", async (config, codes) => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      "nuxt.config.ts": `const dirs = ['./shared/utils/deep']
+        const overrides = { autoImport: true }
+        export default defineNuxtConfig({ ${config} })`,
+      "app/composables/deep/selected.ts": "export const useSelected = () => 1",
+      "app/app.vue": "<script setup>useSelected()</script>",
+      "shared/utils/deep/total.ts": "export const sharedTotal = () => 1",
+      "server/api/total.get.ts": "export default () => sharedTotal()",
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code).sort()).toEqual(codes);
+});
+
+test.each([
   ["imports: { autoImport: false }", true],
   ["nitro: { imports: { include: [] } }", false],
 ])("source-only Nitro respects effective transform defaults: %s", async (config, reports) => {

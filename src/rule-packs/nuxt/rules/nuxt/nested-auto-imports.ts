@@ -133,12 +133,12 @@ export async function nestedAutoImportAssumptions(
       }
     }
   }
-  const appEnabled = resolvedApp ? nuxt.autoImportEnabled : scan.appEnabled;
+  const appDisabled = resolvedApp ? !nuxt.autoImportEnabled : scan.appDisabled;
   const appTransform = resolvedApp ? currentManifest?.autoImportTransform : scan.appTransform;
   const appMarkers = resolvedApp
     ? currentManifest?.autoImportCommentsDisable
     : scan.appCommentsDisable;
-  const nitroEnabled = currentManifest && nitro ? nitro.enabled : scan.nitroEnabled;
+  const nitroDisabled = currentManifest && nitro ? !nitro.enabled : scan.nitroDisabled;
   const nitroTransform = resolvedNitro ? nitro.transform : scan.nitroTransform;
 
   const findings = new Map<string, Assumption>();
@@ -149,23 +149,23 @@ export async function nestedAutoImportAssumptions(
     if (server && kind === "imports") continue;
     const text = ctx.fs.readText(consumer);
     if (!text || (!text.includes("\\u") && !names.some((name) => text.includes(name)))) continue;
-    const descriptor = vue ? (await parseSfcFile(consumer, text)).descriptor : undefined;
-    const script = descriptor ? createVueScriptForParsing(descriptor, text) : undefined;
-    const scriptText = script?.text ?? text;
-    const eligible = server
-      ? nitroEnabled === false
-        ? false
-        : nitroTransform && isTransformedNitroFile(consumer, scriptText, nitroTransform)
-      : appEnabled &&
-        isTransformedAppScript(consumer, descriptor, appTransform, scriptText, appMarkers);
-    const registered = server ? nitroNames : appNames;
-    const changedProviders = server ? uncertainNitroNames : uncertainAppNames;
+    const disabled = server ? nitroDisabled : appDisabled;
     const registryKnown = server
       ? resolvedNitro
         ? nitro.customResolver !== true
         : scan.nitroKnown
       : resolvedApp || scan.appKnown;
-    if (!registryKnown && !(server && currentManifest && nitroEnabled === false)) continue;
+    if (!disabled && !registryKnown) continue;
+    const descriptor = vue ? (await parseSfcFile(consumer, text)).descriptor : undefined;
+    const script = descriptor ? createVueScriptForParsing(descriptor, text) : undefined;
+    const scriptText = script?.text ?? text;
+    const eligible = disabled
+      ? false
+      : server
+        ? nitroTransform && isTransformedNitroFile(consumer, scriptText, nitroTransform)
+        : isTransformedAppScript(consumer, descriptor, appTransform, scriptText, appMarkers);
+    const registered = server ? nitroNames : appNames;
+    const changedProviders = server ? uncertainNitroNames : uncertainAppNames;
     const scope = analyzeScript(
       scriptText,
       scopeDialect(consumer, script?.lang === "tsx" || script?.lang === "jsx"),

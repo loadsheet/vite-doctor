@@ -8,6 +8,8 @@ import { parseScript } from "../../../../core/internal/script.js";
 import type { NuxtAppSource } from "./file-classification.js";
 
 const configExtensions = ["ts", "mts", "js", "mjs", "cts", "cjs"];
+const configOverrides = ["extends", "$development", "$production", "$test", "$env"];
+const unknownSetting = { type: "Unknown" };
 
 export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: NuxtAppSource[]) {
   const configs = sources
@@ -72,41 +74,38 @@ export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: Nu
       : [],
   );
   const nitroUtils = configs.map((source) => `${join(source.serverDir, "utils")}/`);
-  const appKnown =
+  const stableConfig =
     configs.length === 1 &&
-    staticSettings(config, [
-      "imports",
-      "dir",
-      "ignore",
-      "ignorePrefix",
-      "extends",
-      "$development",
-      "$production",
-      "$test",
-      "$env",
-    ]) &&
-    !["extends", "$development", "$production", "$test", "$env"].some((key) =>
-      property(config, key),
-    );
+    staticSettings(config, []) &&
+    !configOverrides.some((key) => property(config, key));
+  const appKnown =
+    stableConfig && staticSettings(config, ["imports", "dir", "ignore", "ignorePrefix"]);
   const nitroKnown =
     appKnown &&
     staticSettings(config, ["nitro"]) &&
     !["dirs", "imports", "presets", "resolveId"].some((key) => property(nitroImports, key));
+  const appDisabled = stableConfig && property(imports, "autoImport")?.value === false;
+  const effectiveNitroImports = property(property(config, "nitro"), "imports", unknownSetting);
+  const nitroAutoImport = property(effectiveNitroImports, "autoImport", unknownSetting);
+  const nitroDisabled =
+    stableConfig &&
+    (effectiveNitroImports?.value === false ||
+      nitroAutoImport?.value === false ||
+      (appDisabled &&
+        (!nitroAutoImport ||
+          (nitroAutoImport.type === "Literal" && nitroAutoImport.value === null))));
   const nitroInclude = nitroPatterns(root, property(nitroImports, "include"));
   return {
     appKnown,
     nitroKnown,
     appScanEnabled: scan,
-    appEnabled: property(imports, "autoImport")?.value !== false,
+    appDisabled,
     appCommentsDisable: commentMarkers(imports),
     appTransform: {
       include: regexPatterns(property(property(imports, "transform"), "include")),
       exclude: regexPatterns(property(property(imports, "transform"), "exclude")),
     },
-    nitroEnabled:
-      nitroImports?.value !== false &&
-      (property(nitroImports, "autoImport")?.value ?? property(imports, "autoImport")?.value) !==
-        false,
+    nitroDisabled,
     nitroTransform: {
       include: nitroInclude?.length
         ? nitroInclude
@@ -198,10 +197,11 @@ function isLiteralSetting(node: AnyNode): boolean {
   );
 }
 
-function property(node: AnyNode, name: string): AnyNode {
-  if (node?.type !== "ObjectExpression") return;
+function property(node: AnyNode, name: string, unknown?: AnyNode): AnyNode {
+  if (!node) return;
+  if (node.type !== "ObjectExpression") return unknown;
   for (const entry of [...node.properties].reverse()) {
-    if (entry.type === "SpreadElement" || entry.computed) return;
+    if (entry.type !== "Property" || entry.computed) return unknown;
     if ((entry.key.name ?? entry.key.value) === name) return entry.value;
   }
 }
