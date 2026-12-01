@@ -550,13 +550,14 @@ describe("MCP tool output", () => {
     const found = await messages(
       {
         "server/utils/docs.ts":
-          "export const docsPayload = (docs: unknown[]) => ({ docs, total: docs.length })\n",
-        "server/mcp/tools/list-documentation-pages.ts": `export default defineMcpTool({ ${info}, async handler() {\n  const docs = await listDocs()\n  return docs.map(doc => ({ title: doc.title, path: doc.path }))\n} })\n`,
+          "export const docsPayload = async () => ({ docs: ['Guide'], total: 1 })\n",
+        "server/api/docs.ts": "export default defineEventHandler(() => docsPayload())\n",
+        "server/mcp/tools/list-documentation-pages.ts": `export default defineMcpTool({ ${info}, handler: () => {\n  const docs = [{ title: 'Guide', path: '/guide' }]\n  return docs.map(doc => ({ title: doc.title, path: doc.path }))\n} })\n`,
         "server/mcp/tools/search.ts": `export default defineMcpTool({ ${info}, handler: async () => { const results = await search()\n return results.length ? { results } : { results, hint: 'none' } } })\n`,
         "server/mcp/tools/local.ts": `export default defineMcpTool({ ${info}, handler: () => { const payload = { a: 1 }\n return payload } })\n`,
         "server/mcp/tools/literal.ts": `export default defineMcpTool({ ${info}, handler: () => [{ a: 1 }] })\n`,
-        "server/mcp/tools/helper.ts": `export default defineMcpTool({ ${info}, handler: async () => docsPayload(await listDocs()) })\n`,
-        "server/mcp/tools/json.ts": `export default defineMcpTool({ ${info}, handler: () => jsonResult({ a: 1 }) })\n`,
+        "server/mcp/tools/helper.ts": `export default defineMcpTool({ ${info}, handler: async () => docsPayload() })\n`,
+        "server/mcp/tools/json.ts": `import { jsonResult } from '@nuxtjs/mcp-toolkit/server'\nexport default defineMcpTool({ ${info}, handler: () => jsonResult({ a: 1 }) })\n`,
         "server/mcp/tools/json-true.ts": `import { jsonResult } from '@nuxtjs/mcp-toolkit/server'\nexport default defineMcpTool({ ${info}, handler: () => jsonResult({ a: 1 }, true) })\n`,
       },
       nuxtToolkit,
@@ -577,6 +578,9 @@ describe("MCP tool output", () => {
     expect(plain?.message).toContain("JSON.stringify(result, null, 2)");
     expect(plain?.message).toContain("server/utils/docs.ts");
     expect(plain?.suggestion).toContain("jsonResult(data, false)");
+    expect(plain?.suggestion).toContain("at the MCP tool boundary");
+    expect(plain?.suggestion).not.toContain("server/utils/docs.ts");
+    expect(relativePath(plain?.evidence?.[0]?.file ?? "")).toBe("server/utils/docs.ts");
     expect(found.find((diagnostic) => diagnostic.file.endsWith("json.ts"))?.suggestion).toContain(
       "Pass `false`",
     );
@@ -589,10 +593,12 @@ describe("MCP tool output", () => {
     expect(
       await codes(
         {
-          "server/mcp/tools/compact.ts": nuxtTool("() => jsonResult({ a: 1 }, false)"),
-          "server/mcp/tools/unknown-pretty.ts": nuxtTool(
-            "(input) => jsonResult({ a: 1 }, input.pretty)",
-          ),
+          "server/mcp/tools/compact.ts":
+            "import { jsonResult } from '@nuxtjs/mcp-toolkit/server'\n" +
+            nuxtTool("() => jsonResult({ a: 1 }, false)"),
+          "server/mcp/tools/unknown-pretty.ts":
+            "import { jsonResult } from '@nuxtjs/mcp-toolkit/server'\n" +
+            nuxtTool("(input) => jsonResult({ a: 1 }, input.pretty)"),
           "server/mcp/tools/string.ts": nuxtTool("async () => (await getPage()).markdown"),
           "server/mcp/tools/template.ts": nuxtTool("() => `# Docs`"),
           "server/mcp/tools/stringify.ts": nuxtTool("() => JSON.stringify([{ a: 1 }])"),
@@ -612,6 +618,68 @@ describe("MCP tool output", () => {
             "import { jsonResult } from './format'\n" + nuxtTool("() => jsonResult({ a: 1 })"),
           "server/mcp/tools/format.ts":
             "export const jsonResult = (data: unknown) => String(data)\n",
+        },
+        nuxtToolkit,
+      ),
+    ).toEqual([]);
+  });
+
+  test.each([
+    ["non-array content", "() => ({ content: 'docs', title: 'Guide' })", true],
+    ["unknown content", "(value) => ({ content: value, title: 'Guide' })", false],
+    ["getter content", "() => ({ get content() { return [] } })", false],
+    [
+      "envelope content",
+      "() => ({ content: [{ type: 'text', text: JSON.stringify({ id: 1 }, null, 2) }] })",
+      true,
+    ],
+    ["array mapping", "() => { const rows = [1, 2]; return rows.map(n => n * 2) }", true],
+    ["array chain", "() => [1, 2].filter(n => n > 1).flatMap(n => [n])", true],
+    ["iterator mapping", "() => [1, 2].values().map(n => n * 2)", false],
+    ["custom mapping", "() => ({ map: () => 'compact' }).map(() => 1)", false],
+    ["mutated array", "() => { const rows = [1]; rows.pop(); return rows }", false],
+    [
+      "mutated object",
+      "() => { const data = { id: 1 }; Object.assign(data, { content: [] }); return data }",
+      false,
+    ],
+    [
+      "escaped receiver",
+      "() => { const rows = [1]; prepare(rows); return rows.map(n => n) }",
+      false,
+    ],
+    ["empty JSON array", "() => jsonResult([])", false],
+    ["empty JSON object", "() => jsonResult({})", false],
+    ["scalar JSON", "() => jsonResult(42, true)", false],
+    ["aliased toolkit helper", "() => toJson({ id: 1 })", true],
+  ])("handles %s in Nuxt MCP output", async (_name, handler, reports) => {
+    const options = `{ annotations: { title: 'Docs', readOnlyHint: true }, handler: ${handler} }`;
+    expect(
+      await codes(
+        {
+          "server/mcp/tools/docs.ts":
+            "import { jsonResult, jsonResult as toJson } from '@nuxtjs/mcp-toolkit/server'\n" +
+            tool(options, "@nuxtjs/mcp-toolkit/server"),
+        },
+        nuxtToolkit,
+      ),
+    ).toEqual(reports ? ["MCP0004 server/mcp/tools/docs.ts"] : []);
+  });
+
+  test("does not assume jsonResult from #imports is the toolkit helper", async () => {
+    expect(
+      await codes(
+        {
+          "nuxt.config.ts":
+            "export default defineNuxtConfig({ modules: ['@nuxtjs/mcp-toolkit'], mcp: { autoImports: false } })",
+          "server/utils/json.ts":
+            "export const jsonResult = (data: unknown) => JSON.stringify(data)",
+          "server/mcp/tools/docs.ts":
+            "import { jsonResult } from '#imports'\n" +
+            tool(
+              "{ annotations: { title: 'Docs', readOnlyHint: true }, handler: () => jsonResult({ id: 1 }) }",
+              "@nuxtjs/mcp-toolkit/server",
+            ),
         },
         nuxtToolkit,
       ),

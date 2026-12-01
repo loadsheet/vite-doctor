@@ -7,9 +7,6 @@ import {
   type McpToolDefinition,
 } from "./shared.js";
 
-const TOOLKIT_FIX =
-  "Return `jsonResult(data, false)`, or a compact `JSON.stringify(data)` string, instead";
-
 function describeOutput(tool: McpToolDefinition, output: McpIndentedJson) {
   const helper = output.helper;
   const where = helper ? ` in ${helper.displayPath}` : "";
@@ -17,9 +14,9 @@ function describeOutput(tool: McpToolDefinition, output: McpIndentedJson) {
   if (output.source === "plain-value")
     return {
       why: `MCP tool ${label} returns a plain object or array${where}, which @nuxtjs/mcp-toolkit sends as \`JSON.stringify(result, null, 2)\`. The indentation reaches the model as tokens that carry no data.`,
-      fix: `${TOOLKIT_FIX} of the plain value${where}.`,
+      fix: "Wrap the returned value or helper call in `JSON.stringify(data)` (await it first if asynchronous), or use `jsonResult(data, false)` at the MCP tool boundary. Keep shared helpers' return values unchanged.",
       evidence:
-        "The handler returns an object or array without `content`, `structuredContent`, or `isError`, which the toolkit serializes with an indent of 2.",
+        "The tool returns an object or array with no array-valued `content`, `structuredContent` key, or `isError` key. The toolkit serializes it with an indent of 2.",
     };
   if (output.source === "json-result")
     return {
@@ -59,9 +56,10 @@ export const noIndentedJsonOutput = createRule({
       {
         title: "Return compact JSON from @nuxtjs/mcp-toolkit",
         language: "ts",
-        invalid: "export default defineMcpTool({\n  handler: async () => await listDrops(),\n})",
+        invalid:
+          "export default defineMcpTool({\n  handler: async () => ({ drops: await listDrops() }),\n})",
         valid:
-          "export default defineMcpTool({\n  handler: async () => jsonResult(await listDrops(), false),\n})",
+          "export default defineMcpTool({\n  handler: async () => JSON.stringify({ drops: await listDrops() }),\n})",
       },
     ],
     category: "tools",

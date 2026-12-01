@@ -509,8 +509,7 @@ interface IndentedJsonSite {
   source: McpIndentedJsonSource;
 }
 
-const TOOLKIT_IMPORT = /^(?:@nuxtjs\/mcp-toolkit(?:\/|$)|#imports$)/;
-const CALL_TOOL_RESULT_KEYS = new Set(["content", "structuredContent", "isError"]);
+const TOOLKIT_IMPORT = /^@nuxtjs\/mcp-toolkit(?:\/|$)/;
 const ARRAY_RESULT_METHODS = new Set(["map", "filter", "flatMap"]);
 
 type OutputPosition = "result" | "content" | "block" | "text";
@@ -525,7 +524,6 @@ function findIndentedJsonOutput(
   // @nuxtjs/mcp-toolkit 0.24.4 (`normalizeToolResult`) sends a returned object or array that is
   // not a CallToolResult as `JSON.stringify(result, null, 2)`, and `jsonResult(data)` indents too.
   const nuxtToolkit = library === "@nuxtjs/mcp-toolkit";
-  const followed = new Set<AnyNode>();
   const autoImports = nuxtToolkit || library === "nitro-mcp-toolkit";
   const resolveModule = library === "@vite-hub/mcp" ? resolveViteModule : resolveRelativeModule;
   const resolveBinding = (current: ParsedModule, identifier: AnyNode) =>
@@ -566,28 +564,23 @@ function findIndentedJsonOutput(
     } else if (node?.type === "AwaitExpression") {
       read(node.argument);
     } else if (node?.type === "ObjectExpression" && position === "result") {
-      const keys = staticKeys(node);
-      if (nuxtToolkit && keys?.length && !keys.some((key) => CALL_TOOL_RESULT_KEYS.has(key)))
+      if (nuxtToolkit && isPlainToolkitObject(current, node))
         found.push({ anchor: anchor ?? node, module: current, node, source: "plain-value" });
       else read(outputProperty(node, "content"), "content");
     } else if (
       nuxtToolkit &&
       position === "result" &&
-      ((node?.type === "ArrayExpression" && node.elements.length > 0) || isArrayMethodCall(node))
+      (node?.type === "ArrayExpression" || node?.type === "CallExpression") &&
+      valueShape(current, node) === "array"
     ) {
       found.push({ anchor: anchor ?? node, module: current, node, source: "plain-value" });
       return;
-    } else if (nuxtToolkit && position === "result" && node?.type === "Identifier") {
-      const target = resolveBinding(current, node);
-      if ("reason" in target || followed.has(target.node)) return;
-      followed.add(target.node);
-      readValue(
-        target.module,
-        target.node,
-        position,
-        depth,
-        target.module === current ? anchor : (anchor ?? node),
-      );
+    } else if (
+      nuxtToolkit &&
+      (position === "result" || position === "content") &&
+      node?.type === "Identifier"
+    ) {
+      read(stableLocalInitializer(current, node));
     } else if (node?.type === "ArrayExpression" && position === "content") {
       for (const element of node.elements) read(element, "block");
     } else if (node?.type === "ObjectExpression" && position === "block") {
@@ -602,8 +595,8 @@ function findIndentedJsonOutput(
       return;
     }
     const callee = unwrap(node.callee);
-    if (nuxtToolkit && position === "result" && isToolkitJsonResult(modules, current, callee)) {
-      if (isPrettyJsonResult(node))
+    if (nuxtToolkit && position === "result" && isToolkitJsonResult(current, callee)) {
+      if (isPrettyJsonResult(node) && !isCompactJsonLiteral(node.arguments[0]))
         found.push({ anchor: anchor ?? node, module: current, node, source: "json-result" });
       return;
     }
@@ -645,34 +638,91 @@ function staticKeys(object: AnyNode): string[] | undefined {
   return keys;
 }
 
-/** `rows.map(fn)` and its kin return an array when they get a callback inline. */
-function isArrayMethodCall(node: AnyNode): boolean {
-  const callee = unwrap(node?.callee);
+function isPlainToolkitObject(module: ParsedModule, node: AnyNode): boolean {
+  const keys = staticKeys(node);
+  if (
+    !keys?.length ||
+    keys.some(
+      (key) =>
+        key === "structuredContent" || key === "isError" || key === "__proto__" || key === "toJSON",
+    )
+  )
+    return false;
   return (
-    node?.type === "CallExpression" &&
-    callee?.type === "MemberExpression" &&
-    !callee.computed &&
-    ARRAY_RESULT_METHODS.has(callee.property?.name) &&
-    FUNCTION_TYPES.has(unwrap(node.arguments?.[0])?.type)
+    !keys.includes("content") || valueShape(module, outputProperty(node, "content")) === "non-array"
   );
 }
 
-function isToolkitJsonResult(modules: ProjectModules, module: ParsedModule, callee: AnyNode) {
-  if (callee?.type !== "Identifier" || callee.name !== "jsonResult") return false;
-  const reference = module.references.get(callee.start);
-  if (!reference) return false;
-  // Unbound, it is the toolkit's auto-import unless a project `utils` file exports the same name.
-  if (!reference.resolved) return !autoImportedConstants(modules).has("jsonResult");
-  return reference.resolved.defs.some(
-    (definition) =>
-      definition.type === "ImportBinding" &&
-      definition.parent.type === "ImportDeclaration" &&
-      definition.parent.importKind !== "type" &&
-      TOOLKIT_IMPORT.test(definition.parent.source.value) &&
-      definition.node.type === "ImportSpecifier" &&
-      definition.node.importKind !== "type" &&
-      specifierName(definition.node.imported) === "jsonResult",
+function stableLocalInitializer(module: ParsedModule, identifier: AnyNode): AnyNode {
+  const reference = module.references.get(identifier.start);
+  const variable = reference?.resolved;
+  const definition = variable?.defs[0];
+  if (!variable || variable.defs.length !== 1 || definition?.type !== "Variable") return undefined;
+  // Another use may mutate the value or let it escape; `const` only protects the binding.
+  if (variable.references.some((use) => use !== reference && !use.init && use.isValueReference))
+    return undefined;
+  const init = module.constants.get(definition.name.range[0]);
+  if (
+    init &&
+    init.end <= identifier.start &&
+    ![...module.exportedConstants.values()].includes(init)
+  )
+    return init;
+}
+
+type ValueShape = "array" | "empty-array" | "non-array" | "unknown";
+
+function valueShape(module: ParsedModule, expression: AnyNode): ValueShape {
+  const node = unwrap(expression);
+  switch (node?.type) {
+    case "ArrayExpression":
+      return node.elements.length ? "array" : "empty-array";
+    case "ObjectExpression":
+    case "Literal":
+    case "TemplateLiteral":
+      return "non-array";
+    case "Identifier":
+      return valueShape(module, stableLocalInitializer(module, node));
+    case "CallExpression": {
+      const callee = unwrap(node.callee);
+      if (
+        callee?.type === "MemberExpression" &&
+        !callee.computed &&
+        ARRAY_RESULT_METHODS.has(callee.property?.name) &&
+        FUNCTION_TYPES.has(unwrap(node.arguments?.[0])?.type)
+      ) {
+        const receiver = valueShape(module, callee.object);
+        if (receiver === "array" || receiver === "empty-array") return receiver;
+      }
+    }
+  }
+  return "unknown";
+}
+
+function isCompactJsonLiteral(expression: AnyNode): boolean {
+  const node = unwrap(expression);
+  return (
+    node?.type === "Literal" ||
+    node?.type === "TemplateLiteral" ||
+    (node?.type === "ArrayExpression" && node.elements.length === 0) ||
+    (node?.type === "ObjectExpression" && node.properties.length === 0)
   );
+}
+
+function isToolkitJsonResult(module: ParsedModule, callee: AnyNode) {
+  if (callee?.type !== "Identifier") return false;
+  return module.references
+    .get(callee.start)
+    ?.resolved?.defs.some(
+      (definition) =>
+        definition.type === "ImportBinding" &&
+        definition.parent.type === "ImportDeclaration" &&
+        definition.parent.importKind !== "type" &&
+        TOOLKIT_IMPORT.test(definition.parent.source.value) &&
+        definition.node.type === "ImportSpecifier" &&
+        definition.node.importKind !== "type" &&
+        specifierName(definition.node.imported) === "jsonResult",
+    );
 }
 
 /** `jsonResult(data)` and `jsonResult(data, true)`; any other second argument is not read. */
