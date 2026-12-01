@@ -168,15 +168,24 @@ export async function hasRuntimeImporter(ctx: RuleContext): Promise<boolean> {
       ),
     ].flatMap((file) => (file ? [resolve(root, file)] : [])),
   );
+  const sourceAppDir = manifest
+    ? undefined
+    : sourceDir(ctx, mainRoot, defaultSourceDir(ctx, mainRoot));
   const sourceDirs = manifest
     ? [nuxt.appDir, ...nuxt.layers.flatMap((layer) => (layer.srcDir ? [layer.srcDir] : []))]
-    : [sourceDir(ctx, mainRoot, defaultSourceDir(ctx, mainRoot))];
-  const isEntry = (file: string) =>
-    included?.(file) !== false &&
-    (entries.has(file) ||
-      sourceDirs.some(
-        (dir) => dir && /^(?:(?:app|error)\.vue$|layouts\/.*\.vue$)/.test(relative(dir, file)),
-      ));
+    : [sourceAppDir];
+  const pages = sourceAppDir && conventionalPagesDir(ctx, mainRoot, sourceAppDir);
+  const isEntry = (file: string) => {
+    const includedFile = included?.(file);
+    return (
+      includedFile !== false &&
+      (entries.has(file) ||
+        (includedFile === true && pages && file.startsWith(`${pages}/`) && file.endsWith(".vue")) ||
+        sourceDirs.some(
+          (dir) => dir && /^(?:(?:app|error)\.vue$|layouts\/.*\.vue$)/.test(relative(dir, file)),
+        ))
+    );
+  };
 
   const reachable = [ctx.file.path];
   const seen = new Set(reachable);
@@ -195,6 +204,33 @@ export async function hasRuntimeImporter(ctx: RuleContext): Promise<boolean> {
     }
   }
   return false;
+}
+
+function conventionalPagesDir(ctx: RuleContext, root: string, appDir: string) {
+  if (!hasStaticRootConfig(ctx, root)) return;
+  const pages = sourceOption(ctx, root, "pages");
+  if (pages?.type === "ObjectExpression") {
+    const enabled = sourceOption(ctx, root, "pages", "enabled");
+    if (enabled !== undefined && !(enabled?.type === "Literal" && enabled.value === true)) return;
+    if (sourceOption(ctx, root, "pages", "pattern") !== undefined) return;
+  } else if (pages !== undefined && !(pages?.type === "Literal" && pages.value === true)) {
+    return;
+  }
+  const extensions = sourceOption(ctx, root, "extensions");
+  if (
+    extensions !== undefined &&
+    !(
+      extensions?.type === "ArrayExpression" &&
+      extensions.elements.some(
+        (entry: AnyNode) => entry?.type === "Literal" && entry.value === ".vue",
+      )
+    )
+  )
+    return;
+  const dir = sourceOption(ctx, root, "dir", "pages");
+  if (dir === undefined) return resolve(appDir, "pages");
+  if (dir?.type === "Literal" && typeof dir.value === "string")
+    return resolve(appDir, dir.value || "pages");
 }
 
 function preservesValueImports(ctx: RuleContext, root: string): boolean {

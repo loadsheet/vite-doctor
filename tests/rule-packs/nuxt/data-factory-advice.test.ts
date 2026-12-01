@@ -246,7 +246,60 @@ export const useShadowed = createUseAsyncData()`,
 });
 
 test.each([
+  ["default", "app/pages/index.vue", "", "", true],
+  ["custom", "app/views/index.vue", "dir: { pages: 'views' }", "", true],
+  ["disabled", "app/pages/index.vue", "pages: false", "", false],
+  ["disabled options", "app/pages/index.vue", "pages: { enabled: false }", "", false],
+  ["ignored", "app/pages/index.vue", "", "/app/pages/index.vue\n", false],
+  ["outside pages", "app/unused/index.vue", "", "", false],
+] as const)("checks source-only pages: %s", async (_kind, page, config, ignore, reports) => {
+  const file = "app/composables/ignored.ts";
+  expect(
+    await diagnose(
+      {
+        [page]: `<script setup>
+import { useOrders } from '../composables/ignored'
+await useOrders(async () => [])
+</script>`,
+        [file]: `import { createUseAsyncData } from '#app/composables/asyncData'
+export const useOrders = createUseAsyncData({})`,
+        "nuxt.config.ts": `export default defineNuxtConfig({ ${config} })`,
+        ".nuxtignore": `/${file}\n${ignore}`,
+      },
+      "4.7.0",
+      allFactoryRules,
+    ),
+  ).toEqual(
+    reports
+      ? [
+          ["NUXT0022", "ignored.ts"],
+          ["NUXT0024", "ignored.ts"],
+        ]
+      : [],
+  );
+});
+
+const templateCases: Record<string, string> = {
+  "template read with elision enabled": '<button @click="loadOrders(async () => [])" />',
+  "template text with elision enabled": '<p title="loadOrders">loadOrders</p>',
+};
+
+test.each([
   ["bare", "await useIgnoredOrders(async () => [])", true, false, true],
+  [
+    "template read with elision enabled",
+    "import { useIgnoredOrders as loadOrders } from '#imports'",
+    false,
+    false,
+    true,
+  ],
+  [
+    "template text with elision enabled",
+    "import { useIgnoredOrders as loadOrders } from '#imports'",
+    false,
+    false,
+    false,
+  ],
   [
     "written",
     "import { useIgnoredOrders as useOrders } from '#imports'\nawait useOrders(async () => [])",
@@ -302,9 +355,9 @@ test.each([
     expect(
       await diagnose(
         {
-          "app/app.vue": `<script setup lang="ts">\n${helper ? (kind === "unreachable" ? "" : "import './composables/draft'") : caller}\n</script>`,
+          "app/app.vue": `<script setup lang="ts">\n${helper ? (kind === "unreachable" ? "" : "import './composables/draft'") : caller}\n</script>${templateCases[kind] ? `\n<template>${templateCases[kind]}</template>` : ""}`,
           ...(helper && { "app/composables/draft.ts": caller }),
-          ...((kind === "erased" || kind === "value read with elision enabled") && {
+          ...((kind === "erased" || kind.endsWith("with elision enabled")) && {
             "nuxt.config.ts":
               "export default defineNuxtConfig({ typescript: { appTsConfig: { compilerOptions: { verbatimModuleSyntax: false } } } })",
           }),

@@ -20,7 +20,7 @@ import {
   type ScopeReference,
   type ScriptScope,
 } from "./script-scope.js";
-import { createVueScriptForParsing } from "./sfc.js";
+import { createVueScriptForParsing, templateUsedImports } from "./sfc.js";
 
 /** A file reading a binding that Nuxt or Nitro auto-imports from another source file of the run. */
 export interface AutoImportEdge {
@@ -47,9 +47,9 @@ export function sessionAutoImportEdges(session: ScanSession): readonly AutoImpor
  * file of the run.
  * Files reachable from both entry graphs resolve independently against both registries.
  * Auto-imports from packages (`ref`, `useFetch`) never become edges.
- * Template references are left out: rendered components are Component Usage, and template
- * expressions are not scope-analyzed. Only a current Nuxt manifest proves which names are
- * auto-imported, so a registry that is missing, or that lists an export its file no longer has,
+ * Templates can retain written imports but do not contribute implicit edges here. Only a
+ * current Nuxt manifest proves which names are auto-imported, so a registry that is missing,
+ * or that lists an export its file no longer has,
  * gives no auto-import edges and an evidence gap instead. Concurrent callers share one collection.
  */
 export function collectAutoImportEdges(
@@ -215,6 +215,13 @@ async function collect(
     if (written) {
       const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
       const typeQueries = typeQueryRanges(scope);
+      const imports: {
+        name: string;
+        local: string;
+        start: number;
+        end: number;
+        elidable: boolean;
+      }[] = [];
       for (const node of scope.ast.body) {
         if (
           node.type !== "ImportDeclaration" ||
@@ -225,14 +232,23 @@ async function collect(
         for (const specifier of node.specifiers) {
           if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
           const imported = specifier.imported;
+          const name = imported.name ?? imported.value;
+          if (!owned.has(name)) continue;
           const [start, end] = imported.range as [number, number];
-          const binding = moduleScope?.set.get(specifier.local.name);
-          const needsPreservation =
+          const local = specifier.local.name;
+          const binding = moduleScope?.set.get(local);
+          const elidable =
             script.typescript &&
             !binding?.references.some((reference) => isRuntimeRead(reference, typeQueries));
-          addEdge(imported.name ?? imported.value, start, end, needsPreservation);
+          imports.push({ name, local, start, end, elidable });
         }
       }
+      const used = templateUsedImports(
+        handle.sfc,
+        imports.filter(({ elidable }) => elidable).map(({ local }) => local),
+      );
+      for (const { name, local, start, end, elidable } of imports)
+        addEdge(name, start, end, elidable && !used.has(local));
     }
     if (implicit) {
       for (const reference of runtimeReads(scope, script.setup)) {
