@@ -3,10 +3,11 @@ import type { Linter } from "eslint";
 type MessageData = Record<string, string>;
 
 interface FindingCopy {
+  problem?: (data: MessageData) => string;
   /** What people using the app see or lose because of the finding. */
   consequence: string;
   /** The remedy, when the upstream message has none or only hints at it. Defaults to the upstream remedy. */
-  fix?: (data: MessageData) => string;
+  fix?: (data: MessageData) => string | undefined;
 }
 
 /** Marks a messageId upstream uses only to describe a suggested edit. */
@@ -28,6 +29,35 @@ const respaced =
 const relaidOut =
   "Layout classes on the component can fight the layout it sets itself, so this instance can render differently from the same component elsewhere in the app.";
 const noCss = "The element renders without the style that class was meant to add.";
+
+// A size or padding class changes the component's own box, which nothing outside it can change.
+function boxFix(d: MessageData): string | undefined {
+  const base = (d.className ?? "")
+    .slice((d.className ?? "").search(/[^:]*$/))
+    .replace(/^!|!$/g, "");
+  const box = /^-?(?:size|(?:min-|max-)?[wh])-/.test(base)
+    ? "size"
+    : /^-?p[xytrblse]?-/.test(base)
+      ? "padding"
+      : undefined;
+  if (!box) return undefined;
+  const use = d.sizes ? `Use a size (${d.sizes}), or add one ${d.where}` : `Add a size ${d.where}`;
+  const outside =
+    box === "size"
+      ? `a parent element cannot set the size of <${d.component}> itself`
+      : `spacing outside <${d.component}> cannot change the padding inside it`;
+  return `${use} if the design calls for this ${box}: ${outside}.`;
+}
+
+// Without `allow`, `deny`, or `contracts`, @shadcn/lint allows no layout class on any component,
+// so "its contract" names a default policy rather than anything the component declares.
+const defaultClosedLayout: FindingCopy = {
+  problem: (d) =>
+    `"${d.className}" is not allowed on <${d.component}>: no contract lists classes for it, and by default no-restyle allows none.`,
+  consequence: relaidOut,
+  fix: (d) =>
+    `${boxFix(d) ?? "Put layout classes on a parent element instead."} If callers are meant to set this on <${d.component}>, allow it in the Rule's \`allow\` option or a contract for <${d.component}>.`,
+};
 
 // The value is a `var(--…)` reference, so it follows the theme and only the inline placement is left to report.
 const inlineOverride =
@@ -54,17 +84,17 @@ export const designSystemMessageCopy: Record<string, Record<string, MessageCopy>
       fix: (d) =>
         `Remove "${d.className}" from <${d.component}>, and use one of its variants for a different look.`,
     },
-    layoutClass: { consequence: relaidOut },
-    layoutClassClosed: { consequence: relaidOut },
+    layoutClass: { consequence: relaidOut, fix: boxFix },
+    layoutClassClosed: { consequence: relaidOut, fix: boxFix },
     unclassifiedClass: {
       consequence:
         "If the class is misspelled, Tailwind generates no CSS for it and the intended style never appears.",
     },
     declaredClass: { consequence: restyled },
-    spacingClassWithSizes: { consequence: respaced },
-    spacingClassNoSizes: { consequence: respaced },
-    spacingClassViaWrapperWithSizes: { consequence: respaced },
-    spacingClassViaWrapperNoSizes: { consequence: respaced },
+    spacingClassWithSizes: { consequence: respaced, fix: boxFix },
+    spacingClassNoSizes: { consequence: respaced, fix: boxFix },
+    spacingClassViaWrapperWithSizes: { consequence: respaced, fix: boxFix },
+    spacingClassViaWrapperNoSizes: { consequence: respaced, fix: boxFix },
   },
   "no-raw-colors": {
     paletteClass: fixedColor,
@@ -192,21 +222,30 @@ export function designSystemCopy(
   message: Linter.LintMessage,
   templates: Record<string, string>,
   docsUrl: string,
-  readsThemeVariable?: boolean,
+  report?: {
+    data: Record<string, unknown>;
+    themeVariableStyle: boolean;
+    defaultRestylePolicy: boolean;
+  },
 ): { why: string; fix: string } {
   const id = message.messageId;
   const parsed = findingData(message, templates);
   const copy =
-    rule === "no-inline-styles" && id === "inlineStyle" && readsThemeVariable
+    rule === "no-inline-styles" && id === "inlineStyle" && report?.themeVariableStyle
       ? themeVariableStyle
-      : id
-        ? designSystemMessageCopy[rule]?.[id]
-        : undefined;
+      : rule === "no-restyle" && id === "layoutClassClosed" && report?.defaultRestylePolicy
+        ? defaultClosedLayout
+        : id
+          ? designSystemMessageCopy[rule]?.[id]
+          : undefined;
   // A custom `message` option or settings note drops the messageId, so the rendered text is opaque.
   if (!copy || copy === suggestion || !parsed) return customCopy(message, docsUrl);
-  const { template, data } = parsed;
+  const { template } = parsed;
+  // The report also carries data its message template leaves out, such as a component's sizes.
+  const data: MessageData = { ...stringData(report?.data), ...parsed.data };
+  const problem = copy.problem?.(data) ?? interpolate(template.problem, data);
   return {
-    why: `${interpolate(template.problem, data)} ${copy.consequence}`,
+    why: `${problem} ${copy.consequence}`,
     fix: copy.fix?.(data) ?? interpolate(template.remedy, data),
   };
 }
@@ -228,6 +267,12 @@ export function findingData(
   const suggested = message.suggestions?.[0] as { data?: Record<string, unknown> } | undefined;
   for (const [key, value] of Object.entries(suggested?.data ?? {})) data[key] ??= String(value);
   return { template, data };
+}
+
+function stringData(data: Record<string, unknown> = {}): MessageData {
+  return Object.fromEntries(
+    Object.entries(data).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
 }
 
 function customCopy(message: Linter.LintMessage, docsUrl: string): { why: string; fix: string } {

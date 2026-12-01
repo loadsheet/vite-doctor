@@ -134,7 +134,7 @@ export function createDesignSystemRule(options: {
               message,
               templates,
               options.docsUrl,
-              recordedReports.get(message)?.themeVariableStyle,
+              recordedReports.get(message),
             ),
           ),
           {
@@ -224,6 +224,7 @@ function loadShadcnLint(): Promise<ShadcnLint> {
 type RecordedReport = {
   data: Record<string, unknown>;
   defaultArbitraryPolicy: boolean;
+  defaultRestylePolicy: boolean;
   themeVariableStyle: boolean;
 };
 const recordedReports = new WeakMap<Linter.LintMessage, RecordedReport>();
@@ -256,6 +257,8 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
           create(context: { options: unknown[]; report(descriptor: unknown): void }) {
             const defaultArbitraryPolicy =
               name === "no-arbitrary-values" && !hasVocabularyPolicy(context.options[0]);
+            const defaultRestylePolicy =
+              name === "no-restyle" && !hasVocabularyPolicy(context.options[0]);
             const recording = Object.create(context, {
               report: {
                 value(descriptor: ReportDescriptor) {
@@ -270,6 +273,7 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
                     const report = {
                       data,
                       defaultArbitraryPolicy,
+                      defaultRestylePolicy,
                       themeVariableStyle:
                         name === "no-inline-styles" &&
                         descriptor.messageId === "inlineStyle" &&
