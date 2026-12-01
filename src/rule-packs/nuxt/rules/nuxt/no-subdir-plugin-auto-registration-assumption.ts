@@ -1,3 +1,6 @@
+import { fileScriptScope } from "../../../../core/internal/script-scope.js";
+import type { RuleContext } from "../../../../core/index.js";
+import { unwrapExpression } from "./async-data.js";
 import { AnyNode, createRule, isExplicitPlugin } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
@@ -38,22 +41,73 @@ export const noSubdirPluginAutoRegistrationAssumption = createRule({
     };
     return {
       Program(node: AnyNode) {
-        if (hasDefaultExport(node)) reportOnce();
+        if (hasPotentialPluginDefault(node, ctx)) reportOnce();
       },
     };
   },
 });
 
-// Nuxt registers a plugin file's default export. A nested module with only named exports is a
-// helper that a top-level plugin imports, not a plugin that went unregistered.
-function hasDefaultExport(program: AnyNode): boolean {
-  return (program.body ?? []).some(
-    (statement: AnyNode) =>
-      statement.type === "ExportDefaultDeclaration" ||
-      (statement.type === "ExportNamedDeclaration" &&
-        (statement.specifiers ?? []).some(
-          (specifier: AnyNode) =>
-            (specifier.exported?.name ?? specifier.exported?.value) === "default",
-        )),
-  );
+function hasPotentialPluginDefault(program: AnyNode, ctx: RuleContext): boolean {
+  return (program.body ?? []).some((statement: AnyNode) => {
+    if (statement.exportKind === "type") return false;
+    if (statement.type === "ExportDefaultDeclaration") {
+      return !isNonPluginDefault(statement.declaration, ctx);
+    }
+    return (
+      statement.type === "ExportNamedDeclaration" &&
+      (statement.specifiers ?? []).some(
+        (specifier: AnyNode) =>
+          specifier.exportKind !== "type" &&
+          (specifier.exported?.name ?? specifier.exported?.value) === "default" &&
+          (statement.source || !isNonPluginDefault(specifier.local, ctx)),
+      )
+    );
+  });
+}
+
+const NON_PLUGIN_DEFAULTS = new Set([
+  "ArrayExpression",
+  "BinaryExpression",
+  "ClassDeclaration",
+  "ClassExpression",
+  "Literal",
+  "ObjectExpression",
+  "TemplateLiteral",
+  "TSInterfaceDeclaration",
+  "TSDeclareFunction",
+  "UnaryExpression",
+  "UpdateExpression",
+]);
+
+function isNonPluginDefault(expression: AnyNode, ctx: RuleContext): boolean {
+  let value = unwrapExpression(expression);
+  const seen = new Set<string>();
+  while (value?.type === "Identifier" && !seen.has(value.name)) {
+    seen.add(value.name);
+    const binding = fileScriptScope(ctx)
+      ?.scopeManager.scopes.find((scope) => scope.type === "module")
+      ?.set.get(value.name);
+    if (!binding?.defs.length) return false;
+    const runtimeDefs = binding.defs.filter(
+      (def) =>
+        def.isVariableDefinition &&
+        !(
+          def.type === "ImportBinding" &&
+          (def.parent?.importKind === "type" ||
+            ("importKind" in def.node && def.node.importKind === "type"))
+        ),
+    );
+    if (runtimeDefs.length === 0) return true;
+    const [def] = runtimeDefs;
+    if (runtimeDefs.length !== 1) return false;
+    if (
+      def.type !== "Variable" ||
+      def.parent.kind !== "const" ||
+      def.node.id.type !== "Identifier"
+    ) {
+      return false;
+    }
+    value = unwrapExpression(def.node.init);
+  }
+  return NON_PLUGIN_DEFAULTS.has(value?.type);
 }

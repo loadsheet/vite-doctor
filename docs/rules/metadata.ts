@@ -1638,7 +1638,7 @@ export const ruleDocumentationMetadata = {
   "nuxt/plugins/no-subdir-auto-registration-assumption": {
     description:
       "Finds plugin files nested under app/plugins/ that Nuxt does not register on its own.",
-    why: "Nuxt registers the top-level files in app/plugins/ and the index file of each subdirectory. Any other nested file with a default export never runs unless something registers it. Nested files with only named exports are helpers that a top-level plugin imports, so Doctor skips them.",
+    why: "Nuxt auto-registers top-level plugin files and subdirectory index files. Doctor checks other nested files for a default export that could be a plugin, including re-exports. It skips modules with only named exports, type-only defaults, and defaults that are clearly non-callable data. Helpers can stay nested and be imported normally.",
     recommendedReplacement:
       "Move the plugin to app/plugins/, rename it to an index file, or register it in nuxt.config plugins.",
     examples: [

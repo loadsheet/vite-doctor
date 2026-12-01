@@ -442,6 +442,36 @@ target.value?.getBoundingClientRect()
   ]);
 });
 
+test("nested plugin rule ignores non-callable and type-only defaults", async () => {
+  const result = await runRuleFixture({
+    rule: noSubdirPluginAutoRegistrationAssumption,
+    framework: "nuxt",
+    files: {
+      "app/plugins/nested/files.ts": `export default ['logo.svg'] as const`,
+      "app/plugins/nested/alias.ts": `const files = ['logo.svg']; const assets = files; export { assets as default }`,
+      "app/plugins/nested/identifier.ts": `export const files = ['logo.svg']; export default files`,
+      "app/plugins/nested/interface.ts": `export default interface Options {}`,
+      "app/plugins/nested/type-declaration.ts": `type Options = {}; export type { Options as default }`,
+      "app/plugins/nested/type-specifier.ts": `export { type Options as default } from './interface'`,
+      "app/plugins/nested/type-local.ts": `interface Options {}; export { Options as default }`,
+      "app/plugins/nested/type-import.ts": `import type Options from './interface'; export default Options`,
+      "app/plugins/nested/plugin.ts": `export default function plugin() {}`,
+      "app/plugins/nested/plugin-alias.ts": `const plugin = () => {}; export { plugin as default }`,
+      "app/plugins/nested/plugin-object.ts": `export default defineNuxtPlugin({ setup() {} })`,
+      "app/plugins/nested/plugin-mutable.ts": `let plugin; plugin = () => {}; export { plugin as default }`,
+      "app/plugins/nested/plugin-reexport.ts": `export { plugin as default } from './implementation'`,
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.file?.replace(/^.*app\//, "app/")).sort()).toEqual([
+    "app/plugins/nested/plugin-alias.ts",
+    "app/plugins/nested/plugin-mutable.ts",
+    "app/plugins/nested/plugin-object.ts",
+    "app/plugins/nested/plugin-reexport.ts",
+    "app/plugins/nested/plugin.ts",
+  ]);
+});
+
 test("VueUse preference rules skip existing composables and non-runtime files", async () => {
   const timers = await runRuleFixture({
     rule: preferUseTimers,
