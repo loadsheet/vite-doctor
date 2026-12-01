@@ -413,7 +413,10 @@ function localConst(references: ScriptReferences, node: AnyNode): AnyNode {
 }
 
 function readsCaller(ctx: RuleContext, file: string): boolean {
-  const parsed = parseScriptSync(file, readProjectFile(ctx.fs, file), { range: true });
+  const parsed = parseScriptSync(file, readProjectFile(ctx.fs, file), {
+    astType: "ts",
+    range: true,
+  });
   if (parsed.errors.length) return true;
   const readsFrom = (node: AnyNode, property: string) =>
     node?.type === "MemberExpression" && staticPropertyName(node) === property;
@@ -994,7 +997,7 @@ function handlerFromFactory(ctx: RuleContext, program: AnyNode, factory: AnyNode
 function hasGuardOrPublicMarker(ctx: RuleContext, file: string, { route = false } = {}): boolean {
   try {
     const source = readProjectFile(ctx.fs, file);
-    const parsed = parseScriptSync(file, source, { range: true });
+    const parsed = parseScriptSync(file, source, { astType: "ts", range: true });
     if (parsed.errors.length) return false;
     if (route && isMarkedPublic(source, parsed.comments)) return true;
     const resolver = guardResolver(ctx);
@@ -1530,7 +1533,10 @@ function parseModule(resolver: GuardResolver, file: string): ParsedModule | null
   if (resolver.modules.has(file)) return resolver.modules.get(file)!;
   let module: ParsedModule | null = null;
   try {
-    const parsed = parseScriptSync(file, readProjectFile(resolver.ctx.fs, file), { range: true });
+    const parsed = parseScriptSync(file, readProjectFile(resolver.ctx.fs, file), {
+      astType: "ts",
+      range: true,
+    });
     if (!parsed.errors.length) module = { file, program: parsed.program };
   } catch {
     module = null;

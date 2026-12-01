@@ -154,6 +154,28 @@ export default defineEventHandler(event => { requireAdmin(event); return [] })`,
     ).toEqual([]);
   });
 
+  test.each(["local", "imported"])(
+    "accepts a JavaScript runtime config guard (%s)",
+    async (location) => {
+      const guard = `function requireAdmin(event) {
+  const { adminSecret: expected } = useRuntimeConfig(event)
+  if (!expected) throw createError({ statusCode: 500 })
+  if (getRequestHeader(event, 'authorization') !== expected) throw createError({ statusCode: 401 })
+}`;
+      const handler =
+        "export default defineEventHandler(event => { requireAdmin(event); return [] })";
+      const file = "server/api/admin/index.get.js";
+      const files: Record<string, string> =
+        location === "local"
+          ? { [file]: `${guard}\n${handler}` }
+          : {
+              [file]: `import { requireAdmin } from '../../utils/require-admin.js'\n${handler}`,
+              "server/utils/require-admin.js": `export ${guard}`,
+            };
+      expect(await reported(files, { dependencies: { nuxt: "4.0.0" } })).toEqual([]);
+    },
+  );
+
   test.each([
     ['getRequestHeader(event, "x-api-key")', "if (!expected) throw new Error()"],
     ["useRuntimeConfig(event).public.adminSecret", "if (!expected) throw new Error()"],
@@ -751,13 +773,15 @@ export default defineEventHandler(async event => {
   ])(
     "distinguishes caller credentials from other bulk header reads: %s",
     async (body, sensitive) => {
-      const file = "server/api/users/orders.get.ts";
+      const tsFile = "server/api/users/orders.get.ts";
+      const jsFile = "server/api/users/index.get.js";
+      const handler = `export default defineEventHandler(event => { ${body} })`;
       expect(
         await reported(
-          { [file]: `export default defineEventHandler(event => { ${body} })` },
+          { [tsFile]: handler, [jsFile]: handler },
           { dependencies: { h3: "1.15.0", nuxt: "4.0.0" } },
         ),
-      ).toEqual(sensitive ? [file] : []);
+      ).toEqual(sensitive ? [jsFile, tsFile] : []);
     },
   );
 });
