@@ -77,7 +77,27 @@ const UNTRUSTED_CALLS = new Set([
   "useCookies",
 ]);
 const APP_FETCH_CALLS = new Set(["useFetch", "useLazyFetch", "$fetch"]);
-const REQUEST_INPUTS = new Set(["query", "params", "body", "headers", "baseURL"]);
+const FIXED_FETCH_OPTIONS = new Set([
+  "method",
+  "query",
+  "params",
+  "body",
+  "headers",
+  "credentials",
+  "cache",
+  "responseType",
+  "timeout",
+  "retry",
+  "retryDelay",
+  "retryStatusCodes",
+  "server",
+  "lazy",
+  "immediate",
+  "deep",
+  "dedupe",
+  "pick",
+  "watch",
+]);
 const ASYNC_DATA = new Set(["useAsyncData", "useLazyAsyncData"]);
 
 /**
@@ -641,7 +661,7 @@ export class HtmlSourceTracer {
     if (known?.effect === "trusted") return TRUSTED;
     if (known?.effect === "markdown") return this.rendered(args[0], known.label!, caller);
     if (UNTRUSTED_CALLS.has(imported) && !isLocalSpecifier(source))
-      return this.untrustedCall(imported, args, caller);
+      return this.untrustedCall(imported, args);
     if (ASYNC_DATA.has(imported) && !isLocalSpecifier(source)) return this.asyncData(args, caller);
     const file = this.resolveModule(from, source);
     const unit = file && this.unit(file);
@@ -657,7 +677,7 @@ export class HtmlSourceTracer {
   }
 
   private callGlobal(name: string, args: AnyNode[], path: string[], where: Where): HtmlSource {
-    if (UNTRUSTED_CALLS.has(name)) return this.untrustedCall(name, args, where);
+    if (UNTRUSTED_CALLS.has(name)) return this.untrustedCall(name, args);
     if (ASYNC_DATA.has(name)) return this.asyncData(args, where);
     if (PASS_GLOBALS.has(name)) return this.classify(args[0], [], where);
     if (SAFE_GLOBALS.has(name)) return TRUSTED;
@@ -668,33 +688,13 @@ export class HtmlSourceTracer {
   }
 
   /**
-   * A fetch of a fixed same-app path with no query, params, body or headers from the page is the
-   * app's own API, whose response Doctor cannot see, so it is unknown rather than visitor-controlled.
+   * Without a request or response override, a fixed same-app fetch has an unknown response source.
    */
-  private untrustedCall(name: string, args: AnyNode[], where: Where): HtmlSource {
-    if (APP_FETCH_CALLS.has(name)) {
-      const url = unwrap(args[0]);
-      const path =
-        url?.type === "Literal" && typeof url.value === "string"
-          ? url.value
-          : url?.type === "TemplateLiteral" && url.expressions.length === 0
-            ? url.quasis[0]?.value.cooked
-            : undefined;
-      if (path?.startsWith("/") && !path.startsWith("//") && !path.includes("?")) {
-        const options = unwrap(args[1]);
-        const fixed =
-          !args[1] ||
-          (options?.type === "ObjectExpression" &&
-            options.properties.every(
-              (property: AnyNode) =>
-                property.type === "Property" &&
-                !property.computed &&
-                (!REQUEST_INPUTS.has(propertyName(property.key) ?? "") ||
-                  this.classify(property.value, [], where).trust === "trusted"),
-            ));
-        if (fixed && args.length <= 2)
-          return unknown(`the response of \`${name}("${path}")\` from the app's own API`);
-      }
+  private untrustedCall(name: string, args: AnyNode[]): HtmlSource {
+    if (APP_FETCH_CALLS.has(name) && args.length <= 2) {
+      const path = literalString(args[0]);
+      if (isAppPath(path) && (!args[1] || hasFixedFetchOptions(unwrap(args[1]))))
+        return unknown(`the response of \`${name}("${path}")\` from the app's own API`);
     }
     return untrusted(`\`${name}()\``);
   }
@@ -1015,6 +1015,50 @@ function unwrap(node: AnyNode): AnyNode {
     node = unwrapTs(node.expression);
   }
   return node;
+}
+
+function literalString(node: AnyNode): string | undefined {
+  node = unwrap(node);
+  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
+    return node.quasis[0]?.value.cooked ?? undefined;
+  return undefined;
+}
+
+function isAppPath(path: string | undefined): path is string {
+  return path?.startsWith("/") === true && !path.startsWith("//") && !/[?\\\t\n\r]/.test(path);
+}
+
+function dataPropertyName(property: AnyNode): string | undefined {
+  if (property.type !== "Property" || property.computed || property.kind !== "init")
+    return undefined;
+  return propertyName(property.key);
+}
+
+function hasFixedFetchOptions(options: AnyNode): boolean {
+  if (options?.type !== "ObjectExpression") return false;
+  return options.properties.every((property: AnyNode) => {
+    const name = dataPropertyName(property);
+    if (name === "baseURL") {
+      const base = literalString(property.value);
+      return base === "" || isAppPath(base);
+    }
+    return name !== undefined && FIXED_FETCH_OPTIONS.has(name) && isLiteralData(property.value);
+  });
+}
+
+function isLiteralData(node: AnyNode): boolean {
+  node = unwrap(node);
+  if (node?.type === "Literal")
+    return node.value === null || ["string", "number", "boolean"].includes(typeof node.value);
+  if (node?.type === "ArrayExpression")
+    return node.elements.every((element: AnyNode) => element != null && isLiteralData(element));
+  if (node?.type === "ObjectExpression")
+    return node.properties.every((property: AnyNode) => {
+      const name = dataPropertyName(property);
+      return name !== undefined && name !== "__proto__" && isLiteralData(property.value);
+    });
+  return literalString(node) !== undefined;
 }
 
 /** Remove the collection selection before projecting a property of an element. */

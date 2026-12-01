@@ -115,6 +115,42 @@ const { data: remote } = useFetch('https://example.com/banner')
   expect(diagnostics[0]!.why).toContain('useFetch("/api/banner")');
 }, 30_000);
 
+test("requires a fixed destination, request inputs, and response source", async () => {
+  const cases = [
+    ["useFetch('/api/banner', { baseURL: '/internal', headers: { accept: 'text/html' } })", "warn"],
+    ["$fetch(`/api/banner`, { method: 'POST', body: { tags: ['news', 'docs'] } })", "warn"],
+    ["useLazyFetch('/api/banner', { baseURL: 'https://example.com' })", "error"],
+    ["useFetch('/api/banner', { baseURL: '//example.com' })", "error"],
+    ["useFetch('/api/banner', { transform: () => route.query.html })", "error"],
+    ["useFetch('/api/banner', { getCachedData: () => route.query.html })", "error"],
+    ["$fetch('/api/banner', { onResponse: () => {} })", "error"],
+    ["useFetch('/api/banner', { $fetch: customFetch })", "error"],
+    [
+      "useFetch('/api/banner', { query: { lang: route.query.lang === 'en' ? 'en' : 'fr' } })",
+      "error",
+    ],
+    ["useFetch('/api/banner', { method: route.query.method ? 'GET' : 'POST' })", "error"],
+    ["useFetch('/api/banner', { ...options })", "error"],
+    ["fetch('/api/banner')", "error"],
+  ];
+  const diagnostics = await vHtml(
+    {
+      "app/components/BannerOptions.vue": `<script setup lang="ts">
+const route = useRoute()
+${cases.map(([call], index) => `const result${index} = ${call}`).join("\n")}
+</script>
+<template>
+${cases.map((_, index) => `<span v-html="result${index}" />`).join("\n")}
+</template>`,
+    },
+    "nuxt",
+  );
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    cases.map(([, severity], index) => [cases.length + 5 + index, severity]),
+  );
+}, 30_000);
+
 test("skips Shiki, uqr, sanitizer output and literals", async () => {
   const diagnostics = await vHtml({
     "src/Code.vue": `<script setup lang="ts">
