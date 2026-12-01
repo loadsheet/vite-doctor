@@ -1,0 +1,106 @@
+import { expect, test } from "vite-plus/test";
+import { runRuleFixture } from "../../../src/core/testkit.ts";
+import { preferGetRequestIp } from "../../../src/rule-packs/h3/rules/prefer-get-request-ip.ts";
+import { preferValidatedBody } from "../../../src/rule-packs/h3/rules/prefer-validated-body.ts";
+import { preferValidatedQuery } from "../../../src/rule-packs/h3/rules/prefer-validated-query.ts";
+
+test.each([
+  [
+    "chaotic-art/app server/utils/endpoint.ts:31",
+    "server/utils/endpoint.ts",
+    `import { parse } from 'valibot'
+    export function vValidateQuery<T>(event: any, schema: BaseSchema<any, T, any>): T {
+      const query = getQuery(event)
+      const validatedQuery = parse(schema, query)
+      return validatedQuery
+    }`,
+  ],
+  [
+    "harlan-zw/requestindexing.com proxyQuery:42",
+    "layers/pro-gsc/server/api/_gscdump/[surface]/v1/[...path].ts",
+    `import { getQuery } from 'h3'
+    function proxyQuery(event: H3Event, descriptor: HttpV1OperationDefinition): URLSearchParams {
+      const raw = getQuery(event)
+      const schema = descriptor.request.query
+      if (!schema) return new URLSearchParams()
+      const parsed = schema.safeParse(raw)
+      if (!parsed.success) throw createError({ statusCode: 400, statusMessage: 'invalid_request' })
+      return new URLSearchParams(parsed.data)
+    }`,
+  ],
+])("preserves the synchronous query utility in %s", async (_reference, file, source) => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: preferValidatedQuery,
+    files: { [file]: source },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("taovc/pr-cockpit [pid].post.ts:16 gets informational body advice", async () => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: preferValidatedBody,
+    files: {
+      "server/api/runs/[id]/prompts/[pid].post.ts": `import { z } from 'zod'
+      const Body = z.object({ behavior: z.string() })
+      export default defineEventHandler(async (event) => {
+        const parsed = Body.safeParse(await readBody(event))
+        if (!parsed.success) throw createError({ statusCode: 400, statusMessage: parsed.error.issues.map((i) => i.message).join('; ') })
+        return parsed.data
+      })`,
+    },
+  });
+  expect(result.diagnostics.map(({ code, severity }) => [code, severity])).toEqual([
+    ["H30007", "info"],
+  ]);
+});
+
+test("keeps informational query advice for a handler H3 can await", async () => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: preferValidatedQuery,
+    files: {
+      "server/api/items.get.ts": `import { parse } from 'valibot'
+      export default defineEventHandler((event) => parse(QuerySchema, getQuery(event)))`,
+    },
+  });
+  expect(result.diagnostics.map(({ code, severity }) => [code, severity])).toEqual([
+    ["H30008", "info"],
+  ]);
+});
+
+test.each([
+  ["H3Event", true],
+  ["HeadersContainer", false],
+])(
+  "wolfstar-project/wolfstar.rocks wrappedEventHandler.ts:84 reads headers on %s",
+  async (type, reports) => {
+    const result = await runRuleFixture({
+      framework: "nuxt",
+      rule: preferGetRequestIp,
+      files: {
+        "server/utils/wrappedEventHandler.ts": `import type { H3Event } from "nitro/h3"
+      import { getRequestIP } from "nuxt/server"
+      function getIdentifier(event: ${type}, session: AppSession | null, ipHeader?: string) {
+        if (session) return session.user.id
+        if (ipHeader) {
+          const customIp = event.headers.get(ipHeader)
+          if (customIp) return customIp
+        }
+        return getRequestIP(event, { xForwardedFor: true }) ??
+          getRequestIP(event) ??
+          event.headers.get("X-Real-IP") ??
+          event.headers.get("X-Cluster-Client-IP") ??
+          "unknown"
+      }
+      async function applyWrappedHandlerLogic(event: H3Event, options: HandlerOptions) {
+        const session = await resolveHandlerSession(options, event)
+        const id = getIdentifier(event, session, options.rateLimit?.ipHeader)
+        return rateLimit(id)
+      }`,
+      },
+    });
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["H30006"] : []);
+  },
+);

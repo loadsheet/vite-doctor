@@ -1,5 +1,5 @@
 import { isBuiltin } from "node:module";
-import { fileTextScope } from "../../../core/internal/script-scope.js";
+import { fileTextScope, fileScriptScope, perFile } from "../../../core/internal/script-scope.js";
 import { constantValue, memberName, propertyKey, unwrap } from "./_migration-helpers.js";
 import {
   type AnyNode,
@@ -7,6 +7,9 @@ import {
   h3ExportName,
   isH3Call,
   isH3HandlerFile,
+  isH3Source,
+  isHandlerEvent,
+  isHandlerFunction,
   nearestFunctionOrProgram,
   report,
   resolveVariable,
@@ -14,7 +17,7 @@ import {
   walkScriptLocal,
 } from "./shared.js";
 
-import type { Confidence, RuleContext } from "../../../core/index.js";
+import type { Confidence, RuleContext, DoctorSeverity } from "../../../core/index.js";
 
 export interface RawInputMatch {
   node: AnyNode;
@@ -31,6 +34,9 @@ export interface ValidatedInputRuleOptions {
   validatedUtility: string;
   message: string;
   confidence: Confidence;
+  severity?: DoctorSeverity;
+  why?: string;
+  requiresAsyncContext?: boolean;
   docsUrl?: string;
 }
 
@@ -46,14 +52,16 @@ export function validatedInputSuggestion(utility: string) {
 
 export function createValidatedInputRule(opts: ValidatedInputRuleOptions) {
   const suggestion = validatedInputSuggestion(opts.validatedUtility);
+  const severity = opts.severity ?? "warn";
   return createRule({
     meta: {
       id: opts.id,
       title: opts.title,
       description: opts.description,
+      why: opts.why,
       recommendedReplacement: suggestion,
       category: "request",
-      severity: "warn",
+      severity,
       confidence: opts.confidence,
       fixable: "suggestion",
       docsUrl: opts.docsUrl,
@@ -62,14 +70,23 @@ export function createValidatedInputRule(opts: ValidatedInputRuleOptions) {
     create(ctx) {
       if (!isH3HandlerFile(ctx)) return;
       let bindings: Map<number, Set<number>> | undefined;
+      const canAwait = (node: AnyNode) => {
+        if (!opts.requiresAsyncContext) return true;
+        const scope = nearestFunctionOrProgram(node);
+        return Boolean(scope && (scope.async || isHandlerFunction(ctx, scope)));
+      };
       return {
         CallExpression(node: AnyNode) {
-          if (!isReplaceableRawRead(ctx, node, opts.rawUtilities) || !validatedInline(ctx, node))
+          if (
+            !isReplaceableRawRead(ctx, node, opts.rawUtilities) ||
+            !canAwait(node) ||
+            !validatedInline(ctx, node)
+          )
             return;
-          report(ctx, node, opts.id, "warn", "request", opts.message, suggestion);
+          report(ctx, node, opts.id, severity, "request", opts.message, suggestion);
         },
         VariableDeclarator(node: AnyNode) {
-          if (!rawInputVariable(ctx, node, opts.rawUtilities)) return;
+          if (!rawInputVariable(ctx, node, opts.rawUtilities) || !canAwait(node)) return;
           const match = rawInputValidatedNearby(
             ctx,
             node,
@@ -78,7 +95,7 @@ export function createValidatedInputRule(opts: ValidatedInputRuleOptions) {
             (bindings ??= variableReferences(ctx)),
           );
           if (!match) return;
-          report(ctx, match.node, opts.id, "warn", "request", opts.message, suggestion);
+          report(ctx, match.node, opts.id, severity, "request", opts.message, suggestion);
         },
       };
     },
@@ -116,37 +133,72 @@ const ipHeaders = new Set([
 
 /**
  * A read of a client IP header: `getHeader(event, name)` or `getRequestHeader(event, name)` from
- * h3, or `event.req.headers.get(name)` on the H3 v2 request.
+ * h3, or a read through `event.req.headers` or `event.headers`.
  */
 export function isIpHeaderRead(ctx: RuleContext, node: AnyNode) {
   if (node.type !== "CallExpression") return false;
   const argument = isH3Call(ctx, node, ["getHeader", "getRequestHeader"])
     ? node.arguments?.[1]
-    : isRequestHeadersGet(node.callee)
+    : isRequestHeadersGet(ctx, node.callee)
       ? node.arguments?.[0]
       : undefined;
   const header = argument && staticString(argument, ctx.file.text)?.toLowerCase();
   return Boolean(header && ipHeaders.has(header));
 }
 
-function isRequestHeadersGet(callee: AnyNode) {
-  const headers = callee?.type === "MemberExpression" && !callee.computed ? callee.object : null;
-  const request = headers?.type === "MemberExpression" && !headers.computed ? headers.object : null;
-  return (
-    callee?.property?.name === "get" &&
-    headers?.property?.name === "headers" &&
-    request?.type === "MemberExpression" &&
-    !request.computed &&
-    request.property?.name === "req"
+function isRequestHeadersGet(ctx: RuleContext, callee: AnyNode) {
+  if (memberName(callee) !== "get" || memberName(callee.object) !== "headers") return false;
+  const eventOrRequest = unwrap(callee.object.object);
+  if (memberName(eventOrRequest) === "req") return true;
+  if (eventOrRequest?.type !== "Identifier") return false;
+  if (isHandlerEvent(ctx, eventOrRequest)) return true;
+
+  const definition = resolveVariable(ctx, eventOrRequest)?.defs[0];
+  if (definition?.type !== "Parameter" || definition.name.type !== "Identifier") return false;
+  const annotation = definition.name.typeAnnotation?.typeAnnotation;
+  const typeName = annotation?.type === "TSTypeReference" ? annotation.typeName : null;
+  const binding = importBinding(ctx, typeName);
+  return Boolean(
+    binding &&
+    binding.parent.type === "ImportDeclaration" &&
+    isH3Source(binding.parent.source.value) &&
+    importedName(binding.node) === "H3Event",
   );
 }
 
+const requestSensitivePattern =
+  /\b(?:rateLimit|rateLimiter|ipLimit|throttle|ban|blockIp|allowIp|denyIp|ipAllow|ipDeny|ipBlock|ipBan|blacklist|whitelist)\b/i;
+
 export function isRequestSensitiveUse(ctx: RuleContext, node: AnyNode) {
-  const scope = nearestFunctionOrProgram(node) ?? node;
-  const text = sourceForNode(scope, ctx.file.text);
-  return /\b(?:rateLimit|rateLimiter|ipLimit|throttle|ban|blockIp|allowIp|denyIp|ipAllow|ipDeny|ipBlock|ipBan|blacklist|whitelist)\b/i.test(
-    text,
-  );
+  const owner = nearestFunctionOrProgram(node) ?? node;
+  if (requestSensitivePattern.test(sourceForNode(owner, ctx.file.text))) return true;
+  if (owner.type !== "FunctionDeclaration") return false;
+  for (
+    let parent = node.__doctorParent;
+    parent && parent !== owner;
+    parent = parent.__doctorParent
+  ) {
+    if (parent.type === "ReturnStatement") return requestSensitiveCallees(ctx).has(owner.start);
+  }
+  return false;
+}
+
+function requestSensitiveCallees(ctx: RuleContext): ReadonlySet<number> {
+  return perFile(ctx, "h3:request-sensitive-callees", () => {
+    const targets = new Set<number>();
+    const scope = fileScriptScope(ctx);
+    if (!scope) return targets;
+    walkScriptLocal(scope.ast, (call) => {
+      if (call.type !== "CallExpression" || call.callee?.type !== "Identifier") return;
+      const reference = scope.references.get(call.callee);
+      const target = reference?.resolved?.defs[0];
+      if (target?.type !== "FunctionName" || !reference) return;
+      const caller = reference.from.variableScope.block;
+      if (requestSensitivePattern.test(sourceForNode(caller, ctx.file.text)))
+        targets.add(target.node.range[0]);
+    });
+    return targets;
+  });
 }
 
 export function singleMethodCheck(
