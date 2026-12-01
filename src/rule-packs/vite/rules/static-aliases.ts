@@ -17,21 +17,55 @@ import {
 
 const PATH_MODULES = new Set(["path", "node:path"]);
 
-export function readStaticViteAliases(fs: RuleFileSystem, root: string): Array<[string, string]> {
+export type StaticViteAlias = [find: string | null, replacement: string | undefined];
+
+export function readStaticViteAliases(fs: RuleFileSystem, root: string): StaticViteAlias[] {
+  const unresolved: StaticViteAlias = [null, undefined];
   for (const name of VITE_CONFIG_FILES) {
     const file = resolve(root, name);
     const text = fs.readText(file);
     if (text === undefined) continue;
     const scope = analyzeScript(text, scopeDialect(file));
-    if (!scope) return [];
+    if (!scope) return [unresolved];
     const config = staticConfig(scope);
-    const options = objectProperties(scope, config?.get("resolve"));
-    return [...(objectProperties(scope, options?.get("alias")) ?? [])].flatMap(([alias, node]) => {
-      const replacement = aliasReplacement(scope, node, root);
-      return replacement ? [[alias, replacement]] : [];
-    });
+    if (!config) return [unresolved];
+    if (!config.has("resolve")) return [];
+    const options = objectProperties(scope, config.get("resolve"));
+    if (!options) return [unresolved];
+    if (!options.has("alias")) return [];
+    const node = resolveConst(scope, options.get("alias"));
+    if (node?.type === "ArrayExpression")
+      return node.elements.map((entry: AnyNode): StaticViteAlias => {
+        const fields = objectProperties(scope, entry);
+        if (!fields) return unresolved;
+        const matcher = staticString(resolveConst(scope, fields.get("find"))) ?? null;
+        return [
+          matcher,
+          matcher !== null && !fields.has("customResolver")
+            ? aliasReplacement(scope, fields.get("replacement"), root)
+            : undefined,
+        ];
+      });
+    const aliases = objectProperties(scope, node);
+    return aliases
+      ? [...aliases].map(([alias, replacement]) => [
+          alias,
+          aliasReplacement(scope, replacement, root),
+        ])
+      : [unresolved];
   }
   return [];
+}
+
+export function matchViteAlias(
+  aliases: StaticViteAlias[],
+  source: string,
+): { path?: string } | undefined {
+  for (const [find, replacement] of aliases) {
+    if (find === null) return {};
+    if (source === find || source.startsWith(`${find}/`))
+      return { path: replacement && replacement + source.slice(find.length) };
+  }
 }
 
 function aliasReplacement(scope: ScriptScope, node: AnyNode, root: string): string | undefined {

@@ -1,5 +1,5 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import { dirname, isAbsolute, join, resolve } from "pathe";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "pathe";
 import { minVersion, validRange } from "semver";
 import { parseDocument } from "yaml";
 import type { RuleContext } from "../../../../core/index.js";
@@ -9,7 +9,11 @@ import {
   scopeDialect,
   type ScopeVariable,
 } from "../../../../core/internal/script-scope.js";
-import { readStaticViteAliases } from "../../../vite/rules/static-aliases.js";
+import {
+  matchViteAlias,
+  readStaticViteAliases,
+  type StaticViteAlias,
+} from "../../../vite/rules/static-aliases.js";
 import { readNuxtConfigObject, staticNuxtLocaleKeys } from "./i18n-locales.js";
 import type { AnyNode } from "./shared.js";
 import {
@@ -193,6 +197,7 @@ const FUNCTION_TYPES = new Set([
   "FunctionDeclaration",
 ]);
 const SCRIPT_EXTENSIONS = [".ts", ".js", ".mts", ".mjs", ".tsx", ".jsx"];
+const LOCALE_WRITES = new Set(["mergeLocaleMessage", "setLocaleMessage"]);
 const MAX_STEPS = 4000;
 
 /**
@@ -530,8 +535,15 @@ export class HtmlSourceTracer {
       return unknown(`the result of \`${this.text(node, where)}\``);
     const method = memberName(callee) ?? "";
     const object = unwrap(callee.object);
+    const binding = object.type === "Identifier" ? this.importOf(object, where) : undefined;
+    const alias = binding && this.viteAlias(binding.source);
+    if (binding && alias) {
+      if (alias.path && binding.imported === "*" && where.unit)
+        return this.callImport(binding.source, method, args, path, where, where.unit.file);
+      return unknown(`the result of \`${this.text(callee, where)}()\``);
+    }
     if (method === "codeToHtml" && this.isShiki(object, where)) return TRUSTED;
-    const imported = object.type === "Identifier" ? this.importOf(object, where) : undefined;
+    const imported = binding;
     if (
       method === "escape" &&
       imported &&
@@ -659,12 +671,17 @@ export class HtmlSourceTracer {
     caller: Where,
     from: string,
   ): HtmlSource {
-    const known = PACKAGE_CALLS.find((call) => call.name === imported && call.source.test(source));
-    if (known?.effect === "trusted") return TRUSTED;
-    if (known?.effect === "markdown") return this.rendered(args[0], known.label!, caller);
-    if (UNTRUSTED_CALLS.has(imported) && !isLocalSpecifier(source))
-      return untrusted(`\`${imported}()\``);
-    if (ASYNC_DATA.has(imported) && !isLocalSpecifier(source)) return this.asyncData(args, caller);
+    const unresolved = unknown(`the result of \`${imported}()\` from \`${source}\``);
+    if (++this.steps > MAX_STEPS) return unresolved;
+    if (!this.viteAlias(source) && !isLocalSpecifier(source)) {
+      const known = PACKAGE_CALLS.find(
+        (call) => call.name === imported && call.source.test(source),
+      );
+      if (known?.effect === "trusted") return TRUSTED;
+      if (known?.effect === "markdown") return this.rendered(args[0], known.label!, caller);
+      if (UNTRUSTED_CALLS.has(imported)) return untrusted(`\`${imported}()\``);
+      if (ASYNC_DATA.has(imported)) return this.asyncData(args, caller);
+    }
     const file = this.resolveModule(from, source);
     const unit = file && this.unit(file);
     if (unit) {
@@ -675,7 +692,7 @@ export class HtmlSourceTracer {
         return this.callImport(target.source, target.imported, args, path, caller, unit.file);
       if (target) return this.callFunction(target.node, args, path, caller, unit);
     }
-    return unknown(`the result of \`${imported}()\` from \`${source}\``);
+    return unresolved;
   }
 
   private callGlobal(name: string, args: AnyNode[], path: string[], where: Where): HtmlSource {
@@ -707,11 +724,15 @@ export class HtmlSourceTracer {
     const cacheKey = `vue:static-nuxt-locales:${root}`;
     let keys = this.ctx.cache.get<ReadonlySet<string>>(cacheKey);
     if (!keys) {
-      keys = staticNuxtLocaleKeys(this.ctx.fs, root);
+      keys = staticNuxtLocaleKeys(this.ctx.fs, root, this.ctx.project.nuxt.appDir);
       this.ctx.cache.set(cacheKey, keys);
     }
     if (!keys.has(key.value)) return;
-    let result: HtmlSource = TRUSTED;
+    let result: HtmlSource =
+      (this.sfc && hasLocaleWrites(this.sfc.script)) ||
+      (where.unit && where.unit !== this.sfc && hasLocaleWrites(where.unit.script))
+        ? unknown("a locale message that may be replaced at runtime")
+        : TRUSTED;
     for (const arg of args.slice(1)) result = worst(result, this.translationParameter(arg, where));
     return result;
   }
@@ -797,11 +818,12 @@ export class HtmlSourceTracer {
   ): HtmlSource {
     const unresolved = unknown(`\`${imported}\` from \`${source}\``);
     if (++this.steps > MAX_STEPS) return unresolved;
-    if (UNTRUSTED_CALLS.has(imported) && !isLocalSpecifier(source)) return unresolved;
+    if (UNTRUSTED_CALLS.has(imported) && !isLocalSpecifier(source) && !this.viteAlias(source))
+      return unresolved;
     if (source.endsWith("?raw") && imported === "default") {
-      const asset = this.moduleBase(from, source.slice(0, -4));
+      const asset = this.moduleBase(from, source);
       const root = this.ctx.fs.realpath(this.ctx.project.root);
-      const real = asset && this.ctx.fs.realpath(asset);
+      const real = asset?.endsWith("?raw") ? this.ctx.fs.realpath(asset.slice(0, -4)) : undefined;
       return root &&
         real?.startsWith(`${root}/`) &&
         !real
@@ -853,6 +875,7 @@ export class HtmlSourceTracer {
       const origin = factory?.type === "Identifier" ? this.importOf(factory, where) : undefined;
       return (
         !!origin &&
+        !this.viteAlias(origin.source) &&
         /^(?:shiki(?:\/|$)|@shikijs\/)/.test(origin.source) &&
         new Set(["createHighlighter", "createHighlighterCore", "getHighlighter"]).has(
           origin.imported,
@@ -884,7 +907,11 @@ export class HtmlSourceTracer {
     if (factory?.type !== "Identifier") return null;
     const unit = where.template ? this.sfc : where.unit;
     const origin = unit?.script.references.get(factory)?.resolved?.defs[0] as AnyNode;
-    if (origin?.type !== "ImportBinding" || importBinding(origin).source !== "markdown-it")
+    if (
+      origin?.type !== "ImportBinding" ||
+      importBinding(origin).source !== "markdown-it" ||
+      this.viteAlias("markdown-it")
+    )
       return null;
     for (const reference of variable!.references) {
       if (reference.init) continue;
@@ -930,14 +957,30 @@ export class HtmlSourceTracer {
     );
     const shared = nuxtSharedDir(this.ctx);
     if (shared) dirs.push(join(shared, "utils"), join(shared, "types"));
-    for (const dir of dirs) {
+    let target: { source: string; imported: string; from: string } | null = null;
+    const seen = new Set<string>();
+    for (const dir of new Set(dirs)) {
       for (const file of this.scannedModules(dir)) {
+        if (seen.has(file)) continue;
+        seen.add(file);
         const unit = this.unit(file);
-        if (unit && this.exported(unit, name))
-          return { source: file, imported: name, from: this.ctx.file.path };
+        if (!unit) continue;
+        const stem = basename(file, extname(file));
+        const defaultName = (stem === "index" ? basename(dirname(file)) : stem).replace(
+          /[-_]+(\w)/g,
+          (_, letter: string) => letter.toUpperCase(),
+        );
+        const imports = [
+          ...(this.exported(unit, name) ? [name] : []),
+          ...(defaultName === name && this.exported(unit, "default") ? ["default"] : []),
+        ];
+        for (const imported of imports) {
+          if (target) return null;
+          target = { source: file, imported, from: this.ctx.file.path };
+        }
       }
     }
-    return null;
+    return target;
   }
 
   private scannedModules(dir: string): string[] {
@@ -955,17 +998,24 @@ export class HtmlSourceTracer {
   }
 
   private moduleBase(from: string, source: string): string | undefined {
+    const alias = this.viteAlias(source);
+    if (alias) return alias.path;
     if (source.startsWith(".")) return resolve(dirname(from), source);
     if (isAbsolute(source)) return source;
     const { root, nuxt } = this.ctx.project;
     if (nuxt) return sourcePath(source, [...appAliases(nuxt), ["~~", root], ["@@", root]], root);
+  }
+
+  private viteAlias(source: string): ReturnType<typeof matchViteAlias> {
+    const { root, nuxt } = this.ctx.project;
+    if (nuxt) return;
     const key = `vue:vite-aliases:${root}`;
-    let aliases = this.ctx.cache.get<Array<[string, string]>>(key);
+    let aliases = this.ctx.cache.get<StaticViteAlias[]>(key);
     if (!aliases) {
       aliases = readStaticViteAliases(this.ctx.fs, root);
       this.ctx.cache.set(key, aliases);
     }
-    return sourcePath(source, aliases, root);
+    return matchViteAlias(aliases, source);
   }
 
   private resolveModule(from: string, source: string): string | null {
@@ -1118,6 +1168,23 @@ function isDefineProps(node: AnyNode): boolean {
   if (callee?.type !== "Identifier") return false;
   if (callee.name === "withDefaults") return isDefineProps(unwrap(node.arguments[0]));
   return callee.name === "defineProps";
+}
+
+function hasLocaleWrites(script: IndexedScript): boolean {
+  return script.nodes("CallExpression").some((call) => {
+    const callee = unwrap(call.callee);
+    if (callee?.type === "MemberExpression") return LOCALE_WRITES.has(memberName(callee) ?? "");
+    if (callee?.type !== "Identifier") return false;
+    if (LOCALE_WRITES.has(callee.name)) return true;
+    const definition = script.references.get(callee)?.resolved?.defs[0];
+    if (definition?.type !== "Variable") return false;
+    if (definition.node.id.type === "ObjectPattern") {
+      const property = script.parent(definition.name);
+      return property?.type === "Property" && LOCALE_WRITES.has(propertyName(property.key) ?? "");
+    }
+    const init = unwrap(definition.node.init);
+    return init?.type === "MemberExpression" && LOCALE_WRITES.has(memberName(init) ?? "");
+  });
 }
 
 function isI18nComposerTranslation(variable: ScopeVariable, unit: Unit): boolean {

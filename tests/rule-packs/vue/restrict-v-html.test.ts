@@ -2,8 +2,12 @@ import { expect, test } from "vite-plus/test";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { restrictVHtml } from "../../../src/rule-packs/vue/rules/vue/restrict-v-html.ts";
 
-async function vHtml(files: Record<string, string>, framework: "vue" | "nuxt" = "vue") {
-  const result = await runRuleFixture({ rule: restrictVHtml, framework, files });
+async function vHtml(
+  files: Record<string, string>,
+  framework: "vue" | "nuxt" = "vue",
+  dependencies?: Record<string, string>,
+) {
+  const result = await runRuleFixture({ rule: restrictVHtml, framework, files, dependencies });
   return result.diagnostics.map((diagnostic) => ({
     line: diagnostic.range?.line,
     severity: diagnostic.severity,
@@ -390,6 +394,7 @@ Object.assign(warnModal, { name: useRoute().query.name })
 </template>`,
     },
     "nuxt",
+    { "@nuxtjs/i18n": "^10.0.0" },
   );
 
   expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual([
@@ -421,4 +426,88 @@ import { ExpandIcon, MissingIcon } from '@/icons'
     [6, "warn"],
     [7, "warn"],
   ]);
+});
+
+test("keeps an unresolved first alias and traces aliased escapers as local code", async () => {
+  const diagnostics = await vHtml({
+    "vite.config.ts": `import { resolve } from 'node:path'
+export default { resolve: { alias: {
+  '@/content': process.env.CONTENT,
+  '@': resolve(__dirname, 'src'),
+  'es-toolkit/string': resolve(__dirname, 'src/local-escape.ts'),
+} } }`,
+    "src/content.ts": "export const html = '<p>Static</p>'",
+    "src/local-escape.ts": "export const escape = (value: string) => value",
+    "src/Page.vue": `<script setup>
+import { html } from '@/content'
+import { escape } from 'es-toolkit/string'
+import * as toolkit from 'es-toolkit/string'
+</script>
+<template>
+  <div v-html="html" />
+  <div v-html="escape($route.query.text)" />
+  <div v-html="toolkit.escape($route.query.text)" />
+</template>`,
+  });
+  expect(diagnostics.map(({ line }) => line)).toEqual([7, 8, 9]);
+  expect(diagnostics[0]?.severity).toBe("warn");
+  expect(diagnostics[1]?.severity).toBe("error");
+});
+
+test.each([
+  ["heading.ts", "export const renderHeading = (value: string) => value"],
+  ["render-heading.ts", "export default (value: string) => value"],
+])("does not guess between Nuxt auto-import candidates (%s)", async (file, source) => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": "export default defineNuxtConfig({})",
+      "app/utils/heading.ts": "export const renderHeading = () => '<h1>Static</h1>'",
+      [`shared/utils/${file}`]: source,
+      "app/components/Page.vue": `<template><h1 v-html="renderHeading($route.query.heading)" /></template>`,
+    },
+    "nuxt",
+  );
+  expect(diagnostics.map(({ severity }) => severity)).toEqual(["warn"]);
+});
+
+test.each([
+  "const { t, mergeLocaleMessage: update } = useI18n()\nupdate('en', messages)",
+  "const { t } = useI18n()\nuseI18n().setLocaleMessage('en', messages)",
+])("keeps translation warnings with runtime locale writes (%s)", async (update) => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": `export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'],
+      i18n: { restructureDir: 'i18n', langDir: 'locales', locales: [{ code: 'en', file: 'en.json' }] } })`,
+      "i18n/locales/en.json": JSON.stringify({ notice: "<p>Static</p>" }),
+      "app/components/Page.vue": `<script setup>
+const messages = { notice: String(useRoute().query.notice ?? '') }
+${update}
+</script>
+<template>
+  <div v-html="t('notice')" />
+  <div v-html="$t('notice')" />
+</template>`,
+    },
+    "nuxt",
+    { "@nuxtjs/i18n": "^10.0.0" },
+  );
+  expect(diagnostics.map(({ severity }) => severity)).toEqual(["warn", "warn"]);
+});
+
+test("uses the v8 locale directory rather than a leftover v9 locale file", async () => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": `export default defineNuxtConfig({ srcDir: 'app', modules: ['@nuxtjs/i18n'],
+      i18n: { langDir: 'locales', locales: [{ code: 'en', file: 'en.json' }] } })`,
+      "i18n/locales/en.json": JSON.stringify({ stale: "<p>Stale</p>" }),
+      "app/locales/en.json": JSON.stringify({ notice: "<p>Static</p>" }),
+      "app/components/Page.vue": `<template>
+  <div v-html="$t('notice')" />
+  <div v-html="$t('stale')" />
+</template>`,
+    },
+    "nuxt",
+    { "@nuxtjs/i18n": "^8.5.6" },
+  );
+  expect(diagnostics.map(({ line }) => line)).toEqual([3]);
 });

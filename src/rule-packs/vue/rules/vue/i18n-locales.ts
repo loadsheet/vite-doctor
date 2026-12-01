@@ -1,4 +1,5 @@
 import { basename, resolve } from "pathe";
+import { subset, validRange } from "semver";
 import type { RuleFileSystem } from "../../../../core/index.js";
 import { parseScript } from "./script.js";
 import type { AnyNode } from "./shared.js";
@@ -31,6 +32,7 @@ interface LocaleSource {
 }
 
 interface NuxtI18nOptions {
+  srcDir?: string;
   restructureDir?: string;
   langDir?: string;
   defaultLocale?: string;
@@ -81,13 +83,37 @@ export function hasLocaleFiles(fs: RuleFileSystem, root: string): boolean {
   return collectLocaleSources(fs, root, readNuxtI18nOptions(fs, root)).length > 0;
 }
 
-export function staticNuxtLocaleKeys(fs: RuleFileSystem, root: string): ReadonlySet<string> {
+export function staticNuxtLocaleKeys(
+  fs: RuleFileSystem,
+  root: string,
+  appDir: string,
+): ReadonlySet<string> {
   const keys = new Set<string>();
   const options = readNuxtI18nOptions(fs, root, true);
   if (!options?.hasStaticLocaleFiles) return keys;
-  const langDir = options.langDir ?? "locales";
-  const restructureDir = options.restructureDir ?? "i18n";
-  const directory = resolve(root, restructureDir, langDir);
+  const moduleName = "@nuxtjs/i18n";
+  const installed = fs.readJson(resolve(root, "node_modules", moduleName, "package.json"));
+  const manifest = fs.readJson(resolve(root, "package.json"));
+  const declared = isRecord(manifest)
+    ? [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies].find(
+        (dependencies) => isRecord(dependencies) && moduleName in dependencies,
+      )
+    : undefined;
+  const version = isRecord(installed)
+    ? installed.version
+    : isRecord(declared)
+      ? declared[moduleName]
+      : undefined;
+  const range = typeof version === "string" && validRange(version);
+  if (!range) return keys;
+  const srcDir = options.srcDir ?? (appDir === root ? root : undefined);
+  const directory =
+    subset(range, "^8.0.0") && srcDir && options.langDir
+      ? resolve(root, srcDir, options.langDir)
+      : subset(range, ">=9.0.0")
+        ? resolve(root, options.restructureDir ?? "i18n", options.langDir ?? "locales")
+        : undefined;
+  if (!directory) return keys;
   const realRoot = fs.realpath(root);
   if (!realRoot) return keys;
   for (const locale of options.locales) {
@@ -185,6 +211,7 @@ function readNuxtI18nOptions(
     return [{ code: locale.code, files }];
   });
   return {
+    srcDir: stringOrUndefined(config.srcDir),
     restructureDir: stringOrUndefined(merged.restructureDir),
     langDir: stringOrUndefined(merged.langDir),
     defaultLocale: stringOrUndefined(merged.defaultLocale),
@@ -193,6 +220,7 @@ function readNuxtI18nOptions(
       strictObjects &&
       modules.some((entry) => (Array.isArray(entry) ? entry[0] : entry) === "@nuxtjs/i18n") &&
       (!("i18n" in config) || isRecord(config.i18n)) &&
+      (!("srcDir" in config) || typeof config.srcDir === "string") &&
       !("extends" in config) &&
       !("vueI18n" in merged) &&
       (!("restructureDir" in merged) || typeof merged.restructureDir === "string") &&
