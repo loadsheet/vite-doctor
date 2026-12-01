@@ -342,6 +342,8 @@ export interface NuxtProjectInfo {
   ssr?: boolean;
   /** Whether the resolved config or statically known defaults enable SSR for hydration rules. */
   hydrationSsr?: boolean;
+  /** Resolved or statically proven app-wide opt-out, not an inconclusive config read. */
+  ssrDisabled?: boolean;
   runtimeConfig?: unknown;
   serverDirs: {
     api: string[];
@@ -390,6 +392,7 @@ export interface NuxtProjectInfo {
     routes?: NuxtResolvedRoute[];
     /** Absolute router.options files Nuxt merges into the router. */
     routerOptionsFiles?: string[];
+    clientOnlyRoutePages?: string[];
     prerenderRoutes?: string[];
     buildManifest?: {
       hasBuildManifest: boolean;
@@ -417,6 +420,8 @@ export interface NuxtResolvedMiddleware {
  */
 export interface NuxtResolvedRoute {
   path: string;
+  /** Files of parent route records, even for children with absolute paths. */
+  parentFiles?: string[];
   name?: string;
   file?: string;
   sourceHash?: string;
@@ -604,6 +609,9 @@ export interface NuxtDoctorManifest {
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
   routerOptionsFiles?: string[];
+  /** Pages Nuxt stubs out of the server route table because of route rules. */
+  clientOnlyRoutePages?: string[];
+  clientOnlyRouteInputs?: { configHash: string; modulesDir: string; extensions: string[] };
   prerenderRoutes?: string[];
   buildManifest?: {
     hasBuildManifest: boolean;

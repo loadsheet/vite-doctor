@@ -4,6 +4,7 @@ import { join, relative, resolve } from "pathe";
 import { globSync } from "tinyglobby";
 import { isNuxtManifestCurrent, nuxtServerInventory } from "./runtime-graph.js";
 import { nuxtAppInputSignature } from "./nuxt-app-inputs.js";
+import { clientOnlyRouteInputsCurrent } from "./nuxt-route-inputs.js";
 import { sha256 } from "./utils.js";
 import type {
   NuxtAppInventoryKind,
@@ -47,6 +48,7 @@ export interface NuxtProjectInventory {
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
   routerOptionsFiles?: string[];
+  clientOnlyRoutePages?: string[];
   resolvedApp?: NuxtDoctorManifest["resolvedApp"];
   resolvedAppCurrent: Record<NuxtAppInventoryKind, boolean>;
   prerenderRoutes: string[];
@@ -138,6 +140,10 @@ export function createNuxtProjectInventory(
       route.file ? { ...route, file: resolve(root, route.file) } : route,
     ),
     routerOptionsFiles: manifest?.routerOptionsFiles?.map((file) => resolve(root, file)),
+    clientOnlyRoutePages:
+      isCurrent && clientOnlyRouteInputsCurrent(root, manifest?.clientOnlyRouteInputs)
+        ? manifest?.clientOnlyRoutePages?.map((file) => resolve(root, file))
+        : undefined,
     prerenderRoutes: manifest?.prerenderRoutes ?? [],
     buildManifest: manifest?.buildManifest,
     evidence: {

@@ -48,6 +48,14 @@ export function report(
   });
 }
 
+const CLASS_MEMBERS = new Set([
+  "PropertyDefinition",
+  "MethodDefinition",
+  "AccessorProperty",
+  "TSAbstractPropertyDefinition",
+  "TSAbstractMethodDefinition",
+]);
+
 export function isObjectPropertyKey(node: AnyNode) {
   const parent = node.parent ?? node.__doctorParent;
   if (
@@ -60,6 +68,7 @@ export function isObjectPropertyKey(node: AnyNode) {
     return parent.key === node && !parent.shorthand;
   }
   return (
+    (CLASS_MEMBERS.has(parent?.type) && parent.key === node && !parent.computed) ||
     (parent?.type === "MemberExpression" && parent.property === node && !parent.computed) ||
     (parent?.type === "StaticMemberExpression" && parent.property === node)
   );

@@ -463,6 +463,10 @@ async function detectNuxt(
     routeRules:
       (manifestCurrent ? manifest?.routeRules : undefined) ?? readRouteRules(config.anyFormat),
     ssr: manifestSsr ?? (configSsr === null ? readNuxtConfigSsr(root, configs) : configSsr),
+    ssrDisabled:
+      manifestSsr === undefined
+        ? configSsr === false && autoRegisteredNuxtLayers(root).length === 0
+        : manifestSsr === false,
     hydrationSsr:
       manifestSsr ??
       (configSsr !== null && configSsr !== false && autoRegisteredNuxtLayers(root).length === 0),

@@ -38,6 +38,7 @@ export {
   isRuntimeAppFile,
   isServerRuntimeFile,
   nuxtPagePath,
+  rendersOnServer,
   resolveSameFile,
   toPosixPath,
   NUXT_APP_DIRS,
@@ -160,6 +161,14 @@ export function includeTrailingNewline(text: string, end: number) {
       : end;
 }
 
+const CLASS_MEMBERS = new Set([
+  "PropertyDefinition",
+  "MethodDefinition",
+  "AccessorProperty",
+  "TSAbstractPropertyDefinition",
+  "TSAbstractMethodDefinition",
+]);
+
 export function isObjectPropertyKey(node: AnyNode) {
   const parent = node.parent ?? node.__doctorParent;
   if (
@@ -172,6 +181,7 @@ export function isObjectPropertyKey(node: AnyNode) {
     return parent.key === node && !parent.shorthand;
   }
   return (
+    (CLASS_MEMBERS.has(parent?.type) && parent.key === node && !parent.computed) ||
     (parent?.type === "MemberExpression" && parent.property === node && !parent.computed) ||
     (parent?.type === "StaticMemberExpression" && parent.property === node)
   );
@@ -180,7 +190,7 @@ export function isObjectPropertyKey(node: AnyNode) {
 export function isKnownGuardedBrowserGlobal(text: string, offset: number) {
   const before = text.slice(Math.max(0, offset - 80), offset);
   return (
-    /import\.meta\.client|process\.client|typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*!==?\s*["']undefined["']/.test(
+    /typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*!==?\s*["']undefined["']/.test(
       before,
     ) ||
     /if\s*\([^)\n]*typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*={2,3}\s*["']undefined["'][^)\n]*$/.test(

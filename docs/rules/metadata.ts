@@ -837,7 +837,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt-image/prefer-nuxtimg": {
-    description: "Finds Nuxt project code that should use the supported NuxtImg pattern instead.",
+    description:
+      "Finds raw <img> elements in projects that use Nuxt Image. Skips a known remote source only when the configured IPX provider passes its unlisted host through unchanged.",
     why: "Images affect accessibility, layout stability, and performance. Nuxt Image gives the framework enough information to optimize them.",
     recommendedReplacement: "Use <NuxtImg> with alt text and dimensions for optimized Nuxt images.",
     examples: [
@@ -852,7 +853,7 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt-image/prefer-nuxtpicture-for-formats": {
     description:
-      "Finds Nuxt project code that should use the supported NuxtPicture for formats pattern instead.",
+      "Finds <NuxtImg> elements that request WebP or AVIF, where <NuxtPicture> adds a fallback source. Skips a known remote source only when the selected IPX provider passes its unlisted host through unchanged.",
     why: "Images affect accessibility, layout stability, and performance. Nuxt Image gives the framework enough information to optimize them.",
     recommendedReplacement: "Use <NuxtPicture> when you need format or source-set control.",
     examples: [
@@ -1965,8 +1966,8 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/seo/prefer-seo-composables": {
     description:
-      "Reports useHead() calls that set a description, Open Graph, or Twitter meta tag, or only a title, which useSeoMeta() owns.",
-    why: "useSeoMeta() provides typed, flat SEO fields and prevents malformed name, property, and content combinations in manual head arrays. Links, html attributes, a title template, and meta such as viewport or charset still belong in useHead(), so a title next to them is not reported.",
+      "Reports useHead() calls that set a description, Open Graph, or Twitter meta tag, which useSeoMeta() owns. A useHead() call that only sets a title is not reported, since it renders the same <title>.",
+    why: "useSeoMeta() provides typed, flat SEO fields and prevents malformed name, property, and content combinations in manual head arrays. Links, html attributes, a title template, and meta such as viewport or charset still belong in useHead().",
     recommendedReplacement:
       "Move the title, description, og:* and twitter:* tags to useSeoMeta() and keep the rest in useHead().",
     examples: [
@@ -3727,17 +3728,17 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/prefer-useclipboard": {
     description:
-      "Finds VueUse project code that should use the supported useClipboard pattern instead.",
-    why: "Direct clipboard calls require support checks, permission handling, copied state, and cleanup that useClipboard() already provides.",
+      "Finds navigator.clipboard.writeText() and write() calls in projects that depend on @vueuse/core or @vueuse/nuxt. Files that already call useClipboard() are skipped, since a direct write there is usually a deliberate fallback.",
+    why: "useClipboard() checks isSupported for insecure contexts and browsers without the Clipboard API, keeps a copied ref that resets after copiedDuring, and can fall back to execCommand with legacy: true. A direct call leaves each component to rebuild the copied flag and its timer.",
     recommendedReplacement:
-      "Use VueUse useClipboard() instead of wiring navigator.clipboard directly.",
+      "Use VueUse useClipboard() for text and useClipboardItems() for ClipboardItem writes.",
     examples: [
       {
         title: "Use VueUse clipboard",
         language: "ts",
         invalid:
-          "async function copy(text: string) {\n  await navigator.clipboard.writeText(text)\n}",
-        valid: "const { copy } = useClipboard()",
+          "const copied = ref(false)\nasync function copy(text: string) {\n  await navigator.clipboard.writeText(text)\n  copied.value = true\n  setTimeout(() => (copied.value = false), 2000)\n}",
+        valid: "const { copy, copied, isSupported } = useClipboard({ copiedDuring: 2000 })",
       },
     ],
   },
