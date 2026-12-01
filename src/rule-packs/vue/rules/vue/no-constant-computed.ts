@@ -1,10 +1,11 @@
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName } from "../../../../core/internal/script-scope.js";
 import { AnyNode, createRule, namePattern, report } from "./shared.js";
-import { indexedScript, unwrapTs, vueApiCall } from "./vue-api.js";
+import { indexedScript, unwrapTs, valueParent, vueApiCall } from "./vue-api.js";
 
 const RULE_ID = "vue/reactivity/no-constant-computed";
 const COMPUTED = new Set(["computed"]);
+const INJECT = new Set(["inject"]);
 const FUNCTION_TYPES = new Set(["ArrowFunctionExpression", "FunctionExpression"]);
 
 /** `computed(() => "Events")` never recomputes: it is a constant with extra steps. */
@@ -46,6 +47,16 @@ function constantComputeds(ctx: RuleContext): Map<number, string> {
   if (!script) return result;
   for (const call of script.nodes("CallExpression")) {
     if (!vueApiCall(script, call.callee, COMPUTED)) continue;
+    const [parent, expression] = valueParent(script, call);
+    if (
+      (parent?.type === "AssignmentPattern" && parent.right === expression) ||
+      (parent?.type === "ConditionalExpression" && parent.test !== expression) ||
+      parent?.type === "LogicalExpression" ||
+      (parent?.type === "CallExpression" &&
+        parent.arguments[1] === expression &&
+        vueApiCall(script, parent.callee, INJECT))
+    )
+      continue;
     const getter = unwrapTs(call.arguments[0]);
     if (
       !FUNCTION_TYPES.has(getter?.type) ||

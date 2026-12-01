@@ -3192,7 +3192,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vue/reactivity/no-constant-computed": {
-    description: "Flags computed() getters that return a literal.",
+    description:
+      "Flags computed() getters that return a literal. It skips defaults in assignments and inject(), and alternatives in conditional and logical expressions, where the ref can be part of the fallback contract.",
     why: "A synchronous computed() getter that returns a literal reads no reactive source and never recomputes. Its readonly ComputedRef wrapper can still be required by exported composables, explicit types, or callers using .value.",
     recommendedReplacement:
       "Keep computed() when consumers require a readonly ComputedRef or .value access. Use a plain const only when no ref contract is required.",

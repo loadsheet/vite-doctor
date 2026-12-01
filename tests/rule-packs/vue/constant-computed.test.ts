@@ -74,3 +74,26 @@ const asyncIterator = computed(async function* () { return 12 })`,
   });
   expect(result.diagnostics).toHaveLength(0);
 });
+
+test("allows ref fallbacks in bpolaszek/meiliweb app/composables/useFields.ts:18 and useSearchHighlight.ts:25, and chaotic-art/app app/composables/useTrades.ts:48", async () => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: noConstantComputed,
+    files: {
+      "app/composables/useFields.ts": `export const useFields = (indexUid?: string) => {
+  const nameAttribute = indexUid ? useIndexLocalSettings(indexUid).nameAttribute : computed(() => null)
+  return nameAttribute.value
+}`,
+      "app/composables/useSearchHighlight.ts": `const HIGHLIGHT_TAGS = Symbol()
+export const useHighlightTags = () => inject(HIGHLIGHT_TAGS, computed(() => null))`,
+      "app/composables/useTrades.ts": `export default function ({ disabled = computed(() => false) }) {
+  return disabled.value
+}
+export const heading = computed(() => 'Trades')`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    "This computed() always returns 'Trades'. It reads no reactive source, so it never recomputes.",
+  ]);
+});
