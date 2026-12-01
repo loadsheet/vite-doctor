@@ -98,9 +98,12 @@ test.each([
 });
 
 test.each([
-  ["H3Event", true],
-  ["HeadersContainer", false],
-])("Wolfstar-style rate-limit identifier with a literal fallback on %s", async (type, reports) => {
+  ["reserveFixed", "H3Event", true],
+  ["reserveSliding", "H3Event", true],
+  ["reserveFixed", "HeadersContainer", false],
+  ["rateLimit", "H3Event", true],
+])("traces a %s key with a literal IP fallback on %s", async (operation, type, reports) => {
+  const reserve = operation === "rateLimit" ? operation : `storage.${operation}`;
   const result = await runRuleFixture({
     framework: "nuxt",
     rule: preferGetRequestIp,
@@ -122,7 +125,8 @@ test.each([
       async function applyWrappedHandlerLogic(event: H3Event, options: HandlerOptions) {
         const session = await resolveHandlerSession(options, event)
         const id = getIdentifier(event, session, options.rateLimit?.ipHeader)
-        return rateLimit(id)
+        const key = \`wrapped-handler:\${id}\`
+        return ${reserve}(key)
       }`,
     },
   });
@@ -153,6 +157,16 @@ test.each([
     export default defineEventHandler(event => {
       logger.info(getRequestHeader(event, 'X-Real-IP'))
       return rateLimit(getRequestIP(event))
+    })`,
+  ],
+  [
+    "logged header alongside a reservation key",
+    `
+    export default defineEventHandler(event => {
+      const forwarded = getRequestHeader(event, 'X-Real-IP')
+      logger.info(\`forwarded IP: \${forwarded}\`)
+      const id = getRequestIP(event)
+      return storage.reserveFixed(\`wrapped-handler:\${id}\`)
     })`,
   ],
   [

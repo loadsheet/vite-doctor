@@ -185,7 +185,7 @@ function isRequestHeadersGet(ctx: RuleContext, callee: AnyNode) {
 }
 
 const requestSensitivePattern =
-  /^(?:rateLimit|checkRateLimit|applyRateLimit|rateLimiter|ipLimit|throttle|ban|blockIp|allowIp|denyIp|ipAllow|ipDeny|ipBlock|ipBan|blacklist|whitelist)$/i;
+  /^(?:rateLimit|checkRateLimit|applyRateLimit|rateLimiter|reserveFixed|reserveSliding|ipLimit|throttle|ban|blockIp|allowIp|denyIp|ipAllow|ipDeny|ipBlock|ipBan|blacklist|whitelist)$/i;
 
 export function isRequestSensitiveUse(ctx: RuleContext, node: AnyNode) {
   return requestSensitiveReads(ctx).has(node.start);
@@ -254,6 +254,8 @@ function requestSensitiveReads(ctx: RuleContext): ReadonlySet<number> {
         argumentsToTrace.push(value.right);
       } else if (value.type === "ConditionalExpression") {
         argumentsToTrace.push(value.consequent, value.alternate);
+      } else if (value.type === "TemplateLiteral") {
+        argumentsToTrace.push(...value.expressions);
       } else if (value.type === "AwaitExpression") {
         argumentsToTrace.push(value.argument);
       } else if (value.type === "CallExpression") {
