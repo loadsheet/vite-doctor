@@ -137,6 +137,7 @@ export function rendersOnServer(ctx: RuleContext, file = ctx.file.path) {
 export function isNuxtSsrEntryPath(ctx: RuleContext, file: string) {
   if (
     /(^|\/)\.storybook\//.test(toPosixPath(file)) ||
+    isClientOnlyNuxtPlugin(ctx, file) ||
     classifyNuxtPath(ctx, file) !== "runtime-app" ||
     !rendersOnServer(ctx, file)
   )

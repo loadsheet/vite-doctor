@@ -1,5 +1,10 @@
 import { dirname, join, relative, resolve } from "pathe";
-import type { ImportGraph, SourceRange, RuleContext } from "../../../../core/index.js";
+import type {
+  ImportGraph,
+  ImportGraphEdge,
+  SourceRange,
+  RuleContext,
+} from "../../../../core/index.js";
 // oxlint-disable-next-line no-restricted-imports -- callers must respect the authored source exclusions.
 import { DEFAULT_EXCLUDE } from "../../../../core/internal/source-inventory.js";
 import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
@@ -41,6 +46,7 @@ export interface SsrCaller {
   callee: string;
   range: SourceRange;
   via?: SsrCaller[];
+  imports?: readonly ImportGraphEdge[];
 }
 
 /**
@@ -62,7 +68,7 @@ export function browserGlobalSsrCaller(
   const fn = nearestFunctionOrProgram(node);
   if (!fn || fn.type === "Program") return undefined;
   const owner = topLevelFunction(fn);
-  if (!owner || (isComposableName(owner.name) && !requiresNuxtCaller(ctx))) return undefined;
+  if (!owner || (isComposableName(owner.name) && !requiresNuxtSsrProof(ctx))) return undefined;
   const source: Source = {
     file: ctx.file.path,
     text: ctx.file.text,
@@ -72,29 +78,40 @@ export function browserGlobalSsrCaller(
   return findSsrCaller(ctx, source, owner, new Set(), 0, graph);
 }
 
-export function requiresNuxtCaller(ctx: RuleContext) {
-  return isNuxtStoryPath(ctx.file.relativePath) && !isExplicitPlugin(ctx);
+export function requiresNuxtSsrProof(ctx: RuleContext) {
+  return (
+    isClientOnlyNuxtPlugin(ctx) ||
+    (isNuxtStoryPath(ctx.file.relativePath) && !isExplicitPlugin(ctx))
+  );
 }
 
-function isReachedFromSsrEntry(ctx: RuleContext, file: string, graph?: ImportGraph) {
+export function ssrImportPath(
+  ctx: RuleContext,
+  file: string,
+  graph?: ImportGraph,
+): ImportGraphEdge[] | undefined {
   const pending = [file];
-  const visited = new Set(pending);
+  const nextEdge = new Map<string, ImportGraphEdge | undefined>([[file, undefined]]);
   for (const path of pending) {
-    if (isClientOnlyPath(path) || isClientOnlyNuxtPlugin(ctx, path)) continue;
-    if (isNuxtSsrEntryPath(ctx, path)) return true;
+    if (isClientOnlyPath(path)) continue;
+    if (isNuxtSsrEntryPath(ctx, path)) {
+      const imports = [];
+      for (let edge = nextEdge.get(path); edge; edge = nextEdge.get(edge.to!)) imports.push(edge);
+      return imports;
+    }
     for (const edge of graph?.importersOf(path) ?? []) {
       if (
         edge.typeOnly ||
         edge.kind === "dynamic-import" ||
         edge.autoImportBundle === "nitro" ||
-        visited.has(edge.from)
+        nextEdge.has(edge.from)
       )
         continue;
-      visited.add(edge.from);
+      nextEdge.set(edge.from, edge);
       pending.push(edge.from);
     }
   }
-  return false;
+  return undefined;
 }
 
 function findSsrCaller(
@@ -115,7 +132,7 @@ function findSsrCaller(
   if (!owner.exported || !source.isModule) return null;
   const root = sourceRoot(ctx, source.file);
   const autoImported =
-    !requiresNuxtCaller(ctx) && AUTO_IMPORTED_PATH.test(relative(root, source.file));
+    !requiresNuxtSsrProof(ctx) && AUTO_IMPORTED_PATH.test(relative(root, source.file));
   const mentions = new RegExp(`(?<![\\w$])${owner.name.replace(/\$/g, "\\$")}(?![\\w$])`);
   for (const file of sourceFiles(ctx, root)) {
     if (file === source.file) continue;
@@ -143,7 +160,7 @@ function ssrCallSite(
   depth: number,
   graph?: ImportGraph,
 ): SsrCaller | null {
-  if (isClientOnlyPath(source.file) || isClientOnlyNuxtPlugin(ctx, source.file)) return null;
+  if (isClientOnlyPath(source.file)) return null;
   if (ctx.helpers.isClientOnlyExecutionContext(call, source.text)) return null;
   const site = () => ({
     file: source.file,
@@ -158,20 +175,25 @@ function ssrCallSite(
   });
   const fn = nearestFunctionOrProgram(call.__doctorParent);
   if (!fn) return null;
-  if (fn.type === "Program")
-    return !requiresNuxtCaller(ctx) || isReachedFromSsrEntry(ctx, source.file, graph)
-      ? site()
-      : null;
+  const clientPlugin = isClientOnlyNuxtPlugin(ctx, source.file);
+  const requiresProof = requiresNuxtSsrProof(ctx);
+  if (fn.type === "Program") {
+    if (!requiresProof && !clientPlugin) return site();
+    const imports = ssrImportPath(ctx, source.file, graph);
+    return imports ? { ...site(), imports } : null;
+  }
   const parent = fn.__doctorParent;
   if (
     parent?.type === "CallExpression" &&
     parent.callee?.type === "Identifier" &&
     SSR_CALLBACK_CALLEES.has(parent.callee.name)
   )
-    return !requiresNuxtCaller(ctx) || isNuxtSsrEntryPath(ctx, source.file) ? site() : null;
+    return !clientPlugin && (!requiresProof || isNuxtSsrEntryPath(ctx, source.file))
+      ? site()
+      : null;
   const owner = topLevelFunction(fn);
   if (!owner) return null;
-  if (isComposableName(owner.name) && !requiresNuxtCaller(ctx)) return site();
+  if (isComposableName(owner.name) && !requiresProof && !clientPlugin) return site();
   const caller = findSsrCaller(ctx, source, owner, visited, depth + 1, graph);
   return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : null;
 }

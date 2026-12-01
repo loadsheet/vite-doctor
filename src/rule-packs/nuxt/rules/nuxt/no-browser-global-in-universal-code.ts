@@ -8,7 +8,7 @@ import {
   report,
 } from "./shared.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
-import { requiresNuxtCaller } from "./browser-global-callers.js";
+import { requiresNuxtSsrProof } from "./browser-global-callers.js";
 
 export const noBrowserGlobalInUniversalCode = createRule({
   meta: {
@@ -26,13 +26,29 @@ export const noBrowserGlobalInUniversalCode = createRule({
   },
   async create(ctx) {
     if (!rendersOnServer(ctx)) return;
-    const graph = requiresNuxtCaller(ctx) ? await ctx.inventory.importGraph() : undefined;
+    const needsGraph =
+      requiresNuxtSsrProof(ctx) ||
+      ctx.project.nuxt?.manifest?.resolvedPlugins?.some(({ mode }) => mode === "client");
+    const graph = needsGraph ? await ctx.inventory.importGraph() : undefined;
     const evidence = createNuxtRuntimeEvidence(ctx, graph);
     return {
       Identifier(node: AnyNode) {
         if (!BROWSER_GLOBALS.has(node.name)) return;
-        if (!evidence.isActionableUniversalBrowserGlobal(node)) return;
-        const caller = evidence.universalBrowserGlobalCaller(node);
+        const proof = evidence.universalBrowserGlobalEvidence(node);
+        if (!proof) return;
+        const { caller, imports } = proof;
+        const related = [
+          ...(caller ? [caller, ...(caller.via ?? [])] : []).map((site) => ({
+            file: site.file,
+            range: site.range,
+            message: `SSR call to ${site.callee}()`,
+          })),
+          ...(imports ?? []).map((edge) => ({
+            file: edge.from,
+            range: edge.range,
+            message: `SSR dependency on ${edge.specifier}`,
+          })),
+        ];
         report(
           ctx,
           node,
@@ -44,13 +60,7 @@ export const noBrowserGlobalInUniversalCode = createRule({
             : `${node.name} is browser-only and this file can run during SSR.`,
           replacementForBrowserGlobal(node.name),
           undefined,
-          caller
-            ? [caller, ...(caller.via ?? [])].map((site) => ({
-                file: site.file,
-                range: site.range,
-                message: `SSR call to ${site.callee}()`,
-              }))
-            : undefined,
+          related.length ? related : undefined,
         );
       },
     };

@@ -1,4 +1,4 @@
-import type { ImportGraph, RuleContext } from "../../../../core/index.js";
+import type { ImportGraph, ImportGraphEdge, RuleContext } from "../../../../core/index.js";
 import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
 import {
   classifyExecutionEvidence,
@@ -22,8 +22,18 @@ import {
   type NuxtExecutionEvidence,
   type NuxtFileClass,
 } from "./shared.js";
-import { browserGlobalSsrCaller, type SsrCaller } from "./browser-global-callers.js";
-import { isClientOnlyNuxtPlugin, isNuxtStoryPath } from "./file-classification.js";
+import {
+  browserGlobalSsrCaller,
+  requiresNuxtSsrProof,
+  ssrImportPath,
+  type SsrCaller,
+} from "./browser-global-callers.js";
+import { isNuxtStoryPath } from "./file-classification.js";
+
+interface BrowserGlobalEvidence {
+  caller?: SsrCaller;
+  imports?: readonly ImportGraphEdge[];
+}
 
 export interface NuxtRuntimeEvidence {
   fileClass: NuxtFileClass;
@@ -37,9 +47,7 @@ export interface NuxtRuntimeEvidence {
   isPayloadSerialized(node: AnyNode): boolean;
   isReusableDataComposable(node: AnyNode): boolean;
   isSourceOnlyExecution(node: AnyNode): boolean;
-  isActionableUniversalBrowserGlobal(node: AnyNode): boolean;
-  /** The call that runs this browser global's helper during SSR, when Doctor traced one. */
-  universalBrowserGlobalCaller(node: AnyNode): SsrCaller | undefined;
+  universalBrowserGlobalEvidence(node: AnyNode): BrowserGlobalEvidence | undefined;
   universalBrowserGlobalSeverity(node: AnyNode): "error" | "warn";
 }
 
@@ -79,11 +87,8 @@ export function createNuxtRuntimeEvidence(
     isSourceOnlyExecution(node) {
       return isSourceOnlyExecutionEvidence(ctx, node);
     },
-    isActionableUniversalBrowserGlobal(node) {
-      return isActionableUniversalBrowserGlobal(ctx, node, graph);
-    },
-    universalBrowserGlobalCaller(node) {
-      return ssrCallerOf(ctx, node, graph) ?? undefined;
+    universalBrowserGlobalEvidence(node) {
+      return universalBrowserGlobalEvidence(ctx, node, graph);
     },
     universalBrowserGlobalSeverity(node) {
       return isSourceOnlyExecutionEvidence(ctx, node) ? "warn" : "error";
@@ -91,17 +96,16 @@ export function createNuxtRuntimeEvidence(
   };
 }
 
-function isActionableUniversalBrowserGlobal(ctx: RuleContext, node: AnyNode, graph?: ImportGraph) {
-  const runtime = isNuxtRuntimeFile(ctx);
+function universalBrowserGlobalEvidence(
+  ctx: RuleContext,
+  node: AnyNode,
+  graph?: ImportGraph,
+): BrowserGlobalEvidence | undefined {
   if (
-    (!runtime &&
+    (!isNuxtRuntimeFile(ctx) &&
       !(isNuxtStoryPath(ctx.file.relativePath) && classifyNuxtFile(ctx, true) === "runtime-app")) ||
     isClientOnlyPath(ctx.file.relativePath) ||
-    isClientOnlyNuxtPlugin(ctx) ||
-    ctx.helpers.isNuxtServerFile(ctx.file.relativePath)
-  )
-    return false;
-  return !(
+    ctx.helpers.isNuxtServerFile(ctx.file.relativePath) ||
     isObjectPropertyKey(node) ||
     ctx.helpers.isTypeOnlyContext(node) ||
     ctx.helpers.isTypeofOperand(node) ||
@@ -111,9 +115,17 @@ function isActionableUniversalBrowserGlobal(ctx: RuleContext, node: AnyNode, gra
     isVueUseBrowserGlobalTarget(node) ||
     isNuxtUiShortcutCallback(ctx, node) ||
     isClientCallableEvidence(ctx, node) ||
-    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text) ||
-    (runtime ? ssrCallerOf(ctx, node, graph) === null : !ssrCallerOf(ctx, node, graph))
-  );
+    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)
+  )
+    return;
+  const execution = classifyExecutionEvidence(ctx, node);
+  const caller = execution === "unknown" ? browserGlobalSsrCaller(ctx, node, graph) : undefined;
+  if (caller) return { caller, imports: caller.imports };
+  if (caller === null) return;
+  if (!requiresNuxtSsrProof(ctx)) return {};
+  if (execution !== "setup-time") return;
+  const imports = ssrImportPath(ctx, ctx.file.path, graph);
+  if (imports) return { imports };
 }
 
 export function isNuxtUiShortcutCallback(ctx: RuleContext, node: AnyNode): boolean {
@@ -167,24 +179,6 @@ function isNuxtUiShortcutSource(source: string) {
   return /^@nuxt\/ui\/(?:composables|(?:runtime\/)?composables\/defineShortcuts(?:\.[cm]?[jt]s)?)$|(?:^|\/)node_modules\/@nuxt\/ui\/dist\/runtime\/composables\/defineShortcuts(?:\.[cm]?[jt]s)?$/.test(
     source.replace(/\\/g, "/"),
   );
-}
-
-const ssrCallers = new WeakMap<AnyNode, SsrCaller | null | undefined>();
-
-// A helper function only runs when something calls it, so its browser globals are reported only
-// when Doctor finds a call that runs during SSR.
-function ssrCallerOf(
-  ctx: RuleContext,
-  node: AnyNode,
-  graph?: ImportGraph,
-): SsrCaller | null | undefined {
-  if (ssrCallers.has(node)) return ssrCallers.get(node);
-  const caller =
-    classifyExecutionEvidence(ctx, node) === "unknown"
-      ? browserGlobalSsrCaller(ctx, node, graph)
-      : undefined;
-  ssrCallers.set(node, caller);
-  return caller;
 }
 
 export {
