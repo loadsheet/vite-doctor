@@ -38,7 +38,7 @@ export const noObjectParameters = createRule({
       for (const parameter of node.params ?? []) {
         const annotation = parameterType(parameter);
         if (!resolver.resolvesToKeyword(annotation, "TSObjectKeyword")) continue;
-        if (usedOnlyForIdentityOrReflection(node, parameter, evidence)) continue;
+        if (usedOnlyAsAnyObject(node, parameter, evidence)) continue;
         report(
           ctx,
           annotation,
@@ -89,8 +89,10 @@ const OBJECT_REFLECTION = new Set([
 ]);
 
 // `object` is the exact contract for a value that is only a WeakMap or WeakSet key, a Reflect or
-// Object reflection argument, or the right side of `in`: those APIs accept any non-primitive.
-function usedOnlyForIdentityOrReflection(
+// Object reflection argument, the right side of `in`, a JSON.stringify argument, an `unknown`
+// binding, or the source of keys the function first probes with `in`: none of them reads a property
+// the caller has to promise.
+function usedOnlyAsAnyObject(
   fn: AnyNode,
   parameter: AnyNode,
   evidence: ReturnType<typeof createLocalEvidence>,
@@ -107,7 +109,24 @@ function usedOnlyForIdentityOrReflection(
     }
   };
   visit(fn.body);
-  return uses.length > 0 && uses.every((use) => isIdentityOrReflectionUse(use, evidence));
+  const probed = new Set<string>();
+  for (const use of uses) {
+    const probe = parentOf(unwrap(use));
+    if (
+      probe?.type === "BinaryExpression" &&
+      probe.operator === "in" &&
+      probe.left?.type === "Literal" &&
+      typeof probe.left.value === "string"
+    )
+      probed.add(probe.left.value);
+  }
+  return uses.length > 0 && uses.every((use) => isAnyObjectUse(unwrap(use), probed, evidence));
+}
+
+function unwrap(node: AnyNode): AnyNode {
+  while (["TSNonNullExpression", "ParenthesizedExpression"].includes(parentOf(node)?.type))
+    node = parentOf(node);
+  return node;
 }
 
 function isValueReference(node: AnyNode): boolean {
@@ -119,16 +138,20 @@ function isValueReference(node: AnyNode): boolean {
   return parent?.type !== "TSTypeQuery" && parent?.type !== "TSQualifiedName";
 }
 
-function isIdentityOrReflectionUse(
-  node: AnyNode,
+function isAnyObjectUse(
+  current: AnyNode,
+  probed: Set<string>,
   evidence: ReturnType<typeof createLocalEvidence>,
 ): boolean {
-  let current = node;
-  while (["TSNonNullExpression", "ParenthesizedExpression"].includes(parentOf(current)?.type))
-    current = parentOf(current);
   const parent = parentOf(current);
   if (parent?.type === "BinaryExpression")
     return parent.operator === "in" && parent.right === current;
+  if (parent?.type === "MemberExpression" && parent.object === current)
+    return probed.has(memberKey(parent) ?? "");
+  if (parent?.type === "TSAsExpression" && parent.expression === current)
+    return readsOnlyProbedUnknownKeys(parent.typeAnnotation, probed);
+  if (parent?.type === "VariableDeclarator" && parent.init === current)
+    return parent.id?.typeAnnotation?.typeAnnotation?.type === "TSUnknownKeyword";
   if (parent?.type !== "CallExpression" || parent.arguments?.[0] !== current) return false;
   const callee = parent.callee;
   if (callee?.type !== "MemberExpression" || callee.computed) return false;
@@ -138,6 +161,8 @@ function isIdentityOrReflectionUse(
     return true;
   if (receiver?.type === "Identifier" && receiver.name === "Object" && !evidence.binding(receiver))
     return OBJECT_REFLECTION.has(method);
+  if (receiver?.type === "Identifier" && receiver.name === "JSON" && !evidence.binding(receiver))
+    return method === "stringify";
   if (!COLLECTION_KEY_METHODS.has(method)) return false;
   const binding = evidence.binding(receiver);
   if (!binding || binding.written) return false;
@@ -154,4 +179,25 @@ function isIdentityOrReflectionUse(
   return ["Map", "WeakMap"].includes(collection ?? "")
     ? method !== "add"
     : ["Set", "WeakSet"].includes(collection ?? "") && ["has", "delete", "add"].includes(method);
+}
+
+function memberKey(node: AnyNode): string | undefined {
+  if (!node.computed && node.property?.type === "Identifier") return node.property.name;
+  return node.computed && typeof node.property?.value === "string"
+    ? node.property.value
+    : undefined;
+}
+
+function readsOnlyProbedUnknownKeys(type: AnyNode, probed: Set<string>): boolean {
+  return (
+    type?.type === "TSTypeLiteral" &&
+    type.members.length > 0 &&
+    type.members.every(
+      (member: AnyNode) =>
+        member.type === "TSPropertySignature" &&
+        !member.computed &&
+        probed.has(member.key?.name ?? member.key?.value) &&
+        member.typeAnnotation?.typeAnnotation?.type === "TSUnknownKeyword",
+    )
+  );
 }

@@ -37,6 +37,48 @@ export function visit(value: object) { if (seen.has(value)) return; seen.add(val
   ],
   ["the right side of in", `export const hasId = (value: object) => 'id' in value`],
   ["Object.keys", `export const size = (value: object) => Object.keys(value).length`],
+  [
+    "a JSON.stringify argument (CorentinTh/it-tools src/composable/queryParams.ts:24)",
+    `const transformers = {
+  object: {
+    fromQuery: (value: string) => JSON.parse(value),
+    toQuery: (value: object) => JSON.stringify(value),
+  },
+}`,
+  ],
+  [
+    "a payload written as JSON (taovc/pr-cockpit core/github/post.ts:345)",
+    `declare function writeFile(file: string, data: string): Promise<void>
+export const run = async (payload: object) => {
+  await writeFile('payload.json', JSON.stringify(payload))
+}`,
+  ],
+  [
+    "a key probed with in and then read (alexanderop/excalidrawNuxt packages/core/src/features/binding/updateBoundPoints.ts:16)",
+    `export function getBindingMode(binding: object): 'orbit' | 'inside' | undefined {
+  if (!("mode" in binding)) return undefined;
+  const { mode } = binding as { mode: unknown };
+  if (mode === "orbit" || mode === "inside") return mode;
+  return undefined;
+}`,
+  ],
+  [
+    "a type guard over a probed key (alexanderop/second-brain-nuxt app/pages/newsletters/[slug].vue:67)",
+    `export function hasStringSlug(obj: object): obj is { slug: string } {
+  return "slug" in obj && typeof obj.slug === "string";
+}`,
+  ],
+  [
+    "an unknown binding (NationalGenomicsInfrastructure/ngi-firn server/search/projections.ts:239)",
+    `export function projectString(doc: object, path: string[]): string | null {
+  let current: unknown = doc
+  for (const key of path) {
+    if (current == null || typeof current !== 'object') return null
+    current = (current as Record<string, unknown>)[key]
+  }
+  return typeof current === 'string' ? current : null
+}`,
+  ],
 ])("does not report object used only for identity or reflection: %s", async (_name, source) => {
   expect(await lines(source)).toEqual([]);
 });
@@ -53,7 +95,28 @@ function bindingsOf(event: object) { return (event as { env?: Record<string, unk
   ],
   [
     "a value read as a record",
-    `export function save(value: object) { return JSON.stringify(value) }`,
+    `export function save(value: object) { return (value as Record<string, string>).id }`,
+    [1],
+  ],
+  [
+    "a property read that no in check probed",
+    `export function mode(binding: object) {
+  if (!("mode" in binding)) return undefined
+  return (binding as { kind: unknown }).kind
+}`,
+    [1],
+  ],
+  [
+    "a probed key asserted to a concrete type",
+    `export function mode(binding: object) {
+  if (!("mode" in binding)) return undefined
+  return (binding as { mode: string }).mode
+}`,
+    [1],
+  ],
+  [
+    "a value widened to a record binding",
+    `export function read(doc: object) { const current: Record<string, unknown> = doc; return current.id }`,
     [1],
   ],
   [
