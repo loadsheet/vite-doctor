@@ -242,7 +242,8 @@ function requestReads(ctx: RuleContext, program: AnyNode) {
       } else if (field && QUERY_FIELDS.has(field) && holdsRequestValue(node.object, url))
         read = { kind: "query", label: `useRequestURL().${field} reads the query string` };
     }
-    if (!read || ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
+    if (!read || ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt))
+      return;
     const execution = classifyExecutionEvidence(ctx, node);
     if (execution !== "setup-time" && execution !== "unknown") return;
     reads.push({ node, ...read, renderUnproven: execution === "unknown", visitorUnproven });
