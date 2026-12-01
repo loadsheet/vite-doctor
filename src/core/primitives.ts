@@ -356,6 +356,7 @@ export interface NuxtProjectInfo {
   modules?: Array<{ name: string; version?: string; doctorPlugin?: string }>;
   moduleSources?: NuxtModuleSource[];
   manifest?: {
+    generatedAt?: string;
     scannedComposableFiles?: string[];
     importsDirs: string[];
     pluginFiles: string[];
@@ -1271,6 +1272,7 @@ export interface RuleFileStat {
   isFile(): boolean;
   isDirectory(): boolean;
   readonly size: number;
+  readonly mtimeMs: number;
 }
 
 export interface RuleDirEntry {

@@ -1,7 +1,6 @@
 import { basename, dirname, join, relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext, SourceRange } from "../../../../core/index.js";
 import {
-  hasAutoImportOptOut,
   isTransformedAppScript,
   isTransformedNitroFile,
 } from "../../../../core/internal/auto-import-edges.js";
@@ -13,7 +12,12 @@ import {
 } from "../../../../core/internal/script-scope.js";
 import { createVueScriptForParsing, parseSfcFile } from "../../../../core/internal/sfc.js";
 import { workspaceNuxtRoots } from "../../../../core/internal/workspace-nuxt.js";
-import { isGeneratedSource, nuxtAppSources, nuxtInventoryRoot } from "./file-classification.js";
+import {
+  isExplicitlyScannedByNuxt,
+  isGeneratedSource,
+  nuxtAppSources,
+  nuxtInventoryRoot,
+} from "./file-classification.js";
 import { sourceAutoImportScan } from "./nested-auto-import-scan.js";
 
 const SCRIPT_EXTENSION = /\.[cm]?[jt]sx?$/;
@@ -76,8 +80,11 @@ export async function nestedAutoImportAssumptions(
 
   const nitro = nuxt.nitroAutoImports;
   const currentManifest = nuxt.manifest?.isCurrent ? nuxt.manifest : undefined;
+  const resolvedApp = nuxt.autoImportsAuthoritative;
+  const resolvedNitro = nitro?.authoritative && nitro.entries !== undefined;
+  const generatedAt = Date.parse(currentManifest?.generatedAt ?? "");
   const scan = sourceAutoImportScan(ctx, root, sources);
-  const appNames = nuxt.autoImportsAuthoritative
+  const appNames = resolvedApp
     ? registryKeys(
         nuxt.runtimeAutoImportEntries
           ? [
@@ -92,26 +99,47 @@ export async function nestedAutoImportAssumptions(
           .filter(Boolean)
           .map((name) => (name.startsWith("type:") ? `t:${name.slice(5)}` : `v:${name}`)),
       );
-  const nitroNames = registryKeys(nitro?.authoritative ? (nitro.entries ?? []) : []);
+  const nitroNames = registryKeys(resolvedNitro ? nitro.entries! : []);
+  const uncertainAppNames = new Set<string>();
+  const uncertainNitroNames = new Set<string>();
   for (const file of scripts) {
     const app = scan.appScans(file);
-    const server = kind === "shared" && !nitro?.authoritative && scan.nitroScans(file);
-    if (!app && !server) continue;
+    const server = kind === "shared" && scan.nitroScans(file);
+    const appScanHint =
+      scan.appScanEnabled &&
+      nuxt.manifest?.hasManifest &&
+      isExplicitlyScannedByNuxt(ctx, "imports", file);
+    const legacySharedHint =
+      !resolvedApp &&
+      scan.appScanEnabled &&
+      nuxt.manifest?.hasManifest &&
+      kind === "shared" &&
+      isExplicitlyScannedByNuxt(ctx, "shared", file);
+    if (!app && !server && !appScanHint && !legacySharedHint) continue;
+    const newer =
+      Number.isFinite(generatedAt) && Math.floor(ctx.fs.stat(file)?.mtimeMs ?? 0) > generatedAt;
+    if (resolvedApp && (!server || resolvedNitro) && !newer) continue;
     for (const entry of exportedNames(ctx, file, scripts, new Set())) {
-      if (app) appNames.add(exportKey(entry));
-      if (server) nitroNames.add(exportKey(entry));
+      const key = exportKey(entry);
+      if (!resolvedApp && app) appNames.add(key);
+      else if (
+        (newer && (app || appScanHint)) ||
+        (!resolvedApp && (appScanHint || legacySharedHint))
+      )
+        uncertainAppNames.add(key);
+      if (server) {
+        if (!resolvedNitro) nitroNames.add(key);
+        else if (newer) uncertainNitroNames.add(key);
+      }
     }
   }
-  const appEnabled = nuxt.autoImportsAuthoritative ? nuxt.autoImportEnabled : scan.appEnabled;
-  const appTransform = currentManifest?.autoImportTransform ?? scan.appTransform;
-  const appMarkers = currentManifest?.autoImportCommentsDisable ?? scan.appCommentsDisable;
-  const nitroEnabled =
-    currentManifest && nitro?.enabled === false
-      ? false
-      : nitro?.authoritative
-        ? nitro.enabled
-        : scan.nitroEnabled;
-  const nitroTransform = (currentManifest && nitro?.transform) ?? scan.nitroTransform;
+  const appEnabled = resolvedApp ? nuxt.autoImportEnabled : scan.appEnabled;
+  const appTransform = resolvedApp ? currentManifest?.autoImportTransform : scan.appTransform;
+  const appMarkers = resolvedApp
+    ? currentManifest?.autoImportCommentsDisable
+    : scan.appCommentsDisable;
+  const nitroEnabled = currentManifest && nitro ? nitro.enabled : scan.nitroEnabled;
+  const nitroTransform = resolvedNitro ? nitro.transform : scan.nitroTransform;
 
   const findings = new Map<string, Assumption>();
   for (const consumer of files) {
@@ -125,11 +153,19 @@ export async function nestedAutoImportAssumptions(
     const script = descriptor ? createVueScriptForParsing(descriptor, text) : undefined;
     const scriptText = script?.text ?? text;
     const eligible = server
-      ? nitroEnabled && isTransformedNitroFile(consumer, scriptText, nitroTransform)
-      : appEnabled && !hasAutoImportOptOut(scriptText, appMarkers)
-        ? isTransformedAppScript(consumer, descriptor, appTransform)
-        : false;
+      ? nitroEnabled === false
+        ? false
+        : nitroTransform && isTransformedNitroFile(consumer, scriptText, nitroTransform)
+      : appEnabled &&
+        isTransformedAppScript(consumer, descriptor, appTransform, scriptText, appMarkers);
     const registered = server ? nitroNames : appNames;
+    const changedProviders = server ? uncertainNitroNames : uncertainAppNames;
+    const registryKnown = server
+      ? resolvedNitro
+        ? nitro.customResolver !== true
+        : scan.nitroKnown
+      : resolvedApp || scan.appKnown;
+    if (!registryKnown && !(server && currentManifest && nitroEnabled === false)) continue;
     const scope = analyzeScript(
       scriptText,
       scopeDialect(consumer, script?.lang === "tsx" || script?.lang === "jsx"),
@@ -147,7 +183,12 @@ export async function nestedAutoImportAssumptions(
       } = reference.identifier;
       const key = exportKey({ name, type: !reference.isValueReference });
       const file = candidates.get(key);
-      if (!file || file === consumer || (eligible !== false && registered.has(key))) continue;
+      if (
+        !file ||
+        file === consumer ||
+        (eligible !== false && (registered.has(key) || changedProviders.has(key)))
+      )
+        continue;
       let finding = findings.get(file);
       if (!finding) {
         finding = { file, related: [] };

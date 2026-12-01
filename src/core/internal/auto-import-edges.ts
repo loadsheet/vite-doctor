@@ -30,6 +30,7 @@ export interface AutoImportEdge {
   autoImportBundle: NonNullable<ImportGraphEdge["autoImportBundle"]>;
   /** The auto-imported identifier, such as `useCart`. */
   name: string;
+  possible?: true;
   /** The file's first unshadowed reference to `name`. */
   range: SourceRange;
 }
@@ -179,14 +180,18 @@ async function collect(
     // A Unicode escape can spell a registered name without its literal text.
     if (!text.includes("\\u") && ![...owned.keys()].some((name) => text.includes(name))) return;
     const script = await scriptSource(fact, handle);
-    if (
-      !server &&
-      script &&
-      (!isTransformedAppScript(fact.path, script.descriptor, nuxt.manifest?.autoImportTransform) ||
-        hasAutoImportOptOut(script.text, nuxt.manifest?.autoImportCommentsDisable))
-    )
-      return;
-    const scope = script && analyzeScript(script.text, script.dialect);
+    if (!script) return;
+    const eligible =
+      server ||
+      isTransformedAppScript(
+        fact.path,
+        script.descriptor,
+        nuxt.manifest?.autoImportTransform,
+        script.text,
+        nuxt.manifest?.autoImportCommentsDisable,
+      );
+    if (eligible === false) return;
+    const scope = analyzeScript(script.text, script.dialect);
     if (!scope) return;
     const seen = new Set<string>();
     for (const reference of runtimeReads(scope, script.setup)) {
@@ -194,13 +199,25 @@ async function collect(
       const to = owned.get(name);
       if (to === undefined || to === fact.fileId || seen.has(name)) continue;
       seen.add(name);
-      if (followDependencies) enqueue(to, nuxt, server);
+      if (eligible === undefined) {
+        const gapKey = `${key}:transform`;
+        const gap = gaps.get(gapKey);
+        if (!gap)
+          gaps.set(gapKey, {
+            source: "vite-doctor/nuxt",
+            message:
+              "Doctor cannot establish Nuxt auto-import transform eligibility for these scripts. Possible uses prevent unused-code findings but are omitted from the import graph.",
+            files: [fact.relativePath],
+          });
+        else if (!gap.files?.includes(fact.relativePath)) gap.files?.push(fact.relativePath);
+      } else if (followDependencies) enqueue(to, nuxt, server);
       const [start, end] = reference.identifier.range;
       edges.push({
         from: fact.fileId,
         to,
         autoImportBundle: server ? "nitro" : "nuxt",
         name,
+        ...(eligible === undefined && { possible: true }),
         range: session.helpers.rangeFromOffsets(fact.path, text, start, end),
       });
     }
@@ -431,7 +448,7 @@ export function isTransformedNitroFile(
   );
 }
 
-export function hasAutoImportOptOut(
+function hasAutoImportOptOut(
   text: string,
   markers: string[] = ["@unimport-disable", "@imports-disable"],
 ): boolean {
@@ -442,13 +459,25 @@ export function isTransformedAppScript(
   file: string,
   descriptor: ScriptDescriptor | undefined,
   transform: NonNullable<NuxtProjectInfo["manifest"]>["autoImportTransform"],
+  text: string,
+  markers?: string[],
 ): boolean | undefined {
+  const eligible = matchesAppScript(file, descriptor, transform);
+  if (eligible === false || !hasAutoImportOptOut(text, markers)) return eligible;
+  return descriptor ? undefined : false;
+}
+
+function matchesAppScript(
+  file: string,
+  descriptor: ScriptDescriptor | undefined,
+  transform: NonNullable<NuxtProjectInfo["manifest"]>["autoImportTransform"],
+): boolean | undefined {
+  const block = descriptor?.scriptSetup ?? descriptor?.script;
+  if (block?.src) return undefined;
   if (!transform) return true;
   const eligible = (id: string) =>
     transform.include.some((pattern) => matchesPattern(id, pattern)) ||
     !transform.exclude.some((pattern) => matchesPattern(id, pattern));
-  const block = descriptor?.scriptSetup ?? descriptor?.script;
-  if (block?.src) return undefined;
   const lang = descriptor?.script?.lang || descriptor?.scriptSetup?.lang;
   if (!block || !lang || lang === "js") return eligible(file);
   const attrs = Object.entries(block.attrs ?? {})

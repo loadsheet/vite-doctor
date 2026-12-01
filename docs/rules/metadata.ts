@@ -1030,7 +1030,7 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/composables/no-nested-autoimport-assumption": {
     description:
-      "Reports a nested composable when a script references its name without an import and Nuxt does not register that name.",
+      "Reports a nested composable when a script references its name without an import and the app's auto-import evidence shows the name is unavailable. Without a resolved registry, the rule only checks source configurations it can interpret.",
     why: "Nuxt scans top-level composable files and follows their re-exports. A nested export outside that scan needs an explicit import.",
     recommendedReplacement:
       "Import the composable explicitly, re-export it from a top-level composables file, or configure imports.dirs.",
@@ -1982,7 +1982,7 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/shared/no-nested-shared-autoimport-assumption": {
     description:
-      "Reports a nested shared utility or type when a script references its name without an import and Nuxt does not register that name.",
+      "Reports a nested shared utility or type when a script references its name without an import and the name is unavailable in that consumer's app or Nitro auto-import registry. Without a resolved registry, the rule only checks source configurations it can interpret.",
     why: "Nuxt scans the top level of shared/utils and shared/types. A nested export outside that scan needs an explicit import.",
     recommendedReplacement:
       "Import the export explicitly or re-export it from a top-level shared/utils or shared/types file.",

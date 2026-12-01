@@ -56,10 +56,94 @@ test("an older app registry does not hide a new scanned export", async () => {
     rules,
     framework: "nuxt",
     files: {
-      ".nuxt/doctor.manifest.json": manifest([], []),
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        ...JSON.parse(manifest([], [])),
+        generatedAt: new Date(Date.now() - 10_000).toISOString(),
+      }),
       "app/composables/index.ts": "export const useFresh = () => 1",
       "app/composables/deep/useFresh.ts": "export const useFresh = () => 2",
       "app/pages/index.vue": "<script setup>useFresh()</script>",
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("a current app registry takes precedence over an apparently scanned provider", async () => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        ...JSON.parse(manifest([], [])),
+        autoRegisteredLayers: ["base"],
+      }),
+      "layers/base/nuxt.config.ts": "export default { ignore: ['**/composables/useChosen.ts'] }",
+      "app/composables/useChosen.ts": "export const useChosen = () => 1",
+      "app/composables/deep/chosen.ts": "export const useChosen = () => 2",
+      "app/pages/index.vue": "<script setup>useChosen()</script>",
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["NUXT0019"]);
+});
+
+test("a Nitro-only shared scan root does not supply app auto-imports", async () => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        ...JSON.parse(manifest([], ["sharedTotal"])),
+        sharedScanRoots: ["shared/utils/deep"],
+      }),
+      "shared/utils/deep/total.ts": "export const sharedTotal = () => 1",
+      "app/pages/index.vue": "<script setup>sharedTotal()</script>",
+      "server/api/total.get.ts": "export default () => sharedTotal()",
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["NUXT0058"]);
+  expect(result.diagnostics[0]?.related?.[0]?.file).toMatch(/index\.vue$/);
+});
+
+test("source-only environment overrides leave app registration unknown", async () => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ $development: { imports: { dirs: ['~/composables/deep'] } } })",
+      "app/composables/deep/nested.ts": "export const useNested = () => 1",
+      "app/pages/index.vue": "<script setup>useNested()</script>",
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  ["imports: { autoImport: false }", true],
+  ["nitro: { imports: { include: [] } }", false],
+])("source-only Nitro respects effective transform defaults: %s", async (config, reports) => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({ ${config} })`,
+      "server/utils/total.ts": "export const sharedTotal = () => 1",
+      "shared/utils/deep/total.ts": "export const sharedTotal = () => 2",
+      "server/api/total.get.ts": "export default () => sharedTotal()",
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0058"] : []);
+});
+
+test("an erased Vue marker does not establish that a registered import is unavailable", async () => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      ".nuxt/doctor.manifest.json": manifest(["useNested"], []),
+      "app/composables/deep/nested.ts": "export const useNested = () => 1",
+      "app/pages/index.vue":
+        '<script setup lang="ts">type Banner = "@imports-disable"; useNested()</script>',
     },
   });
   expect(result.diagnostics).toEqual([]);

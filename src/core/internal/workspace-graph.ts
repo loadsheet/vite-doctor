@@ -37,6 +37,7 @@ export interface GraphIndex {
 }
 
 const graphIndexes = new WeakMap<WorkspaceGraph, GraphIndex>();
+const possibleAutoImportTargets = new WeakMap<WorkspaceGraph, number[]>();
 
 /**
  * Reads package manifests and entry files through `fs`, so the graph's inputs are tracked. Only
@@ -101,7 +102,8 @@ export function buildWorkspaceGraph(
     }
   }
   // An auto-import resolves to one file, so it is not a name reference to every export of it.
-  for (const edge of autoImports)
+  for (const edge of autoImports) {
+    if (edge.possible) continue;
     importEdges.push({
       from: edge.from,
       to: edge.to,
@@ -109,6 +111,7 @@ export function buildWorkspaceGraph(
       kind: "auto-import",
       autoImportBundle: edge.autoImportBundle,
     });
+  }
 
   for (const edge of [...importEdges, ...exportEdges]) {
     if (edge.to === undefined) continue;
@@ -144,6 +147,10 @@ export function buildWorkspaceGraph(
     ),
   };
   graphIndexes.set(graph, index);
+  possibleAutoImportTargets.set(
+    graph,
+    autoImports.filter((edge) => edge.possible).map((edge) => edge.to),
+  );
   return graph;
 }
 
@@ -572,16 +579,18 @@ function sessionImportGraph(session: ScanSession, index?: GraphIndex): ImportGra
       session.root,
       session.facts,
       (from, specifier) => resolver.resolveImport(from, specifier),
-      sessionAutoImportEdges(session).map((edge) => ({
-        from: paths.get(edge.from)!,
-        to: paths.get(edge.to)!,
-        specifier: edge.name,
-        kind: "auto-import" as const,
-        autoImportBundle: edge.autoImportBundle,
-        ...(edge.autoImportBundle === "nitro" && { clientReachable: false }),
-        typeOnly: false,
-        range: edge.range,
-      })),
+      sessionAutoImportEdges(session)
+        .filter((edge) => !edge.possible)
+        .map((edge) => ({
+          from: paths.get(edge.from)!,
+          to: paths.get(edge.to)!,
+          specifier: edge.name,
+          kind: "auto-import" as const,
+          autoImportBundle: edge.autoImportBundle,
+          ...(edge.autoImportBundle === "nitro" && { clientReachable: false }),
+          typeOnly: false,
+          range: edge.range,
+        })),
     );
     importGraphs.set(session, graph);
   }
@@ -821,6 +830,7 @@ function reachableFiles(graph: WorkspaceGraph): Set<number> {
   // Like a named import, an auto-import keeps its source live, but only the file it resolves to.
   for (const edge of graph.importEdges)
     if (edge.kind === "auto-import" && edge.to !== undefined) queue.push(edge.to);
+  queue.push(...(possibleAutoImportTargets.get(graph) ?? []));
   for (let index = 0; index < queue.length; index++) {
     const id = queue[index]!;
     if (live.has(id)) continue;

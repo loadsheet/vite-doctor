@@ -5,7 +5,7 @@ import { normalizeScanDirs } from "unimport";
 import type { RuleContext } from "../../../../core/index.js";
 import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { parseScript } from "../../../../core/internal/script.js";
-import { isExplicitlyScannedByNuxt, type NuxtAppSource } from "./file-classification.js";
+import type { NuxtAppSource } from "./file-classification.js";
 
 const configExtensions = ["ts", "mts", "js", "mjs", "cts", "cjs"];
 
@@ -72,7 +72,31 @@ export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: Nu
       : [],
   );
   const nitroUtils = configs.map((source) => `${join(source.serverDir, "utils")}/`);
+  const appKnown =
+    configs.length === 1 &&
+    staticSettings(config, [
+      "imports",
+      "dir",
+      "ignore",
+      "ignorePrefix",
+      "extends",
+      "$development",
+      "$production",
+      "$test",
+      "$env",
+    ]) &&
+    !["extends", "$development", "$production", "$test", "$env"].some((key) =>
+      property(config, key),
+    );
+  const nitroKnown =
+    appKnown &&
+    staticSettings(config, ["nitro"]) &&
+    !["dirs", "imports", "presets", "resolveId"].some((key) => property(nitroImports, key));
+  const nitroInclude = nitroPatterns(root, property(nitroImports, "include"));
   return {
+    appKnown,
+    nitroKnown,
+    appScanEnabled: scan,
     appEnabled: property(imports, "autoImport")?.value !== false,
     appCommentsDisable: commentMarkers(imports),
     appTransform: {
@@ -80,11 +104,13 @@ export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: Nu
       exclude: regexPatterns(property(property(imports, "transform"), "exclude")),
     },
     nitroEnabled:
-      nitroImports?.value !== false && property(nitroImports, "autoImport")?.value !== false,
+      nitroImports?.value !== false &&
+      (property(nitroImports, "autoImport")?.value ?? property(imports, "autoImport")?.value) !==
+        false,
     nitroTransform: {
-      include: nitroPatterns(root, property(nitroImports, "include")) ?? [
-        { source: String.raw`\.[cm]?[jt]sx?$|\.vue$`, flags: "" },
-      ],
+      include: nitroInclude?.length
+        ? nitroInclude
+        : [{ source: String.raw`\.[cm]?[jt]sx?$|\.vue$`, flags: "" }],
       exclude: nitroPatterns(root, property(nitroImports, "exclude")) ?? [],
       commentsDisable: commentMarkers(nitroImports) ?? ["@unimport-disable", "@imports-disable"],
     },
@@ -93,11 +119,7 @@ export function sourceAutoImportScan(ctx: RuleContext, root: string, sources: Nu
       if (!scan || !owner || excluded.ignores(relative(owner.root, file))) return false;
       return (
         !appExclusions.some((matches) => matches(file)) &&
-        (appMatchers.some((matches) => matches(file)) ||
-          (owner.scans &&
-            !owner.imports &&
-            ctx.project.nuxt?.manifest?.hasManifest === true &&
-            isExplicitlyScannedByNuxt(ctx, "shared", file)))
+        appMatchers.some((matches) => matches(file))
       );
     },
     nitroScans(file: string) {
@@ -143,10 +165,37 @@ function configAt(ctx: RuleContext, root: string): AnyNode {
     if (text === undefined) continue;
     const body = parseScript(file, text)?.body as AnyNode[] | undefined;
     const config = body?.find((node) => node.type === "ExportDefaultDeclaration");
-    if (config?.type !== "ExportDefaultDeclaration") return;
+    if (config?.type !== "ExportDefaultDeclaration") return { type: "Unknown" };
     const declaration = config.declaration;
-    return declaration.type === "CallExpression" ? declaration.arguments[0] : declaration;
+    return declaration.type === "CallExpression" && declaration.callee.name === "defineNuxtConfig"
+      ? (declaration.arguments[0] ?? { type: "Unknown" })
+      : declaration;
   }
+}
+
+function staticSettings(node: AnyNode, keys: string[]): boolean {
+  if (!node) return true;
+  return (
+    node.type === "ObjectExpression" &&
+    node.properties.every(
+      (entry: AnyNode) =>
+        entry.type === "Property" &&
+        !entry.computed &&
+        (!keys.includes(entry.key.name ?? entry.key.value) || isLiteralSetting(entry.value)),
+    )
+  );
+}
+
+function isLiteralSetting(node: AnyNode): boolean {
+  if (!node) return false;
+  if (node.type === "Literal") return true;
+  if (node.type === "ArrayExpression") return node.elements.every(isLiteralSetting);
+  return staticSettings(
+    node,
+    node.type === "ObjectExpression"
+      ? node.properties.map((entry: AnyNode) => entry.key?.name ?? entry.key?.value)
+      : [],
+  );
 }
 
 function property(node: AnyNode, name: string): AnyNode {

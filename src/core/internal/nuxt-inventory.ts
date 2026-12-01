@@ -18,6 +18,7 @@ import type {
 } from "../primitives.js";
 
 export interface NuxtProjectInventory {
+  generatedAt?: string;
   scannedComposableFiles?: string[];
   importsDirs: string[];
   pluginFiles: string[];
@@ -83,6 +84,7 @@ export function createNuxtProjectInventory(
   const current = (kind: "components" | "pages" | "plugins") =>
     discovery && registrationIsCurrent(root, discovery, manifest?.appRegistration?.[kind]);
   return {
+    generatedAt: manifest?.generatedAt,
     scannedComposableFiles: manifest?.scannedComposableFiles?.map((file) => resolve(root, file)),
     importsDirs: (manifest?.importsDirs ?? fallbackImportsDirs).map((dir) => resolve(root, dir)),
     pluginFiles: (manifest?.pluginFiles ?? []).map((file) => resolve(root, file)),
