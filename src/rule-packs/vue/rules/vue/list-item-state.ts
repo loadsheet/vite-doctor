@@ -9,6 +9,7 @@ import type {
 } from "../../../../core/index.js";
 import {
   findTemplateDirective,
+  templateExpressionReferences,
   walkTemplate,
   TemplateNodeType,
 } from "../../../../core/rule-authoring.js";
@@ -19,6 +20,7 @@ import {
   resolveComponentFile,
 } from "./component-state.js";
 import { bindingNames, type AnyNode } from "./shared.js";
+import { indexedScript, vueApiCall } from "./vue-api.js";
 
 const KEY_FIELDS = ["id", "uuid", "key"];
 const DYNAMIC_COMPONENT_TAGS = new Set(["component", "Component"]);
@@ -29,6 +31,7 @@ const TS_VALUE_WRAPPERS = new Set([
   "TSSatisfiesExpression",
   "TSNonNullExpression",
 ]);
+const COMPUTED = new Set(["computed"]);
 
 export type StatefulReason = "component" | "model" | "control" | "transition";
 
@@ -70,18 +73,53 @@ export function statefulReason(
   ctx: RuleContext,
   element: TemplateElementNode,
   parent: TemplateParentNode | undefined,
+  itemAlias: string | null,
+  indexAlias: string,
 ): Stateful | null {
   if (parent?.type === TemplateNodeType.ELEMENT && TRANSITION_GROUP_TAGS.has(parent.tag))
     return { reason: "transition", tag: element.tag };
+  const stateOf = (node: TemplateElementNode) => {
+    const state = ownStatefulReason(ctx, node);
+    return state?.reason === "control" && isPositionalInput(ctx, node, itemAlias, indexAlias)
+      ? null
+      : state;
+  };
   if (element.tagType === 3) {
     for (const child of element.children) {
       if (child.type !== TemplateNodeType.ELEMENT) continue;
-      const stateful = ownStatefulReason(ctx, child);
+      const stateful = stateOf(child);
       if (stateful) return stateful;
     }
     return null;
   }
-  return ownStatefulReason(ctx, element);
+  return stateOf(element);
+}
+
+function isPositionalInput(
+  ctx: RuleContext,
+  node: TemplateElementNode,
+  itemAlias: string | null,
+  indexAlias: string,
+): boolean {
+  if (
+    node.tag !== "input" ||
+    !itemAlias ||
+    findTemplateDirective(node, "bind", "value")?.exp?.content.trim() !== itemAlias
+  )
+    return false;
+  // The ID, ref registration and input handler all use the slot as the control's identity.
+  return [
+    findTemplateDirective(node, "bind", "id"),
+    findTemplateDirective(node, "bind", "ref"),
+    findTemplateDirective(node, "on", "input"),
+  ].every((directive) => {
+    if (!directive?.exp) return false;
+    const expression = ctx.helpers.parseTemplateExpression(directive.exp);
+    return (
+      !!expression &&
+      templateExpressionReferences(expression).some(({ id }) => id.name === indexAlias)
+    );
+  });
 }
 
 export function ownStatefulReason(
@@ -452,13 +490,12 @@ export function aliasIdentifier(alias: TemplateDirectiveNode["exp"]): string | n
 }
 
 /**
- * A check for `v-for` sources whose rendered list never changes: number ranges, string and array
- * literals, and top-level `const` array literals of the current file.
+ * A check for `v-for` sources with fixed positions, including computed array literals.
  */
 export function unchangingSourceCheck(ctx: RuleContext): (vFor: TemplateDirectiveNode) => boolean {
   let staticBindings: Set<string> | undefined;
   const isStaticBinding = (name: string) => {
-    staticBindings ??= collectStaticArrayBindings(ctx.file.sfc?.getScriptAst("merged"));
+    staticBindings ??= collectStaticArrayBindings(ctx);
     return staticBindings.has(name);
   };
   return (vFor) => isUnchangingSource(vFor, isStaticBinding);
@@ -475,17 +512,42 @@ function isUnchangingSource(
   return /^[A-Za-z_$][\w$]*$/.test(source) && isStaticBinding(source);
 }
 
-/** Top-level `const` arrays written as literals: not reactive, so the rendered list never changes. */
-function collectStaticArrayBindings(program: AnyNode): Set<string> {
+function collectStaticArrayBindings(ctx: RuleContext): Set<string> {
   const names = new Set<string>();
-  for (const statement of program?.body ?? []) {
+  const script = indexedScript(ctx);
+  if (!script) return names;
+  for (const statement of script.ast.body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
     if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") continue;
     for (const declarator of declaration.declarations ?? []) {
       if (declarator.id?.type !== "Identifier") continue;
       const init = unwrapTs(declarator.init);
-      if (init?.type === "ArrayExpression") names.add(declarator.id.name);
+      if (init?.type === "ArrayExpression") {
+        names.add(declarator.id.name);
+      } else if (init?.type === "CallExpression" && vueApiCall(script, init.callee, COMPUTED)) {
+        const getter = unwrapTs(init.arguments[0]);
+        if (
+          (getter?.type !== "ArrowFunctionExpression" && getter?.type !== "FunctionExpression") ||
+          getter.async ||
+          getter.generator ||
+          getter.params.length
+        )
+          continue;
+        const body = getter.body;
+        const array = unwrapTs(
+          body.type === "BlockStatement"
+            ? body.body.length === 1 && body.body[0].type === "ReturnStatement"
+              ? body.body[0].argument
+              : undefined
+            : body,
+        );
+        if (
+          array?.type === "ArrayExpression" &&
+          array.elements.every((item: AnyNode) => item?.type !== "SpreadElement")
+        )
+          names.add(declarator.id.name);
+      }
     }
   }
   return names;

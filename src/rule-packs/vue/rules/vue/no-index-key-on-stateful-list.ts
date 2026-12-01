@@ -63,7 +63,13 @@ export const noIndexKeyOnStatefulList = createRule({
           );
           if (!indexAlias) return;
 
-          const stateful = statefulReason(ctx, node, parent);
+          const stateful = statefulReason(
+            ctx,
+            node,
+            parent,
+            aliasIdentifier(vFor.forParseResult.value),
+            indexAlias,
+          );
           if (!stateful) return;
 
           const keyExpression = stableKeyExpression(ctx, vFor, node);
