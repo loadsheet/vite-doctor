@@ -66,6 +66,40 @@ describe("H3 v2 and Nitro 3 handler factories", () => {
     ).toEqual(["server/api/admin/index.get.ts"]);
   });
 
+  test.each([
+    [
+      "nuxt/nuxt.com server/api/auth/discord/linked.get.ts:1",
+      `import { defineHandler, sendRedirect } from 'nuxt/server'
+export default defineHandler(async (event) => {
+  const { user } = await requireUserSession(event)
+  return sendRedirect(event, '/nuxters?discord=linked')
+})`,
+    ],
+    [
+      "an explicit h3 import",
+      "import { defineHandler } from 'h3'; export default defineHandler(async (event) => { await requireUserSession(event); return {} })",
+    ],
+  ])(
+    "trusts an explicitly imported defineHandler when the resolved H3 is v1 (%s)",
+    async (_, handler) => {
+      expect(
+        await reported(
+          { "server/api/auth/discord/linked.get.ts": handler },
+          { dependencies: { h3: "1.15.11", nitropack: "2.14.0", nuxt: "4.0.0" } },
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  test("still reports an unguarded defineHandler imported from nuxt/server", async () => {
+    expect(
+      await reported({
+        "server/api/admin/index.get.ts":
+          "import { defineHandler } from 'nuxt/server'; export default defineHandler(async () => ({}))",
+      }),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+
   test("still reports an unguarded defineValidatedHandler", async () => {
     expect(
       await reported({
