@@ -223,6 +223,90 @@ export const useDirect = createUseFetch({})`,
   ).toEqual([["NUXT0024", "bare.ts"]]);
 });
 
+test.each([
+  ["nuxt.config.cjs", "module.exports = {}"],
+  ["nuxt.config.json", "{}"],
+])("preserves unknown factory binding evidence with %s", async (file, config) => {
+  expect(
+    await diagnose(
+      {
+        [file]: config,
+        "app/composables/orders.ts": "export const useOrders = createUseAsyncData({})",
+        "app/composables/shadowed.ts": `const createUseAsyncData = () => () => []
+export const useShadowed = createUseAsyncData()`,
+        "app/utils/outside.ts": "export const useOutside = createUseAsyncData({})",
+      },
+      "4.7.0",
+      [keyedComposableRegistrationRequired],
+    ),
+  ).toEqual([
+    ["NUXT0024", "outside.ts"],
+    ["NUXT0024", "shadowed.ts"],
+  ]);
+});
+
+test.each([
+  ["bare", "await useIgnoredOrders(async () => [])", true, false, true],
+  [
+    "written",
+    "import { useIgnoredOrders as useOrders } from '#imports'\nawait useOrders(async () => [])",
+    true,
+    false,
+    true,
+  ],
+  [
+    "written with injection disabled",
+    "import { useIgnoredOrders } from '#imports'\nawait useIgnoredOrders(async () => [])",
+    false,
+    false,
+    true,
+  ],
+  ["type-only", "import { type useIgnoredOrders } from '#imports'", true, false, false],
+  ["unused", "const value = 1", true, false, false],
+  ["keyed", "await useIgnoredOrders(async () => [])", true, true, false],
+] as const)(
+  "checks ignored factory registration with a %s reference",
+  async (_kind, caller, autoImportEnabled, keyed, reports) => {
+    const file = "app/composables/ignored.ts";
+    const ignoreFile = `/${file}\n`;
+    expect(
+      await diagnose(
+        {
+          "app/app.vue": `<script setup lang="ts">\n${caller}\n</script>`,
+          [file]: `import { createUseAsyncData } from '#app/composables/asyncData'
+export const useIgnoredOrders = createUseAsyncData({})`,
+          ".nuxtignore": ignoreFile,
+          ".nuxt/doctor.manifest.json": JSON.stringify({
+            generatedAt: new Date().toISOString(),
+            nuxtVersion: "4.7.0",
+            appDir: "app",
+            compilerScan: true,
+            autoImportEnabled,
+            autoImports: [],
+            runtimeAutoImports: [{ name: "useIgnoredOrders", from: "~/composables/ignored" }],
+            layers: [{ root: ".", srcDir: "app", priority: 0, compilerScan: true }],
+            keyedComposables: keyed ? [{ name: "useIgnoredOrders", source: file }] : [],
+            appRegistrationIgnore: {
+              patterns: [ignoreFile.trim()],
+              layerRoots: ["."],
+              fileHash: createHash("sha256").update(ignoreFile).digest("hex"),
+            },
+          }),
+        },
+        "4.7.0",
+        allFactoryRules,
+      ),
+    ).toEqual(
+      reports
+        ? [
+            ["NUXT0022", "ignored.ts"],
+            ["NUXT0024", "ignored.ts"],
+          ]
+        : [],
+    );
+  },
+);
+
 test("does not recommend factories for derived wrappers with opaque fetch options", async () => {
   expect(
     await diagnose(

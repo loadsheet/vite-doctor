@@ -29,7 +29,7 @@ export interface AutoImportEdge {
   autoImportBundle: NonNullable<ImportGraphEdge["autoImportBundle"]>;
   /** The auto-imported identifier, such as `useCart`. */
   name: string;
-  /** The file's first unshadowed reference to `name`. */
+  /** The imported name in `#imports`, or the file's first unshadowed read of `name`. */
   range: SourceRange;
 }
 
@@ -42,7 +42,8 @@ export function sessionAutoImportEdges(session: ScanSession): readonly AutoImpor
 }
 
 /**
- * Collects edges for unshadowed runtime reads of auto-imports whose source is a file of the run.
+ * Collects edges for unshadowed runtime reads and explicit `#imports` bindings whose source is a
+ * file of the run.
  * Files reachable from both entry graphs resolve independently against both registries.
  * Auto-imports from packages (`ref`, `useFetch`) never become edges.
  * Template references are left out: rendered components are Component Usage, and template
@@ -127,7 +128,8 @@ async function collect(
     const nuxt = handle?.project.nuxt;
     if (!handle || !nuxt) return;
     const nitro = nuxt.nitroAutoImports;
-    if (server ? nitro?.enabled === false : !nuxt.autoImportEnabled) return;
+    const written = !server && fact.imports.some((item) => item.source === "#imports");
+    if (server ? nitro?.enabled === false : !nuxt.autoImportEnabled && !written) return;
     const key = `${ids.get(nuxt)}:${server ? "nitro" : "nuxt"}`;
     if (gaps.has(key)) return;
     const entries = server ? nitro?.entries : nuxt.runtimeAutoImportEntries;
@@ -144,12 +146,10 @@ async function collect(
     }
     if (!entries) return;
     const text = handle.text;
-    if (
-      server
-        ? !isTransformedNitroFile(fact.path, text, nitro?.transform)
-        : !isTransformedAppFile(fact, nuxt)
-    )
-      return;
+    const implicit = server
+      ? isTransformedNitroFile(fact.path, text, nitro?.transform)
+      : nuxt.autoImportEnabled && isTransformedAppFile(fact, nuxt);
+    if (!implicit && !written) return;
     let registry = registries.get(key);
     if (!registry) {
       const scan = server ? nitro?.scan : undefined;
@@ -186,13 +186,11 @@ async function collect(
     const scope = script && analyzeScript(script.text, script.dialect);
     if (!scope) return;
     const seen = new Set<string>();
-    for (const reference of runtimeReads(scope, script.setup)) {
-      const name = reference.identifier.name;
+    const addEdge = (name: string, start: number, end: number) => {
       const to = owned.get(name);
-      if (to === undefined || to === fact.fileId || seen.has(name)) continue;
+      if (to === undefined || to === fact.fileId || seen.has(name)) return;
       seen.add(name);
       if (followDependencies) enqueue(to, nuxt, server);
-      const [start, end] = reference.identifier.range;
       edges.push({
         from: fact.fileId,
         to,
@@ -200,6 +198,27 @@ async function collect(
         name,
         range: session.helpers.rangeFromOffsets(fact.path, text, start, end),
       });
+    };
+    if (written) {
+      for (const node of scope.ast.body) {
+        if (
+          node.type !== "ImportDeclaration" ||
+          node.source.value !== "#imports" ||
+          node.importKind === "type"
+        )
+          continue;
+        for (const specifier of node.specifiers) {
+          if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
+          const imported = specifier.imported;
+          addEdge(imported.name ?? imported.value, ...(imported.range as [number, number]));
+        }
+      }
+    }
+    if (implicit) {
+      for (const reference of runtimeReads(scope, script.setup)) {
+        const [start, end] = reference.identifier.range;
+        addEdge(reference.identifier.name, start, end);
+      }
     }
   }
 

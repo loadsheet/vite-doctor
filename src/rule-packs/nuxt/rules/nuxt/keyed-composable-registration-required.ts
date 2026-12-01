@@ -1,6 +1,6 @@
 import {
   dataFactoryExport,
-  isExplicitlyImported,
+  hasRuntimeImporter,
   isKeyedComposableRegistered,
   nuxtDataCallBinding,
   nuxtDataFactoryScan,
@@ -23,7 +23,7 @@ export const keyedComposableRegistrationRequired = createRule({
   },
   async create(ctx) {
     const scanned = nuxtDataFactoryScan(ctx);
-    if (scanned === "ignored" && !(await isExplicitlyImported(ctx))) return;
+    if (scanned === "ignored" && !(await hasRuntimeImporter(ctx))) return;
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getCalleeName(node);
       if (name !== "createUseFetch" && name !== "createUseAsyncData") return;
@@ -35,7 +35,7 @@ export const keyedComposableRegistrationRequired = createRule({
         (ctx.project.nuxt?.autoImportsAuthoritative ||
           supportsNuxtDataFactories(ctx) ||
           ctx.helpers.hasLocalBinding(node.callee)) &&
-        nuxtDataCallBinding(ctx, node, name)
+        nuxtDataCallBinding(ctx, node, name) !== false
       )
         return;
       report(

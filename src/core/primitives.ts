@@ -1155,10 +1155,10 @@ export interface ImportGraphEdge {
   specifier: string;
   /**
    * `import` declarations, `export ... from` re-exports, `import()` with a string literal, or a
-   * script reference to a Nuxt auto-import whose source is a file of the run.
+   * script reference to a project-owned auto-import (including a named runtime import from `#imports`).
    */
   kind: "import" | "re-export" | "dynamic-import" | "auto-import";
-  /** The transform that injects an auto-import. Written dependencies have no transform tag. */
+  /** The runtime registry that resolves an auto-import or a named `#imports` binding. */
   autoImportBundle?: "nuxt" | "nitro";
   /** Nuxt client participation; absent when unknown or not applicable. */
   clientReachable?: boolean;
@@ -1166,7 +1166,7 @@ export interface ImportGraphEdge {
   typeOnly: boolean;
   /**
    * The import or re-export declaration, the `import()` call, or the file's first
-   * unshadowed reference to the auto-imported identifier.
+   * unshadowed reference to the auto-imported identifier (or its imported name in `#imports`).
    */
   range?: SourceRange;
 }

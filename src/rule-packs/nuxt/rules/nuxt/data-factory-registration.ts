@@ -20,23 +20,23 @@ export function supportsNuxtDataFactories(ctx: RuleContext): boolean {
   return !!version && satisfies(version, ">=4.4.0");
 }
 
-export function nuxtDataCallBinding(ctx: RuleContext, node: AnyNode, name: string): boolean {
+export function nuxtDataCallBinding(
+  ctx: RuleContext,
+  node: AnyNode,
+  name: string,
+): boolean | undefined {
   const nuxt = ctx.project.nuxt;
   if (!nuxt || node.callee?.type !== "Identifier") return false;
   const scope = scriptScope(ctx, ctx.file.text, scopeDialect(ctx.file.path));
   const reference =
     scope &&
     [...scope.references.values()].find((ref) => ref.identifier.range[0] === node.callee.start);
-  if (
-    reference &&
-    !reference.resolved &&
-    !nuxt.autoImportsAuthoritative &&
-    (!sourceFlag(ctx, ctx.project.root, "imports", "autoImport") ||
-      !hasStaticRootConfig(ctx, ctx.project.root))
-  )
-    return false;
   const module = name.endsWith("Fetch") ? "composables/fetch" : "composables/asyncData";
-  return isNuxtAppExport(reference ?? undefined, nuxt, name, module);
+  if (!reference || !isNuxtAppExport(reference, nuxt, name, module)) return false;
+  if (reference.resolved || nuxt.autoImportsAuthoritative) return true;
+  const enabled = sourceFlag(ctx, ctx.project.root, "imports", "autoImport");
+  if (enabled === false) return false;
+  return enabled === true && hasStaticRootConfig(ctx, ctx.project.root) ? true : undefined;
 }
 
 export function dataFactoryExport(node: AnyNode) {
@@ -146,11 +146,11 @@ export function nuxtDataFactoryScan(ctx: RuleContext): boolean | "ignored" | und
   return unknown ? undefined : false;
 }
 
-export async function isExplicitlyImported(ctx: RuleContext): Promise<boolean> {
+export async function hasRuntimeImporter(ctx: RuleContext): Promise<boolean> {
   const graph = await ctx.inventory.importGraph();
   return graph
     .importersOf(ctx.file.path)
-    .some((edge) => edge.from !== ctx.file.path && !edge.typeOnly && edge.kind !== "auto-import");
+    .some((edge) => edge.from !== ctx.file.path && !edge.typeOnly);
 }
 
 function defaultSourceDir(ctx: RuleContext, root: string): string {

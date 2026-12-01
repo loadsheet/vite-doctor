@@ -1,6 +1,6 @@
 import {
   dataFactoryExport,
-  isExplicitlyImported,
+  hasRuntimeImporter,
   isKeyedComposableRegistered,
   nuxtDataFactoryScan,
 } from "./data-factory-registration.js";
@@ -21,7 +21,7 @@ export const createUseFetchMustBeExportedInScannedDir = createRule({
   },
   async create(ctx) {
     const scanned = nuxtDataFactoryScan(ctx);
-    if (scanned === "ignored" && !(await isExplicitlyImported(ctx))) return;
+    if (scanned === "ignored" && !(await hasRuntimeImporter(ctx))) return;
     if (scanned !== true && !isRuntimeAppFile(ctx)) return;
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getCalleeName(node);
