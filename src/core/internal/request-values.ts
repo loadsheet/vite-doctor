@@ -54,6 +54,10 @@ export interface RequestValueSources {
   onUncertainProjection?(): void;
   /** Whether an operation is proven not to execute in the runtime being traced. */
   isSkippedOperation?(node: AnyNode): boolean;
+  /** Opt into tracing the results of promises and lexically resolved async helpers. */
+  asyncCallBinding?: (callee: AnyNode) => AnyNode;
+  /** An async operation whose effects must run for each request, even with no return value. */
+  isRequestEffect?(node: AnyNode): boolean;
 }
 
 type FlowSources = RequestValueSources & {
@@ -127,17 +131,9 @@ function flows(value: AnyNode, sources: FlowSources, depth: number): boolean {
     if (found || !node || typeof node !== "object") return;
     if (sources.tracingProjection) sources.spendProjectionWork?.();
     if (sources.isSkippedOperation?.(node)) return;
-    if (isModuleImport(node)) {
-      if (node.type !== "CallExpression") return;
-      // A continuation can still perform request work even though the imported module value
-      // itself is shared and safe to cache.
-      for (const argument of node.arguments ?? []) {
-        if (typeof argument?.type === "string") visit(argument);
-      }
-      return;
-    }
-    if (node.type === "AwaitExpression" && isModuleImport(node.argument)) {
-      visit(node.argument);
+    if (node.type === "ImportExpression") return;
+    if (!sources.asyncCallBinding && node.type === "CallExpression" && isModuleImport(node)) {
+      for (const argument of node.arguments ?? []) visit(argument);
       return;
     }
     if (sources.isSource(node)) {
@@ -153,7 +149,51 @@ function flows(value: AnyNode, sources: FlowSources, depth: number): boolean {
       found = true;
       return;
     }
-    if (FUNCTION_TYPES.has(node.type) && !isInvoked(node) && !isPromiseCallback(node)) return;
+    if (sources.asyncCallBinding) {
+      if (node.type === "NewExpression" && isGlobalPromise(node.callee, sources)) {
+        const argument = unwrapExpression(node.arguments[0]);
+        const executor = asyncFunction(argument, sources);
+        const executorDepth = depth + Number(argument !== executor);
+        found = Boolean(
+          executor &&
+          executorDepth <= (sources.maxDepth ?? 2) &&
+          executorHoldsRequestValue(executor, sources, executorDepth),
+        );
+        return;
+      }
+      if (node.type === "CallExpression") {
+        const callee = unwrapExpression(node.callee);
+        const method = staticMemberName(callee);
+        if (method && PROMISE_METHODS.has(method)) {
+          visit(callee.object);
+          if (!found && callee.computed) visit(callee.property);
+          if (!found)
+            found = node.arguments.slice(0, method === "then" ? 2 : 1).some((arg: AnyNode) => {
+              const callback = asyncFunction(arg, sources);
+              const callbackDepth = depth + Number(unwrapExpression(arg) !== callback);
+              return (
+                callback &&
+                callbackDepth <= (sources.maxDepth ?? 2) &&
+                functionResultHoldsRequestValue(
+                  callback,
+                  sources,
+                  callbackDepth,
+                  method !== "finally",
+                )
+              );
+            });
+          return;
+        }
+        const fn = asyncFunction(callee, sources);
+        if (fn?.async || FUNCTION_TYPES.has(callee?.type)) {
+          if (fn && (callee === fn || depth < (sources.maxDepth ?? 2)))
+            found = functionResultHoldsRequestValue(fn, sources, depth + Number(callee !== fn));
+          for (const arg of node.arguments) visit(arg);
+          return;
+        }
+      }
+    }
+    if (FUNCTION_TYPES.has(node.type) && !isInvoked(node) && !isImportContinuation(node)) return;
     if (sources.projectObjectMembers && node.type === "MemberExpression") {
       const projected = projectedRequestValue(node, sources, depth);
       if (projected !== undefined) {
@@ -174,6 +214,72 @@ function flows(value: AnyNode, sources: FlowSources, depth: number): boolean {
   };
   visit(value);
   return found;
+}
+
+function asyncFunction(expression: AnyNode, sources: FlowSources): AnyNode {
+  const node = unwrapExpression(expression);
+  const binding = node?.type === "Identifier" ? sources.asyncCallBinding?.(node) : node;
+  const fn =
+    binding?.type === "VariableDeclarator" && binding.__doctorParent?.kind === "const"
+      ? unwrapExpression(binding.init)
+      : binding;
+  return FUNCTION_TYPES.has(fn?.type) ? fn : null;
+}
+
+function isGlobalPromise(expression: AnyNode, sources: FlowSources): boolean {
+  const node = unwrapExpression(expression);
+  return (
+    node?.type === "Identifier" && node.name === "Promise" && !sources.asyncCallBinding?.(node)
+  );
+}
+
+function functionResultHoldsRequestValue(
+  fn: AnyNode,
+  sources: FlowSources,
+  depth: number,
+  usesReturnValue = true,
+): boolean {
+  const resultHoldsRequestValue = (value: AnyNode) => {
+    if (usesReturnValue) return flows(value, sources, depth);
+    const node = unwrapExpression(value);
+    const callee = unwrapExpression(node?.callee);
+    return (
+      node?.type === "CallExpression" &&
+      staticMemberName(callee) === "reject" &&
+      isGlobalPromise(callee.object, sources) &&
+      flows(node.arguments[0], sources, depth)
+    );
+  };
+  if (
+    sources.isRequestEffect &&
+    scriptNodesOfType(fn.body, "AssignmentExpression", "UpdateExpression").some(
+      (node) => enclosingWriteScope(node) === fn && sources.isRequestEffect?.(node),
+    )
+  )
+    return true;
+  if (fn.body?.type !== "BlockStatement") return resultHoldsRequestValue(fn.body);
+  return scriptNodesOfType(fn.body, "ReturnStatement", "ThrowStatement").some(
+    (node) =>
+      enclosingWriteScope(node) === fn &&
+      (node.type === "ReturnStatement"
+        ? resultHoldsRequestValue(node.argument)
+        : flows(node.argument, sources, depth)),
+  );
+}
+
+function executorHoldsRequestValue(fn: AnyNode, sources: FlowSources, depth: number): boolean {
+  return scriptNodesOfType(fn.body, "CallExpression", "ThrowStatement").some((node) => {
+    if (node.type === "ThrowStatement")
+      return enclosingWriteScope(node) === fn && flows(node.argument, sources, depth);
+    const callee = unwrapExpression(node.callee);
+    if (callee?.type !== "Identifier") return false;
+    const binding = sources.asyncCallBinding?.(callee);
+    return (
+      binding?.type === "Identifier" &&
+      fn.params.slice(0, 2).includes(binding) &&
+      flows(node.arguments[0], sources, depth)
+    );
+  });
 }
 
 function projectedRequestValue(node: AnyNode, sources: FlowSources, depth: number) {
@@ -661,8 +767,11 @@ export function resolvesToModuleBinding(node: AnyNode, name: string) {
   return false;
 }
 
-export function resolveLexicalBinding(node: AnyNode): AnyNode {
-  return resolveBinding(node, (program, name) => findStatementBinding(program, name));
+export function resolveLexicalBinding(
+  node: AnyNode,
+  programBinding: NonNullable<RequestValueSources["programBinding"]> = findStatementBinding,
+): AnyNode {
+  return resolveBinding(node, programBinding);
 }
 
 function resolveBinding(
@@ -784,7 +893,7 @@ export function isModuleImport(input: AnyNode): boolean {
   );
 }
 
-function isPromiseCallback(node: AnyNode) {
+function isImportContinuation(node: AnyNode) {
   let parent = node.__doctorParent;
   while (parent && WRAPPERS.has(parent.type)) parent = parent.__doctorParent;
   if (parent?.type !== "CallExpression") return false;
