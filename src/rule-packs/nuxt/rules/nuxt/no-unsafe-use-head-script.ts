@@ -8,7 +8,15 @@ import { importedName } from "./module-scope-state.js";
 import { AnyNode, createRule, report } from "./shared.js";
 
 const SCRIPT_SOURCE_FIELDS = new Set(["src", "innerHTML", "textContent", "children"]);
-const VUE_VALUE_WRAPPERS = new Set(["computed", "ref", "shallowRef", "toValue", "unref"]);
+const VUE_VALUE_WRAPPERS = new Set([
+  "computed",
+  "reactive",
+  "ref",
+  "shallowReactive",
+  "shallowRef",
+  "toValue",
+  "unref",
+]);
 
 const NON_EXECUTABLE_SCRIPT_TYPES = new Set([
   "application/importmap+json",
@@ -34,7 +42,8 @@ export const noUnsafeUseHeadScript = createRule({
     return {
       CallExpression(node: AnyNode) {
         if (!ctx.helpers.isCall(node, "useHead")) return;
-        if (!someValue(node.arguments?.[0], (head) => hasDynamicScript(ctx, head))) return;
+        const resolve = createValueResolver(ctx);
+        if (!resolve(node.arguments?.[0], (head) => hasDynamicScript(resolve, head))) return;
         report(
           ctx,
           node,
@@ -49,23 +58,51 @@ export const noUnsafeUseHeadScript = createRule({
   },
 });
 
-function hasDynamicScript(ctx: RuleContext, head: AnyNode): boolean {
+function hasDynamicScript(resolve: ResolveValue, head: AnyNode): boolean {
   if (head.type !== "ObjectExpression") return false;
-  const script = head.properties.findLast(
-    (property: AnyNode) => propertyKeyName(property) === "script",
+  return resolve(objectProperties(head).get("script"), (list) =>
+    hasDynamicScriptValue(resolve, list),
   );
-  return someValue(script?.value, (value) => hasDynamicScriptValue(ctx, value));
 }
 
 type ValuePredicate = (node: AnyNode) => boolean;
+type ResolveValue = (input: AnyNode, matches: ValuePredicate) => boolean;
+const MISSING_VALUE = { type: "MissingValue" };
+
+function createValueResolver(ctx: RuleContext): ResolveValue {
+  const seen = new Set<AnyNode>();
+  const resolve: ResolveValue = (input, matches) =>
+    someValue(input, (node) => {
+      if (node.type === "Identifier") {
+        const binding = resolveLexicalBinding(node);
+        if (isConstant(binding)) {
+          if (seen.has(binding)) return matches(MISSING_VALUE);
+          seen.add(binding);
+          const found = resolve(binding.init, matches);
+          seen.delete(binding);
+          return found;
+        }
+      }
+      if (node.type === "CallExpression") {
+        const wrapper = importedName(ctx, node.callee, (source) => source === "vue");
+        if (wrapper && VUE_VALUE_WRAPPERS.has(wrapper)) {
+          const argument = node.arguments[0];
+          const getter = wrapper === "computed" ? objectProperties(argument).get("get") : null;
+          return resolve(getter ?? argument, matches);
+        }
+      }
+      return matches(node);
+    });
+  return resolve;
+}
 
 function someValue(input: AnyNode, matches: ValuePredicate): boolean {
   const node = unwrapExpression(input);
-  if (!node) return false;
+  if (!node) return matches(MISSING_VALUE);
   if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") {
-    return node.body.type === "BlockStatement"
-      ? returnedValue(node.body, matches).found
-      : someValue(node.body, matches);
+    if (node.body.type !== "BlockStatement") return someValue(node.body, matches);
+    const result = returnedValue(node.body, matches);
+    return result.found || (!result.terminates && matches(MISSING_VALUE));
   }
   if (node.type === "ConditionalExpression") {
     const truthiness = staticTruthiness(node.test);
@@ -75,7 +112,11 @@ function someValue(input: AnyNode, matches: ValuePredicate): boolean {
   }
   if (node.type === "LogicalExpression") {
     const truthiness = staticTruthiness(node.left);
-    if (node.operator === "&&") return truthiness !== false && someValue(node.right, matches);
+    if (node.operator === "&&")
+      return (
+        (truthiness !== false && someValue(node.right, matches)) ||
+        (truthiness !== true && matches(MISSING_VALUE))
+      );
     if (node.operator === "||")
       return (
         someValue(node.left, matches) || (truthiness !== true && someValue(node.right, matches))
@@ -212,69 +253,114 @@ function mayThrow(node: AnyNode): boolean {
   });
 }
 
-function hasDynamicScriptValue(
-  ctx: RuleContext,
-  node: AnyNode,
-  seen = new Set<AnyNode>(),
-): boolean {
-  const inspect = (value: AnyNode) => hasDynamicScriptValue(ctx, value, seen);
-  if (node.type === "Identifier")
-    return someConstantValue(resolveLexicalBinding(node), inspect, seen);
+function hasDynamicScriptValue(resolve: ResolveValue, node: AnyNode): boolean {
   if (node.type === "ArrayExpression")
-    return node.elements.some((value: AnyNode) => someValue(value, inspect));
-  if (node.type === "SpreadElement") return someValue(node.argument, inspect);
-  if (node.type === "CallExpression") {
-    const wrapper = importedName(ctx, node.callee, (source) => source === "vue");
+    return node.elements.some((value: AnyNode) =>
+      value?.type === "SpreadElement"
+        ? resolve(value.argument, (list) => hasDynamicScriptValue(resolve, list))
+        : resolve(value, (entry) => hasDynamicScriptEntry(resolve, entry)),
+    );
+  if (
+    node.type === "CallExpression" &&
+    node.callee.type === "MemberExpression" &&
+    staticMemberName(node.callee) === "map"
+  )
+    return resolve(node.arguments[0], (entry) => hasDynamicScriptEntry(resolve, entry));
+  return node.type === "ObjectExpression" && hasDynamicScriptEntry(resolve, node);
+}
+
+function hasDynamicScriptEntry(resolve: ResolveValue, node: AnyNode): boolean {
+  if (node.type !== "ObjectExpression") {
+    const value = node.type === "ChainExpression" ? node.expression : node;
     return (
-      (VUE_VALUE_WRAPPERS.has(wrapper ?? "") ||
-        (node.callee.type === "MemberExpression" && staticMemberName(node.callee) === "map")) &&
-      someValue(node.arguments[0], inspect)
+      (["Identifier", "MemberExpression", "TemplateLiteral"].includes(value.type) ||
+        (value.type === "BinaryExpression" && value.operator === "+")) &&
+      isRuntimeSource(resolve, value)
     );
   }
-  if (node.type !== "ObjectExpression") return false;
-  const type = unwrapExpression(
-    node.properties.findLast((property: AnyNode) => propertyKeyName(property) === "type")?.value,
-  );
-  if (typeof type?.value === "string" && NON_EXECUTABLE_SCRIPT_TYPES.has(type.value.toLowerCase()))
-    return false;
+  const properties = new Map<string, AnyNode>();
+  for (const [key, value] of objectProperties(node)) {
+    if (key === "innerHTML" || key === "textContent" || key === "children") {
+      properties.set(key, value);
+    } else {
+      const name = key.toLowerCase();
+      if (name === "src" || name === "type") properties.set(name, value);
+    }
+  }
+  if (isDataScriptType(resolve, properties.get("type"))) return false;
   for (const name of SCRIPT_SOURCE_FIELDS) {
-    const property = node.properties.findLast((entry: AnyNode) => propertyKeyName(entry) === name);
-    if (someValue(property?.value, (value) => isRuntimeSource(value, new Set()))) return true;
+    if (resolve(properties.get(name), (value) => isRuntimeSource(resolve, value))) return true;
   }
   return false;
 }
 
-function isRuntimeSource(node: AnyNode, seen: Set<AnyNode>): boolean {
+function isDataScriptType(resolve: ResolveValue, input: AnyNode): boolean {
+  let hasDataType = false;
+  const hasOtherType = resolve(input, (node) => {
+    const value =
+      node.type === "Literal"
+        ? node.value
+        : node.type === "TemplateLiteral" && node.expressions.length === 0
+          ? node.quasis[0].value.cooked
+          : null;
+    if (typeof value !== "string" || !NON_EXECUTABLE_SCRIPT_TYPES.has(value.toLowerCase()))
+      return true;
+    hasDataType = true;
+    return false;
+  });
+  return hasDataType && !hasOtherType;
+}
+
+function isRuntimeSource(resolve: ResolveValue, node: AnyNode): boolean {
+  const inspect = (value: AnyNode) => resolve(value, (part) => isRuntimeSource(resolve, part));
   switch (node.type) {
+    case "MissingValue":
     case "Literal":
       return false;
     case "Identifier": {
       const binding = resolveLexicalBinding(node);
       if (!binding || binding.__doctorParent?.type === "ImportDeclaration") return false;
-      return (
-        !isConstant(binding) ||
-        someConstantValue(binding, (value) => isRuntimeSource(value, seen), seen)
-      );
+      return !isConstant(binding);
     }
     case "TemplateLiteral":
-      return node.expressions.some((value: AnyNode) =>
-        someValue(value, (part) => isRuntimeSource(part, seen)),
-      );
+      return node.expressions.some(inspect);
     case "BinaryExpression":
-      return [node.left, node.right].some((value) =>
-        someValue(value, (part) => isRuntimeSource(part, seen)),
-      );
+      return inspect(node.left) || inspect(node.right);
     default:
       return true;
   }
 }
 
-function someConstantValue(binding: AnyNode, matches: ValuePredicate, seen: Set<AnyNode>): boolean {
-  if (!isConstant(binding) || seen.has(binding)) return false;
-  seen.add(binding);
-  const found = someValue(binding.init, matches);
-  seen.delete(binding);
-  return found;
+function objectProperties(node: AnyNode): Map<string, AnyNode> {
+  const properties = new Map<string, AnyNode>();
+  const seen = new Set<AnyNode>();
+  const apply = (input: AnyNode): void => {
+    const value = unwrapExpression(input);
+    if (value?.type === "Identifier") {
+      const binding = resolveLexicalBinding(value);
+      if (isConstant(binding) && !seen.has(binding)) {
+        seen.add(binding);
+        apply(binding.init);
+        seen.delete(binding);
+        return;
+      }
+    }
+    if (value?.type !== "ObjectExpression") {
+      if (value?.type !== "Literal") properties.clear();
+      return;
+    }
+    for (const property of value.properties) {
+      if (property.type === "SpreadElement") {
+        apply(property.argument);
+      } else {
+        const key = propertyKeyName(property);
+        if (key === null) properties.clear();
+        else if (property.kind !== "set") properties.set(key, property.value);
+      }
+    }
+  };
+  apply(node);
+  return properties;
 }
 
 function isConstant(binding: AnyNode): boolean {

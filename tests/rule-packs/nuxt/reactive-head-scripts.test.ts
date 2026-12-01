@@ -6,6 +6,78 @@ const nuxtProject = createProjectFixture({ framework: "nuxt", files: { "app/.git
 afterAll(() => nuxtProject.dispose());
 
 test.each([
+  [true, `useHead(computed(() => ({ script: [{ src: config.public.widgetUrl }] })))`],
+  [true, `const head = ref({ script: [{ src: config.public.widgetUrl }] }); useHead(head)`],
+  [true, `useHead({ script: reactive([{ src: config.public.widgetUrl }]) })`],
+  [
+    true,
+    `useHead({ script: computed({ get() { return [{ src: config.public.widgetUrl }] }, set(_) {} }) })`,
+  ],
+  [true, `useHead({ script: [computed(() => ({ src: ref(config.public.widgetUrl) }))] })`],
+  [
+    false,
+    `useHead({ script: [{ src: ref('/widget.js') }, { src: computed(() => '/widget.js') }] })`,
+  ],
+  [true, `useHead({ script: [config.public.widgetSnippet] })`],
+  [
+    true,
+    `const snippet = computed(() => config.public.widgetSnippet); useHead({ script: [snippet] })`,
+  ],
+  [false, `const snippet = 'window.ready = true'; useHead({ script: [snippet] })`],
+  [false, `useHead(wrap({ script: [config.public.widgetSnippet] }))`],
+  [false, `useHead({ script: [wrap({ src: config.public.widgetUrl })] })`],
+  [
+    true,
+    `const head = { script: [{ ...{ src: config.public.widgetUrl }, defer: true }] }; useHead({ ...head })`,
+  ],
+  [false, `useHead({ script: [{ src: config.public.widgetUrl }], ...{ script: [] } })`],
+  [
+    false,
+    `const fixed = { src: '/widget.js' }; useHead({ script: [{ src: config.public.widgetUrl, ...fixed }] })`,
+  ],
+  [false, `useHead({ script: [{ src: config.public.widgetUrl, ...unknown }] })`],
+  [true, `useHead({ script: [{ ...unknown, src: config.public.widgetUrl }] })`],
+  [
+    true,
+    `useHead({ script: [{ type: 'application/json', ...{ type: 'module' }, innerHTML: config.public.widgetSnippet }] })`,
+  ],
+  [true, `useHead({ script: [{ SRC: config.public.widgetUrl }] })`],
+  [false, `useHead({ script: [{ src: config.public.widgetUrl, SRC: '/widget.js' }] })`],
+  [
+    false,
+    `useHead({ script: [{ src: '/first.js', SRC: '/last.js', ...{ src: config.public.widgetUrl } }] })`,
+  ],
+  [
+    false,
+    `const jsonType = 'application/ld+json'; useHead({ script: [{ type: jsonType, innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [false, "useHead({ script: [{ type: `application/json`, innerHTML: JSON.stringify(data) }] })"],
+  [
+    false,
+    `useHead({ script: [{ type: () => 'application/json', innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [
+    true,
+    `useHead({ script: [{ type: () => enabled ? 'application/json' : 'module', innerHTML: config.public.widgetSnippet }] })`,
+  ],
+  [
+    true,
+    `useHead({ script: [{ type: () => { if (enabled) return 'application/json' }, innerHTML: config.public.widgetSnippet }] })`,
+  ],
+])("classifies effective script inputs (%s): %s", async (reports, source) => {
+  const result = await nuxtProject.run({
+    rule: noUnsafeUseHeadScript,
+    files: {
+      "app/pages/head.vue": `<script setup lang="ts">
+      const config = useRuntimeConfig();
+      ${source}
+    </script>`,
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0055"] : []);
+});
+
+test.each([
   "() => ({ script: [{ innerHTML: route.query.script }] })",
   "() => { try { return { script: [{ innerHTML: route.query.script }] } } finally {} }",
   '() => { try { throw new Error("failed") } catch { return { script: [{ innerHTML: route.query.script }] } } }',
