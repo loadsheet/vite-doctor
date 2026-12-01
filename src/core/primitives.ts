@@ -363,6 +363,7 @@ export interface NuxtProjectInfo {
     resolvedPlugins?: NuxtDoctorManifest["resolvedPlugins"];
     resolvedMiddleware?: NuxtDoctorManifest["resolvedMiddleware"];
     resolvedComponents?: NuxtDoctorManifest["resolvedComponents"];
+    componentRegistrationStatus?: "current" | "stale";
     hasServerPageIslands?: boolean;
     componentIslands?: NuxtDoctorManifest["componentIslands"];
     keyedComposables: NuxtKeyedComposable[];

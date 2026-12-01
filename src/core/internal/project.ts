@@ -422,7 +422,7 @@ async function detectNuxt(
     readNuxtImportsDirs(config.primary),
     manifestCurrent,
   );
-  const registrations = manifest?.appRegistration?.components
+  const registrations = inventory.componentRegistrationStatus
     ? inventory.resolvedComponents
     : manifest?.resolvedComponents;
   return {
@@ -457,7 +457,7 @@ async function detectNuxt(
             !path.startsWith("../") &&
             !path.split("/").includes("node_modules"))
         );
-      }) ?? (manifest?.appRegistration?.components ? undefined : manifest?.components),
+      }) ?? (inventory.componentRegistrationStatus ? undefined : manifest?.components),
       manifestCurrent,
     ),
     componentTransformExclude: manifestCurrent
