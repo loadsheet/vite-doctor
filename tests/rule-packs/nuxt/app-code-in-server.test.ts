@@ -19,11 +19,16 @@ async function run(files: Record<string, string>, dependencies?: Record<string, 
     dependencies,
     files: { ...appCode, ...files },
     rules: [noAppCodeInServer, noAppTypesInServer],
+    run: dependencies?.nuxt?.startsWith("3.")
+      ? { runtimeTarget: { nuxt: dependencies.nuxt, nitro: "2.0.0", h3: "1.0.0", vue: "3.5.0" } }
+      : undefined,
   });
-  return result.diagnostics.map((diagnostic) => ({
-    code: diagnostic.code,
-    file: fixturePath(diagnostic.file),
-  }));
+  return result.diagnostics
+    .filter(({ code }) => code === "NUXT0108" || code === "NUXT0109")
+    .map((diagnostic) => ({
+      code: diagnostic.code,
+      file: fixturePath(diagnostic.file),
+    }));
 }
 
 function fixturePath(file: string | undefined) {
@@ -63,9 +68,32 @@ test("resolves ~/ against a Nuxt 3 root srcDir", async () => {
       "server/api/tax.get.ts": `import { tax } from '~/server/utils/tax'`,
       "server/utils/tax.ts": "export const tax = 0.2",
     },
-    { nuxt: "^3.17.0" },
+    { nuxt: "3.17.7" },
   );
   expect(diagnostics).toEqual([{ code: "NUXT0108", file: "server/api/cart.get.ts" }]);
+});
+
+test("resolves ~/ into app/ with Nuxt 3 compatibility version 4", async () => {
+  const diagnostics = await run(
+    {
+      "nuxt.config.ts": "export default defineNuxtConfig({ future: { compatibilityVersion: 4 } })",
+      "app/lib/price.ts": "export type Price = number",
+      "server/api/price.get.ts": "import type { Price } from '~/lib/price'",
+    },
+    { nuxt: "3.17.7" },
+  );
+  expect(diagnostics).toEqual([{ code: "NUXT0109", file: "server/api/price.get.ts" }]);
+});
+
+test("follows app runtime re-exports through a root utility outside app/", async () => {
+  const diagnostics = await run({
+    "server/api/price.get.ts":
+      "import { price } from '~~/app/utils/price'\nexport default defineEventHandler(() => price())",
+    "app/utils/price.ts": "export { price } from '~~/utils/helper'",
+    "utils/helper.ts": "export { price } from '~~/app/composables/usePrice'",
+    "app/composables/usePrice.ts": "export const price = () => window.innerWidth",
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0108", file: "server/api/price.get.ts" }]);
 });
 
 test("reports app code imported into a layer's server directory", async () => {
@@ -305,7 +333,7 @@ test("keeps root utils/ as app code in a Nuxt 3 app with an app/ directory", asy
         "export const formatPrice = (cents: number) => `${useNuxtApp().$currency}${cents}`",
       "server/api/cart.get.ts": `import type { Cents } from '~~/utils/format'\n`,
     },
-    { nuxt: "^3.17.0" },
+    { nuxt: "3.17.7" },
   );
   expect(diagnostics).toEqual([{ code: "NUXT0109", file: "server/api/cart.get.ts" }]);
 });

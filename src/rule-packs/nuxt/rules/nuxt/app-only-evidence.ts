@@ -7,6 +7,7 @@ import {
 } from "../../../../core/internal/script-scope.js";
 import { BROWSER_GLOBALS, toPosixPath, type AnyNode } from "./shared.js";
 import {
+  isInside,
   layerFor,
   resolveSpecifier,
   sideOf,
@@ -122,7 +123,7 @@ const TYPE_DECLARATIONS = new Set([
 const MAX_MODULES = 40;
 
 /**
- * The first app-only API that `file`, an app module, or the app modules it imports use. Nothing
+ * The first app-only API that `file` or its local app or unclassified dependencies use. Nothing
  * when none does or when Doctor cannot read the module.
  */
 export function appOnlyUse(
@@ -165,7 +166,10 @@ function search(ctx: RuleContext, start: string, layers: LayerDirs[]): AppOnlyUs
     };
     for (const specifier of scan.imports) {
       const resolved = resolveSpecifier(ctx, specifier, importer);
-      if (!resolved || sideOf(resolved, layerFor(ctx, resolved, layers)) !== "app") continue;
+      if (!resolved) continue;
+      const layer = layerFor(ctx, resolved, layers);
+      const side = sideOf(resolved, layer);
+      if (!isInside(resolved, layer.root) || side === "shared" || side === "server") continue;
       queue.push({ file: resolved, via: [...via, path] });
     }
   }

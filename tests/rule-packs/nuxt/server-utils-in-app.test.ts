@@ -80,6 +80,17 @@ test("resolves ~/server against a Nuxt 3 root srcDir", async () => {
   expect(diagnostics).toMatchObject([{ code: "NUXT0075", file: "components/PriceTag.vue" }]);
 });
 
+test("keeps root pages as app code when app/ only contains router options", async () => {
+  const diagnostics = await run(
+    {
+      "app/router.options.ts": "export default {}",
+      "pages/index.vue": `<script setup lang="ts">\nimport { formatPrice } from '../server/utils/pricing'\n</script>`,
+    },
+    { nuxt: "4.7.0" },
+  );
+  expect(diagnostics).toEqual([{ code: "NUXT0075", file: "pages/index.vue", line: 2 }]);
+});
+
 test("reports server utils from an auto-registered layer", async () => {
   const diagnostics = await run({
     "layers/billing/server/utils/tax.ts": "export const tax = 0.2",

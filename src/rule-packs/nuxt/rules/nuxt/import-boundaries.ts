@@ -162,19 +162,26 @@ export function projectLayers(ctx: RuleContext): LayerDirs[] {
   if (!inventory.some((layer) => absolute(root, layer.root) === root))
     inventory.push({ root, priority: 0 });
   const major = runtimeMajor(ctx.project, "nuxt") ?? 4;
+  const compatibility = ctx.project.nuxtCompatibility;
+  const usesAppLayout =
+    major >= 4 ||
+    (major === 3 &&
+      compatibility?.state === "resolved" &&
+      compatibility.provenance !== "default" &&
+      compatibility.version === 4);
   const options = readStaticConfigOptions(ctx, "nuxt");
   const configuredSrc = staticOptionValue(options, (path) => path.join(".") === "srcDir");
   const configuredServer = staticOptionValue(options, (path) => path.join(".") === "serverDir");
   const configuredShared = staticOptionValue(options, (path) => path.join(".") === "dir.shared");
+  const rootSrcDir =
+    (nuxt?.manifest?.hasManifest ? nuxt.appDir : undefined) ??
+    (typeof configuredSrc === "string" && configuredSrc ? configuredSrc : undefined) ??
+    (usesAppLayout ? inferRootSrcDir(ctx, root, options) : root);
   const layers = inventory.map((layer): LayerDirs => {
     const layerRoot = absolute(root, layer.root);
     const isRoot = layerRoot === root;
     const staticSrcDir = isRoot && typeof configuredSrc === "string" ? configuredSrc : undefined;
-    const srcDir =
-      layer.srcDir ??
-      (isRoot && nuxt?.manifest?.hasManifest ? nuxt.appDir : staticSrcDir) ??
-      // Nuxt 3 keeps app code at the root unless srcDir says otherwise, even when app/ exists.
-      (isRoot && major >= 4 ? nuxt?.appDir : undefined);
+    const srcDir = layer.srcDir ?? (isRoot ? rootSrcDir : undefined);
     const serverDir = layer.serverDir ?? (isRoot ? configuredServer : undefined);
     const sharedDir =
       layer.sharedDir ??
@@ -196,6 +203,31 @@ export function projectLayers(ctx: RuleContext): LayerDirs[] {
   });
   ctx.cache.set(key, layers);
   return layers;
+}
+
+function inferRootSrcDir(
+  ctx: RuleContext,
+  root: string,
+  options: ReturnType<typeof readStaticConfigOptions>,
+) {
+  const app = resolve(root, "app");
+  if (!ctx.fs.exists(app)) return root;
+  const entries = ctx.fs.readDir(app) ?? [];
+  if (
+    entries.some(
+      ({ name }) => name !== "spa-loading-template.html" && !name.startsWith("router.options"),
+    )
+  )
+    return app;
+  const legacyPaths = [
+    "app.vue",
+    "App.vue",
+    ...["assets", "layouts", "middleware", "pages", "plugins"].map((dir) => {
+      const option = staticOptionValue(options, (path) => path.join(".") === `dir.${dir}`);
+      return typeof option === "string" ? option : dir;
+    }),
+  ];
+  return legacyPaths.some((path) => ctx.fs.exists(resolve(root, path))) ? root : app;
 }
 
 export function rootLayer(ctx: RuleContext): LayerDirs {
