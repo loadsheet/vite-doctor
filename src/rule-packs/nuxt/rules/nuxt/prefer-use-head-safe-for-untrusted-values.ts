@@ -81,24 +81,17 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
             if (
               !hasUntrustedValue(ctx, link, ["href"], urlOptions, depth + 1, bindings) &&
               !(
-                referencesPageTitle(ctx, link, depth + 1, bindings) &&
-                hasUntrustedValue(
-                  ctx,
-                  entry,
-                  [...headPath, "title"],
-                  urlOptions,
-                  headDepth + 1,
-                  headBindings,
-                ) &&
+                referencesPageTitle(ctx, link, "href", depth + 1, bindings) &&
                 someValue(
                   ctx,
-                  entry,
-                  [...headPath, "templateParams", "pageTitle"],
-                  (value, remaining) =>
-                    !!remaining.length || value?.type !== "Literal" || !value.value,
-                  headDepth + 1,
-                  headBindings,
-                )
+                  link,
+                  ["processTemplateParams"],
+                  (value, path) =>
+                    !!path.length || value?.type !== "Literal" || value.value !== false,
+                  depth + 1,
+                  bindings,
+                ) &&
+                hasRuntimePageTitle(ctx, entry, headPath, headDepth, headBindings, urlOptions)
               )
             )
               return false;
@@ -118,7 +111,8 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
           );
         };
         someValue(ctx, head, [], checkHeadLinks);
-        if (!runtimeHref && !hasUntrustedHeadField(ctx, head)) return;
+        if (!runtimeHref && !hasUntrustedHeadField(ctx, head) && !hasInlineTitleTemplate(ctx, head))
+          return;
         const suggestion =
           blockedRel === "canonical"
             ? "Validate the canonical as an HTTP(S) URL on the site's origin before passing it to useHead()."
@@ -238,30 +232,69 @@ function someValue(
 
 function referencesPageTitle(
   ctx: RuleContext,
-  link: AnyNode,
+  tag: AnyNode,
+  field: string,
   depth: number,
   bindings: BindingProjections,
 ): boolean {
+  return someValue(
+    ctx,
+    tag,
+    [field],
+    (value, path) => {
+      const tokens = !path.length && staticRequestString(value)?.match(/%\w+(?:\.\w+)?/g);
+      return !!tokens && (tokens.includes("%pageTitle") || tokens.includes("%s"));
+    },
+    depth,
+    bindings,
+  );
+}
+
+function hasRuntimePageTitle(
+  ctx: RuleContext,
+  head: AnyNode,
+  path: string[],
+  depth: number,
+  bindings: BindingProjections,
+  options = {},
+): boolean {
   return (
+    hasUntrustedValue(ctx, head, [...path, "title"], options, depth + 1, bindings) &&
     someValue(
       ctx,
-      link,
-      ["href"],
-      (value, path) => {
-        const tokens = !path.length && staticRequestString(value)?.match(/%\w+(?:\.\w+)?/g);
-        return !!tokens && (tokens.includes("%pageTitle") || tokens.includes("%s"));
-      },
-      depth,
-      bindings,
-    ) &&
-    someValue(
-      ctx,
-      link,
-      ["processTemplateParams"],
-      (value, path) => !!path.length || value?.type !== "Literal" || value.value !== false,
-      depth,
+      head,
+      [...path, "templateParams", "pageTitle"],
+      (value, remaining) => !!remaining.length || value?.type !== "Literal" || !value.value,
+      depth + 1,
       bindings,
     )
+  );
+}
+
+function hasInlineTitleTemplate(ctx: RuleContext, head: AnyNode): boolean {
+  const visitTag: ValueVisitor = (tag, path, depth, bindings) =>
+    !path.length &&
+    tag?.type === "ObjectExpression" &&
+    someValue(
+      ctx,
+      tag,
+      ["processTemplateParams"],
+      (value, remaining) => !remaining.length && value?.type === "Literal" && value.value === true,
+      depth + 1,
+      bindings,
+    ) &&
+    ["innerHTML", "textContent"].some((field) =>
+      referencesPageTitle(ctx, tag, field, depth + 1, bindings),
+    );
+  const visitArray = arrayVisitor(ctx, visitTag);
+  return someValue(
+    ctx,
+    head,
+    [],
+    (entry, path, depth, bindings) =>
+      ["script", "style"].some((field) =>
+        someValue(ctx, entry, [...path, field], visitArray, depth + 1, bindings),
+      ) && hasRuntimePageTitle(ctx, entry, path, depth, bindings),
   );
 }
 
@@ -293,9 +326,51 @@ function hasUntrustedHeadField(ctx: RuleContext, head: AnyNode): boolean {
 }
 
 function metaVisitor(ctx: RuleContext): ValueVisitor {
-  const visitEntry: ValueVisitor = (entry, path, depth, bindings) =>
-    (path.length > 0 || !isEscapedMetaEntry(entry)) &&
+  const trace: ValueVisitor = (entry, path, depth, bindings) =>
     hasUntrustedValue(ctx, entry, path, {}, depth + 1, bindings);
+  return (node, path, depth, bindings) => {
+    const directives: { key: string; identity: string | undefined }[] = [];
+    arrayVisitor(ctx, (entry, path) => {
+      if (!path.length && entry?.type === "ObjectExpression") {
+        const key = staticRequestString(tagProperty(entry, "key"));
+        if (key && tagProperty(entry, "http-equiv"))
+          directives.push({ key, identity: metaIdentity(entry) });
+      }
+      return false;
+    })(node, path, depth, bindings);
+
+    return arrayVisitor(
+      ctx,
+      (entry, path, depth, bindings) => {
+        if (!path.length && isEscapedMetaEntry(entry)) {
+          const strategy = staticRequestString(tagProperty(entry, "tagDuplicateStrategy"));
+          const key = staticRequestString(tagProperty(entry, "key"));
+          const identity = metaIdentity(entry);
+          const canMerge =
+            strategy === "merge" ||
+            (!strategy &&
+              key &&
+              directives.some(
+                (directive) =>
+                  directive.key === key &&
+                  (directive.identity === undefined ||
+                    identity === undefined ||
+                    directive.identity === identity),
+              ));
+          if (!canMerge) return false;
+        }
+        return trace(entry, path, depth, bindings);
+      },
+      trace,
+    )(node, path, depth, bindings);
+  };
+}
+
+function arrayVisitor(
+  ctx: RuleContext,
+  visitEntry: ValueVisitor,
+  visitOpaque: ValueVisitor = () => false,
+): ValueVisitor {
   const visitArray: ValueVisitor = (node, path, depth, bindings) =>
     !path.length && node?.type === "ArrayExpression"
       ? node.elements.some((entry: AnyNode) =>
@@ -308,8 +383,25 @@ function metaVisitor(ctx: RuleContext): ValueVisitor {
             bindings,
           ),
         )
-      : hasUntrustedValue(ctx, node, path, {}, depth + 1, bindings);
+      : visitOpaque(node, path, depth, bindings);
   return visitArray;
+}
+
+function tagProperty(entry: AnyNode, name: string): AnyNode {
+  return entry.properties.findLast((property: AnyNode) => {
+    const key = propertyName(property);
+    return name === "http-equiv"
+      ? key?.toLowerCase() === "http-equiv" || key === "httpEquiv"
+      : key === name;
+  })?.value;
+}
+
+function metaIdentity(entry: AnyNode): string | undefined {
+  return staticRequestString(
+    tagProperty(entry, "name") ??
+      tagProperty(entry, "property") ??
+      tagProperty(entry, "http-equiv"),
+  );
 }
 
 function isEscapedMetaEntry(entry: AnyNode): boolean {

@@ -38,6 +38,23 @@ test.each([
   expect(result.diagnostics.map(({ code }) => code)).toEqual(warns ? ["NUXT0056"] : []);
 });
 
+test.each([
+  ["script", "innerHTML", "true", true],
+  ["script", "innerHTML", "false", false],
+  ["style", "textContent", "true", true],
+])(
+  "traces runtime titles substituted into %s %s with opt-in %s",
+  async (tag, field, optIn, warns) => {
+    const result = await runNuxtAppRuleFixture(
+      rule,
+      `<script setup lang="ts">
+      useHead({ title: String(useRoute().query.title), ${tag}: [{ ${field}: '%pageTitle', processTemplateParams: ${optIn} }] })
+    </script>`,
+    );
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(warns ? ["NUXT0056"] : []);
+  },
+);
+
 test.each(["http-equiv", "HTTP-Equiv", "httpEquiv"])(
   "traces meta directives with attribute spelling %s",
   async (key) => {
@@ -82,6 +99,25 @@ test.each([
   );
   expect(result.diagnostics.map(({ code }) => code)).toEqual(warns ? ["NUXT0056"] : []);
 });
+
+test.each([
+  ["", "tagDuplicateStrategy: 'merge'", "content-language", true],
+  ["key: 'locale',", "key: 'locale'", "content-language", true],
+  ["key: 'locale',", "key: 'locale'", "description", false],
+  ["key: 'locale',", "key: 'locale', tagDuplicateStrategy: 'replace'", "content-language", false],
+])(
+  "traces meta content that can merge into a directive: %s %s %s",
+  async (key, control, name, warns) => {
+    const result = await runNuxtAppRuleFixture(
+      rule,
+      `<script setup lang="ts">
+      const defaults = [{ ${key} 'http-equiv': 'content-language', content: 'en' }]
+      useHead({ meta: [...defaults, { ${control}, name: '${name}', content: String(useRoute().query.locale) }] })
+    </script>`,
+    );
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(warns ? ["NUXT0056"] : []);
+  },
+);
 
 test.each([
   "htmlAttrs: { get lang() { return seo.locale } }",
