@@ -451,6 +451,8 @@ test.each([
         ".nuxt/doctor.manifest.json": JSON.stringify({
           generatedAt: new Date(Date.now() + 10_000).toISOString(),
           appDir: "app",
+          autoImportEnabled: true,
+          autoImports: [{ name: "onNuxtReady", from: "#app/composables/ready" }],
           appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
           appRegistration: {
             plugins: {
@@ -468,6 +470,38 @@ test.each([
     expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0055"] : []);
   },
 );
+
+test.each([
+  ["", "onNuxtReady", false],
+  ["import { onNuxtReady as ready } from '#app';", "ready", false],
+  ["import { onNuxtReady } from './widget-helper';", "onNuxtReady", true],
+])("checks server callback reachability (%#)", async (imports, callee, reports) => {
+  const result = await nuxtProject.run({
+    rule: noUnsafeUseHeadScript,
+    files: {
+      "app/plugins/widget.server.ts": `${imports}
+        export default defineNuxtPlugin(() => {
+          ${callee}(() => useHead({ script: [{ src: useRuntimeConfig().public.widgetUrl }] }));
+        });`,
+      "app/plugins/widget-helper.ts": "export const onNuxtReady = (fn: () => void) => fn();",
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["NUXT0055"] : []);
+});
+
+test("inspects a server callback when a local helper shadows Nuxt's onNuxtReady", async () => {
+  const result = await nuxtProject.run({
+    rule: noUnsafeUseHeadScript,
+    files: {
+      "app/plugins/widget.server.ts": `import { onNuxtReady } from '#app';
+        export default defineNuxtPlugin(() => {
+          const onNuxtReady = (fn: () => void) => fn();
+          onNuxtReady(() => useHead({ script: [{ src: useRuntimeConfig().public.widgetUrl }] }));
+        });`,
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["NUXT0055"]);
+});
 
 test.each([true, false])("only trusts a current saved plugin mode (%s)", async (current) => {
   const file = "app/runtime/widget.ts";
@@ -490,6 +524,8 @@ test.each([true, false])("only trusts a current saved plugin mode (%s)", async (
       ".nuxt/doctor.manifest.json": JSON.stringify({
         generatedAt: new Date(Date.now() + (current ? 10_000 : -10_000)).toISOString(),
         appDir: "app",
+        autoImportEnabled: true,
+        autoImports: [{ name: "onNuxtReady", from: "#app/composables/ready" }],
         appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
         appRegistration: { plugins: { directories: [], files: [file] } },
         resolvedPlugins: [{ file, mode: "server" }],
