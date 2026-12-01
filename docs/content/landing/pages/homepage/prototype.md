@@ -1,7 +1,5 @@
 # Prototype: homepage
 
-**Status: draft**
-
 Based on: `pages/homepage/brief.md`, `product.md`, `features.md`, `story.md`, `research/icp.md`, `proof/proof.md`, `competitors.md`, `pages/homepage/openings/story.md`. Missing: `seo-brief.md` (homepage has no primary keyword), customer testimonials (none by choice), screenshots (none yet).
 
 - **Title tag:** Vite Doctor: Check AI agent code for Vite, Vue and Nuxt
@@ -20,7 +18,7 @@ Based on: `pages/homepage/brief.md`, `product.md`, `features.md`, `story.md`, `r
 ## Page plan
 
 - **Hero headline options:**
-  1. (Recommended) "Stop telling your agent which API your stack uses." Shortest and clearest for cold, problem-aware readers from X or Nuxt threads; names the daily friction directly without tying the headline to one agent config file.
+  1. (Picked 2026-12-01) "Stop telling your agent which API your stack uses." Shortest and clearest for cold, problem-aware readers from X or Nuxt threads; names the daily friction directly without tying the headline to one agent config file.
   2. "Leave the agent working. Merge code that uses your stack's APIs." Sells the founder's core outcome right away, though slightly softer as a first-screen hook for readers who have not heard of Vite Doctor yet.
   3. "Even with CLAUDE.md, your agent keeps skipping the APIs you installed." Draws from a real developer complaint and hits the exact trigger moment, though narrower for Cursor and Codex readers who do not use `CLAUDE.md`.
 - **Pains → features:**
