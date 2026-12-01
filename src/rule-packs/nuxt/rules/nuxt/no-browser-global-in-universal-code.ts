@@ -1,14 +1,31 @@
 import { relative } from "pathe";
 import {
-  AnyNode,
   BROWSER_GLOBALS,
   createRule,
-  isModuleScopeRead,
+  nearestFunctionOrProgram,
   rendersOnServer,
   replacementForBrowserGlobal,
   report,
+  type AnyNode,
 } from "./shared.js";
+import type { RuleContext } from "../../../../core/index.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
+import { inRange, moduleScriptRange } from "./module-scope-state.js";
+
+function isModuleScopeRead(ctx: RuleContext, node: AnyNode) {
+  if (nearestFunctionOrProgram(node)?.type !== "Program" || !inRange(node, moduleScriptRange(ctx)))
+    return false;
+  for (let child = node; child.__doctorParent; child = child.__doctorParent) {
+    const parent = child.__doctorParent;
+    if (
+      (parent.type === "PropertyDefinition" || parent.type === "AccessorProperty") &&
+      !parent.static &&
+      parent.value === child
+    )
+      return false;
+  }
+  return true;
+}
 
 export const noBrowserGlobalInUniversalCode = createRule({
   meta: {
