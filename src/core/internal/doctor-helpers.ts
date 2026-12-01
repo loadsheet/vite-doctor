@@ -1107,6 +1107,14 @@ function isDeferredCallback(functionNode: unknown, context: GuardContext): boole
   );
 }
 
+export function isDeferredVueUseWatcherCallback(
+  argument: unknown,
+  source: string,
+  nuxt?: NuxtProjectInfo,
+): boolean {
+  return isProvenDeferredWatch(argument, { source, nuxt, vueSfc: true });
+}
+
 /**
  * During SSR component setup, Vue skips a watcher's getter and callback unless it runs
  * immediately (`immediate: true`, or a `watchEffect()` not flushed `post`) or flushes `sync`.
@@ -1335,7 +1343,7 @@ function isOnlyCalledFromClientOnlyContextInner(
     componentOptionPath(declaration, context.source, context.nuxt)?.[0] === "methods";
   // A template expression that renders it runs during SSR, and a method named in a string, such as
   // a `watch` handler, runs wherever Vue looks it up.
-  if (isMethod && isTemplateRenderReference(context.source, name)) return false;
+  if ((isMethod || context.vueSfc) && isTemplateRenderReference(context.source, name)) return false;
   const calls: any[] = [];
   let namedInString = false;
   walkAst(root, (node) => {

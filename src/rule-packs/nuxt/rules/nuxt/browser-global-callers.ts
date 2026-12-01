@@ -2,6 +2,7 @@ import { dirname, join, relative, resolve } from "pathe";
 import type {
   SourceRange,
   RuleContext,
+  NuxtProjectInfo,
   TemplateAstNode,
   TemplateRootNode,
 } from "../../../../core/index.js";
@@ -10,6 +11,7 @@ import { DEFAULT_EXCLUDE } from "../../../../core/internal/source-inventory.js";
 import {
   isClientOnlyNuxtHookCallback,
   isDeferredVueWatcherCallback,
+  isDeferredVueUseWatcherCallback,
   isFrameworkApiReference,
 } from "../../../../core/internal/doctor-helpers.js";
 import { createLocalEvidence, expression } from "../../../typescript/rules/local-evidence.js";
@@ -229,6 +231,7 @@ function findSsrCaller(
   }
   if (!owner.exports.length || !source.isModule) return unresolved ? undefined : null;
   const root = sourceRoot(ctx, source.file);
+  const nuxt = callerNuxt(ctx, source.file);
   const publicNames = new Map(
     owner.exports.map((name) => [name, autoImportNames(ctx, source.file, root, name)]),
   );
@@ -236,7 +239,8 @@ function findSsrCaller(
   const mentions = new RegExp(
     `(?<![\\w$])(?:${[...names, ...[...publicNames.values()].flat(), moduleName(source.file)].map(escapeRegExp).join("|")})(?![\\w$])`,
   );
-  for (const file of sourceFiles(ctx, root)) {
+  const roots = new Set([root, ...registeredLayerRoots(ctx, nuxt)]);
+  for (const file of new Set([...roots].flatMap((dir) => sourceFiles(ctx, dir)))) {
     if (file === source.file) continue;
     const text = ctx.fs.readText(file);
     if (!text || !mentions.test(text)) continue;
@@ -262,10 +266,11 @@ function findSsrCaller(
         unresolved ||= found === undefined;
       }
       const locals = importedNames(caller.program, name, file, source.file);
-      if (sourceRoot(ctx, file) === root) {
+      const callerInventory = callerNuxt(ctx, file);
+      if (nuxt ? callerInventory === nuxt : sourceRoot(ctx, file) === root) {
         for (const publicName of publicNames.get(name) ?? []) {
           locals.push(...importedNames(caller.program, publicName, file, "#imports"));
-          if (callerNuxt(ctx, file)?.autoImportEnabled && !declares(caller.program, publicName))
+          if (callerInventory?.autoImportEnabled && !declares(caller.program, publicName))
             locals.push(publicName);
         }
       }
@@ -339,11 +344,19 @@ function ssrCallSite(
     },
   });
   if (use.rendered) return site();
+  const nuxt = callerNuxt(ctx, source.file);
+  if (
+    !initialRender &&
+    !source.isModule &&
+    node.type === "Identifier" &&
+    isDeferredVueUseWatcherCallback(node, source.text, nuxt)
+  )
+    return null;
   if (
     ctx.helpers.isClientOnlyExecutionContext(node, source.text, {
       initialRender,
       vueSfc: !source.isModule,
-      nuxt: callerNuxt(ctx, source.file),
+      nuxt,
     })
   )
     return null;
@@ -1250,11 +1263,31 @@ function sourceRoot(ctx: RuleContext, file: string): string {
 function callerNuxt(ctx: RuleContext, file: string) {
   if (file === ctx.file.path) return ctx.project.nuxt;
   const root = sourceRoot(ctx, file);
-  const workspace = ctx.project.workspaceNuxt?.find(
-    (entry) => resolve(ctx.project.root, entry.root) === root,
-  );
+  const active = ctx.project.nuxt;
+  if (belongsToRegisteredLayer(ctx, file, root, active)) return active;
+  const workspaces = ctx.project.workspaceNuxt ?? [];
+  const workspace = workspaces.find((entry) => resolve(ctx.project.root, entry.root) === root);
   return (
-    workspace?.nuxt ?? (root === sourceRoot(ctx, ctx.file.path) ? ctx.project.nuxt : undefined)
+    workspace?.nuxt ??
+    workspaces.find(({ nuxt }) => belongsToRegisteredLayer(ctx, file, root, nuxt))?.nuxt ??
+    (root === sourceRoot(ctx, ctx.file.path) ? active : undefined)
+  );
+}
+
+function registeredLayerRoots(ctx: RuleContext, nuxt?: NuxtProjectInfo): string[] {
+  return nuxt?.layers.map(({ root }) => resolve(ctx.project.root, root)) ?? [];
+}
+
+function belongsToRegisteredLayer(
+  ctx: RuleContext,
+  file: string,
+  sourceRoot: string,
+  nuxt?: NuxtProjectInfo,
+): boolean {
+  const path = resolve(ctx.project.root, file);
+  return registeredLayerRoots(ctx, nuxt).some(
+    (layer) =>
+      (layer === sourceRoot || layer.startsWith(`${sourceRoot}/`)) && path.startsWith(`${layer}/`),
   );
 }
 

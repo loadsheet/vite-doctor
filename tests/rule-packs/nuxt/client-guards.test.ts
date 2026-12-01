@@ -89,10 +89,83 @@ test("cross-file callers use their own Nuxt auto-import evidence", async () => {
         "import { readTitle } from '../utils/read-title'\nconst mounted = useMounted()\nconst title = mounted.value && readTitle()",
       ),
       "app/pages/b.vue": page(
+        "import { readTitle } from '../utils/read-title'\nwhenever(trigger, readTitle)",
+      ),
+      "app/pages/c.vue": page(
         "import { readTitle } from '../utils/read-title'\nwhenever(trigger, () => readTitle())",
       ),
     }),
   ).toEqual([]);
+});
+
+test.each(["", "import { readTitle } from '#imports'\n"])(
+  "traces the host app's auto-imports from a registered layer (%j)",
+  async (imports) => {
+    expect(
+      await reported(noBrowserGlobalInUniversalCode, {
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: "2099-01-01T00:00:00.000Z",
+          autoImportEnabled: true,
+          autoImports: [{ name: "readTitle", from: "app/utils/read-title.ts" }],
+          layers: [
+            { root: ".", priority: 0 },
+            { root: "layers/base", priority: 1 },
+          ],
+        }),
+        "app/utils/read-title.ts": "export const readTitle = () => document.title",
+        "app/pages/index.vue": page("", "<LayerTitle />"),
+        "layers/base/nuxt.config.ts": "export default defineNuxtConfig({})",
+        "layers/base/app/components/LayerTitle.vue": page(
+          `${imports}const title = readTitle()`,
+          "{{ title }}",
+        ),
+      }),
+    ).toEqual(["app/utils/read-title.ts:1"]);
+  },
+);
+
+test("scans sibling layers without treating independent workspace apps as layers", async () => {
+  const appPackage = JSON.stringify({ dependencies: { nuxt: "^4.0.0" } });
+  const layer = "layers/base";
+  expect(
+    await reported(noBrowserGlobalInUniversalCode, {
+      "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n",
+      "apps/admin/package.json": appPackage,
+      "apps/shop/package.json": appPackage,
+      "apps/admin/.nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2099-01-01T00:00:00.000Z",
+        autoImportEnabled: true,
+        autoImports: [
+          { name: "readTitle", from: "apps/admin/app/utils/read-title.ts" },
+          { name: "readHeading", from: "apps/admin/app/utils/read-heading.ts" },
+        ],
+        layers: [
+          { root: "apps/admin", priority: 0 },
+          { root: layer, priority: 1 },
+        ],
+      }),
+      "apps/admin/app/utils/read-title.ts": "export const readTitle = () => document.title",
+      "apps/admin/app/utils/read-heading.ts": "export const readHeading = () => document.title",
+      "apps/admin/app/pages/index.vue": page("", "<LayerTitle />"),
+      "apps/shop/app/pages/index.vue": page("const heading = readHeading()", "{{ heading }}"),
+      [`${layer}/nuxt.config.ts`]: "export default defineNuxtConfig({})",
+      [`${layer}/app/components/LayerTitle.vue`]: page("const title = readTitle()", "{{ title }}"),
+    }),
+  ).toEqual(["app/utils/read-title.ts:1"]);
+});
+
+test.each([
+  ["", []],
+  ["{{ readTitle() }}", ["app/pages/index.vue:4"]],
+])("traces template calls separately from lazy watchers (%j)", async (template, expected) => {
+  expect(
+    await reported(noBrowserGlobalInUniversalCode, {
+      "app/pages/index.vue": page(
+        "import { whenever } from '@vueuse/core'\nconst trigger = ref(false)\nconst readTitle = () => document.title\nwhenever(trigger, readTitle)",
+        template,
+      ),
+    }),
+  ).toEqual(expected);
 });
 
 test("an availability check guards only the global it checks", async () => {
