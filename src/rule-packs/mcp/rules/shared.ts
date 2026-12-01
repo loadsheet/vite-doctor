@@ -61,14 +61,21 @@ export interface McpToolDefinition {
   name?: McpStaticValue;
   title?: McpStaticValue;
   annotations: McpToolAnnotations;
-  /** `JSON.stringify()` calls with an indent whose result the tool returns as its text. */
+  /** Output the tool returns as indented JSON text. */
   indentedJson: McpIndentedJson[];
 }
 
+/**
+ * How the indented JSON is made: an indented `JSON.stringify()`, a plain object or array that
+ * `@nuxtjs/mcp-toolkit` serializes with an indent, or the toolkit's `jsonResult()` left pretty.
+ */
+export type McpIndentedJsonSource = "stringify" | "plain-value" | "json-result";
+
 export interface McpIndentedJson {
-  /** The stringify call, or the call of the helper that returns it, in the tool's file. */
+  source: McpIndentedJsonSource;
+  /** The output expression, or the call or binding that returns it, in the tool's file. */
   range: SourceRange;
-  /** The stringify call inside a helper that the tool returns. */
+  /** The output expression inside a helper or another file that the tool returns. */
   helper?: { file: string; displayPath: string; range: SourceRange };
 }
 
@@ -461,8 +468,9 @@ function readDefinition(
     title,
     annotations,
     indentedJson: findIndentedJsonOutput(modules, module, handler, found.library).map((site) => ({
+      source: site.source,
       range: range(site.anchor),
-      ...(site.anchor !== site.stringify
+      ...(site.anchor !== site.node
         ? {
             helper: {
               file: site.module.file,
@@ -470,8 +478,8 @@ function readDefinition(
               range: modules.ctx.helpers.rangeFromOffsets(
                 site.module.file,
                 site.module.text,
-                site.stringify.start,
-                site.stringify.end,
+                site.node.start,
+                site.node.end,
               ),
             },
           }
@@ -497,8 +505,13 @@ const MAX_HELPER_DEPTH = 2;
 interface IndentedJsonSite {
   anchor: AnyNode;
   module: ParsedModule;
-  stringify: AnyNode;
+  node: AnyNode;
+  source: McpIndentedJsonSource;
 }
+
+const TOOLKIT_IMPORT = /^(?:@nuxtjs\/mcp-toolkit(?:\/|$)|#imports$)/;
+const CALL_TOOL_RESULT_KEYS = new Set(["content", "structuredContent", "isError"]);
+const ARRAY_RESULT_METHODS = new Set(["map", "filter", "flatMap"]);
 
 type OutputPosition = "result" | "content" | "block" | "text";
 
@@ -509,7 +522,11 @@ function findIndentedJsonOutput(
   library: McpLibrary,
 ): IndentedJsonSite[] {
   const found: IndentedJsonSite[] = [];
-  const autoImports = library === "@nuxtjs/mcp-toolkit" || library === "nitro-mcp-toolkit";
+  // @nuxtjs/mcp-toolkit 0.24.4 (`normalizeToolResult`) sends a returned object or array that is
+  // not a CallToolResult as `JSON.stringify(result, null, 2)`, and `jsonResult(data)` indents too.
+  const nuxtToolkit = library === "@nuxtjs/mcp-toolkit";
+  const followed = new Set<AnyNode>();
+  const autoImports = nuxtToolkit || library === "nitro-mcp-toolkit";
   const resolveModule = library === "@vite-hub/mcp" ? resolveViteModule : resolveRelativeModule;
   const resolveBinding = (current: ParsedModule, identifier: AnyNode) =>
     resolveIdentifier(modules, current, identifier, autoImports, resolveModule);
@@ -549,7 +566,28 @@ function findIndentedJsonOutput(
     } else if (node?.type === "AwaitExpression") {
       read(node.argument);
     } else if (node?.type === "ObjectExpression" && position === "result") {
-      read(outputProperty(node, "content"), "content");
+      const keys = staticKeys(node);
+      if (nuxtToolkit && keys?.length && !keys.some((key) => CALL_TOOL_RESULT_KEYS.has(key)))
+        found.push({ anchor: anchor ?? node, module: current, node, source: "plain-value" });
+      else read(outputProperty(node, "content"), "content");
+    } else if (
+      nuxtToolkit &&
+      position === "result" &&
+      ((node?.type === "ArrayExpression" && node.elements.length > 0) || isArrayMethodCall(node))
+    ) {
+      found.push({ anchor: anchor ?? node, module: current, node, source: "plain-value" });
+      return;
+    } else if (nuxtToolkit && position === "result" && node?.type === "Identifier") {
+      const target = resolveBinding(current, node);
+      if ("reason" in target || followed.has(target.node)) return;
+      followed.add(target.node);
+      readValue(
+        target.module,
+        target.node,
+        position,
+        depth,
+        target.module === current ? anchor : (anchor ?? node),
+      );
     } else if (node?.type === "ArrayExpression" && position === "content") {
       for (const element of node.elements) read(element, "block");
     } else if (node?.type === "ObjectExpression" && position === "block") {
@@ -560,10 +598,15 @@ function findIndentedJsonOutput(
     if (node?.type !== "CallExpression") return;
     if (isJsonStringify(current, node.callee)) {
       if ((position === "text" || position === "result") && hasLiteralIndent(node))
-        found.push({ anchor: anchor ?? node, module: current, stringify: node });
+        found.push({ anchor: anchor ?? node, module: current, node, source: "stringify" });
       return;
     }
     const callee = unwrap(node.callee);
+    if (nuxtToolkit && position === "result" && isToolkitJsonResult(modules, current, callee)) {
+      if (isPrettyJsonResult(node))
+        found.push({ anchor: anchor ?? node, module: current, node, source: "json-result" });
+      return;
+    }
     if (
       position === "result" &&
       library === "nitro-mcp-toolkit" &&
@@ -587,6 +630,58 @@ function findIndentedJsonOutput(
     readFunction(module, value, "result", 0);
   }
   return found;
+}
+
+/** Keys of an object literal, or undefined when a spread or computed key hides one. */
+function staticKeys(object: AnyNode): string[] | undefined {
+  const keys: string[] = [];
+  for (const item of object.properties ?? []) {
+    if (item.type !== "Property") return undefined;
+    const key =
+      !item.computed && item.key.type === "Identifier" ? item.key.name : staticString(item.key);
+    if (key === undefined) return undefined;
+    keys.push(key);
+  }
+  return keys;
+}
+
+/** `rows.map(fn)` and its kin return an array when they get a callback inline. */
+function isArrayMethodCall(node: AnyNode): boolean {
+  const callee = unwrap(node?.callee);
+  return (
+    node?.type === "CallExpression" &&
+    callee?.type === "MemberExpression" &&
+    !callee.computed &&
+    ARRAY_RESULT_METHODS.has(callee.property?.name) &&
+    FUNCTION_TYPES.has(unwrap(node.arguments?.[0])?.type)
+  );
+}
+
+function isToolkitJsonResult(modules: ProjectModules, module: ParsedModule, callee: AnyNode) {
+  if (callee?.type !== "Identifier" || callee.name !== "jsonResult") return false;
+  const reference = module.references.get(callee.start);
+  if (!reference) return false;
+  // Unbound, it is the toolkit's auto-import unless a project `utils` file exports the same name.
+  if (!reference.resolved) return !autoImportedConstants(modules).has("jsonResult");
+  return reference.resolved.defs.some(
+    (definition) =>
+      definition.type === "ImportBinding" &&
+      definition.parent.type === "ImportDeclaration" &&
+      definition.parent.importKind !== "type" &&
+      TOOLKIT_IMPORT.test(definition.parent.source.value) &&
+      definition.node.type === "ImportSpecifier" &&
+      definition.node.importKind !== "type" &&
+      specifierName(definition.node.imported) === "jsonResult",
+  );
+}
+
+/** `jsonResult(data)` and `jsonResult(data, true)`; any other second argument is not read. */
+function isPrettyJsonResult(call: AnyNode): boolean {
+  const args = call.arguments ?? [];
+  if (!args.length || args.some((argument: AnyNode) => argument.type === "SpreadElement"))
+    return false;
+  const pretty = unwrap(args[1]);
+  return pretty === undefined || (pretty.type === "Literal" && pretty.value === true);
 }
 
 function isNitroToolResult(module: ParsedModule, callee: AnyNode): boolean {

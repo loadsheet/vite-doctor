@@ -1,16 +1,52 @@
 import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
-import { collectMcpTools, toolLabel } from "./shared.js";
+import {
+  collectMcpTools,
+  toolLabel,
+  type McpIndentedJson,
+  type McpToolDefinition,
+} from "./shared.js";
+
+const TOOLKIT_FIX =
+  "Return `jsonResult(data, false)`, or a compact `JSON.stringify(data)` string, instead";
+
+function describeOutput(tool: McpToolDefinition, output: McpIndentedJson) {
+  const helper = output.helper;
+  const where = helper ? ` in ${helper.displayPath}` : "";
+  const label = toolLabel(tool);
+  if (output.source === "plain-value")
+    return {
+      why: `MCP tool ${label} returns a plain object or array${where}, which @nuxtjs/mcp-toolkit sends as \`JSON.stringify(result, null, 2)\`. The indentation reaches the model as tokens that carry no data.`,
+      fix: `${TOOLKIT_FIX} of the plain value${where}.`,
+      evidence:
+        "The handler returns an object or array without `content`, `structuredContent`, or `isError`, which the toolkit serializes with an indent of 2.",
+    };
+  if (output.source === "json-result")
+    return {
+      why: `MCP tool ${label} returns \`jsonResult()\`${where} without \`false\` as its second argument, so @nuxtjs/mcp-toolkit indents the JSON. The indentation reaches the model as tokens that carry no data.`,
+      fix: `Pass \`false\` as the second argument of \`jsonResult()\`${where}.`,
+      evidence: "`jsonResult()` is pretty by default and indents its JSON with 2 spaces.",
+    };
+  return {
+    why: helper
+      ? `MCP tool ${label} returns indented JSON from a helper in ${helper.displayPath}. The indentation reaches the model as tokens that carry no data.`
+      : `MCP tool ${label} returns indented JSON as its text. The indentation reaches the model as tokens that carry no data.`,
+    fix: `Remove only the third argument of \`JSON.stringify()\`${where}; keep the replacer.`,
+    evidence: helper
+      ? "The helper the tool returns passes an indent to `JSON.stringify()` and returns its string."
+      : "`JSON.stringify()` gets an indent, and the tool returns its string.",
+  };
+}
 
 export const noIndentedJsonOutput = createRule({
   meta: {
     id: "mcp/tools/no-indented-json-output",
     title: "Return compact JSON from MCP tools",
     description:
-      "Report MCP tools that return `JSON.stringify(value, replacer, indent)` with an indent as their text.",
+      "Report MCP tools that return indented JSON as their text: `JSON.stringify(value, replacer, indent)` with an indent, or, with @nuxtjs/mcp-toolkit, a plain object or array or `jsonResult(data)`, which the toolkit indents.",
     why: "The model reads a tool's text result as tokens in its context window. Indentation adds a newline and spaces before every key and item, which carries no data: in the Quiver Portal MCP it was about a third of each answer's characters. Claude Code replaces a result over 50,000 characters with the path of a file that holds it, so padding pushes a large answer past that limit sooner.",
     recommendedReplacement:
-      "Remove only the third argument of `JSON.stringify(value, replacer, indent)`; keep the replacer.",
+      "Remove only the third argument of `JSON.stringify(value, replacer, indent)`; keep the replacer. With @nuxtjs/mcp-toolkit, return `jsonResult(data, false)` or a compact `JSON.stringify(data)` string.",
     examples: [
       {
         title: "Return compact JSON",
@@ -19,6 +55,13 @@ export const noIndentedJsonOutput = createRule({
           "export default defineMcpTool({\n  handler: async () => ({\n    content: [{ type: 'text', text: JSON.stringify(await listDrops(), ['id'], 2) }],\n  }),\n})",
         valid:
           "export default defineMcpTool({\n  handler: async () => ({\n    content: [{ type: 'text', text: JSON.stringify(await listDrops(), ['id']) }],\n  }),\n})",
+      },
+      {
+        title: "Return compact JSON from @nuxtjs/mcp-toolkit",
+        language: "ts",
+        invalid: "export default defineMcpTool({\n  handler: async () => await listDrops(),\n})",
+        valid:
+          "export default defineMcpTool({\n  handler: async () => jsonResult(await listDrops(), false),\n})",
       },
     ],
     category: "tools",
@@ -39,41 +82,25 @@ export const noIndentedJsonOutput = createRule({
       async onWorkspaceEnd() {
         for (const tool of await collectMcpTools(ctx)) {
           for (const output of tool.indentedJson) {
-            const helper = output.helper;
-            ctx.report(
-              diagnostics.MCP0004({
-                why: helper
-                  ? `MCP tool ${toolLabel(tool)} returns indented JSON from a helper in ${helper.displayPath}. The indentation reaches the model as tokens that carry no data.`
-                  : `MCP tool ${toolLabel(tool)} returns indented JSON as its text. The indentation reaches the model as tokens that carry no data.`,
-                fix: `Remove only the third argument of \`JSON.stringify()\`${helper ? ` in ${helper.displayPath}` : ""}; keep the replacer.`,
-              }),
-              {
-                ruleId: "mcp/tools/no-indented-json-output",
-                severity: ctx.severity,
-                category: "tools",
-                file: tool.file,
-                range: output.range,
-                confidence: "heuristic-high",
-                data: tool.name ? { tool: tool.name.value } : undefined,
-                evidence: [
-                  helper
-                    ? {
-                        kind: "ast",
-                        file: helper.file,
-                        range: helper.range,
-                        summary:
-                          "The helper the tool returns passes an indent to `JSON.stringify()` and returns its string.",
-                      }
-                    : {
-                        kind: "ast",
-                        file: tool.file,
-                        range: output.range,
-                        summary:
-                          "`JSON.stringify()` gets an indent, and the tool returns its string.",
-                      },
-                ],
-              },
-            );
+            const { helper } = output;
+            const { why, fix, evidence } = describeOutput(tool, output);
+            ctx.report(diagnostics.MCP0004({ why, fix }), {
+              ruleId: "mcp/tools/no-indented-json-output",
+              severity: ctx.severity,
+              category: "tools",
+              file: tool.file,
+              range: output.range,
+              confidence: "heuristic-high",
+              data: tool.name ? { tool: tool.name.value } : undefined,
+              evidence: [
+                {
+                  kind: "ast",
+                  file: helper?.file ?? tool.file,
+                  range: helper?.range ?? output.range,
+                  summary: evidence,
+                },
+              ],
+            });
           }
         }
       },
