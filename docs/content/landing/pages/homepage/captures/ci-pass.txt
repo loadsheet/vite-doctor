@@ -1,0 +1,17 @@
+$ npx vite-doctor . --since main --max-warnings 0
+
+Detected: Nuxt 4.4.5 + Vue 3.5.34
+Project: ~/app
+Runtime: project -> nuxt nuxt@4.4.5
+Runtime: nuxt -> nitro nitropack@2.13.4
+Runtime: nitro -> h3 h3@1.15.11
+Runtime: project -> vue vue@3.5.34
+Nuxt compatibility: 4 (config)
+Evidence used: manifest missing, route graph missing, build manifest missing, 0 prerender routes, 0 server routes
+Confidence mix: 0 proven, 0 probable, 0 source-only
+
+Summary
+  0 blockers, 0 errors, 0 warnings, 0 info
+  0 safe fixes available
+
+Process exited with code 0

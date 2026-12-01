@@ -1,0 +1,7 @@
+TopNavigation.vue · NUXT0050
+
+- <a href="/">
++ <NuxtLink to="/">
+    <img class="size-16 shrink-0 grow-0" src="~/assets/images/logo.svg" alt="Logo" />
+- </a>
++ </NuxtLink>

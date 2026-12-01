@@ -1,6 +1,6 @@
 # Prototype: homepage
 
-Based on: `pages/homepage/brief.md`, `product.md`, `features.md`, `story.md`, `research/icp.md`, `proof/proof.md`, `competitors.md`, `pages/homepage/openings/story.md`. Missing: `seo-brief.md` (homepage has no primary keyword), customer testimonials (none by choice), screenshots (none yet).
+Based on: `pages/homepage/brief.md`, `product.md`, `features.md`, `story.md`, `research/icp.md`, `proof/proof.md`, `competitors.md`, `pages/homepage/openings/story.md`. Missing: `seo-brief.md` (homepage has no primary keyword), customer testimonials (none by choice), the Copy prompt widget (design step). Captures: `captures/README.md`.
 
 - **Title tag:** Vite Doctor: Check AI agent code for Vite, Vue and Nuxt
 - **Meta description:** Coding agents write $fetch and <a> instead of your stack's APIs. Paste one prompt to check your Vite, Vue, Nuxt, Nitro and H3 code with Vite Doctor. Free, MIT.
@@ -56,9 +56,7 @@ Based on: `pages/homepage/brief.md`, `product.md`, `features.md`, `story.md`, `r
 **Next to the button:** "Free and MIT. No install, no config. Read-only unless you pass the fix flag."
 **CTA Secondary:** `Get started` → Get started page for manual install
 
-> **Visual:** Real NUXT0026 agent report: `$fetch` before, `useAsyncData` after
-
-<!-- TODO: needs screen capture of NUXT0026 agent report and anonymous before/after diff from Case 3 -->
+> **Visual:** Real NUXT0026 agent report: `$fetch` before, `useAsyncData` after (file: captures/hero-nuxt0026.png)
 
 ---
 
@@ -109,9 +107,7 @@ Once a few stack bugs slip past review, you go back to checking every change by 
 **Headline:** "Vite Doctor points your agent to the APIs you already installed."
 **Body:** "It checks your code against the Nuxt, Vue, Vite, Nitro and H3 versions in your repo, then hands your agent each finding with a fix and a docs link. You can review what the change does instead of hunting down wrong API calls."
 
-> **Visual:** Wide view of an agent fixing a NUXT0026 report
-
-<!-- TODO: needs wide screen capture of an agent receiving a Vite Doctor report and applying the fix -->
+> **Visual:** Wide view of an agent fixing a NUXT0026 report (file: captures/agent-fix.png)
 
 ---
 
@@ -131,15 +127,15 @@ Paste it into Claude Code, Cursor or Codex with no install and no config file. I
 
 A full scan takes 13 s median and returns a compact report with each fix and docs link. Your agent edits the code and runs Vite Doctor again to check its work.
 
-> **Visual:** Agent terminal applying a fix and rerunning Vite Doctor
+> **Visual:** Agent terminal applying a fix and rerunning Vite Doctor (file: captures/agent-rerun.png)
 
 ### Keep it in the loop or CI
 
 Run it in your agent loop, or add `vite-doctor . --max-warnings 0` to CI so every PR gets the same stack check before merge.
 
-> **Visual:** CI step passing on `vite-doctor . --max-warnings 0`
+> **Visual:** CI step passing on `vite-doctor . --max-warnings 0` (file: captures/ci-pass.png)
 
-<!-- TODO: needs captures of the Copy prompt/Terminal widget, an agent rerun, and a passing CI step -->
+<!-- TODO: needs the Copy prompt/Terminal widget, drawn at the design step (it does not exist yet) -->
 
 ---
 
@@ -171,41 +167,31 @@ Run it in your agent loop, or add `vite-doctor . --max-warnings 0` to CI so ever
 
 Covers Nuxt, Vue, Vite, Nitro, H3, Pinia, TypeScript, MCP source rules, packages and design systems. On a Nuxt project, that's 273 rules. Each finding has a framework code like `NUXT0026`, `NUXT0085` or `VITE0005` and links to a docs page showing why it broke and how to fix it.
 
-> **Visual:** Rule Pack list showing Nuxt, Vue, Vite, Nitro, H3
-
-<!-- TODO: needs screenshot of Rule Packs overview from docs or CLI -->
+> **Visual:** Rule Pack list showing Nuxt, Vue, Vite, Nitro, H3 (file: captures/rule-packs.png)
 
 ### Framework detection
 
 Reads your dependencies and resolves the runtime graph Nuxt loads across `nuxt`, `nitropack` and `h3`. The checks match the versions installed in your repo, so you don't have a config file to maintain when you upgrade.
 
-> **Visual:** CLI output resolving installed Nuxt, Nitro and H3 versions
-
-<!-- TODO: needs terminal capture of framework detection output -->
+> **Visual:** CLI output resolving installed Nuxt, Nitro and H3 versions (file: captures/framework-detection.png)
 
 ### Agent report
 
 Inside Claude Code, Cursor or Codex, Vite Doctor switches to `--format agent` and prints a compact report with the fix, docs URL and verify command for each finding. Your agent works straight from that output instead of a growing `CLAUDE.md`.
 
-> **Visual:** Compact `--format agent` report with code, fix and link
-
-<!-- TODO: needs capture of real `--format agent` output from a Nuxt 4 project -->
+> **Visual:** Compact `--format agent` report with code, fix and link (file: captures/agent-report.png)
 
 ### Changed lines only
 
 Pass `--changed` or `--since origin/main` to see findings only on the lines you touched. You get the same check as a full run without sorting through existing warnings in untouched files.
 
-> **Visual:** Filtered output from `vite-doctor . --since origin/main`
-
-<!-- TODO: needs terminal capture of `--changed` / `--since origin/main` output -->
+> **Visual:** Filtered output from `vite-doctor . --since origin/main` (file: captures/since-origin-main.png)
 
 ### CI gate
 
 Add `vite-doctor . --max-warnings 0` as a package script so CI exits 1 on errors or warnings, or output JSON and SARIF for code scanning. You can also run checks during dev and build with `vite-doctor/nuxt` or the `doctor()` Vite plugin.
 
-> **Visual:** CI step failing on a NUXT0026 warning
-
-<!-- TODO: needs screenshot of a CI check running `vite-doctor . --max-warnings 0` -->
+> **Visual:** CI step failing on a NUXT0026 warning (file: captures/ci-fail.png)
 
 **CTA Primary:** `Copy prompt` → copies a prompt for your coding agent that runs `npx vite-doctor .`, fixes what it reports and reruns
 **Next to the button:** "Runs in one command. No config file."
@@ -221,13 +207,13 @@ Add `vite-doctor . --max-warnings 0` as a package script so CI exits 1 on errors
 
 ### Hydration mismatch on a saved filter panel
 
-Before: `useLocalStorage('filters-expanded', false)` read browser state during setup on an SSR page. For anyone who left the filter panel open, the server rendered it closed and the client hydrated it open. Every visit to `/graph` hit a hydration mismatch.
+Before: `useLocalStorage("graph-filters-expanded", false)` read browser state during setup on an SSR page. For anyone who left the filter panel open, the server rendered it closed and the client hydrated it open. Every visit to `/graph` hit a hydration mismatch.
 
-After: `useLocalStorage('filters-expanded', false, { initOnMounted: true })` waits until mount to read storage so server and client HTML match.
+After: `useLocalStorage("graph-filters-expanded", false, { initOnMounted: true })` waits until mount to read storage so server and client HTML match.
 
 Rule NUXT0085.
 
-> **Visual:** Before/after code card for NUXT0085 adding `initOnMounted: true`
+> **Visual:** Before/after code card for NUXT0085 adding `initOnMounted: true` (file: captures/case-1-nuxt0085.png)
 
 ### Stale date frozen at build time
 
@@ -237,7 +223,7 @@ After: render `new Date().toDateString()` inside `<ClientOnly>` so the static HT
 
 Rule NUXT0032.
 
-> **Visual:** Before/after code card for NUXT0032 wrapping date in `<ClientOnly>`
+> **Visual:** Before/after code card for NUXT0032 wrapping date in `<ClientOnly>` (file: captures/case-2-nuxt0032.png)
 
 ### Double fetch on every SSR page load
 
@@ -247,7 +233,7 @@ After: wrap the request in `await useAsyncData(...)` so the server result travel
 
 Rule NUXT0026.
 
-> **Visual:** Before/after code card for NUXT0026 replacing `$fetch` with `useAsyncData`
+> **Visual:** Before/after code card for NUXT0026 replacing `$fetch` with `useAsyncData` (file: captures/case-3-nuxt0026.png)
 
 ### Header logo reloading the whole SPA
 
@@ -257,9 +243,7 @@ After: `<NuxtLink to="/">` turns the logo click into a client-side route change.
 
 Rule NUXT0050.
 
-> **Visual:** Before/after code card for NUXT0050 replacing `<a>` with `<NuxtLink>`
-
-<!-- TODO: needs anonymized before/after code snippets rendered for Cases 1 to 4 from proof.md -->
+> **Visual:** Before/after code card for NUXT0050 replacing `<a>` with `<NuxtLink>` (file: captures/case-4-nuxt0050.png)
 
 ---
 
@@ -376,9 +360,7 @@ There are no Rule Packs for React, Svelte or Angular; Vite Doctor covers Vite, V
 **Next to the button:** "Free, MIT, no install. Full scan takes 13 s median."
 **CTA Secondary:** `Get started` → Get started page for manual install
 
-> **Visual:** Clean Vite Doctor summary after an agent fixes findings
-
-<!-- TODO: needs terminal capture of a clean Vite Doctor rerun after fixes -->
+> **Visual:** Clean Vite Doctor summary after an agent fixes findings (file: captures/clean-rerun.png)
 
 ---
 

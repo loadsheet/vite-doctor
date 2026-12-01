@@ -1,0 +1,33 @@
+$ npx vite-doctor . --rules nuxt/fetch/no-raw-fetch-in-setup
+
+Detected: Nuxt 4.4.5 + Vue 3.5.34
+Project: ~/app
+Runtime: project -> nuxt nuxt@4.4.5
+Runtime: nuxt -> nitro nitropack@2.13.4
+Runtime: nitro -> h3 h3@1.15.11
+Runtime: project -> vue vue@3.5.34
+Nuxt compatibility: 4 (config)
+Evidence used: manifest missing, route graph missing, build manifest missing, 0 prerender routes, 0 server routes
+Confidence mix: 0 proven, 1 probable, 0 source-only
+
+Summary
+  0 blockers, 0 errors, 1 warnings, 0 info
+  0 safe fixes available
+  Codes: NUXT0026 ×1
+
+Warnings (1)
+
+NUXT0026  Use Nuxt data fetching primitives for SSR render data · 1 Diagnostic · heuristic-high
+  [NUXT0026] This fetch runs in setup for SSR-rendered data. Use useFetch() or useAsyncData() to avoid duplicate fetching and hydration issues.
+  ├▶ fix: Replace with await useFetch(...) or await useAsyncData(key, () => $fetch(...)).
+  ╰▶ see: https://vite-doctor.onmax.me/diagnostics/NUXT0026
+    rule: nuxt/fetch/no-raw-fetch-in-setup
+    source: app/pages/[chain]/drops/[slug].vue:14:24
+    confidence: heuristic-high
+
+
+--- before (real, Case 3)
+- const dropData = await $fetch('/api/genart/list', { query: { alias: params.slug?.toString() ?? '' } })
++++ after
++ const { data: dropData } = await useAsyncData('drop', () =>
++   $fetch('/api/genart/list', { query: { alias: params.slug?.toString() ?? '' } }))

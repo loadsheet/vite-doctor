@@ -653,10 +653,6 @@
               <code>useAsyncData</code> after</span
             >
           </div>
-          <div class="todo">
-            needs screen capture of NUXT0026 agent report and anonymous before/after diff from Case
-            3
-          </div>
         </div>
       </div>
     </section>
@@ -739,12 +735,7 @@
         <div class="ph r-16-10 container-md" style="margin-top: 48px">
           <span>Wide view of an agent fixing a NUXT0026 report</span>
         </div>
-        <div class="container-md">
-          <div class="todo">
-            needs wide screen capture of an agent receiving a Vite Doctor report and applying the
-            fix
-          </div>
-        </div>
+        <div class="container-md"></div>
       </div>
     </section>
 
@@ -791,7 +782,7 @@
           </div>
         </div>
         <div class="todo">
-          needs captures of the Copy prompt/Terminal widget, an agent rerun, and a passing CI step
+          needs the Copy prompt/Terminal widget, drawn at the design step (it does not exist yet)
         </div>
       </div>
     </section>
@@ -827,7 +818,6 @@
               like <code>NUXT0026</code>, <code>NUXT0085</code> or <code>VITE0005</code> and links
               to a docs page showing why it broke and how to fix it.
             </p>
-            <div class="todo">needs screenshot of Rule Packs overview from docs or CLI</div>
           </div>
           <div class="card half">
             <div class="ph r-16-10">
@@ -840,7 +830,6 @@
               versions installed in your repo, so you don't have a config file to maintain when you
               upgrade.
             </p>
-            <div class="todo">needs terminal capture of framework detection output</div>
           </div>
           <div class="card third">
             <div class="ph r-16-10">
@@ -853,9 +842,6 @@
               verify command for each finding. Your agent works straight from that output instead of
               a growing <code>CLAUDE.md</code>.
             </p>
-            <div class="todo">
-              needs capture of real <code>--format agent</code> output from a Nuxt 4 project
-            </div>
           </div>
           <div class="card third">
             <div class="ph r-16-10">
@@ -867,10 +853,6 @@
               on the lines you touched. You get the same check as a full run without sorting through
               existing warnings in untouched files.
             </p>
-            <div class="todo">
-              needs terminal capture of <code>--changed</code> /
-              <code>--since origin/main</code> output
-            </div>
           </div>
           <div class="card third">
             <div class="ph r-16-10"><span>CI step failing on a NUXT0026 warning</span></div>
@@ -881,9 +863,6 @@
               checks during dev and build with <code>vite-doctor/nuxt</code> or the
               <code>doctor()</code> Vite plugin.
             </p>
-            <div class="todo">
-              needs screenshot of a CI check running <code>vite-doctor . --max-warnings 0</code>
-            </div>
           </div>
         </div>
         <div class="cta-row centered" style="margin-top: 48px">
@@ -913,16 +892,18 @@
             <div class="pair">
               <div class="ph r-3-4">
                 <span
-                  >Before: <code>useLocalStorage('filters-expanded', false)</code> read browser
-                  state during setup on an SSR page. For anyone who left the filter panel open, the
-                  server rendered it closed and the client hydrated it open. Every visit to
-                  <code>/graph</code> hit a hydration mismatch.</span
+                  >Before: <code>useLocalStorage("graph-filters-expanded", false)</code> read
+                  browser state during setup on an SSR page. For anyone who left the filter panel
+                  open, the server rendered it closed and the client hydrated it open. Every visit
+                  to <code>/graph</code> hit a hydration mismatch.</span
                 >
               </div>
               <div class="ph r-3-4">
                 <span
                   >After:
-                  <code>useLocalStorage('filters-expanded', false, { initOnMounted: true })</code>
+                  <code
+                    >useLocalStorage("graph-filters-expanded", false, { initOnMounted: true })</code
+                  >
                   waits until mount to read storage so server and client HTML match.</span
                 >
               </div>
@@ -999,9 +980,6 @@
               <code>&lt;a&gt;</code> with <code>&lt;NuxtLink&gt;</code>
             </p>
           </div>
-        </div>
-        <div class="todo">
-          needs anonymized before/after code snippets rendered for Cases 1 to 4 from proof.md
         </div>
       </div>
     </section>
@@ -1236,7 +1214,6 @@
           <div class="ph r-4-3">
             <span>Clean Vite Doctor summary after an agent fixes findings</span>
           </div>
-          <div class="todo">needs terminal capture of a clean Vite Doctor rerun after fixes</div>
         </div>
       </div>
     </section>

@@ -1,0 +1,6 @@
+graph.vue · NUXT0085
+
+- const filtersExpanded = useLocalStorage("graph-filters-expanded", false);
++ const filtersExpanded = useLocalStorage("graph-filters-expanded", false, {
++   initOnMounted: true,
++ });
