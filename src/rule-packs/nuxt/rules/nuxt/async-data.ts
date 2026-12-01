@@ -118,6 +118,13 @@ export function resolveHttpMethod(node: AnyNode): string | null {
 
 export function getStaticString(node: AnyNode): string | null {
   const unwrapped = unwrapExpression(node);
+  return unwrapped && isMemberExpression(unwrapped)
+    ? staticMemberPropertyName(unwrapped)
+    : getStaticStringValue(unwrapped);
+}
+
+function getStaticStringValue(node: AnyNode): string | null {
+  const unwrapped = unwrapExpression(node);
   if (!unwrapped) return null;
   if (
     (unwrapped.type === "Literal" || unwrapped.type === "StringLiteral") &&
@@ -128,17 +135,23 @@ export function getStaticString(node: AnyNode): string | null {
     const quasi = unwrapped.quasis?.[0];
     return quasi?.value?.cooked ?? quasi?.value?.raw ?? null;
   }
-  if (isMemberExpression(unwrapped)) return staticMemberPropertyName(unwrapped);
   return null;
 }
 
 export function getStaticRequestPath(node: AnyNode): string | null {
+  return resolveRequestPath(node, getStaticString);
+}
+
+function resolveRequestPath(
+  node: AnyNode,
+  readString: (node: AnyNode) => string | null,
+): string | null {
   const unwrapped = unwrapExpression(node);
   if (!unwrapped) return null;
-  if (isFunctionNode(unwrapped)) return getReturnedStaticRequestPath(unwrapped);
+  if (isFunctionNode(unwrapped)) return getReturnedStaticRequestPath(unwrapped, readString);
   if (unwrapped.type === "TemplateLiteral" && (unwrapped.expressions?.length ?? 0) > 0)
     return templateLiteralPattern(unwrapped);
-  return getStaticString(unwrapped);
+  return readString(unwrapped);
 }
 
 export function getObjectPropertyValue(objectNode: AnyNode, key: string): AnyNode {
@@ -204,7 +217,7 @@ export function hasReadonlyEvidence(
   options: AsyncDataRuleOptions,
 ): boolean {
   const requests = FETCH_ASYNC_DATA_COMPOSABLES.has(call.name)
-    ? [readonlyRequest(call.path, call.node.arguments?.[1])]
+    ? [readonlyRequest(call.node)]
     : handlerFetchRequests(ctx, call.handler);
   if (requests.some(({ method }) => method && MUTATING_METHODS.has(method))) return false;
   if (call.readonlyMarked) return true;
@@ -223,22 +236,22 @@ function handlerFetchRequests(ctx: RuleContext, handler: AnyNode) {
   const requests: Array<ReturnType<typeof readonlyRequest>> = [];
   walkScriptLocal(handler, (node) => {
     if (ctx.helpers.isCall(node) && ctx.helpers.getCalleeName(node) === "$fetch")
-      requests.push(
-        readonlyRequest(getStaticRequestPath(node.arguments?.[0]), node.arguments?.[1]),
-      );
+      requests.push(readonlyRequest(node));
   });
   return requests;
 }
 
 // The method is the last static `method` after any spread or computed key; otherwise unknown (null).
-function readonlyRequest(path: string | null, optionsArgument: AnyNode) {
+function readonlyRequest(call: AnyNode) {
+  const path = resolveRequestPath(call.arguments?.[0], getStaticStringValue);
+  const optionsArgument = call.arguments?.[1];
   if (!optionsArgument) return { path, method: "GET" };
   const options = objectExpression(optionsArgument);
   if (!options) return { path, method: null };
   let method: string | null = "GET";
   for (const property of options.properties ?? []) {
     const name = propertyKeyName(property);
-    if (name === "method") method = resolveHttpMethod(property.value);
+    if (name === "method") method = getStaticStringValue(property.value)?.toUpperCase() || null;
     else if (!name) method = null;
   }
   return { path, method };
@@ -433,13 +446,16 @@ export function isFunctionNode(node: AnyNode): boolean {
   );
 }
 
-function getReturnedStaticRequestPath(node: AnyNode): string | null {
+function getReturnedStaticRequestPath(
+  node: AnyNode,
+  readString: (node: AnyNode) => string | null,
+): string | null {
   const body = unwrapExpression(node.body);
   if (!body) return null;
-  if (body.type !== "BlockStatement") return getStaticRequestPath(body);
+  if (body.type !== "BlockStatement") return resolveRequestPath(body, readString);
   const returns = (body.body ?? []).filter((item: AnyNode) => item.type === "ReturnStatement");
   if (returns.length !== 1) return null;
-  return getStaticRequestPath(returns[0]?.argument);
+  return resolveRequestPath(returns[0]?.argument, readString);
 }
 
 function templateLiteralPattern(node: AnyNode): string | null {

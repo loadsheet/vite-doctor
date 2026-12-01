@@ -209,6 +209,28 @@ test.each([
     `const { execute } = useFetch('/api/jobs/trigger', { immediate: false })`,
   ],
   ["a GET with no static path", `const { execute } = useFetch(url, { immediate: false })`],
+  [
+    "a method supplied by a member named GET",
+    `const methods = { GET: 'POST' }
+const { execute } = useFetch('/api/orders', { method: methods.GET, immediate: false })`,
+  ],
+  [
+    "a URL supplied by a member expression",
+    `const urls = { jobs: '/api/jobs/trigger' }
+const { execute } = useFetch(urls.jobs, { immediate: false })`,
+  ],
+  [
+    "a URL getter returning a member expression",
+    `const urls = { jobs: '/api/jobs/trigger' }
+const { execute } = useFetch(() => urls.jobs, { immediate: false })`,
+  ],
+  [
+    "a handler with one safe GET and one unproven request",
+    `const urls = { jobs: '/api/jobs/trigger' }
+const { refresh } = useAsyncData('jobs', () => Promise.all([
+  $fetch('/api/orders'), $fetch(urls['jobs']),
+]), { immediate: false })`,
+  ],
 ])("still reports %s", async (_, script) => {
   expect(await diagnose(script)).toEqual(["read"]);
 });
