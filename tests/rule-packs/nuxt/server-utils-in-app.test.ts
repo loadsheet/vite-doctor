@@ -36,8 +36,9 @@ test("terminates recursive types and still finds a server dependency on another 
       export type Folder = { children: Folder[] }
       export interface Plain { child: PlainChild }
       type PlainChild = { parent: Plain }
-      export interface Derived { child: DerivedChild; value: Value }
-      export type DerivedChild = { parent: Derived }
+      interface Derived { child: DerivedChild; value: Value }
+      type DerivedChild = { parent: Derived }
+      export type { Derived, DerivedChild }
     `,
     "app/types.ts": `import type { Folder } from '../server/types'
 import type { Plain } from '../server/types'
@@ -74,6 +75,67 @@ import type { Server, ServerInline, ServerNamespace } from '../server/types'`,
   expect(diagnostics).toEqual(
     [1, 2, 3, 4].map((line) => ({ code: "NUXT0076", file: "app/types.ts", line })),
   );
+});
+
+test("resolves same-named types and values in the namespace of the reference", async () => {
+  const diagnostics = await run({
+    "server/local.ts": `
+      type router = { elsewhere: boolean }
+      const router = { id: 1 }
+      const Context = { id: 1 }
+      type Context = { port: number }
+      export type Router = typeof router
+      export type Portable = Context
+    `,
+    "server/exported.ts": `
+      type router = { elsewhere: boolean }
+      export const router = { id: 1 }
+      const Context = { id: 1 }
+      export interface Context { port: number }
+      export const Merged = { id: 1 }
+      export interface Merged { port: number }
+    `,
+    "server/barrel.ts": `export { router as endpoint, type Context, Merged } from './exported'`,
+    "server/imported.ts": `
+      import type { endpoint, Context, Merged } from './barrel'
+      export type Router = typeof endpoint
+      export type Portable = Context
+      export type MergedValue = typeof Merged
+      export type MergedType = Merged
+      export type Inline = typeof import('./barrel').Merged
+    `,
+    "app/types.ts": `import type { Router } from '../server/local'
+import type { Portable } from '../server/local'
+import type { Router as ImportedRouter, MergedValue, Inline } from '../server/imported'
+import type { Portable as ImportedPortable } from '../server/imported'
+import type { MergedType } from '../server/imported'
+import type { router } from '../server/exported'
+import type { Context } from '../server/exported'
+export type DirectValue = typeof router`,
+  });
+  expect(diagnostics).toEqual(
+    [2, 4, 5, 7].map((line) => ({ code: "NUXT0076", file: "app/types.ts", line })),
+  );
+});
+
+test("reuses completed origin lookups for repeated type references", async () => {
+  const shapes = Array.from(
+    { length: 8 },
+    (_, index) => `type Shape${index + 1} = { left: Shape${index}; right: Shape${index} }`,
+  ).join("\n");
+  const diagnostics = await run({
+    "server/types.ts": `
+      const router = { id: 1 }
+      type Server = typeof router
+      type Shape0 = string
+      ${shapes}
+      export type Portable = { input: Shape8 }
+      export type Derived = { input: Shape8; output: Server }
+    `,
+    "app/types.ts": `import type { Derived } from '../server/types'
+import type { Portable } from '../server/types'`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0076", file: "app/types.ts", line: 2 }]);
 });
 
 test("continues past star exports that do not supply the requested name", async () => {
