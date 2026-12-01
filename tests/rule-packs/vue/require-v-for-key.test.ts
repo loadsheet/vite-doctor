@@ -391,3 +391,37 @@ test("never names the index when the item shows no id", async () => {
 test("is part of the recommended preset", () => {
   expect(vueRulePack.presets.recommended).toContain(RULE_ID);
 });
+
+test("allows the derived values in bpolaszek/meiliweb app/components/documents/ArrayValueRenderer.vue:3", async () => {
+  const result = await project.run({
+    rule: requireVForKey,
+    files: {
+      "ArrayValueRenderer.vue": `<script setup lang="ts">
+import HighlightedText from './HighlightedText.vue'
+import MutableText from './MutableText.vue'
+const displayedValues = ref([])
+</script>
+<template>
+  <ul><Badge v-for="_value of displayedValues"><HighlightedText :value="_value" /></Badge></ul>
+  <ul><Badge v-for="_value of displayedValues"><MutableText :value="_value" /></Badge></ul>
+</template>`,
+      "HighlightedText.vue": `<script setup lang="ts">
+import { templateRef } from '@vueuse/core'
+const props = defineProps<{ value: string }>()
+const highlighted = computed(() => ({ text: props.value }))
+const self = reactive({
+  textElement: templateRef<HTMLElement>('textElement'),
+  text: computed(() => highlighted.value.text),
+})
+useTextHighlight(() => self.textElement)
+</script>
+<template><span ref="textElement">{{ self.text }}</span></template>`,
+      "MutableText.vue": `<script setup lang="ts">
+const props = defineProps<{ value: string }>()
+const draft = ref(props.value)
+</script>
+<template><span>{{ draft }}</span></template>`,
+    },
+  });
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([8]);
+});

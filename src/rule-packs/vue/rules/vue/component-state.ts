@@ -11,7 +11,11 @@ import {
   walkTemplate,
 } from "../../../../core/internal/template.js";
 import { parseScriptScope, type ScriptScope } from "../../../../core/internal/script-scope.js";
-import { vueApiCall } from "./vue-api.js";
+import {
+  findLocalStateWrites,
+  stateCollections,
+} from "../../../../core/internal/shared-state-writes.js";
+import { unwrapTs, vueApiCall } from "./vue-api.js";
 import { camelize } from "./component-usage.js";
 import type { AnyNode } from "./shared.js";
 
@@ -169,7 +173,7 @@ function readComponentState(ctx: RuleContext, file: string, seen: Set<string>): 
     sourceType: "module",
     dialect: script.lang === "tsx" || script.lang === "jsx" ? script.lang : "ts",
   });
-  const scriptEvidence = scriptState(scope, descriptor, templateRefs);
+  const scriptEvidence = scriptState(ctx, file, text, scope, descriptor, templateRefs);
   if (scriptEvidence) return { kind: "stateful", file, evidence: scriptEvidence };
 
   let unknown: string | undefined;
@@ -208,6 +212,9 @@ function readComponentState(ctx: RuleContext, file: string, seen: Set<string>): 
 }
 
 function scriptState(
+  ctx: RuleContext,
+  file: string,
+  text: string,
   scope: ScriptScope,
   descriptor: AnyNode,
   templateRefs: Set<string>,
@@ -235,7 +242,8 @@ function scriptState(
     if (
       api &&
       (perInstance || inSetupBlock(node)) &&
-      !isTemplateRef(node, parent, templateRefs, api)
+      !isTemplateRef(node, parent, templateRefs, api) &&
+      !(api === "reactive" && isDerivedContainer(ctx, file, text, scope, node, parent))
     ) {
       evidence = `${api}()`;
       return;
@@ -248,6 +256,54 @@ function scriptState(
   };
   visit(scope.ast, undefined, false);
   return evidence;
+}
+
+const DERIVED_REFS = new Set(["computed", "useTemplateRef"]);
+
+function isDerivedContainer(
+  ctx: RuleContext,
+  file: string,
+  text: string,
+  scope: ScriptScope,
+  call: AnyNode,
+  parent: AnyNode,
+): boolean {
+  const initial = unwrapTs(call.arguments[0]);
+  if (
+    initial?.type !== "ObjectExpression" ||
+    !initial.properties.length ||
+    parent?.type !== "VariableDeclarator" ||
+    parent.id?.type !== "Identifier"
+  )
+    return false;
+  const [binding] = scope.scopeManager.getDeclaredVariables(parent);
+  if (!binding || binding.references.some((reference) => reference.isWrite() && !reference.init))
+    return false;
+  if (
+    !initial.properties.every((prop: AnyNode) => {
+      if (prop.type !== "Property" || prop.kind !== "init" || prop.computed) return false;
+      const value = unwrapTs(prop.value);
+      if (value?.type !== "CallExpression") return false;
+      if (vueApiCall(scope, value.callee, DERIVED_REFS)) return true;
+      const imported = scope.references.get(value.callee)?.resolved?.defs[0];
+      return (
+        imported?.type === "ImportBinding" &&
+        (imported.parent as AnyNode).source.value === "@vueuse/core" &&
+        (imported.node as AnyNode).type === "ImportSpecifier" &&
+        (imported.node as AnyNode).imported.name === "templateRef"
+      );
+    })
+  )
+    return false;
+  return !findLocalStateWrites(
+    ctx,
+    file,
+    text,
+    scope,
+    binding,
+    "reactive",
+    stateCollections(scope, initial),
+  ).length;
 }
 
 // `const root = ref<HTMLElement>()` with `<div ref="root">` holds the element, not item state.
