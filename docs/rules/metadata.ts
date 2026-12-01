@@ -837,7 +837,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt-image/prefer-nuxtimg": {
-    description: "Finds Nuxt project code that should use the supported NuxtImg pattern instead.",
+    description:
+      "Finds raw <img> elements in projects that use Nuxt Image. Skips a known remote source only when the configured IPX provider passes its unlisted host through unchanged.",
     why: "Images affect accessibility, layout stability, and performance. Nuxt Image gives the framework enough information to optimize them.",
     recommendedReplacement: "Use <NuxtImg> with alt text and dimensions for optimized Nuxt images.",
     examples: [
@@ -852,7 +853,7 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt-image/prefer-nuxtpicture-for-formats": {
     description:
-      "Finds Nuxt project code that should use the supported NuxtPicture for formats pattern instead.",
+      "Finds <NuxtImg> elements that request WebP or AVIF, where <NuxtPicture> adds a fallback source. Skips a known remote source only when the selected IPX provider passes its unlisted host through unchanged.",
     why: "Images affect accessibility, layout stability, and performance. Nuxt Image gives the framework enough information to optimize them.",
     recommendedReplacement: "Use <NuxtPicture> when you need format or source-set control.",
     examples: [
@@ -1480,7 +1481,7 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/middleware/no-route-middleware-api-security": {
     description:
-      'Reports auth-sensitive server handlers, such as server/api/admin/** or server/api/me.get.ts, in projects whose auth route middleware suggests the API is protected, when the handler has no visible server guard. A handler counts as guarded when its defineEventHandler, eventHandler, defineHandler, defineValidatedHandler (including the handler method of its options object), or cached handler awaits a guard with the event before any control flow, either as a statement or as const user = await guard(event). Built-in guard names are requireUserSession, requireAuth, requireMcpAdminToken, authGuard, and protectRoute. Doctor also follows imported and auto-imported app guards into server/utils and accepts a function that throws a 401 or 403 HTTPError or createError on a failing branch, or that first awaits another guard, and never returns nothing, null, or false. Name guards Doctor cannot follow, such as ones from a package, in the guards option under rules in doctor.config.json or the doctor key of nuxt.config: "nuxt/middleware/no-route-middleware-api-security": ["warn", { "guards": ["requireAdmin"] }]. Named guards still have to be awaited with the event before any control flow. An auth catch-all route that only re-exports a default handler from an installed auth package that depends on Better Auth, such as export { default } from "vite-hub/auth/server", counts as the provider mount. A handler that is public on purpose, such as a public count or a list of tools that check access on their own routes, says so with a comment line that starts with nuxt-doctor: public-route, followed by -- and the reason. The marker must start its own comment line, so a string or an inline comment does not count.',
+      'Reports auth-sensitive server handlers, such as server/api/admin/** or server/api/me.get.ts, in projects whose auth route middleware suggests the API is protected, when the handler has no visible server guard. Top-level auth steps under / or /api are public: POST auth/login, auth/register, auth/forgot-password, auth/reset-password, auth/password/forgot, auth/password/reset, auth/logout, auth/token, and their sign-in, sign-up and sign-out spellings, plus GET auth/callback and auth/verify-email. A GET handler under users/ counts as sensitive only when its file reads a session, cookie, token, or the current user, because public profiles and member lists live there too. Comments and standalone strings do not count as caller reads. A handler counts as guarded when its defineEventHandler, eventHandler, defineHandler, defineValidatedHandler (including the handler method of its options object), or cached handler awaits a guard with the event before any control flow, either as a statement or as const user = await guard(event). Built-in guard names are requireUserSession, requireAuth, requireMcpAdminToken, authGuard, and protectRoute. Doctor also follows imported and auto-imported app guards into server/utils and accepts a function that throws a 401 or 403 HTTPError or createError on a failing branch, or that first awaits another guard, and never returns nothing, null, or false. A route that exports a call to a project helper, such as export default adminRoute(async ({ orgId }) => ...), counts as guarded when the helper returns a handler that awaits a guard with its event before any control flow and before it touches the callback the route passes in, in the handler itself or in the one callback the handler passes to a project wrapper such as withContext(event, async () => ...). The helper must have no earlier handler return, and the wrapper must return the callback result without a bypass; try/finally cleanup is supported. Name guards Doctor cannot follow, such as ones from a package, in the guards option under rules in doctor.config.json or the doctor key of nuxt.config: "nuxt/middleware/no-route-middleware-api-security": ["warn", { "guards": ["requireAdmin"] }]. Named guards still have to be awaited with the event before any control flow. An auth catch-all route that only re-exports a default handler from an installed auth package that depends on Better Auth, such as export { default } from "vite-hub/auth/server", counts as the provider mount. A handler that is public on purpose, such as a public count or a list of tools that check access on their own routes, says so with a comment line that starts with nuxt-doctor: public-route, followed by -- and the reason. The marker must start its own comment line, so a string or an inline comment does not count.',
     why: "Nuxt route middleware runs only during app navigation. Requests to server/api go straight to Nitro, so an API handler without its own server guard is public even when every page that calls it is protected.",
     recommendedReplacement:
       "Call a server guard at the top of the handler, or protect the route with server middleware. If the handler already calls an app guard Doctor cannot follow, add its name to the rule's guards option. If the route is public on purpose, add a nuxt-doctor: public-route comment with the reason to the handler file.",
@@ -1965,8 +1966,8 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/seo/prefer-seo-composables": {
     description:
-      "Reports useHead() calls that set a description, Open Graph, or Twitter meta tag, or only a title, which useSeoMeta() owns.",
-    why: "useSeoMeta() provides typed, flat SEO fields and prevents malformed name, property, and content combinations in manual head arrays. Links, html attributes, a title template, and meta such as viewport or charset still belong in useHead(), so a title next to them is not reported.",
+      "Reports useHead() calls that set a description, Open Graph, or Twitter meta tag, which useSeoMeta() owns. A useHead() call that only sets a title is not reported, since it renders the same <title>.",
+    why: "useSeoMeta() provides typed, flat SEO fields and prevents malformed name, property, and content combinations in manual head arrays. Links, html attributes, a title template, and meta such as viewport or charset still belong in useHead().",
     recommendedReplacement:
       "Move the title, description, og:* and twitter:* tags to useSeoMeta() and keep the rest in useHead().",
     examples: [
@@ -3726,17 +3727,17 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/prefer-useclipboard": {
     description:
-      "Finds VueUse project code that should use the supported useClipboard pattern instead.",
-    why: "Direct clipboard calls require support checks, permission handling, copied state, and cleanup that useClipboard() already provides.",
+      "Finds navigator.clipboard.writeText() and write() calls in projects that depend on @vueuse/core or @vueuse/nuxt. Files that already call useClipboard() are skipped, since a direct write there is usually a deliberate fallback.",
+    why: "useClipboard() checks isSupported for insecure contexts and browsers without the Clipboard API, keeps a copied ref that resets after copiedDuring, and can fall back to execCommand with legacy: true. A direct call leaves each component to rebuild the copied flag and its timer.",
     recommendedReplacement:
-      "Use VueUse useClipboard() instead of wiring navigator.clipboard directly.",
+      "Use VueUse useClipboard() for text and useClipboardItems() for ClipboardItem writes.",
     examples: [
       {
         title: "Use VueUse clipboard",
         language: "ts",
         invalid:
-          "async function copy(text: string) {\n  await navigator.clipboard.writeText(text)\n}",
-        valid: "const { copy } = useClipboard()",
+          "const copied = ref(false)\nasync function copy(text: string) {\n  await navigator.clipboard.writeText(text)\n  copied.value = true\n  setTimeout(() => (copied.value = false), 2000)\n}",
+        valid: "const { copy, copied, isSupported } = useClipboard({ copiedDuring: 2000 })",
       },
     ],
   },

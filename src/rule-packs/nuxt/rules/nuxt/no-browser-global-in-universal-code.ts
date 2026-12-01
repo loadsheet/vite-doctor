@@ -3,6 +3,7 @@ import {
   AnyNode,
   BROWSER_GLOBALS,
   createRule,
+  rendersOnServer,
   replacementForBrowserGlobal,
   report,
 } from "./shared.js";
@@ -22,6 +23,7 @@ export const noBrowserGlobalInUniversalCode = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!rendersOnServer(ctx)) return;
     const evidence = createNuxtRuntimeEvidence(ctx);
     return {
       Identifier(node: AnyNode) {

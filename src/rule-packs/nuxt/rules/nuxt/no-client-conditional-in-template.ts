@@ -1,5 +1,11 @@
 import { TemplateNodeType } from "../../../../core/rule-authoring.js";
-import { createRule, isClientOnlyPath, isNuxtRuntimeFile, report } from "./shared.js";
+import {
+  createRule,
+  isClientOnlyPath,
+  isNuxtRuntimeFile,
+  rendersOnServer,
+  report,
+} from "./shared.js";
 
 export const noClientConditionalInTemplate = createRule({
   meta: {
@@ -17,7 +23,8 @@ export const noClientConditionalInTemplate = createRule({
     if (
       !isNuxtRuntimeFile(ctx) ||
       isClientOnlyPath(ctx.file.relativePath) ||
-      ctx.helpers.isNuxtServerFile(ctx.file.relativePath)
+      ctx.helpers.isNuxtServerFile(ctx.file.relativePath) ||
+      !rendersOnServer(ctx)
     )
       return;
     return {

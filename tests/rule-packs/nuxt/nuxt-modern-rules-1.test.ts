@@ -263,7 +263,7 @@ const cases = [
     rule: preferSeoComposables,
     id: "nuxt/seo/prefer-seo-composables",
     file: "app/utils/seo.ts",
-    source: `useHead({ title: 'Home', meta: [] })`,
+    source: `useHead({ title: 'Home', meta: [{ name: 'description', content: 'Welcome' }] })`,
   },
   {
     rule: noUnsafeUseHeadScript,

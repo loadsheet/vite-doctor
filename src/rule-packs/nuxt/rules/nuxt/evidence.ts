@@ -1,4 +1,5 @@
 import type { RuleContext } from "../../../../core/index.js";
+import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
 import {
   classifyExecutionEvidence,
   classifyNuxtFile,
@@ -101,9 +102,63 @@ function isActionableUniversalBrowserGlobal(ctx: RuleContext, node: AnyNode) {
     isKnownGuardedBrowserGlobal(ctx.file.text, node.start) ||
     hasPriorServerReturnGuard(ctx.file.text, node.start) ||
     isVueUseBrowserGlobalTarget(node) ||
+    isNuxtUiShortcutCallback(ctx, node) ||
     isClientCallableEvidence(ctx, node) ||
     ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text) ||
     ssrCallerOf(ctx, node) === null
+  );
+}
+
+export function isNuxtUiShortcutCallback(ctx: RuleContext, node: AnyNode): boolean {
+  for (let ancestor = node.__doctorParent; ancestor; ancestor = ancestor.__doctorParent) {
+    if (ancestor.type !== "ArrowFunctionExpression" && ancestor.type !== "FunctionExpression")
+      continue;
+    const property = ancestor.__doctorParent;
+    if (!isObjectValue(property, ancestor)) continue;
+    const object = property.__doctorParent;
+    if (object?.type !== "ObjectExpression") continue;
+    if (isNuxtUiShortcutMap(ctx, object)) return true;
+    const entry = object.__doctorParent;
+    if (
+      !property.computed &&
+      (property.key?.name ?? property.key?.value) === "handler" &&
+      isObjectValue(entry, object) &&
+      isNuxtUiShortcutMap(ctx, entry.__doctorParent)
+    )
+      return true;
+  }
+  return false;
+}
+
+function isObjectValue(property: AnyNode, value: AnyNode) {
+  return property?.type === "Property" && property.kind === "init" && property.value === value;
+}
+
+function isNuxtUiShortcutMap(ctx: RuleContext, object: AnyNode): boolean {
+  const call = object?.__doctorParent;
+  const callee = call?.callee;
+  if (
+    object?.type !== "ObjectExpression" ||
+    call?.type !== "CallExpression" ||
+    call.arguments[0] !== object ||
+    callee?.type !== "Identifier"
+  )
+    return false;
+  const source = namedImportSource(callee, "defineShortcuts");
+  if (source && isNuxtUiShortcutSource(source)) return true;
+  const nuxt = ctx.project.nuxt;
+  if (
+    !nuxt?.autoImportsAuthoritative ||
+    (source !== "#imports" && (!nuxt.autoImportEnabled || ctx.helpers.hasLocalBinding(callee)))
+  )
+    return false;
+  const entry = nuxt.autoImports.get(source === "#imports" ? "defineShortcuts" : callee.name);
+  return entry?.name === "defineShortcuts" && !entry.type && isNuxtUiShortcutSource(entry.from);
+}
+
+function isNuxtUiShortcutSource(source: string) {
+  return /^@nuxt\/ui\/(?:composables|(?:runtime\/)?composables\/defineShortcuts(?:\.[cm]?[jt]s)?)$|(?:^|\/)node_modules\/@nuxt\/ui\/dist\/runtime\/composables\/defineShortcuts(?:\.[cm]?[jt]s)?$/.test(
+    source.replace(/\\/g, "/"),
   );
 }
 

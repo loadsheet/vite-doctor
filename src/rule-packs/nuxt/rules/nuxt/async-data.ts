@@ -379,13 +379,15 @@ function objectExpression(node: AnyNode): AnyNode {
   return unwrapped?.type === "ObjectExpression" ? unwrapped : null;
 }
 
-function unwrapExpression(node: AnyNode): AnyNode {
+export function unwrapExpression(node: AnyNode): AnyNode {
   let current = node;
   while (
     current &&
     (current.type === "TSAsExpression" ||
       current.type === "TSSatisfiesExpression" ||
       current.type === "TSNonNullExpression" ||
+      current.type === "TSTypeAssertion" ||
+      current.type === "ParenthesizedExpression" ||
       current.type === "ChainExpression")
   ) {
     current = current.expression;
@@ -393,8 +395,8 @@ function unwrapExpression(node: AnyNode): AnyNode {
   return current ?? null;
 }
 
-function propertyKeyName(property: AnyNode): string | null {
-  const key = property?.key;
+export function propertyKeyName(property: AnyNode): string | null {
+  const key = unwrapExpression(property?.key);
   if (!key) return null;
   if (!property.computed && key.type === "Identifier") return key.name;
   if (key.type === "Literal" || key.type === "StringLiteral") return String(key.value);
@@ -418,7 +420,7 @@ function staticMemberPropertyName(node: AnyNode): string | null {
   return null;
 }
 
-function isFunctionNode(node: AnyNode): boolean {
+export function isFunctionNode(node: AnyNode): boolean {
   return (
     node?.type === "ArrowFunctionExpression" ||
     node?.type === "FunctionExpression" ||
