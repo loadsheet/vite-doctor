@@ -10,7 +10,7 @@ import { noVueOrNitroContextInShared } from "../../../src/rule-packs/nuxt/rules/
 async function run(files: Record<string, string>) {
   const result = await runProjectFixture({
     framework: "nuxt",
-    files: { "app/utils/format.ts": "export const format = (n: number) => String(n)", ...files },
+    files: { "app/utils/format.ts": "export const format = () => useRoute().path", ...files },
     rules: [noVueOrNitroContextInShared],
   });
   return result.diagnostics.map((diagnostic) => ({
@@ -152,4 +152,92 @@ test("ignores the same code outside shared/ and in shared tests", async () => {
       "shared/utils/slug.test.ts": source,
     }),
   ).toEqual([]);
+});
+
+test("incubrain/foundry layer/shared/utils/meta.ts:1 warns once without an app caller", async () => {
+  const files = {
+    "shared/utils/meta.ts": `import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+
+export function inferSiteURL() {
+  return process.env.NUXT_PUBLIC_SITE_URL || process.env.URL
+}
+
+export function getPackageJsonMetadata(dir: string) {
+  return readFile(resolve(dir, 'package.json'), 'utf-8')
+}`,
+    "modules/config.ts": "import { getPackageJsonMetadata } from '../shared/utils/meta'",
+    "server/mcp/tools/get-page.ts": "import { inferSiteURL } from '../../../shared/utils/meta'",
+  };
+  const diagnose = async (sources: Record<string, string>) =>
+    (
+      await runProjectFixture({
+        framework: "nuxt",
+        files: sources,
+        rules: [noVueOrNitroContextInShared],
+      })
+    ).diagnostics;
+
+  const server = await diagnose(files);
+  expect(server.map(({ severity, why }) => [severity, why])).toEqual([
+    ["warn", expect.stringContaining("no app importer")],
+  ]);
+  const browser = await diagnose({
+    ...files,
+    "shared/public.ts": "export { inferSiteURL } from './utils/meta'",
+    "app/app.vue": `<script setup>
+import { inferSiteURL } from '../shared/public'
+const url = inferSiteURL()
+</script><template>{{ url }}</template>`,
+  });
+  expect(browser.map(({ severity }) => severity)).toEqual(["error", "error", "error", "error"]);
+  const autoImports = [{ name: "inferSiteURL", from: "~~/shared/utils/meta" }];
+  const autoImported = await diagnose({
+    ...files,
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: "2999-01-01T00:00:00.000Z",
+      nuxtVersion: "4.6.2",
+      rootDir: "/fixture",
+      srcDir: "app",
+      appDir: "app",
+      buildDir: ".nuxt",
+      autoImportEnabled: true,
+      autoImports,
+      runtimeAutoImports: autoImports,
+      components: [],
+      modules: [],
+      aliases: {},
+      routeRules: {},
+      serverHandlers: [],
+    }),
+    "app/app.vue": `<script setup>
+const url = inferSiteURL()
+</script><template>{{ url }}</template>`,
+  });
+  expect(autoImported.map(({ severity }) => severity)).toEqual([
+    "error",
+    "error",
+    "error",
+    "error",
+  ]);
+});
+
+test("harlan-zw/requestindexing.com layers/pro-gsc/shared/public.ts:31 allows the SDK period re-export", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    files: {
+      "layers/pro-gsc/shared/public.ts": `export type { CalendarPeriod } from '../app/composables/useGscPeriod'
+export { compareRange, periodToDays } from '../app/composables/useGscPeriod'
+export { COMPARE_OPTIONS } from '../app/composables/useProGscFilters'`,
+      "layers/pro-gsc/app/composables/useGscPeriod.ts": `export type { CalendarPeriod } from '@gscdump/sdk/period'
+export { compareRange, periodToDays } from '@gscdump/sdk/period'`,
+      "layers/pro-gsc/app/composables/useProGscFilters.ts": `import { navigateTo, useRoute, useState } from 'nuxt/app'
+import { computed, ref, watch } from 'vue'
+export { COMPARE_OPTIONS } from '@gscdump/sdk/period-presets'`,
+    },
+    rules: [noVueOrNitroContextInShared],
+  });
+  expect(result.diagnostics.map(({ range, why }) => [range?.line, why])).toEqual([
+    [3, expect.stringContaining("useProGscFilters")],
+  ]);
 });
