@@ -10,8 +10,10 @@ import {
   resolveSpecifier,
   sideOf,
   staticString,
+  type BoundaryFile,
 } from "./import-boundaries.js";
 import { diagnostics } from "../../diagnostics.js";
+import { appOnlyUse, type AppOnlyUse } from "./app-only-evidence.js";
 
 const VALUE_RULE_ID = "nuxt/structure/no-app-code-in-server";
 const TYPE_RULE_ID = "nuxt/structure/no-app-types-in-server";
@@ -25,6 +27,7 @@ interface AppImport {
   node: AnyNode;
   specifier: string;
   target: string;
+  resolved: string;
   typeOnly: boolean;
 }
 
@@ -40,11 +43,14 @@ export const noAppCodeInServer = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    return appImportVisitor(ctx, false, (found) => {
+    return appImportVisitor(ctx, false, (found, layers) => {
+      // App code that touches no app-only API runs the same in Nitro.
+      const use = appOnlyUse(ctx, found.resolved, layers);
+      if (!use) return;
       ctx.report(
         diagnostics.NUXT0108({
-          why: `${found.specifier} resolves to ${found.target}, which is app code. Nuxt does not block it, so Nitro bundles it into the server build, where the app's auto-imports, plugins and browser APIs are not available.`,
-          fix: "Move code needed by both sides to shared/utils/, which Nuxt auto-imports in the app and the server. Keep code that needs the Vue app in app/.",
+          why: `${found.specifier} resolves to ${describeUse(use)}. Nuxt does not block the import, so Nitro bundles it into the server build, where the app's auto-imports, plugins and browser APIs are not available.`,
+          fix: "Keep code that needs the Vue app in app/ and call it from there. Move the code the server needs into shared/utils/, which Nuxt auto-imports in the app and the server.",
         }),
         {
           ruleId: VALUE_RULE_ID,
@@ -88,10 +94,16 @@ export const noAppTypesInServer = createRule({
   },
 });
 
+function describeUse(use: AppOnlyUse) {
+  const [target, ...between] = use.via;
+  if (!target) return `${use.file}, which ${use.reason}`;
+  return `${target}, which imports ${[...between, use.file].join(" -> ")}, which ${use.reason}`;
+}
+
 function appImportVisitor(
   ctx: RuleContext,
   typeOnly: boolean,
-  onImport: (found: AppImport) => void,
+  onImport: (found: AppImport, layers: BoundaryFile["layers"]) => void,
 ) {
   const importer = boundaryFile(ctx);
   if (importer?.side !== "server") return;
@@ -107,8 +119,9 @@ function appImportVisitor(
       node: source,
       specifier,
       target: toPosixPath(relative(ctx.project.root, resolved)) || ".",
+      resolved,
       typeOnly: isTypeOnly(node),
     };
-    if (found.typeOnly === typeOnly) onImport(found);
+    if (found.typeOnly === typeOnly) onImport(found, importer.layers);
   });
 }

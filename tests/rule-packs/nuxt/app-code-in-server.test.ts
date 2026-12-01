@@ -8,7 +8,8 @@ import { noServerUtilsInApp } from "../../../src/rule-packs/nuxt/rules/nuxt/no-s
 import nuxtRulePack from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
 
 const appCode = {
-  "app/utils/format.ts": "export const formatPrice = (cents: number) => String(cents)",
+  "app/utils/format.ts":
+    "export const formatPrice = (cents: number) => `${useNuxtApp().$currency}${cents}`",
   "app/components/PriceTag.vue": "<template><span /></template>",
 };
 
@@ -57,7 +58,7 @@ test.each([
 test("resolves ~/ against a Nuxt 3 root srcDir", async () => {
   const diagnostics = await run(
     {
-      "utils/format.ts": "export const formatPrice = (cents: number) => String(cents)",
+      "utils/format.ts": "export const formatPrice = (cents: number) => useState('price').value",
       "server/api/cart.get.ts": `import { formatPrice } from '~/utils/format'`,
       "server/api/tax.get.ts": `import { tax } from '~/server/utils/tax'`,
       "server/utils/tax.ts": "export const tax = 0.2",
@@ -69,7 +70,7 @@ test("resolves ~/ against a Nuxt 3 root srcDir", async () => {
 
 test("reports app code imported into a layer's server directory", async () => {
   const diagnostics = await run({
-    "layers/billing/app/utils/tax.ts": "export const tax = 0.2",
+    "layers/billing/app/utils/tax.ts": "export const tax = () => useRoute().query.tax",
     "layers/billing/server/api/tax.get.ts": `import { tax } from '../../app/utils/tax'`,
   });
   expect(diagnostics).toEqual([{ code: "NUXT0108", file: "layers/billing/server/api/tax.get.ts" }]);
@@ -93,7 +94,7 @@ test("uses literal srcDir and serverDir without a manifest", async () => {
     framework: "nuxt",
     files: {
       "nuxt.config.ts": `export default defineNuxtConfig({ srcDir: 'frontend', serverDir: 'backend' })`,
-      "frontend/lib/format.ts": `import '#server/utils/price'`,
+      "frontend/lib/format.ts": `import '#server/utils/price'\nexport const locale = navigator.language`,
       "backend/utils/price.ts": `import '~/lib/format'`,
     },
     rules: [noAppCodeInServer, noServerUtilsInApp],
@@ -113,7 +114,7 @@ test("uses each runtime's alias map for the same specifiers", async () => {
     framework: "nuxt",
     files: {
       ".nuxt/doctor.manifest.json": JSON.stringify(manifest),
-      "app/utils/price.ts": `import '#backend/price'\nimport '#frontend/price'`,
+      "app/utils/price.ts": `import '#backend/price'\nimport '#frontend/price'\nexport const width = () => window.innerWidth`,
       "server/utils/price.ts": `import '#backend/price'\nimport '#frontend/price'\nimport '#app-only/price'`,
       "server/utils/types.ts": `import type { Price } from '#frontend/price'`,
     },
@@ -154,4 +155,119 @@ test("puts runtime imports in recommended and type-only imports in strict", () =
   expect(nuxtRulePack.presets.strict).toEqual(
     expect.arrayContaining([noAppCodeInServer.meta.id, noAppTypesInServer.meta.id]),
   );
+});
+
+async function why(files: Record<string, string>) {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    files,
+    rules: [noAppCodeInServer],
+  });
+  return result.diagnostics.map((diagnostic) => diagnostic.why);
+}
+
+test.each([
+  [
+    "import { useState as state } from '#imports'; export const price = () => state('price')",
+    "useState",
+  ],
+  [
+    "export const price = () => useState('price'); export const apply = (useState: () => number) => useState()",
+    "useState",
+  ],
+  [
+    "export const price = () => window.innerWidth; export const apply = (window: number) => window",
+    "window",
+  ],
+])("finds app evidence in %s", async (source, evidence) => {
+  expect(
+    await why({
+      "app/utils/price.ts": source,
+      "server/api/price.ts": "import { price } from '~/utils/price'",
+    }),
+  ).toEqual([expect.stringContaining(evidence)]);
+});
+
+test.each([
+  "import { ref } from 'vue'; export const price = () => ref(2).value",
+  "import { useRuntimeConfig } from '#imports'; export const price = () => useRuntimeConfig()",
+])("allows Nitro-safe explicit imports in %s", async (source) => {
+  expect(
+    await why({
+      "app/utils/price.ts": source,
+      "server/api/price.ts": "import { price } from '~/utils/price'",
+    }),
+  ).toEqual([]);
+});
+
+test.each([
+  [
+    "a zod schema",
+    `import { z } from 'zod'\nimport { httpUrlSchema } from './validation'\nexport const adminUsersQuerySchema = z.object({ search: z.string().max(100).default(''), url: httpUrlSchema })`,
+  ],
+  [
+    "constants and a pure function",
+    `export const ASSETS_BUCKET = 'assets'\nexport function mediaMeta(file: { size: number }) {\n  return { kb: Math.round(file.size / 1024) }\n}`,
+  ],
+  [
+    "names that only look like browser globals",
+    `export function frame(window: number[], location = 'eu') {\n  const document = { window, location }\n  return { ...document, size: window.length }\n}\nexport const isServer = typeof window === 'undefined'`,
+  ],
+  [
+    "type-only Vue imports and runtime config",
+    `import type { Ref } from 'vue'\nexport type Price = Ref<number>\nexport const currency = () => useRuntimeConfig().public.currency`,
+  ],
+])("ignores server imports of pure app modules: %s", async (_name, source) => {
+  expect(
+    await why({
+      "utils/validation.ts":
+        "import { z } from 'zod'\nexport const httpUrlSchema = z.string().url()",
+      "utils/admin-validation.ts": source,
+      "server/api/admin/users.ts": `import { adminUsersQuerySchema } from '~/utils/admin-validation'`,
+      "nuxt.config.ts": "export default defineNuxtConfig({ ssr: true })",
+      "app.vue": "<template><NuxtPage /></template>",
+    }),
+  ).toEqual([]);
+});
+
+test.each([
+  [
+    "imports vue (inject)",
+    `import { inject } from 'vue'\nexport const count = () => inject('count')`,
+  ],
+  ["imports #app", `import { useNuxtApp } from '#app'\nexport const app = () => useNuxtApp()`],
+  [
+    "imports pinia",
+    `import { defineStore } from 'pinia'\nexport const useCart = defineStore('cart', {})`,
+  ],
+  ["calls useState()", `export const useCart = () => useState('cart', () => [])`],
+  ["calls computed()", `export const total = (items: number[]) => computed(() => items.length)`],
+  [
+    "reads the browser global localStorage",
+    `export const token = () => localStorage.getItem('token')`,
+  ],
+])("reports a server import of an app module that %s", async (reason, source) => {
+  expect(
+    await why({
+      "app/utils/cart.ts": source,
+      "server/api/cart.get.ts": `import { useCart } from '~/utils/cart'`,
+    }),
+  ).toEqual([
+    expect.stringContaining(`~/utils/cart resolves to app/utils/cart.ts, which ${reason}.`),
+  ]);
+});
+
+test("names the app module that uses an app-only API through pure-looking imports", async () => {
+  expect(
+    await why({
+      "app/utils/tune-signals.ts": `import { sum } from './math'\nexport const summarize = (frames: number[]) => sum(frames)`,
+      "app/utils/math.ts": `import { usePrefs } from '~/composables/prefs'\nexport const sum = (values: number[]) => values.reduce((a, b) => a + b, usePrefs().offset)`,
+      "app/composables/prefs.ts": `export const usePrefs = () => useState('prefs', () => ({ offset: 0 }))`,
+      "server/api/tune-data.get.ts": `import { summarize } from '~~/app/utils/tune-signals'`,
+    }),
+  ).toEqual([
+    expect.stringContaining(
+      "~~/app/utils/tune-signals resolves to app/utils/tune-signals.ts, which imports app/utils/math.ts -> app/composables/prefs.ts, which calls useState().",
+    ),
+  ]);
 });

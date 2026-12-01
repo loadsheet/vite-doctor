@@ -1,4 +1,7 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
+import { subset, validRange } from "semver";
+import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
+import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
 
@@ -104,10 +107,21 @@ export const preferUseBreakpoints = createRule({
   },
 });
 
+const CLIPBOARD_WRITES: Record<string, { composable: string; fix: string }> = {
+  writeText: {
+    composable: "useClipboard",
+    fix: "Use `const { copy, copied, isSupported } = useClipboard()` and call `copy(text)`. Pass `{ copiedDuring }` instead of a timer, and `{ legacy: true }` to fall back to execCommand where the Clipboard API is missing.",
+  },
+  write: {
+    composable: "useClipboardItems",
+    fix: "Use `const { copy, copied, isSupported } = useClipboardItems()` and call `copy(items)`.",
+  },
+};
+
 export const preferUseClipboard = createRule({
   meta: {
     id: "vueuse/prefer-useclipboard",
-    title: "Use useClipboard for clipboard access",
+    title: "Use useClipboard for clipboard writes",
     category: "browser-api",
     severity: "info",
     confidence: "heuristic-high",
@@ -116,23 +130,38 @@ export const preferUseClipboard = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    const visit = (node: AnyNode) => {
-      if (ctx.helpers.getCalleeName(node) !== "navigator.clipboard.writeText") return;
-      ctx.helpers.report(
-        ctx,
-        node,
-        diagnostics.NUXT0070({
-          why: "Raw clipboard access is easier to model through a composable.",
-          fix: "Use VueUse useClipboard() in event-driven client code.",
-        }),
-        {
-          ruleId: "vueuse/prefer-useclipboard",
-          severity: "info",
-          category: "browser-api",
-        },
-      );
+    if (isSkippedNuxtVueUsePath(ctx.file.relativePath.replace(".client.", "."), ctx.file.text))
+      return {};
+    // A file that already calls useClipboard keeps a direct write on purpose, usually as a fallback.
+    if (/\buseClipboard(?:Items)?\s*\(/.test(ctx.file.text)) return {};
+    const packages = projectWorkspacePackages(ctx.project);
+    const owner = owningWorkspacePackage(packages, ctx.file.relativePath);
+    const deps = packages.find((item) => item.root === owner)?.packages;
+    const range = deps?.["@vueuse/core"] ?? deps?.["@vueuse/nuxt"];
+    const hasItems = range && validRange(range) && subset(range, ">=10.6.0");
+    return {
+      CallExpression(node: AnyNode) {
+        const method = /^(?:window\.)?navigator\.clipboard\.(\w+)$/.exec(
+          ctx.helpers.getCalleeName(node) ?? "",
+        )?.[1];
+        const write = method ? CLIPBOARD_WRITES[method] : undefined;
+        if (!write || (method === "write" && !hasItems) || ctx.helpers.isTypeOnlyContext(node))
+          return;
+        ctx.helpers.report(
+          ctx,
+          node,
+          diagnostics.NUXT0070({
+            why: `This project depends on VueUse, whose ${write.composable}() wraps navigator.clipboard.${method}() with an isSupported check for insecure contexts and older browsers, and a copied ref that resets after copiedDuring.`,
+            fix: write.fix,
+          }),
+          {
+            ruleId: "vueuse/prefer-useclipboard",
+            severity: "info",
+            category: "browser-api",
+          },
+        );
+      },
     };
-    return { CallExpression: visit, NewExpression: visit };
   },
 });
 
@@ -406,10 +435,14 @@ export const rules: DoctorRule[] = [
 export const vueUseRulePack = defineRulePack({
   name: "vite-doctor/vueuse",
   version: "0.0.0",
-  activation: { nuxt: ">=4", packages: ["@vueuse/core"] },
+  activation: { nuxt: ">=4", packages: ["@vueuse/core", "@vueuse/nuxt"] },
   rules,
   presets: {
-    recommended: [noVueUseNuxtAutoImportCollision.meta.id, requireInitOnMountedStorage.meta.id],
+    recommended: [
+      noVueUseNuxtAutoImportCollision.meta.id,
+      requireInitOnMountedStorage.meta.id,
+      preferUseClipboard.meta.id,
+    ],
     strict: rules.map((rule) => rule.meta.id),
   },
 });
