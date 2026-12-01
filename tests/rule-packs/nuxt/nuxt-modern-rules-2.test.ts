@@ -1610,32 +1610,57 @@ test("Nuxt module exposes native Doctor config", async () => {
   });
 });
 
-test("Nuxt module records the resolved auto-import registry", async () => {
-  await withFixture({}, {}, async (root) => {
-    const hooks = new Map<string, Array<(payload: any) => unknown>>();
-    const nuxt = {
-      _version: "4.5.1",
-      options: {
-        rootDir: root,
-        srcDir: "app",
-        buildDir: ".nuxt",
-        modules: [],
-        imports: {
-          autoImport: true,
-          imports: [],
-          transform: { exclude: [/generated/] },
+test.each(["config", "context"])(
+  "Nuxt module records the resolved auto-import registry and %s resolver",
+  async (resolver) => {
+    await withFixture({}, {}, async (root) => {
+      const hooks = new Map<string, Array<(payload: any) => unknown>>();
+      const nuxt = {
+        _version: "4.5.1",
+        options: {
+          rootDir: root,
+          srcDir: "app",
+          buildDir: ".nuxt",
+          modules: [],
+          imports: {
+            autoImport: true,
+            imports: [],
+            resolveId: resolver === "config" ? (id: string) => id : undefined,
+            transform: { exclude: [/generated/] },
+          },
         },
-      },
-      hook(name: string, callback: (payload: any) => unknown) {
-        hooks.set(name, [...(hooks.get(name) ?? []), callback]);
-      },
-      async callHook() {},
-    };
+        hook(name: string, callback: (payload: any) => unknown) {
+          hooks.set(name, [...(hooks.get(name) ?? []), callback]);
+        },
+        async callHook() {},
+      };
 
-    await nuxtDoctorModule({}, nuxt as any);
-    for (const hook of hooks.get("imports:context") ?? [])
-      await hook({
-        getImports: async () => [
+      await nuxtDoctorModule({}, nuxt as any);
+      const options: { resolveId?: (id: string) => string } = {};
+      for (const hook of hooks.get("imports:context") ?? [])
+        await hook({
+          getInternalContext: () => ({ options }),
+          getImports: async () => [
+            {
+              name: "getAlertListValue",
+              as: "getAlertListValue",
+              from: join(root, "app/utils/alerts.ts"),
+            },
+          ],
+        });
+      if (resolver === "context") options.resolveId = (id) => id;
+      for (const hook of hooks.get("prepare:types") ?? []) await hook(undefined);
+
+      expect(
+        JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8")),
+      ).toMatchObject({
+        appDir: join(root, "app"),
+        autoImportEnabled: true,
+        autoImportHasResolver: true,
+        autoImportTransform: {
+          exclude: [{ source: "generated", flags: "" }],
+        },
+        autoImports: [
           {
             name: "getAlertListValue",
             as: "getAlertListValue",
@@ -1643,26 +1668,9 @@ test("Nuxt module records the resolved auto-import registry", async () => {
           },
         ],
       });
-    for (const hook of hooks.get("prepare:types") ?? []) await hook(undefined);
-
-    expect(
-      JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8")),
-    ).toMatchObject({
-      appDir: join(root, "app"),
-      autoImportEnabled: true,
-      autoImportTransform: {
-        exclude: [{ source: "generated", flags: "" }],
-      },
-      autoImports: [
-        {
-          name: "getAlertListValue",
-          as: "getAlertListValue",
-          from: join(root, "app/utils/alerts.ts"),
-        },
-      ],
     });
-  });
-});
+  },
+);
 
 test("Nuxt module timestamps changed evidence without rewriting identical manifests", async () => {
   await withFixture({}, {}, async (root) => {
