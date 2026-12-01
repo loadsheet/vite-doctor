@@ -411,7 +411,7 @@ async function detectNuxt(
   const manifestSsr = manifestCurrent ? manifest?.ssr : undefined;
   const configSsr =
     manifestSsr === undefined ? readNuxtConfigHydrationSsr(root, configs) : undefined;
-  const builtinImports = !manifestPath && readNuxtConfigBuiltinImports(root, configs);
+  const builtinImports = manifestPath ? null : readNuxtConfigBuiltinImports(root, configs);
   const autoImportEntries = (manifest?.autoImports ??
     coreAutoImports(Boolean(builtinImports))) as AutoImportEntry[];
   const detectedAppRoots = await detectNuxtAppRoots(root);
@@ -425,9 +425,7 @@ async function detectNuxt(
     appRoots: [...new Set(appRoots)].sort(),
     autoImportEnabled: manifest
       ? manifest.autoImportEnabled === true
-      : builtinImports
-        ? builtinImports.autoImport
-        : true,
+      : builtinImports?.autoImport !== false,
     autoImportHasResolver:
       (manifestCurrent && manifest?.autoImportHasResolver === true) ||
       readNuxtConfigImportResolver(root, configs),

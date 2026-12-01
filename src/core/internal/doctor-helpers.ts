@@ -739,20 +739,46 @@ function isNuxtClientHookCallback(value: unknown, call: any, nuxt?: NuxtProjectI
     !CLIENT_HOOK.test(hook.value)
   )
     return false;
-  return isNuxtAppValue(member.object, nuxt, 0, true) && !hasUncertainHookReceiver(call, nuxt);
+  return (
+    isNuxtAppValue(member.object, nuxt, 0, true) && !mayRunHookOnServer(call, hook.value, nuxt)
+  );
 }
 
-const hookReceiverCache = new WeakMap<object, Map<NuxtProjectInfo | undefined, boolean>>();
-const hookMembers = new Set(["hooks", "hook", "hookOnce", "callHook", "callHookWith"]);
+interface HookDispatchEvidence {
+  unknown: boolean;
+  events: Set<string>;
+}
 
-function hasUncertainHookReceiver(call: any, nuxt?: NuxtProjectInfo): boolean {
+const hookDispatchCache = new WeakMap<
+  object,
+  Map<NuxtProjectInfo | undefined, HookDispatchEvidence>
+>();
+const hookDispatchMethods = new Set(["callHook", "callHookWith", "callHookParallel"]);
+const hookRemapMethods = new Set(["deprecateHook", "deprecateHooks"]);
+const hookMembers = new Set([
+  "hooks",
+  "hook",
+  "hookOnce",
+  ...hookDispatchMethods,
+  ...hookRemapMethods,
+]);
+
+function mayRunHookOnServer(call: any, event: string, nuxt?: NuxtProjectInfo): boolean {
   const program = (getDoctorParents(call) as any[]).find((parent) => parent.type === "Program");
   if (!program) return true;
-  let byProject = hookReceiverCache.get(program);
-  if (!byProject) hookReceiverCache.set(program, (byProject = new Map()));
-  const cached = byProject.get(nuxt);
-  if (cached !== undefined) return cached;
-  let uncertain = false;
+  let byProject = hookDispatchCache.get(program);
+  if (!byProject) hookDispatchCache.set(program, (byProject = new Map()));
+  let evidence = byProject.get(nuxt);
+  if (!evidence) {
+    evidence = collectHookDispatchEvidence(program, nuxt);
+    byProject.set(nuxt, evidence);
+  }
+  return evidence.unknown || evidence.events.has(event);
+}
+
+function collectHookDispatchEvidence(program: any, nuxt?: NuxtProjectInfo): HookDispatchEvidence {
+  const evidence: HookDispatchEvidence = { unknown: false, events: new Set() };
+  const context: GuardContext = { source: "", nuxt };
   const isReceiver = (value: any) => isNuxtAppValue(value, nuxt, 0, true);
   const writesMember = (target: any): boolean => {
     const node = unwrapTsExpression(target);
@@ -776,24 +802,24 @@ function hasUncertainHookReceiver(call: any, nuxt?: NuxtProjectInfo): boolean {
     }
   };
   walkAst(program, (node: any) => {
-    if (uncertain) return;
-    if (node.type === "AssignmentExpression") uncertain = writesMember(node.left);
+    if (evidence.unknown) return;
+    let unknown = false;
+    if (node.type === "AssignmentExpression") unknown = writesMember(node.left);
     if (
       node.type === "UpdateExpression" ||
       (node.type === "UnaryExpression" && node.operator === "delete")
     )
-      uncertain = writesMember(node.argument);
+      unknown = writesMember(node.argument);
     if (node.type === "ForInStatement" || node.type === "ForOfStatement")
-      uncertain = writesMember(node.left);
+      unknown = writesMember(node.left);
+    let event: string | undefined;
     if (node.type === "MemberExpression" && isReceiver(node.object)) {
       const name = hookMemberName(node);
-      if (name === "callHook" || name === "callHookWith" || name === undefined) {
-        const parent = node.__doctorParent;
-        const event = parent?.arguments?.[name === "callHookWith" ? 1 : 0];
-        if (parent?.type === "CallExpression" && parent.callee === node)
-          uncertain =
-            name === undefined || event?.type !== "Literal" || CLIENT_HOOK.test(event.value);
-        else uncertain = true;
+      if (name === undefined || hookRemapMethods.has(name)) {
+        unknown = true;
+      } else if (hookDispatchMethods.has(name)) {
+        event = dispatchedHookName(node, name);
+        unknown = event === undefined;
       }
     }
     if (
@@ -802,10 +828,33 @@ function hasUncertainHookReceiver(call: any, nuxt?: NuxtProjectInfo): boolean {
         (node.type === "Identifier" && isValueReference(node))) &&
       isReceiver(node)
     )
-      uncertain ||= hookReceiverEscapes(node);
+      unknown ||= hookReceiverEscapes(node);
+    if (!unknown && event === undefined) return;
+    const parents = getDoctorParents(node);
+    if (
+      parents.some(
+        (parent) =>
+          isClientGuardAncestor(parent, node, context) ||
+          isShortCircuitedByClientGuard(parent, node, context),
+      ) ||
+      isAfterServerExit(node, context)
+    )
+      return;
+    if (unknown) evidence.unknown = true;
+    if (event !== undefined) evidence.events.add(event);
   });
-  byProject.set(nuxt, uncertain);
-  return uncertain;
+  return evidence;
+}
+
+function dispatchedHookName(member: any, method: string): string | undefined {
+  let call = member.__doctorParent;
+  while (call && unwrapTsExpression(call) === member) call = call.__doctorParent;
+  if (call?.type !== "CallExpression" || unwrapTsExpression(call.callee) !== member) return;
+  const index = method === "callHookWith" ? 1 : 0;
+  if (index && call.arguments[0]?.type === "SpreadElement") return;
+  let event = unwrapTsExpression(call.arguments[index]);
+  if (event?.type === "Identifier") event = unwrapTsExpression(constInitializer(event));
+  if (event?.type === "Literal" && typeof event.value === "string") return event.value;
 }
 
 function hookMemberName(node: any): string | undefined {
@@ -994,6 +1043,7 @@ function isNuxtClientHookProperty(functionNode: unknown, nuxt?: NuxtProjectInfo)
   const hooks = property.__doctorParent?.__doctorParent;
   const options = hooks?.__doctorParent;
   const call = options?.__doctorParent;
+  const event = String(property.key?.name ?? property.key?.value);
   return (
     hooks?.type === "Property" &&
     hooks.kind === "init" &&
@@ -1001,7 +1051,8 @@ function isNuxtClientHookProperty(functionNode: unknown, nuxt?: NuxtProjectInfo)
     getNodeName(hooks.key) === "hooks" &&
     isNuxtAppCall(call, "defineNuxtPlugin", nuxt) &&
     call.arguments?.[0] === options &&
-    CLIENT_HOOK.test(String(property.key?.name ?? property.key?.value))
+    CLIENT_HOOK.test(event) &&
+    !mayRunHookOnServer(call, event, nuxt)
   );
 }
 

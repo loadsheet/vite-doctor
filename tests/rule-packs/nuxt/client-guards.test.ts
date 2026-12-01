@@ -124,6 +124,51 @@ test.each(["", "import { readTitle } from '#imports'\n"])(
   },
 );
 
+test.each(["~/utils", "@/utils", "~~/app/utils", "@@/app/utils"])(
+  "resolves %s from the importer rather than matching another layer's suffix",
+  async (alias) => {
+    const files = {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2099-01-01T00:00:00.000Z",
+        layers: [
+          { root: ".", srcDir: "app", priority: 0 },
+          { root: "layers/base", srcDir: "app", priority: 1 },
+        ],
+      }),
+      "app/utils/read-title.ts": "export const readTitle = () => 'host'",
+      "app/pages/index.vue": page(
+        `import { readTitle } from '${alias}/read-title'\nconst title = readTitle()`,
+        "{{ title }}<LayerTitle />",
+      ),
+      "layers/base/nuxt.config.ts": "export default defineNuxtConfig({})",
+      "layers/base/app/utils/read-title.ts": "export const readTitle = () => document.title",
+    };
+    expect(await reported(noBrowserGlobalInUniversalCode, files)).toEqual([]);
+    expect(
+      await reported(noBrowserGlobalInUniversalCode, {
+        ...files,
+        "layers/base/app/components/LayerTitle.vue": page(
+          `import { readTitle } from '${alias}/read-title'\nconst title = readTitle()`,
+          "{{ title }}",
+        ),
+      }),
+    ).toEqual(["app/utils/read-title.ts:1"]);
+  },
+);
+
+test("an unknown Nuxt srcDir is not evidence for a suffix match", async () => {
+  expect(
+    await reported(noBrowserGlobalInUniversalCode, {
+      "nuxt.config.ts": "export default defineNuxtConfig({ srcDir: process.env.APP_DIR })",
+      "app/utils/read-title.ts": "export const readTitle = () => document.title",
+      "app/pages/index.vue": page(
+        "import { readTitle } from '~/utils/read-title'\nconst title = readTitle()",
+        "{{ title }}",
+      ),
+    }),
+  ).toEqual([]);
+});
+
 test("scans sibling layers without treating independent workspace apps as layers", async () => {
   const appPackage = JSON.stringify({ dependencies: { nuxt: "^4.0.0" } });
   const layer = "layers/base";
