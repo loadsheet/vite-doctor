@@ -4,6 +4,7 @@ import { projectWorkspacePackages } from "../../../core/internal/applicability.j
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
+import { isNonReference } from "./nuxt/nuxt-config-ast.js";
 
 export { requireInitOnMountedStorage };
 
@@ -299,11 +300,54 @@ export const preferUseStorage = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    const visit = (node: AnyNode) => {
+    const visit = (reference: AnyNode) => {
+      const node = reference.type === "Literal" ? reference.__doctorParent : reference;
+      if (reference.type === "Literal") {
+        if (node?.type !== "MemberExpression" || !node.computed || node.property !== reference)
+          return;
+      } else if (node.type === "MemberExpression" && node.computed) {
+        return;
+      }
       if (!shouldCheckVueUsePreference(ctx, node)) return;
-      const name = ctx.helpers.getNodeName(node);
+      const name = node.type === "Identifier" ? node.name : ctx.helpers.getNodeName(node.property);
       if (name !== "localStorage" && name !== "sessionStorage") return;
+      const parent = node.__doctorParent;
+      if (node.type === "Identifier") {
+        if (
+          isNonReference(node) ||
+          parent?.type === "ImportSpecifier" ||
+          parent?.type === "ExportSpecifier" ||
+          ctx.helpers.hasLocalBinding(node)
+        )
+          return;
+      } else if (
+        node.object.type !== "Identifier" ||
+        !["window", "globalThis", "self"].includes(node.object.name) ||
+        ctx.helpers.hasLocalBinding(node.object)
+      ) {
+        return;
+      }
       if (ctx.helpers.isTypeofOperand?.(node) || isWithinVueUseComposable(node)) return;
+      if (parent?.type === "MemberExpression" && parent.object === node) {
+        const key = ctx.helpers.getNodeName(parent.property);
+        if (
+          (!parent.computed || parent.property.type === "Literal") &&
+          (key === "length" || key === "key")
+        )
+          return;
+      }
+      if (
+        parent?.type === "CallExpression" &&
+        parent.arguments[0] === node &&
+        parent.callee.type === "MemberExpression" &&
+        (!parent.callee.computed || parent.callee.property.type === "Literal") &&
+        parent.callee.object.type === "Identifier" &&
+        !ctx.helpers.hasLocalBinding(parent.callee.object) &&
+        ["Object.keys", "Object.values", "Object.entries", "Reflect.ownKeys"].includes(
+          ctx.helpers.getCalleeName(parent) ?? "",
+        )
+      )
+        return;
       const replacement = name === "sessionStorage" ? "useSessionStorage" : "useLocalStorage";
       const ssr = ctx.project.ssr
         ? ` In SSR apps, pass { initOnMounted: true } so the first client render matches the server, or use useCookie() for state the server must render.`
