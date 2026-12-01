@@ -1556,7 +1556,7 @@ export const ruleDocumentationMetadata = {
   "nuxt/no-global-refresh-without-justification": {
     description:
       "Flags global refresh without justification in Nuxt project code before it leaks into runtime behavior.",
-    why: "Refreshing every async-data key refetches unrelated state and hides which data a mutation actually invalidates. It is an error at the top level of a plugin or middleware file, or when the call runs directly in plugin setup, route middleware (including middleware registered with addRouteMiddleware), or a router navigation hook. Deferred callbacks such as event handlers normally warn instead.",
+    why: "Refreshing every async-data key refetches unrelated state and hides which data a mutation actually invalidates. It is an error at the top level of a registered plugin or middleware file, or when the call runs directly in registered plugin setup, route middleware (including middleware registered with addRouteMiddleware), or a router navigation hook. Deferred callbacks such as event handlers normally warn instead.",
     recommendedReplacement:
       "Remove global refresh without justification, or move it to the Nuxt runtime/API that owns that behavior.",
     examples: [

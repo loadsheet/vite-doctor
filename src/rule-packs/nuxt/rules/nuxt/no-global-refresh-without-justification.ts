@@ -1,6 +1,15 @@
+import type { RuleContext } from "../../../../core/index.js";
 import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
-import { AnyNode, createRule, findAncestor, nearestFunctionOrProgram, report } from "./shared.js";
+import {
+  AnyNode,
+  createRule,
+  findAncestor,
+  isExplicitPlugin,
+  nearestFunctionOrProgram,
+  report,
+  resolveSameFile,
+} from "./shared.js";
 import {
   hasGlobalRefreshIntentionalMarker,
   isFunctionNode,
@@ -22,7 +31,7 @@ export const noGlobalRefreshWithoutJustification = createRule({
     prefilter: { calls: ["refreshNuxtData"] },
   },
   create(ctx) {
-    const lifecycleFile = /(^|\/)(plugins|middleware)\//.test(ctx.file.relativePath);
+    const lifecycle = fileLifecycle(ctx);
     const entrypointsByProgram = new WeakMap<object, Set<AnyNode>>();
     return {
       CallExpression(node: AnyNode) {
@@ -32,13 +41,13 @@ export const noGlobalRefreshWithoutJustification = createRule({
         const owner = nearestFunctionOrProgram(node);
         let highBlastRadius = isInsideRouteHook(ctx, node);
         if (!highBlastRadius && owner?.type === "Program") {
-          highBlastRadius = lifecycleFile;
+          highBlastRadius = lifecycle !== undefined;
         } else if (!highBlastRadius && owner) {
           const program = findAncestor(owner, (parent) => parent.type === "Program");
           if (program) {
             let entrypoints = entrypointsByProgram.get(program);
             if (!entrypoints) {
-              entrypoints = collectEntrypoints(program, lifecycleFile);
+              entrypoints = collectEntrypoints(program, lifecycle);
               entrypointsByProgram.set(program, entrypoints);
             }
             highBlastRadius = entrypoints.has(owner);
@@ -58,44 +67,78 @@ export const noGlobalRefreshWithoutJustification = createRule({
   },
 });
 
-function collectEntrypoints(program: AnyNode, lifecycleFile: boolean): Set<AnyNode> {
+type Lifecycle = "defineNuxtPlugin" | "defineNuxtRouteMiddleware";
+
+function fileLifecycle(ctx: RuleContext): Lifecycle | undefined {
+  const manifest = ctx.project.nuxt?.manifest;
+  if (
+    isExplicitPlugin(ctx) ||
+    manifest?.resolvedPlugins?.some(({ file }) => resolveSameFile(file, ctx.file.path))
+  ) {
+    return "defineNuxtPlugin";
+  }
+  if (manifest?.resolvedMiddleware?.some((file) => resolveSameFile(file, ctx.file.path))) {
+    return "defineNuxtRouteMiddleware";
+  }
+  const directory = /(?:^|\/)(plugins|middleware)\/[^/]+(?:\/index)?\.[cm]?[jt]sx?$/.exec(
+    ctx.file.relativePath,
+  )?.[1];
+  if (directory === "plugins") return "defineNuxtPlugin";
+  if (directory === "middleware") return "defineNuxtRouteMiddleware";
+}
+
+function collectEntrypoints(program: AnyNode, lifecycle: Lifecycle | undefined): Set<AnyNode> {
   const entrypoints = new Set<AnyNode>();
-  const addFunction = (input: AnyNode) => {
-    const value = resolveLocalValue(input);
+  const addEntrypoint = (input: AnyNode, kind: Lifecycle) => {
+    let value = resolveLocalValue(input);
+    const seen = new Set<AnyNode>();
+    while (value?.type === "CallExpression" && registrationName(value.callee) === kind) {
+      if (seen.has(value)) return;
+      seen.add(value);
+      value = resolveLocalValue(value.arguments[0]);
+      if (kind === "defineNuxtPlugin" && value?.type === "ObjectExpression") {
+        value = resolveLocalValue(effectiveSetup(value));
+        break;
+      }
+    }
     if (isFunctionNode(value)) entrypoints.add(value);
   };
 
-  if (lifecycleFile) {
+  if (lifecycle) {
     for (const statement of program.body) {
-      if (statement.type === "ExportDefaultDeclaration") addFunction(statement.declaration);
+      if (statement.exportKind === "type") continue;
+      if (statement.type === "ExportDefaultDeclaration") {
+        addEntrypoint(statement.declaration, lifecycle);
+      }
       if (statement.type !== "ExportNamedDeclaration" || statement.source) continue;
       for (const specifier of statement.specifiers ?? []) {
-        if ((specifier.exported.name ?? specifier.exported.value) === "default") {
-          addFunction(specifier.local);
+        if (
+          specifier.exportKind !== "type" &&
+          (specifier.exported.name ?? specifier.exported.value) === "default"
+        ) {
+          addEntrypoint(specifier.local, lifecycle);
         }
       }
     }
   }
 
   for (const call of scriptNodesOfType(program, "CallExpression")) {
-    const name = registrationName(call.callee);
-    const [first, second] = call.arguments;
-    if (name === "addRouteMiddleware") {
-      addFunction(second ?? first);
-    } else if (lifecycleFile && name === "defineNuxtRouteMiddleware") {
-      addFunction(first);
-    } else if (lifecycleFile && name === "defineNuxtPlugin") {
-      const plugin = resolveLocalValue(first);
-      if (isFunctionNode(plugin)) entrypoints.add(plugin);
-      if (plugin?.type !== "ObjectExpression") continue;
-      const setup = plugin.properties.findLast(
-        (property: AnyNode) =>
-          property.type === "Property" && propertyKeyName(property) === "setup",
-      );
-      if (setup?.kind === "init") addFunction(setup.value);
+    if (registrationName(call.callee) === "addRouteMiddleware") {
+      const [first, second] = call.arguments;
+      addEntrypoint(second ?? first, "defineNuxtRouteMiddleware");
     }
   }
   return entrypoints;
+}
+
+function effectiveSetup(plugin: AnyNode): AnyNode {
+  for (const property of plugin.properties.toReversed()) {
+    if (property.type !== "Property") return null;
+    const name = propertyKeyName(property);
+    if (name === null) return null;
+    if (name === "setup") return property.kind === "init" ? property.value : null;
+  }
+  return null;
 }
 
 function resolveLocalValue(input: AnyNode): AnyNode {

@@ -42,6 +42,52 @@ test("warns for a global refresh in a route middleware's nested callback", async
 
 test.each([
   [
+    "a nested plugin helper that is not auto-registered",
+    "app/plugins/realtime/resync.ts",
+    `export default function resync() { return refreshNuxtData() }`,
+  ],
+  [
+    "middleware defined but only used as a deferred callback",
+    "app/plugins/realtime/index.ts",
+    `const resync = defineNuxtRouteMiddleware(() => refreshNuxtData())
+export default defineNuxtPlugin(() => onSyncComplete(resync))`,
+  ],
+  [
+    "a plugin defined but only used as a deferred callback",
+    "app/plugins/realtime/index.ts",
+    `const resync = defineNuxtPlugin(() => refreshNuxtData())
+export default defineNuxtPlugin(() => onSyncComplete(resync))`,
+  ],
+  [
+    "a plugin setup superseded by a spread",
+    "app/plugins/realtime/index.ts",
+    `const resync = () => refreshNuxtData()
+const overrides = { setup: () => onSyncComplete(resync) }
+export default defineNuxtPlugin({ setup: resync, ...overrides })`,
+  ],
+])("warns for a global refresh in %s", async (_, file, source) => {
+  expect(await severities(file, source)).toEqual(["warn"]);
+});
+
+test.each([
+  [
+    "a plugin auto-registered through its directory index",
+    "layers/realtime/app/plugins/socket/index.ts",
+    `const plugin = defineNuxtPlugin(() => refreshNuxtData())
+export { plugin as default }`,
+  ],
+  [
+    "an explicit setup after a spread",
+    "app/plugins/realtime/index.ts",
+    `export default defineNuxtPlugin({ ...overrides, setup: () => refreshNuxtData() })`,
+  ],
+  [
+    "a wrapped handler registered at runtime",
+    "app/plugins/realtime/index.ts",
+    `const handler = defineNuxtRouteMiddleware(() => refreshNuxtData())
+export default defineNuxtPlugin(() => addRouteMiddleware('refresh', handler))`,
+  ],
+  [
     "a function plugin's setup",
     "app/plugins/refresh.ts",
     `export default defineNuxtPlugin(() => refreshNuxtData())`,
