@@ -2225,6 +2225,11 @@ test.each([
   ["endpoints.update", "warn"],
   ["`https://${host}/api/render?template=order-update`", "warn"],
   ["`/api/render/${query}/update`", "warn"],
+  ["`/api/drafts/${encodeURIComponent(id)}/save`", "error"],
+  ["`/${encodeURIComponent(id)}/save`", "warn"],
+  ["`/api/drafts/${encodeURIComponent(id)}save`", "warn"],
+  ["`/api/drafts/${encodeURIComponent(id)}?action=/save`", "warn"],
+  ["`/api/drafts/${encodeURIComponent(id)}/${query}/save`", "warn"],
   ["'https://example.com/api/drafts/save?template=preview'", "error"],
   ["`/api/drafts/save?template=${query}`", "error"],
 ])("async data handler purity uses pathname evidence from %s", async (endpoint, severity) => {
@@ -2237,7 +2242,30 @@ useAsyncData('draft', () => $fetch(${endpoint}, { method: 'POST' }))`,
     },
   });
 
-  expect(result.diagnostics.map((item) => item.severity)).toEqual([severity]);
+  expect(result.diagnostics.map((item) => [item.severity, item.confidence])).toEqual([
+    [severity, severity === "error" ? "heuristic-high" : "heuristic-medium"],
+  ]);
+});
+
+test("async data handler purity does not treat a shadowed encoder as pathname evidence", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/components/Drafts.vue": `<script setup lang="ts">
+const id = '42'
+function load(encodeURIComponent: (value: string) => string) {
+  return useAsyncData('maybe-read', () => $fetch(\`/api/drafts/\${encodeURIComponent(id)}/save\`, { method: 'POST' }))
+}
+useAsyncData('write', () => $fetch(\`/api/drafts/\${encodeURIComponent(id)}/save\`, { method: 'POST' }))
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ range, severity }) => [range?.line, severity])).toEqual([
+    [4, "warn"],
+    [6, "error"],
+  ]);
 });
 
 test("async data handler purity suggests a working handler-wide readonly marker", async () => {

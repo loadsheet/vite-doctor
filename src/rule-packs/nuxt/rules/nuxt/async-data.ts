@@ -1,4 +1,5 @@
 import type { RuleContext } from "../../../../core/index.js";
+import { fileScriptScope, perFile } from "../../../../core/internal/script-scope.js";
 import {
   findAncestor,
   namePattern,
@@ -73,6 +74,7 @@ const ASYNC_DATA_TEXT_RE = namePattern([
   "useAsyncData",
   "useLazyAsyncData",
 ]);
+const REQUEST_URL_BASE = "https://example.invalid/";
 
 export function fileMayCallAsyncData(ctx: RuleContext): boolean {
   return ASYNC_DATA_TEXT_RE.test(ctx.file.text);
@@ -248,14 +250,64 @@ export function isWriteLikePath(path: string | null, options: AsyncDataRuleOptio
     .some((part) => segments.some((segment) => part.toLowerCase() === segment.toLowerCase()));
 }
 
-function getStaticRequestPathname(node: AnyNode): string | null {
+function getStaticRequestPathname(
+  ctx: RuleContext,
+  node: AnyNode,
+  options: AsyncDataRuleOptions,
+): string | null {
   const request = unwrapExpression(node);
   if (!request || isMemberExpression(request)) return null;
   const prefix =
     request.type === "TemplateLiteral" && request.expressions?.length
-      ? request.quasis?.[0]?.value?.cooked?.match(/^[^?#]*[?#]|^.*[/\\]/s)?.[0]
+      ? getKnownTemplatePrefix(ctx, request, options)
       : getStaticString(request);
-  return prefix ? (URL.parse(prefix, "https://example.invalid/")?.pathname ?? null) : null;
+  return prefix ? (URL.parse(prefix, REQUEST_URL_BASE)?.pathname ?? null) : null;
+}
+
+function getKnownTemplatePrefix(
+  ctx: RuleContext,
+  request: AnyNode,
+  options: AsyncDataRuleOptions,
+): string | undefined {
+  let prefix = request.quasis[0].value.cooked ?? "";
+  let placeholder: string | undefined;
+  for (const [index, expression] of request.expressions.entries()) {
+    const completePrefix = prefix.match(/^[^?#]*[?#]|^.*[/\\]/s)?.[0];
+    if (
+      !completePrefix ||
+      /[?#]/.test(prefix) ||
+      completePrefix === "/" ||
+      !URL.parse(completePrefix, REQUEST_URL_BASE) ||
+      !isEncodedURIComponent(ctx, expression)
+    ) {
+      return completePrefix;
+    }
+    const segments = options.writeLikePathSegments ?? DEFAULT_WRITE_LIKE_PATH_SEGMENTS;
+    placeholder ??= "_".repeat(1 + segments.reduce((max, part) => Math.max(max, part.length), 0));
+    prefix += placeholder + (request.quasis[index + 1].value.cooked ?? "");
+  }
+  return prefix;
+}
+
+function isEncodedURIComponent(ctx: RuleContext, expression: AnyNode): boolean {
+  const call = unwrapExpression(expression);
+  const callee = unwrapExpression(call?.callee);
+  if (
+    call?.type !== "CallExpression" ||
+    call.optional ||
+    callee?.type !== "Identifier" ||
+    callee.name !== "encodeURIComponent"
+  )
+    return false;
+  const globalReferences = perFile(ctx, "nuxt:global-encode-uri-component", () => {
+    const offsets = new Set<number>();
+    for (const reference of fileScriptScope(ctx)?.references.values() ?? []) {
+      if (!reference.resolved && reference.identifier.name === "encodeURIComponent")
+        offsets.add(reference.identifier.range[0]);
+    }
+    return offsets;
+  });
+  return globalReferences.has(callee.start);
 }
 
 export function collectReplayableSideEffects(ctx: RuleContext, root: AnyNode): SideEffectMatch[] {
@@ -288,7 +340,7 @@ export function collectReplayableSideEffects(ctx: RuleContext, root: AnyNode): S
           path,
           confidence:
             method !== "POST" ||
-            isWriteLikePath(getStaticRequestPathname(node.arguments?.[0]), options)
+            isWriteLikePath(getStaticRequestPathname(ctx, node.arguments?.[0], options), options)
               ? "proven-write"
               : "heuristic-side-effect",
         });
