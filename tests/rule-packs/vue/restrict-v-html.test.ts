@@ -25,7 +25,7 @@ onMounted(() => {
 })
 const remote = ref("")
 async function load() {
-  remote.value = await $fetch<string>("/api/note")
+  remote.value = await $fetch<string>("/api/note/" + route.query.id)
 }
 const draft = ref("")
 const comments = ref<Array<{ body: string }>>([])
@@ -78,6 +78,41 @@ const props = defineProps<{ html: string; body: string }>()
   expect(diagnostics[0]!.why).toContain("the prop `html`");
   expect(diagnostics[0]!.why).toContain("could not trace");
   expect(diagnostics[1]!.why).toContain("the prop `body`");
+}, 30_000);
+
+test("warns instead of erroring for a fetch of a fixed app endpoint", async () => {
+  const diagnostics = await vHtml(
+    {
+      "app/components/DocsBanner.vue": `<script setup lang="ts">
+const { data: banner } = useFetch('/api/banner')
+const { data: note } = useFetch('/api/note', { query: { lang: 'en' } })
+const route = useRoute()
+const { data: page } = useFetch('/api/page', { query: { slug: route.params.slug } })
+const { data: dynamic } = useFetch('/api/page/' + route.params.slug)
+const { data: remote } = useFetch('https://example.com/banner')
+</script>
+<template>
+  <span v-html="banner.content" />
+  <span v-html="note.content" />
+  <span v-html="page.content" />
+  <span v-html="dynamic.content" />
+  <span v-html="remote.content" />
+</template>`,
+    },
+    "nuxt",
+  );
+
+  expect(diagnostics.map(({ line, severity, confidence }) => [line, severity, confidence])).toEqual(
+    [
+      [10, "warn", "heuristic-low"],
+      [11, "warn", "heuristic-low"],
+      [12, "error", "heuristic-high"],
+      [13, "error", "heuristic-high"],
+      [14, "error", "heuristic-high"],
+    ],
+  );
+  expect(diagnostics[0]!.why).toContain("could not trace");
+  expect(diagnostics[0]!.why).toContain('useFetch("/api/banner")');
 }, 30_000);
 
 test("skips Shiki, uqr, sanitizer output and literals", async () => {

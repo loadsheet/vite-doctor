@@ -76,6 +76,8 @@ const UNTRUSTED_CALLS = new Set([
   "useRouteHash",
   "useCookies",
 ]);
+const APP_FETCH_CALLS = new Set(["useFetch", "useLazyFetch", "$fetch"]);
+const REQUEST_INPUTS = new Set(["query", "params", "body", "headers", "baseURL"]);
 const ASYNC_DATA = new Set(["useAsyncData", "useLazyAsyncData"]);
 
 /**
@@ -639,7 +641,7 @@ export class HtmlSourceTracer {
     if (known?.effect === "trusted") return TRUSTED;
     if (known?.effect === "markdown") return this.rendered(args[0], known.label!, caller);
     if (UNTRUSTED_CALLS.has(imported) && !isLocalSpecifier(source))
-      return untrusted(`\`${imported}()\``);
+      return this.untrustedCall(imported, args, caller);
     if (ASYNC_DATA.has(imported) && !isLocalSpecifier(source)) return this.asyncData(args, caller);
     const file = this.resolveModule(from, source);
     const unit = file && this.unit(file);
@@ -655,7 +657,7 @@ export class HtmlSourceTracer {
   }
 
   private callGlobal(name: string, args: AnyNode[], path: string[], where: Where): HtmlSource {
-    if (UNTRUSTED_CALLS.has(name)) return untrusted(`\`${name}()\``);
+    if (UNTRUSTED_CALLS.has(name)) return this.untrustedCall(name, args, where);
     if (ASYNC_DATA.has(name)) return this.asyncData(args, where);
     if (PASS_GLOBALS.has(name)) return this.classify(args[0], [], where);
     if (SAFE_GLOBALS.has(name)) return TRUSTED;
@@ -663,6 +665,38 @@ export class HtmlSourceTracer {
     if (target)
       return this.callImport(target.source, target.imported, args, path, where, target.from);
     return unknown(`the result of \`${name}()\`, which Doctor could not resolve`);
+  }
+
+  /**
+   * A fetch of a fixed same-app path with no query, params, body or headers from the page is the
+   * app's own API, whose response Doctor cannot see, so it is unknown rather than visitor-controlled.
+   */
+  private untrustedCall(name: string, args: AnyNode[], where: Where): HtmlSource {
+    if (APP_FETCH_CALLS.has(name)) {
+      const url = unwrap(args[0]);
+      const path =
+        url?.type === "Literal" && typeof url.value === "string"
+          ? url.value
+          : url?.type === "TemplateLiteral" && url.expressions.length === 0
+            ? url.quasis[0]?.value.cooked
+            : undefined;
+      if (path?.startsWith("/") && !path.startsWith("//") && !path.includes("?")) {
+        const options = unwrap(args[1]);
+        const fixed =
+          !args[1] ||
+          (options?.type === "ObjectExpression" &&
+            options.properties.every(
+              (property: AnyNode) =>
+                property.type === "Property" &&
+                !property.computed &&
+                (!REQUEST_INPUTS.has(propertyName(property.key) ?? "") ||
+                  this.classify(property.value, [], where).trust === "trusted"),
+            ));
+        if (fixed && args.length <= 2)
+          return unknown(`the response of \`${name}("${path}")\` from the app's own API`);
+      }
+    }
+    return untrusted(`\`${name}()\``);
   }
 
   private asyncData(args: AnyNode[], where: Where): HtmlSource {
