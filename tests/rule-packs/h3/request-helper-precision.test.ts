@@ -28,6 +28,20 @@ test.each([
       return new URLSearchParams(parsed.data)
     }`,
   ],
+  [
+    "a default-exported Nuxt utility",
+    "server/utils/readSearch.ts",
+    `export default function readSearch(event: H3Event): Search {
+      return SearchSchema.parse(getQuery(event))
+    }`,
+  ],
+  [
+    "an async function's default parameter",
+    "server/utils/readSearch.ts",
+    `export async function readSearch(event: H3Event, search = SearchSchema.parse(getQuery(event))) {
+      return search
+    }`,
+  ],
 ])("preserves the synchronous query utility in %s", async (_reference, file, source) => {
   const result = await runRuleFixture({
     framework: "nuxt",
@@ -56,13 +70,26 @@ test("taovc/pr-cockpit [pid].post.ts:16 gets informational body advice", async (
   ]);
 });
 
-test("keeps informational query advice for a handler H3 can await", async () => {
+test.each([
+  [
+    "server/api/items.get.ts",
+    "export default defineEventHandler(event => parse(QuerySchema, getQuery(event)))",
+  ],
+  ["server/routes/items.ts", "export default event => parse(QuerySchema, getQuery(event))"],
+  [
+    "server/middleware/search.ts",
+    "export default function (event) { return parse(QuerySchema, getQuery(event)) }",
+  ],
+  [
+    "server/utils/search.ts",
+    "export async function search(event) { return parse(QuerySchema, getQuery(event)) }",
+  ],
+])("keeps informational query advice in %s", async (file, source) => {
   const result = await runRuleFixture({
     framework: "nuxt",
     rule: preferValidatedQuery,
     files: {
-      "server/api/items.get.ts": `import { parse } from 'valibot'
-      export default defineEventHandler((event) => parse(QuerySchema, getQuery(event)))`,
+      [file]: `import { parse } from 'valibot'\n${source}`,
     },
   });
   expect(result.diagnostics.map(({ code, severity }) => [code, severity])).toEqual([
@@ -73,14 +100,12 @@ test("keeps informational query advice for a handler H3 can await", async () => 
 test.each([
   ["H3Event", true],
   ["HeadersContainer", false],
-])(
-  "wolfstar-project/wolfstar.rocks wrappedEventHandler.ts:84 reads headers on %s",
-  async (type, reports) => {
-    const result = await runRuleFixture({
-      framework: "nuxt",
-      rule: preferGetRequestIp,
-      files: {
-        "server/utils/wrappedEventHandler.ts": `import type { H3Event } from "nitro/h3"
+])("Wolfstar-style rate-limit identifier with a literal fallback on %s", async (type, reports) => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: preferGetRequestIp,
+    files: {
+      "server/utils/wrappedEventHandler.ts": `import type { H3Event } from "nitro/h3"
       import { getRequestIP } from "nuxt/server"
       function getIdentifier(event: ${type}, session: AppSession | null, ipHeader?: string) {
         if (session) return session.user.id
@@ -99,8 +124,51 @@ test.each([
         const id = getIdentifier(event, session, options.rateLimit?.ipHeader)
         return rateLimit(id)
       }`,
-      },
-    });
-    expect(result.diagnostics.map(({ code }) => code)).toEqual(reports ? ["H30006"] : []);
-  },
-);
+    },
+  });
+  expect(result.diagnostics.map(({ code, range }) => [code, range?.line])).toEqual(
+    reports ? [["H30006", 11]] : [],
+  );
+});
+
+test.each([
+  [
+    "logged helper result",
+    `
+    function readForwardedIp(event) { return getRequestHeader(event, 'X-Real-IP') }
+    export default defineEventHandler(event => {
+      logger.info(readForwardedIp(event))
+      return rateLimit(getRequestIP(event))
+    })`,
+  ],
+  [
+    "header consumed by logger inside a return",
+    `
+    function readForwardedIp(event) { return logger.info(getRequestHeader(event, 'X-Real-IP')) }
+    export default defineEventHandler(event => rateLimit(readForwardedIp(event)))`,
+  ],
+  [
+    "logged header in the handler itself",
+    `
+    export default defineEventHandler(event => {
+      logger.info(getRequestHeader(event, 'X-Real-IP'))
+      return rateLimit(getRequestIP(event))
+    })`,
+  ],
+  [
+    "outbound request",
+    `
+    export default defineEventHandler(event => {
+      const upstream = { req: new Request('https://example.com') }
+      rateLimit(upstream['req']['headers']['get']('X-Real-IP'))
+      return rateLimit(getRequestIP(event))
+    })`,
+  ],
+])("does not report unrelated header use: %s", async (_label, source) => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: preferGetRequestIp,
+    files: { "server/api/items.get.ts": source },
+  });
+  expect(result.diagnostics).toEqual([]);
+});

@@ -4,12 +4,12 @@ import { constantValue, memberName, propertyKey, unwrap } from "./_migration-hel
 import {
   type AnyNode,
   createRule,
+  handlerEventParam,
+  handlerFor,
   h3ExportName,
   isH3Call,
   isH3HandlerFile,
   isH3Source,
-  isHandlerEvent,
-  isHandlerFunction,
   nearestFunctionOrProgram,
   report,
   resolveVariable,
@@ -70,11 +70,7 @@ export function createValidatedInputRule(opts: ValidatedInputRuleOptions) {
     create(ctx) {
       if (!isH3HandlerFile(ctx)) return;
       let bindings: Map<number, Set<number>> | undefined;
-      const canAwait = (node: AnyNode) => {
-        if (!opts.requiresAsyncContext) return true;
-        const scope = nearestFunctionOrProgram(node);
-        return Boolean(scope && (scope.async || isHandlerFunction(ctx, scope)));
-      };
+      const canAwait = (node: AnyNode) => !opts.requiresAsyncContext || canAwaitInBody(ctx, node);
       return {
         CallExpression(node: AnyNode) {
           if (
@@ -100,6 +96,23 @@ export function createValidatedInputRule(opts: ValidatedInputRuleOptions) {
       };
     },
   });
+}
+
+function canAwaitInBody(ctx: RuleContext, node: AnyNode) {
+  const fn = nearestFunctionOrProgram(node);
+  if (!fn || fn.type === "Program" || fn.generator) return false;
+  let child = node;
+  for (let parent = child.__doctorParent; parent; parent = child.__doctorParent) {
+    if (parent === fn)
+      return child === fn.body && (fn.async || handlerFor(ctx, fn)?.awaitsResult === true);
+    if (
+      parent.type === "StaticBlock" ||
+      (parent.type === "PropertyDefinition" && parent.value === child)
+    )
+      return false;
+    child = parent;
+  }
+  return false;
 }
 
 export function rawInputValidatedNearby(
@@ -148,13 +161,18 @@ export function isIpHeaderRead(ctx: RuleContext, node: AnyNode) {
 
 function isRequestHeadersGet(ctx: RuleContext, callee: AnyNode) {
   if (memberName(callee) !== "get" || memberName(callee.object) !== "headers") return false;
-  const eventOrRequest = unwrap(callee.object.object);
-  if (memberName(eventOrRequest) === "req") return true;
-  if (eventOrRequest?.type !== "Identifier") return false;
-  if (isHandlerEvent(ctx, eventOrRequest)) return true;
+  const receiver = unwrap(callee.object.object);
+  const event = memberName(receiver) === "req" ? unwrap(receiver.object) : receiver;
+  if (event?.type !== "Identifier") return false;
 
-  const definition = resolveVariable(ctx, eventOrRequest)?.defs[0];
+  const variable = resolveVariable(ctx, event);
+  const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
   if (definition?.type !== "Parameter" || definition.name.type !== "Identifier") return false;
+  if (
+    handlerFor(ctx, definition.node)?.awaitsResult &&
+    handlerEventParam(ctx, definition.node) === variable
+  )
+    return true;
   const annotation = definition.name.typeAnnotation?.typeAnnotation;
   const typeName = annotation?.type === "TSTypeReference" ? annotation.typeName : null;
   const binding = importBinding(ctx, typeName);
@@ -167,37 +185,93 @@ function isRequestHeadersGet(ctx: RuleContext, callee: AnyNode) {
 }
 
 const requestSensitivePattern =
-  /\b(?:rateLimit|rateLimiter|ipLimit|throttle|ban|blockIp|allowIp|denyIp|ipAllow|ipDeny|ipBlock|ipBan|blacklist|whitelist)\b/i;
+  /^(?:rateLimit|checkRateLimit|applyRateLimit|rateLimiter|ipLimit|throttle|ban|blockIp|allowIp|denyIp|ipAllow|ipDeny|ipBlock|ipBan|blacklist|whitelist)$/i;
 
 export function isRequestSensitiveUse(ctx: RuleContext, node: AnyNode) {
-  const owner = nearestFunctionOrProgram(node) ?? node;
-  if (requestSensitivePattern.test(sourceForNode(owner, ctx.file.text))) return true;
-  if (owner.type !== "FunctionDeclaration") return false;
-  for (
-    let parent = node.__doctorParent;
-    parent && parent !== owner;
-    parent = parent.__doctorParent
-  ) {
-    if (parent.type === "ReturnStatement") return requestSensitiveCallees(ctx).has(owner.start);
-  }
-  return false;
+  return requestSensitiveReads(ctx).has(node.start);
 }
 
-function requestSensitiveCallees(ctx: RuleContext): ReadonlySet<number> {
-  return perFile(ctx, "h3:request-sensitive-callees", () => {
-    const targets = new Set<number>();
+function requestSensitiveCall(callee: AnyNode): boolean {
+  const name = callee?.type === "Identifier" ? callee.name : memberName(callee);
+  if (name && requestSensitivePattern.test(name)) return true;
+  if (!name || !/^(?:limit|consume|check)$/.test(name)) return false;
+  const receiver = unwrap(callee.object);
+  const receiverName = receiver?.type === "Identifier" ? receiver.name : memberName(receiver);
+  return /^(?:rateLimit(?:er)?|ipLimit(?:er)?)$/i.test(receiverName ?? "");
+}
+
+function requestSensitiveReads(ctx: RuleContext): ReadonlySet<number> {
+  return perFile(ctx, "h3:request-sensitive-reads", () => {
+    const reads = new Set<number>();
     const scope = fileScriptScope(ctx);
-    if (!scope) return targets;
-    walkScriptLocal(scope.ast, (call) => {
-      if (call.type !== "CallExpression" || call.callee?.type !== "Identifier") return;
-      const reference = scope.references.get(call.callee);
-      const target = reference?.resolved?.defs[0];
-      if (target?.type !== "FunctionName" || !reference) return;
-      const caller = reference.from.variableScope.block;
-      if (requestSensitivePattern.test(sourceForNode(caller, ctx.file.text)))
-        targets.add(target.node.range[0]);
-    });
-    return targets;
+    if (!scope) return reads;
+    const returns = new Map<number, AnyNode[]>();
+    const argumentsToTrace: AnyNode[] = [];
+    const visit = (node: AnyNode, returned?: AnyNode[]) => {
+      if (!node?.type) return;
+      if (node.type === "FunctionDeclaration") {
+        returned = [];
+        returns.set(node.range[0], returned);
+      } else if (
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression" ||
+        node.type === "StaticBlock"
+      ) {
+        returned = undefined;
+      } else if (node.type === "ReturnStatement" && node.argument) {
+        returned?.push(node.argument);
+      } else if (node.type === "CallExpression" && requestSensitiveCall(unwrap(node.callee))) {
+        argumentsToTrace.push(...node.arguments);
+      }
+      for (const key of scope.visitorKeys[node.type] ?? []) {
+        const child = node[key];
+        if (Array.isArray(child)) for (const item of child) visit(item, returned);
+        else visit(child, returned);
+      }
+    };
+    visit(scope.ast);
+
+    const unmodifiedDefinition = (identifier: AnyNode) => {
+      const variable = scope.references.get(identifier)?.resolved;
+      if (
+        variable?.defs.length !== 1 ||
+        variable.references.some((ref) => ref.isWrite() && !ref.init)
+      )
+        return;
+      return variable.defs[0];
+    };
+    const seen = new Set<AnyNode>();
+    while (argumentsToTrace.length) {
+      const value = unwrap(argumentsToTrace.pop());
+      if (!value || seen.has(value)) continue;
+      seen.add(value);
+      if (value.type === "Identifier") {
+        const def = unmodifiedDefinition(value);
+        if (def?.type === "Variable" && def.node.id.type === "Identifier")
+          argumentsToTrace.push(def.node.init);
+      } else if (value.type === "LogicalExpression") {
+        if (value.operator !== "&&") argumentsToTrace.push(value.left);
+        argumentsToTrace.push(value.right);
+      } else if (value.type === "ConditionalExpression") {
+        argumentsToTrace.push(value.consequent, value.alternate);
+      } else if (value.type === "AwaitExpression") {
+        argumentsToTrace.push(value.argument);
+      } else if (value.type === "CallExpression") {
+        if (isIpHeaderRead(ctx, value)) {
+          reads.add(value.range[0]);
+        } else if (value.callee.type === "Identifier") {
+          const def = unmodifiedDefinition(value.callee);
+          if (
+            def?.type === "FunctionName" &&
+            def.node.type === "FunctionDeclaration" &&
+            !def.node.async &&
+            !def.node.generator
+          )
+            argumentsToTrace.push(...(returns.get(def.node.range[0]) ?? []));
+        }
+      }
+    }
+    return reads;
   });
 }
 

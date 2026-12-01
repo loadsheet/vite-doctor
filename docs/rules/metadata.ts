@@ -298,7 +298,7 @@ export const ruleDocumentationMetadata = {
       "Use readValidatedBody when its parsing and validation behavior matches the handler. Keep custom parsing or error handling where the helper would change it.",
     examples: [
       {
-        title: "Combine a body read and validation",
+        title: "Combine a strict body read and validation in H3 v1",
         language: "ts",
         invalid:
           "export default defineEventHandler(async event => UserSchema.parse(await readBody(event, { strict: true })))",
@@ -325,7 +325,7 @@ export const ruleDocumentationMetadata = {
   },
   "h3/request/prefer-get-request-ip": {
     description:
-      "Finds forwarded client IP header reads in request-sensitive H3 code, including reads returned by a local helper called from rate-limit logic.",
+      "Finds forwarded client IP header reads passed to request-sensitive operations such as rate limiting, including values returned by a local helper.",
     why: "Reading x-forwarded-for directly trusts raw proxy input and may return a spoofed or comma-separated value instead of the client address. On H3 v2, srvx's trustProxy option decides which proxies may set the client address, and getRequestIP(event) and event.req.ip read the result.",
     recommendedReplacement:
       "Use getRequestIP(event) and configure trusted proxies centrally: srvx's trustProxy option on H3 v2.",
