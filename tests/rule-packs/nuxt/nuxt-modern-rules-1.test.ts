@@ -390,6 +390,30 @@ test("nuxt/hydration/no-browser-global-in-universal-code ignores browser-global 
   expect(result.diagnostics).toEqual([]);
 });
 
+test("srcdev/nuxt-components CarouselFlip.stories.ts:724 runs setup in Storybook", async () => {
+  const story = "app/components/carousel-flip/stories/CarouselFlip.stories.ts";
+  const page = "app/pages/index.vue";
+  const result = await runRuleFixture({
+    rule: noBrowserGlobalInUniversalCode,
+    framework: "nuxt",
+    files: {
+      ".storybook/main.ts": 'export default { stories: ["../**/*.mdx", "../**/*.stories.ts"] }',
+      [story]: `export const AnimationShowcase = () => ({
+        setup() {
+          const animationStyleId = "gradient-animation-styles";
+          if (!document.getElementById(animationStyleId)) {
+            const style = document.createElement("style");
+            document.head.appendChild(style);
+          }
+        },
+      });`,
+      [page]: '<script setup lang="ts">const style = document.createElement("style")</script>',
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.file.split("/").at(-1))).toEqual(["index.vue"]);
+});
+
 test("nuxt/context/no-legacy-process-client-server activates for compatibility 5", async () => {
   const result = await runProjectFixture({
     framework: "nuxt",

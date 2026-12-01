@@ -323,11 +323,11 @@ function isConfigBuildPath(relativePath: string) {
   );
 }
 
-// Test runners load these; Nuxt bundles them only if app code imports them.
+// Test runners and Storybook load these; Nuxt bundles them only if app code imports them.
 function isTestSupportPath(relativePath: string) {
   return (
     /(^|\/)(__tests?__|__test-utils__|__mocks__|__fixtures__|test-utils)\//.test(relativePath) ||
-    /\.(test|spec)\.[cm]?[jt]sx?$/.test(relativePath) ||
+    /\.(?:test|spec|stories)\.[cm]?[jt]sx?$/.test(relativePath) ||
     /(^|\/)(vitest|test)[.-]setup\.[cm]?[jt]s$|(^|\/)setup[.-]tests?\.[cm]?[jt]s$/.test(
       relativePath,
     )
