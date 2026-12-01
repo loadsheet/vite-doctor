@@ -88,6 +88,12 @@ const CLIENT_EVENT_CALLEES = new Set([
   "useSwipe",
   "useIntersectionObserver",
   "useResizeObserver",
+  // VueUse starts these only on the client: useRafFn and useMutationObserver need `window`,
+  // useTimeoutFn and useIntervalFn skip their immediate start on the server.
+  "useMutationObserver",
+  "useRafFn",
+  "useTimeoutFn",
+  "useIntervalFn",
 ]);
 
 const DEFERRED_CALLBACK_CALLEES = new Set(["watch", "watchPostEffect"]);
@@ -180,10 +186,12 @@ function isClientGuardAncestor(parent: unknown, node: unknown, source: string): 
 
 function isShortCircuitedByClientGuard(parent: unknown, node: unknown, source: string): boolean {
   const value = parent as any;
-  if (value?.type !== "LogicalExpression" || value.operator !== "&&") return false;
+  if (value?.type !== "LogicalExpression") return false;
   if (node !== value.right && !isDescendantOf((node as any)?.__doctorParent, value.right))
     return false;
-  return isClientGuardTest(value.left, source);
+  // `import.meta.client && x` and `import.meta.server || x` both evaluate x only on the client.
+  if (value.operator === "||") return isTruthyOnServer(value.left);
+  return value.operator === "&&" && isClientGuardTest(value.left, source);
 }
 
 // Only `const` and getter-only `computed()` bindings count, so no later write can fill them on the server.
