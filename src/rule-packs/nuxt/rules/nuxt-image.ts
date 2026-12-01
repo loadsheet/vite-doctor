@@ -26,6 +26,38 @@ const nuxtImgTags = new Set(["NuxtImg", "nuxt-img", "nuxtImg", "Nuxt-Img", "nuxt
 const isNuxtImageTag = (name: string) => nuxtImageTags.has(name);
 const isNuxtImgTag = (name: string) => nuxtImgTags.has(name);
 
+function attributeKey(prop: TemplateElementNode["props"][number]): string | null | undefined {
+  if (prop.type === TemplateNodeType.ATTRIBUTE) return prop.name;
+  if (prop.name !== "bind") return undefined;
+  return prop.arg?.isStatic ? prop.arg.content : null;
+}
+
+function reliableLiteral(node: TemplateElementNode, name: string): string | undefined {
+  let value: string | undefined;
+  for (const prop of node.props) {
+    const key = attributeKey(prop);
+    if (key === null) value = undefined;
+    if (key?.toLowerCase() !== name) continue;
+    if (prop.type !== TemplateNodeType.ATTRIBUTE || key !== name) return undefined;
+    value = prop.value?.content ?? "";
+  }
+  return value;
+}
+
+function maySetAttribute(node: TemplateElementNode, matches: (key: string) => boolean): boolean {
+  return node.props.some((prop) => {
+    const key = attributeKey(prop);
+    return key === null || (key !== undefined && matches(key.toLowerCase()));
+  });
+}
+
+function keepsRenderedAncestry(node: TemplateElementNode): boolean {
+  if (node.tag === "Teleport" || node.tag === "teleport") {
+    return reliableLiteral(node, "disabled") !== undefined;
+  }
+  return node.tagType === 0 || node.tagType === 3;
+}
+
 export const preferNuxtImg = createRule({
   meta: {
     id: "nuxt-image/prefer-nuxtimg",
@@ -78,21 +110,29 @@ export const requireImageAlt = createRule({
       template: {
         element(node, parent) {
           const hiddenByParent = parent?.type === TemplateNodeType.ELEMENT && hidden.has(parent);
-          const ariaHidden = ctx.helpers.getStaticVueAttributeValue(node, "aria-hidden") === "true";
-          if (hiddenByParent || (node.tagType === 0 && ariaHidden)) hidden.add(node);
+          const ariaHidden = reliableLiteral(node, "aria-hidden") === "true";
+          if (
+            keepsRenderedAncestry(node) &&
+            (hiddenByParent || (node.tagType === 0 && ariaHidden))
+          ) {
+            hidden.add(node);
+          }
           if (node.tag !== "img" && !isNuxtImageTag(node.tag)) return;
           if (
             ctx.helpers.hasVueAttribute(node, "alt") ||
             ctx.helpers.hasVueDirective(node, "bind", "alt")
           )
             return;
-          const role = ctx.helpers.getStaticVueAttributeValue(node, "role");
+          const nativeImage = node.tag === "img" && node.tagType === 0;
+          const nuxtImg = isNuxtImgTag(node.tag);
+          const standardNuxtImg = nuxtImg && !maySetAttribute(node, (key) => key === "custom");
+          const nuxtPicture = isNuxtImageTag(node.tag) && !nuxtImg;
+          const role = reliableLiteral(node, "role");
           const decorative =
-            hiddenByParent ||
-            ariaHidden ||
-            ((role === "presentation" || role === "none") &&
-              !ctx.helpers.hasVueAttribute(node, "tabindex") &&
-              !ctx.helpers.hasVueDirective(node, "bind", "tabindex"));
+            ((nativeImage || standardNuxtImg || nuxtPicture) && (hiddenByParent || ariaHidden)) ||
+            ((nativeImage || standardNuxtImg) &&
+              (role === "presentation" || role === "none") &&
+              !maySetAttribute(node, (key) => key === "tabindex" || key.startsWith("aria-")));
           ctx.helpers.report(
             ctx,
             node,

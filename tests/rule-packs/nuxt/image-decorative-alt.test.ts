@@ -45,5 +45,57 @@ test("nuxt/nuxt.com app/pages/deploy/index.vue:67 allows empty alt beside a visi
     },
   });
   expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]?.severity).toBe("error");
   expect(diagnostics[0]?.suggestion).toContain('alt=""');
+});
+
+test.each([
+  ['<NuxtPicture src="/image.png" role="presentation" />', ["error"]],
+  ['<nuxt-picture src="/image.png" role="none" />', ["error"]],
+  ['<NuxtPicture src="/image.png" aria-hidden="true" />', ["warn"]],
+  ['<NuxtImg src="/image.png" role="none" />', ["warn"]],
+  ['<NuxtImg src="/image.png" aria-hidden="true" />', ["warn"]],
+  [
+    '<NuxtImg custom aria-hidden="true" src="/image.png" v-slot="{ src }"><img :src="src"></NuxtImg>',
+    ["error", "error"],
+  ],
+  ['<NuxtImg :custom="custom" src="/image.png" role="presentation" />', ["error"]],
+  [
+    '<div aria-hidden="true"><Teleport to="body"><img src="/image.png"></Teleport></div>',
+    ["error"],
+  ],
+  [
+    '<div aria-hidden="true"><teleport to="body" disabled><img src="/image.png"></teleport></div>',
+    ["warn"],
+  ],
+  [
+    '<div aria-hidden="true"><Teleport to="body" :disabled="inline"><img src="/image.png"></Teleport></div>',
+    ["error"],
+  ],
+  ['<Teleport to="body"><div aria-hidden="true"><img src="/image.png"></div></Teleport>', ["warn"]],
+  [
+    `<div aria-hidden="true" v-bind="{ 'aria-hidden': false }"><img src="/image.png"></div>`,
+    ["error"],
+  ],
+  [
+    `<div v-bind="{ 'aria-hidden': false }" aria-hidden="true"><img src="/image.png"></div>`,
+    ["warn"],
+  ],
+  ['<img src="/image.png" aria-hidden="true" :[attribute]="false">', ["error"]],
+  ['<img src="/image.png" :aria-hidden="false" aria-hidden="true">', ["error"]],
+  [`<img src="/image.png" role="presentation" v-bind="{ role: 'img' }">`, ["error"]],
+  ['<img src="/image.png" role="presentation" aria-live="polite">', ["error"]],
+  ['<NuxtImg src="/image.png" role="presentation" :aria-label="label" />', ["error"]],
+  ['<img src="/image.png" role="none" tabindex="0">', ["error"]],
+  ['<img src="/image.png" role="none" aria-hidden="true" aria-live="polite">', ["warn"]],
+])("classifies missing alt in %s", async (template, expected) => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    rules: [requireImageAlt],
+    files: { "app/app.vue": `<template>${template}</template>` },
+  });
+  expect(diagnostics.map(({ severity }) => severity)).toEqual(expected);
+  expect(
+    diagnostics.map(({ suggestion }) => suggestion?.includes("Describe meaningful images")),
+  ).toEqual(expected.map((severity) => severity === "error"));
 });
