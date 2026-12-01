@@ -1,4 +1,4 @@
-import { relative, resolve } from "pathe";
+import { dirname, relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
 import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-paths.js";
 import { parseScriptResult } from "../../../../core/internal/script.js";
@@ -232,6 +232,42 @@ export function importSources(program: AnyNode): Map<string, string> {
  * Returns the API that binds the function to a Vue or Nuxt context, considering only calls in
  * the function's own body; nested callbacks run later and are not part of the contract.
  */
+/** The parsed program of a project script at `base`, which may omit its extension or name a directory. */
+function readProjectModule(
+  ctx: RuleContext,
+  base: string | undefined,
+): { path: string; program: AnyNode } | null {
+  if (!base || base.split("/").includes("node_modules")) return null;
+  const resolutionKey = `nuxt/setup-context-path:${base}`;
+  let path = ctx.cache.get<string | null>(resolutionKey);
+  if (path === undefined) {
+    if (ctx.fs.stat(base)?.isFile()) {
+      path = SCRIPT_EXTENSIONS.some((ext) => base.endsWith(ext)) ? base : null;
+    } else {
+      const candidates = [...SCRIPT_EXTENSIONS, ".json", ".vue"].flatMap((ext) => [
+        `${base}${ext}`,
+        `${base}/index${ext}`,
+      ]);
+      const matches = candidates.filter((candidate) => ctx.fs.stat(candidate)?.isFile());
+      path =
+        matches.length === 1 && SCRIPT_EXTENSIONS.some((ext) => matches[0]!.endsWith(ext))
+          ? matches[0]!
+          : null;
+    }
+    ctx.cache.set(resolutionKey, path);
+  }
+  if (!path) return null;
+  const key = `nuxt/setup-context-ast:${path}`;
+  let program = ctx.cache.get<Record<string, unknown> | null>(key);
+  if (program === undefined) {
+    const text = ctx.fs.readText(path);
+    const parsed = text === undefined ? null : parseScriptResult(path, text);
+    program = parsed && !parsed.errors.length ? parsed.ast : null;
+    ctx.cache.set(key, program);
+  }
+  return program ? { path, program } : null;
+}
+
 export function createSetupContextAnalyzer(ctx: RuleContext) {
   const nuxt = ctx.project.nuxt!;
   const autoImports: ReadonlyMap<string, AutoImportEntry> =
@@ -253,35 +289,7 @@ export function createSetupContextAnalyzer(ctx: RuleContext) {
 
   function localExportRequiresContext(source: string, name: string) {
     if (active.size >= 8) return false;
-    const base = sourcePath(source, aliases, ctx.project.root);
-    if (!base || base.split("/").includes("node_modules")) return false;
-    const resolutionKey = `nuxt/setup-context-path:${base}`;
-    let path = ctx.cache.get<string | null>(resolutionKey);
-    if (path === undefined) {
-      if (ctx.fs.stat(base)?.isFile()) {
-        path = SCRIPT_EXTENSIONS.some((ext) => base.endsWith(ext)) ? base : null;
-      } else {
-        const candidates = [...SCRIPT_EXTENSIONS, ".json", ".vue"].flatMap((ext) => [
-          `${base}${ext}`,
-          `${base}/index${ext}`,
-        ]);
-        const matches = candidates.filter((candidate) => ctx.fs.stat(candidate)?.isFile());
-        path =
-          matches.length === 1 && SCRIPT_EXTENSIONS.some((ext) => matches[0]!.endsWith(ext))
-            ? matches[0]!
-            : null;
-      }
-      ctx.cache.set(resolutionKey, path);
-    }
-    if (!path) return false;
-    const key = `nuxt/setup-context-ast:${path}`;
-    let program = ctx.cache.get<Record<string, unknown> | null>(key);
-    if (program === undefined) {
-      const text = ctx.fs.readText(path);
-      const parsed = text === undefined ? null : parseScriptResult(path, text);
-      program = parsed && !parsed.errors.length ? parsed.ast : null;
-      ctx.cache.set(key, program);
-    }
+    const program = readProjectModule(ctx, sourcePath(source, aliases, ctx.project.root))?.program;
     if (!program) return false;
     const scope = moduleScope(program);
     const exported = scope.exports.get(name);
@@ -635,9 +643,16 @@ interface ModuleScope {
   bindings: Map<string, AnyNode>;
   appAutoImports: Set<string>;
   results: Map<AnyNode, boolean>;
+  /** Whether a project module's export may use Vue or Nuxt APIs, true when Doctor cannot read it. */
+  importMayUseFrameworkApi(local: string): boolean;
 }
 
-export function createModuleScope(ctx: RuleContext, program: AnyNode): ModuleScope {
+export function createModuleScope(
+  ctx: RuleContext,
+  program: AnyNode,
+  file = ctx.file.path,
+  modules = new Map<string, ModuleScope>(),
+): ModuleScope {
   const bindings = new Map<string, AnyNode>();
   for (const statement of program.body ?? []) {
     const declaration =
@@ -657,7 +672,33 @@ export function createModuleScope(ctx: RuleContext, program: AnyNode): ModuleSco
   const appAutoImports = new Set<string>();
   for (const entry of ctx.project.nuxt?.autoImportEntries ?? [])
     if (entry.kind === "app" || entry.kind === "layer") appAutoImports.add(entry.as ?? entry.name);
-  return { imports: importSources(program), bindings, appAutoImports, results: new Map() };
+  const imports = importSources(program);
+  const importedNames = new Map<string, string>();
+  for (const statement of program.body ?? [])
+    if (statement.type === "ImportDeclaration")
+      for (const specifier of statement.specifiers ?? [])
+        if (specifier.type === "ImportSpecifier" && specifier.local?.name)
+          importedNames.set(
+            specifier.local.name,
+            specifier.imported?.name ?? specifier.imported?.value ?? specifier.local.name,
+          );
+  const importMayUseFrameworkApi = (local: string) => {
+    const source = imports.get(local)!;
+    const base = /^\.\.?\//.test(source)
+      ? resolve(dirname(file), source)
+      : sourcePath(source, appAliases(ctx.project.nuxt!), ctx.project.root);
+    const module = readProjectModule(ctx, base);
+    const name = importedNames.get(local);
+    if (!module || !name) return true;
+    let scope = modules.get(module.path);
+    if (!scope) {
+      scope = createModuleScope(ctx, module.program, module.path, modules);
+      modules.set(module.path, scope);
+    }
+    const binding = scope.bindings.get(name);
+    return binding === undefined || mayUseFrameworkApi(binding, scope);
+  };
+  return { imports, bindings, appAutoImports, results: new Map(), importMayUseFrameworkApi };
 }
 
 /**
@@ -693,7 +734,9 @@ function scanFrameworkApi(node: AnyNode, scope: ModuleScope): boolean {
     const source = scope.imports.get(name);
     if (source !== undefined) {
       if (/^use[A-Z0-9]/.test(name) || FRAMEWORK_SOURCES.test(source)) found = true;
-      else if (!called && PROJECT_SOURCES.test(source) && !/^[A-Z0-9_]+$/.test(name)) found = true;
+      else if (!PROJECT_SOURCES.test(source)) return;
+      else if (called) found = scope.importMayUseFrameworkApi(name);
+      else if (!/^[A-Z0-9_]+$/.test(name)) found = true;
       return;
     }
     if (!called) return;

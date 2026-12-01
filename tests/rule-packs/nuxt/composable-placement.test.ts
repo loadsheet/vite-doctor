@@ -472,6 +472,46 @@ test.each([
   expect(result.diagnostics).toHaveLength(0);
 });
 
+// harlan-zw/requestindexing.com@fcb173e4 layers/pro-gsc/app/composables/useProGscdump/useProGscdump.ts:39
+const toastHelper = `export function showGscdumpErrorToast(message: string) {
+  const nuxtApp = useNuxtApp()
+  nuxtApp.runWithContext(() => useToast().add({ title: message }))
+}`;
+
+test.each([
+  ["a relative path", "../../utils/gscdump-toast"],
+  ["the ~ alias", "~/utils/gscdump-toast"],
+])("NUXT0078 follows project helpers imported through %s", async (_label, source) => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useProGscdump/useProGscdump.ts": `import { showGscdumpErrorToast } from '${source}'
+export function useProGscdump() {
+  return { fail: (message: string) => showGscdumpErrorToast(message) }
+}`,
+    "app/utils/gscdump-toast.ts": toastHelper,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
+test("NUXT0078 reports composables whose imported project helpers are plain", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useSlug.ts": `import { slugify } from '../utils/slugify'
+export function useSlug(input: string) { return slugify(input) }`,
+    "app/utils/slugify.ts": `import { trim } from './trim'
+export function slugify(input: string) { return trim(input).toLowerCase() }`,
+    "app/utils/trim.ts": `import { slugify } from './slugify'
+export function trim(input: string) { return input === '' ? slugify('-') : input.trim() }`,
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(["NUXT0078"]);
+});
+
+test("NUXT0078 does not report a composable whose imported project helper it cannot read", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useSlug.ts": `import { slugify } from '../utils/missing'
+export function useSlug(input: string) { return slugify(input) }`,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
 test("NUXT0078 keeps calls to unresolved auto-imports out of scope without a manifest", async () => {
   const source = `export function useSlug(input: string) { return slugify(input) }`;
   const result = await runNuxt(noStatelessComposable, {
