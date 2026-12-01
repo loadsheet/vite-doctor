@@ -14,13 +14,14 @@ import {
   findKeyOffset,
   hasLocaleFiles,
   hasNuxtI18nModule,
+  NUXT_I18N_MODULE,
 } from "./i18n-locales.js";
 import type { LocaleMessage } from "./i18n-locales.js";
 import { collectTranslationUsage, isKeyUsed, type TranslationUsage } from "./i18n-usage.js";
 import { analyzeScript, scopeDialect } from "../../../../core/internal/script-scope.js";
 import { indexScriptScope } from "./vue-api.js";
 
-const I18N_PACKAGE_NAMES = ["vue-i18n", "@nuxtjs/i18n"];
+const I18N_PACKAGE_NAMES = ["vue-i18n", NUXT_I18N_MODULE];
 const CODE_ELEMENTS = new Set(["code", "kbd", "pre", "samp"]);
 const STATIC_TEXT_ATTRIBUTES = new Set(["alt", "aria-label", "label", "placeholder", "title"]);
 
@@ -197,6 +198,7 @@ function projectHasI18n({ fs, project }: RuleContext): boolean {
   return (
     hasLocaleFiles(fs, root) ||
     projectHasI18nPackage(fs, root) ||
+    project.nuxt?.installedModules?.includes(NUXT_I18N_MODULE) ||
     hasNuxtI18nModule(fs, root) ||
     hasVueI18nEntry(fs)
   );

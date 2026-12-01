@@ -334,9 +334,17 @@ function keyCandidates(
       callee?.type === "MemberExpression" &&
       !callee.computed &&
       callee.property.name === "split" &&
+      call.arguments.length === 1 &&
       (separator === "," || separator === "|" || separator === ":")
-    )
+    ) {
+      const receivers = candidates(callee.object);
+      if (
+        receivers.length <= MAX_KEY_CANDIDATES &&
+        receivers.every((parts) => parts.every((part) => typeof part === "string"))
+      )
+        return receivers.map((parts) => [parts.join("").split(separator, 1)[0] ?? ""]);
       firstFieldSeparators.add(separator);
+    }
   }
   if (typeof node.value === "string" && (node.type === "Literal" || node.type === "StringLiteral"))
     return [[node.value]];
@@ -429,7 +437,11 @@ function collectScope(ast: ParsedScriptAst): FileScope {
       const callback = manager
         .getDeclaredVariables(fn)
         .find((variable) => variable.identifiers.includes(param));
-      if (callback && !callback.references.some((reference) => reference.isWrite()))
+      if (
+        callback &&
+        (kind === "tm" || !scope.callbacks.has(callback)) &&
+        !callback.references.some((reference) => reference.isWrite())
+      )
         scope.callbacks.set(callback, kind);
     }
   }

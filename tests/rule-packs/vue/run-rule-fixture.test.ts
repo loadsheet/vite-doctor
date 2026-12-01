@@ -1341,3 +1341,37 @@ test("Mokkapps/nuxt-email-renderer playground/emails/StackOverflowNewsletter.vue
     'Visible text "Searching for solutions" should come from Vue i18n.',
   ]);
 });
+
+const importedI18nConfig = `import i18n from '@nuxtjs/i18n'
+export default defineNuxtConfig({ modules: [[i18n, {}]] })`;
+
+const nuxtI18nActivationCases: Array<Record<string, string>> = [
+  { "nuxt.config.ts": importedI18nConfig },
+  { "nuxt.config.ts": importedI18nConfig.replace("[i18n, {}]", "i18n") },
+  { "layers/localized/nuxt.config.ts": importedI18nConfig },
+  {
+    "nuxt.config.ts": "export default defineNuxtConfig({ extends: [['./shared', {}]] })",
+    "shared/nuxt.config.ts": importedI18nConfig,
+  },
+  {
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      installedModules: ["@nuxtjs/i18n"],
+    }),
+  },
+];
+
+test.each(nuxtI18nActivationCases)("i18n recognizes Nuxt activation in %j", async (config) => {
+  const result = await runRuleFixture({
+    rule: noUntranslatedText,
+    framework: "nuxt",
+    files: {
+      ...config,
+      "package.json": JSON.stringify({ devDependencies: { "@nuxtjs/i18n": "^10.0.0" } }),
+      "app/app.vue": "<template><div>Hardcoded title</div></template>",
+    },
+  });
+  expect(result.diagnostics.map(({ message }) => message)).toEqual([
+    'Visible text "Hardcoded title" should come from Vue i18n.',
+  ]);
+});

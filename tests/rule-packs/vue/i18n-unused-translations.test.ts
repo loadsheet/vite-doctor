@@ -519,6 +519,34 @@ export function useAiTraining() {
   expect(reportedKeys(result)).toEqual(["aiTraining.heading"]);
 });
 
+test.each(["read(tm), read(t)", "read(t), read(tm)"])(
+  "preserves subtree usage for mixed callback call sites: %s",
+  async (calls) => {
+    const result = await runVue({
+      "locales/en.json": JSON.stringify({ nav: { home: "Home" }, unused: "Unused" }),
+      "src/App.vue": `<script setup>
+const { t, tm } = useI18n()
+function read(lookup) { return lookup('nav') }
+const messages = [${calls}][${calls.startsWith("read(tm)") ? 0 : 1}]
+</script><template>{{ messages.home }}</template>`,
+    });
+    expect(reportedKeys(result)).toEqual(["unused"]);
+  },
+);
+
+test("a known first split field only references the exact key", async () => {
+  const result = await runVue({
+    "locales/en.json": JSON.stringify({ menu: { home: "Home", old: "Old" } }),
+    "src/App.vue": `<script setup>
+const data = 'menu.home,icon'
+const event = 'menu.old,telemetry'
+const { t } = useI18n()
+const label = t(data.split(',')[0])
+</script><template>{{ label }}</template>`,
+  });
+  expect(reportedKeys(result)).toEqual(["menu.old"]);
+});
+
 test("taovc/pr-cockpit app/components/PrDetailDrawer.vue:44 resolves the local key prefix", async () => {
   const result = await runNuxt({
     "i18n/locales/en.json": JSON.stringify({
