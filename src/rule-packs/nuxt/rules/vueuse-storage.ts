@@ -1,9 +1,11 @@
+import type { SFCDescriptor } from "@vue/compiler-sfc";
 import {
   createRule,
   type ImportGraph,
   type RuleContext,
   type RuleVisitor,
 } from "../../../core/index.js";
+import { isClientGuardedExecution } from "../../../core/internal/doctor-helpers.js";
 import { runVisitors } from "../../../core/internal/rule-runner.js";
 import {
   analyzeScript,
@@ -11,7 +13,12 @@ import {
   type ScopeReference,
 } from "../../../core/internal/script-scope.js";
 import { createVueScriptForParsing, parseSfcFile } from "../../../core/internal/sfc.js";
-import { walkScriptLocal, type AnyNode } from "../../../core/rule-authoring.js";
+import {
+  TemplateNodeType,
+  walkScriptLocal,
+  walkTemplate,
+  type AnyNode,
+} from "../../../core/rule-authoring.js";
 import {
   isPiniaSource,
   isTransformedAppFile,
@@ -153,7 +160,8 @@ function storageVisitor(
         if (isInsideCallback(call, DEFERRED_CALLBACKS)) continue;
         if (isInsideDeferredFunction(call, calls)) continue;
         const storage = explicitBrowserStorage(ctx, call, composable);
-        if (storage) {
+        if (storage && isTemplateEventOnly(ctx, call, references)) continue;
+        if (storage && !isClientGuardedExecution(call, ctx.file.text)) {
           reportStorage(ctx, call, {
             why: `${composable}() receives ${storage}, which does not exist on the server, so server rendering throws before initOnMounted can defer the read.`,
             fix: `Use ${storage.endsWith("sessionStorage") ? "useSessionStorage" : "useLocalStorage"}(key, value, { initOnMounted: true }), which only touches browser storage on the client, or use useCookie() for state the server must render.`,
@@ -203,6 +211,49 @@ function renderMismatch(composable: string, store = false) {
 }
 
 type ReferenceOf = (identifier: AnyNode) => ScopeReference | undefined;
+
+function isTemplateEventOnly(
+  ctx: RuleContext,
+  call: AnyNode,
+  references: ReadonlyMap<number, ScopeReference>,
+) {
+  const template = ctx.file.templateAst;
+  const setup = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup;
+  const callback = ownerFunction(call);
+  const binding =
+    callback?.type === "FunctionDeclaration"
+      ? callback.id
+      : callback?.__doctorParent?.type === "VariableDeclarator" &&
+          callback.__doctorParent.init === callback
+        ? callback.__doctorParent.id
+        : undefined;
+  if (
+    !template ||
+    !setup ||
+    binding?.type !== "Identifier" ||
+    binding.start < setup.loc.start.offset ||
+    binding.end > setup.loc.end.offset ||
+    ownerFunction(callback)?.type !== "Program" ||
+    isRenderedTemplateName(ctx, binding.name)
+  )
+    return false;
+  for (const reference of references.values()) {
+    if (
+      reference.isRead() &&
+      reference.resolved?.identifiers.some((id) => id.range[0] === binding.start)
+    )
+      return false;
+  }
+  let event = false;
+  walkTemplate(template, (node, parent) => {
+    if (node.type !== TemplateNodeType.DIRECTIVE || node.name !== "on" || !node.exp) return;
+    if (parent?.type !== TemplateNodeType.ELEMENT || parent.tagType !== 0) return;
+    const expression = ctx.helpers.parseTemplateExpression(node.exp);
+    const handler = expression?.type === "CallExpression" ? expression.callee : expression;
+    if (handler?.type === "Identifier" && handler.name === binding.name) event = true;
+  });
+  return event;
+}
 
 function piniaCallResolver(ctx: RuleContext, referenceOf: ReferenceOf) {
   const nuxt = nuxtForFile(ctx, ctx.file.path);

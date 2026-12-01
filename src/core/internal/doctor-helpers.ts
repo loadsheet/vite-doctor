@@ -105,9 +105,7 @@ function isClientOnlyExecutionContext(
   runsImmediately?: (callback: unknown) => boolean,
 ): boolean {
   const parents = getDoctorParents(node);
-  if (parents.some((parent) => isClientGuardAncestor(parent, node, source))) return true;
-  if (parents.some((parent) => isShortCircuitedByClientGuard(parent, node, source))) return true;
-  if (isAfterServerExit(node)) return true;
+  if (isClientGuardedExecution(node, source)) return true;
   if (
     parents.some((parent) => {
       const callee = getCalleeName(parent);
@@ -144,6 +142,16 @@ function isClientOnlyExecutionContext(
         ))
     );
   });
+}
+
+export function isClientGuardedExecution(node: unknown, source: string): boolean {
+  return (
+    getDoctorParents(node).some(
+      (parent) =>
+        isClientGuardAncestor(parent, node, source) ||
+        isShortCircuitedByClientGuard(parent, node, source),
+    ) || isAfterServerExit(node)
+  );
 }
 
 function getDoctorParents(node: unknown): DoctorParent[] {

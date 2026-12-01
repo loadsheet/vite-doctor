@@ -263,6 +263,47 @@ test("explains that explicit browser storage throws during server rendering", as
   );
 });
 
+test("only reports explicit browser storage when the call can run on the server", async () => {
+  expect(
+    await lines({
+      "app/components/ClientGuard.vue": component(
+        `import { useStorage } from '@vueuse/core'
+if (import.meta.client) useStorage('draft', '', localStorage)`,
+      ),
+      "app/components/EventOnly.vue": component(
+        `import { useStorage } from '@vueuse/core'
+function saveDraft() { useStorage('draft', '', localStorage) }`,
+        '<button @click="saveDraft" />',
+      ),
+      "app/components/EventAndSetup.vue": component(
+        `import { useStorage } from '@vueuse/core'
+function saveDraft() { useStorage('draft', '', localStorage) }
+saveDraft()`,
+        '<button @click="saveDraft" />',
+      ),
+      "app/components/SetupOnly.vue": component(
+        `import { useStorage } from '@vueuse/core'
+useStorage('draft', '', localStorage)`,
+      ),
+    }),
+  ).toEqual(["EventAndSetup.vue:3", "SetupOnly.vue:3"]);
+});
+
+test("keeps render mismatch guidance for a client-guarded storage read", async () => {
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      "app/components/Draft.vue": component(
+        `import { useStorage } from '@vueuse/core'
+const draft = import.meta.client ? useStorage('draft', '', localStorage) : ''`,
+        "{{ draft }}",
+      ),
+    },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]!.why).toContain("hydration mismatch");
+});
+
 test("skips local or other-package bindings and functions only run on mount", async () => {
   expect(
     await lines({
