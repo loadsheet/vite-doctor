@@ -61,6 +61,15 @@ test.each([
   `publicKey: "-----BEGIN PUBLIC KEY-----"`,
   `projectKey: "project"`,
   `cacheKey: "v1"`,
+  // Ark-Aak/cp-oauth nuxt.config.ts:101, rendered into the data-cf-beacon attribute.
+  `cloudflareAnalyticsToken: process.env.NUXT_PUBLIC_CLOUDFLARE_ANALYTICS_TOKEN || ""`,
+  // AhoyLemon/kinda.fun nuxt.config.ts:97, the Firebase web config.
+  `firebase: {
+    apiKey: process.env.NUXT_PUBLIC_FIREBASE_API_KEY || "",
+    authDomain: process.env.NUXT_PUBLIC_FIREBASE_AUTH_DOMAIN || "",
+    projectId: process.env.NUXT_PUBLIC_FIREBASE_PROJECT_ID || "",
+  }`,
+  `auth: { apiKey: "AIza", authDomain: "app.firebaseapp.com", projectId: "app" }`,
 ])("does not treat public-by-design keys as secrets: %s", async (publicConfig) => {
   expect(await publicConfigDiagnostics(publicConfig)).toHaveLength(0);
 });
@@ -74,6 +83,7 @@ test.each([
   [`serviceApiKey: "service"`, "serviceApiKey"],
   [`adminApiKey: "admin"`, "adminApiKey"],
   [`githubToken: "ghp_"`, "githubToken"],
+  [`analytics: { apiToken: "cf" }`, "analytics.apiToken"],
   [`dbPassword: "hunter2"`, "dbPassword"],
 ])("reports secret-shaped key names as errors: %s", async (publicConfig, key) => {
   const diagnostics = await publicConfigDiagnostics(publicConfig);
@@ -88,4 +98,11 @@ test("reports generic API keys as a lower-confidence warning", async () => {
   expect(diagnostics[0]).toMatchObject({ severity: "warn", confidence: "heuristic-low" });
   expect(diagnostics[0]?.why).toContain("openaiApiKey");
   expect(diagnostics[0]?.why).toContain("browser");
+});
+
+test("names the nested path of a generic API key", async () => {
+  const diagnostics = await publicConfigDiagnostics(`openai: { apiKey: "sk-" }`);
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]?.severity).toBe("warn");
+  expect(diagnostics[0]?.why).toContain("runtimeConfig.public.openai.apiKey");
 });
