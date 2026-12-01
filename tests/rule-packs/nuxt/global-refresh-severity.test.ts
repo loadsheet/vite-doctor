@@ -63,6 +63,64 @@ test.each([
 })`,
   ],
   [
+    "a bare middleware default export",
+    "app/middleware/refresh.global.ts",
+    `export default async function () { await refreshNuxtData() }`,
+  ],
+  [
+    "a local function exported as middleware",
+    "app/middleware/refresh.global.ts",
+    `const handler = () => refreshNuxtData()
+export { handler as default }`,
+  ],
+  [
+    "a local function passed to defineNuxtRouteMiddleware",
+    "app/middleware/refresh.global.ts",
+    `export default defineNuxtRouteMiddleware(handler)
+function handler() { return refreshNuxtData() }`,
+  ],
+  [
+    "a local function passed to defineNuxtPlugin",
+    "app/plugins/refresh.ts",
+    `const setup = () => refreshNuxtData()
+export default defineNuxtPlugin(setup)`,
+  ],
+  [
+    "a local function used as an object plugin's setup",
+    "app/plugins/refresh.ts",
+    `const setup = () => refreshNuxtData()
+export default defineNuxtPlugin({ setup })`,
+  ],
+  [
+    "named middleware registered at runtime",
+    "app/plugins/refresh.ts",
+    `export default defineNuxtPlugin(() => {
+  addRouteMiddleware('refresh', async () => { await refreshNuxtData() }, { global: true })
+})`,
+  ],
+  [
+    "a local function registered as global middleware at runtime",
+    "app/plugins/refresh.ts",
+    `export default defineNuxtPlugin(() => {
+  const handler = () => refreshNuxtData()
+  addRouteMiddleware(handler)
+})`,
+  ],
+  [
+    "middleware registered through an aliased Nuxt import outside the middleware directory",
+    "app/composables/register-refresh.ts",
+    `import { addRouteMiddleware as register } from '#app'
+export function registerRefresh() {
+  register('refresh', () => refreshNuxtData())
+}`,
+  ],
+  [
+    "the top level of a plugin file",
+    "app/plugins/refresh.ts",
+    `refreshNuxtData()
+export default defineNuxtPlugin(() => {})`,
+  ],
+  [
     "a router navigation hook",
     "app/plugins/router.ts",
     `export default defineNuxtPlugin(() => {
@@ -78,4 +136,41 @@ useRouter().afterEach(() => refreshNuxtData())
   ],
 ])("reports an error for a global refresh in %s", async (_, file, source) => {
   expect(await severities(file, source)).toEqual(["error"]);
+});
+
+test("warns for a callback that shares a name with a different registered handler", async () => {
+  expect(
+    await severities(
+      "app/plugins/refresh.ts",
+      `const handler = () => refreshNuxtData()
+export default defineNuxtPlugin(() => {
+  const handler = () => {}
+  addRouteMiddleware(handler)
+})
+onSyncComplete(handler)`,
+    ),
+  ).toEqual(["warn"]);
+});
+
+test("warns for a deferred callback inside registered middleware", async () => {
+  expect(
+    await severities(
+      "app/plugins/refresh.ts",
+      `export default defineNuxtPlugin(() => {
+  addRouteMiddleware(() => onSyncComplete(() => refreshNuxtData()))
+})`,
+    ),
+  ).toEqual(["warn"]);
+});
+
+test("warns when a local API happens to be named addRouteMiddleware", async () => {
+  expect(
+    await severities(
+      "app/plugins/refresh.ts",
+      `export default defineNuxtPlugin(() => {
+  const addRouteMiddleware = callback => onSyncComplete(callback)
+  addRouteMiddleware(() => refreshNuxtData())
+})`,
+    ),
+  ).toEqual(["warn"]);
 });
