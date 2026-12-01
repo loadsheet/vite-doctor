@@ -309,3 +309,41 @@ test("is Strict-only and reports nothing under the Recommended Preset", async ()
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("bpolaszek/meiliweb ArrayValueRenderer.vue:36 and CompositeEmbedderForm.vue:24 render each other", async () => {
+  const diagnostics = await run({
+    ...app,
+    "app/components/documents/ArrayValueRenderer.vue": `<template>
+  <ValueRenderer v-for="value in values" :value="value" />
+</template>
+<script setup lang="ts">
+import ValueRenderer from './ValueRenderer.vue'
+defineProps<{ values: unknown[] }>()
+</script>`,
+    "app/components/documents/ValueRenderer.vue": `<template><component :is="component" :values="value" /></template>
+<script setup lang="ts">
+import { computed, defineAsyncComponent } from 'vue'
+const props = defineProps<{ value: unknown }>()
+const ArrayValueRenderer = defineAsyncComponent(() => import('./ArrayValueRenderer.vue'))
+const component = computed(() => Array.isArray(props.value) ? ArrayValueRenderer : 'span')
+</script>`,
+    "app/components/settings/embedder/CompositeEmbedderForm.vue": `<template><EmbedderSourceForm v-model="embedder[part]" :part /></template>
+<script setup lang="ts">
+import EmbedderSourceForm from './EmbedderSourceForm.vue'
+</script>`,
+    "app/components/settings/embedder/EmbedderSourceForm.vue": `<template><CompositeEmbedderForm v-if="embedder.source === 'composite'" v-model="embedder" /></template>
+<script setup lang="ts">
+import CompositeEmbedderForm from './CompositeEmbedderForm.vue'
+</script>`,
+  });
+
+  expect(diagnostics).toHaveLength(3);
+  const componentCycles = diagnostics.filter(({ file }) => file.startsWith("app/"));
+  expect(componentCycles.map(({ fix }) => fix)).toEqual([
+    expect.stringContaining("Preserve the recursive render"),
+    expect.stringContaining("Preserve the recursive render"),
+  ]);
+  expect(diagnostics.find(({ file }) => file === "src/router.ts")?.fix).toContain(
+    "Remove the import",
+  );
+});

@@ -1,11 +1,18 @@
 import { isAbsolute, relative } from "pathe";
-import { createRule, type ImportGraphEdge, type RuleContext } from "../../../core/index.js";
+import {
+  createRule,
+  type ComponentUsageGraph,
+  type ImportGraphEdge,
+  type RuleContext,
+} from "../../../core/index.js";
+import { tagCandidates } from "../../../core/internal/component-facts.js";
 import { walkAstFacts } from "../../../core/internal/facts.js";
 import { computeSccs } from "../../../core/internal/import-graph.js";
 import { parseScriptResult } from "../../../core/internal/script.js";
+import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
 import { sha256 } from "../../../core/internal/utils.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { memberPath, type AnyNode } from "./shared.js";
+import { memberPath, staticString, type AnyNode } from "./shared.js";
 
 const RULE_ID = "vite/hmr/no-circular-import-at-hmr-boundary";
 
@@ -68,10 +75,15 @@ export const noCircularImportAtHmrBoundary = createRule({
             back.kind === "auto-import"
               ? "pass it in at runtime without importing it"
               : "read it at runtime instead of importing it, such as useRouter() in a component instead of the router module";
+          const componentRecursion =
+            loop.every((item) => item.from.endsWith(".vue")) &&
+            (await isComponentRecursion(ctx, loop, await ctx.inventory.componentUsage()));
           ctx.report(
             diagnostics.VITE0029({
               why: `Circular import through the HMR boundary ${path(boundary)}: ${steps}. ${path(boundary)} is ${kind}. ${clientUnverified ? "The source graph does not establish that this whole loop runs in the browser. If it does, an edit that reaches this boundary can trigger a circular HMR update." : `When an edit inside this cycle reaches it, Vite marks the update as within a circular import, and the browser re-imports ${path(boundary)}, which can re-run modules of the cycle.`} If that re-import throws, for example because a module reads a binding of the cycle before it is initialized, Vite reloads the whole page instead of applying the update.`,
-              fix: `Remove the ${dependency} that leads from ${path(boundary)} back into the cycle: ${backAt} ${back.kind === "auto-import" ? EDGE_VERB[back.kind] : "imports"} '${back.specifier}'. Move what ${path(boundary)} needs from ${path(back.to!)} into a module that imports neither, or ${alternative}. Loading ${path(boundary)} lazily with import() does not help: Vite records dynamic imports as importers for HMR, so the loop stays. Do not decline HMR with import.meta.hot.decline() or suppress this Diagnostic to hide the cycle.`,
+              fix: componentRecursion
+                ? "Preserve the recursive render. If edits reload the page, register one component globally from an app entry and render it by name where it is currently imported. Vite tracks lazy imports for HMR too, so changing only the import to defineAsyncComponent does not break the cycle."
+                : `Remove the ${dependency} that leads from ${path(boundary)} back into the cycle: ${backAt} ${back.kind === "auto-import" ? EDGE_VERB[back.kind] : "imports"} '${back.specifier}'. Move what ${path(boundary)} needs from ${path(back.to!)} into a module that imports neither, or ${alternative}. Loading ${path(boundary)} lazily with import() does not help: Vite records dynamic imports as importers for HMR, so the loop stays. Do not decline HMR with import.meta.hot.decline() or suppress this Diagnostic to hide the cycle.`,
               sources: edge.range
                 ? [`${edge.from}:${edge.range.line}:${edge.range.column}`]
                 : undefined,
@@ -104,6 +116,50 @@ export const noCircularImportAtHmrBoundary = createRule({
     };
   },
 });
+
+async function isComponentRecursion(
+  ctx: RuleContext,
+  loop: readonly ImportGraphEdge[],
+  usage: ComponentUsageGraph,
+): Promise<boolean> {
+  for (const edge of loop) {
+    const component = usage.components.get(edge.from);
+    if (!component) return false;
+    if (edge.kind === "import") {
+      const imports = component.facts.imports.filter(({ source }) => source === edge.specifier);
+      if (
+        component.renders.some(
+          ({ target, usage }) =>
+            target === edge.to &&
+            imports.some(({ local }) => tagCandidates(usage.tag).includes(local)),
+        )
+      )
+        continue;
+    }
+    if (edge.kind === "dynamic-import") {
+      const text = ctx.fs.readText(edge.from);
+      if (!text) return false;
+      const { descriptor } = await parseSfcFile(edge.from, text);
+      const script = parseVueScripts(edge.from, descriptor, text);
+      let asyncComponent = false;
+      walkAstFacts(script, (value) => {
+        const node = value as AnyNode;
+        if (node.type !== "CallExpression" || node.callee?.name !== "defineAsyncComponent") return;
+        const loader = node.arguments[0];
+        const imported = loader?.type === "ArrowFunctionExpression" ? loader.body : undefined;
+        if (
+          imported?.type === "ImportExpression" &&
+          imported.start === edge.range?.start &&
+          staticString(imported.source) === edge.specifier
+        )
+          asyncComponent = true;
+      });
+      if (asyncComponent) continue;
+    }
+    return false;
+  }
+  return true;
+}
 
 type HmrImportEdge = ImportGraphEdge;
 
