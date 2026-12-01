@@ -4,6 +4,7 @@ import {
   diagnosticForCode,
   type DoctorRule,
   type RuleContext,
+  type RuleReportMetadata,
 } from "../../../../core/index.js";
 import { doctorInternalDiagnostics } from "../../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
@@ -31,7 +32,7 @@ export const delegatedMessages: Record<string, DelegatedText> = {
     `The ${unusedPropLabel(message)} is declared but never read in this component's script, template or style v-bind(). An unread prop is dead contract: callers can pass it and nothing changes. It is usually left behind when a refactor moved or dropped its use.`,
 
   "vue/props/no-mutating-props":
-    "Props belong to the parent. A direct write such as `props.count++` is rejected with a readonly warning in development and, in production, lasts only until the parent's next render overwrites it. A deep write such as `props.user.name = 'x'` or `v-model=\"props.user.name\"` silently changes the parent's object behind its back.",
+    "Props belong to the parent. Vue rejects direct writes to the props proxy in development. A deep write such as `props.user.name = 'x'` or `v-model=\"props.user.name\"` mutates the object the parent passed.",
   "vue/reactivity/no-computed-side-effects":
     "Computed getters are lazy and cached: Vue reruns them only when a dependency changed and the value is read, so writes, timers, or `.sort()`/`.reverse()` on a reactive array inside one run at unpredictable times, and `.sort()`/`.reverse()` reorder the source array in place. An `async` getter, or one that builds a Promise, makes the computed value a Promise instead of the data.",
   "vue/template/no-v-if-with-v-for":
@@ -49,7 +50,7 @@ export const delegatedSuggestions: Record<string, DelegatedText> = {
     `Remove the ${unusedPropLabel(message)} from the props declaration and from the parents that pass it, or restore the read the component lost. Once it is no longer declared, a value parents still pass falls through to the root element as an attribute. If the declaration exists to stop that, keep it and suppress this diagnostic with that reason.`,
 
   "vue/props/no-mutating-props":
-    "Emit an event (`emit('update:count', next)`) or declare the value with `defineModel()` so the parent applies the change, or copy the prop into local state (`const draft = ref(props.count)`) when the child needs its own editable value.",
+    "Emit an event or declare the value with `defineModel()` so the parent applies the change. For an independent local draft, copy a primitive directly. For an object or array, clone the data, including any nested values you edit. Putting the original object in a ref still shares it with the parent.",
   "vue/reactivity/no-computed-side-effects":
     "Keep the getter pure and synchronous: sort a copy (`[...items.value].sort()` or `items.value.toSorted()`), move writes and timers into a `watch` or an event handler, and load async data into a ref from a watcher or composable that the computed then reads.",
   "vue/template/no-v-if-with-v-for":
@@ -176,6 +177,10 @@ export function createEslintVueRule(options: {
   eslintOptions?: (ruleOptions: unknown, eslintId: string) => unknown;
   /** Drops eslint messages that Doctor does not treat as a defect, such as a style-only variant. */
   keepMessage?: (message: EslintMessage, ctx: RuleContext) => boolean;
+  messageOverrides?: (
+    message: EslintMessage,
+    ctx: RuleContext,
+  ) => EslintMessageOverrides | undefined;
   meta: DoctorRule["meta"];
   /** Set for rules that read template expressions, so TypeScript syntax in them is not lost. */
   templateReferences?: boolean;
@@ -197,7 +202,13 @@ export function createEslintVueRule(options: {
           for (const message of await runEslintBatch(batch)) {
             if (!message.ruleId || !eslintIds.includes(message.ruleId)) continue;
             if (options.keepMessage && !options.keepMessage(message, ctx)) continue;
-            reportEslintMessage(ctx, options.doctorId, options.meta, message);
+            reportEslintMessage(
+              ctx,
+              options.doctorId,
+              options.meta,
+              message,
+              options.messageOverrides?.(message, ctx),
+            );
           }
         },
       };
@@ -207,6 +218,10 @@ export function createEslintVueRule(options: {
 
 type EslintRuleConfig = "error" | ["error", ...unknown[]];
 export type EslintMessage = import("eslint").Linter.LintMessage;
+type EslintMessageOverrides = Pick<RuleReportMetadata, "severity" | "confidence"> & {
+  why: string;
+  fix: string;
+};
 
 interface EslintBatch {
   text: string;
@@ -360,6 +375,7 @@ function reportEslintMessage(
   doctorId: string,
   meta: DoctorRule["meta"],
   message: EslintMessage,
+  overrides?: EslintMessageOverrides,
 ) {
   const code = codeForRuleId(diagnosticCodesByRuleId, doctorId);
   if (!code) throw doctorInternalDiagnostics.DOC0013({ ruleId: doctorId });
@@ -367,12 +383,15 @@ function reportEslintMessage(
   if (!diagnostic) throw doctorInternalDiagnostics.DOC0013({ ruleId: doctorId, code });
   ctx.report(
     diagnostic({
-      why: delegatedText(delegatedMessages[doctorId], message.message),
-      fix: delegatedText(delegatedSuggestions[doctorId], message.message, eslintRemedy(message)),
+      why: overrides?.why ?? delegatedText(delegatedMessages[doctorId], message.message),
+      fix:
+        overrides?.fix ??
+        delegatedText(delegatedSuggestions[doctorId], message.message, eslintRemedy(message)),
     }),
     {
       ruleId: doctorId,
-      severity: meta.severity,
+      severity: overrides?.severity ?? meta.severity,
+      confidence: overrides?.confidence,
       category: meta.category,
       file: ctx.file.path,
       range: rangeFromLintMessage(ctx.file.text, message),
