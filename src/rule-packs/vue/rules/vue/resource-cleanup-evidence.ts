@@ -1,8 +1,9 @@
-import { dirname, resolve } from "pathe";
+import { dirname, isAbsolute, resolve } from "pathe";
 import picomatch from "picomatch";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import type { ImportGraph, RuleContext } from "../../../../core/index.js";
+import type { ImportGraph, NuxtProjectInfo, RuleContext } from "../../../../core/index.js";
 import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
+import { appAliases } from "../../../../core/internal/nuxt-import-paths.js";
 import { parseScriptResult } from "../../../../core/internal/script.js";
 import {
   analyzeScript,
@@ -104,13 +105,13 @@ async function isNuxtClientComponent(ctx: RuleContext): Promise<boolean> {
     !graph
       .importersOf(ctx.file.path)
       .some((edge) => !edge.typeOnly && edge.specifier !== "#components") &&
-    !globImportsFor(ctx, graph).some((matches) => matches(ctx.file.path))
+    !globImportsFor(ctx, graph, nuxt).some((matches) => matches(ctx.file.path))
   );
 }
 
 const globImportsByGraph = new WeakMap<ImportGraph, Array<(path: string) => boolean>>();
 
-function globImportsFor(ctx: RuleContext, graph: ImportGraph) {
+function globImportsFor(ctx: RuleContext, graph: ImportGraph, nuxt: NuxtProjectInfo) {
   const cached = globImportsByGraph.get(graph);
   if (cached) return cached;
   const matchers: Array<(path: string) => boolean> = [];
@@ -121,7 +122,8 @@ function globImportsFor(ctx: RuleContext, graph: ImportGraph) {
       ? parseGlobImporterSfc(file, text)
       : parseScriptResult(file, text);
     if (script.incomplete) matchers.push(() => true);
-    if (script.ast) collectGlobImports(script.ast, file, matchers);
+    if (script.ast)
+      collectGlobImports(script.ast, globPathResolver(ctx.project.root, nuxt, file), matchers);
   }
   globImportsByGraph.set(graph, matchers);
   return matchers;
@@ -137,9 +139,44 @@ function parseGlobImporterSfc(file: string, text: string) {
   return { ast: script.ast, incomplete: errors.length > 0 || script.incomplete };
 }
 
+function globPathResolver(root: string, nuxt: NuxtProjectInfo, file: string) {
+  const aliases = new Map(appAliases(nuxt));
+  const layer =
+    nuxt.localLayerAliases === false
+      ? undefined
+      : nuxt.layers
+          .filter((entry) => entry.srcDir && file.startsWith(`${resolve(root, entry.srcDir)}/`))
+          .sort((left, right) => right.srcDir!.length - left.srcDir!.length)[0];
+  if (layer && layer !== nuxt.layers[0]) {
+    for (const [alias, dir] of [
+      ["~", layer.srcDir],
+      ["@", layer.srcDir],
+      ["~~", layer.root],
+      ["@@", layer.root],
+    ] as const) {
+      aliases.set(alias, layer.aliases?.[alias] ?? (dir && resolve(root, dir)));
+    }
+  }
+  return (glob: string): { base: string; pattern: string } | undefined => {
+    const relativePrefix = /^(?:\.\.?\/)+/.exec(glob)?.[0];
+    if (relativePrefix)
+      return {
+        base: resolve(dirname(file), relativePrefix),
+        pattern: glob.slice(relativePrefix.length),
+      };
+    if (glob.startsWith("/")) return { base: root, pattern: glob.slice(1) };
+    for (const [alias, target] of aliases) {
+      if (!glob.startsWith(`${alias}/`)) continue;
+      if (target && isAbsolute(target))
+        return { base: target, pattern: glob.slice(alias.length + 1) };
+      break;
+    }
+  };
+}
+
 function collectGlobImports(
   node: AnyNode,
-  file: string,
+  resolveGlob: ReturnType<typeof globPathResolver>,
   matchers: Array<(path: string) => boolean>,
 ) {
   const callee = node.type === "CallExpression" ? unwrap(node.callee) : undefined;
@@ -170,13 +207,13 @@ function collectGlobImports(
       if (typeof pattern !== "string") continue;
       const excluded = pattern.startsWith("!");
       const glob = excluded ? pattern.slice(1) : pattern;
-      const prefix = /^(?:\.\.?\/)+/.exec(glob)?.[0];
-      if (customBase || !prefix) {
+      const resolved = customBase ? undefined : resolveGlob(glob);
+      if (!resolved) {
         if (!excluded) includes.push(() => true);
         continue;
       }
-      const base = `${resolve(dirname(file), prefix).replace(/\/$/, "")}/`;
-      const matches = picomatch(glob.slice(prefix.length), { dot: true });
+      const base = `${resolved.base.replace(/\/$/, "")}/`;
+      const matches = picomatch(resolved.pattern, { dot: true });
       (excluded ? excludes : includes).push(
         (path) => path.startsWith(base) && matches(path.slice(base.length)),
       );
@@ -186,7 +223,7 @@ function collectGlobImports(
         (path) => includes.some((match) => match(path)) && !excludes.some((match) => match(path)),
       );
   }
-  for (const child of children(node)) collectGlobImports(child, file, matchers);
+  for (const child of children(node)) collectGlobImports(child, resolveGlob, matchers);
 }
 
 export function replaceableEventListeners(ctx: RuleContext): Array<{ start: number; end: number }> {
