@@ -14,11 +14,9 @@ import {
 } from "../../../core/internal/request-values.js";
 import {
   handlerRouteRules,
+  hasNitroRouteCoverage,
   hasRouteRulesEvidence,
-  matchNitroRouteRules,
-  nitroHandlerRulePath,
   recordRouteRulesGap,
-  type NitroRouteRules,
 } from "../../../core/internal/route-rules.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
 import { walkScriptLocal } from "../../../core/rule-authoring.js";
@@ -359,21 +357,25 @@ function personalReads(input: AnyNode): Array<EventRequestRead & { label: string
   };
   const reads: Array<EventRequestRead & { label: string }> = [];
   walkScriptLocal(handler.body, (node) => {
-    if (node.type === "CallExpression") {
-      const name = h3Name(unwrap(node.callee));
-      if (name && PERSONAL_READERS.has(name) && node.arguments?.[0])
-        if (holdsRequestValue(node.arguments[0], event))
-          reads.push({ ...eventReaderDependency(name, node.arguments), label: `${name}()` });
-    } else {
-      const dependency = eventMemberDependency(node);
-      if (dependency && holdsRequestValue(node.object, event))
-        reads.push({
-          ...dependency,
-          label: dependency.kind === "event" ? "event.context" : "request headers",
-        });
-    }
+    const read = personalRead(node, event);
+    if (read) reads.push(read);
   });
   return reads;
+}
+
+function personalRead(node: AnyNode, event: RequestValueSources) {
+  if (node.type === "CallExpression") {
+    const name = h3Name(unwrap(node.callee));
+    if (name && PERSONAL_READERS.has(name) && holdsRequestValue(node.arguments?.[0], event))
+      return { ...eventReaderDependency(name, node.arguments), label: `${name}()` };
+  } else {
+    const dependency = eventMemberDependency(node);
+    if (dependency && holdsRequestValue(node.object, event))
+      return {
+        ...dependency,
+        label: dependency.kind === "event" ? "event.context" : "request headers",
+      };
+  }
 }
 
 export const preferCachedEventHandler = createRule({
@@ -395,16 +397,11 @@ export const preferCachedEventHandler = createRule({
     return {
       Program(node: AnyNode) {
         const call = exportedEventHandler(node);
-        const handler = call && handlerFunction(call);
-        if (!FUNCTION_TYPES.has(handler?.type)) return;
+        const roots = call && eventHandlerFunctions(call);
+        if (!roots) return;
         if (!isUncoveredRoute(ctx)) return;
-        const functions = new Set([handler]);
-        const calls: AnyNode[] = [];
-        for (const fn of functions) {
-          collectHandlerCalls(fn.body, calls, functions);
-          if (personalReads(fn).length) return;
-        }
-        if (calls.some((call) => BODY_READERS.has(h3Name(unwrap(call.callee)) ?? ""))) return;
+        const calls = publicHandlerCalls(roots);
+        if (!calls) return;
         if (
           !calls.some((call) => {
             const name = requestImportName(
@@ -445,22 +442,90 @@ const BODY_READERS = new Set([
   "readFormData",
 ]);
 
-function collectHandlerCalls(node: AnyNode, calls: AnyNode[], functions: Set<AnyNode>) {
+function eventHandlerFunctions(call: AnyNode): AnyNode[] | undefined {
+  const options = localValue(call.arguments?.[0]);
+  if (FUNCTION_TYPES.has(options?.type)) return [options];
+  if (options?.type !== "ObjectExpression") return;
+  const properties = new Map<string, AnyNode>();
+  for (const property of options.properties) {
+    if (property.type !== "Property" || propertyName(property) === undefined) return;
+    properties.set(propertyName(property)!, property);
+  }
+  const handler = localValue(properties.get("handler")?.value);
+  if (properties.get("handler")?.kind !== "init" || !FUNCTION_TYPES.has(handler?.type)) return;
+  const roots = [handler];
+  for (const name of ["onRequest", "onBeforeResponse"]) {
+    const property = properties.get(name);
+    if (!property) continue;
+    if (property.kind !== "init") return;
+    const value = localValue(property.value);
+    const hooks = value?.type === "ArrayExpression" ? value.elements.map(localValue) : [value];
+    if (hooks.some((hook: AnyNode) => !FUNCTION_TYPES.has(hook?.type))) return;
+    roots.push(...hooks);
+  }
+  return roots;
+}
+
+function publicHandlerCalls(roots: AnyNode[]): AnyNode[] | undefined {
+  const functions = new Set(roots);
+  const calls: AnyNode[] = [];
+  const members: AnyNode[] = [];
+  const edges: Array<{ callee: AnyNode; arguments: AnyNode[] }> = [];
+  for (const fn of functions) {
+    walkHandlerBody(fn.body, functions, (node) => {
+      if (node.type === "MemberExpression") members.push(node);
+      if (node.type !== "CallExpression") return;
+      calls.push(node);
+      const callee = localValue(node.callee);
+      if (FUNCTION_TYPES.has(callee?.type)) {
+        functions.add(callee);
+        edges.push({ callee, arguments: node.arguments });
+      }
+    });
+  }
+  const parameters = new Map<AnyNode, Set<number>>(roots.map((fn) => [fn, new Set([0])]));
+  const event: RequestValueSources = {
+    isSource: () => false,
+    parameter: (fn, index) => parameters.get(fn)?.has(index) ?? false,
+  };
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const edge of edges) {
+      for (const [index, argument] of edge.arguments.entries()) {
+        if (index >= edge.callee.params.length) break;
+        if (argument.type === "SpreadElement") break;
+        if (parameters.get(edge.callee)?.has(index) || !holdsRequestValue(argument, event))
+          continue;
+        const indexes = parameters.get(edge.callee) ?? new Set<number>();
+        indexes.add(index);
+        parameters.set(edge.callee, indexes);
+        changed = true;
+      }
+    }
+  }
+  if (members.some((node) => personalRead(node, event))) return;
+  if (
+    calls.some(
+      (node) => personalRead(node, event) || BODY_READERS.has(h3Name(unwrap(node.callee)) ?? ""),
+    )
+  )
+    return;
+  return calls;
+}
+
+function walkHandlerBody(node: AnyNode, functions: Set<AnyNode>, visit: (node: AnyNode) => void) {
   if (!node?.type) return;
   if (FUNCTION_TYPES.has(node.type)) {
     if (node.__doctorParent?.type === "CallExpression") functions.add(node);
     return;
   }
-  if (node.type === "CallExpression") {
-    calls.push(node);
-    const callee = localValue(node.callee);
-    if (FUNCTION_TYPES.has(callee?.type)) functions.add(callee);
-  }
+  visit(node);
   for (const key of getNodeVisitorKeys(node)) {
     const child = node[key];
     if (Array.isArray(child)) {
-      for (const entry of child) collectHandlerCalls(entry, calls, functions);
-    } else collectHandlerCalls(child, calls, functions);
+      for (const entry of child) walkHandlerBody(entry, functions, visit);
+    } else walkHandlerBody(child, functions, visit);
   }
 }
 
@@ -470,32 +535,23 @@ function isUncoveredRoute(ctx: RuleContext) {
   if (fact.state === "absent") return false;
   if (fact.state === "resolved")
     return fact.routes.some(
-      ({ route, rules }) => !routeCovered(route, rules, manifest?.prerenderRoutes),
+      ({ route }) =>
+        !hasNitroRouteCoverage(
+          manifest?.resolvedRouteRules ?? {},
+          route,
+          manifest?.prerenderRoutes,
+        ),
     );
   const file = nitroRouteFile(ctx, ctx.file.path);
   if (!file) return false;
   const options = readStaticConfigOptions(ctx, "nuxt");
   const route = nitroFileRoutePath(ctx, file);
   const prerender = options.findLast(({ path }) => path.join(".") === "nitro.prerender");
-  const routeOptions = options.filter(({ path }) => path.at(-1) === "routeRules");
-  if (routeOptions.some((option) => !option.routeRules)) {
-    return !routeCovered(route, {}, prerender?.strings);
-  }
-  const rules = Object.assign({}, ...routeOptions.map((option) => option.routeRules));
-  return !routeCovered(
-    route,
-    matchNitroRouteRules(rules, nitroHandlerRulePath(route)),
-    prerender?.strings,
-  );
-}
-
-function routeCovered(route: string, rules: NitroRouteRules, prerender: string[] = []) {
-  return (
-    prerender.includes(route) ||
-    rules.prerender === true ||
-    Boolean(rules.cache) ||
-    (rules.isr !== undefined && rules.isr !== false)
-  );
+  const rootRules = options.findLast(({ path }) => path.join(".") === "routeRules");
+  const nitroRules = options.findLast(({ path }) => path.join(".") === "nitro.routeRules");
+  if ([rootRules, nitroRules].some((option) => option && !option.routeRules)) return true;
+  const rules = { ...rootRules?.routeRules, ...nitroRules?.routeRules };
+  return !hasNitroRouteCoverage(rules, route, prerender?.strings);
 }
 
 export const rules: DoctorRule[] = [noPersonalizedCachedHandler, preferCachedEventHandler];

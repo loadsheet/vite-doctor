@@ -105,7 +105,7 @@ export function handlerRouteRules(project: RouteRulesProject, file: string): Rou
   };
 }
 
-export function nitroHandlerRulePath(route: string) {
+function nitroHandlerRulePath(route: string) {
   return route.replace(/\*\*(?::\w+)?|:\w+/g, "_");
 }
 
@@ -168,8 +168,60 @@ function routeRulesMatcher(project: RouteRulesProject): Matcher | null {
   return source ? matcherFor(source) : null;
 }
 
-export function matchNitroRouteRules(source: Record<string, unknown>, path: string) {
-  return match(matcherFor(source), path).rules;
+/** Coverage for cache advice needs more than Nitro's sample match for a registered handler. */
+export function hasNitroRouteCoverage(
+  source: Record<string, unknown>,
+  route: string,
+  prerenderSeeds: readonly string[] = [],
+) {
+  const matcher = matcherFor(source);
+  if (!/[:*\\]/.test(route)) {
+    const path = route.replace(/\/$/, "") || "/";
+    const { rules } = match(matcher, path);
+    return (
+      Boolean(rules.cache) ||
+      isrEnabled(rules) ||
+      (rules.prerender !== false &&
+        (prerenderSeeds.includes(path) ||
+          (path !== "/" && prerenderSeeds.includes(`${path}/`)) ||
+          matcher.rules.get(path)?.prerender === true ||
+          (path !== "/" && matcher.rules.get(`${path}/`)?.prerender === true)))
+    );
+  }
+
+  const prefix = literalRoutePrefix(route);
+  const covering: Array<[string, NitroRouteRules]> = [];
+  const partial: NitroRouteRules[] = [];
+  for (const [pattern, rules] of matcher.rules) {
+    const rulePrefix = literalRoutePrefix(pattern);
+    if (pattern === `${rulePrefix}/**` && isRoutePrefix(rulePrefix, prefix)) {
+      covering.push([rulePrefix, rules]);
+    } else if (isRoutePrefix(prefix, rulePrefix) || isRoutePrefix(rulePrefix, prefix)) {
+      partial.push(rules);
+    }
+  }
+  const rules = defu(
+    {},
+    ...covering.sort(([left], [right]) => right.length - left.length).map(([, rule]) => rule),
+  ) as NitroRouteRules;
+  return (
+    (Boolean(rules.cache) && !partial.some((rule) => rule.cache === false)) ||
+    (isrEnabled(rules) && !partial.some((rule) => rule.isr === false))
+  );
+}
+
+function isrEnabled(rules: NitroRouteRules) {
+  return rules.isr !== undefined && rules.isr !== false;
+}
+
+function literalRoutePrefix(pattern: string) {
+  const segments = pattern.replace(/\/$/, "").split("/");
+  const dynamic = segments.findIndex((segment) => /[:*\\]/.test(segment));
+  return segments.slice(0, dynamic < 0 ? segments.length : dynamic).join("/");
+}
+
+function isRoutePrefix(prefix: string, path: string) {
+  return path === prefix || path.startsWith(`${prefix}/`);
 }
 
 function matcherFor(source: Record<string, unknown>): Matcher {

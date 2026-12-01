@@ -53,22 +53,116 @@ export default defineEventHandler(async (event) => {
   ).toEqual(["NUXT0063"]);
 });
 
-test.each(["prerender: true", "cache: { maxAge: 60 }", "swr: 60", "isr: true"])(
-  "skips a route with %s and respects a more specific override",
-  async (rule) => {
-    const route = `export default defineEventHandler(async () => await $fetch('/catalog'))`;
-    const option = rule.split(":")[0];
-    expect(
-      await findings({
-        "nuxt.config.ts": `export default defineNuxtConfig({
-  routeRules: { '/api/catalog/**': { ${rule} }, '/api/catalog/fresh': { ${option}: false } },
+const publicHandler = `export default defineEventHandler(() => $fetch('/catalog'))`;
+
+test.each([
+  ["'/api/catalog/**': { cache: { maxAge: 60 } }", []],
+  ["'/api/catalog/**': { swr: 60 }", []],
+  ["'/api/catalog/**': { isr: true }", []],
+  ["'/api/catalog/**': { prerender: true }", ["NUXT0063"]],
+  ["'/api/catalog/_': { cache: { maxAge: 60 } }", ["NUXT0063"]],
+  ["'/api/catalog/**': { swr: 60 }, '/api/catalog/fresh': { cache: false }", ["NUXT0063"]],
+])("requires route-wide coverage with %s", async (rules, expected) => {
+  expect(
+    await findings({
+      "nuxt.config.ts": `export default defineNuxtConfig({ routeRules: { ${rules} } })`,
+      "server/api/catalog/[id].get.ts": publicHandler,
+    }),
+  ).toEqual(expected);
+});
+
+test.each([
+  [
+    "nitro: { routeRules: { '/api/catalog': { cache: { maxAge: 60 } } } }, routeRules: { '/api/catalog': { cache: false } }",
+    [],
+  ],
+  [
+    "routeRules: { '/api/catalog': { cache: false } }, nitro: { routeRules: { '/api/catalog': { cache: { maxAge: 60 } } } }",
+    [],
+  ],
+  [
+    "routeRules: { '/api/catalog': { cache: { maxAge: 60 } } }, nitro: { routeRules: { '/api/catalog': { prerender: false } } }",
+    ["NUXT0063"],
+  ],
+])("prioritizes nested Nitro rules: %s", async (options, expected) => {
+  expect(
+    await findings({
+      "nuxt.config.ts": `export default defineNuxtConfig({ ${options} })`,
+      "server/api/catalog.get.ts": publicHandler,
+    }),
+  ).toEqual(expected);
+});
+
+test.each([
+  ["'/api/catalog': { prerender: true }", "[]", []],
+  ["'/api/**': { prerender: true }", "[]", ["NUXT0063"]],
+  ["'/api/**': { prerender: true }", "['/api/catalog']", []],
+  ["'/api/catalog': { prerender: false }", "['/api/catalog']", ["NUXT0063"]],
+])("requires an eligible prerender target with %s and seeds %s", async (rules, seeds, expected) => {
+  expect(
+    await findings({
+      "nuxt.config.ts": `export default defineNuxtConfig({
+  routeRules: { ${rules} }, nitro: { prerender: { routes: ${seeds} } },
 })`,
-        "server/api/catalog/[id].get.ts": route,
-        "server/api/catalog/fresh.get.ts": route,
+      "server/api/catalog.get.ts": publicHandler,
+    }),
+  ).toEqual(expected);
+});
+
+test.each([
+  [{ "/api/catalog/_": { cache: {} } }, ["NUXT0063"]],
+  [{ "/api/catalog/**": { cache: {} } }, []],
+  [{ "/api/catalog/**": { cache: {} }, "/api/catalog/fresh": { cache: false } }, ["NUXT0063"]],
+])("checks coverage of resolved Nitro routes with %j", async (resolvedRouteRules, expected) => {
+  const file = "server/api/catalog/[id].get.ts";
+  expect(
+    await findings({
+      [file]: publicHandler,
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2100-01-01T00:00:00.000Z",
+        resolvedServerHandlers: [{ file, route: "/api/catalog/:id", method: "get" }],
+        resolvedRouteRules,
+        routeRulePageMtimes: {},
       }),
-    ).toEqual(["NUXT0063"]);
-  },
-);
+    }),
+  ).toEqual(expected);
+});
+
+test.each([
+  `function loadCatalog(name, request) {
+  return $fetch('/catalog', { query: { name, currency: getCookie(request, 'currency') } })
+}
+function forward(request) { return loadCatalog('all', request) }
+export default defineEventHandler(event => forward(event))`,
+  `export default defineEventHandler({
+  onRequest(event) { event.context.currency = getCookie(event, 'currency') },
+  handler() { return $fetch('/catalog') },
+})`,
+  `const localize = (event, response) => { response.body.currency = getCookie(event, 'currency') }
+export default defineEventHandler({
+  onBeforeResponse: [localize],
+  handler() { return $fetch('/catalog') },
+})`,
+  `import { localize } from './hooks'
+export default defineEventHandler({ onRequest: [localize], handler: () => $fetch('/catalog') })`,
+])("skips request-specific or unknown handler behavior: %s", async (source) => {
+  expect(await findings({ "server/api/catalog.get.ts": source })).toEqual([]);
+});
+
+test("keeps analyzing known public hooks and helpers without an event argument", async () => {
+  expect(
+    await findings({
+      "server/api/catalog.get.ts": `function fromFixture(fixture) {
+  return getCookie(fixture, 'currency')
+}
+const options = {
+  onRequest: [() => {}],
+  handler() { return $fetch('/catalog', { query: { currency: fromFixture(fixedFixture) } }) },
+}
+export default defineEventHandler(options)`,
+    }),
+  ).toEqual(["NUXT0063"]);
+});
 
 test("skips request data read in a handler regardless of the event parameter name", async () => {
   expect(
