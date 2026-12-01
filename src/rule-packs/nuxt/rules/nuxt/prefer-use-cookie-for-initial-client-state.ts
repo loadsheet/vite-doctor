@@ -1,4 +1,11 @@
-import { AnyNode, createRule, isClientOnlyPath, isNuxtRuntimeFile, report } from "./shared.js";
+import {
+  AnyNode,
+  createRule,
+  isClientOnlyPath,
+  isNuxtRuntimeFile,
+  rendersOnServer,
+  report,
+} from "./shared.js";
 
 export const preferUseCookieForInitialClientState = createRule({
   meta: {
@@ -13,7 +20,8 @@ export const preferUseCookieForInitialClientState = createRule({
     prefilter: { calls: ["localStorage.getItem", "sessionStorage.getItem"] },
   },
   create(ctx) {
-    if (!isNuxtRuntimeFile(ctx) || isClientOnlyPath(ctx.file.relativePath)) return;
+    if (!isNuxtRuntimeFile(ctx) || isClientOnlyPath(ctx.file.relativePath) || !rendersOnServer(ctx))
+      return;
     return {
       CallExpression(node: AnyNode) {
         if (

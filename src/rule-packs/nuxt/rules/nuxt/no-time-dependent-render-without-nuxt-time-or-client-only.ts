@@ -6,6 +6,7 @@ import {
   isNewDate,
   isNuxtRuntimeFile,
   report,
+  rendersOnServer,
 } from "./shared.js";
 
 export const noTimeDependentRenderWithoutNuxtTimeOrClientOnly = createRule({
@@ -24,7 +25,8 @@ export const noTimeDependentRenderWithoutNuxtTimeOrClientOnly = createRule({
     if (
       !isNuxtRuntimeFile(ctx) ||
       isClientOnlyPath(ctx.file.relativePath) ||
-      ctx.helpers.isNuxtServerFile(ctx.file.relativePath)
+      ctx.helpers.isNuxtServerFile(ctx.file.relativePath) ||
+      !rendersOnServer(ctx)
     )
       return;
     const visit = (node: AnyNode) => {

@@ -7,6 +7,7 @@ import { dirname, join, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { projectWorkspacePackages } from "../../../../core/internal/applicability.js";
 import { owningWorkspacePackage } from "../../../../core/internal/workspace-packages.js";
+import { pageRouteRules } from "../../../../core/internal/route-rules.js";
 
 export const NUXT_APP_DIRS = new Set([
   "assets",
@@ -108,6 +109,21 @@ export function isConfigBuildFile(ctx: RuleContext) {
 
 export function isNuxtRuntimeFile(ctx: RuleContext) {
   return isRuntimeAppFile(ctx);
+}
+
+/**
+ * Whether Nuxt can render this file on the server: the owning app keeps `ssr` on, and route rules
+ * do not turn it off for every route of the page. A component can render on any route, so only
+ * pages Doctor maps to routes use route rules.
+ */
+export function rendersOnServer(ctx: RuleContext) {
+  if (!ctx.project.ssr || ctx.project.nuxt?.ssr === false) return false;
+  const page = pageRouteRules(ctx.project, ctx.file.path);
+  return !(
+    page.state === "resolved" &&
+    page.routes.length > 0 &&
+    page.routes.every((route) => route.rules.ssr === false)
+  );
 }
 
 export function isExplicitlyScannedByNuxt(ctx: RuleContext, kind: "imports" | "shared") {
@@ -308,7 +324,19 @@ function isConfigBuildPath(relativePath: string) {
       relativePath,
     ) ||
     /(^|\/)package\.json$/.test(relativePath) ||
-    /^(config|scripts|tools|test|tests|\.github)\//.test(relativePath)
+    /^(config|scripts|tools|test|tests|\.github)\//.test(relativePath) ||
+    isTestSupportPath(relativePath)
+  );
+}
+
+// Test runners load these; Nuxt bundles them only if app code imports them.
+function isTestSupportPath(relativePath: string) {
+  return (
+    /(^|\/)(__tests?__|__test-utils__|__mocks__|__fixtures__|test-utils)\//.test(relativePath) ||
+    /\.(test|spec)\.[cm]?[jt]sx?$/.test(relativePath) ||
+    /(^|\/)(vitest|test)[.-]setup\.[cm]?[jt]s$|(^|\/)setup[.-]tests?\.[cm]?[jt]s$/.test(
+      relativePath,
+    )
   );
 }
 

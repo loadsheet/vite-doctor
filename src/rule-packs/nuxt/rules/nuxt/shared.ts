@@ -38,6 +38,7 @@ export {
   isRuntimeAppFile,
   isServerRuntimeFile,
   nuxtPagePath,
+  rendersOnServer,
   resolveSameFile,
   toPosixPath,
   NUXT_APP_DIRS,
@@ -180,7 +181,7 @@ export function isObjectPropertyKey(node: AnyNode) {
 export function isKnownGuardedBrowserGlobal(text: string, offset: number) {
   const before = text.slice(Math.max(0, offset - 80), offset);
   return (
-    /import\.meta\.client|process\.client|typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*!==?\s*["']undefined["']/.test(
+    /import\.meta\.(?:client|browser)|process\.client|typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*!==?\s*["']undefined["']/.test(
       before,
     ) ||
     /if\s*\([^)\n]*typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*={2,3}\s*["']undefined["'][^)\n]*$/.test(

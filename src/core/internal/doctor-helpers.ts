@@ -223,11 +223,17 @@ function isEmptyOnServer(node: unknown, seen = new Set<unknown>()): boolean {
     case "MemberExpression":
     case "StaticMemberExpression": {
       const name = getRuntimeFlagName(value);
-      if (name === "import.meta.client" || name === "process.client") return true;
+      if (
+        name === "import.meta.client" ||
+        name === "import.meta.browser" ||
+        name === "process.client"
+      )
+        return true;
       if (value.computed || getNodeName(value.property) !== "value") return false;
       const object = unwrapTsExpression(value.object);
       if (object?.type !== "Identifier") return false;
       const init = unwrapTsExpression(constInitializer(object));
+      if (isTemplateRefCall(init)) return true;
       if (!isVueComputedCall(init) || init.arguments?.length !== 1) return false;
       return functionResultIsEmptyOnServer(init.arguments[0], seen);
     }
@@ -254,6 +260,23 @@ function getRuntimeFlagName(node: any): string | null {
   if (object?.type === "Identifier" && object.name === "process" && hasLocalBinding(object))
     return null;
   return getNodeName(node);
+}
+
+// Vue fills a template ref only when it mounts the element, so it stays empty on the server.
+function isTemplateRefCall(node: any): boolean {
+  if (node?.type !== "CallExpression") return false;
+  const callee = getNodeName(unwrapTsExpression(node.callee));
+  if (callee === "useTemplateRef") return true;
+  if (callee !== "ref" && callee !== "shallowRef") return false;
+  const [initial] = node.arguments ?? [];
+  if (initial && !isEmptyOnServer(initial)) return false;
+  const [type] = (node.typeArguments ?? node.typeParameters)?.params ?? [];
+  const members = type?.type === "TSUnionType" ? type.types : [type];
+  return members.some(
+    (member: any) =>
+      member?.type === "TSTypeReference" &&
+      /^(?:HTML\w*Element|SVG\w*Element|Element)$/.test(getNodeName(member.typeName) ?? ""),
+  );
 }
 
 function isVueComputedCall(node: any): boolean {
@@ -382,7 +405,7 @@ function isDescendantOf(node: unknown, ancestor: unknown): boolean {
 
 function isClientGuardText(text: string): boolean {
   return (
-    /\b(import\.meta\.client|process\.client)\b|(?:^|[^\w$])(isBrowser|isClient)(?:\(\)|[^\w$]|$)/.test(
+    /\b(import\.meta\.(?:client|browser)|process\.client)\b|(?:^|[^\w$])(isBrowser|isClient)(?:\(\)|[^\w$]|$)/.test(
       text,
     ) ||
     /typeof\s+(window|document|localStorage|sessionStorage|navigator)\s*!==?\s*["']undefined["']/.test(
@@ -434,9 +457,14 @@ function isComputedSetter(functionNode: unknown): boolean {
 
 function isClientOnlyObjectCallback(functionNode: unknown): boolean {
   const property = (functionNode as any)?.__doctorParent;
-  const key = property?.key?.name ?? property?.key?.value;
-  if (property?.type !== "Property" || key !== "handler") return false;
-  return getDoctorParents(property).some((parent) => getCalleeName(parent) === "defineShortcuts");
+  if (property?.type !== "Property" || property.value !== functionNode) return false;
+  const key = property.key?.name ?? property.key?.value;
+  // Nuxt UI takes `{ meta_k: () => {} }` or `{ meta_k: { handler } }` and calls both on keydown.
+  const shortcuts = key === "handler" ? property.__doctorParent?.__doctorParent : property;
+  const call = shortcuts?.__doctorParent?.__doctorParent;
+  return (
+    getCalleeName(call) === "defineShortcuts" && call.arguments?.[0] === shortcuts.__doctorParent
+  );
 }
 
 function isDeferredCallback(functionNode: unknown): boolean {
