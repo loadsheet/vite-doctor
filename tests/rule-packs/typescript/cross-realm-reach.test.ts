@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { afterAll, expect, test } from "vite-plus/test";
 import { createProjectFixture } from "../../../src/core/testkit.js";
 import {
@@ -6,7 +7,18 @@ import {
   noCrossRealmWebInstanceof,
 } from "../../../src/rule-packs/typescript/index.js";
 
-const app = createProjectFixture({ framework: "vite", files: { "tsconfig.json": "{}" } });
+const app = createProjectFixture({
+  framework: "vite",
+  files: {
+    "tsconfig.json": "{}",
+    "package.json": JSON.stringify({
+      name: "app",
+      private: true,
+      main: "./dist/index.js",
+      dependencies: { vite: "^8.0.0" },
+    }),
+  },
+});
 const library = createProjectFixture({
   framework: "vite",
   files: {
@@ -185,11 +197,91 @@ export const isDate = (value: unknown) => value instanceof Date`,
   expect(found.map(({ code, line }) => [code, line])).toEqual([["TS0013", 3]]);
 });
 
-test("reports app code that reads values from another window", async () => {
+test("second fetch implementations affect only web class identity checks", async () => {
+  const found = await findings(
+    app,
+    "src/response.ts",
+    `import { Response as UndiciResponse } from 'undici'
+export const isResponse = (value: unknown) => value instanceof Response
+export const matchPrototype = (value: unknown) => Object.getPrototypeOf(value) === Response.prototype
+export const matchConstructor = (value: any) => value.constructor === Response
+export const matchDate = (value: unknown) => Object.getPrototypeOf(value) === Date.prototype
+export const isDate = (value: unknown) => value instanceof Date
+matchPrototype(new UndiciResponse('ok'))`,
+  );
+  expect(found.map(({ code, line }) => [code, line])).toEqual([
+    ["TS0013", 2],
+    ["TS0014", 3],
+    ["TS0014", 4],
+  ]);
+  expect(found[1]!.message).toContain("another implementation");
+});
+
+test.each([
+  "import type { Context } from 'node:vm'",
+  "import { type Context } from 'node:vm'",
+  "import type vm = require('node:vm')",
+  "export type Context = import('node:vm').Context",
+  "import { type Response as UndiciResponse } from 'undici'",
+  "export const count = (animation: { frames: unknown[] }) => animation.frames.length",
+  "export type Realm = ShadowRealm",
+  "export const lookUp = (require: (name: string) => unknown) => require('node:vm')",
+  "export const create = (ShadowRealm: new () => object) => new ShadowRealm()",
+  "export const open = (window: { open(): void }) => window.open()",
+  "export const send = (frame: HTMLIFrameElement) => frame.contentWindow?.postMessage('ping', '*')",
+  "export const same = (frame: HTMLIFrameElement, event: MessageEvent) => frame.contentWindow === event.source",
+])("does not infer runtime reachability from %s", async (source) => {
+  expect(
+    await findings(
+      app,
+      "src/evidence.ts",
+      `${source}
+export const isDate = (value: unknown) => value instanceof Date
+export const isResponse = (value: unknown) => value instanceof Response
+export const matchPrototype = (value: unknown) => Object.getPrototypeOf(value) === Response.prototype`,
+    ),
+  ).toEqual([]);
+});
+
+test("the RegExp fix excludes the prototype without rejecting foreign instances", async () => {
+  const [diagnostic] = await findings(
+    library,
+    "src/regexp.ts",
+    "export const isRegExp = (value: unknown) => value instanceof RegExp",
+  );
+  expect(diagnostic?.fix).toContain(
+    "typeof Object.getOwnPropertyDescriptor(RegExp.prototype, 'global')!.get!.call(value) === 'boolean'",
+  );
+  const isRegExp = (value: unknown) => {
+    try {
+      return (
+        typeof Object.getOwnPropertyDescriptor(RegExp.prototype, "global")!.get!.call(value) ===
+        "boolean"
+      );
+    } catch {
+      return false;
+    }
+  };
+  expect(isRegExp(RegExp.prototype)).toBe(false);
+  expect(isRegExp({ [Symbol.toStringTag]: "RegExp" })).toBe(false);
+  expect(isRegExp(/local/)).toBe(true);
+  expect(isRegExp(runInNewContext("/foreign/g"))).toBe(true);
+});
+
+test.each([
+  "export const state = (frame: HTMLIFrameElement) => frame.contentWindow?.history.state",
+  "export const state = document.createElement('iframe').contentDocument",
+  "export const state = window.frames[0]?.history.state",
+  "export const state = window.opener?.history.state",
+  "export const popup = window.open('/preview')",
+  "export const realm = new ShadowRealm()",
+  "export const vm = import('node:vm')",
+  "export const vm = require('node:vm')",
+])("accepts runtime realm evidence from %s", async (source) => {
   const found = await findings(
     app,
     "src/frame.ts",
-    `export const frameState = (frame: HTMLIFrameElement) => frame.contentWindow?.history.state
+    `${source}
 export const isDate = (value: unknown) => value instanceof Date`,
   );
   expect(found.map(({ code, line }) => [code, line])).toEqual([["TS0016", 2]]);

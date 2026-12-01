@@ -3,9 +3,10 @@ import { isTypeScriptSource, report, type AnyNode } from "./shared.js";
 import { createLocalEvidence, expression } from "./local-evidence.js";
 import {
   REALM_CLASSES,
+  WEB_PLATFORM_CLASSES,
   crossRealmOrigin,
+  foreignRealmReach,
   hasRealmSafeAlternative,
-  reachesForeignRealm,
   realmSafeFix,
   type LocalEvidence,
   type Origin,
@@ -25,7 +26,7 @@ export const noCrossRealmPrototypeIdentity = createRule({
     title: "Do not compare prototypes of values from another realm",
     description:
       "Report prototype and constructor identity checks against built-in classes on values that may come from another JavaScript realm.",
-    why: "Every realm has its own Object.prototype, Array.prototype and built-in constructors. A plain object or array created in a node:vm context, an iframe, or a Vitest vmThreads or vmForks pool has that realm's prototype, so Object.getPrototypeOf(value) === Object.prototype or value.constructor === Array is false and the check rejects or misroutes it. The Vite module runner, import() and ssrLoadModule() evaluate modules with this realm's built-ins. A foreign value only reaches the shipped source of a published library, which consumers may call from another realm, or a file that opens another realm itself through node:vm, another window or a ShadowRealm; app code runs in one realm and is not reported. In those files the rule reports values that crossed a boundary: parameters typed unknown or any, results of calling a parameter, and module namespaces from import() or ssrLoadModule().",
+    why: "Every realm has its own Object.prototype, Array.prototype and built-in constructors. A plain object or array created in a node:vm context, an iframe, or a Vitest vmThreads or vmForks pool has that realm's prototype, so Object.getPrototypeOf(value) === Object.prototype or value.constructor === Array is false and the check rejects or misroutes it. The Vite module runner, import() and ssrLoadModule() evaluate modules with this realm's built-ins. A foreign value can reach the shipped source of a published library, which consumers may call from another realm, or a file that opens another realm itself through node:vm, another window or a ShadowRealm. A second fetch implementation can also bring a different web class into the same realm. In those files the rule reports values that crossed a boundary: parameters typed unknown or any, results of calling a parameter, and module namespaces from import() or ssrLoadModule().",
     recommendedReplacement:
       "Avoid realm identity: use Array.isArray(value) for arrays, Object.getPrototypeOf(prototype) === null for plain objects, or a tag shared by the implementations you support where applicable. Narrow only to the capabilities a member check verifies. If you need full class semantics, validate or normalize the value at the integration boundary.",
     examples: [
@@ -50,7 +51,7 @@ export const noCrossRealmPrototypeIdentity = createRule({
   create(ctx) {
     if (!isTypeScriptSource(ctx)) return;
     let evidence: LocalEvidence;
-    let reachable = false;
+    let reach: ReturnType<typeof foreignRealmReach>;
 
     // `Object.prototype` or `Array`, read from the global scope.
     function intrinsic(node: AnyNode): Intrinsic | undefined {
@@ -116,16 +117,20 @@ export const noCrossRealmPrototypeIdentity = createRule({
     return {
       Program(node: AnyNode) {
         evidence = createLocalEvidence(node);
-        reachable = reachesForeignRealm(ctx, node, false);
+        reach = foreignRealmReach(ctx, node, evidence);
       },
       BinaryExpression(node: AnyNode) {
-        if (!reachable || !["===", "!==", "==", "!="].includes(node.operator)) return;
+        if (!reach || !["===", "!==", "==", "!="].includes(node.operator)) return;
         for (const [value, other] of [
           [node.left, node.right],
           [node.right, node.left],
         ]) {
           const target = intrinsic(other);
-          if (!target) continue;
+          if (
+            !target ||
+            (reach === "web-copy" && !Object.hasOwn(WEB_PLATFORM_CLASSES, target.className))
+          )
+            continue;
           const foreign =
             target.form === "prototype" ? foreignPrototype(value) : foreignConstructor(value);
           if (!foreign) continue;
@@ -136,11 +141,15 @@ export const noCrossRealmPrototypeIdentity = createRule({
           )
             return;
           const compared = form === "prototype" ? `${className}.prototype` : className;
+          const reason =
+            reach === "web-copy"
+              ? `can come from another implementation of ${className} (such as a second fetch implementation), which has a different ${form}`
+              : `can come from another realm (node:vm, an iframe, or a Vitest vm pool), which has its own ${compared}`;
           report(
             ctx,
             node,
             ruleId,
-            `This ${foreign.origin} can come from another realm (node:vm, an iframe, or a Vitest vm pool), where its ${form} is that realm's ${compared}, so comparing it with this realm's ${compared} is false.`,
+            `This ${foreign.origin} ${reason}, so comparing it with this realm's ${compared} is false.`,
             className === "Object"
               ? PLAIN_OBJECT_FIX
               : `Replace the ${form === "prototype" ? compared : `${className} constructor`} comparison with ${realmSafeFix(className)}`,
