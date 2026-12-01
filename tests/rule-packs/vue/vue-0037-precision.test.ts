@@ -80,3 +80,58 @@ export default { components: { Tabs, TabItem } }
     "check whether a component reads it from a slot VNode",
   );
 });
+
+test.each([
+  ['<Child v-model.trim="value" />', "modelValue", "modelModifiers", []],
+  ['<Child v-model:checked-state.trim="value" />', "checkedState", "checkedStateModifiers", []],
+  ['<Child v-model="value" />', "modelValue", "modelModifiers", ["modelModifiers"]],
+  [
+    '<Child v-model:[key].trim="value" />',
+    "modelValue",
+    "modelModifiers",
+    ["modelValue", "modelModifiers"],
+  ],
+  [
+    '<input v-model.trim="value" />',
+    "modelValue",
+    "modelModifiers",
+    ["modelValue", "modelModifiers"],
+  ],
+])("accounts for generated root props in %s", async (template, model, modifiers, unused) => {
+  const { diagnostics } = await runRuleFixture({
+    rule: noUnusedProps,
+    files: {
+      "src/Wrapper.vue": `<script setup lang="ts">
+import { ref } from 'vue'
+defineProps<{ ${model}?: string; ${modifiers}?: string; obsolete?: string }>()
+const value = ref('')
+const key = 'dynamicModel'
+</script>
+<template>${template}</template>`,
+    },
+  });
+  const reported = diagnostics.map(({ why }) => why);
+  const expected = ["obsolete", ...unused];
+  expect(reported).toHaveLength(expected.length);
+  for (const prop of expected) {
+    expect(reported).toContainEqual(expect.stringContaining(`prop "${prop}"`));
+  }
+});
+
+test.each(["Teleport", "teleport", "Suspense", "suspense"])(
+  "reports an unread prop bound on a non-inheriting %s root",
+  async (tag) => {
+    const { diagnostics } = await runRuleFixture({
+      rule: noUnusedProps,
+      files: {
+        "src/Wrapper.vue": `<script setup lang="ts">
+defineProps<{ to?: string }>()
+</script>
+<template><${tag} to="#fixed"><p /></${tag}></template>`,
+      },
+    });
+    expect(diagnostics.map(({ code, why }) => [code, why])).toEqual([
+      ["VUE0037", expect.stringContaining('prop "to"')],
+    ]);
+  },
+);

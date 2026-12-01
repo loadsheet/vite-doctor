@@ -9,6 +9,7 @@ import { camelize } from "./component-usage.js";
 import { createEslintVueRule, createRule, type AnyNode } from "./shared.js";
 
 const RULE_ID = "vue/props/no-unused-props";
+const NON_INHERITING_ROOT_TAGS = new Set(["Teleport", "teleport", "Suspense", "suspense"]);
 
 const PROPS_HELPERS_ESLINT_FOLLOWS = new Set(["toRefs", "toRef"]);
 
@@ -205,8 +206,10 @@ function propsKeptOffRoot(ctx: RuleContext): Set<string> {
   const program = ctx.file.sfc?.getScriptAst("merged") as AnyNode;
   const template = ctx.file.sfc?.getTemplateAst();
   if (!template || inheritsNoAttrs(program)) return kept;
-  const root = singleRoot(template.children);
-  if (!root) return kept;
+  const root = singleRoot(template.children)?.filter(
+    (element) => element.tagType !== 1 || !NON_INHERITING_ROOT_TAGS.has(element.tag),
+  );
+  if (!root?.length) return kept;
   for (const [name, structured] of declaredProps(program)) {
     if (structured || isRootAttribute(name, root)) kept.add(name);
   }
@@ -234,15 +237,22 @@ function singleRoot(children: TemplateChildNode[]): TemplateElementNode[] | unde
 }
 
 function isRootAttribute(prop: string, root: TemplateElementNode[]): boolean {
+  const camelized = camelize(prop);
   for (const element of root) {
     for (const attribute of element.props) {
-      const boundName =
-        attribute.type === TemplateNodeType.ATTRIBUTE
-          ? attribute.name
-          : attribute.name === "bind" && attribute.arg?.isStatic
-            ? attribute.arg.content
-            : undefined;
-      if (boundName !== undefined && camelize(boundName) === camelize(prop)) return true;
+      if (attribute.type === TemplateNodeType.ATTRIBUTE) {
+        if (camelize(attribute.name) === camelized) return true;
+        continue;
+      }
+      const { arg } = attribute;
+      if (arg && !arg.isStatic) continue;
+      if (attribute.name === "bind" && arg && camelize(arg.content) === camelized) return true;
+      if (attribute.name === "model" && element.tagType === 1 && attribute.exp) {
+        const model = arg ? camelize(arg.content) : "modelValue";
+        const modifiers = arg ? `${model}Modifiers` : "modelModifiers";
+        if (model === camelized || (attribute.modifiers.length > 0 && modifiers === camelized))
+          return true;
+      }
     }
   }
   const names = new Set([
