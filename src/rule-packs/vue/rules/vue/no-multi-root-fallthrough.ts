@@ -1,4 +1,4 @@
-import type { ComponentFacts, ComponentUsageFact, SourceRange } from "../../../../core/index.js";
+import type { ComponentFacts, ComponentUsageEdge, SourceRange } from "../../../../core/index.js";
 import { diagnostics } from "../../diagnostics.js";
 import { camelize, displayName } from "./component-usage.js";
 import { createRule } from "./shared.js";
@@ -43,7 +43,7 @@ export const noMultiRootFallthrough = createRule({
           const facts = node.facts;
           if (facts.rootNodes < 2 || facts.inheritAttrs !== true || facts.readsAttrs) continue;
           for (const edge of node.callers) {
-            const dropped = fallthroughAttributes(facts, edge.usage);
+            const dropped = fallthroughAttributes(facts, edge);
             if (!dropped.length) continue;
             const name = displayName(node);
             const names = dropped.map((attribute) => attribute.name).join(", ");
@@ -87,7 +87,7 @@ export const noMultiRootFallthrough = createRule({
  */
 function fallthroughAttributes(
   facts: ComponentFacts,
-  usage: ComponentUsageFact,
+  { usage, nuxtLazyHydrationProp }: ComponentUsageEdge,
 ): Array<{ name: string; range: SourceRange; listener: boolean }> {
   if (!facts.props) return [];
   const props = new Set(facts.props.map((prop) => prop.name));
@@ -114,7 +114,8 @@ function fallthroughAttributes(
   ];
   const dropped: Array<{ name: string; range: SourceRange; listener: boolean }> = [];
   for (const { name, vnodeKey, range } of candidates) {
-    if (RESERVED.has(vnodeKey) || props.has(camelize(vnodeKey))) continue;
+    const prop = camelize(vnodeKey);
+    if (RESERVED.has(vnodeKey) || prop === nuxtLazyHydrationProp || props.has(prop)) continue;
     const listener = /^on[^a-z]/.test(vnodeKey);
     if (listener && (!emits || isEmitListener(emits, vnodeKey) || vnodeKey.startsWith("onUpdate:")))
       continue;

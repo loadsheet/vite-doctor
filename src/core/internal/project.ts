@@ -34,6 +34,7 @@ import {
   readNuxtConfigGranularCachedData,
   readNuxtConfigImportResolver,
   readNuxtConfigHydrationSsr,
+  readNuxtConfigLazyHydration,
   readNuxtConfigSsr,
   resolveNuxtCompatibility,
   resolveRuntimeGraph,
@@ -462,6 +463,9 @@ async function detectNuxt(
     componentTransformExclude: manifestCurrent
       ? readComponentTransformExclude(manifest?.componentTransformExclude)
       : undefined,
+    lazyHydration:
+      (manifestCurrent ? manifest?.lazyHydration : undefined) ??
+      readNuxtConfigLazyHydration(root, configs),
     layers: manifest?.layers ?? [{ root, priority: 0 }],
     localLayerAliases: manifest?.localLayerAliases,
     productionBuildCache: manifestCurrent ? manifest?.productionBuildCache : undefined,

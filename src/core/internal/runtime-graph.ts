@@ -868,6 +868,16 @@ export function readNuxtConfigGranularCachedData(
   return config ? readExportedGranularCachedData(config.file, config.text) : undefined;
 }
 
+export function readNuxtConfigLazyHydration(
+  root: string,
+  configs: NuxtConfigCache,
+): boolean | undefined {
+  const config = readNuxtConfig(root, configs);
+  if (!config) return undefined;
+  const value = readExportedExperimentalOption(config.file, config.text, "lazyHydration");
+  return value?.type === "Literal" && typeof value.value === "boolean" ? value.value : undefined;
+}
+
 export function readNuxtConfigImportResolver(root: string, configs: NuxtConfigCache): boolean {
   if (autoRegisteredNuxtLayers(root).length) return true;
   const modules = new RuleInputs(root).frame().fs.readDir(join(root, "modules"));

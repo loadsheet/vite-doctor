@@ -318,6 +318,8 @@ export interface NuxtProjectInfo {
   >;
   /** Resolved Nuxt component loader exclusions from a current manifest. */
   componentTransformExclude?: RegExp[];
+  /** Whether Nuxt enables the component lazy hydration transform, when known. */
+  lazyHydration?: boolean;
   layers: Array<{
     name?: string;
     root: string;
@@ -559,6 +561,7 @@ export interface NuxtDoctorManifest {
   >;
   componentIslands?: boolean | "auto";
   componentTransformExclude?: Array<{ source: string; flags: string }>;
+  lazyHydration?: boolean;
   layers: Array<{
     root: string;
     nuxtConfigMtimeMs?: number | null;
@@ -1095,6 +1098,8 @@ export interface ComponentUsageEdge {
   resolvedBy?: "import" | "nuxt-components";
   /** Mode applied by Nuxt to this auto-import or `#components` binding, not to direct imports. */
   nuxtMode?: "client" | "server" | "all";
+  /** The strategy prop consumed by Nuxt's generated lazy hydration wrapper. */
+  nuxtLazyHydrationProp?: string;
   /** This usage is inside a recognized client-only default slot. */
   clientOnlySlot?: true;
   /** The server render of this Nuxt slot could not be established. */

@@ -1,4 +1,5 @@
 import { isAbsolute, resolve } from "pathe";
+import { coerce, gte } from "semver";
 import type {
   ComponentNode,
   ComponentFacts,
@@ -9,13 +10,22 @@ import type {
   ImportFact,
   NuxtProjectInfo,
 } from "../primitives.js";
-import { pascalCase, tagCandidates } from "./component-facts.js";
+import { camelize, pascalCase, tagCandidates } from "./component-facts.js";
 import { sourceFacts } from "./facts.js";
 import type { ScanSession } from "./scan-session.js";
 import { NUXT_CLIENT_ONLY_TAG, nuxtDefaultSlotSsr } from "./sfc.js";
 import { createGraphIndex, type GraphIndex } from "./workspace-graph.js";
 
 const graphs = new WeakMap<ScanSession, Promise<ComponentUsageGraph>>();
+const LAZY_HYDRATION_PROPS = new Set([
+  "hydrateOnIdle",
+  "hydrateOnVisible",
+  "hydrateOnInteraction",
+  "hydrateOnMediaQuery",
+  "hydrateAfter",
+  "hydrateWhen",
+  "hydrateNever",
+]);
 
 /** The run's component usage graph, built once from File Facts. */
 export function componentUsageGraph(session: ScanSession): Promise<ComponentUsageGraph> {
@@ -64,11 +74,17 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
     const handle = session.handlesByPath.get(fact.path);
     const nuxt = handle?.project.nuxt;
     const registry = nuxt?.components;
+    const nuxtVersion = coerce(nuxt?.version);
     const transformExclude = nuxt?.componentTransformExclude;
     const excludedFromComponentTransform = transformExclude?.some((pattern) => {
       pattern.lastIndex = 0;
       return pattern.test(fact.path);
     });
+    const usesLazyHydration =
+      !excludedFromComponentTransform &&
+      nuxt?.lazyHydration !== false &&
+      nuxtVersion !== null &&
+      gte(nuxtVersion, "3.16.0");
     const findBinding = (tag: string) => {
       const candidates = tagCandidates(tag);
       return node.facts.imports.find((item) => candidates.includes(item.local));
@@ -160,6 +176,18 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
         if (typeof entry?.file === "string") {
           const target = isAbsolute(entry.file) ? entry.file : resolve(session.root, entry.file);
           Object.assign(edge, { target, resolvedBy: "nuxt-components", nuxtMode: entry.mode });
+          if (
+            usesLazyHydration &&
+            !binding &&
+            entry.mode !== "server" &&
+            /^(?:lazy-|Lazy(?=[A-Z]))/.test(usage.tag) &&
+            !tagCandidates(usage.tag).some(
+              (tag) => usage.scope.includes(tag) || node.facts.localComponents?.includes(tag),
+            )
+          ) {
+            const prop = lazyHydrationProp(usage);
+            if (prop) edge.nuxtLazyHydrationProp = prop;
+          }
         } else if (
           nuxt &&
           !usage.tag.includes(".") &&
@@ -177,6 +205,7 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
         delete edge.target;
         delete edge.resolvedBy;
         delete edge.nuxtMode;
+        delete edge.nuxtLazyHydrationProp;
         unresolved.push(edge);
       }
     }
@@ -190,6 +219,17 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
     }
   }
   return { components, unresolved };
+}
+
+function lazyHydrationProp(usage: ComponentUsageFact): string | undefined {
+  const props = [
+    ...usage.attributes,
+    ...usage.bindings.filter(({ model, name, vnodeKey }) => !model && vnodeKey === name),
+  ];
+  return props
+    .sort((a, b) => a.range.start - b.range.start)
+    .map(({ name }) => camelize(name))
+    .find((name) => LAZY_HYDRATION_PROPS.has(name));
 }
 
 function readsNuxtAttrs(facts: ComponentFacts, nuxt: NuxtProjectInfo | undefined): boolean {
