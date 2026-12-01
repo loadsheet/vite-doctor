@@ -21,7 +21,7 @@ useIntervalFn(() => {
 useRafFn(({ delta }) => {
   const ratio = window.devicePixelRatio * delta
 })
-useMutationObserver(document.body, () => {
+useMutationObserver(null, () => {
   const focused = document.activeElement
 }, { childList: true })
 </script>`,
@@ -29,6 +29,54 @@ useMutationObserver(document.body, () => {
   });
 
   expect(result.diagnostics.map((item) => item.message)).toEqual([]);
+});
+
+test("NUXT0029 checks eager arguments, shadowed APIs, and server-startable callbacks", async () => {
+  const result = await runRuleFixture({
+    rule: noBrowserGlobalInUniversalCode,
+    framework: "nuxt",
+    files: {
+      "app/components/Callbacks.vue": `<script setup lang="ts">
+import { useIntervalFn, useMutationObserver, useRafFn as frame, useTimeoutFn } from '@vueuse/core'
+frame(() => document.body)
+useMutationObserver(document.body, () => document.activeElement)
+useTimeoutFn(() => {}, window.innerWidth)
+useTimeoutFn(() => document.title, 0).start()
+const { resume } = useIntervalFn(() => window.innerHeight, 10)
+resume()
+const timer = useTimeoutFn(() => location.hash, 0, { immediate: false })
+if (import.meta.client) timer.start()
+function shadowed(frame) { frame(() => document.title) }
+shadowed((callback) => callback())
+function useRafFn(callback) { callback() }
+useRafFn(() => window.innerWidth)
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.range?.line).sort((a, b) => a! - b!)).toEqual([
+    4, 5, 6, 7, 11, 14,
+  ]);
+});
+
+test("NUXT0029 keeps separate server calls to a registered callback or its helper", async () => {
+  const result = await runRuleFixture({
+    rule: noBrowserGlobalInUniversalCode,
+    framework: "nuxt",
+    files: {
+      "app/components/Callers.vue": `<script setup>
+import { useRafFn } from '@vueuse/core'
+function onlyOnFrame() { return document.body }
+function read() { return document.title }
+function callback() { read(); return window.innerWidth }
+useRafFn(onlyOnFrame)
+useRafFn(callback)
+callback()
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.range?.line)).toEqual([4, 5]);
 });
 
 test("NUXT0029 treats the right side of `import.meta.server ||` as client-only", async () => {

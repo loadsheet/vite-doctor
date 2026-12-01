@@ -88,12 +88,6 @@ const CLIENT_EVENT_CALLEES = new Set([
   "useSwipe",
   "useIntersectionObserver",
   "useResizeObserver",
-  // VueUse starts these only on the client: useRafFn and useMutationObserver need `window`,
-  // useTimeoutFn and useIntervalFn skip their immediate start on the server.
-  "useMutationObserver",
-  "useRafFn",
-  "useTimeoutFn",
-  "useIntervalFn",
 ]);
 
 const DEFERRED_CALLBACK_CALLEES = new Set(["watch", "watchPostEffect"]);

@@ -323,3 +323,34 @@ const back = (s: string) => s.replace(/</g, "$&")
 
   expect(diagnostics.map(({ line }) => line)).toEqual([15, 16, 17]);
 });
+
+test("rejects incomplete escapes and preserves text provenance in HTML composition", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup lang="ts">
+import { useRoute } from "vue-router"
+const raw = String(useRoute().query.note)
+const escaped = raw.replace(/</g, "&lt;")
+const attr = \`<p title="\${escaped}">Note</p>\`
+const added = '<p title="' + escaped + '">Note</p>'
+const joined = '<p title="'.concat(escaped, '">Note</p>')
+const replacedAll = raw.replaceAll(/</g, '&lt;')
+const concatenated = raw.concat(/</g, '&lt;')
+const sticky = raw.replace(/</gy, '&lt;')
+const intersection = raw.replace(/[a&&<]/gv, '&lt;')
+</script>
+<template>
+  <p v-html="escaped" />
+  <p v-html="replacedAll" />
+  <p v-html="concatenated" />
+  <p v-html="sticky" />
+  <p v-html="intersection" />
+  <p v-html="attr" />
+  <p v-html="added" />
+  <p v-html="joined" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    [16, 17, 18, 19, 20, 21].map((line) => [line, "error"]),
+  );
+});
