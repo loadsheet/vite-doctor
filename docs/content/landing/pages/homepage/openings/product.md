@@ -9,8 +9,8 @@
 **Checklist:**
 
 - ✓ Flags `$fetch` on SSR pages, plain `<a>` links, and hydration mismatches
-- ✓ Returns an Agent report with a fix and docs link per finding
-- ✓ Checks `--changed` lines only, or fails CI on errors or warnings
+- ✓ Shows remediation and docs links for visible groups in the Agent report
+- ✓ Reports findings tied to the diff with `--changed`, or fails CI on errors or warnings
 
 **CTA Primary:** `Copy prompt` → copies a prompt for the coding agent that runs `npx vite-doctor .`, fixes what it reports, and reruns; same box has a Terminal tab with `pnpm dlx vite-doctor .` for pnpm, npm, bun, and yarn
 **Next to the button:** "Paste into Claude Code, Cursor, or Codex. No install, no config, MIT license."
@@ -40,7 +40,7 @@ Drop the copied prompt into Claude Code, Cursor, or Codex, or run `pnpm dlx vite
 
 ### Step 2: Get an Agent report with fixes and docs
 
-A full scan takes a median of 13 seconds on a real project. Inside a coding agent, Vite Doctor returns a compact Agent report where every Diagnostic Code carries a fix, a docs URL, and a verify command.
+Median run time across 38 sampled Nuxt 4 projects was 13 seconds, including six incomplete runs. The compact Agent report shows remediation and docs for visible groups and a shared `commandArgs.verify` template for focused checks. Follow the report's `more` or `full` instructions before editing a finding whose details were omitted.
 
 > **Visual:** Agent report with NUXT0026, fix, docs link, verify command
 
@@ -56,7 +56,7 @@ With the fix flag, Vite Doctor applies Safe fixes atomically and reports what is
 
 ### Step 4: Run it on changed lines or in CI
 
-Pass `--changed` to report only diagnostics on changed lines, or add `vite-doctor . --max-warnings 0` as a CI gate that exits 1 on errors or any warning. You can also run `nuxt doctor` through the Nuxt module, or check on dev and build with the Vite plugin.
+Pass `--changed` to report diagnostics tied to the diff, or add `vite-doctor . --max-warnings 0` as a CI gate that exits 1 on errors or any warning. You can also run `nuxt doctor` through the Nuxt module, or check on dev and build with the Vite plugin.
 
 > **Visual:** Terminal showing --changed findings and CI gate exit 1
 

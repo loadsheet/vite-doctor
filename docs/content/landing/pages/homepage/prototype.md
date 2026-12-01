@@ -50,13 +50,13 @@ Based on: `pages/homepage/brief.md`, `product.md`, `features.md`, `story.md`, `r
 <!-- Layout: split -->
 
 **Headline:** "Stop telling your agent which API your stack uses."
-**Subhead:** "Paste one prompt into Claude Code, Cursor or Codex and leave it working. Your agent runs Vite Doctor on your Vite, Vue or Nuxt repo, uses each finding's fix and docs link to update the code, and reruns."
+**Subhead:** "Paste one prompt into Claude Code, Cursor or Codex and leave it working. Your agent runs Vite Doctor on your Vite, Vue or Nuxt repo, looks up remediation and docs to update the code, and reruns."
 
 **CTA Primary:** `Copy prompt` → copies a prompt for your coding agent that runs `npx vite-doctor .`, fixes what it reports and reruns; a 'Terminal' tab in the same box shows `pnpm dlx vite-doctor .` for pnpm, npm, bun and yarn
-**Next to the button:** "Free and MIT. No install, no config. Read-only unless you pass the fix flag."
+**Next to the button:** "Free and MIT. The Terminal command doesn't edit source; the copied prompt asks your agent to make changes."
 **CTA Secondary:** `Get started` → Get started page for manual install
 
-> **Visual:** Real NUXT0026 agent report: `$fetch` before, `useAsyncData` after (file: captures/hero-nuxt0026.png)
+> **Visual:** NUXT0026 CLI text report with a separate before/after diff (draft capture: `captures/hero-nuxt0026.png`; use the [route-keyed example](../../proof/benchmark/api-check.md#page-candidates) for the final diff)
 
 ---
 
@@ -78,7 +78,7 @@ Based on: `pages/homepage/brief.md`, `product.md`, `features.md`, `story.md`, `r
 
 VueUse is right there in `package.json`, and the agent still writes `navigator.clipboard` by hand instead of `useClipboard`. On SSR pages it calls `$fetch` instead of `useAsyncData` or `useFetch`, and drops an `<a>` four lines above a `<NuxtLink>` in the same component.
 
-> **Visual:** Diff writing `navigator.clipboard` in an app with VueUse
+> **Visual:** Diff writing `navigator.clipboard` in an app with VueUse (NUXT0070 requires the VueUse Strict Preset)
 
 ### Rules in CLAUDE.md don't stick
 
@@ -105,7 +105,7 @@ Once a few stack bugs slip past review, you go back to checking every change by 
 <!-- Layout: statement -->
 
 **Headline:** "Vite Doctor points your agent to the APIs you already installed."
-**Body:** "It checks your code against the Nuxt, Vue, Vite, Nitro and H3 versions in your repo, then hands your agent each finding with a fix and a docs link. You can review what the change does instead of hunting down wrong API calls."
+**Body:** "It checks your code against the Nuxt, Vue, Vite, Nitro and H3 versions in your repo, then gives your agent a report with remediation and docs for visible groups. You can review what the change does instead of hunting down wrong API calls."
 
 > **Visual:** Wide view of an agent fixing a NUXT0026 report (file: captures/agent-fix.png)
 
@@ -121,11 +121,13 @@ Once a few stack bugs slip past review, you go back to checking every change by 
 
 Paste it into Claude Code, Cursor or Codex with no install and no config file. If you'd rather use the terminal, switch to the 'Terminal' tab and run `pnpm dlx vite-doctor .`.
 
+**Prompt:** Run `npx vite-doctor . --format agent`. If the report hides finding details, follow its `more` or `full` instructions before editing. Review the remediation and docs, fix the applicable findings, and rerun the original command to verify the changes.
+
 > **Visual:** Prompt box with 'Copy prompt' and 'Terminal' tabs
 
 ### Let the agent fix and rerun
 
-A full scan takes 13 s median and returns a compact report with each fix and docs link. Your agent edits the code and runs Vite Doctor again to check its work.
+In the benchmark, the median run took 13 s across 38 sampled Nuxt 4 projects, including six incomplete runs. The compact report includes remediation and docs links for visible groups. Your agent edits the code and runs Vite Doctor again to check its work.
 
 > **Visual:** Agent terminal applying a fix and rerunning Vite Doctor (file: captures/agent-rerun.png)
 
@@ -133,7 +135,7 @@ A full scan takes 13 s median and returns a compact report with each fix and doc
 
 Run it in your agent loop, or add `vite-doctor . --max-warnings 0` to CI so every PR gets the same stack check before merge.
 
-> **Visual:** CI step passing on `vite-doctor . --max-warnings 0` (file: captures/ci-pass.png)
+> **Visual:** Diff-scoped CI demo passing on `vite-doctor . --since main --max-warnings 0` (file: captures/ci-pass.png)
 
 <!-- TODO: needs the Copy prompt/Terminal widget, drawn at the design step (it does not exist yet) -->
 
@@ -165,7 +167,7 @@ Run it in your agent loop, or add `vite-doctor . --max-warnings 0` to CI so ever
 
 ### Rule Packs
 
-Covers Nuxt, Vue, Vite, Nitro, H3, Pinia, TypeScript, MCP source rules, packages and design systems. On a Nuxt project, that's 273 rules. Each finding has a framework code like `NUXT0026`, `NUXT0085` or `VITE0005` and links to a docs page showing why it broke and how to fix it.
+Covers Nuxt, Vue, Vite, Nitro, H3, Pinia, TypeScript, MCP source rules, packages and design systems. The v0.3.1 Nuxt catalog lists 273 available rules; defaults depend on the project and applicable Presets. Each finding has a framework code like `NUXT0026`, `NUXT0085` or `VITE0005` and links to a docs page showing why it broke and how to fix it.
 
 > **Visual:** Rule Pack list showing Nuxt, Vue, Vite, Nitro, H3 (file: captures/rule-packs.png)
 
@@ -177,21 +179,21 @@ Reads your dependencies and resolves the runtime graph Nuxt loads across `nuxt`,
 
 ### Agent report
 
-Inside Claude Code, Cursor or Codex, Vite Doctor switches to `--format agent` and prints a compact report with the fix, docs URL and verify command for each finding. Your agent works straight from that output instead of a growing `CLAUDE.md`.
+Inside Claude Code, Cursor or Codex, Vite Doctor switches to `--format agent` and prints a compact report with remediation and docs URLs for visible groups, plus a shared verification template. Follow its `more` or `full` instructions to get hidden details. Your agent works straight from that output instead of a growing `CLAUDE.md`.
 
-> **Visual:** Compact `--format agent` report with code, fix and link (file: captures/agent-report.png)
+> **Visual:** Excerpt from `--format agent` showing remediation and docs (see the [capture notes](captures/README.md) for focused verification) (file: captures/agent-report.png)
 
-### Changed lines only
+### Findings tied to the diff
 
-Pass `--changed` or `--since origin/main` to see findings only on the lines you touched. You get the same check as a full run without sorting through existing warnings in untouched files.
+Pass `--changed` or `--since origin/main` to report findings tied to the diff. A finding can be anchored to unchanged code if its supporting evidence, such as a lockfile resolution, changed.
 
-> **Visual:** Filtered output from `vite-doctor . --since origin/main` (file: captures/since-origin-main.png)
+> **Visual:** Filtered output from `vite-doctor . --since main` (local ref) (file: captures/since-origin-main.png)
 
 ### CI gate
 
-Add `vite-doctor . --max-warnings 0` as a package script so CI exits 1 on errors or warnings, or output JSON and SARIF for code scanning. You can also run checks during dev and build with `vite-doctor/nuxt` or the `doctor()` Vite plugin.
+Add `vite-doctor . --max-warnings 0` as a package script so CI exits 1 on errors or warnings, or output JSON and SARIF for code scanning. Use `nuxt doctor` to run diagnostics explicitly with the `vite-doctor/nuxt` module, which supplies inventory. The `doctor()` Vite plugin can run diagnostics during dev and build.
 
-> **Visual:** CI step failing on a NUXT0026 warning (file: captures/ci-fail.png)
+> **Visual:** Diff-scoped CI demo failing on a NUXT0026 warning (`vite-doctor . --since main --max-warnings 0`) (file: captures/ci-fail.png)
 
 **CTA Primary:** `Copy prompt` → copies a prompt for your coding agent that runs `npx vite-doctor .`, fixes what it reports and reruns
 **Next to the button:** "Runs in one command. No config file."
@@ -233,7 +235,7 @@ After: wrap the request in `await useAsyncData(...)` so the server result travel
 
 Rule NUXT0026.
 
-> **Visual:** Before/after code card for NUXT0026 replacing `$fetch` with `useAsyncData` (file: captures/case-3-nuxt0026.png)
+> **Visual:** Before/after code card for NUXT0026, using the [route-keyed example](../../proof/benchmark/api-check.md#page-candidates). `captures/case-3-nuxt0026.png` is an earlier layout reference, not the replacement code.
 
 ### Header logo reloading the whole SPA
 
@@ -263,11 +265,11 @@ npm downloads per month, Oct 31 to Nov 29, 2026
 
 ### 273
 
-rules turned on for a Nuxt project, v0.3.1, Dec 1, 2026
+rules available in the Nuxt catalog, v0.3.1, Dec 1, 2026
 
 ### 13 s
 
-median full scan across 38 real projects, Dec 1, 2026
+median run across 38 sampled Nuxt 4 projects, including six incomplete runs, Dec 1, 2026
 
 ---
 
@@ -286,11 +288,11 @@ median full scan across 38 real projects, Dec 1, 2026
 **Without:** Generic linters check one file at a time and miss SSR hydration bugs, top-level `$fetch` double fetches and SPA reload links.
 
 **Row:** Fixing findings
-**With Vite Doctor:** Prints an agent report with the fix, docs URL and verify command so your agent edits the code and reruns.
+**With Vite Doctor:** Prints an agent report with remediation, docs and instructions for focused verification so your agent can edit the code and rerun.
 **Without:** Generic linter output leaves you pasting errors into chat, editing diffs by hand or rolling back.
 
 **Row:** Reviewing agent diffs
-**With Vite Doctor:** 13 s median full scan, `--changed` for touched lines only, and `--max-warnings 0` for CI.
+**With Vite Doctor:** `--changed` for findings tied to a diff, and `--max-warnings 0` for CI.
 **Without:** Reading every agent diff line by line to catch wrong APIs before users hit them.
 
 **Row:** Cost and setup
@@ -316,7 +318,7 @@ median full scan across 38 real projects, Dec 1, 2026
 - Nuxt module `vite-doctor/nuxt`, Vite plugin `doctor()`, migration checks via `vite-doctor migrate` and custom extensions
 
 **CTA Primary:** `Copy prompt` → copies a prompt for your coding agent that runs `npx vite-doctor .`, fixes what it reports and reruns
-**Next to the button:** "Nothing to buy. Read-only unless you pass the fix flag."
+**Next to the button:** "Nothing to buy. The prompt asks your agent to edit source."
 **CTA Secondary:** `Get started` → Get started page for manual install
 
 ---
@@ -357,10 +359,10 @@ There are no Rule Packs for React, Svelte or Angular; Vite Doctor covers Vite, V
 **Body:** "Paste one prompt into Claude Code, Cursor or Codex. Your agent runs Vite Doctor, fixes what it reports and hands back a diff that uses the APIs you already installed."
 
 **CTA Primary:** `Copy prompt` → copies a prompt for your coding agent that runs `npx vite-doctor .`, fixes what it reports and reruns
-**Next to the button:** "Free, MIT, no install. Full scan takes 13 s median."
+**Next to the button:** "Free, MIT, no install."
 **CTA Secondary:** `Get started` → Get started page for manual install
 
-> **Visual:** Clean Vite Doctor summary after an agent fixes findings (file: captures/clean-rerun.png)
+> **Visual:** Clean diff-scoped summary after fixes (`vite-doctor . --since main`); not a clean bill for the full project (file: captures/clean-rerun.png)
 
 ---
 

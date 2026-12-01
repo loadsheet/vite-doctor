@@ -2,11 +2,11 @@
 
 Real output of `vite-doctor@0.3.1`, taken 2026-12-01 on Slimbook. Each `.png` is a plain terminal render of the `.txt` beside it; the design step restyles them from the `.txt`, it doesn't retype them.
 
-Edits made to the output, and nothing else:
+Edits made to the output:
 
 - The project path is `~/app` and the package name is `app`, so no capture names a repo.
 - `npm warn` lines from the repo's `.npmrc` and the shared-lock (`heavy`) lines are removed.
-- `agent-report` drops `project`, `rulePacks` and `commands` (the commands carry the commit SHA, which would name the repo). Every key left is Doctor's own.
+- `agent-report` is a selected excerpt, not the full JSON schema; it omits fields such as `commandArgs` and each group’s `rule`. For focused verification, use `commandArgs.verify` from the full report and substitute the group’s `rule` for `<rule>`. For example, `npx vite-doctor . --since <ref> --rules nuxt/fetch/no-raw-fetch-in-setup --format agent`, using the same baseline as the original run.
 - `agent-fix` and `agent-rerun` summarize Claude Code's stream: each tool call, the result's status and the agent's last message, word for word.
 
 ## Two kinds of capture
@@ -16,21 +16,21 @@ Edits made to the output, and nothing else:
 
 ## Which visual uses which capture
 
-| Section                | Visual                                | File                                          |
-| ---------------------- | ------------------------------------- | --------------------------------------------- |
-| 2 Hero                 | Real NUXT0026 agent report            | `hero-nuxt0026.png`                           |
-| 5 Solution             | Agent fixing a NUXT0026 report        | `agent-fix.png`                               |
-| 6 How it works, step 1 | Copy prompt / Terminal widget         | none: drawn at the design step                |
-| 6 How it works, step 2 | Agent applying a fix and rerunning    | `agent-rerun.png`                             |
-| 6 How it works, step 3 | CI step passing                       | `ci-pass.png`                                 |
-| 8 Rule Packs           | Rule Pack list (273 rules on Nuxt)    | `rule-packs.png`                              |
-| 8 Framework detection  | Installed Nuxt, Nitro and H3 versions | `framework-detection.png`                     |
-| 8 Agent report         | `--format agent` report               | `agent-report.png`                            |
-| 8 Changed lines only   | `--since` output                      | `since-origin-main.png`                       |
-| 8 CI gate              | CI failing on NUXT0026                | `ci-fail.png`                                 |
-| 9 Showcase             | Cases 1–4                             | `case-1-nuxt0085.png` … `case-4-nuxt0050.png` |
-| 15 Final CTA           | Clean summary after the fix           | `clean-rerun.png`                             |
+| Section                | Visual                                  | File                                          |
+| ---------------------- | --------------------------------------- | --------------------------------------------- |
+| 2 Hero                 | NUXT0026 CLI text + separate diff       | `hero-nuxt0026.png`                           |
+| 5 Solution             | Agent fixing a NUXT0026 report          | `agent-fix.png`                               |
+| 6 How it works, step 1 | Copy prompt / Terminal widget           | none: drawn at the design step                |
+| 6 How it works, step 2 | Agent applying a fix and rerunning      | `agent-rerun.png`                             |
+| 6 How it works, step 3 | Diff-scoped CI step passing             | `ci-pass.png`                                 |
+| 8 Rule Packs           | Nuxt catalog (273 available rules)      | `rule-packs.png`                              |
+| 8 Framework detection  | Installed Nuxt, Nitro and H3 versions   | `framework-detection.png`                     |
+| 8 Agent report         | `--format agent` report                 | `agent-report.png`                            |
+| 8 Changed lines only   | `--since` output                        | `since-origin-main.png`                       |
+| 8 CI gate              | Diff-scoped CI failing on NUXT0026      | `ci-fail.png`                                 |
+| 9 Showcase             | Cases 1–4                               | `case-1-nuxt0085.png` … `case-4-nuxt0050.png` |
+| 15 Final CTA           | Clean diff-scoped summary after the fix | `clean-rerun.png`                             |
 
 ## Retake before launch
 
-Retake them all on the release with the precision fixes, so the version and the output match what a visitor installs. The commands are in each `.txt` header.
+Retake them all on the release with the precision fixes, so the version and the output match what a visitor installs. The commands are in each `.txt` header. The CI and clean-rerun captures are diff-scoped demos against local `main`, not full-project results. For the hero and case 3, replace the draft diff with the [route-keyed example](../../../proof/benchmark/api-check.md#page-candidates) before reuse.

@@ -88,22 +88,20 @@ const [ok, err, collectionDataResult] = await t(
 
 ```ts
 // after
-const route = useRoute();
-const { data } = await useAsyncData(`drop:${route.params.chain}:${route.params.slug}`, async () => {
-  const dropData = await $fetch("/api/genart/list", {
-    query: { alias: String(route.params.slug ?? "") },
-  });
-  const [ok, , collection] = await t(
-    fetchOdaCollection(route.params.chain as AssetHubChain, dropData?.data[0]?.collection ?? ""),
-  );
-  return {
-    dropData,
-    collectionData: ok ? collection : { metadata: undefined, claimed: undefined },
-  };
-});
+const { params } = useRoute();
+const chain = params.chain?.toString() ?? "";
+const slug = params.slug?.toString() ?? "";
+const { data, error } = await useAsyncData(`drop:${JSON.stringify([chain, slug])}`, () =>
+  $fetch("/api/genart/list", { query: { alias: slug } }),
+);
+if (error.value) throw error.value;
+const dropData = data.value;
+const [ok, err, collectionDataResult] = await t(
+  fetchOdaCollection(chain as AssetHubChain, dropData?.data[0]?.collection ?? ""),
+);
 ```
 
-Consequence: every drop page load requests the drop list and the external ODA collection API on the server and again in the browser, because nothing goes through the payload. The page does not hydrate until the browser's second round returns (the ODA call has a 5 s timeout).
+On initial SSR hydration, Nuxt can reuse the drop list from the payload rather than blocking on a second list request in the browser. The key distinguishes chain and slug. The example leaves the existing nonfatal ODA collection lookup and its SEO/OG consumers intact; it does not deduplicate that lookup or the separate `useDrop()` fetch.
 
 **2. bpolaszek/meiliweb: `<a href="/">` in an SPA reloads the app** (NUXT0050, A8). [app/components/layout/TopNavigation.vue#L13-L17](https://github.com/bpolaszek/meiliweb/blob/7b20cf13f40a14389e214d26aa8215f59c57f3ef/app/components/layout/TopNavigation.vue#L13-L17)
 

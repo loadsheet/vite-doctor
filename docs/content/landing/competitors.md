@@ -16,7 +16,7 @@ Based on: homepages, docs and pricing pages of the tools below and the public po
 
 ## Nuxt 4.7 template diagnostics
 
-- **Promise:** official diagnostics for templates, shipped in Nuxt 4.7.0 on 2026-11-23 (release notes)
+- **Promise:** official diagnostics for templates, shipped in [Nuxt 4.7.0](https://github.com/nuxt/nuxt/releases/tag/v4.7.0) on 2026-11-23
 - **Their real strength:** built in, nothing to install
 
 ## React Doctor
@@ -26,7 +26,7 @@ Based on: homepages, docs and pricing pages of the tools below and the public po
 
 ## CodeRabbit
 
-- **Offer:** 24–72 USD per user per month (pricing page, 2026-12-01)
+- **Offer:** 24–72 USD per user per month ([pricing page](https://www.coderabbit.ai/pricing), recorded 2026-12-01)
 - **Their real strength:** reviews any logic, not only framework rules
 
 ## Doing it themselves

@@ -1,7 +1,8 @@
 """Hand verdicts for the 50 sampled findings (results/sample.json), written 2026-12-01 after reading the code.
 python3 -I scripts/verdicts.py <benchmark dir> -> results/sample-verdicts.tsv, prints the markdown table and the rates.
 kind: style = design/convention rule, no runtime effect claimed; code = claims a runtime, type, security or portability problem."""
-import json, os, sys, math
+import hashlib, json, os, sys, math
+from pathlib import Path
 B = sys.argv[1]
 V = {
  1: ('TP', 'style', '`text-[10px]` is off the type scale, as claimed.'),
@@ -55,7 +56,10 @@ V = {
  49: ('TP', 'code', '`shared/` file imports `node:fs`/`node:path`. Today only server code and a module import it, so it is latent, not broken.'),
  50: ('FP', 'code', 'Runs in `watchEffect` after `if (!vid || !cvs) return`; template refs are null during SSR.'),
 }
-S = json.load(open(os.path.join(B, 'results', 'sample.json')))
+sample = (Path(B) / 'results' / 'sample.json').read_bytes().replace(b'\r\n', b'\n')
+if hashlib.sha256(sample).hexdigest() != '038eb2f0fb9c78005c113131e6c30128d58d0158914c569c70943ef8272e83c4':
+    sys.exit('Hand verdicts only apply to the original sample.json; review the new sample before judging it.')
+S = json.loads(sample)
 sha = {}
 for l in open(os.path.join(B, 'results', 'repos.tsv')).read().splitlines()[1:]:
     c = l.split('\t'); sha[c[0]] = c[1]

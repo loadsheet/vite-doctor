@@ -76,13 +76,13 @@ Based on: public posts on Hacker News, Reddit (r/Nuxt, r/vuejs, r/ExperiencedDev
 
 ### Pain
 
-> "Claude keeps wanting to use v3 semantics, and you have to keep repeating the known differences, even if you use CLAUDE.md." (developer, HN)
+> "Claude keeps wanting to use v3 semantics, and you have to keep repeating the known differences, even if you use CLAUDE.md." (developer, [Hacker News](https://news.ycombinator.com/item?id=44881469))
 
 > "The outdated training data is extremely annoying when working with Nuxt 4+." (developer, HN)
 
 > "it constantly hallucinates options that do not exist." (developer, r/Nuxt)
 
-> "AI coding tools frequently provide outdated or incorrect usage for Nuxt UI components, props, slots, tokens, and composables." (issue author, nuxt/ui)
+> "AI coding tools frequently provide outdated or incorrect usage for Nuxt UI components, props, slots, tokens, and composables." (issue author, [nuxt/ui#4841](https://github.com/nuxt/ui/issues/4841))
 
 > "AI agents are pretty bad about setting up nuxt content from scratch in an existing project." (issue author, nuxt/nuxt)
 

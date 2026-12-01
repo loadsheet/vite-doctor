@@ -1,6 +1,6 @@
 # Vite Doctor on 38 agent-written Nuxt 4 apps
 
-Run on 2026-12-01 with `vite-doctor@0.3.1` (npm `latest` that day). Every repo was installed with its own lockfile and `--ignore-scripts`, then scanned with `npx -y vite-doctor@0.3.1 . --format json`.
+Run on 2026-12-01 with `vite-doctor@0.3.1`. Dependencies were installed with each repo's package manager and scripts disabled, trying the lockfile first and falling back to an unfrozen install when needed. Each repo was scanned with `npx -y vite-doctor@0.3.1 . --format json`.
 
 ## Headline numbers
 
@@ -17,20 +17,20 @@ Run on 2026-12-01 with `vite-doctor@0.3.1` (npm `latest` that day). Every repo w
 | Share of warn-or-higher findings from `design-system/*` rules                   | 70.9%                                                    |
 | Framework view (warn+error, without `design-system/*`): total / median per repo | 2,534 / 34.5                                             |
 
-Top 10 rules by number of repos hit:
+Top 10 rules by number of repos hit, across all severities. The original error-by-rule ranking is omitted from the saved summary (`null`): the retained totals mix severities, and the raw reports needed to rebuild it are not tracked. A rerun generates the ranking using only error and blocker diagnostics.
 
-| Rule                                                 | Code     | Severity | Repos | Findings |
-| ---------------------------------------------------- | -------- | -------- | ----- | -------- |
-| vue/template/html-button-has-type                    | VUE0022  | warn     | 28    | 646      |
-| design-system/no-raw-colors                          | DS0002   | warn     | 23    | 3,008    |
-| design-system/no-inline-styles                       | DS0004   | warn     | 23    | 589      |
-| typescript/boundaries/no-unvalidated-deserialization | TS0005   | warn     | 23    | 103      |
-| design-system/no-arbitrary-values                    | DS0003   | warn     | 22    | 2,588    |
-| nuxt/hydration/no-browser-global-in-universal-code   | NUXT0029 | warn     | 21    | 149      |
-| vue/lifecycle/require-cleanup                        | VUE0004  | warn     | 20    | 65       |
-| typescript/evidence/no-chained-type-assertions       | TS0001   | warn     | 18    | 113      |
-| design-system/prefer-project-component               | DS0007   | info     | 17    | 734      |
-| vue/security/restrict-v-html                         | VUE0009  | warn     | 17    | 38       |
+| Rule                                                 | Code     | Repos | Findings |
+| ---------------------------------------------------- | -------- | ----- | -------- |
+| vue/template/html-button-has-type                    | VUE0022  | 28    | 646      |
+| design-system/no-raw-colors                          | DS0002   | 23    | 3,008    |
+| design-system/no-inline-styles                       | DS0004   | 23    | 589      |
+| typescript/boundaries/no-unvalidated-deserialization | TS0005   | 23    | 103      |
+| design-system/no-arbitrary-values                    | DS0003   | 22    | 2,588    |
+| nuxt/hydration/no-browser-global-in-universal-code   | NUXT0029 | 21    | 149      |
+| vue/lifecycle/require-cleanup                        | VUE0004  | 20    | 65       |
+| typescript/evidence/no-chained-type-assertions       | TS0001   | 18    | 113      |
+| design-system/prefer-project-component               | DS0007   | 17    | 734      |
+| vue/security/restrict-v-html                         | VUE0009  | 17    | 38       |
 
 Hand-checked sample of 50 findings (method below):
 
@@ -280,14 +280,36 @@ No crashes: all 38 runs exited normally. These are false-positive and wrong-advi
 
 ## Files
 
-All paths are relative to this file's directory. The repository keeps `results/summary.json`, `results/repos.tsv`, the two samples with their verdicts, and `scripts/`. The 38 raw reports (10 MB), the logs and `work/` were left out; rerun `scripts/scan.sh` on the SHAs in `results/repos.tsv` to rebuild them.
+All paths are relative to this file's directory. The repository keeps `results/summary.json`, `results/repos.tsv`, the two samples with their verdicts, and `scripts/`. The 38 raw reports (10 MB), logs, cloned repos, and original research notes in `work/` were left out.
+
+### Rerun the scans and aggregation
+
+From this directory, use Bash, Git, Python 3, Node 24 with npm/npx, and the versions of pnpm and Yarn required by the pinned repositories on `PATH`. Bun is fetched by `npx`. Use disposable checkouts: the script installs dependencies with scripts disabled, may update a lockfile on fallback, and removes `node_modules` afterward. Registry changes and unfrozen installs can affect the results; run times also depend on the machine.
+
+```bash
+set -e
+bench=$(mktemp -d)
+mkdir -p "$bench/repos" "$bench/results"
+cp results/repos.tsv "$bench/results/"
+
+tail -n +2 results/repos.tsv | cut -f 1,2 | while IFS=$'\t' read -r repo sha; do
+  checkout="$bench/repos/${repo/\//__}"
+  git clone --no-checkout "https://github.com/$repo.git" "$checkout"
+  git -C "$checkout" checkout --detach "$sha"
+  BENCH_DIR="$bench" bash scripts/scan.sh "$repo"
+done
+
+python3 -I scripts/aggregate.py "$bench"
+printf 'Reports and summary: %s/results\n' "$bench"
+```
+
+Check `_scanlog.jsonl` for install and Doctor exit codes, and `reposFailed` and per-repo status in `summary.json` for missing or incomplete analyses. A Doctor exit indicating findings can still yield a parseable report. The saved verdicts apply to the committed samples, not to a rerun's diagnostics.
 
 - `results/<owner>__<repo>.json`: the 38 raw Doctor reports
 - `results/summary.json`: every number on this page, plus each repo's SHA, versions and counts
-- `results/repos.tsv`: the same per-repo data as a table
+- `results/repos.tsv`: the original per-repo table and rerun manifest (repo identity, pinned SHA and selection metadata)
 - `results/sample.json`: the sampled findings
 - `results/sample-verdicts.tsv`: the verdicts, with permalinks
 - `results/_scanlog.jsonl`, `results/_logs/`: install and Doctor exit codes and logs
 - `scripts/`: `scan.sh`, `aggregate.py`, `sample.py`, `verdicts.py`, `nuxt0108_scan.py`, `show.py`
 - `work/`: candidate lists, agent signals, the install comparison, the Nuxt 4.7 diagnostics catalog, the ESLint probe, the h3/nuxt source checks, the Pinia repro
-- The cloned repos were deleted after the run. Re-clone at the SHAs in `results/repos.tsv` to reproduce.

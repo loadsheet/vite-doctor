@@ -20,7 +20,6 @@
     {
       "rule": "vue/template/html-button-has-type",
       "code": "VUE0022",
-      "severity": "warn",
       "repos": 28,
       "findings": 646
     },
@@ -193,86 +192,7 @@
       "findings": 61
     }
   ],
-  "topErrorRulesByRepos": [
-    {
-      "rule": "nuxt/structure/no-app-code-in-server",
-      "code": "NUXT0108",
-      "repos": 10,
-      "findings": 74
-    },
-    {
-      "rule": "nuxt/security/no-unsafe-usehead-script",
-      "code": "NUXT0055",
-      "repos": 6,
-      "findings": 8
-    },
-    {
-      "rule": "nuxt/hydration/no-browser-side-effects-in-setup",
-      "code": "NUXT0030",
-      "repos": 5,
-      "findings": 8
-    },
-    {
-      "rule": "nuxt/context/no-composable-after-await",
-      "code": "NUXT0020",
-      "repos": 5,
-      "findings": 6
-    },
-    {
-      "rule": "vue/props/no-mutating-props",
-      "code": "VUE0027",
-      "repos": 2,
-      "findings": 7
-    },
-    {
-      "rule": "nuxt-image/require-alt",
-      "code": "NUXT0009",
-      "repos": 2,
-      "findings": 2
-    },
-    {
-      "rule": "nuxt/shared/no-vue-or-nitro-context-in-shared",
-      "code": "NUXT0059",
-      "repos": 1,
-      "findings": 8
-    },
-    {
-      "rule": "nitro/routes/require-default-handler",
-      "code": "NITRO0019",
-      "repos": 1,
-      "findings": 2
-    },
-    {
-      "rule": "vite/env/no-client-secret-pattern",
-      "code": "VITE0009",
-      "repos": 1,
-      "findings": 1
-    },
-    {
-      "rule": "nuxt/runtime/no-plain-env-in-app-code",
-      "code": "NUXT0053",
-      "repos": 1,
-      "findings": 1
-    },
-    {
-      "rule": "vue/lifecycle/no-mutation-in-onupdated",
-      "code": "VUE0003",
-      "repos": 1,
-      "findings": 1
-    },
-    {
-      "rule": "nuxt/routing/return-navigateto-in-middleware",
-      "code": "NUXT0052",
-      "repos": 1,
-      "findings": 1
-    },
-    {
-      "rule": "nitro/server/no-browser-api",
-      "code": "NITRO0009",
-      "repos": 1,
-      "findings": 1
-    }
-  ],
+  "topErrorRulesByRepos": null,
   "frameworkView": {
     "definition": "warn+error findings, excluding design-system/* rules and info",
     "totalFindings": 2534,

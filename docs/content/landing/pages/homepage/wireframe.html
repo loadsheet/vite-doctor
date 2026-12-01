@@ -216,6 +216,10 @@
         line-height: 1.4;
         color: var(--ink-soft);
       }
+      .pair .ph span {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
       .r-21-9 {
         aspect-ratio: 21 / 9;
       }
@@ -643,13 +647,14 @@
             >
           </div>
           <p class="next-to">
-            Free and MIT. No install, no config. Read-only unless you pass the fix flag.
+            Free and MIT. The Terminal command doesn't edit source; the copied prompt asks your
+            agent to make changes.
           </p>
         </div>
         <div class="hero-visual">
           <div class="ph r-1-1">
             <span
-              >Real NUXT0026 agent report: <code>$fetch</code> before,
+              >NUXT0026 CLI report and diff: <code>$fetch</code> before,
               <code>useAsyncData</code> after</span
             >
           </div>
@@ -673,7 +678,7 @@
         <div class="grid g2">
           <div class="card">
             <div class="ph r-4-3">
-              <span>Diff writing <code>navigator.clipboard</code> in an app with VueUse</span>
+              <span>Clipboard diff in an app with VueUse (Strict Preset only)</span>
             </div>
             <h3>Your agent ignores the APIs you already installed</h3>
             <p class="small" style="margin-top: 6px">
@@ -746,7 +751,7 @@
           <h2>One prompt, then your agent checks its own code</h2>
         </div>
         <div class="grid g3">
-          <div class="card">
+          <div class="card" id="copy-prompt">
             <div class="ph r-4-3">
               <span>Prompt box with 'Copy prompt' and 'Terminal' tabs</span>
             </div>
@@ -754,8 +759,10 @@
             <h3 style="margin-top: 4px">Copy the prompt for your agent</h3>
             <p class="small" style="margin-top: 6px">
               Paste it into Claude Code, Cursor or Codex with no install and no config file. If
-              you'd rather use the terminal, switch to the 'Terminal' tab and run
-              <code>pnpm dlx vite-doctor .</code>.
+              you'd rather use the terminal, open the 'Terminal' tab in the install mockup and run
+              <code>pnpm dlx vite-doctor .</code>. See the
+              <a id="get-started" href="https://vite-doctor.onmax.me/cli">CLI guide</a> for manual
+              setup.
             </p>
           </div>
           <div class="card">
@@ -765,13 +772,15 @@
             <div class="num">STEP 2</div>
             <h3 style="margin-top: 4px">Let the agent fix and rerun</h3>
             <p class="small" style="margin-top: 6px">
-              A full scan takes 13 s median and returns a compact report with each fix and docs
-              link. Your agent edits the code and runs Vite Doctor again to check its work.
+              The compact report shows fixes and docs links for visible groups, with commands to
+              expand it. Your agent edits the code and runs Vite Doctor again to check its work.
             </p>
           </div>
           <div class="card">
             <div class="ph r-4-3">
-              <span>CI step passing on <code>vite-doctor . --max-warnings 0</code></span>
+              <span
+                >Diff-scoped CI demo: <code>vite-doctor . --since main --max-warnings 0</code></span
+              >
             </div>
             <div class="num">STEP 3</div>
             <h3 style="margin-top: 4px">Keep it in the loop or CI</h3>
@@ -814,9 +823,10 @@
             <h3>Rule Packs</h3>
             <p class="small" style="margin-top: 6px">
               Covers Nuxt, Vue, Vite, Nitro, H3, Pinia, TypeScript, MCP source rules, packages and
-              design systems. On a Nuxt project, that's 273 rules. Each finding has a framework code
-              like <code>NUXT0026</code>, <code>NUXT0085</code> or <code>VITE0005</code> and links
-              to a docs page showing why it broke and how to fix it.
+              design systems. The Nuxt catalog lists 273 available rules; defaults depend on the
+              project and Presets. Each finding has a framework code like <code>NUXT0026</code>,
+              <code>NUXT0085</code> or <code>VITE0005</code> and links to a docs page showing why it
+              broke and how to fix it.
             </p>
           </div>
           <div class="card half">
@@ -838,30 +848,35 @@
             <h3>Agent report</h3>
             <p class="small" style="margin-top: 6px">
               Inside Claude Code, Cursor or Codex, Vite Doctor switches to
-              <code>--format agent</code> and prints a compact report with the fix, docs URL and
-              verify command for each finding. Your agent works straight from that output instead of
-              a growing <code>CLAUDE.md</code>.
+              <code>--format agent</code> and prints a compact report with remediation and docs for
+              visible groups and a shared verification template. Your agent works straight from that
+              output instead of a growing <code>CLAUDE.md</code>.
             </p>
           </div>
           <div class="card third">
             <div class="ph r-16-10">
-              <span>Filtered output from <code>vite-doctor . --since origin/main</code></span>
+              <span>Filtered output from <code>vite-doctor . --since main</code> (local ref)</span>
             </div>
-            <h3>Changed lines only</h3>
+            <h3>Findings tied to the diff</h3>
             <p class="small" style="margin-top: 6px">
-              Pass <code>--changed</code> or <code>--since origin/main</code> to see findings only
-              on the lines you touched. You get the same check as a full run without sorting through
-              existing warnings in untouched files.
+              Pass <code>--changed</code> or <code>--since origin/main</code> to report findings
+              tied to the diff, including findings on unchanged lines when their supporting evidence
+              changed.
             </p>
           </div>
           <div class="card third">
-            <div class="ph r-16-10"><span>CI step failing on a NUXT0026 warning</span></div>
+            <div class="ph r-16-10">
+              <span
+                >Diff-scoped CI demo failing on NUXT0026 (<code>--since main --max-warnings 0</code
+                >)</span
+              >
+            </div>
             <h3>CI gate</h3>
             <p class="small" style="margin-top: 6px">
               Add <code>vite-doctor . --max-warnings 0</code> as a package script so CI exits 1 on
-              errors or warnings, or output JSON and SARIF for code scanning. You can also run
-              checks during dev and build with <code>vite-doctor/nuxt</code> or the
-              <code>doctor()</code> Vite plugin.
+              errors or warnings, or output JSON and SARIF for code scanning. Run diagnostics
+              explicitly with <code>nuxt doctor</code> and the Nuxt inventory module, or during dev
+              and build with the <code>doctor()</code> Vite plugin.
             </p>
           </div>
         </div>
@@ -1004,13 +1019,14 @@
           <div>
             <div class="stat">273</div>
             <p class="muted" style="margin-top: 8px">
-              rules turned on for a Nuxt project, v0.3.1, Dec 1, 2026
+              rules available in the Nuxt catalog, v0.3.1, Dec 1, 2026
             </p>
           </div>
           <div>
             <div class="stat">13 s</div>
             <p class="muted" style="margin-top: 8px">
-              median full scan across 38 real projects, Dec 1, 2026
+              median run across 38 sampled Nuxt 4 projects (six incomplete runs included), Dec 1,
+              2026
             </p>
           </div>
         </div>
@@ -1068,7 +1084,7 @@
             <tr>
               <td>Reviewing agent diffs</td>
               <td class="col-with">
-                13 s median full scan, <code>--changed</code> for touched lines only, and
+                <code>--changed</code> for findings tied to the diff and
                 <code>--max-warnings 0</code> for CI.
               </td>
               <td>
@@ -1122,7 +1138,7 @@
             title="copies a prompt for your coding agent that runs npx vite-doctor ., fixes what it reports and reruns"
             >Copy prompt</a
           >
-          <span class="next-to">Nothing to buy. Read-only unless you pass the fix flag.</span>
+          <span class="next-to">Nothing to buy. The prompt asks your agent to edit source.</span>
         </div>
         <p style="margin-top: 20px">
           <a href="#get-started" class="link" title="Get started page for manual install"
@@ -1208,11 +1224,11 @@
               >Get started</a
             >
           </div>
-          <p class="next-to">Free, MIT, no install. Full scan takes 13 s median.</p>
+          <p class="next-to">Free, MIT, no install.</p>
         </div>
         <div>
           <div class="ph r-4-3">
-            <span>Clean Vite Doctor summary after an agent fixes findings</span>
+            <span>Clean diff-scoped summary after fixes (<code>--since main</code>)</span>
           </div>
         </div>
       </div>

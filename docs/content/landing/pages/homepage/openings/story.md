@@ -5,10 +5,10 @@
 <!-- Layout: split -->
 
 **Headline:** "Stop telling your agent which API your stack uses."
-**Subhead:** "For Vite, Vue and Nuxt with Claude Code, Cursor or Codex. Paste one prompt and leave it working. Your agent runs Vite Doctor, follows each finding's fix and docs link, and reruns before you merge."
+**Subhead:** "For Vite, Vue and Nuxt with Claude Code, Cursor or Codex. Paste one prompt and leave it working. Your agent runs Vite Doctor, looks up the details it needs to fix findings, and reruns before you merge."
 
 **CTA Primary:** `Copy prompt` → copies a prompt into the coding agent that runs `npx vite-doctor .`, fixes what it reports and reruns; Terminal tab in the same box shows `pnpm dlx vite-doctor .`
-**Next to the button:** "Free and MIT. No install, no config. Read-only unless you pass the fix flag."
+**Next to the button:** "Free and MIT. The Terminal command doesn't edit source; the copied prompt asks your agent to make changes."
 **CTA Secondary:** `Get started` → Get started page for manual install
 
 > **Visual:** Real NUXT0026 agent report: `$fetch` before, `useAsyncData` after
