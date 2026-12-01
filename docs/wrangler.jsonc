@@ -21,6 +21,12 @@
       "database_id": "82ba8707-b9d7-4119-a60c-d9a77409f842",
     },
   ],
+  "analytics_engine_datasets": [
+    {
+      "binding": "EVENTS",
+      "dataset": "vite_doctor_events",
+    },
+  ],
   "routes": [
     {
       "pattern": "vite-doctor.onmax.me",
