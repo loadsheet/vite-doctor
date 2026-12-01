@@ -2561,7 +2561,7 @@ function getTemplateBlock(ctx: RuleContext) {
   )?.template;
 }
 
-const CLIENT_ONLY_TAGS = new Set(["ClientOnly", "client-only"]);
+export const CLIENT_ONLY_TAGS: ReadonlySet<string> = new Set(["ClientOnly", "client-only"]);
 const NUXT_TIME_TAGS = new Set(["NuxtTime", "nuxt-time"]);
 const CONTROL_DIRECTIVES = new Set(["if", "else-if", "show", "for"]);
 
@@ -2575,7 +2575,7 @@ function isServerFallbackSlot(element: TemplateElementNode) {
 }
 
 /** Nuxt renders the fallback slot when present, otherwise the placeholder slot. */
-function getServerFallbackSlot(element: TemplateElementNode) {
+export function getServerFallbackSlot(element: TemplateElementNode) {
   const slots = element.children.filter(
     (child): child is TemplateElementNode =>
       child.type === TemplateNodeType.ELEMENT && isServerFallbackSlot(child),

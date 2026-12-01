@@ -2,11 +2,11 @@ import { expect, test } from "vite-plus/test";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { noHashSensitiveRouteFullpathInSsrMarkup } from "../../../src/rule-packs/nuxt/rules/nuxt/no-hash-sensitive-route-fullpath-in-ssr-markup.ts";
 
-function run(file: string, source: string) {
+function run(file: string, source: string, config = "{ ssr: true }") {
   return runRuleFixture({
     rule: noHashSensitiveRouteFullpathInSsrMarkup,
     framework: "nuxt",
-    files: { [file]: source, "nuxt.config.ts": "export default defineNuxtConfig({ ssr: true })" },
+    files: { [file]: source, "nuxt.config.ts": `export default defineNuxtConfig(${config})` },
   });
 }
 
@@ -86,3 +86,123 @@ const submitAction = computed(() => resolveSubmitAction({
   );
   expect(result.diagnostics).toEqual([]);
 });
+
+test("checks eager component directives but not deferred event handlers", async () => {
+  const result = await run(
+    "app/pages/index.vue",
+    `<script setup>
+const route = useRoute()
+</script>
+<template>
+  <MyButton :onClick="route.fullPath.includes('#') ? handler : undefined" />
+  <MyButton @[route.fullPath]="handler" />
+  <MyButton v-on="{ click: handlers[route.fullPath] }" />
+  <MyButton @click="handlers[route.fullPath]" />
+  <MyButton><template #[route.fullPath]>Named slot</template></MyButton>
+  <MyButton v-model:[route.fullPath]="value" />
+  <MyButton @click="handler(route.fullPath)" />
+  <MyButton @click="() => handler(route.fullPath)" />
+  <MyButton :onClick="() => handler(route.fullPath)" />
+  <button @click="handlers[route.fullPath]" />
+</template>`,
+  );
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([5, 6, 7, 8, 9, 10]);
+});
+
+test("slot aliases shadow only slot content while loop aliases also shadow props", async () => {
+  const result = await run(
+    "app/pages/index.vue",
+    `<script setup>
+const route = useRoute()
+</script>
+<template>
+  <MyComponent v-slot="{ route }" :href="route.fullPath">{{ route.fullPath }}</MyComponent>
+  <MyComponent v-for="route in otherRoutes" :href="route.fullPath" />
+</template>`,
+  );
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([5]);
+});
+
+test("traces conditions that select a computed result or page key", async () => {
+  const result = await run(
+    "app/pages/index.vue",
+    `<script setup>
+const route = useRoute()
+const url = computed(() => { if (route.fullPath.includes('#')) return '/a'; return '/b' })
+const ternary = computed(() => route.fullPath.includes('#') ? '/a' : '/b')
+const constant = computed(() => {
+  if (route.fullPath.includes('#')) log()
+  onMounted(() => { if (route.fullPath.includes('#')) return '/a' })
+  return '/b'
+})
+</script>
+<template>
+  <a :href="url" />
+  <a :href="ternary" />
+  <NuxtPage :page-key="route => { if (route.fullPath.includes('#')) return '/a'; return '/b' }" />
+  <a :href="constant" />
+</template>`,
+  );
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([12, 13, 14]);
+});
+
+test("does not assign a whole destructured initializer to one binding", async () => {
+  const result = await run(
+    "app/pages/index.vue",
+    `<script setup>
+const route = useRoute()
+const { help } = { current: route.fullPath, help: '/help' }
+const [, safe] = [route.fullPath, '/safe']
+const { query } = useRoute()
+const alias = help
+const local = computed(() => {
+  const { other } = { current: route.fullPath, other: '/other' }
+  return other
+})
+</script>
+<template>
+  <a :href="help" /><a :href="safe" /><a :href="query.fullPath" />
+  <a :href="alias" /><a :href="local" />
+</template>`,
+  );
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("checks ClientOnly fallback but not default content", async () => {
+  const result = await run(
+    "app/pages/index.vue",
+    `<script setup>
+const route = useRoute()
+const url = computed(() => route.fullPath)
+</script>
+<template>
+  <ClientOnly :fallback="url">
+    <a :href="url" />{{ url }}
+    <template #default><a :href="url" /></template>
+    <template #placeholder><a :href="url" /></template>
+    <template #fallback><a :href="url" /></template>
+  </ClientOnly>
+  <client-only><template #placeholder><a :href="url" /></template></client-only>
+</template>`,
+  );
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([6, 10, 12]);
+});
+
+test.each([
+  { config: "{ ssr: false }", lines: [] },
+  { config: "{ routeRules: { '/admin': { ssr: false } } }", lines: [5] },
+])(
+  "only skips SSR analysis when server exclusion is proven: $config",
+  async ({ config, lines }) => {
+    const result = await run(
+      "app/pages/admin.vue",
+      `<script setup>
+const route = useRoute()
+const url = computed(() => route.fullPath)
+</script>
+<template><a :href="url" /></template>`,
+      config,
+    );
+    expect(result.diagnostics.map(({ range }) => range?.line)).toEqual(lines);
+  },
+);

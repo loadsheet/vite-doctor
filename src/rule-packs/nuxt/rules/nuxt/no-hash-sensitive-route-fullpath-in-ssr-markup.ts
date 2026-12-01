@@ -1,6 +1,7 @@
 import type {
   ScriptAstNode,
   TemplateDirectiveNode,
+  TemplateElementNode,
   TemplateExpressionNode,
 } from "../../../../core/index.js";
 import {
@@ -17,12 +18,14 @@ import {
   templateDirectiveBindings,
   templateExpressionReferences,
 } from "../../../../core/rule-authoring.js";
+import { CLIENT_ONLY_TAGS, getServerFallbackSlot } from "./execution-evidence.js";
 import {
   createRule,
   isClientOnlyPath,
   isNuxtRuntimeFile,
   nearestFunctionOrProgram,
   report,
+  rendersOnServer,
   type AnyNode,
 } from "./shared.js";
 
@@ -38,6 +41,14 @@ const RENDERED_DIRECTIVES = new Set([
   "show",
   "text",
 ]);
+const DYNAMIC_ARGUMENT_DIRECTIVES = new Set(["bind", "model", "on", "slot"]);
+
+interface TemplateScope {
+  locals: ReadonlySet<string>;
+  rendered: boolean;
+  fallback?: TemplateElementNode;
+  clientOnly?: boolean;
+}
 
 export const noHashSensitiveRouteFullpathInSsrMarkup = createRule({
   meta: {
@@ -53,17 +64,20 @@ export const noHashSensitiveRouteFullpathInSsrMarkup = createRule({
     prefilter: { names: ["fullPath"] },
   },
   create(ctx) {
-    if (!isNuxtRuntimeFile(ctx) || isClientOnlyPath(ctx.file.relativePath)) return;
+    if (!isNuxtRuntimeFile(ctx) || isClientOnlyPath(ctx.file.relativePath) || !rendersOnServer(ctx))
+      return;
     let script: ScriptAstNode | undefined;
-    const scopes: ReadonlySet<string>[] = [];
+    const scopes: TemplateScope[] = [];
     const check = (
       expression: TemplateExpressionNode | undefined,
       locals: ReadonlySet<string>,
       pageKey = false,
+      handlerLookup = false,
     ) => {
       if (!expression) return;
       const ast = ctx.helpers.parseTemplateExpression(expression);
-      if (!ast || !usesFullPath(ast, script, locals, pageKey)) return;
+      if (!ast || (handlerLookup && !isHandlerLookup(ast))) return;
+      if (!usesFullPath(ast, script, locals, pageKey)) return;
       report(
         ctx,
         expression,
@@ -80,12 +94,35 @@ export const noHashSensitiveRouteFullpathInSsrMarkup = createRule({
       },
       template: {
         element(node) {
-          const outer = scopes.at(-1) ?? NO_LOCALS;
+          const parent = scopes.at(-1);
+          if (parent && (!parent.rendered || (parent.clientOnly && parent.fallback !== node))) {
+            scopes.push({ rendered: false, locals: parent.locals });
+            return;
+          }
+          const outer = parent?.locals ?? NO_LOCALS;
           const directives = node.props.filter((prop) => prop.type === TemplateNodeType.DIRECTIVE);
-          const bindings = directives.flatMap(templateDirectiveBindings);
-          const locals = bindings.length ? new Set([...outer, ...bindings]) : outer;
+          const loopBindings = directives
+            .filter((dir) => dir.name === "for")
+            .flatMap(templateDirectiveBindings);
+          const slotBindings = directives
+            .filter((dir) => dir.name === "slot")
+            .flatMap(templateDirectiveBindings);
+          const locals = loopBindings.length ? new Set([...outer, ...loopBindings]) : outer;
+          const component = node.tagType === 1;
           for (const directive of directives) {
-            if (!RENDERED_DIRECTIVES.has(directive.name) || isEventProp(directive)) continue;
+            if (!component && directive.name === "on") continue;
+            if (
+              directive.arg &&
+              !directive.arg.isStatic &&
+              DYNAMIC_ARGUMENT_DIRECTIVES.has(directive.name)
+            )
+              check(directive.arg, locals);
+            if (directive.name === "on") {
+              check(directive.exp, locals, false, !!directive.arg);
+              continue;
+            }
+            if (!RENDERED_DIRECTIVES.has(directive.name) || (!component && isEventProp(directive)))
+              continue;
             const pageKey =
               (node.tag === "NuxtPage" || node.tag === "nuxt-page") &&
               directive.name === "bind" &&
@@ -95,20 +132,33 @@ export const noHashSensitiveRouteFullpathInSsrMarkup = createRule({
               directive.name === "for" ? directive.forParseResult?.source : directive.exp;
             const beforeBindings = ["for", "if", "else-if"].includes(directive.name);
             check(expression, beforeBindings ? outer : locals, pageKey);
-            if (directive.name === "bind" && !directive.arg?.isStatic) check(directive.arg, locals);
           }
-          scopes.push(locals);
+          const clientOnly = CLIENT_ONLY_TAGS.has(node.tag);
+          scopes.push({
+            rendered: true,
+            locals: slotBindings.length ? new Set([...locals, ...slotBindings]) : locals,
+            clientOnly,
+            fallback: clientOnly ? getServerFallbackSlot(node) : undefined,
+          });
         },
         "element:exit"() {
           scopes.pop();
         },
         interpolation(node) {
-          check(node.content, scopes.at(-1) ?? NO_LOCALS);
+          const parent = scopes.at(-1);
+          if (!parent || (parent.rendered && !parent.clientOnly))
+            check(node.content, parent?.locals ?? NO_LOCALS);
         },
       },
     };
   },
 });
+
+function isHandlerLookup(expression: ScriptAstNode) {
+  let node = unwrapExpression(expression);
+  if (node.type === "ChainExpression") node = unwrapExpression(node.expression);
+  return node.type === "MemberExpression" || node.type === "Identifier";
+}
 
 function isEventProp(directive: TemplateDirectiveNode) {
   return (
@@ -152,14 +202,19 @@ function usesFullPath(
   const sources: RequestValueSources = {
     maxDepth: 8,
     programBinding: findStatementBinding,
+    isSkippedOperation(node) {
+      return node.type === "Identifier" && isPatternDeclarator(bindingOf(node));
+    },
     isSource(node) {
       if (staticMemberName(node) === "fullPath") {
         const object = unwrapExpression(node.object);
         if (isCallTo(object, "useRoute", isRouterSource)) return true;
         if (object?.type !== "Identifier") return false;
         const binding = bindingOf(object);
-        if (binding)
+        if (binding) {
+          if (isPatternDeclarator(binding)) return false;
           return binding === routeParameter || isCallTo(binding.init, "useRoute", isRouterSource);
+        }
         return (
           references.has(object) &&
           !isTemplateLocal(object) &&
@@ -190,14 +245,31 @@ function usesFullPath(
     : holdsRequestValue(expression, sources);
 }
 
+function isPatternDeclarator(binding: AnyNode) {
+  return binding?.type === "VariableDeclarator" && binding.id.type !== "Identifier";
+}
+
 function readsCallbackResult(callback: AnyNode, sources: RequestValueSources) {
   if (!FUNCTION_TYPES.has(callback?.type)) return false;
   const body = callback.body;
   if (body.type !== "BlockStatement") return holdsRequestValue(body, sources);
-  return scriptNodesOfType(body, "ReturnStatement").some(
-    (node) =>
-      nearestFunctionOrProgram(node) === callback && holdsRequestValue(node.argument, sources),
-  );
+  const conditions = new Set<AnyNode>();
+  for (const node of scriptNodesOfType(body, "ReturnStatement")) {
+    if (nearestFunctionOrProgram(node) !== callback) continue;
+    if (holdsRequestValue(node.argument, sources)) return true;
+    for (
+      let parent = node.__doctorParent;
+      parent && parent !== callback;
+      parent = parent.__doctorParent
+    ) {
+      if (parent.type === "IfStatement") conditions.add(parent.test);
+      if (parent.type === "SwitchStatement") {
+        conditions.add(parent.discriminant);
+        for (const branch of parent.cases) conditions.add(branch.test);
+      }
+    }
+  }
+  return [...conditions].some((condition) => holdsRequestValue(condition, sources));
 }
 
 function isRouterSource(source: string) {
