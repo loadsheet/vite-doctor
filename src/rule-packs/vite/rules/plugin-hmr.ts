@@ -3595,7 +3595,7 @@ function walkEvaluation(node: AnyNode, visit: (node: AnyNode) => void): void {
 // Plugins live wherever their package puts them, so a module that imports Vite counts too. Those
 // modules also hold plain config objects, so their hooks must be functions to count as plugins.
 function pluginSource(path: string, program: AnyNode): "path" | "import" | null {
-  if (isViteConfigFile(path) || /(?:^|\/)plugins?\/.*\.[cm]?[jt]s$/.test(path)) return "path";
+  if (isViteConfigFile(path)) return "path";
   if (isFixturePath(path) || /\.d\.[cm]?ts$/.test(path)) return null;
   const importsVite = (program?.body ?? []).some(
     (statement: AnyNode) =>

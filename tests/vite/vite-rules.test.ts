@@ -126,6 +126,43 @@ console.log('/src/assets/logo.svg', logo, asset, worker, other, VITE_API_URL)`,
     ]);
   });
 
+  test("chaotic-art/app app/plugins/wagmi.client.ts:21, CorentinTh/it-tools src/plugins/plausible.plugin.ts:33, and wolfstar-project/wolfstar.rocks server/plugins/evlog-drain.ts:92 do not define Vite plugins", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [requirePluginName],
+      files: {
+        "app/plugins/wagmi.client.ts": `export default defineNuxtPlugin((nuxtApp) => {
+  const config = createConfig({})
+  nuxtApp.vueApp.use(WagmiPlugin, { config })
+  return { provide: { wagmi: { config } } }
+})`,
+        "src/plugins/plausible.plugin.ts": `export const plausible = {
+  install: (app: App) => {
+    const plausible = createPlausibleInstance({ config: config.plausible })
+    app.provide('plausible', plausible)
+  },
+}`,
+        "server/plugins/evlog-drain.ts": `export default defineNitroPlugin((nitroApp) => {
+  const signedFsDrain = signed(createFsDrain({ dir: AUDIT_DIR }), {
+    strategy: "hash-chain",
+    state: {
+      load: () => fsp.readFile(AUDIT_HEAD_FILE, "utf8").catch(() => null),
+    },
+  })
+  nitroApp.hooks.hook("evlog:drain", signedFsDrain)
+})`,
+        "vite.config.ts": "export default { plugins: [{ load(id) { return id } }] }",
+        "plugins/local.ts": `import type { Plugin } from 'vite'
+export const local: Plugin = { load(id) { return id } }`,
+      },
+    });
+
+    expect(result.diagnostics.map(({ file }) => file.split("/").pop()).sort()).toEqual([
+      "local.ts",
+      "vite.config.ts",
+    ]);
+  });
+
   test("treats modules that import Vite as plugin sources", async () => {
     const result = await runProjectFixture({
       framework: "vite",
