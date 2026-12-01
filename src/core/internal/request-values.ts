@@ -253,7 +253,10 @@ function functionResultHoldsRequestValue(
   if (
     sources.isRequestEffect &&
     scriptNodesOfType(fn.body, "AssignmentExpression", "UpdateExpression").some(
-      (node) => enclosingWriteScope(node) === fn && sources.isRequestEffect?.(node),
+      (node) =>
+        enclosingWriteScope(node) === fn &&
+        !sources.isSkippedOperation?.(node) &&
+        sources.isRequestEffect?.(node),
     )
   )
     return true;
@@ -261,6 +264,7 @@ function functionResultHoldsRequestValue(
   return scriptNodesOfType(fn.body, "ReturnStatement", "ThrowStatement").some(
     (node) =>
       enclosingWriteScope(node) === fn &&
+      !sources.isSkippedOperation?.(node) &&
       (node.type === "ReturnStatement"
         ? resultHoldsRequestValue(node.argument)
         : flows(node.argument, sources, depth)),
@@ -269,6 +273,7 @@ function functionResultHoldsRequestValue(
 
 function executorHoldsRequestValue(fn: AnyNode, sources: FlowSources, depth: number): boolean {
   return scriptNodesOfType(fn.body, "CallExpression", "ThrowStatement").some((node) => {
+    if (sources.isSkippedOperation?.(node)) return false;
     if (node.type === "ThrowStatement")
       return enclosingWriteScope(node) === fn && flows(node.argument, sources, depth);
     const callee = unwrapExpression(node.callee);

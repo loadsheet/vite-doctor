@@ -47,6 +47,51 @@ const COMMAND_LIKE_RE =
 
 export { isClientOnlyPath };
 
+export function isSkippedBySsrFlag(operation: AnyNode): boolean {
+  for (
+    let child = operation, parent = child.__doctorParent;
+    parent;
+    child = parent, parent = child.__doctorParent
+  ) {
+    if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
+      const onServer = ssrFlagValue(parent.test);
+      if (
+        (onServer === false && child === parent.consequent) ||
+        (onServer === true && child === parent.alternate)
+      )
+        return true;
+    }
+    if (parent.type === "LogicalExpression" && child === parent.right) {
+      const onServer = ssrFlagValue(parent.left);
+      if (
+        (parent.operator === "&&" && onServer === false) ||
+        (parent.operator === "||" && onServer === true)
+      )
+        return true;
+    }
+  }
+  return false;
+}
+
+function ssrFlagValue(expression: AnyNode): boolean | undefined {
+  const node = unwrapExpression(expression);
+  if (node?.type === "UnaryExpression" && node.operator === "!") {
+    const value = ssrFlagValue(node.argument);
+    return value === undefined ? undefined : !value;
+  }
+  if (node?.type !== "MemberExpression" || node.computed) return;
+  const object = unwrapExpression(node.object);
+  if (
+    object?.type !== "MetaProperty" ||
+    object.meta.name !== "import" ||
+    object.property.name !== "meta"
+  )
+    return;
+  const flag = node.property?.name;
+  if (flag === "client") return false;
+  if (flag === "server") return true;
+}
+
 export function classifyExecutionEvidence(
   ctx: RuleContext,
   node: AnyNode,
