@@ -1,4 +1,4 @@
-import type { DoctorHelpers } from "../primitives.js";
+import type { DoctorHelpers, NuxtProjectInfo } from "../primitives.js";
 import { lineColumnAt } from "./line-index.js";
 import {
   findTemplateAttribute,
@@ -15,8 +15,8 @@ export function createHelpers(): DoctorHelpers {
     isInSetupLikeContext() {
       return false;
     },
-    isClientOnlyExecutionContext(node, source, runsImmediately) {
-      return isClientOnlyExecutionContext(node, source, undefined, runsImmediately);
+    isClientOnlyExecutionContext(node, source, nuxt) {
+      return isClientOnlyExecutionContext(node, source, nuxt);
     },
     isTypeOnlyContext(node) {
       return isTypeOnlyContext(node);
@@ -90,7 +90,14 @@ const CLIENT_EVENT_CALLEES = new Set([
   "useResizeObserver",
 ]);
 
-const DEFERRED_CALLBACK_CALLEES = new Set(["watch", "watchPostEffect"]);
+const WATCH_CALLEES = ["watch", "watchEffect", "watchPostEffect"];
+// ofetch runs these around every request, including the ones useFetch() makes during SSR.
+const FETCH_INTERCEPTORS = new Set([
+  "onRequest",
+  "onRequestError",
+  "onResponse",
+  "onResponseError",
+]);
 const TIMER_CALLBACK_CALLEES = new Set([
   "setTimeout",
   "setInterval",
@@ -101,8 +108,8 @@ const TIMER_CALLBACK_CALLEES = new Set([
 function isClientOnlyExecutionContext(
   node: unknown,
   source: string,
+  nuxt?: NuxtProjectInfo,
   seenCallChain = new Set<string>(),
-  runsImmediately?: (callback: unknown) => boolean,
 ): boolean {
   const parents = getDoctorParents(node);
   if (parents.some((parent) => isClientGuardAncestor(parent, node, source))) return true;
@@ -125,11 +132,13 @@ function isClientOnlyExecutionContext(
   if (!functionAncestors.length) return false;
 
   return functionAncestors.some((functionAncestor) => {
+    if (isClientOnlyNuxtHookCallback(functionAncestor, nuxt)) return true;
     if (isClientOnlyCallback(functionAncestor, source)) return true;
-    if (isDeferredCallback(functionAncestor) && !runsImmediately?.(functionAncestor)) return true;
+    if (isDeferredVueWatcherCallback(functionAncestor, source, nuxt)) return true;
     if (isComputedSetter(functionAncestor)) return true;
     const propertyName = getObjectPropertyKeyName(functionAncestor);
-    if (propertyName && /^on[A-Z]/.test(propertyName)) return true;
+    if (propertyName && /^on[A-Z]/.test(propertyName) && !FETCH_INTERCEPTORS.has(propertyName))
+      return true;
     const name = getFunctionLikeName(functionAncestor);
     return (
       !!name &&
@@ -140,6 +149,7 @@ function isClientOnlyExecutionContext(
           functionAncestor,
           parents.at(-1),
           source,
+          nuxt,
           seenCallChain,
         ))
     );
@@ -170,7 +180,7 @@ type DoctorParent = { type?: string; __doctorParent?: unknown };
 
 const doctorParentChains = new WeakMap<object, { parent: unknown; parents: DoctorParent[] }>();
 
-function isClientGuardAncestor(parent: unknown, node: unknown, source: string): boolean {
+function isClientGuardAncestor(parent: unknown, node: unknown, source?: string): boolean {
   const value = parent as any;
   if (value?.type !== "IfStatement" && value?.type !== "ConditionalExpression") return false;
   if (value.consequent && isDescendantOf(node, value.consequent))
@@ -178,7 +188,7 @@ function isClientGuardAncestor(parent: unknown, node: unknown, source: string): 
   return !!value.alternate && isDescendantOf(node, value.alternate) && isTruthyOnServer(value.test);
 }
 
-function isShortCircuitedByClientGuard(parent: unknown, node: unknown, source: string): boolean {
+function isShortCircuitedByClientGuard(parent: unknown, node: unknown, source?: string): boolean {
   const value = parent as any;
   if (value?.type !== "LogicalExpression" || value.operator !== "&&") return false;
   if (node !== value.right && !isDescendantOf((node as any)?.__doctorParent, value.right))
@@ -197,7 +207,9 @@ function isEmptyOnServer(node: unknown, seen = new Set<unknown>()): boolean {
       return !value.regex && !value.value;
     case "Identifier":
       if (value.name === "undefined") return !hasLocalBinding(value);
-      return isEmptyOnServer(constInitializer(value), seen);
+      return (
+        isWatchedValueEmptyOnServer(value, seen) || isEmptyOnServer(constInitializer(value), seen)
+      );
     case "UnaryExpression":
       return value.operator === "void";
     case "LogicalExpression":
@@ -340,16 +352,24 @@ function alwaysExits(statement: any): boolean {
 }
 
 function constInitializer(identifier: any): any {
+  const declarator = constDeclarator(identifier);
+  return declarator?.id.type === "Identifier" ? declarator.init : null;
+}
+
+function constDeclarator(identifier: any): any {
   for (let scope = identifier.__doctorParent; scope; scope = scope.__doctorParent) {
     if (!scopeBindings(scope).has(identifier.name)) continue;
     if (!Array.isArray(scope.body)) return null;
     for (let statement of scope.body) {
       if (statement?.type === "ExportNamedDeclaration") statement = statement.declaration;
       if (statement?.type !== "VariableDeclaration") continue;
-      const declarator = statement.declarations.find(
-        (item: any) => item.id?.type === "Identifier" && item.id.name === identifier.name,
-      );
-      if (declarator) return statement.kind === "const" ? declarator.init : null;
+      const declarator = statement.declarations.find((item: any) => {
+        if (item.id?.type === "Identifier") return item.id.name === identifier.name;
+        const names = new Set<string>();
+        addPatternNames(item.id, names);
+        return names.has(identifier.name);
+      });
+      if (declarator) return statement.kind === "const" ? declarator : null;
     }
     return null;
   }
@@ -380,7 +400,7 @@ function isDescendantOf(node: unknown, ancestor: unknown): boolean {
   return false;
 }
 
-function isClientGuardTest(node: unknown, source: string): boolean {
+function isClientGuardTest(node: unknown, source?: string): boolean {
   const test = unwrapTsExpression(node);
   if (isEmptyOnServer(test)) return true;
   if (test?.type === "LogicalExpression") {
@@ -388,6 +408,7 @@ function isClientGuardTest(node: unknown, source: string): boolean {
     const right = isClientGuardTest(test.right, source);
     return test.operator === "&&" ? left || right : test.operator === "||" && left && right;
   }
+  if (!source) return false;
   const text = source.slice(test?.start ?? 0, test?.end ?? 0);
   return (
     /^(?:isBrowser|isClient)(?:\(\))?$/.test(text) ||
@@ -410,23 +431,380 @@ function isClientOnlyCallback(functionNode: unknown, source: string): boolean {
   if (!callee) return false;
   if (CLIENT_LIFECYCLE_CALLEES.has(callee) || CLIENT_EVENT_CALLEES.has(callee)) return true;
   if (callee.endsWith(".addEventListener")) return true;
-  if (isNuxtClientHookCallback(functionNode, parent, source)) return true;
-
   const before = source.slice(Math.max(0, parent.start - 80), parent.start);
   return /@[\w:-]+\s*=|v-on:[\w:-]+\s*=/.test(before);
 }
 
-function isNuxtClientHookCallback(functionNode: unknown, call: unknown, source: string): boolean {
-  const value = call as any;
-  const callee = getCalleeName(value);
-  if (!callee?.endsWith(".hook") && !callee?.endsWith(".hookOnce")) return false;
-  if (value.arguments?.[1] !== functionNode) return false;
-  const first = value.arguments?.[0];
-  const hookName =
-    first?.type === "Literal" && typeof first.value === "string"
-      ? first.value
-      : source.slice(first?.start ?? 0, first?.end ?? 0).replace(/^['"]|['"]$/g, "");
-  return /^(app:mounted|page:loading:end|page:finish|page:transition:finish)$/.test(hookName);
+export function isClientOnlyNuxtHookCallback(value: unknown, nuxt?: NuxtProjectInfo): boolean {
+  return (
+    isNuxtClientHookProperty(value, nuxt) ||
+    isNuxtClientHookCallback(value, (value as any)?.__doctorParent, nuxt)
+  );
+}
+
+function isNuxtClientHookCallback(value: unknown, call: any, nuxt?: NuxtProjectInfo): boolean {
+  const member = call?.callee;
+  const hook = call?.arguments?.[0];
+  if (
+    call?.type !== "CallExpression" ||
+    member?.type !== "MemberExpression" ||
+    member.computed ||
+    !["hook", "hookOnce"].includes(member.property?.name) ||
+    call.arguments[1] !== value ||
+    hook?.type !== "Literal" ||
+    typeof hook.value !== "string" ||
+    !CLIENT_HOOK.test(hook.value)
+  )
+    return false;
+  return (
+    isNuxtAppValue(member.object, nuxt, 0, true) && !mayRunHookOnServer(call, hook.value, nuxt)
+  );
+}
+
+interface HookDispatchEvidence {
+  unknown: boolean;
+  events: Set<string>;
+  remappedEvents: Set<string>;
+}
+
+const hookDispatchCache = new WeakMap<
+  object,
+  Map<NuxtProjectInfo | undefined, HookDispatchEvidence>
+>();
+const hookDispatchMethods = new Set(["callHook", "callHookWith", "callHookParallel"]);
+const hookRemapMethods = new Set(["deprecateHook", "deprecateHooks"]);
+const hookMembers = new Set([
+  "hooks",
+  "hook",
+  "hookOnce",
+  ...hookDispatchMethods,
+  ...hookRemapMethods,
+]);
+
+function mayRunHookOnServer(call: any, event: string, nuxt?: NuxtProjectInfo): boolean {
+  const program = (getDoctorParents(call) as any[]).find((parent) => parent.type === "Program");
+  if (!program) return true;
+  let byProject = hookDispatchCache.get(program);
+  if (!byProject) hookDispatchCache.set(program, (byProject = new Map()));
+  let evidence = byProject.get(nuxt);
+  if (!evidence) {
+    evidence = collectHookDispatchEvidence(program, nuxt);
+    byProject.set(nuxt, evidence);
+  }
+  return evidence.unknown || evidence.events.has(event) || evidence.remappedEvents.has(event);
+}
+
+function collectHookDispatchEvidence(program: any, nuxt?: NuxtProjectInfo): HookDispatchEvidence {
+  const evidence: HookDispatchEvidence = {
+    unknown: false,
+    events: new Set(),
+    remappedEvents: new Set(),
+  };
+  const isReceiver = (value: any) => isNuxtAppValue(value, nuxt, 0, true);
+  const writesMember = (target: any): boolean => {
+    const node = unwrapTsExpression(target);
+    switch (node?.type) {
+      case "MemberExpression": {
+        const name = hookMemberName(node);
+        return (name === undefined || hookMembers.has(name)) && isReceiver(node.object);
+      }
+      case "ObjectPattern":
+        return node.properties.some((prop: any) =>
+          writesMember(prop.type === "Property" ? prop.value : prop),
+        );
+      case "ArrayPattern":
+        return node.elements.some(writesMember);
+      case "RestElement":
+        return writesMember(node.argument);
+      case "AssignmentPattern":
+        return writesMember(node.left);
+      default:
+        return false;
+    }
+  };
+  walkAst(program, (node: any) => {
+    if (evidence.unknown) return;
+    let unknown = false;
+    if (node.type === "AssignmentExpression") unknown = writesMember(node.left);
+    if (
+      node.type === "UpdateExpression" ||
+      (node.type === "UnaryExpression" && node.operator === "delete")
+    )
+      unknown = writesMember(node.argument);
+    if (node.type === "ForInStatement" || node.type === "ForOfStatement")
+      unknown = writesMember(node.left);
+    let event: string | undefined;
+    let remappedEvents: string[] | undefined;
+    if (node.type === "MemberExpression" && isReceiver(node.object)) {
+      const name = hookMemberName(node);
+      if (name === undefined) {
+        unknown = true;
+      } else if (hookRemapMethods.has(name)) {
+        remappedEvents = remappedHookNames(node, name);
+        unknown = remappedEvents === undefined;
+      } else if (hookDispatchMethods.has(name)) {
+        event = dispatchedHookName(node, name);
+        unknown = event === undefined;
+      }
+    }
+    if (
+      (node.type === "CallExpression" ||
+        node.type === "MemberExpression" ||
+        (node.type === "Identifier" && isValueReference(node))) &&
+      isReceiver(node)
+    )
+      unknown ||= hookReceiverEscapes(node);
+    if (!unknown && event === undefined && remappedEvents === undefined) return;
+    const parents = getDoctorParents(node);
+    if (
+      parents.some(
+        (parent) =>
+          isClientGuardAncestor(parent, node) || isShortCircuitedByClientGuard(parent, node),
+      ) ||
+      isAfterServerExit(node)
+    )
+      return;
+    if (unknown) evidence.unknown = true;
+    if (event !== undefined) evidence.events.add(event);
+    for (const name of remappedEvents ?? []) evidence.remappedEvents.add(name);
+  });
+  return evidence;
+}
+
+function directHookCall(member: any) {
+  let call = member.__doctorParent;
+  while (call && unwrapTsExpression(call) === member) call = call.__doctorParent;
+  if (call?.type === "CallExpression" && unwrapTsExpression(call.callee) === member) return call;
+}
+
+function dispatchedHookName(member: any, method: string): string | undefined {
+  const call = directHookCall(member);
+  if (!call) return;
+  const index = method === "callHookWith" ? 1 : 0;
+  if (index && call.arguments[0]?.type === "SpreadElement") return;
+  return staticHookName(call.arguments[index]);
+}
+
+function staticHookName(node: any): string | undefined {
+  let value = unwrapTsExpression(node);
+  if (value?.type === "Identifier") value = unwrapTsExpression(constInitializer(value));
+  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
+}
+
+function remappedHookNames(member: any, method: string): string[] | undefined {
+  const input = unwrapTsExpression(directHookCall(member)?.arguments[0]);
+  if (method === "deprecateHook") {
+    const name = staticHookName(input);
+    return name === undefined || name === "__proto__" ? undefined : [name];
+  }
+  if (input?.type !== "ObjectExpression") return;
+  const names: string[] = [];
+  for (const property of input.properties) {
+    if (property.type !== "Property" || property.computed || property.kind !== "init") return;
+    const name = getNodeName(property.key);
+    if (name === null || name === "__proto__") return;
+    names.push(name);
+  }
+  return names;
+}
+
+function hookMemberName(node: any): string | undefined {
+  if (!node.computed) return node.property?.name;
+  let key = unwrapTsExpression(node.property);
+  if (key?.type === "Identifier") key = unwrapTsExpression(constInitializer(key));
+  return key?.type === "Literal" ? String(key.value) : undefined;
+}
+
+function hookReceiverEscapes(node: any): boolean {
+  let value = node;
+  let parent = value.__doctorParent;
+  while (parent && unwrapTsExpression(parent) === node) {
+    value = parent;
+    parent = value.__doctorParent;
+  }
+  if (parent?.type === "MemberExpression" && parent.object === value) return false;
+  if (parent?.type === "VariableDeclarator" && parent.init === value) {
+    const declaration = parent.__doctorParent;
+    if (
+      declaration?.kind !== "const" ||
+      declaration.__doctorParent?.type === "ExportNamedDeclaration"
+    )
+      return true;
+    return (
+      parent.id.type !== "Identifier" &&
+      (parent.id.type !== "ObjectPattern" ||
+        parent.id.properties.some(
+          (prop: any) =>
+            prop.type !== "Property" ||
+            prop.computed ||
+            prop.value?.type !== "Identifier" ||
+            (hookMembers.has(getNodeName(prop.key) ?? "") && getNodeName(prop.key) !== "hooks"),
+        ))
+    );
+  }
+  if (parent?.type === "Property" && parent.__doctorParent?.type === "ObjectPattern") return false;
+  return true;
+}
+
+function isNuxtAppValue(
+  value: unknown,
+  nuxt?: NuxtProjectInfo,
+  depth = 0,
+  allowHooks = false,
+): boolean {
+  if (depth > 4) return false;
+  const node = unwrapTsExpression(value);
+  if (isNuxtAppCall(node, "useNuxtApp", nuxt)) return true;
+  if (
+    allowHooks &&
+    node?.type === "MemberExpression" &&
+    !node.computed &&
+    node.property?.name === "hooks"
+  )
+    return isNuxtAppValue(node.object, nuxt, depth + 1);
+  if (node?.type !== "Identifier") return false;
+
+  const scope = (getDoctorParents(node) as any[]).find((parent) =>
+    scopeBindings(parent).has(node.name),
+  );
+  if (!scope) return false;
+  if (
+    isFunctionLike(scope) &&
+    scope.params?.[0]?.type === "Identifier" &&
+    scope.params[0].name === node.name
+  ) {
+    if (isParameterReassigned(scope, node.name)) return false;
+    const parent = scope.__doctorParent;
+    if (isNuxtAppCall(parent, "defineNuxtPlugin", nuxt) && parent.arguments[0] === scope)
+      return true;
+    const options = parent?.__doctorParent;
+    const call = options?.__doctorParent;
+    return (
+      parent?.type === "Property" &&
+      parent.kind === "init" &&
+      !parent.computed &&
+      parent.value === scope &&
+      getNodeName(parent.key) === "setup" &&
+      options?.type === "ObjectExpression" &&
+      isNuxtAppCall(call, "defineNuxtPlugin", nuxt) &&
+      call.arguments[0] === options
+    );
+  }
+  const declarator = constDeclarator(node);
+  if (declarator?.id.type === "Identifier")
+    return isNuxtAppValue(declarator.init, nuxt, depth + 1, allowHooks);
+  return (
+    allowHooks &&
+    declarator?.id.type === "ObjectPattern" &&
+    declarator.id.properties.some(
+      (prop: any) =>
+        prop.type === "Property" &&
+        !prop.computed &&
+        getNodeName(prop.key) === "hooks" &&
+        prop.value?.type === "Identifier" &&
+        prop.value.name === node.name,
+    ) &&
+    isNuxtAppValue(declarator.init, nuxt, depth + 1)
+  );
+}
+
+const reassignedParameterCache = new WeakMap<object, boolean>();
+
+function isParameterReassigned(scope: any, name: string): boolean {
+  const cached = reassignedParameterCache.get(scope);
+  if (cached !== undefined) return cached;
+  let reassigned = false;
+  const checkWrite = (pattern: any) => {
+    const names = new Set<string>();
+    addPatternNames(unwrapTsExpression(pattern), names);
+    if (!names.has(name)) return;
+    reassigned =
+      (getDoctorParents(pattern) as any[]).find((parent) => scopeBindings(parent).has(name)) ===
+      scope;
+  };
+  walkAst(scope, (node: any) => {
+    if (reassigned) return;
+    if (node.type === "AssignmentExpression") checkWrite(node.left);
+    if (node.type === "UpdateExpression") checkWrite(node.argument);
+    if (node.type === "ForInStatement" || node.type === "ForOfStatement") {
+      if (node.left.type !== "VariableDeclaration") checkWrite(node.left);
+      else if (node.left.kind === "var") {
+        for (const declarator of node.left.declarations) checkWrite(declarator.id);
+      }
+    }
+    if (node.type === "VariableDeclarator" && node.init && node.__doctorParent?.kind === "var")
+      checkWrite(node.id);
+  });
+  reassignedParameterCache.set(scope, reassigned);
+  return reassigned;
+}
+
+function isNuxtAppCall(node: any, api: string, nuxt?: NuxtProjectInfo): boolean {
+  if (node?.type !== "CallExpression") return false;
+  const callee = unwrapTsExpression(node.callee);
+  const appSource =
+    /^(?:#app|nuxt\/app|(?:.*\/)?nuxt\/dist\/app)(?:\/(?:index|nuxt)(?:\.[cm]?[jt]s)?)?$/;
+  if (callee?.type === "MemberExpression" && !callee.computed) {
+    return (
+      getNodeName(callee.property) === api &&
+      appSource.test(namedImportSource(callee.object, api, true) ?? "")
+    );
+  }
+  if (callee?.type !== "Identifier") return false;
+  const runtime = nuxt?.runtimeAutoImportEntries;
+  const isNuxtEntry = (entry: NonNullable<NuxtProjectInfo["autoImportEntries"]>[number]) =>
+    !entry.type &&
+    entry.name === api &&
+    (appSource.test(entry.from) || (entry.from === "#imports" && entry.kind === "nuxt"));
+  const isNuxtImport = (name: string) => {
+    if (nuxt?.autoImportHasResolver) return false;
+    const entry = runtime
+      ? runtime.find((entry) => (entry.as ?? entry.name) === name)
+      : nuxt?.autoImports.get(name);
+    return entry
+      ? isNuxtEntry(entry)
+      : !runtime && !!nuxt && !nuxt.autoImportsAuthoritative && name === api;
+  };
+  if (hasLocalBinding(callee)) {
+    const source = namedImportSource(callee, api);
+    if (appSource.test(source ?? "") || (source === "#imports" && isNuxtImport(api))) return true;
+    if (nuxt?.autoImportHasResolver) return false;
+    for (const entry of runtime ?? nuxt?.autoImports.values() ?? []) {
+      const name = entry.as ?? entry.name;
+      if (isNuxtEntry(entry) && namedImportSource(callee, name) === "#imports") return true;
+    }
+    return false;
+  }
+  return !!nuxt?.autoImportEnabled && isNuxtImport(callee.name);
+}
+
+const CLIENT_HOOK =
+  /^(app:beforeMount|app:mounted|page:loading:end|page:finish|page:transition:finish)$/;
+
+// `defineNuxtPlugin({ hooks: { 'app:mounted'() {} } })`
+function isNuxtClientHookProperty(functionNode: unknown, nuxt?: NuxtProjectInfo): boolean {
+  const property = (functionNode as any)?.__doctorParent;
+  if (
+    property?.type !== "Property" ||
+    property.kind !== "init" ||
+    property.value !== functionNode ||
+    property.computed
+  )
+    return false;
+  const hooks = property.__doctorParent?.__doctorParent;
+  const options = hooks?.__doctorParent;
+  const call = options?.__doctorParent;
+  const event = String(property.key?.name ?? property.key?.value);
+  return (
+    hooks?.type === "Property" &&
+    hooks.kind === "init" &&
+    !hooks.computed &&
+    getNodeName(hooks.key) === "hooks" &&
+    isNuxtAppCall(call, "defineNuxtPlugin", nuxt) &&
+    call.arguments?.[0] === options &&
+    CLIENT_HOOK.test(event) &&
+    !mayRunHookOnServer(call, event, nuxt)
+  );
 }
 
 function isComputedSetter(functionNode: unknown): boolean {
@@ -438,11 +816,123 @@ function isComputedSetter(functionNode: unknown): boolean {
   return objectExpression?.type === "ObjectExpression" && getCalleeName(call) === "computed";
 }
 
-function isDeferredCallback(functionNode: unknown): boolean {
-  const parent = (functionNode as any)?.__doctorParent;
-  if (!parent || parent.type !== "CallExpression") return false;
-  const callee = getCalleeName(parent);
-  return !!callee && DEFERRED_CALLBACK_CALLEES.has(callee);
+/**
+ * During SSR component setup, Vue skips a watcher's getter and callback unless it runs
+ * immediately (`immediate: true`, or a `watchEffect()` not flushed `post`) or flushes `sync`.
+ * The argument must already be known to be a function; evaluating a value argument is eager.
+ */
+export function isDeferredVueWatcherCallback(
+  argument: unknown,
+  source: string,
+  nuxt?: NuxtProjectInfo,
+): boolean {
+  const call = (argument as any)?.__doctorParent;
+  if (call?.type !== "CallExpression") return false;
+  const index = call.arguments?.indexOf(argument);
+  if (index !== 0 && index !== 1) return false;
+  const callee = WATCH_CALLEES.find((api) => isVueWatcherCall(call, api, nuxt));
+  if (!callee || (callee !== "watch" && index !== 0)) return false;
+  if (call.arguments.slice(0, index).some((item: any) => item?.type === "SpreadElement"))
+    return false;
+  if (!isSsrComponentSetup(call, source)) return false;
+  if (callee === "watchPostEffect") return true;
+  const options = unwrapTsExpression(call.arguments[callee === "watch" ? 2 : 1]);
+  if (!options) return callee === "watch";
+  if (options.type !== "ObjectExpression") return false;
+  let flush: unknown = callee === "watch" ? "pre" : undefined;
+  for (const property of options.properties ?? []) {
+    if (property?.type !== "Property" || property.computed) return false;
+    const key = property.key?.name ?? property.key?.value;
+    const value = unwrapTsExpression(property.value);
+    if (key === "flush") flush = value?.type === "Literal" ? value.value : null;
+    if (key === "immediate" && !(value?.type === "Literal" && value.value === false)) return false;
+  }
+  return callee === "watch" ? flush === "pre" || flush === "post" : flush === "post";
+}
+
+function isVueWatcherCall(call: any, api: string, nuxt?: NuxtProjectInfo): boolean {
+  const callee = unwrapTsExpression(call.callee);
+  const namespace = callee?.type === "MemberExpression" && !callee.computed;
+  const reference = namespace ? callee.object : callee;
+  if (reference?.type !== "Identifier") return false;
+  if (namespace && getNodeName(callee.property) !== api) return false;
+  const vueSource = /^(?:vue|@vue\/(?:runtime-core|runtime-dom))$/;
+  if (hasLocalBinding(reference)) {
+    const source = namedImportSource(reference, api, namespace);
+    if (source && vueSource.test(source)) return true;
+    if (namespace || !nuxt) return false;
+    return [...nuxt.autoImports].some(
+      ([name, entry]) =>
+        !entry.type &&
+        entry.name === api &&
+        vueSource.test(entry.from) &&
+        namedImportSource(reference, name) === "#imports",
+    );
+  }
+  if (namespace || !nuxt?.autoImportEnabled) return false;
+  const entry = nuxt.autoImports.get(reference.name);
+  return entry
+    ? !entry.type && entry.name === api && vueSource.test(entry.from)
+    : !nuxt.autoImportsAuthoritative && reference.name === api;
+}
+
+function isSsrComponentSetup(call: any, source: string): boolean {
+  const owner = getDoctorParents(call).find(isFunctionLike) as any;
+  if (!owner) {
+    return [...source.matchAll(/<script\b([^>]*)>[\s\S]*?<\/script\s*>/gi)].some(
+      (match) =>
+        /(?:^|\s)setup(?:\s|=|$)/.test(match[1]!) &&
+        match.index + match[0].indexOf(">") < call.start &&
+        call.end <= match.index + match[0].lastIndexOf("</"),
+    );
+  }
+  const property = owner.__doctorParent;
+  return (
+    source.includes("<script") &&
+    property?.type === "Property" &&
+    property.value === owner &&
+    !property.computed &&
+    getNodeName(property.key) === "setup" &&
+    property.__doctorParent?.__doctorParent?.type === "ExportDefaultDeclaration"
+  );
+}
+
+/**
+ * The value an immediate `watch(source, (value) => ...)` callback receives on its SSR run is the
+ * source's value, so a source that is empty on the server makes that parameter empty too.
+ */
+function isWatchedValueEmptyOnServer(identifier: any, seen: Set<unknown>): boolean {
+  for (const scope of getDoctorParents(identifier) as any[]) {
+    if (!scopeBindings(scope).has(identifier.name)) continue;
+    const call = scope.__doctorParent;
+    if (
+      !isFunctionLike(scope) ||
+      scope.params?.[0]?.type !== "Identifier" ||
+      scope.params[0].name !== identifier.name ||
+      !isVueCall(call, "watch") ||
+      call.arguments?.[1] !== scope
+    )
+      return false;
+    let reassigned = false;
+    walkAst(scope.body, (node) => {
+      const value = node as any;
+      reassigned ||=
+        (value.type === "AssignmentExpression" || value.type === "UpdateExpression") &&
+        getNodeName(value.left ?? value.argument) === identifier.name;
+    });
+    if (reassigned) return false;
+    const source = unwrapTsExpression(call.arguments[0]);
+    if (isFunctionLike(source)) return functionResultIsEmptyOnServer(source, seen);
+    if (source?.type !== "Identifier") return false;
+    const init = unwrapTsExpression(constInitializer(source));
+    if (isVueCall(init, "useTemplateRef")) return true;
+    return (
+      isVueCall(init, "computed") &&
+      init.arguments?.length === 1 &&
+      functionResultIsEmptyOnServer(init.arguments[0], seen)
+    );
+  }
+  return false;
 }
 
 function isReturnedComposableFunction(functionNode: unknown): boolean {
@@ -483,9 +973,10 @@ function isOnlyCalledFromClientOnlyContext(
   declaration: unknown,
   root: unknown,
   source: string,
+  nuxt: NuxtProjectInfo | undefined,
   seen = new Set<string>(),
 ): boolean {
-  return isOnlyCalledFromClientOnlyContextInner(name, declaration, root, source, seen);
+  return isOnlyCalledFromClientOnlyContextInner(name, declaration, root, source, nuxt, seen);
 }
 
 function isOnlyCalledFromClientOnlyContextInner(
@@ -493,24 +984,18 @@ function isOnlyCalledFromClientOnlyContextInner(
   declaration: unknown,
   root: unknown,
   source: string,
+  nuxt: NuxtProjectInfo | undefined,
   seen: Set<string>,
 ): boolean {
   if (!root || typeof root !== "object") return false;
   if (seen.has(name)) return false;
   seen.add(name);
-  const declarationNames = collectDeclarations(root);
   const declarationRange = getFunctionDeclarationRange(declaration);
   const calls: any[] = [];
   walkAst(root, (node) => {
     const value = node as any;
     if (value?.type === "CallExpression" && getCalleeName(node) === name) calls.push(node);
-    if (
-      value?.type === "Identifier" &&
-      value.name === name &&
-      !isInsideDeclaration(value, declaration) &&
-      !isInsideRange(value, declarationRange) &&
-      !declarationNames.has(value.name)
-    )
+    else if (value?.type === "Identifier" && value.name === name && isValueReference(value))
       calls.push(value);
   });
   const externalCalls = calls.filter(
@@ -518,30 +1003,52 @@ function isOnlyCalledFromClientOnlyContextInner(
   );
   if (!externalCalls.length) return false;
   return externalCalls.every((call) => {
-    if (isClientOnlyExecutionContext(call, source, seen)) return true;
+    if (isClientOnlyExecutionContext(call, source, nuxt, seen)) return true;
     const parent = (call as any).__doctorParent;
     const callee = parent?.type === "CallExpression" ? getCalleeName(parent) : null;
     if (
       callee &&
       TIMER_CALLBACK_CALLEES.has(callee) &&
-      isClientOnlyExecutionContext(parent, source, seen)
+      isClientOnlyExecutionContext(parent, source, nuxt, seen)
     )
       return true;
     const caller = getDoctorParents(call).find((parent) => isFunctionLike(parent));
     const callerName = getFunctionLikeName(caller);
     return (
-      !!callerName && isOnlyCalledFromClientOnlyContextInner(callerName, caller, root, source, seen)
+      !!callerName &&
+      isOnlyCalledFromClientOnlyContextInner(callerName, caller, root, source, nuxt, seen)
     );
   });
 }
 
-function collectDeclarations(root: unknown): Set<string> {
-  const names = new Set<string>();
-  walkAst(root, (node) => {
-    const name = getDeclaredName(node);
-    if (name) names.add(name);
-  });
-  return names;
+/**
+ * A bare use of a function, such as `onMounted(load)` or `{ load }`, that hands it to code which
+ * may call it. Calls, declarations, property names, module specifiers, and types are not.
+ */
+function isValueReference(node: any): boolean {
+  const parent = node.__doctorParent;
+  if (!parent || getDeclaredName(node) || isTypeOnlyContext(node)) return false;
+  switch (parent.type) {
+    case "CallExpression":
+    case "NewExpression":
+      return parent.callee !== node;
+    case "MemberExpression":
+      return parent.computed || parent.object === node;
+    case "Property":
+      return parent.value === node || (parent.computed && parent.key === node);
+    case "MethodDefinition":
+    case "PropertyDefinition":
+    case "LabeledStatement":
+    case "BreakStatement":
+    case "ContinueStatement":
+    case "ImportSpecifier":
+    case "ImportDefaultSpecifier":
+    case "ImportNamespaceSpecifier":
+    case "ExportSpecifier":
+      return false;
+    default:
+      return !(isFunctionLike(parent) && parent.params?.includes(node));
+  }
 }
 
 function getDeclaredName(node: unknown): string | null {
@@ -640,7 +1147,12 @@ function getObjectPropertyKeyName(functionNode: unknown): string | null {
 
 function isTemplateEventHandlerReference(source: string, name: string): boolean {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:@|v-on:)[\\w:-]+\\s*=\\s*["'][^"']*\\b${escaped}\\b`).test(source);
+  if (!new RegExp(`(?:@|v-on:)[\\w:-]+\\s*=\\s*["'][^"']*\\b${escaped}\\b`).test(source))
+    return false;
+  // A render expression that also uses it runs during SSR, whatever the event handlers do.
+  return !new RegExp(
+    `\\{\\{[^}]*\\b${escaped}\\b|\\s(?::|#|v-(?!on\\b)[\\w-]+)[\\w:.\\[\\]-]*\\s*=\\s*("[^"]*\\b${escaped}\\b[^"]*"|'[^']*\\b${escaped}\\b[^']*')`,
+  ).test(source);
 }
 
 function isTypeOnlyContext(node: unknown): boolean {
@@ -726,11 +1238,11 @@ function scopeBindings(scope: any): Set<string> {
         addStatementBindings(switchCase.consequent, names, false);
       break;
     case "ForStatement":
-      addDeclarationNames(scope.init, names);
+      if (scope.init?.kind !== "var") addDeclarationNames(scope.init, names);
       break;
     case "ForInStatement":
     case "ForOfStatement":
-      addDeclarationNames(scope.left, names);
+      if (scope.left?.kind !== "var") addDeclarationNames(scope.left, names);
       break;
     case "CatchClause":
       if (scope.param) addPatternNames(scope.param, names);

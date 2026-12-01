@@ -1,11 +1,33 @@
 import { dirname, join, relative, resolve } from "pathe";
-import type { SourceRange, RuleContext } from "../../../../core/index.js";
+import type {
+  SourceRange,
+  RuleContext,
+  TemplateAstNode,
+  TemplateRootNode,
+} from "../../../../core/index.js";
 // oxlint-disable-next-line no-restricted-imports -- callers must respect the authored source exclusions.
 import { DEFAULT_EXCLUDE } from "../../../../core/internal/source-inventory.js";
+import {
+  isClientOnlyNuxtHookCallback,
+  isDeferredVueWatcherCallback,
+} from "../../../../core/internal/doctor-helpers.js";
 import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
+import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
+import { parseVueScripts } from "../../../../core/internal/sfc.js";
+import {
+  parseTemplateExpression,
+  parseTemplateParameter,
+  SFC_TEMPLATE_PARSE_OPTIONS,
+  templateAstFromDescriptor,
+} from "../../../../core/internal/template.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import { getNodeVisitorKeys } from "../../../../core/internal/visitor-keys.js";
-import { nearestFunctionOrProgram, type AnyNode } from "../../../../core/rule-authoring.js";
+import {
+  nearestFunctionOrProgram,
+  TemplateNodeType,
+  templateExpressionReferences,
+  type AnyNode,
+} from "../../../../core/rule-authoring.js";
 import { isClientOnlyPath } from "./execution-evidence.js";
 
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,js,jsx,mjs}";
@@ -20,12 +42,36 @@ interface Source {
   file: string;
   text: string;
   program: AnyNode;
+  template: TemplateRootNode | null;
   isModule: boolean;
+}
+
+/** Where a function runs or escapes: a call, an argument, a template render call, or a binding. */
+interface Use {
+  source: Source;
+  node: AnyNode;
+  callee: string;
+  rendered?: boolean;
+}
+
+/** A name in scope whose value holds the traced function at `path`: `[]` is the function itself. */
+interface Root {
+  name: string;
+  path: string[];
+}
+
+/** Shared across one trace, so following consumers terminates. */
+interface Trace {
+  ctx: RuleContext;
+  seen: Set<string>;
+  hops: number;
 }
 
 interface Owner {
   name: string;
-  exported: boolean;
+  target?: AnyNode;
+  /** Names other modules import it by, `default` included. */
+  exports: string[];
 }
 
 /** A call that runs the function holding a browser global while Nuxt renders on the server. */
@@ -38,31 +84,41 @@ export interface SsrCaller {
 }
 
 /**
- * For a browser global directly inside a top-level plain function of a script module, the call
- * that runs that function during SSR, or `null` when Doctor finds none. `undefined` means the
- * global is not inside such a function, so its own execution evidence decides.
- *
- * A call counts during SSR when it sits at the top level of a script, in a composable body, or in
- * a plugin or route middleware callback, outside client guards. Calls through other top-level
- * plain functions are followed across the file and its importers, including Nuxt auto-imports.
- * Callers Doctor cannot resolve, such as a function passed as a value, are not SSR evidence.
+ * The call that runs the plain function holding this browser global during SSR, `null` when no
+ * call does, or `undefined` when the global is not inside such a function. A function passed as an
+ * argument or bound to a component prop counts as used there; one stored in an object, exposed, or
+ * provided is not SSR evidence, because Doctor cannot resolve who calls it.
  */
 export function browserGlobalSsrCaller(
   ctx: RuleContext,
   node: AnyNode,
 ): SsrCaller | null | undefined {
-  if (ctx.file.isVueSfc || !ctx.file.scriptAst) return undefined;
-  const fn = nearestFunctionOrProgram(node);
-  if (!fn || fn.type === "Program") return undefined;
-  const owner = topLevelFunction(fn);
-  if (!owner || isComposableName(owner.name)) return undefined;
+  if (!ctx.file.scriptAst) return undefined;
+  const fn = outermostFunction(node);
+  if (!fn) return undefined;
+  const owner = functionOwner(fn);
+  if (!owner || isComposableName(owner.name) || (ctx.file.isVueSfc && owner.exports.length))
+    return undefined;
   const source: Source = {
     file: ctx.file.path,
     text: ctx.file.text,
     program: ctx.file.scriptAst,
-    isModule: true,
+    template: ctx.file.templateAst ?? null,
+    isModule: !ctx.file.isVueSfc,
   };
   return findSsrCaller(ctx, source, owner, new Set(), 0);
+}
+
+function outermostFunction(node: AnyNode): AnyNode {
+  let fn = nearestFunctionOrProgram(node);
+  if (!fn || fn.type === "Program") return null;
+  for (
+    let outer = nearestFunctionOrProgram(fn.__doctorParent);
+    outer && outer.type !== "Program";
+    outer = nearestFunctionOrProgram(outer.__doctorParent)
+  )
+    fn = outer;
+  return fn;
 }
 
 function findSsrCaller(
@@ -71,110 +127,237 @@ function findSsrCaller(
   owner: Owner,
   visited: Set<string>,
   depth: number,
-): SsrCaller | null {
-  const key = `${source.file}#${owner.name}`;
-  if (visited.has(key) || depth > MAX_DEPTH) return null;
+): SsrCaller | null | undefined {
+  const key = `${source.file}#${owner.target?.start ?? owner.name}`;
+  if (depth > MAX_DEPTH) return undefined;
+  if (visited.has(key)) return null;
   visited.add(key);
-  for (const call of callsOf(source.program, owner.name)) {
-    const found = ssrCallSite(ctx, source, call, visited, depth);
+  const trace: Trace = { ctx, seen: new Set(), hops: 0 };
+  let unresolved = false;
+  for (const use of usesOf(trace, source, owner.name, owner.target)) {
+    const found = ssrCallSite(ctx, use, visited, depth);
     if (found) return found;
+    unresolved ||= found === undefined;
   }
-  if (!owner.exported || !source.isModule) return null;
+  if (!owner.exports.length || !source.isModule) return unresolved ? undefined : null;
   const root = sourceRoot(ctx, source.file);
-  const autoImported = AUTO_IMPORTED_PATH.test(relative(root, source.file));
-  const mentions = new RegExp(`(?<![\\w$])${owner.name.replace(/\$/g, "\\$")}(?![\\w$])`);
+  const publicNames = new Map(
+    owner.exports.map((name) => [name, autoImportNames(ctx, source.file, root, name)]),
+  );
+  const names = owner.exports.filter((name) => name !== "default");
+  const mentions = new RegExp(
+    `(?<![\\w$])(?:${[...names, ...[...publicNames.values()].flat(), moduleName(source.file)].map(escapeRegExp).join("|")})(?![\\w$])`,
+  );
   for (const file of sourceFiles(ctx, root)) {
     if (file === source.file) continue;
     const text = ctx.fs.readText(file);
     if (!text || !mentions.test(text)) continue;
     const caller = parsedSource(ctx, file, text);
     if (!caller) continue;
-    const local = importedName(caller.program, owner.name, file, source.file);
-    const name =
-      local ?? (autoImported && !declares(caller.program, owner.name) ? owner.name : null);
-    if (!name) continue;
-    for (const call of callsOf(caller.program, name)) {
-      const found = ssrCallSite(ctx, caller, call, visited, depth);
-      if (found) return found;
+    for (const name of owner.exports) {
+      const reexported = reexportedName(caller.program, name, file, source.file);
+      if (reexported && caller.isModule) {
+        const found = findSsrCaller(
+          ctx,
+          caller,
+          { name: `${reexported}#${name}`, exports: [reexported] },
+          visited,
+          depth + 1,
+        );
+        if (found) return found;
+        unresolved ||= found === undefined;
+      }
+      const locals = importedNames(caller.program, name, file, source.file);
+      for (const publicName of publicNames.get(name) ?? []) {
+        locals.push(...importedNames(caller.program, publicName, file, "#imports"));
+        if (ctx.project.nuxt?.autoImportEnabled && !declares(caller.program, publicName))
+          locals.push(publicName);
+      }
+      for (const local of locals) {
+        for (const use of usesOf(trace, caller, local)) {
+          const found = ssrCallSite(ctx, use, visited, depth);
+          if (found) return found;
+          unresolved ||= found === undefined;
+        }
+      }
     }
   }
-  return null;
+  return unresolved ? undefined : null;
+}
+
+function autoImportNames(ctx: RuleContext, file: string, root: string, exported: string) {
+  const nuxt = ctx.project.nuxt;
+  if (nuxt?.autoImportsAuthoritative) {
+    const entries = nuxt.runtimeAutoImportEntries ?? [...nuxt.autoImports.values()];
+    return entries.flatMap((entry) =>
+      !entry.type && entry.name === exported && sameSource(ctx, entry.from, file)
+        ? [entry.as ?? entry.name]
+        : [],
+    );
+  }
+  return AUTO_IMPORTED_PATH.test(relative(root, file))
+    ? [exported === "default" ? camelize(moduleName(file)) : exported]
+    : [];
+}
+
+function sameSource(ctx: RuleContext, left: string, right: string) {
+  return (
+    withoutExtension(resolve(ctx.project.root, left)) ===
+    withoutExtension(resolve(ctx.project.root, right))
+  );
+}
+
+function moduleName(file: string): string {
+  const name = file.replace(/^.*\//, "").replace(/\.[^.]+$/, "");
+  return name === "index" ? dirname(file).replace(/^.*\//, "") : name;
+}
+
+function escapeRegExp(text: string) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function ssrCallSite(
   ctx: RuleContext,
-  source: Source,
-  call: AnyNode,
+  use: Use,
   visited: Set<string>,
   depth: number,
-): SsrCaller | null {
-  if (isClientOnlyPath(source.file)) return null;
-  if (ctx.helpers.isClientOnlyExecutionContext(call, source.text)) return null;
+): SsrCaller | null | undefined {
+  const { source, node } = use;
+  if (
+    isClientOnlyPath(source.file) ||
+    ctx.helpers.isNuxtServerFile(relative(ctx.project.root, source.file))
+  )
+    return null;
   const site = () => ({
     file: source.file,
-    line: source.text.slice(0, call.start).split("\n").length,
-    callee: call.callee.name,
+    line: source.text.slice(0, node.start).split("\n").length,
+    callee: use.callee,
     range: {
-      start: call.start,
-      end: call.end,
-      line: source.text.slice(0, call.start).split("\n").length,
-      column: call.start - source.text.lastIndexOf("\n", call.start - 1),
+      start: node.start,
+      end: node.end,
+      line: source.text.slice(0, node.start).split("\n").length,
+      column: node.start - source.text.lastIndexOf("\n", node.start - 1),
     },
   });
-  const fn = nearestFunctionOrProgram(call.__doctorParent);
-  if (!fn) return null;
+  if (use.rendered) return site();
+  if (ctx.helpers.isClientOnlyExecutionContext(node, source.text, ctx.project.nuxt)) return null;
+  let fn = nearestFunctionOrProgram(node.__doctorParent);
+  while (fn && fn.type !== "Program") {
+    if (isRouterScrollBehavior(source, fn)) return null;
+    const holder = objectHolding(fn);
+    const parent = holder.__doctorParent;
+    if (
+      (parent?.type === "CallExpression" || parent?.type === "NewExpression") &&
+      (parent.arguments?.includes(holder) || parent.callee === fn)
+    ) {
+      if (parent.callee?.type === "Identifier" && SSR_CALLBACK_CALLEES.has(parent.callee.name))
+        return site();
+      fn = nearestFunctionOrProgram(parent);
+      continue;
+    }
+    // An Options API component's `setup()` or `data()`.
+    if (holder !== fn && parent?.type === "ExportDefaultDeclaration" && !source.isModule)
+      return site();
+    break;
+  }
+  if (!fn) return undefined;
   if (fn.type === "Program") return site();
-  const parent = fn.__doctorParent;
-  if (
-    parent?.type === "CallExpression" &&
-    parent.callee?.type === "Identifier" &&
-    SSR_CALLBACK_CALLEES.has(parent.callee.name)
-  )
-    return site();
-  const owner = topLevelFunction(fn);
-  if (!owner) return null;
+  const owner = functionOwner(fn);
+  if (!owner) return undefined;
   if (isComposableName(owner.name)) return site();
   const caller = findSsrCaller(ctx, source, owner, visited, depth + 1);
-  return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : null;
+  return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : caller;
 }
 
-function topLevelFunction(fn: AnyNode): Owner | null {
+function isRouterScrollBehavior(source: Source, fn: AnyNode): boolean {
+  if (!/(?:^|\/)router\.options\.[cm]?[jt]s$/.test(source.file)) return false;
+  const property = fn.__doctorParent;
+  if (
+    property?.type !== "Property" ||
+    property.kind !== "init" ||
+    property.computed ||
+    property.value !== fn ||
+    propertyName(property.key) !== "scrollBehavior"
+  )
+    return false;
+  let value = property.__doctorParent;
+  while (
+    ["TSAsExpression", "TSTypeAssertion", "TSSatisfiesExpression"].includes(
+      value?.__doctorParent?.type,
+    )
+  )
+    value = value.__doctorParent;
+  return value?.__doctorParent?.type === "ExportDefaultDeclaration";
+}
+
+/** The outermost object literal a function sits in as a property value, or the function. */
+function objectHolding(fn: AnyNode): AnyNode {
+  let holder = fn;
+  for (
+    let property = holder.__doctorParent;
+    property?.type === "Property" &&
+    property.value === holder &&
+    property.__doctorParent?.type === "ObjectExpression";
+    property = holder.__doctorParent
+  )
+    holder = property.__doctorParent;
+  return holder;
+}
+
+function functionOwner(fn: AnyNode): Owner | null {
   let declaration = fn;
-  let name: string | undefined;
-  if (fn.type === "FunctionDeclaration") name = fn.id?.name;
+  let target: AnyNode;
+  if (fn.type === "FunctionDeclaration") target = fn.id;
   else if (fn.type === "ArrowFunctionExpression" || fn.type === "FunctionExpression") {
     const declarator = fn.__doctorParent;
     if (declarator?.type !== "VariableDeclarator" || declarator.id?.type !== "Identifier")
       return null;
     declaration = declarator.__doctorParent;
     if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") return null;
-    name = declarator.id.name;
+    target = declarator.id;
   }
-  if (!name) return null;
+  if (!target?.name) return null;
+  const name = target.name;
   const parent = declaration.__doctorParent;
-  if (parent?.type === "Program")
-    return {
-      name,
-      exported: parent.body.some(
-        (statement: AnyNode) =>
-          statement.type === "ExportNamedDeclaration" &&
-          !statement.source &&
-          statement.specifiers?.some((specifier: AnyNode) => specifier.local?.name === name),
-      ),
-    };
   if (parent?.type === "ExportNamedDeclaration" && parent.__doctorParent?.type === "Program")
-    return { name, exported: true };
-  return null;
+    return { name, target, exports: [name, ...exportNames(parent.__doctorParent, name)] };
+  if (parent?.type === "ExportDefaultDeclaration") return { name, target, exports: ["default"] };
+  return { name, target, exports: parent?.type === "Program" ? exportNames(parent, name) : [] };
+}
+
+/** `export { name as alias }` and `export default name`. */
+function exportNames(program: AnyNode, name: string): string[] {
+  const names: string[] = [];
+  for (const statement of program.body ?? []) {
+    if (statement.type === "ExportNamedDeclaration" && !statement.source)
+      for (const specifier of statement.specifiers ?? [])
+        if (specifier.local?.name === name)
+          names.push(specifier.exported?.name ?? specifier.exported?.value ?? name);
+    if (
+      statement.type === "ExportDefaultDeclaration" &&
+      statement.declaration?.type === "Identifier" &&
+      statement.declaration.name === name
+    )
+      names.push("default");
+  }
+  return names;
 }
 
 function isComposableName(name: string) {
   return /^use[A-Z0-9]/.test(name);
 }
 
-function callsOf(program: AnyNode, name: string): AnyNode[] {
-  const calls: AnyNode[] = [];
-  const evidence = createLocalEvidence(program);
-  const declarations = (program.body ?? []).flatMap((statement: AnyNode) => {
+function usesOf(trace: Trace, source: Source, name: string, declaration?: AnyNode): Use[] {
+  const target =
+    declaration ??
+    topLevelDeclarations(source.program).find((declaration: AnyNode) => declaration?.name === name);
+  const uses: Use[] = [];
+  bindingUses(trace, source, { name, path: [] }, target ?? null, uses);
+  return uses;
+}
+
+function topLevelDeclarations(program: AnyNode): AnyNode[] {
+  return (program.body ?? []).flatMap((statement: AnyNode) => {
     const declaration = statement.declaration ?? statement;
     if (declaration.type === "ImportDeclaration")
       return declaration.specifiers.map((item: AnyNode) => item.local);
@@ -182,33 +365,711 @@ function callsOf(program: AnyNode, name: string): AnyNode[] {
       return declaration.declarations.map((item: AnyNode) => item.id);
     return [declaration.id];
   });
-  const target = declarations.find((declaration: AnyNode) => declaration?.name === name);
-  walk(program, (node) => {
-    if (
-      node.type !== "CallExpression" ||
-      node.callee?.type !== "Identifier" ||
-      node.callee.name !== name
-    )
-      return;
-    const binding = evidence.binding(node.callee);
-    if (target ? binding && binding.node === target && !binding.written : !binding)
-      calls.push(node);
-  });
-  return calls;
 }
 
-function importedName(program: AnyNode, name: string, from: string, target: string): string | null {
+const evidenceByProgram = new WeakMap<AnyNode, ReturnType<typeof createLocalEvidence>>();
+
+/**
+ * Uses of a binding whose value holds the traced function at `root.path`. `target` is its
+ * declaration, or `null` for a global such as a Nuxt auto-import.
+ */
+function bindingUses(trace: Trace, source: Source, root: Root, target: AnyNode, uses: Use[]) {
+  const key = `${source.file}#${target?.start ?? "global"}:${root.name}.${root.path.join(".")}`;
+  if (trace.seen.has(key)) return;
+  trace.seen.add(key);
+  const { program } = source;
+  const evidence = localEvidence(program);
+  walk(program, (node) => {
+    if (node.type !== "Identifier" || node.name !== root.name || node === target) return;
+    if (!isReference(node)) return;
+    const binding = evidence.binding(node);
+    if (target ? binding && binding.node === target && !binding.written : !binding)
+      valueUses(trace, source, node, root, uses);
+  });
+  if (source.template && (!target || declaredAtTopLevel(target)))
+    templateUses(trace, source, source.template.children, [root], false, uses);
+}
+
+function localEvidence(program: AnyNode) {
+  let evidence = evidenceByProgram.get(program);
+  if (!evidence) evidenceByProgram.set(program, (evidence = createLocalEvidence(program)));
+  return evidence;
+}
+
+function isReference(node: AnyNode): boolean {
+  const parent = node.__doctorParent;
+  switch (parent?.type) {
+    case "MemberExpression":
+      return parent.object === node || parent.computed;
+    case "Property":
+      return parent.value === node || (parent.computed && parent.key === node);
+    case "VariableDeclarator":
+      return parent.init === node;
+    case "FunctionDeclaration":
+    case "FunctionExpression":
+    case "ArrowFunctionExpression":
+      return parent.body === node;
+    case "ImportSpecifier":
+    case "ImportDefaultSpecifier":
+    case "ImportNamespaceSpecifier":
+    case "ExportSpecifier":
+    case "MethodDefinition":
+    case "PropertyDefinition":
+    case "LabeledStatement":
+    case "BreakStatement":
+    case "ContinueStatement":
+      return false;
+    default:
+      return !parent?.type?.startsWith("TS");
+  }
+}
+
+/** Follow an expression whose value holds the traced function at `root.path`. */
+function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root, uses: Use[]) {
+  let value = expression;
+  let path = root.path;
+  for (;;) {
+    const parent = value.__doctorParent;
+    if (parent?.type === "ChainExpression" || parent?.type === "TSNonNullExpression") {
+      value = parent;
+      continue;
+    }
+    if (parent?.type !== "MemberExpression" || parent.object !== value) break;
+    if (!path.length || parent.computed || propertyName(parent.property) !== path[0]) return;
+    value = parent;
+    path = path.slice(1);
+  }
+  const parent = value.__doctorParent;
+  if (!path.length && isClientOnlyNuxtHookCallback(value, trace.ctx.project.nuxt)) return;
+  if ((parent?.type === "CallExpression" || parent?.type === "NewExpression") && parent) {
+    if (parent.callee === value) {
+      if (!path.length)
+        uses.push({ source, node: parent, callee: [root.name, ...root.path].join(".") });
+      return;
+    }
+    if (!parent.arguments?.includes(value)) return;
+    if (!path.length && isDeferredVueWatcherCallback(value, source.text, trace.ctx.project.nuxt))
+      return;
+    const callee = calleeName(parent);
+    if (callee === "defineExpose") return;
+    if (callee === "provide" && parent.arguments[1] === value) {
+      if (!injectUses(trace, source, parent.arguments[0], path, uses))
+        uses.push({ source, node: value, callee });
+      return;
+    }
+    // The wrapper only calls the function when its own result is called.
+    if (callee && RATE_LIMITERS.has(callee) && !path.length) {
+      valueUses(trace, source, parent, { name: root.name, path }, uses);
+      return;
+    }
+    uses.push({ source, node: value, callee: callee ?? root.name });
+    return;
+  }
+  if (parent?.type === "VariableDeclarator" && parent.init === value) {
+    const declaration = parent.__doctorParent;
+    if (parent.id?.type === "Identifier") {
+      if (declaration?.kind === "const")
+        bindingUses(trace, source, { name: parent.id.name, path }, parent.id, uses);
+      return;
+    }
+    const local = destructured(parent.id, path[0]);
+    if (local) bindingUses(trace, source, { name: local.name, path: path.slice(1) }, local, uses);
+    return;
+  }
+  if (
+    parent?.type === "Property" &&
+    parent.value === value &&
+    !parent.computed &&
+    parent.__doctorParent?.type === "ObjectExpression"
+  ) {
+    const key = propertyName(parent.key);
+    if (key)
+      valueUses(
+        trace,
+        source,
+        parent.__doctorParent,
+        { name: root.name, path: [key, ...path] },
+        uses,
+      );
+  }
+}
+
+function propertyName(node: AnyNode): string | null {
+  if (node?.type === "Identifier") return node.name;
+  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
+  return null;
+}
+
+/** The local a `{ key }` or `{ key: local }` pattern binds, or `null`. */
+function destructured(pattern: AnyNode, key: string | undefined): AnyNode {
+  if (pattern?.type !== "ObjectPattern" || !key) return null;
+  for (const property of pattern.properties ?? []) {
+    if (property.type !== "Property" || property.computed || propertyName(property.key) !== key)
+      continue;
+    const value =
+      property.value?.type === "AssignmentPattern" ? property.value.left : property.value;
+    return value?.type === "Identifier" ? value : null;
+  }
+  return null;
+}
+
+function calleeName(call: AnyNode): string | null {
+  const callee = call.callee;
+  if (callee?.type === "Identifier") return callee.name;
+  if (callee?.type === "MemberExpression" && !callee.computed) return callee.property?.name ?? null;
+  return null;
+}
+
+/** `inject(key)` calls that receive what `provide(key, value)` provides. */
+function injectUses(trace: Trace, source: Source, key: AnyNode, path: string[], uses: Use[]) {
+  const wanted = injectionKey(trace.ctx, source, key);
+  if (!wanted || !consumerHop(trace)) return false;
+  for (const consumer of sourcesMentioning(trace.ctx, source.file, /\binject\s*[(<]/)) {
+    walk(consumer.program, (node) => {
+      if (node.type !== "CallExpression" || calleeName(node) !== "inject") return;
+      const actual = injectionKey(trace.ctx, consumer, node.arguments?.[0]);
+      if (!actual || actual === wanted)
+        valueUses(trace, consumer, node, { name: path[0] ?? "inject", path }, uses);
+    });
+  }
+  trace.hops--;
+  return true;
+}
+
+function injectionKey(ctx: RuleContext, source: Source, node: AnyNode, depth = 0): string | null {
+  if (depth > MAX_DEPTH) return null;
+  if (node?.type === "Literal" && typeof node.value === "string") return `string:${node.value}`;
+  if (node?.type === "TSAsExpression" || node?.type === "TSSatisfiesExpression")
+    return injectionKey(ctx, source, node.expression, depth + 1);
+  if (
+    node?.type === "CallExpression" &&
+    node.callee?.type === "Identifier" &&
+    node.callee.name === "Symbol" &&
+    !localEvidence(source.program).binding(node.callee)
+  )
+    return `symbol:${resolve(ctx.project.root, source.file)}:${node.start}`;
+  if (node?.type !== "Identifier") return null;
+  const binding = localEvidence(source.program).binding(node);
+  if (!binding || binding.written) return null;
+  if (binding.kind === "const") return injectionKey(ctx, source, binding.init, depth + 1);
+  const specifier = binding.node.__doctorParent;
+  if (specifier?.type !== "ImportSpecifier" && specifier?.type !== "ImportDefaultSpecifier")
+    return null;
+  const imported =
+    specifier.type === "ImportDefaultSpecifier" ? "default" : propertyName(specifier.imported);
+  const target = resolveSourceImport(ctx, source, specifier.__doctorParent?.source?.value);
+  if (!target || !imported) return null;
+  for (const statement of target.program.body ?? []) {
+    if (statement.type === "ExportDefaultDeclaration" && imported === "default")
+      return injectionKey(ctx, target, statement.declaration, depth + 1);
+    if (statement.type !== "ExportNamedDeclaration" || statement.source) continue;
+    for (const declaration of statement.declaration?.declarations ?? [])
+      if (statement.declaration.kind === "const" && declaration.id?.name === imported)
+        return injectionKey(ctx, target, declaration.init, depth + 1);
+    for (const specifier of statement.specifiers ?? [])
+      if (propertyName(specifier.exported) === imported)
+        return injectionKey(ctx, target, specifier.local, depth + 1);
+  }
+  return null;
+}
+
+function consumerHop(trace: Trace): boolean {
+  if (trace.hops >= MAX_DEPTH) return false;
+  trace.hops++;
+  return true;
+}
+
+const CLIENT_ONLY_TAGS = new Set(["ClientOnly", "client-only"]);
+const RATE_LIMITERS = new Set(["debounce", "throttle", "useDebounceFn", "useThrottleFn"]);
+const COMPONENT = 1;
+const SLOT = 2;
+
+/** Each element with whether SSR skips it: inside `<ClientOnly>` and outside its fallback. */
+function walkTemplate(
+  nodes: TemplateAstNode[],
+  clientOnly: boolean,
+  visit: (node: TemplateAstNode, clientOnly: boolean) => boolean | void,
+) {
+  for (const node of nodes) {
+    if (visit(node, clientOnly) === false) continue;
+    if (node.type !== TemplateNodeType.ELEMENT) continue;
+    let inner = clientOnly;
+    if (CLIENT_ONLY_TAGS.has(node.tag)) inner = !isServerFallbackSlot(node);
+    else if (clientOnly && isServerFallbackSlot(node)) inner = false;
+    walkTemplate(node.children, inner, visit);
+  }
+}
+
+/** Template expressions that run the traced function during SSR or hand it on. */
+function templateUses(
+  trace: Trace,
+  source: Source,
+  nodes: TemplateAstNode[],
+  roots: Root[],
+  clientOnly: boolean,
+  uses: Use[],
+) {
+  walkTemplate(nodes, clientOnly, (node, skipped) => {
+    if (skipped) return;
+    if (node.type === TemplateNodeType.INTERPOLATION)
+      expressionUses(trace, source, node.content, roots, null, uses);
+    if (node.type !== TemplateNodeType.ELEMENT) return;
+    for (const prop of node.props) {
+      if (prop.type !== TemplateNodeType.DIRECTIVE) continue;
+      const arg = prop.arg;
+      if (
+        arg &&
+        "isStatic" in arg &&
+        !arg.isStatic &&
+        (prop.name !== "on" || node.tagType === COMPONENT)
+      )
+        expressionUses(trace, source, arg, roots, null, uses);
+      if (prop.name === "slot" || (prop.name === "on" && (arg || node.tagType !== COMPONENT)))
+        continue;
+      const expression = prop.name === "for" ? (prop as AnyNode).forParseResult?.source : prop.exp;
+      if (expression)
+        expressionUses(
+          trace,
+          source,
+          expression,
+          roots,
+          prop.name === "bind" ? { node, prop } : null,
+          uses,
+        );
+    }
+  });
+}
+
+function expressionUses(
+  trace: Trace,
+  source: Source,
+  expression: AnyNode,
+  roots: Root[],
+  binding: { node: AnyNode; prop: AnyNode } | null,
+  uses: Use[],
+) {
+  const parsed = parseTemplateExpression(expression);
+  if (!parsed) return;
+  const parents = new Map<AnyNode, AnyNode>();
+  walkWithParent(parsed, null, (node, parent) => parent && parents.set(node, parent));
+  for (const { id } of templateExpressionReferences(parsed)) {
+    const root = roots.find((item) => item.name === id.name);
+    if (!root) continue;
+    let value: AnyNode = id;
+    let path = root.path;
+    for (;;) {
+      const parent = parents.get(value);
+      if (parent?.type === "ChainExpression" || parent?.type === "TSNonNullExpression") {
+        value = parent;
+        continue;
+      }
+      if (parent?.type !== "MemberExpression" || parent.object !== value) break;
+      if (!path.length || parent.computed || propertyName(parent.property) !== path[0]) {
+        value = null;
+        break;
+      }
+      value = parent;
+      path = path.slice(1);
+    }
+    if (!value) continue;
+    const parent = parents.get(value);
+    const rendered = (node: AnyNode) =>
+      uses.push({ source, node, callee: root.name, rendered: true });
+    if (
+      parent?.type === "CallExpression" &&
+      (parent.callee === value || parent.arguments?.includes(value))
+    ) {
+      if (parent.callee === value && path.length) continue;
+      // A call inside an inline function runs only when something calls that function.
+      const fn = outermostTemplateFunction(value, parents);
+      if (!fn) {
+        rendered(parent.callee === value ? parent : value);
+        continue;
+      }
+      const fnParent = parents.get(fn);
+      if (
+        fnParent?.type === "CallExpression" &&
+        (fnParent.callee === fn || fnParent.arguments?.includes(fn))
+      )
+        rendered(fn);
+      else if (binding && fn === parsed) boundUses(fn, [], rendered);
+      continue;
+    }
+    if (binding && value === parsed) boundUses(value, path, rendered);
+  }
+
+  function boundUses(value: AnyNode, path: string[], rendered: (node: AnyNode) => void) {
+    const element = binding!.node;
+    const arg = binding!.prop.arg;
+    const key = arg?.isStatic ? camelize(arg.content) : null;
+    if (element.tagType === SLOT) {
+      if (key) slotUses(trace, source, slotName(element), [key, ...path], value, uses);
+      else rendered(value);
+    } else if (element.tagType === COMPONENT) {
+      if (key) propUses(trace, source, element, key, path, value, uses);
+      else rendered(value);
+    }
+  }
+}
+
+function outermostTemplateFunction(node: AnyNode, parents: Map<AnyNode, AnyNode>): AnyNode | null {
+  let fn = null;
+  for (let current = parents.get(node); current; current = parents.get(current))
+    if (current.type === "ArrowFunctionExpression" || current.type === "FunctionExpression")
+      fn = current;
+  return fn;
+}
+
+function camelize(name: string) {
+  return name.replace(/-(\w)/g, (_, letter: string) => letter.toUpperCase());
+}
+
+function slotName(element: AnyNode): string {
+  const name = element.props.find(
+    (prop: AnyNode) => prop.type === TemplateNodeType.ATTRIBUTE && prop.name === "name",
+  );
+  return name?.value?.content ?? "default";
+}
+
+/**
+ * A slot prop runs during SSR when a parent's slot content calls it. Parents that pass no slot
+ * props, or none Doctor finds, never call it.
+ */
+function slotUses(
+  trace: Trace,
+  source: Source,
+  name: string,
+  path: string[],
+  bound: AnyNode,
+  uses: Use[],
+) {
+  if (!consumerHop(trace)) {
+    uses.push({ source, node: bound, callee: path[0]!, rendered: true });
+    return;
+  }
+  for (const consumer of componentConsumers(trace.ctx, source)) {
+    if (!consumer.template) continue;
+    walkTemplate(consumer.template.children, false, (node, skipped) => {
+      if (
+        skipped ||
+        node.type !== TemplateNodeType.ELEMENT ||
+        !rendersComponent(trace.ctx, consumer, node, source.file)
+      )
+        return;
+      for (const element of [node, ...node.children] as AnyNode[]) {
+        const slot = element.props?.find(
+          (prop: AnyNode) => prop.type === TemplateNodeType.DIRECTIVE && prop.name === "slot",
+        );
+        if (!slot?.exp || (slot.arg?.isStatic && slot.arg.content !== name)) continue;
+        if (!slot.arg && name !== "default") continue;
+        const roots = slotRoots(parseTemplateParameter(slot.exp), path);
+        if (roots) templateUses(trace, consumer, element.children, roots, false, uses);
+        else
+          uses.push({
+            source: consumer,
+            node: templateNode(element),
+            callee: path[0]!,
+            rendered: true,
+          });
+      }
+    });
+  }
+  trace.hops--;
+}
+
+function templateNode(element: AnyNode): AnyNode {
+  return { start: element.loc.start.offset, end: element.loc.end.offset };
+}
+
+function slotRoots(pattern: AnyNode, path: string[]): Root[] | null {
+  if (pattern?.type === "AssignmentPattern") return slotRoots(pattern.left, path);
+  if (pattern?.type === "Identifier") return [{ name: pattern.name, path }];
+  if (pattern?.type !== "ObjectPattern") return null;
+  const roots: Root[] = [];
+  for (const property of pattern.properties ?? []) {
+    if (property.type !== "Property" || property.computed) return null;
+    if (propertyName(property.key) !== path[0]) continue;
+    const value =
+      property.value?.type === "AssignmentPattern" ? property.value.left : property.value;
+    if (value?.type !== "Identifier") return null;
+    roots.push({ name: value.name, path: path.slice(1) });
+  }
+  return roots;
+}
+
+/**
+ * A component prop runs during SSR when the child calls it while it sets up or renders. A child
+ * Doctor can't resolve, or one that doesn't declare the prop, counts as calling it.
+ */
+function propUses(
+  trace: Trace,
+  source: Source,
+  element: AnyNode,
+  key: string,
+  path: string[],
+  bound: AnyNode,
+  uses: Use[],
+) {
+  if (reusableTemplateUses(trace, source, element, key, path, bound, uses)) return;
+  const child = resolveComponent(trace.ctx, source, element.tag);
+  const kebab = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+  if (
+    !child ||
+    !/\bdefineProps\b/.test(child.text) ||
+    !new RegExp(`\\b(?:${key}|${kebab})\\b`).test(child.text) ||
+    !consumerHop(trace)
+  ) {
+    uses.push({ source, node: bound, callee: key, rendered: true });
+    return;
+  }
+  const roots: Root[] = [
+    { name: key, path },
+    { name: "$props", path: [key, ...path] },
+  ];
+  walk(child.program, (node) => {
+    if (node.type !== "VariableDeclarator" || !isDefinePropsCall(node.init)) return;
+    if (node.id?.type === "Identifier")
+      bindingUses(trace, child, { name: node.id.name, path: [key, ...path] }, node.id, uses);
+    const local = destructured(node.id, key);
+    if (local) bindingUses(trace, child, { name: local.name, path }, local, uses);
+  });
+  if (child.template) templateUses(trace, child, child.template.children, roots, false, uses);
+  trace.hops--;
+}
+
+/**
+ * VueUse's `createReusableTemplate()` renders the `Define` slot where `Reuse` is used, passing
+ * Reuse's props as slot props.
+ */
+function reusableTemplateUses(
+  trace: Trace,
+  source: Source,
+  element: AnyNode,
+  key: string,
+  path: string[],
+  bound: AnyNode,
+  uses: Use[],
+): boolean {
+  const wanted = normalizeTag(element.tag);
+  const defines: string[] = [];
+  walk(source.program, (node) => {
+    if (node.type !== "VariableDeclarator" || node.init?.type !== "CallExpression") return;
+    if (calleeName(node.init) !== "createReusableTemplate") return;
+    const [first, second] = node.id?.type === "ArrayPattern" ? node.id.elements : [];
+    if (first?.type === "Identifier" && second?.type === "Identifier")
+      if (normalizeTag(second.name) === wanted) defines.push(normalizeTag(first.name));
+  });
+  const define = defines[0];
+  if (!define || !source.template) return false;
+  walkTemplate(source.template.children, false, (node) => {
+    if (node.type !== TemplateNodeType.ELEMENT || normalizeTag(node.tag) !== define) return;
+    const slot = (node as AnyNode).props.find(
+      (prop: AnyNode) => prop.type === TemplateNodeType.DIRECTIVE && prop.name === "slot",
+    );
+    if (!slot?.exp) return false;
+    const roots = slotRoots(parseTemplateParameter(slot.exp), [key, ...path]);
+    if (roots) templateUses(trace, source, node.children, roots, false, uses);
+    else uses.push({ source, node: bound, callee: key, rendered: true });
+    return false;
+  });
+  return true;
+}
+
+function isDefinePropsCall(node: AnyNode): boolean {
+  if (node?.type !== "CallExpression") return false;
+  const callee = calleeName(node);
+  return (
+    callee === "defineProps" ||
+    (callee === "withDefaults" && isDefinePropsCall(node.arguments?.[0]))
+  );
+}
+
+/** Use only explicit imports and current Nuxt registrations to prove a prop is unused. */
+function resolveComponent(ctx: RuleContext, source: Source, tag: string): Source | null {
+  const wanted = normalizeTag(tag);
+  const local = topLevelDeclarations(source.program).find(
+    (node: AnyNode) => node?.name && normalizeTag(node.name) === wanted,
+  );
+  const specifier = local?.__doctorParent;
+  const statement = specifier?.__doctorParent;
+  if (local && (statement?.type !== "ImportDeclaration" || statement.importKind === "type"))
+    return null;
+  const path = statement?.source?.value;
+  if (path && path !== "#components") {
+    if (specifier.type !== "ImportDefaultSpecifier") return null;
+    const child = resolveSourceImport(ctx, source, path);
+    return child?.file.endsWith(".vue") ? child : null;
+  }
+  const name = path === "#components" ? propertyName(specifier.imported) : tag;
+  if (!name || specifier?.importKind === "type") return null;
+  const matches = registeredComponentFiles(ctx, name);
+  return matches.length === 1 ? readSource(ctx, matches[0]!) : null;
+}
+
+function resolveSourceImport(ctx: RuleContext, source: Source, specifier: unknown): Source | null {
+  if (typeof specifier !== "string") return null;
+  const root = sourceRoot(ctx, source.file);
+  const nuxt = ctx.project.nuxt;
+  const alias = /^([^/]+)\/(.+)$/.exec(specifier);
+  const aliasRoot =
+    alias &&
+    (nuxt?.manifest?.aliases[alias[1]!] ??
+      (["~", "@"].includes(alias[1]!) ? nuxt?.appDir : undefined) ??
+      (["~~", "@@"].includes(alias[1]!) ? root : undefined));
+  const path = specifier.startsWith(".")
+    ? resolve(dirname(resolve(ctx.project.root, source.file)), specifier)
+    : aliasRoot && resolve(root, aliasRoot, alias![2]!);
+  if (!path) return null;
+  const matches = sourceFiles(ctx, root).filter((file) => {
+    const candidate = resolve(ctx.project.root, file);
+    return (
+      candidate === path ||
+      (withoutExtension(path) === path &&
+        [path, `${path}/index`].includes(withoutExtension(candidate)))
+    );
+  });
+  return matches.length === 1 ? readSource(ctx, matches[0]!) : null;
+}
+
+function readSource(ctx: RuleContext, file: string) {
+  const text = ctx.fs.readText(file);
+  return text ? parsedSource(ctx, file, text) : null;
+}
+
+function registeredComponentFiles(ctx: RuleContext, tag: string): string[] {
+  const wanted = normalizeTag(tag);
+  const entries = ctx.project.nuxt?.manifest?.resolvedComponents ?? [];
+  return [
+    ...new Set(
+      entries.flatMap(({ name, file, mode }) =>
+        !file.endsWith(".vue") ||
+        mode === "client" ||
+        ![normalizeTag(name), `lazy${normalizeTag(name)}`].includes(wanted)
+          ? []
+          : [resolve(ctx.project.root, file)],
+      ),
+    ),
+  ];
+}
+
+function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, file: string) {
+  if (element.tagType !== COMPONENT) return false;
+  const child = resolveComponent(ctx, consumer, element.tag);
+  if (child) return sameSource(ctx, child.file, file);
+  const wanted = normalizeTag(element.tag);
+  const local = topLevelDeclarations(consumer.program).find(
+    (node: AnyNode) => node?.name && normalizeTag(node.name) === wanted,
+  );
+  const specifier = local?.__doctorParent;
+  if (local && specifier?.__doctorParent?.source?.value !== "#components") return false;
+  const name = local ? propertyName(specifier.imported) : element.tag;
+  if (!name) return false;
+  const registered = registeredComponentFiles(ctx, name);
+  if (ctx.project.nuxt?.manifest?.resolvedComponents)
+    return registered.some((entry) => sameSource(ctx, entry, file));
+  return nuxtComponentNames(ctx, file).has(normalizeTag(name));
+}
+
+/** SFCs whose source names the component: by Nuxt name, file name, or import path. */
+function componentConsumers(ctx: RuleContext, component: Source): Source[] {
+  const names = [
+    ...nuxtComponentNames(ctx, component.file),
+    ...(ctx.project.nuxt?.manifest?.resolvedComponents ?? []).flatMap(({ name, file }) =>
+      sameSource(ctx, file, component.file) ? [normalizeTag(name)] : [],
+    ),
+    moduleName(component.file).toLowerCase(),
+  ];
+  return vueFiles(ctx, component.file).flatMap((file) => {
+    if (file === component.file) return [];
+    const text = ctx.fs.readText(file);
+    if (!text) return [];
+    const flat = text.toLowerCase().replace(/-/g, "");
+    if (!names.some((name) => flat.includes(name))) return [];
+    const source = parsedSource(ctx, file, text);
+    return source ? [source] : [];
+  });
+}
+
+function normalizeTag(tag: string) {
+  return tag.replace(/-/g, "").toLowerCase();
+}
+
+/** Names Nuxt registers for a file under `components/`, normalized, with `Lazy` variants. */
+function nuxtComponentNames(ctx: RuleContext, file: string): Set<string> {
+  const key = `nuxt:browser-global-callers:component-names:${file}`;
+  const cached = ctx.cache.get<Set<string>>(key);
+  if (cached) return cached;
+  const names = new Set<string>();
+  const app = ctx.project.nuxt?.appDir ?? ctx.project.root;
+  const match = /^components\/(.+)\.vue$/.exec(relative(app, resolve(ctx.project.root, file)));
+  if (match) {
+    const parts = match[1]!
+      .replace(/(?:\.(?:client|server|global))+$/, "")
+      .split("/")
+      .map(normalizeTag);
+    if (parts.length > 1 && parts.at(-1) === "index") parts.pop();
+    const base = parts.pop()!;
+    for (let index = 0; index <= parts.length; index++) {
+      const prefix = parts.slice(index).join("");
+      if (index === parts.length || base.startsWith(prefix))
+        names.add(parts.slice(0, index).join("") + base);
+    }
+    for (const name of Array.from(names)) names.add(`lazy${name}`);
+  }
+  ctx.cache.set(key, names);
+  return names;
+}
+
+function vueFiles(ctx: RuleContext, file: string): string[] {
+  return sourceFiles(ctx, sourceRoot(ctx, file)).filter((candidate) => candidate.endsWith(".vue"));
+}
+
+function sourcesMentioning(ctx: RuleContext, file: string, pattern: RegExp): Source[] {
+  return sourceFiles(ctx, sourceRoot(ctx, file)).flatMap((candidate) => {
+    const text = ctx.fs.readText(candidate);
+    if (!text || !pattern.test(text)) return [];
+    const source = parsedSource(ctx, candidate, text);
+    return source ? [source] : [];
+  });
+}
+
+function importedNames(program: AnyNode, name: string, from: string, target: string): string[] {
+  const locals: string[] = [];
   for (const statement of program.body ?? []) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    if (!resolvesTo(String(statement.source?.value ?? ""), from, target)) continue;
+    const specifierPath = String(statement.source?.value ?? "");
+    if (specifierPath !== target && !resolvesTo(specifierPath, from, target)) continue;
     for (const specifier of statement.specifiers ?? []) {
+      if (specifier.importKind === "type") continue;
+      if (specifier.type === "ImportDefaultSpecifier" && name === "default")
+        locals.push(specifier.local.name);
       if (
         specifier.type === "ImportSpecifier" &&
-        specifier.importKind !== "type" &&
         (specifier.imported?.name ?? specifier.imported?.value) === name
       )
-        return specifier.local.name;
+        locals.push(specifier.local.name);
     }
+  }
+  return locals;
+}
+
+/** The name a barrel re-exports `name` from `target` under, such as `export { x as y } from`. */
+function reexportedName(
+  program: AnyNode,
+  name: string,
+  from: string,
+  target: string,
+): string | null {
+  for (const statement of program.body ?? []) {
+    if (statement.exportKind === "type") continue;
+    if (statement.type !== "ExportNamedDeclaration" && statement.type !== "ExportAllDeclaration")
+      continue;
+    if (!statement.source || !resolvesTo(String(statement.source.value), from, target)) continue;
+    if (statement.type === "ExportAllDeclaration")
+      return statement.exported || name === "default" ? null : name;
+    for (const specifier of statement.specifiers ?? [])
+      if ((specifier.local?.name ?? specifier.local?.value) === name)
+        return specifier.exported?.name ?? specifier.exported?.value ?? name;
   }
   return null;
 }
@@ -244,7 +1105,7 @@ function resolvesTo(specifier: string, from: string, target: string): boolean {
 }
 
 function withoutExtension(path: string) {
-  return path.replace(/\.[cm]?[jt]sx?$/, "");
+  return path.replace(/\.(?:[cm]?[jt]sx?|vue)$/, "");
 }
 
 /**
@@ -276,24 +1137,35 @@ function parsedSource(ctx: RuleContext, file: string, text: string): Source | nu
   const key = `nuxt:browser-global-callers:source:${file}`;
   const cached = ctx.cache.get<Source | null>(key);
   if (cached !== undefined) return cached;
-  const isModule = !file.endsWith(".vue");
-  const scriptText = isModule ? text : sfcScriptText(text);
-  const program = scriptText ? parseScript(isModule ? file : `${file}.tsx`, scriptText) : null;
-  const source = program ? { file, text, program: withParents(program), isModule } : null;
+  const source = file.endsWith(".vue") ? parsedSfc(file, text) : parsedModule(file, text);
   ctx.cache.set(key, source);
   return source;
 }
 
-/** The SFC's script blocks with everything else blanked, so script offsets are SFC offsets. */
-function sfcScriptText(text: string): string | null {
-  let masked = "";
-  let last = 0;
-  for (const match of text.matchAll(/(<script\b[^>]*>)([\s\S]*?)<\/script>/g)) {
-    const start = match.index + match[1]!.length;
-    masked += text.slice(last, start).replace(/[^\n]/g, " ") + match[2];
-    last = start + match[2]!.length;
-  }
-  return last ? masked : null;
+function parsedModule(file: string, text: string): Source | null {
+  const program = parseScript(file, text);
+  return program
+    ? { file, text, program: withParents(program), template: null, isModule: true }
+    : null;
+}
+
+function parsedSfc(file: string, text: string): Source | null {
+  const { descriptor, errors } = loadVueCompilerSfc().parse(text, {
+    filename: file,
+    sourceMap: false,
+    templateParseOptions: SFC_TEMPLATE_PARSE_OPTIONS,
+  });
+  if (errors.length) return null;
+  const program = parseVueScripts(file, descriptor, text);
+  const template = templateAstFromDescriptor(descriptor);
+  if (!program && !template) return null;
+  return {
+    file,
+    text,
+    program: withParents(program ?? { type: "Program", body: [], start: 0, end: 0 }),
+    template,
+    isModule: false,
+  };
 }
 
 function withParents(program: AnyNode): AnyNode {
@@ -322,4 +1194,35 @@ function walk(node: AnyNode, visit: (node: AnyNode) => void) {
     const value = node[key];
     for (const child of Array.isArray(value) ? value : [value]) walk(child, visit);
   }
+}
+
+function walkWithParent(
+  node: AnyNode,
+  parent: AnyNode,
+  visit: (node: AnyNode, parent: AnyNode) => void,
+) {
+  if (!node || typeof node.type !== "string") return;
+  visit(node, parent);
+  for (const key of getNodeVisitorKeys(node)) {
+    const value = node[key];
+    for (const child of Array.isArray(value) ? value : [value]) walkWithParent(child, node, visit);
+  }
+}
+
+function isServerFallbackSlot(element: AnyNode): boolean {
+  return element.props.some(
+    (prop: AnyNode) =>
+      prop.type === TemplateNodeType.DIRECTIVE &&
+      prop.name === "slot" &&
+      prop.arg?.isStatic &&
+      ["fallback", "placeholder"].includes(prop.arg.content),
+  );
+}
+
+function declaredAtTopLevel(target: AnyNode): boolean {
+  for (let node = target.__doctorParent; node; node = node.__doctorParent) {
+    if (node.type === "Program") return true;
+    if (/Function/.test(node.type) && node.id !== target) return false;
+  }
+  return false;
 }
