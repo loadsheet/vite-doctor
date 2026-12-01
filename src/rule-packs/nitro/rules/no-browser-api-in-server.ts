@@ -89,11 +89,46 @@ function unwrapParentheses(node: AnyNode): AnyNode {
 
 function hasOptionalContinuation(access: AnyNode): boolean {
   const expression = outerParentheses(access);
-  const parent = expression.__doctorParent;
+  const first = expression.__doctorParent;
+  if (first?.optional !== true || !continuesChain(first, expression)) return false;
+
+  let chainEnded = false;
+  for (
+    let node = first, parent = node.__doctorParent;
+    parent;
+    node = parent, parent = node.__doctorParent
+  ) {
+    if (continuesChain(parent, node)) {
+      if (chainEnded && parent.optional !== true) return false;
+      chainEnded = false;
+    } else if (parent.expression === node && parent.type === "ChainExpression") {
+      chainEnded = true;
+    } else if (
+      (parent.type === "NewExpression" && parent.callee === node) ||
+      (parent.type === "TaggedTemplateExpression" && parent.tag === node)
+    ) {
+      return false;
+    } else if (
+      parent.expression !== node ||
+      ![
+        "ParenthesizedExpression",
+        "TSAsExpression",
+        "TSInstantiationExpression",
+        "TSNonNullExpression",
+        "TSSatisfiesExpression",
+        "TSTypeAssertion",
+      ].includes(parent.type)
+    ) {
+      break;
+    }
+  }
+  return true;
+}
+
+function continuesChain(operation: AnyNode, value: AnyNode): boolean {
   return (
-    parent?.optional === true &&
-    ((parent.type === "MemberExpression" && parent.object === expression) ||
-      (parent.type === "CallExpression" && parent.callee === expression))
+    (operation.type === "MemberExpression" && operation.object === value) ||
+    (operation.type === "CallExpression" && operation.callee === value)
   );
 }
 
