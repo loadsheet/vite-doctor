@@ -65,6 +65,83 @@ export function browserGlobalSsrCaller(
   return findSsrCaller(ctx, source, owner, new Set(), 0);
 }
 
+/**
+ * Whether anything can call the top-level plain function of a script module that holds `node`.
+ * It is `false` only when nothing else in the module names the function and no source file of its
+ * app or package imports or auto-imports it. Tests, scripts and config files are not source files
+ * here, so a helper only they call has no caller. `undefined` means `node` is not directly inside
+ * such a function, so the caller decides from the file alone.
+ */
+export function topLevelFunctionHasCaller(ctx: RuleContext, node: AnyNode): boolean | undefined {
+  if (ctx.file.isVueSfc || !ctx.file.scriptAst) return undefined;
+  const fn = nearestFunctionOrProgram(node);
+  if (!fn || fn.type === "Program") return undefined;
+  const owner = topLevelFunction(fn);
+  if (!owner) return undefined;
+  if (namedOutsideDeclaration(ctx.file.scriptAst, owner.name)) return true;
+  if (!owner.exported) return false;
+  const mentions = new RegExp(`(?<![\\w$])${owner.name.replace(/\$/g, "\\$")}(?![\\w$])`);
+  for (const file of sourceFiles(ctx, sourceRoot(ctx, ctx.file.path))) {
+    if (file === ctx.file.path) continue;
+    const text = ctx.fs.readText(file);
+    if (!text || !mentions.test(text)) continue;
+    const caller = parsedSource(ctx, file, text);
+    // A file that names the function without declaring it reads the auto-import, possibly from
+    // its template; one Doctor can't parse counts as a caller.
+    if (
+      !caller ||
+      importsFrom(caller.program, owner.name, file, ctx.file.path) ||
+      !declares(caller.program, owner.name)
+    )
+      return true;
+  }
+  return false;
+}
+
+function namedOutsideDeclaration(program: AnyNode, name: string): boolean {
+  let found = false;
+  const visit = (node: AnyNode, parent: AnyNode) => {
+    if (found || !node || typeof node.type !== "string") return;
+    if (node.type === "Identifier" && node.name === name && !isBindingName(node, parent)) {
+      found = true;
+      return;
+    }
+    for (const key of getNodeVisitorKeys(node)) {
+      const value = node[key];
+      for (const child of Array.isArray(value) ? value : [value]) visit(child, node);
+    }
+  };
+  visit(program, null);
+  return found;
+}
+
+function isBindingName(node: AnyNode, parent: AnyNode): boolean {
+  switch (parent?.type) {
+    case "FunctionDeclaration":
+    case "VariableDeclarator":
+      return parent.id === node;
+    case "ExportSpecifier":
+      return true;
+    case "MemberExpression":
+      return parent.property === node && !parent.computed;
+    case "Property":
+      return parent.key === node && !parent.computed && !parent.shorthand;
+    default:
+      return false;
+  }
+}
+
+function importsFrom(program: AnyNode, name: string, from: string, target: string): boolean {
+  if (importedName(program, name, from, target)) return true;
+  return (program.body ?? []).some(
+    (statement: AnyNode) =>
+      statement.type === "ImportDeclaration" &&
+      statement.importKind !== "type" &&
+      resolvesTo(String(statement.source?.value ?? ""), from, target) &&
+      statement.specifiers?.some((item: AnyNode) => item.type === "ImportNamespaceSpecifier"),
+  );
+}
+
 function findSsrCaller(
   ctx: RuleContext,
   source: Source,
