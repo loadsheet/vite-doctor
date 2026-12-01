@@ -475,6 +475,11 @@ test.each([
   "const { t } = useI18n()\nuseI18n().setLocaleMessage('en', messages)",
   "const { t } = useI18n()\nconst global = useI18n({ useScope: 'global' })\nconst update = global.setLocaleMessage\nupdate('en', messages)",
   "const { t } = useI18n()\nconst composer = useI18n({ useScope: scope })\ncomposer.setLocaleMessage('en', messages)",
+  "import { useI18n } from 'vue-i18n'\nconst { t, messages: globalMessages } = useI18n()\nconst local = useI18n({ useScope: 'local', messages: globalMessages.value })\nlocal.setLocaleMessage('en', messages)",
+  "import { useI18n } from 'vue-i18n'\nconst { t, messages: globalMessages } = useI18n()\nconst { mergeLocaleMessage: update } = useI18n({ useScope: 'local', messages: { en: globalMessages.value.en } })\nupdate('en', messages)",
+  "import { useI18n } from 'vue-i18n'\nconst { t, messages: globalMessages } = useI18n()\nuseI18n({ useScope: 'local', messages: globalMessages.value })\nconst local = useI18n({ useScope: 'local' })\nlocal.setLocaleMessage('en', messages)",
+  "const { t } = useI18n()\nconst local = useI18n({ useScope: 'local' })\nlocal.setLocaleMessage('en', messages)",
+  "import { useI18n as createComposer } from '#imports'\nconst { t } = useI18n()\nconst local = createComposer({ useScope: 'local' })\nconst update = local.setLocaleMessage\nupdate('en', messages)",
 ])("keeps translation warnings with runtime locale writes (%s)", async (update) => {
   const diagnostics = await vHtml(
     {
@@ -497,9 +502,9 @@ ${update}
 });
 
 test.each([
-  "const local = useI18n({ useScope: 'local' })\nlocal.setLocaleMessage('en', messages)",
-  "import { useI18n as createComposer } from 'vue-i18n'\nconst { setLocaleMessage: update } = createComposer({ useScope: 'local' })\nupdate('en', messages)",
-  "const local = useI18n({ useScope: 'local' })\nconst alias = local\nconst setLocaleMessage = alias.setLocaleMessage\nsetLocaleMessage('en', messages)",
+  "import { useI18n } from 'vue-i18n'\nconst local = useI18n({ useScope: 'local' })\nlocal.setLocaleMessage('en', messages)",
+  "import { useI18n as createComposer } from 'vue-i18n'\nconst { setLocaleMessage: update } = createComposer({ useScope: 'local', messages: { en: { notice: 'Local' } } })\nupdate('en', messages)",
+  "import { useI18n } from 'vue-i18n'\nconst local = useI18n({ useScope: 'local' })\nconst alias = local\nconst setLocaleMessage = alias.setLocaleMessage\nsetLocaleMessage('en', messages)",
   "function setLocaleMessage(locale, payload) {}\nsetLocaleMessage('en', messages)",
 ])("keeps static global translations when a call cannot change them (%s)", async (update) => {
   const diagnostics = await vHtml(
@@ -517,6 +522,49 @@ ${update}
     { "@nuxtjs/i18n": "^10.0.0" },
   );
   expect(diagnostics).toEqual([]);
+});
+
+test.each([
+  ["", "useI18n", "vue-i18n", []],
+  ["", "useI18n", "~/composables/i18n-wrapper", ["warn", "warn"]],
+  ["import { useI18n as createComposer } from '#imports'", "createComposer", "vue-i18n", []],
+  [
+    "import { useI18n as createComposer } from '#imports'",
+    "createComposer",
+    "~/composables/i18n-wrapper",
+    ["warn", "warn"],
+  ],
+])("uses the resolved Nuxt factory for %s %s from %s", async (binding, factory, from, expected) => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": `export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'],
+      i18n: { langDir: 'locales', locales: [{ code: 'en', file: 'en.json' }] } })`,
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date(Date.now() + 10_000).toISOString(),
+        nuxtVersion: "4.5.2",
+        appDir: "app",
+        autoImportEnabled: true,
+        autoImports: [{ name: "useI18n", from: "vue-i18n", kind: "module" }],
+        runtimeAutoImports: [{ name: "useI18n", from, kind: "module" }],
+      }),
+      "i18n/locales/en.json": JSON.stringify({ notice: "<p>Static</p>" }),
+      "app/composables/i18n-wrapper.ts": `import { useI18n as createComposer } from 'vue-i18n'
+export const useI18n = () => createComposer({ useScope: 'global' })`,
+      "app/components/Page.vue": `<script setup>
+${binding}
+const { t } = useI18n()
+const local = ${factory}({ useScope: 'local' })
+local.setLocaleMessage('en', { notice: 'Updated' })
+</script>
+<template>
+  <div v-html="t('notice')" />
+  <div v-html="$t('notice')" />
+</template>`,
+    },
+    "nuxt",
+    { "@nuxtjs/i18n": "^10.0.0" },
+  );
+  expect(diagnostics.map(({ severity }) => severity)).toEqual(expected);
 });
 
 test("uses the v8 locale directory rather than a leftover v9 locale file", async () => {

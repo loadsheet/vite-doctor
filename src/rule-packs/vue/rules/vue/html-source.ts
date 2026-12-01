@@ -729,12 +729,42 @@ export class HtmlSourceTracer {
     }
     if (!keys.has(key.value)) return;
     let result: HtmlSource =
-      (this.sfc && hasLocaleWrites(this.sfc.script)) ||
-      (where.unit && where.unit !== this.sfc && hasLocaleWrites(where.unit.script))
+      (this.sfc && this.hasLocaleWrites(this.sfc)) ||
+      (where.unit && where.unit !== this.sfc && this.hasLocaleWrites(where.unit))
         ? unknown("a locale message that may be replaced at runtime")
         : TRUSTED;
     for (const arg of args.slice(1)) result = worst(result, this.translationParameter(arg, where));
     return result;
+  }
+
+  private hasLocaleWrites(unit: Unit): boolean {
+    const { script } = unit;
+    return hasLocaleWrites(script, (receiver) =>
+      isIndependentLocalComposer(receiver, script, (callee) =>
+        this.isVerifiedI18nFactory(callee, script),
+      ),
+    );
+  }
+
+  private isVerifiedI18nFactory(callee: AnyNode, script: IndexedScript): boolean {
+    callee = unwrap(callee);
+    if (callee?.type !== "Identifier") return false;
+    const variable = script.references.get(callee)?.resolved;
+    const definition = variable?.defs[0];
+    let name = callee.name;
+    if (variable) {
+      if (definition?.type !== "ImportBinding") return false;
+      const { source, imported } = importBinding(definition);
+      if (source === "vue-i18n") return imported === "useI18n";
+      if (source !== "#imports") return false;
+      name = imported;
+    }
+    const nuxt = this.ctx.project.nuxt;
+    if (!nuxt?.autoImportsAuthoritative || (!variable && !nuxt.autoImportEnabled)) return false;
+    const entries = (nuxt.runtimeAutoImportEntries ?? nuxt.autoImportEntries ?? []).filter(
+      (entry) => !entry.type && (entry.as ?? entry.name) === name,
+    );
+    return entries.length === 1 && entries[0].name === "useI18n" && entries[0].from === "vue-i18n";
   }
 
   private translationParameter(node: AnyNode, where: Where): HtmlSource {
@@ -1170,10 +1200,15 @@ function isDefineProps(node: AnyNode): boolean {
   return callee.name === "defineProps";
 }
 
-function hasLocaleWrites(script: IndexedScript): boolean {
+function hasLocaleWrites(
+  script: IndexedScript,
+  isIndependentComposer: (node: AnyNode) => boolean,
+): boolean {
+  const isGlobalLocaleWriteMember = (member: AnyNode) =>
+    LOCALE_WRITES.has(memberName(member) ?? "") && !isIndependentComposer(member.object);
   return script.nodes("CallExpression").some((call) => {
     const callee = unwrap(call.callee);
-    if (callee?.type === "MemberExpression") return isGlobalLocaleWriteMember(callee, script);
+    if (callee?.type === "MemberExpression") return isGlobalLocaleWriteMember(callee);
     if (callee?.type !== "Identifier") return false;
     const variable = script.references.get(callee)?.resolved;
     const definition = variable?.defs[0];
@@ -1189,22 +1224,22 @@ function hasLocaleWrites(script: IndexedScript): boolean {
         (!property.computed || property.key.type === "Literal") &&
         LOCALE_WRITES.has(propertyName(property.key) ?? "")
       ) {
-        return !!reassigned || !isLocalI18nComposer(init, script);
+        return !!reassigned || !isIndependentComposer(init);
       }
     } else if (definition.node.id.type === "Identifier") {
       if (FUNCTION_TYPES.has(init?.type) && !reassigned) return false;
       if (LOCALE_WRITES.has(memberName(init) ?? ""))
-        return !!reassigned || isGlobalLocaleWriteMember(init, script);
+        return !!reassigned || isGlobalLocaleWriteMember(init);
     }
     return namedWrite;
   });
 }
 
-function isGlobalLocaleWriteMember(member: AnyNode, script: IndexedScript): boolean {
-  return LOCALE_WRITES.has(memberName(member) ?? "") && !isLocalI18nComposer(member.object, script);
-}
-
-function isLocalI18nComposer(node: AnyNode, script: IndexedScript): boolean {
+function isIndependentLocalComposer(
+  node: AnyNode,
+  script: IndexedScript,
+  isVerifiedFactory: (callee: AnyNode) => boolean,
+): boolean {
   const seen = new Set<ScopeVariable>();
   node = unwrap(node);
   while (node?.type === "Identifier") {
@@ -1221,16 +1256,55 @@ function isLocalI18nComposer(node: AnyNode, script: IndexedScript): boolean {
     seen.add(variable);
     node = unwrap(definition.node.init);
   }
-  if (node?.type !== "CallExpression" || !isUseI18n(node.callee, script)) return false;
-  const options = unwrap(node.arguments[0]);
-  if (options?.type !== "ObjectExpression") return false;
+  if (
+    node?.type !== "CallExpression" ||
+    !isVerifiedFactory(node.callee) ||
+    !hasIndependentI18nOptions(node.arguments[0], true)
+  )
+    return false;
 
+  return !script
+    .nodes("CallExpression")
+    .some(
+      (call) =>
+        call !== node &&
+        call.arguments.length > 0 &&
+        (isVerifiedFactory(call.callee) || isUseI18n(call.callee, script)) &&
+        !hasIndependentI18nOptions(call.arguments[0], false),
+    );
+}
+
+function hasIndependentI18nOptions(node: AnyNode, requireLocal: boolean): boolean {
+  const options = unwrap(node);
+  if (options?.type !== "ObjectExpression") return false;
   let scope: AnyNode;
   for (const property of options.properties) {
-    if (property.type !== "Property" || property.computed) return false;
-    if (propertyName(property.key) === "useScope") scope = unwrap(property.value);
+    if (property.type !== "Property" || property.computed || property.kind !== "init") return false;
+    const name = propertyName(property.key);
+    if (name === "useScope") scope = unwrap(property.value);
+    else if (name !== "messages" || !isFreshLocaleResource(property.value)) return false;
   }
-  return scope?.type === "Literal" && scope.value === "local";
+  return !requireLocal || (scope?.type === "Literal" && scope.value === "local");
+}
+
+function isFreshLocaleResource(node: AnyNode): boolean {
+  node = unwrap(node);
+  if (node?.type === "Literal") return true;
+  if (node?.type === "ArrayExpression")
+    return node.elements.every(
+      (element: AnyNode) => element == null || isFreshLocaleResource(element),
+    );
+  return (
+    node?.type === "ObjectExpression" &&
+    node.properties.every(
+      (property: AnyNode) =>
+        property.type === "Property" &&
+        !property.computed &&
+        property.kind === "init" &&
+        propertyName(property.key) !== "__proto__" &&
+        isFreshLocaleResource(property.value),
+    )
+  );
 }
 
 function isI18nComposerTranslation(variable: ScopeVariable, unit: Unit): boolean {
