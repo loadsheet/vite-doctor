@@ -76,7 +76,9 @@ interface ValueReader {
 }
 const MISSING_VALUE = { type: "MissingValue" };
 const UNKNOWN_VALUE = { type: "UnknownValue" };
-const REF_WRAPPERS = new Set(["ref", "shallowRef", "computed"]);
+const REF_WRAPPERS = new Set(["ref", "shallowRef"]);
+const OPAQUE_ENTRIES = { type: "UnorderedEntries", entries: [] };
+const MAX_ARRAY_LAYOUTS = 16;
 const ARRAY_MUTATORS = new Set([
   "push",
   "unshift",
@@ -105,15 +107,19 @@ function createValueReader(
   const mutations = new Map<AnyNode, HeadWrite[]>();
   const wrapperName = (node: AnyNode) =>
     importedName(ctx, node.callee, (source) => source === "vue");
-  const changes = (node: AnyNode, read: AnyNode) =>
+  const changes = (node: AnyNode, read: AnyNode, deferred = false) =>
     (mutations.get(node) ?? []).flatMap((write) => {
-      const relation = writeRelation(write.node, read, call);
+      const relation = writeRelation(write.node, read, call, deferred);
       return relation ? [{ ...write, definite: relation === "definite" }] : [];
     });
 
-  const ownProperties = (node: AnyNode, read: AnyNode): Map<string, AnyNode> =>
+  const ownProperties = (node: AnyNode, read: AnyNode, deferred = false): Map<string, AnyNode> =>
     objectProperties(node, stored, (object, properties, readSite) => {
-      for (const { key, value, definite } of changes(object, readSite ?? read)) {
+      for (const { key, value, definite } of changes(
+        object,
+        readSite ?? read,
+        !readSite && deferred,
+      )) {
         if (key === undefined) {
           for (const [name, previous] of properties) {
             properties.set(name, alternatives(previous, value));
@@ -128,40 +134,71 @@ function createValueReader(
       }
     });
 
-  const elements = (node: AnyNode, read: AnyNode): AnyNode[] => {
-    let entries: AnyNode[] = node.elements;
-    for (const { key, value, method, definite } of changes(node, read)) {
-      if (method === "push" || method === "unshift") {
-        entries = method === "push" ? [...entries, ...value] : [...value, ...entries];
-      } else if (method === "reverse" || method === "sort") {
-        if (method === "reverse") entries = [...entries].reverse();
-      } else if (method === "pop" || method === "shift") {
-        if (definite) entries = method === "pop" ? entries.slice(0, -1) : entries.slice(1);
-      } else if (
-        key === "length" &&
-        value?.type === "Literal" &&
-        Number.isInteger(value.value) &&
-        value.value >= 0
-      ) {
-        if (definite) entries = entries.slice(0, value.value);
-      } else if (
-        key !== undefined &&
-        /^(?:0|[1-9]\d*)$/.test(key) &&
-        Number(key) <= entries.length
-      ) {
-        const index = Number(key);
-        entries = entries.slice();
-        entries[index] = definite ? value : alternatives(entries[index], value);
-      } else {
-        entries = [];
+  const readingArrays = new Set<AnyNode>();
+  function arrayLayouts(node: AnyNode, read: AnyNode, deferred = false): AnyNode[][] {
+    if (readingArrays.has(node)) return [[OPAQUE_ENTRIES]];
+    readingArrays.add(node);
+    try {
+      let layouts: AnyNode[][] = [[]];
+      const expand = (value: AnyNode): AnyNode[][] => {
+        if (value?.type !== "SpreadElement") return [[value ?? MISSING_VALUE]];
+        const source = stored(value.argument, value);
+        const expanded: AnyNode[][] = [];
+        expressionResults(source ?? value.argument, (branch) => {
+          const array = stored(branch, value);
+          if (array?.type === "ArrayExpression") expanded.push(...arrayLayouts(array, value));
+          else if (branch.type === "CallExpression" && staticMemberName(branch.callee) === "map")
+            expanded.push([unorderedEntries([{ ...value, argument: branch }])]);
+          else expanded.push([OPAQUE_ENTRIES]);
+          return expanded.length > MAX_ARRAY_LAYOUTS;
+        });
+        return expanded.length > MAX_ARRAY_LAYOUTS ? [[OPAQUE_ENTRIES]] : expanded;
+      };
+      for (const entry of node.elements) {
+        const expanded = expand(entry);
+        layouts =
+          layouts.length * expanded.length <= MAX_ARRAY_LAYOUTS
+            ? layouts.flatMap((layout) => expanded.map((items) => [...layout, ...items]))
+            : [[OPAQUE_ENTRIES]];
       }
+      for (const write of changes(node, read, deferred)) {
+        const updated = layouts.map((layout) =>
+          replayArrayWrite(layout, write, (target) => stored(target, write.node) === node, expand),
+        );
+        layouts = write.definite
+          ? updated
+          : layouts.length * 2 <= MAX_ARRAY_LAYOUTS
+            ? [...layouts, ...updated]
+            : [[OPAQUE_ENTRIES]];
+      }
+      return layouts;
+    } finally {
+      readingArrays.delete(node);
     }
-    return entries;
-  };
+  }
 
-  function refValue(node: AnyNode, read: AnyNode): AnyNode {
+  function refValue(node: AnyNode, read: AnyNode, deferred: boolean): AnyNode {
+    if (wrapperName(node) === "computed") {
+      const argument = node.arguments[0];
+      const options = objectProperties(argument);
+      const getter = options.get("get") ?? argument;
+      const setter = options.get("set");
+      if (
+        setter &&
+        changes(node, read, deferred).some(({ key }) => key === "value" || key === undefined) &&
+        mayChangeComputedDependencies(setter) &&
+        someValue(
+          getter,
+          (value) =>
+            value.type !== "Literal" &&
+            !(value.type === "TemplateLiteral" && value.expressions.length === 0),
+        )
+      )
+        return MISSING_VALUE;
+      return getter;
+    }
     let value = node.arguments[0];
-    for (const write of changes(node, read)) {
+    for (const write of changes(node, read, deferred)) {
       if (write.key !== "value" && write.key !== undefined) continue;
       value =
         write.definite && write.key === "value" ? write.value : alternatives(value, write.value);
@@ -181,21 +218,30 @@ function createValueReader(
       }
       if (node.type === "MemberExpression") {
         const object = stored(node.object, read);
-        const key = staticMemberName(node);
+        const key = writtenMemberName(node);
         if (key === undefined) return null;
-        if (object?.type === "CallExpression" && key === "value")
-          return stored(refValue(object, read), read);
+        if (
+          object?.type === "CallExpression" &&
+          key === "value" &&
+          REF_WRAPPERS.has(wrapperName(object) ?? "")
+        )
+          return stored(refValue(object, read, false), read);
         if (object?.type === "ObjectExpression")
           return stored(ownProperties(object, read).get(key), read);
-        if (object?.type === "ArrayExpression" && /^(?:0|[1-9]\d*)$/.test(key))
-          return stored(elements(object, read)[Number(key)], read);
+        const index = arrayIndex(key);
+        if (object?.type === "ArrayExpression" && index !== null) {
+          const layouts = arrayLayouts(object, read);
+          const value = layouts[0][index];
+          if (layouts.every((entries) => entries[index] === value && arrayPrefix(entries) > index))
+            return stored(value, read);
+        }
         return null;
       }
       if (node.type === "CallExpression") {
         const wrapper = wrapperName(node);
         if (wrapper === "reactive" || wrapper === "shallowReactive")
           return stored(node.arguments[0], read);
-        if (!wrapper || !REF_WRAPPERS.has(wrapper)) return null;
+        if (!wrapper || (wrapper !== "computed" && !REF_WRAPPERS.has(wrapper))) return null;
       }
       return node;
     } finally {
@@ -207,7 +253,7 @@ function createValueReader(
     const target = unwrapExpression(operation.left ?? operation.argument ?? operation.callee);
     if (target?.type !== "MemberExpression") continue;
     const receiver = stored(target.object, operation);
-    const key = staticMemberName(target);
+    const key = writtenMemberName(target);
     const method = operation.type === "CallExpression" ? key : undefined;
     if (operation.type === "CallExpression" && (receiver?.type !== "ArrayExpression" || !method))
       continue;
@@ -227,6 +273,7 @@ function createValueReader(
   }
 
   const seen = new Set<AnyNode>();
+  let eagerAt: AnyNode = null;
   const resolve: ResolveValue = (input, matches) =>
     someValue(input, (node, getterRead) => {
       const previous = at;
@@ -246,7 +293,8 @@ function createValueReader(
           const ref = stored(node.object, node);
           if (ref?.type === "CallExpression" && !seen.has(node)) {
             seen.add(node);
-            const found = resolve(refValue(ref, node), matches);
+            const deferred = getterUsesSetupState(node, call, at);
+            const found = resolve(refValue(ref, node, deferred), matches);
             seen.delete(node);
             return found;
           }
@@ -254,9 +302,21 @@ function createValueReader(
         if (node.type === "CallExpression") {
           const wrapper = wrapperName(node);
           if (wrapper && VUE_VALUE_WRAPPERS.has(wrapper)) {
-            const argument = REF_WRAPPERS.has(wrapper) ? refValue(node, at) : node.arguments[0];
-            const getter = wrapper === "computed" ? objectProperties(argument).get("get") : null;
-            return resolve(getter ?? argument, matches);
+            if (wrapper === "unref" || wrapper === "toValue") {
+              const previousEager = eagerAt;
+              eagerAt = node;
+              try {
+                return resolve(node.arguments[0], matches);
+              } finally {
+                eagerAt = previousEager;
+              }
+            }
+            if (wrapper === "computed" || REF_WRAPPERS.has(wrapper)) {
+              const read = eagerAt ?? at;
+              const deferred = !eagerAt || getterUsesSetupState(read, call, at);
+              return resolve(refValue(node, read, deferred), matches);
+            }
+            return resolve(node.arguments[0], matches);
           }
         }
         return matches(node);
@@ -266,9 +326,204 @@ function createValueReader(
     });
   return {
     resolve,
-    properties: (node) => ownProperties(node, at),
-    elements: (node) => elements(node, at),
+    properties: (node) => ownProperties(node, at, true),
+    elements: (node) => [...new Set(arrayLayouts(node, at, true).flatMap(arrayMembers))],
   };
+}
+
+function getterUsesSetupState(read: AnyNode, call: AnyNode, currentRead: AnyNode): boolean {
+  const scope = nearestFunctionOrProgram(read);
+  return (
+    scope !== nearestFunctionOrProgram(call) && scope === nearestFunctionOrProgram(currentRead)
+  );
+}
+
+function mayChangeComputedDependencies(setter: AnyNode): boolean {
+  if (setter.type !== "FunctionExpression" && setter.type !== "ArrowFunctionExpression")
+    return true;
+  let mutates = false;
+  walkScriptLocal(setter.body, (node) => {
+    if (mutates || nearestFunctionOrProgram(node) !== setter) return;
+    if (
+      node.type === "AssignmentExpression" ||
+      node.type === "UpdateExpression" ||
+      node.type === "NewExpression" ||
+      (node.type === "UnaryExpression" && node.operator === "delete")
+    )
+      mutates = true;
+    if (node.type === "CallExpression") {
+      const { callee } = node;
+      mutates = !(
+        callee.type === "MemberExpression" &&
+        staticMemberName(callee) === "log" &&
+        callee.object.type === "Identifier" &&
+        callee.object.name === "console" &&
+        !resolveLexicalBinding(callee.object)
+      );
+    }
+  });
+  return mutates;
+}
+
+function writtenMemberName(node: AnyNode): string | undefined {
+  const property = unwrapExpression(node.property);
+  return node.computed && property?.type === "Literal" && typeof property.value === "number"
+    ? String(property.value)
+    : staticMemberName(node);
+}
+
+function arrayIndex(key: string): number | null {
+  return /^(?:0|[1-9]\d*)$/.test(key) && Number(key) < 0xffffffff ? Number(key) : null;
+}
+
+function arrayPrefix(entries: AnyNode[]): number {
+  const index = entries.findIndex((entry) => entry.type === "UnorderedEntries");
+  return index < 0 ? entries.length : index;
+}
+
+function arrayMembers(entries: AnyNode[]): AnyNode[] {
+  return entries.flatMap((entry) => (entry.type === "UnorderedEntries" ? entry.entries : [entry]));
+}
+
+function unorderedEntries(entries: AnyNode[]): AnyNode {
+  return { type: "UnorderedEntries", entries: arrayMembers(entries) };
+}
+
+function integerArgument(input: AnyNode): number | undefined {
+  const node = unwrapExpression(input);
+  if (node?.type === "Literal" && Number.isSafeInteger(node.value)) return node.value;
+  if (
+    node?.type === "UnaryExpression" &&
+    node.operator === "-" &&
+    node.argument.type === "Literal" &&
+    Number.isSafeInteger(node.argument.value)
+  )
+    return -node.argument.value;
+  return undefined;
+}
+
+function replayArrayWrite(
+  entries: AnyNode[],
+  { key, method, value }: HeadWrite,
+  isReceiver: (node: AnyNode) => boolean,
+  expand: (entry: AnyNode) => AnyNode[][],
+): AnyNode[] {
+  const expandArguments = (args: AnyNode[]) =>
+    args.flatMap((argument) => {
+      const expanded = expand(argument);
+      return expanded.length === 1 ? expanded[0] : [OPAQUE_ENTRIES];
+    });
+  const prefix = arrayPrefix(entries);
+  const ordered = prefix === entries.length;
+  if (method === "push") return [...entries, ...expandArguments(value)];
+  if (method === "unshift") return [...expandArguments(value), ...entries];
+  if (method === "reverse") return entries.slice().reverse();
+  if (method === "sort") return entries.length > 1 ? [unorderedEntries(entries)] : entries;
+  if (method === "pop" || method === "shift") {
+    const result = method === "pop" ? entries.slice() : entries.slice().reverse();
+    let opaque = false;
+    while (result.length > 0) {
+      const last = result.pop();
+      if (last.type !== "UnorderedEntries") break;
+      opaque = true;
+      if (last.entries.some((entry: AnyNode) => entry.type !== "SpreadElement")) break;
+    }
+    if (opaque) result.push(OPAQUE_ENTRIES);
+    return method === "pop" ? result : result.reverse();
+  }
+  if (method === "splice") {
+    if (value.length === 0) return entries;
+    const startNode = unwrapExpression(value[0]);
+    const atEnd = staticMemberName(startNode) === "length" && isReceiver(startNode.object);
+    const start = atEnd && ordered ? entries.length : integerArgument(startNode);
+    const count = integerArgument(value[1]);
+    if (value.slice(0, 2).some((entry: AnyNode) => entry.type === "SpreadElement"))
+      return [OPAQUE_ENTRIES];
+    const inserted = expandArguments(value.slice(2));
+    if (atEnd) return [...entries, ...inserted];
+    if (start !== undefined && (value.length === 1 || count !== undefined) && ordered) {
+      const result = entries.slice();
+      if (count === undefined) result.splice(start);
+      else result.splice(start, count, ...inserted);
+      return result;
+    }
+    if (start !== undefined && start >= 0 && start <= prefix) {
+      if (count !== undefined && start + Math.max(0, count) <= prefix) {
+        return [
+          ...entries.slice(0, start),
+          ...inserted,
+          ...entries.slice(start + Math.max(0, count)),
+        ];
+      }
+      if (value.length === 1) return entries.slice(0, start);
+      return [...entries.slice(0, start), ...inserted, OPAQUE_ENTRIES];
+    }
+    return [
+      unorderedEntries(count !== undefined && count <= 0 ? [...entries, ...inserted] : inserted),
+    ];
+  }
+  if (method === "fill" || method === "copyWithin") {
+    if (value.some((entry: AnyNode) => entry.type === "SpreadElement")) return [OPAQUE_ENTRIES];
+    if (method === "fill" && value.length === 0)
+      return entries.map((entry) =>
+        entry.type === "UnorderedEntries" ? OPAQUE_ENTRIES : MISSING_VALUE,
+      );
+    const target =
+      method === "copyWithin"
+        ? (integerArgument(value[0]) ?? (value.length === 0 ? 0 : undefined))
+        : 0;
+    const start = value.length < 2 ? 0 : integerArgument(value[1]);
+    const end =
+      value.length < 3 ? (ordered ? entries.length : undefined) : integerArgument(value[2]);
+    if (
+      target !== undefined &&
+      start !== undefined &&
+      end !== undefined &&
+      (ordered ||
+        (target >= 0 &&
+          start >= 0 &&
+          end >= 0 &&
+          end <= prefix &&
+          target + Math.max(0, end - start) <= prefix))
+    ) {
+      const result = entries.slice();
+      return method === "fill"
+        ? result.fill(value[0], start, end)
+        : result.copyWithin(target, start, end);
+    }
+    const firstWrite = method === "fill" ? start : target;
+    const unaffected =
+      firstWrite !== undefined && firstWrite >= 0 ? Math.min(firstWrite, prefix) : 0;
+    if (
+      method === "fill" &&
+      start !== undefined &&
+      start >= 0 &&
+      start < prefix &&
+      value.length === 2
+    )
+      return [...entries.slice(0, start), unorderedEntries([value[0]])];
+    return [...entries.slice(0, unaffected), OPAQUE_ENTRIES];
+  }
+  if (key === "length") {
+    const length = integerArgument(value);
+    if (length === undefined || length < 0) return [OPAQUE_ENTRIES];
+    if (ordered && length > entries.length + 256) return [...entries, OPAQUE_ENTRIES];
+    if (length <= prefix) return entries.slice(0, length);
+    return ordered
+      ? [...entries, ...Array(length - entries.length).fill(MISSING_VALUE)]
+      : [...entries.slice(0, prefix), OPAQUE_ENTRIES];
+  }
+  if (key === undefined) return [OPAQUE_ENTRIES];
+  const index = arrayIndex(key);
+  if (index === null) return entries;
+  if (index < prefix || (ordered && index <= entries.length + 256)) {
+    if (index >= entries.length && value === MISSING_VALUE) return entries;
+    const result = entries.slice();
+    while (result.length < index) result.push(MISSING_VALUE);
+    result[index] = value;
+    return result;
+  }
+  return [...entries.slice(0, prefix), unorderedEntries([value])];
 }
 
 function alternatives(previous: AnyNode, value: AnyNode): AnyNode {
@@ -302,6 +557,7 @@ function writeRelation(
   write: AnyNode,
   read: AnyNode,
   call: AnyNode,
+  deferred: boolean,
 ): "definite" | "possible" | undefined {
   const scope = nearestFunctionOrProgram(write);
   let anchor = read;
@@ -314,7 +570,25 @@ function writeRelation(
     if (node === scope) break;
     if (nearestFunctionOrProgram(node) === node) anchor = node;
   }
-  if (!ancestors.has(scope) || write.end > anchor.start) return;
+  const setupRead = deferred && scope === nearestFunctionOrProgram(call) && anchor === call;
+  if (!ancestors.has(scope) || (!setupRead && write.end > anchor.start)) return;
+  if (setupRead && write.start >= call.end) {
+    for (
+      let child = call, parent = child.__doctorParent;
+      parent;
+      child = parent, parent = parent.__doctorParent
+    ) {
+      if (parent.type === "BlockStatement" || parent.type === "Program") {
+        const exit = parent.body.find(
+          (statement: AnyNode) =>
+            statement.start >= child.end &&
+            (statement.type === "ReturnStatement" || statement.type === "ThrowStatement"),
+        );
+        if (exit && write.start > exit.end) return;
+      }
+      if (parent === scope) break;
+    }
+  }
   let definite = true;
   for (
     let child = write, parent = child.__doctorParent;

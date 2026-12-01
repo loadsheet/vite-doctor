@@ -79,8 +79,93 @@ test.each([
     `const attrs = { src: '/fixed.js' }; const entry = { ...attrs }; attrs.src = config.public.widgetUrl; useHead({ script: [entry] })`,
   ],
   [
-    false,
+    true,
     `const url = ref('/fixed.js'); useHead({ script: [{ src: url }] }); url.value = config.public.widgetUrl`,
+  ],
+  [
+    false,
+    `const url = ref('/fixed.js'); useHead({ script: [{ src: url.value }] }); url.value = config.public.widgetUrl`,
+  ],
+  [
+    false,
+    `const url = ref('/fixed.js'); useHead({ script: [{ src: unref(url) }] }); url.value = config.public.widgetUrl`,
+  ],
+  [
+    false,
+    `const url = ref('/fixed.js'); const captured = url.value; url.value = config.public.widgetUrl; useHead({ script: [{ src: captured }] })`,
+  ],
+  [
+    true,
+    `const url = ref('/fixed.js'); useHead(() => ({ script: [{ src: url.value }] })); url.value = config.public.widgetUrl`,
+  ],
+  [
+    true,
+    `const url = computed({ get: () => config.public.widgetUrl, set: value => console.log(value) }); url.value = '/fixed.js'; useHead({ script: [{ src: url }] })`,
+  ],
+  [
+    false,
+    `const url = computed({ get: () => '/fixed.js', set: value => console.log(value) }); url.value = config.public.widgetUrl; useHead({ script: [{ src: url.value }] })`,
+  ],
+  [
+    true,
+    `const type = computed({ get: () => 'module', set() {} }); type.value = 'application/json'; useHead({ script: [{ type: type.value, innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [
+    false,
+    `const type = computed({ get: () => 'application/json', set() {} }); type.value = 'module'; useHead({ script: [{ type, innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [
+    true,
+    `const type = computed({ get: () => options.type, set(value) { updateType(value) } }); type.value = 'application/json'; useHead({ script: [{ type, innerHTML: JSON.stringify(data) }] })`,
+  ],
+  [
+    true,
+    `const scripts = [{ src: config.public.widgetUrl }]; scripts.splice(scripts.length, 0, { src: '/fixed.js' }); useHead({ script: scripts })`,
+  ],
+  [
+    true,
+    `const scripts = [{ src: '/fixed.js' }]; scripts.splice(0, 1, { src: config.public.widgetUrl }); useHead({ script: scripts })`,
+  ],
+  [
+    false,
+    `const scripts = [{ src: config.public.widgetUrl }]; scripts.splice(0, 1, { src: '/fixed.js' }); useHead({ script: scripts })`,
+  ],
+  [
+    true,
+    `const scripts = [{ src: config.public.widgetUrl }, { src: '/fixed.js' }]; scripts.fill({ src: '/replacement.js' }, 1); scripts.copyWithin(1, 0); scripts.note = 'ready'; useHead({ script: scripts })`,
+  ],
+  [
+    true,
+    `const scripts = [{ src: config.public.widgetUrl }, { src: '/fixed.js' }]; if (enabled) scripts.reverse(); scripts.pop(); useHead({ script: scripts })`,
+  ],
+  [
+    true,
+    `const base = [{ src: config.public.widgetUrl }, { src: '/first.js' }]; const scripts = [...base, { src: '/last.js' }]; scripts.shift(); scripts.pop(); scripts.push({ src: config.public.widgetUrl }); useHead({ script: scripts })`,
+  ],
+  [
+    false,
+    `const base = [{ src: config.public.widgetUrl }, { src: '/first.js' }]; const scripts = [...base, { src: '/last.js' }]; scripts.shift(); useHead({ script: scripts })`,
+  ],
+  [
+    true,
+    `const base = enabled ? [{ src: config.public.widgetUrl }] : []; useHead({ script: [...base] })`,
+  ],
+  [true, `useHead({ script: [...widgets.map(widget => ({ src: widget.url }))] })`],
+  [
+    true,
+    `const scripts = [...unknownScripts, { src: config.public.widgetUrl }]; scripts.splice(scripts.length, 0, { src: '/fixed.js' }); scripts.pop(); useHead({ script: scripts })`,
+  ],
+  [
+    true,
+    `const scripts = [{ src: '/fixed.js' }, { src: config.public.widgetUrl }]; scripts.sort(compare); scripts.push({ src: '/last.js' }); scripts.pop(); useHead({ script: scripts })`,
+  ],
+  [
+    false,
+    `const scripts = ['window.ready = true', config.public.widgetSnippet]; scripts.sort((a, b) => a === 'window.ready = true' ? -1 : 1); scripts.pop(); useHead({ script: scripts })`,
+  ],
+  [
+    true,
+    `const scripts = [{ src: config.public.widgetUrl }, ...unknownScripts]; scripts.fill({ src: '/fixed.js' }, 1); useHead({ script: scripts })`,
   ],
   [
     false,
