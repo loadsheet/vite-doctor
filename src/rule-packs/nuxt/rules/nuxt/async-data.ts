@@ -147,11 +147,8 @@ function resolveRequestPath(node: AnyNode, requireValueEvidence = false): string
   if (!unwrapped) return null;
   if (isFunctionNode(unwrapped))
     return getReturnedStaticRequestPath(unwrapped, requireValueEvidence);
-  if (unwrapped.type === "TemplateLiteral" && (unwrapped.expressions?.length ?? 0) > 0) {
-    const pattern = templateLiteralPattern(unwrapped);
-    if (requireValueEvidence && !/[^*/]/.test(pattern?.split(/[?#]/, 1)[0] ?? "")) return null;
-    return pattern;
-  }
+  if (unwrapped.type === "TemplateLiteral" && (unwrapped.expressions?.length ?? 0) > 0)
+    return templateLiteralPattern(unwrapped);
   return requireValueEvidence
     ? getStaticStringValue(unwrapped) || null
     : getStaticString(unwrapped);
@@ -229,10 +226,17 @@ export function hasReadonlyEvidence(
     requests.every(
       ({ path, method }) =>
         method &&
-        (isReadonlyRequestPath(path, options) ||
-          (method === "GET" && path !== null && !isWriteLikePath(path, options))),
+        (isReadonlyPath(path, options) ||
+          (hasKnownPathname(path) &&
+            (method === "GET" || isQueryLikePath(path)) &&
+            !isWriteLikePath(path, options))),
     )
   );
+}
+
+function hasKnownPathname(path: string | null): boolean {
+  const pathname = path?.split(/[?#]/, 1)[0] ?? "";
+  return pathname === "/" || /[^*/]/.test(pathname);
 }
 
 function handlerFetchRequests(ctx: RuleContext, handler: AnyNode) {

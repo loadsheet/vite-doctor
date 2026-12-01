@@ -53,6 +53,15 @@ test("accepts a write-like POST covered by readonlyPaths", async () => {
   ).toEqual([]);
 });
 
+test("accepts a dynamic pathname explicitly covered by readonlyPaths", async () => {
+  expect(
+    await diagnose(
+      `const { execute } = useFetch(\`/\${routePath}\`, { method: 'POST', immediate: false })`,
+      ["/**"],
+    ),
+  ).toEqual([]);
+});
+
 test.each([
   [
     "a GET read from a write-like path",
@@ -199,6 +208,14 @@ test("accepts a useAsyncData handler whose only request is a GET read", async ()
   expect(
     await diagnose(
       `const { refresh } = useAsyncData('members', () => $fetch(\`/api/leagues/\${id}/members\`), { immediate: false })`,
+    ),
+  ).toEqual([]);
+});
+
+test("accepts a deferred GET to the root pathname with a dynamic query", async () => {
+  expect(
+    await diagnose(
+      `const { execute } = useFetch(\`/?page=\${page.value}\`, { baseURL: 'https://catalog.example', immediate: false })`,
     ),
   ).toEqual([]);
 });
