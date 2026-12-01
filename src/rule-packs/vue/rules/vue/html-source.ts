@@ -1173,18 +1173,64 @@ function isDefineProps(node: AnyNode): boolean {
 function hasLocaleWrites(script: IndexedScript): boolean {
   return script.nodes("CallExpression").some((call) => {
     const callee = unwrap(call.callee);
-    if (callee?.type === "MemberExpression") return LOCALE_WRITES.has(memberName(callee) ?? "");
+    if (callee?.type === "MemberExpression") return isGlobalLocaleWriteMember(callee, script);
     if (callee?.type !== "Identifier") return false;
-    if (LOCALE_WRITES.has(callee.name)) return true;
-    const definition = script.references.get(callee)?.resolved?.defs[0];
-    if (definition?.type !== "Variable") return false;
+    const variable = script.references.get(callee)?.resolved;
+    const definition = variable?.defs[0];
+    const namedWrite = LOCALE_WRITES.has(callee.name);
+    const reassigned = variable?.references.some((ref) => !ref.init && ref.isWrite());
+    if (definition?.type === "FunctionName") return namedWrite && !!reassigned;
+    if (definition?.type !== "Variable") return namedWrite;
+    const init = unwrap(definition.node.init);
     if (definition.node.id.type === "ObjectPattern") {
       const property = script.parent(definition.name);
-      return property?.type === "Property" && LOCALE_WRITES.has(propertyName(property.key) ?? "");
+      if (
+        property?.type === "Property" &&
+        (!property.computed || property.key.type === "Literal") &&
+        LOCALE_WRITES.has(propertyName(property.key) ?? "")
+      ) {
+        return !!reassigned || !isLocalI18nComposer(init, script);
+      }
+    } else if (definition.node.id.type === "Identifier") {
+      if (FUNCTION_TYPES.has(init?.type) && !reassigned) return false;
+      if (LOCALE_WRITES.has(memberName(init) ?? ""))
+        return !!reassigned || isGlobalLocaleWriteMember(init, script);
     }
-    const init = unwrap(definition.node.init);
-    return init?.type === "MemberExpression" && LOCALE_WRITES.has(memberName(init) ?? "");
+    return namedWrite;
   });
+}
+
+function isGlobalLocaleWriteMember(member: AnyNode, script: IndexedScript): boolean {
+  return LOCALE_WRITES.has(memberName(member) ?? "") && !isLocalI18nComposer(member.object, script);
+}
+
+function isLocalI18nComposer(node: AnyNode, script: IndexedScript): boolean {
+  const seen = new Set<ScopeVariable>();
+  node = unwrap(node);
+  while (node?.type === "Identifier") {
+    const variable = script.references.get(node)?.resolved;
+    const definition = variable?.defs[0];
+    if (
+      !variable ||
+      seen.has(variable) ||
+      definition?.type !== "Variable" ||
+      definition.parent.kind !== "const" ||
+      definition.node.id.type !== "Identifier"
+    )
+      return false;
+    seen.add(variable);
+    node = unwrap(definition.node.init);
+  }
+  if (node?.type !== "CallExpression" || !isUseI18n(node.callee, script)) return false;
+  const options = unwrap(node.arguments[0]);
+  if (options?.type !== "ObjectExpression") return false;
+
+  let scope: AnyNode;
+  for (const property of options.properties) {
+    if (property.type !== "Property" || property.computed) return false;
+    if (propertyName(property.key) === "useScope") scope = unwrap(property.value);
+  }
+  return scope?.type === "Literal" && scope.value === "local";
 }
 
 function isI18nComposerTranslation(variable: ScopeVariable, unit: Unit): boolean {
@@ -1200,10 +1246,15 @@ function isI18nComposerTranslation(variable: ScopeVariable, unit: Unit): boolean
   if (property?.type !== "Property" || property.computed || propertyName(property.key) !== "t")
     return false;
   const init = unwrap(definition.node.init);
-  const callee = unwrap(init?.callee);
-  if (init?.type !== "CallExpression" || init.arguments.length || callee?.type !== "Identifier")
-    return false;
-  const factory = unit.script.references.get(callee)?.resolved;
+  return (
+    init?.type === "CallExpression" && !init.arguments.length && isUseI18n(init.callee, unit.script)
+  );
+}
+
+function isUseI18n(callee: AnyNode, script: IndexedScript): boolean {
+  callee = unwrap(callee);
+  if (callee?.type !== "Identifier") return false;
+  const factory = script.references.get(callee)?.resolved;
   if (!factory) return callee.name === "useI18n";
   const factoryDefinition = factory.defs[0];
   if (factoryDefinition?.type !== "ImportBinding") return false;

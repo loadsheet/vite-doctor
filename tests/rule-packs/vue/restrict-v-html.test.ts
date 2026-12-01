@@ -473,6 +473,8 @@ test.each([
 test.each([
   "const { t, mergeLocaleMessage: update } = useI18n()\nupdate('en', messages)",
   "const { t } = useI18n()\nuseI18n().setLocaleMessage('en', messages)",
+  "const { t } = useI18n()\nconst global = useI18n({ useScope: 'global' })\nconst update = global.setLocaleMessage\nupdate('en', messages)",
+  "const { t } = useI18n()\nconst composer = useI18n({ useScope: scope })\ncomposer.setLocaleMessage('en', messages)",
 ])("keeps translation warnings with runtime locale writes (%s)", async (update) => {
   const diagnostics = await vHtml(
     {
@@ -492,6 +494,29 @@ ${update}
     { "@nuxtjs/i18n": "^10.0.0" },
   );
   expect(diagnostics.map(({ severity }) => severity)).toEqual(["warn", "warn"]);
+});
+
+test.each([
+  "const local = useI18n({ useScope: 'local' })\nlocal.setLocaleMessage('en', messages)",
+  "import { useI18n as createComposer } from 'vue-i18n'\nconst { setLocaleMessage: update } = createComposer({ useScope: 'local' })\nupdate('en', messages)",
+  "const local = useI18n({ useScope: 'local' })\nconst alias = local\nconst setLocaleMessage = alias.setLocaleMessage\nsetLocaleMessage('en', messages)",
+  "function setLocaleMessage(locale, payload) {}\nsetLocaleMessage('en', messages)",
+])("keeps static global translations when a call cannot change them (%s)", async (update) => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": `export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'],
+      i18n: { langDir: 'locales', locales: [{ code: 'en', file: 'en.json' }] } })`,
+      "i18n/locales/en.json": JSON.stringify({ notice: "<p>Static</p>" }),
+      "app/components/Page.vue": `<script setup>
+const messages = { localLabel: 'Updated' }
+${update}
+</script>
+<template><div v-html="$t('notice')" /></template>`,
+    },
+    "nuxt",
+    { "@nuxtjs/i18n": "^10.0.0" },
+  );
+  expect(diagnostics).toEqual([]);
 });
 
 test("uses the v8 locale directory rather than a leftover v9 locale file", async () => {
