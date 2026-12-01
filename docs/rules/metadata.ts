@@ -2999,7 +2999,7 @@ export const ruleDocumentationMetadata = {
     description: "Finds declared Vue props that no resolved caller in the project ever passes.",
     why: "An omitted prop gets its declared default, false if Vue casts it as a Boolean, or undefined otherwise. Local destructuring can supply its own fallback. Doctor reports it only when every usage of the component is visible: the component has resolved template callers, none spreads props into it with v-bind, no script module, re-export, dynamic import, or render function reaches it, no unresolved tag could render it, and it is not part of a package that declares entry points. Test files are outside the analyzed source, so a prop only tests pass is still reported.",
     recommendedReplacement:
-      "Remove the prop from defineProps and use the value it always has inside the component, or pass it from the caller that needs it. Keep it when code Doctor cannot see renders the component, such as another package, a global registration, or a render function.",
+      "Remove the prop from defineProps and preserve the component's behavior when it is omitted, or pass it from the caller that needs it. Verify the omitted value if Doctor cannot establish it from the declaration. Keep the prop when code Doctor cannot see renders the component, such as another package, a global registration, or a render function.",
     examples: [
       {
         title: "Drop a prop no caller passes",

@@ -54,7 +54,10 @@ function componentFacts(value: unknown): boolean {
         (item) =>
           named(item) &&
           typeof item.default === "boolean" &&
-          (item.booleanCast === undefined || item.booleanCast === true) &&
+          (item.omittedValue === undefined ||
+            item.omittedValue === "default" ||
+            item.omittedValue === "false" ||
+            item.omittedValue === "undefined") &&
           optionalString(item.defaultValue) &&
           (item.localFallback === undefined || typeof item.localFallback === "boolean"),
       )) &&

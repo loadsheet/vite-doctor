@@ -972,8 +972,8 @@ export interface ComponentSlotOutletFact {
 
 export interface ComponentPropFact {
   name: string;
-  /** Whether Vue casts an absent value to false when the prop has no default. */
-  booleanCast?: true;
+  /** What Vue supplies when no caller passes the prop, if the declaration establishes it. */
+  omittedValue?: "default" | "false" | "undefined";
   /** Whether the declaration gives the prop a default value. */
   default: boolean;
   /** The default value when the declaration writes it as a string literal. */

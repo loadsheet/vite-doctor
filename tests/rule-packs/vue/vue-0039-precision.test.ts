@@ -45,6 +45,20 @@ test.each([
     explicit: "TokenCard",
     auto: '<TokenCard :price="nft.price" :current-owner="nft.currentOwner" :rarity="getRarity(nft)" />',
   },
+  {
+    label: "Nuxt strips stacked component suffixes",
+    file: "app/components/Widget.client.global.vue",
+    props: "label?: string",
+    explicit: "Widget",
+    auto: '<Widget label="value" />',
+  },
+  {
+    label: "Nuxt strips stacked island suffixes",
+    file: "app/components/Feature.server.island.vue",
+    props: "label?: string",
+    explicit: "Feature",
+    auto: '<Feature label="value" />',
+  },
 ])("$label", async ({ file, props, explicit, auto }) => {
   const { diagnostics } = await runRuleFixture({
     rule: noUnpassedProps,
@@ -88,4 +102,53 @@ import Toggle from './Toggle.vue'
   expect(whyFor("active")).toContain("renders with false");
   expect(whyFor("highlighted")).toContain("renders with false");
   expect(whyFor("enabled")).toContain("renders with its default value");
+  expect(diagnostics.find(({ why }) => why.includes('"active"'))?.diagnostic.fix).toContain(
+    "use false directly",
+  );
+});
+
+test.each([
+  [
+    "an imported spread can supply a default",
+    "",
+    "import { defaults } from './defaults'; defineProps({ flag: { ...defaults, type: Boolean } })",
+  ],
+  [
+    "an imported spread can override an explicit default",
+    "",
+    "import { defaults } from './defaults'; defineProps({ flag: { default: false, ...defaults } })",
+  ],
+  ["a script binding shadows Boolean", "const Boolean = String", "defineProps({ flag: Boolean })"],
+  ["a member expression may be Boolean", "", "defineProps({ flag: globalThis.Boolean })"],
+  [
+    "an unresolved generic can infer Boolean",
+    "",
+    "type Identity<T> = T; defineProps<{ flag?: Identity<boolean> }>()",
+  ],
+  [
+    "withDefaults can supply a default through a spread",
+    "",
+    "import { defaults } from './defaults'; withDefaults(defineProps<{ flag?: boolean }>(), { ...defaults })",
+  ],
+])("keeps omission advice conditional when %s", async (_label, script, setup) => {
+  const { diagnostics } = await runRuleFixture({
+    rule: noUnpassedProps,
+    files: {
+      "src/Toggle.vue": `${script ? `<script lang="ts">${script}</script>` : ""}
+<script setup lang="ts">${setup}</script>
+<template><button /></template>`,
+      "src/defaults.ts": "export const defaults = { default: true, flag: true }",
+      "src/App.vue": `<script setup>
+import Toggle from './Toggle.vue'
+</script>
+<template><Toggle /></template>`,
+    },
+  });
+  expect(diagnostics).toHaveLength(1);
+  const [diagnostic] = diagnostics;
+  expect(diagnostic!.why).toContain('No caller passes prop "flag"');
+  expect(diagnostic!.why).not.toContain("renders with");
+  expect(diagnostic!.diagnostic.fix).toContain(
+    'Verify how Toggle behaves when "flag" is omitted before removing it',
+  );
 });
