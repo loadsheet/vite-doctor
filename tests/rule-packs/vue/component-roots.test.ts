@@ -472,10 +472,13 @@ test.each([
   expect(result.diagnostics).toHaveLength(reports ? 1 : 0);
 });
 
-function footerManifest() {
+function footerManifest(
+  options: { lazyHydration?: boolean; compilerComponentResolution?: boolean } = {},
+) {
   return JSON.stringify({
     generatedAt: new Date(Date.now() + 10_000).toISOString(),
     components: [{ name: "AppFooter", file: "app/components/AppFooter.vue" }],
+    ...options,
   });
 }
 
@@ -542,3 +545,65 @@ test("VUE0051 reports a lazy hydration attribute when Nuxt disables the transfor
 
   expect(result.diagnostics[0]?.why).toContain("passes hydrate-on-visible to AppFooter");
 });
+
+test.each([
+  {
+    version: "4.6.4",
+    attrs: 'v-bind:hydrate-on-visible="true" @hydrated="done"',
+    dropped: "hydrate-on-visible, @hydrated",
+  },
+  {
+    version: "4.6.4",
+    attrs: ':hydrate-on-visible="true" @hydrated="done" @hydrated.capture="done"',
+    dropped: "@hydrated.capture",
+  },
+  { version: "4.7.0", attrs: 'v-bind:hydrate-on-visible="true" @hydrated="done"', dropped: null },
+  {
+    version: "4.7.0",
+    attrs: ':hydrate-on-visible.camel="true" @hydrated.once="done" class="footer" @click="click"',
+    dropped: "class, @click",
+  },
+  {
+    version: "4.7.0",
+    experimental: "compilerComponentResolution: false",
+    attrs: ':hydrate-on-visible.camel="true" @hydrated="done"',
+    dropped: "hydrate-on-visible, @hydrated",
+  },
+  {
+    version: "4.7.0",
+    attrs: ':hydrate-on-visible.prop="true" hydrate-on-idle @hydrated="done"',
+    dropped: "hydrate-on-visible, hydrate-on-idle",
+  },
+  {
+    version: "4.7.0",
+    experimental: "lazyHydration: Boolean(0)",
+    attrs: 'hydrate-on-visible @hydrated="done"',
+    dropped: "hydrate-on-visible, @hydrated",
+  },
+  {
+    version: "4.7.0",
+    experimental: "lazyHydration: Boolean(0), compilerComponentResolution: true",
+    manifest: { lazyHydration: true, compilerComponentResolution: false },
+    attrs: 'v-bind:hydrate-on-idle="200" hydrate-on-visible @hydrated="done"',
+    dropped: "hydrate-on-idle",
+  },
+])(
+  "VUE0051 matches Nuxt $version lazy hydration for $attrs ($experimental)",
+  async ({ version, experimental, manifest, attrs, dropped }) => {
+    const result = await runProjectFixture({
+      rules: [noMultiRootFallthrough],
+      framework: "nuxt",
+      dependencies: { nuxt: version },
+      files: {
+        ".nuxt/doctor.manifest.json": footerManifest(manifest),
+        "nuxt.config.ts": `export default defineNuxtConfig({ experimental: { ${experimental ?? ""} } })`,
+        "app/components/AppFooter.vue": multiRoot(),
+        "app/layouts/default.vue": `<template><LazyAppFooter ${attrs} /></template>`,
+      },
+    });
+
+    expect(result.diagnostics.map(({ why }) => why)).toEqual(
+      dropped ? [expect.stringContaining(`passes ${dropped} to AppFooter`)] : [],
+    );
+  },
+);

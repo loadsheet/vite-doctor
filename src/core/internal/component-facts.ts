@@ -1238,7 +1238,13 @@ function readUsageDirective(
       let vnodeKey = modifiers.includes("camel") ? camelize(argument) : argument;
       if (modifiers.includes("prop")) vnodeKey = `.${vnodeKey}`;
       if (modifiers.includes("attr")) vnodeKey = `^${vnodeKey}`;
-      usage.bindings.push({ name: argument, vnodeKey, expression: expression || argument, range });
+      usage.bindings.push({
+        name: argument,
+        rawName: prop.rawName ?? prop.loc.source.split(/[\s=]/, 1)[0],
+        vnodeKey,
+        expression: expression || argument,
+        range,
+      });
       return;
     }
     usage.listeners.push({

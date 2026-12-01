@@ -4,6 +4,7 @@ import { camelize, displayName } from "./component-usage.js";
 import { createRule } from "./shared.js";
 
 const RULE_ID = "vue/attrs/no-multi-root-fallthrough";
+const NUXT_LAZY_HYDRATION_EMITS = new Set(["hydrated"]);
 
 const RESERVED = new Set([
   "",
@@ -87,7 +88,7 @@ export const noMultiRootFallthrough = createRule({
  */
 function fallthroughAttributes(
   facts: ComponentFacts,
-  { usage, nuxtLazyHydrationProp }: ComponentUsageEdge,
+  { usage, nuxtLazyHydration }: ComponentUsageEdge,
 ): Array<{ name: string; range: SourceRange; listener: boolean }> {
   if (!facts.props) return [];
   const props = new Set(facts.props.map((prop) => prop.name));
@@ -115,9 +116,15 @@ function fallthroughAttributes(
   const dropped: Array<{ name: string; range: SourceRange; listener: boolean }> = [];
   for (const { name, vnodeKey, range } of candidates) {
     const prop = camelize(vnodeKey);
-    if (RESERVED.has(vnodeKey) || prop === nuxtLazyHydrationProp || props.has(prop)) continue;
+    if (RESERVED.has(vnodeKey) || prop === nuxtLazyHydration?.prop || props.has(prop)) continue;
     const listener = /^on[^a-z]/.test(vnodeKey);
-    if (listener && (!emits || isEmitListener(emits, vnodeKey) || vnodeKey.startsWith("onUpdate:")))
+    if (
+      listener &&
+      (!emits ||
+        isEmitListener(emits, vnodeKey) ||
+        (nuxtLazyHydration && isEmitListener(NUXT_LAZY_HYDRATION_EMITS, vnodeKey)) ||
+        vnodeKey.startsWith("onUpdate:"))
+    )
       continue;
     dropped.push({ name, range, listener });
   }

@@ -318,8 +318,10 @@ export interface NuxtProjectInfo {
   >;
   /** Resolved Nuxt component loader exclusions from a current manifest. */
   componentTransformExclude?: RegExp[];
-  /** Whether Nuxt enables the component lazy hydration transform, when known. */
-  lazyHydration?: boolean;
+  /** Whether Nuxt enables component lazy hydration. Null means unreadable, undefined means omitted. */
+  lazyHydration?: boolean | null;
+  /** Whether Nuxt uses the compiler component resolver. Null means unreadable, undefined means omitted. */
+  compilerComponentResolution?: boolean | null;
   layers: Array<{
     name?: string;
     root: string;
@@ -562,6 +564,7 @@ export interface NuxtDoctorManifest {
   componentIslands?: boolean | "auto";
   componentTransformExclude?: Array<{ source: string; flags: string }>;
   lazyHydration?: boolean;
+  compilerComponentResolution?: boolean;
   layers: Array<{
     root: string;
     nuxtConfigMtimeMs?: number | null;
@@ -885,6 +888,8 @@ export interface ComponentUsageFact {
    */
   bindings: Array<{
     name: string;
+    /** Original directive name for static `v-bind` arguments, including shorthand and modifiers. */
+    rawName?: string;
     /** The static key Vue compiles into the component VNode. */
     vnodeKey: string;
     expression: string;
@@ -1098,8 +1103,8 @@ export interface ComponentUsageEdge {
   resolvedBy?: "import" | "nuxt-components";
   /** Mode applied by Nuxt to this auto-import or `#components` binding, not to direct imports. */
   nuxtMode?: "client" | "server" | "all";
-  /** The strategy prop consumed by Nuxt's generated lazy hydration wrapper. */
-  nuxtLazyHydrationProp?: string;
+  /** The strategy prop declared by Nuxt's generated lazy hydration wrapper. */
+  nuxtLazyHydration?: { prop: string };
   /** This usage is inside a recognized client-only default slot. */
   clientOnlySlot?: true;
   /** The server render of this Nuxt slot could not be established. */

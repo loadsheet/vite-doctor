@@ -82,9 +82,12 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
     });
     const usesLazyHydration =
       !excludedFromComponentTransform &&
-      nuxt?.lazyHydration !== false &&
+      (nuxt?.lazyHydration === true || nuxt?.lazyHydration === undefined) &&
       nuxtVersion !== null &&
       gte(nuxtVersion, "3.16.0");
+    const { compilerComponentResolution = true } = nuxt ?? {};
+    const compilerResolution =
+      nuxtVersion !== null && gte(nuxtVersion, "4.7.0") ? compilerComponentResolution : false;
     const findBinding = (tag: string) => {
       const candidates = tagCandidates(tag);
       return node.facts.imports.find((item) => candidates.includes(item.local));
@@ -185,8 +188,8 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
               (tag) => usage.scope.includes(tag) || node.facts.localComponents?.includes(tag),
             )
           ) {
-            const prop = lazyHydrationProp(usage);
-            if (prop) edge.nuxtLazyHydrationProp = prop;
+            const prop = lazyHydrationProp(usage, compilerResolution);
+            if (prop) edge.nuxtLazyHydration = { prop };
           }
         } else if (
           nuxt &&
@@ -205,7 +208,7 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
         delete edge.target;
         delete edge.resolvedBy;
         delete edge.nuxtMode;
-        delete edge.nuxtLazyHydrationProp;
+        delete edge.nuxtLazyHydration;
         unresolved.push(edge);
       }
     }
@@ -221,15 +224,27 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
   return { components, unresolved };
 }
 
-function lazyHydrationProp(usage: ComponentUsageFact): string | undefined {
+function lazyHydrationProp(
+  usage: ComponentUsageFact,
+  compilerResolution: boolean | null,
+): string | undefined {
   const props = [
-    ...usage.attributes,
-    ...usage.bindings.filter(({ model, name, vnodeKey }) => !model && vnodeKey === name),
-  ];
-  return props
-    .sort((a, b) => a.range.start - b.range.start)
-    .map(({ name }) => camelize(name))
-    .find((name) => LAZY_HYDRATION_PROPS.has(name));
+    ...usage.attributes.map(({ name, range }) => ({ name, rawName: name, range })),
+    ...usage.bindings.filter(({ model }) => !model),
+  ].sort((a, b) => a.range.start - b.range.start);
+  const select = (compiler: boolean) =>
+    props
+      .map(({ name, rawName }) =>
+        compiler
+          ? camelize(name)
+          : camelize((rawName ?? "").replace(/^:/, "").replace(/[._/]/g, "-")).replace(
+              /^[A-Z]/,
+              (initial) => initial.toLowerCase(),
+            ),
+      )
+      .find((name) => LAZY_HYDRATION_PROPS.has(name));
+  const prop = select(compilerResolution === true);
+  return compilerResolution === null && prop !== select(true) ? undefined : prop;
 }
 
 function readsNuxtAttrs(facts: ComponentFacts, nuxt: NuxtProjectInfo | undefined): boolean {
