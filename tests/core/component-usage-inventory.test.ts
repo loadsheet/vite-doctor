@@ -152,7 +152,7 @@ test("component usage graph resolves script setup imports and records what each 
   });
 });
 
-test("component usage graph is Project Inventory for workspace Rules only", async () => {
+test("component usage graph requires uncached cross-file access from file Rules", async () => {
   const rule = createRule({
     meta: {
       id: "test/file-component-usage",
@@ -166,7 +166,7 @@ test("component usage graph is Project Inventory for workspace Rules only", asyn
   });
   await expect(
     runRuleFixture({ rule, files: { "src/App.vue": "<template><div /></template>" } }),
-  ).rejects.toThrow(/set meta\.execution to "workspace"/);
+  ).rejects.toThrow(/must use workspace execution or declare uncached cross-file execution/);
 });
 
 test("Rules that read the component usage graph are not replayed from the cache", async () => {

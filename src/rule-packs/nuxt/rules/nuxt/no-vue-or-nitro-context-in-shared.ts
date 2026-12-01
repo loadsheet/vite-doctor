@@ -1,7 +1,7 @@
 import { builtinModules } from "node:module";
 import { parse } from "@vue/compiler-sfc";
 import { relative, resolve } from "pathe";
-import type { ImportGraph, RuleContext } from "../../../../core/index.js";
+import type { ComponentUsageGraph, ImportGraph, RuleContext } from "../../../../core/index.js";
 import { isTransformedAppFile, runtimeReads } from "../../../../core/internal/auto-import-edges.js";
 import { analyzeScript, scopeDialect } from "../../../../core/internal/script-scope.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
@@ -67,9 +67,16 @@ export const noVueOrNitroContextInShared = createRule({
     const importer = boundaryFile(ctx);
     if (importer?.side !== "shared") return;
     const script = ctx.file.scriptAst;
-    const graph = needsImportGraph(ctx, script, importer)
-      ? await ctx.inventory.importGraph()
-      : undefined;
+    const hasNodeDependency =
+      scriptNodesOfType(script, "MemberExpression").some(isProcessEnvMember) ||
+      hasRuntimeImport(script, isNodeImport);
+    const graph =
+      hasNodeDependency ||
+      hasRuntimeImport(script, (specifier) => isAppImport(ctx, specifier, importer))
+        ? await ctx.inventory.importGraph()
+        : undefined;
+    const browserReachable =
+      hasNodeDependency && graph && (await hasBrowserImporter(ctx, graph, importer));
     const nodeProblems: Problem[] = [];
     const appImports: { source: AnyNode; specifier: string }[] = [];
     const emit = ({ source, message, suggestion }: Problem) =>
@@ -112,7 +119,7 @@ export const noVueOrNitroContextInShared = createRule({
     const finish = () => {
       if (!graph) return;
       const firstProblem = nodeProblems[0];
-      if (firstProblem && hasBrowserImporter(ctx, graph, importer)) {
+      if (firstProblem && browserReachable) {
         for (const problem of nodeProblems) emit(problem);
       } else if (firstProblem) {
         report(
@@ -157,18 +164,11 @@ export const noVueOrNitroContextInShared = createRule({
   },
 });
 
-function needsImportGraph(ctx: RuleContext, script: AnyNode, importer: BoundaryFile) {
-  return (
-    scriptNodesOfType(script, "MemberExpression").some(isProcessEnvMember) ||
-    scriptNodesOfType(script, ...IMPORT_TYPES).some((node) => {
-      const specifier = staticString(importSource(node));
-      return (
-        !!specifier &&
-        !isTypeOnly(node) &&
-        (isNodeImport(specifier) || isAppImport(ctx, specifier, importer))
-      );
-    })
-  );
+function hasRuntimeImport(script: AnyNode, matches: (specifier: string) => boolean) {
+  return scriptNodesOfType(script, ...IMPORT_TYPES).some((node) => {
+    const specifier = staticString(importSource(node));
+    return !!specifier && !isTypeOnly(node) && matches(specifier);
+  });
 }
 
 function isAppImport(ctx: RuleContext, specifier: string, importer: BoundaryFile) {
@@ -176,7 +176,7 @@ function isAppImport(ctx: RuleContext, specifier: string, importer: BoundaryFile
   return !!resolved && sideOf(resolved, layerFor(ctx, resolved, importer.layers)) === "app";
 }
 
-function hasBrowserImporter(ctx: RuleContext, graph: ImportGraph, importer: BoundaryFile) {
+async function hasBrowserImporter(ctx: RuleContext, graph: ImportGraph, importer: BoundaryFile) {
   const { root, nuxt } = ctx.project;
   const manifest = nuxt?.manifest;
   const browserEntries = new Set<string>();
@@ -190,20 +190,36 @@ function hasBrowserImporter(ctx: RuleContext, graph: ImportGraph, importer: Boun
   }
   const paths = [importer.file];
   const visited = new Set(paths);
+  const visit = (from: string) => {
+    if (
+      visited.has(from) ||
+      serverPlugins.has(from) ||
+      /\.(?:server|island)(?:\.global)?\.[^/]+$/.test(from)
+    )
+      return false;
+    if (TEST_FILE.test(relative(root, from))) return false;
+    const layer = layerFor(ctx, from, importer.layers);
+    if (sideOf(from, layer) === "server") return false;
+    if (browserEntries.has(from) || isConventionalBrowserEntry(from, layer)) return true;
+    visited.add(from);
+    paths.push(from);
+    return false;
+  };
+  let components: ComponentUsageGraph | undefined;
   for (const file of paths) {
     for (const edge of graph.importersOf(file)) {
       if (edge.typeOnly || edge.clientReachable === false || visited.has(edge.from)) continue;
       const { from, range } = edge;
-      if (serverPlugins.has(from) || /\.(?:server|island)(?:\.global)?\.[^/]+$/.test(from))
-        continue;
-      if (TEST_FILE.test(relative(root, from))) continue;
-      const layer = layerFor(ctx, from, importer.layers);
-      if (sideOf(from, layer) === "server") continue;
       if (edge.kind === "dynamic-import" && range && serverOnlyImports(ctx, from).has(range.start))
         continue;
-      if (browserEntries.has(from) || isConventionalBrowserEntry(from, layer)) return true;
-      visited.add(from);
-      paths.push(from);
+      if (visit(from)) return true;
+    }
+    if (file.endsWith(".vue")) {
+      components ??= await ctx.inventory.componentUsage();
+      for (const edge of components.components.get(file)?.callers ?? []) {
+        if (edge.resolvedBy === "nuxt-components" && edge.nuxtMode !== "server" && visit(edge.from))
+          return true;
+      }
     }
   }
   return false;

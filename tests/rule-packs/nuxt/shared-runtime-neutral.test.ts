@@ -284,6 +284,39 @@ test.each([
   expect(result.diagnostics.map((item) => item.severity)).toEqual([severity]);
 });
 
+test.each([
+  ["auto-imported", "", "<BrowserLabel />", "all", "error"],
+  [
+    "explicitly imported",
+    `<script setup>import BrowserLabel from './components/BrowserLabel.vue'</script>`,
+    "<BrowserLabel />",
+    "all",
+    "error",
+  ],
+  ["unused", "", "<div />", "all", "warn"],
+  ["server-only registration", "", "<BrowserLabel />", "server", "warn"],
+] as const)(
+  "uses template component evidence: %s",
+  async (_name, script, template, mode, severity) => {
+    const result = await runProjectFixture({
+      framework: "nuxt",
+      files: {
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: "2999-01-01T00:00:00.000Z",
+          components: [{ name: "BrowserLabel", file: "app/components/BrowserLabel.vue", mode }],
+        }),
+        "app/app.vue": `${script}<template>${template}</template>`,
+        "app/components/BrowserLabel.vue": `<script setup>
+import { label } from '#shared/label'
+</script><template>{{ label }}</template>`,
+        "shared/label.ts": `export const label = process.env.LABEL`,
+      },
+      rules: [noVueOrNitroContextInShared],
+    });
+    expect(result.diagnostics.map((item) => item.severity)).toEqual([severity]);
+  },
+);
+
 test("follows a manifest alias through app code", async () => {
   expect(
     await run({
