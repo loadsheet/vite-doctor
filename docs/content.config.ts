@@ -65,7 +65,7 @@ export default defineContentConfig({
         cwd: "content",
         include: "**",
         prefix: "/",
-        exclude: ["index.md"],
+        exclude: ["index.md", "landing/**"],
       },
       schema: docsSchema,
     }),

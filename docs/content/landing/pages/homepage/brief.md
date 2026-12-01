@@ -1,0 +1,29 @@
+# Page brief: homepage
+
+- **Status:** live
+- **Live URL:** https://vite-doctor.onmax.me
+- **Baseline conversion rate:** unknown, record before the new version ships
+
+## Offer
+
+- **What they get:** the whole tool: the CLI, every Rule Pack, the Nuxt module, the Vite plugin, agent and SARIF output. Open source (MIT).
+- **Price:** free
+- **Trial / free tier:** everything is free; one command runs it with no install and no config
+- **Guarantee / risk reversal:** nothing to buy; it reads code and never changes it unless you pass the fix flag
+
+## Goal
+
+- **Main action:** copy a prompt and paste it into the coding agent, button "Copy prompt" → the prompt runs `npx vite-doctor .`, fixes what it reports and reruns. A "Terminal" tab in the same box shows `pnpm dlx vite-doctor .` with pnpm, npm, bun and yarn.
+- **Secondary link:** Get started, the page for people who install it by hand
+- **Traffic source:** social or content (posts on X, the Nuxt community, the GitHub README and npm). Second flow: `/diagnostics/<CODE>` pages that agent reports link to. (assumption: no analytics yet)
+  - **Visitors know:** problem-aware. They have seen an agent write Nuxt 3 code in a Nuxt 4 project.
+- **For:** developers who work with AI agents (Claude Code, Cursor, Codex) and let them write most of the code, in Vite, Vue or Nuxt projects
+
+### What this means for the page
+
+- The main action is a prompt, so the first screen speaks to someone who works through an agent, not someone who types install commands.
+- People who install by hand get a Terminal tab and the Get started link; they never have to read `/cli` reference first.
+- Problem-aware visitors: name the problem first (the agent writes code for the wrong framework version and ignores AGENTS.md or CLAUDE.md), then show one real finding.
+- Vite, Vue and Nuxt say where it works, under the headline; the headline is about the agent.
+- Nuxt 4.7 ships its own template diagnostics: the page answers "doesn't Nuxt do this already?".
+- Measure prompt copies and command copies before the new page ships, so there is a baseline.
