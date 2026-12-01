@@ -2524,11 +2524,7 @@ function computeExecutionEvidence(
 ): NuxtExecutionEvidence {
   if (
     isClientOnlyPath(ctx.file.relativePath) ||
-    ctx.helpers.isClientOnlyExecutionContext(
-      node,
-      ctx.file.text,
-      watcherExecution && ((callback) => watcherExecution(callback) === true),
-    )
+    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)
   )
     return "client-only";
   if (ctx.helpers.isNuxtServerFile(ctx.file.relativePath)) return "server-only";

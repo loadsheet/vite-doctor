@@ -56,15 +56,10 @@ export function moduleScriptRange(ctx: RuleContext): SourceRange | null {
 }
 
 /** A write that can run while the server renders a request, as far as the file shows. */
-export function isRequestTimeWrite(
-  ctx: RuleContext,
-  node: AnyNode,
-  setup: SourceRange | null,
-  runsImmediately?: (callback: AnyNode) => boolean,
-) {
+export function isRequestTimeWrite(ctx: RuleContext, node: AnyNode, setup: SourceRange | null) {
   if (nearestFunctionOrProgram(node)?.type === "Program" && !inRange(node, setup)) return false;
   if (followsServerReturn(ctx, node)) return false;
-  return !ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, runsImmediately);
+  return !ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text);
 }
 
 // An `if (import.meta.server) return` earlier in an enclosing block, including the blocks of

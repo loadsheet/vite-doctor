@@ -103,8 +103,9 @@ function isActionableUniversalBrowserGlobal(ctx: RuleContext, node: AnyNode) {
     hasPriorServerReturnGuard(ctx.file.text, node.start) ||
     isVueUseBrowserGlobalTarget(node) ||
     isNuxtUiShortcutCallback(ctx, node) ||
-    isClientCallableEvidence(ctx, node) ||
     ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text) ||
+    // An event handler or returned command still runs during SSR when the trace finds that call.
+    (isClientCallableEvidence(ctx, node) && !ssrCallerOf(ctx, node)) ||
     ssrCallerOf(ctx, node) === null
   );
 }

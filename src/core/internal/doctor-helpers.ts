@@ -15,8 +15,8 @@ export function createHelpers(): DoctorHelpers {
     isInSetupLikeContext() {
       return false;
     },
-    isClientOnlyExecutionContext(node, source, runsImmediately) {
-      return isClientOnlyExecutionContext(node, source, undefined, runsImmediately);
+    isClientOnlyExecutionContext(node, source) {
+      return isClientOnlyExecutionContext(node, source);
     },
     isTypeOnlyContext(node) {
       return isTypeOnlyContext(node);
@@ -90,7 +90,14 @@ const CLIENT_EVENT_CALLEES = new Set([
   "useResizeObserver",
 ]);
 
-const DEFERRED_CALLBACK_CALLEES = new Set(["watch", "watchPostEffect"]);
+const WATCH_CALLEES = new Set(["watch", "watchEffect", "watchPostEffect"]);
+// ofetch runs these around every request, including the ones useFetch() makes during SSR.
+const FETCH_INTERCEPTORS = new Set([
+  "onRequest",
+  "onRequestError",
+  "onResponse",
+  "onResponseError",
+]);
 const TIMER_CALLBACK_CALLEES = new Set([
   "setTimeout",
   "setInterval",
@@ -102,7 +109,6 @@ function isClientOnlyExecutionContext(
   node: unknown,
   source: string,
   seenCallChain = new Set<string>(),
-  runsImmediately?: (callback: unknown) => boolean,
 ): boolean {
   const parents = getDoctorParents(node);
   if (parents.some((parent) => isClientGuardAncestor(parent, node, source))) return true;
@@ -127,10 +133,11 @@ function isClientOnlyExecutionContext(
 
   return functionAncestors.some((functionAncestor) => {
     if (isClientOnlyCallback(functionAncestor, source)) return true;
-    if (isDeferredCallback(functionAncestor) && !runsImmediately?.(functionAncestor)) return true;
+    if (isDeferredCallback(functionAncestor)) return true;
     if (isComputedSetter(functionAncestor)) return true;
     const propertyName = getObjectPropertyKeyName(functionAncestor);
-    if (propertyName && /^on[A-Z]/.test(propertyName)) return true;
+    if (propertyName && /^on[A-Z]/.test(propertyName) && !FETCH_INTERCEPTORS.has(propertyName))
+      return true;
     const name = getFunctionLikeName(functionAncestor);
     return (
       !!name &&
@@ -142,7 +149,6 @@ function isClientOnlyExecutionContext(
           parents.at(-1),
           source,
           seenCallChain,
-          runsImmediately,
         ))
     );
   });
@@ -199,7 +205,9 @@ function isEmptyOnServer(node: unknown, seen = new Set<unknown>()): boolean {
       return !value.regex && !value.value;
     case "Identifier":
       if (value.name === "undefined") return !hasLocalBinding(value);
-      return isEmptyOnServer(constInitializer(value), seen);
+      return (
+        isWatchedValueEmptyOnServer(value, seen) || isEmptyOnServer(constInitializer(value), seen)
+      );
     case "UnaryExpression":
       return value.operator === "void";
     case "LogicalExpression":
@@ -406,6 +414,7 @@ function isFunctionLike(node: unknown): boolean {
 }
 
 function isClientOnlyCallback(functionNode: unknown, source: string): boolean {
+  if (isNuxtClientHookProperty(functionNode)) return true;
   const parent = (functionNode as any)?.__doctorParent;
   if (!parent || parent.type !== "CallExpression") return false;
   const callee = getCalleeName(parent);
@@ -428,8 +437,22 @@ function isNuxtClientHookCallback(functionNode: unknown, call: unknown, source: 
     first?.type === "Literal" && typeof first.value === "string"
       ? first.value
       : source.slice(first?.start ?? 0, first?.end ?? 0).replace(/^['"]|['"]$/g, "");
-  return /^(app:beforeMount|app:mounted|page:loading:end|page:finish|page:transition:finish)$/.test(
-    hookName,
+  return CLIENT_HOOK.test(hookName);
+}
+
+const CLIENT_HOOK =
+  /^(app:beforeMount|app:mounted|page:loading:end|page:finish|page:transition:finish)$/;
+
+// `defineNuxtPlugin({ hooks: { 'app:mounted'() {} } })`
+function isNuxtClientHookProperty(functionNode: unknown): boolean {
+  const property = (functionNode as any)?.__doctorParent;
+  if (property?.type !== "Property" || property.value !== functionNode || property.computed)
+    return false;
+  const hooks = property.__doctorParent?.__doctorParent;
+  return (
+    hooks?.type === "Property" &&
+    getNodeName(hooks.key) === "hooks" &&
+    CLIENT_HOOK.test(String(property.key?.name ?? property.key?.value))
   );
 }
 
@@ -443,40 +466,74 @@ function isComputedSetter(functionNode: unknown): boolean {
 }
 
 function isDeferredCallback(functionNode: unknown): boolean {
-  const parent = (functionNode as any)?.__doctorParent;
-  if (!parent || parent.type !== "CallExpression") return false;
-  const callee = getCalleeName(parent);
-  return !!callee && DEFERRED_CALLBACK_CALLEES.has(callee);
+  return watchSkipsFirstRun((functionNode as any)?.__doctorParent, functionNode);
 }
 
-// During SSR, Vue sets up a watch() or watchPostEffect() without running its source or callback,
-// unless `immediate: true` asks for the first run.
 function isDeferredWatchReference(node: unknown): boolean {
   const value = node as any;
   return value?.type === "Identifier" && watchSkipsFirstRun(value.__doctorParent, value);
 }
 
-export function isImmediateWatchCallback(callback: unknown): boolean {
-  const call = (callback as any)?.__doctorParent;
-  const callee = getCalleeName(call);
-  return !!callee && DEFERRED_CALLBACK_CALLEES.has(callee) && !watchSkipsFirstRun(call, callback);
-}
-
+/**
+ * During SSR, Vue sets up a watcher without running its source or callback unless it runs
+ * immediately (`immediate: true`, or a `watchEffect()` not flushed `post`) or flushes `sync`.
+ * Options Doctor can't read count as running.
+ */
 function watchSkipsFirstRun(call: any, argument: unknown): boolean {
   if (call?.type !== "CallExpression") return false;
   const callee = getCalleeName(call);
-  if (!callee || !DEFERRED_CALLBACK_CALLEES.has(callee) || !call.arguments?.includes(argument))
-    return false;
+  if (!callee || !WATCH_CALLEES.has(callee) || !call.arguments?.includes(argument)) return false;
+  if (callee === "watchPostEffect") return true;
   const options = unwrapTsExpression(call.arguments[callee === "watch" ? 2 : 1]);
-  if (!options) return true;
+  if (!options) return callee === "watch";
   if (options.type !== "ObjectExpression") return false;
-  return !options.properties?.some(
-    (property: any) =>
-      property?.type !== "Property" ||
-      property.computed ||
-      ((property.key?.name ?? property.key?.value) === "immediate" &&
-        !(property.value?.type === "Literal" && property.value.value === false)),
-  );
+  let flush: unknown = callee === "watch" ? "pre" : undefined;
+  for (const property of options.properties ?? []) {
+    if (property?.type !== "Property" || property.computed) return false;
+    const key = property.key?.name ?? property.key?.value;
+    const value = unwrapTsExpression(property.value);
+    if (key === "flush") flush = value?.type === "Literal" ? value.value : null;
+    if (key === "immediate" && !(value?.type === "Literal" && value.value === false)) return false;
+  }
+  return callee === "watch" ? flush === "pre" || flush === "post" : flush === "post";
+}
+
+/**
+ * The value an immediate `watch(source, (value) => ...)` callback receives on its SSR run is the
+ * source's value, so a source that is empty on the server makes that parameter empty too.
+ */
+function isWatchedValueEmptyOnServer(identifier: any, seen: Set<unknown>): boolean {
+  for (const scope of getDoctorParents(identifier) as any[]) {
+    if (!scopeBindings(scope).has(identifier.name)) continue;
+    const call = scope.__doctorParent;
+    if (
+      !isFunctionLike(scope) ||
+      scope.params?.[0]?.type !== "Identifier" ||
+      scope.params[0].name !== identifier.name ||
+      !isVueCall(call, "watch") ||
+      call.arguments?.[1] !== scope
+    )
+      return false;
+    let reassigned = false;
+    walkAst(scope.body, (node) => {
+      const value = node as any;
+      reassigned ||=
+        (value.type === "AssignmentExpression" || value.type === "UpdateExpression") &&
+        getNodeName(value.left ?? value.argument) === identifier.name;
+    });
+    if (reassigned) return false;
+    const source = unwrapTsExpression(call.arguments[0]);
+    if (isFunctionLike(source)) return functionResultIsEmptyOnServer(source, seen);
+    if (source?.type !== "Identifier") return false;
+    const init = unwrapTsExpression(constInitializer(source));
+    if (isVueCall(init, "useTemplateRef")) return true;
+    return (
+      isVueCall(init, "computed") &&
+      init.arguments?.length === 1 &&
+      functionResultIsEmptyOnServer(init.arguments[0], seen)
+    );
+  }
+  return false;
 }
 
 function isReturnedComposableFunction(functionNode: unknown): boolean {
@@ -518,16 +575,8 @@ function isOnlyCalledFromClientOnlyContext(
   root: unknown,
   source: string,
   seen = new Set<string>(),
-  runsImmediately?: (callback: unknown) => boolean,
 ): boolean {
-  return isOnlyCalledFromClientOnlyContextInner(
-    name,
-    declaration,
-    root,
-    source,
-    seen,
-    runsImmediately,
-  );
+  return isOnlyCalledFromClientOnlyContextInner(name, declaration, root, source, seen);
 }
 
 function isOnlyCalledFromClientOnlyContextInner(
@@ -536,7 +585,6 @@ function isOnlyCalledFromClientOnlyContextInner(
   root: unknown,
   source: string,
   seen: Set<string>,
-  runsImmediately?: (callback: unknown) => boolean,
 ): boolean {
   if (!root || typeof root !== "object") return false;
   if (seen.has(name)) return false;
@@ -554,27 +602,19 @@ function isOnlyCalledFromClientOnlyContextInner(
   );
   if (!externalCalls.length) return false;
   return externalCalls.every((call) => {
-    if (isClientOnlyExecutionContext(call, source, seen, runsImmediately)) return true;
+    if (isClientOnlyExecutionContext(call, source, seen)) return true;
     const parent = (call as any).__doctorParent;
     const callee = parent?.type === "CallExpression" ? getCalleeName(parent) : null;
     if (
       callee &&
       TIMER_CALLBACK_CALLEES.has(callee) &&
-      isClientOnlyExecutionContext(parent, source, seen, runsImmediately)
+      isClientOnlyExecutionContext(parent, source, seen)
     )
       return true;
     const caller = getDoctorParents(call).find((parent) => isFunctionLike(parent));
     const callerName = getFunctionLikeName(caller);
     return (
-      !!callerName &&
-      isOnlyCalledFromClientOnlyContextInner(
-        callerName,
-        caller,
-        root,
-        source,
-        seen,
-        runsImmediately,
-      )
+      !!callerName && isOnlyCalledFromClientOnlyContextInner(callerName, caller, root, source, seen)
     );
   });
 }
@@ -705,7 +745,12 @@ function getObjectPropertyKeyName(functionNode: unknown): string | null {
 
 function isTemplateEventHandlerReference(source: string, name: string): boolean {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:@|v-on:)[\\w:-]+\\s*=\\s*["'][^"']*\\b${escaped}\\b`).test(source);
+  if (!new RegExp(`(?:@|v-on:)[\\w:-]+\\s*=\\s*["'][^"']*\\b${escaped}\\b`).test(source))
+    return false;
+  // A render expression that also uses it runs during SSR, whatever the event handlers do.
+  return !new RegExp(
+    `\\{\\{[^}]*\\b${escaped}\\b|\\s(?::|#|v-(?!on\\b)[\\w-]+)[\\w:.\\[\\]-]*\\s*=\\s*("[^"]*\\b${escaped}\\b[^"]*"|'[^']*\\b${escaped}\\b[^']*')`,
+  ).test(source);
 }
 
 function isTypeOnlyContext(node: unknown): boolean {

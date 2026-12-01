@@ -1,10 +1,12 @@
 import { expect, test } from "vite-plus/test";
+import { createSSRApp, defineComponent, h, ref, watch } from "vue";
+import { renderToString } from "vue/server-renderer";
 import {
   noBrowserGlobalInUniversalCode,
   noBrowserSideEffectsInSetup,
   preferUseCookieForInitialClientState,
 } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
-import { runRuleFixture } from "../../../src/core/testkit.ts";
+import { runProjectFixture, runRuleFixture } from "../../../src/core/testkit.ts";
 
 type Rule = typeof noBrowserGlobalInUniversalCode;
 
@@ -122,6 +124,7 @@ export default defineNuxtPlugin(() => {
       [noBrowserGlobalInUniversalCode, ...storageRules],
     ),
   ).toEqual([
+    "app/state/url.ts:17",
     "app/state/url.ts:17",
     "app/state/url.ts:4",
     "app/state/url.ts:6",
@@ -467,4 +470,262 @@ test("a helper only a lazy watch callback calls is not reported", async () => {
       noBrowserGlobalInUniversalCode,
     ]),
   ).toEqual([]);
+});
+
+const helperBody = `
+  localStorage.setItem('x', '1')
+  return [localStorage.getItem('x')]
+`;
+const helper = `export function read() {${helperBody}}`;
+const inline = `function read() {${helperBody}}`;
+const modulePath = "app/state/browser.ts";
+const pagePath = "app/pages/index.vue";
+const importRead = "import { read } from '~/state/browser'";
+const sfc = (script: string, template = "<div />") =>
+  `<script setup lang="ts">\n${script}\n</script>\n<template>${template}</template>`;
+const fromPage = (script: string, template?: string) => ({
+  [modulePath]: helper,
+  [pagePath]: sfc(`${importRead}\n${script}`, template),
+});
+const fromPlugin = (script: string) => ({
+  [modulePath]: helper,
+  "app/plugins/browser.ts": `${importRead}\n${script}`,
+});
+
+const ssrCalls: Array<[string, Record<string, string>]> = [
+  ["a direct setup call", fromPage("read()")],
+  [
+    "an aliased named import",
+    {
+      [modulePath]: helper,
+      [pagePath]: sfc("import { read as load } from '~/state/browser'\nload()"),
+    },
+  ],
+  ["a local alias invoked in setup", fromPage("const load = read\nload()")],
+  [
+    "a barrel re-export invoked in setup",
+    {
+      [modulePath]: helper,
+      "app/state/index.ts": "export { read as load } from './browser'",
+      [pagePath]: sfc("import { load } from '~/state'\nload()"),
+    },
+  ],
+  [
+    "a default-exported local function invoked in setup",
+    {
+      [modulePath]: `${inline}\nexport default read`,
+      [pagePath]: sfc("import load from '~/state/browser'\nload()"),
+    },
+  ],
+  ["an object property invoked in setup", fromPage("const actions = { read }\nactions.read()")],
+  [
+    "a nested named helper invoked from a setup wrapper",
+    { [pagePath]: sfc(`function setupWrapper() { ${inline}; read() }\nsetupWrapper()`) },
+  ],
+  [
+    "an immediate watch invoking an inline browser read",
+    { [pagePath]: sfc(`watch(ref('x'), () => {${helperBody}}, { immediate: true })`) },
+  ],
+  [
+    "an immediate watch invoking a local helper",
+    { [pagePath]: sfc(`${inline}\nwatch(ref('x'), () => read(), { immediate: true })`) },
+  ],
+  [
+    "an immediate watch passing a local helper to forEach",
+    { [pagePath]: sfc(`${inline}\nwatch(ref(1), () => [0].forEach(read), { immediate: true })`) },
+  ],
+  [
+    "an immediate watch invoking an imported helper",
+    fromPage("watch(ref('x'), () => read(), { immediate: true })"),
+  ],
+  ["a sync watch invoking a source getter", fromPage("watch(read, () => {}, { flush: 'sync' })")],
+  [
+    "a sync watch invoking a callback on setup mutation",
+    fromPage("const source = ref(0)\nwatch(source, read, { flush: 'sync' })\nsource.value++"),
+  ],
+  ["watchEffect reaches a helper", fromPage("watchEffect(() => read())")],
+  [
+    "a computed read during setup reaches a helper",
+    fromPage("const state = computed(() => read())\nvoid state.value"),
+  ],
+  ["useAsyncData reaches a helper", fromPage("await useAsyncData('state', () => read())")],
+  [
+    "a useFetch onRequest callback reaches a helper",
+    fromPage("await useFetch('/api/state', { onRequest() { read() } })"),
+  ],
+  ["callOnce reaches a helper", fromPage("await callOnce('state', () => read())")],
+  [
+    "a universal function plugin reaches a helper",
+    fromPlugin("export default defineNuxtPlugin(() => read())"),
+  ],
+  [
+    "a universal object plugin setup reaches a helper",
+    fromPlugin("export default defineNuxtPlugin({ setup() { read() } })"),
+  ],
+  [
+    "a universal app:created hook reaches a helper",
+    fromPlugin("export default defineNuxtPlugin({ hooks: { 'app:created'() { read() } } })"),
+  ],
+  [
+    "a registered app:created hook reaches a helper",
+    fromPlugin(
+      "export default defineNuxtPlugin((app) => { app.hook('app:created', () => read()) })",
+    ),
+  ],
+  [
+    "route middleware reaches a helper",
+    {
+      [modulePath]: helper,
+      "app/middleware/browser.global.ts": `${importRead}\nexport default defineNuxtRouteMiddleware(() => { read() })`,
+    },
+  ],
+  [
+    "layout setup reaches a helper",
+    { [modulePath]: helper, "app/layouts/default.vue": sfc(`${importRead}\nread()`, "<slot />") },
+  ],
+  ["template interpolation reaches a helper", fromPage("", "<div>{{ read() }}</div>")],
+  ["v-if reaches a helper", fromPage("", '<div v-if="read().length" />')],
+  [
+    "v-for reaches a helper",
+    fromPage("", '<div v-for="item of read()" :key="item">{{ item }}</div>'),
+  ],
+  [
+    "a rendered scoped slot reaches a helper",
+    {
+      [modulePath]: helper,
+      [pagePath]: sfc(
+        `${importRead}\nimport Child from '~/components/Child.vue'`,
+        '<Child v-slot="slotProps">{{ read() }}{{ slotProps.msg }}</Child>',
+      ),
+      "app/components/Child.vue": "<template><div><slot msg='hello' /></div></template>",
+    },
+  ],
+  [
+    "a slot prop called by its consumer reaches a local helper",
+    {
+      [pagePath]: sfc(
+        "import Child from '~/components/Child.vue'",
+        '<Child v-slot="{ read }">{{ read() }}</Child>',
+      ),
+      "app/components/Child.vue": sfc(inline, '<div><slot :read="read" /></div>'),
+    },
+  ],
+  [
+    "a ClientOnly condition reaches a helper",
+    fromPage("", '<ClientOnly v-if="read().length"><div /></ClientOnly>'),
+  ],
+  [
+    "the ClientOnly fallback slot reaches a helper",
+    fromPage("", "<ClientOnly><div /><template #fallback>{{ read() }}</template></ClientOnly>"),
+  ],
+  [
+    "a render call sharing a click handler reaches a helper",
+    { [pagePath]: sfc(inline, '<button @click="read">{{ read() }}</button>') },
+  ],
+  [
+    "a provided object method invoked by a child reaches a helper",
+    {
+      [modulePath]: helper,
+      [pagePath]: sfc(
+        `${importRead}\nimport Child from '~/components/Child.vue'\nprovide('actions', { read })`,
+        "<Child />",
+      ),
+      "app/components/Child.vue": sfc("const actions = inject('actions')\nactions.read()"),
+    },
+  ],
+];
+
+const browserRules = [
+  noBrowserGlobalInUniversalCode,
+  noBrowserSideEffectsInSetup,
+  preferUseCookieForInitialClientState,
+];
+
+async function codes(files: Record<string, string>) {
+  const result = await runProjectFixture({ framework: "nuxt", files, rules: browserRules });
+  return [...new Set(result.diagnostics.map(({ code }) => code))].sort();
+}
+
+test.each(ssrCalls)("browser storage that %s is still reported", async (_label, files) => {
+  expect(await codes(files)).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+});
+
+test("a callback prop its child never calls is not reported", async () => {
+  const files: Record<string, string> = fromPage(
+    "import Child from '~/components/Child.vue'",
+    '<Child :action="read" />',
+  );
+  files["app/components/Child.vue"] = sfc("defineProps<{ action: () => unknown }>()");
+  expect(await codes(files)).toEqual([]);
+});
+
+test("Vue runs a lazy sync watcher's getter and callback during SSR", async () => {
+  const calls: string[] = [];
+  const app = createSSRApp(
+    defineComponent({
+      setup() {
+        const source = ref(0);
+        watch(
+          () => {
+            calls.push("getter");
+            return source.value;
+          },
+          () => calls.push("callback"),
+          { flush: "sync" },
+        );
+        source.value++;
+        return () => h("div");
+      },
+    }),
+  );
+  await renderToString(app);
+  expect(calls).toEqual(["getter", "getter", "callback"]);
+});
+
+test("a slot prop only an inline prop callback calls is not reported (wolfstar-project/wolfstar.rocks app/components/mana/NavigationStack.vue:216)", async () => {
+  const files = {
+    "app/components/mana/NavigationStack.vue": sfc(
+      "function nav() {\n  document.title = 'x'\n}",
+      '<div><slot name="screen" :nav="nav" /></div>',
+    ),
+    "app/components/app/PreferencesDialog.vue": sfc(
+      "const [DefineNavList, ReuseNavList] = createReusableTemplate<{ open: (id: string) => void }>()\nfunction openOnPhone(nav: () => void, id: string) {\n  nav()\n}",
+      `<DefineNavList v-slot="{ open }"><button @click="open('a')" /></DefineNavList>
+<ManaNavigationStack><template #screen="{ nav }"><ReuseNavList :open="(id: string) => openOnPhone(nav, id)" /></template></ManaNavigationStack>`,
+    ),
+  };
+  expect(await codes(files)).toEqual([]);
+  files["app/components/app/PreferencesDialog.vue"] = files[
+    "app/components/app/PreferencesDialog.vue"
+  ].replace(`@click="open('a')"`, `:title="open('a')"`);
+  expect(await codes(files)).toEqual(["NUXT0029"]);
+});
+
+test("an inline template callback runs during SSR when the template calls it", async () => {
+  expect(await codes(fromPage("", "<div>{{ [1].map(() => read()) }}</div>"))).toEqual([
+    "NUXT0029",
+    "NUXT0030",
+    "NUXT0033",
+  ]);
+  const files: Record<string, string> = fromPage(
+    "import Child from '~/components/Child.vue'",
+    '<Child :action="() => read()" />',
+  );
+  files["app/components/Child.vue"] = sfc("defineProps<{ action: () => unknown }>()");
+  expect(await codes(files)).toEqual([]);
+  files["app/components/Child.vue"] = sfc(
+    "const props = defineProps<{ action: () => unknown }>()\nprops.action()",
+  );
+  expect(await codes(files)).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+});
+
+test("a debounced helper only a mounted listener calls is not reported (double-slash-podcast/website app/components/EpisodeHeadings.vue:41)", async () => {
+  const listener =
+    "const onResize = debounce(300, read)\nonMounted(() => window.addEventListener('resize', onResize))";
+  expect(await codes(fromPage(listener))).toEqual([]);
+  expect(await codes(fromPage(`${listener}\nonResize()`))).toEqual([
+    "NUXT0029",
+    "NUXT0030",
+    "NUXT0033",
+  ]);
 });
