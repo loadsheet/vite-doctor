@@ -2,10 +2,11 @@ import { getCallSites } from "node:util";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Expression } from "oxc-parser";
 import { nuxtAppInputSignature } from "../../core/internal/nuxt-app-inputs.js";
 import { walkAstFacts } from "../../core/internal/facts.js";
 import { unwrapExpression } from "../../core/internal/nuxt-module-inventory.js";
-import { parseScriptResult, parseScriptSync } from "../../core/internal/script.js";
+import { langFromFile, parseScriptResult, parseScriptSync } from "../../core/internal/script.js";
 import { parseSfcFile, parseVueScriptsResult } from "../../core/internal/sfc.js";
 import type { NuxtAppInventoryInputs } from "../../core/primitives.js";
 import { nitroStorageInputs, nuxtIgnoreFileHash } from "../../core/internal/nuxt-inventory.js";
@@ -82,7 +83,6 @@ type NitroAutoImportEvidence = Pick<
   | "nitroAutoImportEnabled"
   | "nitroAutoImports"
   | "nitroScanDirs"
-  | "nitroPlugins"
   | "nitroAliases"
   | "nitroAutoImportCustomResolver"
   | "nitroAutoImportScan"
@@ -96,6 +96,7 @@ type NuxtDoctorEvidence = {
     preset?: string;
     scanDirs?: string[];
     plugins?: string[];
+    virtual?: Record<string, unknown>;
     storage?: Record<string, unknown>;
     kv?: Record<string, unknown>;
     devStorage?: Record<string, unknown>;
@@ -609,9 +610,7 @@ export async function writeManifest(
     nitroScanDirs: evidence?.nitroOptions
       ? toArray<string>(evidence.nitroOptions.scanDirs).map((dir) => resolve(dir))
       : undefined,
-    nitroPlugins: evidence?.nitroOptions
-      ? toArray<string>(evidence.nitroOptions.plugins).map((file) => resolve(rootDir, file))
-      : undefined,
+    ...(evidence?.nitroOptions && nitroPluginEvidence(evidence.nitroOptions, rootDir)),
     // A dev build mounts dev-only storage and skips production mounts, like `nitroPreset`.
     nitroStorage:
       evidence?.nitroOptions && !evidence.nitroOptions.dev
@@ -1209,6 +1208,110 @@ function serializeImportTransform(transform: any) {
     include: serialize(toArray(transform?.include)),
     exclude: serialize(toArray(transform?.exclude)),
   };
+}
+
+function nitroPluginEvidence(
+  options: NonNullable<NuxtDoctorEvidence["nitroOptions"]>,
+  rootDir: string,
+): Pick<NuxtDoctorManifest, "nitroPlugins" | "nitroVirtualPluginMounts"> {
+  const files: string[] = [];
+  const assessments: NonNullable<NuxtDoctorManifest["nitroVirtualPluginMounts"]> =
+    Object.create(null);
+  const virtual = options.virtual ?? {};
+  const entries = Object.entries(virtual);
+  const nitro2 =
+    entries.length > 0 &&
+    resolveRuntimeGraph(rootDir, "nuxt").packages.nitro?.version?.startsWith("2.");
+  const resolved = new Map<string, unknown>();
+  if (nitro2) {
+    for (const [id, source] of entries) {
+      resolved.set(id, source);
+      resolved.set(resolve(id), source);
+    }
+  }
+  for (const id of toArray<string>(options.plugins)) {
+    const key = Object.hasOwn(virtual, id)
+      ? id
+      : nitro2
+        ? resolve("#nitro-internal-virtual", id)
+        : undefined;
+    if (key !== undefined && (nitro2 ? resolved.has(key) : Object.hasOwn(virtual, key))) {
+      assessments[id] = assessVirtualPlugin(id, nitro2 ? resolved.get(key) : virtual[key]);
+    } else {
+      files.push(resolve(rootDir, id));
+    }
+  }
+  return {
+    nitroPlugins: files,
+    nitroVirtualPluginMounts: Object.keys(assessments).length ? assessments : undefined,
+  };
+}
+
+function assessVirtualPlugin(id: string, source: unknown): "no-mounts" | "unknown" {
+  if (typeof source !== "string") return "unknown";
+  try {
+    const { program, errors } = parseScriptSync(id, source, {
+      lang: langFromFile(id),
+      sourceType: "module",
+    });
+    if (errors.length) return "unknown";
+    let hasPlugin = false;
+    for (const statement of program.body) {
+      if (statement.type === "EmptyStatement") continue;
+      if (statement.type === "ExportDefaultDeclaration") {
+        const plugin = statement.declaration;
+        if (
+          (plugin.type !== "FunctionDeclaration" &&
+            plugin.type !== "ArrowFunctionExpression" &&
+            plugin.type !== "FunctionExpression") ||
+          plugin.params.length ||
+          plugin.body?.type !== "BlockStatement" ||
+          plugin.body.body.length
+        )
+          return "unknown";
+        hasPlugin = true;
+        continue;
+      }
+      if (statement.type !== "ExpressionStatement") return "unknown";
+      const assignment = statement.expression;
+      if (assignment.type !== "AssignmentExpression" || assignment.operator !== "=")
+        return "unknown";
+      const { left, right } = assignment;
+      if (
+        left.type !== "MemberExpression" ||
+        left.object.type !== "Identifier" ||
+        left.object.name !== "globalThis" ||
+        (left.computed && !isStaticVirtualPluginKey(left.property))
+      )
+        return "unknown";
+      if (right.type !== "Identifier" || right.name !== "undefined") {
+        JSON.parse(source.slice(right.start, right.end));
+      }
+    }
+    return hasPlugin ? "no-mounts" : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function isStaticVirtualPluginKey(key: Expression): boolean {
+  if (key.type === "Literal") return typeof key.value === "string";
+  if (key.type !== "CallExpression" || key.optional || key.arguments.length !== 1) return false;
+  const {
+    callee,
+    arguments: [name],
+  } = key;
+  return (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    !callee.optional &&
+    callee.object.type === "Identifier" &&
+    callee.object.name === "Symbol" &&
+    callee.property.type === "Identifier" &&
+    callee.property.name === "for" &&
+    name?.type === "Literal" &&
+    typeof name.value === "string"
+  );
 }
 
 function normalizePluginFiles(rootDir: string, plugins: unknown[]): string[] {

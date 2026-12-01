@@ -121,7 +121,11 @@ function readResolvedMounts(
   for (const base of resolved.bundledStorage)
     mounts.push({ base: normalizeBase(base), source: "bundledStorage" });
   const gaps: string[] = [];
-  for (const plugin of ctx.project.nuxt?.nitroAutoImports?.plugins ?? []) {
+  const nitro = ctx.project.nuxt?.nitroAutoImports;
+  for (const [id, assessment] of Object.entries(nitro?.virtualPluginMounts ?? {})) {
+    if (assessment !== "no-mounts") gaps.push(id);
+  }
+  for (const plugin of nitro?.plugins ?? []) {
     const id = relative(ctx.project.root, plugin);
     // Nitro's own virtual plugins, such as `#nitro/virtual/tracing`, have no file and mount nothing.
     if (id.startsWith("#nitro/")) continue;

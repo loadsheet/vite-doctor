@@ -71,15 +71,6 @@ const audiences: Audience[] = [
     icon: "i-lucide-bot",
     steps: [
       {
-        id: "skill",
-        icon: "i-lucide-book-open",
-        title: "Give your agent the skill",
-        description:
-          "Your agent learns when to run Doctor, how to read the agent report, and how to verify a fix.",
-        command: "npx skills add https://vite-doctor.onmax.me/",
-        notes: ["Reads vite-doctor.onmax.me/.well-known/skills/doctor/SKILL.md."],
-      },
-      {
         id: "report",
         icon: "i-lucide-bot",
         title: "Read the agent report",

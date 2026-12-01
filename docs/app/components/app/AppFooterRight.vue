@@ -40,16 +40,7 @@ const links = computed<FooterLink[]>(() => {
         ]
       : [];
 
-  const nuxtSkillLink = [
-    {
-      icon: "i-logos-nuxt-icon",
-      to: "https://nuxt-skill.onmax.me",
-      target: "_blank" as const,
-      "aria-label": "Nuxt Skill",
-    },
-  ];
-
-  return [...socialLinks, ...githubLink, ...nuxtSkillLink];
+  return [...socialLinks, ...githubLink];
 });
 </script>
 

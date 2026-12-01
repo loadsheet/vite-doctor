@@ -6,7 +6,7 @@ import { kill } from "node:process";
 import { fileURLToPath } from "node:url";
 import doctorPackage from "../package.json" with { type: "json" };
 import { RETIRED_DIAGNOSTIC_CODES } from "../src/core/diagnostic-constants.js";
-import { frameworkGuidePath, type Framework } from "./app/utils/rule-metadata.js";
+import { FRAMEWORKS, frameworkGuidePath, type Framework } from "./app/utils/rule-metadata.js";
 import { getDiagnosticDocuments, getRuleDocuments } from "./rules/source.js";
 
 const tempDir = env.TMPDIR || env.TMP || env.TEMP || "/tmp";
@@ -26,7 +26,7 @@ const frameworks: Framework[] = [
 ];
 const docsRoutes = ["/", "/cli"];
 const frameworkRoutes = frameworks.map(frameworkGuidePath);
-const ruleIndexRoutes = frameworks.map((framework) => `/${framework}/rules`);
+const ruleIndexRoutes = FRAMEWORKS.map((framework) => `/${framework}/rules`);
 const legacyRuleIndexRoutes = frameworks.map((framework) => `/rules/${framework}`);
 const ruleDetailRoutes = getRuleDocuments().map((rule) => rule.path);
 const diagnosticRoutes = getDiagnosticDocuments().map((diagnostic) => diagnostic.path);
@@ -43,7 +43,7 @@ const retiredRedirects = Object.entries(RETIRED_DIAGNOSTIC_CODES).flatMap(
 );
 // The MCP guide was published at /mcp, where Docus serves the MCP endpoint.
 const movedGuideRedirects = {
-  "/mcp.md": { redirect: { to: "/model-context-protocol.md", statusCode: 301 } },
+  "/mcp.md": { prerender: false, redirect: { to: "/model-context-protocol.md", statusCode: 301 } },
   "/raw/mcp.md": { redirect: { to: "/raw/model-context-protocol.md", statusCode: 301 } },
 };
 const contentDumpRoutes = [

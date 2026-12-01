@@ -545,6 +545,182 @@ describe("MCP tool output", () => {
     );
   });
 
+  test("reports plain values and pretty jsonResult() that @nuxtjs/mcp-toolkit indents", async () => {
+    const info = "annotations: { title: 'Docs', readOnlyHint: true }";
+    const found = await messages(
+      {
+        "server/utils/docs.ts":
+          "export const docsPayload = async () => ({ docs: ['Guide'], total: 1 })\n",
+        "server/api/docs.ts": "export default defineEventHandler(() => docsPayload())\n",
+        "server/mcp/tools/list-documentation-pages.ts": `export default defineMcpTool({ ${info}, handler: () => {\n  const docs = [{ title: 'Guide', path: '/guide' }]\n  return docs.map(doc => ({ title: doc.title, path: doc.path }))\n} })\n`,
+        "server/mcp/tools/search.ts": `export default defineMcpTool({ ${info}, handler: async () => { const results = await search()\n return results.length ? { results } : { results, hint: 'none' } } })\n`,
+        "server/mcp/tools/local.ts": `export default defineMcpTool({ ${info}, handler: () => { const payload = { a: 1 }\n return payload } })\n`,
+        "server/mcp/tools/literal.ts": `export default defineMcpTool({ ${info}, handler: () => [{ a: 1 }] })\n`,
+        "server/mcp/tools/helper.ts": `export default defineMcpTool({ ${info}, handler: async () => docsPayload() })\n`,
+        "server/mcp/tools/json.ts": `import { jsonResult } from '@nuxtjs/mcp-toolkit/server'\nexport default defineMcpTool({ ${info}, handler: () => jsonResult({ a: 1 }) })\n`,
+        "server/mcp/tools/json-true.ts": `import { jsonResult } from '@nuxtjs/mcp-toolkit/server'\nexport default defineMcpTool({ ${info}, handler: () => jsonResult({ a: 1 }, true) })\n`,
+      },
+      nuxtToolkit,
+    );
+    expect(
+      found.map((diagnostic) => `${diagnostic.code} ${relativePath(diagnostic.file)}`).sort(),
+    ).toEqual([
+      "MCP0004 server/mcp/tools/helper.ts",
+      "MCP0004 server/mcp/tools/json-true.ts",
+      "MCP0004 server/mcp/tools/json.ts",
+      "MCP0004 server/mcp/tools/list-documentation-pages.ts",
+      "MCP0004 server/mcp/tools/literal.ts",
+      "MCP0004 server/mcp/tools/local.ts",
+      "MCP0004 server/mcp/tools/search.ts",
+      "MCP0004 server/mcp/tools/search.ts",
+    ]);
+    const plain = found.find((diagnostic) => diagnostic.file.endsWith("helper.ts"));
+    expect(plain?.message).toContain("JSON.stringify(result, null, 2)");
+    expect(plain?.message).toContain("server/utils/docs.ts");
+    expect(plain?.suggestion).toContain("jsonResult(data, false)");
+    expect(plain?.suggestion).toContain("at the MCP tool boundary");
+    expect(plain?.suggestion).not.toContain("server/utils/docs.ts");
+    expect(relativePath(plain?.evidence?.[0]?.file ?? "")).toBe("server/utils/docs.ts");
+    expect(found.find((diagnostic) => diagnostic.file.endsWith("json.ts"))?.suggestion).toContain(
+      "Pass `false`",
+    );
+  });
+
+  test.each([
+    ["errors", "errorResult('Not found')"],
+    ["structured envelopes", "{ content: [], structuredContent: { id: 1 } }"],
+    ["strings", "'# Docs'"],
+  ])(
+    "limits compact JSON advice to the plain branch of a helper that also returns %s",
+    async (_name, otherResult) => {
+      const found = await messages(
+        {
+          "server/utils/docs.ts": `export const docsPayload = async (found: boolean) => found ? { docs: ['Guide'] } : ${otherResult}\n`,
+          "server/mcp/tools/docs.ts":
+            "import { docsPayload } from '../../utils/docs'\n" +
+            "export default defineMcpTool({ annotations: { title: 'Docs', readOnlyHint: true }, handler: async (found) => docsPayload(found) })\n",
+        },
+        nuxtToolkit,
+      );
+      expect(found.map((diagnostic) => diagnostic.code)).toEqual(["MCP0004"]);
+      expect(found[0]?.suggestion).toContain("only the plain-data branch");
+      expect(found[0]?.suggestion).toContain(
+        "pass through strings and MCP result envelopes unchanged",
+      );
+      expect(found[0]?.suggestion).not.toContain("Wrap the returned value or helper call");
+    },
+  );
+
+  test("accepts compact jsonResult(), strings, and CallToolResults from @nuxtjs/mcp-toolkit", async () => {
+    const info = "annotations: { title: 'Docs', readOnlyHint: true }";
+    const options = (handler: string) => `{ ${info}, handler: ${handler} }`;
+    const nuxtTool = (handler: string) => `export default defineMcpTool(${options(handler)})\n`;
+    expect(
+      await codes(
+        {
+          "server/mcp/tools/compact.ts":
+            "import { jsonResult } from '@nuxtjs/mcp-toolkit/server'\n" +
+            nuxtTool("() => jsonResult({ a: 1 }, false)"),
+          "server/mcp/tools/unknown-pretty.ts":
+            "import { jsonResult } from '@nuxtjs/mcp-toolkit/server'\n" +
+            nuxtTool("(input) => jsonResult({ a: 1 }, input.pretty)"),
+          "server/mcp/tools/string.ts": nuxtTool("async () => (await getPage()).markdown"),
+          "server/mcp/tools/template.ts": nuxtTool("() => `# Docs`"),
+          "server/mcp/tools/stringify.ts": nuxtTool("() => JSON.stringify([{ a: 1 }])"),
+          "server/mcp/tools/text.ts": nuxtTool("() => textResult('ok')"),
+          "server/mcp/tools/error.ts": nuxtTool("() => errorResult('no')"),
+          "server/mcp/tools/content.ts": nuxtTool(
+            "() => ({ content: [{ type: 'text', text: 'ok' }] })",
+          ),
+          "server/mcp/tools/structured.ts": nuxtTool(
+            "() => ({ structuredContent: { a: 1 }, content: [] })",
+          ),
+          "server/mcp/tools/is-error.ts": nuxtTool("() => ({ isError: true, content: [] })"),
+          "server/mcp/tools/spread.ts": nuxtTool("() => ({ ...base })"),
+          "server/mcp/tools/empty.ts": nuxtTool("() => []"),
+          "server/mcp/tools/mutable.ts": nuxtTool("() => { let rows = []\n return rows }"),
+          "server/mcp/tools/other-json.ts":
+            "import { jsonResult } from './format'\n" + nuxtTool("() => jsonResult({ a: 1 })"),
+          "server/mcp/tools/format.ts":
+            "export const jsonResult = (data: unknown) => String(data)\n",
+        },
+        nuxtToolkit,
+      ),
+    ).toEqual([]);
+  });
+
+  test.each([
+    ["non-array content", "() => ({ content: 'docs', title: 'Guide' })", true],
+    ["unknown content", "(value) => ({ content: value, title: 'Guide' })", false],
+    ["getter content", "() => ({ get content() { return [] } })", false],
+    [
+      "envelope content",
+      "() => ({ content: [{ type: 'text', text: JSON.stringify({ id: 1 }, null, 2) }] })",
+      true,
+    ],
+    ["array mapping", "() => { const rows = [1, 2]; return rows.map(n => n * 2) }", true],
+    ["array chain", "() => [1, 2].filter(n => n > 1).flatMap(n => [n])", true],
+    ["iterator mapping", "() => [1, 2].values().map(n => n * 2)", false],
+    ["custom mapping", "() => ({ map: () => 'compact' }).map(() => 1)", false],
+    ["mutated array", "() => { const rows = [1]; rows.pop(); return rows }", false],
+    [
+      "mutated object",
+      "() => { const data = { id: 1 }; Object.assign(data, { content: [] }); return data }",
+      false,
+    ],
+    [
+      "escaped receiver",
+      "() => { const rows = [1]; prepare(rows); return rows.map(n => n) }",
+      false,
+    ],
+    ["empty JSON array", "() => jsonResult([])", false],
+    ["empty JSON object", "() => jsonResult({})", false],
+    ["scalar JSON", "() => jsonResult(42, true)", false],
+    ["aliased toolkit helper", "() => toJson({ id: 1 })", true],
+  ])("handles %s in Nuxt MCP output", async (_name, handler, reports) => {
+    const options = `{ annotations: { title: 'Docs', readOnlyHint: true }, handler: ${handler} }`;
+    expect(
+      await codes(
+        {
+          "server/mcp/tools/docs.ts":
+            "import { jsonResult, jsonResult as toJson } from '@nuxtjs/mcp-toolkit/server'\n" +
+            tool(options, "@nuxtjs/mcp-toolkit/server"),
+        },
+        nuxtToolkit,
+      ),
+    ).toEqual(reports ? ["MCP0004 server/mcp/tools/docs.ts"] : []);
+  });
+
+  test("does not assume jsonResult from #imports is the toolkit helper", async () => {
+    expect(
+      await codes(
+        {
+          "nuxt.config.ts":
+            "export default defineNuxtConfig({ modules: ['@nuxtjs/mcp-toolkit'], mcp: { autoImports: false } })",
+          "server/utils/json.ts":
+            "export const jsonResult = (data: unknown) => JSON.stringify(data)",
+          "server/mcp/tools/docs.ts":
+            "import { jsonResult } from '#imports'\n" +
+            tool(
+              "{ annotations: { title: 'Docs', readOnlyHint: true }, handler: () => jsonResult({ id: 1 }) }",
+              "@nuxtjs/mcp-toolkit/server",
+            ),
+        },
+        nuxtToolkit,
+      ),
+    ).toEqual([]);
+  });
+
+  test("leaves plain values alone for libraries that don't indent them", async () => {
+    expect(
+      await codes({
+        "src/rows.ts": tool(
+          "{ name: 'rows', annotations: { title: 'Rows', readOnlyHint: true }, handler: () => rows.map((row) => ({ id: row.id })) }",
+        ),
+      }),
+    ).toEqual([]);
+  });
+
   test("reports the SDK handler argument of registerTool", async () => {
     expect(
       await codes(
