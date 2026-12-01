@@ -20,14 +20,19 @@ test.each([
 
 test.each([
   ["https://example.test/preview/%pageTitle", "", true],
+  ["https://example.test/preview/%s", "", true],
   ["https://example.test/preview/%pageTitle", ", processTemplateParams: false", false],
   ["https://example.test/preview/%pageTitleSuffix", "", false],
 ])("traces runtime titles substituted into links: %s %s", async (href, options, warns) => {
   const result = await runNuxtAppRuleFixture(
     rule,
     `<script setup lang="ts">
-      const links = [{ rel: 'alternate', href: '${href}' ${options} }]
-      useHead(() => ({ title: useRoute().query.title, link: links }))
+      const seo = {
+        title: useRoute().query.title,
+        links: [{ rel: 'alternate', href: '${href}' ${options} }],
+        head: () => ({ title: seo.title, link: seo.links }),
+      }
+      useHead(seo.head)
     </script>`,
   );
   expect(result.diagnostics.map(({ code }) => code)).toEqual(warns ? ["NUXT0056"] : []);
@@ -58,6 +63,38 @@ test.each([
     </script>`,
   );
   expect(result.diagnostics.map(({ code }) => code)).toEqual(warns ? ["NUXT0056"] : []);
+});
+
+test.each([
+  ["key: 'description'", false],
+  ["tagPriority: 'high'", false],
+  ["tagPosition: 'head'", false],
+  ["tagDuplicateStrategy: 'replace'", false],
+  ["processTemplateParams: false", false],
+  ["key: useRoute().query.key", true],
+  ["custom: 'description'", true],
+])("classifies a description with %s", async (control, warns) => {
+  const result = await runNuxtAppRuleFixture(
+    rule,
+    `<script setup lang="ts">
+      useHead({ meta: [{ ${control}, name: 'description', content: String(useRoute().query.description) }] })
+    </script>`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(warns ? ["NUXT0056"] : []);
+});
+
+test.each([
+  "htmlAttrs: { get lang() { return seo.locale } }",
+  "meta: [{ 'http-equiv': 'content-language', content: () => seo.locale }]",
+])("traces a sibling property into %s", async (field) => {
+  const result = await runNuxtAppRuleFixture(
+    rule,
+    `<script setup lang="ts">
+      const seo = { locale: useRoute().query.locale, head: { ${field} } }
+      useHead(seo.head)
+    </script>`,
+  );
+  expect(result.diagnostics).toMatchObject([{ code: "NUXT0056" }]);
 });
 
 test.each([
@@ -205,6 +242,8 @@ test.each([
 });
 
 test.each([
+  `const seo = { path: useRoute().path, head: { link: [{ rel: 'canonical', href: (): string => seo.path }] } }
+   useHead(seo.head)`,
   `const metadata = { link: [{ rel: 'canonical', href: useRoute().query.url }] }
    useHead(() => ({ link: metadata.link }))`,
   `const rel = 'canonical'

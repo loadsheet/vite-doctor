@@ -141,11 +141,13 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
   },
 });
 
+type BindingProjections = ReadonlyArray<readonly [binding: AnyNode, path: string[]]>;
+
 type ValueVisitor = (
   node: AnyNode,
   remaining: string[],
   depth: number,
-  bindings: ReadonlySet<AnyNode>,
+  bindings: BindingProjections,
 ) => boolean;
 
 function someValue(
@@ -154,7 +156,7 @@ function someValue(
   path: string[],
   visit: ValueVisitor,
   depth = 0,
-  bindings: ReadonlySet<AnyNode> = new Set(),
+  bindings: BindingProjections = [],
 ): boolean {
   const node = unwrapExpression(input);
   if (!node || depth >= 24) return visit(undefined, path, depth, bindings);
@@ -166,15 +168,20 @@ function someValue(
   if (node.type === "Identifier") {
     const binding = resolveLexicalBinding(node);
     const keys = binding?.type === "VariableDeclarator" && bindingPath(binding.id, node.name);
-    if (keys && binding.init && !bindings.has(binding))
-      return someValue(
-        ctx,
-        binding.init,
-        [...keys, ...path],
-        visit,
-        depth + 1,
-        new Set([...bindings, binding]),
+    if (keys && binding.init) {
+      const projection = [...keys, ...path];
+      const seen = bindings.some(
+        ([visited, keys]) =>
+          visited === binding &&
+          keys.length === projection.length &&
+          keys.every((key, index) => key === projection[index]),
       );
+      if (!seen)
+        return someValue(ctx, binding.init, projection, visit, depth + 1, [
+          ...bindings,
+          [binding, projection],
+        ]);
+    }
   }
   if (node.type === "MemberExpression") {
     const key = staticMemberName(node);
@@ -233,7 +240,7 @@ function referencesPageTitle(
   ctx: RuleContext,
   link: AnyNode,
   depth: number,
-  bindings: ReadonlySet<AnyNode>,
+  bindings: BindingProjections,
 ): boolean {
   return (
     someValue(
@@ -260,6 +267,13 @@ function referencesPageTitle(
 
 const ESCAPED_HEAD_FIELDS = new Set(["title", "titleTemplate"]);
 const ESCAPED_META_FIELDS = new Set(["name", "property", "charset", "content", "media"]);
+const META_TAG_CONTROLS = new Set([
+  "key",
+  "tagPriority",
+  "tagPosition",
+  "tagDuplicateStrategy",
+  "processTemplateParams",
+]);
 
 function hasUntrustedHeadField(ctx: RuleContext, head: AnyNode): boolean {
   const visit: ValueVisitor = (node, path, depth, bindings) => {
@@ -303,7 +317,14 @@ function isEscapedMetaEntry(entry: AnyNode): boolean {
     entry?.type === "ObjectExpression" &&
     entry.properties.every((property: AnyNode) => {
       const key = propertyName(property);
-      return key !== undefined && ESCAPED_META_FIELDS.has(key.toLowerCase());
+      if (key === undefined) return false;
+      if (ESCAPED_META_FIELDS.has(key.toLowerCase())) return true;
+      const value = unwrapExpression(property.value);
+      return (
+        META_TAG_CONTROLS.has(key) &&
+        property.kind === "init" &&
+        (value?.type === "Literal" || staticRequestString(value) !== undefined)
+      );
     })
   );
 }
@@ -314,7 +335,7 @@ function hasUntrustedValue(
   path: string[] = [],
   options: { url?: boolean; parameters?: boolean } = {},
   depth = 0,
-  bindings: ReadonlySet<AnyNode> = new Set(),
+  bindings: BindingProjections = [],
 ) {
   const visit: ValueVisitor = (node, path, depth, bindings) => {
     if (!node) return false;
