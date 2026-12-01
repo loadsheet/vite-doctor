@@ -151,3 +151,82 @@ test("qualifies reports when the returned ref's consumers cannot be traced", asy
     why: expect.stringContaining("could not trace"),
   });
 });
+
+const prefs = component("const prefs = useLocalStorage('prefs', '')", "<p>{{ prefs }}</p>");
+const usePrefs = `export function usePrefs() {
+  const prefs = useLocalStorage('prefs', '')
+  return { prefs }
+}`;
+
+test.each([
+  [
+    "nested routes",
+    "'/account': { ssr: false }",
+    { "app/pages/account/settings.vue": "<template>Settings</template>" },
+    prefs.replace("</p>", "<NuxtPage /></p>"),
+  ],
+  [
+    "inline route rules",
+    "'/account': { ssr: false }",
+    {},
+    prefs.replace('lang="ts">', 'lang="ts">defineRouteRules({ ssr: true }); '),
+  ],
+  [
+    "wrapped aliases",
+    "'/account': { ssr: false }",
+    {},
+    prefs.replace('lang="ts">', 'lang="ts">(definePageMeta({ alias: "/public" }) as void); '),
+  ],
+  ["case-folded route rules", "'/**': { ssr: false }, '/ACCOUNT': { ssr: true }", {}, prefs],
+] as const)("keeps SSR evidence for %s", async (_name, routeRules, extraFiles, page) => {
+  expect(
+    await diagnose({
+      "nuxt.config.ts": `export default defineNuxtConfig({ experimental: { inlineRouteRules: true }, routeRules: { ${routeRules} } })`,
+      "app/pages/account.vue": page,
+      ...extraFiles,
+    }),
+  ).toHaveLength(1);
+});
+
+test("keeps storage diagnostics when another page renders the component in script", async () => {
+  expect(
+    await diagnose({
+      "app/components/Prefs.vue": prefs,
+      "app/pages/index.vue": "<template><ClientOnly><Prefs /></ClientOnly></template>",
+      "app/pages/other.vue": `<script>
+import { h } from 'vue'
+import Panel from '~/components/Prefs.vue'
+export default { render: () => h(Panel) }
+</script>`,
+    }),
+  ).toHaveLength(1);
+});
+
+test("a namespace import keeps composable caller evidence partial", async () => {
+  const diagnostics = await diagnose({
+    "app/composables/usePrefs.ts": usePrefs,
+    "app/pages/index.vue": component(
+      "const { prefs } = usePrefs(); onMounted(() => console.log(prefs.value))",
+      "<p>Home</p>",
+    ),
+    "app/pages/other.vue": component(
+      "import * as p from '~/composables/usePrefs'; const { prefs } = p.usePrefs()",
+      "<p>{{ prefs }}</p>",
+    ),
+  });
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]?.confidence).toBe("heuristic-low");
+  expect(diagnostics[0]?.suggestion).toContain("check for one-time setup reads");
+});
+
+test("warns about a one-time setup seed that unwraps the storage ref", async () => {
+  const diagnostics = await diagnose({
+    "app/composables/usePrefs.ts": usePrefs,
+    "app/pages/index.vue": component(
+      "const { prefs } = usePrefs(); const seed = ref(unref(prefs))",
+      "<p>{{ seed }}</p>",
+    ),
+  });
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]?.suggestion).toContain("Move the setup read");
+});

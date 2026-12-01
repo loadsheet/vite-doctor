@@ -3,11 +3,11 @@ import { createRouter, toRouteMatcher } from "radix3";
 import type { RuleContext } from "../../../../core/index.js";
 import { pageNeverRendersOnServer } from "../../../../core/internal/route-rules.js";
 import { parseScript } from "../../../../core/internal/script.js";
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { walkScriptLocal, type AnyNode } from "../../../../core/rule-authoring.js";
 import { unwrapConfig } from "../../../nitro/rules/server-layout.js";
 import { readNuxtConfigFile } from "./app-source-directory.js";
 import { componentOnlyRendersOnClient } from "./browser-global-callers.js";
-import { conventionalPagesDirectory } from "./page-structure.js";
+import { conventionalPagesDirectory, isScannedNuxtFile } from "./page-structure.js";
 
 export function storageRendersOnServer(ctx: RuleContext, file: string) {
   const cached = ctx.cache.get<boolean>(`nuxt:storage-ssr:${file}`);
@@ -33,15 +33,17 @@ function staticClientOnlyPage(ctx: RuleContext, file: string, program: AnyNode) 
   if (!/^(?:[\w-]+\/)*[\w-]+\.vue$/.test(stem)) return false;
   for (let parent = dirname(stem); parent !== "."; parent = dirname(parent))
     if (ctx.fs.exists(join(directory, `${parent}.vue`))) return false;
-  const route = `/${stem.replace(/\.vue$/, "")}`.replace(/\/index$/, "") || "/";
-  const scripts: AnyNode[] = program.body ?? [];
-  const meta = scripts.flatMap((statement) =>
-    statement.type === "ExpressionStatement" &&
-    statement.expression?.type === "CallExpression" &&
-    statement.expression.callee?.name === "definePageMeta"
-      ? [statement.expression.arguments[0]]
-      : [],
-  );
+  const pageStem = stem.slice(0, -".vue".length);
+  if (ctx.fs.glob(`${pageStem}/**/*`, { cwd: directory }).some(isScannedNuxtFile)) return false;
+  const route = `/${pageStem}`.replace(/\/index$/, "") || "/";
+  const meta: AnyNode[] = [];
+  let hasInlineRules = false;
+  walkScriptLocal(program, (node) => {
+    if (node.type !== "CallExpression") return;
+    if (node.callee?.name === "defineRouteRules") hasInlineRules = true;
+    if (node.callee?.name === "definePageMeta") meta.push(node.arguments[0]);
+  });
+  if (hasInlineRules) return false;
   if (meta.some((argument) => !propertiesAreStatic(argument))) return false;
   if (meta.some((argument) => property(argument, "path"))) return false;
   const paths = [route];
@@ -58,7 +60,11 @@ function staticClientOnlyPage(ctx: RuleContext, file: string, program: AnyNode) 
       paths.push(path.value);
     }
   }
-  return paths.every((path) => matcher.matchAll(path).at(-1)?.ssr === false);
+  return paths.every((path) => matcher.matchAll(normalizeRoute(path)).at(-1)?.ssr === false);
+}
+
+function normalizeRoute(path: string) {
+  return path.replace(/\/+$/, "").toLowerCase() || "/";
 }
 
 function staticSsrRules(ctx: RuleContext) {
@@ -104,11 +110,18 @@ function staticSsrRules(ctx: RuleContext) {
           }
           const ssr = property(option.value, "ssr");
           if (!ssr) continue;
-          if (ssr.type !== "Literal" || typeof ssr.value !== "boolean") {
+          const path = option.key.name ?? option.key.value;
+          if (
+            ssr.type !== "Literal" ||
+            typeof ssr.value !== "boolean" ||
+            typeof path !== "string" ||
+            !/^\/(?:[\w*-]+\/)*[\w*-]*$/.test(path) ||
+            Object.hasOwn(routes, normalizeRoute(path))
+          ) {
             ctx.cache.set(key, null);
             return null;
           }
-          routes[option.key.name ?? option.key.value] = { ssr: ssr.value };
+          routes[normalizeRoute(path)] = { ssr: ssr.value };
         }
         matcher = toRouteMatcher(createRouter({ routes }));
       }

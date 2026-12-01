@@ -137,7 +137,9 @@ export const requireInitOnMountedStorage = createRule({
                         : `${composable}() can read browser storage before the first client render. The server uses the default value, so a different stored value can cause a hydration mismatch.`,
                     fix: evidence.setupRead
                       ? `Pass { initOnMounted: true } to ${composable}(). Move the setup read into onMounted() or a watcher that runs after storage initializes, or use useCookie() for state the server must render.`
-                      : `Pass { initOnMounted: true } to ${composable}() so it reads storage after mount, or use useCookie() for state the server must render.`,
+                      : evidence.render === "partial"
+                        ? `Before passing { initOnMounted: true } to ${composable}(), check for one-time setup reads and move them until after storage initializes. Use useCookie() instead for state the server must render.`
+                        : `Pass { initOnMounted: true } to ${composable}() so it reads storage after mount, or use useCookie() for state the server must render.`,
                   },
             ),
             {
@@ -402,7 +404,16 @@ function readsStorageInSetup(
   calls: AnyNode[],
   seen = new Set<AnyNode>(),
 ): boolean {
-  if (!memberOf(node, "value") || isWriteOnly(node) || isInsideCallback(node, DEFERRED_CALLBACKS))
+  const read = node.__doctorParent;
+  const unwrapsRef =
+    read?.type === "CallExpression" &&
+    read.arguments[0] === node &&
+    ["unref", "toValue"].includes(calleeName(read));
+  if (
+    !(memberOf(node, "value") || unwrapsRef) ||
+    isWriteOnly(node) ||
+    isInsideCallback(node, DEFERRED_CALLBACKS)
+  )
     return false;
   const scope = ownerFunction(node);
   if (scope === owner) return true;

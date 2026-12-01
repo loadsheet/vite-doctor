@@ -255,7 +255,12 @@ function findSsrCaller(
   return unresolved ? undefined : null;
 }
 
-function* exportedFunctionConsumers(ctx: RuleContext, source: Source, owner: Owner) {
+function* exportedFunctionConsumers(
+  ctx: RuleContext,
+  source: Source,
+  owner: Owner,
+  includeUntraced = false,
+) {
   if (!owner.exports.length || !source.isModule) return;
   const root = sourceRoot(ctx, source.file);
   const publicNames = new Map(
@@ -274,12 +279,18 @@ function* exportedFunctionConsumers(ctx: RuleContext, source: Source, owner: Own
     for (const name of owner.exports) {
       const reexported = caller.isModule && reexportedName(caller.program, name, file, source.file);
       const locals = importedNames(caller.program, name, file, source.file);
+      const untraced =
+        includeUntraced &&
+        (hasNamespaceReference(caller.program, file, source.file) ||
+          (publicNames.get(name)?.length &&
+            hasNamespaceReference(caller.program, file, "#imports")));
       for (const publicName of publicNames.get(name) ?? []) {
         locals.push(...importedNames(caller.program, publicName, file, "#imports"));
         if (ctx.project.nuxt?.autoImportEnabled && !declares(caller.program, publicName))
           locals.push(publicName);
       }
-      if (reexported || locals.length) yield { source: caller, name, reexported, locals };
+      if (reexported || locals.length || untraced)
+        yield { source: caller, name, reexported, locals, untraced };
     }
   }
 }
@@ -301,8 +312,8 @@ export function composableCalls(ctx: RuleContext, fn: AnyNode) {
   const trace: Trace = { ctx, seen: new Set(), hops: 0 };
   const sites = new Map<string, Use>();
   let partial = owner.target ? usesOf(trace, source, owner.name, owner.target).length > 0 : false;
-  for (const consumer of exportedFunctionConsumers(ctx, source, owner)) {
-    partial ||= Boolean(consumer.reexported) || consumer.source.isModule;
+  for (const consumer of exportedFunctionConsumers(ctx, source, owner, true)) {
+    partial ||= Boolean(consumer.reexported || consumer.untraced) || consumer.source.isModule;
     for (const local of consumer.locals) {
       const { source: caller } = consumer;
       const binding =
@@ -351,10 +362,9 @@ export function componentOnlyRendersOnClient(
     seen.add(component.file);
     try {
       let found = false;
-      for (const consumer of componentConsumers(ctx, component)) {
-        if (!consumer.template) continue;
-        let serverUse = false;
-        walkTemplate(consumer.template.children, false, (node, skipped) => {
+      for (const consumer of componentConsumers(ctx, component, true)) {
+        let serverUse = scriptUsesComponent(ctx, consumer, component.file);
+        walkTemplate(consumer.template?.children ?? [], false, (node, skipped) => {
           if (node.type !== TemplateNodeType.ELEMENT) return;
           if (
             node.tag === "component" &&
@@ -391,6 +401,27 @@ export function componentOnlyRendersOnClient(
   }
   const source = readSource(ctx, file);
   return source !== null && visit(source, 0);
+}
+
+function scriptUsesComponent(ctx: RuleContext, consumer: Source, file: string) {
+  const evidence = localEvidence(consumer.program);
+  return (consumer.program.body as AnyNode[]).some((statement) => {
+    if (statement.type !== "ImportDeclaration" || statement.importKind === "type") return false;
+    const path = statement.source?.value;
+    const direct = typeof path === "string" && resolvesTo(path, consumer.file, file);
+    return statement.specifiers.some((specifier: AnyNode) => {
+      if (specifier.importKind === "type") return false;
+      if (
+        !direct &&
+        !(
+          path === "#components" &&
+          rendersComponent(ctx, consumer, { tag: specifier.local.name, tagType: COMPONENT }, file)
+        )
+      )
+        return false;
+      return evidence.references(specifier.local).some(isReference);
+    });
+  });
 }
 
 function autoImportNames(ctx: RuleContext, file: string, root: string, exported: string) {
@@ -1198,7 +1229,7 @@ function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, 
 }
 
 /** SFCs whose source names the component: by Nuxt name, file name, or import path. */
-function componentConsumers(ctx: RuleContext, component: Source): Source[] {
+function componentConsumers(ctx: RuleContext, component: Source, includeModules = false): Source[] {
   const names = [
     ...nuxtComponentNames(ctx, component.file),
     ...(ctx.project.nuxt?.manifest?.resolvedComponents ?? []).flatMap(({ name, file }) =>
@@ -1206,7 +1237,10 @@ function componentConsumers(ctx: RuleContext, component: Source): Source[] {
     ),
     moduleName(component.file).toLowerCase(),
   ];
-  return vueFiles(ctx, component.file).flatMap((file) => {
+  const files = includeModules
+    ? sourceFiles(ctx, sourceRoot(ctx, component.file))
+    : vueFiles(ctx, component.file);
+  return files.flatMap((file) => {
     if (file === component.file) return [];
     const text = ctx.fs.readText(file);
     if (!text) return [];
@@ -1278,6 +1312,24 @@ function importedNames(program: AnyNode, name: string, from: string, target: str
     }
   }
   return locals;
+}
+
+function hasNamespaceReference(program: AnyNode, from: string, target: string): boolean {
+  return (program.body as AnyNode[]).some((statement) => {
+    const path = statement.source?.value;
+    if (typeof path !== "string" || (path !== target && !resolvesTo(path, from, target)))
+      return false;
+    return (
+      (statement.type === "ExportAllDeclaration" &&
+        statement.exportKind !== "type" &&
+        Boolean(statement.exported)) ||
+      (statement.type === "ImportDeclaration" &&
+        statement.importKind !== "type" &&
+        statement.specifiers.some(
+          (specifier: AnyNode) => specifier.type === "ImportNamespaceSpecifier",
+        ))
+    );
+  });
 }
 
 /** The name a barrel re-exports `name` from `target` under, such as `export { x as y } from`. */
