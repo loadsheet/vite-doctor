@@ -6,12 +6,18 @@ import {
   unwrapExpression,
 } from "../../../../core/internal/request-values.js";
 import { patternNames, scriptNodesOfType } from "../../../../core/internal/script-index.js";
+import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
 import { importedName } from "./module-scope-state.js";
 import { AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
 
 const ROUTE_INPUTS = new Set(["params", "query", "fullPath", "hash"]);
-const DATA_COMPOSABLES = new Set(["useFetch", "useLazyFetch", "useAsyncData", "useLazyAsyncData"]);
-const ASYNC_DATA_COMPOSABLES = new Set(["useAsyncData", "useLazyAsyncData"]);
+const DATA_COMPOSABLES = new Set([
+  "useFetch",
+  "useLazyFetch",
+  "useAsyncData",
+  "useLazyAsyncData",
+  "useNuxtData",
+]);
 const VALUE_WRAPPERS = new Set(["computed", "ref", "shallowRef", "toRef", "toValue", "unref"]);
 const BLOCKED_LINK_RELS = new Set([
   "canonical",
@@ -217,17 +223,8 @@ function hasUntrustedValue(
         const name = frameworkName(ctx, node);
         if (name === "useRoute")
           return ROUTE_INPUTS.has(path[0]) || (!!options.url && path[0] === "path");
-        if (name && DATA_COMPOSABLES.has(name)) {
-          if (
-            path[0] === "data" &&
-            ASYNC_DATA_COMPOSABLES.has(name) &&
-            node.arguments.length <= 2
-          ) {
-            const handler = node.arguments.at(-1);
-            if (hasFixedReturns(handler)) return false;
-          }
+        if (name && DATA_COMPOSABLES.has(name))
           return path.length === 0 || path[0] === "data" || path[0] === "error";
-        }
         if (
           name === "$fetch" ||
           name === "useCookie" ||
@@ -255,11 +252,26 @@ function hasUntrustedValue(
   return someValue(ctx, input, path, visit);
 }
 
-function hasFixedReturns(input: AnyNode): boolean {
-  let fn = unwrapExpression(input);
-  if (fn?.type === "Identifier") {
-    const binding = resolveLexicalBinding(fn);
+const localEvidence = new WeakMap<object, ReturnType<typeof createLocalEvidence>>();
+
+function hasFixedReturns(callee: AnyNode): boolean {
+  let fn = callee;
+  if (callee?.type === "Identifier") {
+    const binding = resolveLexicalBinding(callee);
     fn = binding?.type === "VariableDeclarator" ? unwrapExpression(binding.init) : binding;
+    if (!fn || !binding.id || binding.id.type !== "Identifier") return false;
+    let root = callee;
+    while (root.__doctorParent) root = root.__doctorParent;
+    let evidence = localEvidence.get(root);
+    if (!evidence) {
+      evidence = createLocalEvidence(root);
+      localEvidence.set(root, evidence);
+    }
+    if (
+      evidence.binding(callee)?.node !== binding.id ||
+      evidence.references(binding.id).some(evidence.written)
+    )
+      return false;
   }
   if (
     !fn ||

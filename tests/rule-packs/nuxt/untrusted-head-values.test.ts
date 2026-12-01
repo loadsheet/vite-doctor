@@ -82,6 +82,22 @@ test.each([
    useHead(() => ({ meta: [{ name: 'description', content: article.value.description }] }))`,
   `const { data } = await useAsyncData('landing', () => $fetch('/api/landing'))
    useHead({ title: () => data.value?.title })`,
+  `const { data } = await useAsyncData('preview-seo', async () => ({ title: 'Preview' }))
+   const { data: draft } = useNuxtData('preview-seo')
+   const route = useRoute()
+   function applyDraft() { draft.value = { title: String(route.query.title) } }
+   useHead({ title: () => data.value?.title })`,
+  `const { data } = await useLazyAsyncData('preview-seo', async () => ({ title: 'Preview' }))
+   data.value = { title: String(useRoute().query.title) }
+   useHead({ title: () => data.value?.title })`,
+  `const { data } = useNuxtData('preview-seo')
+   useHead({ title: () => data.value?.title })`,
+  `let titleFor = (value: string) => 'Preview'
+   titleFor = value => value
+   useHead({ title: titleFor(String(useRoute().query.title)) })`,
+  `function titleFor(value: string) { return 'Preview' }
+   function applyDraft() { titleFor = value => value }
+   useHead({ title: () => titleFor(String(useRoute().query.title)) })`,
   `const article = await queryCollection('blog').first()
    useHead({ title: article.title })`,
   `const route = useRoute()
@@ -158,8 +174,8 @@ test.each([
 test.each([
   `function titleFor(section) { return section === 'news' ? 'News' : 'Home' }
    useHead({ title: titleFor(useRoute().query.section) })`,
-  `const { data } = await useAsyncData('landing', async () => ({ title: 'Home' }))
-   useHead({ title: () => data.value?.title })`,
+  `const titleFor = (section: string) => section === 'news' ? 'News' : 'Home'
+   useHead({ title: () => titleFor(String(useRoute().query.section)) })`,
   `const route = useRoute()
    useHead({ title: route.path })`,
 ])("does not report calls with fixed return values: %s", async (source) => {
