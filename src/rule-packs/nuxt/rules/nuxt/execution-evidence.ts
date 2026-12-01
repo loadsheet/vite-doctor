@@ -1664,8 +1664,17 @@ function templateParent(node: AnyNode): AnyNode {
 }
 
 /** Whether a rendered template expression reads the script binding `name`. */
-export function isRenderedTemplateName(ctx: RuleContext, name: string) {
-  return getRenderedReferences(ctx).some((reference) => reference.name === name);
+export function isRenderedTemplateName(ctx: RuleContext, name: string, member?: string) {
+  return getRenderedReferences(ctx).some((reference) => {
+    if (reference.name !== name) return false;
+    if (member === undefined) return true;
+    const parent = templateParent(reference);
+    return (
+      parent?.type === "MemberExpression" &&
+      parent.object === reference &&
+      (parent.computed ? parent.property?.value : parent.property?.name) === member
+    );
+  });
 }
 
 /** Identifiers that rendered template expressions read from script, skipping template locals. */

@@ -419,7 +419,7 @@ export const useShoppingCartStore = defineStore('shoppingCart', () => {
 })`,
       "app/stores/theme.ts": `import { defineStore as createStore } from 'pinia'
 export const useThemeStore = createStore('theme', function () {
-  const theme = useLocalStorage('theme', 'light', { initOnMounted: false })
+  const theme = useLocalStorage('theme', 'light', { initOnMounted: true })
   return { theme }
 })`,
       "app/components/Search.vue": component(
@@ -441,11 +441,9 @@ export const useThemeStore = createStore('theme', function () {
   const [component_, cart, theme] = result.diagnostics;
   expect(component_!.suggestion).toContain("initOnMounted: true");
   expect(component_!.suggestion).not.toContain("skipHydrate");
-  for (const store of [cart!, theme!]) {
-    expect(store.why).toContain("Pinia hydration writes the server's default value");
-    expect(store.suggestion).toContain("skipHydrate()");
-    expect(store.suggestion).not.toContain("initOnMounted: true");
-  }
+  expect(cart!.why).toContain("If the returned state exposes that ref");
+  expect(theme!.why).toContain("Pinia hydration writes the server's default value");
+  for (const store of [cart!, theme!]) expect(store.suggestion).toContain("skipHydrate()");
 });
 
 test("keeps the component message for options stores and plain composables", async () => {
@@ -482,9 +480,117 @@ export const useCartStore = defineStore('cart', () => {
   const count = computed(() => items.value.length)
   return { items: skipHydrate(items), count }
 })`,
-      "app/stores/color.ts": `export const useColorStore = defineStore('color', () => {
+      "app/stores/color.ts": `import { skipHydrate } from 'pinia'
+export const useColorStore = defineStore('color', () => {
   return { lastColor: skipHydrate(useLocalStorage('lastColor', 'red')) }
 })`,
     }),
   ).toEqual([]);
+});
+
+test("distinguishes browser globals, private refs, and returned Pinia state", async () => {
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      "app/stores/browser.ts": `import { defineStore, skipHydrate } from 'pinia'
+import { useStorage } from '@vueuse/core'
+export const useBrowserStore = defineStore('browser', () => ({
+  tab: skipHydrate(useStorage('tab', 'one', sessionStorage, { initOnMounted: true })),
+}))`,
+      "app/stores/private.ts": `import { defineStore } from 'pinia'
+export const usePrivateStore = defineStore('private', () => {
+  const theme = useLocalStorage('theme', 'light')
+  return { isDark: computed(() => theme.value === 'dark') }
+})`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(2);
+  expect(result.diagnostics[0]!.why).toContain("receives sessionStorage");
+  expect(result.diagnostics[1]!.why).toContain("hydration mismatch");
+  expect(result.diagnostics[1]!.suggestion).not.toContain("skipHydrate");
+});
+
+test("requires a synchronous mark on the returned ref and a genuine Pinia helper", async () => {
+  const result = await runRuleFixture({
+    rule: requireInitOnMountedStorage,
+    framework: "nuxt",
+    dependencies: vueUseNuxt,
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2100-01-01T00:00:00.000Z",
+        autoImportEnabled: true,
+        autoImports: [
+          { name: "defineStore", from: "pinia" },
+          { name: "skipHydrate", from: "~/utils/identity" },
+          { name: "skipHydrate", as: "protect", from: "pinia" },
+          { name: "useLocalStorage", from: "@vueuse/core" },
+        ],
+      }),
+      "app/stores/deferred.ts": `import { skipHydrate } from 'pinia'
+export const useDeferred = defineStore('deferred', () => {
+  const items = useLocalStorage('deferred', [])
+  onMounted(() => skipHydrate(items))
+  return { items }
+})`,
+      "app/stores/otherRef.ts": `import { skipHydrate } from 'pinia'
+export const useOther = defineStore('other', () => {
+  const items = useLocalStorage('other', [])
+  { const items = ref([]); skipHydrate(items) }
+  return { items }
+})`,
+      "app/stores/shadow.ts": `import { skipHydrate } from 'pinia'
+export const useShadow = defineStore('shadow', () => {
+  const skipHydrate = (value) => value
+  const items = useLocalStorage('shadow', [])
+  skipHydrate(items)
+  return { items }
+})`,
+      "app/stores/registry.ts": `import { skipHydrate as skip } from '#imports'
+export const useRegistry = defineStore('registry', () => {
+  const first = useLocalStorage('first', [])
+  const second = useLocalStorage('second', [])
+  skipHydrate(first)
+  skip(second)
+  return { first, second }
+})`,
+      "app/stores/protected.ts": `import { protect as mark } from '#imports'
+export const useProtected = defineStore('protected', () => {
+  const items = useLocalStorage('protected', [])
+  mark(items)
+  return { items }
+})`,
+      "app/stores/implicit.ts": `export const useImplicit = defineStore('implicit', () => {
+  const items = useLocalStorage('implicit', [])
+  return { items: protect(items) }
+})`,
+    },
+  });
+  expect(result.project.nuxt?.autoImportsAuthoritative).toBe(true);
+  expect(
+    result.diagnostics.map(
+      (diagnostic) => `${diagnostic.file.split("/").pop()}:${diagnostic.range?.line}`,
+    ),
+  ).toEqual(["deferred.ts:3", "otherRef.ts:3", "registry.ts:3", "registry.ts:4", "shadow.ts:4"]);
+});
+
+test("reports a rendered store ref even when skipHydrate protects it from the payload", async () => {
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      "app/stores/color.ts": `import { defineStore, skipHydrate } from 'pinia'
+export const useColor = defineStore('color', () => ({
+  lastColor: skipHydrate(useLocalStorage('lastColor', 'red')),
+  other: skipHydrate(useLocalStorage('other', 'green')),
+  deferred: skipHydrate(useLocalStorage('deferred', 'blue', { initOnMounted: true })),
+}))`,
+      "app/components/Color.vue": component(
+        `import { useColor } from '../stores/color'
+const store = useColor()`,
+        "<p>{{ store.lastColor }} {{ store.deferred }}</p>",
+      ),
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual([3]);
+  expect(result.diagnostics[0]!.why).toContain("hydration mismatch");
+  expect(result.diagnostics[0]!.suggestion).toContain("initOnMounted: true");
 });
