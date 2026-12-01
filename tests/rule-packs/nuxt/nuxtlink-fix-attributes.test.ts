@@ -16,7 +16,10 @@ test.each([
   const result = await runRuleFixture({
     rule: preferNuxtLink,
     framework: "nuxt",
-    files: { "app/pages/index.vue": source },
+    files: {
+      "app/pages/index.vue": source,
+      "app/pages/about.vue": `<template><main>About</main></template>`,
+    },
   });
   expect(result.diagnostics).toHaveLength(1);
   const fix = result.diagnostics[0]?.fix;

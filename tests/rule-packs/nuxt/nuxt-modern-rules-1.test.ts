@@ -1157,6 +1157,7 @@ test("prefer NuxtLink provides a safe fix for static internal anchors", async ()
     framework: "nuxt",
     files: {
       "app/pages/index.vue": `<template><a class="nav" href="/about">About</a></template>`,
+      "app/pages/about.vue": `<template><main>About</main></template>`,
     },
   });
 
