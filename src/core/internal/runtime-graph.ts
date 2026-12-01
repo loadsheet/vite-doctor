@@ -869,9 +869,14 @@ export function readNuxtConfigGranularCachedData(
 }
 
 export function readNuxtConfigImportResolver(root: string, configs: NuxtConfigCache): boolean {
+  if (existsSync(join(root, "layers"))) return true;
   const config = readNuxtConfig(root, configs);
-  if (!config || !/\bresolveId\b/.test(config.text)) return false;
-  return readExportedNuxtOption(config.file, config.text, "imports", "resolveId") !== undefined;
+  if (!config) return false;
+  return (
+    readExportedNuxtOption(config.file, config.text, "extends") !== undefined ||
+    readExportedNuxtOption(config.file, config.text, "hooks", "imports:context") !== undefined ||
+    readExportedNuxtOption(config.file, config.text, "imports", "resolveId") !== undefined
+  );
 }
 
 const NUXT_ENVIRONMENT_OVERRIDES = ["$development", "$production", "$test", "$env"];

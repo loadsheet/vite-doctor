@@ -455,7 +455,53 @@ function isNuxtClientHookCallback(value: unknown, call: any, nuxt?: NuxtProjectI
     !CLIENT_HOOK.test(hook.value)
   )
     return false;
-  return isNuxtAppValue(member.object, nuxt, 0, true);
+  return isNuxtAppValue(member.object, nuxt, 0, true) && !hasHookMemberWrite(call);
+}
+
+const hookMemberWriteCache = new WeakMap<object, boolean>();
+
+function hasHookMemberWrite(call: any): boolean {
+  const program = (getDoctorParents(call) as any[]).find((parent) => parent.type === "Program");
+  if (!program) return true;
+  const cached = hookMemberWriteCache.get(program);
+  if (cached !== undefined) return cached;
+  let written = false;
+  walkAst(program, (node: any) => {
+    if (written) return;
+    if (node.type === "AssignmentExpression") written = writesHookMember(node.left);
+    if (
+      node.type === "UpdateExpression" ||
+      (node.type === "UnaryExpression" && node.operator === "delete")
+    )
+      written = writesHookMember(node.argument);
+    if (node.type === "ForInStatement" || node.type === "ForOfStatement")
+      written = writesHookMember(node.left);
+  });
+  hookMemberWriteCache.set(program, written);
+  return written;
+}
+
+function writesHookMember(target: any): boolean {
+  const node = unwrapTsExpression(target);
+  switch (node?.type) {
+    case "MemberExpression": {
+      const key = unwrapTsExpression(node.property);
+      const name = node.computed ? (key?.type === "Literal" ? key.value : undefined) : key?.name;
+      return name === undefined || name === "hooks" || name === "hook" || name === "hookOnce";
+    }
+    case "ObjectPattern":
+      return node.properties.some((prop: any) =>
+        writesHookMember(prop.type === "Property" ? prop.value : prop),
+      );
+    case "ArrayPattern":
+      return node.elements.some(writesHookMember);
+    case "RestElement":
+      return writesHookMember(node.argument);
+    case "AssignmentPattern":
+      return writesHookMember(node.left);
+    default:
+      return false;
+  }
 }
 
 function isNuxtAppValue(

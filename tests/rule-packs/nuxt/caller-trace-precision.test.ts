@@ -901,6 +901,46 @@ test("an unprepared imports resolver invalidates the assumed Nuxt auto-import, n
   expect(await codes(files)).toEqual([]);
 });
 
+test.each([
+  "app.hooks = createHooks(); const { hooks: bus } = app",
+  "const alias = app; alias['hooks'] = createHooks(); const bus = app.hooks",
+  "for (var app of [createHooks()]) {} const bus = app",
+])("does not assume hook timing after a receiver write: %s", async (setup) => {
+  expect(
+    await codes({
+      [modulePath]: helper,
+      "app/plugins/browser.js": `${importRead}
+import { createHooks } from 'hookable'
+export default defineNuxtPlugin(async app => {
+  ${setup}
+  bus.hook('app:mounted', read)
+  await bus.callHook('app:mounted')
+})`,
+    }),
+  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+});
+
+test("an unprepared layer may redirect Nuxt auto-imports", async () => {
+  const files = {
+    ...fromPage("const app = useNuxtApp(); app.hook('app:mounted', read)"),
+    "nuxt.config.ts": "export default defineNuxtConfig({ extends: ['./layer'] })",
+    "layer/nuxt.config.ts": `export default defineNuxtConfig({
+      imports: { resolveId: id => id === '#app/nuxt' ? '~/state/custom-app' : id },
+    })`,
+  };
+  expect(await codes(files)).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+  expect(
+    await codes({
+      ...files,
+      "layer/nuxt.config.ts": "export default defineNuxtConfig({})",
+      ".nuxt/doctor.manifest.json": hookManifest({
+        generatedAt: new Date(Date.now() + 60_000).toISOString(),
+        autoImportHasResolver: false,
+      }),
+    }),
+  ).toEqual([]);
+});
+
 test("VueUse strict recognizes bare Nuxt hooks but still reports universal ones", async () => {
   const result = await runProjectFixture({
     framework: "nuxt",
