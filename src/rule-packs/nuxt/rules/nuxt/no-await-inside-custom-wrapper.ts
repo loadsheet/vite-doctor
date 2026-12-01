@@ -58,7 +58,7 @@ function isDataComposableCall(ctx: RuleContext, expression: AnyNode) {
     ctx,
     unwrapExpression(node.callee),
     (source) => NUXT_SOURCES.test(source.replace(/^(?:.*\/)?node_modules\//, "")),
-    { ignoreStaleAutoImports: true },
+    { fallbackOnStaleAutoImports: true },
   );
   return name !== null && DATA_COMPOSABLES.has(name);
 }

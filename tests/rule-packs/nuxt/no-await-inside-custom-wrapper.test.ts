@@ -87,12 +87,12 @@ async function useExplicitImports() {
   });
 
   test.each([
-    { current: false, enabled: false, expected: [3, 5, 6] },
-    { current: false, enabled: true, expected: [3, 5, 6] },
+    { current: false, enabled: false, expected: [5, 6] },
+    { current: false, enabled: true, expected: [5, 6] },
     { current: true, enabled: false, expected: [6] },
     { current: true, enabled: true, expected: [5, 6] },
   ])(
-    "uses only current manifest decisions (current=$current, enabled=$enabled)",
+    "respects recorded overrides but only current enablement (current=$current, enabled=$enabled)",
     async ({ current, enabled, expected }) => {
       const diagnostics = await run({
         "nuxt.config.ts":
@@ -107,12 +107,18 @@ async function useExplicitImports() {
             { name: "useAsyncData", from: "#app/composables/asyncData" },
           ],
         }),
-        "app/composables/useData.ts": `import { useAsyncData as explicitData } from '#imports'
+        "app/utils/custom-fetch.ts": "export const useFetch = async () => ({})",
+        "app/composables/useData.ts": `import { useAsyncData as explicitData, useFetch as projectFetch } from '#imports'
 async function useData() {
   await useFetch('/api/user')
   const pending = useAsyncData('user', () => $fetch('/api/user'))
   await pending
   await explicitData('posts', () => $fetch('/api/posts'))
+  await projectFetch()
+  const projectPending = useFetch()
+  await projectPending
+  const explicitPending = projectFetch()
+  await explicitPending
 }
 `,
       });
