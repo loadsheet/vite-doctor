@@ -518,9 +518,9 @@ export const ruleDocumentationMetadata = {
   "nitro/structure/prefer-server-utils": {
     description:
       "Suggests server/utils for helpers that Nitro server routes, middleware, and plugins import from ad-hoc directories.",
-    why: "Nitro 2 and Nuxt auto-import exports from server/utils in server code and generate their types. Helpers kept in directories such as server/lib or server/helpers need a relative import in every caller.",
+    why: "Nitro 2 and Nuxt auto-import exports from server/utils in server code and generate their types. Runtime helpers outside the configured Nitro import directories still need an explicit import.",
     recommendedReplacement:
-      "Move shared server helpers to server/utils/ when server auto-imports are enabled. NITRO0022 is currently suppressed: Doctor does not yet capture Nitro’s resolved provider and exclusion evidence, so it cannot establish that an explicit utility import selects the same implementation as an auto-import.",
+      "Move shared runtime helpers to an available path in server/utils/ when server auto-imports are enabled and the file does not depend on workflow compilation. NITRO0022 is currently suppressed: Doctor does not yet capture Nitro’s resolved provider and exclusion evidence, so it cannot establish that an explicit utility import selects the same implementation as an auto-import.",
     examples: [
       {
         title: "Let Nitro auto-import server helpers",

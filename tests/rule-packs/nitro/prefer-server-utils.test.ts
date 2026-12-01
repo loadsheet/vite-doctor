@@ -342,3 +342,75 @@ describe("server auto-import activation", () => {
     ).toEqual([]);
   });
 });
+test("nuxt/nuxt.com server/api/webhooks/nuxters.post.ts:4 keeps a compiled workflow in place", async () => {
+  expect(
+    await codes({
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ nitro: { workflow: { dirs: ['server/workflows'] } } })",
+      "server/api/webhooks/nuxters.post.ts": `import { syncNuxtersWorkflow } from '../../workflows/sync-nuxters'
+      export default defineEventHandler(() => start(syncNuxtersWorkflow))`,
+      "server/workflows/sync-nuxters.ts": `export async function syncNuxtersWorkflow(input) {
+        'use workflow'
+        return importNuxters(input)
+      }`,
+    }),
+  ).toEqual([]);
+});
+
+test.each([
+  [
+    "the source is already scanned",
+    {
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ nitro: { imports: { dirs: ['./server/services'] } } })",
+    },
+  ],
+  [
+    "the intended destination is occupied",
+    {
+      "server/utils/pitwall.ts": "export async function getPitwallUser(event) {}",
+    },
+  ],
+])(
+  "HugoRCD/f1-league server/tasks/pitwall-predict.ts:4 skips the move when %s",
+  async (_reason, files) => {
+    expect(
+      await codes({
+        "server/tasks/pitwall-predict.ts": `import { generatePitwallPrediction } from '../services/pitwall'
+      export default defineTask({ run: generatePitwallPrediction })`,
+        "server/services/pitwall.ts": "export async function generatePitwallPrediction() {}",
+        ...files,
+      }),
+    ).toEqual([]);
+  },
+);
+
+test.each([
+  ["routes/sponsor.svg.tsx", "SponsorTier"],
+  ["routes/webhook.ts", "WebHookRequest"],
+])(
+  "gizmo-ds/afdian-connect %s preserves a type binding from the imported module",
+  async (file, name) => {
+    expect(
+      await codes(
+        {
+          [file]: `import { ${name} } from '../afdian/types'
+        export default eventHandler(() => ({} as ${name}))`,
+          "afdian/types.ts": `export interface ${name} { id: string }`,
+        },
+        "nitro",
+      ),
+    ).toEqual([]);
+  },
+);
+
+test("still proposes moving an available runtime helper outside the configured scan", async () => {
+  expect(
+    await codes({
+      ...helpers,
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ nitro: { imports: { dirs: ['./server/services'] } } })",
+      "server/api/users.ts": `import { requireAdmin } from '../lib/auth'\n${handler}`,
+    }),
+  ).toEqual(["NITRO0021"]);
+});

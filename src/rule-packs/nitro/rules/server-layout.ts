@@ -549,6 +549,12 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
           const name = propertyKey(option.key);
           if (name === nestedKey)
             options.push({ path: [...path, key, name], value: literalValue(option.value) });
+          if (key === "imports" && name === "dirs")
+            options.push({
+              path: [...path, key, name],
+              value: null,
+              strings: literalStringArray(option.value),
+            });
         }
       }
     }
