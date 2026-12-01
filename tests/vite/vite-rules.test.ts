@@ -204,6 +204,33 @@ export function shared(config: UserConfig, transform?: (code: string) => string)
     ).toEqual(["vite/plugin/prefer-transform-filter vite.ts", "vite/plugin/require-name vite.ts"]);
   });
 
+  test("recognizes inline Vite plugin types without a top-level Vite import", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [preferTransformFilter, requirePluginName],
+      files: {
+        "vite.config.ts": `import { local, named } from './plugins/local'
+export default { plugins: [local(), named()] }`,
+        "plugins/local.ts": `export function local(): import('vite').Plugin {
+  return { load() { return null } }
+}
+export function named(): import('vite').Plugin {
+  return { name: 'named', transform(code) { return code } }
+}
+export const helper = { name: 'helper', transform(code: string) { return code } }`,
+      },
+    });
+
+    expect(
+      result.diagnostics
+        .map(({ ruleId, file, range }) => `${ruleId} ${file.split("/").pop()}:${range?.line}`)
+        .sort(),
+    ).toEqual([
+      "vite/plugin/prefer-transform-filter local.ts:5",
+      "vite/plugin/require-name local.ts:2",
+    ]);
+  });
+
   test("needs plugin evidence for hook-shaped objects in modules that import Vite", async () => {
     const result = await runProjectFixture({
       framework: "vite",

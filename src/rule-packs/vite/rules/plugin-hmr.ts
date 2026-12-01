@@ -57,7 +57,7 @@ export const preferTransformFilter = createRule({
       Property(node: AnyNode) {
         if (!isTransformProperty(node)) return;
         if (
-          origin === "import" &&
+          origin !== "path" &&
           (!isHook(node.value, ctx.file.scriptAst) ||
             !isPluginObject(node.__doctorParent, origin, ctx.file.scriptAst))
         )
@@ -3592,32 +3592,32 @@ function walkEvaluation(node: AnyNode, visit: (node: AnyNode) => void): void {
   }
 }
 
-// Plugins live wherever their package puts them, so a module that imports Vite counts too. Those
-// modules also hold plain config objects, so their hooks must be functions to count as plugins.
-function pluginSource(path: string, program: AnyNode): "path" | "import" | null {
+type PluginSource = "path" | "import" | "typed";
+
+function pluginSource(path: string, program: AnyNode): PluginSource | null {
   if (isViteConfigFile(path)) return "path";
   if (isFixturePath(path) || /\.d\.[cm]?ts$/.test(path)) return null;
   const importsVite = (program?.body ?? []).some(
     (statement: AnyNode) =>
       statement.type === "ImportDeclaration" && statement.source?.value === "vite",
   );
-  return importsVite ? "import" : null;
+  return importsVite ? "import" : "typed";
 }
 
 // Modules that import Vite also hold plain objects with hook-shaped methods, so an object only
 // counts as a plugin there when its hooks are functions and it is named or used as a plugin.
-function isPluginObject(node: AnyNode, origin: "path" | "import", program?: AnyNode): boolean {
+function isPluginObject(node: AnyNode, origin: PluginSource, program: AnyNode): boolean {
   if (node?.type !== "ObjectExpression") return false;
   const properties = node.properties ?? [];
-  const hooks = properties.filter((property: AnyNode) =>
-    PLUGIN_HOOKS.has(property.key?.name ?? property.key?.value),
-  );
-  if (hooks.length === 0) return false;
+  if (!properties.some(isPluginHookProperty)) return false;
   if (origin === "path") return true;
   // A plugin-typed position is enough evidence even when a hook comes from another module.
   if (isPluginPosition(node, program)) return true;
   return (
-    hooks.some((property: AnyNode) => isHook(property.value, program)) &&
+    origin === "import" &&
+    properties.some(
+      (property: AnyNode) => isPluginHookProperty(property) && isHook(property.value, program),
+    ) &&
     properties.some((property: AnyNode) => (property.key?.name ?? property.key?.value) === "name")
   );
 }
@@ -3630,6 +3630,10 @@ const PLUGIN_HOOKS = new Set([
   "generateBundle",
   "writeBundle",
 ]);
+
+function isPluginHookProperty(property: AnyNode): boolean {
+  return PLUGIN_HOOKS.has(property.key?.name ?? property.key?.value);
+}
 
 function isPluginPosition(node: AnyNode, program: AnyNode): boolean {
   const isPluginType = (type: AnyNode) => isVitePluginType(type, program);
