@@ -84,7 +84,7 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
           return blockedRel === "canonical";
         };
         someValue(ctx, head, ["link"], checkLink);
-        if (!runtimeHref && !hasUntrustedValue(ctx, head)) return;
+        if (!runtimeHref && !hasUntrustedHeadField(ctx, head)) return;
         const suggestion =
           blockedRel === "canonical"
             ? "Validate the canonical as an HTTP(S) URL on the site's origin before passing it to useHead()."
@@ -188,6 +188,43 @@ function someValue(
     return visit(undefined, rest, nextDepth);
   }
   return visit(node, path, depth);
+}
+
+// Unhead escapes title text and quoted attribute values, and useHeadSafe() passes both through.
+const ESCAPED_HEAD_FIELDS = new Set(["title", "titleTemplate"]);
+const HTTP_EQUIV_KEYS = new Set(["http-equiv", "httpEquiv"]);
+
+function hasUntrustedHeadField(ctx: RuleContext, head: AnyNode): boolean {
+  return someValue(ctx, head, [], (node, path) => {
+    if (path.length || node?.type !== "ObjectExpression") return hasUntrustedValue(ctx, node, path);
+    return node.properties.some((entry: AnyNode) => {
+      if (entry.type === "SpreadElement") return hasUntrustedHeadField(ctx, entry.argument);
+      const key = propertyName(entry);
+      if (key && ESCAPED_HEAD_FIELDS.has(key)) return false;
+      if (key === "meta") return hasUntrustedMeta(ctx, entry.value);
+      return hasUntrustedValue(ctx, entry.value);
+    });
+  });
+}
+
+function hasUntrustedMeta(ctx: RuleContext, meta: AnyNode): boolean {
+  const visitEntry: ValueVisitor = (entry, path) =>
+    path.length || !isEscapedMetaEntry(entry) ? hasUntrustedValue(ctx, entry, path) : false;
+  return someValue(ctx, meta, [], (node, path, depth) =>
+    !path.length && node?.type === "ArrayExpression"
+      ? node.elements.some((entry: AnyNode) => someValue(ctx, entry, [], visitEntry, depth))
+      : hasUntrustedValue(ctx, node, path),
+  );
+}
+
+function isEscapedMetaEntry(entry: AnyNode): boolean {
+  return (
+    entry?.type === "ObjectExpression" &&
+    entry.properties.every((property: AnyNode) => {
+      const key = propertyName(property);
+      return key !== undefined && !HTTP_EQUIV_KEYS.has(key);
+    })
+  );
 }
 
 function hasUntrustedValue(

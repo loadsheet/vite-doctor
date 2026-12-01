@@ -75,36 +75,42 @@ test("keeps the canonical in incubrain/foundry layer/modules/blog/runtime/compos
 
 test.each([
   `const { query: search } = useRoute()
-   useHead({ title: () => search.title })`,
+   useHead({ script: [{ innerHTML: () => search.snippet }] })`,
   `const query = toRef(useRoute(), 'query')
-   useHead({ title: () => String(query.value.title) })`,
+   useHead({ script: [{ innerHTML: () => String(query.value.snippet) }] })`,
   `const { data: article } = await useFetch('/api/article')
-   useHead(() => ({ meta: [{ name: 'description', content: article.value.description }] }))`,
+   useHead(() => ({ meta: [{ 'http-equiv': 'refresh', content: article.value.redirect }] }))`,
+  `const { data: article } = await useFetch('/api/article')
+   useHead(() => ({ meta: article.value.meta }))`,
+  `const { data: article } = await useFetch('/api/article')
+   useHead(() => ({ meta: [{ name: 'description', ...article.value.meta }] }))`,
   `const { data } = await useAsyncData('landing', () => $fetch('/api/landing'))
-   useHead({ title: () => data.value?.title })`,
-  `const { data } = await useAsyncData('preview-seo', async () => ({ title: 'Preview' }))
+   useHead({ bodyAttrs: { onload: () => data.value?.onload } })`,
+  `const { data } = await useAsyncData('preview-seo', async () => ({ snippet: 'Preview' }))
    const { data: draft } = useNuxtData('preview-seo')
    const route = useRoute()
-   function applyDraft() { draft.value = { title: String(route.query.title) } }
-   useHead({ title: () => data.value?.title })`,
-  `const { data } = await useLazyAsyncData('preview-seo', async () => ({ title: 'Preview' }))
-   data.value = { title: String(useRoute().query.title) }
-   useHead({ title: () => data.value?.title })`,
+   function applyDraft() { draft.value = { snippet: String(route.query.snippet) } }
+   useHead({ script: [{ innerHTML: () => data.value?.snippet }] })`,
+  `const { data } = await useLazyAsyncData('preview-seo', async () => ({ snippet: 'Preview' }))
+   data.value = { snippet: String(useRoute().query.snippet) }
+   useHead({ script: [{ innerHTML: () => data.value?.snippet }] })`,
   `const { data } = useNuxtData('preview-seo')
-   useHead({ title: () => data.value?.title })`,
-  `let titleFor = (value: string) => 'Preview'
-   titleFor = value => value
-   useHead({ title: titleFor(String(useRoute().query.title)) })`,
-  `function titleFor(value: string) { return 'Preview' }
-   function applyDraft() { titleFor = value => value }
-   useHead({ title: () => titleFor(String(useRoute().query.title)) })`,
+   useHead({ script: [{ innerHTML: () => data.value?.snippet }] })`,
+  `let snippetFor = (value: string) => 'Preview'
+   snippetFor = value => value
+   useHead({ script: [{ innerHTML: snippetFor(String(useRoute().query.snippet)) }] })`,
+  `function snippetFor(value: string) { return 'Preview' }
+   function applyDraft() { snippetFor = value => value }
+   useHead({ script: [{ innerHTML: () => snippetFor(String(useRoute().query.snippet)) }] })`,
+  `const route = useRoute()
+   useHead({ bodyAttrs: { ...route.query } })`,
   `const article = await queryCollection('blog').first()
-   useHead({ title: article.title })`,
+   useHead({ ...{ style: [{ innerHTML: article.css }] } })`,
   `const route = useRoute()
    const id = computed(() => route.params.id as string)
    const result = await fetchUser(id.value)
    const { data: user, loading } = toRefs(result)
-   useHead({ title: () => loading.value ? 'Loading' : user.value ? user.value.id : 'User not found' })`,
+   useHead({ script: [{ innerHTML: () => loading.value ? '' : user.value ? user.value.id : '' }] })`,
 ])("reports request or fetched data that reaches a head value: %s", async (source) => {
   const result = await runNuxtAppRuleFixture(rule, `<script setup lang="ts">${source}</script>`);
   expect(result.diagnostics).toMatchObject([
@@ -161,7 +167,7 @@ test.each([
 
 test.each([
   `const route = useRoute()
-   useHead({ title: route.query.title, link: getLinks() })`,
+   useHead({ script: [{ innerHTML: route.query.snippet }], link: getLinks() })`,
   `useHead({ link: [{ rel: getRel(), href: useRoute().query.url }] })`,
 ])("does not suggest replacing useHead when links are unknown: %s", async (source) => {
   const result = await runNuxtAppRuleFixture(rule, `<script setup lang="ts">${source}</script>`);
@@ -172,12 +178,12 @@ test.each([
 });
 
 test.each([
-  `function titleFor(section) { return section === 'news' ? 'News' : 'Home' }
-   useHead({ title: titleFor(useRoute().query.section) })`,
-  `const titleFor = (section: string) => section === 'news' ? 'News' : 'Home'
-   useHead({ title: () => titleFor(String(useRoute().query.section)) })`,
+  `function themeFor(section) { return section === 'news' ? 'news' : 'home' }
+   useHead({ htmlAttrs: { class: themeFor(useRoute().query.section) } })`,
+  `const themeFor = (section: string) => section === 'news' ? 'news' : 'home'
+   useHead({ htmlAttrs: { class: () => themeFor(String(useRoute().query.section)) } })`,
   `const route = useRoute()
-   useHead({ title: route.path })`,
+   useHead({ htmlAttrs: { 'data-path': route.path } })`,
 ])("does not report calls with fixed return values: %s", async (source) => {
   const result = await runNuxtAppRuleFixture(rule, `<script setup lang="ts">${source}</script>`);
   expect(result.diagnostics).toEqual([]);
@@ -202,7 +208,7 @@ test("recognizes Nuxt's $fetch with a current auto-import manifest", async () =>
       files: {
         "app/pages/index.vue": `<script setup lang="ts">
           const article = await $fetch('/api/article')
-          useHead({ title: article.title })
+          useHead({ script: [{ innerHTML: article.snippet }] })
         </script>`,
       },
     });
@@ -210,4 +216,42 @@ test("recognizes Nuxt's $fetch with a current auto-import manifest", async () =>
   } finally {
     await project.dispose();
   }
+});
+
+test.each([
+  [
+    "words-with-agents/vite-doctor docs/app/pages/diagnostics/[code].vue:28",
+    `const route = useRoute()
+     const code = computed(() => String(route.params.code))
+     const { data: diagnostic } = await useAsyncData(
+       () => \`diagnostic-content-\${code.value}\`,
+       () => queryCollection('diagnostics').where('code', '=', code.value).first(),
+       { watch: [code] },
+     )
+     useHead(() => ({
+       title: diagnostic.value?.title || code.value,
+       meta: [
+         { name: 'description', content: diagnostic.value?.description || 'Doctor diagnostic reference.' },
+       ],
+     }))`,
+  ],
+  [
+    "Ark-Aak/cp-oauth pages/user/[username].vue:228",
+    `const route = useRoute()
+     const username = computed(() => String(route.params.username ?? ''))
+     const { data } = await useAsyncData(
+       () => \`public-user-\${username.value}\`,
+       () => api(\`/api/users/\${encodeURIComponent(username.value)}\`),
+       { watch: [username] },
+     )
+     const profile = computed(() => data.value)
+     const name = computed(() => profile.value?.displayName || profile.value?.username || '')
+     useHead(() => ({
+       title: name.value,
+       meta: profile.value?.bio ? [{ name: 'description', content: profile.value.bio }] : [],
+     }))`,
+  ],
+])("accepts runtime title and meta content that Unhead escapes in %s", async (_case, source) => {
+  const result = await runNuxtAppRuleFixture(rule, `<script setup lang="ts">${source}</script>`);
+  expect(result.diagnostics).toEqual([]);
 });
