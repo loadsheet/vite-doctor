@@ -36,18 +36,24 @@ const { pause, resume } = useIntervalFn(() => {
 }, 1000, { immediate: false })`,
   ],
   [
-    "an event registration (chaotic-art/app app/components/DestroyCollectionModal.vue:26)",
+    "a verified client lifecycle hook",
     `const router = useRouter()
-const { onSuccess } = useTransactionModal()
-onSuccess('collection_destroy', () => {
-  router.push(\`/\${props.chain}/explore\`)
-})`,
+onMounted(() => router.replace('/login'))`,
   ],
 ])("does not report navigation inside %s", async (_name, script) => {
   expect(await reportedLines(script)).toEqual([]);
 });
 
 test.each([
+  [
+    "an unverified event registration (chaotic-art/app app/components/DestroyCollectionModal.vue:26)",
+    `const router = useRouter()
+const { onSuccess } = useTransactionModal()
+onSuccess('collection_destroy', () => {
+  router.push(\`/\${props.chain}/explore\`)
+})`,
+    [5],
+  ],
   [
     "a watchEffect (chaotic-art/app app/components/swap/DestinationProfile.vue:18)",
     `const router = useRouter()
@@ -62,6 +68,56 @@ watchEffect(() => {
     "an immediate debounced watcher",
     `const router = useRouter()
 watchDebounced(query, q => router.replace({ query: { q } }), { debounce: 150, immediate: true })`,
+    [3],
+  ],
+  [
+    "a watcher source getter",
+    `watchDeep(() => { router.replace('/login'); return flag.value }, () => {}, { flush: 'sync' })`,
+    [2],
+  ],
+  [
+    "a watcher with non-inline options",
+    `const options = { immediate: true }
+watchDeep(flag, () => router.replace('/login'), options)`,
+    [3],
+  ],
+  [
+    "a watcher with spread options",
+    `watchDeep(flag, () => router.replace('/login'), { ...options })`,
+    [2],
+  ],
+  [
+    "a manually triggered watcher",
+    `const { trigger } = watchTriggerable(flag, () => router.replace('/login'))
+trigger()`,
+    [2],
+  ],
+  ...(
+    [
+      ["useTimeoutFn", "start"],
+      ["useIntervalFn", "resume"],
+    ] as const
+  ).map<[string, string, number[]]>(([timer, control]) => [
+    `an eagerly started ${timer}`,
+    `const { ${control} } = ${timer}(() => router.replace('/login'), 1000, { immediate: false, immediateCallback: true })
+${control}()`,
+    [2],
+  ]),
+  [
+    "an aliased SSR hook",
+    `import { onServerPrefetch as onSsrPrefetch } from 'vue'
+onSsrPrefetch(() => router.replace('/login'))`,
+    [3],
+  ],
+  [
+    "an SSR watcher cleanup",
+    `watchEffect(() => onWatcherCleanup(() => router.replace('/login')))`,
+    [2],
+  ],
+  [
+    "a synchronous local onReady function",
+    `function onReady(callback: () => void) { callback() }
+onReady(() => router.replace('/login'))`,
     [3],
   ],
   [

@@ -87,6 +87,42 @@ test("does not insert a top-level return in a middleware module", async () => {
   expect(result.diagnostics[0]?.fix).toBeFalsy();
 });
 
+test.each([
+  `const guard = () => { navigateTo('/login') }; export default defineNuxtRouteMiddleware(guard)`,
+  `const guard = () => { navigateTo('/login') }; export default guard`,
+  `function guard() { navigateTo('/login') }; const alias = guard; export default alias`,
+  `import { defineNuxtRouteMiddleware as defineGuard } from '#app'; export default defineGuard(() => { navigateTo('/login') })`,
+  `export default defineNuxtRouteMiddleware((() => { navigateTo('/login') }) satisfies RouteMiddleware)`,
+  `const guard = () => { navigateTo('/login') }; addRouteMiddleware('auth', guard)`,
+])("offers the safe edit for a resolvable handler: %s", async (source) => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: returnNavigateToInMiddleware,
+    files: { "app/middleware/auth.ts": source },
+  });
+
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]?.fix?.kind).toBe("safe");
+  expect(result.diagnostics[0]?.fix?.edits?.[0]?.text).toBe("return ");
+});
+
+test.each([
+  `export default unknownWrapper(() => { navigateTo('/login') })`,
+  `const defineNuxtRouteMiddleware = unknownWrapper; export default defineNuxtRouteMiddleware(() => { navigateTo('/login') })`,
+  `function guard() { navigateTo('/login') }; guard = otherGuard; export default guard`,
+  `export default () => {}; defineNuxtRouteMiddleware(() => { navigateTo('/login') })`,
+])("withholds the edit and nested-function claim for an unproven handler: %s", async (source) => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: returnNavigateToInMiddleware,
+    files: { "app/middleware/auth.ts": source },
+  });
+
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]?.fix).toBeFalsy();
+  expect(result.diagnostics[0]?.suggestion).not.toContain("nested function");
+});
+
 test("offers no safe return inside a watcher callback (NationalGenomicsInfrastructure/ngi-firn app/middleware/authadmin.ts:8)", async () => {
   const result = await runRuleFixture({
     framework: "nuxt",

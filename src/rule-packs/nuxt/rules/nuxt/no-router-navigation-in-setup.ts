@@ -1,7 +1,15 @@
-import { AnyNode, createRule, isClientOnlyPath, report } from "./shared.js";
+import {
+  AnyNode,
+  classifyExecutionEvidence,
+  createRule,
+  isClientOnlyPath,
+  report,
+} from "./shared.js";
 import { isFunctionNode } from "./async-data.js";
-import type { RuleContext } from "../../../../core/index.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
+import { unwrapExpression } from "../../../../core/internal/request-values.js";
+import { routingCalleeName, routingReferences } from "./routing-bindings.js";
+import type { RuleContext } from "../../../../core/index.js";
 
 export const noRouterNavigationInSetup = createRule({
   meta: {
@@ -20,10 +28,17 @@ export const noRouterNavigationInSetup = createRule({
     const visit = (node: AnyNode) => {
       if (!["router.push", "router.replace"].includes(ctx.helpers.getCalleeName(node) ?? ""))
         return;
-      if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
-      if (evidence.isClientCallable(node)) return;
-      if (isInsideLaterCallback(ctx, node)) return;
-      if (ctx.file.isVueSfc && !ctx.helpers.isLikelyEventHandler(ctx.file.text, node.start)) {
+      if (ctx.file.isVueSfc) {
+        const execution = classifyExecutionEvidence(ctx, node, undefined, {
+          nearbyEventHint: false,
+        });
+        if (
+          execution === "client-only" ||
+          execution === "event-handler" ||
+          execution === "returned-command"
+        )
+          return;
+        if (isInsideLaterCallback(ctx, node)) return;
         report(
           ctx,
           node,
@@ -45,28 +60,39 @@ const LATER_WATCH_CALLEES = new Set([
   "watchThrottled",
   "watchPausable",
   "watchIgnorable",
-  "watchTriggerable",
   "watchAtMost",
   "watchOnce",
   "watchDeep",
   "whenever",
 ]);
-// VueUse starts these timers only on the client.
-const CLIENT_TIMER_CALLEES = new Set(["useIntervalFn", "useTimeoutFn"]);
+const TIMER_CALLEES = new Set(["useIntervalFn", "useTimeoutFn"]);
+const VUEUSE_IMPORT_SOURCES = new Set(["@vueuse/core", "@vueuse/shared", "#imports"]);
 
-// A callback handed to an on*() event registration also runs later. onServerPrefetch() is the
-// one on*() hook that runs during SSR.
 function isInsideLaterCallback(ctx: RuleContext, node: AnyNode): boolean {
   for (let child = node, parent = node.__doctorParent; parent;) {
-    if (
-      isFunctionNode(child) &&
-      parent.type === "CallExpression" &&
-      parent.arguments?.includes(child)
-    ) {
-      const name = (ctx.helpers.getCalleeName(parent) ?? "").split(".").at(-1) ?? "";
-      if (CLIENT_TIMER_CALLEES.has(name)) return true;
-      if (LATER_WATCH_CALLEES.has(name) && !hasImmediateOption(parent)) return true;
-      if (/^on[A-Z]/.test(name) && name !== "onServerPrefetch") return true;
+    if (parent.type === "CallExpression" && isFunctionNode(unwrapExpression(child))) {
+      const { arguments: args } = parent;
+      if (args[0] === child || args[1] === child) {
+        const name = routingCalleeName(
+          parent.callee,
+          routingReferences(ctx),
+          VUEUSE_IMPORT_SOURCES,
+        );
+        if (name && !args.slice(0, 3).some((arg: AnyNode) => arg.type === "SpreadElement")) {
+          if (
+            args[0] === child &&
+            TIMER_CALLEES.has(name) &&
+            optionIsDisabled(args[2], "immediateCallback")
+          )
+            return true;
+          if (
+            args[1] === child &&
+            LATER_WATCH_CALLEES.has(name) &&
+            optionIsDisabled(args[2], "immediate")
+          )
+            return true;
+        }
+      }
     }
     child = parent;
     parent = parent.__doctorParent;
@@ -74,14 +100,23 @@ function isInsideLaterCallback(ctx: RuleContext, node: AnyNode): boolean {
   return false;
 }
 
-function hasImmediateOption(call: AnyNode): boolean {
-  return (call.arguments ?? []).some(
-    (argument: AnyNode) =>
-      argument?.type === "ObjectExpression" &&
-      (argument.properties ?? []).some(
-        (property: AnyNode) =>
-          (property.key?.name ?? property.key?.value) === "immediate" &&
-          property.value?.value === true,
-      ),
-  );
+function optionIsDisabled(argument: AnyNode, option: string): boolean {
+  const options = unwrapExpression(argument);
+  if (!options) return true;
+  if (options.type !== "ObjectExpression") return false;
+  for (const property of [...options.properties].reverse()) {
+    if (property.type !== "Property") return false;
+    const key =
+      property.key.type === "Literal"
+        ? property.key.value
+        : !property.computed && property.key.type === "Identifier"
+          ? property.key.name
+          : undefined;
+    if (key === undefined || key === "__proto__") return false;
+    if (key === option) {
+      const value = unwrapExpression(property.value);
+      return property.kind === "init" && value?.type === "Literal" && value.value === false;
+    }
+  }
+  return true;
 }
