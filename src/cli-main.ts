@@ -29,6 +29,7 @@ import { findViteConfigFile } from "./core/internal/vite-config-file.js";
 import { RemovedRuntimeEvidenceActivationError } from "./core/primitives.js";
 import type { DoctorProcessStatus } from "./doctor-process/client.js";
 import { DOCTOR_PROCESS_ENV } from "./doctor-process/protocol.js";
+import { holdStdout, writeStdout } from "./cli-stdout.js";
 import { viteDoctorVersion } from "./version.js";
 
 type MetadataReportFormat = Exclude<DoctorReportFormat, "sarif">;
@@ -67,8 +68,21 @@ export async function main(
   cwd = process.cwd(),
   surface: CliSurfaceOptions = {},
 ): Promise<number> {
+  const release = holdStdout();
+  try {
+    return await runCommand(args, cwd, surface);
+  } finally {
+    release();
+  }
+}
+
+async function runCommand(
+  args: string[],
+  cwd: string,
+  surface: CliSurfaceOptions,
+): Promise<number> {
   if (args.includes("--version") || args.includes("-v")) {
-    process.stdout.write(`${viteDoctorVersion}\n`);
+    writeStdout(`${viteDoctorVersion}\n`);
     return 0;
   }
 
@@ -110,7 +124,7 @@ export async function main(
       }
       const { createMigrationReport, formatMigrationReport } = await import("./migration.js");
       const report = await createMigrationReport(root, options.to ? [options.to] : []);
-      process.stdout.write(formatMigrationReport(report, format));
+      writeStdout(formatMigrationReport(report, format));
       exitCode = report.target.blockedScopes?.length ? 3 : report.summary.errors > 0 ? 1 : 0;
     });
   cli
@@ -126,7 +140,7 @@ export async function main(
       applyHostExtensions(runOptions, surface, options);
       validateCliRunOptions(runOptions);
       const packs = await loadCliRulePacks(cwd, stringFlag(options.config), runOptions);
-      process.stdout.write(createRulesReport(packs, format));
+      writeStdout(createRulesReport(packs, format));
     });
   cli
     .command("explain <diagnostic>", "Explain a Doctor Diagnostic Code or Rule.")
@@ -147,7 +161,7 @@ export async function main(
         exitCode = 2;
         return;
       }
-      process.stdout.write(report);
+      writeStdout(report);
     });
   cli
     .command("cache <action>", "Show (status) or remove (clean) the Doctor cache.")
@@ -166,7 +180,7 @@ export async function main(
           await loadCliConfig(cwd, stringFlag(options.config)),
           runOptions.framework === "auto" ? undefined : runOptions.framework,
         );
-        process.stdout.write(formatCacheStatus(status, format));
+        writeStdout(formatCacheStatus(status, format));
         return;
       }
       if (action === "clean") {
@@ -179,7 +193,7 @@ export async function main(
           await loadCliConfig(cwd, stringFlag(options.config)),
           runOptions.framework === "auto" ? undefined : runOptions.framework,
         );
-        consola.log("Doctor cache cleaned");
+        writeStdout("Doctor cache cleaned\n");
         return;
       }
       throw new Error(`Unknown cache action: ${action}. Use status or clean.`);
@@ -196,15 +210,15 @@ export async function main(
       if (action === "status") {
         const format = await presentationFormat(options.format, metadataFormats);
         const status = await client.doctorProcessStatus(root, doctorProcessEntry());
-        process.stdout.write(formatServerStatus(status, format));
+        writeStdout(formatServerStatus(status, format));
         return;
       }
       if (action === "stop") {
         const result = await client.stopDoctorProcess(root);
-        consola.log(
+        writeStdout(
           result.stopped
-            ? `Doctor process ${result.pid} stopped`
-            : `No Doctor process is running for ${root}`,
+            ? `Doctor process ${result.pid} stopped\n`
+            : `No Doctor process is running for ${root}\n`,
         );
         return;
       }
@@ -566,9 +580,7 @@ async function runDoctorCommand(
 ): Promise<number> {
   const { runPreparedViteDoctor, runViteDoctor, shouldFailDoctorRun } = await import("./doctor.js");
   const result = prepared ? await runPreparedViteDoctor(prepared) : await runViteDoctor(options);
-  process.stdout.write(
-    createReport(result, format, { ...report, runOptions: options, configFile }),
-  );
+  writeStdout(createReport(result, format, { ...report, runOptions: options, configFile }));
   const annotations = githubAnnotations(result, format, report.reader, report.cwd);
   if (annotations) process.stderr.write(annotations);
   if (reportStatus(result) === "incomplete") return 3;
@@ -692,7 +704,7 @@ async function writeCliError(
 ): Promise<void> {
   if (format === "json" || format === "agent") {
     const indentation = format === "agent" ? undefined : 2;
-    process.stdout.write(
+    writeStdout(
       `${JSON.stringify(
         {
           schema: format === "agent" ? "vite-doctor.agent/v3" : "vite-doctor.report/v4",
@@ -710,7 +722,7 @@ async function writeCliError(
     return;
   }
   if (format === "sarif") {
-    process.stdout.write(
+    writeStdout(
       `${JSON.stringify({
         version: "2.1.0",
         runs: [

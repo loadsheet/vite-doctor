@@ -96,6 +96,27 @@ test("CLI rejects removed run command", async () => {
   await expect(main(["run", "--dry-run", "--format", "text"], repoRoot)).resolves.toBe(2);
 });
 
+test("CLI keeps stdout for the report when project code writes to it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vite-doctor-"));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(
+    join(root, "doctor.config.ts"),
+    'process.stdout.write("/*! 🌼 daisyUI 5.8.3 */\\n");\nexport default {};\n',
+  );
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    const result = await runCli(
+      [".", "--no-cache", "--config", "doctor.config.ts", "--format", "json"],
+      root,
+    );
+    expect(JSON.parse(result.output)).toMatchObject({ status: "clean" });
+    expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join("")).toContain("daisyUI 5.8.3");
+  } finally {
+    stderr.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("CLI rejects an unknown flag as an invocation error", async () => {
   const result = await runCli([".", "--not-a-doctor-flag", "--format", "agent"], findRepoRoot());
 
