@@ -6,9 +6,10 @@ const SECRET_KEY_NAME =
   /(?:secret|private|service|servicerole|admin|master|signing|encryption|access|write|webhook)_?(?:api)?key$/i;
 // Public-by-design credentials: publishable, site, widget, anon, and search-only keys.
 const PUBLIC_KEY_QUALIFIER = /publishable|public|site|widget|project|anon|client|browser|search/i;
-// Analytics and beacon tokens are read by a script in the page, so they ship to the browser.
 const PUBLIC_TOKEN_QUALIFIER =
-  /publishable|public|site|widget|anon|client|browser|analytics|beacon/i;
+  /^(?:publishable|public|site|widget|anon|client|browser|analytics|beacon)$/;
+const SERVER_TOKEN_QUALIFIER =
+  /^(?:api|access|auth|bearer|oauth|refresh|session|secret|private|service|admin|management|signing|write)$/;
 // Firebase's web config ships its apiKey to every browser next to these keys.
 const FIREBASE_WEB_CONFIG_KEYS = ["authDomain", "projectId"];
 
@@ -29,11 +30,11 @@ export const noSecretInPublicConfig = createRule({
       Property(node: AnyNode) {
         const key = staticKey(node);
         if (typeof key !== "string") return;
-        const path = publicConfigPath(node);
-        if (!path) return;
-        const kind = secretKind(path, node);
+        const kind = secretKind(key, node);
         if (!kind) return;
-        const name = `runtimeConfig.public.${path.join(".")}`;
+        const path = publicConfigPath(node);
+        if (path === undefined) return;
+        const name = `runtimeConfig.public${path}`;
         if (kind === "secret") {
           report(
             ctx,
@@ -65,8 +66,8 @@ export const noSecretInPublicConfig = createRule({
   },
 });
 
-/** The keys from runtimeConfig.public down to this property, or undefined outside it. */
-function publicConfigPath(node: AnyNode): string[] | undefined {
+/** The path below runtimeConfig.public, or undefined outside it. */
+function publicConfigPath(node: AnyNode): string | undefined {
   const path: string[] = [];
   let current = node;
   while (current) {
@@ -75,10 +76,10 @@ function publicConfigPath(node: AnyNode): string[] | undefined {
       if (key === "public") {
         let owner = current.__doctorParent?.__doctorParent;
         while (isTypeWrapper(owner)) owner = owner.__doctorParent;
-        if (owner?.type === "Property" && staticKey(owner) === "runtimeConfig") return path;
+        if (owner?.type === "Property" && staticKey(owner) === "runtimeConfig")
+          return path.join("");
       }
-      if (key === undefined) return undefined;
-      path.unshift(key);
+      path.unshift(formatPathSegment(current, key));
     }
     const parent = current.__doctorParent;
     if (
@@ -90,6 +91,15 @@ function publicConfigPath(node: AnyNode): string[] | undefined {
     current = parent;
   }
   return undefined;
+}
+
+function formatPathSegment(property: AnyNode, key: string | undefined): string {
+  if (key !== undefined)
+    return /^[a-z_$][\w$]*$/i.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+  const literal = property.key;
+  return literal?.type === "Literal" && typeof literal.value === "number"
+    ? `[${literal.value}]`
+    : "[?]";
 }
 
 function staticKey(property: AnyNode): string | undefined {
@@ -109,14 +119,25 @@ function isTypeWrapper(node: AnyNode): boolean {
   ].includes(node?.type);
 }
 
-function secretKind(path: string[], node: AnyNode): "secret" | "api-key" | undefined {
-  const key = path.at(-1)!;
-  const name = path.join(".");
+function secretKind(key: string, node: AnyNode): "secret" | "api-key" | undefined {
   if (SECRET_NAME.test(key) || SECRET_KEY_NAME.test(key)) return "secret";
-  if (/token$/i.test(key)) return PUBLIC_TOKEN_QUALIFIER.test(key) ? undefined : "secret";
+  if (/token$/i.test(key)) return isPublicTokenName(key) ? undefined : "secret";
   if (!/api_?key$/i.test(key) || PUBLIC_KEY_QUALIFIER.test(key)) return;
-  if (/firebase/i.test(name) || hasSiblingKeys(node, FIREBASE_WEB_CONFIG_KEYS)) return;
+  if (key === "apiKey" && hasSiblingKeys(node, FIREBASE_WEB_CONFIG_KEYS)) return;
   return "api-key";
+}
+
+function isPublicTokenName(key: string): boolean {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/);
+  return (
+    words.at(-1) === "token" &&
+    PUBLIC_TOKEN_QUALIFIER.test(words.at(-2) ?? "") &&
+    !words.some((word) => SERVER_TOKEN_QUALIFIER.test(word))
+  );
 }
 
 function hasSiblingKeys(property: AnyNode, keys: string[]): boolean {
