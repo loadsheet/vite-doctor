@@ -155,7 +155,7 @@ test("wolfstar-project/wolfstar.rocks app/layouts/default.vue:29 renders a fixed
     files: {
       "app/components/DeferredMount.client.vue": '<template><slot v-if="ready" /></template>',
       "app/layouts/default.vue": `<template>
-  <ClientOnly><DeferredMount><div class="fixed bottom-4 left-4"><LazySkewPrompt /></div></DeferredMount></ClientOnly>
+  <ClientOnly><DeferredMount><div style="position: fixed; bottom: 1rem; left: 1rem"><LazySkewPrompt /></div></DeferredMount></ClientOnly>
   <ClientOnly><div class="fixed md:static"><LazySkewPrompt /></div></ClientOnly>
 </template>`,
     },
@@ -163,13 +163,118 @@ test("wolfstar-project/wolfstar.rocks app/layouts/default.vue:29 renders a fixed
   expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([3]);
 });
 
-test("Mokkapps/nuxt-email-renderer docs/app/pages/playground.vue:19 gives the iframe server-rendered space", async () => {
+test("accepts a full-size iframe in a parent with a definite inline height", async () => {
   expect(
     await reported(
-      `<div class="h-[calc(100vh-var(--ui-header-height))]">
+      `<div style="height: 20rem">
     <ClientOnly><iframe :src="url" width="100%" height="100%" /></ClientOnly>
   </div>`,
       "app/pages/playground.vue",
     ),
   ).toEqual([]);
 });
+
+test.each(["disabled", ':disabled="isNarrow"', ':disabled="false"', ""])(
+  "checks the content of a Teleport that can render inline (%s)",
+  async (disabled) => {
+    const result = await runRuleFixture({
+      rule: requireClientOnlyFallback,
+      framework: "nuxt",
+      files: {
+        "app/app.vue": `<template><ClientOnly><ResponsivePanel /></ClientOnly></template>`,
+        "app/components/ResponsivePanel.vue": `<template><Teleport to="body" ${disabled}><div>Panel</div></Teleport></template>`,
+      },
+    });
+    expect(result.diagnostics).toHaveLength(disabled && !disabled.includes("false") ? 1 : 0);
+  },
+);
+
+test.each([
+  '<ClientOnly><div class="fixed">Panel</div></ClientOnly>',
+  '<ClientOnly style="position: static"><div class="fixed">Panel</div></ClientOnly>',
+  '<ClientOnly style="position: static"><div style="position: fixed">Panel</div></ClientOnly>',
+  '<div class="h-80"><ClientOnly><iframe width="100%" height="100%" /></ClientOnly></div>',
+  '<div style="height: 0px"><ClientOnly><iframe width="100%" height="100%" /></ClientOnly></div>',
+  '<div class="h-80" style="height: auto"><ClientOnly><iframe width="100%" height="100%" /></ClientOnly></div>',
+  '<div style="height: 20rem; height: auto"><ClientOnly><iframe width="100%" height="100%" /></ClientOnly></div>',
+])("keeps reporting when layout is unknown or overridden: %s", async (template) => {
+  expect(await reported(template)).toHaveLength(1);
+});
+
+test("does not trust positioning overridden at a component call", async () => {
+  const result = await runRuleFixture({
+    rule: requireClientOnlyFallback,
+    framework: "nuxt",
+    files: {
+      "app/app.vue": `<template>
+  <ClientOnly><PositionedPanel /></ClientOnly>
+  <ClientOnly><PositionedPanel style="position: static" /></ClientOnly>
+</template>`,
+      "app/components/PositionedPanel.vue":
+        '<template><div style="position: fixed">Panel</div></template>',
+    },
+  });
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([3]);
+});
+
+test("resolves the Vercel SDK exemption through Vue's setup bindings", async () => {
+  const result = await runRuleFixture({
+    rule: requireClientOnlyFallback,
+    framework: "nuxt",
+    files: {
+      "app/app.vue": `<script setup>
+import { Analytics } from '@vercel/analytics/vue'
+import { SpeedInsights as insights } from '@vercel/speed-insights/vue'
+import RevenueChart from './components/RevenueChart.vue'
+const analytics = RevenueChart
+</script>
+<template>
+  <ClientOnly><analytics /></ClientOnly>
+  <ClientOnly><Analytics /><insights /></ClientOnly>
+</template>`,
+      "app/components/RevenueChart.vue": "<template><div>Revenue</div></template>",
+    },
+  });
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([8]);
+});
+
+test.each(["prefixed", "dynamic", "client-only-dynamic"])(
+  "keeps the inner diagnostic only if the alternate %s mount may render on the server",
+  async (kind) => {
+    const panel = "app/components/ReportPanel.vue";
+    const isPrefixed = kind === "prefixed";
+    const alternate = '<component :is="resolvedPanel" />';
+    const result = await runRuleFixture({
+      rule: requireClientOnlyFallback,
+      framework: "nuxt",
+      files: {
+        [panel]: "<template><ClientOnly><div>Chart</div></ClientOnly></template>",
+        "app/app.vue": `<script setup>
+import ReportPanel from './components/ReportPanel.vue'
+${isPrefixed ? "" : "const resolvedPanel = resolveComponent('ReportPanel')"}
+</script>
+<template>
+  <ClientOnly><ReportPanel /></ClientOnly>
+  ${isPrefixed ? "<UiReportPanel />" : kind === "dynamic" ? alternate : `<ClientOnly>${alternate}</ClientOnly>`}
+</template>`,
+        ...(isPrefixed
+          ? {
+              "nuxt.config.ts":
+                "export default { components: [{ path: '~/components', prefix: 'Ui' }] }",
+            }
+          : {
+              ".nuxt/doctor.manifest.json": JSON.stringify({
+                generatedAt: new Date(Date.now() + 10_000).toISOString(),
+                appDir: "app",
+                appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+                appRegistration: { components: { directories: [], files: [] } },
+                resolvedComponents: [{ name: "ReportPanel", file: panel, mode: "all" }],
+              }),
+            }),
+      },
+    });
+    expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(
+      kind !== "client-only-dynamic",
+    );
+  },
+);

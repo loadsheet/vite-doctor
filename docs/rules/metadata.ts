@@ -1389,7 +1389,7 @@ export const ruleDocumentationMetadata = {
       "Finds <ClientOnly> components without a server fallback whose content may shift the layout when it mounts.",
     why: "On the server, and until the component mounts, <ClientOnly> renders its fallback. The default fallback is an empty <span>. Content that enters the document flow after hydration may shift the surrounding layout.",
     recommendedReplacement:
-      "Add a #fallback slot with a placeholder of the same size, such as a skeleton, or set fallback-tag with classes that reserve the space. Prefer server-rendered markup when the content does not need the browser. Doctor skips wrappers that mount only on the client and wrappers whose children it recognizes as overlays, renderless components, or fixed or absolute content. It also skips wrappers that can receive an unreadable fallback through v-bind. This Rule is only in the Strict Preset.",
+      "Add a #fallback slot with a placeholder of the same size, such as a skeleton, or set fallback-tag with classes that reserve the space. Prefer server-rendered markup when the content does not need the browser. Doctor skips wrappers proved to mount only on the client and children it recognizes as overlays, renderless components, or positioned outside the document flow. A utility class alone does not establish positioning or height. Doctor also skips wrappers that can receive an unreadable fallback through v-bind. This Rule is only in the Strict Preset.",
     examples: [
       {
         title: "Reserve the space with a fallback",

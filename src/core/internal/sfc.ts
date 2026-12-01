@@ -11,6 +11,39 @@ const optionalImport = <T>(specifier: string) => import(/* @vite-ignore */ speci
 export const NUXT_CLIENT_ONLY_TAG = /^(?:Lazy|lazy-)?(?:ClientOnly|client-only)$/;
 const NUXT_CLIENT_ONLY_SSR_NAME = /^_component_(?:Lazy|lazy_)?(?:ClientOnly|client_only)$/;
 
+function compileBindings(descriptor: SFCDescriptor, file: string, fs: RuleFileSystem) {
+  const { compileScript, registerTS, invalidateTypeCache } = loadVueCompilerSfc();
+  registerTS(loadTypeScript);
+  const typeFiles = new Set([file]);
+  try {
+    const compiled = compileScript(descriptor, {
+      id: file,
+      isProd: true,
+      fs: {
+        fileExists: (path) => fs.stat(path)?.isFile() ?? false,
+        readFile: (path) => {
+          typeFiles.add(path);
+          return fs.readText(path);
+        },
+        realpath: (path) => fs.realpath(path) ?? path,
+      },
+    });
+    for (const path of compiled.deps ?? []) typeFiles.add(path);
+    return compiled.bindings;
+  } finally {
+    for (const path of typeFiles) invalidateTypeCache(path);
+  }
+}
+
+export function sfcSetupBindings(file: string, source: string, fs: RuleFileSystem) {
+  try {
+    const { descriptor, errors } = loadVueCompilerSfc().parse(source, { filename: file });
+    if (!errors.length && descriptor.scriptSetup) return compileBindings(descriptor, file, fs);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Classify emitted slot paths; missing offsets are unknown, not evidence that a slot survives. */
 export function nuxtDefaultSlotSsr(
   file: string,
@@ -19,8 +52,7 @@ export function nuxtDefaultSlotSsr(
 ): Map<number, "pruned" | "retained"> {
   const slotsByOffset = new Map<number, "pruned" | "retained">();
   try {
-    const { parse, compileScript, compileTemplate, registerTS, invalidateTypeCache } =
-      loadVueCompilerSfc();
+    const { parse, compileTemplate } = loadVueCompilerSfc();
     const { descriptor, errors: parseErrors } = parse(source, { filename: file, sourceMap: false });
     const template = descriptor.template;
     if (
@@ -30,29 +62,10 @@ export function nuxtDefaultSlotSsr(
       (template.lang && template.lang !== "html")
     )
       return slotsByOffset;
-    let bindings;
-    if (descriptor.script || descriptor.scriptSetup) {
-      registerTS(loadTypeScript);
-      const typeFiles = new Set([file]);
-      try {
-        const compiled = compileScript(descriptor, {
-          id: file,
-          isProd: true,
-          fs: {
-            fileExists: (path) => fs.stat(path)?.isFile() ?? false,
-            readFile: (path) => {
-              typeFiles.add(path);
-              return fs.readText(path);
-            },
-            realpath: (path) => fs.realpath(path) ?? path,
-          },
-        });
-        bindings = compiled.bindings;
-        for (const path of compiled.deps ?? []) typeFiles.add(path);
-      } finally {
-        for (const path of typeFiles) invalidateTypeCache(path);
-      }
-    }
+    const bindings =
+      descriptor.script || descriptor.scriptSetup
+        ? compileBindings(descriptor, file, fs)
+        : undefined;
     const { ast, errors } = compileTemplate({
       filename: file,
       source: template.content,

@@ -28,8 +28,7 @@ class ComponentMounts {
   private incoming = new Map<string, Mount[]>();
   private inferred = new Map<ComponentUsageEdge, string>();
   private entries = new Set<string>();
-  private globalTargets = new Set<string>();
-  private unknownDynamicMount = false;
+  private hasUnknownServerMount: boolean;
 
   constructor(
     private ctx: RuleContext,
@@ -45,11 +44,6 @@ class ComponentMounts {
       const path = relative(owner.srcDir, file);
       if (/^(?:pages\/|layouts\/|(?:app|error)\.vue$)/.test(path)) this.entries.add(file);
       if (!path.startsWith("components/")) continue;
-      if (
-        /\.global\.(?:(?:client|server)\.)?vue$/.test(path) ||
-        path.startsWith("components/global/")
-      )
-        this.globalTargets.add(file);
       const parts = path.slice("components/".length).split("/");
       const name = parts.pop()!.replace(/(?:\.(?:global|client|server))*\.vue$/, "");
       if (name !== "index") parts.push(name);
@@ -71,9 +65,7 @@ class ComponentMounts {
       ...(manifest?.pages?.map((page) => page.file) ?? []),
     ])
       if (file) this.entries.add(resolve(ctx.project.root, file));
-    for (const { file, global } of ctx.project.nuxt?.components.values() ?? [])
-      if (global) this.globalTargets.add(resolve(ctx.project.root, file));
-
+    const unknownMountSources = new Set<string>();
     const add = (target: string, from: string, clientOnly: boolean) => {
       const incoming = this.incoming.get(target) ?? [];
       incoming.push({ from, clientOnly });
@@ -81,7 +73,7 @@ class ComponentMounts {
     };
     for (const node of graph.components.values()) {
       const owner = owners.get(node.file);
-      if (owner && node.hasUnresolvedDynamicRender) this.unknownDynamicMount = true;
+      if (owner && node.hasUnresolvedDynamicRender) unknownMountSources.add(node.file);
       for (const edge of node.dynamicRenders ?? [])
         add(edge.target, node.file, edge.clientOnlySlot === true || edge.nuxtMode === "client");
       for (const edge of node.renders) {
@@ -91,12 +83,18 @@ class ComponentMounts {
           continue;
         }
         if (!edge.unresolvedNuxtName || !owner) continue;
+        if (manifest?.resolvedComponents !== undefined) continue;
+        if (!clientOnly && edge.unresolvedNuxtName !== "ClientOnly")
+          unknownMountSources.add(node.file);
         const files = candidates.get(`${owner}:${edge.unresolvedNuxtName}`) ?? [];
         if (files.length === 1) this.inferred.set(edge, files[0]!);
         for (const file of files)
-          add(file, node.file, files.length === 1 && (clientOnly || /\.client\.vue$/.test(file)));
+          add(file, node.file, files.length === 1 && (clientOnly || file.endsWith(".client.vue")));
       }
     }
+    this.hasUnknownServerMount = [...unknownMountSources].some(
+      (file) => !this.knownMountsAreClientOnly(file, new Set()),
+    );
   }
 
   target(edge: ComponentUsageEdge) {
@@ -109,7 +107,11 @@ class ComponentMounts {
       ?.renders.find(({ usage }) => usage.range.start === start + 1);
   }
 
-  clientOnly(file: string, visiting = new Set<string>()): boolean {
+  clientOnly(file: string): boolean {
+    return !this.hasUnknownServerMount && this.knownMountsAreClientOnly(file, new Set());
+  }
+
+  private knownMountsAreClientOnly(file: string, visiting: Set<string>): boolean {
     if (pageNeverRendersOnServer(this.ctx.project, file)) return true;
     const node = this.graph.components.get(file);
     const incoming = this.incoming.get(file);
@@ -117,13 +119,12 @@ class ComponentMounts {
       !incoming?.length ||
       node?.hasUntrackedImporter ||
       this.entries.has(file) ||
-      (this.unknownDynamicMount && this.globalTargets.has(file)) ||
       visiting.has(file)
     )
       return false;
     visiting.add(file);
     const result = incoming.every(
-      (mount) => mount.clientOnly || this.clientOnly(mount.from, visiting),
+      (mount) => mount.clientOnly || this.knownMountsAreClientOnly(mount.from, visiting),
     );
     visiting.delete(file);
     return result;

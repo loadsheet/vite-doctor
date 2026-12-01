@@ -167,7 +167,7 @@ export default () => extendRouteRules('/admin', { ssr: false })`;
     "<script setup>const width = window.innerWidth</script><template>{{ width }}</template>";
   const withClientOnly = page.replace(
     "{{ width }}",
-    '<ClientOnly v-else-if="!activeGuildId"><DashboardDirectMessageThread /></ClientOnly>{{ width }}',
+    '<ClientOnly v-if="width > 0"><DashboardDirectMessageThread /></ClientOnly>{{ width }}',
   );
   const files = {
     "nuxt.config.ts": config,

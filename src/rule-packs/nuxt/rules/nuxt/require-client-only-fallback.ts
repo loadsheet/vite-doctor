@@ -1,10 +1,11 @@
+import { parse as parseCss } from "postcss";
 import type {
   RuleContext,
   TemplateElementNode,
   TemplateParentNode,
 } from "../../../../core/index.js";
-import { pascalCase } from "../../../../core/internal/component-facts.js";
-import { parseSfcFile } from "../../../../core/internal/sfc.js";
+import { tagCandidates } from "../../../../core/internal/component-facts.js";
+import { parseSfcFile, sfcSetupBindings } from "../../../../core/internal/sfc.js";
 import { TemplateNodeType, walkTemplate } from "../../../../core/rule-authoring.js";
 import { diagnostics } from "../../diagnostics.js";
 import { componentMounts } from "./component-mounts.js";
@@ -18,7 +19,7 @@ const FALLBACK_SLOTS = ["fallback", "placeholder"];
 
 // Overlays render outside the layout, so an empty server placeholder does not move content.
 const OVERLAY_TAG_RE =
-  /^(?:teleport|Teleport|.*(?:Modal|Dialog|Drawer|Slideover|Toast|Toaster|Notifications)|.*-(?:modal|dialog|drawer|slideover|toast|toaster|notifications))$/;
+  /^(?:.*(?:Modal|Dialog|Drawer|Slideover|Toast|Toaster|Notifications)|.*-(?:modal|dialog|drawer|slideover|toast|toaster|notifications))$/;
 const CLIENT_ONLY_TAGS = new Set(["ClientOnly", "client-only"]);
 
 export const requireClientOnlyFallback = createRule({
@@ -57,7 +58,15 @@ export const requireClientOnlyFallback = createRule({
     const layout = new ClientOnlyLayout(ctx, mounts);
     for (const { node, parent } of candidates) {
       if (reservesIframeSpace(ctx, node, parent)) continue;
-      if (await layout.rendersOutsideFlow(node, ctx.file.path, new Set([ctx.file.path]))) continue;
+      if (
+        await layout.rendersOutsideFlow(
+          node,
+          ctx.file.path,
+          new Set([ctx.file.path]),
+          hasLayoutAttrs(ctx, node),
+        )
+      )
+        continue;
       ctx.helpers.report(
         ctx,
         node,
@@ -124,15 +133,24 @@ function hasContent(node: TemplateElementNode) {
 
 class ClientOnlyLayout {
   private templates = new Map<string, TemplateParentNode | null>();
+  private bindings = new Map<string, ReturnType<typeof sfcSetupBindings>>();
 
   constructor(
     private ctx: RuleContext,
     private mounts: ReturnType<typeof componentMounts>,
   ) {}
 
-  async rendersOutsideFlow(node: TemplateParentNode, file: string, seen: ReadonlySet<string>) {
+  async rendersOutsideFlow(
+    node: TemplateParentNode,
+    file: string,
+    seen: ReadonlySet<string>,
+    forwardedAttrs: boolean,
+  ) {
     for (const child of visibleChildren(node)) {
-      if (child.type !== TemplateNodeType.ELEMENT || !(await this.outsideFlow(child, file, seen)))
+      if (
+        child.type !== TemplateNodeType.ELEMENT ||
+        !(await this.outsideFlow(child, file, seen, forwardedAttrs))
+      )
         return false;
     }
     return true;
@@ -142,15 +160,40 @@ class ClientOnlyLayout {
     node: TemplateElementNode,
     file: string,
     seen: ReadonlySet<string>,
+    forwardedAttrs: boolean,
   ): Promise<boolean> {
     const { helpers } = this.ctx;
-    const caller = this.mounts.graph.components.get(file);
     const edge = this.mounts.usage(file, node.loc.start.offset);
     const target = edge && this.mounts.target(edge);
-    const binding = caller?.facts.imports.find(({ local }) => local === pascalCase(node.tag));
-    if (node.tag === "template") return this.rendersOutsideFlow(node, file, seen);
-    if (node.tagType === 0 && hasOutOfFlowPosition(this.ctx, node)) return true;
+    if (node.tag === "template") return this.rendersOutsideFlow(node, file, seen, forwardedAttrs);
+    if (node.tag === "Teleport" || node.tag === "teleport") {
+      const disabled = node.props.find(
+        (prop) =>
+          prop.type === TemplateNodeType.DIRECTIVE &&
+          prop.name === "bind" &&
+          prop.arg?.isStatic &&
+          prop.arg.content === "disabled",
+      );
+      if (
+        !forwardedAttrs &&
+        !helpers.hasVueAttribute(node, "disabled") &&
+        !hasUnknownArgument(node, "bind") &&
+        (!disabled ||
+          (disabled.type === TemplateNodeType.DIRECTIVE &&
+            disabled.exp?.content.trim() === "false"))
+      )
+        return true;
+      return this.rendersOutsideFlow(node, file, seen, false);
+    }
+    if (
+      node.tagType === 0 &&
+      !forwardedAttrs &&
+      /^(?:fixed|absolute)$/i.test(inlineStyleValue(this.ctx, node, "position") ?? "")
+    )
+      return true;
+    if (this.rendersVercelSdk(node, file)) return true;
     if (target) {
+      const attrs = forwardedAttrs || hasLayoutAttrs(this.ctx, node);
       if (seen.has(target)) return false;
       if (!this.templates.has(target)) {
         const text = this.ctx.fs.readText(target);
@@ -168,14 +211,9 @@ class ClientOnlyLayout {
         !helpers.hasVueAttribute(root, "name") &&
         !helpers.hasVueDirective(root, "bind")
       )
-        return this.rendersOutsideFlow(node, file, seen);
-      return this.rendersOutsideFlow(template, target, new Set([...seen, target]));
+        return this.rendersOutsideFlow(node, file, seen, attrs);
+      return this.rendersOutsideFlow(template, target, new Set([...seen, target]), attrs);
     }
-    if (
-      (binding?.source === "@vercel/analytics/vue" && binding.imported === "Analytics") ||
-      (binding?.source === "@vercel/speed-insights/vue" && binding.imported === "SpeedInsights")
-    )
-      return true;
     const hasModule = (name: string) =>
       this.ctx.project.nuxt?.modules?.some((module) => module.name === name);
     if (edge?.unresolvedNuxtName === "UContentSearch" && hasModule("@nuxt/ui") && !hasContent(node))
@@ -187,8 +225,39 @@ class ClientOnlyLayout {
       !helpers.hasVueDirective(node, "bind", "as") &&
       !hasUnknownArgument(node, "bind")
     )
-      return this.rendersOutsideFlow(node, file, seen);
+      return this.rendersOutsideFlow(node, file, seen, forwardedAttrs);
     return OVERLAY_TAG_RE.test(node.tag);
+  }
+
+  private rendersVercelSdk(node: TemplateElementNode, file: string) {
+    if (node.tagType !== 1) return false;
+    const candidates = tagCandidates(node.tag);
+    const sdkImports = this.mounts.graph.components
+      .get(file)
+      ?.facts.imports.filter(
+        ({ local, source, imported }) =>
+          candidates.includes(local) &&
+          ((source === "@vercel/analytics/vue" && imported === "Analytics") ||
+            (source === "@vercel/speed-insights/vue" && imported === "SpeedInsights")),
+      );
+    if (!sdkImports?.length) return false;
+    if (!this.bindings.has(file)) {
+      const source = this.ctx.fs.readText(file);
+      this.bindings.set(file, source ? sfcSetupBindings(file, source, this.ctx.fs) : undefined);
+    }
+    const bindings = this.bindings.get(file);
+    if (!bindings) return false;
+    const local = [
+      "setup-const",
+      "setup-reactive-const",
+      "literal-const",
+      "setup-let",
+      "setup-ref",
+      "setup-maybe-ref",
+    ]
+      .map((type) => candidates.find((candidate) => bindings[candidate] === type))
+      .find((candidate) => candidate !== undefined);
+    return sdkImports.some((binding) => binding.local === local);
   }
 }
 
@@ -198,20 +267,49 @@ function visibleChildren(node: TemplateParentNode) {
   );
 }
 
-function hasOutOfFlowPosition(ctx: RuleContext, node: TemplateElementNode) {
+function hasLayoutAttrs(ctx: RuleContext, node: TemplateElementNode) {
+  return (
+    hasUnknownArgument(node, "bind") ||
+    ["class", "style", "id", "disabled"].some(
+      (name) =>
+        ctx.helpers.hasVueAttribute(node, name) || ctx.helpers.hasVueDirective(node, "bind", name),
+    )
+  );
+}
+
+function inlineStyleValue(
+  ctx: RuleContext,
+  node: TemplateElementNode,
+  property: "position" | "height",
+) {
   const { helpers } = ctx;
   if (
     hasUnknownArgument(node, "bind") ||
     helpers.hasVueDirective(node, "bind", "class") ||
-    helpers.hasVueDirective(node, "bind", "style") ||
-    /\bposition\s*:/.test(helpers.getStaticVueAttributeValue(node, "style") ?? "")
+    helpers.hasVueDirective(node, "bind", "style")
   )
-    return false;
-  const classes = ctx.helpers.getStaticVueAttributeValue(node, "class")?.split(/\s+/) ?? [];
-  return (
-    classes.some((name) => name === "fixed" || name === "absolute") &&
-    !classes.some((name) => /(?:^|:)(?:static|relative|sticky)$/.test(name))
-  );
+    return;
+  const style = helpers.getStaticVueAttributeValue(node, "style");
+  if (!style) return;
+  try {
+    let value: string | undefined;
+    for (const declaration of parseCss(style).nodes) {
+      if (declaration.type === "comment") continue;
+      if (declaration.type !== "decl") return;
+      const name = declaration.prop.toLowerCase();
+      if (
+        name === "all" ||
+        (property === "height" && /^(?:(?:min|max)-height|(?:(?:min|max)-)?block-size)$/.test(name))
+      )
+        return;
+      if (name !== property) continue;
+      if (value !== undefined) return;
+      value = declaration.value.trim();
+    }
+    return value;
+  } catch {
+    return undefined;
+  }
 }
 
 function reservesIframeSpace(
@@ -227,14 +325,13 @@ function reservesIframeSpace(
     visibleChildren(node).length !== 1 ||
     child?.type !== TemplateNodeType.ELEMENT ||
     child.tag !== "iframe" ||
-    helpers.hasVueDirective(parent, "bind", "class") ||
-    hasUnknownArgument(parent, "bind")
+    hasLayoutAttrs(ctx, node)
   )
     return false;
-  const height = helpers.getStaticVueAttributeValue(parent, "class")?.split(/\s+/) ?? [];
+  const height = inlineStyleValue(ctx, parent, "height") ?? "";
+  const length = /^(\d+(?:\.\d+)?|\.\d+)(?:px|em|rem|vh|dvh|svh|lvh)$/i.exec(height);
   return (
-    height.some((name) => /^h-(?:\d+(?:\.\d+)?|\[(?!auto\])[^\]]+\])$/.test(name)) &&
-    !height.some((name) => /(?:^|:)h-(?:auto|fit|min|max)$/.test(name)) &&
+    Number(length?.[1]) > 0 &&
     helpers.getStaticVueAttributeValue(child, "height") === "100%" &&
     helpers.getStaticVueAttributeValue(child, "width") === "100%"
   );
