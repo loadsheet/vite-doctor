@@ -425,3 +425,29 @@ const draft = ref(props.value)
   });
   expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([8]);
 });
+
+test("reports a reactive container holding a writable computed ref", async () => {
+  const result = await project.run({
+    rule: requireVForKey,
+    files: {
+      "app.vue": `<script setup lang="ts">
+import Row from './WritableRow.vue'
+const items = defineProps<{ items: string[] }>().items
+</script>
+<template><Row v-for="item in items" :value="item" /></template>`,
+      "WritableRow.vue": `<script setup lang="ts">
+import { computed, reactive } from 'vue'
+const props = defineProps<{ value: string }>()
+let draft: string | undefined
+const state = reactive({
+  text: computed({
+    get: () => draft ?? props.value,
+    set: (value) => { draft = value },
+  }),
+})
+</script>
+<template><button @click="state.text = 'edited'">{{ state.text }}</button></template>`,
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0045"]);
+});
