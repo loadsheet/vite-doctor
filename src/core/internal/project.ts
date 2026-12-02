@@ -439,6 +439,8 @@ async function detectNuxt(
   return {
     version: cleanVersion(version),
     appDir: resolve(root, manifest?.appDir ?? (existsSync(join(root, "app")) ? "app" : ".")),
+    resolvedAppDir:
+      manifestCurrent && manifest?.appDir ? resolve(root, manifest.appDir) : undefined,
     appRoots: [...new Set(appRoots)].sort(),
     autoImportEnabled: manifest
       ? manifest.autoImportEnabled === true
