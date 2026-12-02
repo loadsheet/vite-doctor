@@ -783,3 +783,19 @@ export const useConfirmationDialog = defineStore('confirmation-dialog', () => {
     expect.stringContaining('writes "privateState"'),
   ]);
 });
+
+test("does not mistake a returned ref snapshot for returned wrapper state", async () => {
+  const result = await run(pinia.noUnreturnedSetupState, {
+    "app/stores/counter.ts": `import { defineStore } from 'pinia'
+import { reactive, ref } from 'vue'
+export const useCounterStore = defineStore('counter', () => {
+  const { value: count } = ref(0)
+  const state = reactive({ count })
+  function reset() { state.count = 0 }
+  return { count, reset }
+})`,
+  });
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining('writes "state"'),
+  ]);
+});

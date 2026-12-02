@@ -134,6 +134,7 @@ function wrappedRefBindings(
       binding &&
       definition?.type === "Variable" &&
       definition.parent.kind === "const" &&
+      definition.node.id.type === "Identifier" &&
       stateFactory(ctx, store.located.module.file, store.scope, unwrap(definition.node.init)) ===
         "ref"
     )
