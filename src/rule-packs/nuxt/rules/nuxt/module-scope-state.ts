@@ -110,6 +110,7 @@ export function importedName(
   ctx: RuleContext,
   callee: AnyNode,
   fromSource: (source: string) => boolean,
+  { fallbackOnStaleAutoImports = false } = {},
 ): string | null {
   const namespace = callee?.type === "MemberExpression";
   const reference = namespace ? unwrapExpression(callee.object) : callee;
@@ -118,9 +119,14 @@ export function importedName(
   let program = reference;
   while (program.__doctorParent) program = program.__doctorParent;
   const nuxt = ctx.project.nuxt;
+  const staleFallback = fallbackOnStaleAutoImports && !nuxt?.autoImportsAuthoritative;
   const registryName = (name: string) => {
     const entry = nuxt?.autoImports.get(name);
-    if (entry && entry.from !== "#imports") return fromSource(entry.from) ? entry.name : null;
+    if (entry && entry.from !== "#imports") {
+      if (!fromSource(entry.from)) return null;
+      if (!staleFallback) return entry.name;
+      if (entry.name !== name) return null;
+    }
     return nuxt?.autoImportsAuthoritative ? null : name;
   };
   const setup = blockRange(ctx, "scriptSetup");
@@ -143,6 +149,6 @@ export function importedName(
     if (source !== "#imports") return fromSource(source) ? name : null;
     return registryName(name);
   }
-  if (namespace || !nuxt?.autoImportEnabled) return null;
+  if (namespace || !nuxt || (!staleFallback && !nuxt.autoImportEnabled)) return null;
   return registryName(reference.name);
 }
