@@ -1055,6 +1055,43 @@ test("CLI explains workspace Diagnostic Codes by code and rule ID", async () => 
   });
 });
 
+test("CLI explains strict TypeScript codes emitted for local evidence (kinda.fun schoolData.ts:8)", async () => {
+  const rules = {
+    TS0009: "typescript/evidence/no-widen-then-assert",
+    TS0010: "typescript/performance/no-reduce-accumulator-copy",
+    TS0011: "typescript/evidence/no-known-value-widening",
+  };
+  await withFixture(
+    {
+      "package.json": "{}",
+      "scripts/scrapers/schoolData.ts": `const STATE_CODES: Record<string, string> = {
+  "District of Columbia": "DC",
+  Alabama: "AL",
+}
+for (const [state, stateCode] of Object.entries(STATE_CODES)) console.log(state, stateCode)`,
+    },
+    async (root) => {
+      const run = await runCli([".", "--strict", "--no-cache", "--format", "json"], root);
+      expect(JSON.parse(run.output).diagnostics).toContainEqual(
+        expect.objectContaining({ code: "TS0011", rule: rules.TS0011 }),
+      );
+      for (const [code, id] of Object.entries(rules)) {
+        for (const key of [code, id]) {
+          const result = await runCli(["explain", key, "--format", "json"], root);
+          expect(result.code, key).toBe(0);
+          expect(JSON.parse(result.output)).toMatchObject({
+            id,
+            diagnosticCodes: [code],
+            diagnostics: [
+              { code, docs: expect.stringMatching(new RegExp(`/diagnostics/${code}$`)) },
+            ],
+          });
+        }
+      }
+    },
+  );
+});
+
 test.each(["DOC0039", "doctor/baseline/resolved-entries"])(
   "CLI explains resolved baseline entries by %s",
   async (diagnostic) => {

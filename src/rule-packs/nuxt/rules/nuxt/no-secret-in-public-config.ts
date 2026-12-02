@@ -1,11 +1,17 @@
 import { diagnostics } from "../../diagnostics.js";
 import { AnyNode, createRule, report } from "./shared.js";
 
-const SECRET_NAME = /(?:secret|password|passwd|token|private)$/i;
+const SECRET_NAME = /(?:secret|password|passwd|private)$/i;
 const SECRET_KEY_NAME =
   /(?:secret|private|service|servicerole|admin|master|signing|encryption|access|write|webhook)_?(?:api)?key$/i;
 // Public-by-design credentials: publishable, site, widget, anon, and search-only keys.
 const PUBLIC_KEY_QUALIFIER = /publishable|public|site|widget|project|anon|client|browser|search/i;
+const PUBLIC_TOKEN_QUALIFIER =
+  /^(?:publishable|public|site|widget|anon|client|browser|analytics|beacon)$/;
+const SERVER_TOKEN_QUALIFIER =
+  /^(?:api|access|auth|bearer|oauth|refresh|session|secret|private|service|admin|management|signing|write)$/;
+// Firebase's web config ships its apiKey to every browser next to these keys.
+const FIREBASE_WEB_CONFIG_KEYS = ["authDomain", "projectId"];
 
 export const noSecretInPublicConfig = createRule({
   meta: {
@@ -24,8 +30,11 @@ export const noSecretInPublicConfig = createRule({
       Property(node: AnyNode) {
         const key = staticKey(node);
         if (typeof key !== "string") return;
-        const kind = secretKind(key);
-        if (!kind || !isInPublicRuntimeConfig(node)) return;
+        const kind = secretKind(key, node);
+        if (!kind) return;
+        const path = publicConfigPath(node);
+        if (path === undefined) return;
+        const name = `runtimeConfig.public${path}`;
         if (kind === "secret") {
           report(
             ctx,
@@ -33,8 +42,8 @@ export const noSecretInPublicConfig = createRule({
             "nuxt/runtime/no-secret-in-public-config",
             "error",
             "runtime-config",
-            `runtimeConfig.public.${key} looks sensitive and will be exposed to the client. Move it to private runtimeConfig.`,
-            `Move runtimeConfig.public.${key} to private runtimeConfig or remove the secret.`,
+            `${name} looks sensitive and will be exposed to the client. Move it to private runtimeConfig.`,
+            `Move ${name} to private runtimeConfig or remove the secret.`,
           );
           return;
         }
@@ -42,8 +51,8 @@ export const noSecretInPublicConfig = createRule({
           ctx,
           node,
           diagnostics.NUXT0054({
-            why: `runtimeConfig.public.${key} is exposed to the client. That is fine for browser keys such as Firebase or Algolia search keys, but server API keys must stay private.`,
-            fix: `If runtimeConfig.public.${key} is a server API key, move it to private runtimeConfig and call the API from a server route.`,
+            why: `${name} is exposed to the client. That is fine for browser keys and tokens such as Firebase, Algolia search, or analytics keys, but server API keys and tokens must stay private.`,
+            fix: `If ${name} is a server credential, move it to private runtimeConfig and call the API from a server route.`,
           }),
           {
             ruleId: "nuxt/runtime/no-secret-in-public-config",
@@ -57,13 +66,20 @@ export const noSecretInPublicConfig = createRule({
   },
 });
 
-function isInPublicRuntimeConfig(node: AnyNode): boolean {
+/** The path below runtimeConfig.public, or undefined outside it. */
+function publicConfigPath(node: AnyNode): string | undefined {
+  const path: string[] = [];
   let current = node;
   while (current) {
-    if (current.type === "Property" && staticKey(current) === "public") {
-      let owner = current.__doctorParent?.__doctorParent;
-      while (isTypeWrapper(owner)) owner = owner.__doctorParent;
-      if (owner?.type === "Property" && staticKey(owner) === "runtimeConfig") return true;
+    if (current.type === "Property") {
+      const key = staticKey(current);
+      if (key === "public") {
+        let owner = current.__doctorParent?.__doctorParent;
+        while (isTypeWrapper(owner)) owner = owner.__doctorParent;
+        if (owner?.type === "Property" && staticKey(owner) === "runtimeConfig")
+          return path.join("");
+      }
+      path.unshift(formatPathSegment(current, key));
     }
     const parent = current.__doctorParent;
     if (
@@ -71,10 +87,19 @@ function isInPublicRuntimeConfig(node: AnyNode): boolean {
       !["Property", "ObjectExpression", "ArrayExpression", "SpreadElement"].includes(parent.type) &&
       !isTypeWrapper(parent)
     )
-      return false;
+      return undefined;
     current = parent;
   }
-  return false;
+  return undefined;
+}
+
+function formatPathSegment(property: AnyNode, key: string | undefined): string {
+  if (key !== undefined)
+    return /^[a-z_$][\w$]*$/i.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+  const literal = property.key;
+  return literal?.type === "Literal" && typeof literal.value === "number"
+    ? `[${literal.value}]`
+    : "[?]";
 }
 
 function staticKey(property: AnyNode): string | undefined {
@@ -94,7 +119,30 @@ function isTypeWrapper(node: AnyNode): boolean {
   ].includes(node?.type);
 }
 
-function secretKind(key: string): "secret" | "api-key" | undefined {
+function secretKind(key: string, node: AnyNode): "secret" | "api-key" | undefined {
   if (SECRET_NAME.test(key) || SECRET_KEY_NAME.test(key)) return "secret";
-  if (/api_?key$/i.test(key) && !PUBLIC_KEY_QUALIFIER.test(key)) return "api-key";
+  if (/token$/i.test(key)) return isPublicTokenName(key) ? undefined : "secret";
+  if (!/api_?key$/i.test(key) || PUBLIC_KEY_QUALIFIER.test(key)) return;
+  if (key === "apiKey" && hasSiblingKeys(node, FIREBASE_WEB_CONFIG_KEYS)) return;
+  return "api-key";
+}
+
+function isPublicTokenName(key: string): boolean {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/);
+  return (
+    words.at(-1) === "token" &&
+    PUBLIC_TOKEN_QUALIFIER.test(words.at(-2) ?? "") &&
+    !words.some((word) => SERVER_TOKEN_QUALIFIER.test(word))
+  );
+}
+
+function hasSiblingKeys(property: AnyNode, keys: string[]): boolean {
+  const siblings = new Set(
+    (property.__doctorParent?.properties ?? []).map((item: AnyNode) => staticKey(item)),
+  );
+  return keys.every((key) => siblings.has(key));
 }
