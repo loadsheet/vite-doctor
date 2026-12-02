@@ -6,7 +6,7 @@ import {
   rendersOnServer,
   report,
 } from "./shared.js";
-import { isNuxtUiShortcutCallback } from "./evidence.js";
+import { hasNoSsrCaller, isNuxtUiShortcutCallback } from "./evidence.js";
 
 export const noBrowserSideEffectsInSetup = createRule({
   meta: {
@@ -33,7 +33,8 @@ export const noBrowserSideEffectsInSetup = createRule({
         if (ctx.helpers.isTypeOnlyContext(node)) return;
         if (
           isNuxtUiShortcutCallback(ctx, node) ||
-          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)
+          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt) ||
+          hasNoSsrCaller(ctx, node)
         )
           return;
         report(

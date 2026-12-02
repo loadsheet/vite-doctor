@@ -4,6 +4,7 @@ import { noRouteMiddlewareApiSecurity } from "../../../src/rule-packs/nuxt/rules
 
 const RULE_ID = "nuxt/middleware/no-route-middleware-api-security";
 const H3_V2 = { h3: "2.0.0", nitro: "3.0.0", nuxt: "5.0.0" };
+const NUXT_SERVER_WITH_H3_V1 = { h3: "1.15.11", nitro: "3.0.0", nuxt: "4.7.0" };
 const middleware = {
   "app/middleware/auth.ts": "export default defineNuxtRouteMiddleware(() => navigateTo('/login'))",
 };
@@ -46,6 +47,7 @@ describe("H3 v2 and Nitro 3 handler factories", () => {
     "export default defineHandler(async (event) => { await requireUserSession(event); return {} })",
     "import { defineHandler } from 'h3'; export default defineHandler(async (event) => { const { user } = await requireUserSession(event); return user })",
     "import { defineHandler as handle } from 'h3'; export default handle(async (event) => { await requireUserSession(event); return {} })",
+    "import { defineHandler as handle } from '#imports'; export default handle(async (event) => { await requireUserSession(event); return {} })",
     "export default defineHandler({ handler: async (event) => { await requireUserSession(event); return {} } })",
     "export default defineValidatedHandler({ validate: { body: Schema }, async handler(event) { await requireUserSession(event); return {} } })",
     "export default defineValidatedHandler({ validate: { body: Schema }, handler: async (event) => { await requireUserSession(event); return {} } })",
@@ -62,6 +64,47 @@ describe("H3 v2 and Nitro 3 handler factories", () => {
             "export default defineHandler(async (event) => { await requireUserSession(event); return {} })",
         },
         { dependencies: { h3: "1.15.0", nitropack: "2.12.0", nuxt: "4.0.0" } },
+      ),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+
+  test("trusts nuxt/server defineHandler even when the resolved H3 is v1", async () => {
+    expect(
+      await reported(
+        {
+          "server/api/auth/discord/linked.get.ts": `import { defineHandler, sendRedirect } from 'nuxt/server'
+export default defineHandler(async (event) => {
+  const { user } = await requireUserSession(event)
+  return sendRedirect(event, '/nuxters?discord=linked')
+})`,
+        },
+        { dependencies: NUXT_SERVER_WITH_H3_V1 },
+      ),
+    ).toEqual([]);
+  });
+
+  test("does not trust a project defineHandler imported from #imports on H3 v1", async () => {
+    expect(
+      await reported(
+        {
+          "server/api/admin/index.get.ts": `import { defineHandler as handle } from '#imports'
+export default handle(async (event) => { await requireUserSession(event); return {} })`,
+          "server/utils/define-handler.ts":
+            "export function defineHandler(_callback) { return () => ({}) }",
+        },
+        { dependencies: { h3: "1.15.11", nitropack: "2.14.0", nuxt: "4.0.0" } },
+      ),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+
+  test("still reports an unguarded defineHandler imported from nuxt/server", async () => {
+    expect(
+      await reported(
+        {
+          "server/api/admin/index.get.ts":
+            "import { defineHandler } from 'nuxt/server'; export default defineHandler(async () => ({}))",
+        },
+        { dependencies: NUXT_SERVER_WITH_H3_V1 },
       ),
     ).toEqual(["server/api/admin/index.get.ts"]);
   });

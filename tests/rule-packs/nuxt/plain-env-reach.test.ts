@@ -59,6 +59,31 @@ export default defineNuxtPlugin(() => { if (shouldRenderOriginTrial()) useHead({
     },
   ],
   [
+    "a client plugin imports it from #imports",
+    {
+      "app/plugins/render.client.ts": `import { shouldRenderOriginTrial } from '#imports'
+export default defineNuxtPlugin(() => { if (shouldRenderOriginTrial()) useHead({}) })`,
+    },
+  ],
+  [
+    "a plugin imports it through a star barrel",
+    {
+      "app/utils/barrel.ts": `export * from './origin-trial'`,
+      "app/plugins/render.ts": `import { shouldRenderOriginTrial } from '~/utils/barrel'
+export default defineNuxtPlugin(() => { if (shouldRenderOriginTrial()) useHead({}) })`,
+    },
+  ],
+  [
+    "a plugin imports its public alias without spelling the local name",
+    {
+      "app/utils/origin-trial.ts": `${originTrial.replace("export function shouldRenderOriginTrial", "function shouldRenderOriginTrial")}
+export { shouldRenderOriginTrial as shouldRender }
+`,
+      "app/plugins/render.ts": `import { shouldRender } from '~/utils/origin-trial'
+export default defineNuxtPlugin(() => { if (shouldRender()) useHead({}) })`,
+    },
+  ],
+  [
     "a page script auto-imports it",
     {
       "app/pages/index.vue": `<script setup lang="ts">
