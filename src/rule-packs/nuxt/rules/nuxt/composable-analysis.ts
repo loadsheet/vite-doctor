@@ -228,10 +228,6 @@ export function importSources(program: AnyNode): Map<string, string> {
   return sources;
 }
 
-/**
- * Returns the API that binds the function to a Vue or Nuxt context, considering only calls in
- * the function's own body; nested callbacks run later and are not part of the contract.
- */
 /** The parsed program of a project script at `base`, which may omit its extension or name a directory. */
 function readProjectModule(
   ctx: RuleContext,
@@ -268,6 +264,10 @@ function readProjectModule(
   return program ? { path, program } : null;
 }
 
+/**
+ * Returns the API that binds the function to a Vue or Nuxt context, considering only calls in
+ * the function's own body; nested callbacks run later and are not part of the contract.
+ */
 export function createSetupContextAnalyzer(ctx: RuleContext) {
   const nuxt = ctx.project.nuxt!;
   const autoImports: ReadonlyMap<string, AutoImportEntry> =
@@ -642,9 +642,9 @@ interface ModuleScope {
   imports: Map<string, string>;
   bindings: Map<string, AnyNode>;
   appAutoImports: Set<string>;
-  results: Map<AnyNode, boolean>;
+  exports: Map<string, AnyNode>;
   /** Whether a project module's export may use Vue or Nuxt APIs, true when Doctor cannot read it. */
-  importMayUseFrameworkApi(local: string): boolean;
+  importMayUseFrameworkApi(local: string, visited: Set<AnyNode>): boolean;
 }
 
 export function createModuleScope(
@@ -682,7 +682,7 @@ export function createModuleScope(
             specifier.local.name,
             specifier.imported?.name ?? specifier.imported?.value ?? specifier.local.name,
           );
-  const importMayUseFrameworkApi = (local: string) => {
+  const importMayUseFrameworkApi = (local: string, visited: Set<AnyNode>) => {
     const source = imports.get(local)!;
     const base = /^\.\.?\//.test(source)
       ? resolve(dirname(file), source)
@@ -690,15 +690,19 @@ export function createModuleScope(
     const module = readProjectModule(ctx, base);
     const name = importedNames.get(local);
     if (!module || !name) return true;
-    let scope = modules.get(module.path);
-    if (!scope) {
-      scope = createModuleScope(ctx, module.program, module.path, modules);
-      modules.set(module.path, scope);
-    }
-    const binding = scope.bindings.get(name);
-    return binding === undefined || mayUseFrameworkApi(binding, scope);
+    const scope =
+      modules.get(module.path) ?? createModuleScope(ctx, module.program, module.path, modules);
+    const exported = scope.exports.get(name);
+    return exported === undefined || mayUseFrameworkApi(exported, scope, visited);
   };
-  return { imports, bindings, appAutoImports, results: new Map(), importMayUseFrameworkApi };
+  const exports = new Map(
+    exportedFunctions(program)
+      .filter((entry) => !entry.isDefault)
+      .map((entry) => [entry.name, entry.fn]),
+  );
+  const scope = { imports, bindings, appAutoImports, exports, importMayUseFrameworkApi };
+  modules.set(file, scope);
+  return scope;
 }
 
 /**
@@ -706,17 +710,13 @@ export function createModuleScope(
  * may touch Vue or Nuxt APIs. Unknown globals count as API usage so only provably plain
  * helpers are reported.
  */
-export function mayUseFrameworkApi(node: AnyNode, scope: ModuleScope): boolean {
-  if (!node) return false;
-  const known = scope.results.get(node);
-  if (known !== undefined) return known;
-  scope.results.set(node, false);
-  const found = scanFrameworkApi(node, scope);
-  scope.results.set(node, found);
-  return found;
-}
-
-function scanFrameworkApi(node: AnyNode, scope: ModuleScope): boolean {
+export function mayUseFrameworkApi(
+  node: AnyNode,
+  scope: ModuleScope,
+  visited = new Set<AnyNode>(),
+): boolean {
+  if (!node || visited.has(node)) return false;
+  visited.add(node);
   const locals = lexicalBindings(node);
   let found = false;
   walk(node, { nested: true }, (current, parent, key) => {
@@ -728,14 +728,14 @@ function scanFrameworkApi(node: AnyNode, scope: ModuleScope): boolean {
     if (scope.bindings.has(name)) {
       const binding = scope.bindings.get(name);
       if (binding?.type === "ClassDeclaration") return;
-      if (mayUseFrameworkApi(binding, scope)) found = true;
+      if (mayUseFrameworkApi(binding, scope, visited)) found = true;
       return;
     }
     const source = scope.imports.get(name);
     if (source !== undefined) {
       if (/^use[A-Z0-9]/.test(name) || FRAMEWORK_SOURCES.test(source)) found = true;
       else if (!PROJECT_SOURCES.test(source)) return;
-      else if (called) found = scope.importMayUseFrameworkApi(name);
+      else if (called) found = scope.importMayUseFrameworkApi(name, visited);
       else if (!/^[A-Z0-9_]+$/.test(name)) found = true;
       return;
     }

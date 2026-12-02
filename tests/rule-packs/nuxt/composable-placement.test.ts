@@ -512,6 +512,34 @@ export function useSlug(input: string) { return slugify(input) }`,
   expect(result.diagnostics).toHaveLength(0);
 });
 
+test("NUXT0078 follows named export aliases rather than private bindings with the same name", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useToastMessage.ts": `import { notify as showMessage, format } from '../utils/notify'
+export function useToastMessage() { return showMessage() }
+export function useFormattedMessage() { return format() }`,
+    "app/utils/notify.ts": `function notify() { return 'plain' }
+function showMessage() { return useNuxtApp() }
+export { showMessage as notify, notify as format }`,
+  });
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("useFormattedMessage()"),
+  ]);
+});
+
+test("NUXT0078 checks every entry into a project helper cycle for framework APIs", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useMessages.ts": `import { first } from '../utils/first'
+import { second } from '../utils/second'
+export function useFirst() { return first(false) }
+export function useSecond() { return second() }`,
+    "app/utils/first.ts": `import { second } from './second'
+export function first(recurse) { return recurse ? second() : useNuxtApp() }`,
+    "app/utils/second.ts": `import { first } from './first'
+export function second() { return first(false) }`,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
 test("abeldotam/bmad-viewer app/composables/useApi.ts:1 uses Nuxt's global fetch factory", async () => {
   const result = await runNuxt(noStatelessComposable, {
     "app/composables/useApi.ts": `export function useApi() {
