@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { buildNuxt, loadNuxt } from "nuxt/kit";
@@ -494,6 +502,79 @@ test.each([
     }
   },
 );
+
+test("keeps prepared plugin modes after edits to unrelated module files", async () => {
+  const plugin = "app/runtime/widget.ts";
+  const registration = (
+    mode: "server" | "client",
+  ) => `import { addPlugin, defineNuxtModule } from 'nuxt/kit';
+    export default defineNuxtModule(() => {
+      addPlugin({ src: '~/runtime/widget.ts', mode: '${mode}' });
+    });`;
+  const root = fixture({
+    "package.json": JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
+    "nuxt.config.ts": "export default defineNuxtConfig({})",
+    "app/app.vue": button,
+    [plugin]: `import { ref } from 'vue';
+    export default defineNuxtPlugin(() => {
+      onNuxtReady(async () => {
+        const url = ref(useRuntimeConfig().public.widgetUrl);
+        useHead({ script: [{ src: url }] });
+        await 0;
+        url.value = '/fixed.js';
+      });
+      onNuxtReady(() => {
+        useHead({ script: [{ src: useRuntimeConfig().public.widgetUrl }] });
+      });
+    });`,
+    "modules/widget.ts": registration("server"),
+    "modules/README.md": "Module documentation",
+  });
+  symlinkSync(
+    fileURLToPath(new URL("../../node_modules", import.meta.url)),
+    join(root, "node_modules"),
+    "junction",
+  );
+  const cwd = process.cwd();
+  try {
+    process.chdir(root);
+    const nuxt = await loadNuxt({
+      cwd: root,
+      overrides: { _prepare: true, telemetry: false, modules: [nuxtDoctorModule] },
+    });
+    try {
+      await buildNuxt(nuxt);
+    } finally {
+      await nuxt.close();
+    }
+  } finally {
+    process.chdir(cwd);
+  }
+  const manifest = JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"));
+  const afterPrepare = new Date(Date.parse(manifest.generatedAt) + 10_000);
+  const scan = () =>
+    runViteDoctor({ root, cache: false, rules: "nuxt/security/no-unsafe-usehead-script" });
+  const expectServerMode = async () => {
+    const result = await scan();
+    expect(result.project.nuxt?.manifest?.resolvedPlugins).toEqual(
+      expect.arrayContaining([{ file: join(root, plugin), mode: "server" }]),
+    );
+    expect(result.diagnostics.map(({ code }) => code)).not.toContain("NUXT0055");
+  };
+
+  await expectServerMode();
+  writeFileSync(join(root, "modules/README.md"), "Updated module documentation");
+  utimesSync(join(root, "modules/README.md"), afterPrepare, afterPrepare);
+  await expectServerMode();
+  writeFileSync(join(root, "modules/notes.md"), "New module documentation");
+  await expectServerMode();
+
+  writeFileSync(join(root, "modules/widget.ts"), registration("client"));
+  utimesSync(join(root, "modules/widget.ts"), afterPrepare, afterPrepare);
+  const stale = await scan();
+  expect(stale.project.nuxt?.manifest?.resolvedPlugins).toBeUndefined();
+  expect(stale.diagnostics.map(({ code }) => code)).toContain("NUXT0055");
+});
 
 test("Nuxt manifest Rules review each Nuxt app's inventory", async () => {
   const root = multiNuxtMonorepo({

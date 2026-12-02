@@ -2000,16 +2000,17 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/security/no-unsafe-usehead-script": {
     description:
-      "Flags unsafe usehead script in Nuxt security code before it leaks into runtime behavior.",
-    why: "Untrusted HTML and scripts are high-risk rendering surfaces. Keep them explicit, constrained, and routed through framework APIs that encode intent.",
+      "Reports executable scripts in useHead() when their inline code or URL is dynamic.",
+    why: "Runtime values can change which code the browser executes. Use fixed code for inline scripts and constrain the URLs of external scripts.",
     recommendedReplacement:
-      "Remove unsafe usehead script, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Use fixed code for inline scripts. For an external script, allowlist the URL or register a trusted URL with Nuxt Scripts.",
     examples: [
       {
-        title: "Avoid unsafe usehead script",
+        title: "Use fixed inline code",
         language: "ts",
-        invalid: "useHead({\n  script: [{ src: 'https://example.com/widget.js' }],\n})",
-        valid: "useHeadSafe({\n  script: [{ src: trustedWidgetUrl }],\n})",
+        invalid: "useHead({\n  script: [{ innerHTML: useRoute().query.script }],\n})",
+        valid:
+          "useHead({\n  script: [{ innerHTML: 'document.documentElement.classList.add(\"ready\")' }],\n})",
       },
     ],
   },
