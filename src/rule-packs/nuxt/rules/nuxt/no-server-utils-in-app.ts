@@ -4,6 +4,7 @@ import type { ImportGraph, RuleContext } from "../../../../core/index.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
 import { AnyNode, createRule, toPosixPath } from "./shared.js";
+import { isServerSuffixedPluginServerOnly } from "./client-only-files.js";
 import {
   boundaryFile,
   importSource,
@@ -26,7 +27,8 @@ import { excludesRuntime, scriptParents } from "./runtime-branches.js";
 const VALUE_RULE_ID = "nuxt/structure/no-server-utils-in-app";
 const TYPE_RULE_ID = "nuxt/structure/no-server-types-in-app";
 const NUXT_PROTECTED_SERVER_SUBDIR = /^(api|routes|middleware|plugins)(\/|$)/;
-const SERVER_ONLY_APP_ENTRY = /^(?:plugins\/[^/]+\.server\.[^/]+|components\/.+\.server\.vue)$/;
+const SERVER_PLUGIN_PATH = /^plugins\/[^/]+\.server\.[^/]+$/;
+const SERVER_COMPONENT_PATH = /^components\/.+\.server\.vue$/;
 
 interface ServerImport {
   node: AnyNode;
@@ -114,7 +116,7 @@ async function serverImportVisitor(
   if (!importer || importer.side === "server") return;
   const side = importer.side;
   if (
-    isServerOnlyAppEntry(importer.file, importer.layer) &&
+    isServerOnlyAppEntry(ctx, importer.file, importer.layer) &&
     !hasClientCapableImporter(ctx, await ctx.inventory.importGraph(), importer)
   )
     return;
@@ -128,10 +130,12 @@ async function serverImportVisitor(
   });
 }
 
-function isServerOnlyAppEntry(file: string, layer: LayerDirs): boolean {
+function isServerOnlyAppEntry(ctx: RuleContext, file: string, layer: LayerDirs): boolean {
+  if (sideOf(file, layer) !== "app") return false;
+  const path = relative(layerSrcDir(file, layer), file);
   return (
-    sideOf(file, layer) === "app" &&
-    SERVER_ONLY_APP_ENTRY.test(relative(layerSrcDir(file, layer), file))
+    SERVER_COMPONENT_PATH.test(path) ||
+    (SERVER_PLUGIN_PATH.test(path) && isServerSuffixedPluginServerOnly(ctx, file))
   );
 }
 
@@ -141,7 +145,8 @@ function hasClientCapableImporter(ctx: RuleContext, graph: ImportGraph, importer
   for (const file of pending) {
     for (const edge of graph.importersOf(file)) {
       if (edge.typeOnly || edge.clientReachable === false || visited.has(edge.from)) continue;
-      if (!isServerOnlyAppEntry(edge.from, layerFor(ctx, edge.from, importer.layers))) return true;
+      if (!isServerOnlyAppEntry(ctx, edge.from, layerFor(ctx, edge.from, importer.layers)))
+        return true;
       visited.add(edge.from);
       pending.push(edge.from);
     }

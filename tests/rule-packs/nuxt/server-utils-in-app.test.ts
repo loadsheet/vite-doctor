@@ -560,6 +560,55 @@ export default defineNuxtPlugin(() => {})`,
 });
 
 test.each([
+  ["explicit client mode", "config", "client", true],
+  ["explicit all mode", "config", "all", true],
+  ["explicit server mode", "config", "server", false],
+  ["a dynamic mode", "config", "dynamic", true],
+  ["an auto-registered layer's client mode", "layer", "client", true],
+  ["a resolved client mode", "manifest", "client", true],
+  ["a resolved server mode", "manifest", "server", false],
+] as const)("checks a server plugin chain with %s", async (_scenario, source, mode, reports) => {
+  const root = source === "layer" ? "layers/audit/" : "";
+  const audit = `${root}app/plugins/audit.server.ts`;
+  const consumer = `${root}app/plugins/consumer.server.ts`;
+  const configMode = source === "manifest" ? (mode === "server" ? "client" : "server") : mode;
+  const config = `export default defineNuxtConfig({
+    plugins: [{ src: '~/plugins/consumer.server.ts', mode: ${
+      configMode === "dynamic" ? "process.env.PLUGIN_MODE" : JSON.stringify(configMode)
+    } }]
+  })`;
+  const manifest = {
+    generatedAt: new Date(Date.now() + 10_000).toISOString(),
+    appDir: "app",
+    appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+    appRegistration: { plugins: { directories: [], files: [audit, consumer] } },
+    resolvedPlugins: [
+      { file: audit, mode: "server" },
+      { file: consumer, mode },
+    ],
+  };
+  const diagnostics = await run({
+    [`${root}nuxt.config.ts`]: config,
+    ...(source === "manifest" ? { ".nuxt/doctor.manifest.json": JSON.stringify(manifest) } : {}),
+    [`${root}server/utils/pricing.ts`]: serverUtils["server/utils/pricing.ts"],
+    [audit]: `import { formatPrice } from '#server/utils/pricing'
+export const audit = () => formatPrice(100)
+export default defineNuxtPlugin(() => { audit() })`,
+    [consumer]: `import { audit } from './audit.server'
+import { formatPrice } from '#server/utils/pricing'
+export default defineNuxtPlugin(() => { audit(); formatPrice(200) })`,
+  });
+  expect(diagnostics).toEqual(
+    reports
+      ? [
+          { code: "NUXT0075", file: audit, line: 1 },
+          { code: "NUXT0075", file: consumer, line: 2 },
+        ]
+      : [],
+  );
+});
+
+test.each([
   "app/plugins/audit.client.ts",
   "app/plugins/nested/index.server.ts",
   "app/utils/audit.server.ts",

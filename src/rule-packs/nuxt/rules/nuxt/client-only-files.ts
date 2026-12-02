@@ -2,8 +2,12 @@ import { join, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.js";
 import type { AnyNode } from "../../../../core/rule-authoring.js";
+import {
+  aliasLayers,
+  readNuxtAppSourceDirectory,
+  readNuxtConfigFile,
+} from "./app-source-directory.js";
 
-const CONFIG_EXTENSIONS = ["ts", "mts", "js", "mjs", "cjs", "cts"];
 const PLUGIN_EXTENSIONS = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue"];
 const WRAPPERS = new Set([
   "ParenthesizedExpression",
@@ -11,6 +15,16 @@ const WRAPPERS = new Set([
   "TSSatisfiesExpression",
   "TSNonNullExpression",
 ]);
+
+interface PluginModes {
+  clientOnly: boolean;
+  allowsServerSuffix: boolean;
+}
+
+interface ConfiguredPlugins {
+  modes: Map<string, PluginModes>;
+  complete: boolean;
+}
 
 export function isClientOnlyPath(path: string) {
   return /\.client\.[cm]?[jt]sx?$/.test(path) || path.includes(".client.vue");
@@ -23,64 +37,79 @@ export function isClientPluginRegistration(ctx: RuleContext, file: string): bool
     const matches = registered.filter((plugin) => resolve(ctx.project.root, plugin.file) === path);
     return matches.length > 0 && matches.every((plugin) => plugin.mode === "client");
   }
-  return configuredPlugins(ctx).get(path) === true;
+  return configuredPlugins(ctx).modes.get(path)?.clientOnly === true;
 }
 
 export function hasClientPluginRegistrations(ctx: RuleContext): boolean {
   const registered = ctx.project.nuxt?.manifest?.resolvedPlugins;
   return registered
     ? registered.some((plugin) => plugin.mode === "client")
-    : [...configuredPlugins(ctx).values()].includes(true);
+    : [...configuredPlugins(ctx).modes.values()].some(({ clientOnly }) => clientOnly);
 }
 
-function configuredPlugins(ctx: RuleContext): Map<string, boolean> {
+export function isServerSuffixedPluginServerOnly(ctx: RuleContext, file: string): boolean {
+  const path = resolve(ctx.project.root, file);
+  const registered = ctx.project.nuxt?.manifest?.resolvedPlugins;
+  if (registered) {
+    const matches = registered.filter((plugin) => resolve(ctx.project.root, plugin.file) === path);
+    return matches.length > 0 && matches.every((plugin) => plugin.mode === "server");
+  }
+  const { modes, complete } = configuredPlugins(ctx);
+  return complete && modes.get(path)?.allowsServerSuffix !== false;
+}
+
+function configuredPlugins(ctx: RuleContext): ConfiguredPlugins {
   const key = "nuxt:client-only-files:config-plugins";
-  const cached = ctx.cache.get<Map<string, boolean>>(key);
+  const cached = ctx.cache.get<ConfiguredPlugins>(key);
   if (cached) return cached;
   const sources = readConfiguredPlugins(ctx);
   ctx.cache.set(key, sources);
   return sources;
 }
 
-function readConfiguredPlugins(ctx: RuleContext): Map<string, boolean> {
-  const sources = new Map<string, boolean>();
-  for (const layer of ctx.project.nuxt?.layers ?? []) {
+function readConfiguredPlugins(ctx: RuleContext): ConfiguredPlugins {
+  const modes = new Map<string, PluginModes>();
+  let complete = true;
+  const nuxt = ctx.project.nuxt;
+  for (const layer of nuxt ? aliasLayers(ctx, nuxt) : []) {
     const root = resolve(ctx.project.root, layer.root);
+    const config = readNuxtConfigFile(ctx, root);
+    if (!config) continue;
     const srcDir = layer.srcDir
       ? resolve(root, layer.srcDir)
-      : ctx.fs.exists(join(root, "app"))
-        ? join(root, "app")
-        : root;
-    for (const extension of CONFIG_EXTENSIONS) {
-      const config = join(root, `nuxt.config.${extension}`);
-      const text = ctx.fs.readText(config);
-      if (text === undefined) continue;
-      const plugins = readExportedNuxtOption(config, text, "plugins");
-      const registrations = new Map<string, boolean>();
-      if (plugins !== undefined) {
-        if (plugins?.type !== "ArrayExpression") return new Map();
-        for (const element of plugins.elements ?? []) {
-          if (!element) continue;
-          const entry = pluginEntry(unwrap(element));
-          if (!entry) return new Map();
-          const paths = resolvePluginSources(ctx, entry.src, root, srcDir, layer.aliases);
-          for (const path of paths) {
-            if (!registrations.has(path))
-              registrations.set(path, entry.client && paths.length === 1);
-          }
-        }
+      : readNuxtAppSourceDirectory(ctx, root, config);
+    const plugins = readExportedNuxtOption(config.file, config.text, "plugins", undefined, true);
+    if (plugins === undefined) continue;
+    if (plugins?.type !== "ArrayExpression") return { modes: new Map(), complete: false };
+    const registrations = new Map<string, PluginModes>();
+    for (const element of plugins.elements ?? []) {
+      if (!element) continue;
+      const entry = pluginEntry(unwrap(element));
+      if (!entry) return { modes: new Map(), complete: false };
+      const paths = resolvePluginSources(ctx, entry.src, root, srcDir, layer.aliases);
+      if (!paths.length && !entry.allowsServerSuffix) complete = false;
+      for (const path of paths) {
+        const previous = registrations.get(path);
+        registrations.set(path, {
+          clientOnly: previous?.clientOnly ?? (entry.clientOnly && paths.length === 1),
+          allowsServerSuffix: entry.allowsServerSuffix && previous?.allowsServerSuffix !== false,
+        });
       }
-      for (const [path, client] of registrations)
-        sources.set(path, client && sources.get(path) !== false);
-      break;
+    }
+    for (const [path, mode] of registrations) {
+      const previous = modes.get(path);
+      modes.set(path, {
+        clientOnly: mode.clientOnly && previous?.clientOnly !== false,
+        allowsServerSuffix: mode.allowsServerSuffix && previous?.allowsServerSuffix !== false,
+      });
     }
   }
-  return sources;
+  return { modes, complete };
 }
 
-function pluginEntry(entry: AnyNode): { src: string; client: boolean } | null {
+function pluginEntry(entry: AnyNode): ({ src: string } & PluginModes) | null {
   if (entry?.type === "Literal" && typeof entry.value === "string")
-    return { src: entry.value, client: false };
+    return { src: entry.value, clientOnly: false, allowsServerSuffix: true };
   if (entry?.type !== "ObjectExpression") return null;
   const values = new Map<string, unknown>();
   for (const property of entry.properties ?? []) {
@@ -94,20 +123,25 @@ function pluginEntry(entry: AnyNode): { src: string; client: boolean } | null {
   const src = values.get("src");
   if (typeof src !== "string") return null;
   const ssr = values.get("ssr");
-  return { src, client: values.get("mode") === "client" && (!values.has("ssr") || !ssr) };
+  const mode = values.get("mode");
+  return {
+    src,
+    clientOnly: mode === "client" && (!values.has("ssr") || !ssr),
+    allowsServerSuffix: mode === "server" || !mode || (typeof ssr !== "object" && Boolean(ssr)),
+  };
 }
 
 function resolvePluginSources(
   ctx: RuleContext,
   src: string,
   root: string,
-  srcDir: string,
+  srcDir: string | undefined,
   aliases?: Record<string, string>,
 ) {
   const alias = /^(~~|@@|~|@)\/(.+)$/.exec(src);
-  const path = alias
-    ? resolve(root, aliases?.[alias[1]!] ?? (alias[1]!.length === 2 ? root : srcDir), alias[2]!)
-    : resolve(root, src);
+  const base = alias ? (aliases?.[alias[1]!] ?? (alias[1]!.length === 2 ? root : srcDir)) : root;
+  if (!base) return [];
+  const path = resolve(root, base, alias?.[2] ?? src);
   if (ctx.fs.stat(path)?.isFile()) return [path];
   if (/\.[^/]+$/.test(path) && !/\.(?:client|server)$/.test(path)) return [];
   return PLUGIN_EXTENSIONS.flatMap((extension) => [
