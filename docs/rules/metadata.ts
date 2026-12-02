@@ -341,8 +341,9 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nitro/runtime/no-process-env-in-server": {
-    description: "Flags process.env reads in Nitro server files.",
-    why: "Nitro maps NITRO_ and NUXT_ environment variables onto runtimeConfig when the server starts, so settings have one declared place with defaults and types. process.env is empty on Cloudflare Workers and other runtimes without a Node process, and a key read straight from it skips that contract. Doctor skips process.env.NODE_ENV.",
+    description:
+      "Flags direct reads of application settings from process.env in Nitro server files. Doctor skips NODE_ENV, VERCEL_ENV and reads with evidence of a separate environment contract. Examples include dev-only and non-workerd branches, runtime config fallbacks and aliases, helpers called by standalone package scripts, and guards that seed the same environment key.",
+    why: "Runtime config gives application settings declared defaults and a runtime override convention. Direct process.env reads rely on the deployment providing that exact key through a Node-compatible process.",
     recommendedReplacement:
       "Declare the setting in runtimeConfig and read it with useRuntimeConfig(). Override it at runtime with NUXT_<KEY> (Nuxt) or NITRO_<KEY> (Nitro).",
     examples: [
@@ -1787,10 +1788,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/routing/no-hash-sensitive-route-fullpath-in-ssr-markup": {
     description:
-      "Flags hash sensitive route fullpath in SSR markup in Nuxt routing code before it leaks into runtime behavior.",
-    why: "Server-rendered markup must match the first client render. Browser-only state, time, randomness, or hash-sensitive URLs can create hydration mismatches.",
+      "Finds rendered Nuxt template expressions and page keys that read route.fullPath directly or through a computed value.",
+    why: "The browser can include a URL fragment in route.fullPath. The server never receives that fragment, so markup or page keys derived from it can differ during hydration. Event handlers can read it after hydration.",
     recommendedReplacement:
-      "Remove hash sensitive route fullpath in SSR markup, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Build the rendered value from route.path, route.params, or route.query.",
     examples: [
       {
         title: "Avoid fullPath in SSR markup",
@@ -2233,7 +2234,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/structure/no-app-types-in-server": {
-    description: "Report type-only imports of app code in Nuxt server code.",
+    description:
+      "Report type imports of app code in Nuxt server code, including inline `type` specifiers next to values that need no app API.",
     why: "Type-only imports are erased from the server bundle, but they couple server code to app internals. A refactor that adds a runtime import next to the type pulls app code into the server. Types used by both sides belong in shared/types/, which Nuxt auto-imports in both the app and the server.",
     recommendedReplacement:
       "Move types used by both the server and the app to shared/types/ and import them from there on both sides.",
@@ -3071,10 +3073,11 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vue/props/no-mutating-props": {
-    description: "Flags writes to props, including deep writes to objects the parent passed in.",
-    why: "Props belong to the parent. Vue rejects a direct write such as `props.count++` in development, and in production the parent's next render overwrites it. A deep write such as `props.user.name = 'x'` silently changes the parent's object.",
+    description:
+      "Flags writes to props, including deep writes to objects the parent passed in. Writes through `.value` are heuristic warnings because the prop may carry an intentionally shared writable ref.",
+    why: "Props belong to the parent. Vue rejects direct writes to the props proxy in development. A deep write such as `props.user.name = 'x'` mutates the object the parent passed.",
     recommendedReplacement:
-      "Emit an event or use `defineModel()` so the parent applies the change, or copy the prop into local state when the child needs its own editable value.",
+      "Emit an event or use `defineModel()` so the parent applies the change. For an independent local draft, copy primitive values directly and clone objects or arrays, including any nested values the child edits. A ref of the original object still shares it with the parent.",
     examples: [
       {
         title: "Let the parent own prop updates",
@@ -3625,7 +3628,7 @@ export const ruleDocumentationMetadata = {
   "vue/watch/require-post-flush-for-dom-read": {
     description:
       "Report watcher callbacks that read DOM state before Vue has flushed the component update.",
-    why: "Default watchers run before their owner's DOM update. Layout measurements can therefore reflect the previous render.",
+    why: "Default watchers run before their owner's DOM update. Layout measurements can therefore reflect the previous render, and a template ref under a v-if the watched state toggles is still unset.",
     recommendedReplacement:
       "Use { flush: 'post' }, watchPostEffect(), or await nextTick() before reading DOM state.",
     examples: [
@@ -3722,9 +3725,9 @@ export const ruleDocumentationMetadata = {
   "vueuse/ssr/require-init-on-mounted-storage": {
     description:
       "Finds VueUse useLocalStorage(), useSessionStorage() and browser-backed useStorage() calls in SSR Nuxt apps that read storage while the page hydrates.",
-    why: "VueUse reads browser storage synchronously when the composable runs. The server has no browser storage and renders the default value, so a stored value changes the first client render and Vue reports a hydration mismatch. Guarding the call with import.meta.client does not help, because the client branch still runs during hydration.",
+    why: "VueUse can read browser storage before the first client render. The server renders the default value, so a different stored value can cause a Vue hydration mismatch. Guarding the call with import.meta.client does not help because the client branch still runs during hydration. Pinia setup stores have a separate risk: Pinia can overwrite a returned storage ref with the server payload and VueUse can save that value over the user's data.",
     recommendedReplacement:
-      "Pass { initOnMounted: true } so VueUse reads storage after the component mounts, or use useCookie() for state the server must render. A useStorage() call that passes localStorage or sessionStorage explicitly throws on the server before initOnMounted can help, so use useLocalStorage() or useSessionStorage() with { initOnMounted: true } instead. Doctor skips .client files, calls inside onMounted(), apps with ssr: false, and refs that are only read in event handlers, watch callbacks, lifecycle hooks or unrendered computed values. With @vueuse/nuxt's ssrHandlers option, useStorage() without a storage argument uses cookies; Doctor cannot see that option, so it only reports useStorage() without a storage argument in apps without @vueuse/nuxt.",
+      "Pass { initOnMounted: true } so VueUse reads storage after the component mounts, or use useCookie() for state the server must render. For returned state in a Pinia setup store, wrap the ref in skipHydrate() from pinia to prevent a payload overwrite. That does not prevent a render mismatch: if a component renders the ref and first creates the store during setup, also defer the storage read with { initOnMounted: true }. Outside component setup, VueUse can still read immediately with that option. A useStorage() call that passes localStorage or sessionStorage explicitly can throw on the server before either option can help; use useLocalStorage() or useSessionStorage() instead. Doctor skips .client files, calls inside onMounted(), and apps with ssr: false. For render mismatches it ignores refs only read in event handlers, watch callbacks, lifecycle hooks or unrendered computed values. With @vueuse/nuxt's ssrHandlers option, useStorage() without a storage argument uses cookies; Doctor cannot see that option, so it only reports useStorage() without a storage argument in apps without @vueuse/nuxt.",
     examples: [
       {
         title: "Read stored preferences after mount",
