@@ -6,11 +6,13 @@ import {
   type ImportGraphEdge,
   type RuleContext,
 } from "../../../core/index.js";
+import { isTransformedAppFile } from "../../../core/internal/auto-import-edges.js";
 import { tagCandidates } from "../../../core/internal/component-facts.js";
 import { walkAstFacts } from "../../../core/internal/facts.js";
 import { computeSccs } from "../../../core/internal/import-graph.js";
 import { parseScriptResult } from "../../../core/internal/script.js";
-import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
+import { analyzeScript } from "../../../core/internal/script-scope.js";
+import { createVueScriptForParsing, parseSfcFile } from "../../../core/internal/sfc.js";
 import { sha256 } from "../../../core/internal/utils.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { memberPath, type AnyNode } from "./shared.js";
@@ -84,7 +86,9 @@ export const noCircularImportAtHmrBoundary = createRule({
               why: `Circular import through the HMR boundary ${path(boundary)}: ${steps}. ${path(boundary)} is ${kind}. ${clientUnverified ? "The source graph does not establish that this whole loop runs in the browser. If it does, an edit that reaches this boundary can trigger a circular HMR update." : `When an edit inside this cycle reaches it, Vite marks the update as within a circular import, and the browser re-imports ${path(boundary)}, which can re-run modules of the cycle.`} If that re-import throws, for example because a module reads a binding of the cycle before it is initialized, Vite reloads the whole page instead of applying the update.`,
               fix: componentRecursion
                 ? `Preserve the recursive render. If edits reload the page, ${ctx.project.nuxt ? "register one component globally in a Nuxt app plugin under a name Nuxt does not auto-import" : "register one component globally from an app entry"} and replace its local import with a render by that registered name. Vite tracks lazy imports for HMR too, so changing only the import to defineAsyncComponent does not break the cycle.`
-                : `Remove the ${dependency} that leads from ${path(boundary)} back into the cycle: ${backAt} ${back.kind === "auto-import" ? EDGE_VERB[back.kind] : "imports"} '${back.specifier}'. Move what ${path(boundary)} needs from ${path(back.to!)} into a module that imports neither, or ${alternative}. Loading ${path(boundary)} lazily with import() does not help: Vite records dynamic imports as importers for HMR, so the loop stays. Do not decline HMR with import.meta.hot.decline() or suppress this Diagnostic to hide the cycle.`,
+                : back.to!.endsWith(".vue")
+                  ? `Check how the component imported at ${backAt} is used before changing the cycle. Doctor did not establish the render path for the full loop. If edits reload the page, break an edge without changing what the app renders, for example by extracting shared logic into a module outside the cycle. Vite tracks lazy imports for HMR too, so making an import lazy does not break the cycle.`
+                  : `Remove the ${dependency} that leads from ${path(boundary)} back into the cycle: ${backAt} ${back.kind === "auto-import" ? EDGE_VERB[back.kind] : "imports"} '${back.specifier}'. Move what ${path(boundary)} needs from ${path(back.to!)} into a module that imports neither, or ${alternative}. Loading ${path(boundary)} lazily with import() does not help: Vite records dynamic imports as importers for HMR, so the loop stays. Do not decline HMR with import.meta.hot.decline() or suppress this Diagnostic to hide the cycle.`,
               sources: edge.range
                 ? [`${edge.from}:${edge.range.line}:${edge.range.column}`]
                 : undefined,
@@ -143,18 +147,57 @@ async function isComponentRecursion(
     const text = ctx.fs.readText(edge.from);
     if (!text) return false;
     const { descriptor } = await parseSfcFile(edge.from, text);
-    const script = parseVueScripts(edge.from, { scriptSetup: descriptor?.scriptSetup }, text);
-    const declarations = ((script?.body ?? []) as AnyNode[])
-      .filter((node) => node.type === "VariableDeclaration" && node.kind === "const")
+    const setup = descriptor?.scriptSetup;
+    if (!setup) return false;
+    const script = createVueScriptForParsing(descriptor, text);
+    const scope = analyzeScript(
+      script.text,
+      script.lang === "tsx" || script.lang === "jsx" ? "tsx" : "ts",
+    );
+    if (!scope) return false;
+    const moduleBindings = scope.scopeManager.scopes.find(({ type }) => type === "module")?.set;
+    const declarations = (scope.ast.body as AnyNode[])
+      .filter(
+        (node) =>
+          node.type === "VariableDeclaration" &&
+          node.kind === "const" &&
+          node.range[0] >= setup.loc.start.offset &&
+          node.range[1] <= setup.loc.end.offset,
+      )
       .flatMap((node) => node.declarations as AnyNode[])
       .filter((node) => node.id.type === "Identifier");
-    const vueCall = (node: AnyNode, name: string) =>
-      node?.type === "CallExpression" &&
-      node.callee.type === "Identifier" &&
-      component.facts.imports.some(
-        ({ source, imported, local }) =>
-          source === "vue" && imported === name && local === node.callee.name,
-      );
+    const nuxt = ctx.project.nuxt;
+    const isVueAutoImport = (local: string, name: string) => {
+      const entry = nuxt?.autoImports.get(local);
+      return entry?.from === "vue" && entry.name === name && !entry.type;
+    };
+    const vueCall = (node: AnyNode, name: string) => {
+      if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") return false;
+      const reference = scope.references.get(node.callee);
+      if (!reference) return false;
+      if (!reference.resolved) {
+        return (
+          !!nuxt?.autoImportEnabled &&
+          isTransformedAppFile(edge.from, nuxt) &&
+          isVueAutoImport(node.callee.name, name)
+        );
+      }
+      return reference.resolved.defs.some((definition) => {
+        if (definition.type !== "ImportBinding") return false;
+        const { node: specifier, parent } = definition as { node: AnyNode; parent: AnyNode };
+        if (
+          specifier.type !== "ImportSpecifier" ||
+          specifier.importKind === "type" ||
+          parent.importKind === "type"
+        )
+          return false;
+        const imported = specifier.imported.name ?? specifier.imported.value;
+        return (
+          (parent.source.value === "vue" && imported === name) ||
+          (parent.source.value === "#imports" && isVueAutoImport(imported, name))
+        );
+      });
+    };
     if (edge.kind === "dynamic-import") {
       const loaded = declarations.find(({ init }) => {
         if (!vueCall(init, "defineAsyncComponent")) return false;
@@ -162,7 +205,7 @@ async function isComponentRecursion(
         return (
           loader?.type === "ArrowFunctionExpression" &&
           loader.body.type === "ImportExpression" &&
-          loader.body.start === edge.range?.start
+          loader.body.range[0] === edge.range?.start
         );
       });
       if (!loaded) return false;
@@ -175,7 +218,14 @@ async function isComponentRecursion(
       return (
         getter?.type === "ArrowFunctionExpression" &&
         getter.params.length === 0 &&
-        bindings.some((binding) => renderChoice(getter.body, binding))
+        renderChoice(getter.body, (identifier) => {
+          const resolved = scope.references.get(identifier)?.resolved;
+          return (
+            !!resolved &&
+            bindings.includes(identifier.name) &&
+            resolved === moduleBindings?.get(identifier.name)
+          );
+        })
       );
     });
     if (!rendersComputedChoice) return false;
@@ -184,17 +234,40 @@ async function isComponentRecursion(
 }
 
 function rendersTagBinding(component: ComponentNode, binding: string): boolean {
-  return component.renders.some(
-    ({ usage }) => !usage.scope.includes(binding) && tagCandidates(usage.tag).includes(binding),
-  );
+  return component.renders.some(({ usage }) => {
+    const candidates = new Set(tagCandidates(usage.tag));
+    if (!candidates.has(binding)) return false;
+    return ![...candidates].some(
+      (candidate) =>
+        usage.scope.includes(candidate) ||
+        (candidate !== binding &&
+          (component.importedComponents.has(candidate) ||
+            component.facts.setupBindings.includes(candidate))),
+    );
+  });
 }
 
-function renderChoice(node: AnyNode, binding: string): boolean {
-  return (
-    (node.type === "Identifier" && node.name === binding) ||
-    (node.type === "ConditionalExpression" &&
-      (renderChoice(node.consequent, binding) || renderChoice(node.alternate, binding)))
-  );
+function renderChoice(node: AnyNode, matches: (identifier: AnyNode) => boolean): boolean {
+  switch (node.type) {
+    case "Identifier":
+      return matches(node);
+    case "ConditionalExpression":
+    case "IfStatement":
+      return (
+        renderChoice(node.consequent, matches) ||
+        (!!node.alternate && renderChoice(node.alternate, matches))
+      );
+    case "BlockStatement":
+      for (const statement of node.body) {
+        if (renderChoice(statement, matches)) return true;
+        if (statement.type === "ReturnStatement" || statement.type === "ThrowStatement") break;
+      }
+      return false;
+    case "ReturnStatement":
+      return !!node.argument && renderChoice(node.argument, matches);
+    default:
+      return false;
+  }
 }
 
 type HmrImportEdge = ImportGraphEdge;
