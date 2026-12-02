@@ -196,9 +196,9 @@ export const ruleDocumentationMetadata = {
   "nitro/cache/no-module-scope-response-cache": {
     description:
       "Report module-scope Maps and reassigned variables that server code uses as hand-rolled TTL caches for upstream responses.",
-    why: "A module-scope cache with an expiry check lives in one server instance or worker isolate. Each instance warms its own copy, entries for keys nobody asks for again are never evicted, and Nitro's cache storage, invalidation, and stale-while-revalidate cannot see it. The key is whatever the author remembered to include: when a request-scoped client, such as one authorized as the current user, fills the cache, the next caller with the same key gets that user's response.",
+    why: "Each server instance or worker isolate keeps its own module-scope cache outside Nitro's cache storage and invalidation controls. The cache's size, lifetime and sharing depend on how the code stores and reuses entries.",
     recommendedReplacement:
-      "Wrap the upstream call in defineCachedFunction() with a maxAge and a getKey that covers every input that changes the response, including the user or tenant when the client is authorized per request. Values that cannot be serialized to cache storage, such as compiled validators, can stay in memory; suppress the diagnostic with a comment that says why.",
+      "Keep credentials and other sensitive values in memory. Consider defineCachedFunction() only for values that are safe to serialize to cache storage and have a lifetime a fixed maxAge can preserve. Keep any per-value expiry and explicit invalidation the code relies on. If you migrate, include all inputs that vary the response in getKey, including user or tenant when applicable.",
     examples: [
       {
         title: "Cache upstream responses with defineCachedFunction",
@@ -2990,8 +2990,8 @@ export const ruleDocumentationMetadata = {
   },
   "vue/lifecycle/require-cleanup": {
     description:
-      "Checks that Vue lifecycle code includes the cleanup needed for predictable behavior.",
-    why: "Effects that outlive their component create leaks and stale updates. Register cleanup where Vue or VueUse can dispose it automatically.",
+      "Checks browser resources acquired inside Vue components, composables, and lifecycle hooks for matching cleanup.",
+    why: "Effects that outlive their owning Vue scope create leaks and stale updates. Register cleanup where Vue or VueUse can dispose of the resource.",
     recommendedReplacement:
       "Add cleanup where Vue expects it, close to the code that depends on it.",
     examples: [
@@ -3007,10 +3007,10 @@ export const ruleDocumentationMetadata = {
   },
   "vue/lifecycle/prefer-use-event-listener": {
     description:
-      "Finds Vue scopes that manually pair DOM event listener setup and cleanup when VueUse is already available.",
+      "Finds listeners that VueUse can manage through the same component, composable, or watcher cleanup that currently removes them.",
     why: "DOM listeners are lifecycle resources. Keeping setup and disposal behind a composable makes repeated watcher runs, component unmounts, and composable scope disposal harder to drift apart.",
     recommendedReplacement:
-      "Use VueUse useEventListener() for DOM listeners. In watcher callbacks, keep the returned stop handle in watcher cleanup when each watcher run owns a fresh listener.",
+      "Use VueUse useEventListener() for DOM listeners. Call its returned stop handle at the original removal point, including in lifecycle hooks or per-run watcher cleanup, when automatic scope disposal would change listener timing.",
     examples: [
       {
         title: "Use VueUse for watcher-owned listeners",
@@ -3366,14 +3366,16 @@ export const ruleDocumentationMetadata = {
   "vue/style/prefer-define-model": {
     description: "Finds Vue style code that should use the supported define model pattern instead.",
     why: "defineModel() keeps a component's model prop, update event, modifiers, and type in one compiler-checked declaration.",
-    recommendedReplacement: "Use the Vue-supported define model pattern instead.",
+    recommendedReplacement:
+      "Use defineModel() and keep the prop's type, required, and default options in its options object.",
     examples: [
       {
         title: "Use defineModel",
         language: "vue",
         invalid:
           "<script setup lang=\"ts\">\ndefineProps<{ modelValue: string }>()\nconst emit = defineEmits<{ 'update:modelValue': [value: string] }>()\n</script>",
-        valid: '<script setup lang="ts">\nconst modelValue = defineModel<string>()\n</script>',
+        valid:
+          '<script setup lang="ts">\nconst modelValue = defineModel<string>({ required: true })\n</script>',
       },
     ],
   },
