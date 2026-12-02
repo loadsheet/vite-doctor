@@ -1,4 +1,23 @@
+import type { RuleContext } from "../../../../core/index.js";
+import {
+  resolveLexicalBinding,
+  staticMemberName,
+  unwrapExpression,
+} from "../../../../core/internal/request-values.js";
+import { nearestFunctionOrProgram, walkScriptLocal } from "../../../../core/rule-authoring.js";
+import { importedName } from "./module-scope-state.js";
 import { AnyNode, createRule, report } from "./shared.js";
+
+const SCRIPT_SOURCE_FIELDS = new Set(["src", "innerHTML", "textContent", "children"]);
+const VUE_VALUE_WRAPPERS = new Set([
+  "computed",
+  "reactive",
+  "ref",
+  "shallowReactive",
+  "shallowRef",
+  "toValue",
+  "unref",
+]);
 
 const NON_EXECUTABLE_SCRIPT_TYPES = new Set([
   "application/importmap+json",
@@ -21,100 +40,960 @@ export const noUnsafeUseHeadScript = createRule({
     prefilter: { calls: ["useHead"] },
   },
   create(ctx) {
+    const writes = new WeakMap<object, AnyNode[]>();
     return {
       CallExpression(node: AnyNode) {
         if (!ctx.helpers.isCall(node, "useHead")) return;
-        if (!hasExecutableScriptHeadEntry(node.arguments?.[0])) return;
+        if (!hasDynamicHeadScript(ctx, node, writes)) return;
         report(
           ctx,
           node,
           "nuxt/security/no-unsafe-usehead-script",
           "error",
           "security",
-          "Scripts injected through useHead can bypass safer metadata restrictions.",
-          "Use Nuxt Scripts for third-party scripts or useHeadSafe() for constrained head values.",
+          "This executable head script gets its code or URL from a runtime expression.",
+          "Use fixed code for inline scripts. For an external script, allowlist the URL or register a trusted URL with Nuxt Scripts.",
         );
       },
     };
   },
 });
 
-function hasExecutableScriptHeadEntry(node: AnyNode): boolean {
-  if (!node || typeof node !== "object") return false;
+function hasDynamicScript(reader: ValueReader, head: AnyNode): boolean {
+  if (head.type !== "ObjectExpression") return false;
+  return reader.resolve(reader.properties(head).get("script"), (list) =>
+    hasDynamicScriptValue(reader, list),
+  );
+}
+
+type ValuePredicate = (node: AnyNode) => boolean;
+type ResolveValue = (input: AnyNode, matches: ValuePredicate) => boolean;
+interface ValueReader {
+  resolve: ResolveValue;
+  properties: (node: AnyNode, scriptEntry?: boolean) => Map<string, AnyNode>;
+  elements: (node: AnyNode) => AnyNode[];
+}
+const MISSING_VALUE = { type: "MissingValue" };
+const FALSY_VALUE = { type: "FalsyValue" };
+const UNKNOWN_VALUE = { type: "UnknownValue" };
+const REF_WRAPPERS = new Set(["ref", "shallowRef"]);
+const NUXT_READY_SOURCES = /^(?:nuxt\/app|#app(?:\/composables(?:\/ready(?:\.js)?)?)?)$/;
+const PLUGIN_MODE_PATH = /(?:^|\/)plugins\/(?:[^/]+\/)*[^/]+\.(server|client)\.[cm]?[jt]sx?$/;
+const OPAQUE_ENTRIES = { type: "UnorderedEntries", entries: [] };
+const MAX_ARRAY_LAYOUTS = 16;
+const ARRAY_MUTATORS = new Set([
+  "push",
+  "unshift",
+  "pop",
+  "shift",
+  "splice",
+  "fill",
+  "copyWithin",
+  "reverse",
+  "sort",
+]);
+
+interface HeadWrite {
+  node: AnyNode;
+  key: string | undefined;
+  value: AnyNode;
+  method?: string;
+}
+
+type ReadPhase =
+  | { kind: "registration" | "server" | "client-update" }
+  | { kind: "client-startup"; before?: AnyNode };
+
+function hasDynamicHeadScript(
+  ctx: RuleContext,
+  call: AnyNode,
+  cache: WeakMap<object, AnyNode[]>,
+): boolean {
+  let at = call;
+  let phase: ReadPhase = { kind: "registration" };
+  const captures = new Map<AnyNode, AnyNode>();
+  const mutations = new Map<AnyNode, HeadWrite[]>();
+  const reactiveContainers = new Map<AnyNode, boolean>();
+  const wrapperName = (node: AnyNode) =>
+    importedName(ctx, node.callee, (source) => source === "vue");
+  const changes = (node: AnyNode, read: AnyNode, deferred = false, live = false) =>
+    (mutations.get(node) ?? []).flatMap((write) => {
+      const owner = nearestFunctionOrProgram(write.node);
+      let anchor = read;
+      let scope = nearestFunctionOrProgram(anchor);
+      for (let depth = 0; depth < captures.size && scope !== owner; depth++) {
+        const capture = captures.get(scope);
+        if (!capture) break;
+        anchor = capture;
+        scope = nearestFunctionOrProgram(anchor);
+      }
+      const replay =
+        deferred &&
+        (phase.kind === "server" ||
+          ((phase.kind === "client-startup" || phase.kind === "client-update") &&
+            (live || reactiveContainers.has(node)))) &&
+        (anchor === read || scope !== owner);
+      if (
+        replay &&
+        phase.kind === "client-startup" &&
+        phase.before &&
+        owner === nearestFunctionOrProgram(call) &&
+        write.node.end > phase.before.start
+      )
+        return [];
+      const relation = writeRelation(write.node, anchor, call, replay);
+      return relation ? [{ ...write, definite: relation === "definite" }] : [];
+    });
+
+  const ownProperties = (
+    node: AnyNode,
+    read: AnyNode,
+    deferred = false,
+    scriptEntry = false,
+  ): Map<string, AnyNode> =>
+    objectProperties(node, stored, (object, properties, readSite) => {
+      const replay = !readSite && deferred;
+      const plainStartupEntry =
+        replay && scriptEntry && phase.kind === "client-startup" && !reactiveContainers.has(object);
+      const registration = plainStartupEntry ? ownProperties(object, read) : undefined;
+      const retainsEntry =
+        registration &&
+        object.properties.every((property: AnyNode) => property.kind === "init") &&
+        [...registration.values()].every((value) => isPrimitiveLiteral(stored(value, read)));
+      const refreshAt = registration ? startupEntryRefresh(registration, read) : 0;
+      for (const { node: write, key, value, definite } of changes(
+        object,
+        readSite ?? read,
+        replay,
+        Boolean(retainsEntry || refreshAt),
+      )) {
+        if (plainStartupEntry && write.start >= call.end && write.end > refreshAt) {
+          if (!retainsEntry || !key || value === UNKNOWN_VALUE) continue;
+          const direct = stored(value, write) ?? unwrapExpression(value);
+          if (
+            ["CallExpression", "ArrowFunctionExpression", "FunctionExpression"].includes(
+              direct?.type,
+            )
+          )
+            continue;
+        }
+        if (key === undefined) {
+          for (const [name, previous] of properties) {
+            properties.set(name, alternatives(previous, value));
+          }
+        } else if (definite && value === MISSING_VALUE) {
+          properties.delete(key);
+        } else if (definite) {
+          properties.set(key, value);
+        } else {
+          properties.set(key, alternatives(properties.get(key), value));
+        }
+      }
+    });
+
+  function startupEntryRefresh(properties: Map<string, AnyNode>, read: AnyNode): number {
+    let refreshAt = 0;
+    for (const value of properties.values()) {
+      const ref = stored(value, read);
+      if (ref?.type !== "CallExpression" || !REF_WRAPPERS.has(wrapperName(ref) ?? "")) continue;
+      const initial = stored(refValue(ref, read, false), read);
+      if (!isPrimitiveLiteral(initial)) continue;
+      const writes = changes(ref, read, true, true).filter(
+        ({ key, node }) => (key === "value" || key === undefined) && node.start >= call.end,
+      );
+      const last = writes.at(-1);
+      if (!last?.definite || last.key !== "value") continue;
+      const next = stored(last.value, last.node);
+      if (isPrimitiveLiteral(next) && !Object.is(initial.value, next.value)) {
+        refreshAt = Math.max(refreshAt, last.node.start);
+      }
+    }
+    return refreshAt;
+  }
+
+  const readingArrays = new Set<AnyNode>();
+  function arrayLayouts(node: AnyNode, read: AnyNode, deferred = false): AnyNode[][] {
+    if (readingArrays.has(node)) return [[OPAQUE_ENTRIES]];
+    readingArrays.add(node);
+    try {
+      let layouts: AnyNode[][] = [[]];
+      const expand = (value: AnyNode): AnyNode[][] => {
+        if (value?.type !== "SpreadElement") return [[value ?? MISSING_VALUE]];
+        const source = stored(value.argument, value);
+        const expanded: AnyNode[][] = [];
+        expressionResults(source ?? value.argument, (branch) => {
+          const array = stored(branch, value);
+          if (array?.type === "ArrayExpression") expanded.push(...arrayLayouts(array, value));
+          else if (branch.type === "CallExpression" && staticMemberName(branch.callee) === "map")
+            expanded.push([unorderedEntries([{ ...value, argument: branch }])]);
+          else expanded.push([OPAQUE_ENTRIES]);
+          return expanded.length > MAX_ARRAY_LAYOUTS;
+        });
+        return expanded.length > MAX_ARRAY_LAYOUTS ? [[OPAQUE_ENTRIES]] : expanded;
+      };
+      for (const entry of node.elements) {
+        const expanded = expand(entry);
+        layouts =
+          layouts.length * expanded.length <= MAX_ARRAY_LAYOUTS
+            ? layouts.flatMap((layout) => expanded.map((items) => [...layout, ...items]))
+            : [[OPAQUE_ENTRIES]];
+      }
+      for (const write of changes(node, read, deferred)) {
+        const updated = layouts.map((layout) =>
+          replayArrayWrite(layout, write, (target) => stored(target, write.node) === node, expand),
+        );
+        layouts = write.definite
+          ? updated
+          : layouts.length * 2 <= MAX_ARRAY_LAYOUTS
+            ? [...layouts, ...updated]
+            : [[OPAQUE_ENTRIES]];
+      }
+      return layouts;
+    } finally {
+      readingArrays.delete(node);
+    }
+  }
+
+  function refValue(node: AnyNode, read: AnyNode, deferred: boolean): AnyNode {
+    if (wrapperName(node) === "computed") {
+      const argument = node.arguments[0];
+      const options = objectProperties(argument);
+      const getter = options.get("get") ?? argument;
+      const setter = options.get("set");
+      if (
+        setter &&
+        changes(node, read, deferred, true).some(
+          ({ key }) => key === "value" || key === undefined,
+        ) &&
+        mayChangeComputedDependencies(setter) &&
+        someValue(
+          getter,
+          (value) =>
+            value.type !== "Literal" &&
+            !(value.type === "TemplateLiteral" && value.expressions.length === 0),
+        )
+      )
+        return MISSING_VALUE;
+      return getter;
+    }
+    let value = node.arguments[0];
+    for (const write of changes(node, read, deferred, true)) {
+      if (write.key !== "value" && write.key !== undefined) continue;
+      value =
+        write.definite && write.key === "value" ? write.value : alternatives(value, write.value);
+    }
+    return value;
+  }
+
+  const projecting = new Set<AnyNode>();
+  function stored(input: AnyNode, read: AnyNode): AnyNode {
+    const node = unwrapExpression(input);
+    if (!node || projecting.has(node)) return null;
+    projecting.add(node);
+    try {
+      if (node.type === "Identifier") {
+        const binding = resolveLexicalBinding(node);
+        return isConstant(binding) ? stored(binding.init, binding) : null;
+      }
+      if (node.type === "MemberExpression") {
+        const object = stored(node.object, read);
+        const key = writtenMemberName(node);
+        if (key === undefined) return null;
+        if (
+          object?.type === "CallExpression" &&
+          key === "value" &&
+          REF_WRAPPERS.has(wrapperName(object) ?? "")
+        )
+          return stored(refValue(object, read, false), read);
+        if (object?.type === "ObjectExpression")
+          return stored(ownProperties(object, read).get(key), read);
+        const index = arrayIndex(key);
+        if (object?.type === "ArrayExpression" && index !== null) {
+          const layouts = arrayLayouts(object, read);
+          const value = layouts[0][index];
+          if (layouts.every((entries) => entries[index] === value && arrayPrefix(entries) > index))
+            return stored(value, read);
+        }
+        return null;
+      }
+      if (node.type === "CallExpression") {
+        const wrapper = wrapperName(node);
+        if (wrapper === "reactive" || wrapper === "shallowReactive")
+          return stored(node.arguments[0], read);
+        if (!wrapper || (wrapper !== "computed" && !REF_WRAPPERS.has(wrapper))) return null;
+      }
+      return node;
+    } finally {
+      projecting.delete(node);
+    }
+  }
+
+  function trackReactive(input: AnyNode, deep: boolean) {
+    if (phase.kind !== "client-startup" && phase.kind !== "client-update") return;
+    const node = stored(input, at);
+    if (node?.type !== "ObjectExpression" && node?.type !== "ArrayExpression") return;
+    if (reactiveContainers.get(node) === true || (!deep && reactiveContainers.has(node))) return;
+    reactiveContainers.set(node, deep);
+    if (!deep) return;
+    const members =
+      node.type === "ObjectExpression"
+        ? ownProperties(node, at, true).values()
+        : arrayLayouts(node, at, true).flatMap(arrayMembers);
+    for (const member of members) trackReactive(member, true);
+  }
+
+  for (const operation of precedingWrites(call, cache)) {
+    const target = unwrapExpression(operation.left ?? operation.argument ?? operation.callee);
+    if (target?.type !== "MemberExpression") continue;
+    const receiver = stored(target.object, operation);
+    const key = writtenMemberName(target);
+    const method = operation.type === "CallExpression" ? key : undefined;
+    if (operation.type === "CallExpression" && (receiver?.type !== "ArrayExpression" || !method))
+      continue;
+    if (!["ObjectExpression", "ArrayExpression", "CallExpression"].includes(receiver?.type))
+      continue;
+    const value = method
+      ? operation.arguments
+      : operation.operator === "="
+        ? operation.right
+        : operation.operator === "delete"
+          ? MISSING_VALUE
+          : UNKNOWN_VALUE;
+    const write = { node: operation, key, value, method };
+    const previous = mutations.get(receiver);
+    if (previous) previous.push(write);
+    else mutations.set(receiver, [write]);
+  }
+
+  const seen = new Set<AnyNode>();
+  const resolve = (
+    input: AnyNode,
+    matches: ValuePredicate,
+    captureAt?: AnyNode,
+    unwrapRefAt?: AnyNode,
+  ): boolean =>
+    someValue(input, (node, getterRead) => {
+      const previous = at;
+      if (getterRead) at = getterRead;
+      const getter = getterRead && captureAt ? nearestFunctionOrProgram(getterRead) : null;
+      const previousCapture = getter && captures.get(getter);
+      if (getter) captures.set(getter, captureAt);
+      const eagerRead = getterRead ? undefined : captureAt;
+      try {
+        if (node.type === "Identifier") {
+          const binding = resolveLexicalBinding(node);
+          if (isConstant(binding)) {
+            if (seen.has(binding)) return matches(MISSING_VALUE);
+            seen.add(binding);
+            const found = resolve(
+              binding.init,
+              matches,
+              eagerRead,
+              getterRead ? undefined : unwrapRefAt,
+            );
+            seen.delete(binding);
+            return found;
+          }
+        }
+        if (node.type === "MemberExpression" && staticMemberName(node) === "value") {
+          const ref = stored(node.object, node);
+          if (ref?.type === "CallExpression" && !seen.has(node)) {
+            seen.add(node);
+            const deferred = getterUsesSetupState(node, call, at);
+            const found = resolve(
+              refValue(ref, node, deferred),
+              matches,
+              wrapperName(ref) === "computed" ? node : undefined,
+            );
+            seen.delete(node);
+            return found;
+          }
+        }
+        if (node.type === "CallExpression") {
+          const wrapper = wrapperName(node);
+          if (wrapper && VUE_VALUE_WRAPPERS.has(wrapper)) {
+            if (wrapper === "unref") return resolve(node.arguments[0], matches, eagerRead, node);
+            if (wrapper === "toValue") return resolve(node.arguments[0], matches, node);
+            if (wrapper === "computed" || REF_WRAPPERS.has(wrapper)) {
+              const capture = (!getterRead && unwrapRefAt) || eagerRead;
+              const read = capture ?? at;
+              const deferred = !capture || getterUsesSetupState(read, call, at);
+              const value = refValue(node, read, deferred);
+              if (wrapper === "ref") trackReactive(value, true);
+              return resolve(value, matches, wrapper === "computed" ? capture : undefined);
+            }
+            trackReactive(node.arguments[0], wrapper === "reactive");
+            return resolve(node.arguments[0], matches);
+          }
+        }
+        return matches(node);
+      } finally {
+        if (getter) {
+          if (previousCapture) captures.set(getter, previousCapture);
+          else captures.delete(getter);
+        }
+        at = previous;
+      }
+    });
+  const reader: ValueReader = {
+    resolve,
+    properties: (node, scriptEntry) => ownProperties(node, at, true, scriptEntry),
+    elements: (node) => [...new Set(arrayLayouts(node, at, true).flatMap(arrayMembers))],
+  };
+  const inspect = () => resolve(call.arguments?.[0], (head) => hasDynamicScript(reader, head));
+  const plugin = ctx.project.nuxt?.manifest?.resolvedPlugins?.find(
+    ({ file }) => file === ctx.file.path,
+  );
+  const mode = plugin?.mode ?? PLUGIN_MODE_PATH.exec(ctx.file.relativePath)?.[1];
+  const clientOnly = isNuxtReadyCallback(ctx, call);
+  if (mode === "server" && clientOnly) return false;
+  if (mode !== "server") {
+    if (isPluginSetup(ctx, call)) {
+      for (const before of startupErrorBoundaries(ctx, call)) {
+        reactiveContainers.clear();
+        phase = { kind: "client-startup", before };
+        if (inspect()) return true;
+      }
+      reactiveContainers.clear();
+      phase = { kind: "client-startup" };
+      if (inspect()) return true;
+    } else {
+      if (inspect()) return true;
+      phase = { kind: "client-update" };
+      if (inspect()) return true;
+    }
+  }
+  if (mode === "client" || clientOnly) return false;
+  phase = { kind: "server" };
+  return inspect();
+}
+
+function startupErrorBoundaries(ctx: RuleContext, call: AnyNode): AnyNode[] {
+  const setup = nearestFunctionOrProgram(call);
+  const boundaries: AnyNode[] = [];
+  walkScriptLocal(setup.body, (node) => {
+    if (node.start < call.end || nearestFunctionOrProgram(node) !== setup) return;
+    const showError = node.type === "CallExpression" && ctx.helpers.isCall(node, "showError");
+    const awaited = node.type === "AwaitExpression" && unwrapExpression(node.argument);
+    const canReject =
+      awaited && (awaited.type === "CallExpression" || awaited.type === "ImportExpression");
+    if (!showError && node.type !== "ThrowStatement" && !canReject) return;
+    if (!showError && caughtInside(node, setup)) return;
+    if (!writeRelation(node, call, call, true)) return;
+    boundaries.push(node);
+  });
+  return boundaries;
+}
+
+function caughtInside(node: AnyNode, setup: AnyNode): boolean {
+  for (
+    let child = node, parent = child.__doctorParent;
+    parent && parent !== setup;
+    child = parent, parent = parent.__doctorParent
+  ) {
+    if (parent.type === "TryStatement" && parent.block === child && parent.handler) return true;
+  }
+  return false;
+}
+
+function isPrimitiveLiteral(node: AnyNode): boolean {
+  return node?.type === "Literal" && !node.regex;
+}
+
+function isPluginSetup(ctx: RuleContext, call: AnyNode): boolean {
+  const setup = nearestFunctionOrProgram(call);
+  if (setup.type !== "ArrowFunctionExpression" && setup.type !== "FunctionExpression") return false;
+  const parent = setup.__doctorParent;
+  const options = parent?.__doctorParent;
+  const input =
+    parent?.type === "Property" &&
+    parent.value === setup &&
+    !parent.computed &&
+    (parent.key.name ?? parent.key.value) === "setup" &&
+    options?.type === "ObjectExpression"
+      ? options
+      : setup;
+  const registration = input.__doctorParent;
+  return (
+    registration?.type === "CallExpression" &&
+    registration.arguments[0] === input &&
+    ctx.helpers.isCall(registration, "defineNuxtPlugin")
+  );
+}
+
+function isNuxtReadyCallback(ctx: RuleContext, call: AnyNode): boolean {
+  for (let node = call.__doctorParent; node; node = node.__doctorParent) {
+    const parent = node.__doctorParent;
+    if (
+      (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") &&
+      parent?.type === "CallExpression" &&
+      parent.arguments[0] === node &&
+      importedName(ctx, unwrapExpression(parent.callee), (source) =>
+        NUXT_READY_SOURCES.test(source),
+      ) === "onNuxtReady"
+    )
+      return true;
+  }
+  return false;
+}
+
+function getterUsesSetupState(read: AnyNode, call: AnyNode, currentRead: AnyNode): boolean {
+  const scope = nearestFunctionOrProgram(read);
+  return (
+    scope !== nearestFunctionOrProgram(call) && scope === nearestFunctionOrProgram(currentRead)
+  );
+}
+
+function mayChangeComputedDependencies(setter: AnyNode): boolean {
+  if (setter.type !== "FunctionExpression" && setter.type !== "ArrowFunctionExpression")
+    return true;
+  let mutates = false;
+  walkScriptLocal(setter.body, (node) => {
+    if (mutates || nearestFunctionOrProgram(node) !== setter) return;
+    if (
+      node.type === "AssignmentExpression" ||
+      node.type === "UpdateExpression" ||
+      node.type === "NewExpression" ||
+      (node.type === "UnaryExpression" && node.operator === "delete")
+    )
+      mutates = true;
+    if (node.type === "CallExpression") {
+      const { callee } = node;
+      mutates = !(
+        callee.type === "MemberExpression" &&
+        staticMemberName(callee) === "log" &&
+        callee.object.type === "Identifier" &&
+        callee.object.name === "console" &&
+        !resolveLexicalBinding(callee.object)
+      );
+    }
+  });
+  return mutates;
+}
+
+function writtenMemberName(node: AnyNode): string | undefined {
+  const property = unwrapExpression(node.property);
+  return node.computed && property?.type === "Literal" && typeof property.value === "number"
+    ? String(property.value)
+    : staticMemberName(node);
+}
+
+function arrayIndex(key: string): number | null {
+  return /^(?:0|[1-9]\d*)$/.test(key) && Number(key) < 0xffffffff ? Number(key) : null;
+}
+
+function arrayPrefix(entries: AnyNode[]): number {
+  const index = entries.findIndex((entry) => entry.type === "UnorderedEntries");
+  return index < 0 ? entries.length : index;
+}
+
+function arrayMembers(entries: AnyNode[]): AnyNode[] {
+  return entries.flatMap((entry) => (entry.type === "UnorderedEntries" ? entry.entries : [entry]));
+}
+
+function unorderedEntries(entries: AnyNode[]): AnyNode {
+  return { type: "UnorderedEntries", entries: arrayMembers(entries) };
+}
+
+function integerArgument(input: AnyNode): number | undefined {
+  const node = unwrapExpression(input);
+  if (node?.type === "Literal" && Number.isSafeInteger(node.value)) return node.value;
   if (
-    [
-      "ParenthesizedExpression",
-      "TSAsExpression",
-      "TSSatisfiesExpression",
-      "TSTypeAssertion",
-      "TSNonNullExpression",
-    ].includes(node.type)
+    node?.type === "UnaryExpression" &&
+    node.operator === "-" &&
+    node.argument.type === "Literal" &&
+    Number.isSafeInteger(node.argument.value)
   )
-    return hasExecutableScriptHeadEntry(node.expression);
-  if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") {
-    return node.body.type === "BlockStatement"
-      ? returnedHead(node.body).hasScript
-      : hasExecutableScriptHeadEntry(node.body);
+    return -node.argument.value;
+  return undefined;
+}
+
+function replayArrayWrite(
+  entries: AnyNode[],
+  { key, method, value }: HeadWrite,
+  isReceiver: (node: AnyNode) => boolean,
+  expand: (entry: AnyNode) => AnyNode[][],
+): AnyNode[] {
+  const expandArguments = (args: AnyNode[]) =>
+    args.flatMap((argument) => {
+      const expanded = expand(argument);
+      return expanded.length === 1 ? expanded[0] : [OPAQUE_ENTRIES];
+    });
+  const prefix = arrayPrefix(entries);
+  const ordered = prefix === entries.length;
+  if (method === "push") return [...entries, ...expandArguments(value)];
+  if (method === "unshift") return [...expandArguments(value), ...entries];
+  if (method === "reverse") return entries.slice().reverse();
+  if (method === "sort") return entries.length > 1 ? [unorderedEntries(entries)] : entries;
+  if (method === "pop" || method === "shift") {
+    const result = method === "pop" ? entries.slice() : entries.slice().reverse();
+    let opaque = false;
+    while (result.length > 0) {
+      const last = result.pop();
+      if (last.type !== "UnorderedEntries") break;
+      opaque = true;
+      if (last.entries.some((entry: AnyNode) => entry.type !== "SpreadElement")) break;
+    }
+    if (opaque) result.push(OPAQUE_ENTRIES);
+    return method === "pop" ? result : result.reverse();
   }
-  if (node.type === "ConditionalExpression") {
-    const truthiness = staticTruthiness(node.test);
-    if (truthiness !== null)
-      return hasExecutableScriptHeadEntry(truthiness ? node.consequent : node.alternate);
-    return (
-      hasExecutableScriptHeadEntry(node.consequent) || hasExecutableScriptHeadEntry(node.alternate)
-    );
+  if (method === "splice") {
+    if (value.length === 0) return entries;
+    const startNode = unwrapExpression(value[0]);
+    const atEnd = staticMemberName(startNode) === "length" && isReceiver(startNode.object);
+    const start = atEnd && ordered ? entries.length : integerArgument(startNode);
+    const count = integerArgument(value[1]);
+    if (value.slice(0, 2).some((entry: AnyNode) => entry.type === "SpreadElement"))
+      return [OPAQUE_ENTRIES];
+    const inserted = expandArguments(value.slice(2));
+    if (atEnd) return [...entries, ...inserted];
+    if (start !== undefined && (value.length === 1 || count !== undefined) && ordered) {
+      const result = entries.slice();
+      if (count === undefined) result.splice(start);
+      else result.splice(start, count, ...inserted);
+      return result;
+    }
+    if (start !== undefined && start >= 0 && start <= prefix) {
+      if (count !== undefined && start + Math.max(0, count) <= prefix) {
+        return [
+          ...entries.slice(0, start),
+          ...inserted,
+          ...entries.slice(start + Math.max(0, count)),
+        ];
+      }
+      if (value.length === 1) return entries.slice(0, start);
+      return [...entries.slice(0, start), ...inserted, OPAQUE_ENTRIES];
+    }
+    return [
+      unorderedEntries(count !== undefined && count <= 0 ? [...entries, ...inserted] : inserted),
+    ];
   }
-  if (node.type === "LogicalExpression") {
-    const truthiness = staticTruthiness(node.left);
-    if (node.operator === "&&")
-      return truthiness === false ? false : hasExecutableScriptHeadEntry(node.right);
-    if (node.operator === "||")
-      return truthiness === true
-        ? hasExecutableScriptHeadEntry(node.left)
-        : hasExecutableScriptHeadEntry(node.left) || hasExecutableScriptHeadEntry(node.right);
+  if (method === "fill" || method === "copyWithin") {
+    if (value.some((entry: AnyNode) => entry.type === "SpreadElement")) return [OPAQUE_ENTRIES];
+    if (method === "fill" && value.length === 0)
+      return entries.map((entry) =>
+        entry.type === "UnorderedEntries" ? OPAQUE_ENTRIES : MISSING_VALUE,
+      );
+    const target =
+      method === "copyWithin"
+        ? (integerArgument(value[0]) ?? (value.length === 0 ? 0 : undefined))
+        : 0;
+    const start = value.length < 2 ? 0 : integerArgument(value[1]);
+    const end =
+      value.length < 3 ? (ordered ? entries.length : undefined) : integerArgument(value[2]);
+    if (
+      target !== undefined &&
+      start !== undefined &&
+      end !== undefined &&
+      (ordered ||
+        (target >= 0 &&
+          start >= 0 &&
+          end >= 0 &&
+          end <= prefix &&
+          target + Math.max(0, end - start) <= prefix))
+    ) {
+      const result = entries.slice();
+      return method === "fill"
+        ? result.fill(value[0], start, end)
+        : result.copyWithin(target, start, end);
+    }
+    const firstWrite = method === "fill" ? start : target;
+    const unaffected =
+      firstWrite !== undefined && firstWrite >= 0 ? Math.min(firstWrite, prefix) : 0;
+    if (
+      method === "fill" &&
+      start !== undefined &&
+      start >= 0 &&
+      start < prefix &&
+      value.length === 2
+    )
+      return [...entries.slice(0, start), unorderedEntries([value[0]])];
+    return [...entries.slice(0, unaffected), OPAQUE_ENTRIES];
   }
-  if (node.type !== "ObjectExpression") return false;
-  return (node.properties ?? []).some((property: AnyNode) => {
-    if (property?.type !== "Property" || propertyKeyName(property) !== "script") return false;
-    return hasExecutableScriptValue(property.value);
+  if (key === "length") {
+    const length = integerArgument(value);
+    if (length === undefined || length < 0) return [OPAQUE_ENTRIES];
+    if (ordered && length > entries.length + 256) return [...entries, OPAQUE_ENTRIES];
+    if (length <= prefix) return entries.slice(0, length);
+    return ordered
+      ? [...entries, ...Array(length - entries.length).fill(MISSING_VALUE)]
+      : [...entries.slice(0, prefix), OPAQUE_ENTRIES];
+  }
+  if (key === undefined) return [OPAQUE_ENTRIES];
+  const index = arrayIndex(key);
+  if (index === null) return entries;
+  if (index < prefix || (ordered && index <= entries.length + 256)) {
+    if (index >= entries.length && value === MISSING_VALUE) return entries;
+    const result = entries.slice();
+    while (result.length < index) result.push(MISSING_VALUE);
+    result[index] = value;
+    return result;
+  }
+  return [...entries.slice(0, prefix), unorderedEntries([value])];
+}
+
+function alternatives(previous: AnyNode, value: AnyNode): AnyNode {
+  return { type: "ConditionalExpression", consequent: previous ?? MISSING_VALUE, alternate: value };
+}
+
+function precedingWrites(call: AnyNode, cache: WeakMap<object, AnyNode[]>): AnyNode[] {
+  let program = call;
+  while (program.__doctorParent) program = program.__doctorParent;
+  let writes = cache.get(program);
+  if (!writes) {
+    const collected: AnyNode[] = [];
+    walkScriptLocal(program, (node) => {
+      if (
+        node.type === "AssignmentExpression" ||
+        node.type === "UpdateExpression" ||
+        (node.type === "UnaryExpression" && node.operator === "delete") ||
+        (node.type === "CallExpression" &&
+          node.callee.type === "MemberExpression" &&
+          ARRAY_MUTATORS.has(staticMemberName(node.callee) ?? ""))
+      )
+        collected.push(node);
+    });
+    writes = collected.sort((left, right) => left.end - right.end);
+    cache.set(program, writes);
+  }
+  return writes;
+}
+
+function writeRelation(
+  write: AnyNode,
+  read: AnyNode,
+  call: AnyNode,
+  deferred: boolean,
+): "definite" | "possible" | undefined {
+  const scope = nearestFunctionOrProgram(write);
+  let anchor = read;
+  if (nearestFunctionOrProgram(read) !== scope && nearestFunctionOrProgram(call) === scope) {
+    anchor = call;
+  }
+  const ancestors = new Set<AnyNode>();
+  for (let node = anchor; node; node = node.__doctorParent) {
+    ancestors.add(node);
+    if (node === scope) break;
+    if (nearestFunctionOrProgram(node) === node) anchor = node;
+  }
+  const setupRead = deferred && scope === nearestFunctionOrProgram(call) && anchor === call;
+  if (!ancestors.has(scope) || (!setupRead && write.end > anchor.start)) return;
+  let definite = true;
+  if (
+    setupRead &&
+    write.start >= call.end &&
+    ![...ancestors].some(
+      (node) => node.type === "TryStatement" && containsNode(node.finalizer, write),
+    )
+  ) {
+    for (
+      let child = call, parent = child.__doctorParent;
+      parent;
+      child = parent, parent = parent.__doctorParent
+    ) {
+      if (parent.type === "BlockStatement" || parent.type === "Program") {
+        for (const statement of parent.body) {
+          if (statement.start < child.end || statement.end > write.start) continue;
+          const exit = returnedValue(statement, () => true);
+          if (
+            exit.terminates &&
+            (containsNode(parent, write) || statement.type === "ReturnStatement")
+          )
+            return;
+          if (exit.found || exit.terminates) definite = false;
+        }
+      }
+      if (parent === scope) break;
+    }
+  }
+  for (
+    let child = write, parent = child.__doctorParent;
+    parent && parent !== scope;
+    child = parent, parent = parent.__doctorParent
+  ) {
+    if (ancestors.has(child)) return;
+    if (ancestors.has(parent) && (parent.type === "BlockStatement" || parent.type === "Program"))
+      break;
+    if (parent.type === "TryStatement" && child === parent.finalizer && ancestors.has(parent))
+      break;
+    if (
+      (parent.type === "IfStatement" || parent.type === "ConditionalExpression") &&
+      child !== parent.test
+    ) {
+      if (ancestors.has(parent)) return;
+      const truthiness = staticTruthiness(parent.test);
+      if (truthiness !== null && child !== (truthiness ? parent.consequent : parent.alternate))
+        return;
+      definite &&= truthiness !== null;
+    } else if (parent.type === "LogicalExpression" && child === parent.right) {
+      const fallback = logicalFallback(parent.operator);
+      if (!expressionResults(parent.left, (_, kind) => (kind & fallback) !== 0)) return;
+      definite &&= !expressionResults(parent.left, (_, kind) => (kind & ~fallback) !== 0);
+    } else if (
+      [
+        "SwitchCase",
+        "CatchClause",
+        "TryStatement",
+        "ForStatement",
+        "ForInStatement",
+        "ForOfStatement",
+        "WhileStatement",
+        "DoWhileStatement",
+      ].includes(parent.type)
+    ) {
+      definite = false;
+    }
+  }
+  return definite ? "definite" : "possible";
+}
+
+function containsNode(container: AnyNode, node: AnyNode): boolean {
+  return container && container.start <= node.start && node.end <= container.end;
+}
+
+type ReadPredicate = (node: AnyNode, getterRead?: AnyNode) => boolean;
+const TRUTHY = 1;
+const FALSY = 2;
+const NULL = 4;
+const UNDEFINED = 8;
+const NULLISH = NULL | UNDEFINED;
+const ANY_VALUE = TRUTHY | FALSY | NULLISH;
+
+function logicalFallback(operator: string): number {
+  return operator === "&&" ? TRUTHY : operator === "||" ? FALSY | NULLISH : NULLISH;
+}
+
+function someValue(input: AnyNode, matches: ReadPredicate): boolean {
+  return expressionResults(input, (node) => {
+    if (node.type !== "ArrowFunctionExpression" && node.type !== "FunctionExpression")
+      return matches(node);
+    if (node.body.type !== "BlockStatement")
+      return someValue(node.body, (value, read) => matches(value, read ?? node.body));
+    const result = returnedValue(node.body, matches);
+    return result.found || (!result.terminates && matches(MISSING_VALUE));
   });
 }
 
-function returnedHead(node: AnyNode): { hasScript: boolean; terminates: boolean } {
-  const empty = { hasScript: false, terminates: false };
+function expressionResults(
+  input: AnyNode,
+  visit: (node: AnyNode, kind: number) => boolean,
+  bindings = new Set<AnyNode>(),
+): boolean {
+  const node = unwrapExpression(input);
+  if (
+    !node ||
+    node === MISSING_VALUE ||
+    (node.type === "UnaryExpression" && node.operator === "void") ||
+    (node.type === "Identifier" && node.name === "undefined" && !resolveLexicalBinding(node))
+  )
+    return visit(MISSING_VALUE, UNDEFINED);
+  if (node.type === "ConditionalExpression") {
+    const truthiness = staticTruthiness(node.test);
+    return (
+      (truthiness !== false && expressionResults(node.consequent, visit, bindings)) ||
+      (truthiness !== true && expressionResults(node.alternate, visit, bindings))
+    );
+  }
+  if (node.type === "LogicalExpression") {
+    const fallback = logicalFallback(node.operator);
+    let canFallBack = false;
+    const found = expressionResults(
+      node.left,
+      (value, kind) => {
+        canFallBack ||= (kind & fallback) !== 0;
+        const kept = kind & ~fallback;
+        if (kept === 0) return false;
+        if (node.operator !== "&&" || kept === kind) return visit(value, kept);
+        const present = kept & ~UNDEFINED;
+        return (
+          ((kept & UNDEFINED) !== 0 && visit(MISSING_VALUE, UNDEFINED)) ||
+          (present !== 0 && visit(FALSY_VALUE, present))
+        );
+      },
+      bindings,
+    );
+    return found || (canFallBack && expressionResults(node.right, visit, bindings));
+  }
+  return visit(node, expressionKind(node, bindings));
+}
+
+function expressionKind(node: AnyNode, bindings: Set<AnyNode>): number {
+  if (node.type === "Identifier") {
+    const binding = resolveLexicalBinding(node);
+    if (isConstant(binding) && !bindings.has(binding)) {
+      bindings.add(binding);
+      let kinds = 0;
+      expressionResults(
+        binding.init,
+        (_, kind) => {
+          kinds |= kind;
+          return false;
+        },
+        bindings,
+      );
+      bindings.delete(binding);
+      return kinds;
+    }
+  }
+  if (
+    (node.type === "UnaryExpression" && node.operator === "!") ||
+    (node.type === "BinaryExpression" &&
+      ["==", "!=", "===", "!==", "<", "<=", ">", ">=", "in", "instanceof"].includes(
+        node.operator,
+      )) ||
+    (node.type === "CallExpression" &&
+      node.callee.type === "Identifier" &&
+      node.callee.name === "Boolean" &&
+      !resolveLexicalBinding(node.callee))
+  )
+    return TRUTHY | FALSY;
+  if (node.type === "Literal" && node.value === null) return NULL;
+  const truthiness = staticTruthiness(node);
+  return truthiness === null ? ANY_VALUE : truthiness ? TRUTHY : FALSY;
+}
+
+function returnedValue(
+  node: AnyNode,
+  matches: ReadPredicate,
+): { found: boolean; terminates: boolean } {
+  const empty = { found: false, terminates: false };
   if (!node) return empty;
   if (node.type === "ReturnStatement")
-    return { hasScript: hasExecutableScriptHeadEntry(node.argument), terminates: true };
-  if (node.type === "ThrowStatement") return { hasScript: false, terminates: true };
+    return {
+      found: someValue(node.argument, (value, read) => matches(value, read ?? node)),
+      terminates: true,
+    };
+  if (node.type === "ThrowStatement") return { found: false, terminates: true };
   if (node.type === "BreakStatement" || node.type === "ContinueStatement")
-    return { hasScript: false, terminates: true };
+    return { found: false, terminates: true };
   if (node.type === "BlockStatement") {
-    let hasScript = false;
+    let found = false;
     for (const statement of node.body) {
-      const result = returnedHead(statement);
-      hasScript ||= result.hasScript;
-      if (result.terminates) return { hasScript, terminates: true };
+      const result = returnedValue(statement, matches);
+      found ||= result.found;
+      if (result.terminates) return { found, terminates: true };
     }
-    return { hasScript, terminates: false };
+    return { found, terminates: false };
   }
   if (node.type === "TryStatement") {
-    const finalizer = returnedHead(node.finalizer);
+    const finalizer = returnedValue(node.finalizer, matches);
     if (finalizer.terminates) return finalizer;
-    const block = returnedHead(node.block);
+    const block = returnedValue(node.block, matches);
     const canThrow = mayThrow(node.block);
-    const handler = canThrow ? returnedHead(node.handler?.body) : empty;
+    const handler = canThrow ? returnedValue(node.handler?.body, matches) : empty;
     return {
-      hasScript: finalizer.hasScript || block.hasScript || handler.hasScript,
+      found: finalizer.found || block.found || handler.found,
       terminates: block.terminates && (!node.handler || !canThrow || handler.terminates),
     };
   }
   if (node.type === "IfStatement") {
     const truthiness = staticTruthiness(node.test);
-    if (truthiness !== null) return returnedHead(truthiness ? node.consequent : node.alternate);
-    const consequent = returnedHead(node.consequent);
-    const alternate = returnedHead(node.alternate);
+    if (truthiness !== null)
+      return returnedValue(truthiness ? node.consequent : node.alternate, matches);
+    const consequent = returnedValue(node.consequent, matches);
+    const alternate = returnedValue(node.alternate, matches);
     return {
-      hasScript: consequent.hasScript || alternate.hasScript,
+      found: consequent.found || alternate.found,
       terminates: consequent.terminates && alternate.terminates,
     };
   }
@@ -127,22 +1006,25 @@ function returnedHead(node: AnyNode): { hasScript: boolean; terminates: boolean 
     node.type === "LabeledStatement"
   ) {
     if (node.type === "LabeledStatement") {
-      const result = returnedHead(node.body);
+      const result = returnedValue(node.body, matches);
       return result.terminates && containsBreakToLabel(node.body, node.label?.name)
-        ? { hasScript: result.hasScript, terminates: false }
+        ? { found: result.found, terminates: false }
         : result;
     }
     if (node.type !== "DoWhileStatement" && node.test && staticTruthiness(node.test) === false)
       return empty;
-    return { hasScript: returnedHead(node.body).hasScript, terminates: false };
+    return { found: returnedValue(node.body, matches).found, terminates: false };
   }
   if (node.type === "SwitchStatement") {
-    let hasScript = false;
+    let found = false;
     for (const switchCase of node.cases ?? []) {
-      const result = returnedHead({ type: "BlockStatement", body: switchCase.consequent ?? [] });
-      hasScript ||= result.hasScript;
+      const result = returnedValue(
+        { type: "BlockStatement", body: switchCase.consequent ?? [] },
+        matches,
+      );
+      found ||= result.found;
     }
-    return { hasScript, terminates: false };
+    return { found, terminates: false };
   }
   return empty;
 }
@@ -162,20 +1044,20 @@ function containsBreakToLabel(node: AnyNode, label: string | undefined): boolean
   });
 }
 
-function staticTruthiness(node: AnyNode): boolean | null {
+function staticTruthiness(input: AnyNode): boolean | null {
+  const node = unwrapExpression(input);
   if (
     [
-      "ParenthesizedExpression",
-      "TSAsExpression",
-      "TSSatisfiesExpression",
-      "TSTypeAssertion",
-      "TSNonNullExpression",
+      "ObjectExpression",
+      "ArrayExpression",
+      "ArrowFunctionExpression",
+      "FunctionExpression",
     ].includes(node?.type)
   )
-    return staticTruthiness(node.expression);
-  if (node?.type === "ObjectExpression" || node?.type === "ArrayExpression") return true;
-  if (node?.type !== "Literal") return null;
-  return Boolean(node.value);
+    return true;
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
+    return Boolean(node.quasis[0].value.cooked);
+  return node?.type === "Literal" ? Boolean(node.value) : null;
 }
 
 function mayThrow(node: AnyNode): boolean {
@@ -208,36 +1090,170 @@ function mayThrow(node: AnyNode): boolean {
   });
 }
 
-function hasExecutableScriptValue(node: AnyNode): boolean {
-  if (!node || typeof node !== "object") return false;
-  if (node.type === "ParenthesizedExpression") return hasExecutableScriptValue(node.expression);
+function hasDynamicScriptValue(reader: ValueReader, node: AnyNode): boolean {
+  const { resolve } = reader;
   if (node.type === "ArrayExpression")
-    return (node.elements ?? []).some((element: AnyNode) => hasExecutableScriptValue(element));
-  if (node.type === "CallExpression" && calleePropertyName(node) === "map")
-    return hasExecutableScriptValue(node.arguments?.[0]?.body);
-  if (node.type !== "ObjectExpression") return true;
-  const type = staticPropertyString(node, "type")?.toLowerCase();
-  return !type || !NON_EXECUTABLE_SCRIPT_TYPES.has(type);
+    return reader
+      .elements(node)
+      .some((value) =>
+        value?.type === "SpreadElement"
+          ? resolve(value.argument, (list) => hasDynamicScriptValue(reader, list))
+          : resolve(value, (entry) => hasDynamicScriptEntry(reader, entry)),
+      );
+  if (
+    node.type === "CallExpression" &&
+    node.callee.type === "MemberExpression" &&
+    staticMemberName(node.callee) === "map"
+  )
+    return resolve(node.arguments[0], (entry) => hasDynamicScriptEntry(reader, entry));
+  return node.type === "ObjectExpression" && hasDynamicScriptEntry(reader, node);
 }
 
-function staticPropertyString(node: AnyNode, name: string): string | null {
-  for (const property of node.properties ?? []) {
-    if (property?.type !== "Property" || propertyKeyName(property) !== name) continue;
-    const value = property.value;
-    if (value?.type === "Literal" && typeof value.value === "string") return value.value;
+function hasDynamicScriptEntry(reader: ValueReader, node: AnyNode): boolean {
+  const { resolve } = reader;
+  if (node.type !== "ObjectExpression") {
+    const value = node.type === "ChainExpression" ? node.expression : node;
+    return (
+      (["Identifier", "MemberExpression", "TemplateLiteral"].includes(value.type) ||
+        (value.type === "BinaryExpression" && value.operator === "+")) &&
+      isRuntimeSource(resolve, value)
+    );
   }
-  return null;
+  const properties = new Map<string, AnyNode[]>();
+  for (const [key, value] of reader.properties(node, true)) {
+    if (key === "innerHTML" || key === "textContent" || key === "children") {
+      properties.set(key, [value]);
+    } else {
+      const name = key.toLowerCase();
+      if (name === "src" || name === "type") {
+        const values = properties.get(name);
+        if (values) values.push(value);
+        else properties.set(name, [value]);
+      }
+    }
+  }
+  const resolveAttribute = (name: string, matches: ValuePredicate): boolean => {
+    for (const value of (properties.get(name) ?? []).toReversed()) {
+      let fallsThrough = false;
+      if (
+        resolve(value, (node) => {
+          if (node === MISSING_VALUE) {
+            fallsThrough = true;
+            return false;
+          }
+          return matches(node);
+        })
+      )
+        return true;
+      if (!fallsThrough) return false;
+    }
+    return matches(MISSING_VALUE);
+  };
+  if (isDataScriptType((matches) => resolveAttribute("type", matches))) return false;
+  for (const name of SCRIPT_SOURCE_FIELDS) {
+    if (resolveAttribute(name, (value) => isRuntimeSource(resolve, value))) return true;
+  }
+  return false;
 }
 
-function calleePropertyName(node: AnyNode): string | null {
-  const callee = node?.callee;
-  return callee?.property?.name ?? callee?.property?.value ?? null;
+function isDataScriptType(someType: (matches: ValuePredicate) => boolean): boolean {
+  let hasDataType = false;
+  const hasOtherType = someType((node) => {
+    const value =
+      node.type === "Literal"
+        ? node.value
+        : node.type === "TemplateLiteral" && node.expressions.length === 0
+          ? node.quasis[0].value.cooked
+          : null;
+    if (typeof value !== "string" || !NON_EXECUTABLE_SCRIPT_TYPES.has(value.toLowerCase()))
+      return true;
+    hasDataType = true;
+    return false;
+  });
+  return hasDataType && !hasOtherType;
+}
+
+function isRuntimeSource(resolve: ResolveValue, node: AnyNode): boolean {
+  const inspect = (value: AnyNode) => resolve(value, (part) => isRuntimeSource(resolve, part));
+  switch (node.type) {
+    case "MissingValue":
+    case "FalsyValue":
+    case "Literal":
+      return false;
+    case "Identifier": {
+      const binding = resolveLexicalBinding(node);
+      if (!binding || binding.__doctorParent?.type === "ImportDeclaration") return false;
+      return !isConstant(binding);
+    }
+    case "TemplateLiteral":
+      return node.expressions.some(inspect);
+    case "BinaryExpression":
+      return inspect(node.left) || inspect(node.right);
+    default:
+      return true;
+  }
+}
+
+function objectProperties(
+  node: AnyNode,
+  readSpread?: (node: AnyNode, read: AnyNode) => AnyNode,
+  applyWrites?: (node: AnyNode, properties: Map<string, AnyNode>, read: AnyNode) => void,
+): Map<string, AnyNode> {
+  const seen = new Set<AnyNode>();
+  const readObject = (
+    input: AnyNode,
+    read?: AnyNode,
+  ): { properties: Map<string, AnyNode>; opaque: boolean } => {
+    const value = unwrapExpression(input);
+    if (value?.type === "Identifier") {
+      const binding = resolveLexicalBinding(value);
+      if (isConstant(binding) && !seen.has(binding)) {
+        seen.add(binding);
+        const result = readObject(binding.init, read);
+        seen.delete(binding);
+        return result;
+      }
+    }
+    const properties = new Map<string, AnyNode>();
+    if (value?.type !== "ObjectExpression" || seen.has(value))
+      return { properties, opaque: value?.type !== "Literal" };
+    seen.add(value);
+    let opaque = false;
+    for (const property of value.properties) {
+      if (property.type === "SpreadElement") {
+        const spread = property.argument;
+        const source = readObject(readSpread ? readSpread(spread, spread) : spread, spread);
+        if (source.opaque) {
+          opaque = true;
+          properties.clear();
+        }
+        for (const [key, entry] of source.properties) properties.set(key, entry);
+      } else {
+        const key = propertyKeyName(property);
+        if (key === null) {
+          opaque = true;
+          properties.clear();
+        } else if (property.kind !== "set") properties.set(key, property.value);
+      }
+    }
+    applyWrites?.(value, properties, read);
+    seen.delete(value);
+    return { properties, opaque };
+  };
+  return readObject(node).properties;
+}
+
+function isConstant(binding: AnyNode): boolean {
+  return (
+    binding?.type === "VariableDeclarator" &&
+    binding.id.type === "Identifier" &&
+    binding.__doctorParent?.kind === "const"
+  );
 }
 
 function propertyKeyName(property: AnyNode): string | null {
-  const key = property?.key;
-  if (!key) return null;
-  if (key.type === "Identifier") return key.name;
-  if (key.type === "Literal") return String(key.value);
-  return null;
+  if (property?.type !== "Property") return null;
+  const key = property.key;
+  if (!property.computed && key.type === "Identifier") return key.name;
+  return key.type === "Literal" && typeof key.value === "string" ? key.value : null;
 }

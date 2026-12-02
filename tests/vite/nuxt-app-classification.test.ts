@@ -310,7 +310,7 @@ test("integration-only projects execute Nuxt security rules", async () => {
     }),
     "src/nuxt.ts": nuxtModule,
     "src/runtime/plugins/head.ts":
-      "import { useHead } from '#imports'; useHead({ script: [{ innerHTML: 'alert(1)' }] })",
+      "import { useHead } from '#imports'; useHead({ script: [{ innerHTML: useRoute().query.code }] })",
   });
   const rule = "nuxt/security/no-unsafe-usehead-script";
   const result = await runViteDoctor({ root, cache: false, rules: rule });
