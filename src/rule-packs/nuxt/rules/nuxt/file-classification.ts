@@ -9,6 +9,7 @@ import type { RuleContext } from "../../../../core/index.js";
 import { projectWorkspacePackages } from "../../../../core/internal/applicability.js";
 import { owningWorkspacePackage } from "../../../../core/internal/workspace-packages.js";
 import { pageNeverRendersOnServer } from "../../../../core/internal/route-rules.js";
+import { readNuxtAppSourceDirectory } from "./app-source-directory.js";
 
 export const NUXT_APP_DIRS = new Set([
   "assets",
@@ -164,6 +165,11 @@ export function isNuxtSsrEntryPath(ctx: RuleContext, file: string) {
   );
 }
 
+export function owningAppRendersOnServer(ctx: RuleContext) {
+  const owner = owningNuxtAppSource(ctx, ctx.file.path);
+  return owner?.root !== nuxtInventoryRoot(ctx) || rendersOnServer(ctx);
+}
+
 export function isExplicitlyScannedByNuxt(
   ctx: RuleContext,
   kind: "imports" | "shared",
@@ -208,8 +214,8 @@ export function nuxtPagePath(ctx: RuleContext): string | null {
 }
 
 /** The file's path inside its Nuxt app's source directory, or null outside one. */
-export function nuxtSourcePath(ctx: RuleContext): string | null {
-  const file = toPosixPath(resolve(ctx.project.root, ctx.file.path));
+export function nuxtSourcePath(ctx: RuleContext, path = ctx.file.path): string | null {
+  const file = toPosixPath(resolve(ctx.project.root, path));
   const source = owningNuxtAppSource(ctx, file);
   if (!source || file === source.srcDir || !isInside(file, source.srcDir)) return null;
   return relative(source.srcDir, file);
@@ -316,13 +322,14 @@ export function nuxtAppSources(ctx: RuleContext): NuxtAppSource[] {
   ]);
   const sources = [...roots].map((root): NuxtAppSource => {
     const layer = layers.find((candidate) => candidate.root === root);
-    const srcDir = layer?.srcDir
-      ? resolve(root, layer.srcDir)
-      : root === primaryRoot && nuxt?.appDir
-        ? resolve(ctx.project.root, nuxt.appDir)
-        : ctx.fs.exists(join(root, "app"))
-          ? join(root, "app")
-          : root;
+    const preparedSrcDir = nuxt?.manifest?.isCurrent
+      ? layer?.srcDir !== undefined
+        ? resolve(root, layer.srcDir)
+        : root === primaryRoot && nuxt.appDir
+          ? resolve(ctx.project.root, nuxt.appDir)
+          : undefined
+      : undefined;
+    const srcDir = preparedSrcDir ?? readNuxtAppSourceDirectory(ctx, root) ?? root;
     return {
       root,
       srcDir: toPosixPath(srcDir),
