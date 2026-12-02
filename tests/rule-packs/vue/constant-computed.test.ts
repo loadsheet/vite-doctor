@@ -97,3 +97,40 @@ export const heading = computed(() => 'Trades')`,
     "This computed() always returns 'Trades'. It reads no reactive source, so it never recomputes.",
   ]);
 });
+
+test("reports logical guards but allows logical results to preserve refs", async () => {
+  const result = await runRuleFixture({
+    framework: "vue",
+    rule: noConstantComputed,
+    files: {
+      "src/fallbacks.ts": `import { computed } from 'vue'
+export const canEdit = (computed(() => false) as object) && allowed.value
+export const withGuard = allowed.value && computed(() => 'and result')
+export const withFalsy = provided || computed(() => 'or fallback')
+export const withNullish = provided ?? computed(() => 'nullish fallback')
+export const orResult = computed(() => 'or result') || provided
+export const nullishResult = computed(() => 'nullish result') ?? provided`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    "This computed() always returns false. It reads no reactive source, so it never recomputes.",
+  ]);
+});
+
+test("allows computed refs returned directly from inject default factories", async () => {
+  const result = await runRuleFixture({
+    framework: "vue",
+    rule: noConstantComputed,
+    files: {
+      "src/injections.ts": `import { computed, inject as useInjection } from 'vue'
+export const fromArrow = useInjection(key, () => computed(() => false), true).value
+export const fromFunction = useInjection(key, function () { return computed(() => null) }, true).value
+export const plainDefault = useInjection(key, () => computed(() => 'plain function'), false)`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    "This computed() always returns 'plain function'. It reads no reactive source, so it never recomputes.",
+  ]);
+});
