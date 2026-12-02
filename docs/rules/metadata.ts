@@ -1953,7 +1953,7 @@ export const ruleDocumentationMetadata = {
   "nuxt/runtime/no-secret-in-public-config": {
     description:
       "Flags secret in public config in Nuxt runtime code before it leaks into runtime behavior.",
-    why: "Secrets that reach public runtime config or client bundles can be exposed to every visitor and crawler. Keys that are public by design, such as publishable, site, widget, project, or bare `key` values, are not reported; generic `apiKey` names are reported as a low-confidence warning because browser keys like Firebase or Algolia search keys belong in public config.",
+    why: "Secrets that reach public runtime config or client bundles can be exposed to every visitor and crawler. Keys that are public by design, such as publishable, site, widget, project, or bare `key` values, are not reported; generic `apiKey` names are reported as a low-confidence warning because some API keys are meant for browsers. The Firebase web config's `apiKey` is exempt when its object also defines `authDomain` and `projectId`. A browser-facing qualifier immediately before `Token` (as in `cloudflareAnalyticsToken`) exempts the token only if the name has no server credential qualifier such as `api` or `access`.",
     recommendedReplacement:
       "Move secrets to private runtimeConfig and read them only on the server.",
     examples: [
@@ -2031,8 +2031,8 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/shared/no-vue-or-nitro-context-in-shared": {
     description:
-      "Report shared/ code, in the root project and in layers, that imports or calls something only the Vue app or the Nitro server has: vue, nuxt/app, #app, #imports, #ui, h3, nitropack, nitro, Node built-ins, app code through ~/ or relative paths, process.env, and Nuxt or Nitro context helpers. Type-only imports are allowed.",
-    why: "Nuxt bundles shared/ into both the app and the server, and its docs say shared code cannot import Vue or Nitro code. Only #app fails the build: vue builds without a warning, node:fs gives only a Vite warning, and app code imported through ~/ ends up in the server bundle. process.env holds the server's environment on the server and is empty or replaced at build time in the browser.",
+      "Finds shared/ code that depends on Vue or Nitro context, uses Node APIs, or reads process.env. Doctor follows app imports to check for framework dependencies and allows type-only imports.",
+    why: "Nuxt makes shared/ code available to the app and the server. Node APIs and runtime process.env reads report as errors when Doctor finds an import path from a browser-capable Nuxt app entry. When no such path appears in the Doctor Run, the rule warns once about the server dependency.",
     recommendedReplacement:
       "Keep shared/ code pure: pass context and configuration in as parameters. Move Vue composables to app/composables/, Nitro and Node code to server/utils/, and read configuration with useRuntimeConfig() on the side that needs it.",
     examples: [
@@ -3242,7 +3242,7 @@ export const ruleDocumentationMetadata = {
   "vue/security/restrict-v-html": {
     description:
       "Traces the HTML bound to v-html and flags it when it comes from the route, a request, storage, or a v-model input.",
-    why: "v-html sets innerHTML without escaping, so markup in a value a visitor can shape runs as script in the page. Doctor follows the value through refs, computed values, props, and the local modules and Nuxt auto-imports its functions come from. It reports route, request, cookie, storage, fetched, and v-model values as errors, and HTML whose source it cannot trace, such as a prop, as a low-confidence warning. Shiki and uqr output, DOMPurify, sanitize-html and xss output, and string literals pass. Markdown rendered by marked or HTML-enabled markdown-it is as trusted as its input. Ordinary markdown-it instances with raw HTML disabled pass; customized or unresolved renderers produce a warning.",
+    why: "v-html sets innerHTML without escaping, so markup in a value a visitor can shape runs as script in the page. Doctor follows the value through refs, computed values, props, and the local modules and Nuxt auto-imports its functions come from. It reports route, request, cookie, storage, fetched, and v-model values as errors. It reports a low-confidence warning when it cannot trace the HTML source, such as a prop or the response of a fixed same-app endpoint like useFetch('/api/banner') with no dynamic request inputs or response overrides. Shiki and uqr output, DOMPurify, sanitize-html and xss output, and string literals pass. Markdown rendered by marked or HTML-enabled markdown-it is as trusted as its input. Ordinary markdown-it instances with raw HTML disabled pass; customized or unresolved renderers produce a warning.",
     recommendedReplacement:
       "Render untrusted values as text, or sanitize them with DOMPurify.sanitize() or sanitize-html before binding them to v-html.",
     examples: [

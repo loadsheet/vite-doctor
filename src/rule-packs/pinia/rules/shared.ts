@@ -250,9 +250,11 @@ export async function collectStoreModules(
 export function expectedStoreName(id: string): string {
   const words = id
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean);
   if (words.at(-1)?.toLowerCase() === "store") words.pop();
+  if (words.length > 1 && words[0]!.toLowerCase() === "use") words.shift();
   return `use${words.map((word) => word[0]!.toUpperCase() + word.slice(1)).join("")}Store`;
 }
 

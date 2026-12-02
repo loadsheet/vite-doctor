@@ -233,9 +233,9 @@ function isShortCircuitedByClientGuard(
   if (value?.type !== "LogicalExpression") return false;
   if (node !== value.right && !isDescendantOf((node as any)?.__doctorParent, value.right))
     return false;
-  return value.operator === "&&"
-    ? isClientGuardTest(value.left, context)
-    : value.operator === "||" && isTruthyOnServer(value.left, context);
+  // `import.meta.client && x` and `import.meta.server || x` both evaluate x only on the client.
+  if (value.operator === "||") return isTruthyOnServer(value.left, context);
+  return value.operator === "&&" && isClientGuardTest(value.left, context);
 }
 
 // Only `const` and getter-only `computed()` bindings count, so no later write can fill them on the server.

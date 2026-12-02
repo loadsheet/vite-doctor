@@ -44,6 +44,7 @@ import {
   readNuxtConfigFile,
 } from "./app-source-directory.js";
 import { isExplicitPlugin, isNuxtSsrEntryPath, isNuxtStoryPath } from "./file-classification.js";
+import { isVueUseClientCallbackRegistration } from "./vueuse-callback-evidence.js";
 
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 const SOURCE_EXCLUDE = [...DEFAULT_EXCLUDE, "**/*.config.*", "**/{scripts,build}/**"];
@@ -169,6 +170,127 @@ export function ssrImportPath(
     }
   }
   return undefined;
+}
+
+/**
+ * Whether anything can call the top-level plain function of a script module that holds `node`.
+ * It is `false` only when nothing else in the module names the function and no source file of its
+ * app or package imports or auto-imports it. Tests, scripts and config files are not source files
+ * here, so a helper only they call has no caller. `undefined` means `node` is not directly inside
+ * such a function, so the caller decides from the file alone.
+ */
+export function topLevelFunctionHasCaller(ctx: RuleContext, node: AnyNode): boolean | undefined {
+  if (ctx.file.isVueSfc || !ctx.file.scriptAst) return undefined;
+  const fn = nearestFunctionOrProgram(node);
+  if (!fn || fn.type === "Program") return undefined;
+  const declaration = fn.type === "FunctionDeclaration" ? fn : fn.__doctorParent?.__doctorParent;
+  const parent = declaration?.__doctorParent;
+  if (
+    parent?.type !== "Program" &&
+    !(parent?.type === "ExportNamedDeclaration" && parent.__doctorParent?.type === "Program")
+  )
+    return undefined;
+  const owner = functionOwner(fn);
+  if (!owner) return undefined;
+  if (namedOutsideDeclaration(ctx.file.scriptAst, owner.name)) return true;
+  if (!owner.exports.length) return false;
+  const target = ctx.file.path;
+  const root = sourceRoot(ctx, target);
+  const publicNames = owner.exports.flatMap((name) => autoImportNames(ctx, target, root, name));
+  const names = new Set([
+    owner.name,
+    ...owner.exports.filter((name) => name !== "default"),
+    ...publicNames,
+  ]);
+  const mentions = new RegExp(
+    `(?<![\\w$])(?:${[...names].map(escapeRegExp).join("|")})(?![\\w$])`,
+    "g",
+  );
+  const moduleStem = moduleName(target);
+  for (const file of sourceFiles(ctx, root)) {
+    if (file === target) continue;
+    const text = ctx.fs.readText(file);
+    if (!text) continue;
+    const mentionedNames = new Set(Array.from(text.matchAll(mentions), ([name]) => name));
+    if (!mentionedNames.size && !/\b(?:import|export)\b/.test(text)) continue;
+    const caller = parsedSource(ctx, file, text);
+    if (!caller) {
+      if (mentionedNames.size || text.includes(moduleStem)) return true;
+      continue;
+    }
+    const callerInventory = callerNuxt(ctx, file);
+    const matchesImport = (specifier: string) =>
+      resolvesTo(ctx, specifier, file, target, callerInventory);
+    if (
+      owner.exports.some((name) => importedNames(caller.program, name, matchesImport).length) ||
+      publicNames.some(
+        (name) => importedNames(caller.program, name, (id) => id === "#imports").length,
+      ) ||
+      moduleExposesFunction(caller.program, owner.exports, matchesImport) ||
+      [...mentionedNames].some((name) => !declares(caller.program, name))
+    )
+      return true;
+  }
+  return false;
+}
+
+function namedOutsideDeclaration(program: AnyNode, name: string): boolean {
+  let found = false;
+  const visit = (node: AnyNode, parent: AnyNode) => {
+    if (found || !node || typeof node.type !== "string") return;
+    if (node.type === "Identifier" && node.name === name && !isBindingName(node, parent)) {
+      found = true;
+      return;
+    }
+    for (const key of getNodeVisitorKeys(node)) {
+      const value = node[key];
+      for (const child of Array.isArray(value) ? value : [value]) visit(child, node);
+    }
+  };
+  visit(program, null);
+  return found;
+}
+
+function isBindingName(node: AnyNode, parent: AnyNode): boolean {
+  switch (parent?.type) {
+    case "FunctionDeclaration":
+    case "VariableDeclarator":
+      return parent.id === node;
+    case "ExportSpecifier":
+      return true;
+    case "MemberExpression":
+      return parent.property === node && !parent.computed;
+    case "Property":
+      return parent.key === node && !parent.computed && !parent.shorthand;
+    default:
+      return false;
+  }
+}
+
+function moduleExposesFunction(
+  program: AnyNode,
+  names: string[],
+  matchesImport: (specifier: string) => boolean,
+): boolean {
+  return (program.body ?? []).some((statement: AnyNode) => {
+    if (statement.importKind === "type" || statement.exportKind === "type") return false;
+    if (!matchesImport(String(statement.source?.value ?? ""))) return false;
+    switch (statement.type) {
+      case "ImportDeclaration":
+        return statement.specifiers?.some(
+          (item: AnyNode) => item.type === "ImportNamespaceSpecifier",
+        );
+      case "ExportAllDeclaration":
+        return statement.exported || names.some((name) => name !== "default");
+      case "ExportNamedDeclaration":
+        return statement.specifiers?.some(
+          (item: AnyNode) =>
+            item.exportKind !== "type" && names.includes(item.local?.name ?? item.local?.value),
+        );
+      default:
+        return false;
+    }
+  });
 }
 
 function outermostFunction(node: AnyNode): AnyNode {
@@ -426,6 +548,7 @@ function ssrCallSite(
   let fn = nearestFunctionOrProgram(node.__doctorParent);
   while (fn && fn.type !== "Program") {
     if (isRouterScrollBehavior(source, fn)) return null;
+    if (isVueUseClientCallbackRegistration(ctx, source, fn)) return null;
     const pluginEntry = clientPluginEntryOwner(ctx, source, fn);
     if (pluginEntry) {
       const caller = findSsrCaller(
@@ -644,6 +767,7 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
   }
   const parent = value.__doctorParent;
   if (!path.length && isClientOnlyNuxtHookCallback(value, trace.ctx.project.nuxt)) return;
+  if (!path.length && isVueUseClientCallbackRegistration(trace.ctx, source, value)) return;
   if ((parent?.type === "CallExpression" || parent?.type === "NewExpression") && parent) {
     if (parent.callee === value) {
       if (!path.length)
