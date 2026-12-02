@@ -750,7 +750,7 @@ test.each([
     },
   ],
   [
-    "the later of two conflicting Nuxt layers",
+    "the later of two conflicting Nuxt layers in locale order",
     "",
     "() => label",
     "",
@@ -762,8 +762,23 @@ test.each([
         "nuxt.config.ts": "export default defineNuxtConfig({})",
         "layers/a/nuxt.config.ts":
           "export default defineNuxtConfig({ vue: { propsDestructure: true } })",
-        "layers/z/nuxt.config.ts":
+        "layers/Z/nuxt.config.ts":
           "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "per-build Vite overrides the Environment API can ignore",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vite: { $client: { vue: { features: { propsDestructure: false } } }, $server: { vue: { features: { propsDestructure: false } } } } })",
       },
     },
   ],

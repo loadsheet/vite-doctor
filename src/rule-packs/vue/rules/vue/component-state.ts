@@ -395,8 +395,9 @@ function vitePropsDestructure(
 /**
  * Nuxt deep-merges the app config over its auto-registered layers (a later layer name wins), then
  * resolves Vite's `features.propsDestructure` from `vue.script.propsDestructure ??
- * vue.propsDestructure` unless the feature flag is set; `vite.$client` and `vite.$server` override
- * it per build. Modules, hooks, and extended layers can still change the result, so with any of
+ * vue.propsDestructure` unless the feature flag is set. `vite.$client` and `vite.$server` override
+ * it per build only without the Environment API, so they count only when they agree with the
+ * shared value. Modules, hooks, and extended layers can still change the result, so with any of
  * them present only an explicit setting is conclusive.
  */
 const NUXT_PROPS_DESTRUCTURE_PATHS = [
@@ -415,7 +416,7 @@ function nuxtPropsDestructure(
 ): boolean | undefined {
   const app = configs.map((file) => nuxtConfigPropsDestructure(ctx, file, false));
   const layers = autoRegisteredNuxtLayers(root, ctx.fs)
-    .reverse()
+    .sort((a, b) => b.localeCompare(a))
     .flatMap((layer) =>
       ctx.fs
         .glob("nuxt.config.{js,mjs,ts,cjs,mts,cts}", { cwd: resolve(root, "layers", layer) })
@@ -427,8 +428,8 @@ function nuxtPropsDestructure(
     modules?.some((entry) => entry.isDirectory() || /\.[cm]?[jt]s$/.test(entry.name));
   // Other builders resolve these options in a different order.
   if ([...app, ...layers].some((config) => !config || config.builder)) return undefined;
-  const effective = (build: number) => {
-    for (const index of [build, 2, 3, 4]) {
+  const effective = (...indexes: number[]) => {
+    for (const index of [...indexes, 2, 3, 4]) {
       const value = [...app, ...layers]
         .map((config) => config?.values[index])
         .find((value) => value !== undefined);
@@ -436,8 +437,8 @@ function nuxtPropsDestructure(
     }
     return extensible ? undefined : nuxtDefault;
   };
-  const client = effective(0);
-  return client === effective(1) ? client : undefined;
+  const shared = effective();
+  return effective(0) === shared && effective(1) === shared ? shared : undefined;
 }
 
 /**
