@@ -1,4 +1,5 @@
 import { defineDoctorDiagnostics, doctorDiagnosticsHost } from "./diagnostics.js";
+import { typescriptDiagnosticEntries } from "../rule-packs/typescript/diagnostics.js";
 
 export const allDoctorDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "PKG0001", ruleId: "package/no-phantom-dependencies" },
@@ -168,21 +169,7 @@ export const allDoctorDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "VITE0032", ruleId: "vite/plugin/no-unreachable-hook" },
 
   { code: "VITE0033", ruleId: "vite/build/no-node-builtin-in-client-chunk" },
-  { code: "TS0001", ruleId: "typescript/evidence/no-chained-type-assertions" },
-  { code: "TS0002", ruleId: "typescript/evidence/no-object-parameters" },
-  { code: "TS0003", ruleId: "typescript/evidence/no-unknown-type-aliases" },
-  { code: "TS0004", ruleId: "typescript/evidence/no-caller-chosen-result-type" },
-  { code: "TS0005", ruleId: "typescript/boundaries/no-unvalidated-deserialization" },
-  {
-    code: "TS0008",
-    ruleId: "typescript/strict/require-safety-comment-for-type-assertion",
-  },
-  { code: "TS0012", ruleId: "typescript/performance/no-array-filter-map" },
-  { code: "TS0013", ruleId: "typescript/boundaries/no-cross-realm-web-instanceof" },
-  { code: "TS0014", ruleId: "typescript/boundaries/no-cross-realm-prototype-identity" },
-  { code: "TS0015", ruleId: "typescript/boundaries/no-inherited-key-lookup" },
-  { code: "TS0016", ruleId: "typescript/boundaries/no-cross-realm-builtin-instanceof" },
-  { code: "TS0017", ruleId: "typescript/strict/no-comments" },
+  ...typescriptDiagnosticEntries,
   { code: "H30001", ruleId: "h3/migration/no-removed-exports" },
   { code: "H30002", ruleId: "h3/migration/prefer-redirect-response" },
   { code: "H30003", ruleId: "h3/migration/prefer-with-base" },
