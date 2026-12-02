@@ -421,3 +421,28 @@ export function resetCount(defaults: { count: number }) {
     expect.stringContaining("which also exports resetCount() to change it"),
   ]);
 });
+
+test("does not mistake the state export name for the action name", async () => {
+  const result = await run({
+    "src/store.ts": `export const resetGame = reactive({ count: 0, clear() { this.count = 0 } })`,
+    "src/a.ts": `import { resetGame } from './store'; resetGame.count++`,
+    "src/b.ts": `import { resetGame } from './store'; resetGame.count++`,
+  });
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("which also exports resetGame.clear() to change it"),
+  ]);
+});
+
+test.each([
+  `export default function resetCount() { store.count = 0 }`,
+  `const resetCount = () => { store.count = 0 }; export default resetCount`,
+])("skips reset-only default exports: %s", async (action) => {
+  const result = await run({
+    "src/store.ts": `export const store = reactive({ count: 0 }); ${action}`,
+    "src/a.ts": writer,
+    "src/b.ts": writer,
+  });
+
+  expect(result.diagnostics).toEqual([]);
+});

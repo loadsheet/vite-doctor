@@ -37,6 +37,7 @@ interface ExportedState {
 
 interface Mutator {
   label: string;
+  name?: string;
   node: AnyNode;
 }
 
@@ -194,12 +195,13 @@ function ownMutators(
         /^[$\w]+$/u.test(key) && !/^\d/u.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
       mutators.push({
         label: exported === undefined ? `${key}() on the default export` : `${exported}${member}()`,
+        name: key,
         node,
       });
     }
   }
-  const actionable = mutators.filter(({ label, node }) => {
-    if (!/(?:^|\.)reset(?=[A-Z_0-9(])/.test(label)) return true;
+  const actionable = mutators.filter(({ name, node }) => {
+    if (!name || !/^reset(?:$|[A-Z_0-9])/.test(name)) return true;
     return !local
       .filter((write) => write.enclosingFunction === node)
       .every((write) => restoresInitialValue(scope, state.init.arguments[0], write, text));
@@ -340,9 +342,13 @@ function exportedFunctions(program: AnyNode): Mutator[] {
   const locals = new Map<string, AnyNode>();
   const exported: Array<{ local: string; name: string }> = [];
   const result: Mutator[] = [];
-  const add = (name: string, node: AnyNode) => {
+  const add = (name: string, node: AnyNode, localName?: string) => {
     if (!node.generator)
-      result.push({ label: name === "default" ? "the default export" : `${name}()`, node });
+      result.push({
+        label: name === "default" ? "the default export" : `${name}()`,
+        name: name === "default" ? localName : name,
+        node,
+      });
   };
   const collect = (declaration: AnyNode, isExported: boolean) => {
     if (declaration?.type === "FunctionDeclaration" && declaration.id) {
@@ -369,7 +375,7 @@ function exportedFunctions(program: AnyNode): Mutator[] {
     } else if (statement.type === "ExportDefaultDeclaration") {
       const declaration = unwrap(statement.declaration);
       if (isFunction(declaration)) {
-        add("default", declaration);
+        add("default", declaration, declaration.id?.name);
         collect(declaration, false);
       } else if (declaration?.type === "Identifier")
         exported.push({ local: declaration.name, name: "default" });
@@ -379,7 +385,7 @@ function exportedFunctions(program: AnyNode): Mutator[] {
   }
   for (const { local, name } of exported) {
     const node = locals.get(local);
-    if (node) add(name, node);
+    if (node) add(name, node, local);
   }
   return result;
 }
