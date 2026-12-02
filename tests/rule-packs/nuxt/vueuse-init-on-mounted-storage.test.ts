@@ -263,6 +263,199 @@ test("explains that explicit browser storage throws during server rendering", as
   );
 });
 
+test("only reports explicit browser storage when the call can run on the server", async () => {
+  expect(
+    await lines({
+      "app/components/ClientGuard.vue": component(
+        `import { useStorage } from '@vueuse/core'
+if (import.meta.client) useStorage('draft', '', localStorage)`,
+      ),
+      "app/components/EventOnly.vue": component(
+        `import { useStorage } from '@vueuse/core'
+function saveDraft() { useStorage('draft', '', localStorage) }`,
+        '<button @click="saveDraft" />',
+      ),
+      "app/components/EventAndSetup.vue": component(
+        `import { useStorage } from '@vueuse/core'
+function saveDraft() { useStorage('draft', '', localStorage) }
+saveDraft()`,
+        '<button @click="saveDraft" />',
+      ),
+      "app/components/SetupOnly.vue": component(
+        `import { useStorage } from '@vueuse/core'
+useStorage('draft', '', localStorage)`,
+      ),
+    }),
+  ).toEqual(["EventAndSetup.vue:3", "SetupOnly.vue:3"]);
+});
+
+test("traces explicit storage through SSR entries, eager calls, and rendered getters", async () => {
+  const storage = "useStorage('theme', 'light', localStorage)";
+  const vueUse = "import { useStorage } from '@vueuse/core'";
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      "app/components/Options.vue": `<script>
+${vueUse}
+import { defineComponent } from 'vue'
+export default defineComponent({ setup() { ${storage}; return {} }, mounted() { ${storage} } })
+</script><template><div /></template>`,
+      "app/plugins/theme.ts": `${vueUse}\nexport default defineNuxtPlugin(() => { ${storage} })`,
+      "app/plugins/other.client.ts": `${vueUse}\nexport default defineNuxtPlugin(() => { ${storage} })`,
+      "app/pages/index.vue": component(`useTheme()`),
+      "app/composables/useTheme.ts": `${vueUse}\nexport function useTheme() { return ${storage} }`,
+      "app/components/Eager.vue": component(`${vueUse}\n(() => { ${storage} })()`),
+      "app/components/Computed.vue": component(
+        `${vueUse}\nconst theme = computed(() => { ${storage}; return 'light' })`,
+        "{{ theme }}",
+      ),
+      "app/components/Deferred.vue": component(
+        `
+import { isClient, useStorage } from '@vueuse/core'
+const theme = computed(() => ${storage})
+const useOnlyOnClient = () => ${storage}
+if (isClient) useOnlyOnClient()
+function save() { ${storage} }
+function register(fn: () => void) { onMounted(fn) }
+register(save)`,
+        `<ClientOnly>{{ theme }}</ClientOnly><div>{{ register(save) }}</div>`,
+      ),
+    },
+  });
+  expect(result.diagnostics.map(({ file }) => file.split("/").pop())).toEqual([
+    "Computed.vue",
+    "Eager.vue",
+    "Options.vue",
+    "useTheme.ts",
+    "theme.ts",
+  ]);
+  expect(result.diagnostics.every(({ why }) => why?.includes("server rendering throws"))).toBe(
+    true,
+  );
+});
+
+test("keeps render mismatch guidance for a client-guarded storage read", async () => {
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      "app/components/Draft.vue": component(
+        `import { useStorage } from '@vueuse/core'
+const draft = import.meta.client ? useStorage('draft', '', localStorage) : ''`,
+        "{{ draft }}",
+      ),
+    },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]!.why).toContain("hydration mismatch");
+});
+
+test("only exempts short-circuit storage reads whose right side cannot run on the server", async () => {
+  expect(
+    await lines({
+      "app/components/ShortCircuit.vue": component(
+        `import { isClient, useStorage } from '@vueuse/core'
+import.meta.server || useStorage('server-or', '', localStorage)
+isClient && useStorage('client-and', '', localStorage)
+!isClient || useStorage('not-client-or', '', localStorage)
+isClient || useStorage('client-or', '', localStorage)`,
+      ),
+    }),
+  ).toEqual(["ShortCircuit.vue:6"]);
+});
+
+test("recognizes bound VueUse guards and SSR expressions in templates with aliases", async () => {
+  const handler = `import { useStorage } from '@vueuse/core'
+function save() { useStorage('draft', '', localStorage); return [] }`;
+  expect(
+    await lines({
+      "app/components/VueUseGuard.vue": component(
+        `import { isClient as browser, useStorage } from '@vueuse/core'
+if (browser) useStorage('draft', '', window.localStorage)`,
+      ),
+      "app/components/ShadowedImport.vue": component(
+        `import { isClient as browser, useStorage } from '@vueuse/core'
+{ const browser = true; if (browser) useStorage('draft', '', window.localStorage) }`,
+      ),
+      "app/components/DeferredWithAliases.vue": component(
+        handler,
+        '<button @click="save" /><li v-for="(row, index) in rows" /><Child v-slot="{ label }" />',
+      ),
+      "app/components/RenderedLoop.vue": component(
+        handler,
+        '<button @click="save" /><li v-for="(row, index) in save()" />',
+      ),
+      "app/components/Uncalled.vue": component(handler),
+    }),
+  ).toEqual(["RenderedLoop.vue:3", "ShadowedImport.vue:3"]);
+});
+
+test("recognizes composed client guards for explicit storage", async () => {
+  expect(
+    await lines({
+      "app/components/Alias.vue": component(
+        `import { isClient as browser, useStorage } from '@vueuse/core'
+const canRead = browser
+if (canRead) useStorage('draft', '', localStorage)`,
+      ),
+      "app/components/Mounted.vue": component(
+        `import { useMounted, useStorage } from '@vueuse/core'
+const mounted = useMounted()
+if (mounted.value) useStorage('draft', '', localStorage)`,
+      ),
+      "app/components/EarlyExit.vue": component(
+        `import { useStorage } from '@vueuse/core'
+function save() {
+  if ('undefined' === typeof localStorage) return
+  useStorage('draft', '', localStorage)
+}
+save()`,
+      ),
+    }),
+  ).toEqual([]);
+});
+
+test("does not trust client guard names or a shadowed browser global", async () => {
+  expect(
+    await lines({
+      "app/components/NamedGuard.vue": component(
+        `import { useStorage } from '@vueuse/core'
+function isClient() { return true }
+if (isClient()) useStorage('draft', '', localStorage)`,
+      ),
+      "app/components/ShadowedGlobal.vue": component(
+        `import { useStorage } from '@vueuse/core'
+const window = {}
+if (typeof window !== 'undefined') useStorage('draft', '', localStorage)`,
+      ),
+      "app/components/GlobalGuard.vue": component(
+        `import { useStorage } from '@vueuse/core'
+if (typeof window !== 'undefined') useStorage('draft', '', localStorage)`,
+      ),
+    }),
+  ).toEqual(["NamedGuard.vue:4", "ShadowedGlobal.vue:4"]);
+});
+
+test("does not exempt a DOM listener also referenced by SSR template expressions", async () => {
+  const script = `import { useStorage } from '@vueuse/core'
+function eventName() { useStorage('draft', '', localStorage); return 'save' }`;
+  expect(
+    await lines({
+      "app/components/DynamicEvent.vue": component(
+        script,
+        '<button @click="eventName" /><Child @[eventName()]="eventName" />',
+      ),
+      "app/components/CustomDirective.vue": component(
+        script,
+        '<button @click="eventName" /><div v-observe="eventName()" />',
+      ),
+      "app/components/DeferredEvents.vue": component(
+        script,
+        '<button @click="eventName" @focus="eventName(); eventName()" />',
+      ),
+    }),
+  ).toEqual(["CustomDirective.vue:3", "DynamicEvent.vue:3"]);
+});
+
 test("skips local or other-package bindings and functions only run on mount", async () => {
   expect(
     await lines({
@@ -404,6 +597,195 @@ test("only skips default useStorage() when the owning package has @vueuse/nuxt",
     },
   });
   expect(result.diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual([3]);
+});
+
+test("tells setup stores to return storage refs through skipHydrate()", async () => {
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      // https://github.com/chaotic-art/app/blob/48a48207f67c69d6ec06254f139e2eb4d5471d9f/app/stores/shoppingCart.ts#L6
+      "app/stores/shoppingCart.ts": `import { useLocalStorage } from '@vueuse/core'
+export const useShoppingCartStore = defineStore('shoppingCart', () => {
+  const localStorage = useLocalStorage<ShoppingCartItem[]>('shoppingCart', [])
+  const { items, count } = useCart<ShoppingCartItem>({ items: localStorage })
+  return { items, count }
+})`,
+      "app/stores/theme.ts": `import { defineStore as createStore } from 'pinia'
+export const useThemeStore = createStore('theme', function () {
+  const theme = useLocalStorage('theme', 'light', { initOnMounted: true })
+  return { theme }
+})`,
+      "app/components/Search.vue": component(
+        `const settings = useLocalStorage('search', {})`,
+        "<input :value='settings.query'>",
+      ),
+    },
+  });
+  expect(
+    result.diagnostics.map((diagnostic) => [
+      diagnostic.file.split("/").pop(),
+      diagnostic.range?.line,
+    ]),
+  ).toEqual([
+    ["Search.vue", 2],
+    ["shoppingCart.ts", 3],
+    ["theme.ts", 3],
+  ]);
+  const [component_, cart, theme] = result.diagnostics;
+  expect(component_!.suggestion).toContain("initOnMounted: true");
+  expect(component_!.suggestion).not.toContain("skipHydrate");
+  expect(cart!.why).toContain("If the returned state exposes that ref");
+  expect(theme!.why).toContain("Pinia hydration writes the server's default value");
+  for (const store of [cart!, theme!]) expect(store.suggestion).toContain("skipHydrate()");
+});
+
+test("keeps the component message for options stores and plain composables", async () => {
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      "app/composables/useCart.ts": `export function useCart() {
+  const items = useLocalStorage('cart', [])
+  return { items }
+}`,
+      "app/stores/options.ts": `export const useOptionsStore = defineStore('options', {
+  state: () => ({ draft: useLocalStorage('draft', '') }),
+})`,
+      "app/stores/local.ts": `function defineStore(id: string, setup: () => unknown) { return setup }
+export const useLocalStore = defineStore('local', () => {
+  const draft = useLocalStorage('draft', '')
+  return { draft }
+})`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(3);
+  for (const diagnostic of result.diagnostics) {
+    expect(diagnostic.suggestion).toContain("initOnMounted: true");
+    expect(diagnostic.suggestion).not.toContain("skipHydrate");
+  }
+});
+
+test("accepts setup stores that return storage refs through skipHydrate()", async () => {
+  expect(
+    await lines({
+      "app/stores/cart.ts": `import { skipHydrate } from 'pinia'
+export const useCartStore = defineStore('cart', () => {
+  const items = useLocalStorage('cart', [])
+  const count = computed(() => items.value.length)
+  return { items: skipHydrate(items), count }
+})`,
+      "app/stores/color.ts": `import { skipHydrate } from 'pinia'
+export const useColorStore = defineStore('color', () => {
+  return { lastColor: skipHydrate(useLocalStorage('lastColor', 'red')) }
+})`,
+    }),
+  ).toEqual([]);
+});
+
+test("distinguishes browser globals, private refs, and returned Pinia state", async () => {
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      "app/stores/browser.ts": `import { defineStore, skipHydrate } from 'pinia'
+import { useStorage } from '@vueuse/core'
+export const useBrowserStore = defineStore('browser', () => ({
+  tab: skipHydrate(useStorage('tab', 'one', sessionStorage, { initOnMounted: true })),
+}))`,
+      "app/stores/private.ts": `import { defineStore } from 'pinia'
+export const usePrivateStore = defineStore('private', () => {
+  const theme = useLocalStorage('theme', 'light')
+  return { isDark: computed(() => theme.value === 'dark') }
+})`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(2);
+  expect(result.diagnostics[0]!.why).toContain("receives sessionStorage");
+  expect(result.diagnostics[1]!.why).toContain("hydration mismatch");
+  expect(result.diagnostics[1]!.suggestion).not.toContain("skipHydrate");
+});
+
+test("requires a synchronous mark on the returned ref and a genuine Pinia helper", async () => {
+  const result = await runRuleFixture({
+    rule: requireInitOnMountedStorage,
+    framework: "nuxt",
+    dependencies: vueUseNuxt,
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2100-01-01T00:00:00.000Z",
+        autoImportEnabled: true,
+        autoImports: [
+          { name: "defineStore", from: "pinia" },
+          { name: "skipHydrate", from: "~/utils/identity" },
+          { name: "skipHydrate", as: "protect", from: "pinia" },
+          { name: "useLocalStorage", from: "@vueuse/core" },
+        ],
+      }),
+      "app/stores/deferred.ts": `import { skipHydrate } from 'pinia'
+export const useDeferred = defineStore('deferred', () => {
+  const items = useLocalStorage('deferred', [])
+  onMounted(() => skipHydrate(items))
+  return { items }
+})`,
+      "app/stores/otherRef.ts": `import { skipHydrate } from 'pinia'
+export const useOther = defineStore('other', () => {
+  const items = useLocalStorage('other', [])
+  { const items = ref([]); skipHydrate(items) }
+  return { items }
+})`,
+      "app/stores/shadow.ts": `import { skipHydrate } from 'pinia'
+export const useShadow = defineStore('shadow', () => {
+  const skipHydrate = (value) => value
+  const items = useLocalStorage('shadow', [])
+  skipHydrate(items)
+  return { items }
+})`,
+      "app/stores/registry.ts": `import { skipHydrate as skip } from '#imports'
+export const useRegistry = defineStore('registry', () => {
+  const first = useLocalStorage('first', [])
+  const second = useLocalStorage('second', [])
+  skipHydrate(first)
+  skip(second)
+  return { first, second }
+})`,
+      "app/stores/protected.ts": `import { protect as mark } from '#imports'
+export const useProtected = defineStore('protected', () => {
+  const items = useLocalStorage('protected', [])
+  mark(items)
+  return { items }
+})`,
+      "app/stores/implicit.ts": `export const useImplicit = defineStore('implicit', () => {
+  const items = useLocalStorage('implicit', [])
+  return { items: protect(items) }
+})`,
+    },
+  });
+  expect(result.project.nuxt?.autoImportsAuthoritative).toBe(true);
+  expect(
+    result.diagnostics.map(
+      (diagnostic) => `${diagnostic.file.split("/").pop()}:${diagnostic.range?.line}`,
+    ),
+  ).toEqual(["deferred.ts:3", "otherRef.ts:3", "registry.ts:3", "registry.ts:4", "shadow.ts:4"]);
+});
+
+test("reports a rendered store ref even when skipHydrate protects it from the payload", async () => {
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      "app/stores/color.ts": `import { defineStore, skipHydrate } from 'pinia'
+export const useColor = defineStore('color', () => ({
+  lastColor: skipHydrate(useLocalStorage('lastColor', 'red')),
+  other: skipHydrate(useLocalStorage('other', 'green')),
+  deferred: skipHydrate(useLocalStorage('deferred', 'blue', { initOnMounted: true })),
+}))`,
+      "app/components/Color.vue": component(
+        `import { useColor } from '../stores/color'
+const store = useColor()`,
+        "<p>{{ store.lastColor }} {{ store.deferred }}</p>",
+      ),
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual([3]);
+  expect(result.diagnostics[0]!.why).toContain("hydration mismatch");
+  expect(result.diagnostics[0]!.suggestion).toContain("initOnMounted: true");
 });
 
 test("prefer-use-storage reports a storage key on window but not a string naming the global", async () => {
