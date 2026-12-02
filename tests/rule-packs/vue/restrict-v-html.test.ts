@@ -25,7 +25,7 @@ onMounted(() => {
 })
 const remote = ref("")
 async function load() {
-  remote.value = await $fetch<string>("/api/note")
+  remote.value = await $fetch<string>("/api/note/" + route.query.id)
 }
 const draft = ref("")
 const comments = ref<Array<{ body: string }>>([])
@@ -78,6 +78,77 @@ const props = defineProps<{ html: string; body: string }>()
   expect(diagnostics[0]!.why).toContain("the prop `html`");
   expect(diagnostics[0]!.why).toContain("could not trace");
   expect(diagnostics[1]!.why).toContain("the prop `body`");
+}, 30_000);
+
+test("warns instead of erroring for a fetch of a fixed app endpoint", async () => {
+  const diagnostics = await vHtml(
+    {
+      "app/components/DocsBanner.vue": `<script setup lang="ts">
+const { data: banner } = useFetch('/api/banner')
+const { data: note } = useFetch('/api/note', { query: { lang: 'en' } })
+const route = useRoute()
+const { data: page } = useFetch('/api/page', { query: { slug: route.params.slug } })
+const { data: dynamic } = useFetch('/api/page/' + route.params.slug)
+const { data: remote } = useFetch('https://example.com/banner')
+</script>
+<template>
+  <span v-html="banner.content" />
+  <span v-html="note.content" />
+  <span v-html="page.content" />
+  <span v-html="dynamic.content" />
+  <span v-html="remote.content" />
+</template>`,
+    },
+    "nuxt",
+  );
+
+  expect(diagnostics.map(({ line, severity, confidence }) => [line, severity, confidence])).toEqual(
+    [
+      [10, "warn", "heuristic-low"],
+      [11, "warn", "heuristic-low"],
+      [12, "error", "heuristic-high"],
+      [13, "error", "heuristic-high"],
+      [14, "error", "heuristic-high"],
+    ],
+  );
+  expect(diagnostics[0]!.why).toContain("could not trace");
+  expect(diagnostics[0]!.why).toContain('useFetch("/api/banner")');
+}, 30_000);
+
+test("requires a fixed destination, request inputs, and response source", async () => {
+  const cases = [
+    ["useFetch('/api/banner', { baseURL: '/internal', headers: { accept: 'text/html' } })", "warn"],
+    ["$fetch(`/api/banner`, { method: 'POST', body: { tags: ['news', 'docs'] } })", "warn"],
+    ["useLazyFetch('/api/banner', { baseURL: 'https://example.com' })", "error"],
+    ["useFetch('/api/banner', { baseURL: '//example.com' })", "error"],
+    ["useFetch('/api/banner', { transform: () => route.query.html })", "error"],
+    ["useFetch('/api/banner', { getCachedData: () => route.query.html })", "error"],
+    ["$fetch('/api/banner', { onResponse: () => {} })", "error"],
+    ["useFetch('/api/banner', { $fetch: customFetch })", "error"],
+    [
+      "useFetch('/api/banner', { query: { lang: route.query.lang === 'en' ? 'en' : 'fr' } })",
+      "error",
+    ],
+    ["useFetch('/api/banner', { method: route.query.method ? 'GET' : 'POST' })", "error"],
+    ["useFetch('/api/banner', { ...options })", "error"],
+    ["fetch('/api/banner')", "error"],
+  ];
+  const diagnostics = await vHtml(
+    {
+      "app/components/BannerOptions.vue": `<script setup lang="ts">
+const route = useRoute()
+${cases.map(([call], index) => `const result${index} = ${call}`).join("\n")}
+</script>
+<template>
+${cases.map((_, index) => `<span v-html="result${index}" />`).join("\n")}
+</template>`,
+    },
+    "nuxt",
+  );
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    cases.map(([, severity], index) => [cases.length + 5 + index, severity]),
+  );
 }, 30_000);
 
 test("skips Shiki, uqr, sanitizer output and literals", async () => {
@@ -297,4 +368,123 @@ cache[label] = String(route.query.html)
   });
   expect(diagnostics.map(({ severity }) => severity)).toEqual(["error"]);
   expect(diagnostics[0]!.why).toContain("`useRoute()`");
+});
+
+test("trusts text that a hand-written escape replaced every < in", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup lang="ts">
+import { useRoute } from "vue-router"
+const route = useRoute()
+const raw = String(route.query.note ?? "")
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
+const md = (s: string) => esc(s).replace(/\`([^\`]+)\`/g, "<code>$1</code>")
+const chained = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+const partial = (s: string) => s.replace(/<script>/g, "")
+const once = (s: string) => s.replace("<", "&lt;")
+const back = (s: string) => s.replace(/</g, "$&")
+</script>
+<template>
+  <p v-html="md(raw)" />
+  <p v-html="chained(raw)" />
+  <p v-html="partial(raw)" />
+  <p v-html="once(raw)" />
+  <p v-html="back(raw)" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line }) => line)).toEqual([15, 16, 17]);
+});
+
+test("rejects incomplete escapes and preserves text provenance in HTML composition", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup lang="ts">
+import { useRoute } from "vue-router"
+const raw = String(useRoute().query.note)
+const escaped = raw.replace(/</g, "&lt;")
+const attr = \`<p title="\${escaped}">Note</p>\`
+const added = '<p title="' + escaped + '">Note</p>'
+const joined = '<p title="'.concat(escaped, '">Note</p>')
+const replacedAll = raw.replaceAll(/</g, '&lt;')
+const concatenated = raw.concat(/</g, '&lt;')
+const sticky = raw.replace(/</gy, '&lt;')
+const intersection = raw.replace(/[a&&<]/gv, '&lt;')
+</script>
+<template>
+  <p v-html="escaped" />
+  <p v-html="replacedAll" />
+  <p v-html="concatenated" />
+  <p v-html="sticky" />
+  <p v-html="intersection" />
+  <p v-html="attr" />
+  <p v-html="added" />
+  <p v-html="joined" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    [16, 17, 18, 19, 20, 21].map((line) => [line, "error"]),
+  );
+});
+
+test("preserves text escaping through composition only when every part is text", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup>
+import { useRoute } from "vue-router"
+const raw = String(useRoute().query.note)
+const escaped = raw.replace(/</g, "&lt;")
+const prefix = 'Note: '
+const added = prefix + escaped
+const concatenated = prefix.concat(escaped)
+const joined = [prefix, escaped].join('')
+const templated = \`Note: \${escaped} / \${escaped}\`
+const mixed = ['<p title="', escaped, '">Note</p>'].join('')
+const withMarkup = ['title="', escaped].join('<p ')
+const choice = raw.length ? prefix : '<p title="'
+const withChoice = choice + escaped
+const withRaw = \`\${escaped} / \${raw}\`
+</script>
+<template>
+  <p v-html="added" />
+  <p v-html="concatenated" />
+  <p v-html="joined" />
+  <p v-html="templated" />
+  <p v-html="mixed" />
+  <p v-html="withMarkup" />
+  <p v-html="withChoice" />
+  <p v-html="withRaw" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    [21, 22, 23, 24].map((line) => [line, "error"]),
+  );
+});
+
+test("keeps the HTML diagnostic when replacement or append puts escaped text in markup", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup>
+import { useRoute } from "vue-router"
+import { ref } from "vue"
+const escaped = String(useRoute().query.note).replace(/</g, "&lt;")
+const replaced = '<p title="NOTE">Note</p>'.replace('NOTE', escaped)
+let appended = '<p title="'
+appended += escaped
+appended += '">Note</p>'
+const reactive = ref('<p title="')
+reactive.value += escaped
+reactive.value += '">Note</p>'
+let text = 'Note: '
+text += escaped
+</script>
+<template>
+  <div v-html="replaced" />
+  <div v-html="appended" />
+  <div v-html="reactive" />
+  <div v-html="text" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    [16, 17, 18].map((line) => [line, "error"]),
+  );
 });

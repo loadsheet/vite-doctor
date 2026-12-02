@@ -891,6 +891,48 @@ export function readNuxtConfigImportResolver(root: string, configs: NuxtConfigCa
 
 const NUXT_ENVIRONMENT_OVERRIDES = ["$development", "$production", "$test", "$env"];
 
+/** Without a registry, accept built-in wrappers only when source config leaves providers alone. */
+export function readNuxtConfigBuiltinImports(root: string, configs: NuxtConfigCache) {
+  const hasAutoLayers = autoRegisteredNuxtLayers(root).length > 0;
+  const config = readNuxtConfig(root, configs);
+  if (!config) return { autoImport: true, includeWrappers: !hasAutoLayers };
+  const program = parseScript(config.file, config.text) as { body?: AnyRuntimeNode[] } | null;
+  const exported = program?.body?.find((node) => node.type === "ExportDefaultDeclaration");
+  let options = unwrapExpression(exported?.declaration);
+  if (options?.type === "CallExpression" && options.callee?.name === "defineNuxtConfig") {
+    options = unwrapExpression(options.arguments?.[0]);
+  }
+  const staticProperties = (node: AnyRuntimeNode) =>
+    node.type === "ObjectExpression" &&
+    node.properties.every(
+      (property: AnyRuntimeNode) =>
+        property.type === "Property" && property.kind === "init" && !property.computed,
+    );
+  if (
+    !options ||
+    !staticProperties(options) ||
+    ["hooks", ...NUXT_ENVIRONMENT_OVERRIDES].some(
+      (key) => objectProperty(options, key).state !== "absent",
+    )
+  )
+    return null;
+  const hasLayers = hasAutoLayers || objectProperty(options, "extends").state !== "absent";
+  const imports = objectProperty(options, "imports");
+  if (imports.state === "absent") return { autoImport: true, includeWrappers: !hasLayers };
+  if (imports.state !== "resolved") return null;
+  const value = unwrapExpression(imports.value);
+  if (!value || !staticProperties(value)) return null;
+  const includeWrappers =
+    !hasLayers &&
+    ["imports", "presets", "dirs"].every((key) => objectProperty(value, key).state === "absent");
+  const injection = objectProperty(value, "autoImport");
+  if (injection.state === "absent") return { autoImport: true, includeWrappers };
+  const setting = injection.state === "resolved" ? unwrapExpression(injection.value) : null;
+  if (setting?.type === "Literal" && typeof setting.value === "boolean")
+    return { autoImport: setting.value, includeWrappers };
+  return null;
+}
+
 function readExportedGranularCachedData(
   file: string,
   text: string,
