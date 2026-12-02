@@ -347,3 +347,32 @@ import CompositeEmbedderForm from './CompositeEmbedderForm.vue'
     "Remove the import",
   );
 });
+
+test("an async component used only in script does not prove a recursive render", async () => {
+  const diagnostics = await run({
+    "src/Parent.vue": `<template><Child /></template>
+<script setup>import Child from './Child.vue'</script>`,
+    "src/Child.vue": `<template><component :is="element" /></template>
+<script setup>
+import { defineAsyncComponent } from 'vue'
+const Parent = defineAsyncComponent(() => import('./Parent.vue'))
+const element = 'span'
+console.log(Parent)
+</script>`,
+  });
+
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]!.fix).toContain("Remove the import");
+});
+
+test("a statically imported component rendered via :is can close the recursive render", async () => {
+  const diagnostics = await run({
+    "src/Parent.vue": `<template><Child /></template>
+<script setup>import Child from './Child.vue'</script>`,
+    "src/Child.vue": `<template><component :is="Parent" /></template>
+<script setup>import Parent from './Parent.vue'</script>`,
+  });
+
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]!.fix).toContain("Preserve the recursive render");
+});

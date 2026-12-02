@@ -1,6 +1,7 @@
 import { isAbsolute, relative } from "pathe";
 import {
   createRule,
+  type ComponentNode,
   type ComponentUsageGraph,
   type ImportGraphEdge,
   type RuleContext,
@@ -12,7 +13,7 @@ import { parseScriptResult } from "../../../core/internal/script.js";
 import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
 import { sha256 } from "../../../core/internal/utils.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { memberPath, staticString, type AnyNode } from "./shared.js";
+import { memberPath, type AnyNode } from "./shared.js";
 
 const RULE_ID = "vite/hmr/no-circular-import-at-hmr-boundary";
 
@@ -125,13 +126,14 @@ async function isComponentRecursion(
   for (const edge of loop) {
     const component = usage.components.get(edge.from);
     if (!component) return false;
+    const dynamicBindings = new Set(component.facts.dynamicRenders.map(({ binding }) => binding));
     if (edge.kind === "import") {
-      const imports = component.facts.imports.filter(({ source }) => source === edge.specifier);
       if (
-        component.renders.some(
-          ({ target, usage }) =>
-            target === edge.to &&
-            imports.some(({ local }) => tagCandidates(usage.tag).includes(local)),
+        component.facts.imports.some(
+          ({ local, source }) =>
+            source === edge.specifier &&
+            component.importedComponents.get(local) === edge.to &&
+            (dynamicBindings.has(local) || rendersTagBinding(component, local)),
         )
       )
         continue;
@@ -140,25 +142,60 @@ async function isComponentRecursion(
       const text = ctx.fs.readText(edge.from);
       if (!text) return false;
       const { descriptor } = await parseSfcFile(edge.from, text);
-      const script = parseVueScripts(edge.from, descriptor, text);
-      let asyncComponent = false;
-      walkAstFacts(script, (value) => {
-        const node = value as AnyNode;
-        if (node.type !== "CallExpression" || node.callee?.name !== "defineAsyncComponent") return;
-        const loader = node.arguments[0];
-        const imported = loader?.type === "ArrowFunctionExpression" ? loader.body : undefined;
-        if (
-          imported?.type === "ImportExpression" &&
-          imported.start === edge.range?.start &&
-          staticString(imported.source) === edge.specifier
-        )
-          asyncComponent = true;
+      const script = parseVueScripts(edge.from, { scriptSetup: descriptor?.scriptSetup }, text);
+      const declarations = ((script?.body ?? []) as AnyNode[])
+        .filter((node) => node.type === "VariableDeclaration" && node.kind === "const")
+        .flatMap((node) => node.declarations as AnyNode[])
+        .filter((node) => node.id.type === "Identifier");
+      const vueCall = (node: AnyNode, name: string) =>
+        node?.type === "CallExpression" &&
+        node.callee.type === "Identifier" &&
+        component.facts.imports.some(
+          ({ source, imported, local }) =>
+            source === "vue" && imported === name && local === node.callee.name,
+        );
+      const loaded = declarations.find(({ init }) => {
+        if (!vueCall(init, "defineAsyncComponent")) return false;
+        const loader = init.arguments[0];
+        return (
+          loader?.type === "ArrowFunctionExpression" &&
+          loader.body.type === "ImportExpression" &&
+          loader.body.start === edge.range?.start
+        );
       });
-      if (asyncComponent) continue;
+      if (!loaded) return false;
+      const name = loaded.id.name;
+      if (rendersTagBinding(component, name) || dynamicBindings.has(name)) continue;
+      if (
+        declarations.some(({ id, init }) => {
+          if (!dynamicBindings.has(id.name) || !vueCall(init, "computed")) return false;
+          const getter = init.arguments[0];
+          return (
+            getter?.type === "ArrowFunctionExpression" &&
+            getter.params.length === 0 &&
+            renderChoice(getter.body, name)
+          );
+        })
+      )
+        continue;
     }
     return false;
   }
   return true;
+}
+
+function rendersTagBinding(component: ComponentNode, binding: string): boolean {
+  return component.renders.some(
+    ({ usage }) => !usage.scope.includes(binding) && tagCandidates(usage.tag).includes(binding),
+  );
+}
+
+function renderChoice(node: AnyNode, binding: string): boolean {
+  return (
+    (node.type === "Identifier" && node.name === binding) ||
+    (node.type === "ConditionalExpression" &&
+      (renderChoice(node.consequent, binding) || renderChoice(node.alternate, binding)))
+  );
 }
 
 type HmrImportEdge = ImportGraphEdge;
