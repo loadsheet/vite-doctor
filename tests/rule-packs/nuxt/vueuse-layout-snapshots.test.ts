@@ -164,6 +164,28 @@ nextTick(gestureSnapshot)
   expect(diagnostics.map(({ range }) => range?.line)).toEqual([2, 4, 6]);
 });
 
+test("inline gesture statements exempt direct calls but not deferred or escaped callbacks", async () => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferUseScrollAndElement],
+    files: {
+      "app/components/InlineGestures.vue": `<script setup lang="ts">
+function inspect() { return element.getBoundingClientRect() }
+function conditional() { return window.scrollY }
+function escaped() { return window.scrollY }
+function deferred() { return window.scrollY }
+</script>
+<template>
+  <button @click="inspect" @contextmenu.prevent="open = true; inspect()" />
+  <button @click="open = true; if (ready) { top = conditional() }" />
+  <button @click="escaped(); setTimeout(escaped)" />
+  <button @click="deferred(); setTimeout(() => deferred())" />
+</template>`,
+    },
+  });
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([4, 5]);
+});
+
 test("exports do not prove a callback is local to the scheduler", async () => {
   const { diagnostics } = await runProjectFixture({
     framework: "nuxt",

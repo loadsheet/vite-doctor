@@ -76,19 +76,21 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
     mode: "render" | "handler" | "model" = "render",
     event?: string,
   ) {
-    const ast =
-      expression &&
-      (mode === "handler"
-        ? parseTemplateHandler(expression)
-        : ctx.helpers.parseTemplateExpression(expression));
+    if (!expression) return;
+    const handler = mode === "handler" ? parseTemplateHandler(expression) : undefined;
+    const ast = mode === "handler" ? handler?.ast : ctx.helpers.parseTemplateExpression(expression);
     if (!ast) return;
-    const handler = event === undefined ? undefined : unwrapTs(ast);
-    const target = handler?.type === "CallExpression" ? unwrapTs(handler.callee) : handler;
+    const eventExpression = handler?.statementBody ? undefined : unwrapTs(handler?.ast);
+    const eventBody = handler?.statementBody ?? eventExpression;
     for (const { id, mode: access } of templateExpressionReferences(ast)) {
       if (locals.has(id.name)) continue;
       let events = useEvents.get(id.name);
       if (!events) useEvents.set(id.name, (events = new Set()));
-      events.add(id === target ? event : undefined);
+      events.add(
+        event !== undefined && (id === eventExpression || isDirectHandlerCall(id, eventBody))
+          ? event
+          : undefined,
+      );
       if (mode !== "handler" && access !== "w") reads.add(id.name);
       const write =
         templateWrite(id, mode === "model" ? unwrapTs(ast) : undefined) ??
@@ -126,6 +128,24 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
     else if (node.name !== "slot") collect(node.exp, loop);
   });
   return { reads, writes, useEvents };
+}
+
+function isDirectHandlerCall(id: AnyNode, body: AnyNode): boolean {
+  let call = id.__doctorParent;
+  while (call && unwrapTs(call) === id) call = call.__doctorParent;
+  if (call?.type !== "CallExpression" || unwrapTs(call.callee) !== id) return false;
+  for (let node = call; node; node = node.__doctorParent) {
+    if (
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "FunctionExpression" ||
+      node.type === "FunctionDeclaration" ||
+      node.type === "ClassExpression" ||
+      node.type === "ClassDeclaration"
+    )
+      return false;
+    if (node === body) return true;
+  }
+  return false;
 }
 
 function templateWrite(id: AnyNode, model: AnyNode): TemplateWrite | undefined {
