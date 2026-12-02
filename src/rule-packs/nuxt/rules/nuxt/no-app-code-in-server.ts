@@ -5,6 +5,7 @@ import {
   boundaryFile,
   importSource,
   importVisitor,
+  hasTypeSpecifier,
   isTypeOnly,
   layerFor,
   resolveSpecifier,
@@ -76,7 +77,9 @@ export const noAppTypesInServer = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    return appImportVisitor(ctx, true, (found) => {
+    return appImportVisitor(ctx, true, (found, layers) => {
+      // NUXT0108 already covers a mixed import whose values need the app.
+      if (!found.typeOnly && appOnlyUse(ctx, found.resolved, layers)) return;
       ctx.report(
         diagnostics.NUXT0109({
           why: `Server code imports types from ${found.target}, which couples it to app internals.`,
@@ -122,6 +125,7 @@ function appImportVisitor(
       resolved,
       typeOnly: isTypeOnly(node),
     };
-    if (found.typeOnly === typeOnly) onImport(found, importer.layers);
+    if (found.typeOnly === typeOnly || (typeOnly && hasTypeSpecifier(node)))
+      onImport(found, importer.layers);
   });
 }
