@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from "pathe";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { dirname, isAbsolute, normalize, resolve } from "pathe";
 import type { RuleFileSystem } from "../../../core/index.js";
 import {
   analyzeScript,
@@ -16,6 +17,7 @@ import {
 } from "./static-config.js";
 
 const PATH_MODULES = new Set(["path", "node:path"]);
+const URL_MODULES = new Set(["url", "node:url"]);
 
 export type StaticViteAlias = [find: string | null, replacement: string | undefined];
 
@@ -42,7 +44,7 @@ export function readStaticViteAliases(fs: RuleFileSystem, root: string): StaticV
         return [
           matcher,
           matcher !== null && !fields.has("customResolver")
-            ? aliasReplacement(scope, fields.get("replacement"), root)
+            ? aliasReplacement(scope, fields.get("replacement"), file)
             : undefined,
         ];
       });
@@ -50,7 +52,7 @@ export function readStaticViteAliases(fs: RuleFileSystem, root: string): StaticV
     return aliases
       ? [...aliases].map(([alias, replacement]) => [
           alias,
-          aliasReplacement(scope, replacement, root),
+          aliasReplacement(scope, replacement, file),
         ])
       : [unresolved];
   }
@@ -68,7 +70,7 @@ export function matchViteAlias(
   }
 }
 
-function aliasReplacement(scope: ScriptScope, node: AnyNode, root: string): string | undefined {
+function aliasReplacement(scope: ScriptScope, node: AnyNode, file: string): string | undefined {
   const expression = resolveConst(scope, node, true);
   const literal = staticString(expression);
   if (literal && isAbsolute(literal)) return literal;
@@ -76,6 +78,32 @@ function aliasReplacement(scope: ScriptScope, node: AnyNode, root: string): stri
   const callee = unwrap(expression.callee);
   const args: AnyNode[] = expression.arguments;
   const first = unwrap(args[0]);
+  const binding = importBinding(scope, callee);
+  if (
+    binding?.imported === "fileURLToPath" &&
+    URL_MODULES.has(binding.source) &&
+    args.length === 1 &&
+    first?.type === "NewExpression" &&
+    first.arguments.length === 2 &&
+    memberPath(first.arguments[1]) === "import.meta.url"
+  ) {
+    const constructor = unwrap(first.callee);
+    const imported = importBinding(scope, constructor);
+    const url = staticString(resolveConst(scope, first.arguments[0], true));
+    if (
+      url !== null &&
+      ((imported?.imported === "URL" && URL_MODULES.has(imported.source)) ||
+        (constructor?.type === "Identifier" &&
+          constructor.name === "URL" &&
+          !scope.references.get(constructor)?.resolved))
+    ) {
+      try {
+        return normalize(fileURLToPath(new URL(url, pathToFileURL(file))));
+      } catch {
+        return;
+      }
+    }
+  }
   if (
     first?.type !== "Identifier" ||
     first.name !== "__dirname" ||
@@ -101,11 +129,10 @@ function aliasReplacement(scope: ScriptScope, node: AnyNode, root: string): stri
     )
       return;
   } else {
-    const binding = importBinding(scope, callee);
     if (binding?.imported !== "resolve" || !PATH_MODULES.has(binding.source)) return;
   }
   const segments = args.slice(1).map((part) => staticString(resolveConst(scope, part, true)));
   return segments.every((part) => typeof part === "string")
-    ? resolve(root, ...segments)
+    ? resolve(dirname(file), ...segments)
     : undefined;
 }
