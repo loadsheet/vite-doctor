@@ -19,7 +19,7 @@ export const noUselessTemplateAttributes = createRule({
       "Reports attributes and directives Vue does not apply on a <template> with v-if, v-else-if, v-else, v-for or v-slot.",
     why: "A structural <template> does not render an element. Attributes such as id, class, slot, listeners and refs never reach a rendered element, and key and caching directives only work on certain structural templates.",
     recommendedReplacement:
-      "Apply the attribute or directive to an intended rendered target that supports it. Preserve branch selection when adding visibility, and keep working list keys on a non-slot <template v-for>.",
+      "Remove a discarded key on a slot template. Apply other attributes or directives to an intended rendered target that supports it. Preserve branch selection when adding visibility, and keep working list keys on a non-slot <template v-for>.",
     examples: [
       {
         title: "Put the id on a rendered element",
@@ -46,15 +46,19 @@ export const noUselessTemplateAttributes = createRule({
           const first = structural[0];
           if (!first) return;
           const directiveNames = new Set(structural.map((prop) => prop.name));
+          const slot = structural.find((prop) => prop.name === "slot");
           const owner = `<template ${propName(first)}>`;
 
           for (const prop of node.props) {
             if (!isDropped(prop, directiveNames)) continue;
             const name = propName(prop);
+            const slotKey = slot && isAttribute(prop, "key");
             ctx.report(
               diagnostics.VUE0044({
-                why: `\`${name}\` on ${owner} is dropped. A <template> with ${propName(first)} renders only its children, so Vue never applies \`${name}\`: ${effectOf(prop, name)}`,
-                fix: fixFor(prop, name),
+                why: slotKey
+                  ? `\`${name}\` on <template ${propName(slot)}> is dropped. Vue uses this template to define a slot, so ${effectOf(prop, name)}`
+                  : `\`${name}\` on ${owner} is dropped. A <template> with ${propName(first)} renders only its children, so Vue never applies \`${name}\`: ${effectOf(prop, name)}`,
+                fix: slotKey ? `Remove \`${name}\` from the slot template.` : fixFor(prop, name),
               }),
               {
                 ruleId: RULE_ID,
