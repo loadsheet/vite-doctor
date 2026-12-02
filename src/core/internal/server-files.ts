@@ -23,6 +23,12 @@ export function isNitroRouteFile(ctx: RuleContext) {
   return framework === "nitro" && /^(?:server\/)?(?:api|routes)\/.+\.[cm]?[jt]s$/.test(path);
 }
 
+export function isNitroMiddlewareFile(ctx: RuleContext) {
+  const { path, framework } = owningPackageFile(ctx);
+  if (framework === "nuxt") return /^(?:app\/)?server\/middleware\/.+\.[cm]?[jt]s$/.test(path);
+  return framework === "nitro" && /^(?:server\/)?middleware\/.+\.[cm]?[jt]s$/.test(path);
+}
+
 export function isNitroServerFile(ctx: RuleContext) {
   const { path, framework } = owningPackageFile(ctx);
   if (framework === "nuxt") return ctx.helpers.isNuxtServerFile(path);
