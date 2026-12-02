@@ -225,6 +225,16 @@ async function runCommand(
       throw new Error(`Unknown server action: ${action}. Use status or stop.`);
     });
   cli.help();
+  const outputHelp = cli.outputHelp.bind(cli);
+  cli.outputHelp = () => {
+    const info = console.info;
+    console.info = (help: string) => writeStdout(`${help}\n`);
+    try {
+      outputHelp();
+    } finally {
+      console.info = info;
+    }
+  };
 
   try {
     const { builtin, reserved, source } = splitEvidenceSourceArgs(cli, args);

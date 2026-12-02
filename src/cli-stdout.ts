@@ -11,7 +11,7 @@ let reportWrite: Write | undefined;
 export function holdStdout(): () => void {
   if (reportWrite) return () => {};
   const own = Object.getOwnPropertyDescriptor(process.stdout, "write");
-  reportWrite = process.stdout.write;
+  reportWrite = process.stdout.write.bind(process.stdout);
   process.stdout.write = ((...args: Parameters<Write>) => process.stderr.write(...args)) as Write;
   return () => {
     if (own) Object.defineProperty(process.stdout, "write", own);
@@ -21,5 +21,6 @@ export function holdStdout(): () => void {
 }
 
 export function writeStdout(chunk: string | Uint8Array): void {
-  (reportWrite ?? process.stdout.write).call(process.stdout, chunk);
+  if (reportWrite) reportWrite(chunk);
+  else process.stdout.write(chunk);
 }

@@ -144,18 +144,21 @@ test("CLI prints the public package version", async () => {
   expect(writes.join("")).toBe(`${publicPackageVersion}\n`);
 });
 
-test("CLI help states that the analysis cache is on by default", async () => {
-  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+test("CLI help writes the cache defaults to stdout", async () => {
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   try {
-    await expect(main(["--help"], findRepoRoot())).resolves.toBe(0);
-    const help = info.mock.calls.flat().join("\n");
+    const { code, output: help } = await runWithCapturedStdout(() =>
+      main(["--help"], findRepoRoot()),
+    );
+    expect(code).toBe(0);
     expect(help).toMatch(/^ {2}--cache +Use the persistent analysis cache \(default: on\)\.\s*$/m);
     expect(help).toMatch(
       /^ {2}--no-cache +Disable the persistent analysis cache for this run\.\s*$/m,
     );
     expect(help).not.toContain("(default: true)");
+    expect(stderr).not.toHaveBeenCalled();
   } finally {
-    info.mockRestore();
+    stderr.mockRestore();
   }
 });
 
