@@ -159,10 +159,6 @@ export function useMe() {
       "immediate: false",
       "export const useMe = () => useFetch('/api/me', { key: 'me', immediate: false })",
     ],
-    [
-      "a dynamic enabled flag",
-      "export const useMe = () => useFetch('/api/me', { key: 'me', enabled: useSignedIn() })",
-    ],
   ])("accepts %s", async (_name, composable) => {
     expect(
       await run({
@@ -195,7 +191,324 @@ export function useMe() {
     });
 
     expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0]?.why).toContain("the key Nuxt generates for useLazyFetch() here");
+    expect(diagnostics[0]?.why).toContain(
+      "useMe() fetches with the key Nuxt generates for useLazyFetch() here,",
+    );
+    expect(diagnostics[0]?.why).not.toContain("fetches key the key");
+  });
+
+  test("names an explicit key as a key", async () => {
+    const diagnostics = await run({
+      "app/composables/useMe.ts": useMe,
+      "app/middleware/auth.global.ts": middleware,
+      "app/layouts/default.vue": layout,
+    });
+
+    expect(diagnostics[0]?.why).toContain("useMe() fetches key 'me',");
+  });
+
+  // chronosis/kanji-map app/composables/useWordMapTimeline.ts:21, awaited by app.vue:39 and
+  // pages/word-map.vue:41, where onWordMap is true on /word-map.
+  test("reports a shared key whose immediate flag is dynamic, naming the condition", async () => {
+    const diagnostics = await run({
+      "app/composables/useWordMapTimeline.ts": `export async function useWordMapTimeline() {
+  const route = useRoute()
+  const onWordMap = computed(() => route.path.startsWith('/word-map'))
+  const pendingFetch = useFetch('/api/word-map', {
+    key: 'word-map',
+    immediate: onWordMap.value
+  })
+  if (onWordMap.value) await pendingFetch
+  return pendingFetch
+}`,
+      "app/app.vue": `<script setup lang="ts">
+const wordTimeline = await useWordMapTimeline()
+</script>
+<template><NuxtPage /></template>`,
+      "app/pages/word-map.vue": `<script setup lang="ts">
+const { data } = await useWordMapTimeline()
+</script>
+<template><div>{{ data }}</div></template>`,
+    });
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.code).toBe("NUXT0095");
+    expect(diagnostics[0]?.range?.line).toBe(4);
+    expect(diagnostics[0]?.confidence).toBe("heuristic-medium");
+    expect(diagnostics[0]?.why).toContain("when immediate (onWordMap.value) is true");
+  });
+
+  test("still skips a dynamic flag when another flag is literally false", async () => {
+    expect(
+      await run({
+        "app/composables/useMe.ts":
+          "export const useMe = () => useFetch('/api/me', { key: 'me', immediate: useSignedIn(), server: false })",
+        "app/middleware/auth.global.ts": middleware,
+        "app/layouts/default.vue": layout,
+      }),
+    ).toEqual([]);
+  });
+
+  test.each(["import.meta.client", "!import.meta.server"])(
+    "does not report immediate: %s during SSR",
+    async (flag) => {
+      expect(
+        await run({
+          "app/composables/useMe.ts": `export const useMe = () => useFetch('/api/me', { key: 'me', immediate: ${flag} })`,
+          "app/middleware/auth.global.ts": middleware,
+          "app/layouts/default.vue": layout,
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  test("uses the SSR values of server flags and the default for undefined", async () => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts":
+        "export const useMe = () => useFetch('/api/me', { key: 'me', server: undefined, immediate: import.meta.server })",
+      "app/middleware/auth.global.ts": middleware,
+      "app/layouts/default.vue": layout,
+    });
+    expect(diagnostic?.confidence).toBe("heuristic-high");
+    expect(diagnostic?.why).not.toContain("when server");
+  });
+
+  test.each([
+    ["createUseFetch", "'/api/me', { key: 'me' }"],
+    ["createUseAsyncData", "'me', load"],
+  ])("reads imported %s options from their owning file", async (factory, args) => {
+    const [diagnostic] = await run({
+      "app/utils/factory.ts": `export const useCustom = ${factory}(() => {
+        if (import.meta.client) return { immediate: false }
+        return { ...(import.meta.server && { immediate: useRoute().path.startsWith('/account') }) }
+      })`,
+      "app/composables/useMe.ts": `import { useCustom } from '../utils/factory'
+export const useMe = () => useCustom(${args})`,
+      "app/middleware/auth.global.ts": middleware,
+      "app/layouts/default.vue": layout,
+    });
+    expect(diagnostic?.why).toContain(
+      "when immediate (useRoute().path.startsWith('/account')) is true",
+    );
+    expect(diagnostic?.evidence?.[0]?.summary).toContain("may fetch during SSR");
+  });
+
+  test.each([
+    ["{ immediate: false }", "ready.value", "heuristic-medium"],
+    ["() => ({ immediate: true })", "ready.value", "heuristic-high"],
+    ["{ ...(import.meta.server && { immediate: false }) }", "true", "heuristic-high"],
+    [
+      "() => ({ ...(import.meta.server && { immediate: false }), immediate: true })",
+      "false",
+      "heuristic-high",
+    ],
+    [
+      "() => { if (first) return { immediate: ready.value }; return { immediate: eager.value } }",
+      "true",
+      undefined,
+    ],
+    ["() => { if (first) return { immediate: ready.value } }", "true", undefined],
+    [
+      "() => { if (import.meta.server) return { immediate: ready.value } }",
+      "true",
+      "heuristic-medium",
+    ],
+    [
+      "() => { switch (mode) { case 'account': return { immediate: ready.value }; default: return { immediate: ready.value } } }",
+      "true",
+      "heuristic-medium",
+    ],
+    [
+      "() => { switch (mode) { default: if (import.meta.server) return { immediate: ready.value } }; return { immediate: false } }",
+      "true",
+      "heuristic-medium",
+    ],
+    [
+      "() => { switch (mode) { case 'account': return { immediate: ready.value } } }",
+      "true",
+      undefined,
+    ],
+    [
+      "() => { switch (mode) { case 'account': return { immediate: ready.value }; default: break } }",
+      "true",
+      undefined,
+    ],
+  ])(
+    "resolves %s before classifying the caller option %s",
+    async (factoryOptions, flag, confidence) => {
+      const [diagnostic] = await run({
+        "app/composables/useMe.ts": `const useApi = createUseFetch(${factoryOptions})
+export const useMe = () => useApi('/api/me', { key: 'me', immediate: ${flag} })`,
+        "app/middleware/auth.global.ts": middleware,
+        "app/layouts/default.vue": layout,
+      });
+      expect(diagnostic?.confidence).toBe(confidence);
+      if (confidence === "heuristic-medium")
+        expect(diagnostic?.why).toContain("when immediate (ready.value) is true");
+    },
+  );
+
+  test.each(["", ", immediate: false"])(
+    "does not report when the first caller can disable the shared entry (%s)",
+    async (options) => {
+      expect(
+        await run({
+          "app/pages/index.vue": `<script setup lang="ts">
+await useAsyncData('me', load, { enabled: false${options} })
+await useAsyncData('me', load, { enabled: ready })
+await useAsyncData('me', load, { enabled: ready })
+</script>`,
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  test.each([true, false])(
+    "keeps a wrapper's initializer and fetch with enabled: %s",
+    async (enabled) => {
+      const diagnostics = await run({
+        "app/composables/useMe.ts": `export function useMe() {
+  useAsyncData('me', load, { immediate: false, enabled: ${enabled} })
+  return useAsyncData('me', load)
+}`,
+        "app/app.vue": layout.replace("<slot />", "<NuxtPage />"),
+        "app/pages/index.vue": layout,
+      });
+      if (!enabled) {
+        expect(diagnostics).toEqual([]);
+        return;
+      }
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.range?.line).toBe(3);
+      expect(diagnostics[0]?.related).toHaveLength(2);
+    },
+  );
+
+  test("lists each invocation once when a wrapper has multiple fetch definitions", async () => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts": `export function useMe() {
+  if (eager) return useAsyncData('me', load)
+  return useAsyncData('me', load)
+}`,
+      "app/app.vue": layout.replace("<slot />", "<NuxtPage />"),
+      "app/pages/index.vue": layout,
+    });
+    expect(diagnostic?.why).toContain("2 callers");
+    expect(diagnostic?.related).toHaveLength(2);
+  });
+
+  test.each([
+    ["false", "false", undefined],
+    ["false", "true", undefined],
+    ["true", "true", "heuristic-high"],
+    ["ready.value", "true", "heuristic-medium"],
+  ])("checks wrapper reachability for arguments %s and %s", async (appArg, pageArg, confidence) => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts": `export function useMe(fetchNow) {
+  if (!fetchNow) return useAsyncData('me', load, { immediate: false })
+  return useAsyncData('me', load)
+}`,
+      "app/app.vue": layout
+        .replace("useMe()", `useMe(${appArg})`)
+        .replace("<slot />", "<NuxtPage />"),
+      "app/pages/index.vue": layout.replace("useMe()", `useMe(${pageArg})`),
+    });
+    expect(diagnostic?.confidence).toBe(confidence);
+    if (confidence === "heuristic-medium") expect(diagnostic?.why).toContain("reaches the fetch");
+  });
+
+  test.each([
+    ["false, true", undefined],
+    ["true, false", "heuristic-high"],
+  ])("ignores the erased this parameter for wrapper arguments %s", async (args, confidence) => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts": `export function useMe(this: void, fetchNow: boolean, debug: boolean) {
+  if (fetchNow) return useAsyncData('me', load)
+}`,
+      "app/app.vue": layout
+        .replace("useMe()", `useMe(${args})`)
+        .replace("<slot />", "<NuxtPage />"),
+      "app/pages/index.vue": layout.replace("useMe()", `useMe(${args})`),
+    });
+    expect(diagnostic?.confidence).toBe(confidence);
+  });
+
+  test.each([
+    ["fetchNow: boolean, enabled = (fetchNow = true)", ""],
+    ["fetchNow: boolean", "if (true) { var fetchNow = true }"],
+    ["fetchNow: boolean", "for (var fetchNow of [true]) {}"],
+    ["fetchNow: boolean | string", "for (var fetchNow in { enabled: true }) {}"],
+  ])("keeps wrapper branches conditional when %s can be written by %s", async (params, body) => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts": `export function useMe(${params}) {
+  ${body}
+  if (fetchNow) return useAsyncData('me', load)
+}`,
+      "app/app.vue": layout.replace("useMe()", "useMe(false)").replace("<slot />", "<NuxtPage />"),
+      "app/pages/index.vue": layout.replace("useMe()", "useMe(false)"),
+    });
+    expect(diagnostic?.confidence).toBe("heuristic-medium");
+    expect(diagnostic?.why).toContain("reaches the fetch");
+  });
+
+  test.each(["process.client", "!process.server", "process.browser"])(
+    "does not prune middleware using a local %s",
+    async (flag) => {
+      const source = `export default defineNuxtRouteMiddleware(async () => {
+  const process = { client: true, server: false, browser: true }
+  if (${flag}) { log() } else { return }
+  await useAsyncData('me', load)
+  await useAsyncData('me', load)
+})`;
+      expect(await run({ "app/middleware/auth.global.ts": source })).toHaveLength(1);
+      expect(
+        await run({
+          "app/middleware/auth.global.ts": source.replace(/  const process[^\n]*\n/, ""),
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  test.each([
+    "fetchNow = ready; if (fetchNow) return useAsyncData('me', load)",
+    "{ const fetchNow = ready; if (fetchNow) return useAsyncData('me', load) }",
+  ])("does not fold a reassigned or shadowed wrapper parameter: %s", async (body) => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts": `export function useMe(fetchNow) { ${body} }`,
+      "app/app.vue": layout.replace("useMe()", "useMe(false)").replace("<slot />", "<NuxtPage />"),
+      "app/pages/index.vue": layout.replace("useMe()", "useMe(false)"),
+    });
+    expect(diagnostic?.confidence).toBe("heuristic-medium");
+  });
+
+  test("names a dynamic gate shared by invocations of the same composable", async () => {
+    const [diagnostic] = await run({
+      "app/composables/useMe.ts":
+        "export const useMe = () => useAsyncData('me', load, { enabled: ready })",
+      "app/middleware/auth.global.ts": middleware,
+      "app/layouts/default.vue": layout,
+    });
+    expect(diagnostic?.confidence).toBe("heuristic-medium");
+    expect(diagnostic?.why).toContain("shared entry's enabled (ready) is not false");
+  });
+
+  test("keeps an unconditional pair separate from a conditional caller and unused definition", async () => {
+    const [diagnostic] = await run({
+      "app/composables/useUnused.ts":
+        "export const useUnused = () => useFetch('/api/me', { key: 'me', immediate: unused })",
+      "app/pages/index.vue": `<script setup lang="ts">
+await useAsyncData('me', load)
+await useAsyncData('me', load)
+await useAsyncData('me', load, { immediate: eager })
+</script>`,
+    });
+    expect(diagnostic?.confidence).toBe("heuristic-high");
+    expect(diagnostic?.why).toContain("2 callers");
+    expect(diagnostic?.why).toContain("Additional callers may also fetch when");
+    expect(diagnostic?.why).toContain("immediate (eager)");
+    expect(diagnostic?.why).not.toContain("unused");
+    expect(diagnostic?.related).toHaveLength(2);
+    expect(diagnostic?.suggestion).toContain("useUnused.ts");
   });
 
   test("ignores a composable with a single call site", async () => {

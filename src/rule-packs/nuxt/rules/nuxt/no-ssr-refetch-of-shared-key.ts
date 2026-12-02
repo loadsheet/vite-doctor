@@ -6,7 +6,8 @@ import { parseSfcFile, parseVueScripts } from "../../../../core/internal/sfc.js"
 import { selectScanFiles } from "../../../../core/internal/source-inventory.js";
 import { diagnostics } from "../../diagnostics.js";
 import { exportedFunctions } from "./composable-analysis.js";
-import { patternNames } from "../../../../core/internal/script-index.js";
+import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
+import { patternNames, scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import type { AnyNode } from "./shared.js";
 
 const RULE_ID = "nuxt/fetch/no-ssr-refetch-of-shared-key";
@@ -61,9 +62,12 @@ interface Factory {
 }
 
 interface OptionVerdict {
+  fetches: boolean;
   defer: boolean;
   cached: boolean;
   cacheReference?: string;
+  conditions: string[];
+  enabled: boolean | string;
 }
 
 interface FetchCall {
@@ -72,8 +76,7 @@ interface FetchCall {
   file: SourceFile;
   node: AnyNode;
   callee: string;
-  /** null: the call never fetches during SSR. "unknown": options Doctor cannot prove. */
-  verdict: OptionVerdict | null | "unknown";
+  verdict: OptionVerdict | "unknown";
   factory?: Factory;
   composable?: string;
 }
@@ -86,6 +89,13 @@ interface CallSite {
   branches: Map<AnyNode, boolean | number[]>;
   inlineMiddleware: boolean;
   label: string;
+  reachability?: string;
+}
+
+interface Composable {
+  fn: AnyNode;
+  calls: Map<AnyNode, FetchCall>;
+  written: Set<string>;
 }
 
 interface PageMeta {
@@ -125,7 +135,7 @@ class SharedKeyAnalysis {
   private displayPaths = new Map<string, string>();
   private texts = new Map<string, string>();
   private factories = new Map<string, Factory>();
-  private composables = new Map<string, FetchCall[]>();
+  private composables = new Map<string, Composable>();
   private calls: FetchCall[] = [];
   private sites: CallSite[] = [];
   private pageMeta = new Map<string, PageMeta>();
@@ -254,16 +264,20 @@ class SharedKeyAnalysis {
   private collectComposables(file: SourceFile) {
     for (const exported of exportedFunctions(file.program)) {
       const locals = functionLocals(exported.fn);
-      const found: FetchCall[] = [];
-      walkServer(file.text, exported.fn.body, (node) => {
+      const found = new Map<AnyNode, FetchCall>();
+      walkServer(guardOf, exported.fn.body, (node) => {
         if (node.type !== "CallExpression") return;
         const call = this.fetchCall(file, node, (expression) =>
           isConstant(expression, file, locals),
         );
-        if (call) found.push({ ...call, composable: exported.name });
+        if (call) found.set(node, { ...call, composable: exported.name });
       });
-      if (found.length)
-        this.composables.set(`${withoutExtension(file.path)}#${exported.name}`, found);
+      if (found.size)
+        this.composables.set(`${withoutExtension(file.path)}#${exported.name}`, {
+          fn: exported.fn,
+          calls: found,
+          written: writtenNames(exported.fn),
+        });
     }
   }
 
@@ -317,8 +331,8 @@ class SharedKeyAnalysis {
     const groupKey =
       literal !== null ? `key:${literal}` : `call:${file.path}:${node.start}:${node.end}`;
     const keyLabel = keyNode
-      ? file.text.slice(keyNode.start, keyNode.end)
-      : `the key Nuxt generates for ${callee}() here`;
+      ? `key ${file.text.slice(keyNode.start, keyNode.end)}`
+      : `with the key Nuxt generates for ${callee}() here`;
     return {
       groupKey,
       keyLabel,
@@ -352,7 +366,7 @@ class SharedKeyAnalysis {
       if (body) contexts.push({ body, inlineMiddleware: false });
     }
     for (const context of contexts) {
-      walkServer(file.text, context.body, (node, branches) => {
+      walkServer(guardOf, context.body, (node, branches) => {
         if (node.type !== "CallExpression") return;
         const callee = calleeName(node);
         if (!callee) return;
@@ -366,7 +380,21 @@ class SharedKeyAnalysis {
         };
         const composable = this.lookup(this.composables, this.resolve(file, callee));
         if (composable) {
-          for (const call of composable) this.sites.push({ ...site, call });
+          const args = booleanArguments(composable, node.arguments ?? []);
+          walkServer(
+            (test) => guardOf(test, args),
+            composable.fn.body,
+            (inner, _, certain) => {
+              const call = composable.calls.get(inner);
+              if (!call) return;
+              const invocation = file.text.slice(node.start, node.end);
+              this.sites.push({
+                ...site,
+                call,
+                reachability: certain ? undefined : `${invocation} reaches the fetch`,
+              });
+            },
+          );
           return;
         }
         const direct = this.fetchCall(
@@ -653,7 +681,10 @@ class SharedKeyAnalysis {
   }
 
   private async report() {
-    const calls = [...[...this.composables.values()].flat(), ...this.calls];
+    const calls = [
+      ...[...this.composables.values()].flatMap(({ calls }) => [...calls.values()]),
+      ...this.calls,
+    ];
     const groups = new Map<string, { calls: FetchCall[]; sites: CallSite[] }>();
     for (const call of calls) {
       const group = groups.get(call.groupKey) ?? { calls: [], sites: [] };
@@ -664,26 +695,81 @@ class SharedKeyAnalysis {
 
     for (const group of groups.values()) {
       if (group.calls.some((call) => call.verdict === "unknown")) continue;
-      const fetching = new Set(group.calls.filter((call) => call.verdict !== null));
-      const sites = uniqueSites(group.sites.filter((site) => fetching.has(site.call)));
-      if (sites.length < 2 || !fetching.size) continue;
-      const reasons: string[] = [];
-      const involved = new Set<CallSite>();
-      for (let i = 0; i < sites.length; i++) {
-        for (let j = i + 1; j < sites.length; j++) {
-          const reason = await this.coRendered(sites[i]!, sites[j]!);
+      const sites = group.sites.filter((site) => (site.call.verdict as OptionVerdict).fetches);
+      const gated = group.sites.filter(
+        (site) => (site.call.verdict as OptionVerdict).enabled !== true,
+      );
+      const unconditional = new Set<CallSite>();
+      const reasons = new Set<string>();
+      const additional = new Map<CallSite, string[]>();
+      let conditional: { sites: CallSite[]; conditions: string[]; reason: string } | undefined;
+      for (const [index, left] of sites.entries()) {
+        const leftOptions = left.call.verdict as OptionVerdict;
+        for (let next = index + 1; next < sites.length; next++) {
+          const right = sites[next]!;
+          if (siteLocation(left) === siteLocation(right)) continue;
+          const rightOptions = right.call.verdict as OptionVerdict;
+          if (leftOptions.cached && rightOptions.cached) continue;
+          const reason = await this.coRendered(left, right);
           if (!reason) continue;
-          involved.add(sites[i]!).add(sites[j]!);
-          if (!reasons.includes(reason)) reasons.push(reason);
+          const enabled = await this.sharedEnabled(left, right, gated);
+          if (enabled === false) continue;
+          const conditions = [
+            ...new Set([
+              ...(left.reachability ? [left.reachability] : []),
+              ...(right.reachability ? [right.reachability] : []),
+              ...leftOptions.conditions,
+              ...rightOptions.conditions,
+              ...(enabled === true ? [] : [enabled]),
+            ]),
+          ];
+          if (conditions.length === 0) {
+            unconditional.add(left).add(right);
+            reasons.add(reason);
+          } else {
+            if (!conditional || conditions.length < conditional.conditions.length)
+              conditional = { sites: [left, right], conditions, reason };
+            for (const site of [left, right]) {
+              const prior = additional.get(site);
+              if (!prior || conditions.length < prior.length) additional.set(site, conditions);
+            }
+          }
         }
       }
-      if (
-        involved.size < 2 ||
-        ![...involved].some((site) => !(site.call.verdict as OptionVerdict).cached)
-      )
-        continue;
-      this.reportGroup([...fetching], [...involved], reasons);
+      if (unconditional.size) {
+        this.reportGroup(
+          group.calls,
+          [...unconditional],
+          [...reasons],
+          [],
+          [...additional].filter(([site]) => !unconditional.has(site)),
+        );
+      } else if (conditional) {
+        this.reportGroup(
+          group.calls,
+          conditional.sites,
+          [conditional.reason],
+          conditional.conditions,
+        );
+      }
     }
+  }
+
+  /** Even a caller with server/immediate disabled can install the shared entry. */
+  private async sharedEnabled(left: CallSite, right: CallSite, gated: CallSite[]) {
+    const enabled = (left.call.verdict as OptionVerdict).enabled;
+    if (enabled === false || (right.call.verdict as OptionVerdict).enabled === false) return false;
+    if (left.call === right.call && gated.every((site) => site.call === left.call)) return enabled;
+    for (const candidate of gated) {
+      if (left.call === right.call && candidate.call === left.call) continue;
+      if (
+        candidate === left ||
+        candidate === right ||
+        ((await this.coRendered(left, candidate)) && (await this.coRendered(right, candidate)))
+      )
+        return false;
+    }
+    return enabled;
   }
 
   private groupFix(calls: FetchCall[], location: (path: string, at: SourceRange) => string) {
@@ -715,22 +801,43 @@ class SharedKeyAnalysis {
     return `${introduction} Apply consistent options to every same-key definition: ${fixes.join(" ")} Use the same getCachedData function reference for all definitions sharing this key, preserving Nuxt's option consistency contract.`;
   }
 
-  private reportGroup(calls: FetchCall[], sites: CallSite[], reasons: string[]) {
+  private reportGroup(
+    calls: FetchCall[],
+    sites: CallSite[],
+    reasons: string[],
+    conditions: string[],
+    additional: Array<[CallSite, string[]]> = [],
+  ) {
     sites.sort(
       (a, b) =>
         ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role) ||
         a.file.displayPath.localeCompare(b.file.displayPath) ||
         a.node.start - b.node.start,
     );
-    const primary =
-      calls.find((call) => call.composable && !(call.verdict as OptionVerdict).cached) ??
-      calls.find(
-        (call) => call.node === sites[0]!.node && !(call.verdict as OptionVerdict).cached,
-      ) ??
-      calls.find((call) => !(call.verdict as OptionVerdict).cached) ??
-      calls[0]!;
-    const defer = calls.every((call) => (call.verdict as OptionVerdict).defer);
+    const participating = sites.map((site) => site.call);
+    const uncached = participating.filter((call) => !(call.verdict as OptionVerdict).cached);
+    const primary = uncached.find((call) => call.composable) ?? uncached[0]!;
+    const defer = participating.every((call) => (call.verdict as OptionVerdict).defer);
+    const seen = new Set<string>();
+    const firstAtLocation = (site: CallSite) => {
+      const id = siteLocation(site);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    };
+    sites = sites.filter(firstAtLocation);
+    additional = additional.filter(([site]) => firstAtLocation(site));
     const name = primary.composable ? `${primary.composable}()` : `${primary.callee}()`;
+    const when = conditions.length ? ` when ${conditions.join(" and ")}` : "";
+    const extra = additional.length
+      ? ` Additional callers may also fetch when their conditions hold: ${additional
+          .slice(0, 4)
+          .map(
+            ([site, gates]) =>
+              `${site.file.displayPath} (${site.label}) when ${gates.join(" and ")}`,
+          )
+          .join("; ")}.`
+      : "";
     const where = sites
       .slice(0, 4)
       .map((site) => `${site.file.displayPath} (${site.label})`)
@@ -756,7 +863,7 @@ class SharedKeyAnalysis {
     const location = (path: string, at: SourceRange) => `${path}:${at.line}:${at.column}`;
     this.ctx.report(
       diagnostics.NUXT0095({
-        why: `${name} fetches key ${primary.keyLabel}, and ${sites.length} callers can run during the same server render: ${where}${more}. During SSR, Nuxt's default getCachedData returns payload data only while hydrating in the browser, so ${mechanism}. Each caller adds a request to the render.`,
+        why: `${name} ${conditions.length ? "can fetch" : "fetches"} ${primary.keyLabel}, and ${sites.length} callers can run during the same server render: ${where}${more}. During SSR, Nuxt's default getCachedData returns payload data only while hydrating in the browser, so ${mechanism}. The callers can refetch during the render${when}.${extra}`,
         fix: calls.length === 1 ? fixFor(primary, defer) : this.groupFix(calls, location),
         sources: [
           location(primary.file.displayPath, range),
@@ -771,7 +878,7 @@ class SharedKeyAnalysis {
         category: "fetching",
         file: primary.file.path,
         range,
-        confidence: "heuristic-high",
+        confidence: conditions.length ? "heuristic-medium" : "heuristic-high",
         related: sites.slice(0, MAX_RELATED).map((site) => ({
           file: site.file.path,
           range: rangeOf(site),
@@ -782,11 +889,11 @@ class SharedKeyAnalysis {
             kind: "ast",
             file: primary.file.path,
             range,
-            summary: `${primary.callee}() fetches during SSR without getCachedData${defer ? "" : " or dedupe: 'defer'"}, with a key that does not change between calls.`,
+            summary: `${primary.callee}() ${conditions.length ? "may fetch during SSR" : "fetches during SSR"} without getCachedData${(primary.verdict as OptionVerdict).defer ? "" : " or dedupe: 'defer'"}, with a key that does not change between calls.`,
           },
           ...reasons.slice(0, 4).map((reason) => ({
             kind: "graph" as const,
-            summary: `Same server render: ${reason}.`,
+            summary: `Same server render: ${reason}.${when ? ` Refetching is possible${when}.` : ""}`,
           })),
         ],
       },
@@ -813,14 +920,8 @@ function siteLabel(app: AppFile, inlineMiddleware: boolean) {
   return app.role;
 }
 
-function uniqueSites(sites: CallSite[]) {
-  const seen = new Set<string>();
-  return sites.filter((site) => {
-    const id = `${site.file.path}:${site.node.start}`;
-    if (seen.has(id)) return false;
-    seen.add(id);
-    return true;
-  });
+function siteLocation(site: CallSite) {
+  return `${site.file.path}:${site.node.start}`;
 }
 
 // Mirrors resolveComponentNameSegments in Nuxt's component scanner: a file name that repeats its
@@ -879,75 +980,124 @@ function layoutName(path: string) {
     .join("-");
 }
 
-/**
- * The verdict for the options a call resolves: null when the call never fetches during SSR,
- * "unknown" when an unresolved spread or a dynamic flag decides it.
- */
+interface OptionValue {
+  node: AnyNode;
+  text: string;
+}
+
+const TRACKED_OPTIONS = new Set(["server", "immediate", "enabled", "getCachedData", "dedupe"]);
+
 function optionVerdict(
   text: string,
   options: AnyNode,
   factory: Factory | undefined,
-): OptionVerdict | null | "unknown" {
-  if (options && options.type !== "ObjectExpression") return "unknown";
-  const layers: AnyNode[][] = [];
+): OptionVerdict | "unknown" {
+  const own = readOptions({ text, node: options });
+  if (!own) return "unknown";
   const factoryOptions = unwrap(factory?.options);
-  let factoryObjects: AnyNode[] | null = [];
-  if (factoryOptions) {
-    if (factoryOptions.type === "ObjectExpression") factoryObjects = [factoryOptions];
-    else if (FUNCTION_TYPES.has(factoryOptions.type))
-      factoryObjects = serverReturns(text, factoryOptions);
-    else factoryObjects = null;
-  }
-  if (!factoryObjects) return "unknown";
-  // Nuxt merges a factory object under the call's options; a factory function's result wins.
-  const own = options ? [options] : [];
-  if (FUNCTION_TYPES.has(factoryOptions?.type)) layers.push(own, factoryObjects);
-  else layers.push(factoryObjects, own);
-  const objects = layers.flat();
-  // Understand the server-only object spread prescribed by this rule.
-  for (let i = 0; i < objects.length; i++) {
-    const object = objects[i]!;
-    const properties: AnyNode[] = [];
-    for (const item of object.properties) {
-      const value = unwrap(item.argument);
-      if (
-        item.type === "SpreadElement" &&
-        value?.type === "LogicalExpression" &&
-        value.operator === "&&" &&
-        guardOf(text, value.left) === "server" &&
-        unwrap(value.right)?.type === "ObjectExpression"
-      ) {
-        objects.push(unwrap(value.right));
-      } else properties.push(item);
+  if (!factory || !factoryOptions) return classifyOptions(own);
+  const overrides = FUNCTION_TYPES.has(factoryOptions.type);
+  const objects = overrides ? serverReturns(factoryOptions) : [factoryOptions];
+  if (!objects) return "unknown";
+  let verdict: OptionVerdict | undefined;
+  for (const object of objects.length ? objects : [null]) {
+    const defaults = readOptions({ text: factory.text, node: object });
+    if (!defaults) return "unknown";
+    const layers = overrides ? [own, defaults] : [defaults, own];
+    const effective = new Map<string, OptionValue>();
+    for (const layer of layers) {
+      for (const [key, option] of layer) {
+        if (factory.kind === "asyncData" && isUndefined(option.node)) continue;
+        effective.set(key, option);
+      }
     }
-    objects[i] = { ...object, properties };
+    const immediateOverride =
+      factory.kind === "asyncData" && overrides ? defaults.get("immediate") : undefined;
+    const result = classifyOptions(effective, immediateOverride);
+    if (verdict && JSON.stringify(verdict) !== JSON.stringify(result)) return "unknown";
+    verdict = result;
   }
-  if (objects.some((object) => object.properties.some((item: AnyNode) => item.type !== "Property")))
-    return "unknown";
-  const cached = objects.some((object) => property(object, "getCachedData"));
-  for (const flag of ["server", "immediate", "enabled"]) {
-    for (const object of objects) {
-      const value = unwrap(property(object, flag));
-      if (!value) continue;
-      if (value.type === "Literal" && value.value === false) return null;
-      if (!(value.type === "Literal" && value.value === true)) return "unknown";
-    }
+  return verdict ?? "unknown";
+}
+
+function readOptions({ node, text }: OptionValue): Map<string, OptionValue> | null {
+  const result = new Map<string, OptionValue>();
+  if (!node || isUndefined(node)) return result;
+  if (node.type !== "ObjectExpression") return null;
+  for (const item of node.properties) {
+    if (item.type === "SpreadElement") {
+      const spread = unwrap(item.argument);
+      if (spread?.type !== "LogicalExpression" || spread.operator !== "&&") return null;
+      const guard = guardOf(spread.left);
+      if (guard === "client") continue;
+      if (guard !== "server") return null;
+      const nested = readOptions({ text, node: unwrap(spread.right) });
+      if (!nested) return null;
+      for (const [key, value] of nested) result.set(key, value);
+    } else if (item.type === "Property") {
+      const key = item.computed ? staticString(item.key) : (item.key?.name ?? item.key?.value);
+      if (key == null) return null;
+      if (TRACKED_OPTIONS.has(key)) {
+        const value = unwrap(item.value);
+        if (!value || (item.kind && item.kind !== "init")) return null;
+        result.set(key, { text, node: value });
+      }
+    } else return null;
   }
-  const dedupe = objects
-    .map((object) => property(object, "dedupe"))
-    .filter(Boolean)
-    .map(isDeferDedupe);
-  const cache = unwrap(
-    objects
-      .map((object) => property(object, "getCachedData"))
-      .filter(Boolean)
-      .at(-1),
+  return result;
+}
+
+function isUndefined(node: AnyNode): boolean {
+  return (
+    (node?.type === "Identifier" && node.name === "undefined") ||
+    (node?.type === "UnaryExpression" && node.operator === "void")
   );
+}
+
+function classifyOptions(
+  options: Map<string, OptionValue>,
+  immediateOverride?: OptionValue,
+): OptionVerdict {
+  const conditions: string[] = [];
+  const server = flagValue(options.get("server"), "server");
+  const immediate = flagValue(
+    options.get("immediate"),
+    "immediate",
+    !immediateOverride || isUndefined(immediateOverride.node),
+  );
+  if (typeof server === "string") conditions.push(server);
+  if (typeof immediate === "string") conditions.push(immediate);
+  const cache = options.get("getCachedData")?.node;
   return {
-    defer: dedupe.length > 0 && dedupe.every(Boolean),
-    cached,
-    cacheReference: cache?.type === "Identifier" ? cache.name : undefined,
+    fetches: server !== false && immediate !== false,
+    defer: isDeferDedupe(options.get("dedupe")?.node),
+    cached: !!cache && !isUndefined(cache) && !(cache.type === "Literal" && cache.value === null),
+    cacheReference: cache?.type === "Identifier" && !isUndefined(cache) ? cache.name : undefined,
+    conditions,
+    enabled: flagValue(options.get("enabled"), "enabled"),
   };
+}
+
+function flagValue(
+  option: OptionValue | undefined,
+  flag: "server" | "immediate" | "enabled",
+  defaults = true,
+) {
+  if (!option || isUndefined(option.node)) return true;
+  const { node, text } = option;
+  if (node.type === "Literal") {
+    if (node.value === null && defaults) return true;
+    return flag === "immediate" ? Boolean(node.value) : node.value !== false;
+  }
+  if (
+    node.type === "MemberExpression" ||
+    (node.type === "UnaryExpression" && node.operator === "!")
+  ) {
+    const guard = guardOf(node);
+    if (guard === "server" || guard === "client") return guard === "server";
+  }
+  const label = flag === "enabled" ? "the shared entry's enabled" : flag;
+  return `${label} (${text.slice(node.start, node.end)}) is ${flag === "immediate" ? "true" : "not false"}`;
 }
 
 function isDeferDedupe(node: AnyNode): boolean {
@@ -961,17 +1111,20 @@ function isDeferDedupe(node: AnyNode): boolean {
 }
 
 /** Object literals a factory function returns on the server; null when one is not a literal. */
-function serverReturns(text: string, fn: AnyNode): AnyNode[] | null {
+function serverReturns(fn: AnyNode): AnyNode[] | null {
   const body = unwrap(fn.body);
   if (body?.type !== "BlockStatement") return body?.type === "ObjectExpression" ? [body] : null;
   const objects: AnyNode[] = [];
   let unknown = false;
-  walkServer(text, body.body, (node) => {
+  walkServer(guardOf, body.body, (node) => {
+    if (node.type === "IfStatement" && guardOf(node.test) === "mixed") unknown = true;
     if (node.type !== "ReturnStatement") return;
     const value = unwrap(node.argument);
-    if (value?.type === "ObjectExpression") objects.push(value);
+    if (!value || isUndefined(value)) objects.push(null);
+    else if (value.type === "ObjectExpression") objects.push(value);
     else unknown = true;
   });
+  if (completions(body, guardOf).has("normal")) objects.push(null);
   return unknown ? null : objects;
 }
 
@@ -983,7 +1136,7 @@ function factoryKeepsKey(factory: Factory): boolean {
     options.type === "ObjectExpression"
       ? [options]
       : FUNCTION_TYPES.has(options.type)
-        ? (serverReturns(factory.text, options) ?? [])
+        ? (serverReturns(options) ?? [])
         : [];
   return objects.every(
     (object) => !["key", ...FETCH_KEY_OPTIONS].some((name) => property(object, name)),
@@ -991,18 +1144,86 @@ function factoryKeepsKey(factory: Factory): boolean {
 }
 
 type Guard = "client" | "server" | "mixed" | null;
+type GuardReader = (test: AnyNode) => Guard;
 
-const CLIENT_FLAG =
-  /^(?:import\.meta\.(?:client|browser)|process\.(?:client|browser)|!(?:import\.meta|process)\.server)$/;
-const SERVER_FLAG =
-  /^(?:import\.meta\.server|process\.server|!(?:import\.meta\.(?:client|browser)|process\.(?:client|browser)))$/;
-const ANY_FLAG = /(?:import\.meta|process)\.(?:client|server|browser)/;
+function runtimeFlag(node: AnyNode): boolean | undefined {
+  if (node?.type !== "MemberExpression" || node.computed) return;
+  const { object, property } = node;
+  const importMeta =
+    object?.type === "MetaProperty" &&
+    object.meta.name === "import" &&
+    object.property.name === "meta";
+  const globalProcess =
+    object?.type === "Identifier" && object.name === "process" && !resolveLexicalBinding(object);
+  if (!importMeta && !globalProcess) return;
+  if (property?.name === "server") return true;
+  if (property?.name === "client" || property?.name === "browser") return false;
+}
 
-function guardOf(text: string, test: AnyNode): Guard {
-  const source = text.slice(test.start, test.end).replace(/[\s()]/g, "");
-  if (CLIENT_FLAG.test(source)) return "client";
-  if (SERVER_FLAG.test(source)) return "server";
-  return ANY_FLAG.test(source) ? "mixed" : null;
+function guardOf(test: AnyNode, args?: Map<AnyNode, boolean>): Guard {
+  const node = unwrap(test);
+  if (!node) return null;
+  if (node.type === "UnaryExpression" && node.operator === "!") {
+    const inner = guardOf(node.argument, args);
+    return inner === "client" ? "server" : inner === "server" ? "client" : inner;
+  }
+  const value =
+    node.type === "Literal" && typeof node.value === "boolean"
+      ? node.value
+      : args?.size && node.type === "Identifier"
+        ? args.get(resolveLexicalBinding(node))
+        : runtimeFlag(node);
+  if (typeof value === "boolean") return value ? "server" : "client";
+  return scriptNodesOfType(node, "MemberExpression").some(
+    (member) => runtimeFlag(member) !== undefined,
+  )
+    ? "mixed"
+    : null;
+}
+
+function writtenNames(fn: AnyNode): Set<string> {
+  const written = new Set<string>();
+  for (const node of scriptNodesOfType(
+    fn,
+    "AssignmentExpression",
+    "UpdateExpression",
+    "VariableDeclaration",
+    "ForInStatement",
+    "ForOfStatement",
+  )) {
+    const target = node.left ?? node.argument;
+    if (node.type === "VariableDeclaration") {
+      if (node.kind === "var")
+        for (const declaration of node.declarations)
+          if (declaration.init) for (const name of patternNames(declaration.id)) written.add(name);
+    } else if (target?.type === "VariableDeclaration") {
+      if (target.kind === "var")
+        for (const declaration of target.declarations)
+          for (const name of patternNames(declaration.id)) written.add(name);
+    } else {
+      for (const name of patternNames(target)) written.add(name);
+    }
+  }
+  return written;
+}
+
+function booleanArguments(composable: Composable, args: AnyNode[]): Map<AnyNode, boolean> {
+  const known = new Map<AnyNode, boolean>();
+  const params: AnyNode[] = composable.fn.params ?? [];
+  const runtimeParams =
+    params[0]?.type === "Identifier" && params[0].name === "this" ? params.slice(1) : params;
+  for (const [index, param] of runtimeParams.entries()) {
+    const arg = unwrap(args[index]);
+    if (!arg || arg.type === "SpreadElement") break;
+    if (
+      param.type === "Identifier" &&
+      !composable.written.has(param.name) &&
+      arg.type === "Literal" &&
+      typeof arg.value === "boolean"
+    )
+      known.set(param, arg.value);
+  }
+  return known;
 }
 
 /**
@@ -1010,18 +1231,21 @@ function guardOf(text: string, test: AnyNode): Guard {
  * and branches behind a client or mixed import.meta guard may not run on the server.
  */
 function walkServer(
-  text: string,
+  readGuard: GuardReader,
   node: AnyNode,
-  visit: (node: AnyNode, branches: Map<AnyNode, boolean | number[]>) => void,
+  visit: (node: AnyNode, branches: Map<AnyNode, boolean | number[]>, certain: boolean) => void,
   branches = new Map<AnyNode, boolean | number[]>(),
+  certain = true,
 ) {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
     for (const statement of node) {
-      walkServer(text, statement, visit, branches);
-      if (!completions(statement).has("normal")) return;
+      walkServer(readGuard, statement, visit, branches, certain);
+      const outcomes = completions(statement, readGuard);
+      if (!outcomes.has("normal")) return;
+      certain &&= outcomes.size === 1;
       if (statement?.type === "SwitchStatement") {
-        const continuing = switchPaths(statement).continuing;
+        const continuing = switchPaths(statement, readGuard).continuing;
         if (!continuing.length) return;
         branches = new Map([...branches, [statement, continuing]]);
       }
@@ -1030,8 +1254,8 @@ function walkServer(
         !statement.alternate &&
         alwaysExits(statement.consequent)
       ) {
-        const guard = guardOf(text, statement.test);
-        if (guard === "server" || guard === "mixed") return;
+        const guard = readGuard(statement.test);
+        if (guard === "mixed") return;
       }
     }
     return;
@@ -1039,37 +1263,39 @@ function walkServer(
   if (typeof node.type !== "string") return;
   if (FUNCTION_TYPES.has(node.type) || node.type === "ClassBody") return;
   if (node.type.startsWith("TS") && !TS_EXPRESSIONS.has(node.type)) return;
-  visit(node, branches);
+  visit(node, branches, certain);
+  const walk = (child: AnyNode, reachable = certain, path = branches) =>
+    walkServer(readGuard, child, visit, path, reachable);
   if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
-    const guard = guardOf(text, node.test);
-    walkServer(text, node.test, visit, branches);
+    const guard = readGuard(node.test);
+    walk(node.test);
     if (guard !== "client" && guard !== "mixed")
-      walkServer(text, node.consequent, visit, new Map([...branches, [node, true]]));
+      walk(node.consequent, certain && guard === "server", new Map([...branches, [node, true]]));
     if (guard !== "server" && guard !== "mixed")
-      walkServer(text, node.alternate, visit, new Map([...branches, [node, false]]));
+      walk(node.alternate, certain && guard === "client", new Map([...branches, [node, false]]));
     return;
   }
   if (node.type === "SwitchStatement") {
-    walkServer(text, node.discriminant, visit, branches);
-    const { entries } = switchPaths(node);
+    walk(node.discriminant);
+    const { entries } = switchPaths(node, readGuard);
     node.cases.forEach((item: AnyNode, index: number) => {
-      walkServer(text, item.consequent, visit, new Map([...branches, [node, entries[index]!]]));
+      walk(item.consequent, false, new Map([...branches, [node, entries[index]!]]));
     });
     return;
   }
   if (node.type === "LogicalExpression") {
-    const guard = guardOf(text, node.left);
-    walkServer(text, node.left, visit, branches);
+    const guard = readGuard(node.left);
+    walk(node.left);
     const rightRuns =
-      guard === null ||
       (node.operator === "&&" && guard === "server") ||
       (node.operator === "||" && guard === "client");
-    if (rightRuns) walkServer(text, node.right, visit, branches);
+    if (rightRuns || guard === null) walk(node.right, certain && rightRuns);
     return;
   }
+  if (UNCERTAIN_STATEMENTS.has(node.type)) certain = false;
   for (const [key, value] of Object.entries(node)) {
     if (key === "__doctorParent" || key === "parent" || key === "typeAnnotation") continue;
-    if (value && typeof value === "object") walkServer(text, value, visit, branches);
+    if (value && typeof value === "object") walk(value);
   }
 }
 
@@ -1082,14 +1308,17 @@ const TS_EXPRESSIONS = new Set([
 ]);
 
 /** Possible switch entry labels for each body and for code after the switch. */
-function switchPaths(node: AnyNode): { entries: number[][]; continuing: number[] } {
+function switchPaths(
+  node: AnyNode,
+  readGuard: GuardReader,
+): { entries: number[][]; continuing: number[] } {
   const entries: number[][] = [];
   const continuing: number[] = node.cases.some((item: AnyNode) => !item.test) ? [] : [-1];
   let active: number[] = [];
   node.cases.forEach((item: AnyNode, index: number) => {
     active = [...active, index];
     entries.push(active);
-    const outcomes = completions(item.consequent);
+    const outcomes = completions(item.consequent, readGuard);
     if (outcomes.has("break")) continuing.push(...active);
     if (!outcomes.has("normal")) active = [];
   });
@@ -1097,36 +1326,52 @@ function switchPaths(node: AnyNode): { entries: number[][]; continuing: number[]
 }
 
 type Completion = "normal" | "break" | "exit";
+const UNCERTAIN_STATEMENTS = new Set([
+  "ForStatement",
+  "ForOfStatement",
+  "ForInStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+  "TryStatement",
+  "LabeledStatement",
+]);
 
 /** Possible ways a statement finishes; nested switches consume their own breaks. */
-function completions(node: AnyNode): Set<Completion> {
+function completions(node: AnyNode, readGuard: GuardReader): Set<Completion> {
   if (!node) return new Set(["normal"]);
   if (Array.isArray(node)) {
     const result = new Set<Completion>(["normal"]);
     for (const statement of node) {
       if (!result.delete("normal")) break;
-      for (const outcome of completions(statement)) result.add(outcome);
+      for (const outcome of completions(statement, readGuard)) result.add(outcome);
     }
     return result;
   }
   if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return new Set(["exit"]);
   if (node.type === "BreakStatement" && !node.label) return new Set(["break"]);
-  if (node.type === "BlockStatement") return completions(node.body);
-  if (node.type === "IfStatement")
-    return new Set([...completions(node.consequent), ...completions(node.alternate)]);
+  if (node.type === "BlockStatement") return completions(node.body, readGuard);
+  if (node.type === "IfStatement") {
+    const guard = readGuard(node.test);
+    if (guard === "server") return completions(node.consequent, readGuard);
+    if (guard === "client") return completions(node.alternate, readGuard);
+    return new Set([
+      ...completions(node.consequent, readGuard),
+      ...completions(node.alternate, readGuard),
+    ]);
+  }
   if (node.type === "SwitchStatement") {
     const result = new Set<Completion>();
     if (!node.cases.some((item: AnyNode) => !item.test)) result.add("normal");
     let following = new Set<Completion>(["normal"]);
     for (const item of [...node.cases].reverse()) {
-      const outcomes = completions(item.consequent);
+      const outcomes = completions(item.consequent, readGuard);
       if (outcomes.delete("normal")) for (const outcome of following) outcomes.add(outcome);
       following = outcomes;
       for (const outcome of outcomes) result.add(outcome === "break" ? "normal" : outcome);
     }
     return result;
   }
-  return new Set(["normal"]);
+  return UNCERTAIN_STATEMENTS.has(node.type) ? new Set(["normal", "exit"]) : new Set(["normal"]);
 }
 
 function alwaysExits(node: AnyNode): boolean {
@@ -1335,10 +1580,11 @@ function describe(path: string, text: string, program: AnyNode, vue: boolean): S
     }
   }
   const shadowed = new Set<string>();
-  const visit = (node: AnyNode) => {
+  const visit = (node: AnyNode, parent: AnyNode) => {
     if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) return node.forEach(visit);
+    if (Array.isArray(node)) return node.forEach((child) => visit(child, parent));
     if (typeof node.type !== "string") return;
+    Object.defineProperty(node, "__doctorParent", { value: parent, configurable: true });
     if (FUNCTION_TYPES.has(node.type)) {
       if (node.id?.name) shadowed.add(node.id.name);
       for (const param of node.params ?? [])
@@ -1350,9 +1596,9 @@ function describe(path: string, text: string, program: AnyNode, vue: boolean): S
       for (const name of patternNames(node.param)) shadowed.add(name);
     for (const [key, value] of Object.entries(node))
       if (key !== "__doctorParent" && key !== "parent" && value && typeof value === "object")
-        visit(value);
+        visit(value, node);
   };
-  visit(program.body);
+  visit(program.body, program);
   return {
     path,
     displayPath: path,

@@ -25,6 +25,8 @@ import {
 
 type AnyNode = any;
 type RangeOf = (start: number, end: number) => SourceRange;
+type IsGlobal = (name: string) => boolean;
+type OmittedValue = ComponentPropFact["omittedValue"];
 
 const BUILT_IN_COMPONENTS = new Set([
   "component",
@@ -215,6 +217,17 @@ function readScriptDeclarations(
   const body: AnyNode[] = program?.body ?? [];
   const setup = blockRange(descriptor?.scriptSetup);
   const types = new Map<string, AnyNode>();
+  let boundNames: Set<string> | undefined;
+  const isGlobal: IsGlobal = (name) => {
+    if (descriptor?.script?.src) return false;
+    boundNames ??= new Set(
+      analyzeScriptProgram(program, "module")
+        .scopes.filter((scope) => scope.type === "global" || scope.type === "module")
+        .flatMap((scope) => scope.variables.filter((variable) => variable.isValueVariable))
+        .map((variable) => variable.name),
+    );
+    return !boundNames.has(name);
+  };
   for (const statement of body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
@@ -256,7 +269,7 @@ function readScriptDeclarations(
       statement.expression.arguments?.length
     )
       setupOptions = statement.expression.arguments[0];
-    if (!readMacroStatement(facts, statement, types, rangeOf)) facts.ownLogic = true;
+    if (!readMacroStatement(facts, statement, types, rangeOf, isGlobal)) facts.ownLogic = true;
   }
   const option = (name: string) => {
     const fromSetup = setupOptions === undefined ? "absent" : readOption(setupOptions, name);
@@ -520,14 +533,15 @@ function readMacroStatement(
   statement: AnyNode,
   types: Map<string, AnyNode>,
   rangeOf: RangeOf,
+  isGlobal: IsGlobal,
 ): boolean {
   if (statement.type === "ExpressionStatement")
-    return readMacroCall(facts, statement.expression, undefined, types, rangeOf);
+    return readMacroCall(facts, statement.expression, undefined, types, rangeOf, isGlobal);
   if (statement.type !== "VariableDeclaration" || !statement.declarations?.length) return false;
   let recognized = false;
   let allRecognized = true;
   for (const declarator of statement.declarations) {
-    const handled = readMacroCall(facts, declarator.init, declarator.id, types, rangeOf);
+    const handled = readMacroCall(facts, declarator.init, declarator.id, types, rangeOf, isGlobal);
     recognized ||= handled;
     allRecognized &&= handled;
   }
@@ -540,6 +554,7 @@ function readMacroCall(
   id: AnyNode,
   types: Map<string, AnyNode>,
   rangeOf: RangeOf,
+  isGlobal: IsGlobal,
 ): boolean {
   if (call?.type !== "CallExpression" || call.callee?.type !== "Identifier") return false;
   const name = call.callee.name as string;
@@ -548,12 +563,12 @@ function readMacroCall(
     const inner = call.arguments?.[0];
     if (inner?.callee?.name !== "defineProps") return false;
     const defaults = call.arguments?.[1];
-    readProps(facts, inner, id, types, rangeOf, defaults);
+    readProps(facts, inner, id, types, rangeOf, isGlobal, defaults);
     if (defaults && defaults.type !== "ObjectExpression") facts.props = undefined;
     return true;
   }
   if (name === "defineProps") {
-    readProps(facts, call, id, types, rangeOf);
+    readProps(facts, call, id, types, rangeOf, isGlobal);
     return true;
   }
   if (name === "defineEmits") {
@@ -584,12 +599,13 @@ function readProps(
   id: AnyNode,
   types: Map<string, AnyNode>,
   rangeOf: RangeOf,
+  isGlobal: IsGlobal,
   defaults?: AnyNode,
 ): void {
   const typeArgument = (call.typeArguments ?? call.typeParameters)?.params?.[0];
   const props = typeArgument
-    ? propsFromType(typeArgument, types, rangeOf, defaults)
-    : propsFromRuntime(call.arguments?.[0], rangeOf);
+    ? propsFromType(typeArgument, types, rangeOf, isGlobal, defaults)
+    : propsFromRuntime(call.arguments?.[0], rangeOf, isGlobal);
   facts.props = props;
   if (id?.type === "Identifier") {
     facts.propsBinding = id.name;
@@ -620,7 +636,11 @@ function readProps(
   facts.propAliases = aliases;
 }
 
-function propsFromRuntime(argument: AnyNode, rangeOf: RangeOf): ComponentPropFact[] | undefined {
+function propsFromRuntime(
+  argument: AnyNode,
+  rangeOf: RangeOf,
+  isGlobal: IsGlobal,
+): ComponentPropFact[] | undefined {
   if (!argument) return [];
   if (argument.type === "ArrayExpression") {
     const props: ComponentPropFact[] = [];
@@ -629,6 +649,7 @@ function propsFromRuntime(argument: AnyNode, rangeOf: RangeOf): ComponentPropFac
       props.push({
         name: camelize(element.value),
         default: false,
+        omittedValue: "undefined",
         range: rangeOf(element.start, element.end),
       });
     }
@@ -644,9 +665,20 @@ function propsFromRuntime(argument: AnyNode, rangeOf: RangeOf): ComponentPropFac
       default: false,
       range: rangeOf(property.start, property.end),
     };
-    const fallback = findOption(property.value, "default");
-    if (fallback.value)
-      setDefault(prop, "unknown" in fallback ? undefined : stringLiteral(fallback.value));
+    const options = unwrapOptions(property.value);
+    if (options?.type === "ObjectExpression") {
+      if (readPropDefault(prop, options, "default")) {
+        const type = readOption(options, "type");
+        prop.omittedValue =
+          type === "absent"
+            ? "undefined"
+            : type === "unknown"
+              ? undefined
+              : runtimeOmittedValue(type.value, isGlobal);
+      }
+    } else {
+      prop.omittedValue = runtimeOmittedValue(options, isGlobal);
+    }
     props.push(prop);
   }
   return props;
@@ -656,11 +688,12 @@ function propsFromType(
   type: AnyNode,
   types: Map<string, AnyNode>,
   rangeOf: RangeOf,
+  isGlobal: IsGlobal,
   defaults?: AnyNode,
 ): ComponentPropFact[] | undefined {
   const members = typeMembers(type, types, new Set<string>());
   if (!members) return undefined;
-  const props: ComponentPropFact[] = [];
+  const props = new Map<string, ComponentPropFact>();
   for (const member of members) {
     if (member.type !== "TSPropertySignature" && member.type !== "TSMethodSignature")
       return undefined;
@@ -671,14 +704,107 @@ function propsFromType(
       default: false,
       range: rangeOf(member.start, member.end),
     };
-    if (defaults) {
-      const fallback = findOption(defaults, key);
-      if (fallback.value)
-        setDefault(prop, "unknown" in fallback ? undefined : stringLiteral(fallback.value));
-    }
-    props.push(prop);
+    if (!defaults || readPropDefault(prop, defaults, key))
+      prop.omittedValue = typedOmittedValue(
+        member.typeAnnotation?.typeAnnotation,
+        types,
+        isGlobal,
+        new Set(),
+      );
+    const previous = props.get(prop.name);
+    if (!previous) props.set(prop.name, prop);
+    else if (previous.omittedValue !== prop.omittedValue) delete previous.omittedValue;
   }
-  return props;
+  return [...props.values()];
+}
+
+function readPropDefault(prop: ComponentPropFact, options: AnyNode, key: string): boolean {
+  const fallback = findOption(options, key);
+  const unknown = "unknown" in fallback;
+  if (fallback.value) {
+    setDefault(prop, unknown ? undefined : stringLiteral(fallback.value));
+    if (unknown) delete prop.omittedValue;
+  }
+  return !unknown && !fallback.value;
+}
+
+const PROP_CONSTRUCTORS = new Set([
+  "Array",
+  "Boolean",
+  "Date",
+  "Function",
+  "Number",
+  "Object",
+  "String",
+  "Symbol",
+  "BigInt",
+]);
+
+function constructorOmittedValue(name: string, isGlobal: IsGlobal): OmittedValue {
+  if (!PROP_CONSTRUCTORS.has(name) || !isGlobal(name)) return undefined;
+  return name === "Boolean" ? "false" : "undefined";
+}
+
+function combineOmittedValues(values: OmittedValue[]): OmittedValue {
+  if (values.includes(undefined)) return undefined;
+  return values.includes("false") ? "false" : "undefined";
+}
+
+function runtimeOmittedValue(type: AnyNode, isGlobal: IsGlobal): OmittedValue {
+  type = unwrapOptions(type);
+  if (type?.type === "ArrayExpression")
+    return combineOmittedValues(
+      type.elements.map((item: AnyNode) => {
+        const constructor = unwrapOptions(item);
+        return constructor?.type === "Identifier"
+          ? constructorOmittedValue(constructor.name, isGlobal)
+          : undefined;
+      }),
+    );
+  if (type?.type === "Literal" && type.value === null) return "undefined";
+  return type?.type === "Identifier" ? constructorOmittedValue(type.name, isGlobal) : undefined;
+}
+
+function typedOmittedValue(
+  type: AnyNode,
+  types: Map<string, AnyNode>,
+  isGlobal: IsGlobal,
+  seen: Set<string>,
+): OmittedValue {
+  switch (type?.type) {
+    case "TSBooleanKeyword":
+      return constructorOmittedValue("Boolean", isGlobal);
+    case "TSStringKeyword":
+      return constructorOmittedValue("String", isGlobal);
+    case "TSNumberKeyword":
+      return constructorOmittedValue("Number", isGlobal);
+    case "TSNullKeyword":
+    case "TSUndefinedKeyword":
+      return "undefined";
+    case "TSLiteralType": {
+      const literalType = typeof type.literal.value;
+      if (literalType === "boolean") return constructorOmittedValue("Boolean", isGlobal);
+      if (literalType === "string") return constructorOmittedValue("String", isGlobal);
+      if (literalType === "number") return constructorOmittedValue("Number", isGlobal);
+      return undefined;
+    }
+    case "TSUnionType":
+      return combineOmittedValues(
+        type.types.map((part: AnyNode) => typedOmittedValue(part, types, isGlobal, seen)),
+      );
+    case "TSParenthesizedType":
+      return typedOmittedValue(type.typeAnnotation, types, isGlobal, seen);
+  }
+  if (type?.type !== "TSTypeReference" || type.typeName.type !== "Identifier") return undefined;
+  const name = type.typeName.name;
+  if (seen.has(name)) return undefined;
+  const declaration = types.get(name);
+  if (declaration?.type !== "TSTypeAliasDeclaration" || declaration.typeParameters)
+    return undefined;
+  seen.add(name);
+  const value = typedOmittedValue(declaration.typeAnnotation, types, isGlobal, seen);
+  seen.delete(name);
+  return value;
 }
 
 function typeMembers(
@@ -796,6 +922,7 @@ function propertyKey(property: AnyNode): string | undefined {
 
 function setDefault(prop: ComponentPropFact, value: string | undefined): void {
   prop.default = true;
+  prop.omittedValue = "default";
   if (value === undefined) delete prop.defaultValue;
   else prop.defaultValue = value;
 }
@@ -1238,7 +1365,13 @@ function readUsageDirective(
       let vnodeKey = modifiers.includes("camel") ? camelize(argument) : argument;
       if (modifiers.includes("prop")) vnodeKey = `.${vnodeKey}`;
       if (modifiers.includes("attr")) vnodeKey = `^${vnodeKey}`;
-      usage.bindings.push({ name: argument, vnodeKey, expression: expression || argument, range });
+      usage.bindings.push({
+        name: argument,
+        rawName: prop.rawName ?? prop.loc.source.split(/[\s=]/, 1)[0],
+        vnodeKey,
+        expression: expression || argument,
+        range,
+      });
       return;
     }
     usage.listeners.push({

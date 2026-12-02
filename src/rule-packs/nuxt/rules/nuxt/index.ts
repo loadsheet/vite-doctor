@@ -19,7 +19,6 @@ export { noRouterNavigationInSetup } from "./no-router-navigation-in-setup.js";
 export { noSecretInPublicConfig } from "./no-secret-in-public-config.js";
 export { noBrowserSideEffectsInSetup } from "./no-browser-side-effects-in-setup.js";
 export { noBrowserGlobalInUniversalCode } from "./no-browser-global-in-universal-code.js";
-export { noClientConditionalInTemplate } from "./no-client-conditional-in-template.js";
 export { preferUseCookieForInitialClientState } from "./prefer-use-cookie-for-initial-client-state.js";
 export { noTimeDependentRenderWithoutNuxtTimeOrClientOnly } from "./no-time-dependent-render-without-nuxt-time-or-client-only.js";
 export { noRouteMiddlewareApiSecurity } from "./no-route-middleware-api-security.js";
@@ -94,7 +93,6 @@ import { noRouterNavigationInSetup } from "./no-router-navigation-in-setup.js";
 import { noSecretInPublicConfig } from "./no-secret-in-public-config.js";
 import { noBrowserSideEffectsInSetup } from "./no-browser-side-effects-in-setup.js";
 import { noBrowserGlobalInUniversalCode } from "./no-browser-global-in-universal-code.js";
-import { noClientConditionalInTemplate } from "./no-client-conditional-in-template.js";
 import { preferUseCookieForInitialClientState } from "./prefer-use-cookie-for-initial-client-state.js";
 import { noTimeDependentRenderWithoutNuxtTimeOrClientOnly } from "./no-time-dependent-render-without-nuxt-time-or-client-only.js";
 import { noRouteMiddlewareApiSecurity } from "./no-route-middleware-api-security.js";
@@ -171,7 +169,6 @@ const rules = [
   noSecretInPublicConfig,
   noBrowserSideEffectsInSetup,
   noBrowserGlobalInUniversalCode,
-  noClientConditionalInTemplate,
   preferUseCookieForInitialClientState,
   noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
   noRouteMiddlewareApiSecurity,
