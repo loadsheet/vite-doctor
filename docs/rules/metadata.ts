@@ -1372,7 +1372,8 @@ export const ruleDocumentationMetadata = {
       {
         title: "Use ClientOnly for client conditions",
         language: "vue",
-        invalid: '<template>\n  <p v-if="import.meta.client">Client only</p>\n</template>',
+        invalid:
+          '<script setup lang="ts">\nconst isClient = import.meta.client\n</script>\n\n<template>\n  <p v-if="isClient">Client only</p>\n</template>',
         valid: "<template>\n  <ClientOnly>\n    <p>Client only</p>\n  </ClientOnly>\n</template>",
       },
     ],

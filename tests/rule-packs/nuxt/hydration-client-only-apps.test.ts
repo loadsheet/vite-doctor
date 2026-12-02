@@ -30,8 +30,9 @@ const hydrationFindings = {
 const width = window.innerWidth
 localStorage.setItem('opened', '1')
 const date = new Date().toDateString()
+const isClient = import.meta.client
 </script>
-<template><div v-if="import.meta.client">{{ width }} {{ date }}</div></template>`,
+<template><div v-if="isClient">{{ width }} {{ date }}</div></template>`,
 };
 
 async function codes(files: Record<string, string>) {
