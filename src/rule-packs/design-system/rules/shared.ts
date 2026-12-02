@@ -19,9 +19,9 @@ import { readScale, tailwindVersion } from "./scale.js";
 import { isUiKitFile } from "../contracts.js";
 import { isNuxtUiColorClass, isNuxtUiStyle, nuxtUiColors, type StyleCall } from "./nuxt-ui.js";
 import { packageLayers } from "./layers.js";
-import { parseRgb, samePaint, samePaintToken } from "./paint.js";
+import { parseRgb, samePaint } from "./paint.js";
 import { styleBlockColors, type StyleColor } from "./style-blocks.js";
-import { baseUtility, splitVariants } from "./tailwind.js";
+import { baseUtility, colorUtility, splitVariants } from "./tailwind.js";
 
 // Upstream ESLint rule names keep the `shadcn/` plugin key, so `eslint-disable shadcn/...` comments still apply.
 const ruleName = (id: string) => `shadcn/${id.slice("design-system/".length)}`;
@@ -76,11 +76,16 @@ export function createDesignSystemRule(options: {
       const code = codeForRuleId(diagnosticCodesByRuleId, options.id);
       const diagnostic = diagnosticForCode(diagnostics, code);
       if (!code || !diagnostic) throw doctorInternalDiagnostics.DOC0013({ ruleId: options.id });
-      const templates = (await loadShadcnLint()).templates[options.rule] ?? {};
+      const lint = await loadShadcnLint();
+      const templates = lint.templates[options.rule] ?? {};
       const bomOffset = ctx.file.text.startsWith("\uFEFF") ? 1 : 0;
       // A mask's colors set its luminance, which is never painted.
       const masks = options.rule === "no-raw-colors" ? svgMasks(ctx) : [];
       const layers = options.rule === "no-raw-colors" ? packageLayers(ctx) : undefined;
+      const semanticColors =
+        options.rule === "no-raw-colors"
+          ? new Set([...(lint.colorTokensFor(ctx.file.path) ?? []), ...(layers?.colors ?? [])])
+          : new Set<string>();
       const version = options.rule === "no-arbitrary-values" ? tailwindVersion(ctx) : undefined;
       const read =
         options.rule === "no-arbitrary-values"
@@ -111,7 +116,7 @@ export function createDesignSystemRule(options: {
         ctx.report(
           diagnostic({
             why: `The <style> block hardcodes the color ${color.text} in "${color.property}". ${fixedColorConsequence}`,
-            fix: styleColorFix(ctx, color, styleColors),
+            fix: styleColorFix(color, styleColors),
           }),
           {
             ruleId: options.id,
@@ -147,13 +152,13 @@ export function createDesignSystemRule(options: {
           );
         const copy = designSystemCopy(options.rule, message, templates, options.docsUrl, report, {
           unreadLayers: partial,
-          darkMode: darkModeOf(report),
+          darkMode: darkModeOf(report, semanticColors, nuxtUi),
           attributeFix:
             options.rule === "no-raw-colors" && message.messageId?.startsWith("rawColorAttribute")
               ? attributeFix(
                   ctx,
                   findingData(message, templates)?.data,
-                  report?.svgPaints ?? [],
+                  report?.svgPaints,
                   lintRange(ctx.file.text, message, bomOffset).start - bomOffset,
                   bomOffset,
                 )
@@ -191,6 +196,7 @@ interface ShadcnLint {
   Linter: typeof Linter;
   parser: Linter.Parser;
   plugin: NonNullable<Linter.Config["plugins"]>[string];
+  colorTokensFor(file: string): Set<string> | null;
   /** Each upstream Rule's `meta.messages`, keyed by Rule name. */
   templates: Record<string, Record<string, string>>;
 }
@@ -233,6 +239,7 @@ function loadShadcnLint(): Promise<ShadcnLint> {
     Linter: eslint.Linter,
     parser: (parser.default ?? parser) as Linter.Parser,
     plugin: recordingReportData(shadcn.plugin as ShadcnLint["plugin"]),
+    colorTokensFor: shadcn.project.colorTokensFor,
     templates: Object.fromEntries(
       Object.entries(shadcn.plugin.rules).map(([name, rule]) => [name, rule.meta?.messages ?? {}]),
     ),
@@ -249,7 +256,7 @@ type RecordedReport = {
   themeVariableStyle: boolean;
   /** The whole class string a raw palette class was found in. */
   classList?: string;
-  svgPaints?: SvgPaint[];
+  svgPaints?: SvgPaintEvidence;
   styleCall?: StyleCall;
 };
 const recordedReports = new WeakMap<Linter.LintMessage, RecordedReport>();
@@ -640,15 +647,13 @@ function isOgImageTemplate(ctx: RuleContext): boolean {
 
 const undeclaredIds = new Set(["undeclaredToken", "undeclaredTokenTypo"]);
 
-function styleColorFix(ctx: RuleContext, color: StyleColor, all: readonly StyleColor[]): string {
+function styleColorFix(color: StyleColor, all: readonly StyleColor[]): string {
   const rgb = parseRgb(color.text);
-  const token = rgb && samePaintToken(ctx, rgb);
-  const variable = `var(${token ?? "--color-<name>"})`;
+  const variable = "var(--color-<name>)";
   const percent = opacityPercent(color.alpha);
   const value = percent ? `color-mix(in srgb, ${variable} ${percent}, transparent)` : variable;
-  const why = token
-    ? `${token} has the same color`
-    : "--color-<name> is a theme variable with the same color, declared in the theme stylesheet if none exists";
+  const why =
+    "--color-<name> is a theme variable with the same color, declared in the theme stylesheet if none exists";
   const fix =
     color.alpha === undefined
       ? `Use a theme variable with the same color in place of ${color.text}, keeping its opacity.`
@@ -678,15 +683,27 @@ const arbitraryColor =
   /^(?:color:|#[\da-f]+$|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\()/i;
 
 /** A `border` width next to `dark:border-zinc-700` sets no color, so it is not a pair. */
-function darkModeOf(report: RecordedReport | undefined): "pair" | "dark-only" | undefined {
+function darkModeOf(
+  report: RecordedReport | undefined,
+  semanticColors: ReadonlySet<string>,
+  nuxtUi: ReturnType<typeof nuxtUiColors>,
+): "pair" | "dark-only" | undefined {
   const className = report?.data.className;
   if (!report?.classList || typeof className !== "string") return undefined;
   const color = (token: string) => {
     const variants = splitVariants(token);
-    const match = paletteColorClass.exec(variants.pop()!.replace(/^!|!$/g, ""));
-    if (!match) return undefined;
-    const [, utility, value] = match;
-    if (value!.startsWith("[") && !arbitraryColor.test(value!.slice(1, -1))) return undefined;
+    const base = variants.pop()!.replace(/^!|!$/g, "");
+    const match = paletteColorClass.exec(base);
+    const value = match?.[2];
+    const semanticBase = base.replace(/\/[\w.%[\]]+$/, "");
+    const utility =
+      value && (!value.startsWith("[") || arbitraryColor.test(value.slice(1, -1)))
+        ? match?.[1]
+        : (colorUtility(semanticBase, semanticColors)?.utility ??
+          (nuxtUi && isNuxtUiColorClass(semanticBase, nuxtUi)
+            ? semanticBase.split("-")[0]
+            : undefined));
+    if (!utility) return undefined;
     const dark = variants.includes("dark");
     const others = variants.filter((variant) => variant !== "dark").join(":");
     return { dark, key: `${others}:${utility}` };
@@ -702,31 +719,26 @@ function darkModeOf(report: RecordedReport | undefined): "pair" | "dark-only" | 
 }
 
 const svgPaint = /^(?:fill|stroke|color|stop-?color|flood-?color|lighting-?color)$/i;
-const noPaint = /^(?:none|transparent|inherit|unset|initial|url\(.*\))$/i;
+const noPaint = /^(?:none|transparent)$/i;
 
 /** currentColor fits only an `<svg>` that paints one color outside its masks. */
 function attributeFix(
   ctx: RuleContext,
   data: Record<string, string> | undefined,
-  paints: readonly SvgPaint[],
+  evidence: SvgPaintEvidence | undefined,
   offset: number,
   bomOffset: number,
 ): string | undefined {
   if (!data?.attribute || !data.value) return undefined;
   const { attribute, value } = data;
   const rgb = parseRgb(value);
-  const token = rgb && samePaintToken(ctx, rgb);
   const percent = opacityPercent(rgb?.[3]);
   const mix = (variable: string) => `color-mix(in srgb, ${variable} ${percent}, transparent)`;
-  const variable = token
-    ? percent
-      ? `${mix(`var(${token})`)}, which keeps the color and its opacity`
-      : `var(${token}), which has the same color`
-    : percent
-      ? `${mix("var(--color-<name>)")}, where --color-<name> is an opaque theme variable with the same color`
-      : "a theme variable with the same color, declaring --color-<name> in the theme stylesheet if none exists";
+  const variable = percent
+    ? `${mix("var(--color-<name>)")}, where --color-<name> is an opaque theme variable with the same color`
+    : "a theme variable with the same color, declaring --color-<name> in the theme stylesheet if none exists";
   const twins = rgb
-    ? paints.filter((paint) => {
+    ? (evidence?.paints ?? []).filter((paint) => {
         if (offset >= paint.start && offset < paint.end) return false;
         const other = parseRgb(paint.value);
         return other && samePaint(rgb, other);
@@ -736,17 +748,21 @@ function attributeFix(
   const shared = lines.length
     ? ` Use the same variable for the other paint attributes set to ${value} on line${lines.length === 1 ? "" : "s"} ${lines.join(", ")}, so they stay matched.`
     : "";
-  const firstPaint = paints[0]?.value.toLowerCase();
-  const firstRgb = firstPaint && parseRgb(firstPaint);
-  const multicolor = paints.some((paint) => {
-    const other = paint.value.toLowerCase();
-    if (other === firstPaint) return false;
-    const otherRgb = parseRgb(other);
-    return !firstRgb || !otherRgb || !samePaint(firstRgb, otherRgb);
-  });
-  if (!multicolor && !percent)
+  const multicolor =
+    evidence &&
+    [...evidence.values].some((other) => {
+      if (other.toLowerCase() === value.toLowerCase()) return false;
+      const otherRgb = parseRgb(other);
+      return !rgb || !otherRgb || !samePaint(rgb, otherRgb);
+    });
+  if (evidence?.values.size && !evidence.unknown && !multicolor && !percent)
     return `Use currentColor with a text color class, or ${variable}.${shared}`;
-  return `Replace ${attribute}="${value}" on this shape with ${variable}.${shared}${multicolor ? " The <svg> paints several colors, so currentColor would give its shapes the same color." : ""}`;
+  const reason = evidence?.unknown
+    ? " Doctor could not establish that the <svg> paints a single color, so change only this paint."
+    : multicolor
+      ? " The <svg> paints several colors, so currentColor would give its shapes the same color."
+      : "";
+  return `Replace ${attribute}="${value}" on this shape with ${variable}.${shared}${reason}`;
 }
 
 function lineAt(text: string, offset: number): number {
@@ -761,12 +777,20 @@ function lineAt(text: string, offset: number): number {
 }
 
 type SvgPaint = SourceSpan & { value: string };
-const svgPaintCache = new WeakMap<object, SvgPaint[]>();
+interface SvgPaintEvidence {
+  paints: SvgPaint[];
+  values: Set<string>;
+  unknown: boolean;
+}
+const svgPaintCache = new WeakMap<object, SvgPaintEvidence>();
+const fillableSvgTag = /^(?:circle|ellipse|path|polygon|polyline|rect|text|textpath|tspan)$/i;
+const svgContainerTag =
+  /^(?:svg|g|a|switch|line|defs|mask|clippath|title|desc|metadata|lineargradient|radialgradient|stop)$/i;
 
 function svgPaintsOf(
   node: AnyNode,
   visitorKeys: SourceCode["visitorKeys"],
-): SvgPaint[] | undefined {
+): SvgPaintEvidence | undefined {
   const tag = (element: AnyNode): string | undefined => {
     if (element.type === "VElement") return element.name;
     if (element.type === "JSXElement" && element.openingElement?.name?.type === "JSXIdentifier")
@@ -780,41 +804,64 @@ function svgPaintsOf(
   if (!svg) return undefined;
   const cached = svgPaintCache.get(svg);
   if (cached) return cached;
-  const paints: SvgPaint[] = [];
-  const visit = (child: AnyNode): void => {
-    if (!child || tag(child) === "mask") return;
-    if (child.type === "JSXAttribute" || child.type === "VAttribute") {
-      const name = child.directive
-        ? child.key.name.name === "bind" && child.key.argument?.type === "VIdentifier"
-          ? child.key.argument.name
-          : undefined
-        : (child.name?.name ?? child.key?.name);
-      if (typeof name !== "string" || !svgPaint.test(name)) return;
-      const literal = child.value?.expression ?? child.value;
-      const staticValue =
-        literal?.type === "TemplateLiteral" && !literal.expressions.length
-          ? literal.quasis[0].value.cooked
-          : literal?.value;
-      const value = typeof staticValue === "string" ? staticValue.trim() : undefined;
-      if (value && !noPaint.test(value))
-        paints.push({ start: child.range[0], end: child.range[1], value });
+  const evidence: SvgPaintEvidence = { paints: [], values: new Set(), unknown: false };
+  const addPaint = (value: string) => {
+    if (!noPaint.test(value) && parseRgb(value)?.[3] !== 0) evidence.values.add(value);
+  };
+  const visit = (child: AnyNode, inheritedFill: string): void => {
+    if (!child) return;
+    const element = tag(child);
+    if (element === "mask") return;
+    let fill = inheritedFill;
+    if (child.type === "VElement" || child.type === "JSXElement") {
+      if (!element || (!fillableSvgTag.test(element) && !svgContainerTag.test(element)))
+        evidence.unknown = true;
+      const attrs: AnyNode[] = (child.startTag ?? child.openingElement).attributes;
+      for (const attr of attrs) {
+        const name = attr.directive
+          ? attr.key.name.name === "bind" && attr.key.argument?.type === "VIdentifier"
+            ? attr.key.argument.name
+            : undefined
+          : (attr.name?.name ?? attr.key?.name);
+        if (typeof name !== "string") {
+          if (attr.type === "JSXSpreadAttribute" || attr.key?.name?.name === "bind")
+            evidence.unknown = true;
+          continue;
+        }
+        if (/^(?:style|class|classname)$/i.test(name)) evidence.unknown = true;
+        if (!svgPaint.test(name)) continue;
+        const literal = attr.value?.expression ?? attr.value;
+        const staticValue =
+          literal?.type === "TemplateLiteral" && !literal.expressions.length
+            ? literal.quasis[0].value.cooked
+            : literal?.value;
+        const value = typeof staticValue === "string" ? staticValue.trim() : undefined;
+        if (!value || /^(?:url\(|var\(|initial$|unset$|revert)/i.test(value)) {
+          evidence.unknown = true;
+          continue;
+        }
+        if (value.toLowerCase() === "inherit") continue;
+        if (name.toLowerCase() === "fill") fill = value;
+        else addPaint(value);
+        if (!noPaint.test(value) && parseRgb(value)?.[3] !== 0)
+          evidence.paints.push({ start: attr.range[0], end: attr.range[1], value });
+      }
+      if (element && fillableSvgTag.test(element)) addPaint(fill);
+      for (const nested of child.children ?? []) visit(nested, fill);
       return;
     }
-    const keys =
-      child.type === "VElement"
-        ? ["startTag", "children"]
-        : child.type === "VStartTag"
-          ? ["attributes"]
-          : (visitorKeys[child.type] ?? []);
+    if (child.type === "JSXExpressionContainer" || child.type === "VExpressionContainer")
+      evidence.unknown = true;
+    const keys = visitorKeys[child.type] ?? [];
     for (const key of keys) {
       const children = child[key];
-      if (Array.isArray(children)) children.forEach(visit);
-      else visit(children);
+      if (Array.isArray(children)) for (const nested of children) visit(nested, fill);
+      else visit(children, fill);
     }
   };
-  visit(svg);
-  svgPaintCache.set(svg, paints);
-  return paints;
+  visit(svg, "black");
+  svgPaintCache.set(svg, evidence);
+  return evidence;
 }
 
 interface SourceSpan {

@@ -1,20 +1,23 @@
 import { dirname, join, resolve } from "pathe";
+import { parse as parseCss } from "postcss";
 import type { RuleContext } from "../../../core/index.js";
-import { readExportedNuxtOption } from "../../../core/internal/runtime-graph.js";
-import { baseUtility } from "./tailwind.js";
+import {
+  autoRegisteredNuxtLayers,
+  readExportedNuxtOption,
+} from "../../../core/internal/runtime-graph.js";
+import { baseUtility, colorUtility } from "./tailwind.js";
 
 /** What the package layers a Nuxt app extends declare, as far as Doctor could read them. */
 export interface PackageLayers {
   /** Whether a stylesheet of a read layer declares `className` for its utility prefix. */
   declares(className: string): boolean;
+  colors: ReadonlySet<string>;
   /** Package layers, or `extends` entries of read layers, that Doctor could not read. */
   unread: string[];
 }
 
 const localLayer = /^(?:\.{1,2}(?:\/|$)|\/|~~?\/|@@?\/)/;
 const configExtensions = ["ts", "js", "mjs", "mts", "cjs", "cts"];
-const colorPrefix =
-  /^(?:bg|text|border(?:-[xytrblse])?|ring-offset|ring|inset-ring|inset-shadow|shadow|divide|outline|decoration|accent|caret|fill|stroke|from|via|to|placeholder)-(.+)$/;
 
 /** Undefined when the app is known to extend only local layers, which @shadcn/lint already reads. */
 export function packageLayers(ctx: RuleContext): PackageLayers | undefined {
@@ -58,10 +61,11 @@ function readPackageLayers(
     const visited = inPackage ? packageLayers : projectLayers;
     if (visited.has(dir)) return;
     visited.add(dir);
-    if (inPackage) readStylesheets(ctx, dir, classes, colors);
-    else if (dir !== root) roots.push(`${dir}/`);
-    const config = nuxtExtends(ctx, dir, inPackage);
+    if (!inPackage && dir !== root) roots.push(`${dir}/`);
+    const config = nuxtLayerConfig(ctx, dir, inPackage);
     if (config.unreadable) unread.push(`${name ?? config.file} (its extends)`);
+    if (inPackage && !readStylesheets(ctx, dir, config, classes, colors))
+      unread.push(`${name ?? config.file} (its CSS)`);
     for (const entry of config.entries) {
       const local = localLayer.test(entry);
       const next = local
@@ -72,32 +76,82 @@ function readPackageLayers(
     }
   };
   visit(root, undefined, false);
+  for (const layer of autoRegisteredNuxtLayers(root, ctx.fs)) {
+    const dir = join(root, "layers", layer);
+    if (configExtensions.some((ext) => ctx.fs.exists(join(dir, `nuxt.config.${ext}`))))
+      visit(dir, layer, false);
+  }
   if (!packageLayers.size && !unread.length) return undefined;
   return {
-    unread,
+    unread: [...new Set(unread)],
+    colors,
     declares(className) {
       const base = baseUtility(className)
         .replace(/^!|!$/g, "")
         .replace(/\/[\w.%[\]]+$/, "");
       if (classes.has(base)) return true;
-      const color = colorPrefix.exec(base)?.[1];
-      return color !== undefined && colors.has(color);
+      return colorUtility(base, colors) !== undefined;
     },
   };
 }
 
 /** Every color utility accepts a `--color-*` token, but only `text-` accepts a `--text-*` size. */
-function readStylesheets(ctx: RuleContext, dir: string, classes: Set<string>, colors: Set<string>) {
-  const files = ctx.fs.glob("**/*.css", { cwd: dir, exclude: ["**/node_modules/**"] });
-  for (const file of files) {
-    const css = (ctx.fs.readText(file) ?? "").replace(/\/\*[\s\S]*?\*\//g, "");
-    for (const [, name] of css.matchAll(/@utility\s+([\w-]+)/g)) classes.add(name!);
-    for (const [, name] of css.matchAll(/(?<![\w-])--color-([\w-]+)\s*:/g)) colors.add(name!);
-    for (const [, name] of css.matchAll(/(?<![\w-])--text-([\w-]+)\s*:/g))
-      if (!name!.includes("--")) classes.add(`text-${name}`);
-    const selectors = css.replace(/\{[^{}]*\}/g, "{}");
-    for (const [, name] of selectors.matchAll(/\.(-?[a-z_][\w-]*)/gi)) classes.add(name!);
-  }
+function readStylesheets(
+  ctx: RuleContext,
+  dir: string,
+  config: ReturnType<typeof nuxtLayerConfig>,
+  classes: Set<string>,
+  colors: Set<string>,
+): boolean {
+  let complete = !config.unreadableCss;
+  const visited = new Set<string>();
+  const source = resolve(
+    dir,
+    config.srcDir ?? (ctx.fs.stat(join(dir, "app"))?.isDirectory() ? "app" : "."),
+  );
+  const cssPath = (from: string, entry: string) => {
+    if (/^(?:~~|@@)\//.test(entry)) return resolve(dir, entry.slice(3));
+    if (/^[~@]\//.test(entry)) return resolve(source, entry.slice(2));
+    return resolve(from, entry);
+  };
+  const visit = (file: string) => {
+    if (visited.has(file)) return;
+    visited.add(file);
+    const text = ctx.fs.readText(file);
+    if (text === undefined || !/\.(?:css|pcss|postcss)$/i.test(file)) {
+      complete = false;
+      return;
+    }
+    let css;
+    try {
+      css = parseCss(text);
+    } catch {
+      complete = false;
+      return;
+    }
+    css.walkAtRules("import", (rule) => {
+      const match = /^(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^\s)]+))/.exec(rule.params);
+      const entry = match?.[1] ?? match?.[2] ?? match?.[3];
+      if (!entry || /^(?:[\w-]+:|\/\/)/.test(entry) || /^tailwindcss(?:\/|$)/.test(entry)) return;
+      visit(cssPath(dirname(file), entry));
+    });
+    css.walkAtRules("utility", (rule) => {
+      if (/^[\w-]+$/.test(rule.params)) classes.add(rule.params);
+    });
+    css.walkDecls(/^--(?:color|text)-[\w-]+$/, (decl) => {
+      if (decl.parent?.type !== "atrule" || decl.parent.name !== "theme") return;
+      if (decl.value.trim() === "initial") return;
+      if (decl.prop.startsWith("--color-")) colors.add(decl.prop.slice(8));
+      else if (!decl.prop.slice(7).includes("--")) classes.add(`text-${decl.prop.slice(7)}`);
+    });
+    css.walkRules((rule) => {
+      const selector = rule.selector.replace(/\[[^\]]*\]/g, "");
+      for (const [, name] of selector.matchAll(/(?<!\\)\.(-?[a-z_][\w-]*)(?![\w-]|\\)/gi))
+        classes.add(name!);
+    });
+  };
+  for (const entry of config.css) visit(cssPath(dir, entry));
+  return complete;
 }
 
 function packageDir(ctx: RuleContext, from: string, name: string): string | undefined {
@@ -110,11 +164,7 @@ function packageDir(ctx: RuleContext, from: string, name: string): string | unde
 }
 
 /** The string `extends` entries of the Nuxt config in `dir`, and whether any other entry exists. */
-function nuxtExtends(
-  ctx: RuleContext,
-  dir: string,
-  inPackage: boolean,
-): { entries: string[]; unreadable: boolean; file?: string } {
+function nuxtLayerConfig(ctx: RuleContext, dir: string, inPackage: boolean) {
   for (const ext of configExtensions) {
     const file = `nuxt.config.${ext}`;
     const path = join(dir, file);
@@ -131,7 +181,26 @@ function nuxtExtends(
         entries.push(layer.quasis[0].value.cooked);
       else unreadable = true;
     }
-    return { entries, unreadable, file };
+    const cssValue = inPackage ? readExportedNuxtOption(path, text, "css") : undefined;
+    const css: (string | undefined)[] = (
+      cssValue?.type === "ArrayExpression" ? cssValue.elements : []
+    ).map(staticString);
+    return {
+      entries,
+      unreadable,
+      file,
+      css: css.filter((entry): entry is string => entry !== undefined),
+      unreadableCss:
+        (cssValue !== undefined && cssValue?.type !== "ArrayExpression") || css.includes(undefined),
+      srcDir: inPackage ? staticString(readExportedNuxtOption(path, text, "srcDir")) : undefined,
+    };
   }
-  return { entries: [], unreadable: false };
+  return { entries: [], unreadable: inPackage, css: [], unreadableCss: false };
+}
+
+function staticString(value: ReturnType<typeof readExportedNuxtOption>): string | undefined {
+  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
+  if (value?.type === "TemplateLiteral" && !value.expressions?.length)
+    return value.quasis[0].value.cooked;
+  return undefined;
 }

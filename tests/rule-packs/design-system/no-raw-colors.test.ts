@@ -8,33 +8,96 @@ const theme =
   '@import "tailwindcss";\n@theme { --color-primary: #3b82f6; --color-muted: #f4f4f5; }\n';
 
 test.each([
-  ["^3.4.0", "@tailwind base;", false],
-  ["^3.4.0", '@import "tailwindcss";', false],
-  ["^4.0.0", '@import "tailwindcss";', true],
-  ["^4.0.0", '@import "tailwindcss"; @theme { --color-*: initial; }', false],
-  ["^4.0.0", '@import "tailwindcss"; @theme { --color-white: #fdfdff; }', false],
-])("requires an exact and available paint token (%s, %s)", async (version, css, hasWhite) => {
+  ['@import "tailwindcss" prefix(tw); @theme static { --color-brand: #123456; }', ""],
+  [":root { --color-brand: #123456; }", ""],
+  [":root { --color-brand: #123456; }", "--color-brand: #f00;"],
+])("does not name a source-only paint token (%s, %s)", async (css, override) => {
   const result = await runProjectFixture({
     framework: "vue",
-    dependencies: { tailwindcss: version },
+    dependencies: tailwind,
     rules: [noRawColors],
     files: {
-      "src/styles.css": `${css}\n:root { --color-exact: #b3d4fc; }`,
-      "src/App.vue": `<template><div /></template>
+      "src/styles.css": theme,
+      "fixtures/theme.css": css,
+      "src/App.vue": `<template><svg><rect fill="#123456" /></svg></template>
+<style>.example { ${override} color: #123456; }</style>`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(2);
+  for (const diagnostic of result.diagnostics) {
+    expect(diagnostic.suggestion).not.toContain("var(--color-brand)");
+    expect(diagnostic.suggestion).toContain("theme variable with the same color");
+  }
+});
+
+test.each(['style="fill:#ff0000"', "", ':fill="paint"'])(
+  "does not infer monochrome paint with another shape (%s)",
+  async (attribute) => {
+    const result = await runProjectFixture({
+      framework: "vue",
+      dependencies: tailwind,
+      rules: [noRawColors],
+      files: {
+        "src/styles.css": theme,
+        "src/App.vue": `<template><svg><rect fill="#123456" /><rect ${attribute} /></svg></template>`,
+      },
+    });
+    const diagnostic = result.diagnostics.find((item) => item.why.includes("#123456"));
+    expect(diagnostic?.suggestion).not.toContain("Use currentColor");
+    expect(diagnostic?.suggestion).toContain('Replace fill="#123456" on this shape');
+  },
+);
+
+test("recognizes declared color utilities, not size or width utilities, as dark counterparts", async () => {
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: tailwind,
+    rules: [noRawColors],
+    files: {
+      "src/styles.css": `${theme}@theme { --text-mini: 10px; }`,
+      "src/App.vue": `<template>
+  <div class="bg-red-500 dark:bg-primary" />
+  <div class="text-red-500 dark:text-mini" />
+  <div class="dark:border-zinc-700 border" />
+</template>`,
+    },
+  });
+  expect(result.diagnostics.find((item) => item.why.includes('"bg-red-500"'))?.why).toContain(
+    "only through its hand-written dark: pair",
+  );
+  expect(result.diagnostics.find((item) => item.why.includes('"text-red-500"'))?.why).toContain(
+    fixedColorConsequence,
+  );
+  expect(
+    result.diagnostics.find((item) => item.why.includes('"dark:border-zinc-700"'))?.why,
+  ).toContain("The color applies only in dark mode");
+});
+
+test.each([
+  ["^3.4.0", "@tailwind base;"],
+  ["^4.0.0", '@import "tailwindcss";'],
+])(
+  "does not group near colors or assume Tailwind's variables are emitted (%s)",
+  async (version, css) => {
+    const result = await runProjectFixture({
+      framework: "vue",
+      dependencies: { tailwindcss: version },
+      rules: [noRawColors],
+      files: {
+        "src/styles.css": `${css}\n:root { --color-exact: #b3d4fc; }`,
+        "src/App.vue": `<template><div /></template>
 <style>
 .example { color: #fff; background: #fdfeff; border: 1px solid #b2d4fc; outline: 1px solid #b3d4fc; }
 </style>`,
-    },
-  });
-  const [white, nearWhite, nearToken, exact] = result.diagnostics.map((item) => item.suggestion);
-  expect(white).toContain(hasWhite ? "var(--color-white)" : "var(--color-<name>)");
-  for (const suggestion of [nearWhite, nearToken]) {
-    expect(suggestion).toContain("var(--color-<name>)");
-    expect(suggestion).not.toContain("Use the same variable");
-  }
-  expect(exact).toContain("var(--color-exact)");
-  expect(exact).not.toContain("Use the same variable");
-});
+      },
+    });
+    expect(result.diagnostics).toHaveLength(4);
+    for (const { suggestion } of result.diagnostics) {
+      expect(suggestion).toContain("var(--color-<name>)");
+      expect(suggestion).not.toContain("Use the same variable");
+    }
+  },
+);
 
 test("does not recommend a token available only in another selector", async () => {
   const result = await runProjectFixture({
@@ -76,7 +139,8 @@ const installedLayers = {
   "node_modules/@nuxtseo/pro-search/package.json": '{ "name": "@nuxtseo/pro-search" }\n',
   "node_modules/@nuxtseo/pro-search/nuxt.config.ts": nuxtConfig(["@nuxtseo/design-system"]),
   "node_modules/@nuxtseo/design-system/package.json": '{ "name": "@nuxtseo/design-system" }\n',
-  "node_modules/@nuxtseo/design-system/nuxt.config.ts": "export default defineNuxtConfig({})\n",
+  "node_modules/@nuxtseo/design-system/nuxt.config.ts":
+    "export default defineNuxtConfig({ css: ['~/css/global.css'] })\n",
   "node_modules/@nuxtseo/design-system/css/global.css":
     ":root {\n  --ui-text-dimmed: oklch(47.5% 0.052 292);\n}\n.text-mini {\n  @apply text-[10px];\n}\n",
 };
@@ -135,7 +199,7 @@ test("reports an undeclared class with partial evidence when a package layer is 
 });
 
 test("finds package layers reached through a local layer", async () => {
-  const result = await layeredApp(["./layers/pro-gsc"], {
+  const result = await layeredApp([], {
     installed: {
       ...installedLayers,
       "app/components/ControlBar.vue": controlBar,
@@ -145,6 +209,21 @@ test("finds package layers reached through a local layer", async () => {
   expect(undeclared(result)).toEqual([
     ["layers/pro-saas/app/components/ProLiveWorkDetails.vue", "bg-dimmed"],
   ]);
+});
+
+test("only reads registered layer CSS and its stylesheet imports", async () => {
+  const result = await layeredApp(["@nuxtseo/pro-search"], {
+    installed: {
+      ...installedLayers,
+      "app/components/Box.vue": '<template><div class="text-mini bg-oops" /></template>',
+      "node_modules/@nuxtseo/design-system/css/global.css": '@import "./tokens.css";',
+      "node_modules/@nuxtseo/design-system/css/tokens.css": "@layer utilities { .text-mini {} }",
+      "node_modules/@nuxtseo/design-system/css/example.css": ".bg-oops {}",
+    },
+  });
+  const box = result.diagnostics.filter((item) => item.file?.endsWith("Box.vue"));
+  expect(box).toHaveLength(1);
+  expect(box[0]?.why).toContain('"bg-oops"');
 });
 
 test("qualifies undeclared classes when a package layer's extends is dynamic", async () => {
@@ -218,7 +297,7 @@ const translucent = [
   "",
 ].join("\n");
 
-test("names a variable in a <style> color fix only when it has the same color, and keeps opacity", async () => {
+test("asks for a matching theme variable in a <style> color fix and keeps opacity", async () => {
   const result = await runProjectFixture({
     framework: "vue",
     dependencies: { ...tailwind, "@nuxt/ui": "^4.0.0" },
@@ -242,17 +321,14 @@ test("names a variable in a <style> color fix only when it has the same color, a
       14,
       `${unnamed("rgba(60, 64, 67, 0.15)", "15%")} Use the same variable for rgba(60, 64, 67, 0.3) in "box-shadow" in this rule, so the colors stay matched.`,
     ],
+    [15, unnamed("oklch(0% 0 0 / 0.07)", "7%")],
     [
-      15,
-      "Replace oklch(0% 0 0 / 0.07) with color-mix(in srgb, var(--color-black) 7%, transparent), where --color-black has the same color, and the mix keeps its 7% opacity.",
+      16,
+      `${unnamed("rgba(255, 255, 255, 0.03)", "3%")} Use the same variable for rgba(255, 255, 255, 0.06) in "border" in this rule, so the colors stay matched.`,
     ],
     [
       16,
-      `Replace rgba(255, 255, 255, 0.03) with color-mix(in srgb, var(--color-white) 3%, transparent), where --color-white has the same color, and the mix keeps its 3% opacity. Use the same variable for rgba(255, 255, 255, 0.06) in "border" in this rule, so the colors stay matched.`,
-    ],
-    [
-      16,
-      `Replace rgba(255, 255, 255, 0.06) with color-mix(in srgb, var(--color-white) 6%, transparent), where --color-white has the same color, and the mix keeps its 6% opacity. Use the same variable for rgba(255, 255, 255, 0.03) in "background" in this rule, so the colors stay matched.`,
+      `${unnamed("rgba(255, 255, 255, 0.06)", "6%")} Use the same variable for rgba(255, 255, 255, 0.03) in "background" in this rule, so the colors stay matched.`,
     ],
     [
       17,
@@ -264,7 +340,7 @@ test("names a variable in a <style> color fix only when it has the same color, a
     ],
     [
       18,
-      "Replace #00c16a with var(--color-green-500), where --color-green-500 has the same color.",
+      "Replace #00c16a with var(--color-<name>), where --color-<name> is a theme variable with the same color, declared in the theme stylesheet if none exists.",
     ],
   ]);
 });
@@ -321,8 +397,10 @@ test("preserves small CSS and SVG alpha values", async () => {
   expect(result.diagnostics).toHaveLength(3);
   const suggestion = (color: string) =>
     result.diagnostics.find((item) => item.why.includes(color))?.suggestion;
-  expect(suggestion("1e-4")).toContain("color-mix(in srgb, var(--color-ink) 0.01%, transparent)");
-  expect(suggestion("#00336680")).toContain("color-mix(in srgb, var(--color-ink) 50.196");
+  expect(suggestion("1e-4")).toContain(
+    "color-mix(in srgb, var(--color-<name>) 0.01%, transparent)",
+  );
+  expect(suggestion("#00336680")).toContain("color-mix(in srgb, var(--color-<name>) 50.196");
 });
 
 // hslr-s/sun-panel src/icons/500.vue:3, Ojansen/co-driver app/components/cluster/Dial.vue:53,
@@ -367,7 +445,7 @@ test("keeps distinct colors in SVG attributes written as JSX expressions", async
   }
 });
 
-test("names a variable for an SVG color only when it has the same color", async () => {
+test("asks for matching SVG theme variables and keeps distinct paints", async () => {
   const files = {
     "src/styles.css":
       '@import "tailwindcss";\n@theme { --color-primary: #3b82f6; --color-green-500: #00C16A; --color-green-950: #052E16; --color-streak-500: #ff9600; }\n',
@@ -385,10 +463,7 @@ test("names a variable for an SVG color only when it has the same color", async 
     "The <svg> paints several colors, so currentColor would give its shapes the same color.";
   expect(result.diagnostics.map((d) => [d.range!.line, d.suggestion])).toEqual([
     [5, `Replace fill="#EBEBEB" on this shape with ${unnamed}. ${several}`],
-    [
-      6,
-      `Replace fill="#fff" on this shape with var(--color-white), which has the same color. ${several}`,
-    ],
+    [6, `Replace fill="#fff" on this shape with ${unnamed}. ${several}`],
     [
       9,
       `Use currentColor with a text color class, or ${unnamed}. Use the same variable for the other paint attributes set to #455A64 on line 9, so they stay matched.`,
@@ -407,9 +482,6 @@ test("names a variable for an SVG color only when it has the same color", async 
       15,
       `Replace fill="#fbbf24" on this shape with ${unnamed}. Use the same variable for the other paint attributes set to #fbbf24 on line 14, so they stay matched. ${several}`,
     ],
-    [
-      16,
-      `Replace fill="#00C16A" on this shape with var(--color-green-500), which has the same color. ${several}`,
-    ],
+    [16, `Replace fill="#00C16A" on this shape with ${unnamed}. ${several}`],
   ]);
 });
