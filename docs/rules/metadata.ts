@@ -2067,7 +2067,7 @@ export const ruleDocumentationMetadata = {
       "Finds use-prefixed functions in Nuxt composables/ that use no Vue or Nuxt API and are plain helpers.",
     why: "The use prefix and the composables/ directory tell readers a function must be called from setup. A use* function that never touches Vue reactivity, lifecycle, injection, Nuxt APIs, or other composables can run anywhere, so presenting it as a composable hides that it is safe in event handlers and plain modules.",
     recommendedReplacement:
-      "Move the function to utils/ and drop the use prefix. The rule only reports functions it can prove are plain. Doctor follows calls into the project helpers a function imports. Calls to unknown auto-imports, to project helpers Doctor cannot read, or reads of project module state keep a function out of scope.",
+      "Move the function to utils/ and drop the use prefix. The rule only reports functions it can prove are plain. Doctor follows calls into the project helpers a function imports. Reading Nuxt's global $fetch, calling unknown auto-imports or project helpers Doctor cannot read, and reading project module state keep a function out of scope.",
     examples: [
       {
         title: "Move a plain helper to utils",

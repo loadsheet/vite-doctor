@@ -739,6 +739,10 @@ function scanFrameworkApi(node: AnyNode, scope: ModuleScope): boolean {
       else if (!/^[A-Z0-9_]+$/.test(name)) found = true;
       return;
     }
+    if (name === "$fetch") {
+      found = true;
+      return;
+    }
     if (!called) return;
     if (/^use[A-Z0-9]/.test(name)) found = true;
     else if (!PLAIN_GLOBALS.has(name) && !scope.appAutoImports.has(name)) found = true;

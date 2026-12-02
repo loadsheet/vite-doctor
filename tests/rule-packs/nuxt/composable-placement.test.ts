@@ -512,6 +512,21 @@ export function useSlug(input: string) { return slugify(input) }`,
   expect(result.diagnostics).toHaveLength(0);
 });
 
+test("abeldotam/bmad-viewer app/composables/useApi.ts:1 uses Nuxt's global fetch factory", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useApi.ts": `export function useApi() {
+  return $fetch.create({})
+}`,
+    "app/composables/useLocalApi.ts": `const $fetch = { create: (options) => options }
+export function useLocalApi() {
+  return $fetch.create({})
+}`,
+  });
+  expect(result.diagnostics.map(({ code, file }) => [code, file.split("/").at(-1)])).toEqual([
+    ["NUXT0078", "useLocalApi.ts"],
+  ]);
+});
+
 test("NUXT0078 keeps calls to unresolved auto-imports out of scope without a manifest", async () => {
   const source = `export function useSlug(input: string) { return slugify(input) }`;
   const result = await runNuxt(noStatelessComposable, {
