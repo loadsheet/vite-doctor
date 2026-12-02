@@ -21,9 +21,9 @@ import {
  * parser, that keeps raw HTML from its input.
  */
 export type HtmlSource =
-  | { trust: "trusted" }
-  | { trust: "untrusted"; source: string; via?: string }
-  | { trust: "unknown"; source: string; via?: string };
+  | { trust: "trusted"; text?: true }
+  | { trust: "untrusted"; source: string; via?: string; escaped?: "text" | "fragment" }
+  | { trust: "unknown"; source: string; via?: string; escaped?: "text" | "fragment" };
 
 /** A template-local name: a `v-for` alias traced through its list, or a slot prop (`list: null`). */
 export interface TemplateLocal {
@@ -47,12 +47,48 @@ interface Where {
 type Effect = "trusted" | "untrusted" | "markdown";
 
 const TRUSTED: HtmlSource = { trust: "trusted" };
+const TEXT: HtmlSource = { trust: "trusted", text: true };
 const untrusted = (source: string): HtmlSource => ({ trust: "untrusted", source });
 const unknown = (source: string): HtmlSource => ({ trust: "unknown", source });
 
 const RANK = { trusted: 0, unknown: 1, untrusted: 2 } as const;
 function worst(left: HtmlSource, right: HtmlSource): HtmlSource {
-  return RANK[right.trust] > RANK[left.trust] ? right : left;
+  if (left.trust === "trusted" && right.trust === "trusted") {
+    return left.text && right.text ? TEXT : TRUSTED;
+  }
+  const leftEscaped = left.trust !== "trusted" && !!left.escaped;
+  const rightEscaped = right.trust !== "trusted" && !!right.escaped;
+  if (leftEscaped !== rightEscaped && left.trust !== "trusted" && right.trust !== "trusted") {
+    return leftEscaped ? right : left;
+  }
+  if (leftEscaped && rightEscaped && left.escaped !== right.escaped) {
+    return { ...(RANK[right.trust] > RANK[left.trust] ? right : left), escaped: "fragment" };
+  }
+  const result = RANK[right.trust] > RANK[left.trust] ? right : left;
+  if (result.trust !== "trusted" && result.escaped === "text") {
+    const other = result === left ? right : left;
+    if (other.trust === "trusted" && !other.text) return { ...result, escaped: "fragment" };
+  }
+  return result;
+}
+
+function withoutEscape<T extends HtmlSource>(source: T): T {
+  if (source.trust === "trusted") return source.text ? { ...source, text: undefined } : source;
+  return source.escaped ? { ...source, escaped: undefined } : source;
+}
+
+function isText(source: HtmlSource): boolean {
+  return source.trust === "trusted" ? !!source.text : source.escaped === "text";
+}
+
+function compose(left: HtmlSource, right: HtmlSource): HtmlSource {
+  return isText(left) && isText(right)
+    ? worst(left, right)
+    : worst(withoutEscape(left), withoutEscape(right));
+}
+
+function mergeWrite(previous: HtmlSource, value: HtmlSource, operator: string | undefined) {
+  return worst(previous, operator === "+=" ? compose(previous, value) : value);
 }
 
 /** Calls whose result a visitor, a request, or the browser's storage controls. */
@@ -145,7 +181,22 @@ const STRING_METHODS = new Set([
   "valueOf",
 ]);
 /** String and array methods whose result can hold their arguments, not only the receiver. */
-const ARGUMENT_METHODS = new Set(["concat", "join", "padEnd", "padStart", "replace", "replaceAll"]);
+const ARGUMENT_METHODS = new Set(["padEnd", "padStart", "replace", "replaceAll"]);
+const TEXT_PRESERVING_METHODS = new Set([
+  "at",
+  "charAt",
+  "repeat",
+  "slice",
+  "substr",
+  "substring",
+  "toLowerCase",
+  "toString",
+  "toUpperCase",
+  "trim",
+  "trimEnd",
+  "trimStart",
+  "valueOf",
+]);
 const ARRAY_PASSTHROUGH = new Set([
   "filter",
   "find",
@@ -228,20 +279,25 @@ export class HtmlSourceTracer {
 
   templateExpression(node: AnyNode, locals: TemplateLocals): HtmlSource {
     this.steps = 0;
-    return this.classify(node, [], { unit: this.sfc, template: locals });
+    const source = this.classify(node, [], { unit: this.sfc, template: locals });
+    return source.trust !== "trusted" && source.escaped ? TRUSTED : source;
   }
 
   private classify(node: AnyNode, path: string[], where: Where): HtmlSource {
     if (++this.steps > MAX_STEPS) return unknown("a value Doctor stopped tracing after many steps");
     node = unwrap(node);
-    if (!node) return TRUSTED;
+    if (!node) return TEXT;
     switch (node.type) {
       case "Literal":
+        return !node.regex && !String(node.value).includes("<") ? TEXT : TRUSTED;
       case "UnaryExpression":
       case "UpdateExpression":
         return TRUSTED;
       case "TemplateLiteral":
-        return this.all(node.expressions, [], where);
+        return this.all(node.expressions, [], where, {
+          composed: node.expressions.length > 1,
+          markup: node.quasis.some((part: AnyNode) => part.value.cooked?.includes("<")),
+        });
       case "Identifier":
         return this.identifier(node, path, where);
       case "MemberExpression":
@@ -260,7 +316,9 @@ export class HtmlSourceTracer {
       case "LogicalExpression":
         return worst(this.classify(node.left, path, where), this.classify(node.right, path, where));
       case "BinaryExpression":
-        return node.operator === "+" ? this.all([node.left, node.right], [], where) : TRUSTED;
+        return node.operator === "+"
+          ? this.all([node.left, node.right], [], where, { composed: true })
+          : TRUSTED;
       case "AssignmentExpression":
         return this.classify(node.right, path, where);
       case "SequenceExpression":
@@ -274,6 +332,7 @@ export class HtmlSourceTracer {
           ),
           collectionElementPath(path),
           where,
+          { composed: true },
         );
       case "ThisExpression":
         return unknown("`this`");
@@ -282,13 +341,19 @@ export class HtmlSourceTracer {
     }
   }
 
-  private all(nodes: AnyNode[], path: string[], where: Where): HtmlSource {
-    let result = TRUSTED;
+  private all(
+    nodes: AnyNode[],
+    path: string[],
+    where: Where,
+    { composed = false, markup = false } = {},
+  ): HtmlSource {
+    let result = TEXT;
     for (const node of nodes) {
-      result = worst(result, this.classify(node, path, where));
-      if (result.trust === "untrusted") break;
+      const source = this.classify(node, path, where);
+      result = composed ? compose(result, source) : worst(result, source);
+      if (result.trust === "untrusted" && !result.escaped) break;
     }
-    return result;
+    return markup ? withoutEscape(result) : result;
   }
 
   private object(node: AnyNode, path: string[], where: Where): HtmlSource {
@@ -421,10 +486,15 @@ export class HtmlSourceTracer {
           : TRUSTED;
     }
     for (const reference of variable.references) {
-      if (result.trust === "untrusted") break;
+      if (result.trust === "untrusted" && !result.escaped) break;
       if (reference.init) continue;
       if (reference.isWrite() && reference.writeExpr) {
-        result = worst(result, this.classify(reference.writeExpr, inner, where));
+        const assignment = script.parent(reference.identifier);
+        result = mergeWrite(
+          result,
+          this.classify(reference.writeExpr, inner, where),
+          assignment?.type === "AssignmentExpression" ? assignment.operator : undefined,
+        );
         continue;
       }
       let member = script.parent(reference.identifier);
@@ -465,7 +535,11 @@ export class HtmlSourceTracer {
         assignment?.type === "AssignmentExpression" &&
         assignment.left === member
       ) {
-        result = worst(result, this.classify(assignment.right, inner, where));
+        result = mergeWrite(
+          result,
+          this.classify(assignment.right, inner, where),
+          assignment.operator,
+        );
       }
     }
     return result;
@@ -564,7 +638,36 @@ export class HtmlSourceTracer {
       return this.returns(args[0], path, where);
     if (STRING_METHODS.has(method)) {
       const receiver = this.classify(object, [], where);
-      return ARGUMENT_METHODS.has(method) ? worst(receiver, this.all(args, [], where)) : receiver;
+      if ((method === "replace" || method === "replaceAll") && escapesMarkup(args)) {
+        return receiver.trust === "trusted" ? TEXT : { ...receiver, escaped: "text" };
+      }
+      if (method === "concat" || method === "join") {
+        return compose(receiver, this.all(args, [], where, { composed: true }));
+      }
+      if (isText(receiver)) {
+        if (TEXT_PRESERVING_METHODS.has(method)) return receiver;
+        if (method === "replace" || method === "replaceAll") {
+          const search = unwrap(args[0]);
+          const replacement = unwrap(args[1]);
+          if (
+            search?.type === "Literal" &&
+            replacement?.type === "Literal" &&
+            typeof replacement.value === "string"
+          ) {
+            if (!replacement.value.includes("<")) return receiver;
+            if (
+              receiver.trust !== "trusted" &&
+              /^<(code|strong|em|b|i|span)>\$[1-9]<\/\1>$/.test(replacement.value)
+            ) {
+              return { ...receiver, escaped: "fragment" };
+            }
+          }
+        }
+      }
+      const source = withoutEscape(receiver);
+      return ARGUMENT_METHODS.has(method)
+        ? worst(source, withoutEscape(this.all(args, [], where)))
+        : source;
     }
     if (ARRAY_PASSTHROUGH.has(method)) return this.classify(object, path, where);
     if ((method === "map" || method === "flatMap") && FUNCTION_TYPES.has(unwrap(args[0])?.type))
@@ -679,7 +782,10 @@ export class HtmlSourceTracer {
   private callGlobal(name: string, args: AnyNode[], path: string[], where: Where): HtmlSource {
     if (UNTRUSTED_CALLS.has(name)) return this.untrustedCall(name, args);
     if (ASYNC_DATA.has(name)) return this.asyncData(args, where);
-    if (PASS_GLOBALS.has(name)) return this.classify(args[0], [], where);
+    if (PASS_GLOBALS.has(name)) {
+      const source = this.classify(args[0], [], where);
+      return name === "String" ? source : withoutEscape(source);
+    }
     if (SAFE_GLOBALS.has(name)) return TRUSTED;
     const target = this.autoImport(name);
     if (target)
@@ -706,7 +812,9 @@ export class HtmlSourceTracer {
 
   private rendered(input: AnyNode, renderer: string, where: Where): HtmlSource {
     const result = input ? this.classify(input, [], where) : TRUSTED;
-    return result.trust === "trusted" ? result : { ...result, via: result.via ?? renderer };
+    return result.trust === "trusted"
+      ? withoutEscape(result)
+      : { ...withoutEscape(result), via: result.via ?? renderer };
   }
 
   private construct(node: AnyNode, where: Where): HtmlSource {
@@ -1007,6 +1115,44 @@ function contains(outer: AnyNode, inner: AnyNode): boolean {
   const [start, end] = outer.range ?? [outer.start, outer.end];
   const [innerStart, innerEnd] = inner.range ?? [inner.start, inner.end];
   return start <= innerStart && innerEnd <= end;
+}
+
+/**
+ * A hand-written HTML escape: `s.replace(/</g, "&lt;")` or `s.replace(/[&<>"]/g, (c) => ({ ... })[c])`.
+ * It replaces every `<` with text that holds none, so its result opens no element, whatever `s` held.
+ */
+function escapesMarkup(args: AnyNode[]): boolean {
+  const pattern = unwrap(args[0])?.regex as { pattern: string; flags: string } | undefined;
+  if (!pattern || !pattern.flags.includes("g") || pattern.flags.includes("y")) return false;
+  // Only `<` itself or a plain character class with it, so every `<` is matched on its own.
+  if (
+    pattern.pattern !== "<" &&
+    (pattern.flags.includes("v") || !/^\[[^\]^\\]*<[^\]\\]*\]$/.test(pattern.pattern))
+  )
+    return false;
+  const markupFree = (node: AnyNode) => {
+    node = unwrap(node);
+    return node?.type === "Literal" && typeof node.value === "string" && !/[<$]/.test(node.value);
+  };
+  const replacement = unwrap(args[1]);
+  if (markupFree(replacement)) return true;
+  if (!FUNCTION_TYPES.has(replacement?.type) || replacement.body?.type === "BlockStatement")
+    return false;
+  // `(c) => ({ "<": "&lt;", ... })[c]`: a lookup in a table of markup-free strings.
+  const lookup = unwrap(replacement.body);
+  const table = unwrap(lookup?.object);
+  return (
+    lookup?.type === "MemberExpression" &&
+    lookup.computed &&
+    lookup.property?.type === "Identifier" &&
+    replacement.params[0]?.type === "Identifier" &&
+    lookup.property.name === replacement.params[0].name &&
+    table?.type === "ObjectExpression" &&
+    table.properties.every(
+      (property: AnyNode) =>
+        property.type === "Property" && property.kind === "init" && markupFree(property.value),
+    )
+  );
 }
 
 function unwrap(node: AnyNode): AnyNode {
