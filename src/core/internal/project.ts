@@ -30,6 +30,7 @@ import {
   applyRuntimeTarget,
   autoRegisteredNuxtLayers,
   isNuxtManifestCurrent,
+  nuxtConfigMayRegisterAutoImport,
   readNuxtConfigBuiltinImports,
   readNuxtConfigExperimentalBoolean,
   readNuxtConfigGranularCachedData,
@@ -436,6 +437,8 @@ async function detectNuxt(
   const registrations = inventory.componentRegistrationStatus
     ? inventory.resolvedComponents
     : manifest?.resolvedComponents;
+  const configImportResolver = readNuxtConfigImportResolver(root, configs);
+  const runtimeImportResolver = manifestCurrent && manifest?.autoImportHasResolver === true;
   return {
     version: cleanVersion(version),
     appDir: resolve(root, manifest?.appDir ?? (existsSync(join(root, "app")) ? "app" : ".")),
@@ -445,9 +448,9 @@ async function detectNuxt(
     autoImportEnabled: manifest
       ? manifest.autoImportEnabled === true
       : builtinImports?.autoImport !== false,
-    autoImportHasResolver:
-      (manifestCurrent && manifest?.autoImportHasResolver === true) ||
-      readNuxtConfigImportResolver(root, configs),
+    autoImportHasResolver: runtimeImportResolver || configImportResolver !== undefined,
+    autoImportHasConfiguredResolver: runtimeImportResolver || configImportResolver === "configured",
+    autoImportMayOverrideNuxtReady: nuxtConfigMayRegisterAutoImport(root, configs, "onNuxtReady"),
     autoImportsAuthoritative: manifest?.autoImportEnabled !== undefined && manifestCurrent,
     autoImports: new Map(autoImportEntries.map((entry) => [entry.as ?? entry.name, entry])),
     autoImportEntries,
