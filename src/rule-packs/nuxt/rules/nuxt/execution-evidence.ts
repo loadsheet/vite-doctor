@@ -1744,8 +1744,11 @@ export function isRenderedTemplateName(
 }
 
 /** Identifiers that rendered template expressions read from script, skipping template locals. */
-function getRenderedReferences(ctx: RuleContext, inactive = EMPTY_BRANCHES): AnyNode[] {
-  const root = ctx.file.templateAst;
+export function getRenderedReferences(
+  ctx: RuleContext,
+  inactive = EMPTY_BRANCHES,
+  root = ctx.file.templateAst,
+): AnyNode[] {
   if (!root) return [];
   const key = inactive.size ? inactive : root;
   const cached = renderedReferenceCache.get(key);

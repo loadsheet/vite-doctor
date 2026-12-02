@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build, createBuilder, type InlineConfig, type Logger } from "vite";
@@ -547,6 +547,13 @@ async function withWatch(
   }
 }
 
+async function replaceWatchEntry(root: string, source: string) {
+  const entry = join(root, "src/main.ts");
+  const replacement = `${entry}.tmp`;
+  await writeFile(replacement, source);
+  await rename(replacement, entry);
+}
+
 test("does not publish internal source maps on any watch write", async () => {
   await withProject({ "src/main.ts": 'console.log("first");' }, async (root) => {
     const { logger } = capture();
@@ -555,7 +562,7 @@ test("does not publish internal source maps on any watch write", async () => {
       const files = () => readdir(join(root, "dist", "assets"));
       expect(await nextPass()).toBe("");
       expect((await files()).filter((file) => file.endsWith(".map"))).toEqual([]);
-      await writeFile(join(root, "src/main.ts"), 'console.log("second");');
+      await replaceWatchEntry(root, 'console.log("second");');
       expect(await nextPass()).toBe("");
       expect((await files()).filter((file) => file.endsWith(".map"))).toEqual([]);
     });
@@ -571,9 +578,9 @@ test("recovers from a VITE0033 error in watch mode and reports fresh findings", 
     });
     await withWatch(root, options, async (nextPass) => {
       expect(await nextPass()).toContain("VITE0033");
-      await writeFile(join(root, "src/main.ts"), 'console.log("fixed");');
+      await replaceWatchEntry(root, 'console.log("fixed");');
       expect(await nextPass()).toBe("");
-      await writeFile(join(root, "src/main.ts"), 'console.log(import("node:crypto"));');
+      await replaceWatchEntry(root, 'console.log(import("node:crypto"));');
       expect(await nextPass()).toMatch(/VITE0033[^\n]*node:crypto/);
     });
   });

@@ -21,6 +21,7 @@ export const h3DiagnosticRegistry = defineDoctorDiagnostics([
   { code: "H30018", ruleId: "h3/migration/no-ignored-hooks" },
   { code: "H30019", ruleId: "h3/migration/no-removed-router-api" },
   { code: "H30020", ruleId: "h3/middleware/no-exact-path-use" },
+  { code: "H30021", ruleId: "h3/security/no-guard-after-validation" },
 ]);
 
 export const diagnostics = h3DiagnosticRegistry.diagnostics;

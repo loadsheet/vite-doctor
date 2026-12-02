@@ -104,12 +104,13 @@ export function createNuxtProjectInventory(
     serverAppEntryFiles: discovery
       ? manifest?.serverAppEntryFiles?.map((file) => resolve(root, file))
       : undefined,
-    resolvedPlugins: current("plugins")
-      ? manifest?.resolvedPlugins?.map((plugin) => ({
-          ...plugin,
-          file: resolve(root, plugin.file),
-        }))
-      : undefined,
+    resolvedPlugins:
+      current("plugins") && pluginRegistrationInputsAreCurrent(root, manifest)
+        ? manifest?.resolvedPlugins?.map((plugin) => ({
+            ...plugin,
+            file: resolve(root, plugin.file),
+          }))
+        : undefined,
     resolvedComponents:
       componentRegistrationStatus === "current" ? manifest?.resolvedComponents : undefined,
     componentRegistrationStatus,
@@ -323,4 +324,37 @@ function localExtensionsUnchanged(root: string, manifest: NuxtDoctorManifest | n
     JSON.stringify(inputs) === JSON.stringify(manifest?.nitroStorage?.inputs) &&
     inputs.every((file) => statSync(join(root, file)).mtimeMs <= generatedAt)
   );
+}
+
+function pluginRegistrationInputsAreCurrent(root: string, manifest: NuxtDoctorManifest | null) {
+  const inputs = manifest?.pluginRegistrationInputs;
+  if (inputs) return inputs.signature === nuxtAppInputSignature(root, inputs);
+
+  const generatedAt = Date.parse(manifest?.generatedAt ?? "");
+  const extensions = manifest?.extensions ?? [
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".mts",
+    ".cts",
+    ".jsx",
+    ".tsx",
+  ];
+  const patterns = extensions.flatMap((ext) => [`modules/*${ext}`, `modules/*/index${ext}`]);
+  const roots = new Set([
+    root,
+    ...(manifest?.layers ?? []).map((layer) => resolve(root, layer.root)),
+  ]);
+  try {
+    return [...roots].every((directory) => {
+      const files = globSync(patterns, { cwd: directory });
+      if (existsSync(join(directory, ".nuxtrc"))) files.push(".nuxtrc");
+      return files.every(
+        (file) => Math.floor(statSync(join(directory, file)).mtimeMs) <= generatedAt,
+      );
+    });
+  } catch {
+    return false;
+  }
 }

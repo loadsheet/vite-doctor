@@ -7,18 +7,21 @@ on:
         description: Git ref to verify
         required: false
         type: string
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 # Open pull requests run Linux only: the org's free plan runs 5 macOS jobs at a time, so a full
-# matrix on every PR kept them queued for hours. Pushes to main and a merged release PR still
-# run macOS and Windows.
+# matrix on every PR kept them queued for hours. Pushes to main add Windows.
 #
-# macOS runs one Node version. GitHub's arm64 macOS pool is capacity-constrained: when main asked
-# for two macOS jobs at once, one often waited 15 minutes, was never acquired by a runner, and
-# was cancelled, failing main and blocking verify-release. Linux and Windows still cover Node 24;
-# macOS keeps the engines floor, where a platform difference is most likely to show.
+# macOS runs nightly, on a merged release PR, and on manual dispatch, never per push. GitHub's
+# arm64 macOS pool is capacity-constrained: even a single macOS job per main push could wait
+# 15 minutes, never be acquired by a runner, and be cancelled, leaving main red for no code reason.
+# macOS runs one Node version, the engines floor, where a platform difference is most likely to
+# show; Linux and Windows cover Node 24.
 
 jobs:
   package:
@@ -26,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'pull_request' && !github.event.pull_request.merged) && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'pull_request' && !github.event.pull_request.merged) && '["ubuntu-latest"]' || github.event_name == 'push' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         node: ["22.20.0", "24"]
         exclude:
           - os: macos-latest
