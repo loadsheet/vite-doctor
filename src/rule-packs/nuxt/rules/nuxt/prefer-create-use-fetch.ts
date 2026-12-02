@@ -1,4 +1,11 @@
-import { AnyNode, createRule, isInsideExportedFunction, report } from "./shared.js";
+import { getAsyncDataCall } from "./async-data.js";
+import { exportedFunctions } from "./composable-analysis.js";
+import {
+  nuxtDataFactoryScan,
+  nuxtDataCallBinding,
+  supportsNuxtDataFactories,
+} from "./data-factory-registration.js";
+import { createRule, nearestFunctionOrProgram, report, type AnyNode } from "./shared.js";
 
 export const preferCreateUseFetch = createRule({
   meta: {
@@ -13,22 +20,56 @@ export const preferCreateUseFetch = createRule({
     prefilter: { calls: ["useFetch", "useAsyncData"] },
   },
   create(ctx) {
-    if (!/(^|\/)(composables|utils)\//.test(ctx.file.relativePath)) return;
+    if (!supportsNuxtDataFactories(ctx) || nuxtDataFactoryScan(ctx) !== true) return;
+    const composables = new Set<AnyNode>();
     return {
-      CallExpression(node: AnyNode) {
-        if (!ctx.helpers.isCall(node, "useFetch") && !ctx.helpers.isCall(node, "useAsyncData"))
+      Program(program) {
+        for (const { name, fn } of exportedFunctions(program)) {
+          if (/^use[A-Z]/.test(name)) composables.add(fn);
+        }
+      },
+      CallExpression(node) {
+        const name = ctx.helpers.getCalleeName(node);
+        if (name !== "useFetch" && name !== "useAsyncData") return;
+        const fn = nearestFunctionOrProgram(node);
+        if (!composables.has(fn) || !nuxtDataCallBinding(ctx, node, name)) return;
+        const call = getAsyncDataCall(ctx, node);
+        if (!call) return;
+        const keyGetter =
+          name === "useAsyncData" &&
+          (node.arguments.length >= 3 ||
+            ["ArrowFunctionExpression", "FunctionExpression"].includes(
+              node.arguments[1]?.type ?? "",
+            ));
+        const opaqueOptions = name === "useFetch" && mayHideFetchKey(node.arguments[1]);
+        if ((call.hasExplicitKey || keyGetter || opaqueOptions) && !returnsCallResult(fn, node))
           return;
-        if (!isInsideExportedFunction(ctx.file.text, node.start)) return;
+        const factory = name === "useFetch" ? "createUseFetch" : "createUseAsyncData";
         report(
           ctx,
           node,
           "nuxt/fetch/prefer-create-use-fetch",
           "info",
           "fetching",
-          "Exported custom data composables should use Nuxt's compiler-aware data factories.",
-          "Use createUseFetch() or createUseAsyncData() for reusable keyed data composables.",
+          `Nuxt's compiler can inject keys for ${factory}() exports from this composables directory.`,
+          `Use ${factory}() if the exported composable can expose the factory's return value directly.`,
         );
       },
     };
   },
 });
+
+function mayHideFetchKey(options: AnyNode): boolean {
+  return (
+    !!options &&
+    (options.type !== "ObjectExpression" ||
+      options.properties.some(
+        (property: AnyNode) => property.type === "SpreadElement" || property.computed,
+      ))
+  );
+}
+
+function returnsCallResult(fn: AnyNode, node: AnyNode): boolean {
+  const expression = node.__doctorParent?.type === "AwaitExpression" ? node.__doctorParent : node;
+  return fn.body === expression || expression.__doctorParent?.type === "ReturnStatement";
+}
