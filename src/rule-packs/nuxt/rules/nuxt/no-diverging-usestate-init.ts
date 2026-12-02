@@ -16,6 +16,8 @@ import { parseSfcFile } from "../../../../core/internal/sfc.js";
 import { workspaceViewRoot } from "../../../../core/internal/workspace-nuxt.js";
 import { diagnostics } from "../../diagnostics.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
+import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
+import { nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
 import type { AnyNode } from "./shared.js";
 
 const RULE_ID = "nuxt/state/no-diverging-usestate-init";
@@ -244,6 +246,30 @@ function isNuxtAutoImport(name: string, nuxt: NuxtProjectInfo): boolean {
       STATE_SOURCE_RE.test(entry.from) ||
       (entry.from === "#imports" && entry.kind === "nuxt"))
   );
+}
+
+export function nuxtStateInitializer(ctx: RuleContext, node: AnyNode) {
+  const nuxt = ctx.project.nuxt;
+  const initializer = nearestFunctionOrProgram(node);
+  const call = initializer?.__doctorParent;
+  const callee = call?.callee;
+  if (
+    !nuxt ||
+    call?.type !== "CallExpression" ||
+    call.arguments?.[1] !== initializer ||
+    callee?.type !== "Identifier"
+  )
+    return;
+  const source = namedImportSource(callee, "useState");
+  const isNuxtState =
+    source === "#imports"
+      ? isNuxtAutoImport("useState", nuxt)
+      : source
+        ? NUXT_SOURCE_RE.test(source) || STATE_SOURCE_RE.test(source)
+        : nuxt.autoImportEnabled &&
+          !ctx.helpers.hasLocalBinding(callee) &&
+          isNuxtAutoImport(callee.name, nuxt);
+  if (isNuxtState) return initializer;
 }
 
 function literalKey(node: AnyNode): string | undefined {
