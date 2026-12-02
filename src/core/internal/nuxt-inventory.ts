@@ -50,6 +50,7 @@ export interface NuxtProjectInventory {
   pages: NonNullable<NuxtDoctorManifest["pages"]>;
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
+  rootPageRouter?: boolean;
   routerOptionsFiles?: string[];
   clientOnlyRoutePages?: string[];
   resolvedApp?: NuxtDoctorManifest["resolvedApp"];
@@ -151,6 +152,7 @@ export function createNuxtProjectInventory(
     routes: manifest?.routes?.map((route) =>
       route.file ? { ...route, file: resolve(root, route.file) } : route,
     ),
+    rootPageRouter: isCurrent && manifest?.rootPageRouter === true,
     routerOptionsFiles: manifest?.routerOptionsFiles?.map((file) => resolve(root, file)),
     clientOnlyRoutePages:
       isCurrent && clientOnlyRouteInputsCurrent(root, manifest?.clientOnlyRouteInputs)
