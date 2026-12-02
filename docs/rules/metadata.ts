@@ -3227,10 +3227,10 @@ export const ruleDocumentationMetadata = {
   },
   "vue/reactivity/prefer-computed-over-watch-assign": {
     description:
-      "Finds watchers whose only effect is assigning a value derived from their sources to a local ref.",
-    why: "A ref fed by a watcher is a second copy of derived state. A watch() without immediate does not run until a source changes, and Vue skips it entirely during server rendering, so the ref keeps its initial value until then. Other watchers write the ref in a later flush, so code that reads it right after changing a source sees the old value. computed() derives the value on read, caches it, and cannot drift from its sources.",
+      "Finds watchers that assign a value derived from their sources to a local ref. The rule skips assignments that call functions or take snapshots of other state.",
+    why: "A ref fed by a watcher is a second copy of derived state. A watch() without immediate keeps the ref's initial value until a source changes. Other watchers write the ref in a later flush, so code that reads it right after changing a source sees the old value. computed() derives the value on read and caches it.",
     recommendedReplacement:
-      "Replace the ref and the watcher with a computed(). This Rule is in the strict preset: a non-immediate watcher also skips its first run on the client, so server and client render the same initial value and the pattern is a design choice, not a hydration defect.",
+      "Use computed() when the value should be derived on the first read. Keep a non-immediate watcher if the ref should keep its initial value until the source changes.",
     examples: [
       {
         title: "Derive state with computed()",

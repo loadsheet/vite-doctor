@@ -22,6 +22,10 @@ test.each([
     "const label = ref('')\nwatch(() => count.value, () => { label.value = `#${count.value}` })",
   ],
   [
+    "a direct read of a ref source in a source array",
+    "const doubled = ref(0)\nwatch([count], () => { doubled.value = count.value * 2 })",
+  ],
+  [
     "an immediate watch",
     "const doubled = ref(0)\nwatch(count, (value) => { doubled.value = value * 2 }, { immediate: true })",
   ],
@@ -113,6 +117,14 @@ test.each([
     "const stamp = ref(0)\nwatch(count, () => { stamp.value = Date.now() })",
   ],
   [
+    "a nested property of a watched ref value",
+    "const draft = ref({ source: 'TwitchLive' })\nconst snapshot = ref('')\nwatch(draft, () => { snapshot.value = draft.value.source })",
+  ],
+  [
+    "a nested property of the current callback value",
+    "const draft = ref({ source: 'TwitchLive' })\nconst snapshot = ref('')\nwatch(draft, (value) => { snapshot.value = value.source })",
+  ],
+  [
     "an effect that reads nothing local",
     "const stamp = ref(0)\nwatchEffect(() => { stamp.value = Date.now() })",
   ],
@@ -182,4 +194,96 @@ test("ships in the strict preset only", () => {
   expect(vueRulePack.presets.recommended).not.toContain(id);
   expect(vueRulePack.presets.recommended).toContain("vue/attrs/no-watch-use-attrs");
   expect(vueRulePack.presets.recommended).toContain("vue/reactivity/no-reactive-destructure");
+});
+
+test("wolfstar-project/wolfstar.rocks app/components/guild/social/Editor.vue:229 snapshots a separate reactive value", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferComputedOverWatchAssign,
+    setup(
+      `const { errorCode } = defineProps<{ errorCode?: string }>()
+      const draft = reactive({ source: 'TwitchLive' })
+      const refusedSource = ref<string | null>(null)
+      watch(() => errorCode, (code) => {
+        refusedSource.value = code ? draft.source : null
+      }, { immediate: true })
+      const serverError = computed(() =>
+        errorCode && refusedSource.value === draft.source ? errorCode : null)
+      `,
+      "{{ serverError }}",
+      `${IMPORTS}\nimport { reactive } from 'vue'`,
+    ),
+  );
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  ["a sibling property", "draft.source", []],
+  ["a dynamic property", "draft[key]", []],
+  ["the watched property", "draft['errorCode']", ["VUE0034"]],
+])("checks whether the watcher tracks %s on the same object", async (_, read, codes) => {
+  const result = await runVueSfcRuleFixture(
+    preferComputedOverWatchAssign,
+    setup(
+      `const draft = reactive({ errorCode: 'refused', source: 'TwitchLive' })
+      const key = 'source'
+      const refusedSource = ref<string | null>(null)
+      watch(() => draft.errorCode, (code) => {
+        refusedSource.value = code ? ${read} : null
+      }, { immediate: true })`,
+      "{{ refusedSource }}",
+      `${IMPORTS}\nimport { reactive } from 'vue'`,
+    ),
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(codes);
+});
+
+test("wolfstar-project/wolfstar.rocks app/components/mana/Checkbox.vue:126 keeps the first paint unanimated", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferComputedOverWatchAssign,
+    setup(
+      `const checked = defineModel<boolean>({ default: false })
+      const anim = ref<"in" | "out">()
+      watch(checked, (isChecked) => {
+        anim.value = isChecked ? "in" : "out"
+      })`,
+      '<input type="checkbox" :data-anim="anim">',
+    ),
+  );
+  expect(result.diagnostics[0]?.suggestion).toContain(
+    "Keep the watcher if the ref should keep its initial value until the source changes",
+  );
+});
+
+test("harlan-zw/requestindexing.com layers/pro-features/app/composables/useFeatureDataState.ts:20 calls the feature resolver", async () => {
+  const result = await runRuleFixture({
+    rule: preferComputedOverWatchAssign,
+    framework: "nuxt",
+    files: {
+      "layers/pro-features/app/composables/useFeatureDataState.ts": `
+        import { computed, shallowRef, watch, type Ref } from 'vue'
+        export function useFeatureDataState(featureId: Ref<string>, siteId: Ref<string>) {
+          const { getFeature } = useProFeatureRegistry()
+          const resolver = computed(() => getFeature(featureId.value)?.stateResolver)
+          const resolvedState = shallowRef(null)
+          watch(resolver, (fn) => {
+            resolvedState.value = fn ? fn(siteId) : null
+          }, { immediate: true })
+          return computed(() => resolvedState.value?.value ?? { status: 'ready' })
+        }
+      `,
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("still reports an immediate assignment from the watched value and a constant", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferComputedOverWatchAssign,
+    setup(`
+      const prefix = 'Count: '
+      const label = ref('')
+      watch(count, (value) => { label.value = prefix + value }, { immediate: true })
+    `),
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0034"]);
 });
