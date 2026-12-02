@@ -290,9 +290,42 @@ export const ruleDocumentationMetadata = {
       },
     ],
   },
+  "h3/request/prefer-validated-body": {
+    description:
+      "Suggests readValidatedBody when code already reads and validates the request body.",
+    why: "The helper combines two operations. Its body parsing and error handling can differ from a separate read and validator.",
+    recommendedReplacement:
+      "Use readValidatedBody when its parsing and validation behavior matches the handler. Keep custom parsing or error handling where the helper would change it.",
+    examples: [
+      {
+        title: "Combine a strict body read and validation in H3 v1",
+        language: "ts",
+        invalid:
+          "export default defineEventHandler(async event => UserSchema.parse(await readBody(event, { strict: true })))",
+        valid:
+          "export default defineEventHandler(event => readValidatedBody(event, input => UserSchema.parse(input)))",
+      },
+    ],
+  },
+  "h3/request/prefer-validated-query": {
+    description:
+      "Suggests getValidatedQuery in H3 handlers and async functions that read and validate the query.",
+    why: "getValidatedQuery returns a promise. H3 can await a handler, while a synchronous helper's callers may rely on getting a value immediately.",
+    recommendedReplacement:
+      "Use getValidatedQuery when the callback preserves validation behavior and the caller can await the result.",
+    examples: [
+      {
+        title: "Combine a query read and validation in a handler",
+        language: "ts",
+        invalid: "export default defineEventHandler(event => SearchSchema.parse(getQuery(event)))",
+        valid:
+          "export default defineEventHandler(event => getValidatedQuery(event, input => SearchSchema.parse(input)))",
+      },
+    ],
+  },
   "h3/request/prefer-get-request-ip": {
     description:
-      "Finds request-sensitive H3 code, such as rate limiting, that reads a forwarded client IP header directly.",
+      "Finds forwarded client IP header reads passed to request-sensitive operations such as rate limiting, including values returned by a local helper.",
     why: "Reading x-forwarded-for directly trusts raw proxy input and may return a spoofed or comma-separated value instead of the client address. On H3 v2, srvx's trustProxy option decides which proxies may set the client address, and getRequestIP(event) and event.req.ip read the result.",
     recommendedReplacement:
       "Use getRequestIP(event) and configure trusted proxies centrally: srvx's trustProxy option on H3 v2.",
@@ -1556,7 +1589,7 @@ export const ruleDocumentationMetadata = {
   "nuxt/no-global-refresh-without-justification": {
     description:
       "Flags global refresh without justification in Nuxt project code before it leaks into runtime behavior.",
-    why: "Refreshing every async-data key refetches unrelated state and hides which data a mutation actually invalidates.",
+    why: "Refreshing every async-data key refetches unrelated state and hides which data a mutation actually invalidates. It is an error at the top level of a registered plugin or middleware file, or when the call runs directly in registered plugin setup, route middleware (including middleware registered with addRouteMiddleware), or a router navigation hook. Deferred callbacks such as event handlers normally warn instead.",
     recommendedReplacement:
       "Remove global refresh without justification, or move it to the Nuxt runtime/API that owns that behavior.",
     examples: [
@@ -1683,15 +1716,15 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/project/prefer-app-directory-placement": {
     description:
-      "Finds Nuxt project code that should use the supported app directory placement pattern instead.",
-    why: "Nuxt 4 scans app code under app/. Keeping legacy top-level directories can make ownership unclear and diverge from the current directory contract.",
-    recommendedReplacement: "Use the Nuxt-supported app directory placement pattern instead.",
+      "Reports root-level app files when Nuxt 4 uses app/ as its source directory. It skips files that prepared Nuxt registered, directories that config, a local layer or a local module registers, files that server or module code imports, and projects where an unreadable config or remote layer could set srcDir. A plain modules list does not silence it.",
+    why: "Nuxt looks under its source directory for app files. When the source directory is the project root, moving one file can take it out of registration or make Nuxt switch the whole app to app/.",
+    recommendedReplacement: "Move the file under app/ if Nuxt should discover it there.",
     examples: [
       {
         title: "Place app files in app directory",
         language: "text",
-        invalid: "pages/index.vue\ncomponents/AppHeader.vue",
-        valid: "app/pages/index.vue\napp/components/AppHeader.vue",
+        invalid: "app/app.vue\npages/index.vue\ncomponents/AppHeader.vue",
+        valid: "app/app.vue\napp/pages/index.vue\napp/components/AppHeader.vue",
       },
     ],
   },
@@ -1920,7 +1953,7 @@ export const ruleDocumentationMetadata = {
   "nuxt/runtime/no-secret-in-public-config": {
     description:
       "Flags secret in public config in Nuxt runtime code before it leaks into runtime behavior.",
-    why: "Secrets that reach public runtime config or client bundles can be exposed to every visitor and crawler. Keys that are public by design, such as publishable, site, widget, project, or bare `key` values, are not reported; generic `apiKey` names are reported as a low-confidence warning because browser keys like Firebase or Algolia search keys belong in public config.",
+    why: "Secrets that reach public runtime config or client bundles can be exposed to every visitor and crawler. Keys that are public by design, such as publishable, site, widget, project, or bare `key` values, are not reported; generic `apiKey` names are reported as a low-confidence warning because some API keys are meant for browsers. The Firebase web config's `apiKey` is exempt when its object also defines `authDomain` and `projectId`. A browser-facing qualifier immediately before `Token` (as in `cloudflareAnalyticsToken`) exempts the token only if the name has no server credential qualifier such as `api` or `access`.",
     recommendedReplacement:
       "Move secrets to private runtimeConfig and read them only on the server.",
     examples: [
@@ -1998,8 +2031,8 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/shared/no-vue-or-nitro-context-in-shared": {
     description:
-      "Report shared/ code, in the root project and in layers, that imports or calls something only the Vue app or the Nitro server has: vue, nuxt/app, #app, #imports, #ui, h3, nitropack, nitro, Node built-ins, app code through ~/ or relative paths, process.env, and Nuxt or Nitro context helpers. Type-only imports are allowed.",
-    why: "Nuxt bundles shared/ into both the app and the server, and its docs say shared code cannot import Vue or Nitro code. Only #app fails the build: vue builds without a warning, node:fs gives only a Vite warning, and app code imported through ~/ ends up in the server bundle. process.env holds the server's environment on the server and is empty or replaced at build time in the browser.",
+      "Finds shared/ code that depends on Vue or Nitro context, uses Node APIs, or reads process.env. Doctor follows app imports to check for framework dependencies and allows type-only imports.",
+    why: "Nuxt makes shared/ code available to the app and the server. Node APIs and runtime process.env reads report as errors when Doctor finds an import path from a browser-capable Nuxt app entry. When no such path appears in the Doctor Run, the rule warns once about the server dependency.",
     recommendedReplacement:
       "Keep shared/ code pure: pass context and configuration in as parameters. Move Vue composables to app/composables/, Nitro and Node code to server/utils/, and read configuration with useRuntimeConfig() on the side that needs it.",
     examples: [
@@ -2891,10 +2924,11 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vue/i18n/no-untranslated-text": {
-    description: "Flags untranslated text in Vue i18n code before it leaks into runtime behavior.",
-    why: "Vue gives this pattern a specific contract. Staying inside that contract makes the code easier to test, refactor, and run across server and client runtimes.",
+    description:
+      "Flags hardcoded template copy in localized Vue projects. Locale files, an enabled Nuxt i18n module, createI18n in a Vue main entry, or a required vue-i18n dependency can activate the rule. Doctor uses a current Nuxt module inventory when available and checks static registration otherwise. Text inside code, kbd, pre, and samp is exempt. User-facing attributes are still checked.",
+    why: "Hardcoded copy stays the same when the user changes languages.",
     recommendedReplacement:
-      "Remove untranslated text, or move it to the Vue runtime/API that owns that behavior.",
+      "Move copy into a locale file and render it with t(), $t(), or <i18n-t>.",
     examples: [
       {
         title: "Use translation keys",
@@ -2906,7 +2940,7 @@ export const ruleDocumentationMetadata = {
   },
   "vue/i18n/no-unused-translations": {
     description:
-      "Flags keys in the base locale file that no source file references. A key counts as used when a t(), $t(), tc(), te() or tm() call, an <i18n-t> keypath, a v-t value, or a linked message (@:key) names it, when a template literal or concatenation with a static prefix can build it, or when a source string literal equals the full key. The base locale is the Nuxt i18n defaultLocale, or English when none is set.",
+      "Flags keys in the base locale file that project source outside hidden directories does not reference. A key counts as used when a translation call, an <i18n-t> keypath, a v-t value, a linked message (@:key), or a source literal names it. Doctor follows local constant keys and prefixes in script. When a translation call takes the first field of a split string that Doctor cannot resolve, it checks the first field of source literals with that separator. The base locale is the Nuxt i18n defaultLocale, or English when none is set.",
     why: "Every unused key is copy that translators keep paying for and that drifts out of date, and a large locale file hides which messages the UI still shows. Keys built entirely at runtime, such as t(key), can reach any message, so when Doctor finds such calls it still reports the key but lowers the confidence to heuristic-medium and names the first dynamic call in the evidence.",
     recommendedReplacement:
       "Delete the key from every locale file. If the report has heuristic-medium confidence, first check that no runtime-built key resolves to it. If the key is still needed, reference it with a literal such as t('home.title') so Doctor and readers can see the use.",
@@ -3209,7 +3243,7 @@ export const ruleDocumentationMetadata = {
   "vue/security/restrict-v-html": {
     description:
       "Traces the HTML bound to v-html and flags it when it comes from the route, a request, storage, or a v-model input.",
-    why: "v-html sets innerHTML without escaping, so markup in a value a visitor can shape runs as script in the page. Doctor follows the value through refs, computed values, props, and the local modules and Nuxt auto-imports its functions come from. It reports route, request, cookie, storage, fetched, and v-model values as errors, and HTML whose source it cannot trace, such as a prop, as a low-confidence warning. Shiki and uqr output, DOMPurify, sanitize-html and xss output, and string literals pass. Markdown rendered by marked or HTML-enabled markdown-it is as trusted as its input. Ordinary markdown-it instances with raw HTML disabled pass; customized or unresolved renderers produce a warning.",
+    why: "v-html sets innerHTML without escaping, so markup in a value a visitor can shape runs as script in the page. Doctor follows the value through refs, computed values, props, and the local modules and Nuxt auto-imports its functions come from. It reports route, request, cookie, storage, fetched, and v-model values as errors. It reports a low-confidence warning when it cannot trace the HTML source, such as a prop or the response of a fixed same-app endpoint like useFetch('/api/banner') with no dynamic request inputs or response overrides. Shiki and uqr output, DOMPurify, sanitize-html and xss output, and string literals pass. Markdown rendered by marked or HTML-enabled markdown-it is as trusted as its input. Ordinary markdown-it instances with raw HTML disabled pass; customized or unresolved renderers produce a warning.",
     recommendedReplacement:
       "Render untrusted values as text, or sanitize them with DOMPurify.sanitize() or sanitize-html before binding them to v-html.",
     examples: [

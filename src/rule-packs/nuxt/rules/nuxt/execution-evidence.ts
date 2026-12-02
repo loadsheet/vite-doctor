@@ -1,3 +1,4 @@
+import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
 import type {
   RuleContext,
   TemplateElementNode,
@@ -13,6 +14,7 @@ import {
   templateExpressionReferences,
   TemplateNodeType,
   walkScriptLocal,
+  walkTemplate,
   type AnyNode,
 } from "../../../../core/rule-authoring.js";
 import {
@@ -21,6 +23,8 @@ import {
   memoizeAnalysis,
   scriptNodesOfType,
 } from "../../../../core/internal/script-index.js";
+import { isClientOnlyPath } from "./client-only-files.js";
+import { isVueUseClientCallbackExecution } from "./vueuse-callback-evidence.js";
 
 export type NuxtExecutionEvidence =
   | "setup-time"
@@ -35,7 +39,7 @@ const TEMPLATE_DIRECTIVE_RE_G = /[@:]\w+(?:\.[\w.]+)?\s*=\s*["']([^"']+)["']/g;
 const TEMPLATE_EVENT_RE_G = /(?:@|v-on:)[\w:-]+(?:\.[\w.]+)?\s*=\s*["']([^"']+)["']/g;
 const IDENT_RE_G = /\b[A-Za-z_$][\w$]*\b/g;
 const CLIENT_CALLBACK_RE =
-  /^(useEventListener|addEventListener|onKeyDown|onKeyUp|onKeyStroke|onClickOutside|onLongPress|usePointerSwipe|useSwipe|useIntersectionObserver|useResizeObserver|useMutationObserver|defineShortcuts)$/;
+  /^(useEventListener|addEventListener|onKeyDown|onKeyUp|onKeyStroke|onClickOutside|onLongPress|usePointerSwipe|useSwipe|useIntersectionObserver|useResizeObserver|defineShortcuts)$/;
 const CLIENT_LIFECYCLE_RE = /^(onMounted|onBeforeMount|onBeforeUnmount|onUnmounted)$/;
 const LIFECYCLE_RE =
   /^(onMounted|onBeforeMount|onBeforeUnmount|onUnmounted|watch|watchEffect|watchPostEffect|nextTick)$/;
@@ -44,9 +48,7 @@ const UNBOUNDED_REFERENCE = Object.freeze({ start: Infinity });
 const COMMAND_LIKE_RE =
   /^(on[A-Z]|handle|handler|callback|execute|run|open|close|toggle|submit|select|copy|download|navigate|scroll)/;
 
-export function isClientOnlyPath(path: string) {
-  return /\.client\.[cm]?[jt]sx?$/.test(path) || path.includes(".client.vue");
-}
+export { isClientOnlyPath };
 
 export function classifyExecutionEvidence(
   ctx: RuleContext,
@@ -100,7 +102,11 @@ export function isTopLevelVueScriptSetupCall(ctx: RuleContext, node: AnyNode) {
   return nearestFunctionOrProgram(node)?.type === "Program";
 }
 
-export function isLikelyRenderedTimeExpression(ctx: RuleContext, node: AnyNode) {
+export function isLikelyRenderedTimeExpression(
+  ctx: RuleContext,
+  node: AnyNode,
+  inactive: ReadonlySet<TemplateElementNode>,
+) {
   const text = ctx.file.text;
   // Event bindings do not exclude SSR calls to the same helper. Preserve source offsets for guards.
   const templateBlock = getTemplateBlock(ctx);
@@ -115,21 +121,21 @@ export function isLikelyRenderedTimeExpression(ctx: RuleContext, node: AnyNode) 
     return false;
   const source = sourceForNode(node, text);
   if (!source) return false;
-  const template = getServerRenderedTemplateSource(ctx);
+  const template = getServerRenderedTemplateSource(ctx, inactive);
   if (template.includes(source)) return true;
 
+  const references = getRenderedReferences(ctx, inactive);
   const declarator = nearestVariableDeclarator(node);
   const name = declarator?.id?.type === "Identifier" ? declarator.id.name : "";
-  if (name && getRenderedReferences(ctx).some((reference) => reference.name === name)) return true;
-  if (name && new RegExp(`{{[^}]*\\b${escapeRegExp(name)}\\b[^}]*}}`).test(template)) return true;
+  if (name && references.some((reference) => reference.name === name)) return true;
   if (isHydratingStateValue(node)) return true;
   const owner = nearestFunctionOrProgram(node);
-  if (owner && renderedSetupWrite(ctx, node, owner)) return true;
+  if (owner && renderedSetupWrite(ctx, node, owner, references)) return true;
   return Boolean(
     owner &&
     (contributesToReturn(node, owner, getScriptParents(ctx)) ||
       constructorWrite(node, owner, getScriptParents(ctx))) &&
-    functionFlowsToTemplate(ctx, owner, new Set(), node),
+    functionFlowsToTemplate(ctx, owner, new Set(), node, references),
   );
 }
 
@@ -159,7 +165,12 @@ function constructorWrite(
   return null;
 }
 
-function renderedSetupWrite(ctx: RuleContext, source: AnyNode, owner: AnyNode): boolean {
+function renderedSetupWrite(
+  ctx: RuleContext,
+  source: AnyNode,
+  owner: AnyNode,
+  references: AnyNode[],
+): boolean {
   const parents = getScriptParents(ctx);
   let assignment = source;
   while (assignment && assignment !== owner) {
@@ -181,7 +192,7 @@ function renderedSetupWrite(ctx: RuleContext, source: AnyNode, owner: AnyNode): 
     !binding ||
     hasPriorAliasWrite(UNBOUNDED_REFERENCE, binding, owner, parents, assignment) ||
     resolveLocalBinding(ctx.file.scriptAst, target.name, parents) !== binding ||
-    !getRenderedReferences(ctx).some(
+    !references.some(
       (reference) =>
         reference.name === target.name &&
         projectionIncludes(source, assignment, reference, parents),
@@ -248,6 +259,7 @@ function functionFlowsToTemplate(
   fn: AnyNode,
   seen: Set<AnyNode>,
   source: AnyNode,
+  renderedReferences: AnyNode[],
 ): boolean {
   const parents = getScriptParents(ctx);
   if (seen.has(fn)) return false;
@@ -283,7 +295,7 @@ function functionFlowsToTemplate(
       (callbackCall.callee.type === "MemberExpression" ||
         resolveLocalValue(callbackCall.callee, parents) === fn) &&
       !ctx.helpers.isClientOnlyExecutionContext(callbackCall, ctx.file.text, ctx.project.nuxt) &&
-      getRenderedReferences(ctx).some((reference) => {
+      renderedReferences.some((reference) => {
         return (
           variable &&
           patternBinds(variable.id, reference.name) &&
@@ -297,7 +309,7 @@ function functionFlowsToTemplate(
     if (
       owner &&
       contributesToReturn(callbackCall, owner, parents) &&
-      functionFlowsToTemplate(ctx, owner, new Set(seen), callbackCall)
+      functionFlowsToTemplate(ctx, owner, new Set(seen), callbackCall, renderedReferences)
     )
       return true;
   }
@@ -531,7 +543,6 @@ function functionFlowsToTemplate(
     });
     return !replaced;
   };
-  const renderedReferences = getRenderedReferences(ctx);
   if (
     resolveLocalBinding(ctx.file.scriptAst, functionName, parents) === binding &&
     renderedReferences.some((reference) => {
@@ -640,7 +651,7 @@ function functionFlowsToTemplate(
           owner &&
           owner !== fn &&
           contributesToReturn(result, owner, parents) &&
-          functionFlowsToTemplate(ctx, owner, new Set(seen), result)
+          functionFlowsToTemplate(ctx, owner, new Set(seen), result, renderedReferences)
         )
           return true;
       }
@@ -1656,7 +1667,10 @@ const RENDERED_DIRECTIVES = new Set([
   "html",
   "for",
 ]);
-const renderedReferenceCache = new WeakMap<TemplateRootNode, AnyNode[]>();
+const renderedReferenceCache = new WeakMap<
+  TemplateRootNode | ReadonlySet<TemplateElementNode>,
+  AnyNode[]
+>();
 // The expression containers stand in for template positions that consume a value.
 const templateContainers = new WeakMap<AnyNode, AnyNode>();
 
@@ -1670,10 +1684,11 @@ export function isRenderedTemplateName(ctx: RuleContext, name: string) {
 }
 
 /** Identifiers that rendered template expressions read from script, skipping template locals. */
-function getRenderedReferences(ctx: RuleContext): AnyNode[] {
+function getRenderedReferences(ctx: RuleContext, inactive = EMPTY_BRANCHES): AnyNode[] {
   const root = ctx.file.templateAst;
   if (!root) return [];
-  const cached = renderedReferenceCache.get(root);
+  const key = inactive.size ? inactive : root;
+  const cached = renderedReferenceCache.get(key);
   if (cached) return cached;
   const references: AnyNode[] = [];
   const collect = (
@@ -1699,6 +1714,7 @@ function getRenderedReferences(ctx: RuleContext): AnyNode[] {
     }
   };
   const visitElement = (element: TemplateElementNode, outer: Set<string>) => {
+    if (inactive.has(element)) return;
     const nuxtTime = NUXT_TIME_TAGS.has(element.tag);
     let locals = outer;
     for (const prop of element.props) {
@@ -1730,7 +1746,7 @@ function getRenderedReferences(ctx: RuleContext): AnyNode[] {
     } else visitChildren(element, locals);
   };
   visitChildren(root, new Set());
-  renderedReferenceCache.set(root, references);
+  renderedReferenceCache.set(key, references);
   return references;
 }
 
@@ -2529,6 +2545,8 @@ function computeExecutionEvidence(
   )
     return "client-only";
   if (ctx.helpers.isNuxtServerFile(ctx.file.relativePath)) return "server-only";
+  if (isVueUseClientCallbackExecution(ctx, node, () => getTemplateSource(ctx)))
+    return "client-only";
   if (isCallFlowClientCallable(ctx, node)) return "event-handler";
   if (isReturnedCommandCallback(node)) return "returned-command";
   if (
@@ -2600,14 +2618,21 @@ function getServerFallbackSlot(element: TemplateElementNode) {
 }
 
 /** Template text with subtrees that SSR does not hydrate from script values blanked out. */
-function getServerRenderedTemplateSource(ctx: RuleContext): string {
-  const key = `nuxt:server-template:${ctx.file.hash}`;
+function getServerRenderedTemplateSource(
+  ctx: RuleContext,
+  inactive: ReadonlySet<TemplateElementNode>,
+): string {
+  const key = `nuxt:server-template:${ctx.file.path}:${ctx.file.hash}`;
   const cached = ctx.cache.get<string>(key);
   if (cached !== undefined) return cached;
   let value = getTemplateSource(ctx);
   const block = getTemplateBlock(ctx);
   const root = ctx.file.templateAst;
-  if (block && root && /<\s*(ClientOnly|client-only|NuxtTime|nuxt-time)\b/.test(value)) {
+  if (
+    block &&
+    root &&
+    (inactive.size || /<\s*(ClientOnly|client-only|NuxtTime|nuxt-time)\b/.test(value))
+  ) {
     const offset = block.loc.start.offset;
     const blank = (node: { loc: { start: { offset: number }; end: { offset: number } } }) => {
       const start = node.loc.start.offset - offset;
@@ -2615,9 +2640,13 @@ function getServerRenderedTemplateSource(ctx: RuleContext): string {
       value = value.slice(0, start) + " ".repeat(end - start) + value.slice(end);
     };
     const visit = (parent: TemplateParentNode) => {
+      if (parent.type === TemplateNodeType.ELEMENT && inactive.has(parent)) {
+        blank(parent);
+        return;
+      }
       for (const child of parent.children) {
         if (child.type !== TemplateNodeType.ELEMENT) continue;
-        if (NUXT_TIME_TAGS.has(child.tag)) blank(child);
+        if (inactive.has(child) || NUXT_TIME_TAGS.has(child.tag)) blank(child);
         else if (CLIENT_ONLY_TAGS.has(child.tag)) {
           const fallback = getServerFallbackSlot(child);
           for (const slot of child.children)
@@ -2630,6 +2659,291 @@ function getServerRenderedTemplateSource(ctx: RuleContext): string {
   }
   ctx.cache.set(key, value);
   return value;
+}
+
+type InitialValue = "false" | "null" | "empty-array";
+const EMPTY_BRANCHES: ReadonlySet<TemplateElementNode> = new Set();
+
+export function initiallyInactiveTemplateBranches(
+  ctx: RuleContext,
+  portalSlots: ReadonlySet<TemplateElementNode>,
+): ReadonlySet<TemplateElementNode> {
+  const root = ctx.file.templateAst;
+  if (!root || !/\bv-(?:if|else-if|for)\s*=/.test(getTemplateSource(ctx))) return portalSlots;
+  const values = initialTemplateValues(ctx);
+  if (!values.size) return portalSlots;
+  const inactive = new Set(portalSlots);
+  const visit = (parent: TemplateParentNode, locals: ReadonlySet<string>) => {
+    for (const node of parent.children) {
+      if (node.type !== TemplateNodeType.ELEMENT || inactive.has(node)) continue;
+      const read = (name: string) => (locals.has(name) ? undefined : values.get(name));
+      const condition = node.props.find(
+        (prop) =>
+          prop.type === TemplateNodeType.DIRECTIVE &&
+          (prop.name === "if" || prop.name === "else-if"),
+      );
+      const loop = node.props.find(
+        (prop) => prop.type === TemplateNodeType.DIRECTIVE && prop.name === "for",
+      );
+      const test =
+        condition?.type === TemplateNodeType.DIRECTIVE && condition.exp
+          ? initialValue(ctx.helpers.parseTemplateExpression(condition.exp), read)
+          : undefined;
+      const source = loop?.type === TemplateNodeType.DIRECTIVE && loop.forParseResult?.source;
+      if (
+        test === "false" ||
+        test === "null" ||
+        (!condition &&
+          source &&
+          initialValue(ctx.helpers.parseTemplateExpression(source), read) === "empty-array")
+      ) {
+        inactive.add(node);
+        continue;
+      }
+      const names = node.props.flatMap((prop) =>
+        prop.type === TemplateNodeType.DIRECTIVE ? templateDirectiveBindings(prop) : [],
+      );
+      visit(node, names.length ? new Set([...locals, ...names]) : locals);
+    }
+  };
+  visit(root, new Set());
+  return inactive;
+}
+
+function initialTemplateValues(ctx: RuleContext) {
+  const values = new Map<string, InitialValue>();
+  const root = ctx.file.scriptAst;
+  const blocks = ctx.file.sfc?.blockHashes;
+  if (!root || !blocks?.scriptSetup || blocks.script) return values;
+  const parents = getScriptParents(ctx);
+  const identifiers = scriptNodesOfType(root, "Identifier");
+  const block = getTemplateBlock(ctx);
+  const templateAst = ctx.file.templateAst;
+  if (!block || !templateAst) return values;
+  let template = block.content;
+  walkTemplate(templateAst, (node, parent) => {
+    if (
+      node.type !== TemplateNodeType.COMMENT &&
+      node.type !== TemplateNodeType.TEXT &&
+      !(
+        node.type === TemplateNodeType.DIRECTIVE &&
+        node.name === "on" &&
+        parent?.type === TemplateNodeType.ELEMENT &&
+        parent.tagType === 0 &&
+        !parent.props.some((prop) =>
+          prop.type === TemplateNodeType.ATTRIBUTE
+            ? prop.name === "is"
+            : prop.name === "bind" && (!prop.arg?.isStatic || prop.arg.content === "is"),
+        )
+      )
+    )
+      return;
+    const start = node.loc.start.offset - block.loc.start.offset;
+    const end = node.loc.end.offset - block.loc.start.offset;
+    template = template.slice(0, start) + " ".repeat(end - start) + template.slice(end);
+  });
+  const deferred = new Map<AnyNode, boolean>();
+  const onMountedArg = (node: AnyNode, parent: AnyNode) =>
+    parent?.type === "CallExpression" &&
+    parent.arguments[0] === node &&
+    isVueCall(ctx, parent.callee, "onMounted");
+  const referencesBinding = (ref: AnyNode, binding: AnyNode) => {
+    const name = binding.id.name;
+    if (ref.name !== name || ref === binding.id || ctx.helpers.isTypeOnlyContext(ref)) return false;
+    const parent = parents.get(ref);
+    if (
+      !parent?.computed &&
+      ((parent?.type === "MemberExpression" && parent.property === ref) ||
+        (parent?.type === "Property" && parent.key === ref && !parent.shorthand))
+    )
+      return false;
+    return resolveLocalBinding(ref, name, parents) === binding;
+  };
+
+  const afterMount = (node: AnyNode): boolean => {
+    const fn = containingFunction(node, parents);
+    if (!fn) return false;
+    const known = deferred.get(fn);
+    if (known !== undefined) return known;
+    if (onMountedArg(fn, parents.get(fn))) {
+      deferred.set(fn, true);
+      return true;
+    }
+    const binding = functionBinding(fn, parents);
+    if (
+      !["FunctionDeclaration", "VariableDeclarator"].includes(binding.type) ||
+      binding.id?.type !== "Identifier" ||
+      (binding.type === "VariableDeclarator" &&
+        (binding.init !== fn || parents.get(binding)?.kind !== "const"))
+    )
+      return false;
+    deferred.set(fn, false);
+    const name = binding.id.name;
+    if (new RegExp(`\\b${escapeRegExp(name)}\\b`).test(template)) return false;
+    const clientOnly = identifiers.every((ref) => {
+      if (!referencesBinding(ref, binding)) return true;
+      const parent = parents.get(ref);
+      return (
+        onMountedArg(ref, parent) ||
+        (parent?.type === "CallExpression" && parent.callee === ref && afterMount(ref))
+      );
+    });
+    deferred.set(fn, clientOnly);
+    return clientOnly;
+  };
+
+  const outerExpression = (node: AnyNode) => {
+    for (let parent = parents.get(node); parent?.expression === node; parent = parents.get(node)) {
+      if (unwrapExpression(parent) === parent) break;
+      node = parent;
+    }
+    return node;
+  };
+
+  const stableRef = (binding: AnyNode, value: InitialValue) =>
+    identifiers.every((ref) => {
+      if (!referencesBinding(ref, binding)) return true;
+      const access = parents.get(ref);
+      if (afterMount(ref)) return true;
+      if (
+        access?.type !== "MemberExpression" ||
+        access.object !== ref ||
+        access.computed ||
+        access.property?.name !== "value"
+      )
+        return false;
+      const expression = outerExpression(access);
+      const use = parents.get(expression);
+      if (
+        [
+          "UpdateExpression",
+          "ArrayPattern",
+          "AssignmentPattern",
+          "RestElement",
+          "ForOfStatement",
+          "ForInStatement",
+        ].includes(use?.type) ||
+        (use?.type === "AssignmentExpression" && use.left === expression) ||
+        (use?.type === "UnaryExpression" && use.operator === "delete") ||
+        (use?.type === "Property" && parents.get(use)?.type === "ObjectPattern")
+      )
+        return false;
+      if (value !== "empty-array") return true;
+      if (
+        use?.type !== "MemberExpression" ||
+        use.object !== expression ||
+        use.computed ||
+        use.property?.name !== "length"
+      )
+        return false;
+      const lengthUse = parents.get(outerExpression(use));
+      return (
+        ![
+          "AssignmentExpression",
+          "AssignmentPattern",
+          "UpdateExpression",
+          "ArrayPattern",
+          "ObjectPattern",
+          "ForOfStatement",
+          "ForInStatement",
+          "RestElement",
+        ].includes(lengthUse?.type) &&
+        !(lengthUse?.type === "UnaryExpression" && lengthUse.operator === "delete")
+      );
+    });
+
+  for (const statement of scriptNodesOfType(root, "VariableDeclaration")) {
+    if (parents.get(statement) !== root || statement.kind !== "const") continue;
+    for (const binding of statement.declarations) {
+      if (binding.id?.type !== "Identifier") continue;
+      const init = unwrapExpression(binding.init);
+      if (init?.type !== "CallExpression") continue;
+      const name = binding.id.name;
+      let value: InitialValue | undefined;
+      if (isVueCall(ctx, init.callee, "ref") || isVueCall(ctx, init.callee, "shallowRef")) {
+        value = initialValue(init.arguments[0], () => undefined);
+        if (!value || !stableRef(binding, value)) continue;
+      } else if (isVueCall(ctx, init.callee, "computed")) {
+        const getter = init.arguments[0];
+        if (
+          getter?.type !== "ArrowFunctionExpression" ||
+          getter.async ||
+          getter.body.type === "BlockStatement"
+        )
+          continue;
+        value = initialValue(
+          getter.body,
+          (name) =>
+            resolveLocalBinding(getter, name, parents) === resolveLocalBinding(root, name, parents)
+              ? values.get(name)
+              : undefined,
+          true,
+        );
+      }
+      if (!value) continue;
+      const escaped = escapeRegExp(name);
+      if (
+        new RegExp(
+          `\\bv-model(?:[^=]*)=\\s*["']${escaped}\\b|\\b${escaped}\\s*(?:\\+\\+|--|[+*/%&|^-]?=(?!=|>))|(?:\\+\\+|--)\\s*${escaped}\\b`,
+        ).test(template)
+      )
+        continue;
+      if (
+        value === "empty-array" &&
+        new RegExp(`\\b${escaped}\\b`).test(
+          template
+            .replace(
+              new RegExp(`\\bv-(?:if|else-if)\\s*=\\s*(["'])\\s*${escaped}\\.length\\s*\\1`, "g"),
+              "",
+            )
+            .replace(
+              new RegExp(`\\bv-for\\s*=\\s*(["'])[^"']*?\\b(?:in|of)\\s+${escaped}\\s*\\1`, "g"),
+              "",
+            ),
+        )
+      )
+        continue;
+      values.set(name, value);
+    }
+  }
+  return values;
+}
+
+function isVueCall(ctx: RuleContext, callee: AnyNode, name: string) {
+  if (callee?.type !== "Identifier") return false;
+  if (namedImportSource(callee, name) === "vue") return true;
+  if (callee.name !== name || ctx.helpers.hasLocalBinding(callee)) return false;
+  const nuxt = ctx.project.nuxt;
+  if (!nuxt?.autoImportsAuthoritative) return true;
+  return nuxt.autoImportEnabled && nuxt.autoImports.get(name)?.from === "vue";
+}
+
+function initialValue(
+  node: AnyNode,
+  read: (name: string) => InitialValue | undefined,
+  inScript = false,
+): InitialValue | undefined {
+  const value = unwrapExpression(node);
+  if (value?.type === "Literal") {
+    if (value.value === false) return "false";
+    if (value.value === null) return "null";
+  }
+  if (value?.type === "ArrayExpression" && !value.elements.length) return "empty-array";
+  if (value?.type === "Identifier" && !inScript) return read(value.name);
+  if (
+    value?.type === "MemberExpression" &&
+    !value.computed &&
+    value.object?.type === "Identifier"
+  ) {
+    if (inScript && value.property?.name === "value") return read(value.object.name);
+    if (!inScript && value.property?.name === "length" && read(value.object.name) === "empty-array")
+      return "false";
+  }
+  if (value?.type === "ConditionalExpression") {
+    const test = initialValue(value.test, read, inScript);
+    if (test === "false" || test === "null") return initialValue(value.alternate, read, inScript);
+  }
+  return undefined;
 }
 
 function getTemplateSource(ctx: RuleContext): string {
@@ -2842,6 +3156,7 @@ function isReturnedCommandCallback(node: AnyNode) {
       fn,
       (parent) =>
         (parent.type === "Property" &&
+          parent.kind === "init" &&
           isCommandLikeName(String(parent.key?.name ?? parent.key?.value ?? ""))) ||
         parent.type === "ReturnStatement",
     ) !== null
