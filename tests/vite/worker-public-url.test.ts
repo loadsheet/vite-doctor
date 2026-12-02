@@ -77,6 +77,25 @@ test.each(["/app", "/app/", "https://example.test/app/"])(
   },
 );
 
+test("keeps public worker candidates when the base is not statically known", async () => {
+  const result = await runRuleFixture({
+    rule: requireWorkerUrlPattern,
+    framework: "vite",
+    files: {
+      "vite.config.ts": "export default { base: process.env.VITE_BASE || '/' }",
+      "src/main.ts": [
+        "new Worker('/workers/worker.js')",
+        "new Worker('/nested/app/workers/worker.js')",
+        "new Worker('/nested/app/workers/missing.js')",
+        "new Worker('./worker.ts')",
+      ].join("\n"),
+      "public/workers/worker.js": "self.onmessage = () => {}",
+      "src/worker.ts": "self.onmessage = () => {}",
+    },
+  });
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([3, 4]);
+});
+
 test("decodes public worker pathnames once before looking up files", async () => {
   const result = await runRuleFixture({
     rule: requireWorkerUrlPattern,

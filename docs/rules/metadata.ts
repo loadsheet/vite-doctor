@@ -2798,7 +2798,7 @@ export const ruleDocumentationMetadata = {
   },
   "vite/worker/require-worker-url-pattern": {
     description: "Checks static worker URLs that Vite would need to bundle.",
-    why: "Vite recognizes new Worker(new URL(..., import.meta.url)) as a bundled worker entry. A root-relative URL under Vite's configured base that resolves to an existing public file works as a standalone worker.",
+    why: "Vite recognizes new Worker(new URL(..., import.meta.url)) as a bundled worker entry. A root-relative URL under Vite's configured base that resolves to an existing public file works as a standalone worker. If Doctor knows the public directory but cannot read the base statically, it skips URLs that could match a public file under a different base.",
     recommendedReplacement: "Use the static new URL pattern for a worker entry in source.",
     examples: [
       {

@@ -33,7 +33,7 @@ export const requireWorkerUrlPattern = createRule({
         if (isStaticNewUrlWithImportMeta(first)) return;
         if (!isStaticStringOrNewUrl(first)) return;
         const path = staticString(first);
-        if (path && isPublicWorker(ctx, path)) return;
+        if (path && mayBePublicWorker(ctx, path)) return;
         ctx.report(
           diagnostics.VITE0021({
             why: "Worker paths should use new URL('./worker', import.meta.url) for Vite bundling.",
@@ -146,20 +146,33 @@ export const noNodeApiInWorker = createRule({
   },
 });
 
-type PublicWorkerLocation = { publicDir: string; base: string };
+type PublicWorkerLocation = { publicDir: string; base: string | null };
 
 const workerUrlOrigin = "http://vite.dev";
 
-function isPublicWorker(ctx: RuleContext, url: string): boolean {
+function mayBePublicWorker(ctx: RuleContext, url: string): boolean {
   if (!url.startsWith("/") || url.startsWith("//")) return false;
   if (url.split(/[?#]/, 1)[0]!.includes("\\")) return false;
   const location = workerPublicLocation(ctx);
   if (!location) return false;
   const { publicDir, base } = location;
   const parsed = URL.parse(url, workerUrlOrigin);
-  if (!parsed || parsed.origin !== workerUrlOrigin || !parsed.pathname.startsWith(base))
-    return false;
-  const path = decodeWorkerPath(parsed.pathname.slice(base.length - 1));
+  if (!parsed || parsed.origin !== workerUrlOrigin) return false;
+  const { pathname } = parsed;
+  if (base !== null) {
+    return (
+      pathname.startsWith(base) &&
+      hasPublicWorkerFile(ctx, publicDir, pathname.slice(base.length - 1))
+    );
+  }
+  for (let start = 0; start !== -1; start = pathname.indexOf("/", start + 1)) {
+    if (hasPublicWorkerFile(ctx, publicDir, pathname.slice(start))) return true;
+  }
+  return false;
+}
+
+function hasPublicWorkerFile(ctx: RuleContext, publicDir: string, pathname: string): boolean {
+  const path = decodeWorkerPath(pathname);
   if (path.includes("\\") || path.endsWith("/")) return false;
   const target = resolve(publicDir, `.${path}`);
   const subpath = relative(publicDir, target);
@@ -202,7 +215,11 @@ function workerPublicLocation(ctx: RuleContext): PublicWorkerLocation | false {
   return location;
 }
 
-function publicWorkerLocation(publicDir: string, base: string): PublicWorkerLocation | false {
+function publicWorkerLocation(
+  publicDir: string,
+  base: string | null,
+): PublicWorkerLocation | false {
+  if (base === null) return { publicDir, base };
   const pathname = base.startsWith(".") ? "/" : URL.parse(base, workerUrlOrigin)?.pathname;
   return pathname ? { publicDir, base: pathname.endsWith("/") ? pathname : `${pathname}/` } : false;
 }
@@ -225,7 +242,7 @@ function staticPublicWorkerLocation(ctx: RuleContext, root: string): PublicWorke
   const base = config.has("base")
     ? staticString(resolveConst(scope, config.get("base"), true))
     : "/";
-  return rootOption !== null && publicDir && base !== null
+  return rootOption !== null && publicDir
     ? publicWorkerLocation(resolve(root, rootOption, publicDir), base)
     : false;
 }
