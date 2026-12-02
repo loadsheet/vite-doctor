@@ -134,3 +134,35 @@ const now = Date.now()
 <template><NuxtTime v-if="true" :datetime="now" /></template>`);
   expect(lines).toEqual([]);
 });
+
+test.each(["trail.at(-1)", "trail. at(-1)", "trail?. at(-1)", "trail./* last */at(-1)"])(
+  "ignores a local time name used only as a member call (DocsL10nEditor.vue:304): %s",
+  async (expression) => {
+    const lines = await reportedLines(`<script setup lang="ts">
+const known = ref(new Map<string, { status: string, at: number }>())
+const trail = ref<string[]>([])
+async function save() {
+  const response = await $fetch("/api/save", { method: "POST" })
+  const at = Date.now()
+  known.value.set("key", { status: response.status, at })
+}
+</script>
+<template>
+  <span>{{ ${expression} }}</span>
+  <button @click="save">Save</button>
+</template>`);
+    expect(lines).toEqual([]);
+  },
+);
+
+test.each(["at", "String(at)"])(
+  "still reports a local time name read in an interpolation: %s",
+  async (expression) => {
+    const lines = await reportedLines(`<script setup lang="ts">
+const trail = ref<string[]>([])
+const at = Date.now()
+</script>
+<template><span>{{ trail.at(-1) }} {{ ${expression} }}</span></template>`);
+    expect(lines).toEqual([3]);
+  },
+);

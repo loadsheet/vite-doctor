@@ -21,6 +21,7 @@ const HANDLER_FACTORIES = [
   "eventHandler",
   "defineHandler",
   "defineCachedEventHandler",
+  "cachedEventHandler",
   "defineCachedHandler",
 ];
 const HANDLER_MODULES = new Set([
@@ -116,10 +117,7 @@ export function constInitializer(scope: ScriptScope, identifier: AnyNode): AnyNo
     return definition.node.init;
 }
 
-/**
- * Follow a registered file's default export to its function or factory callback.
- */
-export function nitroHandlerFunctions(scope: ScriptScope): AnyNode[] {
+export function nitroHandlerFunction(scope: ScriptScope, expression: AnyNode): AnyNode {
   const seen = new Set<AnyNode>();
   const resolveHandler = (value: AnyNode): AnyNode => {
     const node = unwrapExpression(value);
@@ -149,6 +147,13 @@ export function nitroHandlerFunctions(scope: ScriptScope): AnyNode[] {
     }
     return resolveHandler(argument);
   };
+  return resolveHandler(expression);
+}
+
+/**
+ * Follow a registered file's default export to its function or factory callback.
+ */
+export function nitroHandlerFunctions(scope: ScriptScope): AnyNode[] {
   for (const statement of scope.ast.body) {
     const exported =
       statement.type === "ExportDefaultDeclaration"
@@ -159,7 +164,7 @@ export function nitroHandlerFunctions(scope: ScriptScope): AnyNode[] {
             )?.local
           : undefined;
     if (exported) {
-      const handler = resolveHandler(exported);
+      const handler = nitroHandlerFunction(scope, exported);
       return handler ? [handler] : [];
     }
   }
