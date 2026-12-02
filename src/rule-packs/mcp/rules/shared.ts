@@ -69,11 +69,11 @@ export interface McpToolDefinition {
   /** The module the definition helper comes from, such as `h3-mcp/modern`. */
   importSource: string;
   /**
-   * The server the tool registers on, when the library fixes it: an SDK `McpServer`, a toolkit's
-   * discovery directory, or the only h3-mcp handler in its workspace package.
+   * Known server registrations: an SDK `McpServer`, a toolkit's discovery directory, or one
+   * entry for each slot that lists this tool in an h3-mcp handler's `tools` array.
    */
-  server?: string;
-  /** The workspace package serves only the 2026-07-28 protocol revision. */
+  servers: readonly string[];
+  /** The tool is served only under the 2026-07-28 protocol revision. */
   modernOnly: boolean;
   /** The options spread another object, so any option may be set without Doctor seeing it. */
   optionsSpread: boolean;
@@ -729,7 +729,7 @@ function readDefinition(
         ? { value: literalDescription, source: "literal", range: range(unwrap(descriptionNode)) }
         : undefined,
     importSource: found.source,
-    server: toolServer(found, module, registrations, discovered),
+    servers: toolServers(found, module, registrations, discovered),
     modernOnly: modernOnly(found, facts, registrations),
     optionsSpread,
     inputSchema: schema("inputSchema"),
@@ -768,24 +768,23 @@ function readDefinition(
 
 /**
  * Tools that register on the same server. SDK tools share an `McpServer` binding; toolkit tools
- * share the directory they're discovered from; h3-mcp tools share the one handler whose `tools`
- * array lists them.
+ * share the directory they're discovered from; h3-mcp tools share each handler whose `tools`
+ * array lists them, including repeated entries within the same handler.
  */
-function toolServer(
+function toolServers(
   found: ToolCall,
   module: ParsedModule,
   registrations: H3McpRegistrations,
   discovered: boolean,
-): string | undefined {
-  if (found.library === "@modelcontextprotocol/sdk") return found.server;
-  if (found.library === "@vite-hub/mcp") return undefined;
+): readonly string[] {
+  if (found.library === "@modelcontextprotocol/sdk") return found.server ? [found.server] : [];
+  if (found.library === "@vite-hub/mcp") return [];
   if (found.library === "h3-mcp") {
-    const handlers = registrations.handlers.get(found.call);
-    return handlers?.length === 1 && !TEST_FILE.test(module.displayPath) ? handlers[0] : undefined;
+    return TEST_FILE.test(module.displayPath) ? [] : (registrations.handlers.get(found.call) ?? []);
   }
-  if (!discovered) return undefined;
+  if (!discovered) return [];
   const directory = /^(.*?(?:^|\/)mcp\/)tools\//.exec(module.displayPath)?.[1];
-  return directory === undefined ? undefined : `${found.library}:${directory}`;
+  return directory === undefined ? [] : [`${found.library}:${directory}`];
 }
 
 /**

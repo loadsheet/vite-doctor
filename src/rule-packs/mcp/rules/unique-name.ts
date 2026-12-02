@@ -19,7 +19,7 @@ function consequence(tool: McpToolDefinition): string {
 function serverLabel(tool: McpToolDefinition): string {
   switch (tool.library) {
     case "h3-mcp":
-      return "the package's only `defineMcpHandler()`";
+      return "the same `defineMcpHandler()`";
     case "@modelcontextprotocol/sdk":
       return "the same `McpServer`";
     default:
@@ -32,10 +32,10 @@ export const uniqueName = createRule({
     id: "mcp/tools/unique-name",
     title: "Give every MCP tool on a server its own name",
     description:
-      "Report MCP tools that register on the same server under the same name: SDK tools on one `McpServer`, toolkit tools discovered from one `mcp/tools` directory, or h3-mcp tools in a package with a single `defineMcpHandler()`.",
+      "Report MCP tools that register on the same server under the same name: SDK tools on one `McpServer`, toolkit tools discovered from one `mcp/tools` directory, or entries in the same h3-mcp handler's `tools` array.",
     why: "Clients call a tool by name, so MCP requires names to be unique within a server. h3-mcp (okmcp) answers the whole `tools/list` with HTTP 500 when two tools share a name, so the client sees no tools at all. nitro-mcp-toolkit refuses to start, and the MCP SDK, which @nuxtjs/mcp-toolkit builds on, throws when the second tool registers.",
     recommendedReplacement:
-      "Rename one of the tools. For file-discovered tools, rename the file or set `name` on the definition.",
+      "Rename one of the tools or remove a repeated registration. For file-discovered tools, rename the file or set `name` on the definition.",
     examples: [
       {
         title: "Name each tool once",
@@ -64,23 +64,33 @@ export const uniqueName = createRule({
       async onWorkspaceEnd() {
         const servers = new Map<string, McpToolDefinition[]>();
         for (const tool of await collectMcpTools(ctx)) {
-          if (!tool.server || !tool.name) continue;
-          const key = `${tool.server}\0${tool.name.value}`;
-          servers.set(key, [...(servers.get(key) ?? []), tool]);
+          if (!tool.name) continue;
+          for (const server of tool.servers) {
+            const key = `${server}\0${tool.name.value}`;
+            const registrations = servers.get(key);
+            if (registrations) registrations.push(tool);
+            else servers.set(key, [tool]);
+          }
         }
         for (const tools of servers.values()) {
           if (tools.length < 2) continue;
-          for (const tool of tools) {
+          const definitions = new Set(tools);
+          for (const tool of definitions) {
             const name = tool.name!;
-            const others = tools
+            const others = [...definitions]
               .filter((other) => other !== tool)
               .map((other) => `${other.displayPath}:${other.name!.range.line}`);
+            const repeated = tools.indexOf(tool) !== tools.lastIndexOf(tool);
+            const collision = repeated
+              ? `is listed more than once${others.length ? ` and is also used by ${others.join(", ")}` : ""}`
+              : `is also used by ${others.join(", ")}`;
             const origin = name.source === "file" ? " Its name comes from the file name." : "";
             ctx.report(
               diagnostics.MCP0011({
-                why: `MCP tool name ${JSON.stringify(name.value)} is also used by ${others.join(", ")} on ${serverLabel(tool)}.${origin} ${consequence(tool)}`,
-                fix:
-                  name.source === "file"
+                why: `MCP tool name ${JSON.stringify(name.value)} ${collision} on ${serverLabel(tool)}.${origin} ${consequence(tool)}`,
+                fix: repeated
+                  ? `Remove the repeated entry from the handler's \`tools\` array.${others.length ? " Give the remaining tools distinct names." : ""}`
+                  : name.source === "file"
                     ? "Set a distinct `name` on this definition, or rename the file."
                     : "Rename this tool or the other one so each name on the server is unique.",
               }),
@@ -99,7 +109,7 @@ export const uniqueName = createRule({
                 ),
                 brief: `name ${JSON.stringify(name.value)} is used ${tools.length} times`,
                 data: { tool: name.value },
-                evidence: tools.map((other) => ({
+                evidence: [...definitions].map((other) => ({
                   kind: "ast" as const,
                   file: other.file,
                   range: other.name!.range,

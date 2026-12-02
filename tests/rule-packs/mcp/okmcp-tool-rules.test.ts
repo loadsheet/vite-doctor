@@ -125,6 +125,33 @@ describe("MCP0011 unique tool names", () => {
     ).toEqual(["MCP0011 server/routes/tools.ts", "MCP0011 server/routes/tools.ts"]);
   });
 
+  test.each([
+    { primary: "live, other", secondary: "live", count: 2 },
+    { primary: "live, live", secondary: "live", count: 1 },
+    { primary: "live", secondary: "other", count: 0 },
+    { primary: "live", secondary: "live", count: 0 },
+  ])(
+    "checks h3-mcp handler registrations [$primary] and [$secondary] independently",
+    async ({ primary, secondary, count }) => {
+      const tools =
+        "import { defineTool } from 'h3-mcp'\nexport const live = defineTool({ name: 'echo', handler: () => ({ content: [] }) })\nexport const other = defineTool({ name: 'echo', handler: () => ({ content: [] }) })\n";
+      const handler = (list: string) =>
+        `import { defineMcpHandler } from 'h3-mcp'\nimport { live, other } from './tools'\nexport default defineMcpHandler({ name: 's', version: '1', tools: [${list}] })\n`;
+      const diagnostics = (
+        await run(
+          {
+            "server/routes/primary.ts": handler(primary),
+            "server/routes/secondary.ts": handler(secondary),
+            "server/routes/tools.ts": tools,
+          },
+          okmcp,
+        )
+      ).filter((diagnostic) => diagnostic.code === "MCP0011");
+      expect(diagnostics).toHaveLength(count);
+      if (count === 1) expect(diagnostics[0]?.message).toContain("listed more than once");
+    },
+  );
+
   test("ignores h3-mcp tools in test files and Nuxt tools in different handler folders", async () => {
     expect(
       await found(
