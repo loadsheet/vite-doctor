@@ -28,6 +28,174 @@ function fixturePath(file: string | undefined) {
   return file?.replace(/^.*\/(?:vue-doctor|vite-doctor-fixture)-[^/]+\//, "");
 }
 
+test("terminates recursive types and still finds a server dependency on another branch", async () => {
+  const diagnostics = await run({
+    "server/types.ts": `
+      const value = { id: 1 }
+      type Value = typeof value
+      export type Folder = { children: Folder[] }
+      export interface Plain { child: PlainChild }
+      type PlainChild = { parent: Plain }
+      interface Derived { child: DerivedChild; value: Value }
+      type DerivedChild = { parent: Derived }
+      export type { Derived, DerivedChild }
+    `,
+    "app/types.ts": `import type { Folder } from '../server/types'
+import type { Plain } from '../server/types'
+import type { Derived, DerivedChild } from '../server/types'`,
+  });
+  expect(diagnostics).toEqual([
+    { code: "NUXT0076", file: "app/types.ts", line: 1 },
+    { code: "NUXT0076", file: "app/types.ts", line: 2 },
+  ]);
+});
+
+test("requires a proven server value for typeof queries", async () => {
+  const diagnostics = await run({
+    "shared/defaults.ts": "export const defaults = { id: 1 }",
+    "server/defaults.ts": "export const defaults = { id: 2 }",
+    "server/types.ts": `
+      import { defaults as shared } from '../shared/defaults'
+      import { defaults as server } from './defaults'
+      import * as ns from './defaults'
+      export type Shared = typeof shared
+      export type SharedInline = typeof import('../shared/defaults').defaults
+      export type RuntimeGlobal = typeof Math
+      export type Shadowed = (server: number) => typeof server
+      export type Server = typeof server
+      export type ServerInline = typeof import('./defaults').defaults
+      export type ServerNamespace = typeof ns.defaults.id
+    `,
+    "app/types.ts": `import type { Shared } from '../server/types'
+import type { SharedInline } from '../server/types'
+import type { RuntimeGlobal } from '../server/types'
+import type { Shadowed } from '../server/types'
+import type { Server, ServerInline, ServerNamespace } from '../server/types'`,
+  });
+  expect(diagnostics).toEqual(
+    [1, 2, 3, 4].map((line) => ({ code: "NUXT0076", file: "app/types.ts", line })),
+  );
+});
+
+test("resolves same-named types and values in the namespace of the reference", async () => {
+  const diagnostics = await run({
+    "server/local.ts": `
+      type router = { elsewhere: boolean }
+      const router = { id: 1 }
+      const Context = { id: 1 }
+      type Context = { port: number }
+      export type Router = typeof router
+      export type Portable = Context
+    `,
+    "server/exported.ts": `
+      type router = { elsewhere: boolean }
+      export const router = { id: 1 }
+      const Context = { id: 1 }
+      export interface Context { port: number }
+      export const Merged = { id: 1 }
+      export interface Merged { port: number }
+    `,
+    "server/barrel.ts": `export { router as endpoint, type Context, Merged } from './exported'`,
+    "server/imported.ts": `
+      import type { endpoint, Context, Merged } from './barrel'
+      export type Router = typeof endpoint
+      export type Portable = Context
+      export type MergedValue = typeof Merged
+      export type MergedType = Merged
+      export type Inline = typeof import('./barrel').Merged
+    `,
+    "app/types.ts": `import type { Router } from '../server/local'
+import type { Portable } from '../server/local'
+import type { Router as ImportedRouter, MergedValue, Inline } from '../server/imported'
+import type { Portable as ImportedPortable } from '../server/imported'
+import type { MergedType } from '../server/imported'
+import type { router } from '../server/exported'
+import type { Context } from '../server/exported'
+export type DirectValue = typeof router`,
+  });
+  expect(diagnostics).toEqual(
+    [2, 4, 5, 7].map((line) => ({ code: "NUXT0076", file: "app/types.ts", line })),
+  );
+});
+
+test("reuses completed origin lookups for repeated type references", async () => {
+  const shapes = Array.from(
+    { length: 8 },
+    (_, index) => `type Shape${index + 1} = { left: Shape${index}; right: Shape${index} }`,
+  ).join("\n");
+  const diagnostics = await run({
+    "server/types.ts": `
+      const router = { id: 1 }
+      type Server = typeof router
+      type Shape0 = string
+      ${shapes}
+      export type Portable = { input: Shape8 }
+      export type Derived = { input: Shape8; output: Server }
+    `,
+    "app/types.ts": `import type { Derived } from '../server/types'
+import type { Portable } from '../server/types'`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0076", file: "app/types.ts", line: 2 }]);
+});
+
+test("continues past star exports that do not supply the requested name", async () => {
+  const diagnostics = await run({
+    "shared/types.ts": "export interface Shared { id: number }",
+    "server/cycle.ts": "export * from './index'",
+    "server/index.ts": `export * from '../shared/types'\nexport * from './cycle'\nexport * from './router'`,
+    "server/router.ts": "const router = { id: 1 }; export type Router = typeof router",
+    "app/types.ts": `import type { Router } from '../server/index'
+import type { Shared } from '../server/index'`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0076", file: "app/types.ts", line: 2 }]);
+});
+
+test("prefers explicit exports over same-named star exports", async () => {
+  const diagnostics = await run({
+    "shared/contracts.ts": `
+      export interface Router { port: number }
+      export interface Merged { fallback: boolean }
+    `,
+    "server/index.ts": `
+      export * from '../shared/contracts'
+      export const Router = { id: 1 }
+      export const Merged = { id: 1 }
+      export interface Merged { port: number }
+    `,
+    "server/barrel.ts": "export * from './index'",
+    "app/types.ts": `import type { Router } from '../server/index'
+import type { Router as ThroughStar } from '../server/barrel'
+import type { Merged } from '../server/index'
+export type Direct = typeof Router
+export type Indirect = typeof ThroughStar
+export type Portable = Merged`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0076", file: "app/types.ts", line: 3 }]);
+});
+
+test("resolves JavaScript specifiers to TypeScript sources for server types", async () => {
+  const diagnostics = await run({
+    "server/router.ts": "const router = { id: 1 }; export type Router = typeof router",
+    "server/defaults.mts": "export const defaults = { id: 2 }",
+    "server/types.ts": "export type Defaults = typeof import('./defaults.mjs').defaults",
+    "app/types.ts": `import type { Router } from '../server/router.js'
+import type { Defaults } from '../server/types'`,
+  });
+  expect(diagnostics).toEqual([]);
+});
+
+test("recognizes default server value expressions, but not default interfaces", async () => {
+  const diagnostics = await run({
+    "server/router.ts": "export default { id: 1 }",
+    "server/types.ts": `import router from './router'; export type Router = typeof router`,
+    "server/shape.ts": "export default interface Shape { id: number }",
+    "app/types.ts": `import type router from '../server/router'
+import type { Router } from '../server/types'
+import type Shape from '../server/shape'`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0076", file: "app/types.ts", line: 3 }]);
+});
+
 test.each([
   [
     "app/components/PriceTag.vue",
@@ -342,6 +510,40 @@ test("leaves protected server directories to Nuxt 3 with a root srcDir", async (
       "utils/price.ts": `import { handler } from '~/server/api/price.get'`,
     }),
   ).toEqual([]);
+});
+
+test("NationalGenomicsInfrastructure/ngi-firn app/plugins/trpc.ts:2 types the client from typeof the router", async () => {
+  const diagnostics = await run({
+    "server/trpc/routers/index.ts": `import { router } from '../init'\nexport const firnRouter = router({})\n\n// export type definition of API\nexport type FirnRouter = typeof firnRouter\n`,
+    "app/plugins/trpc.ts": `import { createTRPCNuxtClient } from 'trpc-nuxt/client'\nimport type { FirnRouter } from '~~/server/trpc/routers'\nexport default defineNuxtPlugin(() => ({ provide: { trpc: createTRPCNuxtClient<FirnRouter>({ links: [] }) } }))\n`,
+  });
+  expect(diagnostics).toEqual([]);
+});
+
+test("linkcraftstudio/feedlog app/lib/auth-client.ts:8 imports the type of a Better Auth instance", async () => {
+  const diagnostics = await run({
+    "server/utils/better-auth.ts": `type AuthInstance = ReturnType<typeof betterAuth>\nexport const auth = new Proxy({} as AuthInstance, {})\n`,
+    "app/lib/auth-client.ts": `import { customSessionClient } from 'better-auth/client/plugins'\nimport type { auth } from '~~/server/utils/better-auth'\nexport const plugins = [customSessionClient<typeof auth>()]\n`,
+  });
+  expect(diagnostics).toEqual([]);
+});
+
+test("wolfstar-project/wolfstar.rocks app/composables/useGuildSettings.ts:1 imports a type derived from database columns", async () => {
+  const diagnostics = await run({
+    "server/database/index.ts": `export * from "#server/database/prisma";\nexport * from "#server/database/settings";\n`,
+    "server/database/prisma.ts": `export interface UniqueRoleSet { name: string; roles: string[] }\n`,
+    "server/database/settings/index.ts": `export * from "#server/database/settings/columns";\nexport * from "#server/database/settings/types";\n`,
+    "server/database/settings/columns.ts": `const columns = { prefix: "", language: "" };\ntype ColumnsMap = typeof columns;\ntype StoredKey = keyof ColumnsMap;\nexport type StoredGuildData = {\n  -readonly [Key in StoredKey]: ColumnsMap[Key] extends infer Value ? Value : never;\n};\n`,
+    "server/database/settings/types.ts": `import type { StoredGuildData } from "#server/database/settings/columns";\nexport interface GuildData extends Omit<StoredGuildData, "commandsRestrictions"> {\n  commandsRestrictions: string[];\n}\nexport type GuildDataKey = keyof GuildData;\n`,
+    "app/composables/useGuildSettings.ts": `import type { GuildData } from "#server/database";\nexport const useGuildSettings = () => useState<GuildData | null>("guild", () => null);\n`,
+    "shared/utils/guild-settings-map.ts": `import type { GuildData, GuildDataKey } from "#server/database";\nexport const keys: GuildDataKey[] = [];\nexport type Settings = GuildData;\n`,
+    "shared/types/prisma.ts": `import type { UniqueRoleSet } from "#server/database";\nexport type RoleSets = UniqueRoleSet[];\n`,
+    "app/utils/roles.ts": `import type { UniqueRoleSet, GuildData } from "#server/database";\nexport type Both = [UniqueRoleSet, GuildData];\n`,
+  });
+  expect(diagnostics).toEqual([
+    { code: "NUXT0076", file: "app/utils/roles.ts", line: 1 },
+    { code: "NUXT0076", file: "shared/types/prisma.ts", line: 1 },
+  ]);
 });
 
 test("nuxt/nuxt.com utils/factory.ts:11 is a root build helper, not app code, when app/ is the source directory", async () => {
