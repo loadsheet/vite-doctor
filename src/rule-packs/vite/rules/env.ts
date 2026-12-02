@@ -603,7 +603,7 @@ function readStaticEnvFacts(
       ? objectProperties(scope, exported.get("vite"))
       : new Map<string, AnyNode>()
     : exported;
-  if (!config || config.has("root")) return null;
+  if (!config || config.has("root") || (nuxt && config.has("$client"))) return null;
   for (const node of scope.ast.body) {
     if (node.type === "ImportDeclaration" && String(node.source.value).startsWith(".")) {
       const local = readRelativeModule(ctx, configFile, String(node.source.value));

@@ -696,6 +696,8 @@ console.log(import.meta.env.SERVER_ONLY)
 test.each([
   "$production: { vite: { define: { 'import.meta.env.RELEASE': '\"stable\"' } } }",
   "$env: { staging: { vite: { envPrefix: ['RELEASE'] } } }",
+  "vite: { $client: { define: { 'import.meta.env.RELEASE': '\"stable\"' } } }",
+  "vite: { $client: { envPrefix: ['RELEASE'] } }",
 ])("leaves Nuxt env reads to VITE0011 when the config has %s", async (override) => {
   expect(
     await run(
