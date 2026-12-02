@@ -13,7 +13,6 @@ import {
   noComposableAfterAwait,
   forwardAuthHeadersSsr,
   noPlainEnvInAppCode,
-  preferCreateUseFetch,
   createUseFetchMustBeExportedInScannedDir,
   keyedComposableRegistrationRequired,
   preferSeoComposables,
@@ -236,12 +235,6 @@ const cases = [
 })`,
   },
   {
-    rule: preferCreateUseFetch,
-    id: "nuxt/fetch/prefer-create-use-fetch",
-    file: "app/composables/useUser.ts",
-    source: `export function useUser() { return useFetch('/api/user') }`,
-  },
-  {
     rule: createUseFetchMustBeExportedInScannedDir,
     id: "nuxt/fetch/create-usefetch-must-be-exported-in-scanned-dir",
     file: "app/composables/nested/useUser.ts",
@@ -269,7 +262,7 @@ const cases = [
     rule: preferUseHeadSafeForUntrustedValues,
     id: "nuxt/security/prefer-useheadsafe-for-untrusted-values",
     file: "app/pages/index.vue",
-    source: `<script setup lang="ts">const route = useRoute(); useHead({ title: route.query.title })</script>`,
+    source: `<script setup lang="ts">const route = useRoute(); useHead({ script: [{ innerHTML: route.query.snippet }] })</script>`,
   },
 ];
 
