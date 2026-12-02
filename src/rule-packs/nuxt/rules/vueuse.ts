@@ -1,15 +1,29 @@
+import type { SFCDescriptor } from "@vue/compiler-sfc";
 import {
   createRule,
   defineRulePack,
+  type DoctorHelpers,
   type DoctorRule,
   type RuleContext,
 } from "../../../core/index.js";
 import { subset, validRange } from "semver";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
+import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
+import { nearestFunctionOrProgram } from "../../../core/rule-authoring.js";
+import { templateBindingUseEvents } from "../../vue/rules/vue/template-reads.js";
+import {
+  constBinding,
+  indexedScript,
+  unwrapTs,
+  valueParent,
+  vueApiCall,
+  type IndexedScript,
+} from "../../vue/rules/vue/vue-api.js";
 import { isNonReference } from "./nuxt/nuxt-config-ast.js";
+import { isVueUseRuntimeFile } from "./vueuse-runtime.js";
 
 export { requireInitOnMountedStorage };
 
@@ -57,6 +71,7 @@ export const preferUseWindowSize = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.innerWidth" && name !== "window.innerHeight") return;
@@ -76,7 +91,7 @@ export const preferUseWindowSize = createRule({
         },
       );
     };
-    return { MemberExpression: visit, Literal: visit };
+    return { MemberExpression: visit, Literal: memberKey(visit) };
   },
 });
 
@@ -92,6 +107,7 @@ export const preferUseBreakpoints = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.matchMedia" && name !== "matchMedia") return;
@@ -109,7 +125,7 @@ export const preferUseBreakpoints = createRule({
         },
       );
     };
-    return { Identifier: visit, Literal: visit, MemberExpression: visit };
+    return { Identifier: visit, Literal: memberKey(visit), MemberExpression: visit };
   },
 });
 
@@ -136,10 +152,10 @@ export const preferUseClipboard = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    if (isSkippedNuxtVueUsePath(ctx.file.relativePath.replace(".client.", "."), ctx.file.text))
-      return {};
+    if (isSkippedNuxtVueUsePath(ctx, ctx.file.relativePath.replace(".client.", "."))) return {};
     // A file that already calls useClipboard keeps a direct write on purpose, usually as a fallback.
     if (/\buseClipboard(?:Items)?\s*\(/.test(ctx.file.text)) return {};
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const packages = projectWorkspacePackages(ctx.project);
     const owner = owningWorkspacePackage(packages, ctx.file.relativePath);
     const deps = packages.find((item) => item.root === owner)?.packages;
@@ -183,6 +199,7 @@ export const preferUseEventListener = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       const callee = getCalleeName(node);
@@ -211,7 +228,7 @@ export const preferUseEventListener = createRule({
     };
     return {
       Identifier: visit,
-      Literal: visit,
+      Literal: memberKey(visit),
       MemberExpression: visit,
       CallExpression: visit,
       NewExpression: visit,
@@ -231,6 +248,7 @@ export const preferUseObservers = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     return {
       NewExpression(node: AnyNode) {
         if (!shouldCheckVueUsePreference(ctx, node)) return;
@@ -267,6 +285,24 @@ export const preferUseTimers = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
+    let references: Map<number, ScopeReference> | undefined;
+    const referencesToParameter = (identifier: AnyNode, parameter: AnyNode): boolean => {
+      if (identifier?.type !== "Identifier" || identifier.name !== parameter.name) return false;
+      references ??= new Map(
+        [...(fileScriptScope(ctx)?.references.values() ?? [])].map((reference) => [
+          reference.identifier.range[0],
+          reference,
+        ]),
+      );
+      const binding = references.get(identifier.start)?.resolved;
+      return (
+        binding?.defs.length === 1 &&
+        binding.defs[0].type === "Parameter" &&
+        binding.defs[0].name.range[0] === parameter.start &&
+        !binding.references.some((reference) => reference.isWrite())
+      );
+    };
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       const callee = ctx.helpers.getCalleeName(node);
@@ -275,6 +311,11 @@ export const preferUseTimers = createRule({
           ? VUEUSE_TIMER_REPLACEMENTS[callee as keyof typeof VUEUSE_TIMER_REPLACEMENTS]
           : null;
       if (!replacement || isWithinVueUseComposable(node)) return;
+      if (
+        replacement !== "useIntervalFn" &&
+        isPromiseWait(node, ctx.helpers, referencesToParameter, replacement === "useRafFn")
+      )
+        return;
       ctx.helpers.report(
         ctx,
         node,
@@ -293,6 +334,57 @@ export const preferUseTimers = createRule({
   },
 });
 
+function isPromiseWait(
+  node: AnyNode,
+  helpers: DoctorHelpers,
+  referencesToParameter: (identifier: AnyNode, parameter: AnyNode) => boolean,
+  isFrame: boolean,
+): boolean {
+  const executor = nearestFunctionOrProgram(node);
+  const promise = executor?.__doctorParent;
+  const resolver = executor?.params?.[0];
+  if (
+    resolver?.type !== "Identifier" ||
+    promise?.type !== "NewExpression" ||
+    promise.arguments[0] !== executor ||
+    promise.callee.type !== "Identifier" ||
+    promise.callee.name !== "Promise" ||
+    helpers.hasLocalBinding(promise.callee)
+  )
+    return false;
+  const callback = node.arguments[0];
+  if (callback?.type === "Identifier") return referencesToParameter(callback, resolver);
+  if (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression")
+    return false;
+  if (callback.generator) return false;
+  const [timestamp] = callback.params;
+  if (
+    callback.params.length > 0 &&
+    (!isFrame || callback.params.length !== 1 || timestamp.type !== "Identifier")
+  )
+    return false;
+  let action = callback.body;
+  if (action.type === "BlockStatement") {
+    if (action.body.length !== 1) return false;
+    const [statement] = action.body;
+    action =
+      statement.type === "ReturnStatement"
+        ? statement.argument
+        : statement.type === "ExpressionStatement"
+          ? statement.expression
+          : null;
+  }
+  if (action?.type !== "CallExpression" || !referencesToParameter(action.callee, resolver))
+    return false;
+  if (action.arguments.length === 0) return true;
+  if (action.arguments.length !== 1) return false;
+  const [value] = action.arguments;
+  return (
+    (value.type === "Literal" && !value.regex) ||
+    (timestamp !== undefined && referencesToParameter(value, timestamp))
+  );
+}
+
 export const preferUseStorage = createRule({
   meta: {
     id: "vueuse/prefer-use-storage",
@@ -305,6 +397,7 @@ export const preferUseStorage = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (reference: AnyNode) => {
       const node = reference.type === "Literal" ? reference.__doctorParent : reference;
       if (reference.type === "Literal") {
@@ -359,7 +452,7 @@ export const preferUseStorage = createRule({
         },
       );
     };
-    return { Identifier: visit, Literal: visit, MemberExpression: visit };
+    return { Identifier: visit, Literal: memberKey(visit), MemberExpression: visit };
   },
 });
 
@@ -410,6 +503,7 @@ export const preferUseScrollAndElement = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       if (isWithinVueUseComposable(node)) return;
@@ -418,14 +512,7 @@ export const preferUseScrollAndElement = createRule({
       const callee = ctx.helpers.getCalleeName(node);
       let replacement: string | null = null;
 
-      if (name === "window.scrollX" || name === "window.scrollY") replacement = "useScroll";
-      if (
-        callee === "window.scrollTo" ||
-        callee === "window.scrollBy" ||
-        callee === "scrollTo" ||
-        callee === "scrollBy"
-      )
-        replacement = "useScroll";
+      if (name === "window.scrollX" || name === "window.scrollY") replacement = "useWindowScroll";
       if (
         callee === "getBoundingClientRect" ||
         callee === "Element.getBoundingClientRect" ||
@@ -433,13 +520,14 @@ export const preferUseScrollAndElement = createRule({
       )
         replacement = "useElementBounding";
       if (!replacement) return;
+      if (isLayoutSnapshot(ctx, node)) return;
 
       ctx.helpers.report(
         ctx,
         node,
         diagnostics.NUXT0066({
           why: `${callee || name} is browser-only and imperative.`,
-          fix: `Use VueUse ${replacement}() for reactive browser state.`,
+          fix: `Use VueUse ${replacement}() if the value needs to stay reactive. Keep native reads for one-time measurements.`,
         }),
         {
           ruleId: "vueuse/prefer-use-scroll-and-element",
@@ -448,9 +536,144 @@ export const preferUseScrollAndElement = createRule({
         },
       );
     };
-    return { MemberExpression: visit, Literal: visit, CallExpression: visit, NewExpression: visit };
+    return {
+      MemberExpression: visit,
+      Literal: memberKey(visit),
+      CallExpression: visit,
+      NewExpression: visit,
+    };
   },
 });
+
+const SCHEDULERS = new Set(["watch", "nextTick"]);
+const GESTURE_EVENTS = new Set([
+  "click",
+  "dblclick",
+  "contextmenu",
+  "submit",
+  "focus",
+  "blur",
+  "change",
+  "pointerup",
+  "pointerdown",
+]);
+
+function isLayoutSnapshot(ctx: RuleContext, node: AnyNode): boolean {
+  const owner = nearestFunctionOrProgram(node);
+  if (!owner || owner.type === "Program") return false;
+  const script = indexedScript(ctx);
+  const callback = script?.nodeAt(owner.type, owner.start);
+  if (!script || !callback) return false;
+  const [parent, value] = valueParent(script, callback);
+  if (isScheduledSnapshot(script, parent, value)) return true;
+
+  const declaration = callback.type === "FunctionDeclaration" ? callback : parent;
+  const binding =
+    callback.type === "FunctionDeclaration"
+      ? script.scopeManager
+          .getDeclaredVariables(callback)
+          .find((variable) => variable.identifiers.includes(callback.id))
+      : parent?.type === "VariableDeclarator" && parent.init === value
+        ? constBinding(script, parent)
+        : undefined;
+  if (binding) {
+    const setup = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup;
+    const outer = script.parent(declaration);
+    const statement = declaration.type === "VariableDeclarator" ? outer : declaration;
+    const container = script.parent(statement)?.type;
+    const templateEvents =
+      setup &&
+      container === "Program" &&
+      statement.range[0] >= setup.loc.start.offset &&
+      statement.range[1] <= setup.loc.end.offset
+        ? templateBindingUseEvents(ctx, binding.name)
+        : undefined;
+    const reads = binding.references.filter((reference) => reference.isRead());
+    if (
+      container !== "ExportNamedDeclaration" &&
+      container !== "ExportDefaultDeclaration" &&
+      (!templateEvents ||
+        [...templateEvents].every((event) => event !== undefined && GESTURE_EVENTS.has(event))) &&
+      !binding.references.some((reference) => reference.isWrite() && !reference.init) &&
+      (reads.length > 0 || templateEvents?.size) &&
+      reads.every(({ identifier }) =>
+        isScheduledSnapshot(script, ...valueParent(script, identifier)),
+      )
+    )
+      return true;
+  }
+
+  if (!callback.async) return false;
+  let read = script.nodeAt(node.type, node.start);
+  if (read && read.range[1] !== node.end) {
+    read = script
+      .nodes(node.type)
+      .find((candidate) => candidate.range[0] === node.start && candidate.range[1] === node.end);
+  }
+  for (let child = read; child && child !== callback;) {
+    const ancestor = script.parent(child);
+    if (ancestor?.type === "BlockStatement") {
+      const index = ancestor.body.indexOf(child);
+      if (
+        index > 0 &&
+        ancestor.body
+          .slice(0, index)
+          .some((statement: AnyNode) => waitsForRender(script, statement))
+      )
+        return true;
+    }
+    child = ancestor;
+  }
+  return false;
+}
+
+function waitsForRender(script: IndexedScript, node: AnyNode): boolean {
+  node = unwrapTs(node);
+  switch (node?.type) {
+    case "AwaitExpression": {
+      const call = unwrapTs(node.argument);
+      return (
+        call?.type === "CallExpression" &&
+        !call.optional &&
+        vueApiCall(script, call.callee, SCHEDULERS) === "nextTick"
+      );
+    }
+    case "ExpressionStatement":
+      return waitsForRender(script, node.expression);
+    case "VariableDeclaration":
+      return node.declarations.some((declaration: AnyNode) =>
+        waitsForRender(script, declaration.init),
+      );
+    case "BlockStatement":
+      return node.body.some((statement: AnyNode) => waitsForRender(script, statement));
+    case "IfStatement":
+      return (
+        waitsForRender(script, node.test) ||
+        (waitsForRender(script, node.consequent) && waitsForRender(script, node.alternate))
+      );
+    default:
+      return false;
+  }
+}
+
+function isScheduledSnapshot(script: IndexedScript, call: AnyNode, callback: AnyNode): boolean {
+  if (call?.type !== "CallExpression") return false;
+  const api = vueApiCall(script, call.callee, SCHEDULERS);
+  if (api === "nextTick") return call.arguments[0] === callback;
+  if (api !== "watch" || call.arguments[1] !== callback) return false;
+  const options = unwrapTs(call.arguments[2]);
+  if (options?.type !== "ObjectExpression") return false;
+  for (let index = options.properties.length - 1; index >= 0; index--) {
+    const property = options.properties[index];
+    if (property.type === "SpreadElement") return false;
+    const key = property.key;
+    if (property.computed && key.type !== "Literal") return false;
+    if ((property.computed ? key.value : (key.name ?? key.value)) !== "flush") continue;
+    const flush = unwrapTs(property.value);
+    return flush?.type === "Literal" && (flush.value === "pre" || flush.value === "post");
+  }
+  return false;
+}
 
 export const noVueUseNuxtAutoImportCollision = createRule({
   meta: {
@@ -523,11 +746,15 @@ export default vueUseRulePack;
 
 function shouldCheckVueUsePreference(ctx: any, node: AnyNode) {
   if (ctx.helpers.isTypeOnlyContext(node)) return false;
-  if (isSkippedNuxtVueUsePath(ctx.file.relativePath, ctx.file.text)) return false;
+  if (isSkippedNuxtVueUsePath(ctx, ctx.file.relativePath)) return false;
   return true;
 }
 
-function isSkippedNuxtVueUsePath(relativePath: string, text: string) {
+function isSkippedNuxtVueUsePath(ctx: any, path: string) {
+  // The folder skips below describe a Nuxt app's own layout, so match them against the path inside
+  // the workspace package that owns the file: a monorepo's docs/ or packages/ app is still checked.
+  const owner = owningWorkspacePackage(projectWorkspacePackages(ctx.project), path);
+  const relativePath = owner === "." ? path : path.slice(owner.length + 1);
   if (
     relativePath.includes(".client.") ||
     /\.(md|mdc|markdown)$/.test(relativePath) ||
@@ -536,7 +763,7 @@ function isSkippedNuxtVueUsePath(relativePath: string, text: string) {
     )
   )
     return true;
-  if (/^\s*\/\/\s*@generated/m.test(text)) return true;
+  if (/^\s*\/\/\s*@generated/m.test(ctx.file.text)) return true;
   return false;
 }
 
@@ -548,6 +775,15 @@ function isWithinVueUseComposable(node: AnyNode) {
     current = current.__doctorParent ?? current.parent;
   }
   return false;
+}
+
+// A string only names a browser API as a computed key, as in window['localStorage']. Elsewhere it
+// is data, such as a list of global names.
+function memberKey(visit: (node: AnyNode) => void) {
+  return (node: AnyNode) => {
+    const parent = node.__doctorParent ?? node.parent;
+    if (parent?.computed && parent.property === node) visit(node);
+  };
 }
 
 function getCalleeName(node: AnyNode) {

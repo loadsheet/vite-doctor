@@ -28,7 +28,7 @@ export const ruleDocumentationMetadata = {
     description: "Prefer theme colors over raw color values.",
     why: "Raw palette colors and literal SVG colors bypass the project's theme. Checking undeclared color tokens and suggesting theme replacements requires a readable theme; without one, those checks are unavailable.",
     recommendedReplacement:
-      "Use a color token declared by the theme. For SVG, use currentColor with a theme color class or reference a theme variable.",
+      "Use a theme token that preserves the color and opacity at the use site. Use currentColor with a theme color class only for a monochrome SVG; otherwise use a matching theme variable for each paint.",
     examples: [
       {
         title: "Inherit the SVG color without theme lookup",
@@ -196,9 +196,9 @@ export const ruleDocumentationMetadata = {
   "nitro/cache/no-module-scope-response-cache": {
     description:
       "Report module-scope Maps and reassigned variables that server code uses as hand-rolled TTL caches for upstream responses.",
-    why: "A module-scope cache with an expiry check lives in one server instance or worker isolate. Each instance warms its own copy, entries for keys nobody asks for again are never evicted, and Nitro's cache storage, invalidation, and stale-while-revalidate cannot see it. The key is whatever the author remembered to include: when a request-scoped client, such as one authorized as the current user, fills the cache, the next caller with the same key gets that user's response.",
+    why: "Each server instance or worker isolate keeps its own module-scope cache outside Nitro's cache storage and invalidation controls. The cache's size, lifetime and sharing depend on how the code stores and reuses entries.",
     recommendedReplacement:
-      "Wrap the upstream call in defineCachedFunction() with a maxAge and a getKey that covers every input that changes the response, including the user or tenant when the client is authorized per request. Values that cannot be serialized to cache storage, such as compiled validators, can stay in memory; suppress the diagnostic with a comment that says why.",
+      "Keep credentials and other sensitive values in memory. Consider defineCachedFunction() only for values that are safe to serialize to cache storage and have a lifetime a fixed maxAge can preserve. Keep any per-value expiry and explicit invalidation the code relies on. If you migrate, include all inputs that vary the response in getKey, including user or tenant when applicable.",
     examples: [
       {
         title: "Cache upstream responses with defineCachedFunction",
@@ -341,8 +341,9 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nitro/runtime/no-process-env-in-server": {
-    description: "Flags process.env reads in Nitro server files.",
-    why: "Nitro maps NITRO_ and NUXT_ environment variables onto runtimeConfig when the server starts, so settings have one declared place with defaults and types. process.env is empty on Cloudflare Workers and other runtimes without a Node process, and a key read straight from it skips that contract. Doctor skips process.env.NODE_ENV.",
+    description:
+      "Flags direct reads of application settings from process.env in Nitro server files. Doctor skips NODE_ENV, VERCEL_ENV and reads with evidence of a separate environment contract. Examples include dev-only and non-workerd branches, runtime config fallbacks and aliases, helpers called by standalone package scripts, and guards that seed the same environment key.",
+    why: "Runtime config gives application settings declared defaults and a runtime override convention. Direct process.env reads rely on the deployment providing that exact key through a Node-compatible process.",
     recommendedReplacement:
       "Declare the setting in runtimeConfig and read it with useRuntimeConfig(). Override it at runtime with NUXT_<KEY> (Nuxt) or NITRO_<KEY> (Nitro).",
     examples: [
@@ -406,9 +407,25 @@ export const ruleDocumentationMetadata = {
       },
     ],
   },
+  "nitro/request/prefer-route-method-suffix": {
+    description: "Finds manual HTTP method dispatch in file-routed Nitro handlers.",
+    why: "Nitro can select a method-suffixed file before running the handler. Moving an entire handler can skip work before a guard and drop responses for other methods.",
+    recommendedReplacement:
+      "Extract method-specific branches to suffixed files while preserving shared setup, other methods, and fallback responses. Move the whole handler only when the guard limits it to those methods and no observable work runs before it.",
+    examples: [
+      {
+        title: "Keep the fallback when splitting a route",
+        language: "ts",
+        invalid:
+          "// server/api/me.ts\nexport default defineEventHandler(event => {\n  if (event.method === 'GET') return getMe(event)\n  if (event.method !== 'PATCH') throw createError({ statusCode: 405 })\n  return updateMe(event)\n})",
+        valid:
+          "// server/api/me.ts\nexport default defineEventHandler(event => {\n  if (event.method === 'GET') return getMe(event)\n  throw createError({ statusCode: 405 })\n})\n\n// server/api/me.patch.ts\nexport default defineEventHandler(event => updateMe(event))",
+      },
+    ],
+  },
   "nitro/runtime/require-event-runtime-config-in-server": {
-    description: "Checks that Nitro 2 server code passes the request event to useRuntimeConfig().",
-    why: "Nitro 2 resolves event-scoped runtime configuration through the handler event, so omitting it can lose request-specific overrides.",
+    description: "Checks that Nitro 2 request handlers pass the event to useRuntimeConfig().",
+    why: "Nitro 2 resolves event-scoped runtime configuration through the handler event. Module initializers and utilities without a request event can read shared configuration with useRuntimeConfig().",
     recommendedReplacement: "Pass the event to useRuntimeConfig(event) in Nitro server handlers.",
     examples: [
       {
@@ -551,9 +568,9 @@ export const ruleDocumentationMetadata = {
   "nitro/structure/prefer-server-utils": {
     description:
       "Suggests server/utils for helpers that Nitro server routes, middleware, and plugins import from ad-hoc directories.",
-    why: "Nitro 2 and Nuxt auto-import exports from server/utils in server code and generate their types. Helpers kept in directories such as server/lib or server/helpers need a relative import in every caller.",
+    why: "Nitro 2 and Nuxt auto-import exports from server/utils in server code and generate their types. Runtime helpers outside the configured Nitro import directories still need an explicit import.",
     recommendedReplacement:
-      "Move shared server helpers to server/utils/ when server auto-imports are enabled. NITRO0022 is currently suppressed: Doctor does not yet capture Nitro’s resolved provider and exclusion evidence, so it cannot establish that an explicit utility import selects the same implementation as an auto-import.",
+      "Move shared runtime helpers to an available path in server/utils/ when server auto-imports are enabled and the file does not depend on workflow compilation. NITRO0022 is currently suppressed: Doctor does not yet capture Nitro’s resolved provider and exclusion evidence, so it cannot establish that an explicit utility import selects the same implementation as an auto-import.",
     examples: [
       {
         title: "Let Nitro auto-import server helpers",
@@ -990,24 +1007,27 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/async-data-explicit-key-for-refreshable": {
     description:
-      "Finds Nuxt project code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
+      "Finds a keyed refreshNuxtData() call whose key no useFetch() or useAsyncData() call declares, while an unkeyed useFetch() fetches that same URL.",
+    why: "Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. A keyed refresh using the URL therefore misses that fetch, while the returned refresh() already targets the generated key. This rule does not check clearNuxtData(), which can clear payload entries even if no async-data call registered the key.",
     recommendedReplacement:
-      "Use the Nuxt-supported async data explicit key for refreshable pattern instead.",
+      "Find the fetch the keyed refresh is meant for. Set its key option to the matching key, or use the refresh() that the fetch returns.",
     examples: [
       {
-        title: "Add explicit refresh key",
+        title: "Give the intended fetch the key a keyed refresh names",
         language: "ts",
-        invalid: "const { data, refresh } = await useFetch('/api/profile')",
-        valid: "const { data, refresh } = await useFetch('/api/profile', {\n  key: 'profile',\n})",
+        invalid:
+          "// app.vue\nconst { data: projects } = await useFetch('/api/projects')\n\n// pages/projects/[id].vue\nawait refreshNuxtData('/api/projects')",
+        valid:
+          "// app.vue\nconst { data: projects } = await useFetch('/api/projects', {\n  key: '/api/projects',\n})\n\n// pages/projects/[id].vue\nawait refreshNuxtData('/api/projects')",
       },
     ],
   },
   "nuxt/async-data-handler-pure": {
     description:
-      "Finds Nuxt project code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
-    recommendedReplacement: "Use the Nuxt-supported async data handler pure pattern instead.",
+      "Finds side effects inside useAsyncData() handlers, which Nuxt can run again on refresh, watch, or key changes.",
+    why: "Nuxt reruns an async-data handler whenever it refreshes the data, so a write or a toast inside it repeats. PUT, PATCH, and DELETE requests, and POST requests with a write-like pathname segment such as /save or /delete, are errors. Other POSTs are warnings, because many endpoints use POST only to carry a read query in the body. List a read-only endpoint in this rule's readonlyPaths, or place /* nuxt-doctor: async-data-readonly */ inside the useAsyncData() call if all POSTs in that handler are read-only.",
+    recommendedReplacement:
+      "Return data from the handler and move writes to explicit event handlers or callOnce().",
     examples: [
       {
         title: "Keep async data handlers pure",
@@ -1192,16 +1212,17 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/fetch/create-usefetch-must-be-exported-in-scanned-dir": {
     description:
-      "Finds Nuxt fetch code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
+      "Reports a Nuxt data factory in app code when its composable is not exported and registered for key injection.",
+    why: "Nuxt's compiler scans the composables tree of each layer with compiler scanning enabled. An export outside that tree needs explicit registration.",
     recommendedReplacement:
-      "Use the Nuxt-supported create useFetch must be exported in scanned dir pattern instead.",
+      "Export the factory from a scanned composables file or register the export in optimization.keyedComposables.",
     examples: [
       {
-        title: "Use create useFetch must be exported in scanned dir",
+        title: "Export an app composable factory",
         language: "ts",
-        invalid: "const useUser = createUseFetch('/api/user')",
-        valid: "export const useUser = createUseFetch('/api/user')",
+        invalid: "// app/composables/useAPI.ts\nconst useAPI = createUseFetch({ baseURL: '/api' })",
+        valid:
+          "// app/composables/useAPI.ts\nexport const useAPI = createUseFetch({ baseURL: '/api' })",
       },
     ],
   },
@@ -1235,19 +1256,18 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/fetch/keyed-composable-registration-required": {
-    description:
-      "Finds Nuxt fetch code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
+    description: "Reports data factories that lack Nuxt compiler registration for automatic keys.",
+    why: "Nuxt normally registers exported factories in its composables scan. A source-only Doctor Run can infer that registration for built-in factories on supported Nuxt versions.",
     recommendedReplacement:
-      "Use the Nuxt-supported keyed composable registration required pattern instead.",
+      "Use an exported factory in a scanned composables file, or add its name and source to optimization.keyedComposables.",
     examples: [
       {
-        title: "Use keyed composable registration required",
+        title: "Place an exported factory in the composables scan",
         language: "ts",
         invalid:
-          "// app/utils/user.ts is outside the composables/ tree Nuxt scans for factories\nexport const useUser = createUseFetch('/api/user')\n\nexport default defineNuxtConfig({})",
+          "// app/utils/useAPI.ts\nexport const useAPI = createUseFetch({ baseURL: '/api' })",
         valid:
-          "// app/utils/user.ts\nexport const useUser = createUseFetch('/api/user')\n\nexport default defineNuxtConfig({\n  optimization: {\n    keyedComposables: [\n      { name: 'useUser', source: '~/utils/user', argumentLength: 2 },\n    ],\n  },\n})",
+          "// app/composables/useAPI.ts\nexport const useAPI = createUseFetch({ baseURL: '/api' })",
       },
     ],
   },
@@ -1301,15 +1321,17 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/fetch/prefer-create-use-fetch": {
     description:
-      "Finds Nuxt fetch code that should use the supported create use fetch pattern instead.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
-    recommendedReplacement: "Use the Nuxt-supported create use fetch pattern instead.",
+      "Suggests Nuxt data factories for exported data composables in the compiler scan on Nuxt 4.4 and later.",
+    why: "The compiler injects per-call keys for exported factories in the composables scan. Wrappers that use a key internally and return derived state already own their fetching contract.",
+    recommendedReplacement:
+      "Use createUseFetch or createUseAsyncData when the exported composable can expose the factory's result directly.",
     examples: [
       {
-        title: "Use create use fetch",
+        title: "Set reusable fetch defaults",
         language: "ts",
-        invalid: "export function useOrders() {\n  return useFetch('/api/orders')\n}",
-        valid: "export const useOrders = createUseFetch('/api/orders')",
+        invalid:
+          "export function useAPI(path: string) {\n  return useFetch(path, { baseURL: '/api' })\n}",
+        valid: "export const useAPI = createUseFetch({ baseURL: '/api' })",
       },
     ],
   },
@@ -1343,6 +1365,12 @@ export const ruleDocumentationMetadata = {
           '<script setup lang="ts">\nconst width = window.innerWidth\n</script>\n\n<template>{{ width }}</template>',
         valid:
           '<script setup lang="ts">\nconst width = ref<number>()\nonMounted(() => { width.value = window.innerWidth })\n</script>\n\n<template>{{ width }}</template>',
+      },
+      {
+        title: "Read the URL at call time, not on import",
+        language: "ts",
+        invalid: "export const isProduction = window.location.hostname === 'example.com'",
+        valid: "export const isProduction = () => useRequestURL().hostname === 'example.com'",
       },
     ],
   },
@@ -1419,10 +1447,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/hydration/require-clientonly-fallback": {
     description:
-      "Finds <ClientOnly> components without a server fallback, which render an empty element on the server and shift the layout once their content mounts.",
-    why: "On the server, and until the component mounts, <ClientOnly> renders only its fallback. Without a #fallback slot or a fallback, placeholder or fallback-tag prop that is an empty <span>, so the client-only content appears after hydration and pushes the surrounding layout.",
+      "Finds <ClientOnly> components without a server fallback whose content may shift the layout when it mounts.",
+    why: "On the server, and until the component mounts, <ClientOnly> renders its fallback. The default fallback is an empty <span>. Content that enters the document flow after hydration may shift the surrounding layout.",
     recommendedReplacement:
-      "Add a #fallback slot with a placeholder of the same size, such as a skeleton, or set fallback-tag with classes that reserve the space. Prefer server-rendered markup when the content does not need the browser. Doctor skips <ClientOnly> wrappers whose only children are Teleport or overlay components such as modals, dialogs, drawers and toasts, and <ClientOnly> with a v-bind object, because those can pass a fallback Doctor cannot see. This Rule is opinionated, so it is only in the Strict Preset.",
+      "Add a #fallback slot with a placeholder of the same size, such as a skeleton, or set fallback-tag with classes that reserve the space. Prefer server-rendered markup when the content does not need the browser. Doctor skips wrappers in client-only files, on routes known not to render on the server, or inside a client-only default slot in the same template. Component registration alone does not prove that a wrapper in another file has no server callers. Doctor also skips children it recognizes as overlays, renderless components, or positioned outside the document flow. A utility class alone does not establish positioning or height. Doctor also skips wrappers that can receive an unreadable fallback through v-bind. This Rule is only in the Strict Preset.",
     examples: [
       {
         title: "Reserve the space with a fallback",
@@ -1589,7 +1617,7 @@ export const ruleDocumentationMetadata = {
   "nuxt/no-global-refresh-without-justification": {
     description:
       "Flags global refresh without justification in Nuxt project code before it leaks into runtime behavior.",
-    why: "Refreshing every async-data key refetches unrelated state and hides which data a mutation actually invalidates.",
+    why: "Refreshing every async-data key refetches unrelated state and hides which data a mutation actually invalidates. It is an error at the top level of a registered plugin or middleware file, or when the call runs directly in registered plugin setup, route middleware (including middleware registered with addRouteMiddleware), or a router navigation hook. Deferred callbacks such as event handlers normally warn instead.",
     recommendedReplacement:
       "Remove global refresh without justification, or move it to the Nuxt runtime/API that owns that behavior.",
     examples: [
@@ -1779,10 +1807,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/routing/no-hash-sensitive-route-fullpath-in-ssr-markup": {
     description:
-      "Flags hash sensitive route fullpath in SSR markup in Nuxt routing code before it leaks into runtime behavior.",
-    why: "Server-rendered markup must match the first client render. Browser-only state, time, randomness, or hash-sensitive URLs can create hydration mismatches.",
+      "Finds rendered Nuxt template expressions and page keys that read route.fullPath directly or through a computed value.",
+    why: "The browser can include a URL fragment in route.fullPath. The server never receives that fragment, so markup or page keys derived from it can differ during hydration. Event handlers can read it after hydration.",
     recommendedReplacement:
-      "Remove hash sensitive route fullpath in SSR markup, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Build the rendered value from route.path, route.params, or route.query.",
     examples: [
       {
         title: "Avoid fullPath in SSR markup",
@@ -1953,7 +1981,7 @@ export const ruleDocumentationMetadata = {
   "nuxt/runtime/no-secret-in-public-config": {
     description:
       "Flags secret in public config in Nuxt runtime code before it leaks into runtime behavior.",
-    why: "Secrets that reach public runtime config or client bundles can be exposed to every visitor and crawler. Keys that are public by design, such as publishable, site, widget, project, or bare `key` values, are not reported; generic `apiKey` names are reported as a low-confidence warning because browser keys like Firebase or Algolia search keys belong in public config.",
+    why: "Secrets that reach public runtime config or client bundles can be exposed to every visitor and crawler. Keys that are public by design, such as publishable, site, widget, project, or bare `key` values, are not reported; generic `apiKey` names are reported as a low-confidence warning because some API keys are meant for browsers. The Firebase web config's `apiKey` is exempt when its object also defines `authDomain` and `projectId`. A browser-facing qualifier immediately before `Token` (as in `cloudflareAnalyticsToken`) exempts the token only if the name has no server credential qualifier such as `api` or `access`.",
     recommendedReplacement:
       "Move secrets to private runtimeConfig and read them only on the server.",
     examples: [
@@ -1985,16 +2013,16 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/security/prefer-useheadsafe-for-untrusted-values": {
     description:
-      "Reports route parameters, query values, or other runtime input that reaches head metadata.",
-    why: "Runtime input can supply unsafe head attributes or URLs. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
+      "Reports runtime input that reaches sensitive head fields such as scripts, styles, link URLs, html or body attributes, and http-equiv meta directives. Display-only titles and ordinary descriptive meta entries with static controls are exempt. The rule still checks runtime titles substituted into links or opted-in inline scripts and styles in the same call, and meta entries that explicitly merge or can merge with a visible keyed directive.",
+    why: "Unhead escapes title text and quoted meta content, but not inline scripts and styles, event handler attributes, link URLs, or http-equiv directives. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
     recommendedReplacement:
       "Validate values in useHead(), or use useHeadSafe() for fields it supports. Validate canonical URLs against the site's origin.",
     examples: [
       {
         title: "Use useHeadSafe for untrusted values",
         language: "ts",
-        invalid: "const route = useRoute()\nuseHead({\n  title: route.query.title as string,\n})",
-        valid: "const route = useRoute()\nuseHeadSafe({\n  title: route.query.title as string,\n})",
+        invalid: "const route = useRoute()\nuseHead({\n  bodyAttrs: { ...route.query },\n})",
+        valid: "const route = useRoute()\nuseHeadSafe({\n  bodyAttrs: { ...route.query },\n})",
       },
     ],
   },
@@ -2194,7 +2222,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/structure/no-server-types-in-app": {
-    description: "Report type-only imports from the Nuxt server directory in app or shared code.",
+    description:
+      "Report type-only imports from the Nuxt server directory in app or shared code. Types computed from a server value, such as `typeof router` or a type built on one, are skipped because moving them still needs the server import.",
     why: "Type-only imports are erased from the client bundle, but they couple app code to server internals. A refactor that adds a runtime import next to the type pulls server code into the client. Types used by both sides belong in shared/types/, which Nuxt auto-imports in both the app and the server.",
     recommendedReplacement:
       "Move types used by both the app and the server to shared/types/ and import them from there on both sides.",
@@ -2226,7 +2255,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/structure/no-app-types-in-server": {
-    description: "Report type-only imports of app code in Nuxt server code.",
+    description:
+      "Report type imports of app code in Nuxt server code, including inline `type` specifiers next to values that need no app API.",
     why: "Type-only imports are erased from the server bundle, but they couple server code to app internals. A refactor that adds a runtime import next to the type pulls app code into the server. Types used by both sides belong in shared/types/, which Nuxt auto-imports in both the app and the server.",
     recommendedReplacement:
       "Move types used by both the server and the app to shared/types/ and import them from there on both sides.",
@@ -2276,7 +2306,7 @@ export const ruleDocumentationMetadata = {
   "vite/imports/no-barrel-files": {
     description:
       "Reports imports that load a local barrel file when the imported bindings come from only some of the modules it re-exports.",
-    why: "A barrel file only re-exports other modules. When code imports one binding from it, Vite cannot tell which re-exported module provides that binding or whether any of them has initialization side effects, so in dev it fetches and transforms every module the barrel re-exports. The page loads more files than it needs. Doctor reports the import site only when every imported binding traces to a defining module and some re-exported modules are unused. It ignores type-only imports, namespace imports, module IDs with query or hash suffixes, modules with side-effect or unre-exported value imports, barrels with fewer than three re-exported modules, package entry points declared by package.json exports (including subpath patterns), main, or module, and files under node_modules or generated directories.",
+    why: "A barrel file only re-exports other modules. When code imports one binding from it, Vite cannot tell which re-exported module provides that binding or whether any of them has initialization side effects, so in dev it fetches and transforms every module the barrel re-exports. The page loads more files than it needs. Doctor reports the import site only when every imported binding traces to a defining module and some re-exported modules beyond the importing file are unused. It excludes dependencies confined to Nuxt modules, server entries, and build configs. It ignores type-only imports, namespace imports, module IDs with query or hash suffixes, modules with side-effect or unre-exported value imports, barrels with fewer than three re-exported modules, package entry points declared by package.json exports (including subpath patterns), main, or module, and files under node_modules or generated directories.",
     recommendedReplacement:
       "Import each binding from the module that defines it. The diagnostic lists the direct imports to use. Keep the barrel if it is a public package entry point or other code still needs it.",
     examples: [
@@ -2328,7 +2358,7 @@ export const ruleDocumentationMetadata = {
   },
   "vite/assets/no-public-src-import": {
     description: "Flags media and font imports from the project's root public directory.",
-    why: "Files in public are copied as-is and served from the root URL. Import image, font, and media assets from source when they need bundling, or reference public assets by URL when they should stay static. Dependency subpaths and source folders named public are not the project public directory. This rule resolves relative paths and standard Nuxt aliases against Project Inventory and uses the resolved publicDir supplied by the Vite Plugin Surface, including disabled directories. Without that inventory it assumes the default root public directory; custom Vite aliases and executable config settings are not inferred. Static JSON data imports are allowed because SSR pages may need build-time data instead of a runtime fetch.",
+    why: "Files in public are copied as-is and served from the root URL. Import image, font, and media assets from source when they need bundling, or reference public assets by URL when they should stay static. Dependency subpaths and source folders named public are not the project public directory. This rule resolves relative paths and standard Nuxt aliases against Project Inventory and uses the resolved publicDir supplied by the Vite Plugin Surface, including disabled directories. Without that inventory it assumes the default root public directory; custom Vite aliases and executable config settings are not inferred. Static JSON data imports are allowed because SSR pages may need build-time data instead of a runtime fetch. Explicit ?raw and ?inline imports are allowed because they ask Vite for content that a public URL does not provide.",
     recommendedReplacement:
       "Reference public media and font assets by root-relative URL, or move bundled assets into source.",
     examples: [
@@ -2441,8 +2471,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vite/define/no-untyped-define": {
-    description: "Flags untyped define in Vite define code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+    description: "Reports custom Vite define globals that have no project type declaration.",
+    why: "Application references need a global declaration for TypeScript. Vue and Vue I18n consume their own compile-time flags inside the dependency.",
     recommendedReplacement:
       "Remove untyped define, or move it to the Vite runtime/API that owns that behavior.",
     examples: [
@@ -2457,8 +2487,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vite/define/no-unused-define": {
-    description: "Flags unused define in Vite define code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+    description: "Reports Vite define entries that have no runtime reference in project code.",
+    why: "Unused replacements make Vite config harder to maintain. Known Vue and Vue I18n flags may be referenced inside dependency bundles.",
     recommendedReplacement:
       "Remove unused define, or move it to the Vite runtime/API that owns that behavior.",
     examples: [
@@ -2565,7 +2595,7 @@ export const ruleDocumentationMetadata = {
       "Reports import cycles in Vite's HMR importer graph that pass through an HMR boundary: a Vue SFC or a module that calls import.meta.hot.accept() for its own updates.",
     why: "When an edit reaches an HMR boundary, the Vite dev server checks whether the boundary's importers lead back into the chain the update came through. If they do, it sends the update with isWithinCircularImport, and the browser re-imports the boundary. That re-import can re-evaluate modules of the cycle, and if it throws, for example because a module reads a binding of the cycle before it is initialized, the Vite client logs that the module failed to apply HMR as it's within a circular import and reloads the whole page. So the cycle can turn an edit into a full reload; when the re-import succeeds, HMR still applies. Vite records every resolvable import as an importer, including import() calls with a literal path, so Doctor builds the same graph: static imports, re-exports, and dynamic imports, without type-only imports, which TypeScript erases. A lazy route component therefore still closes the loop when the component imports the router. Doctor treats every .vue file as a boundary because @vitejs/plugin-vue makes SFCs accept their own updates in dev, unless resolved Vite dev evidence for the Doctor Run root or a parent root sets server.hmr to false. Vite plugin config hooks can override even a literal setting in the config file. Doctor does not execute host config on the CLI and, without applicable resolved dev evidence, assumes the plugin's default and says so in the evidence. It treats modules that call import.meta.hot.accept() or import.meta.hot.accept(callback) as boundaries, read from the AST, so comments and strings do not count. accept('./dep', callback) accepts updates of the dependency rather than the module itself, and acceptExports accepts only the listed exports, so Doctor leaves both out rather than guess whether they stop an update inside the cycle. It reports one Diagnostic per group of files, at the import that enters the boundary, with every edge of the loop as related locations. DOC0001, under --analyses graph, reports static evaluation cycles as an architecture problem; this Strict-only Rule reports the HMR cycles that reach a boundary, with the Vite dev consequence, and the two can name the same group.",
     recommendedReplacement:
-      "Remove the boundary's import back into the cycle. Move the constants or helpers the component needs from the router or store into a module that imports neither side, or read them at runtime instead of importing the module, such as useRouter() in a component instead of the router instance. Lazy-loading the component with import() does not break the HMR cycle, because Vite records dynamic imports as importers. Do not add import.meta.hot.decline() or suppress the Diagnostic; that keeps the cycle.",
+      "For recursive components, preserve both render branches. If HMR reloads the page, register one component globally from an app entry and render it by name to remove one import. In Nuxt, register it in an app plugin under a name Nuxt does not auto-import, so it does not recreate the import edge. When Doctor cannot establish the render path, check how the imported component is used before changing the cycle. For cycles through shared logic, move the constants or helpers the component needs from the router or store into a module that imports neither side, or read them at runtime instead of importing the module, such as useRouter() in a component instead of the router instance. Lazy-loading the component with import() does not break the HMR cycle, because Vite records dynamic imports as importers. Do not add import.meta.hot.decline() or suppress the Diagnostic; that keeps the cycle.",
     examples: [
       {
         title: "Get the router at runtime instead of importing it",
@@ -2616,7 +2646,7 @@ export const ruleDocumentationMetadata = {
   "vite/plugin/no-fragment-in-virtual-id": {
     description:
       "Reports when a registered Vite resolveId hook resolves a browser import to a virtual module id containing #.",
-    why: "Vite dev serves virtual modules at /@id/ followed by the resolved id, with \\0 written as __x00__. Vite does not encode #, so a browser given /@id/__x00__#app/config requests only /@id/__x00__, and the import fails. Doctor reads supported Vite configs without executing them and checks registered hooks in resolution order under client conditions. It reports the return value or module-level const only when it can determine which resolver handles the import. Dynamic configs, unknown plugin registrations, or unsupported filters and branches can prevent a result. Browser entry evidence includes Vue SFCs, .client modules, modules importing Vue runtime APIs, and HTML module scripts and their local dependencies. Type-only imports and external URLs do not trigger this rule.",
+    why: "Vite dev serves virtual modules at /@id/ followed by the resolved id, with \\0 written as __x00__. Vite does not encode #, so a browser given /@id/__x00__#app/config requests only /@id/__x00__, and the import fails. Doctor reads supported Vite configs without executing them and checks registered hooks in resolution order under client conditions. It reports the return value or module-level const only when it can determine which resolver handles the import. Dynamic configs, unknown plugin registrations, or unsupported filters and branches can prevent a result. Browser entry evidence includes Vue SFCs, .client modules, modules importing Vue runtime APIs, and HTML module scripts and their local dependencies. For Vite-based Storybook projects, Doctor also follows selected stories and their dependencies and reads plugins added directly in viteFinal. Type-only imports and external URLs do not trigger this rule.",
     recommendedReplacement:
       "Resolve the specifier to an id without #, such as \\0virtual:app/config, and update the load hook and its filter. The import specifier users write can keep its #.",
     examples: [
@@ -2981,8 +3011,8 @@ export const ruleDocumentationMetadata = {
   },
   "vue/lifecycle/require-cleanup": {
     description:
-      "Checks that Vue lifecycle code includes the cleanup needed for predictable behavior.",
-    why: "Effects that outlive their component create leaks and stale updates. Register cleanup where Vue or VueUse can dispose it automatically.",
+      "Checks browser resources acquired inside Vue components, composables, and lifecycle hooks for matching cleanup.",
+    why: "Effects that outlive their owning Vue scope create leaks and stale updates. Register cleanup where Vue or VueUse can dispose of the resource.",
     recommendedReplacement:
       "Add cleanup where Vue expects it, close to the code that depends on it.",
     examples: [
@@ -2998,10 +3028,10 @@ export const ruleDocumentationMetadata = {
   },
   "vue/lifecycle/prefer-use-event-listener": {
     description:
-      "Finds Vue scopes that manually pair DOM event listener setup and cleanup when VueUse is already available.",
+      "Finds listeners that VueUse can manage through the same component, composable, or watcher cleanup that currently removes them.",
     why: "DOM listeners are lifecycle resources. Keeping setup and disposal behind a composable makes repeated watcher runs, component unmounts, and composable scope disposal harder to drift apart.",
     recommendedReplacement:
-      "Use VueUse useEventListener() for DOM listeners. In watcher callbacks, keep the returned stop handle in watcher cleanup when each watcher run owns a fresh listener.",
+      "Use VueUse useEventListener() for DOM listeners. Call its returned stop handle at the original removal point, including in lifecycle hooks or per-run watcher cleanup, when automatic scope disposal would change listener timing.",
     examples: [
       {
         title: "Use VueUse for watcher-owned listeners",
@@ -3048,10 +3078,10 @@ export const ruleDocumentationMetadata = {
   },
   "vue/props/no-unused-props": {
     description:
-      "Reports props a component declares but never reads in its script, inline template, or style v-bind(), using eslint-plugin-vue no-unused-properties limited to props. Files that pass the whole props object to code eslint cannot follow, such as useVModel(props) or reactiveOmit(props, 'class'), and files with src or non-HTML templates are skipped. It also keeps an unread prop that stops a fallthrough attribute: when inheritAttrs is on and the template has one root, a prop named like a global attribute or an attribute of that root element, such as title or alt, or typed as an object, array or function, would otherwise land on the root. Components in components/content/ and Prose components are skipped, since Markdown passes them every attribute an author writes. Single-file only: it does not check whether callers pass a prop. Strict Preset only.",
-    why: "A declared prop the component never reads is dead contract. Callers can pass it and nothing changes, and readers assume it does something. It is usually left behind when a refactor moved or dropped its use.",
+      "Reports props a component declares but never reads in its script, inline template, or style v-bind(), using eslint-plugin-vue no-unused-properties limited to props. Files that pass the whole props object to code eslint cannot follow, such as useVModel(props) or reactiveOmit(props, 'class'), and files with src or non-HTML templates are skipped. It also keeps an unread prop that stops a fallthrough attribute: when inheritAttrs is on and the template has one root, a prop named like a global attribute, a native attribute of the root element, or an attribute set on the root element or component would otherwise land on the root. The same applies to object, array, and function props. Components in components/content/ and Prose components are skipped, since Markdown passes them every attribute an author writes. Single-file only. It cannot see reads on slot VNodes in other components. Strict Preset only.",
+    why: "A declared prop with no local reads may be left over from a refactor. A component that inspects its slot VNodes can still read the value.",
     recommendedReplacement:
-      "Remove the prop from the props declaration and from the parents that pass it, or restore the read the component lost. Once a prop is no longer declared, a value parents still pass falls through to the root element as an attribute; if the declaration exists to stop that, keep it and suppress the diagnostic with that reason.",
+      "Before removing the prop, check whether a component reads it from a slot VNode or whether the declaration prevents attribute fallthrough. Keep the declaration if either applies, or restore the local read if it was lost in a refactor.",
     examples: [
       {
         title: "Remove a prop left behind by a refactor",
@@ -3064,10 +3094,11 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vue/props/no-mutating-props": {
-    description: "Flags writes to props, including deep writes to objects the parent passed in.",
-    why: "Props belong to the parent. Vue rejects a direct write such as `props.count++` in development, and in production the parent's next render overwrites it. A deep write such as `props.user.name = 'x'` silently changes the parent's object.",
+    description:
+      "Flags writes to props, including deep writes to objects the parent passed in. Writes through `.value` are heuristic warnings because the prop may carry an intentionally shared writable ref.",
+    why: "Props belong to the parent. Vue rejects direct writes to the props proxy in development. A deep write such as `props.user.name = 'x'` mutates the object the parent passed.",
     recommendedReplacement:
-      "Emit an event or use `defineModel()` so the parent applies the change, or copy the prop into local state when the child needs its own editable value.",
+      "Emit an event or use `defineModel()` so the parent applies the change. For an independent local draft, copy primitive values directly and clone objects or arrays, including any nested values the child edits. A ref of the original object still shares it with the parent.",
     examples: [
       {
         title: "Let the parent own prop updates",
@@ -3243,7 +3274,7 @@ export const ruleDocumentationMetadata = {
   "vue/security/restrict-v-html": {
     description:
       "Traces the HTML bound to v-html and flags it when it comes from the route, a request, storage, or a v-model input.",
-    why: "v-html sets innerHTML without escaping, so markup in a value a visitor can shape runs as script in the page. Doctor follows the value through refs, computed values, props, and the local modules and Nuxt auto-imports its functions come from. It reports route, request, cookie, storage, fetched, and v-model values as errors, and HTML whose source it cannot trace, such as a prop, as a low-confidence warning. Shiki and uqr output, DOMPurify, sanitize-html and xss output, and string literals pass. Markdown rendered by marked or HTML-enabled markdown-it is as trusted as its input. Ordinary markdown-it instances with raw HTML disabled pass; customized or unresolved renderers produce a warning.",
+    why: "v-html sets innerHTML without escaping, so markup in a value a visitor can shape runs as script in the page. Doctor follows the value through refs, computed values, props, local imports, and Nuxt auto-imports. It reports route, request, cookie, storage, fetched, and v-model values as errors. It reports a low-confidence warning when it cannot trace the HTML source, such as a prop or the response of a fixed same-app endpoint like useFetch('/api/banner') with no dynamic request inputs or response overrides. Shiki and uqr output, known HTML escapers and sanitizers, string literals, and local raw assets pass. A literal key in configured Nuxt JSON locales passes when its interpolation is static and the configured messages are not overridden. Markdown rendered by marked or HTML-enabled markdown-it is as trusted as its input. Ordinary markdown-it instances with raw HTML disabled pass; customized or unresolved renderers produce a warning.",
     recommendedReplacement:
       "Render untrusted values as text, or sanitize them with DOMPurify.sanitize() or sanitize-html before binding them to v-html.",
     examples: [
@@ -3356,14 +3387,16 @@ export const ruleDocumentationMetadata = {
   "vue/style/prefer-define-model": {
     description: "Finds Vue style code that should use the supported define model pattern instead.",
     why: "defineModel() keeps a component's model prop, update event, modifiers, and type in one compiler-checked declaration.",
-    recommendedReplacement: "Use the Vue-supported define model pattern instead.",
+    recommendedReplacement:
+      "Use defineModel() and keep the prop's type, required, and default options in its options object.",
     examples: [
       {
         title: "Use defineModel",
         language: "vue",
         invalid:
           "<script setup lang=\"ts\">\ndefineProps<{ modelValue: string }>()\nconst emit = defineEmits<{ 'update:modelValue': [value: string] }>()\n</script>",
-        valid: '<script setup lang="ts">\nconst modelValue = defineModel<string>()\n</script>',
+        valid:
+          '<script setup lang="ts">\nconst modelValue = defineModel<string>({ required: true })\n</script>',
       },
     ],
   },
@@ -3441,9 +3474,9 @@ export const ruleDocumentationMetadata = {
   "vue/template/no-useless-template-attributes": {
     description:
       "Flags attributes and directives Vue does not apply on a `<template>` with `v-if`, `v-else-if`, `v-else`, `v-for` or `v-slot`.",
-    why: "A structural `<template>` renders its children, not an element that can receive an `id`, `class`, listener, `ref` or native `slot` attribute. `key` and `v-memo` still work on a non-slot `<template v-for>`. `v-once` still works on non-slot `v-if` and `v-for` templates unless they are `v-else-if` or `v-else` branches. The rule also skips `v-cloak` and legacy Vue 2 `slot-scope` and `scope` attributes.",
+    why: "A structural `<template>` renders its children, not an element that can receive an `id`, `class`, listener, `ref` or native `slot` attribute. Vue ignores the authored `key` when the template defines a slot. `key` and `v-memo` still work on a non-slot `<template v-for>`. `v-once` still works on non-slot `v-if` and `v-for` templates unless they are `v-else-if` or `v-else` branches. The rule also skips `v-cloak` and legacy Vue 2 `slot-scope` and `scope` attributes.",
     recommendedReplacement:
-      "Apply the attribute or directive to an intended rendered target that supports it. Keep `v-show` separate from branch selection: hiding an element should not unmount it or select another branch.",
+      "Remove a discarded `key` on a slot template. Apply other attributes or directives to an intended rendered target that supports them. Keep `v-show` separate from branch selection: hiding an element should not unmount it or select another branch.",
     examples: [
       {
         title: "Put the id on a rendered element",
@@ -3535,7 +3568,7 @@ export const ruleDocumentationMetadata = {
   "vue/template/no-index-key-on-stateful-list": {
     description:
       'Finds v-for lists keyed by the iteration index where the keyed element holds state: an element with v-model, a native input, textarea or select, a child of <TransitionGroup>, or a component whose source keeps local state. Doctor reads the component it resolves through a relative .vue import or the Nuxt component registry, and counts ref(), reactive(), defineModel(), Options API data(), v-model, form controls, <details>, transitions, and child components that keep state. A ref the template binds with ref="name" is a DOM handle and does not count. A component Doctor cannot read is reported, with low confidence, only when its name says it holds input or open state, such as UInput or SelectMenu.',
-    why: "Vue reuses DOM nodes and component instances by key. With an index key, inserting, removing or reordering items keeps each instance at its position and only patches its props, so component state, unbound input values, focus and <TransitionGroup> animations attach to a different item. A child that only renders its props and slots has nothing to misplace, so an index key there is fine. Lists over number ranges, literal arrays and top-level const array literals are skipped because they never change.",
+    why: "Vue reuses DOM nodes and component instances by key. With an index key, inserting, removing or reordering items keeps each instance at its position and only patches its props, so component state, unbound input values, focus and <TransitionGroup> animations attach to a different item. A child that only renders its props and slots has nothing to misplace. Doctor skips fixed array literals, including computed arrays whose entries are built from literals and fixed translation keys. It also skips inputs over character slots made by padding and slicing a string when the bound value is the item and the ID, ref and input handler all identify the slot by index. Unresolved layout names such as InputGroup alone do not establish state.",
     recommendedReplacement:
       'Key each item by a stable, unique field of the item itself. The fix names that field, such as :key="todo.id", when the template reads it or the item\'s literal or declared type has it. If the data has no id, assign one when the item is created rather than deriving it from its position.',
     examples: [
@@ -3618,7 +3651,7 @@ export const ruleDocumentationMetadata = {
   "vue/watch/require-post-flush-for-dom-read": {
     description:
       "Report watcher callbacks that read DOM state before Vue has flushed the component update.",
-    why: "Default watchers run before their owner's DOM update. Layout measurements can therefore reflect the previous render.",
+    why: "Default watchers run before their owner's DOM update. Layout measurements can therefore reflect the previous render, and a template ref under a v-if the watched state toggles is still unset.",
     recommendedReplacement:
       "Use { flush: 'post' }, watchPostEffect(), or await nextTick() before reading DOM state.",
     examples: [
@@ -3683,9 +3716,10 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/prefer-use-scroll-and-element": {
     description:
-      "Finds VueUse project code that should use the supported use scroll and element pattern instead.",
-    why: "VueUse scroll helpers provide reactive coordinates and manage listeners across mounting, target changes, and disposal.",
-    recommendedReplacement: "Use the VueUse-supported use scroll and element pattern instead.",
+      "Finds scroll coordinate and element bounds reads that can use reactive VueUse state. Skips scroll commands and layout snapshots in template gesture handlers, in a Vue nextTick() callback or after a confirmed await, and in watchers with explicit pre or post flush timing. Named callbacks used outside these handlers or schedulers do not get the callback exemption.",
+    why: "VueUse scroll and bounds helpers keep values reactive and manage their listeners and observers.",
+    recommendedReplacement:
+      "Use useWindowScroll() or useElementBounding() when the value needs to stay reactive. Keep native APIs for one-time measurements and scroll commands.",
     examples: [
       {
         title: "Use VueUse scroll helpers",
@@ -3715,9 +3749,9 @@ export const ruleDocumentationMetadata = {
   "vueuse/ssr/require-init-on-mounted-storage": {
     description:
       "Finds VueUse useLocalStorage(), useSessionStorage() and browser-backed useStorage() calls in SSR Nuxt apps that read storage while the page hydrates.",
-    why: "VueUse reads browser storage synchronously when the composable runs. The server has no browser storage and renders the default value, so a stored value changes the first client render and Vue reports a hydration mismatch. Guarding the call with import.meta.client does not help, because the client branch still runs during hydration.",
+    why: "VueUse can read browser storage before the first client render. The server renders the default value, so a different stored value can cause a Vue hydration mismatch. Guarding the call with import.meta.client does not help because the client branch still runs during hydration. Pinia setup stores have a separate risk: Pinia can overwrite a returned storage ref with the server payload and VueUse can save that value over the user's data.",
     recommendedReplacement:
-      "Pass { initOnMounted: true } so VueUse reads storage after the component mounts, or use useCookie() for state the server must render. A useStorage() call that passes localStorage or sessionStorage explicitly throws on the server before initOnMounted can help, so use useLocalStorage() or useSessionStorage() with { initOnMounted: true } instead. Doctor skips .client files, calls inside onMounted(), apps with ssr: false, and refs that are only read in event handlers, watch callbacks, lifecycle hooks or unrendered computed values. With @vueuse/nuxt's ssrHandlers option, useStorage() without a storage argument uses cookies; Doctor cannot see that option, so it only reports useStorage() without a storage argument in apps without @vueuse/nuxt.",
+      "Pass { initOnMounted: true } so VueUse reads storage after the component mounts, or use useCookie() for state the server must render. For returned state in a Pinia setup store, wrap the ref in skipHydrate() from pinia to prevent a payload overwrite. That does not prevent a render mismatch: if a component renders the ref and first creates the store during setup, also defer the storage read with { initOnMounted: true }. Outside component setup, VueUse can still read immediately with that option. A useStorage() call that passes localStorage or sessionStorage explicitly can throw on the server before either option can help; use useLocalStorage() or useSessionStorage() instead. Doctor skips .client files, calls inside onMounted(), and apps with ssr: false. For render mismatches it ignores refs only read in event handlers, watch callbacks, lifecycle hooks or unrendered computed values. With @vueuse/nuxt's ssrHandlers option, useStorage() without a storage argument uses cookies; Doctor cannot see that option, so it only reports useStorage() without a storage argument in apps without @vueuse/nuxt.",
     examples: [
       {
         title: "Read stored preferences after mount",
@@ -3731,7 +3765,7 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/prefer-use-timers": {
     description:
-      "Finds VueUse project code that should use the supported use timers pattern instead.",
+      "Finds timers and animation frames that can use VueUse lifecycle cleanup. It skips one-shot timers and frames used to resolve a promise.",
     why: "Effects that outlive their component create leaks and stale updates. Register cleanup where Vue or VueUse can dispose it automatically.",
     recommendedReplacement: "Use the VueUse-supported use timers pattern instead.",
     examples: [

@@ -53,6 +53,7 @@ try {
   verifyLightweightEntries();
   verifyServeRunWorker();
   verifyDoctorProcess();
+  verifyStdoutOwnership();
   writeFileSync(
     join(fixture, "package.json"),
     `${JSON.stringify({ private: true, dependencies: { nuxt: nuxtVersion } }, null, 2)}\n`,
@@ -139,6 +140,44 @@ try {
   );
 } finally {
   rmSync(temporary, { recursive: true, force: true });
+}
+
+// Start a worker after the report to exercise late stdout without racing an unref'ed worker's exit.
+function verifyStdoutOwnership() {
+  const project = join(temporary, "stdout-ownership");
+  mkdirSync(project);
+  writeFileSync(join(project, "package.json"), JSON.stringify({ private: true }));
+  const preload = join(temporary, "late-worker.mjs");
+  writeFileSync(
+    preload,
+    `import { Worker } from "node:worker_threads";
+process.once("beforeExit", () => {
+  new Worker('console.log("fixture worker banner")', { eval: true, execArgv: [] });
+});
+`,
+  );
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      join(temporary, "node_modules/vite-doctor/dist/bin.mjs"),
+      project,
+      "--framework",
+      "vite",
+      "--format",
+      "json",
+      "--no-cache",
+    ],
+    { cwd: temporary, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stderr, /fixture worker banner/, "late worker output did not reach stderr");
+  assert.doesNotThrow(
+    () => JSON.parse(result.stdout),
+    `stdout is not the report: ${result.stdout}`,
+  );
 }
 
 function verifyDoctor(args, expectedStatuses = [0], expectedCode, expectedFramework = "nuxt") {

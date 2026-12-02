@@ -413,7 +413,7 @@ async function detectNuxt(
     manifestSsr === undefined ? readNuxtConfigHydrationSsr(root, configs) : undefined;
   const builtinImports = manifestPath ? null : readNuxtConfigBuiltinImports(root, configs);
   const autoImportEntries = (manifest?.autoImports ??
-    coreAutoImports(Boolean(builtinImports))) as AutoImportEntry[];
+    coreAutoImports(builtinImports?.includeWrappers ?? false)) as AutoImportEntry[];
   const detectedAppRoots = await detectNuxtAppRoots(root);
   const appRoots = [
     ...(manifest?.layers ?? []).map((layer) => resolve(root, layer.root)),
@@ -823,7 +823,7 @@ async function globFiles(root: string, patterns: string[]): Promise<string[]> {
 }
 
 function coreAutoImports(includeWrappers: boolean): AutoImportEntry[] {
-  const composables = [
+  const composables: AutoImportEntry[] = [
     "useFetch",
     "useLazyFetch",
     "useAsyncData",
@@ -843,6 +843,13 @@ function coreAutoImports(includeWrappers: boolean): AutoImportEntry[] {
     "definePageMeta",
     "useState",
   ].map((name) => ({ name, from: "#imports", kind: "nuxt" as const }));
+  composables.push(
+    ...["computed", "defineAsyncComponent"].map((name) => ({
+      name,
+      from: "vue",
+      kind: "vue" as const,
+    })),
+  );
   return includeWrappers
     ? [
         ...composables,

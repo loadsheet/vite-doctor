@@ -1,15 +1,33 @@
 import { relative } from "pathe";
 import {
-  AnyNode,
   BROWSER_GLOBALS,
   createRule,
+  nearestFunctionOrProgram,
   rendersOnServer,
   replacementForBrowserGlobal,
   report,
+  type AnyNode,
 } from "./shared.js";
+import type { RuleContext } from "../../../../core/index.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
-import { requiresNuxtSsrProof } from "./browser-global-callers.js";
+import { rendersOnlyInClientOnlyPages, requiresNuxtSsrProof } from "./browser-global-callers.js";
 import { hasClientPluginRegistrations } from "./client-only-files.js";
+import { blockRange, inRange, moduleScriptRange } from "./module-scope-state.js";
+
+function isModuleScopeRead(ctx: RuleContext, node: AnyNode) {
+  if (nearestFunctionOrProgram(node)?.type !== "Program" || !inRange(node, moduleScriptRange(ctx)))
+    return false;
+  for (let child = node; child.__doctorParent; child = child.__doctorParent) {
+    const parent = child.__doctorParent;
+    if (
+      (parent.type === "PropertyDefinition" || parent.type === "AccessorProperty") &&
+      !parent.static &&
+      parent.value === child
+    )
+      return false;
+  }
+  return true;
+}
 
 export const noBrowserGlobalInUniversalCode = createRule({
   meta: {
@@ -27,12 +45,15 @@ export const noBrowserGlobalInUniversalCode = createRule({
   },
   async create(ctx) {
     if (!rendersOnServer(ctx)) return;
+    const setup = blockRange(ctx, "scriptSetup");
+    const clientOnlySetup = setup && (await rendersOnlyInClientOnlyPages(ctx)) ? setup : null;
     const needsGraph = requiresNuxtSsrProof(ctx) || hasClientPluginRegistrations(ctx);
     const graph = needsGraph ? await ctx.inventory.importGraph() : undefined;
     const evidence = createNuxtRuntimeEvidence(ctx, graph);
     return {
       Identifier(node: AnyNode) {
         if (!BROWSER_GLOBALS.has(node.name)) return;
+        if (inRange(node, clientOnlySetup)) return;
         const proof = evidence.universalBrowserGlobalEvidence(node);
         if (!proof) return;
         const { caller, imports } = proof;
@@ -57,7 +78,7 @@ export const noBrowserGlobalInUniversalCode = createRule({
           caller
             ? `${node.name} is browser-only, and ${relative(ctx.project.root, caller.file)}:${caller.line} calls ${caller.callee}() while Nuxt renders on the server.`
             : `${node.name} is browser-only and this file can run during SSR.`,
-          replacementForBrowserGlobal(node.name),
+          replacementForBrowserGlobal(node, isModuleScopeRead(ctx, node)),
           undefined,
           related.length ? related : undefined,
         );

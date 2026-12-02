@@ -255,7 +255,7 @@ test("reports color literals in <style> blocks under DS0002 at their SFC positio
     'The <style> block hardcodes the color #21201c in "color". The color stays the same when the theme or dark mode changes, so it can clash with the rest of the interface or lose contrast.',
   );
   expect(first?.suggestion).toBe(
-    "Replace #21201c with a theme color variable such as var(--color-<name>), and declare --color-<name> in the theme stylesheet first if the color is new.",
+    "Replace #21201c with var(--color-<name>), where --color-<name> is a theme variable with the same color, declared in the theme stylesheet if none exists.",
   );
   expect(first?.fix ?? null).toBeNull();
   expect(first?.confidence).toBe("heuristic-medium");
@@ -421,7 +421,7 @@ test("does not inherit a CSS Module theme from an enclosing selector alone", asy
   );
 });
 
-test("points <style> fixes at Nuxt UI's color variables in a Nuxt UI project", async () => {
+test("does not name a Nuxt UI color variable of another color in a <style> fix", async () => {
   const source = "<template><div /></template>\n<style>\ndiv { color: #21201c; }\n</style>\n";
   const result = await runProjectFixture({
     framework: "vue",
@@ -430,7 +430,7 @@ test("points <style> fixes at Nuxt UI's color variables in a Nuxt UI project", a
     files: { "src/Box.vue": source },
   });
   expect(result.diagnostics.map((d) => d.suggestion)).toEqual([
-    "Replace #21201c with a Nuxt UI color variable such as var(--ui-primary) or var(--ui-text-muted), or a theme variable declared in the theme stylesheet.",
+    "Replace #21201c with var(--color-<name>), where --color-<name> is a theme variable with the same color, declared in the theme stylesheet if none exists.",
   ]);
 });
 
@@ -679,17 +679,17 @@ test("adds no second evidence gap for an SFC script Doctor could not parse eithe
 test("an edit for a Vue template class applies and compiles, including in a BOM-prefixed SFC", async () => {
   const { parse, compileTemplate } = await import("@vue/compiler-sfc");
   for (const source of [
-    "<template>\n  <div :class=\"'p-[13px]'\" />\n</template>\n",
-    '﻿<template>\n  <div class="p-[13px]" />\n</template>\n',
+    "<template>\n  <div :class=\"'bg-blue-500'\" />\n</template>\n",
+    '﻿<template>\n  <div class="bg-blue-500" />\n</template>\n',
   ]) {
     const result = await runProjectFixture({
       framework: "vue",
       dependencies: tailwind,
-      rules: [noArbitraryValues],
+      rules: [noRawColors],
       files: { "src/styles.css": theme, "src/Box.vue": source },
     });
     const fixed = applied(source, result.diagnostics[0]);
-    expect(fixed).toBe(source.replace("p-[13px]", "p-3.25"));
+    expect(fixed).toBe(source.replace("bg-blue-500", "bg-primary"));
     const { descriptor, errors } = parse(fixed);
     expect(errors).toEqual([]);
     const compiled = compileTemplate({
@@ -703,15 +703,15 @@ test("an edit for a Vue template class applies and compiles, including in a BOM-
 
 test("offers no edit when the template attribute encodes characters the edit would decode", async () => {
   const source =
-    "<template>\n  <div :class=\"'p-[13px] before:content-[&quot;hi&quot;]'\" />\n</template>\n";
+    "<template>\n  <div :class=\"'bg-blue-500 before:content-[&quot;hi&quot;]'\" />\n</template>\n";
   const result = await runProjectFixture({
     framework: "vue",
     dependencies: tailwind,
-    rules: [noArbitraryValues],
+    rules: [noRawColors],
     files: { "src/styles.css": theme, "src/Quote.vue": source },
   });
-  expect(result.diagnostics.map((d) => [d.code, d.fix ?? null])).toEqual([["DS0003", null]]);
-  expect(result.diagnostics[0]?.suggestion).toContain("p-3.25");
+  expect(result.diagnostics.map((d) => [d.code, d.fix ?? null])).toEqual([["DS0002", null]]);
+  expect(result.diagnostics[0]?.suggestion).toContain("bg-primary");
 });
 
 test("Nuxt UI tokens stay exempt when a custom message or settings note rewrites the finding", async () => {

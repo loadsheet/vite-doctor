@@ -24,6 +24,7 @@ import {
   scriptNodesOfType,
 } from "../../../../core/internal/script-index.js";
 import { isClientOnlyPath } from "./client-only-files.js";
+import { isVueUseClientCallbackExecution } from "./vueuse-callback-evidence.js";
 
 export type NuxtExecutionEvidence =
   | "setup-time"
@@ -38,7 +39,7 @@ const TEMPLATE_DIRECTIVE_RE_G = /[@:]\w+(?:\.[\w.]+)?\s*=\s*["']([^"']+)["']/g;
 const TEMPLATE_EVENT_RE_G = /(?:@|v-on:)[\w:-]+(?:\.[\w.]+)?\s*=\s*["']([^"']+)["']/g;
 const IDENT_RE_G = /\b[A-Za-z_$][\w$]*\b/g;
 const CLIENT_CALLBACK_RE =
-  /^(useEventListener|addEventListener|onKeyDown|onKeyUp|onKeyStroke|onClickOutside|onLongPress|usePointerSwipe|useSwipe|useIntersectionObserver|useResizeObserver|useMutationObserver|defineShortcuts)$/;
+  /^(useEventListener|addEventListener|onKeyDown|onKeyUp|onKeyStroke|onClickOutside|onLongPress|usePointerSwipe|useSwipe|useIntersectionObserver|useResizeObserver|defineShortcuts)$/;
 const CLIENT_LIFECYCLE_RE = /^(onMounted|onBeforeMount|onBeforeUnmount|onUnmounted)$/;
 const LIFECYCLE_RE =
   /^(onMounted|onBeforeMount|onBeforeUnmount|onUnmounted|watch|watchEffect|watchPostEffect|nextTick)$/;
@@ -48,6 +49,51 @@ const COMMAND_LIKE_RE =
   /^(on[A-Z]|handle|handler|callback|execute|run|open|close|toggle|submit|select|copy|download|navigate|scroll)/;
 
 export { isClientOnlyPath };
+
+export function isSkippedBySsrFlag(operation: AnyNode): boolean {
+  for (
+    let child = operation, parent = child.__doctorParent;
+    parent;
+    child = parent, parent = child.__doctorParent
+  ) {
+    if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
+      const onServer = ssrFlagValue(parent.test);
+      if (
+        (onServer === false && child === parent.consequent) ||
+        (onServer === true && child === parent.alternate)
+      )
+        return true;
+    }
+    if (parent.type === "LogicalExpression" && child === parent.right) {
+      const onServer = ssrFlagValue(parent.left);
+      if (
+        (parent.operator === "&&" && onServer === false) ||
+        (parent.operator === "||" && onServer === true)
+      )
+        return true;
+    }
+  }
+  return false;
+}
+
+function ssrFlagValue(expression: AnyNode): boolean | undefined {
+  const node = unwrapExpression(expression);
+  if (node?.type === "UnaryExpression" && node.operator === "!") {
+    const value = ssrFlagValue(node.argument);
+    return value === undefined ? undefined : !value;
+  }
+  if (node?.type !== "MemberExpression" || node.computed) return;
+  const object = unwrapExpression(node.object);
+  if (
+    object?.type !== "MetaProperty" ||
+    object.meta.name !== "import" ||
+    object.property.name !== "meta"
+  )
+    return;
+  const flag = node.property?.name;
+  if (flag === "client") return false;
+  if (flag === "server") return true;
+}
 
 export function classifyExecutionEvidence(
   ctx: RuleContext,
@@ -127,7 +173,6 @@ export function isLikelyRenderedTimeExpression(
   const declarator = nearestVariableDeclarator(node);
   const name = declarator?.id?.type === "Identifier" ? declarator.id.name : "";
   if (name && references.some((reference) => reference.name === name)) return true;
-  if (name && new RegExp(`{{[^}]*\\b${escapeRegExp(name)}\\b[^}]*}}`).test(template)) return true;
   if (isHydratingStateValue(node)) return true;
   const owner = nearestFunctionOrProgram(node);
   if (owner && renderedSetupWrite(ctx, node, owner, references)) return true;
@@ -1679,8 +1724,22 @@ function templateParent(node: AnyNode): AnyNode {
 }
 
 /** Whether a rendered template expression reads the script binding `name`. */
-export function isRenderedTemplateName(ctx: RuleContext, name: string) {
-  return getRenderedReferences(ctx).some((reference) => reference.name === name);
+export function isRenderedTemplateName(
+  ctx: RuleContext,
+  name: string,
+  member?: string,
+  inactive?: ReadonlySet<TemplateElementNode>,
+) {
+  return getRenderedReferences(ctx, inactive).some((reference) => {
+    if (reference.name !== name) return false;
+    if (member === undefined) return true;
+    const parent = templateParent(reference);
+    return (
+      parent?.type === "MemberExpression" &&
+      parent.object === reference &&
+      (parent.computed ? parent.property?.value : parent.property?.name) === member
+    );
+  });
 }
 
 /** Identifiers that rendered template expressions read from script, skipping template locals. */
@@ -2545,6 +2604,8 @@ function computeExecutionEvidence(
   )
     return "client-only";
   if (ctx.helpers.isNuxtServerFile(ctx.file.relativePath)) return "server-only";
+  if (isVueUseClientCallbackExecution(ctx, node, () => getTemplateSource(ctx)))
+    return "client-only";
   if (isCallFlowClientCallable(ctx, node)) return "event-handler";
   if (isReturnedCommandCallback(node)) return "returned-command";
   if (
@@ -2574,7 +2635,7 @@ function getTemplateBlock(ctx: RuleContext) {
   )?.template;
 }
 
-const CLIENT_ONLY_TAGS = new Set(["ClientOnly", "client-only"]);
+export const CLIENT_ONLY_TAGS: ReadonlySet<string> = new Set(["ClientOnly", "client-only"]);
 const NUXT_TIME_TAGS = new Set(["NuxtTime", "nuxt-time"]);
 const CONTROL_DIRECTIVES = new Set(["if", "else-if", "show", "for"]);
 
@@ -2664,7 +2725,7 @@ const EMPTY_BRANCHES: ReadonlySet<TemplateElementNode> = new Set();
 
 export function initiallyInactiveTemplateBranches(
   ctx: RuleContext,
-  portalSlots: ReadonlySet<TemplateElementNode>,
+  portalSlots: ReadonlySet<TemplateElementNode> = EMPTY_BRANCHES,
 ): ReadonlySet<TemplateElementNode> {
   const root = ctx.file.templateAst;
   if (!root || !/\bv-(?:if|else-if|for)\s*=/.test(getTemplateSource(ctx))) return portalSlots;

@@ -11,7 +11,7 @@ import {
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "pathe";
 import { valid } from "semver";
-import { parseScript } from "./script.js";
+import { parseScript, parseScriptResult } from "./script.js";
 import { RuleInputs } from "./rule-inputs.js";
 import { declaredRuntimes, runtimePackageNames } from "./runtime-packages.js";
 import type {
@@ -893,9 +893,9 @@ const NUXT_ENVIRONMENT_OVERRIDES = ["$development", "$production", "$test", "$en
 
 /** Without a registry, accept built-in wrappers only when source config leaves providers alone. */
 export function readNuxtConfigBuiltinImports(root: string, configs: NuxtConfigCache) {
-  if (autoRegisteredNuxtLayers(root).length) return null;
+  const hasAutoLayers = autoRegisteredNuxtLayers(root).length > 0;
   const config = readNuxtConfig(root, configs);
-  if (!config) return { autoImport: true };
+  if (!config) return { autoImport: true, includeWrappers: !hasAutoLayers };
   const program = parseScript(config.file, config.text) as { body?: AnyRuntimeNode[] } | null;
   const exported = program?.body?.find((node) => node.type === "ExportDefaultDeclaration");
   let options = unwrapExpression(exported?.declaration);
@@ -911,26 +911,25 @@ export function readNuxtConfigBuiltinImports(root: string, configs: NuxtConfigCa
   if (
     !options ||
     !staticProperties(options) ||
-    ["extends", "hooks", ...NUXT_ENVIRONMENT_OVERRIDES].some(
+    ["hooks", ...NUXT_ENVIRONMENT_OVERRIDES].some(
       (key) => objectProperty(options, key).state !== "absent",
     )
   )
     return null;
+  const hasLayers = hasAutoLayers || objectProperty(options, "extends").state !== "absent";
   const imports = objectProperty(options, "imports");
-  if (imports.state === "absent") return { autoImport: true };
+  if (imports.state === "absent") return { autoImport: true, includeWrappers: !hasLayers };
   if (imports.state !== "resolved") return null;
   const value = unwrapExpression(imports.value);
-  if (
-    !value ||
-    !staticProperties(value) ||
-    ["imports", "presets", "dirs"].some((key) => objectProperty(value, key).state !== "absent")
-  )
-    return null;
+  if (!value || !staticProperties(value)) return null;
+  const includeWrappers =
+    !hasLayers &&
+    ["imports", "presets", "dirs"].every((key) => objectProperty(value, key).state === "absent");
   const injection = objectProperty(value, "autoImport");
-  if (injection.state === "absent") return { autoImport: true };
+  if (injection.state === "absent") return { autoImport: true, includeWrappers };
   const setting = injection.state === "resolved" ? unwrapExpression(injection.value) : null;
   if (setting?.type === "Literal" && typeof setting.value === "boolean")
-    return { autoImport: setting.value };
+    return { autoImport: setting.value, includeWrappers };
   return null;
 }
 
@@ -961,12 +960,17 @@ export function readExportedNuxtOption(
   file: string,
   text: string,
   option: string,
-  nested?: string,
+  nested?: string | readonly string[],
+  requireReadableExport = false,
 ): AnyRuntimeNode | null | undefined {
-  const program = parseScript(file, text) as { body?: AnyRuntimeNode[] } | null;
-  if (!program) return new RegExp(`\\b${nested ?? option}\\b`).test(text) ? null : undefined;
+  const path = [option, ...(typeof nested === "string" ? [nested] : (nested ?? []))];
+  const leaf = path.at(-1)!;
+  const parsed = parseScriptResult(file, text);
+  if (requireReadableExport && (!parsed.ast || parsed.errors.length)) return null;
+  const program = parsed.ast as { body?: AnyRuntimeNode[] } | null;
+  if (!program) return new RegExp(`\\b${leaf}\\b`).test(text) ? null : undefined;
   const exported = program.body?.find((node) => node.type === "ExportDefaultDeclaration");
-  if (!exported) return undefined;
+  if (!exported) return requireReadableExport ? null : undefined;
   let config = unwrapExpression(exported.declaration);
   if (config?.type === "CallExpression" && config.callee?.name === "defineNuxtConfig") {
     config = unwrapExpression(config.arguments?.[0]);
@@ -980,17 +984,17 @@ export function readExportedNuxtOption(
     const value = unwrapExpression(override.value);
     if (value?.type !== "ObjectExpression") return null;
     const source = text.slice(value.start, value.end);
-    if (source.includes(nested ?? option) || source.includes("...")) return null;
+    if (source.includes(leaf) || source.includes("...")) return null;
   }
-  const parent = nested ? objectProperty(config, option) : undefined;
-  if (parent?.state === "absent") return undefined;
-  if (parent?.state === "unknown") return null;
-  const object = parent ? unwrapExpression(parent.value) : config;
-  if (object?.type !== "ObjectExpression") return null;
-  const flag = objectProperty(object, nested ?? option);
-  if (flag.state === "absent") return undefined;
-  if (flag.state === "unknown") return null;
-  return unwrapExpression(flag.value) ?? null;
+  let value: AnyRuntimeNode | undefined = config;
+  for (const key of path) {
+    if (value?.type !== "ObjectExpression") return null;
+    const property = objectProperty(value, key);
+    if (property.state === "absent") return undefined;
+    if (property.state === "unknown") return null;
+    value = unwrapExpression(property.value);
+  }
+  return value ?? null;
 }
 
 type AnyRuntimeNode = Record<string, any>;

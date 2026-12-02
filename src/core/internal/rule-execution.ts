@@ -535,9 +535,12 @@ function createRuleRun(
     cache: frame.cache,
     inventory: {
       async sourcePaths(kind) {
-        if (phase === "file")
+        if (
+          phase === "file" &&
+          (kind !== "html" || !rule.meta.requires?.crossFile || rule.meta.cacheScope !== "none")
+        )
           throw new Error(
-            `Rule ${rule.meta.id} must use workspace execution to read source paths.`,
+            `Rule ${rule.meta.id} must use workspace execution to read source paths or declare uncached cross-file execution to read HTML paths.`,
           );
         readsInventory = true;
         if (kind === "html") return selectHtmlPaths(session.root, session.config, session.project);
@@ -548,7 +551,7 @@ function createRuleRun(
       componentUsage() {
         if (phase === "file" && (!rule.meta.requires?.crossFile || rule.meta.cacheScope !== "none"))
           throw new Error(
-            `Rule ${rule.meta.id} read the component usage graph from a file Rule. Set meta.requires.crossFile and meta.cacheScope to "none", or set meta.execution to "workspace".`,
+            `Rule ${rule.meta.id} read the component usage graph from a file Rule. Set meta.requires.crossFile to true and meta.cacheScope to "none", or set meta.execution to "workspace".`,
           );
         readsInventory = true;
         return componentUsageGraph(session);

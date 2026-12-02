@@ -15,9 +15,19 @@ import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-han
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
 import { designSystemCopy, findingData, fixedColorConsequence } from "./copy.js";
 import { ownerUses } from "./inventory.js";
+import { readScale, tailwindVersion } from "./scale.js";
 import { isUiKitFile } from "../contracts.js";
-import { isNuxtUiColorClass, isNuxtUiStyle, nuxtUiColors, type StyleCall } from "./nuxt-ui.js";
-import { styleBlockColors } from "./style-blocks.js";
+import {
+  isNuxtUiColorClass,
+  isNuxtUiStyle,
+  nuxtUiColors,
+  nuxtUiColorUtility,
+  type StyleCall,
+} from "./nuxt-ui.js";
+import { packageLayers } from "./layers.js";
+import { parseRgb, samePaint } from "./paint.js";
+import { styleBlockColors, type StyleColor } from "./style-blocks.js";
+import { baseUtility, colorUtility, splitVariants } from "./tailwind.js";
 
 // Upstream ESLint rule names keep the `shadcn/` plugin key, so `eslint-disable shadcn/...` comments still apply.
 const ruleName = (id: string) => `shadcn/${id.slice("design-system/".length)}`;
@@ -72,11 +82,22 @@ export function createDesignSystemRule(options: {
       const code = codeForRuleId(diagnosticCodesByRuleId, options.id);
       const diagnostic = diagnosticForCode(diagnostics, code);
       if (!code || !diagnostic) throw doctorInternalDiagnostics.DOC0013({ ruleId: options.id });
-      const templates = (await loadShadcnLint()).templates[options.rule] ?? {};
+      const lint = await loadShadcnLint();
+      const templates = lint.templates[options.rule] ?? {};
       const bomOffset = ctx.file.text.startsWith("\uFEFF") ? 1 : 0;
       // A mask's colors set its luminance, which is never painted.
       const masks = options.rule === "no-raw-colors" ? svgMasks(ctx) : [];
-      const messages = linted.filter((message) => {
+      const layers = options.rule === "no-raw-colors" ? packageLayers(ctx) : undefined;
+      const semanticColors =
+        options.rule === "no-raw-colors"
+          ? new Set([...(lint.colorTokensFor(ctx.file.path) ?? []), ...(layers?.colors ?? [])])
+          : new Set<string>();
+      const version = options.rule === "no-arbitrary-values" ? tailwindVersion(ctx) : undefined;
+      const read =
+        options.rule === "no-arbitrary-values"
+          ? linted.map((message) => rescaled(ctx, version, message, templates))
+          : linted;
+      const messages = read.filter((message) => {
         if (masks.length) {
           const { start } = lintRange(ctx.file.text, message, bomOffset);
           if (masks.some((mask) => start >= mask.start && start < mask.end)) return false;
@@ -85,9 +106,11 @@ export function createDesignSystemRule(options: {
         if (report?.styleCall && isNuxtUiStyle(ctx, report.styleCall)) return false;
         const className = (report?.data ?? findingData(message, templates)?.data)?.className;
         if (typeof className !== "string" || !className) return true;
+        if (layers && undeclaredIds.has(message.messageId ?? "") && layers.declares(className))
+          return false;
         if (
           report?.defaultArbitraryPolicy &&
-          (isCustomArbitraryUtility(className) || isThemeVariableUtility(className))
+          (isCustomArbitraryUtility(className, version?.major) || isThemeVariableUtility(className))
         )
           return false;
         // Nuxt UI generates its color tokens at build time, where @shadcn/lint cannot read them.
@@ -99,9 +122,7 @@ export function createDesignSystemRule(options: {
         ctx.report(
           diagnostic({
             why: `The <style> block hardcodes the color ${color.text} in "${color.property}". ${fixedColorConsequence}`,
-            fix: nuxtUi
-              ? `Replace ${color.text} with a Nuxt UI color variable such as var(--ui-primary) or var(--ui-text-muted), or a theme variable declared in the theme stylesheet.`
-              : `Replace ${color.text} with a theme color variable such as var(--color-<name>), and declare --color-<name> in the theme stylesheet first if the color is new.`,
+            fix: styleColorFix(color, styleColors),
           }),
           {
             ruleId: options.id,
@@ -121,57 +142,67 @@ export function createDesignSystemRule(options: {
           },
         );
       for (const message of messages) {
+        const report = recordedReports.get(message);
+        const partial =
+          layers?.unread.length && undeclaredIds.has(message.messageId ?? "")
+            ? layers.unread
+            : undefined;
         const suggested = message.suggestions?.[0];
         const editable =
+          !partial &&
           suggested &&
           preservesSource(
             ctx,
             suggested.fix.range[0] + bomOffset,
             suggested.fix.range[1] + bomOffset,
           );
-        ctx.report(
-          diagnostic(
-            designSystemCopy(
-              options.rule,
-              message,
-              templates,
-              options.docsUrl,
-              recordedReports.get(message)?.themeVariableStyle,
-            ),
-          ),
-          {
-            ruleId: options.id,
-            severity: ctx.severity,
-            category: "ui",
-            file: ctx.file.path,
-            range: lintRange(ctx.file.text, message, bomOffset),
-            fix: editable
-              ? {
-                  kind: "suggestion",
-                  message: suggested.desc,
-                  edits: [
-                    {
-                      range: {
-                        start: suggested.fix.range[0] + bomOffset,
-                        end: suggested.fix.range[1] + bomOffset,
-                      },
-                      text: suggested.fix.text,
+        const copy = designSystemCopy(options.rule, message, templates, options.docsUrl, report, {
+          unreadLayers: partial,
+          darkMode: darkModeOf(report, semanticColors, nuxtUi),
+          attributeFix:
+            options.rule === "no-raw-colors" && message.messageId?.startsWith("rawColorAttribute")
+              ? attributeFix(
+                  ctx,
+                  findingData(message, templates)?.data,
+                  report?.svgPaints,
+                  lintRange(ctx.file.text, message, bomOffset).start - bomOffset,
+                  bomOffset,
+                )
+              : undefined,
+        });
+        ctx.report(diagnostic(copy), {
+          ruleId: options.id,
+          severity: ctx.severity,
+          category: "ui",
+          file: ctx.file.path,
+          range: lintRange(ctx.file.text, message, bomOffset),
+          ...(partial && { confidence: "heuristic-low" as const }),
+          fix: editable
+            ? {
+                kind: "suggestion",
+                message: suggested.desc,
+                edits: [
+                  {
+                    range: {
+                      start: suggested.fix.range[0] + bomOffset,
+                      end: suggested.fix.range[1] + bomOffset,
                     },
-                  ],
-                }
-              : null,
-            tags: ["design-system", "@shadcn/lint"],
-          },
-        );
+                    text: suggested.fix.text,
+                  },
+                ],
+              }
+            : null,
+          tags: ["design-system", "@shadcn/lint"],
+        });
       }
     },
   });
 }
-
 interface ShadcnLint {
   Linter: typeof Linter;
   parser: Linter.Parser;
   plugin: NonNullable<Linter.Config["plugins"]>[string];
+  colorTokensFor(file: string): Set<string> | null;
   /** Each upstream Rule's `meta.messages`, keyed by Rule name. */
   templates: Record<string, Record<string, string>>;
 }
@@ -214,6 +245,7 @@ function loadShadcnLint(): Promise<ShadcnLint> {
     Linter: eslint.Linter,
     parser: (parser.default ?? parser) as Linter.Parser,
     plugin: recordingReportData(shadcn.plugin as ShadcnLint["plugin"]),
+    colorTokensFor: shadcn.project.colorTokensFor,
     templates: Object.fromEntries(
       Object.entries(shadcn.plugin.rules).map(([name, rule]) => [name, rule.meta?.messages ?? {}]),
     ),
@@ -226,7 +258,11 @@ function loadShadcnLint(): Promise<ShadcnLint> {
 type RecordedReport = {
   data: Record<string, unknown>;
   defaultArbitraryPolicy: boolean;
+  baselineRestylePolicy?: "default" | "configured";
   themeVariableStyle: boolean;
+  /** The whole class string a raw palette class was found in. */
+  classList?: string;
+  svgPaints?: SvgPaintEvidence;
   styleCall?: StyleCall;
 };
 const recordedReports = new WeakMap<Linter.LintMessage, RecordedReport>();
@@ -273,6 +309,8 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
           }) {
             const defaultArbitraryPolicy =
               name === "no-arbitrary-values" && !hasVocabularyPolicy(context.options[0]);
+            const layoutBaseline =
+              name === "no-restyle" ? restyleLayoutBaseline(context.options[0]) : undefined;
             const recording = Object.create(context, {
               report: {
                 value(descriptor: ReportDescriptor) {
@@ -287,11 +325,28 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
                     const report = {
                       data,
                       defaultArbitraryPolicy,
+                      baselineRestylePolicy:
+                        descriptor.messageId === "layoutClassClosed" &&
+                        typeof data.component === "string"
+                          ? layoutBaseline?.(data.component)
+                          : undefined,
                       themeVariableStyle:
                         name === "no-inline-styles" &&
                         descriptor.messageId === "inlineStyle" &&
                         typeof data.property === "string" &&
                         isThemeVariableStyle(descriptor.node, data.property),
+                      classList:
+                        name === "no-raw-colors" && descriptor.messageId?.startsWith("paletteClass")
+                          ? stringValue(descriptor.node)
+                          : undefined,
+                      svgPaints:
+                        name === "no-raw-colors" &&
+                        descriptor.messageId?.startsWith("rawColorAttribute")
+                          ? svgPaintsOf(
+                              descriptor.node,
+                              (context.sourceCode as SourceCode).visitorKeys,
+                            )
+                          : undefined,
                       styleCall:
                         name === "no-inline-styles" && descriptor.messageId === "dynamicStyle"
                           ? styleCallOf(context.sourceCode as ScopeSource, descriptor.node)
@@ -543,6 +598,39 @@ function addEvidenceGap(ctx: RuleContext, message: string): void {
   ];
 }
 
+/** The finding as Doctor reads the project's scale, which can differ from @shadcn/lint's reading. */
+function rescaled(
+  ctx: RuleContext,
+  version: ReturnType<typeof tailwindVersion>,
+  message: Linter.LintMessage,
+  templates: Record<string, string>,
+): Linter.LintMessage {
+  const report = recordedReports.get(message);
+  const proseOnly = () => {
+    if (!message.suggestions?.some(({ messageId }) => messageId === "useScale")) return message;
+    const read = { ...message, suggestions: undefined };
+    if (report) recordedReports.set(read, report);
+    return read;
+  };
+  // A custom message replaces the upstream text, so the project's own wording stays.
+  if (!report || !findingData(message, templates)) return proseOnly();
+  const reading = readScale(ctx, version, message.messageId, report.data);
+  const template = reading && templates[reading.messageId];
+  if (!reading || !template) return proseOnly();
+  const { messageId, ...found } = reading;
+  const data: Record<string, unknown> = { ...report.data, ...found };
+  const read: Linter.LintMessage = {
+    ...message,
+    messageId,
+    message: template.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, name: string) =>
+      name in data ? String(data[name]) : match,
+    ),
+    suggestions: undefined,
+  };
+  recordedReports.set(read, { ...report, data });
+  return read;
+}
+
 // vue-eslint-parser decodes template entities, so an edit over `&quot;` would write a raw quote
 // into the attribute. Such findings keep their prose fix without an edit.
 function preservesSource(ctx: RuleContext, start: number, end: number): boolean {
@@ -561,6 +649,223 @@ function isOgImageTemplate(ctx: RuleContext): boolean {
   if (/(?:^|\/)app\/(?:.+\/)?(?:opengraph|twitter)-image\.[jt]sx$/.test(path))
     return ownerUses(ctx, ["next"]);
   return false;
+}
+
+const undeclaredIds = new Set(["undeclaredToken", "undeclaredTokenTypo"]);
+
+function styleColorFix(color: StyleColor, all: readonly StyleColor[]): string {
+  const rgb = parseRgb(color.text);
+  const variable = "var(--color-<name>)";
+  const percent = opacityPercent(color.alpha);
+  const value = percent ? `color-mix(in srgb, ${variable} ${percent}, transparent)` : variable;
+  const why =
+    "--color-<name> is a theme variable with the same color, declared in the theme stylesheet if none exists";
+  const fix =
+    color.alpha === undefined
+      ? `Use a theme variable with the same color in place of ${color.text}, keeping its opacity.`
+      : `Replace ${color.text} with ${value}, where ${why}${percent ? `, and the mix keeps its ${percent} opacity` : ""}.`;
+  const twins = all.filter((other) => {
+    if (other === color || other.rule !== color.rule) return false;
+    const paint = parseRgb(other.text);
+    return rgb && paint && samePaint(rgb, paint);
+  });
+  if (!twins.length) return fix;
+  const places = twins.map((other) => `${other.text} in "${other.property}"`).join(", ");
+  return `${fix} Use the same variable for ${places} in this rule, so the colors stay matched.`;
+}
+
+function opacityPercent(alpha: number | undefined): string | undefined {
+  return alpha !== undefined && alpha < 1 ? `${Number((alpha * 100).toPrecision(15))}%` : undefined;
+}
+
+function stringValue(node: ReportDescriptor["node"]): string | undefined {
+  if (typeof node?.value === "string") return node.value;
+  return node?.quasis?.map(({ value }) => value.cooked ?? "").join(" ");
+}
+
+const paletteColorClass =
+  /^(.+?)-((?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|mauve|olive|mist|taupe)-\d+|black|white|\[.+\])(?:\/[\w.%[\]]+)?$/;
+const arbitraryColor =
+  /^(?:color:|#[\da-f]+$|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\()/i;
+
+/** A `border` width next to `dark:border-zinc-700` sets no color, so it is not a pair. */
+function darkModeOf(
+  report: RecordedReport | undefined,
+  semanticColors: ReadonlySet<string>,
+  nuxtUi: ReturnType<typeof nuxtUiColors>,
+): "pair" | "dark-only" | undefined {
+  const className = report?.data.className;
+  if (!report?.classList || typeof className !== "string") return undefined;
+  const color = (token: string) => {
+    const variants = splitVariants(token);
+    const base = variants.pop()!.replace(/^!|!$/g, "");
+    const match = paletteColorClass.exec(base);
+    const value = match?.[2];
+    const semanticBase = base.replace(/\/[\w.%[\]]+$/, "");
+    const utility =
+      value && (!value.startsWith("[") || arbitraryColor.test(value.slice(1, -1)))
+        ? match?.[1]
+        : (colorUtility(semanticBase, semanticColors)?.utility ??
+          (nuxtUi && nuxtUiColorUtility(semanticBase, nuxtUi)));
+    if (!utility) return undefined;
+    const dark = variants.includes("dark");
+    const others = variants.filter((variant) => variant !== "dark").join(":");
+    return { dark, key: `${others}:${utility}` };
+  };
+  const flagged = color(className);
+  if (!flagged) return undefined;
+  const paired = report.classList.split(/\s+/).some((token) => {
+    const other = color(token);
+    return other && other.dark !== flagged.dark && other.key === flagged.key;
+  });
+  if (paired) return "pair";
+  return flagged.dark ? "dark-only" : undefined;
+}
+
+const svgPaint = /^(?:fill|stroke|color|stop-?color|flood-?color|lighting-?color)$/i;
+const noPaint = /^(?:none|transparent)$/i;
+
+/** currentColor fits only an `<svg>` that paints one color outside its masks. */
+function attributeFix(
+  ctx: RuleContext,
+  data: Record<string, string> | undefined,
+  evidence: SvgPaintEvidence | undefined,
+  offset: number,
+  bomOffset: number,
+): string | undefined {
+  if (!data?.attribute || !data.value) return undefined;
+  const { attribute, value } = data;
+  const rgb = parseRgb(value);
+  const percent = opacityPercent(rgb?.[3]);
+  const mix = (variable: string) => `color-mix(in srgb, ${variable} ${percent}, transparent)`;
+  const variable = percent
+    ? `${mix("var(--color-<name>)")}, where --color-<name> is an opaque theme variable with the same color`
+    : "a theme variable with the same color, declaring --color-<name> in the theme stylesheet if none exists";
+  const twins = rgb
+    ? (evidence?.paints ?? []).filter((paint) => {
+        if (offset >= paint.start && offset < paint.end) return false;
+        const other = parseRgb(paint.value);
+        return other && samePaint(rgb, other);
+      })
+    : [];
+  const lines = [...new Set(twins.map((paint) => lineAt(ctx.file.text, paint.start + bomOffset)))];
+  const shared = lines.length
+    ? ` Use the same variable for the other paint attributes set to ${value} on line${lines.length === 1 ? "" : "s"} ${lines.join(", ")}, so they stay matched.`
+    : "";
+  const multicolor =
+    evidence &&
+    [...evidence.values].some((other) => {
+      if (other.toLowerCase() === value.toLowerCase()) return false;
+      const otherRgb = parseRgb(other);
+      return !rgb || !otherRgb || !samePaint(rgb, otherRgb);
+    });
+  if (evidence?.values.size && !evidence.unknown && !multicolor && !percent)
+    return `Use currentColor with a text color class, or ${variable}.${shared}`;
+  const reason = evidence?.unknown
+    ? " Doctor could not establish that the <svg> paints a single color, so change only this paint."
+    : multicolor
+      ? " The <svg> paints several colors, so currentColor would give its shapes the same color."
+      : "";
+  return `Replace ${attribute}="${value}" on this shape with ${variable}.${shared}${reason}`;
+}
+
+function lineAt(text: string, offset: number): number {
+  let line = 1;
+  for (
+    let index = text.indexOf("\n");
+    index !== -1 && index < offset;
+    index = text.indexOf("\n", index + 1)
+  )
+    line++;
+  return line;
+}
+
+type SvgPaint = SourceSpan & { value: string };
+interface SvgPaintEvidence {
+  paints: SvgPaint[];
+  values: Set<string>;
+  unknown: boolean;
+}
+const svgPaintCache = new WeakMap<object, SvgPaintEvidence>();
+const fillableSvgTag = /^(?:circle|ellipse|path|polygon|polyline|rect|text|textpath|tspan)$/i;
+const svgContainerTag =
+  /^(?:svg|g|a|switch|line|defs|mask|clippath|title|desc|metadata|lineargradient|radialgradient|stop)$/i;
+
+function svgPaintsOf(
+  node: AnyNode,
+  visitorKeys: SourceCode["visitorKeys"],
+): SvgPaintEvidence | undefined {
+  const tag = (element: AnyNode): string | undefined => {
+    if (element.type === "VElement") return element.name;
+    if (element.type === "JSXElement" && element.openingElement?.name?.type === "JSXIdentifier")
+      return element.openingElement.name.name;
+    return undefined;
+  };
+  let svg: AnyNode;
+  for (let parent = node?.parent; parent; parent = parent.parent) {
+    if (tag(parent) === "svg") svg = parent;
+  }
+  if (!svg) return undefined;
+  const cached = svgPaintCache.get(svg);
+  if (cached) return cached;
+  const evidence: SvgPaintEvidence = { paints: [], values: new Set(), unknown: false };
+  const addPaint = (value: string) => {
+    if (!noPaint.test(value) && parseRgb(value)?.[3] !== 0) evidence.values.add(value);
+  };
+  const visit = (child: AnyNode, inheritedFill: string): void => {
+    if (!child) return;
+    const element = tag(child);
+    if (element === "mask") return;
+    let fill = inheritedFill;
+    if (child.type === "VElement" || child.type === "JSXElement") {
+      if (!element || (!fillableSvgTag.test(element) && !svgContainerTag.test(element)))
+        evidence.unknown = true;
+      const attrs: AnyNode[] = (child.startTag ?? child.openingElement).attributes;
+      for (const attr of attrs) {
+        const name = attr.directive
+          ? attr.key.name.name === "bind" && attr.key.argument?.type === "VIdentifier"
+            ? attr.key.argument.name
+            : undefined
+          : (attr.name?.name ?? attr.key?.name);
+        if (typeof name !== "string") {
+          if (attr.type === "JSXSpreadAttribute" || attr.key?.name?.name === "bind")
+            evidence.unknown = true;
+          continue;
+        }
+        if (/^(?:style|class|classname)$/i.test(name)) evidence.unknown = true;
+        if (!svgPaint.test(name)) continue;
+        const literal = attr.value?.expression ?? attr.value;
+        const staticValue =
+          literal?.type === "TemplateLiteral" && !literal.expressions.length
+            ? literal.quasis[0].value.cooked
+            : literal?.value;
+        const value = typeof staticValue === "string" ? staticValue.trim() : undefined;
+        if (!value || /^(?:url\(|var\(|initial$|unset$|revert)/i.test(value)) {
+          evidence.unknown = true;
+          continue;
+        }
+        if (value.toLowerCase() === "inherit") continue;
+        if (name.toLowerCase() === "fill") fill = value;
+        else addPaint(value);
+        if (!noPaint.test(value) && parseRgb(value)?.[3] !== 0)
+          evidence.paints.push({ start: attr.range[0], end: attr.range[1], value });
+      }
+      if (element && fillableSvgTag.test(element)) addPaint(fill);
+      for (const nested of child.children ?? []) visit(nested, fill);
+      return;
+    }
+    if (child.type === "JSXExpressionContainer" || child.type === "VExpressionContainer")
+      evidence.unknown = true;
+    const keys = visitorKeys[child.type] ?? [];
+    for (const key of keys) {
+      const children = child[key];
+      if (Array.isArray(children)) for (const nested of children) visit(nested, fill);
+      else visit(children, fill);
+    }
+  };
+  visit(svg, "black");
+  svgPaintCache.set(svg, evidence);
+  return evidence;
 }
 
 interface SourceSpan {
@@ -716,7 +1021,7 @@ function boundId(expression: string | undefined): string | undefined {
   return /^[\w$.]+$/.test(source) ? `\${${source}}` : undefined;
 }
 
-function isCustomArbitraryUtility(token: string): boolean {
+function isCustomArbitraryUtility(token: string, tailwindMajor: number | undefined): boolean {
   const match = /(?:^|:)!?(content|grid-cols|grid-rows|transition)-\[(.*)\]!?$/.exec(token);
   if (!match) return false;
   const [, utility, value = ""] = match;
@@ -726,13 +1031,13 @@ function isCustomArbitraryUtility(token: string): boolean {
       .split(",")
       .map((property) => property.replace(/^_+|_+$/g, ""))
       .map((property) => (property.startsWith("--") ? property : property.toLowerCase()));
-    if (
-      properties.length < 2 ||
-      !properties.every((property) => /^(?:--[\w-]+|-?[a-z][\w-]*)$/i.test(property))
-    )
+    if (!properties.every((property) => /^(?:--[\w-]+|-?[a-z][\w-]*)$/i.test(property)))
       return false;
     // `transition-duration` and the other transition lists pair with these entries by index.
-    return !namedTransitionLists.includes(properties.join(" "));
+    const list = properties.join(" ");
+    if (list === "transform") return tailwindMajor === 4;
+    if (list === "none") return tailwindMajor !== 3;
+    return !namedTransitionLists.includes(list);
   }
   let tracks = value;
   while (/\([^()]*\)/.test(tracks)) tracks = tracks.replace(/\([^()]*\)/g, "");
@@ -744,23 +1049,6 @@ function isThemeVariableUtility(token: string): boolean {
   const base = baseUtility(token);
   const withoutVariables = base.replace(/\[(?:[\w-]+:)?var\(--[\w-]+\)\]/g, "");
   return withoutVariables !== base && !/[[\]]/.test(withoutVariables);
-}
-
-function baseUtility(token: string): string {
-  let start = 0;
-  let depth = 0;
-  let quote = "";
-  for (let index = 0; index < token.length; index++) {
-    const char = token[index];
-    if (char === "\\") index++;
-    else if (quote) {
-      if (char === quote) quote = "";
-    } else if (depth && (char === '"' || char === "'")) quote = char;
-    else if (char === "[" || char === "(") depth++;
-    else if (char === "]" || char === ")") depth--;
-    else if (char === ":" && depth === 0) start = index + 1;
-  }
-  return token.slice(start);
 }
 
 const themeVariable = /^var\(\s*--[\w-]+\s*\)$/i;
@@ -802,6 +1090,9 @@ const colorTransition =
 const transformTransition = "transform translate scale rotate";
 // The property lists Tailwind's named `transition-*` utilities emit, in their order.
 const namedTransitionLists = [
+  "all",
+  "opacity",
+  "box-shadow",
   `${colorTransition} opacity box-shadow ${transformTransition} filter -webkit-backdrop-filter ` +
     "backdrop-filter display content-visibility overlay pointer-events",
   colorTransition,
@@ -814,6 +1105,21 @@ function hasVocabularyPolicy(options: unknown): boolean {
     options !== null &&
     ("allow" in options || "deny" in options || "contracts" in options)
   );
+}
+
+function restyleLayoutBaseline(
+  options: unknown,
+): ((component: string) => RecordedReport["baselineRestylePolicy"]) | undefined {
+  const config = options as { allow?: string[]; contracts?: { pattern: string }[] } | undefined;
+  const baseline = config?.allow === undefined ? "default" : "configured";
+  let patterns: RegExp[];
+  try {
+    patterns = (config?.contracts ?? []).map(({ pattern }) => new RegExp(pattern));
+  } catch {
+    return undefined;
+  }
+  return (component: string) =>
+    patterns.some((pattern) => pattern.test(component)) ? undefined : baseline;
 }
 
 function unwrapRuleOptions(options: unknown): { ruleOptions: unknown; settings: unknown } {

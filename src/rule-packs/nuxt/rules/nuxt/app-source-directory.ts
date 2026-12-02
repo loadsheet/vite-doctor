@@ -1,5 +1,6 @@
-import { join } from "pathe";
+import { join, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
+import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.js";
 
 export const NUXT_CONFIG_FILES = ["ts", "mts", "js", "mjs", "cjs", "cts"].map(
   (extension) => `nuxt.config.${extension}`,
@@ -12,6 +13,16 @@ export function readNuxtConfigFile(ctx: RuleContext, root: string) {
     if (text !== undefined) return { file, text };
   }
   return undefined;
+}
+
+export function readNuxtAppSourceDirectory(
+  ctx: RuleContext,
+  root: string,
+  config = readNuxtConfigFile(ctx, root),
+): string | undefined {
+  const srcDir = config && readExportedNuxtOption(config.file, config.text, "srcDir");
+  if (typeof srcDir?.value === "string") return resolve(root, srcDir.value);
+  return srcDir === undefined ? inferNuxtAppSourceDirectory(ctx, root) : undefined;
 }
 
 export function inferNuxtAppSourceDirectory(ctx: RuleContext, root: string): string | undefined {
