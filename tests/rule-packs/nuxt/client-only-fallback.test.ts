@@ -456,6 +456,31 @@ import { ReportPanel as Panel } from '#components'
   expect(result.diagnostics.some(({ file }) => file.endsWith("app/app.vue"))).toBe(true);
 });
 
+test("still suppresses the inner diagnostic when a literal lookup renders a server placeholder", async () => {
+  const panel = "app/components/ReportPanel.vue";
+  const manifest = registration({ ReportPanel: panel }, "client");
+  manifest.resolvedComponents.push({
+    name: "ReportPanel",
+    file: "node_modules/nuxt/dist/app/components/server-placeholder.js",
+    mode: "all",
+    global: false,
+  });
+  const result = await runRuleFixture({
+    rule: requireClientOnlyFallback,
+    framework: "nuxt",
+    files: {
+      [panel]: "<template><ClientOnly><div>Chart</div></ClientOnly></template>",
+      ".nuxt/doctor.manifest.json": JSON.stringify(manifest),
+      "app/app.vue": "<template><ClientOnly><ReportPanel /></ClientOnly><NuxtPage /></template>",
+      "app/pages/index.vue": `<script>
+import { h, resolveComponent } from 'vue'
+export default { render() { return h(resolveComponent('ReportPanel')) } }
+</script>`,
+    },
+  });
+  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(["app.vue"]);
+});
+
 test.each([
   ["export { Other as Panel, type Clock } from '#components'", false, true],
   ["export type { Clock, Other } from '#components'", false, false],

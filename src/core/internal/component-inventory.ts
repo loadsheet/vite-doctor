@@ -235,25 +235,37 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
       }
     }
   }
+  const ssrRegistries = new Map<NuxtProjectInfo, Map<string, string[]>>();
   for (const fact of facts) {
     const handle = session.handlesByPath.get(fact.path);
     const nuxt = handle?.project.nuxt;
-    const registry = nuxt?.components;
     const targets = indirectSfcImports(fact, resolveSfc);
     if (
       handle &&
-      registry?.size &&
+      nuxt &&
       (handle.text.includes("#components") || handle.text.includes("resolveComponent"))
     ) {
       const transformsLiteralLookups =
         /\.(?:vue|[tj]sx)$/.test(fact.path) && !componentTransformExcluded(fact.path, nuxt);
+      let ssrRegistry = transformsLiteralLookups ? ssrRegistries.get(nuxt) : undefined;
+      if (transformsLiteralLookups && !ssrRegistry) {
+        ssrRegistry = new Map();
+        for (const { name, file, mode } of nuxt.manifest?.resolvedComponents ?? []) {
+          if (mode === "server" || mode === "all") {
+            const files = ssrRegistry.get(name) ?? [];
+            files.push(file);
+            ssrRegistry.set(name, files);
+          }
+        }
+        ssrRegistries.set(nuxt, ssrRegistry);
+      }
       targets.push(
         ...untrackedRegistryReferences(
           fact,
           handle.scriptAst,
-          registry,
+          nuxt.components,
           session.root,
-          transformsLiteralLookups,
+          ssrRegistry,
         ),
       );
     }
@@ -396,12 +408,13 @@ function untrackedRegistryReferences(
   ast: unknown,
   registry: NuxtProjectInfo["components"],
   root: string,
-  transformsLiteralLookups: boolean,
+  ssrRegistry?: ReadonlyMap<string, string[]>,
 ): Set<string> {
   const targets = new Set<string>();
   const resolverNames = new Set(["resolveComponent"]);
   const calls: CallExpression[] = [];
-  const add = (name?: string, globalOnly = false) => {
+  const add = (name?: string, lookup?: "runtime" | "transformed") => {
+    const globalOnly = lookup === "runtime";
     if (!name) {
       for (const entry of registry.values())
         if (entry.file && (!globalOnly || entry.global)) targets.add(resolve(root, entry.file));
@@ -409,6 +422,11 @@ function untrackedRegistryReferences(
     }
     const normalized = pascalCase(name);
     for (const candidate of new Set([normalized, normalized.replace(/^Lazy(?=[A-Z])/, "")])) {
+      const ssrFiles = lookup === "transformed" ? ssrRegistry?.get(candidate) : undefined;
+      if (ssrFiles?.length) {
+        for (const file of ssrFiles) targets.add(resolve(root, file));
+        continue;
+      }
       const entry = registry.get(candidate);
       if (entry?.file && (!globalOnly || entry.global)) targets.add(resolve(root, entry.file));
     }
@@ -477,10 +495,11 @@ function untrackedRegistryReferences(
           ? (name.quasis[0]?.value.cooked ?? undefined)
           : undefined;
     const transformed =
-      transformsLiteralLookups &&
+      staticName &&
+      ssrRegistry &&
       callee.type === "Identifier" &&
       callee.name === "resolveComponent";
-    add(staticName, !staticName || !transformed);
+    add(staticName, transformed ? "transformed" : "runtime");
   }
   return targets;
 }
