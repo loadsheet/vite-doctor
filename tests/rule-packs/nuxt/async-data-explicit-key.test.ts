@@ -102,28 +102,182 @@ clearNuxtData('/api/settings')
   expect(await findings(files)).toEqual([]);
 });
 
-test("reports useFetch calls that taovc/pr-cockpit's keyed refreshNuxtData('/api/projects') never reaches", async () => {
-  expect(
-    await findings({
-      "app/app.vue": appShell,
-      "app/pages/projects/[id].vue": projectsDetail,
-      "app/pages/index.vue": `<script setup lang="ts">
+// taovc/pr-cockpit app/pages/index.vue:4, app/pages/dashboard.vue:7 and app/pages/agent-config.vue:10
+const unmountedPages = {
+  "app/pages/index.vue": `<script setup lang="ts">
 const { data: projects } = await useFetch<Project[]>('/api/projects')
 </script>`,
-    }),
-  ).toEqual(["app.vue:2", "pages/index.vue:2"]);
+  "app/pages/dashboard.vue": `<script setup lang="ts">
+const { data: projects } = await useFetch<Project[]>('/api/projects')
+</script>`,
+  "app/pages/agent-config.vue": `<script setup lang="ts">
+const { data: projects } = await useFetch<Project[]>('/api/projects')
+</script>`,
+};
+
+test("reports taovc/pr-cockpit's keyed refreshNuxtData('/api/projects') once, not the pages that fetch on entry", async () => {
+  const result = await runRuleFixture({
+    rule,
+    framework: "nuxt",
+    files: {
+      "app/app.vue": appShell,
+      "app/pages/projects/[id].vue": projectsDetail,
+      ...unmountedPages,
+    },
+  });
+  const diagnostics = result.diagnostics.filter((item) => item.ruleId === id);
+  expect(
+    diagnostics.map((item) => `${item.file.split("/app/").at(-1)}:${item.range?.line}`),
+  ).toEqual(["pages/projects/[id].vue:5"]);
+  expect(diagnostics[0]?.message).toContain(
+    "no useFetch() or useAsyncData() call declares that key",
+  );
+  expect(diagnostics[0]?.message).toContain("app/app.vue:2");
+  expect(diagnostics[0]?.message).toContain("app/pages/index.vue:2");
+  expect(diagnostics[0]?.message).toContain("app/pages/dashboard.vue:2");
+  expect(diagnostics[0]?.message).toContain("app/pages/agent-config.vue:2");
+  expect(diagnostics[0]?.message).toContain("any of which this call may have meant");
 });
 
-test("reports an unkeyed useFetch whose URL a keyed clearNuxtData or useNuxtData names", async () => {
+test.each(Object.keys(unmountedPages))(
+  "does not report taovc/pr-cockpit's %s, which unmounts during the write and fetches on entry",
+  async (page) => {
+    const result = await runRuleFixture({
+      rule,
+      framework: "nuxt",
+      files: { "app/pages/projects/[id].vue": projectsDetail, ...unmountedPages },
+    });
+    const files = result.diagnostics.filter((item) => item.ruleId === id).map((item) => item.file);
+    expect(files.some((file) => file.endsWith(page))).toBe(false);
+  },
+);
+
+test("reports a keyed clearNuxtData once for all its unreached keys", async () => {
   expect(
     await findings({
       "app/pages/settings.vue": `<script setup lang="ts">
 const { data } = useLazyFetch('/api/settings', { server: false })
 async function logout() { clearNuxtData(['/api/settings', 'user']) }
 </script>`,
-      "app/components/SettingsBadge.vue": `<script setup lang="ts">
-const { data } = useNuxtData('/api/settings')
+    }),
+  ).toEqual(["pages/settings.vue:3"]);
+});
+
+// Probe: aliased-key. A plugin declares the key through an aliased useAsyncData.
+test("does not report when an aliased useAsyncData may declare the key", async () => {
+  expect(
+    await findings({
+      "app/app.vue": `<script setup lang="ts">
+const { data: localProjects } = await useFetch('/api/projects')
+async function refreshRemoteProjects() { await refreshNuxtData('/api/projects') }
+</script>`,
+      "app/plugins/remote-projects.ts": `import { useAsyncData as load } from '#imports'
+
+export default defineNuxtPlugin(async () => {
+  await load('/api/projects', () => $fetch('https://remote.example/api/projects'))
+})`,
+    }),
+  ).toEqual([]);
+});
+
+test("does not report when a member-call useFetch may declare the key", async () => {
+  expect(
+    await findings({
+      "app/app.vue": `<script setup lang="ts">
+const { data } = await useFetch('/api/projects')
+async function reload() { await refreshNuxtData('/api/projects') }
+</script>`,
+      "app/plugins/remote.ts": `export default defineNuxtPlugin(async (nuxtApp) => {
+  await imports.useFetch('https://remote.example/api/projects', { key: '/api/projects' })
+})`,
+    }),
+  ).toEqual([]);
+});
+
+// Probe: external-layer. The key lives in a plugin of a sibling layer that Doctor's source walk misses.
+test("does not report when nuxt.config extends a layer", async () => {
+  expect(
+    await findings({
+      "nuxt.config.ts": `export default defineNuxtConfig({ extends: ['../shared'] })`,
+      "app/app.vue": `<script setup lang="ts">
+const { data: localCatalog } = await useFetch('/api/catalog')
+async function refreshSharedCatalog() { await refreshNuxtData('/api/catalog') }
 </script>`,
     }),
-  ).toEqual(["pages/settings.vue:2"]);
+  ).toEqual([]);
+});
+
+// Probe: cache-reader. useNuxtData reads its own draft cache, and the other calls use a custom $fetch or getCachedData.
+test("does not report a useNuxtData cache read or a useFetch with custom $fetch or getCachedData", async () => {
+  expect(
+    await findings({
+      "app/app.vue": `<script setup lang="ts">
+const { data: drafts } = useNuxtData<string[]>('/api/projects')
+drafts.value ??= [] // This key stores unsaved IDs only.
+
+const { data: projects } = await useFetch('/api/projects')
+const archiveFetch = $fetch.create({ baseURL: 'https://archive.example' })
+const { data: archived } = await useFetch('/api/projects', {
+  $fetch: archiveFetch,
+  getCachedData: (key, nuxtApp) => key.startsWith('$f') ? nuxtApp.payload.data[key] : undefined,
+})
+</script>`,
+    }),
+  ).toEqual([]);
+});
+
+test.each([
+  ["custom $fetch", "{ $fetch: archiveFetch }"],
+  ["custom getCachedData", "{ getCachedData: (key, nuxtApp) => nuxtApp.payload.data[key] }"],
+])("does not offer a useFetch with %s as a candidate", async (_, options) => {
+  expect(
+    await findings({
+      "app/app.vue": `<script setup lang="ts">
+const { data } = await useFetch('/api/projects', ${options})
+async function reload() { await refreshNuxtData('/api/projects') }
+</script>`,
+    }),
+  ).toEqual([]);
+});
+
+test("does not count a key property outside async-data call options", async () => {
+  expect(
+    await findings({
+      "app/app.vue": `<script setup lang="ts">
+const tab = { key: '/api/projects', label: 'Projects' }
+const { data } = await useFetch('/api/projects')
+async function reload() { await refreshNuxtData('/api/projects') }
+</script>`,
+    }),
+  ).toEqual(["app.vue:4"]);
+});
+
+test.each([
+  ["computed key", "useAsyncData(projectsKey, () => $fetch('/remote'))"],
+  ["computed key option", "useFetch('/remote', { key: computed(() => projectsKey) })"],
+  ["computed option name", "useFetch('/remote', { [keyName]: '/api/other' })"],
+  ["createUseFetch factory", "export const useApi = createUseFetch({ baseURL: '/remote' })"],
+])("does not report when a %s may declare the key", async (_, producer) => {
+  expect(
+    await findings({
+      "app/app.vue": `<script setup lang="ts">
+const { data } = await useFetch('/api/projects')
+async function reload() { await refreshNuxtData('/api/projects') }
+</script>`,
+      "app/composables/remote.ts": producer,
+    }),
+  ).toEqual([]);
+});
+
+test("does not report a template key whose fixed parts fit the refresh key", async () => {
+  expect(
+    await findings({
+      "app/app.vue": `<script setup lang="ts">
+const { data } = await useFetch('/api/projects')
+async function reload() { await refreshNuxtData('/api/projects') }
+</script>`,
+      "app/composables/remote.ts":
+        "export const useRemote = (path: string) => useAsyncData(`/api/${path}`, () => $fetch(path))",
+    }),
+  ).toEqual([]);
 });

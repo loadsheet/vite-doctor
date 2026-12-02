@@ -1,89 +1,110 @@
-import { relative } from "pathe";
+import { isAbsolute, join, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import { parseSfcFile, parseVueScripts } from "../../../../core/internal/sfc.js";
 import { AnyNode, createRule, report, walkScriptLocal } from "./shared.js";
-import {
-  fileMayCallAsyncData,
-  getAsyncDataCall,
-  getObjectPropertyValue,
-  isFunctionNode,
-  propertyKeyName,
-  unwrapExpression,
-} from "./async-data.js";
+import { getObjectPropertyValue, isFunctionNode, unwrapExpression } from "./async-data.js";
 
 const RULE_ID = "nuxt/async-data-explicit-key-for-refreshable";
-const KEYED_CONSUMERS = new Set(["refreshNuxtData", "clearNuxtData", "useNuxtData"]);
+const KEYED_CONSUMERS = new Set(["refreshNuxtData", "clearNuxtData"]);
 const FETCH_CALLS = new Set(["useFetch", "useLazyFetch"]);
 const ASYNC_DATA_CALLS = new Set(["useAsyncData", "useLazyAsyncData"]);
 const FACTORY_CALLS = new Set(["createUseFetch", "createUseAsyncData"]);
-// Options that feed useFetch's generated key; a shared explicit key would merge their requests.
-const KEY_SEGMENT_OPTIONS = ["query", "params", "body", "baseURL", "method"];
+const PRODUCERS = new Set([...FETCH_CALLS, ...ASYNC_DATA_CALLS, ...FACTORY_CALLS]);
+// Options that feed useFetch's generated key or change what it fetches or caches. A candidate with
+// one of these is not the same request as the consumer's URL key.
+const NOT_CANDIDATE_OPTIONS = [
+  "query",
+  "params",
+  "body",
+  "baseURL",
+  "method",
+  "$fetch",
+  "getCachedData",
+];
+const CONSUMER_TEXT_RE = /\b(?:refreshNuxtData|clearNuxtData)\b/;
 const DATA_KEY_TEXT_RE =
-  /\b(?:refreshNuxtData|clearNuxtData|useNuxtData|use(?:Lazy)?(?:Fetch|AsyncData)|createUse(?:Fetch|AsyncData))\b|\bkey\s*:/;
+  /\b(?:refreshNuxtData|clearNuxtData|use(?:Lazy)?(?:Fetch|AsyncData)|createUse(?:Fetch|AsyncData))\b/;
 const SCRIPT_RE = /\.(?:vue|[cm]?[jt]sx?)$/;
+const NUXT_CONFIG_RE = /(?:^|\/)nuxt\.config\.[cm]?[jt]s$/;
+const NUXT_CONFIG_FILES = [
+  "nuxt.config.ts",
+  "nuxt.config.mts",
+  "nuxt.config.js",
+  "nuxt.config.mjs",
+];
 
-interface KeyedConsumer {
-  callee: string;
+interface Candidate {
   file: string;
   line: number;
 }
 
 interface DataKeyIndex {
-  consumers: Map<string, KeyedConsumer>;
   declared: Set<string>;
   patterns: RegExp[];
-  /** Some call sets a key Doctor cannot read, so it may claim any consumer's key. */
-  opaque: boolean;
+  /** Unkeyed useFetch calls by their static URL. */
+  candidates: Map<string, Candidate[]>;
+  /**
+   * A key may come from somewhere the index cannot read: a layer, an aliased or member-call
+   * producer, a factory, or a key or options object Doctor cannot evaluate.
+   */
+  incomplete: boolean;
 }
 
 export const asyncDataExplicitKeyForRefreshable = createRule({
   meta: {
     id: RULE_ID,
-    title: "Key async data that a keyed refresh addresses",
+    title: "Keyed refresh that reaches no async data",
     category: "fetching",
     severity: "warn",
     confidence: "heuristic-high",
     fixable: "suggestion",
-    docsUrl: "https://nuxt.com/docs/4.x/api/composables/use-fetch#params",
+    docsUrl: "https://nuxt.com/docs/4.x/api/utils/refresh-nuxt-data",
     cacheScope: "none",
     requires: { script: true, nuxt: true, crossFile: true },
   },
   async create(ctx) {
-    if (!fileMayCallAsyncData(ctx)) return;
+    if (!CONSUMER_TEXT_RE.test(ctx.file.text)) return;
     const index = await dataKeyIndex(ctx);
-    if (!index.consumers.size || index.opaque) return;
+    if (index.incomplete) return;
     return {
       CallExpression(node: AnyNode) {
-        const call = getAsyncDataCall(ctx, node);
-        if (!call || call.hasExplicitKey || !FETCH_CALLS.has(call.name)) return;
-        const url = literalString(node.arguments?.[0]);
-        if (url === null || !hasPlainOptions(node.arguments?.[1])) return;
-        const consumer = index.consumers.get(url);
-        if (!consumer || index.declared.has(url) || index.patterns.some((re) => re.test(url)))
-          return;
-        const where = `${relative(ctx.project.root, consumer.file)}:${consumer.line}`;
-        const keyed = `${consumer.callee}('${url}')`;
+        if (node.callee?.type !== "Identifier" || !KEYED_CONSUMERS.has(node.callee.name)) return;
+        const unreached = consumerKeys(node).filter(
+          (key) =>
+            !index.declared.has(key) &&
+            !index.patterns.some((re) => re.test(key)) &&
+            index.candidates.has(key),
+        );
+        if (!unreached.length) return;
+        const callee: string = node.callee.name;
+        const keys = unreached.map((key) => `'${key}'`).join(", ");
+        const candidates = unreached
+          .flatMap((key) => index.candidates.get(key) ?? [])
+          .map((candidate) => `${relative(ctx.project.root, candidate.file)}:${candidate.line}`);
         report(
           ctx,
           node,
           RULE_ID,
           "warn",
           "fetching",
-          `${keyed} in ${where} never reaches this ${call.name}(). Without a key option, Nuxt keys the call by a hash of its call site and request, not by its URL, and no other call declares the key '${url}'.`,
-          `Set key: '${url}' on this call so ${keyed} reaches it.`,
+          `${callee}() names ${keys}, but no useFetch() or useAsyncData() call declares ${unreached.length > 1 ? "these keys" : "that key"}, so it reaches no data. Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. Unkeyed useFetch() calls for the same URL, any of which this call may have meant: ${candidates.join(", ")}.`,
+          `Find the call this ${callee}() is meant for. Set key: ${keys} on that call, or call the refresh() it returns instead.`,
         );
       },
     };
   },
 });
 
-function hasPlainOptions(node: AnyNode): boolean {
-  if (!node) return true;
-  const options = unwrapExpression(node);
-  if (options?.type !== "ObjectExpression") return false;
-  if (options.properties?.some((property: AnyNode) => property.type !== "Property")) return false;
-  return KEY_SEGMENT_OPTIONS.every((key) => !getObjectPropertyValue(options, key));
+function consumerKeys(node: AnyNode): string[] {
+  const first = unwrapExpression(node.arguments?.[0]);
+  const elements: AnyNode[] = first?.type === "ArrayExpression" ? first.elements : [first];
+  const keys = new Set<string>();
+  for (const element of elements ?? []) {
+    const key = literalString(element);
+    if (key !== null) keys.add(key);
+  }
+  return [...keys];
 }
 
 function dataKeyIndex(ctx: RuleContext): Promise<DataKeyIndex> {
@@ -97,32 +118,137 @@ function dataKeyIndex(ctx: RuleContext): Promise<DataKeyIndex> {
 
 async function buildDataKeyIndex(ctx: RuleContext): Promise<DataKeyIndex> {
   const index: DataKeyIndex = {
-    consumers: new Map(),
     declared: new Set(),
     patterns: [],
-    opaque: false,
+    candidates: new Map(),
+    incomplete: hasExternalLayers(ctx),
   };
+  if (index.incomplete) return index;
   for (const file of (await ctx.inventory.importGraph()).files) {
     if (!SCRIPT_RE.test(file) || /\.d\.[cm]?ts$/.test(file)) continue;
     const text = ctx.fs.readText(file);
-    if (text === undefined || !DATA_KEY_TEXT_RE.test(text)) continue;
+    if (text === undefined) continue;
+    if (NUXT_CONFIG_RE.test(file)) {
+      if (/\bextends\b/.test(text)) index.incomplete = true;
+      continue;
+    }
+    if (!mayNameDataCall(text)) continue;
     const program = await parseProgram(file, text);
     if (!program) continue;
-    walkScriptLocal(program, (node: AnyNode) => {
-      if (node.type === "Property" && propertyKeyName(node) === "key") {
-        const key = literalString(node.value);
-        if (key !== null) index.declared.add(key);
-        return;
-      }
-      if (node.type !== "CallExpression" || node.callee?.type !== "Identifier") return;
-      const name: string = node.callee.name;
-      if (KEYED_CONSUMERS.has(name)) collectConsumers(ctx, index, file, text, name, node);
-      else if (FETCH_CALLS.has(name)) collectKey(index, node.arguments?.[1], true);
-      else if (FACTORY_CALLS.has(name)) collectKey(index, node.arguments?.[0], true);
-      else if (ASYNC_DATA_CALLS.has(name)) collectAsyncDataKey(index, node);
-    });
+    walkScriptLocal(program, (node: AnyNode) => visitProducer(ctx, index, file, text, node));
+    if (index.incomplete) return index;
   }
   return index;
+}
+
+/** Escapes and line continuations can spell a producer name without its literal text. */
+function mayNameDataCall(text: string): boolean {
+  if (DATA_KEY_TEXT_RE.test(text)) return true;
+  if (!text.includes("\\")) return false;
+  const unescaped = text
+    .replace(/\\u\{([\da-f]{1,6})\}|\\u([\da-f]{4})/gi, (_, braced, hex) => {
+      const code = Number.parseInt(braced ?? hex, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/\\(?:\r\n|[\n\r\u2028\u2029])?/g, "");
+  return DATA_KEY_TEXT_RE.test(unescaped);
+}
+
+/** Nuxt also loads plugins and composables from layers, which Doctor's source walk misses. */
+function hasExternalLayers(ctx: RuleContext): boolean {
+  const root = ctx.project.root;
+  const layers = ctx.project.nuxt?.layers ?? [];
+  if (layers.some((layer) => isOutside(root, resolve(root, layer.root)))) return true;
+  return NUXT_CONFIG_FILES.some((name) =>
+    /\bextends\b/.test(ctx.fs.readText(join(root, name)) ?? ""),
+  );
+}
+
+function isOutside(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel.startsWith("..") || isAbsolute(rel) || rel.split("/").includes("node_modules");
+}
+
+function visitProducer(
+  ctx: RuleContext,
+  index: DataKeyIndex,
+  file: string,
+  text: string,
+  node: AnyNode,
+) {
+  if (node.type === "ImportSpecifier") {
+    const imported = node.imported?.name ?? node.imported?.value;
+    if (PRODUCERS.has(imported) && node.local?.name !== imported) index.incomplete = true;
+    return;
+  }
+  if (
+    node.type === "VariableDeclarator" ||
+    node.type === "AssignmentExpression" ||
+    node.type === "Property"
+  ) {
+    const value = unwrapExpression(node.init ?? node.right ?? node.value);
+    if (value?.type === "Identifier" && PRODUCERS.has(value.name)) index.incomplete = true;
+    return;
+  }
+  if (node.type !== "CallExpression") return;
+  const callee = unwrapExpression(node.callee);
+  if (callee?.type === "MemberExpression" || callee?.type === "StaticMemberExpression") {
+    if (PRODUCERS.has(memberName(callee) ?? "")) index.incomplete = true;
+    return;
+  }
+  if (callee?.type !== "Identifier" || !PRODUCERS.has(callee.name)) return;
+  if (FACTORY_CALLS.has(callee.name)) {
+    index.incomplete = true;
+    return;
+  }
+  if (ASYNC_DATA_CALLS.has(callee.name)) {
+    const first = unwrapExpression(node.arguments?.[0]);
+    if (first && !isFunctionNode(first)) collectKey(index, first);
+    return;
+  }
+  const options = unwrapExpression(node.arguments?.[1]);
+  if (options && options.type !== "ObjectExpression") {
+    index.incomplete = true;
+    return;
+  }
+  if (options?.properties?.some((property: AnyNode) => property.type !== "Property")) {
+    index.incomplete = true;
+    return;
+  }
+  if (options?.properties?.some((property: AnyNode) => property.computed)) {
+    index.incomplete = true;
+    return;
+  }
+  const key = getObjectPropertyValue(options, "key");
+  if (key) {
+    collectKey(index, key);
+    return;
+  }
+  const url = literalString(node.arguments?.[0]);
+  if (url === null || NOT_CANDIDATE_OPTIONS.some((name) => getObjectPropertyValue(options, name)))
+    return;
+  const { line } = ctx.helpers.rangeFromOffsets(file, text, node.start, node.end);
+  const list = index.candidates.get(url) ?? [];
+  list.push({ file, line });
+  index.candidates.set(url, list);
+}
+
+function memberName(node: AnyNode): string | null {
+  const property = node.property;
+  if (!property) return null;
+  if (property.type === "Identifier" && !node.computed) return property.name;
+  return literalString(property);
+}
+
+function collectKey(index: DataKeyIndex, value: AnyNode) {
+  const key = literalString(value);
+  if (key !== null) {
+    index.declared.add(key);
+    return;
+  }
+  const pattern = templatePattern(value);
+  if (pattern) index.patterns.push(pattern);
+  else index.incomplete = true;
 }
 
 async function parseProgram(file: string, text: string): Promise<AnyNode> {
@@ -132,56 +258,6 @@ async function parseProgram(file: string, text: string): Promise<AnyNode> {
     return parseVueScripts(file, sfc.descriptor, text);
   } catch {
     return null;
-  }
-}
-
-function collectConsumers(
-  ctx: RuleContext,
-  index: DataKeyIndex,
-  file: string,
-  text: string,
-  callee: string,
-  node: AnyNode,
-) {
-  const first = unwrapExpression(node.arguments?.[0]);
-  const keys = first?.type === "ArrayExpression" ? first.elements : [first];
-  for (const element of keys ?? []) {
-    const key = literalString(element);
-    if (key === null || index.consumers.has(key)) continue;
-    const { line } = ctx.helpers.rangeFromOffsets(file, text, element.start, element.end);
-    index.consumers.set(key, { callee, file, line });
-  }
-}
-
-function collectKey(index: DataKeyIndex, options: AnyNode, inOptions: boolean) {
-  if (!options) return;
-  const object = unwrapExpression(options);
-  if (object?.type !== "ObjectExpression") {
-    if (inOptions) index.opaque = true;
-    return;
-  }
-  if (object.properties?.some((property: AnyNode) => property.type !== "Property")) {
-    index.opaque = true;
-    return;
-  }
-  const key = getObjectPropertyValue(object, "key");
-  if (key) collectKeyValue(index, key);
-}
-
-function collectAsyncDataKey(index: DataKeyIndex, node: AnyNode) {
-  const first = unwrapExpression(node.arguments?.[0]);
-  if (!first) return;
-  if (isFunctionNode(first)) collectKey(index, node.arguments?.[1], true);
-  else collectKeyValue(index, first);
-}
-
-function collectKeyValue(index: DataKeyIndex, value: AnyNode) {
-  const key = literalString(value);
-  if (key !== null) index.declared.add(key);
-  else {
-    const pattern = templatePattern(value);
-    if (pattern) index.patterns.push(pattern);
-    else index.opaque = true;
   }
 }
 
@@ -197,6 +273,7 @@ function literalString(node: AnyNode): string | null {
   return null;
 }
 
+/** A template key can produce any value its fixed parts allow, so it covers consumers that fit. */
 function templatePattern(node: AnyNode): RegExp | null {
   const value = unwrapExpression(node);
   if (value?.type !== "TemplateLiteral") return null;

@@ -990,13 +990,13 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/async-data-explicit-key-for-refreshable": {
     description:
-      "Finds an unkeyed useFetch() call whose URL a keyed refreshNuxtData(), clearNuxtData() or useNuxtData() call names, when no call in the project declares that key.",
-    why: "Without a key option, Nuxt keys useFetch() by a hash of its call site and request, never by its URL. A keyed refreshNuxtData('/api/projects') or clearNuxtData('/api/projects') then reaches no entry, so the data it was meant to refresh or clear stays stale. The refresh() a call returns already targets the call's own generated key and needs no explicit key.",
+      "Finds a keyed refreshNuxtData() or clearNuxtData() call whose key no useFetch() or useAsyncData() call declares, while an unkeyed useFetch() fetches that same URL.",
+    why: "Without a key option, Nuxt keys useFetch() by a hash of its call site and request, never by its URL. A keyed refreshNuxtData('/api/projects') or clearNuxtData('/api/projects') then reaches no entry, whatever is mounted, so the data it was meant to refresh or clear stays stale. The refresh() a call returns already targets the call's own generated key and needs no explicit key.",
     recommendedReplacement:
-      "Set the key option on the useFetch() call to the key the refreshNuxtData(), clearNuxtData() or useNuxtData() call names.",
+      "Find the call the keyed refresh is meant for. Set its key option to the key the refresh names, or call the refresh() that call returns instead.",
     examples: [
       {
-        title: "Give the fetch the key a keyed refresh names",
+        title: "Give the intended fetch the key a keyed refresh names",
         language: "ts",
         invalid:
           "// app.vue\nconst { data: projects } = await useFetch('/api/projects')\n\n// pages/projects/[id].vue\nawait refreshNuxtData('/api/projects')",
