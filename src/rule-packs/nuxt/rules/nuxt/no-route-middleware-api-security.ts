@@ -1250,19 +1250,38 @@ function guardStatement(
     );
     return { users, sessions: [] };
   };
-  const exits = (node: AnyNode): boolean => {
-    const last = node.type === "BlockStatement" ? node.body.at(-1) : node;
-    if (node.type === "BlockStatement" && containsReturn(node.body.slice(0, -1))) return false;
+  const isExit = (statement: AnyNode, allowReturn: boolean): boolean => {
+    const throwing = statement?.type === "ThrowStatement";
+    if (
+      !throwing &&
+      (!allowReturn || statement?.type !== "ReturnStatement" || returnsEmpty(statement))
+    )
+      return false;
+    const value = statement.argument;
+    if (isPure(value)) return true;
+    const call = value.type === "AwaitExpression" ? value.argument : value;
+    if (call.type !== "CallExpression" || !call.arguments.every(isPure)) return false;
+    const name = call.callee.type === "Identifier" ? call.callee.name : null;
     return (
-      last?.type === "ThrowStatement" || (last?.type === "ReturnStatement" && !returnsEmpty(last))
+      name !== null &&
+      (throwing ? name === "createError" : ["sendRedirect", "navigateTo"].includes(name)) &&
+      ![fn, ...enclosing].some((scope) => hasFunctionBinding(scope, name))
     );
   };
-  // Any statement before the throw, such as a write, still runs on that path.
-  const onlyThrows = (node: AnyNode): boolean =>
-    node.type === "ThrowStatement" ||
-    (node.type === "BlockStatement" &&
-      node.body.length === 1 &&
-      node.body[0].type === "ThrowStatement");
+  const exits = (node: AnyNode, allowReturn: boolean): boolean => {
+    const statements = node.type === "BlockStatement" ? node.body : [node];
+    if (!isExit(statements.at(-1), allowReturn)) return false;
+    return statements
+      .slice(0, -1)
+      .every(
+        (statement: AnyNode) =>
+          statement.type === "EmptyStatement" ||
+          (statement.type === "VariableDeclaration" &&
+            statement.declarations.every(
+              (item: AnyNode) => item.id.type === "Identifier" && isPure(item.init),
+            )),
+      );
+  };
   const identity: SessionIdentity = { users: new Set(), sessions: new Set() };
   // A request can already have written something by the time an inline check rejects it.
   let effects = false;
@@ -1285,12 +1304,12 @@ function guardStatement(
       if (
         inlineSession &&
         !effects &&
-        exits(statement.consequent) &&
+        exits(statement.consequent, true) &&
         isMissingSessionUser(statement.test, identity)
       )
         return index;
       // A branch that can only throw ends the request, so it cannot skip a later guard.
-      if (!onlyThrows(statement.consequent)) return -1;
+      if (!exits(statement.consequent, false)) return -1;
     } else if (statement.type !== "EmptyStatement") {
       // Stop before control flow that could bypass or catch a later guard.
       return -1;
@@ -1512,11 +1531,6 @@ function readsOnlySessionUser(node: AnyNode, identity: SessionIdentity): boolean
       return (
         readsOnlySessionUser(node.object, identity) &&
         (!node.computed || readsOnlySessionUser(node.property, identity))
-      );
-    case "CallExpression":
-      return (
-        node.callee.type !== "Identifier" &&
-        [node.callee, ...node.arguments].every((part) => readsOnlySessionUser(part, identity))
       );
     case "UnaryExpression":
       return node.operator !== "delete" && readsOnlySessionUser(node.argument, identity);

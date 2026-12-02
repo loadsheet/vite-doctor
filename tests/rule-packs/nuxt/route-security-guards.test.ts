@@ -856,6 +856,7 @@ export default defineHandler(async (event) => {
 
   test.each([
     "const session = await getUserSession(event); if (!session.user) throw createError({ statusCode: 401 }); return listInvoices(session.user.id)",
+    "const { user } = await getUserSession(event); if (!user) { const login = '/login'; return await sendRedirect(event, login) } return {}",
     "const { user } = await getUserSession(event); if (!user || user.role !== 'admin') return sendRedirect(event, '/login'); return {}",
     "const { user } = await getUserSession(event); if (user?.banned) throw createError({ statusCode: 403 }); if (!user) return sendRedirect(event, '/login'); return {}",
   ])("accepts an exit when the session read finds no user: %s", async (body) => {
@@ -924,8 +925,32 @@ export default defineHandler(async (event) => {
       "if (event.context.preview) { await persistAdminChanges(event); throw createError({ statusCode: 400 }) } const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return await listAdminRecords()",
     ],
     [
+      "the rejection block writes before redirecting",
+      "const { user } = await getUserSession(event); if (!user) { await persistAdminChanges(event); return sendRedirect(event, '/login') } return {}",
+    ],
+    [
+      "the rejection block writes before throwing",
+      "const { user } = await getUserSession(event); if (!user) { const result = await persistAdminChanges(event); throw createError({ statusCode: 401, data: result }) } return {}",
+    ],
+    [
+      "the rejection expression calls an unrelated helper",
+      "const { user } = await getUserSession(event); if (!user) return await persistAdminChanges(event); return {}",
+    ],
+    [
+      "a redirect argument writes",
+      "const { user } = await getUserSession(event); if (!user) return sendRedirect(event, await persistAdminChanges(event)); return {}",
+    ],
+    [
+      "an earlier throw constructs its error using a write",
+      "if (event.context.preview) throw createError({ data: await persistAdminChanges(event) }); const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return {}",
+    ],
+    [
       "the session user check is mixed with an unrelated operand",
       "const { user } = await getUserSession(event); const query = getQuery(event); if (!user || query.preview) return sendRedirect(event, '/login'); return await listAdminRecords()",
+    ],
+    [
+      "the session user check calls a method before testing for a missing user",
+      "const { user } = await getUserSession(event); if (user?.recordActivity() || !user) return sendRedirect(event, '/login'); return {}",
     ],
   ])("still reports when %s", async (_, body) => {
     expect(
