@@ -1,4 +1,5 @@
 import { createRule } from "../../../core/index.js";
+import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
 import { isTypeScriptSource, report, type AnyNode } from "./shared.js";
 import { createLocalEvidence, expression } from "./local-evidence.js";
 
@@ -29,6 +30,17 @@ const SAFE_TYPEOF = new Set(["string", "number", "boolean", "bigint", "symbol"])
 const PICK_METHODS = new Set(["at", "find", "findLast"]);
 const KEY_LIST_METHODS = new Set(["filter", "sort", "toSorted", "slice", "reverse", "toReversed"]);
 const STRING_KEY_METHODS = new Set(["toLowerCase", "toUpperCase", "trim", "toLocaleLowerCase"]);
+// Date formatting always yields digits, spaces or "Invalid Date", never a bare identifier.
+const DATE_TEXT_METHODS = new Set([
+  "toDateString",
+  "toISOString",
+  "toLocaleDateString",
+  "toLocaleTimeString",
+  "toTimeString",
+  "toUTCString",
+]);
+const REF_FACTORIES = new Set(["ref", "shallowRef", "computed", "useState"]);
+const FUNCTIONS = ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"];
 const PROTOTYPE_NAMES = Object.getOwnPropertyNames(Object.prototype);
 // Properties an inherited Object.prototype function has. Reading any other property off it gives
 // undefined, the same as a missing entry.
@@ -71,6 +83,11 @@ export const noInheritedKeyLookup = createRule({
     let evidence: Evidence;
     let types: Map<string, AnyNode[]>;
     const lookups: Lookup[] = [];
+    const template = (
+      (ctx.sfc ?? ctx.file.sfc)?.descriptor as
+        | { template?: { content?: string; src?: string } | null }
+        | undefined
+    )?.template;
 
     function globalReference(node: AnyNode, names: string[]): string | undefined {
       if (node?.type !== "TSTypeReference" || node.typeName?.type !== "Identifier") return;
@@ -383,8 +400,34 @@ export const noInheritedKeyLookup = createRule({
         const binding = evidence.binding(value);
         if (binding?.kind === "const" && !binding.written && binding.init)
           return iteratedKeys(binding.init, record, depth + 1);
+        if (binding?.kind === "parameter") {
+          const passed = callerArguments(binding);
+          if (
+            !passed ||
+            !evidence.references(binding.node).every((reference) => {
+              const parent = evidence.parent(reference);
+              return parent?.type === "ForOfStatement" && parent.right === reference;
+            })
+          )
+            return "unknown";
+          return passed.arguments.every((argument) =>
+            passed.rest
+              ? keyKind(argument, undefined, depth + 1) === "safe"
+              : expression(argument, true)?.type === "ArrayExpression" && literalList(argument),
+          )
+            ? "safe"
+            : "unknown";
+        }
       }
+      if (tableOfKeyLists(value)) return "safe";
       if (value.type === "CallExpression") {
+        const helper = localFunction(value.callee);
+        if (helper)
+          return returnedValues(helper).every(
+            (result) => nullish(result) || iteratedKeys(result, undefined, depth + 1) === "safe",
+          )
+            ? "safe"
+            : "unknown";
         const callee = expression(value.callee);
         if (
           callee?.type === "MemberExpression" &&
@@ -491,7 +534,14 @@ export const noInheritedKeyLookup = createRule({
       if (binding.kind !== "parameter") return "unknown";
       const fn = binding.owner;
       const collection = iteratedBy(fn);
-      if (!collection) return "unknown";
+      if (!collection) {
+        const passed = callerArguments(binding);
+        return passed &&
+          !passed.rest &&
+          passed.arguments.every((argument) => keyKind(argument, undefined, depth + 1) === "safe")
+          ? "safe"
+          : "unknown";
+      }
       const objectPattern =
         declarator?.type === "Property" ? evidence.parent(declarator) : undefined;
       if (objectPattern?.type === "ObjectPattern" && fn.params?.[0] === objectPattern) {
@@ -524,6 +574,10 @@ export const noInheritedKeyLookup = createRule({
       if (symbolCall(value)) return "safe";
       if (numeric(value)) return "safe";
       if (regexGroupKey(value)) return "safe";
+      if (dateText(value) || enumMember(value) || i18nLocale(value)) return "safe";
+      if (record && (definedKey(record, value) || keyOfDeclaredType(record, value))) return "safe";
+      const typed = refValueKey(value);
+      if (typed) return typed;
       const picked = pickedKey(value, record, depth);
       if (picked) return picked;
       if (value.type !== "Identifier") return "unknown";
@@ -532,7 +586,12 @@ export const noInheritedKeyLookup = createRule({
       // Imports and declarations are named constants, such as an env variable name or a symbol.
       if (binding.kind === "other") return "safe";
       const annotation = binding.annotation;
-      if (annotation) return annotatedKey(annotation);
+      if (annotation) {
+        // A `string` annotation is an upper bound; the values that reach a parameter can be narrower.
+        const declared = annotatedKey(annotation);
+        if (declared === "safe" || binding.kind !== "parameter") return declared;
+        return boundKey(binding, record, depth) === "safe" ? "safe" : declared;
+      }
       if (
         (binding.kind === "const" || (binding.kind === "let" && !binding.written)) &&
         binding.init &&
@@ -684,14 +743,17 @@ export const noInheritedKeyLookup = createRule({
       }
     }
 
-    function safeWords(regex: AnyNode, group: number): boolean {
+    function safeWords(regex: AnyNode, group: number, transformed: boolean): boolean {
+      if (group === 0)
+        return !transformed && !regex.flags?.includes("v") && delimitedMatch(regex.pattern ?? "");
       const words = groupWords(regex, group);
       return !!words?.every((word) => !PROTOTYPE_KEYS.includes(word.toLowerCase()));
     }
 
     // A key captured by a regex group that only matches listed words cannot name an inherited key.
     function regexGroupKey(node: AnyNode): boolean {
-      let value = expression(node, true);
+      const original = expression(node, true);
+      let value = original;
       while (
         value?.type === "CallExpression" &&
         !value.arguments?.length &&
@@ -716,7 +778,7 @@ export const noInheritedKeyLookup = createRule({
         const binding = array?.type === "Identifier" ? evidence.binding(array) : undefined;
         if (binding?.kind !== "const" || binding.written) return false;
         const regex = matchedRegex(binding.init);
-        return !!regex && safeWords(regex, value.property.value);
+        return !!regex && safeWords(regex, value.property.value, value !== original);
       }
       if (value?.type !== "Identifier") return false;
       const binding = evidence.binding(value);
@@ -726,7 +788,9 @@ export const noInheritedKeyLookup = createRule({
         const declarator = evidence.parent(pattern);
         if (declarator?.type !== "VariableDeclarator" || declarator.id !== pattern) return false;
         const regex = matchedRegex(declarator.init);
-        return !!regex && safeWords(regex, pattern.elements.indexOf(binding.node));
+        return (
+          !!regex && safeWords(regex, pattern.elements.indexOf(binding.node), value !== original)
+        );
       }
       if (binding.kind !== "parameter") return false;
       // `text.replace(/(a|b)/g, (match, group) => ...)` passes the groups after the match.
@@ -735,7 +799,7 @@ export const noInheritedKeyLookup = createRule({
       const call = evidence.parent(fn);
       const callee = call?.type === "CallExpression" ? expression(call.callee) : undefined;
       if (
-        index < 1 ||
+        index < 0 ||
         call?.type !== "CallExpression" ||
         call.arguments?.[1] !== fn ||
         callee?.type !== "MemberExpression" ||
@@ -743,7 +807,7 @@ export const noInheritedKeyLookup = createRule({
       )
         return false;
       const regex = regexLiteral(call.arguments[0]);
-      return !!regex && safeWords(regex, index);
+      return !!regex && safeWords(regex, index, value !== original);
     }
 
     function calleeText(node: AnyNode): string {
@@ -840,9 +904,19 @@ export const noInheritedKeyLookup = createRule({
     }
 
     function helperAcceptsSafely(call: AnyNode, argument: AnyNode): boolean {
-      if (call?.type !== "CallExpression" || call.callee?.type !== "Identifier") return false;
-      const binding = stableBinding(call.callee);
-      if (!binding) return false;
+      if (call?.type !== "CallExpression") return false;
+      const fn = localFunction(call.callee);
+      if (!fn) return false;
+      const parameter = fn.params?.[call.arguments.indexOf(argument)];
+      return parameter?.type === "Identifier" && safeReferences(parameter);
+    }
+
+    // `function read(name)` or `const read = (name) => ...`, declared in this file and never reassigned.
+    function localFunction(callee: AnyNode): AnyNode {
+      const value = expression(callee);
+      if (value?.type !== "Identifier") return;
+      const binding = stableBinding(value);
+      if (!binding) return;
       const declaration = evidence.parent(binding.node);
       const fn =
         binding.kind === "other" && declaration?.type === "FunctionDeclaration"
@@ -850,12 +924,337 @@ export const noInheritedKeyLookup = createRule({
           : binding.kind === "const"
             ? expression(binding.init)
             : undefined;
+      return FUNCTIONS.includes(fn?.type) ? fn : undefined;
+    }
+
+    // The name a helper is called by, when every caller is in this file's script. Template
+    // expressions are outside the script AST, so a helper the template names, or any helper
+    // under an external template, has unseen callers.
+    function privateName(fn: AnyNode): AnyNode {
+      const name = scriptOnlyName(fn);
+      if (!name) return;
+      if (!template) return name;
+      if (template.src) return;
+      const pattern = name.name.replaceAll("$", "\\$");
+      return new RegExp(`(?<![\\w$])${pattern}(?![\\w$])`).test(template.content ?? "")
+        ? undefined
+        : name;
+    }
+
+    function scriptOnlyName(fn: AnyNode): AnyNode {
+      if (fn.type === "FunctionDeclaration") {
+        const holder = evidence.parent(fn);
+        return holder?.type?.startsWith("Export") ? undefined : fn.id;
+      }
+      const declarator = evidence.parent(fn);
+      const declaration = evidence.parent(declarator);
       if (
-        !["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(fn?.type)
+        declarator?.type !== "VariableDeclarator" ||
+        declarator.init !== fn ||
+        declarator.id?.type !== "Identifier" ||
+        declaration?.kind !== "const" ||
+        evidence.parent(declaration)?.type?.startsWith("Export")
+      )
+        return;
+      return declarator.id;
+    }
+
+    // What every call of a local helper passes to `binding`, or undefined when a caller is unknown.
+    function callerArguments(
+      binding: AnyNode,
+    ): { rest: boolean; arguments: AnyNode[] } | undefined {
+      if (binding.written) return;
+      const fn = binding.owner;
+      const holder = evidence.parent(binding.node);
+      const rest = holder?.type === "RestElement";
+      const index = fn.params?.indexOf(rest ? holder : binding.node) ?? -1;
+      const name = index >= 0 ? privateName(fn) : undefined;
+      if (!name || evidence.binding(name)?.written) return;
+      const references = evidence.references(name);
+      if (!references.length) return;
+      const passed: AnyNode[] = [];
+      for (const reference of references) {
+        const call = evidence.parent(reference);
+        if (
+          call?.type !== "CallExpression" ||
+          call.callee !== reference ||
+          call.arguments.some((argument: AnyNode) => argument.type === "SpreadElement")
+        )
+          return;
+        const values = rest ? call.arguments.slice(index) : [call.arguments[index]];
+        if (values.some((item: AnyNode) => !item)) return;
+        passed.push(...values);
+      }
+      return { rest, arguments: passed };
+    }
+
+    function returnedValues(fn: AnyNode): AnyNode[] {
+      if (fn.body?.type !== "BlockStatement") return [fn.body];
+      const found: AnyNode[] = [];
+      const visit = (node: AnyNode) => {
+        if (!node?.type || (FUNCTIONS.includes(node.type) && node !== fn)) return;
+        if (node.type === "ReturnStatement") found.push(node.argument);
+        for (const key of getNodeVisitorKeys(node)) {
+          const child = node[key];
+          for (const item of Array.isArray(child) ? child : [child]) visit(item);
+        }
+      };
+      visit(fn.body);
+      return found;
+    }
+
+    function nullish(node: AnyNode): boolean {
+      const value = expression(node, true);
+      return (
+        !value ||
+        (value.type === "Literal" && value.value === null && !value.regex) ||
+        (value.type === "Identifier" && value.name === "undefined" && !evidence.binding(value))
+      );
+    }
+
+    // `table[a]?.[b]` where every entry at that depth of a local object literal is a literal key
+    // list. An inherited key yields a function or a string, not a list of keys; the lookup that
+    // reads it is reported on its own.
+    function tableOfKeyLists(node: AnyNode): boolean {
+      let value = expression(node, true);
+      let levels = 0;
+      while (value?.type === "MemberExpression" && value.computed) {
+        levels++;
+        value = expression(value.object, true);
+      }
+      return levels > 0 && keyListLeaves(value, levels);
+    }
+
+    function keyListLeaves(node: AnyNode, levels: number, depth = 0): boolean {
+      const value = expression(node, true);
+      if (value?.type === "Identifier") {
+        const binding = stableBinding(value);
+        return (
+          binding?.kind === "const" && depth < 3 && keyListLeaves(binding.init, levels, depth + 1)
+        );
+      }
+      return (
+        value?.type === "ObjectExpression" &&
+        value.properties.length > 0 &&
+        value.properties.every(
+          (property: AnyNode) =>
+            property.type === "Property" &&
+            property.kind === "init" &&
+            !property.method &&
+            (levels === 1
+              ? literalList(property.value)
+              : keyListLeaves(property.value, levels - 1, depth)),
+        )
+      );
+    }
+
+    function dateText(node: AnyNode): boolean {
+      if (node.type !== "CallExpression") return false;
+      const callee = expression(node.callee);
+      return (
+        callee?.type === "MemberExpression" &&
+        !callee.computed &&
+        DATE_TEXT_METHODS.has(callee.property?.name) &&
+        dateInstance(callee.object)
+      );
+    }
+
+    function dateInstance(node: AnyNode, depth = 0): boolean {
+      const value = expression(node, true);
+      if (value?.type === "NewExpression") return globalPath(value.callee, "Date");
+      if (depth >= 4) return false;
+      const binding = stableBinding(value);
+      return binding?.kind === "const" && dateInstance(binding.init, depth + 1);
+    }
+
+    // `Mode.Dark` where `enum Mode` in this file gives every member a literal value.
+    function enumMember(node: AnyNode): boolean {
+      if (node.type !== "MemberExpression" || node.computed) return false;
+      const owner = expression(node.object);
+      const binding = owner?.type === "Identifier" ? evidence.binding(owner) : undefined;
+      const declaration = binding?.kind === "other" ? evidence.parent(binding.node) : undefined;
+      if (declaration?.type !== "TSEnumDeclaration") return false;
+      const members: AnyNode[] = declaration.body?.members ?? declaration.members ?? [];
+      const member = members.find(
+        (item) => (item.id?.name ?? item.id?.value) === node.property?.name,
+      );
+      const initializer = member?.initializer;
+      return (
+        !!member &&
+        (!initializer ||
+          (initializer.type === "Literal" &&
+            ["number", "string"].includes(typeof initializer.value) &&
+            !PROTOTYPE_NAMES.includes(initializer.value)))
+      );
+    }
+
+    // `table[Keys.STAR_6]` where the table literal itself defines `[Keys.STAR_6]`.
+    function definedKey(record: AnyNode, key: AnyNode): boolean {
+      if (key.type !== "MemberExpression" || key.computed) return false;
+      const owner = expression(key.object);
+      if (owner?.type !== "Identifier" || evidence.binding(owner)?.kind !== "other") return false;
+      const binding = stableBinding(aliasOf(record));
+      const init = binding?.kind === "const" ? expression(binding.init, true) : undefined;
+      return (
+        init?.type === "ObjectExpression" &&
+        init.properties.some(
+          (property: AnyNode) =>
+            property.type === "Property" && property.computed && sameStableValue(property.key, key),
+        )
+      );
+    }
+
+    // `{ ... } as const satisfies Record<AppealFormError["code"], V>`: the key type the table lists.
+    function declaredKeyType(record: AnyNode): AnyNode {
+      const binding = stableBinding(aliasOf(record));
+      let value = binding?.kind === "const" ? binding.init : undefined;
+      while (
+        ["TSSatisfiesExpression", "TSAsExpression", "ParenthesizedExpression"].includes(value?.type)
+      ) {
+        if (
+          value.type === "TSSatisfiesExpression" &&
+          globalReference(value.typeAnnotation, ["Record"])
+        )
+          return value.typeAnnotation.typeArguments?.params?.[0];
+        value = value.expression;
+      }
+    }
+
+    // `error.code` after `error instanceof AppealFormError`, read from a table whose keys are
+    // declared as `AppealFormError["code"]`. TypeScript checks that the table lists that type.
+    function keyOfDeclaredType(record: AnyNode, key: AnyNode): boolean {
+      if (key.type !== "MemberExpression" || key.computed) return false;
+      const type = declaredKeyType(record);
+      if (
+        type?.type !== "TSIndexedAccessType" ||
+        type.objectType?.type !== "TSTypeReference" ||
+        type.objectType.typeName?.type !== "Identifier" ||
+        type.indexType?.type !== "TSLiteralType" ||
+        type.indexType.literal?.value !== key.property?.name
       )
         return false;
-      const parameter = fn.params?.[call.arguments.indexOf(argument)];
-      return parameter?.type === "Identifier" && safeReferences(parameter);
+      const className = type.objectType.typeName.name;
+      const subject = expression(key.object);
+      const binding = stableBinding(subject);
+      if (!binding) return false;
+      const annotation = binding.annotation;
+      if (annotation?.type === "TSTypeReference" && annotation.typeName?.name === className)
+        return true;
+      return onPath(key, (test, truth) => {
+        const check = expression(test, true);
+        return (
+          truth &&
+          check?.type === "BinaryExpression" &&
+          check.operator === "instanceof" &&
+          sameStableValue(check.left, subject) &&
+          expression(check.right)?.type === "Identifier" &&
+          expression(check.right).name === className
+        );
+      });
+    }
+
+    function factoryCall(node: AnyNode, names: Set<string>): AnyNode {
+      const value = expression(node, true);
+      if (value?.type !== "CallExpression") return;
+      const callee = expression(value.callee);
+      if (callee?.type !== "Identifier" || !names.has(callee.name)) return;
+      const binding = evidence.binding(callee);
+      return !binding || binding.kind === "other" ? value : undefined;
+    }
+
+    // `language.value` where `language = ref<keyof typeof languages>(...)`.
+    function refValueKey(node: AnyNode): KeyKind | undefined {
+      if (node.type !== "MemberExpression" || node.computed || node.property?.name !== "value")
+        return;
+      const binding = stableBinding(node.object);
+      if (binding?.kind !== "const") return;
+      const call = factoryCall(binding.init, REF_FACTORIES);
+      const type = (call?.typeArguments ?? call?.typeParameters)?.params?.[0];
+      return type ? annotatedKey(type) : undefined;
+    }
+
+    // `locale.value` from `useI18n()`: Nuxt i18n only switches to a configured locale code.
+    function i18nLocale(node: AnyNode): boolean {
+      if (node.type !== "MemberExpression" || node.computed || node.property?.name !== "value")
+        return false;
+      const locale = expression(node.object);
+      if (locale?.type === "MemberExpression" && !locale.computed)
+        return (
+          locale.property?.name === "locale" &&
+          stableBinding(locale.object)?.kind === "const" &&
+          !!factoryCall(stableBinding(locale.object)!.init, new Set(["useI18n"]))
+        );
+      const binding = stableBinding(locale);
+      const property = binding?.kind === "const" ? evidence.parent(binding.node) : undefined;
+      const pattern = property?.type === "Property" ? evidence.parent(property) : undefined;
+      const declarator = pattern?.type === "ObjectPattern" ? evidence.parent(pattern) : undefined;
+      return (
+        !property?.computed &&
+        (property?.key?.name ?? property?.key?.value) === "locale" &&
+        declarator?.type === "VariableDeclarator" &&
+        declarator.id === pattern &&
+        !!factoryCall(declarator.init, new Set(["useI18n"]))
+      );
+    }
+
+    // `i++` or `count = 0` between a guard and the lookup moves only a local variable.
+    function localUpdate(node: AnyNode): boolean {
+      const value = expression(node, true);
+      return (
+        (value?.type === "UpdateExpression" && value.argument?.type === "Identifier") ||
+        (value?.type === "AssignmentExpression" &&
+          value.left?.type === "Identifier" &&
+          canCarryGuard(value.right))
+      );
+    }
+
+    // The whole match of `/&[a-z]+;|&#\d+;/`: every alternative needs a character, here `&` or
+    // `;`, that no Object.prototype key contains.
+    function delimitedMatch(pattern: string): boolean {
+      const alternatives: string[] = [];
+      let depth = 0;
+      let inClass = false;
+      let start = 0;
+      for (let index = 0; index < pattern.length; index++) {
+        const char = pattern[index];
+        if (char === "\\") index++;
+        else if (inClass) inClass = char !== "]";
+        else if (char === "[") inClass = true;
+        else if (char === "(") depth++;
+        else if (char === ")") depth--;
+        else if (char === "|" && depth === 0) {
+          alternatives.push(pattern.slice(start, index));
+          start = index + 1;
+        }
+      }
+      alternatives.push(pattern.slice(start));
+      return alternatives.every(needsDelimiter);
+    }
+
+    function needsDelimiter(alternative: string): boolean {
+      for (let index = 0; index < alternative.length;) {
+        const char = alternative[index];
+        let end = index + 1;
+        let delimiter = false;
+        if (char === "\\") {
+          const next = alternative[index + 1] ?? "";
+          if (!/^[dDsSwWbnrtfvB]$/.test(next) && !/^[^\w\u0080-\uFFFF]$/.test(next)) return false;
+          delimiter = /[dsWnrt]/.test(next) || !/[\w$]/.test(next);
+          end = index + 2;
+        } else if (char === "[") {
+          end = index + 1;
+          while (end < alternative.length && alternative[end] !== "]")
+            end += alternative[end] === "\\" ? 2 : 1;
+          const body = alternative.slice(index + 1, end);
+          delimiter = /^(?:\\[dsW]|\\[^\w$\u0080-\uFFFF]|[^A-Za-z_\\^\u0080-\uFFFF-])+$/.test(body);
+          end++;
+        } else if (char === "(") return false;
+        else delimiter = /^[^A-Za-z_^$.\u0080-\uFFFF]$/.test(char);
+        const quantifier = /^(?:[?*+]|\{\d*,?\d*\})\??/.exec(alternative.slice(end))?.[0] ?? "";
+        if (delimiter && !/^(?:[?*]|\{0)/.test(quantifier)) return true;
+        index = end + quantifier.length;
+      }
+      return false;
     }
 
     function lookupRead(node: AnyNode): boolean {
@@ -1087,6 +1486,7 @@ export const noInheritedKeyLookup = createRule({
     function canCarryGuardPastStatement(statement: AnyNode): boolean {
       return (
         statement.type === "EmptyStatement" ||
+        (statement.type === "ExpressionStatement" && localUpdate(statement.expression)) ||
         (statement.type === "VariableDeclaration" &&
           ["const", "let"].includes(statement.kind) &&
           statement.declarations.every(canCarryGuardPastDeclarator))
