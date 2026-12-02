@@ -4,6 +4,7 @@ import {
   diagnosticForCode,
   type DoctorRule,
   type RuleContext,
+  type RuleReportMetadata,
 } from "../../../../core/index.js";
 import { doctorInternalDiagnostics } from "../../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
@@ -31,7 +32,7 @@ export const delegatedMessages: Record<string, DelegatedText> = {
     `The ${unusedPropLabel(message)} is declared but never read in this component's script, template or style v-bind(). It may be left over from a refactor. A component that inspects its slot VNodes can still read this value.`,
 
   "vue/props/no-mutating-props":
-    "Props belong to the parent. A direct write such as `props.count++` is rejected with a readonly warning in development and, in production, lasts only until the parent's next render overwrites it. A deep write such as `props.user.name = 'x'` or `v-model=\"props.user.name\"` silently changes the parent's object behind its back.",
+    "Props belong to the parent. Vue rejects direct writes to the props proxy in development. A deep write such as `props.user.name = 'x'` or `v-model=\"props.user.name\"` mutates the object the parent passed.",
   "vue/reactivity/no-computed-side-effects":
     "Computed getters are lazy and cached: Vue reruns them only when a dependency changed and the value is read, so writes, timers, or `.sort()`/`.reverse()` on a reactive array inside one run at unpredictable times, and `.sort()`/`.reverse()` reorder the source array in place. An `async` getter, or one that builds a Promise, makes the computed value a Promise instead of the data.",
   "vue/template/no-v-if-with-v-for":
@@ -49,7 +50,7 @@ export const delegatedSuggestions: Record<string, DelegatedText> = {
     `Before removing the ${unusedPropLabel(message)}, check whether a component reads it from a slot VNode or whether the declaration prevents attribute fallthrough. Keep the declaration if either applies, or restore the local read if it was lost in a refactor.`,
 
   "vue/props/no-mutating-props":
-    "Emit an event (`emit('update:count', next)`) or declare the value with `defineModel()` so the parent applies the change, or copy the prop into local state (`const draft = ref(props.count)`) when the child needs its own editable value.",
+    "Emit an event or declare the value with `defineModel()` so the parent applies the change. For an independent local draft, copy a primitive directly. For an object or array, clone the data, including any nested values you edit. Putting the original object in a ref still shares it with the parent.",
   "vue/reactivity/no-computed-side-effects":
     "Keep the getter pure and synchronous: sort a copy (`[...items.value].sort()` or `items.value.toSorted()`), move writes and timers into a `watch` or an event handler, and load async data into a ref from a watcher or composable that the computed then reads.",
   "vue/template/no-v-if-with-v-for":
@@ -176,6 +177,7 @@ export function createEslintVueRule(options: {
   eslintOptions?: (ruleOptions: unknown, eslintId: string) => unknown;
   /** Drops eslint messages that Doctor does not treat as a defect, such as a style-only variant. */
   keepMessage?: (message: EslintMessage, ctx: RuleContext) => boolean;
+  messageOverrides?: EslintMessageClassifier;
   meta: DoctorRule["meta"];
   /** Set for rules that read template expressions, so TypeScript syntax in them is not lost. */
   templateReferences?: boolean;
@@ -192,12 +194,22 @@ export function createEslintVueRule(options: {
           options.eslintOptions ? options.eslintOptions(ctx.options, eslintId) : ctx.options,
         );
       const batch = joinEslintBatch(ctx.file, rules, Boolean(options.templateReferences));
+      if (options.messageOverrides) {
+        for (const id of eslintIds) batch.classifiers.set(id, options.messageOverrides);
+      }
       return {
         async SFC() {
-          for (const message of await runEslintBatch(batch)) {
+          const { messages, overrides } = await runEslintBatch(batch);
+          for (const message of messages) {
             if (!message.ruleId || !eslintIds.includes(message.ruleId)) continue;
             if (options.keepMessage && !options.keepMessage(message, ctx)) continue;
-            reportEslintMessage(ctx, options.doctorId, options.meta, message);
+            reportEslintMessage(
+              ctx,
+              options.doctorId,
+              options.meta,
+              message,
+              options.messageOverrides && overrides.get(message),
+            );
           }
         },
       };
@@ -207,12 +219,28 @@ export function createEslintVueRule(options: {
 
 type EslintRuleConfig = "error" | ["error", ...unknown[]];
 export type EslintMessage = import("eslint").Linter.LintMessage;
+export type EslintSource = {
+  code: import("eslint").SourceCode;
+  templateKeys: typeof import("vue-eslint-parser").AST.KEYS;
+};
+type EslintMessageOverrides = Pick<RuleReportMetadata, "severity" | "confidence"> & {
+  why: string;
+  fix: string;
+};
+type EslintMessageClassifier = (
+  message: EslintMessage,
+  source: EslintSource,
+) => EslintMessageOverrides | undefined;
 
 interface EslintBatch {
   text: string;
   filename: string;
   rules: Record<string, EslintRuleConfig>;
-  messages?: Promise<EslintMessage[]>;
+  classifiers: Map<string, EslintMessageClassifier>;
+  result?: Promise<{
+    messages: EslintMessage[];
+    overrides: Map<EslintMessage, EslintMessageOverrides>;
+  }>;
   templateReferences: boolean;
 }
 
@@ -226,7 +254,7 @@ function joinEslintBatch(
   templateReferences: boolean,
 ): EslintBatch {
   let batches = eslintBatches.get(file);
-  if (!batches || batches.some((batch) => batch.messages || batch.text !== file.text)) {
+  if (!batches || batches.some((batch) => batch.result || batch.text !== file.text)) {
     batches = [];
     eslintBatches.set(file, batches);
   }
@@ -240,7 +268,13 @@ function joinEslintBatch(
       ),
   );
   if (!batch) {
-    batch = { text: file.text, filename: file.relativePath, rules: {}, templateReferences };
+    batch = {
+      text: file.text,
+      filename: file.relativePath,
+      rules: {},
+      classifiers: new Map(),
+      templateReferences,
+    };
     batches.push(batch);
   }
   Object.assign(batch.rules, rules);
@@ -251,10 +285,10 @@ function sameConfig(left: EslintRuleConfig, right: EslintRuleConfig): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function runEslintBatch(batch: EslintBatch): Promise<EslintMessage[]> {
-  return (batch.messages ??= eslintVueRuntime(batch.templateReferences).then(
-    ({ linter, languageOptions, plugin }) =>
-      linter.verify(
+function runEslintBatch(batch: EslintBatch) {
+  return (batch.result ??= eslintVueRuntime(batch.templateReferences).then(
+    ({ linter, languageOptions, plugin, templateKeys }) => {
+      const messages = linter.verify(
         batch.text,
         [
           {
@@ -266,7 +300,18 @@ function runEslintBatch(batch: EslintBatch): Promise<EslintMessage[]> {
           },
         ],
         { filename: batch.filename },
-      ),
+      );
+      const overrides = new Map<EslintMessage, EslintMessageOverrides>();
+      const code = batch.classifiers.size && linter.getSourceCode();
+      if (code) {
+        for (const message of messages) {
+          if (!message.ruleId) continue;
+          const override = batch.classifiers.get(message.ruleId)?.(message, { code, templateKeys });
+          if (override) overrides.set(message, override);
+        }
+      }
+      return { messages, overrides };
+    },
   ));
 }
 
@@ -276,6 +321,7 @@ const eslintVueRuntimePromises = new Map<
     linter: import("eslint").Linter;
     languageOptions: import("eslint").Linter.LanguageOptions;
     plugin: any;
+    templateKeys: EslintSource["templateKeys"];
   }>
 >();
 
@@ -293,6 +339,7 @@ function eslintVueRuntime(templateReferences = false) {
     return {
       linter: new Linter({ configType: "flat" }),
       plugin: defaultExport(vuePlugin) as any,
+      templateKeys: vueParser.AST.KEYS,
       languageOptions: {
         parser: defaultExport(vueParser) as any,
         ecmaVersion: "latest" as const,
@@ -360,6 +407,7 @@ function reportEslintMessage(
   doctorId: string,
   meta: DoctorRule["meta"],
   message: EslintMessage,
+  overrides?: EslintMessageOverrides,
 ) {
   const code = codeForRuleId(diagnosticCodesByRuleId, doctorId);
   if (!code) throw doctorInternalDiagnostics.DOC0013({ ruleId: doctorId });
@@ -367,12 +415,15 @@ function reportEslintMessage(
   if (!diagnostic) throw doctorInternalDiagnostics.DOC0013({ ruleId: doctorId, code });
   ctx.report(
     diagnostic({
-      why: delegatedText(delegatedMessages[doctorId], message.message),
-      fix: delegatedText(delegatedSuggestions[doctorId], message.message, eslintRemedy(message)),
+      why: overrides?.why ?? delegatedText(delegatedMessages[doctorId], message.message),
+      fix:
+        overrides?.fix ??
+        delegatedText(delegatedSuggestions[doctorId], message.message, eslintRemedy(message)),
     }),
     {
       ruleId: doctorId,
-      severity: meta.severity,
+      severity: overrides?.severity ?? meta.severity,
+      confidence: overrides?.confidence,
       category: meta.category,
       file: ctx.file.path,
       range: rangeFromLintMessage(ctx.file.text, message),

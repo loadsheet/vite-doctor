@@ -9,6 +9,7 @@ const FUNCTION_TYPES = new Set([
   "ArrowFunctionExpression",
 ]);
 const WRAPPERS = new Set([
+  "ParenthesizedExpression",
   "TSAsExpression",
   "TSSatisfiesExpression",
   "TSNonNullExpression",
