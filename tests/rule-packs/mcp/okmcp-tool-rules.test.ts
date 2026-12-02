@@ -2,6 +2,7 @@ import { describe, expect, test } from "vite-plus/test";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import {
   noRawStandardSchema,
+  objectOutputSchema,
   outputSchemaNeedsStructuredContent,
   uniqueName,
   validName,
@@ -11,7 +12,13 @@ const nitroToolkit = { "nitro-mcp-toolkit": "^0.4.0", h3: "^2.0.0" };
 const nuxtToolkit = { "@nuxtjs/mcp-toolkit": "^0.24.0", nuxt: "^4.0.0" };
 const okmcp = { "h3-mcp": "^0.2.0", h3: "^2.0.0" };
 const sdk = { "@modelcontextprotocol/sdk": "^1.32.0" };
-const rules = [validName, uniqueName, outputSchemaNeedsStructuredContent, noRawStandardSchema];
+const rules = [
+  validName,
+  uniqueName,
+  outputSchemaNeedsStructuredContent,
+  noRawStandardSchema,
+  objectOutputSchema,
+];
 
 async function run(files: Record<string, string>, dependencies: Record<string, string>) {
   const result = await runProjectFixture({ dependencies, rules, files });
@@ -211,6 +218,64 @@ describe("MCP0013 raw Standard Schema", () => {
   });
 });
 
+describe("MCP0014 object output schema", () => {
+  test("reports array and primitive output schemas and structuredContent", async () => {
+    const files = {
+      "server/routes/tools.ts":
+        "import { defineTool } from 'h3-mcp'\nimport { z } from 'zod'\nimport { List } from './schemas'\nexport const a = defineTool({ name: 'a', outputSchema: { type: 'array', items: { type: 'string' } }, handler: () => ({ content: [], structuredContent: { items: [] } }) })\nexport const b = defineTool({ name: 'b', outputSchema: List, handler: () => ({ content: [], structuredContent: { items: [] } }) })\nexport const c = defineTool({ name: 'c', handler: () => ({ content: [], structuredContent: ['x'] }) })\n",
+      "server/routes/schemas.ts":
+        "import { z } from 'zod'\nexport const List = z.array(z.string())\n",
+      "src/sdk.ts":
+        "import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'\nimport { z } from 'zod'\nconst server = new McpServer({ name: 's', version: '1' })\nserver.registerTool('count', { outputSchema: z.number() }, async () => ({ content: [] }))\n",
+    };
+    expect(await found("MCP0014", files, { ...okmcp, ...sdk })).toEqual([
+      "MCP0014 server/routes/tools.ts",
+      "MCP0014 server/routes/tools.ts",
+      "MCP0014 server/routes/tools.ts",
+      "MCP0014 src/sdk.ts",
+    ]);
+  });
+
+  test("ignores object schemas, optional or unknown shapes, and modern-only servers", async () => {
+    const arrayTool =
+      "export const a = defineTool({ name: 'a', outputSchema: { type: 'array' }, handler: () => ({ content: [], structuredContent: ['x'] }) })\n";
+    expect(
+      await found(
+        "MCP0014",
+        {
+          "server/routes/tools.ts":
+            "import { defineTool } from 'h3-mcp'\nimport { z } from 'zod'\nimport { schema } from './dynamic'\nexport const a = defineTool({ name: 'a', outputSchema: z.object({ items: z.array(z.string()) }), handler: () => ({ content: [], structuredContent: { items: [] } }) })\nexport const b = defineTool({ name: 'b', outputSchema: z.array(z.string()).optional(), handler: () => ({ content: [] }) })\nexport const c = defineTool({ name: 'c', outputSchema: schema, handler: () => ({ content: [] }) })\n",
+          "server/routes/dynamic.ts": "export const schema = JSON.parse(process.env.SCHEMA!)\n",
+          "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+          "packages/modern/package.json": JSON.stringify({ name: "modern", dependencies: okmcp }),
+          "packages/modern/server/routes/mcp.ts": `import { defineMcpHandler, defineTool } from 'h3-mcp'\nexport default defineMcpHandler({ name: 's', version: '1', era: 'modern', tools: [] })\n${arrayTool}`,
+          "packages/entry/package.json": JSON.stringify({ name: "entry", dependencies: okmcp }),
+          "packages/entry/server/routes/mcp.ts": `import { defineTool } from 'h3-mcp/modern'\n${arrayTool}`,
+        },
+        okmcp,
+      ),
+    ).toEqual([]);
+  });
+
+  test("still reports a legacy package next to a modern-only one", async () => {
+    expect(
+      await found(
+        "MCP0014",
+        {
+          "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+          "packages/modern/package.json": JSON.stringify({ name: "modern", dependencies: okmcp }),
+          "packages/modern/server/routes/mcp.ts":
+            "import { defineMcpHandler } from 'h3-mcp'\nexport default defineMcpHandler({ name: 's', version: '1', era: 'modern', tools: [] })\n",
+          "packages/legacy/package.json": JSON.stringify({ name: "legacy", dependencies: okmcp }),
+          "packages/legacy/server/routes/mcp.ts":
+            "import { defineTool } from 'h3-mcp'\nexport const a = defineTool({ name: 'a', outputSchema: { type: 'string' }, handler: () => ({ content: [] }) })\n",
+        },
+        okmcp,
+      ),
+    ).toEqual(["MCP0014 packages/legacy/server/routes/mcp.ts"]);
+  });
+});
+
 describe("MCP0003 on h3-mcp", () => {
   test("says an invalid name takes down the whole list", async () => {
     const [h3] = await run(
@@ -234,5 +299,5 @@ describe("MCP0003 on h3-mcp", () => {
 });
 
 function relativePath(file: string) {
-  return file.slice(file.search(/(?:server|src|test|layers)\//));
+  return file.slice(file.search(/(?:packages|server|src|test|layers)\//));
 }
