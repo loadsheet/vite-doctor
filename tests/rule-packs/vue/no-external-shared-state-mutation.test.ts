@@ -422,6 +422,24 @@ export function resetCount(defaults: { count: number }) {
   ]);
 });
 
+test.each(["Math.random()", "new Date()", "++sequence"])(
+  "keeps reset actions that compute a fresh value with %s",
+  async (expression) => {
+    const result = await run({
+      "src/store.ts": `let sequence = 0
+export const store = reactive({ count: ${expression} })
+export function resetCount() { store.count = ${expression} }
+`,
+      "src/a.ts": writer,
+      "src/b.ts": writer,
+    });
+
+    expect(result.diagnostics.map(({ why }) => why)).toEqual([
+      expect.stringContaining("which also exports resetCount() to change it"),
+    ]);
+  },
+);
+
 test("does not mistake the state export name for the action name", async () => {
   const result = await run({
     "src/store.ts": `export const resetGame = reactive({ count: 0, clear() { this.count = 0 } })`,

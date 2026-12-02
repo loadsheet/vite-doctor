@@ -41,6 +41,18 @@ interface Mutator {
   node: AnyNode;
 }
 
+const NON_REPLAYABLE_RESET_NODES = new Set([
+  "AssignmentExpression",
+  "AwaitExpression",
+  "CallExpression",
+  "NewExpression",
+  "Super",
+  "TaggedTemplateExpression",
+  "ThisExpression",
+  "UpdateExpression",
+  "YieldExpression",
+]);
+
 export const noExternalSharedStateMutation = createRule({
   meta: {
     id: RULE_ID,
@@ -234,23 +246,22 @@ function restoresInitialValue(
     !!initial &&
     text.slice(...(initial.range as [number, number])) ===
       text.slice(...(value.range as [number, number])) &&
-    hasMatchingBindings(scope, initial, value)
+    hasMatchingResetNodes(scope, initial, value)
   );
 }
 
-function hasMatchingBindings(scope: ScriptScope, initial: AnyNode, value: AnyNode): boolean {
+function hasMatchingResetNodes(scope: ScriptScope, initial: AnyNode, value: AnyNode): boolean {
   if (!initial || !value) return initial === value;
-  if (initial.type !== value.type) return false;
+  if (initial.type !== value.type || NON_REPLAYABLE_RESET_NODES.has(initial.type)) return false;
   if (initial.type === "Identifier")
     return scope.references.get(initial)?.resolved === scope.references.get(value)?.resolved;
-  if (initial.type === "ThisExpression" || initial.type === "Super") return false;
   return (scope.visitorKeys[initial.type] ?? []).every((key) => {
     const child = initial[key];
     return Array.isArray(child)
       ? Array.isArray(value[key]) &&
           child.length === value[key].length &&
-          child.every((entry, index) => hasMatchingBindings(scope, entry, value[key][index]))
-      : hasMatchingBindings(scope, child, value[key]);
+          child.every((entry, index) => hasMatchingResetNodes(scope, entry, value[key][index]))
+      : hasMatchingResetNodes(scope, child, value[key]);
   });
 }
 
