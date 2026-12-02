@@ -138,6 +138,8 @@ test.each([
   `import { defineNuxtRouteMiddleware as defineGuard } from '#app'; export default defineGuard(() => { navigateTo('/login') })`,
   `export default defineNuxtRouteMiddleware((() => { navigateTo('/login') }) satisfies RouteMiddleware)`,
   `const guard = () => { navigateTo('/login') }; addRouteMiddleware('auth', guard)`,
+  `const guard = () => { navigateTo('/login') }; addRouteMiddleware(guard)`,
+  `declare function computeName(): string; const guard = () => { navigateTo('/login') }; addRouteMiddleware(computeName(), guard, { global: true })`,
 ])("offers the safe edit for a resolvable handler: %s", async (source) => {
   const result = await runRuleFixture({
     framework: "nuxt",
@@ -155,6 +157,7 @@ test.each([
   `const defineNuxtRouteMiddleware = unknownWrapper; export default defineNuxtRouteMiddleware(() => { navigateTo('/login') })`,
   `function guard() { navigateTo('/login') }; guard = otherGuard; export default guard`,
   `export default () => {}; defineNuxtRouteMiddleware(() => { navigateTo('/login') })`,
+  `addRouteMiddleware(...registration, () => { navigateTo('/login') })`,
 ])("withholds the edit and nested-function claim for an unproven handler: %s", async (source) => {
   const result = await runRuleFixture({
     framework: "nuxt",

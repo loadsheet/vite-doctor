@@ -124,10 +124,18 @@ function middlewareHandlers(ctx: RuleContext): Set<number> {
   }
   walkScriptLocal(program, (node) => {
     if (node.type !== "CallExpression" || calleeName(node) !== "addRouteMiddleware") return;
-    const first = resolve(node.arguments[0]);
-    if (first?.type === "Literal" && typeof first.value === "string")
-      add(resolve(node.arguments[1]));
-    else add(first);
+    const [firstArgument, secondArgument] = node.arguments;
+    if (firstArgument?.type === "SpreadElement") return;
+    const first = resolve(firstArgument);
+    if (isFunctionNode(first)) {
+      add(first);
+    } else if (
+      secondArgument &&
+      secondArgument.type !== "SpreadElement" &&
+      (first?.type !== "Literal" || typeof first.value === "string")
+    ) {
+      add(resolve(secondArgument));
+    }
   });
   return handlers;
 }
