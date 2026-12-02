@@ -1,4 +1,11 @@
-import { afterAll, expect, test } from "vite-plus/test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, expect, test, vi } from "vite-plus/test";
+import { nuxtAppInputSignature } from "../../../src/core/internal/nuxt-app-inputs.ts";
+import { captureClientOnlyRouteInputs } from "../../../src/core/internal/nuxt-route-inputs.ts";
+import { runViteDoctor } from "../../../src/doctor.ts";
+import { withFixture, writeFileManifest } from "./nuxt-modern-rules-fixture.ts";
 import { createProjectFixture, runRuleFixture } from "../../../src/core/testkit.ts";
 import nuxtRulePack, {
   requireClientOnlyFallback,
@@ -363,6 +370,7 @@ import ImportedPanel from './components/ReportPanel.vue'
       },
     });
     expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(reportsPanel);
+    expect(result.diagnostics.some(({ file }) => file.endsWith("app/app.vue"))).toBe(true);
   },
 );
 
@@ -400,5 +408,61 @@ ${isPrefixed ? "" : "const resolvedPanel = resolveComponent('ReportPanel')"}
       },
     });
     expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(reportsPanel);
+    expect(result.diagnostics.some(({ file }) => file.endsWith("app/app.vue"))).toBe(true);
   },
 );
+
+afterEach(() => vi.unstubAllEnvs());
+
+test.each([
+  ["an ssr: false route rule", true],
+  ["a page that still renders on the server", false],
+])("a component mounted only on %s", async (_, pageIsClientOnly) => {
+  const panel = "app/components/ReportPanel.vue";
+  const page = "app/pages/admin.vue";
+  // A user-level .nuxtrc makes Doctor distrust the route-rule evidence, so hide the real one.
+  const home = mkdtempSync(join(tmpdir(), "doctor-home-"));
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
+  const routeRules = pageIsClientOnly ? { "/admin": { ssr: false } } : {};
+  await withFixture(
+    {
+      "nuxt.config.ts": `export default defineNuxtConfig({ routeRules: ${JSON.stringify(routeRules)} })`,
+      [panel]: "<template><ClientOnly><div>Chart</div></ClientOnly></template>",
+      [page]: "<template><ReportPanel /></template>",
+      "app/app.vue": "<template><NuxtPage /></template>",
+    },
+    {},
+    async (root) => {
+      const pages = {
+        directories: [{ directory: "app/pages", patterns: ["**/*.vue"] }],
+        files: [],
+        ignore: { patterns: [], roots: ["."] },
+      };
+      await writeFileManifest(root, [], {
+        generatedAt: new Date(Date.now() + 10_000).toISOString(),
+        appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+        appRegistration: { components: { directories: [], files: [] } },
+        resolvedComponents: [{ name: "ReportPanel", file: panel, mode: "all" }],
+        pages: [{ path: "/admin", fullPath: "/admin", file: page, parentFile: null }],
+        routeRules,
+        resolvedRouteRules: routeRules,
+        routeRulePageMtimes: {},
+        resolvedApp: {
+          pagesResolved: true,
+          inputs: { pages: { ...pages, signature: nuxtAppInputSignature(root, pages) } },
+        },
+        clientOnlyRoutePages: pageIsClientOnly ? [page] : [],
+        clientOnlyRouteInputs: captureClientOnlyRouteInputs(root, "modules", [".ts"]),
+      });
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        cache: false,
+        extends: ["auto", "nuxt/strict"],
+        rules: ruleId,
+      });
+      expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(!pageIsClientOnly);
+    },
+  );
+});
