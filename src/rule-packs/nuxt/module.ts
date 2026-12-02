@@ -536,6 +536,8 @@ export async function writeManifest(
     autoImportTransform: serializeImportTransform(nuxt.options.imports?.transform),
     ...evidence?.nitroAutoImports,
     componentTransformExclude: serializeImportTransform(nuxt.options.components?.transform).exclude,
+    lazyHydration: nuxt.options.experimental?.lazyHydration,
+    compilerComponentResolution: nuxt.options.experimental?.compilerComponentResolution,
     scannedComposableFiles:
       scannedAutoImportEntries === undefined
         ? undefined

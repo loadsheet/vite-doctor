@@ -40,11 +40,6 @@ test.each([
     `import { useRoute } from 'vue-router'\nexport function currentSlug(): string {\n  return String(useRoute().params.slug)\n}`,
     "useRoute",
   ],
-  [
-    "auto-imported composable",
-    `export async function loadProfile() {\n  const { data } = await useFetch('/api/profile')\n  return data\n}`,
-    "useFetch",
-  ],
 ])("reports exported functions that call a setup-bound API (%s)", async (_label, source, api) => {
   const result = await runVue(source);
   expect(result.diagnostics).toHaveLength(1);
@@ -68,6 +63,17 @@ test("reports instances dereferenced through a local binding", async () => {
     `import { getCurrentInstance } from 'vue'\nexport function emitChange(value: string) {\n  const instance = getCurrentInstance()\n  instance!.emit('change', value)\n}`,
   );
   expect(result.diagnostics).toHaveLength(1);
+});
+
+test("reports known Nuxt auto-imports that need setup", async () => {
+  const result = await runRuleFixture({
+    rule: requireUsePrefix,
+    framework: "nuxt",
+    files: {
+      "app/state/profile.ts": `export async function loadProfile() { return useFetch('/api/profile') }`,
+    },
+  });
+  expect(result.diagnostics[0]?.why).toContain("loadProfile() calls useFetch()");
 });
 
 test("reports the draft documentation example", async () => {
@@ -261,14 +267,24 @@ test.each([
     `import { useRoute as route } from 'vue-router'; export function helper() { return route() }`,
     "useRoute",
   ],
-  [
-    `import { useCart as cart } from './cart'; export function helper() { return cart() }`,
-    "useCart",
-  ],
 ])("resolves canonical setup APIs: %s", async (source, api) => {
   const result = await runVue(source);
   expect(result.diagnostics).toHaveLength(1);
   expect(result.diagnostics[0]?.why).toContain(`${api}()`);
+});
+
+test("resolves an aliased local composable with a setup-bound API", async () => {
+  const { diagnostics } = await runRuleFixture({
+    rule: requireUsePrefix,
+    framework: "vue",
+    files: {
+      "src/helper.ts": `import { useCart as cart } from './cart'
+export function helper() { return cart() }`,
+      "src/cart.ts": `import { inject } from 'vue'
+export function useCart() { return inject('cart') }`,
+    },
+  });
+  expect(diagnostics[0]?.why).toContain("helper() calls useCart()");
 });
 
 test.each([
@@ -281,6 +297,7 @@ test.each([
   `import { hasInjectionContext as ready, inject as value } from 'vue'; export function helper() { if (ready()) return value(Key) }`,
   `import * as Vue from 'vue'; export function helper() { if (!Vue.getCurrentInstance()) return; Vue.onMounted(fn) }`,
   `import * as Other from './other'; export function helper() { Other.onMounted(fn) }`,
+  `import { useCart } from './cart'; export function helper() { return useCart() }`,
 ])("respects lexical bindings and canonical exemptions: %s", async (source) => {
   const result = await runVue(source);
   expect(result.diagnostics).toHaveLength(0);
@@ -328,7 +345,7 @@ test.each([
   ],
   [
     "imports VueUse",
-    `import { useMounted } from '@vueuse/core'\nexport function useWorkspace() { return useMounted() }`,
+    `import { useTemplateRefsList } from '@vueuse/core'\nexport function useWorkspace() { return useTemplateRefsList() }`,
   ],
   [
     "auto-imports Vue APIs",
@@ -366,7 +383,7 @@ test.each([
   expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(["VUE0026"]);
 });
 
-test("treats Nuxt app modules as composables and skips use* names Nuxt does not auto-import", async () => {
+test("traces local Nuxt imports and skips names Nuxt does not auto-import", async () => {
   const result = await runRuleFixture({
     rule: requireUsePrefix,
     framework: "nuxt",
@@ -382,7 +399,8 @@ test("treats Nuxt app modules as composables and skips use* names Nuxt does not 
         components: [],
         layers: [],
       }),
-      "app/composables/cart.ts": `export function useCartState() { return useState('cart') }`,
+      "app/composables/cart.ts": `import { inject } from 'vue'
+export function useCartState() { return inject('cart') }`,
       "app/composables/totals.ts": `import { useCartState as cart } from '~/composables/cart'\nexport function cartTotal() { return cart().value.total }`,
       "app/composables/items.ts": `export function cartItems() { return useCartState().value.items }`,
       "lib/directus.ts": `export function requestClient(event?: H3Event) { return event ?? useEvent() }`,
@@ -473,7 +491,7 @@ test.each([
   [
     "an imported binding",
     `import { useWorkspace } from './core/use'\nexport function run() { return useWorkspace() }`,
-    `import { useMounted } from '@vueuse/core'\nexport { useMounted as useWorkspace }`,
+    `import { useTemplateRefsList } from '@vueuse/core'\nexport { useTemplateRefsList as useWorkspace }`,
   ],
   [
     "an imported default binding",
