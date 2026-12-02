@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "pathe";
 import { globSync } from "tinyglobby";
@@ -43,14 +43,57 @@ export function clientOnlyRouteInputsCurrent(root: string, inputs: RouteInputs |
   );
 }
 
+const WORKSPACE_MARKERS = [
+  "pnpm-workspace.yaml",
+  "lerna.json",
+  "turbo.json",
+  "rush.json",
+  "deno.json",
+  "deno.jsonc",
+  ".git/config",
+  "yarn.lock",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "npm-shrinkwrap.json",
+  "bun.lockb",
+  "bun.lock",
+  "deno.lock",
+  "upm.lock",
+  "package.json",
+  "package.json5",
+  "package.yaml",
+];
+
 function declarativeConfigHash(root: string): string | undefined {
-  const rcRoots = new Set([homedir(), process.env.XDG_CONFIG_HOME || join(homedir(), ".config")]);
-  for (let dir = root; ; dir = dirname(dir)) {
-    rcRoots.add(dir);
+  const ancestors: string[] = [];
+  for (let dir = dirname(root); dir !== root; dir = dirname(dir)) {
+    ancestors.push(dir);
     if (dir === dirname(dir)) break;
   }
-  if ([...rcRoots].some((dir) => lstatSync(join(dir, ".nuxtrc"), { throwIfNoEntry: false })))
-    return;
+  const rcRoots = new Set([
+    homedir(),
+    process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
+    root,
+    ...ancestors,
+  ]);
+  const rcInputs: string[] = [];
+  let hasAncestorRcInput = false;
+  for (const dir of rcRoots) {
+    const file = join(dir, ".nuxtrc");
+    if (!lstatSync(file, { throwIfNoEntry: false })) continue;
+    const input = declarativeRcInput(readFileSync(file, "utf8"));
+    if (input === undefined) return;
+    if (!input) continue;
+    hasAncestorRcInput ||= ancestors.includes(dir);
+    rcInputs.push(`${file}\0${input}`);
+  }
+  const workspaceInputs = hasAncestorRcInput
+    ? [root, ...ancestors].flatMap((dir) =>
+        WORKSPACE_MARKERS.map((name) => join(dir, name)).filter((file) =>
+          statSync(file, { throwIfNoEntry: false })?.isFile(),
+        ),
+      )
+    : [];
   const files = [
     "ts",
     "mts",
@@ -83,12 +126,12 @@ function declarativeConfigHash(root: string): string | undefined {
   if (config.type !== "ObjectExpression" || !isLiteralConfig(config)) return;
   for (const prop of config.properties) {
     const key = prop.key.name ?? prop.key.value;
-    if (key.startsWith("$") || key.startsWith("_") || key === "extends" || key === "theme") return;
+    if (unsupportedConfigKey(key)) return;
     if (
       key === "nitro" &&
       (prop.value.type !== "ObjectExpression" ||
         prop.value.properties.some((option: ConfigNode) =>
-          ["rootDir", "extends", "preset"].includes(option.key.name ?? option.key.value),
+          UNSUPPORTED_NITRO_OPTIONS.has(option.key.name ?? option.key.value),
         ))
     )
       return;
@@ -99,7 +142,34 @@ function declarativeConfigHash(root: string): string | undefined {
     )
       return;
   }
-  return sha256(`standalone-route-inputs-v2\0${file}\0${text}`);
+  return sha256(
+    JSON.stringify(["standalone-route-inputs-v4", file, text, rcInputs, workspaceInputs]),
+  );
+}
+
+const UNSUPPORTED_NITRO_OPTIONS = new Set(["rootDir", "extends", "preset"]);
+
+function unsupportedConfigKey(key: string) {
+  return key.startsWith("$") || key.startsWith("_") || key === "extends" || key === "theme";
+}
+
+// Nuxt merges project, workspace and user rc inputs. Ignore Nuxi's update-check bookkeeping.
+function declarativeRcInput(text: string): string | undefined {
+  const lines: string[] = [];
+  for (const line of text.split(/\n|\r|\r\n/)) {
+    const key = line.match(/^\s*([^\s=]+)\s*=/)?.[1]?.replace(/\[\]$/, "");
+    if (!key) continue;
+    const [name, option] = key.split(".");
+    if (name === "updateCheck") continue;
+    if (
+      unsupportedConfigKey(name!) ||
+      name === "modules" ||
+      (name === "nitro" && (!option || UNSUPPORTED_NITRO_OPTIONS.has(option)))
+    )
+      return;
+    lines.push(line);
+  }
+  return lines.join("\n");
 }
 
 function isLiteralConfig(node: ConfigNode): boolean {

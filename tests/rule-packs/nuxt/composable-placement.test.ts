@@ -472,6 +472,197 @@ test.each([
   expect(result.diagnostics).toHaveLength(0);
 });
 
+// harlan-zw/requestindexing.com@fcb173e4 layers/pro-gsc/app/composables/useProGscdump/useProGscdump.ts:39
+const toastHelper = `export function showGscdumpErrorToast(message: string) {
+  const nuxtApp = useNuxtApp()
+  nuxtApp.runWithContext(() => useToast().add({ title: message }))
+}`;
+
+test.each([
+  ["a relative path", "../../utils/gscdump-toast"],
+  ["the ~ alias", "~/utils/gscdump-toast"],
+])("NUXT0078 follows project helpers imported through %s", async (_label, source) => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useProGscdump/useProGscdump.ts": `import { showGscdumpErrorToast } from '${source}'
+export function useProGscdump() {
+  return { fail: (message: string) => showGscdumpErrorToast(message) }
+}`,
+    "app/utils/gscdump-toast.ts": toastHelper,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
+test.each(
+  ["~", "@", "~~", "@@"].flatMap((alias) => [true, false].map((enabled) => ({ alias, enabled }))),
+)(
+  "NUXT0078 resolves $alias from each importing file with localLayerAliases=$enabled",
+  async ({ alias, enabled }) => {
+    const layer = "layers/catalog";
+    const target = `${alias.length === 2 ? "app/" : ""}utils/notify`;
+    const result = await runNuxt(noStatelessComposable, {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2100-01-01T00:00:00.000Z",
+        appDir: "app",
+        localLayerAliases: enabled,
+        layers: [
+          { root: ".", srcDir: "app", priority: 0 },
+          { root: layer, srcDir: "app", priority: 1 },
+        ],
+      }),
+      "app/utils/notify.ts": `export const notify = () => 'plain'`,
+      [`${layer}/app/utils/notify.ts`]: `export const notify = () => useNuxtApp()`,
+      [`${layer}/app/utils/show.ts`]: `import { notify } from '${alias}/${target}'
+export const show = () => notify()`,
+      [`${layer}/app/composables/useMessage.ts`]: `import { notify } from '${alias}/${target}'
+export const useMessage = () => notify()`,
+      "app/composables/useMessage.ts": `import { show } from '../../${layer}/app/utils/show'
+export const useMessage = () => show()`,
+    });
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(
+      enabled ? [] : ["NUXT0078", "NUXT0078"],
+    );
+  },
+);
+
+test.each([
+  { srcDir: "", expected: [] },
+  { srcDir: ".", expected: ["NUXT0078"] },
+])("NUXT0078 resolves source aliases with srcDir=$srcDir", async ({ srcDir, expected }) => {
+  const result = await runNuxt(noStatelessComposable, {
+    "nuxt.config.ts": `export default defineNuxtConfig({ srcDir: ${JSON.stringify(srcDir)} })`,
+    "app/composables/useMessage.ts": `import { notify } from '~/lib/notify'
+export const useMessage = () => notify()`,
+    "app/lib/notify.ts": `export const notify = () => useNuxtApp()`,
+    "lib/notify.ts": `export const notify = () => 'plain'`,
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(expected);
+});
+
+test("NUXT0078 does not assume root aliases when the layer setting is unknown", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "nuxt.config.ts": `export default defineNuxtConfig({
+      experimental: { localLayerAliases: process.env.LOCAL_LAYER_ALIASES === 'true' },
+    })`,
+    "layers/catalog/nuxt.config.ts": `export default defineNuxtConfig({})`,
+    "layers/catalog/app/composables/useMessage.ts": `import { notify } from '~/utils/notify'
+export const useMessage = () => notify()`,
+    "layers/catalog/app/utils/notify.ts": `export const notify = () => useNuxtApp()`,
+    "app/utils/notify.ts": `export const notify = () => 'plain'`,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
+test("NUXT0078 does not assume an imported helper's auto-import is plain", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      appDir: "app",
+      autoImportEnabled: true,
+      autoImports: [{ name: "notify", from: "./app/utils/notify.ts", kind: "app" }],
+    }),
+    "app/composables/useMessage.ts": `import { show } from '../utils/show'
+export const useMessage = () => show()`,
+    "app/utils/show.ts": `export const show = () => notify()`,
+    "app/utils/notify.ts": `export const notify = () => useNuxtApp()`,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
+test("NUXT0078 reports composables whose imported project helpers are plain", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useSlug.ts": `import { slugify } from '../utils/slugify'
+export function useSlug(input: string) { return slugify(input) }`,
+    "app/utils/slugify.ts": `import { trim } from './trim'
+export function slugify(input: string) { return trim(input).toLowerCase() }`,
+    "app/utils/trim.ts": `import { slugify } from './slugify'
+export function trim(input: string) { return input === '' ? slugify('-') : input.trim() }`,
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(["NUXT0078"]);
+});
+
+test.each(["#helpers", "project-helpers"])(
+  "NUXT0078 follows helpers behind the configured %s Nuxt alias",
+  async (alias) => {
+    const result = await runNuxt(noStatelessComposable, {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date().toISOString(),
+        appDir: "app",
+        aliases: { [alias]: "app/utils" },
+        autoImportEnabled: true,
+        autoImports: [],
+      }),
+      "app/composables/useMessage.ts": `import { notify, format } from '${alias}/message'
+export function useMessage() { return notify() }
+export function useFormattedMessage() { return format() }`,
+      "app/utils/message.ts": `export const notify = () => useNuxtApp()
+export const format = () => 'plain'`,
+    });
+    expect(result.diagnostics.map(({ why }) => why)).toEqual([
+      expect.stringContaining("useFormattedMessage()"),
+    ]);
+  },
+);
+
+test("NUXT0078 does not report a composable whose imported project helper it cannot read", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useSlug.ts": `import { slugify } from '../utils/missing'
+export function useSlug(input: string) { return slugify(input) }`,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
+test("NUXT0078 does not treat an uppercase project namespace as a plain constant", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useMessage.ts": `import * as HELPERS from '../utils/message'
+export function useMessage() { return HELPERS.notify() }`,
+    "app/utils/message.ts": `export const notify = () => useNuxtApp()`,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
+test("NUXT0078 follows named export aliases rather than private bindings with the same name", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useToastMessage.ts": `import { notify as showMessage, format } from '../utils/notify'
+export function useToastMessage() { return showMessage() }
+export function useFormattedMessage() { return format() }`,
+    "app/utils/notify.ts": `function notify() { return 'plain' }
+function showMessage() { return useNuxtApp() }
+export { showMessage as notify, notify as format }`,
+  });
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("useFormattedMessage()"),
+  ]);
+});
+
+test("NUXT0078 checks every entry into a project helper cycle for framework APIs", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useMessages.ts": `import { first } from '../utils/first'
+import { second } from '../utils/second'
+export function useFirst() { return first(false) }
+export function useSecond() { return second() }`,
+    "app/utils/first.ts": `import { second } from './second'
+export function first(recurse) { return recurse ? second() : useNuxtApp() }`,
+    "app/utils/second.ts": `import { first } from './first'
+export function second() { return first(false) }`,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
+test("abeldotam/bmad-viewer app/composables/useApi.ts:1 uses Nuxt's global fetch factory", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useApi.ts": `export function useApi() {
+  return $fetch.create({})
+}`,
+    "app/composables/useLocalApi.ts": `const $fetch = { create: (options) => options }
+export function useLocalApi() {
+  return $fetch.create({})
+}`,
+  });
+  expect(result.diagnostics.map(({ code, file }) => [code, file.split("/").at(-1)])).toEqual([
+    ["NUXT0078", "useLocalApi.ts"],
+  ]);
+});
+
 test("NUXT0078 keeps calls to unresolved auto-imports out of scope without a manifest", async () => {
   const source = `export function useSlug(input: string) { return slugify(input) }`;
   const result = await runNuxt(noStatelessComposable, {
