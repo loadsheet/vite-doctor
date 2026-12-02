@@ -359,6 +359,7 @@ export interface NuxtProjectInfo {
   doctorConfig?: DoctorSerializableConfig;
   manifestPath?: string;
   modules?: Array<{ name: string; version?: string; doctorPlugin?: string }>;
+  installedModules?: string[];
   moduleSources?: NuxtModuleSource[];
   manifest?: {
     scannedComposableFiles?: string[];
@@ -368,6 +369,7 @@ export interface NuxtProjectInfo {
     resolvedPlugins?: NuxtDoctorManifest["resolvedPlugins"];
     resolvedMiddleware?: NuxtDoctorManifest["resolvedMiddleware"];
     resolvedComponents?: NuxtDoctorManifest["resolvedComponents"];
+    componentRegistrationStatus?: "current" | "stale";
     hasServerPageIslands?: boolean;
     componentIslands?: NuxtDoctorManifest["componentIslands"];
     keyedComposables: NuxtKeyedComposable[];
@@ -626,6 +628,7 @@ export interface NuxtDoctorManifest {
     chunks: Array<{ file?: string; src?: string; isEntry?: boolean; isDynamicEntry?: boolean }>;
   };
   modules: Array<{ name: string; version?: string; doctorPlugin?: string }>;
+  installedModules?: string[];
   moduleSources?: NuxtModuleSource[];
   /** Absolute Doctor Extension entry modules registered through `doctor:extendExtensions`. */
   extensions?: string[];
@@ -1105,6 +1108,8 @@ export interface ComponentUsageEdge {
   nuxtMode?: "client" | "server" | "all";
   /** The strategy prop declared by Nuxt's generated lazy hydration wrapper. */
   nuxtLazyHydration?: { prop: string };
+  /** Nuxt supplies an import or a global binding, rather than only a possible registry match. */
+  nuxtRuntimeBinding?: true;
   /** This usage is inside a recognized client-only default slot. */
   clientOnlySlot?: true;
   /** The server render of this Nuxt slot could not be established. */
@@ -1128,6 +1133,7 @@ export interface ComponentNode {
   >;
   /** A dynamic component outside a recognized client-only default slot may render other SFCs. */
   hasUnresolvedDynamicRender?: true;
+  unresolvedDynamicNames?: string[];
   /** An import can render this SFC outside the tracked static and dynamic usages. */
   hasUntrackedImporter?: true;
   /**
@@ -1217,7 +1223,7 @@ export interface ImportGraph {
 
 /** Project Inventory derived from the Doctor Run's source files. */
 export interface RuleInventory {
-  /** Available to `workspace` and `manifest` Rules, which see the whole project. */
+  /** Available to project Rules and uncached file Rules that require cross-file context. */
   componentUsage(): Promise<ComponentUsageGraph>;
   /** Also available to uncached file Rules that require cross-file context. */
   importGraph(): Promise<ImportGraph>;

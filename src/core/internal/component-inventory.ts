@@ -165,6 +165,10 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
           callee.indirectImporters.push(fact.path);
       } else if (!slot.clientOnlySlot && !slot.unknownSsrSlot && render.name === undefined) {
         node.hasUnresolvedDynamicRender = true;
+      } else if (!slot.clientOnlySlot && !slot.unknownSsrSlot && render.name !== undefined) {
+        (node.unresolvedDynamicNames ??= []).push(
+          pascalCase(render.name).replace(/^Lazy(?=[A-Z])/, ""),
+        );
       }
     }
     for (const usage of node.facts.usages) {
@@ -175,16 +179,29 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
         if (target) Object.assign(edge, { target, resolvedBy: "import" });
       } else {
         const name = (binding?.imported ?? pascalCase(usage.tag)).replace(/^Lazy(?=[A-Z])/, "");
-        const entry = registry?.get(name);
+        const candidates = usage.tag.includes(".") ? [] : tagCandidates(usage.tag);
+        const implicit =
+          candidates.length > 0 &&
+          !candidates.some((tag) => node.facts.setupBindings.includes(tag));
+        const runtimeEntry = binding
+          ? registry?.get(name)
+          : !implicit
+            ? undefined
+            : excludedFromComponentTransform
+              ? resolveRuntimeComponent(node.facts, registry, usage.tag)
+              : registry?.get(name);
+        const entry = runtimeEntry ?? registry?.get(name);
         if (typeof entry?.file === "string") {
           const target = isAbsolute(entry.file) ? entry.file : resolve(session.root, entry.file);
           Object.assign(edge, { target, resolvedBy: "nuxt-components", nuxtMode: entry.mode });
+          if (runtimeEntry) edge.nuxtRuntimeBinding = true;
           if (
             usesLazyHydration &&
+            runtimeEntry &&
             !binding &&
             entry.mode !== "server" &&
             /^(?:lazy-|Lazy(?=[A-Z]))/.test(usage.tag) &&
-            !tagCandidates(usage.tag).some(
+            !candidates.some(
               (tag) => usage.scope.includes(tag) || node.facts.localComponents?.includes(tag),
             )
           ) {
@@ -193,8 +210,8 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
           }
         } else if (
           nuxt &&
-          !usage.tag.includes(".") &&
-          !tagCandidates(usage.tag).some(
+          candidates.length > 0 &&
+          !candidates.some(
             (tag) => usage.scope.includes(tag) || node.facts.localComponents?.includes(tag),
           )
         ) {
@@ -209,6 +226,7 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
         delete edge.resolvedBy;
         delete edge.nuxtMode;
         delete edge.nuxtLazyHydration;
+        delete edge.nuxtRuntimeBinding;
         unresolved.push(edge);
       }
     }
