@@ -1800,14 +1800,31 @@ function registeredComponentFiles(ctx: RuleContext, tag: string): string[] {
   ];
 }
 
-/** The declaration Vue's compiler binds to `tag`, tried in its resolution order. */
+/**
+ * The declaration Vue's compiler binds to `tag`. It checks binding kinds before spellings, so a
+ * constant component import wins over a ref whose name is a closer spelling of the tag.
+ */
 function declarationForTag(program: AnyNode, tag: string): AnyNode {
   const declarations = topLevelDeclarations(program);
-  for (const name of tagCandidates(tag)) {
-    const found = declarations.find((node: AnyNode) => node?.name === name);
-    if (found) return found;
+  for (const tier of [isConstantComponentImport, () => true]) {
+    for (const name of tagCandidates(tag)) {
+      const found = declarations.find((node: AnyNode) => node?.name === name && tier(node));
+      if (found) return found;
+    }
   }
   return undefined;
+}
+
+function isConstantComponentImport(local: AnyNode) {
+  const specifier = local.__doctorParent;
+  const statement = specifier?.__doctorParent;
+  if (statement?.type !== "ImportDeclaration") return false;
+  const source = String(statement.source?.value ?? "");
+  return (
+    specifier.type === "ImportNamespaceSpecifier" ||
+    source === "vue" ||
+    (specifier.type === "ImportDefaultSpecifier" && source.endsWith(".vue"))
+  );
 }
 
 function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, file: string) {

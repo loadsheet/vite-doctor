@@ -276,15 +276,19 @@ const prefs = ref('compact')
   ).toHaveLength(1);
 });
 
-test("resolves a tag to the setup binding Vue picks, not the first case-insensitive match", async () => {
+test.each([
+  ["Prefs", "const prefs = 'compact'"],
+  ["prefs-panel", "const prefsPanel = ref('compact')"],
+])("resolves <%s> to the setup binding Vue picks", async (tag, binding) => {
   expect(
     await diagnose({
-      "app/components/Prefs.vue": prefs,
-      "app/pages/index.vue": "<template><ClientOnly><Prefs /></ClientOnly></template>",
+      "app/components/PrefsPanel.vue": prefs,
+      "app/pages/index.vue": "<template><ClientOnly><PrefsPanel /></ClientOnly></template>",
       "app/pages/other.vue": `<script setup>
-const prefs = 'compact'
-import Prefs from '~/components/Prefs.vue'
-</script><template><Prefs /></template>`,
+import { ref } from 'vue'
+${binding}
+import ${tag === "Prefs" ? "Prefs" : "PrefsPanel"} from '~/components/PrefsPanel.vue'
+</script><template><${tag} /></template>`,
     }),
   ).toHaveLength(1);
 });
