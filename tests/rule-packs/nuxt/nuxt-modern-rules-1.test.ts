@@ -577,6 +577,28 @@ useLazyFetch('/api/b', { method: HttpMethod.DELETE })
   expect(result.diagnostics.map((item) => item.severity)).toEqual(["error", "error"]);
 });
 
+test.each([
+  [`import { useFetch } from "@vueuse/core";`, 0],
+  [`import { useFetch } from "@vueuse/core";\nconst request = useFetch;`, 0],
+  [`import { useFetch } from "#imports";`, 1],
+  [`import { useFetch } from "nuxt/app";`, 1],
+  [`import type { UseFetchOptions } from "@vueuse/core";`, 1],
+])("NUXT0018 reports a DELETE useFetch after %s: %i", async (imports, count) => {
+  const call = imports.includes("const request") ? "request" : "useFetch";
+  const result = await runRuleFixture({
+    rule: asyncDataNoMutationMethods,
+    framework: "nuxt",
+    files: {
+      "app/pages/settings.vue": `<script setup lang="ts">
+${imports}
+${call}('/api/a', { method: 'DELETE' })
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics).toHaveLength(count);
+});
+
 test("POST async data reports write-like paths but ignores read-like POST queries", async () => {
   const result = await runRuleFixture({
     rule: postFetchRequiresReadonlyMarker,
