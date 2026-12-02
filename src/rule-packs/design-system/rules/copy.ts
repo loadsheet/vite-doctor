@@ -19,8 +19,8 @@ export const fixedColorConsequence =
 const fixedColor: FindingCopy = { consequence: fixedColorConsequence };
 const darkModePairConsequence =
   "The color switches for dark mode only through its hand-written dark: pair, and no theme change reaches it, so it can clash with the rest of the interface or lose contrast.";
-const multicolorSvgFix = (d: MessageData) =>
-  `Replace ${d.attribute}="${d.value}" with ${d.suggestion ? `var(--color-${d.suggestion}), the nearest theme token,` : "a theme color such as var(--color-<token>)"} for this shape only. The <svg> paints several colors, so currentColor would give its shapes the same color.`;
+const darkOnlyConsequence =
+  "The color applies only in dark mode, and no theme change reaches it, so it can clash with the rest of the interface or lose contrast.";
 const missingColor =
   "Tailwind generates no CSS for an undeclared color, so the element renders without it.";
 const offScale =
@@ -199,10 +199,9 @@ export function designSystemCopy(
   facts: {
     /** An inline style that reads a `var(--…)` theme variable. */
     themeVariableStyle?: boolean;
-    /** A raw palette class whose class string also sets the utility under `dark:`. */
-    darkModePair?: boolean;
-    /** A color attribute inside an `<svg>` that paints several colors. */
-    multicolorSvg?: boolean;
+    /** `dark-only` when a raw palette class applies under `dark:` alone. */
+    darkMode?: "pair" | "dark-only";
+    attributeFix?: string;
   } = {},
 ): { why: string; fix: string } {
   const id = message.messageId;
@@ -215,10 +214,14 @@ export function designSystemCopy(
         : undefined;
   // A custom `message` option or settings note drops the messageId, so the rendered text is opaque.
   if (!copy || copy === suggestion || !parsed) return customCopy(message, docsUrl);
-  if (rule === "no-raw-colors" && facts.darkModePair && id?.startsWith("paletteClass"))
-    copy = { ...copy, consequence: darkModePairConsequence };
-  if (rule === "no-raw-colors" && facts.multicolorSvg && id?.startsWith("rawColorAttribute"))
-    copy = { ...copy, fix: multicolorSvgFix };
+  if (rule === "no-raw-colors" && facts.darkMode && id?.startsWith("paletteClass"))
+    copy = {
+      ...copy,
+      consequence: facts.darkMode === "pair" ? darkModePairConsequence : darkOnlyConsequence,
+    };
+  const { attributeFix } = facts;
+  if (rule === "no-raw-colors" && attributeFix && id?.startsWith("rawColorAttribute"))
+    copy = { ...copy, fix: () => attributeFix };
   const { template, data } = parsed;
   return {
     why: `${interpolate(template.problem, data)} ${copy.consequence}`,

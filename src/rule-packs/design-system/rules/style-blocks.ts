@@ -8,6 +8,8 @@ export interface StyleColor {
   property: string;
   /** Opacity from 0 to 1 when the literal sets one, such as `rgba(0, 0, 0, 0.3)` or `#0000004d`. */
   alpha?: number;
+  /** Identifies the rule the declaration belongs to, so colors of one rule can be matched. */
+  rule: number;
 }
 
 interface StyleBlock {
@@ -85,6 +87,7 @@ export async function styleBlockColors(
   let unparsed = 0;
   if (!blocks.length) return { colors, unparsed };
   const parse = await loadPostcss();
+  const ruleIds = new Map<object, number>();
   for (const block of blocks) {
     const mode = block.scoped ? "scoped" : block.module ? "module" : "plain";
     const css = withoutLineComments(block.content, block.lang);
@@ -110,6 +113,7 @@ export async function styleBlockColors(
           end: block.loc.start.offset + start + literal.end,
           text,
           property: decl.prop,
+          rule: ruleIds.get(decl.parent!) ?? ruleIds.set(decl.parent!, ruleIds.size).size - 1,
           ...(alpha !== undefined && alpha < 1 && { alpha }),
         });
       }

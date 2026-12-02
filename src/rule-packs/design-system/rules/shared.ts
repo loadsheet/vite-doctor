@@ -9,8 +9,6 @@ import {
   type ProjectInfo,
   type RuleContext,
 } from "../../../core/index.js";
-import { join, resolve } from "pathe";
-import { readExportedNuxtOption } from "../../../core/internal/runtime-graph.js";
 import { TemplateNodeType, walkTemplate } from "../../../core/internal/template.js";
 import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
@@ -18,7 +16,9 @@ import { designSystemCopy, findingData, fixedColorConsequence } from "./copy.js"
 import { ownerUses } from "./inventory.js";
 import { isUiKitFile } from "../contracts.js";
 import { isNuxtUiColorClass, nuxtUiColors } from "./nuxt-ui.js";
-import { styleBlockColors } from "./style-blocks.js";
+import { packageLayers } from "./layers.js";
+import { parseRgb, samePaint, samePaintToken } from "./paint.js";
+import { styleBlockColors, type StyleColor } from "./style-blocks.js";
 
 // Upstream ESLint rule names keep the `shadcn/` plugin key, so `eslint-disable shadcn/...` comments still apply.
 const ruleName = (id: string) => `shadcn/${id.slice("design-system/".length)}`;
@@ -77,7 +77,7 @@ export function createDesignSystemRule(options: {
       const bomOffset = ctx.file.text.startsWith("\uFEFF") ? 1 : 0;
       // A mask's colors set its luminance, which is never painted.
       const masks = options.rule === "no-raw-colors" ? svgMasks(ctx) : [];
-      let unseenLayerColors = 0;
+      const layers = options.rule === "no-raw-colors" ? packageLayers(ctx) : undefined;
       const messages = linted.filter((message) => {
         if (masks.length) {
           const { start } = lintRange(ctx.file.text, message, bomOffset);
@@ -86,6 +86,8 @@ export function createDesignSystemRule(options: {
         const report = recordedReports.get(message);
         const className = (report?.data ?? findingData(message, templates)?.data)?.className;
         if (typeof className !== "string" || !className) return true;
+        if (layers && undeclaredIds.has(message.messageId ?? "") && layers.declares(className))
+          return false;
         if (
           report?.defaultArbitraryPolicy &&
           (isCustomArbitraryUtility(className) || isThemeVariableUtility(className))
@@ -96,23 +98,11 @@ export function createDesignSystemRule(options: {
           !nuxtUi || !nuxtUiTokenRules.has(options.rule) || !isNuxtUiColorClass(className, nuxtUi)
         );
       });
-      if (options.rule === "no-raw-colors" && extendsUnreadLayer(ctx))
-        for (let index = messages.length - 1; index >= 0; index--) {
-          const id = messages[index]!.messageId;
-          if (id !== "undeclaredToken" && id !== "undeclaredTokenTypo") continue;
-          messages.splice(index, 1);
-          unseenLayerColors++;
-        }
-      if (unseenLayerColors)
-        addEvidenceGap(
-          ctx,
-          `DS0002 did not report ${unseenLayerColors} undeclared color class${unseenLayerColors === 1 ? "" : "es"} in ${ctx.file.relativePath}, because its Nuxt app extends a layer by package name, whose CSS can declare those classes.`,
-        );
       for (const color of styleColors)
         ctx.report(
           diagnostic({
             why: `The <style> block hardcodes the color ${color.text} in "${color.property}". ${fixedColorConsequence}`,
-            fix: styleColorFix(color, !!nuxtUi),
+            fix: styleColorFix(ctx, color, styleColors),
           }),
           {
             ruleId: options.id,
@@ -132,6 +122,10 @@ export function createDesignSystemRule(options: {
           },
         );
       for (const message of messages) {
+        const partial =
+          layers?.unread.length && undeclaredIds.has(message.messageId ?? "")
+            ? layers.unread
+            : undefined;
         const suggested = message.suggestions?.[0];
         const editable =
           suggested &&
@@ -142,14 +136,22 @@ export function createDesignSystemRule(options: {
           );
         ctx.report(
           diagnostic(
-            designSystemCopy(options.rule, message, templates, options.docsUrl, {
-              themeVariableStyle: recordedReports.get(message)?.themeVariableStyle,
-              darkModePair: hasDarkModePair(recordedReports.get(message)),
-              multicolorSvg:
-                options.rule === "no-raw-colors" &&
-                message.messageId?.startsWith("rawColorAttribute") &&
-                inMulticolorSvg(ctx.file.text, lintRange(ctx.file.text, message, bomOffset).start),
-            }),
+            withPartialLayers(
+              designSystemCopy(options.rule, message, templates, options.docsUrl, {
+                themeVariableStyle: recordedReports.get(message)?.themeVariableStyle,
+                darkMode: darkModeOf(recordedReports.get(message)),
+                attributeFix:
+                  options.rule === "no-raw-colors" &&
+                  message.messageId?.startsWith("rawColorAttribute")
+                    ? attributeFix(
+                        ctx,
+                        findingData(message, templates)?.data,
+                        lintRange(ctx.file.text, message, bomOffset).start,
+                      )
+                    : undefined,
+              }),
+              partial,
+            ),
           ),
           {
             ruleId: options.id,
@@ -157,6 +159,7 @@ export function createDesignSystemRule(options: {
             category: "ui",
             file: ctx.file.path,
             range: lintRange(ctx.file.text, message, bomOffset),
+            ...(partial && { confidence: "heuristic-low" as const }),
             fix: editable
               ? {
                   kind: "suggestion",
@@ -492,16 +495,37 @@ function isOgImageTemplate(ctx: RuleContext): boolean {
   return false;
 }
 
-function styleColorFix(color: { text: string; alpha?: number }, nuxtUi: boolean): string {
-  if (color.alpha !== undefined) {
-    const percent = `${Math.round(color.alpha * 1000) / 10}%`;
-    return nuxtUi
-      ? `Replace ${color.text} with a Nuxt UI color variable at the same ${percent} opacity, such as color-mix(in srgb, var(--ui-primary) ${percent}, transparent), or a theme variable declared in the theme stylesheet.`
-      : `Replace ${color.text} with a theme color variable at the same ${percent} opacity, such as color-mix(in srgb, var(--color-<name>) ${percent}, transparent), and declare --color-<name> in the theme stylesheet first if the color is new.`;
-  }
-  return nuxtUi
-    ? `Replace ${color.text} with a Nuxt UI color variable such as var(--ui-primary) or var(--ui-text-muted), or a theme variable declared in the theme stylesheet.`
-    : `Replace ${color.text} with a theme color variable such as var(--color-<name>), and declare --color-<name> in the theme stylesheet first if the color is new.`;
+const undeclaredIds = new Set(["undeclaredToken", "undeclaredTokenTypo"]);
+
+function withPartialLayers(
+  copy: { why: string; fix: string },
+  unread: string[] | undefined,
+): { why: string; fix: string } {
+  if (!unread) return copy;
+  return {
+    ...copy,
+    why: `${copy.why} Evidence is partial: the Nuxt app extends ${unread.map((layer) => `"${layer}"`).join(", ")}, which Doctor could not read, and a layer can declare this class.`,
+  };
+}
+
+function styleColorFix(ctx: RuleContext, color: StyleColor, all: readonly StyleColor[]): string {
+  const rgb = parseRgb(color.text);
+  const token = rgb && samePaintToken(ctx, rgb);
+  const variable = `var(${token ?? "--color-<name>"})`;
+  const percent = color.alpha === undefined ? undefined : `${Math.round(color.alpha * 1000) / 10}%`;
+  const value = percent ? `color-mix(in srgb, ${variable} ${percent}, transparent)` : variable;
+  const why = token
+    ? `${token} has the same color`
+    : "--color-<name> is a theme variable with the same color, declared in the theme stylesheet if none exists";
+  const fix = `Replace ${color.text} with ${value}, where ${why}${percent ? `, and the mix keeps its ${percent} opacity` : ""}.`;
+  const twins = all.filter((other) => {
+    if (other === color || other.rule !== color.rule) return false;
+    const paint = parseRgb(other.text);
+    return rgb && paint && samePaint(rgb, paint);
+  });
+  if (!twins.length) return fix;
+  const places = twins.map((other) => `${other.text} in "${other.property}"`).join(", ");
+  return `${fix} Use the same variable for ${places} in this rule, so the colors stay matched.`;
 }
 
 function stringValue(node: ReportDescriptor["node"]): string | undefined {
@@ -509,48 +533,95 @@ function stringValue(node: ReportDescriptor["node"]): string | undefined {
   return node?.quasis?.map(({ value }) => value.cooked ?? "").join(" ");
 }
 
-const paletteColorSuffix = /[a-z]+(?:-\d+)?(?:\/[\w.%]+)?!?$/;
+const paletteColorClass =
+  /^(.+?)-((?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|mauve|olive|mist|taupe)-\d+|black|white|\[[^\]]+\])(?:\/[\w.%[\]]+)?$/;
 
-/**
- * Whether the class string sets the same color utility for dark mode, as in
- * `text-gray-500 dark:text-gray-400`, so the color does change with dark mode.
- */
-function hasDarkModePair(report: RecordedReport | undefined): boolean {
+/** A `border` width next to `dark:border-zinc-700` sets no color, so it is not a pair. */
+function darkModeOf(report: RecordedReport | undefined): "pair" | "dark-only" | undefined {
   const className = report?.data.className;
-  if (!report?.classList || typeof className !== "string") return false;
-  const utility = (token: string) => {
+  if (!report?.classList || typeof className !== "string") return undefined;
+  const color = (token: string) => {
     const variants = token.split(":");
-    const base = variants.pop()!.replace(/^!/, "");
-    return { dark: variants.includes("dark"), prefix: base.replace(paletteColorSuffix, "") };
+    const utility = paletteColorClass.exec(variants.pop()!.replace(/^!|!$/g, ""))?.[1];
+    if (!utility) return undefined;
+    const dark = variants.includes("dark");
+    const others = variants.filter((variant) => variant !== "dark").join(":");
+    return { dark, key: `${others}:${utility}` };
   };
-  const flagged = utility(className);
-  if (flagged.dark) return true;
-  return report.classList.split(/\s+/).some((token) => {
-    const other = utility(token);
-    return other.dark && other.prefix === flagged.prefix;
+  const flagged = color(className);
+  if (!flagged) return undefined;
+  const paired = report.classList.split(/\s+/).some((token) => {
+    const other = color(token);
+    return other && other.dark !== flagged.dark && other.key === flagged.key;
   });
+  if (paired) return "pair";
+  return flagged.dark ? "dark-only" : undefined;
 }
 
 const svgPaint =
   /(?<=\s)(?:fill|stroke|color|stop-color|flood-color|lighting-color)\s*=\s*(["'])(.*?)\1/gi;
 const noPaint = /^(?:none|transparent|inherit|unset|initial|url\(.*\))$/i;
 
-/**
- * Whether the `<svg>` around `offset` paints two or more different colors outside its masks, so
- * `currentColor` on one shape would repaint it in the color of the others.
- */
-function inMulticolorSvg(text: string, offset: number): boolean {
+/** currentColor fits only an `<svg>` that paints one color outside its masks. */
+function attributeFix(
+  ctx: RuleContext,
+  data: Record<string, string> | undefined,
+  offset: number,
+): string | undefined {
+  if (!data?.attribute || !data.value) return undefined;
+  const { attribute, value } = data;
+  const rgb = parseRgb(value);
+  const token = rgb && samePaintToken(ctx, rgb);
+  const variable = token
+    ? `var(${token}), which has the same color`
+    : "a theme variable with the same color, declaring --color-<name> in the theme stylesheet if none exists";
+  const paints = svgPaints(ctx.file.text, offset);
+  const twins = rgb
+    ? paints.filter((paint) => {
+        if (offset >= paint.start && offset < paint.end) return false;
+        const other = parseRgb(paint.value);
+        return other && samePaint(rgb, other);
+      })
+    : [];
+  const lines = [...new Set(twins.map((paint) => lineAt(ctx.file.text, paint.start)))];
+  const shared = lines.length
+    ? ` Use the same variable for the other paint attributes set to ${value} on line${lines.length === 1 ? "" : "s"} ${lines.join(", ")}, so they stay matched.`
+    : "";
+  const multicolor = new Set(paints.map((paint) => paint.value.toLowerCase())).size > 1;
+  if (!multicolor) return `Use currentColor with a text color class, or ${variable}.${shared}`;
+  return `Replace ${attribute}="${value}" on this shape with ${variable}.${shared} The <svg> paints several colors, so currentColor would give its shapes the same color.`;
+}
+
+function lineAt(text: string, offset: number): number {
+  let line = 1;
+  for (
+    let index = text.indexOf("\n");
+    index !== -1 && index < offset;
+    index = text.indexOf("\n", index + 1)
+  )
+    line++;
+  return line;
+}
+
+/** The paint attributes of the `<svg>` around `offset`, outside its masks. */
+function svgPaints(text: string, offset: number): Array<SourceSpan & { value: string }> {
   const svg = enclosingElement(text, "svg", offset);
-  if (!svg) return false;
-  let body = text.slice(svg.start, svg.end);
-  for (let mask = enclosingElement(body, "mask"); mask; mask = enclosingElement(body, "mask"))
-    body = body.slice(0, mask.start) + body.slice(mask.end);
-  const paints = new Set<string>();
-  for (const [, , value] of body.matchAll(svgPaint)) {
-    const paint = value!.trim().toLowerCase();
-    if (paint && !noPaint.test(paint)) paints.add(paint);
+  if (!svg) return [];
+  const masks: SourceSpan[] = [];
+  const body = text.slice(svg.start, svg.end);
+  for (let from = 0, mask = enclosingElement(body, "mask"); mask;) {
+    masks.push({ start: svg.start + from + mask.start, end: svg.start + from + mask.end });
+    from += mask.end;
+    mask = enclosingElement(body.slice(from), "mask");
   }
-  return paints.size > 1;
+  const paints: Array<SourceSpan & { value: string }> = [];
+  for (const match of body.matchAll(svgPaint)) {
+    const start = svg.start + match.index;
+    if (masks.some((mask) => start >= mask.start && start < mask.end)) continue;
+    const value = match[2]!.trim();
+    if (value && !noPaint.test(value)) paints.push({ start, end: start + match[0].length, value });
+  }
+  return paints;
 }
 
 /** The outermost `<tag>` element containing `offset`, or the first one when `offset` is omitted. */
@@ -568,51 +639,6 @@ function enclosingElement(text: string, tag: string, offset?: number): SourceSpa
     if (offset === undefined || (offset >= start && offset < end)) return { start, end };
   }
   return undefined;
-}
-
-const unreadLayers = new WeakMap<ProjectInfo, string[]>();
-const localLayer = /^(?:\.{1,2}(?:\/|$)|\/|~~?\/|@@?\/)/;
-
-/**
- * Whether a Nuxt app that renders the file extends a layer by package name, such as
- * `@nuxtseo/pro-search`. That layer's CSS can declare theme colors and classes @shadcn/lint never sees.
- */
-function extendsUnreadLayer(ctx: RuleContext): boolean {
-  let roots = unreadLayers.get(ctx.project);
-  if (!roots) {
-    roots = [];
-    for (const root of ctx.project.nuxt?.appRoots ?? []) {
-      const layers = nuxtExtends(ctx, root);
-      if (layers.every((layer) => localLayer.test(layer))) continue;
-      roots.push(`${root}/`);
-      for (const layer of layers)
-        if (localLayer.test(layer))
-          roots.push(`${resolve(root, layer.replace(/^(?:~~|@@)\//, ""))}/`);
-    }
-    unreadLayers.set(ctx.project, roots);
-  }
-  const path = resolve(ctx.project.root, ctx.file.path);
-  return roots.some((root) => path.startsWith(root));
-}
-
-/** The string `extends` entries of the Nuxt config in `root`. */
-function nuxtExtends(ctx: RuleContext, root: string): string[] {
-  for (const ext of ["ts", "js", "mjs", "mts", "cjs", "cts"]) {
-    const file = join(root, `nuxt.config.${ext}`);
-    const text = ctx.fs.readText(file);
-    if (text === undefined) continue;
-    const value = readExportedNuxtOption(file, text, "extends");
-    const entries = value?.type === "ArrayExpression" ? value.elements : value ? [value] : [];
-    const layers: string[] = [];
-    for (const entry of entries) {
-      const layer = entry?.type === "ArrayExpression" ? entry.elements?.[0] : entry;
-      if (layer?.type === "Literal" && typeof layer.value === "string") layers.push(layer.value);
-      else if (layer?.type === "TemplateLiteral" && !layer.expressions?.length)
-        layers.push(layer.quasis[0].value.cooked);
-    }
-    return layers;
-  }
-  return [];
 }
 
 interface SourceSpan {

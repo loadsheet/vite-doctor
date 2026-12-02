@@ -1,0 +1,147 @@
+import { resolve } from "pathe";
+import type { RuleContext } from "../../../core/index.js";
+import { ownerRoot } from "./inventory.js";
+
+/** An sRGB color with 0–255 channels and a 0–1 alpha. */
+export type Rgb = [r: number, g: number, b: number, alpha: number];
+
+const named: Record<string, Rgb> = {
+  black: [0, 0, 0, 1],
+  white: [255, 255, 255, 1],
+  transparent: [0, 0, 0, 0],
+};
+
+export function parseRgb(text: string): Rgb | undefined {
+  const value = text.trim().toLowerCase();
+  if (named[value]) return named[value];
+  const hex = /^#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/.exec(value)?.[1];
+  if (hex) {
+    const pairs = hex.length <= 4 ? hex.split("").map((c) => c + c) : hex.match(/../g)!;
+    const [r, g, b, a = "ff"] = pairs;
+    return [parseInt(r!, 16), parseInt(g!, 16), parseInt(b!, 16), parseInt(a, 16) / 255];
+  }
+  const fn = /^(rgba?|hsla?|oklch|oklab)\((.*)\)$/s.exec(value);
+  if (!fn) return undefined;
+  const [channels, alphaText] = fn[2]!.includes("/")
+    ? [fn[2]!.slice(0, fn[2]!.lastIndexOf("/")), fn[2]!.slice(fn[2]!.lastIndexOf("/") + 1)]
+    : [fn[2]!, undefined];
+  const parts = channels.split(/[\s,]+/).filter(Boolean);
+  const alphaPart = alphaText ?? (parts.length === 4 ? parts.pop() : undefined);
+  if (parts.length !== 3) return undefined;
+  const alpha = alphaPart === undefined ? 1 : number(alphaPart, 1);
+  const [x, y, z] = [number(parts[0]!, 1), number(parts[1]!, 1), number(parts[2]!, 1)];
+  if ([alpha, x, y, z].some((n) => n === undefined)) return undefined;
+  const pct = (part: string, scale: number) =>
+    part.endsWith("%") ? number(part, scale)! : undefined;
+  switch (fn[1]) {
+    case "rgb":
+    case "rgba":
+      return [
+        pct(parts[0]!, 255) ?? x!,
+        pct(parts[1]!, 255) ?? y!,
+        pct(parts[2]!, 255) ?? z!,
+        alpha!,
+      ];
+    case "hsl":
+    case "hsla":
+      return [...fromHsl(x!, pct(parts[1]!, 1) ?? y! / 100, pct(parts[2]!, 1) ?? z! / 100), alpha!];
+    case "oklch": {
+      const chroma = pct(parts[1]!, 0.4) ?? y!;
+      const hue = (z! * Math.PI) / 180;
+      return [
+        ...fromOklab(pct(parts[0]!, 1) ?? x!, chroma * Math.cos(hue), chroma * Math.sin(hue)),
+        alpha!,
+      ];
+    }
+    default:
+      return [
+        ...fromOklab(pct(parts[0]!, 1) ?? x!, pct(parts[1]!, 0.4) ?? y!, pct(parts[2]!, 0.4) ?? z!),
+        alpha!,
+      ];
+  }
+}
+
+function number(text: string, percentScale: number): number | undefined {
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%|deg)?$/.exec(text.trim());
+  if (!match) return text.trim() === "none" ? 0 : undefined;
+  const value = Number(match[1]);
+  return match[2] === "%" ? (value / 100) * percentScale : value;
+}
+
+function fromHsl(h: number, s: number, l: number): [number, number, number] {
+  const k = (n: number) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+  return [f(0) * 255, f(8) * 255, f(4) * 255];
+}
+
+function fromOklab(L: number, a: number, b: number): [number, number, number] {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const gamma = (c: number) =>
+    255 * Math.min(1, Math.max(0, c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055));
+  return [
+    gamma(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    gamma(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    gamma(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+  ];
+}
+
+/** Whether two colors paint the same, ignoring alpha, within 8-bit rounding. */
+export function samePaint(a: Rgb, b: Rgb): boolean {
+  return [0, 1, 2].every((i) => Math.abs(a[i]! - b[i]!) <= 2);
+}
+
+/** Any other token would repaint the element, so callers name none when this is undefined. */
+export function samePaintToken(ctx: RuleContext, color: Rgb): string | undefined {
+  if (samePaint(color, named.black!)) return "--color-black";
+  if (samePaint(color, named.white!)) return "--color-white";
+  for (const [name, values] of declaredColorTokens(ctx))
+    if (values.every((value) => value[3] === 1 && samePaint(value, color)))
+      return `--color-${name}`;
+  return undefined;
+}
+
+function declaredColorTokens(ctx: RuleContext): Map<string, Rgb[]> {
+  const root = resolve(ctx.project.root, ownerRoot(ctx));
+  const key = `design-system:color-tokens:${root}`;
+  const cached = ctx.cache.get<Map<string, Rgb[]>>(key);
+  if (cached) return cached;
+  const declared = new Map<string, string[]>();
+  const files = ctx.fs.glob("**/*.css", {
+    cwd: root,
+    exclude: ["**/node_modules/**", "**/.nuxt/**", "**/.output/**", "**/dist/**"],
+  });
+  for (const file of files)
+    for (const [, name, value] of (ctx.fs.readText(file) ?? "").matchAll(
+      /(?<![\w-])--([\w-]+)\s*:\s*([^;{}]+)/g,
+    )) {
+      const values = declared.get(name!) ?? [];
+      values.push(value!.replace(/!important\s*$/, "").trim());
+      declared.set(name!, values);
+    }
+  const resolveValue = (value: string, depth: number): Rgb[] | undefined => {
+    const reference = /^var\(\s*--([\w-]+)\s*\)$/.exec(value)?.[1];
+    if (!reference) {
+      const color = parseRgb(value);
+      return color && [color];
+    }
+    const targets = depth < 4 ? declared.get(reference) : undefined;
+    if (!targets) return undefined;
+    const colors = targets.map((target) => resolveValue(target, depth + 1));
+    return colors.every(Boolean) ? colors.flatMap((c) => c!) : undefined;
+  };
+  const tokens = new Map<string, Rgb[]>();
+  for (const [name, values] of declared) {
+    if (!name.startsWith("color-")) continue;
+    const colors = values.map((value) => resolveValue(value, 0));
+    if (colors.every(Boolean))
+      tokens.set(
+        name.slice("color-".length),
+        colors.flatMap((c) => c!),
+      );
+  }
+  ctx.cache.set(key, tokens);
+  return tokens;
+}

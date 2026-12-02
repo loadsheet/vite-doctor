@@ -255,7 +255,7 @@ test("reports color literals in <style> blocks under DS0002 at their SFC positio
     'The <style> block hardcodes the color #21201c in "color". The color stays the same when the theme or dark mode changes, so it can clash with the rest of the interface or lose contrast.',
   );
   expect(first?.suggestion).toBe(
-    "Replace #21201c with a theme color variable such as var(--color-<name>), and declare --color-<name> in the theme stylesheet first if the color is new.",
+    "Replace #21201c with var(--color-<name>), where --color-<name> is a theme variable with the same color, declared in the theme stylesheet if none exists.",
   );
   expect(first?.fix ?? null).toBeNull();
   expect(first?.confidence).toBe("heuristic-medium");
@@ -421,7 +421,7 @@ test("does not inherit a CSS Module theme from an enclosing selector alone", asy
   );
 });
 
-test("points <style> fixes at Nuxt UI's color variables in a Nuxt UI project", async () => {
+test("does not name a Nuxt UI color variable of another color in a <style> fix", async () => {
   const source = "<template><div /></template>\n<style>\ndiv { color: #21201c; }\n</style>\n";
   const result = await runProjectFixture({
     framework: "vue",
@@ -430,7 +430,7 @@ test("points <style> fixes at Nuxt UI's color variables in a Nuxt UI project", a
     files: { "src/Box.vue": source },
   });
   expect(result.diagnostics.map((d) => d.suggestion)).toEqual([
-    "Replace #21201c with a Nuxt UI color variable such as var(--ui-primary) or var(--ui-text-muted), or a theme variable declared in the theme stylesheet.",
+    "Replace #21201c with var(--color-<name>), where --color-<name> is a theme variable with the same color, declared in the theme stylesheet if none exists.",
   ]);
 });
 
