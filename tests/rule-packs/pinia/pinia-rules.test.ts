@@ -414,7 +414,7 @@ async function withProject(
   }
 }
 
-test("accepts srcdev/nuxt-components app/stores/useServicesStore.ts:3 and useSettingsStore.ts:3", async () => {
+test("accepts IDs already in use<Id>Store form without hiding mismatches", async () => {
   const result = await names({
     "app/stores/useServicesStore.ts": `export const useServicesStore = defineStore("useServicesStore", () => {
   const servicesData = ref([])
@@ -424,6 +424,7 @@ test("accepts srcdev/nuxt-components app/stores/useServicesStore.ts:3 and useSet
   const colourScheme = ref("system")
   return { colourScheme }
 })`,
+    "app/stores/useURLStore.ts": 'export const useURLStore = defineStore("useURLStore", {})',
     "app/stores/wrong.ts": 'export const useBasket = defineStore("useCartStore", {})',
   });
 
