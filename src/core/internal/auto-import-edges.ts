@@ -22,7 +22,7 @@ import {
   type ScopeReference,
   type ScriptScope,
 } from "./script-scope.js";
-import { createVueScriptForParsing } from "./sfc.js";
+import { createVueScriptForParsing, templateUsedImports } from "./sfc.js";
 
 /** A file reading a binding that Nuxt or Nitro auto-imports from another source file of the run. */
 export interface AutoImportEdge {
@@ -32,8 +32,9 @@ export interface AutoImportEdge {
   /** The auto-imported identifier, such as `useCart`. */
   name: string;
   possible?: true;
-  /** The file's first unshadowed reference to `name`. */
+  /** The imported name in `#imports`, or the file's first unshadowed read of `name`. */
   range: SourceRange;
+  requiresVerbatimModuleSyntax?: boolean;
 }
 
 const edgesBySession = new WeakMap<ScanSession, Promise<readonly AutoImportEdge[]>>();
@@ -45,12 +46,13 @@ export function sessionAutoImportEdges(session: ScanSession): readonly AutoImpor
 }
 
 /**
- * Collects edges for unshadowed runtime reads of auto-imports whose source is a file of the run.
+ * Collects edges for unshadowed runtime reads and explicit `#imports` bindings whose source is a
+ * file of the run.
  * Files reachable from both entry graphs resolve independently against both registries.
  * Auto-imports from packages (`ref`, `useFetch`) never become edges.
- * Template references are left out: rendered components are Component Usage, and template
- * expressions are not scope-analyzed. Only a current Nuxt manifest proves which names are
- * auto-imported, so a registry that is missing, or that lists an export its file no longer has,
+ * Templates can retain written imports but do not contribute implicit edges here. Only a
+ * current Nuxt manifest proves which names are auto-imported, so a registry that is missing,
+ * or that lists an export its file no longer has,
  * gives no auto-import edges and an evidence gap instead. Concurrent callers share one collection.
  */
 export function collectAutoImportEdges(
@@ -130,7 +132,8 @@ async function collect(
     const nuxt = handle?.project.nuxt;
     if (!handle || !nuxt) return;
     const nitro = nuxt.nitroAutoImports;
-    if (server ? nitro?.enabled === false : !nuxt.autoImportEnabled) return;
+    const written = !server && fact.imports.some((item) => item.source === "#imports");
+    if (server ? nitro?.enabled === false : !nuxt.autoImportEnabled && !written) return;
     const key = `${ids.get(nuxt)}:${server ? "nitro" : "nuxt"}`;
     if (gaps.has(key)) return;
     const entries = server ? nitro?.entries : nuxt.runtimeAutoImportEntries;
@@ -184,23 +187,35 @@ async function collect(
     if (!script) return;
     const eligible =
       server ||
-      isTransformedAppScript(
-        fact.path,
-        script.descriptor,
-        nuxt.manifest?.autoImportTransform,
-        script.text,
-        nuxt.manifest?.autoImportCommentsDisable,
-      );
-    if (eligible === false) return;
+      (nuxt.autoImportEnabled &&
+        isTransformedAppScript(
+          fact.path,
+          script.descriptor,
+          nuxt.manifest?.autoImportTransform,
+          script.text,
+          nuxt.manifest?.autoImportCommentsDisable,
+        ));
+    if (eligible === false && !written) return;
     const scope = analyzeScript(script.text, script.dialect);
     if (!scope) return;
-    const seen = new Set<string>();
-    for (const reference of runtimeReads(scope, script.setup)) {
-      const name = reference.identifier.name;
+    const seen = new Map<string, AutoImportEdge>();
+    const addEdge = (
+      name: string,
+      start: number,
+      end: number,
+      requiresVerbatimModuleSyntax = false,
+      possible = false,
+    ) => {
       const to = owned.get(name);
-      if (to === undefined || to === fact.fileId || seen.has(name)) continue;
-      seen.add(name);
-      if (eligible === undefined) {
+      if (to === undefined || to === fact.fileId) return;
+      const previous = seen.get(name);
+      if (previous && !possible) {
+        if (!requiresVerbatimModuleSyntax) delete previous.requiresVerbatimModuleSyntax;
+        return;
+      }
+      if (possible) {
+        if (previous && !previous.requiresVerbatimModuleSyntax) return;
+        if (seen.has(`possible:${name}`)) return;
         const gapKey = `${key}:transform`;
         const gap = gaps.get(gapKey);
         if (!gap)
@@ -212,15 +227,61 @@ async function collect(
           });
         else if (!gap.files?.includes(fact.relativePath)) gap.files?.push(fact.relativePath);
       } else if (followDependencies) enqueue(to, nuxt, server);
-      const [start, end] = reference.identifier.range;
-      edges.push({
+      const edge: AutoImportEdge = {
         from: fact.fileId,
         to,
         autoImportBundle: server ? "nitro" : "nuxt",
         name,
-        ...(eligible === undefined && { possible: true }),
+        ...(possible && { possible: true }),
         range: session.helpers.rangeFromOffsets(fact.path, text, start, end),
-      });
+        ...(requiresVerbatimModuleSyntax && { requiresVerbatimModuleSyntax }),
+      };
+      seen.set(possible ? `possible:${name}` : name, edge);
+      edges.push(edge);
+    };
+    if (written) {
+      const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
+      const typeQueries = typeQueryRanges(scope);
+      const imports: {
+        name: string;
+        local: string;
+        start: number;
+        end: number;
+        elidable: boolean;
+      }[] = [];
+      for (const node of scope.ast.body) {
+        if (
+          node.type !== "ImportDeclaration" ||
+          node.source.value !== "#imports" ||
+          node.importKind === "type"
+        )
+          continue;
+        for (const specifier of node.specifiers) {
+          if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
+          const imported = specifier.imported;
+          const name = imported.name ?? imported.value;
+          if (!owned.has(name)) continue;
+          const [start, end] = imported.range as [number, number];
+          const local = specifier.local.name;
+          const binding = moduleScope?.set.get(local);
+          const elidable =
+            script.typescript &&
+            !binding?.references.some((reference) => isRuntimeRead(reference, typeQueries));
+          imports.push({ name, local, start, end, elidable });
+        }
+      }
+      const used = templateUsedImports(
+        handle.sfc,
+        imports.filter(({ elidable }) => elidable).map(({ local }) => local),
+      );
+      for (const { name, local, start, end, elidable } of imports)
+        addEdge(name, start, end, elidable && !used.has(local));
+    }
+    if (eligible !== false) {
+      for (const reference of runtimeReads(scope, script.setup)) {
+        const [start, end] = reference.identifier.range;
+        addEdge(reference.identifier.name, start, end, false, eligible === undefined);
+      }
     }
   }
 
@@ -284,19 +345,27 @@ async function collect(
  */
 export function runtimeReads(scope: ScriptScope, setup?: [number, number]): ScopeReference[] {
   const references = unresolvedScriptReferences(scope, setup);
-  const typeQueries: Array<[number, number]> = [];
+  const typeQueries = typeQueryRanges(scope);
+  return references
+    .filter((reference) => isRuntimeRead(reference, typeQueries))
+    .sort((left, right) => left.identifier.range[0] - right.identifier.range[0]);
+}
+
+function typeQueryRanges(scope: ScriptScope): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
   walkAstFacts(scope.ast, (node) => {
     const typed = node as { type: string; range?: [number, number] };
-    if (typed.type === "TSTypeQuery" && typed.range) typeQueries.push(typed.range);
+    if (typed.type === "TSTypeQuery" && typed.range) ranges.push(typed.range);
   });
-  return references
-    .filter(
-      (reference) =>
-        reference.isValueReference &&
-        reference.isRead() &&
-        !typeQueries.some((range) => within(reference.identifier.range[0], range)),
-    )
-    .sort((left, right) => left.identifier.range[0] - right.identifier.range[0]);
+  return ranges;
+}
+
+function isRuntimeRead(reference: ScopeReference, typeQueries: Array<[number, number]>) {
+  return (
+    reference.isValueReference &&
+    reference.isRead() &&
+    !typeQueries.some((range) => within(reference.identifier.range[0], range))
+  );
 }
 
 function within(offset: number, [start, end]: readonly [number, number]): boolean {
@@ -358,7 +427,13 @@ async function scriptSource(
   fact: FileFacts,
   handle: SourceFileHandle,
 ): Promise<
-  | { text: string; dialect: ScopeDialect; setup?: [number, number]; descriptor?: ScriptDescriptor }
+  | {
+      text: string;
+      dialect: ScopeDialect;
+      typescript: boolean;
+      setup?: [number, number];
+      descriptor?: ScriptDescriptor;
+    }
   | undefined
 > {
   if (fact.lang === "vue") {
@@ -371,6 +446,7 @@ async function scriptSource(
       descriptor,
       text: script.text,
       dialect: script.lang === "jsx" || script.lang === "tsx" ? "tsx" : "ts",
+      typescript: script.lang === "ts" || script.lang === "tsx",
       ...(descriptor.script &&
       typeof setup?.start?.offset === "number" &&
       typeof setup.end?.offset === "number"
@@ -379,7 +455,11 @@ async function scriptSource(
     };
   }
   if (!["ts", "tsx", "js", "jsx"].includes(fact.lang)) return undefined;
-  return { text: handle.text, dialect: scopeDialect(fact.path) };
+  return {
+    text: handle.text,
+    dialect: scopeDialect(fact.path),
+    typescript: fact.lang === "ts" || fact.lang === "tsx",
+  };
 }
 
 function isServerFile(fact: FileFacts, nuxt: NuxtProjectInfo): boolean {

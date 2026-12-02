@@ -293,6 +293,29 @@ test.each(["script query filter", "erased marker"])(
   },
 );
 
+test("a written #imports binding remains proven when the implicit transform is uncertain", async () => {
+  const { deadCode, autoImportEdges, gaps } = await run(
+    {
+      "app/features/written.ts": "export const useWritten = () => 1",
+      "app/features/implicit.ts": "export const useImplicit = () => 2",
+      "app/pages/index.vue": `<script setup lang="ts">
+import { useWritten as load } from '#imports'
+const total = load() + useImplicit()
+</script>`,
+    },
+    {
+      excludeVueQuery: true,
+      autoImports: (root) => [
+        { name: "useWritten", from: join(root, "app/features/written.ts") },
+        { name: "useImplicit", from: join(root, "app/features/implicit.ts") },
+      ],
+    },
+  );
+  expect(deadCode).toEqual([]);
+  expect(autoImportEdges).toEqual(["app/pages/index.vue -useWritten-> app/features/written.ts"]);
+  expect(gaps).toEqual(expect.arrayContaining([expect.stringContaining("transform eligibility")]));
+});
+
 test("without a current Nuxt manifest there are no auto-import edges and the gap is reported", async () => {
   const { cycles, autoImportEdges, gaps } = await run(
     { "app/composables/useA.ts": useA, "app/composables/useB.ts": useB },
