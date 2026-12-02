@@ -169,7 +169,11 @@ function isClientOnlyExecutionContext(
     if (isClientOnlyCallback(functionAncestor, source)) return true;
     if (isClientOnlyComponentOption(functionAncestor, source, context.nuxt)) return true;
     if (isDeferredCallback(functionAncestor, context)) return true;
-    if (isComputedSetterUnreachableOnServer(functionAncestor, context)) return true;
+    const setter = computedSetterInvocations(functionAncestor, context);
+    if (setter)
+      return (
+        !setter.mayEscape && setter.writes.every((write) => isProvenClientWrite(write, context))
+      );
     const propertyName = getObjectPropertyKeyName(functionAncestor);
     if (propertyName && /^on[A-Z]/.test(propertyName) && !FETCH_INTERCEPTORS.has(propertyName))
       return true;
@@ -450,8 +454,11 @@ function mayReferenceFromSfc(
   );
 }
 
-function isComputedSetterUnreachableOnServer(functionNode: any, context: GuardContext): boolean {
-  const property = functionNode.__doctorParent;
+export function computedSetterInvocations(
+  functionNode: any,
+  context: Pick<GuardContext, "source" | "nuxt" | "vueSfc">,
+): { writes: any[]; mayEscape: boolean } | undefined {
+  const property = functionNode?.__doctorParent;
   if (
     property?.type !== "Property" ||
     property.kind !== "init" ||
@@ -459,7 +466,7 @@ function isComputedSetterUnreachableOnServer(functionNode: any, context: GuardCo
     (property.computed ? property.key?.value : (property.key?.name ?? property.key?.value)) !==
       "set"
   )
-    return false;
+    return;
   const options = property.__doctorParent;
   const call = options?.__doctorParent;
   if (
@@ -468,7 +475,7 @@ function isComputedSetterUnreachableOnServer(functionNode: any, context: GuardCo
     call.arguments[0] !== options ||
     !isVueCompositionCall(call, "computed", context.nuxt)
   )
-    return false;
+    return;
   const binding = call.__doctorParent;
   const declaration = binding?.__doctorParent;
   if (
@@ -476,19 +483,20 @@ function isComputedSetterUnreachableOnServer(functionNode: any, context: GuardCo
     binding.init !== call ||
     binding.id.type !== "Identifier" ||
     declaration?.kind !== "const" ||
-    declaration.__doctorParent?.type === "ExportNamedDeclaration" ||
     constDeclarator(binding.id) !== binding
   )
-    return false;
+    return { writes: [], mayEscape: true };
   const program = getDoctorParents(binding).at(-1);
   const name = binding.id.name;
-  if (program?.type !== "Program" || mayReferenceFromSfc(name, program, context)) return false;
+  if (program?.type !== "Program") return { writes: [], mayEscape: true };
 
-  let unreachable = true;
+  const writes: any[] = [];
+  let mayEscape =
+    declaration.__doctorParent?.type === "ExportNamedDeclaration" ||
+    mayReferenceFromSfc(name, program, context);
   walkAst(program, (node) => {
     const ref = node as any;
-    if (!unreachable || ref.type !== "Identifier" || ref.name !== name || ref === binding.id)
-      return;
+    if (ref.type !== "Identifier" || ref.name !== name || ref === binding.id) return;
     const parent = ref.__doctorParent;
     if (!isValueReference(ref) && !(parent?.type === "ExportSpecifier" && parent.local === ref))
       return;
@@ -498,12 +506,12 @@ function isComputedSetterUnreachableOnServer(functionNode: any, context: GuardCo
       parent.object !== ref ||
       (parent.computed ? parent.property?.value : parent.property?.name) !== "value"
     ) {
-      unreachable = false;
-    } else if (isWriteTarget(parent) && !isProvenClientWrite(parent, context)) {
-      unreachable = false;
+      mayEscape = true;
+    } else if (isWriteTarget(parent)) {
+      writes.push(parent);
     }
   });
-  return unreachable;
+  return { writes, mayEscape };
 }
 
 function isWriteTarget(node: any): boolean {

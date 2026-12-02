@@ -209,6 +209,8 @@ test.each([
   ["", false],
   ["onMounted(() => { enabled.value = true })", false],
   ["enabled.value = true", true],
+  ["configure(enabled)", true],
+  ["function enable() { enabled.value = true }; configure(enable)", true],
 ] as const)(
   "VUE0004 traces writable computed assignments before an immediate watcher (%s)",
   async (setup, leaks) => {

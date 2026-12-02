@@ -319,10 +319,23 @@ test.each([
   ["assigning in setup", "theme.value = 'light'", true],
   ["assigning in a mount hook", "onMounted(() => { theme.value = 'light' })", false],
   ["assigning in a hook argument", "onMounted(theme.value = 'light')", true],
-  ["passing the ref to unknown code", "applyTheme(theme)", true],
+  ["passing the ref to unknown code", "applyTheme(theme)", false],
+  ["assigning in an unused helper", "function updateTheme() { theme.value = 'light' }", false],
+  [
+    "assigning in a native event handler",
+    "function updateTheme() { theme.value = 'light' }",
+    false,
+    '<template><button @click="updateTheme">Update</button></template>',
+  ],
+  [
+    "calling the same event handler in setup",
+    "function updateTheme() { theme.value = 'light' }\nupdateTheme()",
+    true,
+    '<template><button @click="updateTheme">Update</button></template>',
+  ],
 ] as const)(
   "writable computed setter SSR reachability: %s",
-  async (_label, setup, runsOnServer) => {
+  async (_label, setup, runsOnServer, template?: string) => {
     const result = await runRuleFixture({
       rule: noBrowserGlobalInUniversalCode,
       framework: "nuxt",
@@ -334,7 +347,8 @@ const theme = computed({
   set: (value) => { window.localStorage.setItem('theme', value) },
 })
 ${setup}
-</script>`,
+</script>
+${template ?? ""}`,
       },
     });
     expect(result.diagnostics).toHaveLength(runsOnServer ? 1 : 0);

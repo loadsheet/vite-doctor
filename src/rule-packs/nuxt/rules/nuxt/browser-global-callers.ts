@@ -145,7 +145,7 @@ export function browserGlobalSsrCaller(
   return entry ? (caller ?? null) : caller;
 }
 
-export function provenBrowserGlobalSsrCaller(ctx: RuleContext, node: AnyNode) {
+export function provenBrowserGlobalSsrCaller(ctx: RuleContext, node: AnyNode, graph?: ImportGraph) {
   if (!ctx.file.scriptAst) return undefined;
   const source: Source = {
     file: ctx.file.path,
@@ -154,7 +154,7 @@ export function provenBrowserGlobalSsrCaller(ctx: RuleContext, node: AnyNode) {
     template: ctx.file.templateAst ?? null,
     isModule: !ctx.file.isVueSfc,
   };
-  return ssrCallSite(ctx, { source, node, callee: "" }, new Set(), 0, false, undefined, true);
+  return ssrCallSite(ctx, { source, node, callee: "" }, new Set(), 0, false, graph, true);
 }
 
 export function requiresNuxtSsrProof(ctx: RuleContext) {
