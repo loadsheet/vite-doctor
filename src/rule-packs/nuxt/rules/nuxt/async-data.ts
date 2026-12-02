@@ -93,7 +93,7 @@ export function getAsyncDataCall(ctx: RuleContext, node: AnyNode): AsyncDataCall
   if (!ctx.helpers.isCall(node)) return null;
   const name = resolveLocalCalleeName(ctx, node);
   if (!name || !ASYNC_DATA_COMPOSABLES.has(name)) return null;
-  const imports = nonNuxtImports(ctx);
+  const imports = otherPackageImports(ctx);
   // A same-named composable from another package, such as VueUse's useFetch, is not Nuxt's.
   if (imports.has(name) || imports.has(ctx.helpers.getCalleeName(node) ?? "")) return null;
   const options = getAsyncDataOptions(name, node);
@@ -110,21 +110,26 @@ export function getAsyncDataCall(ctx: RuleContext, node: AnyNode): AsyncDataCall
   };
 }
 
-function nonNuxtImports(ctx: RuleContext): Set<string> {
-  const key = `nuxt:non-nuxt-imports:${ctx.file.hash}`;
+// Names imported from a package other than Nuxt. A relative or aliased import stays Nuxt's,
+// since an app module can re-export Nuxt's composables and Doctor does not follow it.
+function otherPackageImports(ctx: RuleContext): Set<string> {
+  const key = `nuxt:other-package-imports:${ctx.file.hash}`;
   const cached = ctx.cache.get<Set<string>>(key);
   if (cached) return cached;
   const names = new Set<string>();
   for (const statement of (ctx.file.scriptAst as AnyNode)?.body ?? []) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    if (NUXT_IMPORT_SOURCE.test(statement.source?.value ?? "")) continue;
+    const source: string = statement.source?.value ?? "";
+    if (!PACKAGE_SPECIFIER.test(source) || NUXT_PACKAGE.test(source)) continue;
     for (const specifier of statement.specifiers ?? []) names.add(specifier.local?.name);
   }
   ctx.cache.set(key, names);
   return names;
 }
 
-const NUXT_IMPORT_SOURCE = /^(#imports|#app|nuxt\/app)$|^#app\/|^nuxt\//;
+// `vue`, `@vueuse/core`, `ofetch/node`; not `./x`, `/x`, `~/x`, `@/x`, `#x` or `node:x`.
+const PACKAGE_SPECIFIER = /^(?:@[\w.-]+\/)?[\w][\w.-]*(?:\/.*)?$/;
+const NUXT_PACKAGE = /^nuxt(?:\/|$)/;
 
 export function getFetchOptions(call: AnyNode): AnyNode {
   return objectExpression(call?.arguments?.[1]);
