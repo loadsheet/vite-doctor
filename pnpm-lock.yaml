@@ -48,6 +48,9 @@ catalogs:
     postcss:
       specifier: ^8.5.33
       version: 8.5.34
+    postcss-selector-parser:
+      specifier: ^7.2.1
+      version: 7.2.1
     typescript:
       specifier: ^6.0.3
       version: 6.0.3
@@ -142,12 +145,18 @@ catalogs:
     ignore:
       specifier: ^7.0.14
       version: 7.0.17
+    mdast-util-from-markdown:
+      specifier: ^2.1.0
+      version: 2.1.0
     mime:
       specifier: ^4.1.0
       version: 4.1.2
     pathe:
       specifier: ^2.0.3
       version: 2.0.3
+    path-to-regexp:
+      specifier: ^6.3.0
+      version: 6.3.0
     picomatch:
       specifier: ^4.0.7
       version: 4.0.7
@@ -266,6 +275,9 @@ importers:
       magic-string:
         specifier: catalog:analysis
         version: 1.4.5
+      mdast-util-from-markdown:
+        specifier: catalog:prod
+        version: 2.1.0(supports-color@10.2.2)
       mime:
         specifier: catalog:prod
         version: 4.1.2
@@ -278,12 +290,18 @@ importers:
       pathe:
         specifier: catalog:prod
         version: 2.0.3
+      path-to-regexp:
+        specifier: catalog:prod
+        version: 6.3.0
       picomatch:
         specifier: catalog:prod
         version: 4.0.7
       postcss:
         specifier: catalog:analysis
         version: 8.5.34
+      postcss-selector-parser:
+        specifier: catalog:analysis
+        version: 7.2.1
       radix3:
         specifier: catalog:prod
         version: 1.1.2
@@ -375,6 +393,9 @@ importers:
       pkg-pr-new:
         specifier: catalog:release
         version: 0.0.94
+      tailwindcss:
+        specifier: catalog:frontend
+        version: 4.3.5
       tsdown:
         specifier: catalog:build
         version: 0.23.7(@volar/typescript@2.4.30(typescript@6.0.3))(@vue/language-core@3.3.14)(typescript@6.0.3)

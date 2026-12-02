@@ -20,7 +20,13 @@ import {
   resolvedCalleeImport,
 } from "../../pinia/rules/shared.js";
 import { diagnostics } from "../diagnostics.js";
-import { provenBrowserGlobalSsrCaller } from "./nuxt/browser-global-callers.js";
+import {
+  localEvidence,
+  provenBrowserGlobalSsrCaller,
+  storageComposableCallSites,
+} from "./nuxt/browser-global-callers.js";
+import { getRenderedReferences } from "./nuxt/execution-evidence.js";
+import { storageRendersOnServer } from "./nuxt/storage-render-context.js";
 import { isClientOnlyPath, isRenderedTemplateName, isRuntimeAppFile } from "./nuxt/shared.js";
 
 const RULE_ID = "vueuse/ssr/require-init-on-mounted-storage";
@@ -77,6 +83,7 @@ export const requireInitOnMountedStorage = createRule({
   async create(ctx) {
     if (!ctx.project.ssr) return;
     if (!isRuntimeAppFile(ctx) || isClientOnlyPath(ctx.file.relativePath)) return;
+    if (!storageRendersOnServer(ctx, ctx.file.path)) return;
     const pending: Array<{ call: AnyNode; composable: string; store: AnyNode; keys: string[] }> =
       [];
     await runVisitors([storageVisitor(ctx, pending)], ctx.file);
@@ -193,18 +200,41 @@ function storageVisitor(
             continue;
           }
         }
-        if (eager && reachesRender(ctx, call, identifiers))
-          reportStorage(ctx, call, renderMismatch(composable));
+        if (!eager) continue;
+        const evidence = storageRenderEvidence(ctx, call, identifiers, calls);
+        if (evidence.render === "none") continue;
+        reportStorage(
+          ctx,
+          call,
+          {
+            why:
+              evidence.render === "partial"
+                ? `${composable}() reads browser storage before mount. Doctor could not trace the stored value to SSR output. A hydration mismatch is possible if it changes the first client render.`
+                : `${composable}() can read browser storage before the first client render. The server uses the default value, so a different stored value can cause a hydration mismatch.`,
+            fix: evidence.setupRead
+              ? `Pass { initOnMounted: true } to ${composable}(). Move the setup read into onMounted() or a watcher that runs after storage initializes, or use useCookie() for state the server must render.`
+              : evidence.render === "partial"
+                ? `Before passing { initOnMounted: true } to ${composable}(), check for one-time setup reads and move them until after storage initializes. Use useCookie() instead for state the server must render.`
+                : `Pass { initOnMounted: true } to ${composable}() so it reads storage after mount, or use useCookie() for state the server must render.`,
+          },
+          evidence.render === "partial",
+        );
       }
     },
   };
 }
 
-function reportStorage(ctx: RuleContext, call: AnyNode, details: { why: string; fix: string }) {
+function reportStorage(
+  ctx: RuleContext,
+  call: AnyNode,
+  details: { why: string; fix: string },
+  partial = false,
+) {
   ctx.helpers.report(ctx, call, diagnostics.NUXT0085(details), {
     ruleId: RULE_ID,
     severity: ctx.severity,
     category: "hydration",
+    ...(partial ? { confidence: "heuristic-low" } : {}),
   });
 }
 
@@ -358,7 +388,7 @@ async function storeKeysReachRender(
   }
   for (const [file, sources] of importers) {
     const text = ctx.fs.readText(file);
-    if (!text) continue;
+    if (!text || !storageRendersOnServer(ctx, file)) continue;
     const sfc = await parseSfcFile(file, text);
     const setup = sfc.descriptor.scriptSetup;
     const templateAst = sfc.getTemplateAst();
@@ -466,6 +496,241 @@ function reachesRender(
       isReference(identifier) &&
       isWithin(identifier, owner) &&
       isRenderReference(ctx, identifier, owner, identifiers, depth),
+  );
+}
+
+type StorageRenderEvidence = { render: "none" | "partial" | "rendered"; setupRead: boolean };
+
+function storageRenderEvidence(
+  ctx: RuleContext,
+  call: AnyNode,
+  identifiers: AnyNode[],
+  calls: AnyNode[],
+): StorageRenderEvidence {
+  const binding = boundIdentifier(call);
+  const owner = ownerFunction(call);
+  const refs = binding ? storageReferences(ctx.file.scriptAst, binding) : [];
+  const setupRead = refs.some((reference) => readsStorageInSetup(reference, owner, calls));
+  if (ctx.file.isVueSfc) {
+    return { render: reachesRender(ctx, call, identifiers) ? "rendered" : "none", setupRead };
+  }
+  const parent = call.__doctorParent;
+  const assigned =
+    parent?.type === "AssignmentExpression" &&
+    parent.operator === "=" &&
+    parent.right === call &&
+    parent.left?.type === "Identifier"
+      ? parent.left
+      : binding;
+  const paths = new Set<string | null>();
+  const referencesToStorage = assigned ? storageReferences(ctx.file.scriptAst, assigned) : [call];
+  for (const node of referencesToStorage) {
+    const path = returnedField(node, owner);
+    if (path !== undefined) paths.add(path);
+  }
+  const localSetupRead =
+    setupRead || referencesToStorage.some((node) => readsStorageInSetup(node, owner, calls));
+  const consumers = paths.size ? storageComposableCallSites(ctx, owner) : undefined;
+  if (!consumers?.sites.length)
+    return {
+      render: reachesRender(ctx, call, identifiers) ? "partial" : "none",
+      setupRead: localSetupRead,
+    };
+
+  let partial =
+    consumers.partial ||
+    referencesToStorage.some(
+      (node) =>
+        returnedField(node, owner) === undefined &&
+        node !== assigned &&
+        !isWriteOnly(node) &&
+        !isInsideCallback(node, DEFERRED_CALLBACKS),
+    );
+  let eager = localSetupRead;
+  let rendered = false;
+  let hasServerCaller = false;
+  for (const { source, node } of consumers.sites) {
+    if (!storageRendersOnServer(ctx, source.file) || isInsideCallback(node, DEFERRED_CALLBACKS))
+      continue;
+    hasServerCaller = true;
+    const sourceIdentifiers: AnyNode[] = [];
+    const sourceCalls: AnyNode[] = [];
+    walkScriptLocal(source.program, (node) => {
+      if (node.type === "Identifier") sourceIdentifiers.push(node);
+      if (node.type === "CallExpression") sourceCalls.push(node);
+    });
+    const sourceOwner = ownerFunction(node);
+    const templateNames = getRenderedReferences(ctx, undefined, source.template);
+    const sourceCtx = { ...ctx, file: { ...ctx.file, templateAst: source.template } };
+    if (sourceOwner?.type !== "Program") partial = true;
+    for (const field of paths) {
+      const target = resultReferences(source.program, node, field, templateNames);
+      if (!target) {
+        partial = true;
+        continue;
+      }
+      rendered ||= target.rendered;
+      const setupRead = target.references.some((reference) =>
+        readsStorageInSetup(reference, sourceOwner, sourceCalls),
+      );
+      eager ||= setupRead;
+      partial ||= setupRead;
+      for (const reference of target.references) {
+        if (isWriteOnly(reference)) continue;
+        const computed = computedCall(ownerFunction(reference));
+        const binding = computed && boundIdentifier(computed);
+        if (binding && isRenderedTemplateName(sourceCtx, binding.name)) rendered = true;
+        else if (isRenderReference(sourceCtx, reference, sourceOwner, sourceIdentifiers, 0))
+          partial = true;
+      }
+    }
+  }
+  partial = hasServerCaller ? partial : consumers.partial;
+  return { render: rendered ? "rendered" : partial ? "partial" : "none", setupRead: eager };
+}
+
+function storageReferences(program: AnyNode, identifier: AnyNode) {
+  const evidence = localEvidence(program);
+  const binding = evidence.binding(identifier)?.node;
+  return binding ? evidence.references(binding).filter(isReference) : [];
+}
+
+function returnedField(node: AnyNode, owner: AnyNode): string | null | undefined {
+  let result = node;
+  let field: string | null | undefined = null;
+  const property = result.__doctorParent;
+  if (
+    property?.type === "Property" &&
+    property.value === result &&
+    property.__doctorParent?.type === "ObjectExpression"
+  ) {
+    field = propertyName(property);
+    if (field === undefined) return undefined;
+    result = property.__doctorParent;
+  }
+  const parent = result.__doctorParent;
+  if (
+    parent?.type === "ReturnStatement" &&
+    parent.argument === result &&
+    ownerFunction(parent) === owner
+  )
+    return field;
+  if (owner?.type === "ArrowFunctionExpression" && owner.body === result) return field;
+  return undefined;
+}
+
+function resultReferences(
+  program: AnyNode,
+  call: AnyNode,
+  field: string | null,
+  templateNames: AnyNode[],
+) {
+  const parent = call.__doctorParent;
+  if (parent?.type === "ExpressionStatement") return { references: [], rendered: false };
+  if (field !== null && memberOf(call, field)) return { references: [parent], rendered: false };
+  if (parent?.type !== "VariableDeclarator" || parent.init !== call) return undefined;
+  const pattern = parent.id;
+  if (pattern.type === "ObjectPattern" && field !== null) {
+    if (pattern.properties.some((option: AnyNode) => option.type !== "Property" || option.computed))
+      return undefined;
+    const binding = pattern.properties.find(
+      (option: AnyNode) => propertyName(option) === field,
+    )?.value;
+    if (!binding) return { references: [], rendered: false };
+    if (binding.type !== "Identifier") return undefined;
+    return {
+      references: storageReferences(program, binding),
+      rendered: templateNames.some((ref) => ref.name === binding.name),
+    };
+  }
+  if (pattern.type !== "Identifier") return undefined;
+  const refs = storageReferences(program, pattern);
+  const templateRefs = templateNames.filter((ref) => ref.name === pattern.name);
+  if (field === null) return { references: refs, rendered: templateRefs.length > 0 };
+  if (
+    refs.some(
+      (ref) =>
+        ref.__doctorParent?.type !== "MemberExpression" ||
+        ref.__doctorParent.object !== ref ||
+        ref.__doctorParent.computed,
+    )
+  )
+    return undefined;
+  return {
+    references: refs.filter((ref) => memberOf(ref, field)).map((ref) => ref.__doctorParent),
+    rendered: templateRefs.some(
+      (ref) =>
+        memberOf(ref, field) ||
+        ref.__doctorParent?.type !== "MemberExpression" ||
+        ref.__doctorParent.computed,
+    ),
+  };
+}
+
+function memberOf(node: AnyNode, name: string) {
+  const parent = node.__doctorParent;
+  return (
+    parent?.type === "MemberExpression" &&
+    parent.object === node &&
+    !parent.computed &&
+    parent.property?.name === name
+  );
+}
+
+function readsStorageInSetup(
+  node: AnyNode,
+  owner: AnyNode,
+  calls: AnyNode[],
+  seen = new Set<AnyNode>(),
+): boolean {
+  const read = node.__doctorParent;
+  const unwrapsRef =
+    read?.type === "CallExpression" &&
+    read.arguments[0] === node &&
+    ["unref", "toValue"].includes(calleeName(read));
+  if (
+    !(memberOf(node, "value") || unwrapsRef) ||
+    isWriteOnly(node) ||
+    isInsideCallback(node, DEFERRED_CALLBACKS)
+  )
+    return false;
+  const scope = ownerFunction(node);
+  if (scope === owner) return true;
+  return calledDuringSetup(scope, owner, calls, seen);
+}
+
+function calledDuringSetup(
+  scope: AnyNode,
+  owner: AnyNode,
+  calls: AnyNode[],
+  seen: Set<AnyNode>,
+): boolean {
+  if (!scope || seen.has(scope) || ownerFunction(scope) !== owner) return false;
+  seen.add(scope);
+  const declaration = scope.__doctorParent;
+  const name =
+    scope.type === "FunctionDeclaration"
+      ? scope.id?.name
+      : declaration?.type === "VariableDeclarator" && declaration.init === scope
+        ? declaration.id?.name
+        : undefined;
+  return Boolean(
+    name &&
+    calls.some(
+      (call) =>
+        calleeName(call) === name &&
+        !isInsideCallback(call, DEFERRED_CALLBACKS) &&
+        (ownerFunction(call) === owner ||
+          calledDuringSetup(ownerFunction(call), owner, calls, seen)),
+    ),
+  );
+}
+
+function isWriteOnly(node: AnyNode) {
+  const value = memberOf(node, "value") ? node.__doctorParent : node;
+  const parent = value.__doctorParent;
+  return (
+    parent?.type === "AssignmentExpression" && parent.operator === "=" && parent.left === value
   );
 }
 
@@ -700,7 +965,7 @@ function isReference(identifier: AnyNode) {
     parent.type === "Property" &&
     parent.key === identifier &&
     !parent.computed &&
-    !parent.shorthand
+    parent.value !== identifier
   )
     return false;
   if (parent.type === "VariableDeclarator" && parent.id === identifier) return false;

@@ -7,18 +7,18 @@ import { expect, test } from "vite-plus/test";
 import { defineDoctorExtension, defineRulePack, runDoctor } from "../../../src/core/index.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import nuxtDoctorModule from "../../../src/rule-packs/nuxt/module.ts";
+import { nuxtRulePacks } from "../../../src/rule-packs/nuxt/rules/index.ts";
 import {
   noBrowserGlobalInUniversalCode,
   noBrowserSideEffectsInSetup,
-  noClientConditionalInTemplate,
   noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
   preferUseCookieForInitialClientState,
+  requireClientOnlyFallback,
 } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
 
 const rules = [
   noBrowserGlobalInUniversalCode,
   noBrowserSideEffectsInSetup,
-  noClientConditionalInTemplate,
   noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
   preferUseCookieForInitialClientState,
 ];
@@ -31,7 +31,7 @@ const width = window.innerWidth
 localStorage.setItem('opened', '1')
 const date = new Date().toDateString()
 </script>
-<template><div v-if="import.meta.client">{{ width }} {{ date }}</div></template>`,
+<template><div>{{ width }} {{ date }}</div></template>`,
 };
 
 async function codes(files: Record<string, string>) {
@@ -55,13 +55,7 @@ function manifest(
 }
 
 test("hydration rules report in an SSR app", async () => {
-  expect(await codes(hydrationFindings)).toEqual([
-    "NUXT0029",
-    "NUXT0030",
-    "NUXT0031",
-    "NUXT0032",
-    "NUXT0033",
-  ]);
+  expect(await codes(hydrationFindings)).toEqual(["NUXT0029", "NUXT0030", "NUXT0032", "NUXT0033"]);
 });
 
 test("hydration rules skip an app with ssr: false", async () => {
@@ -81,7 +75,7 @@ test("hydration rules stay enabled when an environment can turn SSR back on", as
       "nuxt.config.ts":
         "export default defineNuxtConfig({ ssr: false, $production: { ssr: true } })",
     }),
-  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0031", "NUXT0032", "NUXT0033"]);
+  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0032", "NUXT0033"]);
 });
 
 test.each(
@@ -153,10 +147,18 @@ test.each([
   "unrelated-module",
   "edited-nitro-config",
   "added-nitro-config",
+  "nuxtrc",
+  "edited-nuxtrc",
+  "created-update-check-nuxtrc",
+  "changed-workspace",
 ])("uses prepared SSR coverage only when it is reliable (%s)", async (scenario) => {
-  const root = mkdtempSync(join(tmpdir(), "doctor-hydration-"));
+  const fixture = mkdtempSync(join(tmpdir(), "doctor-hydration-"));
+  const root = scenario === "changed-workspace" ? join(fixture, "project") : fixture;
   const cwd = process.cwd();
-  const externalAdminRule = ["edited-module", "edited-nitro-config"].includes(scenario);
+  const originalXdgConfigHome = process.env.XDG_CONFIG_HOME;
+  const externalAdminRule = ["edited-module", "edited-nitro-config", "changed-workspace"].includes(
+    scenario,
+  );
   const config = `export default { routeRules: { ${externalAdminRule ? "" : "'/admin': { ssr: false },"} '/aliased': { ssr: false }, '/parent': { ssr: false }, '/widget/embed': { ssr: false }, '/*/widget/embed': { ssr: false } } }`;
   const nitroConfig = "export default { routeRules: { '/admin': { ssr: false } } }";
   const moduleFile = "modules/rendering.ts";
@@ -164,6 +166,10 @@ test.each([
 export default () => extendRouteRules('/admin', { ssr: false })`;
   const page =
     "<script setup>const width = window.innerWidth</script><template>{{ width }}</template>";
+  const withClientOnly = page.replace(
+    "{{ width }}",
+    '<ClientOnly v-if="width > 0"><DashboardDirectMessageThread /></ClientOnly>{{ width }}',
+  );
   const widget = `<script setup>
 function postedAt(d) {
   return Date.now() - new Date(d).getTime() < 86400000 ? timeAgo(d) : formatDate(d)
@@ -179,12 +185,12 @@ function postedAt(d) {
         }
       : {}),
     "nuxt.config.ts": config,
-    "app/pages/admin.vue": page,
+    "app/pages/admin.vue": scenario === "plain" ? withClientOnly : page,
     "app/pages/aliased.vue": page.replace(
       "const width",
       "definePageMeta({ alias: '/public' }); const width",
     ),
-    "app/pages/index.vue": page,
+    "app/pages/index.vue": scenario === "plain" ? withClientOnly : page,
     "app/pages/parent.vue": page.replace("{{ width }}", "<div>{{ width }}<NuxtPage /></div>"),
     "app/pages/parent/settings.vue": "<template><div /></template>",
     ...(scenario === "custom-router"
@@ -198,9 +204,22 @@ function postedAt(d) {
     ...(scenario === "unrelated-module"
       ? { "modules/unrelated.ts": "export default () => {}" }
       : {}),
+    ...(["nuxtrc", "edited-nuxtrc"].includes(scenario)
+      ? { ".nuxtrc": "telemetry.enabled=false\nupdateCheck.checkedAt=1\n" }
+      : {}),
   };
   let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
   try {
+    if (scenario === "changed-workspace") {
+      mkdirSync(root);
+      writeFileSync(join(fixture, "package.json"), "{}");
+      writeFileSync(join(fixture, ".nuxtrc"), "routeRules./admin.ssr=false\n");
+    }
+    if (scenario === "created-update-check-nuxtrc") {
+      const configHome = join(fixture, "user-config");
+      mkdirSync(configHome);
+      process.env.XDG_CONFIG_HOME = configHome;
+    }
     symlinkSync(
       fileURLToPath(new URL("../../../node_modules", import.meta.url)),
       join(root, "node_modules"),
@@ -240,6 +259,16 @@ function postedAt(d) {
     );
     if (["edited-nitro-config", "added-nitro-config"].includes(scenario))
       writeFileSync(join(root, "nitro.config.ts"), nitroConfig.replace("ssr: false", "ssr: true"));
+    if (scenario === "nuxtrc")
+      writeFileSync(join(root, ".nuxtrc"), "telemetry.enabled=false\nupdateCheck.checkedAt=2\n");
+    if (scenario === "edited-nuxtrc")
+      writeFileSync(join(root, ".nuxtrc"), "telemetry.enabled=false\nroutes.admin.ssr=true\n");
+    if (scenario === "created-update-check-nuxtrc")
+      writeFileSync(join(fixture, "user-config", ".nuxtrc"), "updateCheck.checkedAt=1\n");
+    if (scenario === "changed-workspace") {
+      expect(manifest.clientOnlyRouteInputs).toBeDefined();
+      writeFileSync(join(root, "pnpm-workspace.yaml"), "packages: []\n");
+    }
     if (scenario === "edited-module" || scenario === "added-module") {
       mkdirSync(dirname(join(root, moduleFile)), { recursive: true });
       writeFileSync(join(root, moduleFile), moduleSource.replace("ssr: false", "ssr: true"));
@@ -269,11 +298,13 @@ function postedAt(d) {
               rules: [
                 noBrowserGlobalInUniversalCode,
                 noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
+                requireClientOnlyFallback,
               ],
               presets: {
                 recommended: [
                   noBrowserGlobalInUniversalCode.meta.id,
                   noTimeDependentRenderWithoutNuxtTimeOrClientOnly.meta.id,
+                  requireClientOnlyFallback.meta.id,
                 ],
               },
             }),
@@ -286,12 +317,20 @@ function postedAt(d) {
         .filter(({ code }) => code === "NUXT0029")
         .map(({ file }) => file?.split("/").pop()),
     ).toEqual([
-      ...(["plain", "nested-helper"].includes(scenario) ? [] : ["admin.vue"]),
+      ...(["plain", "nested-helper", "nuxtrc", "created-update-check-nuxtrc"].includes(scenario)
+        ? []
+        : ["admin.vue"]),
       "aliased.vue",
       "index.vue",
       "parent.vue",
     ]);
     if (scenario === "plain") {
+      expect(
+        result.diagnostics
+          .filter(({ code }) => code === "NUXT0086")
+          .map(({ file }) => file?.split("/").pop()),
+        "wolfstar-project/wolfstar.rocks app/pages/app.vue:42",
+      ).toEqual(["index.vue"]);
       expect(
         result.diagnostics
           .filter(({ code }) => code === "NUXT0032")
@@ -302,7 +341,9 @@ function postedAt(d) {
   } finally {
     await nuxt?.close();
     process.chdir(cwd);
-    rmSync(root, { recursive: true, force: true });
+    if (originalXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = originalXdgConfigHome;
+    rmSync(fixture, { recursive: true, force: true });
   }
 });
 
@@ -452,4 +493,27 @@ test.each([
       [file]: "const style = document.createElement('style')\ndocument.head.append(style)",
     }),
   ).toEqual([]);
+});
+
+// Vue compiles template globals to `_ctx.window` and so on, and rejects `import.meta` in a template,
+// so a template condition cannot branch on the server or client.
+test("Nuxt rule packs report nothing for names in a template that only look like client checks", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    extensions: [defineDoctorExtension({ name: "fixture/nuxt", rulePacks: nuxtRulePacks() })],
+    files: {
+      "app/components/Tabs.vue": `<script setup lang="ts">
+const tab = ref('window')
+const form = reactive({ window: 'weekly', document: '' })
+</script>
+<template>
+  <section>
+    <div v-if="tab === 'document'">Document</div>
+    <div v-if="form.window">{{ form.window }}</div>
+    <div v-show="form.document">{{ form.document }}</div>
+  </section>
+</template>`,
+    },
+  });
+  expect(result.diagnostics.filter(({ code }) => code === "NUXT0031")).toEqual([]);
 });

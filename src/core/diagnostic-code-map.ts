@@ -190,6 +190,7 @@ export const allDoctorDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "H30018", ruleId: "h3/migration/no-ignored-hooks" },
   { code: "H30019", ruleId: "h3/migration/no-removed-router-api" },
   { code: "H30020", ruleId: "h3/middleware/no-exact-path-use" },
+  { code: "H30021", ruleId: "h3/security/no-guard-after-validation" },
   { code: "NITRO0001", ruleId: "nitro/context/no-navigateto-in-nitro" },
   { code: "NITRO0002", ruleId: "nitro/context/no-usenuxtapp-in-nitro" },
   { code: "NITRO0008", ruleId: "nitro/runtime/require-event-runtime-config-in-server" },
@@ -244,7 +245,6 @@ export const allDoctorDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "NUXT0028", ruleId: "nuxt/fetch/require-stable-asyncdata-key" },
   { code: "NUXT0029", ruleId: "nuxt/hydration/no-browser-global-in-universal-code" },
   { code: "NUXT0030", ruleId: "nuxt/hydration/no-browser-side-effects-in-setup" },
-  { code: "NUXT0031", ruleId: "nuxt/hydration/no-client-conditional-in-template" },
   {
     code: "NUXT0032",
     ruleId: "nuxt/hydration/no-time-dependent-render-without-nuxttime-or-clientonly",
@@ -280,7 +280,6 @@ export const allDoctorDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "NUXT0061", ruleId: "nuxt/state/prefer-explicit-usestate-key-in-exported-composables" },
   { code: "NUXT0062", ruleId: "nuxthub/no-personalized-cached-handler" },
   { code: "NUXT0063", ruleId: "nuxthub/prefer-cached-event-handler" },
-  { code: "NUXT0064", ruleId: "vueuse/no-nuxt-auto-import-collision" },
   { code: "NUXT0065", ruleId: "vueuse/prefer-use-observers" },
   { code: "NUXT0066", ruleId: "vueuse/prefer-use-scroll-and-element" },
   { code: "NUXT0067", ruleId: "vueuse/prefer-use-storage" },

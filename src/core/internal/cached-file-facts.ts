@@ -45,6 +45,16 @@ export function isCachedFileFacts(value: unknown): value is FileFacts {
   );
 }
 
+function componentImports(value: unknown): boolean {
+  return facts(
+    value,
+    (item) =>
+      typeof item.local === "string" &&
+      typeof item.imported === "string" &&
+      typeof item.source === "string",
+  );
+}
+
 function componentFacts(value: unknown): boolean {
   return (
     record(value) &&
@@ -54,6 +64,10 @@ function componentFacts(value: unknown): boolean {
         (item) =>
           named(item) &&
           typeof item.default === "boolean" &&
+          (item.omittedValue === undefined ||
+            item.omittedValue === "default" ||
+            item.omittedValue === "false" ||
+            item.omittedValue === "undefined") &&
           optionalString(item.defaultValue) &&
           (item.localFallback === undefined || typeof item.localFallback === "boolean"),
       )) &&
@@ -62,14 +76,8 @@ function componentFacts(value: unknown): boolean {
     (value.emits === undefined || strings(value.emits)) &&
     optionalString(value.emitBinding) &&
     facts(value.models, (item) => named(item) && typeof item.default === "boolean") &&
-    Array.isArray(value.imports) &&
-    value.imports.every(
-      (item) =>
-        record(item) &&
-        typeof item.local === "string" &&
-        typeof item.imported === "string" &&
-        typeof item.source === "string",
-    ) &&
+    componentImports(value.imports) &&
+    componentImports(value.registeredComponentImports) &&
     strings(value.registeredComponentNames) &&
     strings(value.setupBindings) &&
     typeof value.ownLogic === "boolean" &&
@@ -100,7 +108,10 @@ function componentFacts(value: unknown): boolean {
         Array.isArray(item.attributes) &&
         facts(
           item.bindings,
-          (binding) => typeof binding.vnodeKey === "string" && optionalString(binding.modifiersKey),
+          (binding) =>
+            typeof binding.vnodeKey === "string" &&
+            (binding.model === true || typeof binding.rawName === "string") &&
+            optionalString(binding.modifiersKey),
         ) &&
         Array.isArray(item.spreads) &&
         facts(

@@ -2,11 +2,14 @@ import type { SFCDescriptor } from "@vue/compiler-sfc";
 import {
   createRule,
   defineRulePack,
+  type DoctorHelpers,
   type DoctorRule,
   type RuleContext,
 } from "../../../core/index.js";
 import { subset, validRange } from "semver";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
+import { unwrapExpression } from "../../../core/internal/request-values.js";
+import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
@@ -106,15 +109,29 @@ export const preferUseBreakpoints = createRule({
   },
   create(ctx) {
     if (!isVueUseRuntimeFile(ctx)) return {};
-    const visit = (node: AnyNode) => {
+    const visit = (call: AnyNode) => {
+      const node = unwrapExpression(call.callee);
+      if (node?.type !== "Identifier" && node?.type !== "MemberExpression") return;
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.matchMedia" && name !== "matchMedia") return;
+      if (
+        ctx.helpers.hasLocalBinding(node.type === "MemberExpression" ? node.object : node) ||
+        (node.type === "MemberExpression" && node.computed && node.property.type !== "Literal")
+      )
+        return;
+      const query = call.arguments[0];
+      const width =
+        query?.type === "Literal" &&
+        typeof query.value === "string" &&
+        /^\(\s*(?:min|max)-width\s*:\s*\d+(?:\.\d+)?(?:px|em|rem)\s*\)$/i.test(query.value.trim());
       ctx.helpers.report(
         ctx,
         node,
         diagnostics.NUXT0069({
-          why: "Raw media query reads are browser-only and not semantic app state.",
-          fix: "Use VueUse useBreakpoints() for responsive state.",
+          why: "VueUse composables expose reactive media query state and manage change listeners for you.",
+          fix: width
+            ? "Use VueUse useBreakpoints() for reactive viewport width."
+            : "Pass the same media query to VueUse useMediaQuery() for a reactive match.",
         }),
         {
           ruleId: "vueuse/prefer-usebreakpoints",
@@ -123,14 +140,14 @@ export const preferUseBreakpoints = createRule({
         },
       );
     };
-    return { Identifier: visit, Literal: memberKey(visit), MemberExpression: visit };
+    return { CallExpression: visit };
   },
 });
 
 const CLIPBOARD_WRITES: Record<string, { composable: string; fix: string }> = {
   writeText: {
     composable: "useClipboard",
-    fix: "Use `const { copy, copied, isSupported } = useClipboard()` and call `copy(text)`. Pass `{ copiedDuring }` instead of a timer, and `{ legacy: true }` to fall back to execCommand where the Clipboard API is missing.",
+    fix: "Keep the direct write if error handling or a success message depends on rejection. useClipboard() can fall back to a legacy copy and set copied without confirming a successful write. For a best-effort copy, use `const { copy, copied, isSupported } = useClipboard()` and call `copy(text)`. Pass `{ copiedDuring }` to set the copied indicator's duration.",
   },
   write: {
     composable: "useClipboardItems",
@@ -171,7 +188,7 @@ export const preferUseClipboard = createRule({
           ctx,
           node,
           diagnostics.NUXT0070({
-            why: `This project depends on VueUse, whose ${write.composable}() wraps navigator.clipboard.${method}() with an isSupported check for insecure contexts and older browsers, and a copied ref that resets after copiedDuring.`,
+            why: `VueUse ${write.composable}() exposes isSupported and a copied ref that resets after copiedDuring.`,
             fix: write.fix,
           }),
           {
@@ -284,6 +301,23 @@ export const preferUseTimers = createRule({
   },
   create(ctx) {
     if (!isVueUseRuntimeFile(ctx)) return {};
+    let references: Map<number, ScopeReference> | undefined;
+    const referencesToParameter = (identifier: AnyNode, parameter: AnyNode): boolean => {
+      if (identifier?.type !== "Identifier" || identifier.name !== parameter.name) return false;
+      references ??= new Map(
+        [...(fileScriptScope(ctx)?.references.values() ?? [])].map((reference) => [
+          reference.identifier.range[0],
+          reference,
+        ]),
+      );
+      const binding = references.get(identifier.start)?.resolved;
+      return (
+        binding?.defs.length === 1 &&
+        binding.defs[0].type === "Parameter" &&
+        binding.defs[0].name.range[0] === parameter.start &&
+        !binding.references.some((reference) => reference.isWrite())
+      );
+    };
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       const callee = ctx.helpers.getCalleeName(node);
@@ -292,6 +326,11 @@ export const preferUseTimers = createRule({
           ? VUEUSE_TIMER_REPLACEMENTS[callee as keyof typeof VUEUSE_TIMER_REPLACEMENTS]
           : null;
       if (!replacement || isWithinVueUseComposable(node)) return;
+      if (
+        replacement !== "useIntervalFn" &&
+        isPromiseWait(node, ctx.helpers, referencesToParameter, replacement === "useRafFn")
+      )
+        return;
       ctx.helpers.report(
         ctx,
         node,
@@ -309,6 +348,57 @@ export const preferUseTimers = createRule({
     return { CallExpression: visit, NewExpression: visit };
   },
 });
+
+function isPromiseWait(
+  node: AnyNode,
+  helpers: DoctorHelpers,
+  referencesToParameter: (identifier: AnyNode, parameter: AnyNode) => boolean,
+  isFrame: boolean,
+): boolean {
+  const executor = nearestFunctionOrProgram(node);
+  const promise = executor?.__doctorParent;
+  const resolver = executor?.params?.[0];
+  if (
+    resolver?.type !== "Identifier" ||
+    promise?.type !== "NewExpression" ||
+    promise.arguments[0] !== executor ||
+    promise.callee.type !== "Identifier" ||
+    promise.callee.name !== "Promise" ||
+    helpers.hasLocalBinding(promise.callee)
+  )
+    return false;
+  const callback = node.arguments[0];
+  if (callback?.type === "Identifier") return referencesToParameter(callback, resolver);
+  if (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression")
+    return false;
+  if (callback.generator) return false;
+  const [timestamp] = callback.params;
+  if (
+    callback.params.length > 0 &&
+    (!isFrame || callback.params.length !== 1 || timestamp.type !== "Identifier")
+  )
+    return false;
+  let action = callback.body;
+  if (action.type === "BlockStatement") {
+    if (action.body.length !== 1) return false;
+    const [statement] = action.body;
+    action =
+      statement.type === "ReturnStatement"
+        ? statement.argument
+        : statement.type === "ExpressionStatement"
+          ? statement.expression
+          : null;
+  }
+  if (action?.type !== "CallExpression" || !referencesToParameter(action.callee, resolver))
+    return false;
+  if (action.arguments.length === 0) return true;
+  if (action.arguments.length !== 1) return false;
+  const [value] = action.arguments;
+  return (
+    (value.type === "Literal" && !value.regex) ||
+    (timestamp !== undefined && referencesToParameter(value, timestamp))
+  );
+}
 
 export const preferUseStorage = createRule({
   meta: {
@@ -600,45 +690,6 @@ function isScheduledSnapshot(script: IndexedScript, call: AnyNode, callback: Any
   return false;
 }
 
-export const noVueUseNuxtAutoImportCollision = createRule({
-  meta: {
-    id: "vueuse/no-nuxt-auto-import-collision",
-    title: "Avoid VueUse names that collide with Nuxt auto-imports",
-    category: "imports",
-    severity: "warn",
-    confidence: "proven",
-    fixable: "suggestion",
-    docsUrl:
-      "https://nuxt.com/docs/4.x/guide/concepts/auto-imports#auto-import-from-third-party-packages",
-    requires: { script: true, nuxt: true },
-  },
-  create(ctx) {
-    const colliding = new Set(["useFetch", "useCookie", "useHead", "useStorage", "useImage"]);
-    return {
-      ImportDeclaration(node: AnyNode) {
-        if (node.source?.value !== "@vueuse/core" && node.source?.value !== "@vueuse/nuxt") return;
-        for (const specifier of node.specifiers ?? []) {
-          const name = specifier.imported?.name;
-          if (!colliding.has(name)) continue;
-          ctx.helpers.report(
-            ctx,
-            specifier,
-            diagnostics.NUXT0064({
-              why: `${name} collides with a Nuxt built-in name.`,
-              fix: `Alias the VueUse import, or prefer Nuxt's ${name} when you need Nuxt runtime semantics.`,
-            }),
-            {
-              ruleId: "vueuse/no-nuxt-auto-import-collision",
-              severity: "warn",
-              category: "imports",
-            },
-          );
-        }
-      },
-    };
-  },
-});
-
 export const rules: DoctorRule[] = [
   preferUseWindowSize,
   preferUseBreakpoints,
@@ -648,7 +699,6 @@ export const rules: DoctorRule[] = [
   preferUseTimers,
   preferUseStorage,
   preferUseScrollAndElement,
-  noVueUseNuxtAutoImportCollision,
   requireInitOnMountedStorage,
 ];
 
@@ -658,11 +708,7 @@ export const vueUseRulePack = defineRulePack({
   activation: { nuxt: ">=4", packages: ["@vueuse/core", "@vueuse/nuxt"] },
   rules,
   presets: {
-    recommended: [
-      noVueUseNuxtAutoImportCollision.meta.id,
-      requireInitOnMountedStorage.meta.id,
-      preferUseClipboard.meta.id,
-    ],
+    recommended: [requireInitOnMountedStorage.meta.id, preferUseClipboard.meta.id],
     strict: rules.map((rule) => rule.meta.id),
   },
 });

@@ -109,6 +109,9 @@ export const preferProjectComponent = createRule({
     return {
       async onWorkspaceEnd() {
         const graph = await ctx.inventory.componentUsage();
+        const { parse: parseCss } = await import("postcss");
+        const { default: selectorParser } = await import("postcss-selector-parser");
+        const parser = selectorParser();
         const scopes = componentScopes(ctx, graph);
         const templates = new Map<string, ParsedSfc | null>();
         const parsed = (file: string) => {
@@ -136,8 +139,22 @@ export const preferProjectComponent = createRule({
               /(?:^|\/)components\//.test(node.relativePath))
               ? sfc.root
               : undefined;
-          walkTemplate(sfc.ast, (element) => {
-            if (element.type !== TemplateNodeType.ELEMENT || element.tagType !== 0) return;
+          const invisible = new Set<TemplateElementNode>();
+          let nativeClasses: Set<string> | undefined;
+          walkTemplate(sfc.ast, (element, parent) => {
+            if (element.type !== TemplateNodeType.ELEMENT) return;
+            const classes =
+              ctx.helpers.getStaticVueAttributeValue(element, "class")?.split(/\s+/) ?? [];
+            if (
+              isInvisible(
+                ctx,
+                element,
+                classes,
+                parent?.type === TemplateNodeType.ELEMENT && invisible.has(parent),
+              )
+            )
+              invisible.add(element);
+            if (element.tagType !== 0 || invisible.has(element)) return;
             const tag = element.tag.toLowerCase();
             if (!tags.has(tag) || element === wrapper || exempt(ctx, element)) return;
             if (!replacements.has(tag))
@@ -153,6 +170,18 @@ export const preferProjectComponent = createRule({
               );
             const candidate = replacements.get(tag);
             if (!candidate) return;
+            if (
+              candidate.source === "nuxt-ui" &&
+              (tag === "input" || tag === "textarea") &&
+              classes.length
+            ) {
+              const placeholders = (nativeClasses ??= placeholderClasses(
+                sfc.styles,
+                parseCss,
+                parser,
+              ));
+              if (classes.some((name) => placeholders.has(name))) return;
+            }
             const start = element.loc.start.offset;
             const range = ctx.helpers.rangeFromOffsets(
               node.file,
@@ -206,6 +235,7 @@ function readOptions(options: unknown): Options {
 interface ParsedSfc {
   text: string;
   ast: TemplateRootNode;
+  styles: string[];
   /** The template's single unconditional root element, which renders as the component itself. */
   root?: TemplateElementNode;
 }
@@ -213,8 +243,10 @@ interface ParsedSfc {
 function parseSfc(ctx: RuleContext, file: string): ParsedSfc | null {
   const text = ctx.fs.readText(file);
   if (text === undefined || !text.includes("<template")) return null;
-  const ast = loadVueCompilerSfc().parse(text, { templateParseOptions: SFC_TEMPLATE_PARSE_OPTIONS })
-    .descriptor.template?.ast as TemplateRootNode | undefined;
+  const { descriptor } = loadVueCompilerSfc().parse(text, {
+    templateParseOptions: SFC_TEMPLATE_PARSE_OPTIONS,
+  });
+  const ast = descriptor.template?.ast as TemplateRootNode | undefined;
   if (!ast) return null;
   const roots = ast.children.filter(
     (child) =>
@@ -232,7 +264,71 @@ function parseSfc(ctx: RuleContext, file: string): ParsedSfc | null {
     )
       ? only
       : undefined;
-  return { text, ast, root };
+  const styles = descriptor.styles
+    .filter(({ module, lang, src }) => !module && !src && (!lang || lang === "css"))
+    .map(({ content }) => content);
+  return { text, ast, root, styles };
+}
+
+function isInvisible(
+  ctx: RuleContext,
+  element: TemplateElementNode,
+  classes: readonly string[],
+  inherited: boolean,
+): boolean {
+  if (
+    element.tagType !== 0 ||
+    ctx.helpers.getStaticVueAttributeValue(element, "is")?.startsWith("vue:")
+  )
+    return false;
+  if (classes.some((name) => /(?:^|:)!?visible!?$/.test(name))) return false;
+  if (
+    ctx.helpers.hasVueAttribute(element, "style") ||
+    element.props.some(
+      (prop) =>
+        prop.type === TemplateNodeType.DIRECTIVE &&
+        prop.name === "bind" &&
+        (!prop.arg?.isStatic || ["class", "style", "is"].includes(prop.arg.content)),
+    )
+  )
+    return false;
+  return inherited || classes.some((name) => /^!?invisible!?$/.test(name));
+}
+
+function placeholderClasses(
+  styles: string[],
+  parseCss: typeof import("postcss").parse,
+  parser: import("postcss-selector-parser").Processor,
+): Set<string> {
+  const classes = new Set<string>();
+  for (const style of styles) {
+    let css;
+    try {
+      css = parseCss(style);
+    } catch (error) {
+      if (error instanceof Error && error.name === "CssSyntaxError") continue;
+      throw error;
+    }
+    css.walkRules(({ selector }) => {
+      if (!selector.toLowerCase().includes("::placeholder")) return;
+      let parsed;
+      try {
+        parsed = parser.astSync(selector);
+      } catch {
+        return;
+      }
+      for (const branch of parsed.nodes) {
+        const compound: string[] = [];
+        for (const node of branch.nodes) {
+          if (node.type === "combinator") compound.length = 0;
+          else if (node.type === "class") compound.push(node.value);
+          else if (node.type === "pseudo" && node.value.toLowerCase() === "::placeholder")
+            for (const name of compound) classes.add(name);
+        }
+      }
+    });
+  }
+  return classes;
 }
 
 /** Elements Doctor must not rewrite: opted out, or rendering something other than their tag. */
@@ -478,8 +574,6 @@ function selectCandidate(
   bindings: ReadonlyMap<string, string | undefined>,
   graph: ComponentUsageGraph,
 ): Candidate | undefined {
-  const visible = (file: string) =>
-    scope.files.has(file) || scope.registrations.has(file) || [...bindings.values()].includes(file);
   for (const source of sources) {
     const choices = new Map<string, Candidate>();
     for (const original of source ?? []) {
@@ -490,11 +584,14 @@ function selectCandidate(
           ? bindings.get(binding)
           : componentFile(component, scope.names, { components: scope.files, unresolved: [] });
       } else if (file && original.source !== "nuxt-ui") {
-        if (!visible(file)) continue;
+        const importedName = [...bindings].find(([, value]) => value === file)?.[0];
+        const available =
+          importedName !== undefined ||
+          scope.registrations.has(file) ||
+          (original.source === "contract" && scope.files.has(file));
+        if (!available) continue;
         const target = graph.components.get(file)!;
-        component =
-          [...bindings].find(([, value]) => value === file)?.[0] ??
-          componentTag(target, scope.names);
+        component = importedName ?? componentTag(target, scope.names);
       }
       const key = file ?? component;
       if (!choices.has(key)) choices.set(key, { ...original, component, file });
@@ -704,10 +801,10 @@ function evidenceSummary(tag: string, candidate: Candidate, project: ProjectInfo
 }
 
 const LOSSES: Record<string, string> = {
-  button: "its focus ring, size, and disabled or loading states can differ from every other button",
-  input: "its height, focus ring, and invalid state can differ from every other field",
-  textarea: "its padding, focus ring, and invalid state can differ from every other field",
-  select: "its trigger, focus ring, and option list can differ from every other select",
+  button: "Its focus ring, size, and disabled or loading states can differ from every other button",
+  input: "Its height, focus ring, and invalid state can differ from every other field",
+  textarea: "Its padding, focus ring, and invalid state can differ from every other field",
+  select: "Its trigger, focus ring, and option list can differ from every other select",
 };
 
 function componentCopy(
@@ -724,24 +821,24 @@ function componentCopy(
   const formFieldName = prefix === undefined ? "the form field component" : `${prefix}FormField`;
   const source = {
     contract: `${component} declares that it replaces <${tag}>`,
-    config: `the project's Doctor config declares that ${component} replaces <${tag}>`,
-    "nuxt-ui": `the app uses Nuxt UI, whose ${component} replaces <${tag}>`,
+    config: `The project's Doctor config declares that ${component} replaces <${tag}>`,
+    "nuxt-ui": `The app uses Nuxt UI, whose ${component} replaces <${tag}>`,
     inferred: `${component}${candidate.file ? ` in ${relative(project.root, candidate.file)}` : ""} is the project's <${tag}> component`,
   }[candidate.source];
   const formField =
     nuxtUi && tag !== "button"
-      ? `, and it misses the label, help text, and error wiring ${formFieldName} gives Nuxt UI controls`
+      ? `, and it skips the help text and error wiring ${formFieldName} gives Nuxt UI controls`
       : "";
-  const why = `This raw <${tag}> bypasses ${component}: ${source}. Users see a control that does not match the rest of the app: ${LOSSES[tag] ?? "its styling and states can differ from the project's other instances"}${formField}.`;
+  const why = `This raw <${tag}> bypasses ${component}. ${source}. ${LOSSES[tag] ?? "Its styling and states can differ from the project's other instances"}${formField}.`;
   const fieldAdvice =
     prefix === undefined
-      ? " Wrap it in the form field component to get its label and validation error."
-      : ` Wrap it in <${prefix}FormField> to get its label and validation error.`;
+      ? " Use the form field component when you need its label and validation error."
+      : ` Use <${prefix}FormField> when you need its label and validation error.`;
   const props = nuxtUi
     ? {
-        button: ` Move styling classes to ${component} props: color, variant, size, and icon.`,
-        input: fieldAdvice,
-        textarea: fieldAdvice,
+        button: ` Move styling classes to the color, variant, size, and icon props on ${component}.`,
+        input: ` Use ui.base for classes that target the native input.${fieldAdvice}`,
+        textarea: ` Use ui.base for classes that target the native textarea.${fieldAdvice}`,
         select: ` Turn the <option> elements into its \`items\` prop.${prefix === undefined ? "" : ` Use <${prefix}SelectMenu> for searchable or rich options.`}`,
       }[tag]
     : ` Move styling classes to ${component}'s props, and drop classes it already applies.`;

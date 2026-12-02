@@ -9,6 +9,8 @@ export interface StaticConfigOption {
   strings?: string[];
   dates?: Record<string, string | null>;
   routes?: { handler: string; method: string }[];
+  routeRules?: Record<string, unknown>;
+  prerenderRoutes?: { paths?: string[] };
 }
 
 export interface NitroServerFile {
@@ -23,6 +25,8 @@ const NUXT_CONFIG_FILES = configFiles("nuxt.config");
 const ROUTE_DIRS = new Set(["api", "routes"]);
 const SCANNED_SCRIPT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const DECLARATION_FILE = /\.d\.[cm]?ts$/;
+const METHOD_OR_ENV_SUFFIX =
+  /(?:\.(?:connect|delete|get|head|options|patch|post|put|trace))?(?:\.(?:dev|prod|prerender))?$/;
 const TEST_FILE = /\.(?:spec|test)\.[cm]?[jt]sx?$/;
 const TEST_DIRECTORY = /(?:^|\/)(?:tests?|__tests__)\//;
 const SCAN_IGNORE_OPTIONS = new Set(["ignore", "ignorePrefix", "ignoreOptions"]);
@@ -73,6 +77,24 @@ export function isNitroRuntimeFile(ctx: RuleContext) {
 
 export function nitroRouteFile(ctx: RuleContext, file: string): NitroServerFile | null {
   return nitroScannedFile(ctx, file, ROUTE_DIRS);
+}
+
+export function nitroFileRoutePath(ctx: RuleContext, route: NitroServerFile) {
+  const prefix = route.dir === "api" ? "/api" : "";
+  const file = route.path.slice(route.dir.length + 1);
+  const scanned =
+    (runtimeMajor(ctx.project, "nitro") ?? 2) >= 3 ? nitro3ScanPath(ctx, file, true) : undefined;
+  const path = (scanned?.name ?? file.replace(/\.[A-Za-z]+$/, ""))
+    .replace(/\(([^(/\\]+)\)[/\\]/g, "")
+    .replace(/\[\.{3}]/g, "**")
+    .replace(/\[\.{3}(\w+)]/g, "**:$1")
+    .replace(/\[([^/\]]+)]/g, ":$1");
+  return (
+    `${prefix}/${scanned ? path : path.replace(METHOD_OR_ENV_SUFFIX, "")}`.replace(
+      /\/index$/,
+      "",
+    ) || "/"
+  );
 }
 
 /**
@@ -607,6 +629,12 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
           const name = propertyKey(option.key);
           if (name === nestedKey)
             options.push({ path: [...path, key, name], value: literalValue(option.value) });
+          if (key === "imports" && name === "dirs")
+            options.push({
+              path: [...path, key, name],
+              value: null,
+              strings: literalStringArray(option.value),
+            });
         }
       }
     }
@@ -619,6 +647,8 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
         "apiDir",
         "routesDir",
         "routes",
+        "routeRules",
+        "prerender",
         "handlers",
         "middlewareDir",
         "scanSuffixes",
@@ -641,6 +671,21 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
       const routes = staticRoutes(property.value);
       if (routes) option.routes = routes;
     }
+    if (key === "routeRules") option.routeRules = staticRouteRules(property.value);
+    if (key === "prerender" && (path.length === 0 || path.join(".") === "nitro")) {
+      const prerender = unwrapConfig(property.value);
+      const routes = prerender?.properties.findLast(
+        (entry: any) =>
+          entry.computed || entry.type !== "Property" || propertyKey(entry.key) === "routes",
+      );
+      if (!prerender || routes)
+        option.prerenderRoutes = {
+          paths:
+            routes?.type === "Property" && !routes.computed
+              ? literalStringArray(routes.value)
+              : undefined,
+        };
+    }
     options.push(option);
     if (key === "nitro") {
       const nested = unwrapConfig(property.value);
@@ -648,6 +693,41 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
       else options.push({ path: [], value: null });
     }
   }
+}
+
+function staticRouteRules(node: unknown): Record<string, Record<string, unknown>> | undefined {
+  const config = unwrapConfig(node);
+  if (!config) return undefined;
+  const unknown = { cache: false, swr: false, isr: false, prerender: false };
+  const rules = new Map<string, Record<string, unknown>>();
+  for (const property of config.properties) {
+    if (property.type === "SpreadElement") {
+      const spread = staticRouteRules(property.argument);
+      if (!spread) return undefined;
+      for (const [path, options] of Object.entries(spread)) rules.set(path, options);
+      continue;
+    }
+    const path = property.type === "Property" && !property.computed && propertyKey(property.key);
+    if (!path) return undefined;
+    const options = unwrapConfig(property.value);
+    const known: Record<string, unknown> = {};
+    for (const item of options?.properties ?? []) {
+      const name = item.type === "Property" && !item.computed && propertyKey(item.key);
+      if (!name) {
+        Object.assign(known, unknown);
+        continue;
+      }
+      if (!Object.hasOwn(unknown, name)) continue;
+      const literal = literalValue(item.value);
+      if (typeof literal === "boolean") known[name] = name === "cache" && literal ? {} : literal;
+      else if (item.value.type === "Literal" && typeof item.value.value === "number")
+        known[name] = item.value.value;
+      else if (item.value.type === "ObjectExpression") known[name] = {};
+      else known[name] = false;
+    }
+    rules.set(path, options ? known : unknown);
+  }
+  return Object.fromEntries(rules);
 }
 
 function staticRoutes(node: any): StaticConfigOption["routes"] {

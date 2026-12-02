@@ -19,6 +19,10 @@ export type MessageCopy = FindingCopy | typeof suggestion;
 export const fixedColorConsequence =
   "The color stays the same when the theme or dark mode changes, so it can clash with the rest of the interface or lose contrast.";
 const fixedColor: FindingCopy = { consequence: fixedColorConsequence };
+const darkModePairConsequence =
+  "The color switches for dark mode only through its hand-written dark: pair, and no theme change reaches it, so it can clash with the rest of the interface or lose contrast.";
+const darkOnlyConsequence =
+  "The color applies only in dark mode, and no theme change reaches it, so it can clash with the rest of the interface or lose contrast.";
 const missingColor =
   "Tailwind generates no CSS for an undeclared color, so the element renders without it.";
 const offScale =
@@ -34,7 +38,22 @@ const respaced =
   "The class overrides the component's own spacing, so this instance is sized differently from the same component elsewhere in the app.";
 const relaidOut =
   "Layout classes on the component can fight the layout it sets itself, so this instance can render differently from the same component elsewhere in the app.";
-const noCss = "The element renders without the style that class was meant to add.";
+const unknownClassCopy: FindingCopy = {
+  problem: (d) =>
+    `Doctor could not resolve "${d.className}" as a Tailwind utility or find a matching class selector.`,
+  consequence: "A misspelled utility has no styling effect.",
+  fix: (d) =>
+    `Keep the class if it is an intentional hook. For styling, check the spelling or declare it with @utility in ${d.file}.`,
+};
+
+export function suggestsZeroLineHeight(className: unknown, replacement: unknown): boolean {
+  return (
+    typeof className === "string" &&
+    /(?:^|:)!?leading-[a-z][a-z-]*!?$/.test(className) &&
+    typeof replacement === "string" &&
+    /(?:^|:)!?leading-0!?$/.test(replacement)
+  );
+}
 
 // A size or padding class changes the component's own box, which nothing outside it can change.
 function boxFix(d: MessageData): string | undefined {
@@ -168,10 +187,13 @@ export const designSystemMessageCopy: Record<string, Record<string, MessageCopy>
     },
   },
   "no-unknown-classes": {
-    unknownClass: { consequence: noCss },
+    unknownClass: unknownClassCopy,
     unknownClassSuggest: {
-      consequence: noCss,
-      fix: (d) => `Replace "${d.className}" with "${d.suggestion}".`,
+      ...unknownClassCopy,
+      fix: (d) =>
+        suggestsZeroLineHeight(d.className, d.suggestion)
+          ? `Check the intended line height for "${d.className}" and remove it if the font size utility already sets the desired line height.`
+          : `If "${d.className}" is a typo, replace it with "${d.suggestion}". Keep it if it is an intentional hook.`,
     },
     unknownVariant: { consequence: "The styles behind that variant never apply." },
     useSuggestion: suggestion,
@@ -239,10 +261,11 @@ export function designSystemCopy(
     themeVariableStyle: boolean;
     baselineRestylePolicy?: "default" | "configured";
   },
+  facts: { darkMode?: "pair" | "dark-only"; attributeFix?: string; unreadLayers?: string[] } = {},
 ): { why: string; fix: string } {
   const id = message.messageId;
   const parsed = findingData(message, templates);
-  const copy =
+  let copy =
     rule === "no-inline-styles" && id === "inlineStyle" && report?.themeVariableStyle
       ? themeVariableStyle
       : rule === "no-restyle" && id === "layoutClassClosed" && report?.baselineRestylePolicy
@@ -252,6 +275,22 @@ export function designSystemCopy(
           : undefined;
   // A custom `message` option or settings note drops the messageId, so the rendered text is opaque.
   if (!copy || copy === suggestion || !parsed) return customCopy(message, docsUrl);
+  if (rule === "no-raw-colors" && facts.darkMode && id?.startsWith("paletteClass"))
+    copy = {
+      ...copy,
+      consequence: facts.darkMode === "pair" ? darkModePairConsequence : darkOnlyConsequence,
+    };
+  const { attributeFix } = facts;
+  if (rule === "no-raw-colors" && attributeFix && id?.startsWith("rawColorAttribute"))
+    copy = { ...copy, fix: () => attributeFix };
+  if (facts.unreadLayers) {
+    const layers = facts.unreadLayers.map((layer) => `"${layer}"`).join(", ");
+    copy = {
+      problem: (data) => `Doctor could not find a declaration for "${data.className}".`,
+      consequence: `Evidence is partial: Doctor could not read these Nuxt layers or their extends: ${layers}. A layer can declare this class.`,
+      fix: () => "Check the unread layers before changing the class.",
+    };
+  }
   const { template } = parsed;
   // The report also carries data its message template leaves out, such as a component's sizes.
   const data: MessageData = { ...stringData(report?.data), ...parsed.data };

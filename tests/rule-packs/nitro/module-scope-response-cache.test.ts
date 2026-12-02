@@ -16,6 +16,65 @@ test("is a Strict-only Nitro rule", () => {
   expect(nitroRulePack.presets.recommended).not.toContain(noModuleScopeResponseCache.meta.id);
 });
 
+test.each([
+  [
+    "Ark-Aak/cp-oauth server/utils/oidc.ts:43",
+    "server/utils/oidc.ts",
+    `interface OidcKeySet { keys: { privateKeyPem: string }[] }
+let cachedKeySet: { value: OidcKeySet; expiresAt: number } | null = null;
+export function clearOidcKeyCache() { cachedKeySet = null; }
+export async function getActiveOidcKeySet() {
+  const now = Date.now();
+  if (cachedKeySet && cachedKeySet.expiresAt > now) return cachedKeySet.value;
+  const existing = await prisma.systemConfig.findUnique({});
+  const keySet = parseOidcKeySet(decryptSecret(existing.value, OIDC_SIGNING_KEY_CONTEXT, getDataEncryptionKey()));
+  cachedKeySet = { value: keySet, expiresAt: now + OIDC_KEY_CACHE_TTL_MS };
+  return keySet;
+}`,
+    ["Keep credentials and other sensitive values in memory", "explicit invalidation"],
+  ],
+  [
+    "Ark-Aak/cp-oauth server/utils/codeforces-oauth.ts:35",
+    "server/utils/codeforces-oauth.ts",
+    `let discoveryCache: { value: CodeforcesDiscoveryMetadata; expiresAt: number } | null = null;
+export async function getCodeforcesDiscoveryMetadata() {
+  if (discoveryCache && Date.now() < discoveryCache.expiresAt) return discoveryCache.value;
+  const response = await $fetch(\`\${CODEFORCES_ISSUER}/.well-known/openid-configuration\`);
+  const metadata = discoverySchema.parse(response);
+  discoveryCache = { value: metadata, expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS };
+  return metadata;
+}`,
+    ["safe to serialize to Nitro cache storage"],
+  ],
+  [
+    "nuxt/nuxt.com server/utils/google.ts:4",
+    "server/utils/google.ts",
+    `let cachedToken: { value: string, expiresAt: number } | undefined
+function getAccessToken(clientEmail: string, privateKey: string): Promise<string> {
+  if (cachedToken && cachedToken.expiresAt > Date.now() + 60_000) return Promise.resolve(cachedToken.value)
+  return requestAccessToken(clientEmail, privateKey)
+}
+async function requestAccessToken(clientEmail: string, privateKey: string) {
+  const { access_token, expires_in } = await $fetch(TOKEN_URL, { method: 'POST' })
+  cachedToken = { value: access_token, expiresAt: Date.now() + expires_in * 1000 }
+  return access_token
+}`,
+    ["Keep credentials and other sensitive values in memory", "per-value expiry"],
+  ],
+])(
+  "%s gets advice that accounts for what can go into cache storage",
+  async (_, file, source, advice) => {
+    const { diagnostics } = await runRuleFixture({
+      rule: noModuleScopeResponseCache,
+      framework: "nuxt",
+      files: { [file]: source },
+    });
+    expect(diagnostics).toMatchObject([{ code: "NITRO0023" }]);
+    expect.soft(diagnostics[0]?.why).not.toMatch(/grows with every new key|user-authorized/);
+    for (const text of advice) expect.soft(diagnostics[0]?.suggestion).toContain(text);
+  },
+);
+
 test("reports a Map cache filled through the request user's client", async () => {
   const diagnostics = await run({
     "server/api/kpis/index.post.ts": `const labelCache = new Map<string, { labels: Map<string, string>, expiry: number }>()

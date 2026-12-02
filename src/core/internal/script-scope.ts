@@ -83,7 +83,10 @@ export function parseScriptScope(
   if (dialect === "jsx" && firstError(result)) result = parseEstree(source, "tsx");
   const error = firstError(result);
   if (error) throw new SyntaxError(error.message);
-  const ast = result.program as any;
+  return scopeForProgram(result.program, sourceType);
+}
+
+function scopeForProgram(ast: Program, sourceType: "module" | "script"): ScriptScope {
   ast.sourceType = sourceType;
   let scopeManager: ScopeManager | undefined;
   let references: Map<unknown, ScopeReference> | undefined;
@@ -128,6 +131,45 @@ export function analyzeScript(text: string, dialect: ScopeDialect): ScriptScope 
   } catch {
     return null;
   }
+}
+
+/** Analyzes an SFC with both blocks, keeping setup locals separate and imports hoisted. */
+export function analyzeVueScriptBlocks(
+  descriptor: SFCDescriptor,
+  text: string,
+): ScriptScope | null {
+  const { script, scriptSetup } = descriptor;
+  const combined = createVueScriptForParsing(descriptor, text);
+  const dialect = scopeDialect("component.vue", combined.lang.endsWith("x"));
+  if (!script || !scriptSetup) return analyzeScript(combined.text, dialect);
+
+  const module = parseEstree(createVueScriptForParsing({ script }, text).text, dialect);
+  const setup = parseEstree(createVueScriptForParsing({ script: scriptSetup }, text).text, dialect);
+  if (firstError(module) || firstError(setup)) return null;
+
+  const setupBody: Program["body"] = [];
+  const moduleBody = [...module.program.body];
+  for (const statement of setup.program.body) {
+    (statement.type === "ImportDeclaration" ? moduleBody : setupBody).push(statement);
+  }
+  const { start, end } = scriptSetup.loc;
+  const range: [number, number] = [start.offset, end.offset];
+  const span = { start: start.offset, end: end.offset, range };
+  moduleBody.push({
+    type: "ExpressionStatement",
+    expression: {
+      type: "FunctionExpression",
+      id: null,
+      params: [],
+      async: true,
+      generator: false,
+      expression: false,
+      body: { type: "BlockStatement", body: setupBody, ...span },
+      ...span,
+    },
+    ...span,
+  });
+  return scopeForProgram({ ...module.program, body: moduleBody }, "module");
 }
 
 interface FileMemo {
@@ -212,4 +254,26 @@ export function scriptMayName(ctx: RuleContext, pattern: RegExp): boolean {
   return [descriptor.script, descriptor.scriptSetup].some(
     (block) => !!block?.content && pattern.test(block.content),
   );
+}
+
+/** In Vue, setup locals cannot bind references in the normal script, but setup imports can. */
+export function unresolvedScriptReferences(
+  scope: ScriptScope,
+  setup?: readonly [number, number],
+): ScopeReference[] {
+  const withinSetup = (offset: number) => setup && offset >= setup[0] && offset < setup[1];
+  const references = [...(scope.scopeManager.globalScope?.through ?? [])];
+  const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
+  if (setup && moduleScope)
+    for (const variable of moduleScope.variables) {
+      const setupLocal =
+        variable.defs.length > 0 &&
+        variable.defs.every(
+          (def) => def.type !== "ImportBinding" && withinSetup(def.name.range[0]),
+        );
+      if (!setupLocal) continue;
+      for (const reference of variable.references)
+        if (!withinSetup(reference.identifier.range[0])) references.push(reference);
+    }
+  return references;
 }

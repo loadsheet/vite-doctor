@@ -18,6 +18,7 @@ import type {
 } from "../primitives.js";
 
 export interface NuxtProjectInventory {
+  generatedAt?: string;
   compilerScan?: boolean;
   appRegistrationIgnore?: NuxtAppRegistrationIgnore;
   scannedComposableFiles?: string[];
@@ -32,6 +33,7 @@ export interface NuxtProjectInventory {
   componentIslands?: NuxtDoctorManifest["componentIslands"];
   keyedComposables: NuxtKeyedComposable[];
   aliases: Record<string, string>;
+  autoImportCommentsDisable?: string[];
   autoImportTransform?: {
     include: Array<{ source: string; flags: string }>;
     exclude: Array<{ source: string; flags: string }>;
@@ -42,6 +44,7 @@ export interface NuxtProjectInventory {
   isCurrent: boolean;
   serverHandlers: NuxtDoctorManifest["serverHandlers"];
   resolvedServerHandlers?: NuxtDoctorManifest["serverHandlers"];
+  nitroRegistrationResolutionIncomplete?: boolean;
   resolvedRouteRules?: Record<string, unknown>;
   inlineRouteRules?: boolean;
   routeRulePagesCurrent?: boolean;
@@ -93,18 +96,20 @@ export function createNuxtProjectInventory(
       : "stale"
     : undefined;
   return {
+    generatedAt: manifest?.generatedAt,
     scannedComposableFiles: manifest?.scannedComposableFiles?.map((file) => resolve(root, file)),
     importsDirs: (manifest?.importsDirs ?? fallbackImportsDirs).map((dir) => resolve(root, dir)),
     pluginFiles: (manifest?.pluginFiles ?? []).map((file) => resolve(root, file)),
     serverAppEntryFiles: discovery
       ? manifest?.serverAppEntryFiles?.map((file) => resolve(root, file))
       : undefined,
-    resolvedPlugins: current("plugins")
-      ? manifest?.resolvedPlugins?.map((plugin) => ({
-          ...plugin,
-          file: resolve(root, plugin.file),
-        }))
-      : undefined,
+    resolvedPlugins:
+      current("plugins") && pluginRegistrationInputsAreCurrent(root, manifest)
+        ? manifest?.resolvedPlugins?.map((plugin) => ({
+            ...plugin,
+            file: resolve(root, plugin.file),
+          }))
+        : undefined,
     resolvedComponents:
       componentRegistrationStatus === "current" ? manifest?.resolvedComponents : undefined,
     componentRegistrationStatus,
@@ -117,6 +122,7 @@ export function createNuxtProjectInventory(
     compilerScan: isCurrent ? manifest?.compilerScan : undefined,
     appRegistrationIgnore: discovery ? ignoreEvidence : undefined,
     aliases: manifest?.aliases ?? {},
+    autoImportCommentsDisable: manifest?.autoImportCommentsDisable,
     autoImportTransform: manifest?.autoImportTransform,
     appScanRoots: (manifest?.appScanRoots ?? [manifest?.appDir ?? "app"]).map((dir) =>
       resolve(root, dir),
@@ -126,6 +132,7 @@ export function createNuxtProjectInventory(
     ),
     hasManifest: Boolean(manifestPath),
     isCurrent,
+    nitroRegistrationResolutionIncomplete: manifest?.nitroRegistrationResolutionIncomplete,
     serverHandlers: (manifest?.serverHandlers ?? []).map((handler) => ({
       ...handler,
       file: resolve(root, handler.file),
@@ -315,4 +322,37 @@ function localExtensionsUnchanged(root: string, manifest: NuxtDoctorManifest | n
     JSON.stringify(inputs) === JSON.stringify(manifest?.nitroStorage?.inputs) &&
     inputs.every((file) => statSync(join(root, file)).mtimeMs <= generatedAt)
   );
+}
+
+function pluginRegistrationInputsAreCurrent(root: string, manifest: NuxtDoctorManifest | null) {
+  const inputs = manifest?.pluginRegistrationInputs;
+  if (inputs) return inputs.signature === nuxtAppInputSignature(root, inputs);
+
+  const generatedAt = Date.parse(manifest?.generatedAt ?? "");
+  const extensions = manifest?.extensions ?? [
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".mts",
+    ".cts",
+    ".jsx",
+    ".tsx",
+  ];
+  const patterns = extensions.flatMap((ext) => [`modules/*${ext}`, `modules/*/index${ext}`]);
+  const roots = new Set([
+    root,
+    ...(manifest?.layers ?? []).map((layer) => resolve(root, layer.root)),
+  ]);
+  try {
+    return [...roots].every((directory) => {
+      const files = globSync(patterns, { cwd: directory });
+      if (existsSync(join(directory, ".nuxtrc"))) files.push(".nuxtrc");
+      return files.every(
+        (file) => Math.floor(statSync(join(directory, file)).mtimeMs) <= generatedAt,
+      );
+    });
+  } catch {
+    return false;
+  }
 }
