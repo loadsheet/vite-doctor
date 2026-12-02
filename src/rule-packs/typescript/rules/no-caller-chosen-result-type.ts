@@ -85,7 +85,6 @@ export const noCallerChosenResultType = createRule({
 
 type LocalTypes = {
   resolve: (identifier: AnyNode) => AnyNode;
-  // Result evidence for local declarations and type parameter defaults.
   results: Map<AnyNode, Set<string>>;
 };
 
@@ -128,11 +127,7 @@ function unprovenResultTypes(node: AnyNode, resolve: LocalTypes["resolve"]): Set
     result = collectUnprovenResultTypeIdentifiers(node, new Set(), local);
     for (const [type, known] of local.results) {
       const body =
-        type.type === "TSInterfaceDeclaration"
-          ? [type.body, type.extends]
-          : type.type === "TSTypeAliasDeclaration"
-            ? type.typeAnnotation
-            : type;
+        type.type === "TSInterfaceDeclaration" ? [type.body, type.extends] : type.typeAnnotation;
       const size = known.size;
       const discovered = collectUnprovenResultTypeIdentifiers(body, new Set(), local);
       for (const name of discovered) known.add(name);
@@ -151,7 +146,7 @@ function localResultEvidence(local: LocalTypes, type: AnyNode): Set<string> {
 function collectUnprovenResultTypeIdentifiers(
   node: AnyNode,
   names: Set<string>,
-  local: LocalTypes,
+  local?: LocalTypes,
 ): Set<string> {
   if (!node || typeof node !== "object") return names;
   if (Array.isArray(node)) {
@@ -176,32 +171,45 @@ function collectUnprovenResultTypeIdentifiers(
     }
     return names;
   }
+  if (node.type === "TSConditionalType") {
+    collectUnprovenResultTypeIdentifiers(node.checkType, names);
+    collectUnprovenResultTypeIdentifiers(node.extendsType, names);
+    return collectUnprovenResultTypeIdentifiers([node.trueType, node.falseType], names, local);
+  }
+  if (
+    node.type === "TSIndexedAccessType" ||
+    (node.type === "TSTypeOperator" && node.operator === "keyof")
+  ) {
+    local = undefined;
+  }
   const typeName =
     node.type === "TSTypeReference"
       ? node.typeName
       : node.type === "TSInterfaceHeritage"
         ? node.expression
         : undefined;
-  if (typeName?.type === "Identifier") {
-    if (node.type === "TSTypeReference") names.add(typeName.name);
+  if (typeName) {
+    if (node.type === "TSTypeReference" && typeName.type === "Identifier") names.add(typeName.name);
     const typeArguments = node.typeArguments?.params ?? [];
-    const declaration = typeArguments.length && local.resolve(typeName);
+    const declaration =
+      local && typeName.type === "Identifier" && typeArguments.length && local.resolve(typeName);
     const parameters = declaration && declaration.typeParameters?.params;
-    if (parameters?.length) {
+    if (local && parameters?.length) {
       const unproven = new Set(localResultEvidence(local, declaration));
       for (let index = parameters.length - 1; index >= typeArguments.length; index--) {
         const parameter = parameters[index];
         if (parameter.default && unproven.has(parameter.name?.name ?? parameter.name)) {
-          for (const name of localResultEvidence(local, parameter.default)) unproven.add(name);
+          collectUnprovenResultTypeIdentifiers(parameter.default, unproven);
         }
       }
       typeArguments.forEach((argument: AnyNode, index: number) => {
         const parameter = parameters[index]?.name?.name ?? parameters[index]?.name;
         if (typeof parameter !== "string" || unproven.has(parameter))
-          collectUnprovenResultTypeIdentifiers(argument, names, local);
+          collectUnprovenResultTypeIdentifiers(argument, names);
       });
       return names;
     }
+    return collectUnprovenResultTypeIdentifiers(typeArguments, names);
   }
   if (node.type === "Identifier" && parentOf(node)?.type === "TSTypeQuery") {
     names.add(node.name);

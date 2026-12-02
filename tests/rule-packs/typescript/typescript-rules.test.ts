@@ -275,6 +275,28 @@ export declare function make<Paths>(): Client<Paths>`,
     expect(result.diagnostics).toEqual([]);
   });
 
+  test("reports caller-chosen results extracted from local callable types", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noCallerChosenResultType],
+      files: {
+        "src/index.ts": `type Client<T> = (input: T) => T
+type Result<Callback extends (...args: never[]) => unknown> = ReturnType<Callback>
+type Container<T> = { read(input: T): T }
+export declare function read<T>(): ReturnType<Client<T>>
+export declare function wrapped<T>(): Result<Client<T>>
+export declare function indexed<T>(): ReturnType<Container<T>["read"]>
+export declare function parameters<T>(): Parameters<Client<T>>
+export declare function conditional<T>(): Client<T> extends Client<string> ? 1 : 0
+type DefaultResult<T, Callback extends (...args: never[]) => unknown = Client<T>> = ReturnType<Callback>
+export declare function defaulted<T>(): DefaultResult<T>
+export declare function client<T>(): Client<T>`,
+      },
+    });
+
+    expect(result.diagnostics.map((item) => item.range?.line)).toEqual([4, 5, 6, 7, 8, 10]);
+  });
+
   test("infers type parameters from callback parameters and results", async () => {
     const result = await runProjectFixture({
       framework: "vite",
