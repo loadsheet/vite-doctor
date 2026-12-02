@@ -1,5 +1,5 @@
 import { resolve } from "pathe";
-import { parseScriptSync } from "../../../../core/internal/script.js";
+import { preservesNuxtRoutes } from "../../../../core/internal/nuxt-route-evidence.js";
 import { sha256 } from "../../../../core/internal/utils.js";
 import type {
   Diagnostic,
@@ -311,44 +311,6 @@ function reportNuxtRouteCycle(ctx: RuleContext, program: AnyNode) {
       ],
     });
   }
-}
-
-function preservesNuxtRoutes(ctx: RuleContext, file: string): boolean {
-  const text = ctx.fs.readText(file);
-  if (text === undefined) return false;
-  const { program, errors } = parseScriptSync(file, text, { sourceType: "module" });
-  if (errors.length) return false;
-  let options: AnyNode = null;
-  for (const statement of program.body as AnyNode[]) {
-    if (statement.type === "ExportDefaultDeclaration") options = unwrap(statement.declaration);
-    if (statement.type !== "ExportNamedDeclaration") continue;
-    const defaultExport = statement.specifiers.find(
-      (specifier: AnyNode) => (specifier.exported.name ?? specifier.exported.value) === "default",
-    );
-    if (!defaultExport) continue;
-    if (statement.source || defaultExport.local.type !== "Identifier") return false;
-    const name = defaultExport.local.name;
-    const references = new Set<number>();
-    walkScriptLocal(program, (node) => {
-      if (node.type === "Identifier" && node.name === name && isReference(node))
-        references.add(node.start);
-    });
-    if (references.size !== 2) return false;
-    for (const declaration of program.body as AnyNode[]) {
-      if (declaration.type !== "VariableDeclaration") continue;
-      for (const binding of declaration.declarations) {
-        if (binding.id.type === "Identifier" && binding.id.name === name)
-          options = unwrap(binding.init);
-      }
-    }
-  }
-  return (
-    options?.type === "ObjectExpression" &&
-    options.properties.every((property: AnyNode) => {
-      const key = property.type === "Property" && property.kind === "init" && keyName(property);
-      return key && key !== "routes" && key !== "__proto__";
-    })
-  );
 }
 
 // Nuxt hands vue-router a route's own path, name and alias unless page meta sets them at runtime.
