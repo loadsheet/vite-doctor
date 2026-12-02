@@ -231,6 +231,10 @@ test.each(["autoImport: false", 'autoImport: false, dirs: ["shared/composables"]
 
 test.each([
   { entries: [{ name: "PropType", type: true, from: "vue" }], expected: [] },
+  {
+    entries: [{ name: "Ref", as: "PropType", type: true, from: "vue" }],
+    expected: ["TS0008"],
+  },
   { entries: [{ name: "PropType", type: true, from: "custom-types" }], expected: ["TS0008"] },
   { entries: [], expected: ["TS0008"] },
 ])("checks the authoritative Nuxt import inventory: $entries", async ({ entries, expected }) => {
@@ -249,4 +253,22 @@ test.each([
   });
   expect(result.project.nuxt?.autoImportsAuthoritative).toBe(true);
   expect(result.diagnostics.map(({ code }) => code)).toEqual(expected);
+});
+
+test.each([
+  { layer: "layers/shared", extendsOption: "" },
+  { layer: "shared-layer", extendsOption: 'extends: ["./shared-layer"],' },
+])("preserves a root auto-import opt-out with layer $layer", async ({ layer, extendsOption }) => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [requireSafetyCommentForTypeAssertion],
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({ ${extendsOption} imports: { autoImport: false } })`,
+      [`${layer}/nuxt.config.ts`]:
+        "export default defineNuxtConfig({ imports: { autoImport: true } })",
+      "app/components/Toc.vue":
+        '<script setup lang="ts">\ndefineProps({ tree: { type: Array as PropType<string[]> } })\n</script>',
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["TS0008"]);
 });

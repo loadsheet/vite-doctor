@@ -893,9 +893,9 @@ const NUXT_ENVIRONMENT_OVERRIDES = ["$development", "$production", "$test", "$en
 
 /** Without a registry, accept built-in wrappers only when source config leaves providers alone. */
 export function readNuxtConfigBuiltinImports(root: string, configs: NuxtConfigCache) {
-  if (autoRegisteredNuxtLayers(root).length) return null;
+  const hasAutoLayers = autoRegisteredNuxtLayers(root).length > 0;
   const config = readNuxtConfig(root, configs);
-  if (!config) return { autoImport: true, includeWrappers: true };
+  if (!config) return { autoImport: true, includeWrappers: !hasAutoLayers };
   const program = parseScript(config.file, config.text) as { body?: AnyRuntimeNode[] } | null;
   const exported = program?.body?.find((node) => node.type === "ExportDefaultDeclaration");
   let options = unwrapExpression(exported?.declaration);
@@ -911,19 +911,20 @@ export function readNuxtConfigBuiltinImports(root: string, configs: NuxtConfigCa
   if (
     !options ||
     !staticProperties(options) ||
-    ["extends", "hooks", ...NUXT_ENVIRONMENT_OVERRIDES].some(
+    ["hooks", ...NUXT_ENVIRONMENT_OVERRIDES].some(
       (key) => objectProperty(options, key).state !== "absent",
     )
   )
     return null;
+  const hasLayers = hasAutoLayers || objectProperty(options, "extends").state !== "absent";
   const imports = objectProperty(options, "imports");
-  if (imports.state === "absent") return { autoImport: true, includeWrappers: true };
+  if (imports.state === "absent") return { autoImport: true, includeWrappers: !hasLayers };
   if (imports.state !== "resolved") return null;
   const value = unwrapExpression(imports.value);
   if (!value || !staticProperties(value)) return null;
-  const includeWrappers = ["imports", "presets", "dirs"].every(
-    (key) => objectProperty(value, key).state === "absent",
-  );
+  const includeWrappers =
+    !hasLayers &&
+    ["imports", "presets", "dirs"].every((key) => objectProperty(value, key).state === "absent");
   const injection = objectProperty(value, "autoImport");
   if (injection.state === "absent") return { autoImport: true, includeWrappers };
   const setting = injection.state === "resolved" ? unwrapExpression(injection.value) : null;

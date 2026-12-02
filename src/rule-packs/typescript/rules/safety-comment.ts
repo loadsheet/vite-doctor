@@ -229,7 +229,9 @@ function nuxtAutoImportsPropType(ctx: RuleContext): boolean {
   const nuxt = ctx.project.nuxt;
   if (!nuxt?.autoImportEnabled) return false;
   const entry = nuxt.autoImports.get("PropType");
-  return entry ? vueModules.has(entry.from) : !nuxt.autoImportsAuthoritative;
+  return entry
+    ? entry.name === "PropType" && vueModules.has(entry.from)
+    : !nuxt.autoImportsAuthoritative;
 }
 
 function importedName(specifier: AnyNode): string | undefined {
