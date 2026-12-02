@@ -1,4 +1,5 @@
-import { createRule } from "../../../core/index.js";
+import { createRule, type RuleContext } from "../../../core/index.js";
+import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { collectTypeIdentifiers, parentOf, report, type AnyNode } from "./shared.js";
 
 const ruleId = "typescript/evidence/no-caller-chosen-result-type";
@@ -42,6 +43,7 @@ export const noCallerChosenResultType = createRule({
     aiGeneratedCodeRisk: "high",
   },
   create(ctx) {
+    let resolveLocalType: LocalTypes["resolve"] | undefined;
     const visitFunction = (node: AnyNode) => {
       if (node.type === "TSFunctionType" && isConditionalTypeOperand(node)) return;
       const typeParameters = node.typeParameters?.params ?? [];
@@ -52,10 +54,8 @@ export const noCallerChosenResultType = createRule({
         collectTypeIdentifiers(parameter, inputTypes);
       }
       expandInputEvidence(inputTypes, typeParameters);
-      const resultTypes = collectUnprovenResultTypeIdentifiers(returnType, new Set(), {
-        types: localTypes(ctx.file.scriptAst),
-        results: new Map(),
-      });
+      resolveLocalType ??= localTypeResolver(ctx);
+      const resultTypes = unprovenResultTypes(returnType, resolveLocalType);
       for (const parameter of typeParameters) {
         const name = parameter.name?.name ?? parameter.name;
         if (typeof name !== "string" || !resultTypes.has(name) || inputTypes.has(name)) continue;
@@ -84,20 +84,16 @@ export const noCallerChosenResultType = createRule({
 });
 
 type LocalTypes = {
-  types: Map<string, AnyNode>;
+  resolve: (identifier: AnyNode) => AnyNode;
   // The type parameters of each local type that reach a result without being an input there.
   results: Map<AnyNode, Set<string>>;
 };
 
-const localTypeCache = new WeakMap<object, Map<string, AnyNode>>();
-
 // Interfaces and type aliases declared once at the top of the file.
-function localTypes(program: AnyNode): Map<string, AnyNode> {
-  if (!program) return new Map();
-  let types = localTypeCache.get(program);
-  if (types) return types;
+function localTypeResolver(ctx: RuleContext): LocalTypes["resolve"] {
+  const program: AnyNode = ctx.file.scriptAst;
   const found = new Map<string, AnyNode[]>();
-  for (const statement of program.body ?? []) {
+  for (const statement of program?.body ?? []) {
     const declaration = statement.type?.startsWith("Export") ? statement.declaration : statement;
     if (
       ["TSInterfaceDeclaration", "TSTypeAliasDeclaration"].includes(declaration?.type) &&
@@ -105,35 +101,52 @@ function localTypes(program: AnyNode): Map<string, AnyNode> {
     )
       found.set(declaration.id.name, [...(found.get(declaration.id.name) ?? []), declaration]);
   }
-  types = new Map(
-    [...found]
-      .filter(([, list]) => list.length === 1)
-      .map(([name, [declaration]]) => [name, declaration]),
-  );
-  localTypeCache.set(program, types);
-  return types;
+  let references: Map<number, ScopeReference> | undefined;
+  return (identifier) => {
+    const declarations = found.get(identifier.name);
+    if (declarations?.length !== 1) return;
+    if (!references) {
+      references = new Map();
+      for (const reference of fileScriptScope(ctx)?.references.values() ?? []) {
+        if (reference.isTypeReference) references.set(reference.identifier.range[0], reference);
+      }
+    }
+    const definitions = references
+      .get(identifier.start)
+      ?.resolved?.defs.filter((definition) => definition.isTypeDefinition);
+    if (definitions?.length === 1 && definitions[0]?.name.range[0] === declarations[0].id.start)
+      return declarations[0];
+  };
 }
 
-// `OpenFetchClient<Paths>` proves Paths when the client's own signatures take it as input, the
-// way `createClient<paths>()` configures which routes a client accepts.
-function unprovenTypeParameters(declaration: AnyNode, local: LocalTypes): Set<string> {
-  const known = local.results.get(declaration);
-  if (known) return known;
-  const names = new Set<string>();
-  // A type that refers to itself proves its parameters the same way where it refers back.
-  local.results.set(declaration, names);
-  const body =
-    declaration.type === "TSInterfaceDeclaration"
-      ? [declaration.body, declaration.extends]
-      : declaration.typeAnnotation;
-  collectUnprovenResultTypeIdentifiers(body, names, local);
-  return names;
+function unprovenResultTypes(node: AnyNode, resolve: LocalTypes["resolve"]): Set<string> {
+  const local: LocalTypes = { resolve, results: new Map() };
+  let changed: boolean;
+  let result: Set<string>;
+  do {
+    changed = false;
+    result = collectUnprovenResultTypeIdentifiers(node, new Set(), local);
+    for (const [declaration, known] of local.results) {
+      const body =
+        declaration.type === "TSInterfaceDeclaration"
+          ? [declaration.body, declaration.extends]
+          : declaration.typeAnnotation;
+      const size = known.size;
+      const discovered = collectUnprovenResultTypeIdentifiers(body, new Set(), local);
+      for (const parameter of declaration.typeParameters.params) {
+        const name = parameter.name?.name ?? parameter.name;
+        if (discovered.has(name)) known.add(name);
+      }
+      changed ||= known.size !== size;
+    }
+  } while (changed);
+  return result;
 }
 
 function collectUnprovenResultTypeIdentifiers(
   node: AnyNode,
-  names = new Set<string>(),
-  local?: LocalTypes,
+  names: Set<string>,
+  local: LocalTypes,
 ): Set<string> {
   if (!node || typeof node !== "object") return names;
   if (Array.isArray(node)) {
@@ -148,18 +161,30 @@ function collectUnprovenResultTypeIdentifiers(
     );
     const callableInputs = new Set<string>();
     for (const parameter of node.params ?? []) collectTypeIdentifiers(parameter, callableInputs);
+    const typeParameters = node.typeParameters?.params ?? [];
+    expandInputEvidence(callableInputs, typeParameters, true);
+    for (const parameter of typeParameters) {
+      callableResults.delete(parameter.name?.name ?? parameter.name);
+    }
     for (const name of callableResults) {
       if (!callableInputs.has(name)) names.add(name);
     }
     return names;
   }
-  if (node.type === "TSTypeReference" && node.typeName?.type === "Identifier") {
-    names.add(node.typeName.name);
-    const declaration = local?.types.get(node.typeName.name);
+  const typeName =
+    node.type === "TSTypeReference"
+      ? node.typeName
+      : node.type === "TSInterfaceHeritage"
+        ? node.expression
+        : undefined;
+  if (typeName?.type === "Identifier") {
+    if (node.type === "TSTypeReference") names.add(typeName.name);
     const typeArguments = node.typeArguments?.params ?? [];
-    if (declaration && typeArguments.length) {
-      const parameters = declaration.typeParameters?.params ?? [];
-      const unproven = unprovenTypeParameters(declaration, local!);
+    const declaration = typeArguments.length && local.resolve(typeName);
+    const parameters = declaration && declaration.typeParameters?.params;
+    if (parameters?.length) {
+      let unproven = local.results.get(declaration);
+      if (!unproven) local.results.set(declaration, (unproven = new Set()));
       typeArguments.forEach((argument: AnyNode, index: number) => {
         const parameter = parameters[index]?.name?.name ?? parameters[index]?.name;
         if (typeof parameter !== "string" || unproven.has(parameter))
@@ -191,7 +216,11 @@ function isConditionalTypeOperand(node: AnyNode): boolean {
   );
 }
 
-function expandInputEvidence(inputTypes: Set<string>, typeParameters: AnyNode[]): void {
+function expandInputEvidence(
+  inputTypes: Set<string>,
+  typeParameters: AnyNode[],
+  includeOuterTypes = false,
+): void {
   const parametersByName = new Map<string, AnyNode>();
   for (const parameter of typeParameters) {
     const name = parameter.name?.name ?? parameter.name;
@@ -205,7 +234,8 @@ function expandInputEvidence(inputTypes: Set<string>, typeParameters: AnyNode[])
     const constraint = parametersByName.get(name)?.constraint;
     if (!constraint) continue;
     for (const dependency of collectTypeIdentifiers(constraint)) {
-      if (!parametersByName.has(dependency) || inputTypes.has(dependency)) continue;
+      if ((!includeOuterTypes && !parametersByName.has(dependency)) || inputTypes.has(dependency))
+        continue;
       inputTypes.add(dependency);
       pending.push(dependency);
     }

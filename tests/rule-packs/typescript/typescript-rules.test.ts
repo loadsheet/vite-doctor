@@ -222,6 +222,43 @@ console.log(box, getter, loader)`,
     expect(result.diagnostics.map((item) => item.range?.line)).toEqual([4, 5, 6]);
   });
 
+  test("keeps result evidence for recursively related local interfaces and shadowed names", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noCallerChosenResultType],
+      files: {
+        "src/index.ts": `interface First<T> { next(): Second<T>; value: T }
+interface Second<T> { next(): First<T> }
+declare function pair<X, Y>(): [First<X>, Second<Y>]
+type Client<T> = (input: T) => T
+export namespace Nested {
+  interface Client<T> { value: T }
+  export declare function make<T>(): Client<T>
+}
+console.log(pair)`,
+      },
+    });
+
+    expect(result.diagnostics.map((item) => item.range?.line)).toEqual([3, 3, 7]);
+  });
+
+  test("accepts a route map used by a returned client's URL constraint alone", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noCallerChosenResultType],
+      files: {
+        "src/index.ts": `interface Callable<Paths> {
+  <Path extends Extract<keyof Paths, string>>(url: Path): Paths[Path]
+}
+interface Client<Paths> extends Callable<Paths> {}
+const Client = Symbol()
+export declare function make<Paths>(): Client<Paths>`,
+      },
+    });
+
+    expect(result.diagnostics).toEqual([]);
+  });
+
   test("infers type parameters from callback parameters and results", async () => {
     const result = await runProjectFixture({
       framework: "vite",
