@@ -27,6 +27,7 @@ import {
   browserGlobalSsrCaller,
   requiresNuxtSsrProof,
   ssrImportPath,
+  stateEmptyOnServer,
   type SsrCaller,
 } from "./browser-global-callers.js";
 import { isNuxtStoryPath } from "./file-classification.js";
@@ -117,6 +118,7 @@ function universalBrowserGlobalEvidence(
     ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, {
       nuxt: ctx.project.nuxt,
       vueSfc: ctx.file.isVueSfc,
+      emptyOnServer: stateEmptyOnServer(ctx),
     })
   )
     return;
