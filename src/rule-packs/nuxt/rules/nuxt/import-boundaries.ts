@@ -5,6 +5,7 @@ import {
   runtimeMajor,
   staticOptionValue,
 } from "../../../nitro/rules/server-layout.js";
+import { inferNuxtAppSourceDirectory } from "./app-source-directory.js";
 import { AnyNode, NUXT_APP_DIRS, toPosixPath } from "./shared.js";
 
 const ROOT_RELATIVE_ALIASES = new Set(["~~", "@@"]);
@@ -73,6 +74,12 @@ export function isTypeOnly(node: AnyNode): boolean {
     specifiers.length > 0 &&
     specifiers.every((specifier) => (specifier.importKind ?? specifier.exportKind) === "type")
   );
+}
+
+/** Whether a declaration that also imports values names a type inline, as in `{ value, type Shape }`. */
+export function hasTypeSpecifier(node: AnyNode): boolean {
+  const specifiers: AnyNode[] = node.specifiers ?? [];
+  return specifiers.some((specifier) => (specifier.importKind ?? specifier.exportKind) === "type");
 }
 
 /** An absolute path for a relative or aliased specifier, or nothing for a bare package. */
@@ -156,18 +163,27 @@ export function projectLayers(ctx: RuleContext): LayerDirs[] {
   if (!inventory.some((layer) => absolute(root, layer.root) === root))
     inventory.push({ root, priority: 0 });
   const major = runtimeMajor(ctx.project, "nuxt") ?? 4;
+  const compatibility = ctx.project.nuxtCompatibility;
+  const usesAppLayout =
+    major >= 4 ||
+    (major === 3 &&
+      compatibility?.state === "resolved" &&
+      compatibility.provenance !== "default" &&
+      compatibility.version === 4);
   const options = readStaticConfigOptions(ctx, "nuxt");
   const configuredSrc = staticOptionValue(options, (path) => path.join(".") === "srcDir");
   const configuredServer = staticOptionValue(options, (path) => path.join(".") === "serverDir");
   const configuredShared = staticOptionValue(options, (path) => path.join(".") === "dir.shared");
+  const rootSrcDir =
+    (nuxt?.manifest?.hasManifest ? nuxt.appDir : undefined) ??
+    (typeof configuredSrc === "string" && configuredSrc ? configuredSrc : undefined) ??
+    (usesAppLayout ? inferNuxtAppSourceDirectory(ctx, root) : undefined) ??
+    root;
   const layers = inventory.map((layer): LayerDirs => {
     const layerRoot = absolute(root, layer.root);
     const isRoot = layerRoot === root;
     const staticSrcDir = isRoot && typeof configuredSrc === "string" ? configuredSrc : undefined;
-    const srcDir =
-      layer.srcDir ??
-      (isRoot && nuxt?.manifest?.hasManifest ? nuxt.appDir : staticSrcDir) ??
-      (isRoot ? nuxt?.appDir : undefined);
+    const srcDir = layer.srcDir ?? (isRoot ? rootSrcDir : undefined);
     const serverDir = layer.serverDir ?? (isRoot ? configuredServer : undefined);
     const sharedDir =
       layer.sharedDir ??
@@ -223,9 +239,10 @@ function defaultServerDirs(root: string, major: number, srcDir?: string) {
 export function sideOf(file: string, layer: LayerDirs): Side | undefined {
   if (layer.serverDirs.some((dir) => isInside(file, dir))) return "server";
   if (isInside(file, layer.sharedDir)) return "shared";
+  if (layer.srcDir && layer.srcDir !== layer.root)
+    return isInside(file, layer.srcDir) ? "app" : undefined;
   const path = toPosixPath(relative(layer.root, file));
   if (path.startsWith("app/") || /^(?:app|error)\.vue$/.test(path)) return "app";
-  if (layer.srcDir && layer.srcDir !== layer.root && isInside(file, layer.srcDir)) return "app";
   const [first] = path.split("/");
   return first && NUXT_APP_DIRS.has(first) && path.includes("/") ? "app" : undefined;
 }

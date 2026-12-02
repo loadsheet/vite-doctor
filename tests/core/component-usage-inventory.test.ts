@@ -152,21 +152,48 @@ test("component usage graph resolves script setup imports and records what each 
   });
 });
 
-test("component usage graph requires uncached cross-file access from file Rules", async () => {
+test.each([{}, { cacheScope: "none" }, { requires: { crossFile: true } }] as const)(
+  "component usage rejects file Rules without both opt-ins: %j",
+  async (options) => {
+    const rule = createRule({
+      meta: {
+        id: "test/file-component-usage",
+        title: "Read component usage from a file Rule",
+        category: "architecture",
+        severity: "info",
+        ...options,
+      },
+      async create(ctx) {
+        await ctx.inventory.componentUsage();
+      },
+    });
+    await expect(
+      runRuleFixture({ rule, files: { "src/App.vue": "<template><div /></template>" } }),
+    ).rejects.toThrow(/meta\.requires\.crossFile.*meta\.cacheScope.*meta\.execution/);
+  },
+);
+
+test("component usage is available to uncached cross-file Rules", async () => {
   const rule = createRule({
     meta: {
-      id: "test/file-component-usage",
-      title: "Read component usage from a file Rule",
+      id: "test/cross-file-component-usage",
+      title: "Read component usage from a cross-file Rule",
       category: "architecture",
       severity: "info",
+      cacheScope: "none",
+      requires: { crossFile: true },
     },
     async create(ctx) {
-      await ctx.inventory.componentUsage();
+      const graph = await ctx.inventory.componentUsage();
+      expect(graph.components.has(ctx.file.path)).toBe(true);
+      ctx.report(allDiagnostics.DOC9999({ why: "Component found.", fix: "Inspect the fixture." }));
     },
   });
-  await expect(
-    runRuleFixture({ rule, files: { "src/App.vue": "<template><div /></template>" } }),
-  ).rejects.toThrow(/meta\.requires\.crossFile.*meta\.cacheScope.*meta\.execution/);
+  const result = await runRuleFixture({
+    rule,
+    files: { "src/App.vue": "<template><div /></template>" },
+  });
+  expect(result.diagnostics).toHaveLength(1);
 });
 
 test("Rules that read the component usage graph are not replayed from the cache", async () => {
