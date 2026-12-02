@@ -8,4 +8,5 @@ export const mcpRecommendedRuleIds: string[] = [
   "mcp/tools/no-raw-standard-schema",
   "mcp/tools/object-output-schema",
   "mcp/tools/no-http-error-in-tool",
+  "mcp/tools/no-args-without-input-schema",
 ];

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import {
+  noArgsWithoutInputSchema,
   noHttpErrorInTool,
   noRawStandardSchema,
   objectOutputSchema,
@@ -20,6 +21,7 @@ const rules = [
   noRawStandardSchema,
   objectOutputSchema,
   noHttpErrorInTool,
+  noArgsWithoutInputSchema,
 ];
 
 async function run(files: Record<string, string>, dependencies: Record<string, string>) {
@@ -302,6 +304,37 @@ describe("MCP0015 HTTP errors in h3-mcp tools", () => {
             "import { defineMcpTool } from 'nitro-mcp-toolkit'\nimport { createError } from 'h3'\nexport default defineMcpTool({ handler: () => { throw createError({ status: 404 }) } })\n",
         },
         { ...okmcp, ...nitroToolkit },
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("MCP0016 arguments without inputSchema", () => {
+  test("reports handlers that destructure arguments without an inputSchema", async () => {
+    const files = {
+      "server/routes/tools.ts":
+        "import { defineTool } from 'h3-mcp'\nexport const a = defineTool({ name: 'a', handler: async ({ id }) => ({ content: [{ type: 'text', text: id }] }) })\nasync function getB({ id, limit = 10 }: { id: string; limit?: number }) { return { content: [] } }\nexport const b = defineTool({ name: 'b', handler: getB })\n",
+      "server/mcp/tools/order.ts": nitroTool("{ handler: ({ orderId }) => orderId }"),
+    };
+    expect(await found("MCP0016", files, { ...okmcp, ...nitroToolkit })).toEqual([
+      "MCP0016 server/mcp/tools/order.ts",
+      "MCP0016 server/routes/tools.ts",
+      "MCP0016 server/routes/tools.ts",
+    ]);
+  });
+
+  test("ignores tools with an inputSchema, event destructuring, rest patterns, spreads, and the SDK", async () => {
+    expect(
+      await found(
+        "MCP0016",
+        {
+          "server/routes/tools.ts":
+            "import { defineTool } from 'h3-mcp'\nimport { z } from 'zod'\nimport { shared } from './shared'\nexport const a = defineTool({ name: 'a', inputSchema: z.object({ id: z.string() }), handler: async ({ id }) => ({ content: [] }) })\nexport const b = defineTool({ name: 'b', handler: async ({ req, context }) => ({ content: [] }) })\nexport const c = defineTool({ name: 'c', handler: async ({ ...event }) => ({ content: [] }) })\nexport const d = defineTool({ name: 'd', ...shared, handler: async ({ id }) => ({ content: [] }) })\nexport const e = defineTool({ name: 'e', handler: async (event) => ({ content: [] }) })\n",
+          "server/routes/shared.ts": "export const shared = {}\n",
+          "src/sdk.ts":
+            "import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'\nconst server = new McpServer({ name: 's', version: '1' })\nserver.registerTool('echo', {}, async ({ id }) => ({ content: [] }))\n",
+        },
+        { ...okmcp, ...sdk },
       ),
     ).toEqual([]);
   });
