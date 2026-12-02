@@ -581,7 +581,10 @@ function isNuxtReady(
           entry.name === "onNuxtReady" &&
           (NUXT_READY_SOURCE.test(entry.from) ||
             (entry.from === "#imports" && entry.kind === "nuxt"))
-      : !runtime && !nuxt.autoImportsAuthoritative && name === "onNuxtReady";
+      : !runtime &&
+          !nuxt.autoImportsAuthoritative &&
+          !nuxt.autoImportMayOverrideNuxtReady &&
+          name === "onNuxtReady";
   };
 
   const binding = script.references.get(identifier)?.resolved;

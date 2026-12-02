@@ -897,6 +897,34 @@ export function readNuxtConfigImportResolver(
 
 const NUXT_ENVIRONMENT_OVERRIDES = ["$development", "$production", "$test", "$env"];
 
+export function nuxtConfigMayRegisterAutoImport(
+  root: string,
+  configs: NuxtConfigCache,
+  name: string,
+): boolean {
+  const config = readNuxtConfig(root, configs);
+  if (!config) return false;
+  const imports = readExportedNuxtOption(config.file, config.text, "imports", "imports");
+  if (imports === undefined) return false;
+  if (imports?.type !== "ArrayExpression") return true;
+  return imports.elements.some((element: AnyRuntimeNode | null) => {
+    const entry = unwrapExpression(element ?? undefined);
+    if (!entry) return false;
+    if (
+      entry.type !== "ObjectExpression" ||
+      !entry.properties.every(
+        (property: AnyRuntimeNode) =>
+          property.type === "Property" && property.kind === "init" && !property.computed,
+      )
+    )
+      return true;
+    const alias = objectProperty(entry, "as");
+    const exported = alias.state === "absent" ? objectProperty(entry, "name") : alias;
+    const value = exported.state === "resolved" ? unwrapExpression(exported.value) : undefined;
+    return value?.type !== "Literal" || typeof value.value !== "string" || value.value === name;
+  });
+}
+
 /** Without a registry, accept built-in wrappers only when source config leaves providers alone. */
 export function readNuxtConfigBuiltinImports(root: string, configs: NuxtConfigCache) {
   const hasAutoLayers = autoRegisteredNuxtLayers(root).length > 0;

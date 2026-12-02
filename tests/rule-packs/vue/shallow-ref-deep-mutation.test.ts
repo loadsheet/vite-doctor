@@ -522,6 +522,29 @@ onNuxtReady(() => {
 const readyScript = `const todos = shallowRef([])
 onNuxtReady(() => { todos.value.push('seed') })`;
 
+test.each([
+  ["a replacement", "name: 'onNuxtReady'", ["explicit.vue"]],
+  ["an aliased replacement", "name: 'ready', as: 'onNuxtReady'", ["explicit.vue"]],
+  ["an unrelated import", "name: 'ready'", ["auto.vue", "explicit.vue", "registry.vue"]],
+])("checks manifest-free onNuxtReady with %s in Nuxt imports", async (_, binding, expected) => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: noShallowRefDeepMutation,
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({
+        imports: { imports: [{ ${binding}, from: '~/lib/ready', priority: 10 }] },
+      })`,
+      "app/lib/ready.ts": `export function onNuxtReady(fn: () => void) { fn() }
+export { onNuxtReady as ready }`,
+      "app/pages/auto.vue": component(readyScript),
+      "app/pages/registry.vue": component(`import { onNuxtReady } from '#imports'\n${readyScript}`),
+      "app/pages/explicit.vue": component(`import { onNuxtReady } from '#app'\n${readyScript}`),
+    },
+  });
+
+  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(expected);
+});
+
 test("recognizes onNuxtReady from Nuxt's runtime auto-import registry", async () => {
   const entry = { name: "onNuxtReady", from: "#app/composables/ready", kind: "nuxt" };
   const result = await runRuleFixture({
