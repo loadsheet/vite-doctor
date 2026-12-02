@@ -1,9 +1,16 @@
-import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
+import {
+  createRule,
+  defineRulePack,
+  type DoctorRule,
+  type RuleContext,
+} from "../../../core/index.js";
 import { subset, validRange } from "semver";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
+import { isNonReference } from "./nuxt/nuxt-config-ast.js";
+import { isVueUseRuntimeFile } from "./vueuse-runtime.js";
 
 export { requireInitOnMountedStorage };
 
@@ -51,11 +58,12 @@ export const preferUseWindowSize = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.innerWidth" && name !== "window.innerHeight") return;
       if (ctx.helpers.isTypeOnlyContext(node)) return;
-      if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
+      if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt)) return;
       ctx.helpers.report(
         ctx,
         node,
@@ -70,7 +78,7 @@ export const preferUseWindowSize = createRule({
         },
       );
     };
-    return { MemberExpression: visit, Literal: visit };
+    return { MemberExpression: visit, Literal: memberKey(visit) };
   },
 });
 
@@ -86,6 +94,7 @@ export const preferUseBreakpoints = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.matchMedia" && name !== "matchMedia") return;
@@ -103,7 +112,7 @@ export const preferUseBreakpoints = createRule({
         },
       );
     };
-    return { Identifier: visit, Literal: visit, MemberExpression: visit };
+    return { Identifier: visit, Literal: memberKey(visit), MemberExpression: visit };
   },
 });
 
@@ -130,10 +139,10 @@ export const preferUseClipboard = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    if (isSkippedNuxtVueUsePath(ctx.file.relativePath.replace(".client.", "."), ctx.file.text))
-      return {};
+    if (isSkippedNuxtVueUsePath(ctx, ctx.file.relativePath.replace(".client.", "."))) return {};
     // A file that already calls useClipboard keeps a direct write on purpose, usually as a fallback.
     if (/\buseClipboard(?:Items)?\s*\(/.test(ctx.file.text)) return {};
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const packages = projectWorkspacePackages(ctx.project);
     const owner = owningWorkspacePackage(packages, ctx.file.relativePath);
     const deps = packages.find((item) => item.root === owner)?.packages;
@@ -177,6 +186,7 @@ export const preferUseEventListener = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       const callee = getCalleeName(node);
@@ -205,7 +215,7 @@ export const preferUseEventListener = createRule({
     };
     return {
       Identifier: visit,
-      Literal: visit,
+      Literal: memberKey(visit),
       MemberExpression: visit,
       CallExpression: visit,
       NewExpression: visit,
@@ -225,6 +235,7 @@ export const preferUseObservers = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     return {
       NewExpression(node: AnyNode) {
         if (!shouldCheckVueUsePreference(ctx, node)) return;
@@ -261,6 +272,7 @@ export const preferUseTimers = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       const callee = ctx.helpers.getCalleeName(node);
@@ -299,11 +311,43 @@ export const preferUseStorage = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    const visit = (node: AnyNode) => {
+    if (!isVueUseRuntimeFile(ctx)) return {};
+    const visit = (reference: AnyNode) => {
+      const node = reference.type === "Literal" ? reference.__doctorParent : reference;
+      if (reference.type === "Literal") {
+        if (node?.type !== "MemberExpression" || !node.computed || node.property !== reference)
+          return;
+      } else if (node.type === "MemberExpression" && node.computed) {
+        return;
+      }
       if (!shouldCheckVueUsePreference(ctx, node)) return;
-      const name = ctx.helpers.getNodeName(node);
+      const name = node.type === "Identifier" ? node.name : ctx.helpers.getNodeName(node.property);
       if (name !== "localStorage" && name !== "sessionStorage") return;
+      const parent = node.__doctorParent;
+      if (node.type === "Identifier") {
+        if (
+          isNonReference(node) ||
+          ((parent?.type === "MethodDefinition" || parent?.type === "PropertyDefinition") &&
+            parent.key === node &&
+            !parent.computed) ||
+          parent?.type === "ImportSpecifier" ||
+          parent?.type === "ExportSpecifier" ||
+          ctx.helpers.hasLocalBinding(node)
+        )
+          return;
+      } else if (!isUnshadowedBrowserRoot(ctx, node.object)) {
+        return;
+      }
       if (ctx.helpers.isTypeofOperand?.(node) || isWithinVueUseComposable(node)) return;
+      if (parent?.type === "MemberExpression" && parent.object === node) {
+        const key = ctx.helpers.getNodeName(parent.property);
+        if (
+          (!parent.computed || parent.property.type === "Literal") &&
+          (key === "length" || key === "key")
+        )
+          return;
+      }
+      if (isStorageEnumeration(ctx, node)) return;
       const replacement = name === "sessionStorage" ? "useSessionStorage" : "useLocalStorage";
       const ssr = ctx.project.ssr
         ? ` In SSR apps, pass { initOnMounted: true } so the first client render matches the server, or use useCookie() for state the server must render.`
@@ -322,9 +366,44 @@ export const preferUseStorage = createRule({
         },
       );
     };
-    return { Identifier: visit, Literal: visit, MemberExpression: visit };
+    return { Identifier: visit, Literal: memberKey(visit), MemberExpression: visit };
   },
 });
+
+function isUnshadowedBrowserRoot(ctx: RuleContext, node: AnyNode): boolean {
+  return (
+    node.type === "Identifier" &&
+    ["window", "globalThis", "self"].includes(node.name) &&
+    !ctx.helpers.hasLocalBinding(node)
+  );
+}
+
+function isStorageEnumeration(ctx: RuleContext, node: AnyNode): boolean {
+  const argument = node.__doctorParent?.type === "ChainExpression" ? node.__doctorParent : node;
+  const call = argument.__doctorParent;
+  if (call?.type !== "CallExpression" || call.arguments[0] !== argument) return false;
+  const callee = call.callee;
+  if (callee.type !== "MemberExpression" || (callee.computed && callee.property.type !== "Literal"))
+    return false;
+  const receiver = callee.object;
+  let builtin: string | null;
+  if (receiver.type === "Identifier" && !ctx.helpers.hasLocalBinding(receiver)) {
+    builtin = receiver.name;
+  } else if (
+    receiver.type === "MemberExpression" &&
+    (!receiver.computed || receiver.property.type === "Literal") &&
+    isUnshadowedBrowserRoot(ctx, receiver.object)
+  ) {
+    builtin = ctx.helpers.getNodeName(receiver.property);
+  } else {
+    return false;
+  }
+  const method = ctx.helpers.getNodeName(callee.property);
+  return (
+    (builtin === "Object" && (method === "keys" || method === "values" || method === "entries")) ||
+    (builtin === "Reflect" && method === "ownKeys")
+  );
+}
 
 export const preferUseScrollAndElement = createRule({
   meta: {
@@ -338,6 +417,7 @@ export const preferUseScrollAndElement = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       if (isWithinVueUseComposable(node)) return;
@@ -376,7 +456,12 @@ export const preferUseScrollAndElement = createRule({
         },
       );
     };
-    return { MemberExpression: visit, Literal: visit, CallExpression: visit, NewExpression: visit };
+    return {
+      MemberExpression: visit,
+      Literal: memberKey(visit),
+      CallExpression: visit,
+      NewExpression: visit,
+    };
   },
 });
 
@@ -451,11 +536,15 @@ export default vueUseRulePack;
 
 function shouldCheckVueUsePreference(ctx: any, node: AnyNode) {
   if (ctx.helpers.isTypeOnlyContext(node)) return false;
-  if (isSkippedNuxtVueUsePath(ctx.file.relativePath, ctx.file.text)) return false;
+  if (isSkippedNuxtVueUsePath(ctx, ctx.file.relativePath)) return false;
   return true;
 }
 
-function isSkippedNuxtVueUsePath(relativePath: string, text: string) {
+function isSkippedNuxtVueUsePath(ctx: any, path: string) {
+  // The folder skips below describe a Nuxt app's own layout, so match them against the path inside
+  // the workspace package that owns the file: a monorepo's docs/ or packages/ app is still checked.
+  const owner = owningWorkspacePackage(projectWorkspacePackages(ctx.project), path);
+  const relativePath = owner === "." ? path : path.slice(owner.length + 1);
   if (
     relativePath.includes(".client.") ||
     /\.(md|mdc|markdown)$/.test(relativePath) ||
@@ -464,7 +553,7 @@ function isSkippedNuxtVueUsePath(relativePath: string, text: string) {
     )
   )
     return true;
-  if (/^\s*\/\/\s*@generated/m.test(text)) return true;
+  if (/^\s*\/\/\s*@generated/m.test(ctx.file.text)) return true;
   return false;
 }
 
@@ -476,6 +565,15 @@ function isWithinVueUseComposable(node: AnyNode) {
     current = current.__doctorParent ?? current.parent;
   }
   return false;
+}
+
+// A string only names a browser API as a computed key, as in window['localStorage']. Elsewhere it
+// is data, such as a list of global names.
+function memberKey(visit: (node: AnyNode) => void) {
+  return (node: AnyNode) => {
+    const parent = node.__doctorParent ?? node.parent;
+    if (parent?.computed && parent.property === node) visit(node);
+  };
 }
 
 function getCalleeName(node: AnyNode) {

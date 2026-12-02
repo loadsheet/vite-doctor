@@ -25,15 +25,10 @@ const headline = computed(() =>
 );
 const tocPage = computed(() => diagnostic.value as any);
 
-useHead(() => ({
-  title: diagnostic.value?.title || code.value,
-  meta: [
-    {
-      name: "description",
-      content: diagnostic.value?.description || "Doctor diagnostic reference.",
-    },
-  ],
-}));
+useSeoMeta({
+  title: () => diagnostic.value?.title || code.value,
+  description: () => diagnostic.value?.description || "Doctor diagnostic reference.",
+});
 </script>
 
 <template>

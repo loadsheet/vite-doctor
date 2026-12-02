@@ -17,6 +17,11 @@ import {
   templateRoots,
 } from "../../../../core/internal/template.js";
 import {
+  NUXT_CONFIG_FILES,
+  inferNuxtAppSourceDirectory,
+  readNuxtConfigFile,
+} from "./app-source-directory.js";
+import {
   nuxtAppSources,
   nuxtInventoryRoot,
   toPosixPath,
@@ -36,10 +41,6 @@ import type { AnyNode } from "./shared.js";
 const NUXT_EXTENSIONS = /\.(?:vue|[cm]?[jt]sx?)$/;
 // Nuxt's default `ignore` drops declarations, tests, stories, and `ignorePrefix` (`-`) files.
 const NUXT_IGNORED = /(?:\.d\.(?:vue\.)?[cm]?ts|\.(?:spec|test|stories)\.[cm]?[jt]sx?)$/;
-const NUXT_CONFIG_FILES = ["ts", "mts", "js", "mjs", "cjs", "cts"].map(
-  (extension) => `nuxt.config.${extension}`,
-);
-
 /** A file Nuxt registers as a page or layout from its directory. */
 export function isScannedNuxtFile(file: string): boolean {
   return NUXT_EXTENSIONS.test(file) && !NUXT_IGNORED.test(file) && !basename(file).startsWith("-");
@@ -227,18 +228,9 @@ export function unreadLayers(ctx: RuleContext, layers: NuxtAppSource[]): string 
     return `${known - layers.length} Nuxt layer(s) of the app are outside the Doctor Run.`;
   if (layers.length !== 1 || (projectApp && ctx.project.nuxt?.manifest?.hasManifest))
     return undefined;
-  const config = configFile(ctx, layers[0]!.root);
+  const config = readNuxtConfigFile(ctx, layers[0]!.root);
   if (config && /\bextends\s*:/.test(config.text))
     return `${displayPath(ctx, config.file)} extends layers Doctor cannot read without a Nuxt manifest.`;
-  return undefined;
-}
-
-function configFile(ctx: RuleContext, root: string) {
-  for (const name of NUXT_CONFIG_FILES) {
-    const file = join(root, name);
-    const text = ctx.fs.readText(file);
-    if (text !== undefined) return { file, text };
-  }
   return undefined;
 }
 
@@ -247,7 +239,7 @@ function readLayerConfigFlag(
   root: string,
   key: "pageTransition" | "layoutTransition",
 ): ConfigFlag | undefined {
-  const config = configFile(ctx, root);
+  const config = readNuxtConfigFile(ctx, root);
   if (!config) return undefined;
   const { file, text } = config;
   const mentioned = new RegExp(`\\b${key}\\b`).test(text);
@@ -412,7 +404,7 @@ function meaningfulChildren(element: TemplateElementNode): number {
  */
 function scanIsReliable(ctx: RuleContext, layer: NuxtAppSource, kind: "pages" | "layouts") {
   if (ctx.fs.exists(join(layer.root, ".nuxtignore"))) return false;
-  const text = configFile(ctx, layer.root)?.text ?? "";
+  const text = readNuxtConfigFile(ctx, layer.root)?.text ?? "";
   return (
     !/\b(?:ignore|ignorePrefix|dir|extensions)\s*['"]?\s*:/.test(text) &&
     (kind === "pages"
@@ -433,19 +425,9 @@ export function conventionalPagesDirectory(
     ctx.project.nuxt?.manifest?.resolvedApp?.inputs?.pages?.directories[0]?.directory;
   if (preparedDir !== undefined && resolve(layer.root, preparedDir) !== join(layer.srcDir, "pages"))
     return undefined;
-  const appDir = join(layer.root, "app");
-  const appEntries = ctx.fs.readDir(appDir);
-  if (!appEntries && ctx.fs.exists(appDir)) return undefined;
-  const legacy = ["app.vue", "App.vue", "assets", "layouts", "middleware", "pages", "plugins"];
-  const srcDir =
-    appEntries &&
-    (appEntries.some(
-      ({ name }) => name !== "spa-loading-template.html" && !name.startsWith("router.options"),
-    ) ||
-      !legacy.some((name) => ctx.fs.exists(join(layer.root, name))))
-      ? appDir
-      : layer.root;
-  const sourceEntries = srcDir === appDir ? appEntries : ctx.fs.readDir(srcDir);
+  const srcDir = inferNuxtAppSourceDirectory(ctx, layer.root);
+  if (!srcDir) return undefined;
+  const sourceEntries = ctx.fs.readDir(srcDir);
   if (
     !sourceEntries ||
     [".nuxtignore", ".nuxtrc", "layers", "modules"].some((path) =>
@@ -455,7 +437,7 @@ export function conventionalPagesDirectory(
     sourceEntries.some((entry) => entry.name.startsWith("router.options."))
   )
     return undefined;
-  const config = configFile(ctx, layer.root);
+  const config = readNuxtConfigFile(ctx, layer.root);
   if (config) {
     const program = parseScript(config.file, config.text) as AnyNode;
     if (
@@ -526,7 +508,7 @@ export interface PageRoute {
 }
 
 function staticPagesDisable(ctx: RuleContext, layer: NuxtAppSource): boolean | "unknown" {
-  const config = configFile(ctx, layer.root);
+  const config = readNuxtConfigFile(ctx, layer.root);
   if (!config || /pages:(?:extend|resolved)/.test(config.text)) return false;
   const program = parseScript(config.file, config.text) as AnyNode;
   if (!program) return false;
@@ -678,7 +660,7 @@ export function mainApp(ctx: RuleContext, layers: NuxtAppSource[]): string | nul
   }
   if (
     layers.some((layer) =>
-      /app:resolve|app:templates/.test(configFile(ctx, layer.root)?.text ?? ""),
+      /app:resolve|app:templates/.test(readNuxtConfigFile(ctx, layer.root)?.text ?? ""),
     )
   )
     return null;

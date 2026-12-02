@@ -1,5 +1,9 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "pathe";
 import { describe, expect, test } from "vite-plus/test";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
+import { runViteDoctor } from "../../../src/doctor.ts";
 import { noSsrRefetchOfSharedKey } from "../../../src/rule-packs/nuxt/rules/nuxt/no-ssr-refetch-of-shared-key.ts";
 
 const useMe = `export function useMe() {
@@ -838,6 +842,83 @@ const { data: me } = await useMe()
       "layouts/default.vue",
       "components/base/Row.vue",
     ]);
+  });
+
+  test("does not infer component names from filenames after a registration snapshot goes stale", async () => {
+    const root = mkdtempSync(join(tmpdir(), "doctor-ssr-components-"));
+    const components = join(root, "app/components");
+    const widgets = join(root, "app/widgets");
+    const legacy = join(components, "ProfileCard.vue");
+    const widget = join(widgets, "ProfileCard.vue");
+    const page = join(root, "app/pages/index.vue");
+    const unrelated = join(components, "Unrelated.vue");
+    const writeManifest = (added: boolean) =>
+      writeFileSync(
+        join(root, ".nuxt/doctor.manifest.json"),
+        JSON.stringify({
+          generatedAt: "2999-01-01T00:00:00.000Z",
+          autoImportEnabled: true,
+          appRegistrationIgnore: { patterns: [], layerRoots: [root], fileHash: null },
+          appRegistration: {
+            components: {
+              files: [legacy, widget, ...(added ? [unrelated] : [])],
+              directories: [
+                {
+                  path: components,
+                  patterns: ["**/*.vue"],
+                  entries: added ? ["ProfileCard.vue", "Unrelated.vue"] : ["ProfileCard.vue"],
+                },
+                { path: widgets, patterns: ["**/*.vue"], entries: ["ProfileCard.vue"] },
+              ],
+            },
+          },
+          resolvedComponents: [
+            { name: "LegacyProfileCard", file: legacy, mode: "all" },
+            { name: "ProfileCard", file: widget, mode: "all" },
+            ...(added ? [{ name: "LegacyUnrelated", file: unrelated, mode: "all" }] : []),
+          ],
+        }),
+      );
+    const diagnostics = async () =>
+      (
+        await runViteDoctor({ root, rules: noSsrRefetchOfSharedKey.meta.id, cache: false })
+      ).diagnostics.filter((item) => item.code === "NUXT0095");
+
+    try {
+      for (const dir of [components, widgets, join(root, "app/pages"), join(root, ".nuxt")])
+        mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(root, "package.json"),
+        JSON.stringify({ dependencies: { nuxt: "4.6.4" } }),
+      );
+      writeFileSync(
+        join(root, "nuxt.config.ts"),
+        `export default defineNuxtConfig({ components: [
+          { path: '~/components', prefix: 'Legacy' }, { path: '~/widgets' },
+        ] })`,
+      );
+      const fetchMe = "const { data: me } = useFetch('/api/me', { key: 'me' })";
+      writeFileSync(legacy, `<script setup>${fetchMe}</script><template>{{ me }}</template>`);
+      writeFileSync(widget, "<template><div /></template>");
+      writeFileSync(page, `<script setup>${fetchMe}</script><template><ProfileCard /></template>`);
+
+      writeManifest(false);
+      expect(await diagnostics()).toEqual([]);
+      writeFileSync(unrelated, "<template><div /></template>");
+      expect(await diagnostics()).toEqual([]);
+      writeManifest(true);
+      expect(await diagnostics()).toEqual([]);
+
+      writeManifest(false);
+      writeFileSync(
+        page,
+        `<script setup>import ProfileCard from '~/components/ProfileCard.vue'; ${fetchMe}</script>
+<template><ProfileCard /></template>`,
+      );
+      expect(await diagnostics()).toHaveLength(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("ignores composables in an SPA", async () => {

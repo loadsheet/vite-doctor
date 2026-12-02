@@ -557,7 +557,7 @@ class SharedKeyAnalysis {
     this.componentRoots.set(component, roots);
     const graph = await this.ctx.inventory.componentUsage();
     const callers = [...(graph.components.get(component)?.callers ?? [])];
-    if (!hasComponentEntries(this.ctx)) {
+    if (canInferComponentNames(this.ctx)) {
       const name = this.componentName(component);
       if (name)
         callers.push(
@@ -586,8 +586,8 @@ class SharedKeyAnalysis {
 
   /**
    * The name Nuxt's default `components/` directories register for a file. Doctor's component
-   * graph resolves auto-imported tags only from manifest component entries, so without them the
-   * Rule falls back to Nuxt's naming for the default directories.
+   * graph resolves auto-imported tags only from manifest component entries. Without registration
+   * evidence, the Rule falls back to Nuxt's naming for the default directories.
    */
   private componentName(path: string): string | null {
     for (const root of this.roots) {
@@ -951,12 +951,9 @@ function splitByCase(value: string): string[] {
     .flatMap((part) => part.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+/g) ?? []);
 }
 
-// Manifests that record Nuxt's component directories instead of resolved components carry no
-// entry with a name and file, so the component graph cannot resolve auto-imported tags.
-function hasComponentEntries(ctx: RuleContext) {
-  return [...(ctx.project.nuxt?.components.values() ?? [])].some(
-    (entry) => typeof entry?.name === "string" && typeof entry.file === "string",
-  );
+function canInferComponentNames(ctx: RuleContext) {
+  const nuxt = ctx.project.nuxt;
+  return !nuxt?.manifest?.componentRegistrationStatus && !nuxt?.components.size;
 }
 
 function upperFirst(value: string) {
