@@ -111,6 +111,22 @@ test("the Nuxt 4 Bridge records registered Doctor Extension entries once as abso
   ]);
 });
 
+test("the Nuxt 4 Bridge records enabled installed module names separately from config", async () => {
+  const nuxt = fakeNuxt(nuxtProject(), () => {});
+  const manifest = await writeManifest({
+    ...nuxt,
+    options: {
+      ...nuxt.options,
+      _installedModules: [
+        { meta: { name: "@nuxtjs/i18n" } },
+        { meta: { name: "disabled-module", disabled: true } },
+      ],
+    },
+  });
+  expect(manifest.modules).toEqual([]);
+  expect(manifest.installedModules).toEqual(["@nuxtjs/i18n"]);
+});
+
 test.each(["relative", "package", "absolute", "file URL"])(
   "the Nuxt 4 Bridge rejects an unresolved %s entry before writing the manifest",
   async (kind) => {
