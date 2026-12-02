@@ -788,6 +788,23 @@ const store = useColor()`,
   expect(result.diagnostics[0]!.suggestion).toContain("initOnMounted: true");
 });
 
+test("skips a rendered store ref when its component only renders inside ClientOnly", async () => {
+  expect(
+    await lines({
+      "app/stores/color.ts": `import { defineStore, skipHydrate } from 'pinia'
+export const useColor = defineStore('color', () => ({
+  lastColor: skipHydrate(useLocalStorage('lastColor', 'red')),
+}))`,
+      "app/components/Color.vue": component(
+        `import { useColor } from '../stores/color'
+const store = useColor()`,
+        "<p>{{ store.lastColor }}</p>",
+      ),
+      "app/pages/index.vue": "<template><ClientOnly><Color /></ClientOnly></template>",
+    }),
+  ).toEqual([]);
+});
+
 test("prefer-use-storage reports a storage key on window but not a string naming the global", async () => {
   const result = await ssrProject.run({
     rule: preferUseStorage,

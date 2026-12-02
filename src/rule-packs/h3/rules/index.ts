@@ -2,6 +2,7 @@ import { noDiscardedResponse } from "./no-discarded-response.js";
 import { noDoubleBodyRead } from "./no-double-body-read.js";
 import { noEventFirstArg } from "./no-event-first-arg.js";
 import { noExactPathUse } from "./no-exact-path-use.js";
+import { noGuardAfterValidation } from "./no-guard-after-validation.js";
 import { noHtmlPlainString } from "./no-html-plain-string.js";
 import { noHttpErrorMasking } from "./no-http-error-masking.js";
 import { noIgnoredHooks } from "./no-ignored-hooks.js";
@@ -23,6 +24,7 @@ export { noDiscardedResponse } from "./no-discarded-response.js";
 export { noDoubleBodyRead } from "./no-double-body-read.js";
 export { noEventFirstArg } from "./no-event-first-arg.js";
 export { noExactPathUse } from "./no-exact-path-use.js";
+export { noGuardAfterValidation } from "./no-guard-after-validation.js";
 export { noHtmlPlainString } from "./no-html-plain-string.js";
 export { noHttpErrorMasking } from "./no-http-error-masking.js";
 export { noIgnoredHooks } from "./no-ignored-hooks.js";
@@ -61,4 +63,5 @@ export const h3Rules = [
   noIgnoredHooks,
   noRemovedRouterApi,
   noExactPathUse,
+  noGuardAfterValidation,
 ];

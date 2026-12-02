@@ -26,6 +26,7 @@ export const ruleNavigationTitles: Record<string, string> = {
   "h3/migration/no-ignored-hooks": "Ignored v1 hooks",
   "h3/migration/no-removed-router-api": "Removed router API",
   "h3/middleware/no-exact-path-use": "Exact-path use()",
+  "h3/security/no-guard-after-validation": "Late auth guards",
 
   "nitro/cloudflare/no-unguarded-als-enterwith": "ALS enterWith",
   "nitro/cache/no-module-scope-response-cache": "Module-scope caches",

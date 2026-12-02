@@ -196,6 +196,7 @@ export const allDoctorDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "H30018", ruleId: "h3/migration/no-ignored-hooks" },
   { code: "H30019", ruleId: "h3/migration/no-removed-router-api" },
   { code: "H30020", ruleId: "h3/middleware/no-exact-path-use" },
+  { code: "H30021", ruleId: "h3/security/no-guard-after-validation" },
   { code: "NITRO0001", ruleId: "nitro/context/no-navigateto-in-nitro" },
   { code: "NITRO0002", ruleId: "nitro/context/no-usenuxtapp-in-nitro" },
   { code: "NITRO0008", ruleId: "nitro/runtime/require-event-runtime-config-in-server" },

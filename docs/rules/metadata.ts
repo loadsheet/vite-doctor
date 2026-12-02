@@ -809,6 +809,23 @@ export const ruleDocumentationMetadata = {
       },
     ],
   },
+  "h3/security/no-guard-after-validation": {
+    description:
+      "Flags a defineValidatedHandler or h3-route-tools defineEndpoint route that validates query, headers, or params and awaits an auth guard as the first statement of its handler, with no route middleware.",
+    why: "H3 validates query and headers, and h3-route-tools also validates params, before it calls the handler. Validation can reject a guest's request (400 by default) and disclose schema details before the guard runs.",
+    recommendedReplacement:
+      "Run the guard in middleware before validation. For method-key endpoints, use the method's own middleware. Preserve the guard's arguments and await it in a block-bodied onRequest callback without returning the session: middleware: [onRequest(async (event) => { await requireUserSession(event); })]. If the guard needs validated data, split out the access check that can run before validation.",
+    examples: [
+      {
+        title: "Check access in route middleware",
+        language: "ts",
+        invalid:
+          "export default defineValidatedHandler({\n  validate: { query: InboxQuery },\n  handler: async (event) => {\n    const { user } = await requireUserSession(event)\n    return listInbox(user.id)\n  },\n})",
+        valid:
+          "export default defineValidatedHandler({\n  middleware: [onRequest(async (event) => { await requireUserSession(event) })],\n  validate: { query: InboxQuery },\n  handler: async (event) => {\n    const { user } = await requireUserSession(event)\n    return listInbox(user.id)\n  },\n})",
+      },
+    ],
+  },
   "nitro/server/no-browser-api": {
     description: "Flags browser API in Nitro server code before it leaks into runtime behavior.",
     why: "Nitro gives this pattern a specific contract. Staying inside that contract makes the code easier to test, refactor, and run across server and client runtimes.",
@@ -858,10 +875,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt-content/links/no-broken-internal-to-link": {
     description:
-      "Flags broken internal to link in Nuxt links code before it leaks into runtime behavior.",
-    why: "Nuxt routing APIs preserve prefetching, SSR behavior, and route state. Raw browser or Vue Router patterns can bypass that integration.",
+      "Flags internal links in Nuxt Content pages, through `to` props or Markdown links, that no content page, app page, server route, public file or redirect serves.",
+    why: "A link to a route nothing serves renders a 404. Content pages are served without a `.html` extension, so links kept from a static-site generator break after a move to Nuxt Content.",
     recommendedReplacement:
-      "Remove broken internal to link, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Point the link at the content route, without `.html`, or add the missing page or a redirect route rule.",
     examples: [
       {
         title: "Fix broken content links",
@@ -1101,10 +1118,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/context/no-composable-after-await": {
     description:
-      "Flags composable after await in Nuxt context code before it leaks into runtime behavior.",
-    why: "Nuxt gives this pattern a specific contract. Staying inside that contract makes the code easier to test, refactor, and run across server and client runtimes.",
+      "Flags composables that may lose Nuxt context or Vue component scope after an await.",
+    why: "On the server, an await can interrupt the implicit Nuxt app context. With experimental.asyncContext, a helper started inside Nuxt's async context can keep the app across awaits. That does not preserve Vue component scope, which can also be lost in client-only code.",
     recommendedReplacement:
-      "Remove composable after await, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Call the composable before the first await or from top-level script setup. A captured Nuxt app can restore Nuxt context with runWithContext.",
     examples: [
       {
         title: "Call composables before await",
@@ -1529,7 +1546,7 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/middleware/no-route-middleware-api-security": {
     description:
-      'Reports auth-sensitive server handlers, such as server/api/admin/** or server/api/me.get.ts, in projects whose auth route middleware suggests the API is protected, when the handler has no visible server guard. Top-level auth steps under / or /api are public: POST auth/login, auth/register, auth/forgot-password, auth/reset-password, auth/password/forgot, auth/password/reset, auth/logout, auth/token, and their sign-in, sign-up and sign-out spellings, plus GET auth/callback and auth/verify-email. A GET handler under users/ counts as sensitive only when its file reads a session, cookie, token, or the current user, because public profiles and member lists live there too. Comments and standalone strings do not count as caller reads. A handler counts as guarded when its defineEventHandler, eventHandler, defineHandler, defineValidatedHandler (including the handler method of its options object), or cached handler awaits a guard with the event before any control flow, either as a statement or as const user = await guard(event). Built-in guard names are requireUserSession, requireAuth, requireMcpAdminToken, authGuard, and protectRoute. Doctor also follows imported and auto-imported app guards into server/utils and accepts a function that throws a 401 or 403 HTTPError or createError on a failing branch, or that first awaits another guard, and never returns nothing, null, or false. A route that exports a call to a project helper, such as export default adminRoute(async ({ orgId }) => ...), counts as guarded when the helper returns a handler that awaits a guard with its event before any control flow and before it touches the callback the route passes in, in the handler itself or in the one callback the handler passes to a project wrapper such as withContext(event, async () => ...). The helper must have no earlier handler return, and the wrapper must return the callback result without a bypass; try/finally cleanup is supported. Name guards Doctor cannot follow, such as ones from a package, in the guards option under rules in doctor.config.json or the doctor key of nuxt.config: "nuxt/middleware/no-route-middleware-api-security": ["warn", { "guards": ["requireAdmin"] }]. Named guards still have to be awaited with the event before any control flow. An auth catch-all route that only re-exports a default handler from an installed auth package that depends on Better Auth, such as export { default } from "vite-hub/auth/server", counts as the provider mount. A handler that is public on purpose, such as a public count or a list of tools that check access on their own routes, says so with a comment line that starts with nuxt-doctor: public-route, followed by -- and the reason. The marker must start its own comment line, so a string or an inline comment does not count.',
+      'Reports auth-sensitive server handlers, such as server/api/admin/** or server/api/me.get.ts, in projects whose auth route middleware suggests the API is protected, when the handler has no visible server guard. Top-level auth steps under / or /api are public: POST auth/login, auth/register, auth/forgot-password, auth/reset-password, auth/password/forgot, auth/password/reset, auth/logout, auth/token, and their sign-in, sign-up and sign-out spellings, plus GET auth/callback and auth/verify-email. A GET handler under users/ counts as sensitive only when its file reads a session, cookie, token, or the current user, because public profiles and member lists live there too. Comments and standalone strings do not count as caller reads. A handler counts as guarded when its defineEventHandler, eventHandler, defineHandler, defineValidatedHandler (including the handler method of its options object), or cached handler awaits a guard with the event before any control flow, either as a statement or as const user = await guard(event). A route also counts as guarded when the middleware array of its defineHandler, defineValidatedHandler, or h3-route-tools defineEndpoint options holds a guard: a guard function such as requireAdmin, onRequest(guard), an inline function that awaits a guard first, or authMiddleware() from @vite-hub/auth/server. A defineEndpoint with method keys counts when every method has a guard in its middleware or handler. Built-in guard names are requireUserSession, requireAuth, requireMcpAdminToken, authGuard, and protectRoute. Doctor also follows imported and auto-imported app guards into server/utils and accepts a function that throws a 401 or 403 HTTPError or createError on a failing branch, or that first awaits another guard, and never returns nothing, null, or false. A route that exports a call to a project helper, such as export default adminRoute(async ({ orgId }) => ...), counts as guarded when the helper returns a handler that awaits a guard with its event before any control flow and before it touches the callback the route passes in, in the handler itself or in the one callback the handler passes to a project wrapper such as withContext(event, async () => ...). The helper must have no earlier handler return, and the wrapper must return the callback result without a bypass; try/finally cleanup is supported. Name guards Doctor cannot follow, such as ones from a package, in the guards option under rules in doctor.config.json or the doctor key of nuxt.config: "nuxt/middleware/no-route-middleware-api-security": ["warn", { "guards": ["requireAdmin"] }]. Named guards still have to be awaited with the event before any control flow. An auth catch-all route that only re-exports a default handler from an installed auth package that depends on Better Auth, such as export { default } from "vite-hub/auth/server", counts as the provider mount. A handler that is public on purpose, such as a public count or a list of tools that check access on their own routes, says so with a comment line that starts with nuxt-doctor: public-route, followed by -- and the reason. The marker must start its own comment line, so a string or an inline comment does not count.',
     why: "Nuxt route middleware runs only during app navigation. Requests to server/api go straight to Nitro, so an API handler without its own server guard is public even when every page that calls it is protected.",
     recommendedReplacement:
       "Call a server guard at the top of the handler, or protect the route with server middleware. If the handler already calls an app guard Doctor cannot follow, add its name to the rule's guards option. If the route is public on purpose, add a nuxt-doctor: public-route comment with the reason to the handler file.",
@@ -1983,16 +2000,17 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/security/no-unsafe-usehead-script": {
     description:
-      "Flags unsafe usehead script in Nuxt security code before it leaks into runtime behavior.",
-    why: "Untrusted HTML and scripts are high-risk rendering surfaces. Keep them explicit, constrained, and routed through framework APIs that encode intent.",
+      "Reports executable scripts in useHead() when their inline code or URL is dynamic.",
+    why: "Runtime values can change which code the browser executes. Use fixed code for inline scripts and constrain the URLs of external scripts.",
     recommendedReplacement:
-      "Remove unsafe usehead script, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Use fixed code for inline scripts. For an external script, allowlist the URL or register a trusted URL with Nuxt Scripts.",
     examples: [
       {
-        title: "Avoid unsafe usehead script",
+        title: "Use fixed inline code",
         language: "ts",
-        invalid: "useHead({\n  script: [{ src: 'https://example.com/widget.js' }],\n})",
-        valid: "useHeadSafe({\n  script: [{ src: trustedWidgetUrl }],\n})",
+        invalid: "useHead({\n  script: [{ innerHTML: useRoute().query.script }],\n})",
+        valid:
+          "useHead({\n  script: [{ innerHTML: 'document.documentElement.classList.add(\"ready\")' }],\n})",
       },
     ],
   },
@@ -3718,10 +3736,10 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/ssr/require-init-on-mounted-storage": {
     description:
-      "Finds VueUse useLocalStorage(), useSessionStorage() and browser-backed useStorage() calls in SSR Nuxt apps that read storage while the page hydrates.",
-    why: "VueUse can read browser storage before the first client render. The server renders the default value, so a different stored value can cause a Vue hydration mismatch. Guarding the call with import.meta.client does not help because the client branch still runs during hydration. Pinia setup stores have a separate risk: Pinia can overwrite a returned storage ref with the server payload and VueUse can save that value over the user's data.",
+      "Finds VueUse useLocalStorage(), useSessionStorage() and browser-backed useStorage() calls in SSR Nuxt apps that read storage before mount and can change the first client render.",
+    why: "VueUse can read browser storage before the first client render. The server renders the default value, so a different stored value can cause a Vue hydration mismatch. Guarding the call with import.meta.client does not help because the client branch still runs during hydration. Doctor reports lower confidence when it cannot trace the value to SSR output. Pinia setup stores have a separate risk: Pinia can overwrite a returned storage ref with the server payload and VueUse can save that value over the user's data.",
     recommendedReplacement:
-      "Pass { initOnMounted: true } so VueUse reads storage after the component mounts, or use useCookie() for state the server must render. For returned state in a Pinia setup store, wrap the ref in skipHydrate() from pinia to prevent a payload overwrite. That does not prevent a render mismatch: if a component renders the ref and first creates the store during setup, also defer the storage read with { initOnMounted: true }. Outside component setup, VueUse can still read immediately with that option. A useStorage() call that passes localStorage or sessionStorage explicitly can throw on the server before either option can help; use useLocalStorage() or useSessionStorage() instead. Doctor skips .client files, calls inside onMounted(), and apps with ssr: false. For render mismatches it ignores refs only read in event handlers, watch callbacks, lifecycle hooks or unrendered computed values. With @vueuse/nuxt's ssrHandlers option, useStorage() without a storage argument uses cookies; Doctor cannot see that option, so it only reports useStorage() without a storage argument in apps without @vueuse/nuxt.",
+      "Pass { initOnMounted: true } so VueUse reads storage after the component mounts, or use useCookie() for state the server must render. Move any one-time setup read to onMounted() or a watcher that runs after storage initializes. For returned state in a Pinia setup store, wrap the ref in skipHydrate() from pinia to prevent a payload overwrite. That does not prevent a render mismatch: if a component renders the ref and first creates the store during setup, also defer the storage read with { initOnMounted: true }. Outside component setup, VueUse can still read immediately with that option. A useStorage() call that passes localStorage or sessionStorage explicitly can throw on the server before either option can help; use useLocalStorage() or useSessionStorage() instead. Doctor skips .client files, calls inside onMounted(), apps with ssr: false, and components or pages it can prove only render on the client. For render mismatches it ignores refs only read in event handlers, watch callbacks, lifecycle hooks or unrendered computed values, and returned refs whose callers only use them after mount. With @vueuse/nuxt's ssrHandlers option, useStorage() without a storage argument uses cookies; Doctor cannot see that option, so it only reports useStorage() without a storage argument in apps without @vueuse/nuxt.",
     examples: [
       {
         title: "Read stored preferences after mount",
@@ -3730,6 +3748,14 @@ export const ruleDocumentationMetadata = {
           "<script setup lang=\"ts\">\nconst granularity = useSessionStorage('plan-granularity', 'month')\n</script>\n\n<template>\n  <span>{{ granularity }}</span>\n</template>",
         valid:
           "<script setup lang=\"ts\">\nconst granularity = useSessionStorage('plan-granularity', 'month', { initOnMounted: true })\n</script>\n\n<template>\n  <span>{{ granularity }}</span>\n</template>",
+      },
+      {
+        title: "Keep one-time storage reads after initialization",
+        language: "vue",
+        invalid:
+          "<script setup lang=\"ts\">\nconst prefs = useLocalStorage('units', { springRate: 'nmm' })\nif (prefs.value.springRate === 'kgmm') prefs.value.springRate = 'nmm'\n</script>\n\n<template>\n  <span>{{ prefs.springRate }}</span>\n</template>",
+        valid:
+          "<script setup lang=\"ts\">\nconst prefs = useLocalStorage('units', { springRate: 'nmm' }, { initOnMounted: true })\nonMounted(() => {\n  if (prefs.value.springRate === 'kgmm') prefs.value.springRate = 'nmm'\n})\n</script>\n\n<template>\n  <span>{{ prefs.springRate }}</span>\n</template>",
       },
     ],
   },

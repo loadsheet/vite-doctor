@@ -1054,11 +1054,11 @@ function isParameterReassigned(scope: any, name: string): boolean {
   return reassigned;
 }
 
-function isNuxtAppCall(node: any, api: string, nuxt?: NuxtProjectInfo): boolean {
+export function isNuxtAppCall(node: any, api: string, nuxt?: NuxtProjectInfo): boolean {
   if (node?.type !== "CallExpression") return false;
   const callee = unwrapTsExpression(node.callee);
   const appSource =
-    /^(?:#app|nuxt\/app|(?:.*\/)?nuxt\/dist\/app)(?:\/(?:index|nuxt)(?:\.[cm]?[jt]s)?)?$/;
+    /^(?:#app|nuxt\/app|(?:.*\/)?nuxt\/dist\/app)(?:\/(?:index|nuxt|composables\/router)(?:\.[cm]?[jt]s)?)?$/;
   if (callee?.type === "MemberExpression" && !callee.computed) {
     return (
       getNodeName(callee.property) === api &&
