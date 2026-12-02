@@ -215,7 +215,7 @@ Remove `coverage`, `runtimeEvidence`, `emitGraph`, `confidenceMin`, and `scoreOn
 
 ### Running MCP servers moved to loadsheet
 
-Doctor reads your code and never connects to a server. `--mcp-url`, `--mcp-header`, the Vite plugin's `mcp` option, Runtime Evidence `{ mcpServers }`, the `vite-doctor/mcp` entry, and MCP0005 to MCP0010 are gone. Replace `vite-doctor --mcp-url <url>` with `npx loadsheet mcp <url>`. The source MCP Rules (MCP0001 to MCP0004) still run.
+Doctor reads your code and never connects to a server. `--mcp-url`, `--mcp-header`, the Vite plugin's `mcp` option, Runtime Evidence `{ mcpServers }`, the `vite-doctor/mcp` entry, and MCP0005 to MCP0010 are gone. Replace `vite-doctor --mcp-url <url>` with `npx loadsheet mcp <url>`. The source MCP Rules still run: MCP0001 to MCP0004, and MCP0011 to MCP0016 for tool names, schemas, results, and errors.
 
 ## Doctor extensions
 

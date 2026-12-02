@@ -6,6 +6,7 @@ import { runViteDoctor } from "../../../src/doctor.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import {
   mcpRulePack,
+  mcpRules,
   noIndentedJsonOutput,
   requireAnnotationTitle,
   requireSafetyHint,
@@ -908,7 +909,7 @@ describe("MCP Rule Pack", () => {
       "vite-hub",
     ]);
     expect(mcpRulePack.presets.recommended.toSorted()).toEqual(
-      rules.map((rule) => rule.meta.id).toSorted(),
+      mcpRules.map((rule) => rule.meta.id).toSorted(),
     );
     expect(mcpRulePack.presets.strict).toHaveLength(mcpRulePack.rules.length);
   });
