@@ -153,6 +153,35 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
         ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
       )
         return state;
+      if (node.type === "BlockStatement") {
+        let previous: AnyNode;
+        for (const statement of node.body) {
+          if (!state.continues) break;
+          const write = previous?.expression;
+          if (state.after && write?.type === "AssignmentExpression" && write.operator === "=") {
+            const read = immediateReadback(statement);
+            if (read?.type === "MemberExpression" && write.left.type === "MemberExpression") {
+              const binding = references.get(read.object)?.resolved;
+              const property = staticProperty(read);
+              if (
+                binding &&
+                binding === references.get(write.left.object)?.resolved &&
+                property !== undefined &&
+                property === staticProperty(write.left)
+              )
+                readbacks.add(read);
+            }
+          }
+          const next = scan(statement, state.after, node);
+          state.after = next.after;
+          state.found ||= next.found;
+          state.continues = next.continues;
+          state.breakAfter ||= next.breakAfter;
+          state.continueAfter = mergeContinuations(state.continueAfter, next.continueAfter);
+          previous = statement;
+        }
+        return state;
+      }
       if (node.type === "LabeledStatement")
         return scan(node.body, after, node, [...labels, node.label.name]);
       if (node.type === "AwaitExpression") {
@@ -264,7 +293,7 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
           state.continueAfter = mergeContinuations(state.continueAfter, next.continueAfter);
         }
       }
-      if (state.after && reactiveRead(node, parent)) state.found = true;
+      if (state.after && reactiveRead(node, parent) && !readbacks.has(node)) state.found = true;
       if (
         ["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(
           node.type,
@@ -276,6 +305,7 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
         state.continueAfter = new Map([[node.label?.name ?? null, state.after]]);
       return state;
     };
+    const readbacks = new WeakSet<object>();
     const result = new Set<number>();
     const visit = (node: AnyNode) => {
       if (!node?.type) return;
@@ -295,4 +325,34 @@ function effectsWithUntrackedReads(ctx: RuleContext): Set<number> {
   } catch {
     return new Set();
   }
+}
+
+function staticProperty(node: AnyNode): string | undefined {
+  const property = node.computed ? node.property.value : node.property.name;
+  return typeof property === "string" ? property : undefined;
+}
+
+function immediateReadback(statement: AnyNode): AnyNode {
+  let expression =
+    statement.type === "VariableDeclaration"
+      ? statement.declarations[0]?.init
+      : statement.expression;
+  if (
+    expression?.type === "AssignmentExpression" &&
+    expression.operator === "=" &&
+    (expression.left.type === "Identifier" ||
+      (expression.left.type === "MemberExpression" &&
+        expression.left.object.type === "Identifier" &&
+        staticProperty(expression.left) !== undefined))
+  )
+    expression = expression.right;
+  if (expression?.type !== "CallExpression") return expression;
+  const { callee } = expression;
+  if (
+    callee.type === "Identifier" ||
+    (callee.type === "MemberExpression" &&
+      callee.object.type === "Identifier" &&
+      staticProperty(callee) !== undefined)
+  )
+    return expression.arguments[0];
 }
