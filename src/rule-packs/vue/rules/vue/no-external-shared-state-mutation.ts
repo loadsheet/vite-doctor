@@ -6,8 +6,12 @@ import {
   type ScriptScope,
 } from "../../../../core/internal/script-scope.js";
 import {
+  assignmentOf,
   findLocalStateWrites,
   findSharedStateWrites,
+  memberName,
+  ownPropertyName,
+  parentIndex,
   stateCollections,
   type LocalStateWrite,
   type SharedStateWrite,
@@ -36,8 +40,21 @@ interface ExportedState {
 
 interface Mutator {
   label: string;
+  name?: string;
   node: AnyNode;
 }
+
+const NON_REPLAYABLE_RESET_NODES = new Set([
+  "AssignmentExpression",
+  "AwaitExpression",
+  "CallExpression",
+  "NewExpression",
+  "Super",
+  "TaggedTemplateExpression",
+  "ThisExpression",
+  "UpdateExpression",
+  "YieldExpression",
+]);
 
 export const noExternalSharedStateMutation = createRule({
   meta: {
@@ -78,7 +95,7 @@ export const noExternalSharedStateMutation = createRule({
               state.shape,
               collectionAt,
             );
-            const mutators = ownMutators(scope, state, mutatorFunctions, local);
+            const mutators = ownMutators(scope, state, mutatorFunctions, local, text);
             if (!mutators.length) continue;
             const writes = new Map<string, SharedStateWrite>();
             for (const exportName of state.exportNames) {
@@ -126,7 +143,7 @@ function report(
   ctx.report(
     diagnostics.VUE0048({
       why: `"${name}" is shared ${factory} state exported from ${path(file)}, which also exports ${mutatorList} to change it, yet ${byFile.size} other files write it directly (${total} ${total === 1 ? "write" : "writes"}): ${files.join("; ")}. Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.`,
-      fix: `Replace each direct write with a call to ${mutatorList}, or add an action to ${path(file)} for a change it does not cover yet (such as a reset) and call that. Keep the state in ${path(file)}: do not copy it into each component or move ownership into one component.`,
+      fix: `Replace each direct write with a call to ${mutatorList}, or add an action to ${path(file)} for a change it does not cover yet and call that. Keep the state in ${path(file)}: do not copy it into each component or move ownership into one component.`,
     }),
     {
       file,
@@ -172,6 +189,7 @@ function ownMutators(
   state: ExportedState,
   functions: Mutator[],
   local: LocalStateWrite[],
+  text: string,
 ): Mutator[] {
   const writers = new Set(local.map((write) => write.enclosingFunction));
   const mutators = functions.filter((fn) => writers.has(fn.node));
@@ -192,11 +210,210 @@ function ownMutators(
         /^[$\w]+$/u.test(key) && !/^\d/u.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
       mutators.push({
         label: exported === undefined ? `${key}() on the default export` : `${exported}${member}()`,
+        name: key,
         node,
       });
     }
   }
-  return [...new Map(mutators.map((mutator) => [mutator.label, mutator])).values()];
+  const actionable = mutators.filter(({ name, node }) => {
+    if (!name || !/^reset(?:$|[A-Z_0-9])/.test(name)) return true;
+    return !local
+      .filter((write) => write.enclosingFunction === node)
+      .every((write) => restoresInitialValue(scope, state.init.arguments[0], write, text));
+  });
+  return [...new Map(actionable.map((mutator) => [mutator.label, mutator])).values()];
+}
+
+function restoresInitialValue(
+  scope: ScriptScope,
+  initial: AnyNode,
+  write: LocalStateWrite,
+  text: string,
+): boolean {
+  const matches = (initial: AnyNode, value: AnyNode) => {
+    initial = unwrap(initial);
+    value = unwrap(value);
+    return (
+      !!initial &&
+      !!value &&
+      text.slice(...(initial.range as [number, number])) ===
+        text.slice(...(value.range as [number, number])) &&
+      hasMatchingResetNodes(scope, initial, value)
+    );
+  };
+  for (const key of write.path) {
+    if (key === null) return false;
+    initial = literalValueAt(initial, key);
+  }
+  const { assignment, targetNode, node } = write;
+  if (assignment) {
+    return (
+      assignment.type === "AssignmentExpression" &&
+      assignment.operator === "=" &&
+      matches(
+        initial,
+        assignedValue(assignment.left, assignment.right, targetNode, parentIndex(scope)),
+      )
+    );
+  }
+  return (
+    node.type === "CallExpression" &&
+    node.arguments[0] === targetNode &&
+    node.arguments.slice(1).every((argument: AnyNode) => {
+      const source = unwrap(argument);
+      return (
+        source?.type === "ObjectExpression" &&
+        source.properties.every((property: AnyNode) => {
+          const key = ownPropertyName(property);
+          return (
+            key !== null &&
+            key !== "__proto__" &&
+            property.kind === "init" &&
+            matches(literalValueAt(initial, key), property.value)
+          );
+        })
+      );
+    })
+  );
+}
+
+function literalValueAt(node: AnyNode, key: string): AnyNode {
+  node = unwrap(node);
+  if (node?.type === "ArrayExpression" && /^(?:0|[1-9]\d*)$/.test(key)) {
+    const index = Number(key);
+    if (index >= node.elements.length) return undefined;
+    if (node.elements.slice(0, index + 1).some((item: AnyNode) => item?.type === "SpreadElement"))
+      return undefined;
+    return node.elements[index];
+  }
+  if (node?.type !== "ObjectExpression") return undefined;
+  const property = node.properties.findLast((entry: AnyNode) => {
+    const name = ownPropertyName(entry);
+    return name === null || name === key;
+  });
+  if (property?.kind === "init" && ownPropertyName(property) === key) return property.value;
+}
+
+function assignedValue(
+  pattern: AnyNode,
+  source: AnyNode,
+  target: AnyNode,
+  parentOf: ReturnType<typeof parentIndex>,
+): AnyNode {
+  const path: Array<{ key: string; array?: true }> = [];
+  for (let child = target; child !== pattern;) {
+    const parent = parentOf(child);
+    if (parent?.type === "ArrayPattern") {
+      path.push({ key: String(parent.elements.indexOf(child)), array: true });
+      child = parent;
+    } else if (parent?.type === "Property" && parentOf(parent)?.type === "ObjectPattern") {
+      const key = ownPropertyName(parent);
+      if (key === null) return undefined;
+      path.push({ key });
+      child = parentOf(parent);
+    } else return undefined;
+  }
+  for (const { key, array } of path.reverse()) {
+    if (array && unwrap(source)?.type !== "ArrayExpression") return undefined;
+    source = literalValueAt(source, key);
+  }
+  return source;
+}
+
+function hasMatchingResetNodes(scope: ScriptScope, initial: AnyNode, value: AnyNode): boolean {
+  if (!initial || !value) return initial === value;
+  if (initial.type !== value.type || NON_REPLAYABLE_RESET_NODES.has(initial.type)) return false;
+  if (initial.type === "MemberExpression") {
+    const binding = matchingBinding(scope, memberRoot(initial), memberRoot(value));
+    return !!binding && hasOnlyLiteralMemberReads(scope, binding);
+  }
+  if (initial.type === "Identifier") {
+    const reference = scope.references.get(initial);
+    const other = scope.references.get(value);
+    if (!reference?.isValueReference && !other?.isValueReference) return true;
+    if (
+      initial.name === "undefined" &&
+      reference &&
+      other &&
+      !reference.resolved &&
+      !other.resolved
+    )
+      return true;
+    const binding = matchingBinding(scope, initial, value);
+    return !!binding && isStaticPrimitive(constInitializer(binding));
+  }
+  return (scope.visitorKeys[initial.type] ?? []).every((key) => {
+    const child = initial[key];
+    return Array.isArray(child)
+      ? Array.isArray(value[key]) &&
+          child.length === value[key].length &&
+          child.every((entry, index) => hasMatchingResetNodes(scope, entry, value[key][index]))
+      : hasMatchingResetNodes(scope, child, value[key]);
+  });
+}
+
+function memberRoot(node: AnyNode): AnyNode {
+  while (node?.type === "MemberExpression") node = unwrap(node.object);
+  return node;
+}
+
+function matchingBinding(scope: ScriptScope, initial: AnyNode, value: AnyNode) {
+  const variable = scope.references.get(initial)?.resolved;
+  if (variable && variable === scope.references.get(value)?.resolved) return variable;
+}
+
+function constInitializer(variable: ScopeVariable): AnyNode {
+  const definition = variable.defs.length === 1 ? variable.defs[0] : undefined;
+  if (
+    definition?.type === "Variable" &&
+    definition.parent.kind === "const" &&
+    definition.node.id.type === "Identifier" &&
+    !variable.references.some((reference) => reference.isWrite() && !reference.init)
+  )
+    return unwrap(definition.node.init);
+}
+
+function isStaticPrimitive(node: AnyNode): boolean {
+  node = unwrap(node);
+  if (node?.type === "Literal") return !node.regex;
+  if (node?.type === "TemplateLiteral") return node.expressions.length === 0;
+  if (node?.type !== "UnaryExpression" || (node.operator !== "+" && node.operator !== "-"))
+    return false;
+  const argument = unwrap(node.argument);
+  return (
+    argument?.type === "Literal" &&
+    (typeof argument.value === "number" ||
+      (node.operator === "-" && typeof argument.value === "bigint"))
+  );
+}
+
+function hasOnlyLiteralMemberReads(scope: ScriptScope, variable: ScopeVariable): boolean {
+  const initial = constInitializer(variable);
+  if (!initial) return false;
+  const parentOf = parentIndex(scope);
+  const declaration = variable.defs[0]!.parent;
+  if (parentOf(declaration)?.type === "ExportNamedDeclaration") return false;
+  return variable.references.every((reference) => {
+    if (reference.init || !reference.isValueReference) return true;
+    let node: AnyNode = reference.identifier;
+    let value = initial;
+    let parent = parentOf(node);
+    while (parent) {
+      if (parent.type === "MemberExpression" && parent.object === node) {
+        const key = memberName(parent);
+        if (key === null) return false;
+        value = literalValueAt(value, key);
+      } else if (unwrap(parent) === parent) break;
+      node = parent;
+      parent = parentOf(node);
+    }
+    return (
+      isStaticPrimitive(value) &&
+      !assignmentOf(node, parentOf) &&
+      parent?.type !== "UpdateExpression" &&
+      !(parent?.type === "UnaryExpression" && parent.operator === "delete")
+    );
+  });
 }
 
 function actionKey(scope: ScriptScope, property: AnyNode): string | undefined {
@@ -287,9 +504,13 @@ function exportedFunctions(program: AnyNode): Mutator[] {
   const locals = new Map<string, AnyNode>();
   const exported: Array<{ local: string; name: string }> = [];
   const result: Mutator[] = [];
-  const add = (name: string, node: AnyNode) => {
+  const add = (name: string, node: AnyNode, localName?: string) => {
     if (!node.generator)
-      result.push({ label: name === "default" ? "the default export" : `${name}()`, node });
+      result.push({
+        label: name === "default" ? "the default export" : `${name}()`,
+        name: name === "default" ? localName : name,
+        node,
+      });
   };
   const collect = (declaration: AnyNode, isExported: boolean) => {
     if (declaration?.type === "FunctionDeclaration" && declaration.id) {
@@ -316,7 +537,7 @@ function exportedFunctions(program: AnyNode): Mutator[] {
     } else if (statement.type === "ExportDefaultDeclaration") {
       const declaration = unwrap(statement.declaration);
       if (isFunction(declaration)) {
-        add("default", declaration);
+        add("default", declaration, declaration.id?.name);
         collect(declaration, false);
       } else if (declaration?.type === "Identifier")
         exported.push({ local: declaration.name, name: "default" });
@@ -326,7 +547,7 @@ function exportedFunctions(program: AnyNode): Mutator[] {
   }
   for (const { local, name } of exported) {
     const node = locals.get(local);
-    if (node) add(name, node);
+    if (node) add(name, node, local);
   }
   return result;
 }
