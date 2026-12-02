@@ -87,6 +87,10 @@ function compose(left: HtmlSource, right: HtmlSource): HtmlSource {
     : worst(withoutEscape(left), withoutEscape(right));
 }
 
+function mergeWrite(previous: HtmlSource, value: HtmlSource, operator: string | undefined) {
+  return worst(previous, operator === "+=" ? compose(previous, value) : value);
+}
+
 /** Calls whose result a visitor, a request, or the browser's storage controls. */
 const UNTRUSTED_CALLS = new Set([
   "useRoute",
@@ -463,7 +467,12 @@ export class HtmlSourceTracer {
       if (result.trust === "untrusted" && !result.escaped) break;
       if (reference.init) continue;
       if (reference.isWrite() && reference.writeExpr) {
-        result = worst(result, this.classify(reference.writeExpr, inner, where));
+        const assignment = script.parent(reference.identifier);
+        result = mergeWrite(
+          result,
+          this.classify(reference.writeExpr, inner, where),
+          assignment?.type === "AssignmentExpression" ? assignment.operator : undefined,
+        );
         continue;
       }
       let member = script.parent(reference.identifier);
@@ -504,7 +513,11 @@ export class HtmlSourceTracer {
         assignment?.type === "AssignmentExpression" &&
         assignment.left === member
       ) {
-        result = worst(result, this.classify(assignment.right, inner, where));
+        result = mergeWrite(
+          result,
+          this.classify(assignment.right, inner, where),
+          assignment.operator,
+        );
       }
     }
     return result;
@@ -631,7 +644,7 @@ export class HtmlSourceTracer {
       }
       const source = withoutEscape(receiver);
       return ARGUMENT_METHODS.has(method)
-        ? worst(source, this.all(args, [], where, { composed: true }))
+        ? worst(source, withoutEscape(this.all(args, [], where)))
         : source;
     }
     if (ARRAY_PASSTHROUGH.has(method)) return this.classify(object, path, where);

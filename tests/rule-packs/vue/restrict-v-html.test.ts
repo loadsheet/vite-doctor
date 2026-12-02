@@ -388,3 +388,32 @@ const withRaw = \`\${escaped} / \${raw}\`
     [21, 22, 23, 24].map((line) => [line, "error"]),
   );
 });
+
+test("keeps the HTML diagnostic when replacement or append puts escaped text in markup", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup>
+import { useRoute } from "vue-router"
+import { ref } from "vue"
+const escaped = String(useRoute().query.note).replace(/</g, "&lt;")
+const replaced = '<p title="NOTE">Note</p>'.replace('NOTE', escaped)
+let appended = '<p title="'
+appended += escaped
+appended += '">Note</p>'
+const reactive = ref('<p title="')
+reactive.value += escaped
+reactive.value += '">Note</p>'
+let text = 'Note: '
+text += escaped
+</script>
+<template>
+  <div v-html="replaced" />
+  <div v-html="appended" />
+  <div v-html="reactive" />
+  <div v-html="text" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    [16, 17, 18].map((line) => [line, "error"]),
+  );
+});
