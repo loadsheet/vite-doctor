@@ -1,4 +1,5 @@
 import type { RuleContext } from "../../../../core/index.js";
+import { fileScriptScope, type ScopeReference } from "../../../../core/internal/script-scope.js";
 import {
   findAncestor,
   namePattern,
@@ -93,9 +94,7 @@ export function getAsyncDataCall(ctx: RuleContext, node: AnyNode): AsyncDataCall
   if (!ctx.helpers.isCall(node)) return null;
   const name = resolveLocalCalleeName(ctx, node);
   if (!name || !ASYNC_DATA_COMPOSABLES.has(name)) return null;
-  const imports = otherPackageImports(ctx);
-  // A same-named composable from another package, such as VueUse's useFetch, is not Nuxt's.
-  if (imports.has(name) || imports.has(ctx.helpers.getCalleeName(node) ?? "")) return null;
+  if (isOtherPackageCall(ctx, node, name)) return null;
   const options = getAsyncDataOptions(name, node);
   return {
     node,
@@ -110,8 +109,45 @@ export function getAsyncDataCall(ctx: RuleContext, node: AnyNode): AsyncDataCall
   };
 }
 
-// Names imported from a package other than Nuxt. A relative or aliased import stays Nuxt's,
-// since an app module can re-export Nuxt's composables and Doctor does not follow it.
+const referencesByOffset = new WeakMap<object, Map<number, ScopeReference>>();
+
+function isOtherPackageCall(ctx: RuleContext, call: AnyNode, name: string): boolean {
+  if (call.callee?.type !== "Identifier") return false;
+  const imports = otherPackageImports(ctx);
+  if (!imports.has(name) && !imports.has(call.callee.name)) return false;
+
+  const scope = fileScriptScope(ctx);
+  if (!scope) return false;
+  let references = referencesByOffset.get(scope);
+  if (!references) {
+    references = new Map(
+      Array.from(scope.references.values(), (reference) => [
+        reference.identifier.range[0],
+        reference,
+      ]),
+    );
+    referencesByOffset.set(scope, references);
+  }
+
+  const seen = new Set<AnyNode>();
+  let identifier = call.callee;
+  while (identifier?.type === "Identifier" && !seen.has(identifier)) {
+    seen.add(identifier);
+    const definition = references.get(identifier.start ?? identifier.range?.[0])?.resolved?.defs[0];
+    if (definition?.type === "ImportBinding") {
+      const { node, parent } = definition as { node: AnyNode; parent: AnyNode };
+      return (
+        parent.importKind !== "type" &&
+        node.importKind !== "type" &&
+        isOtherPackageSource(parent.source.value)
+      );
+    }
+    if (definition?.type !== "Variable") break;
+    identifier = definition.node.init;
+  }
+  return false;
+}
+
 function otherPackageImports(ctx: RuleContext): Set<string> {
   const key = `nuxt:other-package-imports:${ctx.file.hash}`;
   const cached = ctx.cache.get<Set<string>>(key);
@@ -119,9 +155,10 @@ function otherPackageImports(ctx: RuleContext): Set<string> {
   const names = new Set<string>();
   for (const statement of (ctx.file.scriptAst as AnyNode)?.body ?? []) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    const source: string = statement.source?.value ?? "";
-    if (!PACKAGE_SPECIFIER.test(source) || NUXT_PACKAGE.test(source)) continue;
-    for (const specifier of statement.specifiers ?? []) names.add(specifier.local?.name);
+    if (!isOtherPackageSource(statement.source.value)) continue;
+    for (const specifier of statement.specifiers ?? []) {
+      if (specifier.importKind !== "type") names.add(specifier.local.name);
+    }
   }
   ctx.cache.set(key, names);
   return names;
@@ -130,6 +167,10 @@ function otherPackageImports(ctx: RuleContext): Set<string> {
 // `vue`, `@vueuse/core`, `ofetch/node`; not `./x`, `/x`, `~/x`, `@/x`, `#x` or `node:x`.
 const PACKAGE_SPECIFIER = /^(?:@[\w.-]+\/)?[\w][\w.-]*(?:\/.*)?$/;
 const NUXT_PACKAGE = /^nuxt(?:\/|$)/;
+
+function isOtherPackageSource(source: string): boolean {
+  return PACKAGE_SPECIFIER.test(source) && !NUXT_PACKAGE.test(source);
+}
 
 export function getFetchOptions(call: AnyNode): AnyNode {
   return objectExpression(call?.arguments?.[1]);

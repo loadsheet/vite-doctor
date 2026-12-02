@@ -601,6 +601,31 @@ ${call}('/api/a', { method: 'DELETE' })
 
 const NUXT_DATA_REEXPORT = "export { useFetch, useAsyncData } from '#imports'";
 
+test("NUXT0018 distinguishes a package import from a shadowing Nuxt alias", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataNoMutationMethods,
+    framework: "nuxt",
+    files: {
+      "app/composables/fetch.ts": `
+import { useFetch } from '@vueuse/core'
+import { useLazyFetch } from '#imports'
+
+const packageRequest = useFetch
+packageRequest('/api/package', { method: 'DELETE' })
+
+export function useAccount() {
+  const useFetch = useLazyFetch
+  const request = useFetch
+  useFetch('/api/account', { method: 'DELETE' })
+  request('/api/account', { method: 'DELETE' })
+}
+`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["NUXT0018", "NUXT0018"]);
+});
+
 test.each([
   ["a relative path", "../utils/nuxt-data"],
   ["the ~ alias", "~/utils/nuxt-data"],
