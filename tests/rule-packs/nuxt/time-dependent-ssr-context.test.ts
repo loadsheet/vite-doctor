@@ -25,6 +25,51 @@ const clock = `<script setup>function stamp() { return Math.random() }</script>
 <template><p>{{ stamp() }}</p></template>`;
 
 test.each([
+  [
+    "client with a placeholder",
+    "client",
+    "node_modules/nuxt/dist/app/components/server-placeholder.js",
+    [],
+  ],
+  [
+    "client with a server variant",
+    "client",
+    "app/components/Clock.server.vue",
+    ["Clock.server.vue"],
+  ],
+  ["client with no proven SSR target", "client", undefined, ["Clock.vue"]],
+  ["universal", "all", undefined, ["Clock.vue"]],
+] as const)("literal render lookup of a %s registration", async (_, mode, server, expected) => {
+  const file = "app/components/Clock.vue";
+  const serverVariant = server?.startsWith("app/") ? server : undefined;
+  const entries: NonNullable<NuxtDoctorManifest["resolvedComponents"]> = [
+    { name: "Clock", file, mode },
+  ];
+  if (server)
+    entries.push({
+      name: "Clock",
+      file: server,
+      mode: server.startsWith("app/") ? "server" : "all",
+    });
+  expect(
+    await findings({
+      [file]: clock,
+      ...(serverVariant ? { [serverVariant]: clock } : {}),
+      ".nuxt/doctor.manifest.json": registrations(entries),
+      "app/pages/index.vue": `<script setup>
+import Clock from '../components/Clock.vue'
+${serverVariant ? "import ServerClock from '../components/Clock.server.vue'" : ""}
+</script>
+<template><ClientOnly><Clock />${serverVariant ? "<ServerClock />" : ""}</ClientOnly></template>`,
+      "app/pages/other.vue": `<script>
+import { h, resolveComponent } from 'vue'
+export default { render() { return h(resolveComponent('Clock')) } }
+</script>`,
+    }),
+  ).toEqual(expected);
+});
+
+test.each([
   "const Clock = resolveComponent('Clock')",
   "const Clock = defineAsyncComponent(() => import('#components').then(module => module.Clock))",
 ])("an untracked dynamic mount can SSR-render a client-only component (%s)", async (setup) => {

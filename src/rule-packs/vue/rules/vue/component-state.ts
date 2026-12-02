@@ -1,5 +1,6 @@
-import { basename, dirname, isAbsolute, resolve } from "pathe";
-import type { RuleContext, TemplateAstNode } from "../../../../core/index.js";
+import { basename, dirname, isAbsolute, relative, resolve } from "pathe";
+import { subset, validRange } from "semver";
+import type { RuleContext, TemplateAstNode, TemplateRootNode } from "../../../../core/index.js";
 import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { createVueScriptForParsing, parseVueScriptsResult } from "../../../../core/internal/sfc.js";
 import {
@@ -11,9 +12,19 @@ import {
   walkTemplate,
 } from "../../../../core/internal/template.js";
 import { parseScriptScope, type ScriptScope } from "../../../../core/internal/script-scope.js";
-import { vueApiCall } from "./vue-api.js";
+import {
+  autoRegisteredNuxtLayers,
+  readExportedNuxtOption,
+} from "../../../../core/internal/runtime-graph.js";
+import { owningWorkspacePackage } from "../../../../core/internal/workspace-packages.js";
+import {
+  findLocalStateWrites,
+  stateCollections,
+} from "../../../../core/internal/shared-state-writes.js";
+import { propertyName, unwrapTs, vueApiCall } from "./vue-api.js";
 import { camelize } from "./component-usage.js";
-import type { AnyNode } from "./shared.js";
+import { collectTemplateNames } from "./template-reads.js";
+import { walkScriptLocal, type AnyNode } from "./shared.js";
 
 /** What Doctor read about the local state one component instance keeps. */
 export type ComponentState =
@@ -173,7 +184,7 @@ function readComponentState(ctx: RuleContext, file: string, seen: Set<string>): 
     sourceType: "module",
     dialect: script.lang === "tsx" || script.lang === "jsx" ? script.lang : "ts",
   });
-  const scriptEvidence = scriptState(scope, descriptor, templateRefs);
+  const scriptEvidence = scriptState(ctx, file, text, scope, descriptor, templateRefs, template);
   if (scriptEvidence) return { kind: "stateful", file, evidence: scriptEvidence };
 
   let unknown: string | undefined;
@@ -212,13 +223,24 @@ function readComponentState(ctx: RuleContext, file: string, seen: Set<string>): 
 }
 
 function scriptState(
+  ctx: RuleContext,
+  file: string,
+  text: string,
   scope: ScriptScope,
   descriptor: AnyNode,
   templateRefs: Set<string>,
+  template: TemplateRootNode | null,
 ): string | undefined {
   const setup = descriptor.scriptSetup?.loc;
   const inSetupBlock = (node: AnyNode) =>
     !!setup && node.start >= setup.start.offset && node.end <= setup.end.offset;
+  let templateWrites: ReturnType<typeof collectTemplateNames>["writes"] | undefined;
+  const hasTemplateWrite = (name: string) =>
+    (templateWrites ??= collectTemplateNames(template).writes).has(name);
+  let propsDestructure: { value: boolean | undefined } | undefined;
+  // An unknown compiler setting cannot prove that a destructured prop read is a snapshot.
+  const hasReactivePropsDestructure = () =>
+    (propsDestructure ??= { value: reactivePropsDestructure(ctx, file) }).value !== false;
   let evidence: string | undefined;
   const visit = (node: AnyNode, parent: AnyNode, perInstance: boolean) => {
     if (evidence || !node || typeof node.type !== "string") return;
@@ -239,7 +261,22 @@ function scriptState(
     if (
       api &&
       (perInstance || inSetupBlock(node)) &&
-      !isTemplateRef(node, parent, templateRefs, api)
+      !isTemplateRef(node, parent, templateRefs, api) &&
+      !(
+        api === "reactive" &&
+        inSetupBlock(node) &&
+        isDerivedContainer(
+          ctx,
+          file,
+          text,
+          scope,
+          node,
+          parent,
+          inSetupBlock,
+          hasTemplateWrite,
+          hasReactivePropsDestructure,
+        )
+      )
     ) {
       evidence = `${api}()`;
       return;
@@ -252,6 +289,361 @@ function scriptState(
   };
   visit(scope.ast, undefined, false);
   return evidence;
+}
+
+const DERIVED_REFS = new Set(["computed", "useTemplateRef"]);
+const PROPS_MACROS = new Set(["defineProps", "withDefaults"]);
+
+/**
+ * `true` when destructured props compile to live reads, `false` when the project provably compiles
+ * them to setup-time snapshots, and `undefined` when the effective compiler setting is unknown.
+ */
+function reactivePropsDestructure(ctx: RuleContext, file: string): boolean | undefined {
+  const { project } = ctx;
+  const packages = project.workspacePackages ?? [];
+  const owner = owningWorkspacePackage(packages, relative(project.root, file));
+  const ownerPackage = packages.find((item) => item.root === owner);
+  const workspaceNuxt = project.workspaceNuxt?.find((item) => item.root === owner);
+  const ownsProjectRuntime = owner === (project.runtimeGraphRoot ?? ".");
+  const graph =
+    project.workspaceRuntimeGraphs?.[owner] ??
+    workspaceNuxt?.runtimeGraph ??
+    (ownsProjectRuntime ? project.runtimeGraph : undefined);
+  const vue = graph?.packages.vue;
+  const version = vue?.version ?? ownerPackage?.packages.vue ?? vue?.declaration;
+  const vueDefault =
+    !version || !validRange(version)
+      ? undefined
+      : subset(version, ">=3.5.0 <4")
+        ? true
+        : subset(version, "<3.5.0")
+          ? false
+          : undefined;
+
+  const key = `vue/reactive-props-destructure:${owner}`;
+  const cached = ctx.cache.get<{ value: boolean | undefined }>(key);
+  if (cached) return cached.value;
+  const value = combineSettings(
+    [".", ...(owner === "." ? [] : [owner])].map((root) => {
+      const cwd = resolve(project.root, root);
+      const nuxtConfigs = ctx.fs.glob("nuxt.config.{js,mjs,ts,cjs,mts,cts}", { cwd });
+      const nuxt = graph?.packages.nuxt;
+      const nuxtVersion = nuxt?.version ?? ownerPackage?.packages.nuxt ?? nuxt?.declaration;
+      if (
+        nuxtConfigs.length ||
+        (root === owner &&
+          (nuxt || nuxtVersion || workspaceNuxt || (ownsProjectRuntime && project.nuxt)))
+      ) {
+        const nuxtDefault =
+          !nuxtVersion || !validRange(nuxtVersion)
+            ? undefined
+            : subset(nuxtVersion, "<3.13.2")
+              ? false
+              : subset(nuxtVersion, ">=3.13.2 <5")
+                ? true
+                : undefined;
+        // Nuxt passes its own Vue options to Vite and ignores a standalone Vite config.
+        return nuxtPropsDestructure(ctx, cwd, nuxtConfigs, nuxtDefault);
+      }
+      const viteConfigs = ctx.fs.glob("vite.config.{js,mjs,ts,cjs,mts,cts}", { cwd });
+      if (!viteConfigs.length) return vueDefault;
+      return combineSettings(
+        viteConfigs.map((path) => vitePropsDestructure(ctx.fs.readText(path), vueDefault)),
+      );
+    }),
+  );
+  ctx.cache.set(key, { value });
+  return value;
+}
+
+/** A proven opt-out anywhere wins; otherwise any unknown setting leaves the result unknown. */
+function combineSettings(settings: (boolean | undefined)[]): boolean | undefined {
+  if (settings.includes(false)) return false;
+  return settings.includes(undefined) ? undefined : true;
+}
+
+function literalSetting(value: AnyNode): boolean | undefined {
+  const node = unwrapTs(value);
+  return node?.type === "Literal" && typeof node.value === "boolean" ? node.value : undefined;
+}
+
+function vitePropsDestructure(
+  source: string | undefined,
+  vueDefault: boolean | undefined,
+): boolean | undefined {
+  if (source === undefined) return undefined;
+  try {
+    // @vitejs/plugin-vue prefers `features.propsDestructure` over `script.propsDestructure`.
+    const features: (boolean | undefined)[] = [];
+    const others: (boolean | undefined)[] = [];
+    const owners = new Map<AnyNode, string | undefined>();
+    walkScriptLocal(parseScriptScope(source, { sourceType: "module" }).ast, (node) => {
+      if (node.type !== "Property") return;
+      const value = unwrapTs(node.value);
+      if (value?.type === "ObjectExpression")
+        for (const child of value.properties) owners.set(child, propertyName(node.key));
+      if (propertyName(node.key) === "propsDestructure")
+        (owners.get(node) === "features" ? features : others).push(literalSetting(node.value));
+    });
+    if (features.length) return combineSettings(features);
+    return others.length ? combineSettings(others) : vueDefault;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Nuxt deep-merges the app config over its auto-registered layers (a later layer name wins), then
+ * resolves Vite's `features.propsDestructure` from `vue.script.propsDestructure ??
+ * vue.propsDestructure` unless the feature flag is set. `vite.$client` and `vite.$server` override
+ * it per build only without the Environment API. Modules, hooks, and extended layers can still change the result, so with any of
+ * them present only an explicit setting is conclusive.
+ */
+const NUXT_PROPS_DESTRUCTURE_PATHS = [
+  ["vite", "$client", "vue", "features", "propsDestructure"],
+  ["vite", "$server", "vue", "features", "propsDestructure"],
+  ["vite", "vue", "features", "propsDestructure"],
+  ["vue", "script", "propsDestructure"],
+  ["vue", "propsDestructure"],
+] as const;
+
+function nuxtPropsDestructure(
+  ctx: RuleContext,
+  root: string,
+  configs: string[],
+  nuxtDefault: boolean | undefined,
+): boolean | undefined {
+  const app = configs.map((file) => nuxtConfigPropsDestructure(ctx, file, false));
+  const layers = autoRegisteredNuxtLayers(root, ctx.fs)
+    .sort((a, b) => b.localeCompare(a))
+    .flatMap((layer) =>
+      ctx.fs
+        .glob("nuxt.config.{js,mjs,ts,cjs,mts,cts}", { cwd: resolve(root, "layers", layer) })
+        .map((file) => nuxtConfigPropsDestructure(ctx, file, true)),
+    );
+  const modules = ctx.fs.readDir(resolve(root, "modules"));
+  const extensible =
+    [...app, ...layers].some((config) => !config || config.extensible) ||
+    modules?.some((entry) => entry.isDirectory() || /\.[cm]?[jt]s$/.test(entry.name));
+  // Other builders resolve these options in a different order.
+  if ([...app, ...layers].some((config) => !config || config.builder)) return undefined;
+  const effective = (...indexes: number[]) => {
+    for (const index of [...indexes, 2, 3, 4]) {
+      const value = [...app, ...layers]
+        .map((config) => config?.values[index])
+        .find((value) => value !== undefined);
+      if (value !== undefined) return value ?? undefined;
+    }
+    return extensible ? undefined : nuxtDefault;
+  };
+  const shared = effective();
+  const environmentApi = extensible ? undefined : nuxtEnvironmentApi(app);
+  if (environmentApi) return shared;
+  const client = effective(0);
+  const server = effective(1);
+  if (environmentApi === false) return client === server ? client : undefined;
+  return client === shared && server === shared ? shared : undefined;
+}
+
+/**
+ * With `experimental.viteEnvironmentApi`, Nuxt builds one Vue plugin from the shared options;
+ * without it, each build gets its own `$client` or `$server` options. Only an explicit app setting
+ * is conclusive: `.nuxtrc` overrides layers and the `compatibilityVersion` default, and Doctor does
+ * not read it. `undefined` means Doctor cannot tell which.
+ */
+function nuxtEnvironmentApi(
+  configs: (NuxtPropsDestructureConfig | undefined)[],
+): boolean | undefined {
+  const explicit = configs
+    .map((config) => config?.environmentApi)
+    .find((value) => value !== undefined);
+  return typeof explicit === "boolean" ? explicit : undefined;
+}
+
+type NuxtPropsDestructureConfig = {
+  values: (boolean | null | undefined)[];
+  extensible: boolean;
+  builder: boolean;
+  environmentApi: boolean | null | undefined;
+};
+
+/**
+ * Reads each path in `NUXT_PROPS_DESTRUCTURE_PATHS`: a boolean literal, `null` when the value is
+ * not a literal, or `undefined` when it is absent. Returns `undefined` when the config is unreadable.
+ */
+function nuxtConfigPropsDestructure(
+  ctx: RuleContext,
+  file: string,
+  isLayer: boolean,
+): NuxtPropsDestructureConfig | undefined {
+  const source = ctx.fs.readText(file);
+  if (source === undefined) return undefined;
+  const option = (name: string, ...path: string[]) =>
+    readExportedNuxtOption(file, source, name, path, true);
+  const values = NUXT_PROPS_DESTRUCTURE_PATHS.map(([name, ...path]) => {
+    const value = option(name, ...path);
+    if (value === undefined) return undefined;
+    const node = value && unwrapTs(value);
+    return node?.type === "Literal" && typeof node.value === "boolean" ? node.value : null;
+  });
+  const extensible =
+    ["extends", "modules", "_modules"].some((name) => {
+      const value = option(name);
+      return value !== undefined && !(value?.type === "ArrayExpression" && !value.elements.length);
+    }) ||
+    option("hooks") !== undefined ||
+    (!isLayer && option("dir", "modules") !== undefined);
+  const builder = option("builder");
+  const builderName = builder && unwrapTs(builder);
+  const viteBuilder =
+    builderName?.type === "Literal" &&
+    (builderName.value === "vite" || builderName.value === "@nuxt/vite-builder");
+  const literal = (value: AnyNode, type: "boolean" | "number") => {
+    if (value === undefined) return undefined;
+    const node = value && unwrapTs(value);
+    return node?.type === "Literal" && typeof node.value === type ? node.value : null;
+  };
+  return {
+    values,
+    extensible,
+    builder: builder !== undefined && !viteBuilder,
+    environmentApi: literal(option("experimental", "viteEnvironmentApi"), "boolean"),
+  };
+}
+
+function isDerivedGetter(
+  scope: ScriptScope,
+  getter: AnyNode,
+  inSetupBlock: (node: AnyNode) => boolean,
+  hasReactivePropsDestructure: () => boolean,
+  seen = new Set<AnyNode>(),
+): boolean {
+  if (!isFunction(getter) || seen.has(getter)) return false;
+  const functionScope = scope.scopeManager.acquire(getter, true);
+  if (!functionScope) return false;
+  if (
+    getter.params.some((param: AnyNode) => param.type !== "Identifier") ||
+    functionScope.set.get("arguments")?.references.some((reference) => reference.isRead()) ||
+    scope.scopeManager
+      .getDeclaredVariables(getter)
+      .some(
+        (variable) =>
+          variable.defs.some((def) => def.type === "Parameter") &&
+          variable.references.some((reference) => reference.isRead()),
+      )
+  )
+    return false;
+  seen.add(getter);
+  const derived = functionScope.through.every((reference) => {
+    const binding = reference.resolved;
+    if (!reference.isValueReference || !binding) return true;
+    const def = binding.defs.find((def) => def.type !== "ImportBinding" && inSetupBlock(def.node));
+    if (!def) return true;
+    if (def.type !== "Variable" || def.parent.kind !== "const") return false;
+    const initial = unwrapTs(def.node.init);
+    if (def.node.id.type === "ObjectPattern") {
+      return (
+        binding.scope.type === "module" &&
+        initial?.type === "CallExpression" &&
+        initial.callee.type === "Identifier" &&
+        initial.callee.name === "defineProps" &&
+        vueApiCall(scope, initial.callee, PROPS_MACROS) === "defineProps" &&
+        def.node.id.properties.some((prop: AnyNode) => {
+          if (prop.type !== "Property") return false;
+          const local = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
+          return local === def.name;
+        }) &&
+        hasReactivePropsDestructure()
+      );
+    }
+    if (def.node.id.type !== "Identifier") return false;
+    if (initial?.type === "Literal") return true;
+    if (initial?.type !== "CallExpression") return false;
+    const macro = vueApiCall(scope, initial.callee, PROPS_MACROS);
+    if (macro === "defineProps") return true;
+    if (macro === "withDefaults") {
+      const props = unwrapTs(initial.arguments[0]);
+      return (
+        props?.type === "CallExpression" &&
+        vueApiCall(scope, props.callee, PROPS_MACROS) === "defineProps"
+      );
+    }
+    return (
+      vueApiCall(scope, initial.callee, DERIVED_REFS) === "computed" &&
+      isDerivedGetter(
+        scope,
+        unwrapTs(initial.arguments[0]),
+        inSetupBlock,
+        hasReactivePropsDestructure,
+        seen,
+      )
+    );
+  });
+  seen.delete(getter);
+  return derived;
+}
+
+function isDerivedContainer(
+  ctx: RuleContext,
+  file: string,
+  text: string,
+  scope: ScriptScope,
+  call: AnyNode,
+  parent: AnyNode,
+  inSetupBlock: (node: AnyNode) => boolean,
+  hasTemplateWrite: (name: string) => boolean,
+  hasReactivePropsDestructure: () => boolean,
+): boolean {
+  const initial = unwrapTs(call.arguments[0]);
+  if (
+    initial?.type !== "ObjectExpression" ||
+    !initial.properties.length ||
+    parent?.type !== "VariableDeclarator" ||
+    parent.id?.type !== "Identifier"
+  )
+    return false;
+  const [binding] = scope.scopeManager.getDeclaredVariables(parent);
+  if (
+    binding?.scope.type !== "module" ||
+    binding.references.some((reference) => reference.isWrite() && !reference.init)
+  )
+    return false;
+  if (
+    !initial.properties.every((prop: AnyNode) => {
+      if (prop.type !== "Property" || prop.kind !== "init" || prop.computed) return false;
+      const value = unwrapTs(prop.value);
+      if (value?.type !== "CallExpression") return false;
+      const api = vueApiCall(scope, value.callee, DERIVED_REFS);
+      if (api === "computed")
+        return isDerivedGetter(
+          scope,
+          unwrapTs(value.arguments[0]),
+          inSetupBlock,
+          hasReactivePropsDestructure,
+        );
+      if (api === "useTemplateRef") return true;
+      const imported = scope.references.get(value.callee)?.resolved?.defs[0];
+      return (
+        imported?.type === "ImportBinding" &&
+        (imported.parent as AnyNode).source.value === "@vueuse/core" &&
+        (imported.node as AnyNode).type === "ImportSpecifier" &&
+        (imported.node as AnyNode).imported.name === "templateRef"
+      );
+    })
+  )
+    return false;
+  return (
+    !hasTemplateWrite(binding.name) &&
+    !findLocalStateWrites(
+      ctx,
+      file,
+      text,
+      scope,
+      binding,
+      "reactive",
+      stateCollections(scope, initial),
+    ).length
+  );
 }
 
 // `const root = ref<HTMLElement>()` with `<div ref="root">` holds the element, not item state.

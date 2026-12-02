@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "vite-plus/test";
-import { createProjectFixture } from "../../../src/core/testkit.ts";
+import { createProjectFixture, runProjectFixture } from "../../../src/core/testkit.ts";
 import vueRulePack from "../../../src/rule-packs/vue/rules/vue/index.ts";
+import { noIndexKeyOnStatefulList } from "../../../src/rule-packs/vue/rules/vue/no-index-key-on-stateful-list.ts";
 import { requireVForKey } from "../../../src/rule-packs/vue/rules/vue/require-v-for-key.ts";
 
 const RULE_ID = "vue/template/require-v-for-key";
@@ -391,3 +392,564 @@ test("never names the index when the item shows no id", async () => {
 test("is part of the recommended preset", () => {
   expect(vueRulePack.presets.recommended).toContain(RULE_ID);
 });
+
+test("allows the derived values in bpolaszek/meiliweb app/components/documents/ArrayValueRenderer.vue:3", async () => {
+  const result = await project.run({
+    rule: requireVForKey,
+    files: {
+      "ArrayValueRenderer.vue": `<script setup lang="ts">
+import HighlightedText from './HighlightedText.vue'
+import MutableText from './MutableText.vue'
+const displayedValues = ref([])
+</script>
+<template>
+  <ul><Badge v-for="_value of displayedValues"><HighlightedText :value="_value" /></Badge></ul>
+  <ul><Badge v-for="_value of displayedValues"><MutableText :value="_value" /></Badge></ul>
+</template>`,
+      "HighlightedText.vue": `<script setup lang="ts">
+import { templateRef } from '@vueuse/core'
+const props = defineProps<{ value: string }>()
+const highlighted = computed(() => ({ text: props.value }))
+const self = reactive({
+  textElement: templateRef<HTMLElement>('textElement'),
+  text: computed(() => highlighted.value.text),
+})
+useTextHighlight(() => self.textElement)
+</script>
+<template><span ref="textElement">{{ self.text }}</span></template>`,
+      "MutableText.vue": `<script setup lang="ts">
+const props = defineProps<{ value: string }>()
+const draft = ref(props.value)
+</script>
+<template><span>{{ draft }}</span></template>`,
+    },
+  });
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([8]);
+});
+
+test("reports a reactive container holding a writable computed ref", async () => {
+  const result = await project.run({
+    rule: requireVForKey,
+    files: {
+      "app.vue": `<script setup lang="ts">
+import Row from './WritableRow.vue'
+const items = defineProps<{ items: string[] }>().items
+</script>
+<template><Row v-for="item in items" :value="item" /></template>`,
+      "WritableRow.vue": `<script setup lang="ts">
+import { computed, reactive } from 'vue'
+const props = defineProps<{ value: string }>()
+let draft: string | undefined
+const state = reactive({
+  text: computed({
+    get: () => draft ?? props.value,
+    set: (value) => { draft = value },
+  }),
+})
+</script>
+<template><button @click="state.text = 'edited'">{{ state.text }}</button></template>`,
+    },
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0045"]);
+});
+
+const DESTRUCTURED_PROPS = "const { value: label = '' } = defineProps<{ value?: string }>()";
+
+test.each([
+  [
+    "template write",
+    "",
+    "() => props.value",
+    '<button @click="state.expanded = !state.expanded" />',
+    true,
+  ],
+  ["previous computed result", "", "previous => props.value || previous", "", true],
+  [
+    "implicit previous computed result",
+    "",
+    "function () { return props.value || arguments[0] }",
+    "",
+    true,
+  ],
+  ["captured prop snapshot", "const initial = props.value", "() => initial", "", true],
+  [
+    "indirect prop snapshot",
+    "const { value: initial } = props\nconst label = computed(() => initial)",
+    "() => label.value",
+    "",
+    true,
+  ],
+  [
+    "shadowed template writes",
+    "",
+    "() => props.value",
+    `<button v-for="state in []" @click="state.expanded = true" />
+    <Panel v-slot="{ state }"><button @click="state.expanded = true" /></Panel>`,
+    false,
+  ],
+  ["unused previous result", "", "(_previous) => props.value", "", false],
+  ["live destructured prop", "", "() => label", "", false, { props: DESTRUCTURED_PROPS }],
+  [
+    "live destructured prop through a computed",
+    "const derived = computed(() => label)",
+    "() => derived.value",
+    "",
+    false,
+    { props: DESTRUCTURED_PROPS },
+  ],
+  [
+    "destructured prop in Vue 3.4",
+    "",
+    "() => label",
+    "",
+    true,
+    { props: DESTRUCTURED_PROPS, vue: "3.4.38" },
+  ],
+  [
+    "disabled prop destructuring in Vite",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      config: {
+        "vite.config.ts":
+          "import vue from '@vitejs/plugin-vue'; export default { plugins: [vue({ features: { propsDestructure: false } })] }",
+      },
+    },
+  ],
+  [
+    "disabled prop destructuring in Nuxt",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "disabled prop destructuring in Nuxt's Vite options",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vite: { vue: { features: { propsDestructure: false } } } })",
+      },
+    },
+  ],
+  [
+    "disabled prop destructuring in an auto-registered Nuxt layer",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({})",
+        "layers/shared/nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "Nuxt before reactive destructuring was enabled by default",
+    "",
+    "() => label",
+    "",
+    true,
+    { props: DESTRUCTURED_PROPS, nuxt: "3.13.1" },
+  ],
+  [
+    "live destructured prop in Nuxt with default options",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: { "nuxt.config.ts": "export default defineNuxtConfig({})" },
+    },
+  ],
+  [
+    "a Nuxt module that leaves prop destructuring unchanged",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: { "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['@nuxt/image'] })" },
+    },
+  ],
+  [
+    "a Nuxt module next to an explicit opt-out",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ modules: ['@nuxt/image'], vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "an app setting that overrides a layer opt-out",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({ vue: { propsDestructure: true } })",
+        "layers/shared/nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "a Vite feature flag that overrides Nuxt's Vue option",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false }, vite: { vue: { features: { propsDestructure: true } } } })",
+      },
+    },
+  ],
+  [
+    "a Vite script option that Nuxt overrides",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vite: { vue: { script: { propsDestructure: false } } } })",
+      },
+    },
+  ],
+  [
+    "a Vue script option that overrides Nuxt's Vue option",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false, script: { propsDestructure: true } } })",
+      },
+    },
+  ],
+  [
+    "a layer's Vite feature flag over the app's Vue option",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+        "layers/shared/nuxt.config.ts":
+          "export default defineNuxtConfig({ vite: { vue: { features: { propsDestructure: true } } } })",
+      },
+    },
+  ],
+  [
+    "a Vue 3.4 prop destructuring opt-in",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      vue: "3.4.38",
+      config: {
+        "vite.config.ts":
+          "import vue from '@vitejs/plugin-vue'; export default { plugins: [vue({ script: { propsDestructure: true } })] }",
+      },
+    },
+  ],
+  [
+    "a standalone Vite config that Nuxt ignores",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({})",
+        "vite.config.ts":
+          "import vue from '@vitejs/plugin-vue'; export default { plugins: [vue({ features: { propsDestructure: false } })] }",
+      },
+    },
+  ],
+  [
+    "a Nuxt builder other than Vite",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ builder: 'webpack', vue: { propsDestructure: false }, webpack: { vue: { propsDestructure: true } } })",
+      },
+    },
+  ],
+  [
+    "an explicit Vite builder in Nuxt",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ builder: 'vite', vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "the later of two conflicting Nuxt layers in locale order",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({})",
+        "layers/a/nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: true } })",
+        "layers/Z/nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "per-build Vite overrides that the Environment API ignores",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ experimental: { viteEnvironmentApi: true }, vite: { $client: { vue: { features: { propsDestructure: false } } }, $server: { vue: { features: { propsDestructure: false } } } } })",
+      },
+    },
+  ],
+  [
+    "a shared Nuxt setting that an Environment API build keeps over a client override",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ experimental: { viteEnvironmentApi: true }, vue: { propsDestructure: false }, vite: { $client: { vue: { features: { propsDestructure: true } } } } })",
+      },
+    },
+  ],
+  [
+    "an explicit serial build that a Nuxt module could switch",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ modules: [function () { this.options.experimental.viteEnvironmentApi = true }], experimental: { viteEnvironmentApi: false }, vue: { propsDestructure: true }, vite: { $client: { vue: { features: { propsDestructure: false } } }, $server: { vue: { features: { propsDestructure: false } } } } })",
+      },
+    },
+  ],
+  [
+    "per-build Vite overrides in Nuxt's serial build",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ experimental: { viteEnvironmentApi: false }, vite: { $client: { vue: { features: { propsDestructure: false } } }, $server: { vue: { features: { propsDestructure: false } } } } })",
+      },
+    },
+  ],
+  [
+    "per-build Vite overrides when .nuxtrc could select the Environment API",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        ".nuxtrc": "experimental.viteEnvironmentApi=true",
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: true }, vite: { $client: { vue: { features: { propsDestructure: false } } }, $server: { vue: { features: { propsDestructure: false } } } } })",
+      },
+    },
+  ],
+  [
+    "client and server Vite overrides over Nuxt's Vue option",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false }, vite: { $client: { vue: { features: { propsDestructure: true } } }, $server: { vue: { features: { propsDestructure: true } } } } })",
+      },
+    },
+  ],
+  [
+    "a standalone Vite feature flag over the script option",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      config: {
+        "vite.config.ts":
+          "import vue from '@vitejs/plugin-vue'; export default { plugins: [vue({ features: { propsDestructure: true }, script: { propsDestructure: false } })] }",
+      },
+    },
+  ],
+  [
+    "an explicit Nuxt opt-out with an unknown Nuxt version",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "github:nuxt/nuxt",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "an unknown Vue version",
+    "",
+    "() => label",
+    "",
+    false,
+    { props: DESTRUCTURED_PROPS, vue: "github:vuejs/core" },
+  ],
+  [
+    "unresolved Nuxt Vue compiler options",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "import config from './compiler-options'; export default defineNuxtConfig(config)",
+        "compiler-options.ts": "export default { vue: { ['props' + 'Destructure']: false } }",
+      },
+    },
+  ],
+])(
+  "classifies a derived wrapper with %s in both list-key rules",
+  async (
+    _name,
+    setup,
+    getter,
+    template,
+    reports,
+    {
+      props = "const props = defineProps<{ value: string }>()",
+      vue,
+      nuxt,
+      config,
+    }: { props?: string; vue?: string; nuxt?: string; config?: Record<string, string> } = {},
+  ) => {
+    const result = await runProjectFixture({
+      framework: nuxt ? "nuxt" : "vue",
+      dependencies: { ...(vue && { vue }), ...(nuxt && { nuxt }) },
+      rules: [requireVForKey, noIndexKeyOnStatefulList],
+      files: {
+        ...config,
+        "app.vue": `<script setup lang="ts">
+import Probe from './Probe.vue'
+const { items } = defineProps<{ items: string[] }>()
+</script>
+<template>
+  <Probe v-for="item in items" :value="item" />
+  <Probe v-for="(item, index) in items" :key="index" :value="item" />
+</template>`,
+        "Probe.vue": `<script setup lang="ts">
+import { computed, reactive } from 'vue'
+${props}
+${setup}
+const state = reactive({ label: computed(${getter}) } as { label: ReturnType<typeof computed>; expanded?: boolean })
+</script>
+<template>{{ state.label }}${template}</template>`,
+      },
+    });
+    expect(result.diagnostics.map(({ code }) => code).sort()).toEqual(
+      reports ? ["VUE0035", "VUE0045"] : [],
+    );
+  },
+);
