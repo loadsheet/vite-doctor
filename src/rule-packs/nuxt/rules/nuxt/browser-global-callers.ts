@@ -10,8 +10,9 @@ import { DEFAULT_EXCLUDE } from "../../../../core/internal/source-inventory.js";
 import {
   isClientOnlyNuxtHookCallback,
   isDeferredVueWatcherCallback,
+  isFrameworkApiReference,
 } from "../../../../core/internal/doctor-helpers.js";
-import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
+import { createLocalEvidence, expression } from "../../../typescript/rules/local-evidence.js";
 import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { parseVueScripts } from "../../../../core/internal/sfc.js";
 import {
@@ -28,7 +29,7 @@ import {
   templateExpressionReferences,
   type AnyNode,
 } from "../../../../core/rule-authoring.js";
-import { isClientOnlyPath } from "./execution-evidence.js";
+import { isClientOnlyPath, isClientPluginRegistration } from "./client-only-files.js";
 
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,js,jsx,mjs}";
 const SOURCE_EXCLUDE = [...DEFAULT_EXCLUDE, "**/*.config.*", "**/{scripts,build}/**"];
@@ -65,6 +66,7 @@ interface Trace {
   ctx: RuleContext;
   seen: Set<string>;
   hops: number;
+  registrationReferences?: Set<AnyNode>;
 }
 
 interface Owner {
@@ -72,6 +74,8 @@ interface Owner {
   target?: AnyNode;
   /** Names other modules import it by, `default` included. */
   exports: string[];
+  exportPaths?: { name: string; paths: string[][] };
+  registrationReferences?: Set<AnyNode>;
 }
 
 /** A call that runs the function holding a browser global while Nuxt renders on the server. */
@@ -96,9 +100,6 @@ export function browserGlobalSsrCaller(
   if (!ctx.file.scriptAst) return undefined;
   const fn = outermostFunction(node);
   if (!fn) return undefined;
-  const owner = functionOwner(fn);
-  if (!owner || isComposableName(owner.name) || (ctx.file.isVueSfc && owner.exports.length))
-    return undefined;
   const source: Source = {
     file: ctx.file.path,
     text: ctx.file.text,
@@ -106,6 +107,14 @@ export function browserGlobalSsrCaller(
     template: ctx.file.templateAst ?? null,
     isModule: !ctx.file.isVueSfc,
   };
+  const entry = clientPluginEntryOwner(ctx, source, fn);
+  const owner = entry ?? functionOwner(fn);
+  if (
+    !owner ||
+    (!entry && isComposableName(owner.name)) ||
+    (!source.isModule && owner.exports.length)
+  )
+    return undefined;
   return findSsrCaller(ctx, source, owner, new Set(), 0);
 }
 
@@ -121,6 +130,78 @@ function outermostFunction(node: AnyNode): AnyNode {
   return fn;
 }
 
+function clientPluginEntryOwner(ctx: RuleContext, source: Source, fn: AnyNode): Owner | null {
+  if (!source.isModule) return null;
+  const exported = source.program.body.find(
+    (node: AnyNode) => node.type === "ExportDefaultDeclaration",
+  );
+  const entry = expression(exported?.declaration, true);
+  const wrapped =
+    entry?.type === "CallExpression" &&
+    isFrameworkApiReference(
+      entry.callee,
+      "defineNuxtPlugin",
+      /^(?:#app(?:\/nuxt)?|nuxt\/app)$/,
+      ctx.project.nuxt,
+    );
+  const plugin = wrapped ? expression(entry.arguments[0], true) : entry;
+  const setup =
+    plugin?.type === "ObjectExpression" && wrapped ? pluginProperty(plugin, "setup") : plugin;
+  const owner = functionOwner(fn);
+  const matches = (value: AnyNode) => {
+    const callback = expression(value, true);
+    if (callback === fn) return true;
+    if (callback?.type !== "Identifier" || !owner?.target) return false;
+    const binding = localEvidence(source.program).binding(callback);
+    return binding !== null && binding.node === owner.target && !binding.written;
+  };
+  const paths: string[][] = [];
+  const registrationReferences = new Set<AnyNode>();
+  const register = (callback: AnyNode, ...exportPaths: string[][]) => {
+    if (!matches(callback)) return;
+    paths.push(...exportPaths);
+    const reference = expression(callback, true);
+    if (reference?.type === "Identifier") registrationReferences.add(reference);
+  };
+  const objectPlugin = wrapped && plugin?.type === "ObjectExpression";
+  if (objectPlugin) {
+    register(setup, [], ["setup"]);
+    const hooks = pluginProperty(plugin, "hooks");
+    if (hooks?.type === "ObjectExpression") {
+      for (const property of hooks.properties) {
+        const name = pluginPropertyName(property);
+        if (name !== null && pluginProperty(hooks, name) === property.value)
+          register(property.value, ["hooks", name]);
+      }
+    }
+  } else {
+    register(setup, []);
+  }
+  if (!paths.length || !isClientPluginRegistration(ctx, source.file)) return null;
+  return {
+    name: owner?.name ?? fn.id?.name ?? "default",
+    target: owner?.target ?? fn.id ?? fn,
+    exports: [...new Set([...(owner?.exports ?? []), "default"])],
+    exportPaths: { name: "default", paths },
+    registrationReferences,
+  };
+}
+
+function pluginPropertyName(property: AnyNode): string | null {
+  return property.type === "Property" && (!property.computed || property.key?.type === "Literal")
+    ? propertyName(property.key)
+    : null;
+}
+
+function pluginProperty(object: AnyNode, name: string): AnyNode {
+  for (const property of [...object.properties].reverse()) {
+    const key = pluginPropertyName(property);
+    if (key === null) return null;
+    if (key === name) return property.kind === "init" ? property.value : null;
+  }
+  return null;
+}
+
 function findSsrCaller(
   ctx: RuleContext,
   source: Source,
@@ -132,7 +213,12 @@ function findSsrCaller(
   if (depth > MAX_DEPTH) return undefined;
   if (visited.has(key)) return null;
   visited.add(key);
-  const trace: Trace = { ctx, seen: new Set(), hops: 0 };
+  const trace: Trace = {
+    ctx,
+    seen: new Set(),
+    hops: 0,
+    registrationReferences: owner.registrationReferences,
+  };
   let unresolved = false;
   for (const use of usesOf(trace, source, owner.name, owner.target)) {
     const found = ssrCallSite(ctx, use, visited, depth);
@@ -155,12 +241,17 @@ function findSsrCaller(
     const caller = parsedSource(ctx, file, text);
     if (!caller) continue;
     for (const name of owner.exports) {
+      const paths = owner.exportPaths?.name === name ? owner.exportPaths.paths : [[]];
       const reexported = reexportedName(caller.program, name, file, source.file);
       if (reexported && caller.isModule) {
         const found = findSsrCaller(
           ctx,
           caller,
-          { name: `${reexported}#${name}`, exports: [reexported] },
+          {
+            name: `${reexported}#${name}`,
+            exports: [reexported],
+            exportPaths: { name: reexported, paths },
+          },
           visited,
           depth + 1,
         );
@@ -174,10 +265,12 @@ function findSsrCaller(
           locals.push(publicName);
       }
       for (const local of locals) {
-        for (const use of usesOf(trace, caller, local)) {
-          const found = ssrCallSite(ctx, use, visited, depth);
-          if (found) return found;
-          unresolved ||= found === undefined;
+        for (const path of paths) {
+          for (const use of usesOf(trace, caller, local, undefined, path)) {
+            const found = ssrCallSite(ctx, use, visited, depth);
+            if (found) return found;
+            unresolved ||= found === undefined;
+          }
         }
       }
     }
@@ -244,6 +337,11 @@ function ssrCallSite(
   let fn = nearestFunctionOrProgram(node.__doctorParent);
   while (fn && fn.type !== "Program") {
     if (isRouterScrollBehavior(source, fn)) return null;
+    const pluginEntry = clientPluginEntryOwner(ctx, source, fn);
+    if (pluginEntry) {
+      const caller = findSsrCaller(ctx, source, pluginEntry, visited, depth + 1);
+      return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : caller;
+    }
     const holder = objectHolding(fn);
     const parent = holder.__doctorParent;
     if (
@@ -347,12 +445,18 @@ function isComposableName(name: string) {
   return /^use[A-Z0-9]/.test(name);
 }
 
-function usesOf(trace: Trace, source: Source, name: string, declaration?: AnyNode): Use[] {
+function usesOf(
+  trace: Trace,
+  source: Source,
+  name: string,
+  declaration?: AnyNode,
+  path: string[] = [],
+): Use[] {
   const target =
     declaration ??
     topLevelDeclarations(source.program).find((declaration: AnyNode) => declaration?.name === name);
   const uses: Use[] = [];
-  bindingUses(trace, source, { name, path: [] }, target ?? null, uses);
+  bindingUses(trace, source, { name, path }, target ?? null, uses);
   return uses;
 }
 
@@ -381,7 +485,7 @@ function bindingUses(trace: Trace, source: Source, root: Root, target: AnyNode, 
   const evidence = localEvidence(program);
   walk(program, (node) => {
     if (node.type !== "Identifier" || node.name !== root.name || node === target) return;
-    if (!isReference(node)) return;
+    if (trace.registrationReferences?.has(node) || !isReference(node)) return;
     const binding = evidence.binding(node);
     if (target ? binding && binding.node === target && !binding.written : !binding)
       valueUses(trace, source, node, root, uses);
@@ -435,7 +539,7 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
       continue;
     }
     if (parent?.type !== "MemberExpression" || parent.object !== value) break;
-    if (!path.length || parent.computed || propertyName(parent.property) !== path[0]) return;
+    if (!path.length || staticMemberName(parent) !== path[0]) return;
     value = parent;
     path = path.slice(1);
   }
@@ -498,6 +602,10 @@ function propertyName(node: AnyNode): string | null {
   if (node?.type === "Identifier") return node.name;
   if (node?.type === "Literal" && typeof node.value === "string") return node.value;
   return null;
+}
+
+function staticMemberName(node: AnyNode): string | null {
+  return !node.computed || node.property?.type === "Literal" ? propertyName(node.property) : null;
 }
 
 /** The local a `{ key }` or `{ key: local }` pattern binds, or `null`. */
@@ -664,7 +772,7 @@ function expressionUses(
         continue;
       }
       if (parent?.type !== "MemberExpression" || parent.object !== value) break;
-      if (!path.length || parent.computed || propertyName(parent.property) !== path[0]) {
+      if (!path.length || staticMemberName(parent) !== path[0]) {
         value = null;
         break;
       }
