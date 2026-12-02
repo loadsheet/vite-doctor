@@ -1,4 +1,5 @@
-import { dirname, relative, resolve } from "pathe";
+import { basename, dirname, relative, resolve } from "pathe";
+import type { Program } from "oxc-parser";
 import type selectorParser from "postcss-selector-parser";
 import type {
   ProjectInfo,
@@ -9,8 +10,10 @@ import type {
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { loadVueCompilerSfc } from "../../../core/internal/lazy-parsers.js";
 import { parseScriptSync } from "../../../core/internal/script.js";
+import { analyzeScriptProgram } from "../../../core/internal/script-scope.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { walkScriptLocal } from "../../../core/rule-authoring.js";
+import { inferNuxtAppSourceDirectory } from "../../nuxt/rules/nuxt/app-source-directory.js";
 import { ownerRoot } from "./inventory.js";
 
 const classEvidenceByProject = new WeakMap<
@@ -19,7 +22,9 @@ const classEvidenceByProject = new WeakMap<
 >();
 const sourceExclude = ["**/{node_modules,.git,.nuxt,.output,dist,coverage}/**"];
 const selectorMethods = new Set(["querySelector", "querySelectorAll", "matches", "closest"]);
-const selectorCall = /\b(?:querySelector(?:All)?|matches|closest)\s*\(/;
+const selectorCall = /\b(?:querySelector(?:All)?|matches|closest)\b/;
+const cssImport = /^(?:(['"])([^\\]*?)\1|url\(\s*(?:(['"])([^\\]*?)\3|([^\s'"()\\]+))\s*\))/i;
+const nuxtConfig = /^nuxt\.config\.[cm]?[jt]s$/;
 
 export function projectClassEvidence(ctx: RuleContext): Promise<ReadonlySet<string>> {
   const owner = ownerRoot(ctx);
@@ -51,11 +56,33 @@ async function collectProjectClasses(
       .filter(
         (file) => owningWorkspacePackage(packages, relative(ctx.project.root, file)) === owner,
       );
+  const isNuxt =
+    packages.find(({ root }) => root === owner)?.framework === "nuxt" ||
+    files("nuxt.config.{ts,mts,cts,js,mjs,cjs}").length > 0;
+  const appSource = isNuxt ? inferNuxtAppSourceDirectory(ctx, cwd) : undefined;
+  const visitImport = (from: string, source: string, inCss: boolean) => {
+    if (/^(?:[\w+.-]+:|\/\/|tailwindcss(?:\/|$))|[?#]/.test(source)) return;
+    const alias = /^([~@]{1,2})\/(.*)$/.exec(source);
+    const local = alias
+      ? appSource && resolve(alias[1]?.length === 1 ? appSource : cwd, alias[2] ?? "")
+      : source.startsWith("/")
+        ? resolve(cwd, `.${source}`)
+        : source.startsWith(".") || inCss
+          ? resolve(dirname(from), source)
+          : undefined;
+    const target =
+      (local && cssFile(ctx.fs, local)) ?? resolvePackageCss(ctx.fs, from, source, inCss);
+    if (target) visitCss(target);
+  };
   const visitCss = (file: string) => {
+    if (file.endsWith(".module.css")) return;
     const path = ctx.fs.realpath(file) ?? file;
+    if (path.endsWith(".module.css")) return;
     if (seenCss.has(path)) return;
     seenCss.add(path);
-    const css = ctx.fs.readText(file);
+    collectCss(file, ctx.fs.readText(file));
+  };
+  const collectCss = (file: string, css: string | undefined) => {
     if (css === undefined) return;
     let root;
     try {
@@ -66,18 +93,33 @@ async function collectProjectClasses(
     }
     root.walkRules(({ selector }) => collectSelectorClasses(parser, selector, classes));
     root.walkAtRules("import", ({ params }) => {
-      const source = /^(?:url\(\s*)?(['"])(.*?)\1/.exec(params)?.[2];
-      if (!source || /^(?:[\w+.-]+:|\/\/|tailwindcss(?:\/|$))/.test(source)) return;
-      const local = resolve(dirname(path), source);
-      const target =
-        source.startsWith(".") || ctx.fs.stat(local)?.isFile()
-          ? local
-          : resolvePackageCss(ctx.fs, path, source);
-      if (target) visitCss(target);
+      const match = cssImport.exec(params);
+      const source = match?.[2] ?? match?.[4] ?? match?.[5];
+      if (source) visitImport(file, source, true);
     });
   };
 
-  for (const file of files("**/*.css")) visitCss(file);
+  const collectScript = (file: string, source: string, lang?: string) => {
+    const config = appSource && nuxtConfig.test(basename(file)) && dirname(file) === cwd;
+    if (!config && !source.includes(".css") && !selectorCall.test(source)) return;
+    const { program, errors } = parseScriptSync(lang ? `${file}.${lang}` : file, source, {
+      preserveParens: false,
+      range: true,
+    });
+    if (errors.length) return;
+    for (const statement of program.body) {
+      if (
+        statement.type === "ImportDeclaration" &&
+        statement.importKind !== "type" &&
+        statement.source.value.endsWith(".css")
+      )
+        visitImport(file, statement.source.value, false);
+    }
+    if (config) {
+      for (const source of nuxtCssSources(program)) visitImport(file, source, false);
+    }
+    if (selectorCall.test(source)) collectScriptClasses(parser, program, classes);
+  };
   for (const file of files("{README.md,docs/**/*.md}")) {
     const markdown = ctx.fs.readText(file);
     if (!markdown) continue;
@@ -87,14 +129,21 @@ async function collectProjectClasses(
   }
   for (const file of files("**/*.{vue,js,mjs,cjs,jsx,ts,mts,cts,tsx}")) {
     const source = ctx.fs.readText(file);
-    if (!source || !selectorCall.test(source)) continue;
+    if (!source) continue;
     if (file.endsWith(".vue")) {
-      const { script, scriptSetup } = loadVueCompilerSfc().parse(source).descriptor;
+      if (!/<style\b/.test(source) && !source.includes(".css") && !selectorCall.test(source))
+        continue;
+      const { script, scriptSetup, styles } = loadVueCompilerSfc().parse(source).descriptor;
       for (const block of [script, scriptSetup]) {
-        if (block)
-          collectScriptClasses(parser, `${file}.${block.lang ?? "js"}`, block.content, classes);
+        if (block) collectScript(file, block.content, block.lang ?? "js");
       }
-    } else collectScriptClasses(parser, file, source, classes);
+      for (const style of styles) {
+        if (style.scoped || style.module !== undefined || (style.lang && style.lang !== "css"))
+          continue;
+        if (style.src) visitImport(file, style.src, false);
+        else collectCss(file, style.content);
+      }
+    } else collectScript(file, source);
   }
   return classes;
 }
@@ -131,22 +180,78 @@ function collectSelectorClasses(
 
 function collectScriptClasses(
   parser: ReturnType<typeof selectorParser>,
-  file: string,
-  source: string,
+  program: Program,
   classes: Set<string>,
 ) {
-  const { program } = parseScriptSync(file, source, { preserveParens: false });
+  const globals = new Set<unknown>(
+    analyzeScriptProgram(
+      program,
+      program.sourceType === "module" ? "module" : "script",
+    ).globalScope?.through.map(({ identifier }) => identifier),
+  );
+  const isGlobal = (node: ScriptAstNode, name: string) =>
+    node.type === "Identifier" && node.name === name && globals.has(node);
+  const receiver = (node: ScriptAstNode): "document" | "element" | undefined => {
+    if (isGlobal(node, "document")) return "document";
+    if (node.type === "ChainExpression") return receiver(node.expression);
+    if (node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier") {
+      if (
+        node.property.name === "document" &&
+        (isGlobal(node.object, "window") || isGlobal(node.object, "globalThis"))
+      )
+        return "document";
+      if (
+        ["body", "documentElement", "head"].includes(node.property.name) &&
+        receiver(node.object) === "document"
+      )
+        return "element";
+    }
+    if (
+      node.type !== "CallExpression" ||
+      node.callee.type !== "MemberExpression" ||
+      node.callee.computed ||
+      node.callee.property.type !== "Identifier"
+    )
+      return;
+    const { object, property } = node.callee;
+    const kind = receiver(object);
+    if (kind && property.name === "querySelector") return "element";
+    if (
+      kind === "document" &&
+      ["getElementById", "createElement", "createElementNS"].includes(property.name)
+    )
+      return "element";
+    if (kind === "element" && property.name === "closest") return "element";
+  };
   walkScriptLocal(program, (node: ScriptAstNode) => {
     if (node.type !== "CallExpression" || node.callee.type !== "MemberExpression") return;
-    const { property, computed } = node.callee;
+    const { object, property, computed } = node.callee;
     if (computed || property.type !== "Identifier" || !selectorMethods.has(property.name)) return;
+    const kind = receiver(object);
+    if (
+      !kind ||
+      (kind === "document" && (property.name === "matches" || property.name === "closest"))
+    )
+      return;
     const selector = node.arguments[0];
     if (selector?.type === "Literal" && typeof selector.value === "string")
       collectSelectorClasses(parser, selector.value, classes);
   });
 }
 
-function resolvePackageCss(fs: RuleFileSystem, from: string, source: string): string | undefined {
+function cssFile(fs: RuleFileSystem, path: string): string | undefined {
+  if (path.endsWith(".css")) return fs.stat(path)?.isFile() ? path : undefined;
+  if (fs.stat(path)?.isFile()) return undefined;
+  const css = `${path}.css`;
+  return fs.stat(css)?.isFile() ? css : undefined;
+}
+
+function resolvePackageCss(
+  fs: RuleFileSystem,
+  from: string,
+  source: string,
+  inCss: boolean,
+): string | undefined {
   const [, name, subpath] = /^((?:@[\w.-]+\/)?[\w-][\w.-]*)(?:\/([\w./-]+))?$/.exec(source) ?? [];
   if (!name) return undefined;
   for (let dir = dirname(from); ; dir = dirname(dir)) {
@@ -155,33 +260,167 @@ function resolvePackageCss(fs: RuleFileSystem, from: string, source: string): st
     if (manifest && typeof manifest === "object") {
       const exports = "exports" in manifest ? manifest.exports : undefined;
       const key = subpath ? `./${subpath}` : ".";
-      const target =
-        exports && typeof exports === "object" && key in exports
-          ? Reflect.get(exports, key)
-          : subpath
-            ? undefined
-            : exports;
-      const exported = cssExport(target);
-      const fallback = subpath ?? ("style" in manifest ? manifest.style : undefined);
-      const file = exported ?? (exports === undefined ? fallback : undefined);
-      if (typeof file === "string" && file.endsWith(".css")) {
-        const path = resolve(root, file);
-        if (relative(root, path).startsWith("../")) return undefined;
-        if (fs.stat(path)?.isFile()) return path;
-      }
-      return undefined;
+      const file =
+        exports != null
+          ? stableCssExport(exports, key, inCss)
+          : (subpath ?? (inCss && "style" in manifest ? manifest.style : undefined));
+      if (typeof file !== "string") return undefined;
+      const path = resolve(root, file);
+      if (relative(root, path).startsWith("../")) return undefined;
+      return inCss ? cssFile(fs, path) : path.endsWith(".css") ? cssFile(fs, path) : undefined;
     }
     if (dir === dirname(dir)) return undefined;
   }
 }
 
-function cssExport(target: unknown): string | undefined {
-  if (typeof target === "string")
-    return target.startsWith("./") && target.endsWith(".css") ? target : undefined;
-  if (!target || typeof target !== "object") return undefined;
-  for (const condition of ["style", "import", "default"]) {
-    if (!(condition in target)) continue;
-    const file = cssExport(Reflect.get(target, condition));
-    if (file) return file;
+function stableCssExport(exports: unknown, key: string, inCss: boolean): string | undefined {
+  const entries =
+    exports && typeof exports === "object" && !Array.isArray(exports)
+      ? Object.entries(exports)
+      : [];
+  let target = key === "." ? exports : undefined;
+  let wildcard: string | undefined;
+  if (entries.some(([name]) => name.startsWith("."))) {
+    target = entries.find(([name]) => name === key)?.[1];
+    if (target === undefined) {
+      const patterns = entries.flatMap(([name, value]) => {
+        const [prefix, suffix, extra] = name.split("*");
+        return prefix !== undefined &&
+          suffix !== undefined &&
+          extra === undefined &&
+          key.startsWith(prefix) &&
+          key.endsWith(suffix) &&
+          key.length > prefix.length + suffix.length
+          ? [{ prefix, suffix, value }]
+          : [];
+      });
+      patterns.sort(
+        (a, b) => b.prefix.length - a.prefix.length || b.suffix.length - a.suffix.length,
+      );
+      const pattern = patterns[0];
+      if (!pattern) return;
+      target = pattern.value;
+      wildcard = key.slice(pattern.prefix.length, key.length - pattern.suffix.length);
+    }
   }
+  const profiles = inCss
+    ? [["style"]]
+    : [
+        ["module", "browser"],
+        ["module", "node"],
+      ];
+  const targets = profiles.flatMap((profile) =>
+    ["development", "production"].map((mode) =>
+      cssExport(target, new Set([...profile, mode, "import", "default"])),
+    ),
+  );
+  const first = targets[0];
+  if (typeof first !== "string" || !targets.every((value) => value === first)) return;
+  const path = wildcard === undefined ? first : first.replaceAll("*", wildcard);
+  if (path.startsWith("./") && !/(?:^|\/)(?:\.\.|node_modules)(?:\/|$)|[\\%?#]/.test(path))
+    return path;
+}
+
+function cssExport(target: unknown, conditions: Set<string>): string | null | undefined {
+  if (typeof target === "string" || target === null) return target;
+  if (Array.isArray(target)) {
+    for (const item of target) {
+      const result = cssExport(item, conditions);
+      if (result !== undefined) return result;
+    }
+  } else if (target && typeof target === "object") {
+    for (const [condition, item] of Object.entries(target)) {
+      if (!conditions.has(condition)) continue;
+      const result = cssExport(item, conditions);
+      if (result !== undefined) return result;
+    }
+  }
+}
+
+function nuxtCssSources(program: Program): string[] {
+  const exported = program.body.find(
+    (node) => node.type === "ExportDefaultDeclaration",
+  )?.declaration;
+  const config =
+    exported?.type === "CallExpression" &&
+    exported.callee.type === "Identifier" &&
+    exported.callee.name === "defineNuxtConfig"
+      ? exported.arguments[0]
+      : exported;
+  if (config?.type !== "ObjectExpression") return [];
+  const css = config.properties
+    .toReversed()
+    .find(
+      (node) =>
+        node.type === "SpreadElement" ||
+        (node.type === "Property" &&
+          !node.computed &&
+          ((node.key.type === "Identifier" && node.key.name === "css") ||
+            (node.key.type === "Literal" && node.key.value === "css"))),
+    );
+  if (css?.type !== "Property" || css.value.type !== "ArrayExpression") return [];
+  return css.value.elements.flatMap((item) => {
+    if (item?.type === "Literal" && typeof item.value === "string") return [item.value];
+    if (
+      item?.type !== "CallExpression" ||
+      item.callee.type !== "Identifier" ||
+      item.arguments.length !== 2
+    )
+      return [];
+    const [base, path] = item.arguments;
+    if (base?.type !== "Identifier" || path?.type !== "Literal" || typeof path.value !== "string")
+      return [];
+    const name = base.name;
+    const dirname = program.body
+      .flatMap((node) =>
+        node.type === "VariableDeclaration" && node.kind === "const" ? node.declarations : [],
+      )
+      .find(({ id }) => id.type === "Identifier" && id.name === name)?.init;
+    if (
+      dirname?.type !== "CallExpression" ||
+      dirname.callee.type !== "Identifier" ||
+      dirname.arguments.length !== 1
+    )
+      return [];
+    const [fileUrl] = dirname.arguments;
+    if (
+      fileUrl?.type !== "CallExpression" ||
+      fileUrl.callee.type !== "Identifier" ||
+      fileUrl.arguments.length !== 1
+    )
+      return [];
+    const [url] = fileUrl.arguments;
+    if (
+      url?.type !== "MemberExpression" ||
+      url.computed ||
+      url.object.type !== "MetaProperty" ||
+      url.object.meta.name !== "import" ||
+      url.object.property.name !== "meta" ||
+      url.property.type !== "Identifier" ||
+      url.property.name !== "url"
+    )
+      return [];
+    const imported = (modules: string[], name: string, local: string) =>
+      program.body.some(
+        (node) =>
+          node.type === "ImportDeclaration" &&
+          node.importKind !== "type" &&
+          modules.includes(node.source.value) &&
+          node.specifiers.some(
+            (specifier) =>
+              specifier.type === "ImportSpecifier" &&
+              specifier.importKind !== "type" &&
+              specifier.imported.type === "Identifier" &&
+              specifier.imported.name === name &&
+              specifier.local.name === local,
+          ),
+      );
+    if (
+      !imported(["node:path", "path", "pathe"], "join", item.callee.name) ||
+      !imported(["node:path", "path", "pathe"], "dirname", dirname.callee.name) ||
+      !imported(["node:url", "url"], "fileURLToPath", fileUrl.callee.name)
+    )
+      return [];
+    return [`./${path.value}`];
+  });
 }

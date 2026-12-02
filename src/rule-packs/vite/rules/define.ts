@@ -5,9 +5,9 @@ import { diagnostics } from "../../../diagnostics.js";
 import {
   isLiteralPrimitive,
   isViteConfigFile,
+  looksLikeSecretName,
   readProjectSources,
   readViteConfigFacts,
-  SECRET_NAME_RE,
   hasTypeDeclaration,
   propertyName,
   memberPath,
@@ -252,7 +252,7 @@ export const noSecretDefine = createRule({
         } = readAliasInitializers(ctx.file.text);
         for (const entry of readDefineEntriesFromCurrentFile(ctx, node)) {
           if (
-            !SECRET_NAME_RE.test(entry.key) &&
+            !looksLikeSecretName(entry.key) &&
             !(entry.traceValues ?? [entry]).some((value) =>
               resolvesSecretAlias(
                 value.rawValue,
@@ -1348,7 +1348,7 @@ function resolvesSecretAlias(
     try {
       parsed = parseScriptScope(`(${current.value})`);
     } catch {
-      if (SECRET_NAME_RE.test(current.value)) return true;
+      if (looksLikeSecretName(current.value)) return true;
       continue;
     }
     const serializedNodes = new Set<unknown>();
@@ -1946,13 +1946,13 @@ function resolvesSecretAlias(
         continue;
       }
       if (
-        (node.type === "Identifier" && SECRET_NAME_RE.test(node.name as string)) ||
+        (node.type === "Identifier" && looksLikeSecretName(node.name as string)) ||
         (node.type === "TemplateLiteral" &&
           (node.expressions as unknown[]).length === 0 &&
-          SECRET_NAME_RE.test((node.quasis as AnyNode[])[0]?.value.cooked ?? "")) ||
+          looksLikeSecretName((node.quasis as AnyNode[])[0]?.value.cooked ?? "")) ||
         (node.type === "Literal" &&
           typeof node.value === "string" &&
-          SECRET_NAME_RE.test(node.value))
+          looksLikeSecretName(node.value))
       )
         return true;
       if (node.type === "LogicalExpression") {

@@ -17,6 +17,64 @@ const diagnose = (files: Record<string, string>, framework: "vite" | "nuxt" = "n
     files,
   });
 
+test.each(["unused.css", "app.module.css"])(
+  "does not count literal selectors in %s",
+  async (file) => {
+    const { diagnostics } = await diagnose(
+      {
+        "src/theme.css": theme,
+        [`src/${file}`]: ".flex-cols { display: flex }",
+        "src/main.ts": file.endsWith(".module.css") ? `import './${file}';` : "",
+        "src/App.vue": '<template><div class="flex-cols" /></template>',
+      },
+      "vite",
+    );
+    expect(diagnostics.map(({ why }) => why)).toEqual([expect.stringContaining('"flex-cols"')]);
+  },
+);
+
+test("only DOM receivers provide selector hook evidence", async () => {
+  const { diagnostics } = await diagnose(
+    {
+      "src/theme.css": theme,
+      "src/main.ts": `
+const router = { matches: (path: string) => path === location.pathname };
+router.matches('.flex-cols');
+function shadow(document: typeof router) { document.matches('.local-hook'); }
+window.document.querySelector('main')?.closest('.dom-hook');
+`,
+      "src/App.vue": '<template><div class="flex-cols local-hook dom-hook" /></template>',
+    },
+    "vite",
+  );
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining('"flex-cols"'),
+    expect.stringContaining('"local-hook"'),
+  ]);
+});
+
+test.each([
+  '"style-fixture/themes/dark.css"',
+  "url(style-fixture/themes/dark.css)",
+  'url("style-fixture/themes/dark.css")',
+])("collects the Vite-selected package stylesheet from @import %s", async (source) => {
+  const { diagnostics } = await diagnose(
+    {
+      "src/theme.css": theme,
+      "src/main.ts": "import './styles.css';",
+      "src/styles.css": `@import ${source};`,
+      "src/App.vue": '<template><div class="selected-theme skipped-theme" /></template>',
+      "node_modules/style-fixture/package.json": JSON.stringify({
+        exports: { "./themes/*.css": [{ import: "./dist/*.css", style: "./alternate.css" }] },
+      }),
+      "node_modules/style-fixture/dist/dark.css": ".selected-theme { color: black; }",
+      "node_modules/style-fixture/alternate.css": ".skipped-theme { color: white; }",
+    },
+    "vite",
+  );
+  expect(diagnostics.map(({ why }) => why)).toEqual([expect.stringContaining('"skipped-theme"')]);
+});
+
 test("linkcraftstudio/feedlog app/components/MarkdownEditorShell.vue:220", async () => {
   const { diagnostics } = await diagnose({
     "app/assets/css/tailwind.css": theme,
