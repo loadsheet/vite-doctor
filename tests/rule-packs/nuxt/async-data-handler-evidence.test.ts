@@ -32,7 +32,7 @@ export default defineEventHandler(async (event) => {
   return { html, subject: name.trim() }
 })`;
 
-test("Mokkapps/nuxt-email-renderer client/app/components/EmailTemplateViewer.vue:21 skips a POST whose handler only reads", async () => {
+test("skips a POST whose same-app handler only validates, reads storage and returns", async () => {
   expect(
     await findings({
       "app/components/EmailTemplateViewer.vue": page("'/api/render'"),
@@ -184,7 +184,7 @@ export default defineEventHandler(async (event) => {
   ).toEqual([possibleWrite]);
 });
 
-test("keeps the POST warning for a module route a manifest maps to an unreadable handler", async () => {
+test("Mokkapps/nuxt-email-renderer client/app/components/EmailTemplateViewer.vue:21 keeps the POST warning when the module handler calls a Nitro hook", async () => {
   expect(
     await findings({
       "app/components/EmailTemplateViewer.vue": page("'/__nuxt-email-renderer/api/render'"),
