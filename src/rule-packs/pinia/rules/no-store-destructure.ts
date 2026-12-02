@@ -1,15 +1,30 @@
 import { relative } from "pathe";
 import { createRule, type RuleContext } from "../../../core/index.js";
-import { ownPropertyName } from "../../../core/internal/shared-state-writes.js";
+import {
+  findLocalStateWrites,
+  findSharedStateWrites,
+  findThisWrites,
+  ownPropertyName,
+  rebindsThis,
+  type SharedStateWrite,
+} from "../../../core/internal/shared-state-writes.js";
 import { diagnostics } from "../diagnostics.js";
 import {
   collectStores,
+  FUNCTIONS,
   enclosing,
   findStoreCalls,
+  implicitImportsEnabled,
+  readProperties,
   storeRange,
+  unwrap,
+  vueApiCall,
+  walk,
   type AnyNode,
   type CollectedStore,
   type StoreCall,
+  type StoreCollection,
+  type StoreKey,
 } from "./store-inventory.js";
 
 const RULE_ID = "pinia/state/no-store-destructure";
@@ -19,8 +34,8 @@ export const noStoreDestructure = createRule({
     id: RULE_ID,
     title: "Destructure store state and getters through storeToRefs()",
     description:
-      "Report state and getters destructured straight from a Pinia store during setup, which copies their current values.",
-    why: "A Pinia store is a reactive() object, and Pinia's docs say it cannot be destructured: like props, reading a state property or getter into a local copies its current value. The local never changes when the store does, so templates, computed values, and watchers that read it go stale. Actions are bound to the store and can be destructured.",
+      "Report state and getters destructured straight from a Pinia store during setup when the captured value can go stale.",
+    why: "Destructuring reads the store property once. Replacing it leaves the local holding the previous value. In-place changes to a reactive object still reach readers of its properties. A getter that returns a function without reading reactive state can keep reading state when the function is called.",
     recommendedReplacement:
       "Destructure state and getters from storeToRefs(store), which returns a ref for each of them, and keep destructuring actions from the store itself. Or read store.key where the value is used.",
     examples: [
@@ -52,17 +67,38 @@ export const noStoreDestructure = createRule({
         const collection = await collectStores(ctx);
         if (!collection.stores.length) return;
         const gaps = new Map<CollectedStore, Set<string>>();
-        for (const call of await findStoreCalls(ctx, collection)) {
+        const calls = await findStoreCalls(ctx, collection);
+        const replacements = new Map<CollectedStore, Set<string | null>>();
+        for (const call of calls) {
+          const keys = replacements.get(call.store) ?? new Set();
+          for (const use of storeUses(call))
+            recordReplacement(keys, use, (node) => call.parents.get(node));
+          replacements.set(call.store, keys);
+        }
+        const stableObjects = new Map<CollectedStore, Set<string>>();
+        for (const call of calls) {
           for (const pattern of destructuredStore(call)) {
             if (call.contextOf(pattern) !== "setup") continue;
             const { inventory } = call.store;
+            let stable = stableObjects.get(call.store);
+            if (!stable) {
+              stable = await stableObjectKeys(
+                ctx,
+                collection,
+                call.store,
+                replacements.get(call.store) ?? new Set(),
+              );
+              stableObjects.set(call.store, stable);
+            }
             const copied: string[] = [];
             for (const property of pattern.properties) {
               const key = property.type === "Property" ? ownPropertyName(property) : null;
               if (key === null) continue;
-              const kind = inventory.keys.get(key)?.kind;
-              if (kind === "state" || kind === "getter") copied.push(key);
-              else if (!kind && inventory.gap) {
+              const entry = inventory.keys.get(key);
+              if (entry?.kind === "state" && !stable.has(key)) copied.push(key);
+              else if (entry?.kind === "getter" && !returnsLiveFunction(call.store, entry))
+                copied.push(key);
+              else if (!entry && inventory.gap) {
                 const files = gaps.get(call.store) ?? new Set();
                 files.add(call.file);
                 gaps.set(call.store, files);
@@ -92,26 +128,198 @@ export const noStoreDestructure = createRule({
  * Object patterns that receive the store itself: `const { a } = useXStore()`, or a pattern
  * destructuring a const binding of the store.
  */
-function destructuredStore(call: StoreCall): AnyNode[] {
-  const patterns: AnyNode[] = [];
-  const { expression, parent } = enclosing(call.call, call.parents);
-  const pattern = objectPattern(expression, parent);
-  if (pattern) return [pattern];
+function* destructuredStore(call: StoreCall): Iterable<AnyNode> {
+  for (const node of storeUses(call)) {
+    const { expression, parent } = enclosing(node, call.parents);
+    const pattern = objectPattern(expression, parent);
+    if (pattern) yield pattern;
+  }
+}
+
+function* storeUses(call: StoreCall, node = call.call): Iterable<AnyNode> {
+  yield node;
+  const { expression, parent } = enclosing(node, call.parents);
   if (
     parent?.type !== "VariableDeclarator" ||
     parent.init !== expression ||
     parent.id?.type !== "Identifier" ||
     call.parents.get(parent)?.kind !== "const"
   )
-    return patterns;
+    return;
   const [variable] = call.source.scope.scopeManager.getDeclaredVariables(parent);
   for (const reference of variable?.references ?? []) {
     if (reference.init || !reference.isRead()) continue;
-    const use = enclosing(reference.identifier, call.parents);
-    const found = objectPattern(use.expression, use.parent);
-    if (found) patterns.push(found);
+    yield* storeUses(call, reference.identifier);
   }
-  return patterns;
+}
+
+function returnsLiveFunction(store: CollectedStore, entry: StoreKey): boolean {
+  if (store.inventory.kind !== "option" || !FUNCTIONS.has(entry.value?.type)) return false;
+  const getter = entry.value;
+  if (
+    getter.async ||
+    getter.generator ||
+    getter.params.some((param: AnyNode) => param.type !== "Identifier")
+  )
+    return false;
+  const body = getter.body;
+  if (body.type !== "BlockStatement") return FUNCTIONS.has(unwrap(body)?.type);
+  const statement = body.body[0];
+  return (
+    body.body.length === 1 &&
+    statement?.type === "ReturnStatement" &&
+    FUNCTIONS.has(unwrap(statement.argument)?.type)
+  );
+}
+
+async function stableObjectKeys(
+  ctx: RuleContext,
+  collection: StoreCollection,
+  store: CollectedStore,
+  external: Set<string | null>,
+): Promise<Set<string>> {
+  const keys = new Set<string>();
+  if (external.has(null) || store.inventory.gap) return keys;
+  const { scope } = store;
+  const { file, text } = store.located.module;
+  const options = store.inventory.kind === "option";
+  for (const [name, entry] of store.inventory.keys) {
+    if (entry.kind !== "state" || external.has(name)) continue;
+    const init = entry.value;
+    if (options) {
+      if (isObjectLiteral(init)) keys.add(name);
+      continue;
+    }
+    const api = vueApiCall(ctx, file, scope, init);
+    if (api !== "ref" && api !== "reactive") continue;
+    const initial = unwrap(init.arguments[0]);
+    if (!isObjectLiteral(initial)) continue;
+    if (api === "reactive") {
+      keys.add(name);
+    } else if (entry.binding) {
+      const writes = findLocalStateWrites(
+        ctx,
+        file,
+        text,
+        scope,
+        entry.binding,
+        "ref",
+        () => undefined,
+      );
+      if (!writes.some((write) => !write.path.length && write.kind !== "mutating-call"))
+        keys.add(name);
+    }
+  }
+  if (!keys.size) return keys;
+  if (options) {
+    for (const entry of store.inventory.keys.values()) {
+      if (entry.kind === "state" || entry.value?.type !== "FunctionExpression") continue;
+      for (const write of findThisWrites(ctx, file, text, scope, entry.value, () => undefined))
+        recordWholeWrite(external, write);
+      const parents = new WeakMap<AnyNode, AnyNode>();
+      walk(scope, entry.value.body, (node, ancestors) => {
+        if (rebindsThis(node)) return false;
+        if (ancestors.length) parents.set(node, ancestors.at(-1));
+        if (node.type === "ThisExpression")
+          recordReplacement(external, node, (child) => parents.get(child));
+      });
+    }
+  }
+  if (!external.has(null)) await recordImportedWrites(ctx, collection, store, external);
+  if (external.has(null)) keys.clear();
+  else for (const name of keys) if (external.has(name)) keys.delete(name);
+  return keys;
+}
+
+async function recordImportedWrites(
+  ctx: RuleContext,
+  { resolveUse, registeredNames }: StoreCollection,
+  store: CollectedStore,
+  replacements: Set<string | null>,
+) {
+  const graph = await ctx.inventory.importGraph();
+  for (const [index, exportName] of store.exportNames.entries()) {
+    const writes = await findSharedStateWrites(ctx, graph, {
+      file: store.located.module.file,
+      exportName,
+      shape: "reactive",
+      access: "call",
+      autoImports:
+        index === 0
+          ? {
+              names: (file) =>
+                registeredNames(file, store.located) ??
+                store.exportNames.filter((name) => name !== "default"),
+              resolve(file, name, kind) {
+                if (kind === "implicit" && !implicitImportsEnabled(ctx, file)) return undefined;
+                const registered = registeredNames(file, store.located);
+                if (registered) return registered.includes(name) ? "resolved" : undefined;
+                if (kind === "explicit") return undefined;
+                const target = resolveUse(file, { kind: "auto-import", name });
+                if (target?.store === store.located) return target.byName ? "by-name" : "resolved";
+              },
+            }
+          : undefined,
+    });
+    for (const write of writes) recordWholeWrite(replacements, write);
+  }
+}
+
+function recordWholeWrite(keys: Set<string | null>, write: SharedStateWrite) {
+  const path =
+    write.path[0] === "$state" && write.path.length > 1 ? write.path.slice(1) : write.path;
+  if (
+    !path.length ||
+    (path.length === 1 && (write.kind !== "mutating-call" || path[0] === "$state"))
+  )
+    keys.add(path[0] === "$state" ? null : (path[0] ?? null));
+}
+
+function isObjectLiteral(node: AnyNode): boolean {
+  return node?.type === "ObjectExpression" || node?.type === "ArrayExpression";
+}
+
+function recordReplacement(
+  keys: Set<string | null>,
+  use: AnyNode,
+  parentOf: (node: AnyNode) => AnyNode,
+) {
+  let receiver = use;
+  let member = parentOf(receiver);
+  while (unwrap(member) === receiver) {
+    receiver = member;
+    member = parentOf(receiver);
+  }
+  if (member?.type !== "MemberExpression" || member.object !== receiver) return;
+  const name = ownPropertyName({
+    type: "Property",
+    key: member.property,
+    computed: member.computed,
+  });
+  let expression = member;
+  let parent = parentOf(expression);
+  while (unwrap(parent) === expression) {
+    expression = parent;
+    parent = parentOf(expression);
+  }
+  if (
+    (parent?.type === "AssignmentExpression" && parent.left === expression) ||
+    ((parent?.type === "UpdateExpression" ||
+      (parent?.type === "UnaryExpression" && parent.operator === "delete")) &&
+      parent.argument === expression)
+  ) {
+    keys.add(name === "$state" ? null : name);
+  } else if (parent?.type === "CallExpression" && parent.callee === expression) {
+    if (name === "$reset" || name === "$hydrate") keys.add(null);
+    if (name === "$patch") {
+      const { properties, complete } = readProperties(parent.arguments[0]);
+      if (!complete) keys.add(null);
+      else
+        for (const [key, property] of properties) {
+          if (unwrap(property.value)?.type !== "ObjectExpression") keys.add(key);
+        }
+    }
+  }
 }
 
 function objectPattern(expression: AnyNode, parent: AnyNode): AnyNode {
@@ -145,7 +353,7 @@ function report(ctx: RuleContext, call: StoreCall, pattern: AnyNode, keys: strin
   const range = storeRange(ctx, call.file, call.text, pattern);
   ctx.report(
     diagnostics.PINIA0005({
-      why: `This destructures ${list} straight from store "${id}" (${definition}). The store is a reactive() object, so each local holds the value it had when setup ran and does not update when the store changes.${byName}`,
+      why: `This destructures ${list} straight from store "${id}" (${definition}). Each local keeps the value read during setup. If Pinia replaces the property or reevaluates the getter, the local does not receive the new value.${byName}`,
       fix: `Destructure ${keys.join(", ")} from storeToRefs(store) (imported from pinia) and read them with .value in script${actions.length ? `; keep destructuring the actions ${actions.join(", ")} from the store` : ""}. Or read store.${keys[0]} where the value is used.`,
     }),
     {
