@@ -1790,10 +1790,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/routing/no-hash-sensitive-route-fullpath-in-ssr-markup": {
     description:
-      "Flags hash sensitive route fullpath in SSR markup in Nuxt routing code before it leaks into runtime behavior.",
-    why: "Server-rendered markup must match the first client render. Browser-only state, time, randomness, or hash-sensitive URLs can create hydration mismatches.",
+      "Finds rendered Nuxt template expressions and page keys that read route.fullPath directly or through a computed value.",
+    why: "The browser can include a URL fragment in route.fullPath. The server never receives that fragment, so markup or page keys derived from it can differ during hydration. Event handlers can read it after hydration.",
     recommendedReplacement:
-      "Remove hash sensitive route fullpath in SSR markup, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Build the rendered value from route.path, route.params, or route.query.",
     examples: [
       {
         title: "Avoid fullPath in SSR markup",
@@ -2236,7 +2236,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/structure/no-app-types-in-server": {
-    description: "Report type-only imports of app code in Nuxt server code.",
+    description:
+      "Report type imports of app code in Nuxt server code, including inline `type` specifiers next to values that need no app API.",
     why: "Type-only imports are erased from the server bundle, but they couple server code to app internals. A refactor that adds a runtime import next to the type pulls app code into the server. Types used by both sides belong in shared/types/, which Nuxt auto-imports in both the app and the server.",
     recommendedReplacement:
       "Move types used by both the server and the app to shared/types/ and import them from there on both sides.",
@@ -2338,7 +2339,7 @@ export const ruleDocumentationMetadata = {
   },
   "vite/assets/no-public-src-import": {
     description: "Flags media and font imports from the project's root public directory.",
-    why: "Files in public are copied as-is and served from the root URL. Import image, font, and media assets from source when they need bundling, or reference public assets by URL when they should stay static. Dependency subpaths and source folders named public are not the project public directory. This rule resolves relative paths and standard Nuxt aliases against Project Inventory and uses the resolved publicDir supplied by the Vite Plugin Surface, including disabled directories. Without that inventory it assumes the default root public directory; custom Vite aliases and executable config settings are not inferred. Static JSON data imports are allowed because SSR pages may need build-time data instead of a runtime fetch.",
+    why: "Files in public are copied as-is and served from the root URL. Import image, font, and media assets from source when they need bundling, or reference public assets by URL when they should stay static. Dependency subpaths and source folders named public are not the project public directory. This rule resolves relative paths and standard Nuxt aliases against Project Inventory and uses the resolved publicDir supplied by the Vite Plugin Surface, including disabled directories. Without that inventory it assumes the default root public directory; custom Vite aliases and executable config settings are not inferred. Static JSON data imports are allowed because SSR pages may need build-time data instead of a runtime fetch. Explicit ?raw and ?inline imports are allowed because they ask Vite for content that a public URL does not provide.",
     recommendedReplacement:
       "Reference public media and font assets by root-relative URL, or move bundled assets into source.",
     examples: [
@@ -3629,7 +3630,7 @@ export const ruleDocumentationMetadata = {
   "vue/watch/require-post-flush-for-dom-read": {
     description:
       "Report watcher callbacks that read DOM state before Vue has flushed the component update.",
-    why: "Default watchers run before their owner's DOM update. Layout measurements can therefore reflect the previous render.",
+    why: "Default watchers run before their owner's DOM update. Layout measurements can therefore reflect the previous render, and a template ref under a v-if the watched state toggles is still unset.",
     recommendedReplacement:
       "Use { flush: 'post' }, watchPostEffect(), or await nextTick() before reading DOM state.",
     examples: [
@@ -3694,9 +3695,10 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/prefer-use-scroll-and-element": {
     description:
-      "Finds VueUse project code that should use the supported use scroll and element pattern instead.",
-    why: "VueUse scroll helpers provide reactive coordinates and manage listeners across mounting, target changes, and disposal.",
-    recommendedReplacement: "Use the VueUse-supported use scroll and element pattern instead.",
+      "Finds scroll coordinate and element bounds reads that can use reactive VueUse state. Skips scroll commands and layout snapshots in template gesture handlers, in a Vue nextTick() callback or after a confirmed await, and in watchers with explicit pre or post flush timing. Named callbacks used outside these handlers or schedulers do not get the callback exemption.",
+    why: "VueUse scroll and bounds helpers keep values reactive and manage their listeners and observers.",
+    recommendedReplacement:
+      "Use useWindowScroll() or useElementBounding() when the value needs to stay reactive. Keep native APIs for one-time measurements and scroll commands.",
     examples: [
       {
         title: "Use VueUse scroll helpers",
@@ -3726,9 +3728,9 @@ export const ruleDocumentationMetadata = {
   "vueuse/ssr/require-init-on-mounted-storage": {
     description:
       "Finds VueUse useLocalStorage(), useSessionStorage() and browser-backed useStorage() calls in SSR Nuxt apps that read storage while the page hydrates.",
-    why: "VueUse reads browser storage synchronously when the composable runs. The server has no browser storage and renders the default value, so a stored value changes the first client render and Vue reports a hydration mismatch. Guarding the call with import.meta.client does not help, because the client branch still runs during hydration.",
+    why: "VueUse can read browser storage before the first client render. The server renders the default value, so a different stored value can cause a Vue hydration mismatch. Guarding the call with import.meta.client does not help because the client branch still runs during hydration. Pinia setup stores have a separate risk: Pinia can overwrite a returned storage ref with the server payload and VueUse can save that value over the user's data.",
     recommendedReplacement:
-      "Pass { initOnMounted: true } so VueUse reads storage after the component mounts, or use useCookie() for state the server must render. A useStorage() call that passes localStorage or sessionStorage explicitly throws on the server before initOnMounted can help, so use useLocalStorage() or useSessionStorage() with { initOnMounted: true } instead. Doctor skips .client files, calls inside onMounted(), apps with ssr: false, and refs that are only read in event handlers, watch callbacks, lifecycle hooks or unrendered computed values. With @vueuse/nuxt's ssrHandlers option, useStorage() without a storage argument uses cookies; Doctor cannot see that option, so it only reports useStorage() without a storage argument in apps without @vueuse/nuxt.",
+      "Pass { initOnMounted: true } so VueUse reads storage after the component mounts, or use useCookie() for state the server must render. For returned state in a Pinia setup store, wrap the ref in skipHydrate() from pinia to prevent a payload overwrite. That does not prevent a render mismatch: if a component renders the ref and first creates the store during setup, also defer the storage read with { initOnMounted: true }. Outside component setup, VueUse can still read immediately with that option. A useStorage() call that passes localStorage or sessionStorage explicitly can throw on the server before either option can help; use useLocalStorage() or useSessionStorage() instead. Doctor skips .client files, calls inside onMounted(), and apps with ssr: false. For render mismatches it ignores refs only read in event handlers, watch callbacks, lifecycle hooks or unrendered computed values. With @vueuse/nuxt's ssrHandlers option, useStorage() without a storage argument uses cookies; Doctor cannot see that option, so it only reports useStorage() without a storage argument in apps without @vueuse/nuxt.",
     examples: [
       {
         title: "Read stored preferences after mount",
