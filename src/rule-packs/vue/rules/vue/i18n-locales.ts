@@ -1,4 +1,5 @@
 import { basename, isAbsolute, resolve } from "pathe";
+import { subset, validRange } from "semver";
 import type { RuleFileSystem } from "../../../../core/index.js";
 import { autoRegisteredNuxtLayers } from "../../../../core/internal/runtime-graph.js";
 import { parseScript } from "./script.js";
@@ -32,10 +33,12 @@ interface LocaleSource {
 }
 
 interface NuxtI18nOptions {
+  srcDir?: string;
   restructureDir?: string;
   langDir?: string;
   defaultLocale?: string;
   locales: Array<{ code: string; files: string[] }>;
+  hasStaticLocaleFiles: boolean;
 }
 
 const LOCALE_EXTENSIONS = [".json", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"];
@@ -89,6 +92,59 @@ export function hasLocaleFiles(fs: RuleFileSystem, root: string): boolean {
   return collectLocaleSources(fs, root, readNuxtI18nOptions(fs, root)).length > 0;
 }
 
+export function staticNuxtLocaleKeys(
+  fs: RuleFileSystem,
+  root: string,
+  appDir: string,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  if (autoRegisteredNuxtLayers(root, fs).some((layer) => !layer.startsWith("."))) return keys;
+  const options = readNuxtI18nOptions(fs, root, true);
+  if (!options?.hasStaticLocaleFiles) return keys;
+  const moduleName = NUXT_I18N_MODULE;
+  const installed = fs.readJson(resolve(root, "node_modules", moduleName, "package.json"));
+  const manifest = fs.readJson(resolve(root, "package.json"));
+  const declared = isRecord(manifest)
+    ? [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies].find(
+        (dependencies) => isRecord(dependencies) && moduleName in dependencies,
+      )
+    : undefined;
+  const version = isRecord(installed)
+    ? installed.version
+    : isRecord(declared)
+      ? declared[moduleName]
+      : undefined;
+  const range = typeof version === "string" && validRange(version);
+  if (!range) return keys;
+  const srcDir = options.srcDir ?? (appDir === root ? root : undefined);
+  const directory =
+    subset(range, "^8.0.0") && srcDir && options.langDir
+      ? resolve(root, srcDir, options.langDir)
+      : subset(range, ">=9.0.0")
+        ? resolve(root, options.restructureDir ?? "i18n", options.langDir ?? "locales")
+        : undefined;
+  if (!directory) return keys;
+  const realRoot = fs.realpath(root);
+  if (!realRoot) return keys;
+  for (const locale of options.locales) {
+    const localeKeys = new Set<string>();
+    for (const file of locale.files) {
+      const path = resolve(directory, file);
+      const realPath = fs.realpath(path);
+      if (!file.endsWith(".json") || !realPath?.startsWith(`${realRoot}/`)) return new Set();
+      const object = fs.readJson(path);
+      if (!isRecord(object)) return new Set();
+      for (const [key] of flattenMessages(object)) localeKeys.add(key);
+    }
+    if (locale === options.locales[0]) {
+      for (const key of localeKeys) keys.add(key);
+    } else {
+      for (const key of keys) if (!localeKeys.has(key)) keys.delete(key);
+    }
+  }
+  return keys;
+}
+
 export function hasNuxtI18nModule(fs: RuleFileSystem, root: string): boolean {
   const autoLayers = autoRegisteredNuxtLayers(root, fs)
     .filter((layer) => !layer.startsWith("."))
@@ -102,7 +158,7 @@ export function hasNuxtI18nModule(fs: RuleFileSystem, root: string): boolean {
   for (const dir of pending) {
     if (seen.has(dir)) continue;
     seen.add(dir);
-    const config = readNuxtConfigObject(fs, dir, true);
+    const config = readNuxtConfigObject(fs, dir, "activation");
     if (!config || Object.hasOwn(config, "theme") || Object.hasOwn(config, "_extends"))
       return false;
     if (Object.hasOwn(config, "i18n") && config.i18n !== null)
@@ -192,46 +248,76 @@ function selectBaseLocale(messages: LocaleMessage[], defaultLocale: string | und
   return locales.find((locale) => /^en(?:[-_]|$)/i.test(locale)) ?? locales[0] ?? "";
 }
 
-function readNuxtI18nOptions(fs: RuleFileSystem, root: string): NuxtI18nOptions | undefined {
-  const config = readNuxtConfigObject(fs, root);
-  if (!config) return undefined;
+function readNuxtI18nOptions(
+  fs: RuleFileSystem,
+  root: string,
+  strictObjects = false,
+): NuxtI18nOptions | undefined {
+  const config = readNuxtConfigObject(fs, root, strictObjects ? "provenance" : "inventory");
+  if (!config) return;
   const merged: Record<string, unknown> = {};
-  for (const entry of Array.isArray(config.modules) ? config.modules : [])
+  const modules: unknown[] = Array.isArray(config.modules) ? config.modules : [];
+  for (const entry of modules)
     if (Array.isArray(entry) && entry[0] === NUXT_I18N_MODULE && isRecord(entry[1]))
       Object.assign(merged, entry[1]);
   if (isRecord(config.i18n)) Object.assign(merged, config.i18n);
+  const entries: unknown[] = Array.isArray(merged.locales) ? merged.locales : [];
+  const locales = entries.flatMap((locale) => {
+    if (!isRecord(locale) || typeof locale.code !== "string") return [];
+    const files = [locale.file, ...(Array.isArray(locale.files) ? locale.files : [])]
+      .map((file) => (isRecord(file) ? file.path : file))
+      .filter((file): file is string => typeof file === "string");
+    return [{ code: locale.code, files }];
+  });
   return {
+    srcDir: stringOrUndefined(config.srcDir),
     restructureDir: stringOrUndefined(merged.restructureDir),
     langDir: stringOrUndefined(merged.langDir),
     defaultLocale: stringOrUndefined(merged.defaultLocale),
-    locales: (Array.isArray(merged.locales) ? merged.locales : []).flatMap((locale) => {
-      if (!isRecord(locale) || typeof locale.code !== "string") return [];
-      const files = [locale.file, ...(Array.isArray(locale.files) ? locale.files : [])]
-        .map((file) => (isRecord(file) ? file.path : file))
-        .filter((file): file is string => typeof file === "string");
-      return [{ code: locale.code, files }];
-    }),
+    locales,
+    hasStaticLocaleFiles:
+      strictObjects &&
+      modules.some((entry) => entryHead(entry) === NUXT_I18N_MODULE) &&
+      (!("i18n" in config) || isRecord(config.i18n)) &&
+      (!("srcDir" in config) || typeof config.srcDir === "string") &&
+      !("extends" in config) &&
+      !("_extends" in config) &&
+      !("theme" in config) &&
+      !("vueI18n" in merged) &&
+      (!("restructureDir" in merged) || typeof merged.restructureDir === "string") &&
+      (!("langDir" in merged) || typeof merged.langDir === "string") &&
+      locales.length === entries.length &&
+      entries.every(
+        (entry) => isRecord(entry) && typeof entry.file === "string" && !("files" in entry),
+      ) &&
+      !["", stringOrUndefined(merged.restructureDir) ?? "i18n"].some(
+        (dir) =>
+          fs.glob("i18n.config.{ts,js,mjs,mts,cts,cjs}", { cwd: resolve(root, dir) }).length > 0,
+      ),
   };
 }
 
-function readNuxtConfigObject(
+type NuxtConfigRead = "inventory" | "activation" | "provenance";
+
+export function readNuxtConfigObject(
   fs: RuleFileSystem,
   root: string,
-  forActivation = false,
+  mode: NuxtConfigRead = "inventory",
 ): Record<string, unknown> | undefined {
-  for (const name of forActivation ? NUXT_ACTIVATION_CONFIG_FILES : NUXT_CONFIG_FILES) {
+  for (const name of mode === "inventory" ? NUXT_CONFIG_FILES : NUXT_ACTIVATION_CONFIG_FILES) {
     const file = resolve(root, name);
     const text = fs.readText(file);
-    if (text !== undefined) return nuxtConfigObject(file, text, forActivation);
+    if (text !== undefined) return nuxtConfigObject(file, text, mode);
   }
-  return forActivation ? {} : undefined;
+  return mode === "activation" ? {} : undefined;
 }
 
 function nuxtConfigObject(
   file: string,
   text: string,
-  forActivation: boolean,
+  mode: NuxtConfigRead,
 ): Record<string, unknown> | undefined {
+  const strictObjects = mode === "provenance";
   const ast = parseScript(file, text);
   const statements = (ast?.body as AnyNode[] | undefined) ?? [];
   const imports = new Set<string>();
@@ -248,10 +334,12 @@ function nuxtConfigObject(
   for (const statement of statements) {
     if (statement.type !== "ExportDefaultDeclaration") continue;
     let declaration = unwrapExpression(statement.declaration);
-    if (declaration?.type === "CallExpression")
+    if (declaration?.type === "CallExpression") {
+      if (strictObjects && declaration.callee?.name !== "defineNuxtConfig") return;
       declaration = unwrapExpression(declaration.arguments?.[0]);
-    if (forActivation && !isStaticNuxtActivationConfig(declaration)) return undefined;
-    const value = evaluateStaticValue(declaration);
+    }
+    if (mode !== "inventory" && !isStaticNuxtActivationConfig(declaration)) return;
+    const value = evaluateStaticValue(declaration, strictObjects);
     if (!isRecord(value)) return undefined;
     for (const property of declaration.properties ?? []) {
       if (property.type !== "Property" || staticPropertyKey(property.key) !== "modules") continue;
@@ -259,8 +347,10 @@ function nuxtConfigObject(
       const modules = unwrapExpression(property.value);
       value.modules =
         modules?.type === "ArrayExpression"
-          ? modules.elements.map((entry: AnyNode) => staticModuleEntry(entry, imports))
-          : evaluateStaticValue(modules);
+          ? modules.elements.map((entry: AnyNode) =>
+              staticModuleEntry(entry, imports, strictObjects),
+            )
+          : evaluateStaticValue(modules, strictObjects);
     }
     return value;
   }
@@ -318,12 +408,15 @@ function configPropertyKey(property: AnyNode): string | null {
   return staticPropertyKey(property.key);
 }
 
-function staticModuleEntry(entry: AnyNode, imports: Set<string>): unknown {
+function staticModuleEntry(entry: AnyNode, imports: Set<string>, strictObjects: boolean): unknown {
   entry = unwrapExpression(entry);
   const tuple = entry?.type === "ArrayExpression";
   const head = tuple ? unwrapExpression(entry.elements[0]) : entry;
-  if (head?.type !== "Identifier" || !imports.has(head.name)) return evaluateStaticValue(entry);
-  return tuple ? [NUXT_I18N_MODULE, evaluateStaticValue(entry.elements[1])] : NUXT_I18N_MODULE;
+  if (head?.type !== "Identifier" || !imports.has(head.name))
+    return evaluateStaticValue(entry, strictObjects);
+  return tuple
+    ? [NUXT_I18N_MODULE, evaluateStaticValue(entry.elements[1], strictObjects)]
+    : NUXT_I18N_MODULE;
 }
 
 function parseJsonObject(text: string): Record<string, unknown> | null {
@@ -361,20 +454,28 @@ function evaluateStaticObject(node: AnyNode): Record<string, unknown> | null {
   return isRecord(value) ? value : null;
 }
 
-function evaluateStaticValue(node: AnyNode): unknown {
+function evaluateStaticValue(node: AnyNode, strictObjects = false): unknown {
   node = unwrapExpression(node);
   if (!node) return undefined;
   if (node.type === "StringLiteral" || node.type === "Literal") return node.value;
   if (node.type === "TemplateLiteral" && node.expressions?.length === 0)
     return node.quasis?.[0]?.value?.cooked ?? node.quasis?.[0]?.value?.raw;
   if (node.type === "ArrayExpression")
-    return (node.elements ?? []).map((element: AnyNode) => evaluateStaticValue(element));
+    return (node.elements ?? []).map((element: AnyNode) =>
+      evaluateStaticValue(element, strictObjects),
+    );
   if (node.type === "ObjectExpression") {
     const object: Record<string, unknown> = {};
     for (const property of node.properties ?? []) {
+      if (
+        strictObjects &&
+        (property.type !== "Property" || property.computed || property.kind !== "init")
+      )
+        return;
       if (property.type !== "Property") continue;
       const key = staticPropertyKey(property.key);
-      if (key !== null) object[key] = evaluateStaticValue(property.value);
+      if (strictObjects && (key === null || key === "__proto__")) return;
+      if (key !== null) object[key] = evaluateStaticValue(property.value, strictObjects);
     }
     return object;
   }
