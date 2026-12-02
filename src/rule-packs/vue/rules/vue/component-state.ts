@@ -1,4 +1,5 @@
-import { basename, dirname, isAbsolute, resolve } from "pathe";
+import { basename, dirname, isAbsolute, relative, resolve } from "pathe";
+import { subset, validRange } from "semver";
 import type { RuleContext, TemplateAstNode, TemplateRootNode } from "../../../../core/index.js";
 import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { createVueScriptForParsing, parseVueScriptsResult } from "../../../../core/internal/sfc.js";
@@ -11,14 +12,15 @@ import {
   walkTemplate,
 } from "../../../../core/internal/template.js";
 import { parseScriptScope, type ScriptScope } from "../../../../core/internal/script-scope.js";
+import { owningWorkspacePackage } from "../../../../core/internal/workspace-packages.js";
 import {
   findLocalStateWrites,
   stateCollections,
 } from "../../../../core/internal/shared-state-writes.js";
-import { unwrapTs, vueApiCall } from "./vue-api.js";
+import { propertyName, unwrapTs, vueApiCall } from "./vue-api.js";
 import { camelize } from "./component-usage.js";
 import { collectTemplateNames } from "./template-reads.js";
-import type { AnyNode } from "./shared.js";
+import { walkScriptLocal, type AnyNode } from "./shared.js";
 
 /** What Doctor read about the local state one component instance keeps. */
 export type ComponentState =
@@ -227,6 +229,9 @@ function scriptState(
   let templateWrites: ReturnType<typeof collectTemplateNames>["writes"] | undefined;
   const hasTemplateWrite = (name: string) =>
     (templateWrites ??= collectTemplateNames(template).writes).has(name);
+  let propsDestructure: boolean | undefined;
+  const hasReactivePropsDestructure = () =>
+    (propsDestructure ??= reactivePropsDestructureEnabled(ctx, file));
   let evidence: string | undefined;
   const visit = (node: AnyNode, parent: AnyNode, perInstance: boolean) => {
     if (evidence || !node || typeof node.type !== "string") return;
@@ -251,7 +256,17 @@ function scriptState(
       !(
         api === "reactive" &&
         inSetupBlock(node) &&
-        isDerivedContainer(ctx, file, text, scope, node, parent, inSetupBlock, hasTemplateWrite)
+        isDerivedContainer(
+          ctx,
+          file,
+          text,
+          scope,
+          node,
+          parent,
+          inSetupBlock,
+          hasTemplateWrite,
+          hasReactivePropsDestructure,
+        )
       )
     ) {
       evidence = `${api}()`;
@@ -270,10 +285,50 @@ function scriptState(
 const DERIVED_REFS = new Set(["computed", "useTemplateRef"]);
 const PROPS_MACROS = new Set(["defineProps", "withDefaults"]);
 
+function reactivePropsDestructureEnabled(ctx: RuleContext, file: string): boolean {
+  const { project } = ctx;
+  const packages = project.workspacePackages ?? [];
+  const owner = owningWorkspacePackage(packages, relative(project.root, file));
+  const graph =
+    project.workspaceRuntimeGraphs?.[owner] ??
+    project.workspaceNuxt?.find((item) => item.root === owner)?.runtimeGraph ??
+    (owner === (project.runtimeGraphRoot ?? ".") ? project.runtimeGraph : undefined);
+  const vue = graph?.packages.vue;
+  const version =
+    vue?.version ?? packages.find((item) => item.root === owner)?.packages.vue ?? vue?.declaration;
+  if (!version || !validRange(version) || !subset(version, ">=3.5.0 <4")) return false;
+
+  const key = `vue/reactive-props-destructure:${owner}`;
+  const cached = ctx.cache.get<boolean>(key);
+  if (cached !== undefined) return cached;
+  const enabled = [".", ...(owner === "." ? [] : [owner])].every((root) =>
+    ctx.fs
+      .glob("{vite,nuxt}.config.{js,mjs,ts,cjs,mts,cts}", { cwd: resolve(project.root, root) })
+      .every((path) => {
+        const source = ctx.fs.readText(path);
+        if (source === undefined) return false;
+        try {
+          let enabled = true;
+          walkScriptLocal(parseScriptScope(source, { sourceType: "module" }).ast, (node) => {
+            if (node.type !== "Property" || propertyName(node.key) !== "propsDestructure") return;
+            const value = unwrapTs(node.value);
+            enabled &&= value?.type === "Literal" && value.value === true;
+          });
+          return enabled;
+        } catch {
+          return false;
+        }
+      }),
+  );
+  ctx.cache.set(key, enabled);
+  return enabled;
+}
+
 function isDerivedGetter(
   scope: ScriptScope,
   getter: AnyNode,
   inSetupBlock: (node: AnyNode) => boolean,
+  hasReactivePropsDestructure: () => boolean,
   seen = new Set<AnyNode>(),
 ): boolean {
   if (!isFunction(getter) || seen.has(getter)) return false;
@@ -297,9 +352,24 @@ function isDerivedGetter(
     if (!reference.isValueReference || !binding) return true;
     const def = binding.defs.find((def) => def.type !== "ImportBinding" && inSetupBlock(def.node));
     if (!def) return true;
-    if (def.type !== "Variable" || def.parent.kind !== "const" || def.node.id.type !== "Identifier")
-      return false;
+    if (def.type !== "Variable" || def.parent.kind !== "const") return false;
     const initial = unwrapTs(def.node.init);
+    if (def.node.id.type === "ObjectPattern") {
+      return (
+        binding.scope.type === "module" &&
+        initial?.type === "CallExpression" &&
+        initial.callee.type === "Identifier" &&
+        initial.callee.name === "defineProps" &&
+        vueApiCall(scope, initial.callee, PROPS_MACROS) === "defineProps" &&
+        def.node.id.properties.some((prop: AnyNode) => {
+          if (prop.type !== "Property") return false;
+          const local = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
+          return local === def.name;
+        }) &&
+        hasReactivePropsDestructure()
+      );
+    }
+    if (def.node.id.type !== "Identifier") return false;
     if (initial?.type === "Literal") return true;
     if (initial?.type !== "CallExpression") return false;
     const macro = vueApiCall(scope, initial.callee, PROPS_MACROS);
@@ -313,7 +383,13 @@ function isDerivedGetter(
     }
     return (
       vueApiCall(scope, initial.callee, DERIVED_REFS) === "computed" &&
-      isDerivedGetter(scope, unwrapTs(initial.arguments[0]), inSetupBlock, seen)
+      isDerivedGetter(
+        scope,
+        unwrapTs(initial.arguments[0]),
+        inSetupBlock,
+        hasReactivePropsDestructure,
+        seen,
+      )
     );
   });
   seen.delete(getter);
@@ -329,6 +405,7 @@ function isDerivedContainer(
   parent: AnyNode,
   inSetupBlock: (node: AnyNode) => boolean,
   hasTemplateWrite: (name: string) => boolean,
+  hasReactivePropsDestructure: () => boolean,
 ): boolean {
   const initial = unwrapTs(call.arguments[0]);
   if (
@@ -351,7 +428,12 @@ function isDerivedContainer(
       if (value?.type !== "CallExpression") return false;
       const api = vueApiCall(scope, value.callee, DERIVED_REFS);
       if (api === "computed")
-        return isDerivedGetter(scope, unwrapTs(value.arguments[0]), inSetupBlock);
+        return isDerivedGetter(
+          scope,
+          unwrapTs(value.arguments[0]),
+          inSetupBlock,
+          hasReactivePropsDestructure,
+        );
       if (api === "useTemplateRef") return true;
       const imported = scope.references.get(value.callee)?.resolved?.defs[0];
       return (

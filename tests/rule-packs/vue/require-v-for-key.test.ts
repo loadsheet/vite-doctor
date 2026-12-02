@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "vite-plus/test";
-import { createProjectFixture } from "../../../src/core/testkit.ts";
+import { createProjectFixture, runProjectFixture } from "../../../src/core/testkit.ts";
 import vueRulePack from "../../../src/rule-packs/vue/rules/vue/index.ts";
 import { noIndexKeyOnStatefulList } from "../../../src/rule-packs/vue/rules/vue/no-index-key-on-stateful-list.ts";
 import { requireVForKey } from "../../../src/rule-packs/vue/rules/vue/require-v-for-key.ts";
@@ -453,6 +453,8 @@ const state = reactive({
   expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0045"]);
 });
 
+const DESTRUCTURED_PROPS = "const { value: label = '' } = defineProps<{ value?: string }>()";
+
 test.each([
   [
     "template write",
@@ -486,12 +488,70 @@ test.each([
     false,
   ],
   ["unused previous result", "", "(_previous) => props.value", "", false],
+  ["live destructured prop", "", "() => label", "", false, { props: DESTRUCTURED_PROPS }],
+  [
+    "live destructured prop through a computed",
+    "const derived = computed(() => label)",
+    "() => derived.value",
+    "",
+    false,
+    { props: DESTRUCTURED_PROPS },
+  ],
+  [
+    "destructured prop in Vue 3.4",
+    "",
+    "() => label",
+    "",
+    true,
+    { props: DESTRUCTURED_PROPS, vue: "3.4.38" },
+  ],
+  [
+    "disabled prop destructuring in Vite",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      config: {
+        "vite.config.ts":
+          "import vue from '@vitejs/plugin-vue'; export default { plugins: [vue({ features: { propsDestructure: false } })] }",
+      },
+    },
+  ],
+  [
+    "disabled prop destructuring in Nuxt",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vite: { vue: { script: { propsDestructure: false } } } })",
+      },
+    },
+  ],
 ])(
   "classifies a derived wrapper with %s in both list-key rules",
-  async (_name, setup, getter, template, reports) => {
-    const result = await project.run({
+  async (
+    _name,
+    setup,
+    getter,
+    template,
+    reports,
+    {
+      props = "const props = defineProps<{ value: string }>()",
+      vue,
+      config,
+    }: { props?: string; vue?: string; config?: Record<string, string> } = {},
+  ) => {
+    const result = await runProjectFixture({
+      dependencies: vue ? { vue } : undefined,
       rules: [requireVForKey, noIndexKeyOnStatefulList],
       files: {
+        ...config,
         "app.vue": `<script setup lang="ts">
 import Probe from './Probe.vue'
 const { items } = defineProps<{ items: string[] }>()
@@ -502,7 +562,7 @@ const { items } = defineProps<{ items: string[] }>()
 </template>`,
         "Probe.vue": `<script setup lang="ts">
 import { computed, reactive } from 'vue'
-const props = defineProps<{ value: string }>()
+${props}
 ${setup}
 const state = reactive({ label: computed(${getter}) } as { label: ReturnType<typeof computed>; expanded?: boolean })
 </script>
