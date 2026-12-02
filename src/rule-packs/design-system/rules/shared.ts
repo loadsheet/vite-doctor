@@ -10,13 +10,15 @@ import {
   type RuleContext,
 } from "../../../core/index.js";
 import { TemplateNodeType, walkTemplate } from "../../../core/internal/template.js";
+import type { AnyNode } from "../../../core/rule-authoring.js";
 import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
 import { designSystemCopy, findingData, fixedColorConsequence } from "./copy.js";
 import { ownerUses } from "./inventory.js";
 import { isUiKitFile } from "../contracts.js";
-import { isNuxtUiColorClass, nuxtUiColors } from "./nuxt-ui.js";
+import { isNuxtUiColorClass, isNuxtUiStyle, nuxtUiColors, type StyleCall } from "./nuxt-ui.js";
 import { styleBlockColors } from "./style-blocks.js";
+import { baseUtility } from "./tailwind.js";
 
 // Upstream ESLint rule names keep the `shadcn/` plugin key, so `eslint-disable shadcn/...` comments still apply.
 const ruleName = (id: string) => `shadcn/${id.slice("design-system/".length)}`;
@@ -81,6 +83,7 @@ export function createDesignSystemRule(options: {
           if (masks.some((mask) => start >= mask.start && start < mask.end)) return false;
         }
         const report = recordedReports.get(message);
+        if (report?.styleCall && isNuxtUiStyle(ctx, report.styleCall)) return false;
         const className = (report?.data ?? findingData(message, templates)?.data)?.className;
         if (typeof className !== "string" || !className) return true;
         if (
@@ -134,7 +137,7 @@ export function createDesignSystemRule(options: {
               message,
               templates,
               options.docsUrl,
-              recordedReports.get(message)?.themeVariableStyle,
+              recordedReports.get(message),
             ),
           ),
           {
@@ -224,12 +227,24 @@ function loadShadcnLint(): Promise<ShadcnLint> {
 type RecordedReport = {
   data: Record<string, unknown>;
   defaultArbitraryPolicy: boolean;
+  baselineRestylePolicy?: "default" | "configured";
   themeVariableStyle: boolean;
+  styleCall?: StyleCall;
 };
 const recordedReports = new WeakMap<Linter.LintMessage, RecordedReport>();
 let reports: Map<string, RecordedReport[]> | undefined;
 
 const reportKey = (ruleId: string, line: number, column: number) => `${ruleId}\0${line}\0${column}`;
+
+type ScopeVariable = {
+  defs: Array<{ type: string; node: AnyNode; parent?: AnyNode }>;
+  scope: EslintScope;
+};
+type EslintScope = { type: string; set: Map<string, ScopeVariable>; upper: EslintScope | null };
+type ScopeSource = {
+  getScope(node: unknown): EslintScope;
+  scopeManager: { globalScope: EslintScope & { childScopes: EslintScope[] } } | null;
+};
 
 type ReportDescriptor = {
   messageId?: string;
@@ -253,9 +268,15 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
         name,
         {
           ...rule,
-          create(context: { options: unknown[]; report(descriptor: unknown): void }) {
+          create(context: {
+            options: unknown[];
+            report(descriptor: unknown): void;
+            sourceCode: unknown;
+          }) {
             const defaultArbitraryPolicy =
               name === "no-arbitrary-values" && !hasVocabularyPolicy(context.options[0]);
+            const layoutBaseline =
+              name === "no-restyle" ? restyleLayoutBaseline(context.options[0]) : undefined;
             const recording = Object.create(context, {
               report: {
                 value(descriptor: ReportDescriptor) {
@@ -270,11 +291,20 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
                     const report = {
                       data,
                       defaultArbitraryPolicy,
+                      baselineRestylePolicy:
+                        descriptor.messageId === "layoutClassClosed" &&
+                        typeof data.component === "string"
+                          ? layoutBaseline?.(data.component)
+                          : undefined,
                       themeVariableStyle:
                         name === "no-inline-styles" &&
                         descriptor.messageId === "inlineStyle" &&
                         typeof data.property === "string" &&
                         isThemeVariableStyle(descriptor.node, data.property),
+                      styleCall:
+                        name === "no-inline-styles" && descriptor.messageId === "dynamicStyle"
+                          ? styleCallOf(context.sourceCode as ScopeSource, descriptor.node)
+                          : undefined,
                     };
                     const queue = reports.get(key);
                     if (queue) queue.push(report);
@@ -291,6 +321,76 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
     }),
   );
   return { ...plugin, rules } as ShadcnLint["plugin"];
+}
+
+function findVariable(scope: EslintScope | null, name: string): ScopeVariable | undefined {
+  for (; scope; scope = scope.upper) {
+    const variable = scope.set.get(name);
+    if (variable) return variable;
+  }
+}
+
+/** The `const` call a dynamic style binding reads, such as `const { style } = useScrollShadow(el)`. */
+function styleCallOf(source: ScopeSource, node: AnyNode): StyleCall | undefined {
+  let property: string | undefined;
+  let target = node;
+  if (
+    node?.type === "MemberExpression" &&
+    !node.computed &&
+    node.property.type === "Identifier" &&
+    node.object.type === "Identifier"
+  ) {
+    property = node.property.name;
+    target = node.object;
+  }
+  if (target?.type !== "Identifier") return;
+  const template = node.parent?.type === "VExpressionContainer" ? node.parent : undefined;
+  if (
+    template?.references.some(
+      (reference: { id: AnyNode; variable: unknown }) =>
+        reference.id === target && reference.variable,
+    )
+  )
+    return;
+  const global = source.scopeManager?.globalScope;
+  // Vue template expressions are outside the script's scopes, so they read `<script setup>` bindings.
+  const variable =
+    findVariable(source.getScope(target), target.name) ??
+    (template &&
+      findVariable(
+        global?.childScopes.find((scope) => scope.type === "module") ?? null,
+        target.name,
+      ));
+  const [definition] = variable?.defs ?? [];
+  if (variable?.defs.length !== 1 || definition?.type !== "Variable") return;
+  if (definition.parent?.kind !== "const") return;
+  const init =
+    definition.node.init?.type === "AwaitExpression"
+      ? definition.node.init.argument
+      : definition.node.init;
+  if (init?.type !== "CallExpression" || init.callee.type !== "Identifier") return;
+  const id = definition.node.id;
+  if (id.type === "ObjectPattern") {
+    if (property) return;
+    const entry = id.properties.find(
+      (item: AnyNode) =>
+        item.type === "Property" &&
+        item.value.type === "Identifier" &&
+        item.value.name === target.name,
+    );
+    if (!entry || entry.computed || entry.key.type !== "Identifier") return;
+    property = entry.key.name;
+  } else if (id.type !== "Identifier") return;
+  const callee = findVariable(variable.scope, init.callee.name);
+  if (!callee) return { callee: init.callee.name, property };
+  const [imported] = callee.defs;
+  if (callee.defs.length !== 1 || imported?.type !== "ImportBinding") return;
+  if (imported.node.type !== "ImportSpecifier") return;
+  return {
+    callee: imported.node.imported.name ?? imported.node.imported.value,
+    source: imported.parent?.source.value,
+    property,
+  };
 }
 
 let vueParser: Promise<Linter.Parser> | undefined;
@@ -655,23 +755,6 @@ function isThemeVariableUtility(token: string): boolean {
   return withoutVariables !== base && !/[[\]]/.test(withoutVariables);
 }
 
-function baseUtility(token: string): string {
-  let start = 0;
-  let depth = 0;
-  let quote = "";
-  for (let index = 0; index < token.length; index++) {
-    const char = token[index];
-    if (char === "\\") index++;
-    else if (quote) {
-      if (char === quote) quote = "";
-    } else if (depth && (char === '"' || char === "'")) quote = char;
-    else if (char === "[" || char === "(") depth++;
-    else if (char === "]" || char === ")") depth--;
-    else if (char === ":" && depth === 0) start = index + 1;
-  }
-  return token.slice(start);
-}
-
 const themeVariable = /^var\(\s*--[\w-]+\s*\)$/i;
 
 function isThemeVariableStyle(node: ReportDescriptor["node"], property: string): boolean {
@@ -723,6 +806,21 @@ function hasVocabularyPolicy(options: unknown): boolean {
     options !== null &&
     ("allow" in options || "deny" in options || "contracts" in options)
   );
+}
+
+function restyleLayoutBaseline(
+  options: unknown,
+): ((component: string) => RecordedReport["baselineRestylePolicy"]) | undefined {
+  const config = options as { allow?: string[]; contracts?: { pattern: string }[] } | undefined;
+  const baseline = config?.allow === undefined ? "default" : "configured";
+  let patterns: RegExp[];
+  try {
+    patterns = (config?.contracts ?? []).map(({ pattern }) => new RegExp(pattern));
+  } catch {
+    return undefined;
+  }
+  return (component: string) =>
+    patterns.some((pattern) => pattern.test(component)) ? undefined : baseline;
 }
 
 function unwrapRuleOptions(options: unknown): { ruleOptions: unknown; settings: unknown } {
