@@ -19,12 +19,18 @@ export function isClientOnlyPath(path: string) {
 export function isClientPluginRegistration(ctx: RuleContext, file: string): boolean {
   const path = resolve(ctx.project.root, file);
   const registered = ctx.project.nuxt?.manifest?.resolvedPlugins;
-  if (registered)
-    return (
-      registered.find((plugin) => resolve(ctx.project.root, plugin.file) === path)?.mode ===
-      "client"
-    );
+  if (registered) {
+    const matches = registered.filter((plugin) => resolve(ctx.project.root, plugin.file) === path);
+    return matches.length > 0 && matches.every((plugin) => plugin.mode === "client");
+  }
   return configuredPlugins(ctx).get(path) === true;
+}
+
+export function hasClientPluginRegistrations(ctx: RuleContext): boolean {
+  const registered = ctx.project.nuxt?.manifest?.resolvedPlugins;
+  return registered
+    ? registered.some((plugin) => plugin.mode === "client")
+    : [...configuredPlugins(ctx).values()].includes(true);
 }
 
 function configuredPlugins(ctx: RuleContext): Map<string, boolean> {

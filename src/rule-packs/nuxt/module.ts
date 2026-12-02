@@ -475,6 +475,7 @@ export async function writeManifest(
     version: entry?.meta?.version,
     doctorPlugin: entry?.doctor?.plugin,
   }));
+  const installedModules: Nuxt["options"]["_installedModules"] = nuxt.options._installedModules;
   const resolvedAutoImports = evidence?.autoImportContext?.getImports
     ? await evidence.autoImportContext.getImports()
     : toArray(nuxt.options.imports?.imports);
@@ -671,6 +672,9 @@ export async function writeManifest(
     ].sort(),
     buildManifest: evidence?.buildManifest ?? { hasBuildManifest: false, chunks: [] },
     modules,
+    installedModules: installedModules?.flatMap(({ meta }) =>
+      !meta.disabled && meta.name ? [meta.name] : [],
+    ),
     moduleSources: moduleSources.map(normalizeModuleSource),
     extensions: extensions.length ? extensions : undefined,
     doctorConfig: serializableDoctorConfig(nuxt.options.doctor),
