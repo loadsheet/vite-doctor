@@ -262,7 +262,7 @@ const cases = [
     rule: preferUseHeadSafeForUntrustedValues,
     id: "nuxt/security/prefer-useheadsafe-for-untrusted-values",
     file: "app/pages/index.vue",
-    source: `<script setup lang="ts">const route = useRoute(); useHead({ title: route.query.title })</script>`,
+    source: `<script setup lang="ts">const route = useRoute(); useHead({ script: [{ innerHTML: route.query.snippet }] })</script>`,
   },
 ];
 
