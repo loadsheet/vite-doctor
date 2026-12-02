@@ -7,7 +7,18 @@ import {
 } from "../../../src/rule-packs/typescript/index.js";
 import { getDiagnosticDocuments, getRuleDocuments } from "../../../docs/rules/source.js";
 
-const project = createProjectFixture({ framework: "vite", files: { "tsconfig.json": "{}" } });
+// A published library's shipped source, which consumers may call from another realm.
+const project = createProjectFixture({
+  framework: "vite",
+  files: {
+    "tsconfig.json": "{}",
+    "package.json": JSON.stringify({
+      name: "library",
+      type: "module",
+      exports: "./dist/index.mjs",
+    }),
+  },
+});
 afterAll(() => project.dispose());
 
 async function run(source: string, rule = noCrossRealmBuiltinInstanceof) {
@@ -119,7 +130,7 @@ test.each([
 test.each([
   [
     "Map",
-    "Replace instanceof Map with a guard helper, isMap(value): value is Map, that returns Object.prototype.toString.call(value) === '[object Map]'.",
+    "Replace instanceof Map with a guard helper, isMap(value): value is Map, that returns true when Map.prototype.has.call(value, undefined) does not throw. Unlike an Object.prototype.toString brand, which any object can fake with Symbol.toStringTag, only a real Map from any realm passes.",
   ],
   [
     "Error",
