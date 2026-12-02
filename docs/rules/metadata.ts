@@ -1192,16 +1192,17 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/fetch/create-usefetch-must-be-exported-in-scanned-dir": {
     description:
-      "Finds Nuxt fetch code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
+      "Reports a Nuxt data factory in app code when its composable is not exported and registered for key injection.",
+    why: "Nuxt's compiler scans the composables tree of each layer with compiler scanning enabled. An export outside that tree needs explicit registration.",
     recommendedReplacement:
-      "Use the Nuxt-supported create useFetch must be exported in scanned dir pattern instead.",
+      "Export the factory from a scanned composables file or register the export in optimization.keyedComposables.",
     examples: [
       {
-        title: "Use create useFetch must be exported in scanned dir",
+        title: "Export an app composable factory",
         language: "ts",
-        invalid: "const useUser = createUseFetch('/api/user')",
-        valid: "export const useUser = createUseFetch('/api/user')",
+        invalid: "// app/composables/useAPI.ts\nconst useAPI = createUseFetch({ baseURL: '/api' })",
+        valid:
+          "// app/composables/useAPI.ts\nexport const useAPI = createUseFetch({ baseURL: '/api' })",
       },
     ],
   },
@@ -1235,19 +1236,18 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/fetch/keyed-composable-registration-required": {
-    description:
-      "Finds Nuxt fetch code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
+    description: "Reports data factories that lack Nuxt compiler registration for automatic keys.",
+    why: "Nuxt normally registers exported factories in its composables scan. A source-only Doctor Run can infer that registration for built-in factories on supported Nuxt versions.",
     recommendedReplacement:
-      "Use the Nuxt-supported keyed composable registration required pattern instead.",
+      "Use an exported factory in a scanned composables file, or add its name and source to optimization.keyedComposables.",
     examples: [
       {
-        title: "Use keyed composable registration required",
+        title: "Place an exported factory in the composables scan",
         language: "ts",
         invalid:
-          "// app/utils/user.ts is outside the composables/ tree Nuxt scans for factories\nexport const useUser = createUseFetch('/api/user')\n\nexport default defineNuxtConfig({})",
+          "// app/utils/useAPI.ts\nexport const useAPI = createUseFetch({ baseURL: '/api' })",
         valid:
-          "// app/utils/user.ts\nexport const useUser = createUseFetch('/api/user')\n\nexport default defineNuxtConfig({\n  optimization: {\n    keyedComposables: [\n      { name: 'useUser', source: '~/utils/user', argumentLength: 2 },\n    ],\n  },\n})",
+          "// app/composables/useAPI.ts\nexport const useAPI = createUseFetch({ baseURL: '/api' })",
       },
     ],
   },
@@ -1301,15 +1301,17 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/fetch/prefer-create-use-fetch": {
     description:
-      "Finds Nuxt fetch code that should use the supported create use fetch pattern instead.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
-    recommendedReplacement: "Use the Nuxt-supported create use fetch pattern instead.",
+      "Suggests Nuxt data factories for exported data composables in the compiler scan on Nuxt 4.4 and later.",
+    why: "The compiler injects per-call keys for exported factories in the composables scan. Wrappers that use a key internally and return derived state already own their fetching contract.",
+    recommendedReplacement:
+      "Use createUseFetch or createUseAsyncData when the exported composable can expose the factory's result directly.",
     examples: [
       {
-        title: "Use create use fetch",
+        title: "Set reusable fetch defaults",
         language: "ts",
-        invalid: "export function useOrders() {\n  return useFetch('/api/orders')\n}",
-        valid: "export const useOrders = createUseFetch('/api/orders')",
+        invalid:
+          "export function useAPI(path: string) {\n  return useFetch(path, { baseURL: '/api' })\n}",
+        valid: "export const useAPI = createUseFetch({ baseURL: '/api' })",
       },
     ],
   },
@@ -1969,16 +1971,16 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/security/prefer-useheadsafe-for-untrusted-values": {
     description:
-      "Reports route parameters, query values, or other runtime input that reaches head metadata.",
-    why: "Runtime input can supply unsafe head attributes or URLs. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
+      "Reports runtime input that reaches sensitive head fields such as scripts, styles, link URLs, html or body attributes, and http-equiv meta directives. Display-only titles and ordinary descriptive meta entries with static controls are exempt. The rule still checks runtime titles substituted into links or opted-in inline scripts and styles in the same call, and meta entries that explicitly merge or can merge with a visible keyed directive.",
+    why: "Unhead escapes title text and quoted meta content, but not inline scripts and styles, event handler attributes, link URLs, or http-equiv directives. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
     recommendedReplacement:
       "Validate values in useHead(), or use useHeadSafe() for fields it supports. Validate canonical URLs against the site's origin.",
     examples: [
       {
         title: "Use useHeadSafe for untrusted values",
         language: "ts",
-        invalid: "const route = useRoute()\nuseHead({\n  title: route.query.title as string,\n})",
-        valid: "const route = useRoute()\nuseHeadSafe({\n  title: route.query.title as string,\n})",
+        invalid: "const route = useRoute()\nuseHead({\n  bodyAttrs: { ...route.query },\n})",
+        valid: "const route = useRoute()\nuseHeadSafe({\n  bodyAttrs: { ...route.query },\n})",
       },
     ],
   },
@@ -2425,8 +2427,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vite/define/no-untyped-define": {
-    description: "Flags untyped define in Vite define code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+    description: "Reports custom Vite define globals that have no project type declaration.",
+    why: "Application references need a global declaration for TypeScript. Vue and Vue I18n consume their own compile-time flags inside the dependency.",
     recommendedReplacement:
       "Remove untyped define, or move it to the Vite runtime/API that owns that behavior.",
     examples: [
@@ -2441,8 +2443,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vite/define/no-unused-define": {
-    description: "Flags unused define in Vite define code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+    description: "Reports Vite define entries that have no runtime reference in project code.",
+    why: "Unused replacements make Vite config harder to maintain. Known Vue and Vue I18n flags may be referenced inside dependency bundles.",
     recommendedReplacement:
       "Remove unused define, or move it to the Vite runtime/API that owns that behavior.",
     examples: [
