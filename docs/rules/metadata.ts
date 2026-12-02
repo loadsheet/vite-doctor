@@ -888,7 +888,7 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt-image/prefer-nuxtimg": {
     description:
-      "Finds raw <img> elements in projects that use Nuxt Image. Skips a known remote source only when the configured IPX provider passes its unlisted host through unchanged.",
+      "Finds raw <img> elements in projects that use Nuxt Image. Skips static sources that Vue and Vite bundle instead of serving as public URLs. Skips a known remote source only when the configured IPX provider passes its unlisted host through unchanged.",
     why: "Images affect accessibility, layout stability, and performance. Nuxt Image gives the framework enough information to optimize them.",
     recommendedReplacement: "Use <NuxtImg> with alt text and dimensions for optimized Nuxt images.",
     examples: [
