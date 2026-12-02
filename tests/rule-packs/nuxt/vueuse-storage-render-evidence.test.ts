@@ -290,6 +290,19 @@ import PrefsPanel from '~/components/Other.vue'
   ).toHaveLength(1);
 });
 
+test("does not prove client-only rendering from a ClientOnly tag that could bind another import", async () => {
+  expect(
+    await diagnose({
+      "app/components/PrefsPanel.vue": prefs,
+      "app/components/Other.vue": "<template><div /></template>",
+      "app/pages/index.vue": `<script setup>
+import prefsPanel from '~/components/Other.vue'
+import PrefsPanel from '~/components/PrefsPanel.vue'
+</script><template><ClientOnly><prefs-panel /></ClientOnly></template>`,
+    }),
+  ).toHaveLength(1);
+});
+
 test.each([
   ["Prefs", "const prefs = 'compact'"],
   ["prefs-panel", "const prefsPanel = ref('compact')"],

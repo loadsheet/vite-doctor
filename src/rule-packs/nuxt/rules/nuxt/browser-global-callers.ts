@@ -694,10 +694,13 @@ export function componentOnlyRendersOnClient(
           consumer,
           callerNuxt(ctx, consumer.file),
         );
-        const renders = (tag: string) =>
-          rendersComponent(ctx, consumer, { tag, tagType: COMPONENT }, component.file);
+        const match = (tag: string) =>
+          componentRenderMatch(ctx, consumer, { tag, tagType: COMPONENT }, component.file);
+        const renders = (tag: string) => match(tag) !== undefined;
         const registeredTags = new Set(
-          [...registrations].filter(([, binding]) => renders(binding.name)).map(([tag]) => tag),
+          [...registrations]
+            .filter(([, binding]) => match(binding.name) === "definite")
+            .map(([tag]) => tag),
         );
         const setupBindings = componentSetupBindings(consumer);
         let serverUse = scriptUsesComponent(
@@ -748,7 +751,15 @@ export function componentOnlyRendersOnClient(
             const setupBinding = tagCandidates(node.tag).some((name) => setupBindings.has(name));
             if (registrations.has(tag) && !setupBinding) {
               if (!registeredTags.has(tag)) return;
-            } else if (!renders(node.tag)) return;
+            } else {
+              const rendered = match(node.tag);
+              if (!rendered) return;
+              // A possible render can rule out the proof but never complete it.
+              if (rendered === "possible") {
+                serverUse ||= !skipped;
+                return;
+              }
+            }
           }
           found = true;
           serverUse ||= !skipped;
@@ -1872,12 +1883,25 @@ function isTypeImport(local: AnyNode) {
 }
 
 function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, file: string) {
-  if (element.tagType !== COMPONENT) return false;
+  return componentRenderMatch(ctx, consumer, element, file) !== undefined;
+}
+
+/** Whether `element` renders `file`: for certain, possibly through an unresolved tag, or not. */
+function componentRenderMatch(
+  ctx: RuleContext,
+  consumer: Source,
+  element: AnyNode,
+  file: string,
+): "definite" | "possible" | undefined {
+  if (element.tagType !== COMPONENT) return undefined;
   const local = declarationForTag(consumer.program, element.tag);
-  const locals = local?.type === "UnresolvedBinding" ? local.candidates : [local];
-  return locals.some((candidate: AnyNode) =>
+  if (local?.type !== "UnresolvedBinding")
+    return rendersDeclaration(ctx, consumer, element.tag, local, file) ? "definite" : undefined;
+  return local.candidates.some((candidate: AnyNode) =>
     rendersDeclaration(ctx, consumer, element.tag, candidate, file),
-  );
+  )
+    ? "possible"
+    : undefined;
 }
 
 function rendersDeclaration(
