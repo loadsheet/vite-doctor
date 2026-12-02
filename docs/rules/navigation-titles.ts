@@ -62,7 +62,7 @@ export const ruleNavigationTitles: Record<string, string> = {
   "nuxt-scripts/no-third-party-config-script": "app.head scripts",
   "nuxt-scripts/no-third-party-usehead-script": "useHead scripts",
   "nuxt-ui/require-uapp-root": "UApp root",
-  "nuxt/async-data-explicit-key-for-refreshable": "Refresh keys",
+  "nuxt/async-data-explicit-key-for-refreshable": "Unreached data keys",
   "nuxt/async-data-handler-pure": "Pure handlers",
   "nuxt/async-data-no-mutation-methods": "Mutating async data",
   "nuxt/composables/export-name-matches-file": "Export names",

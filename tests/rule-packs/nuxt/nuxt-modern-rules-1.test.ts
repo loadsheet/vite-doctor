@@ -64,7 +64,7 @@ const asyncDataCases = [
   {
     rule: asyncDataExplicitKeyForRefreshable,
     id: "nuxt/async-data-explicit-key-for-refreshable",
-    source: `<script setup lang="ts">const { refresh } = useFetch('/api/settings')</script>`,
+    source: `<script setup lang="ts">const { data } = useFetch('/api/settings')\nclearNuxtData('/api/settings')</script>`,
   },
   {
     rule: asyncDataNoMutationMethods,
@@ -811,13 +811,13 @@ const { refresh: refreshB } = useFetch('/api/settings', { key: 'settings' })
   expect(result.diagnostics).toHaveLength(0);
 });
 
-test("refreshable async data key rule reports only locally refreshable unkeyed entries", async () => {
+test("refreshable async data key rule reports only the unkeyed call a keyed refresh names", async () => {
   const result = await runRuleFixture({
     rule: asyncDataExplicitKeyForRefreshable,
     framework: "nuxt",
     files: {
       "app/pages/settings.vue": `<script setup lang="ts">
-refreshNuxtData('settings')
+refreshNuxtData('/api/settings')
 useFetch('/api/passive')
 const { refresh } = useFetch('/api/settings')
 </script>`,
@@ -827,7 +827,7 @@ const { refresh } = useFetch('/api/settings')
   expect(result.diagnostics).toHaveLength(1);
 });
 
-test("refreshable async data key rule warns for a single unkeyed entry with keyed refresh", async () => {
+test("refreshable async data key rule ignores a keyed refresh that names no call's URL", async () => {
   const result = await runRuleFixture({
     rule: asyncDataExplicitKeyForRefreshable,
     framework: "nuxt",
@@ -839,7 +839,7 @@ refreshNuxtData('settings')
     },
   });
 
-  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics).toHaveLength(0);
 });
 
 test("refreshable async data key rule follows aliased and escaped async data calls", async () => {
@@ -850,6 +850,7 @@ test("refreshable async data key rule follows aliased and escaped async data cal
       "app/pages/aliased.vue": `<script setup lang="ts">
 const load = useFetch
 const { refresh } = load('/api/settings')
+refreshNuxtData('/api/settings')
 </script>`,
       "app/pages/escaped.vue": `<script setup lang="ts">
 const { refresh } = \\u0075seFetch('/api/settings')
@@ -871,6 +872,7 @@ test.each(["\n", "\r", "\r\n", "\u2028", "\u2029", ""])(
       framework: "nuxt",
       files: {
         "app/pages/direct.vue": `<script setup lang="ts">
+refreshNuxtData('/api/settings')
 const { refresh } = getApi()["useF\\${continuation}etch"]('/api/settings')
 </script>`,
         "app/pages/alias.vue": `<script setup lang="ts">
