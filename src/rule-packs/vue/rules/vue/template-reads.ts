@@ -31,6 +31,7 @@ interface TemplateNames {
   reads: Set<string>;
   /** Paths assigned anywhere in the template; an empty path replaces the binding. */
   writes: Map<string, TemplateWrite[]>;
+  useEvents: Map<string, Set<string | undefined>>;
 }
 
 /**
@@ -46,6 +47,14 @@ export function templateWrites(ctx: RuleContext, name: string): readonly Templat
   return templateNames(ctx).writes.get(name) ?? [];
 }
 
+/** Static events directly handled by the binding, with `undefined` for any other use. */
+export function templateBindingUseEvents(
+  ctx: RuleContext,
+  name: string,
+): ReadonlySet<string | undefined> | undefined {
+  return templateNames(ctx).useEvents.get(name);
+}
+
 function templateNames(ctx: RuleContext): TemplateNames {
   return perFile(ctx, "vue-template-names", () => collectTemplateNames(ctx));
 }
@@ -53,9 +62,19 @@ function templateNames(ctx: RuleContext): TemplateNames {
 function collectTemplateNames(ctx: RuleContext): TemplateNames {
   const reads = new Set<string>();
   const writes = new Map<string, TemplateWrite[]>();
-  visitTemplateExpressions(ctx, (ast, locals, mode) => {
+  const useEvents = new Map<string, Set<string | undefined>>();
+  visitTemplateExpressions(ctx, (ast, locals, mode, event, statementBody) => {
+    const eventExpression = mode === "handler" && !statementBody ? unwrapTs(ast) : undefined;
+    const eventBody = statementBody ?? eventExpression;
     for (const { id, mode: access } of templateExpressionReferences(ast)) {
       if (locals.has(id.name)) continue;
+      let events = useEvents.get(id.name);
+      if (!events) useEvents.set(id.name, (events = new Set()));
+      events.add(
+        event !== undefined && (id === eventExpression || isDirectHandlerCall(id, eventBody))
+          ? event
+          : undefined,
+      );
       if (mode !== "handler" && access !== "w") reads.add(id.name);
       const write =
         templateWrite(id, mode === "model" ? unwrapTs(ast) : undefined) ??
@@ -66,14 +85,20 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
       bindingWrites.push(write);
     }
   });
-  return { reads, writes };
+  return { reads, writes, useEvents };
 }
 
 type TemplateExpressionMode = "render" | "handler" | "model";
 
 export function visitTemplateExpressions(
   ctx: RuleContext,
-  visit: (ast: ScriptAstNode, locals: ReadonlySet<string>, mode: TemplateExpressionMode) => void,
+  visit: (
+    ast: ScriptAstNode,
+    locals: ReadonlySet<string>,
+    mode: TemplateExpressionMode,
+    event?: string,
+    statementBody?: ScriptAstNode,
+  ) => void,
 ) {
   const root = ctx.file.templateAst;
   if (!root) return;
@@ -86,13 +111,12 @@ export function visitTemplateExpressions(
     expression: TemplateExpressionNode | undefined,
     locals: Set<string>,
     mode: TemplateExpressionMode = "render",
+    event?: string,
   ) {
     if (!expression) return;
-    const ast =
-      mode === "handler"
-        ? parseTemplateHandler(expression)
-        : ctx.helpers.parseTemplateExpression(expression);
-    if (ast) visit(ast, locals, mode);
+    const handler = mode === "handler" ? parseTemplateHandler(expression) : undefined;
+    const ast = mode === "handler" ? handler?.ast : ctx.helpers.parseTemplateExpression(expression);
+    if (ast) visit(ast, locals, mode, event, handler?.statementBody);
   }
   walkTemplate(root, (node, parent) => {
     const scope = parent && scopes.get(parent);
@@ -115,10 +139,29 @@ export function visitTemplateExpressions(
     if (node.arg && !node.arg.isStatic) collect(node.arg, loop);
     if (node.name === "for") collect(node.forParseResult?.source, outer);
     else if (node.name === "if" || node.name === "else-if") collect(node.exp, outer);
-    else if (node.name === "on") collect(node.exp, loop, "handler");
+    else if (node.name === "on")
+      collect(node.exp, loop, "handler", node.arg?.isStatic ? node.arg.content : undefined);
     else if (node.name === "model") collect(node.exp, loop, "model");
     else if (node.name !== "slot") collect(node.exp, loop);
   });
+}
+
+function isDirectHandlerCall(id: AnyNode, body: AnyNode): boolean {
+  let call = id.__doctorParent;
+  while (call && unwrapTs(call) === id) call = call.__doctorParent;
+  if (call?.type !== "CallExpression" || unwrapTs(call.callee) !== id) return false;
+  for (let node = call; node; node = node.__doctorParent) {
+    if (
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "FunctionExpression" ||
+      node.type === "FunctionDeclaration" ||
+      node.type === "ClassExpression" ||
+      node.type === "ClassDeclaration"
+    )
+      return false;
+    if (node === body) return true;
+  }
+  return false;
 }
 
 function templateWrite(id: AnyNode, model: AnyNode): TemplateWrite | undefined {
