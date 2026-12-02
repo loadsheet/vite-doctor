@@ -405,3 +405,18 @@ test("only skips default useStorage() when the owning package has @vueuse/nuxt",
   });
   expect(result.diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual([3]);
 });
+
+test("prefer-use-storage reports a storage key on window but not a string naming the global", async () => {
+  const result = await ssrProject.run({
+    rule: preferUseStorage,
+    files: {
+      "app/utils/globals.ts": `export const browserGlobals = ["window", "localStorage", "sessionStorage"]
+export const isStorage = (name: string) => name === "localStorage"
+export const read = () => window["sessionStorage"].getItem("tab")
+`,
+    },
+  });
+  expect(
+    result.diagnostics.map((diagnostic) => `${diagnostic.range?.line}:${diagnostic.message}`),
+  ).toEqual([expect.stringMatching(/^3:/)]);
+});
