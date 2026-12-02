@@ -619,6 +619,16 @@ bus.hook('app:created', read)`),
     },
   ],
   [
+    "an object component that wins over an SFC import for its tag",
+    {
+      ...fromPage(
+        "import ActionPanel from '~/components/ActionPanel.vue'\nconst actionPanel = { props: ['action'], setup(props) { props.action() } }",
+        '<action-panel :action="read" />',
+      ),
+      "app/components/ActionPanel.vue": sfc("defineProps<{ action: () => unknown }>()"),
+    },
+  ],
+  [
     "a global component with an unregistered namesake",
     {
       ...fromPage("", '<ActionPanel :action="read" />'),

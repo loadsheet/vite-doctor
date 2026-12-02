@@ -1801,30 +1801,57 @@ function registeredComponentFiles(ctx: RuleContext, tag: string): string[] {
 }
 
 /**
- * The declaration Vue's compiler binds to `tag`. It checks binding kinds before spellings, so a
- * constant component import wins over a ref whose name is a closer spelling of the tag.
+ * The declaration Vue's compiler binds to `tag`. Vue checks binding kinds before spellings, so a
+ * constant binding wins over a ref or `let` whose name is a closer spelling of the tag. When the
+ * kinds do not single one out, the result is an unresolved local rather than a guess.
  */
 function declarationForTag(program: AnyNode, tag: string): AnyNode {
-  const declarations = topLevelDeclarations(program);
-  for (const tier of [isConstantComponentImport, () => true]) {
-    for (const name of tagCandidates(tag)) {
-      const found = declarations.find((node: AnyNode) => node?.name === name && tier(node));
-      if (found) return found;
-    }
-  }
-  return undefined;
+  const names = tagCandidates(tag);
+  const matches = topLevelDeclarations(program).filter((node: AnyNode) =>
+    names.includes(node?.name),
+  );
+  if (matches.length < 2) return matches[0];
+  const kinds = matches.map(bindingKind);
+  if (kinds.includes("unknown")) return UNRESOLVED_BINDING;
+  const constant = matches.filter((_: AnyNode, index: number) => kinds[index] === "constant");
+  const tier = constant.length ? constant : matches;
+  return tier.length > 1 ? UNRESOLVED_BINDING : tier[0];
 }
 
-function isConstantComponentImport(local: AnyNode) {
-  const specifier = local.__doctorParent;
-  const statement = specifier?.__doctorParent;
-  if (statement?.type !== "ImportDeclaration") return false;
-  const source = String(statement.source?.value ?? "");
-  return (
-    specifier.type === "ImportNamespaceSpecifier" ||
-    source === "vue" ||
-    (specifier.type === "ImportDefaultSpecifier" && source.endsWith(".vue"))
-  );
+const UNRESOLVED_BINDING = { type: "UnresolvedBinding" };
+const NEVER_REF = new Set([
+  "Literal",
+  "TemplateLiteral",
+  "ObjectExpression",
+  "ArrayExpression",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ClassExpression",
+]);
+
+/** Whether Vue compiles `local` as a constant setup binding, a possible ref or `let`, or neither is known. */
+function bindingKind(local: AnyNode): "constant" | "variable" | "unknown" {
+  const parent = local.__doctorParent;
+  const statement = parent?.__doctorParent;
+  if (statement?.type === "ImportDeclaration") {
+    const source = String(statement.source?.value ?? "");
+    return parent.type === "ImportNamespaceSpecifier" ||
+      source === "vue" ||
+      (parent.type === "ImportDefaultSpecifier" && source.endsWith(".vue"))
+      ? "constant"
+      : "variable";
+  }
+  if (["FunctionDeclaration", "ClassDeclaration"].includes(parent?.type)) return "constant";
+  if (parent?.type !== "VariableDeclarator" || parent.id !== local) return "unknown";
+  if (statement?.kind !== "const") return "variable";
+  let init = parent.init;
+  while (/^TS(?:As|Satisfies|NonNull)Expression$/.test(init?.type ?? "")) init = init.expression;
+  if (NEVER_REF.has(init?.type)) return "constant";
+  if (init?.type !== "CallExpression" || init.callee?.type !== "Identifier") return "unknown";
+  if (/^(?:shallowR|r)eactive$/.test(init.callee.name)) return "constant";
+  return /^(?:ref|shallowRef|computed|customRef|toRef|useTemplateRef)$/.test(init.callee.name)
+    ? "variable"
+    : "unknown";
 }
 
 function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, file: string) {
