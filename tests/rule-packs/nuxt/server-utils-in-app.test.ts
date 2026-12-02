@@ -439,6 +439,54 @@ test.each([
   expect(diagnostics).toMatchObject([{ code: "NUXT0075", file }]);
 });
 
+test.each([
+  ["app/plugins/audit.server.ts", `import { formatPrice } from '#server/utils/pricing'`],
+  ["app/plugins/audit.server.ts", `import type { Price } from '#server/utils/pricing'`],
+  [
+    "app/components/admin/Report.server.vue",
+    `<script setup lang="ts">\nimport { formatPrice } from '#server/utils/pricing'\n</script>`,
+  ],
+  [
+    "layers/base/app/plugins/audit.server.ts",
+    `import { formatPrice } from '~~/server/utils/pricing'`,
+  ],
+])(
+  "leaves server-only app files alone, which Nuxt builds only for the server: %s",
+  async (file, source) => {
+    expect(await run({ [file]: source })).toEqual([]);
+  },
+);
+
+test.each(["app/plugins/audit.client.ts", "app/utils/audit.server.ts"])(
+  "still reports %s, which the client build can include",
+  async (file) => {
+    const source = `import { formatPrice } from '#server/utils/pricing'`;
+    expect(await run({ [file]: source })).toMatchObject([{ code: "NUXT0075", file }]);
+  },
+);
+
+test.each([
+  `if (import.meta.server) {\n  const { formatPrice } = await import('#server/utils/pricing')\n}`,
+  `if (!import.meta.client) {\n  await import('#server/utils/pricing')\n}`,
+  `if (import.meta.client) {\n  console.log('client')\n} else {\n  await import('#server/utils/pricing')\n}`,
+  `const m = import.meta.server ? await import('#server/utils/pricing') : undefined`,
+])("leaves import() that only runs on the server alone: %s", async (code) => {
+  const diagnostics = await run({
+    "app/pages/index.vue": `<script setup lang="ts">\n${code}\n</script>`,
+  });
+  expect(diagnostics).toEqual([]);
+});
+
+test.each([
+  `if (import.meta.client) {\n  await import('#server/utils/pricing')\n}`,
+  `import { formatPrice } from '#server/utils/pricing'\nif (import.meta.server) formatPrice(1)`,
+])("still reports server imports the client build can reach: %s", async (code) => {
+  const diagnostics = await run({
+    "app/pages/index.vue": `<script setup lang="ts">\n${code}\n</script>`,
+  });
+  expect(diagnostics).toMatchObject([{ code: "NUXT0075", file: "app/pages/index.vue" }]);
+});
+
 test("reports type-only #server imports separately", async () => {
   const diagnostics = await run({
     "app/utils/price.ts": `import type { Price } from '#server/utils/pricing'`,

@@ -1,6 +1,8 @@
 import { relative } from "pathe";
 import { gte, valid } from "semver";
 import type { RuleContext } from "../../../../core/index.js";
+import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
+import { fileScriptScope } from "../../../../core/internal/script-scope.js";
 import { AnyNode, createRule, toPosixPath } from "./shared.js";
 import {
   boundaryFile,
@@ -16,10 +18,12 @@ import {
 } from "./import-boundaries.js";
 import { diagnostics } from "../../diagnostics.js";
 import { importsInferredServerTypes } from "./server-type-origin.js";
+import { excludesRuntime, scriptParents } from "./runtime-branches.js";
 
 const VALUE_RULE_ID = "nuxt/structure/no-server-utils-in-app";
 const TYPE_RULE_ID = "nuxt/structure/no-server-types-in-app";
 const NUXT_PROTECTED_SERVER_SUBDIR = /^(api|routes|middleware|plugins)(\/|$)/;
+const SERVER_ONLY_APP_FILE = /(?:^|\/)(?:plugins|components)\/(?:.+\/)?[^/]+\.server\.[^/]+$/;
 
 interface ServerImport {
   node: AnyNode;
@@ -103,11 +107,26 @@ function serverImportVisitor(
 ) {
   const importer = boundaryFile(ctx);
   if (!importer || importer.side === "server") return;
+  if (SERVER_ONLY_APP_FILE.test(toPosixPath(ctx.file.relativePath))) return;
   const side = importer.side;
+  let serverOnly: Set<number> | undefined;
   return importVisitor((node) => {
+    if (node.type === "ImportExpression" && (serverOnly ??= serverOnlyImports(ctx)).has(node.start))
+      return;
     const found = serverImport(ctx, node, importer);
     if (found && found.typeOnly === typeOnly) onImport(found, side);
   });
+}
+
+function serverOnlyImports(ctx: RuleContext): Set<number> {
+  const scope = fileScriptScope(ctx);
+  if (!scope) return new Set();
+  const parents = scriptParents(scope);
+  return new Set(
+    scriptNodesOfType(scope.ast, "ImportExpression")
+      .filter((node) => excludesRuntime(parents, node, scope, "client", () => false))
+      .map((node) => node.start),
+  );
 }
 
 function serverImport(
