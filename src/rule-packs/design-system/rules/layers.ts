@@ -58,6 +58,7 @@ function readPackageLayers(
   const projectLayers = new Set<string>();
   const packageLayers = new Set<string>();
   const appConfig = nuxtLayerConfig(ctx, root, false);
+  const layerConfigs: { dir: string; config: ReturnType<typeof nuxtLayerConfig> }[] = [];
   const registrations: { name: string; config: ReturnType<typeof nuxtLayerConfig> }[] = [];
   let customPaths = false;
   let layerSrcDir = false;
@@ -67,6 +68,7 @@ function readPackageLayers(
     visited.add(dir);
     if (!inPackage && dir !== root) roots.push(`${dir}/`);
     const config = dir === root && !inPackage ? appConfig : nuxtLayerConfig(ctx, dir, inPackage);
+    if (dir !== root && config.file !== "nuxt.config") layerConfigs.push({ dir, config });
     customPaths ||= config.customPaths;
     layerSrcDir ||= dir !== root && config.srcDir !== undefined;
     if (config.unreadable) unread.push(`${name ?? config.file} (its extends)`);
@@ -88,33 +90,47 @@ function readPackageLayers(
   }
   if (!packageLayers.size && !unread.length) return undefined;
   const appRoot = !customPaths && !unread.length ? root : undefined;
-  const defaultSrc = () => {
-    const app = join(root, "app");
-    if (!ctx.fs.stat(app)?.isDirectory()) return root;
-    if (
-      ctx.fs
-        .readDir(app)
-        ?.some(
-          ({ name }) => name !== "spa-loading-template.html" && !name.startsWith("router.options"),
-        )
-    )
-      return app;
-    return undefined;
-  };
   const appSource =
     appRoot &&
     (typeof appConfig.srcDir === "string"
       ? resolve(appRoot, appConfig.srcDir)
       : appConfig.srcDir === undefined && !layerSrcDir
-        ? defaultSrc()
+        ? defaultSource(ctx, appRoot)
         : undefined);
-  const appAlias = (entry: string) => {
-    if (/^(?:~~|@@)\//.test(entry) && appRoot) return resolve(appRoot, entry.slice(3));
-    if (/^[~@]\//.test(entry) && appSource) return resolve(appSource, entry.slice(2));
+  const appAlias = (entry: string) => builtInAlias(entry, appRoot, appSource);
+  const localAliases =
+    appConfig.localLayerAliases === undefined &&
+    layerConfigs.every(
+      ({ config }) => config.localLayerAliases === undefined || config.localLayerAliases === true,
+    )
+      ? true
+      : appConfig.localLayerAliases;
+  const scopes = layerConfigs.map(({ dir, config }) => {
+    const source =
+      config.srcDir === null
+        ? undefined
+        : config.srcDir
+          ? resolve(dir, config.srcDir)
+          : defaultSource(ctx, dir);
+    if (source !== undefined) return { dir, prefix: `${source.replace(/\/$/, "")}/`, source };
     return undefined;
+  });
+  const knownScopes = scopes
+    .filter((scope) => scope !== undefined)
+    .sort((left, right) => right.prefix.length - left.prefix.length);
+  const stylesheetAlias = (entry: string, importer: string) => {
+    if (localAliases === false) return appAlias(entry);
+    if (localAliases !== true || !appRoot || knownScopes.length !== scopes.length) return undefined;
+    const path = ctx.fs.realpath(importer) ?? importer;
+    const index = knownScopes.findIndex(({ prefix }) => path.startsWith(prefix));
+    const scope = knownScopes[index];
+    if (!scope) return appAlias(entry);
+    if (scope.prefix === knownScopes[index + 1]?.prefix) return undefined;
+    return builtInAlias(entry, scope.dir, scope.source);
   };
   for (const { config, name } of registrations) {
-    if (!readStylesheets(ctx, config, appAlias, classes, colors)) unread.push(`${name} (its CSS)`);
+    if (!readStylesheets(ctx, config, appAlias, stylesheetAlias, classes, colors))
+      unread.push(`${name} (its CSS)`);
   }
   return {
     unread: [...new Set(unread)],
@@ -129,11 +145,32 @@ function readPackageLayers(
   };
 }
 
+function defaultSource(ctx: RuleContext, root: string): string | undefined {
+  const app = join(root, "app");
+  if (!ctx.fs.stat(app)?.isDirectory()) return root;
+  if (
+    ctx.fs
+      .readDir(app)
+      ?.some(
+        ({ name }) => name !== "spa-loading-template.html" && !name.startsWith("router.options"),
+      )
+  )
+    return app;
+  return undefined;
+}
+
+function builtInAlias(entry: string, root: string | undefined, source: string | undefined) {
+  if (/^(?:~~|@@)\//.test(entry) && root) return resolve(root, entry.slice(3));
+  if (/^[~@]\//.test(entry) && source) return resolve(source, entry.slice(2));
+  return undefined;
+}
+
 /** Every color utility accepts a `--color-*` token, but only `text-` accepts a `--text-*` size. */
 function readStylesheets(
   ctx: RuleContext,
   config: ReturnType<typeof nuxtLayerConfig>,
   appAlias: (entry: string) => string | undefined,
+  stylesheetAlias: (entry: string, importer: string) => string | undefined,
   classes: Set<string>,
   colors: Set<string>,
 ): boolean {
@@ -162,7 +199,7 @@ function readStylesheets(
       const match = /^(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^\s)]+))/.exec(rule.params);
       const entry = match?.[1] ?? match?.[2] ?? match?.[3];
       if (!entry || /^(?:[\w-]+:|\/\/)/.test(entry) || /^tailwindcss(?:\/|$)/.test(entry)) return;
-      visit(/^[~@#]/.test(entry) ? appAlias(entry) : resolve(dirname(file), entry));
+      visit(/^[~@#]/.test(entry) ? stylesheetAlias(entry, file) : resolve(dirname(file), entry));
     });
     css.walkAtRules("utility", (rule) => {
       if (/^[\w-]+$/.test(rule.params)) classes.add(rule.params);
@@ -216,6 +253,7 @@ function nuxtLayerConfig(ctx: RuleContext, dir: string, inPackage: boolean) {
       cssValue?.type === "ArrayExpression" ? cssValue.elements : []
     ).map(staticString);
     const srcDir = readExportedNuxtOption(path, text, "srcDir");
+    const localAliases = readExportedNuxtOption(path, text, "experimental", "localLayerAliases");
     return {
       entries,
       unreadable,
@@ -224,6 +262,12 @@ function nuxtLayerConfig(ctx: RuleContext, dir: string, inPackage: boolean) {
       unreadableCss:
         (cssValue !== undefined && cssValue?.type !== "ArrayExpression") || css.includes(undefined),
       srcDir: srcDir === undefined ? undefined : (staticString(srcDir) ?? null),
+      localLayerAliases:
+        localAliases === undefined
+          ? undefined
+          : localAliases?.type === "Literal" && typeof localAliases.value === "boolean"
+            ? localAliases.value
+            : null,
       customPaths:
         readExportedNuxtOption(path, text, "rootDir") !== undefined ||
         readExportedNuxtOption(path, text, "alias") !== undefined ||
@@ -237,6 +281,7 @@ function nuxtLayerConfig(ctx: RuleContext, dir: string, inPackage: boolean) {
     css: [],
     unreadableCss: false,
     srcDir: undefined,
+    localLayerAliases: undefined,
     customPaths: false,
   };
 }

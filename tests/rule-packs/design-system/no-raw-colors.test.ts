@@ -255,7 +255,7 @@ test("uses the consuming app's aliases for layer CSS registrations", async () =>
       ...installedLayers,
       "client/components/Box.vue":
         '<template><div class="bg-package-only bg-app-only" /></template>',
-      "client/assets/theme.css": '@import "./tokens.css";',
+      "client/assets/theme.css": '@import "~/assets/tokens.css";',
       "client/assets/tokens.css": ".bg-app-only {}",
       "node_modules/@nuxtseo/design-system/nuxt.config.ts":
         "export default defineNuxtConfig({ srcDir: 'layer-src', css: ['~/assets/theme.css'] })",
@@ -267,6 +267,65 @@ test("uses the consuming app's aliases for layer CSS registrations", async () =>
     expect.stringContaining('"bg-package-only" is not a declared'),
   ]);
 });
+
+test.each([
+  ["default", "", "", "css", "~~/tokens.css", "tokens.css", "bg-oops"],
+  [
+    "explicit source",
+    "",
+    "srcDir: 'layer-src',",
+    "layer-src",
+    "@/tokens.css",
+    "layer-src/tokens.css",
+    "bg-oops",
+  ],
+  [
+    "disabled",
+    "experimental: { localLayerAliases: false },",
+    "",
+    "css",
+    "~~/tokens.css",
+    "tokens.css",
+    "text-mini",
+  ],
+  [
+    "unknown source",
+    "",
+    "srcDir: process.env.LAYER_SRC,",
+    "css",
+    "~~/tokens.css",
+    "tokens.css",
+    "both",
+  ],
+])(
+  "resolves nested stylesheet aliases with %s layer settings",
+  async (_, appOptions, layerOptions, dir, entry, layerTokens, expected) => {
+    const layer = "node_modules/@nuxtseo/design-system";
+    const result = await layeredApp(["@nuxtseo/pro-search"], {
+      config: `export default defineNuxtConfig({ ${appOptions} srcDir: '.', extends: ['@nuxtseo/pro-search'] })`,
+      installed: {
+        ...installedLayers,
+        "app/components/Box.vue": '<template><div class="text-mini bg-oops" /></template>',
+        "tokens.css": ".bg-oops {}",
+        [`${layer}/nuxt.config.ts`]: `export default defineNuxtConfig({ ${layerOptions} css: ['~~/${layer}/${dir}/global.css'] })`,
+        [`${layer}/${dir}/global.css`]: `@import "${entry}";`,
+        [`${layer}/${layerTokens}`]: ".text-mini {}",
+      },
+    });
+    const box = result.diagnostics.filter((item) => item.file?.endsWith("Box.vue"));
+    if (expected === "both") {
+      expect(box).toHaveLength(2);
+      for (const diagnostic of box) {
+        expect(diagnostic.confidence).toBe("heuristic-low");
+        expect(diagnostic.why).toContain("@nuxtseo/design-system (its CSS)");
+      }
+    } else {
+      expect(box.map((item) => item.why)).toEqual([
+        expect.stringContaining(`"${expected}" is not a declared`),
+      ]);
+    }
+  },
+);
 
 test("does not assume a dot-relative registration is relative to the layer", async () => {
   const result = await layeredApp(["@nuxtseo/pro-search"], {
