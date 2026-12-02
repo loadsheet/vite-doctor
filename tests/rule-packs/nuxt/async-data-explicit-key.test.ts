@@ -23,6 +23,57 @@ const appShell = `<script setup lang="ts">
 const { data: projects, refresh } = await useFetch<Project[]>('/api/projects')
 </script>`;
 
+test("a setup-local binding does not hide a module-script key declaration", async () => {
+  expect(
+    await findings({
+      "app/app.vue": `<script lang="ts">
+export function useProjects() {
+  return useAsyncData('/api/projects', () => $fetch('/api/projects'))
+}
+</script>
+<script setup lang="ts">
+const useAsyncData = () => 'local'
+useAsyncData()
+await useProjects()
+await useFetch('/api/projects')
+async function reload() { await refreshNuxtData('/api/projects') }
+</script>`,
+    }),
+  ).toEqual([]);
+});
+
+test("an import in script setup is visible to the module script", async () => {
+  expect(
+    await findings({
+      "app/app.vue": `<script lang="ts">
+export function useProjects() { return useFetch('/api/projects') }
+</script>
+<script setup lang="ts">
+import { useFetch } from '@vueuse/core'
+useProjects()
+async function reload() { await refreshNuxtData('/api/projects') }
+</script>`,
+    }),
+  ).toEqual([]);
+});
+
+test("a setup-local fetch does not shadow a module import in the module script", async () => {
+  expect(
+    await findings({
+      "app/app.vue": `<script lang="ts">
+import { useFetch } from '#app'
+export function useProjects() { return useFetch('/api/projects') }
+</script>
+<script setup lang="ts">
+const useFetch = (url: string) => url
+useFetch('/api/local')
+await useProjects()
+async function reload() { await refreshNuxtData('/api/projects') }
+</script>`,
+    }),
+  ).toEqual(["app.vue:9"]);
+});
+
 test.each([
   [
     "linkcraftstudio/feedlog app/components/settings/WidgetLauncherPreview.vue:15 returned refresh",

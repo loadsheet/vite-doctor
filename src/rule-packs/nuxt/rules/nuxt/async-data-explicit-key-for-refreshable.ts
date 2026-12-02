@@ -1,14 +1,16 @@
 import { isAbsolute, join, relative, resolve } from "pathe";
+import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import {
   analyzeScript,
+  analyzeVueScriptBlocks,
   fileScriptScope,
   scopeDialect,
   type ScriptScope,
   type ScopeReference,
 } from "../../../../core/internal/script-scope.js";
-import { createVueScriptForParsing, parseSfcFile } from "../../../../core/internal/sfc.js";
+import { parseSfcFile } from "../../../../core/internal/sfc.js";
 import { AnyNode, createRule, report } from "./shared.js";
 import { getObjectPropertyValue, isFunctionNode, unwrapExpression } from "./async-data.js";
 import { isNuxtAppExport, isNuxtAppSource } from "./nuxt-app-binding.js";
@@ -79,7 +81,11 @@ export const asyncDataExplicitKeyForRefreshable = createRule({
     if (index.incomplete) return;
     return {
       Program() {
-        const scope = fileScriptScope(ctx);
+        const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
+        const scope =
+          descriptor?.script && descriptor.scriptSetup
+            ? analyzeVueScriptBlocks(descriptor, ctx.file.text)
+            : fileScriptScope(ctx);
         if (!scope) return;
         for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
           const callee = call.callee;
@@ -379,8 +385,8 @@ async function parseProducerScope(file: string, text: string): Promise<ScriptSco
   try {
     if (!file.endsWith(".vue")) return analyzeScript(text, scopeDialect(file));
     const sfc = await parseSfcFile(file, text);
-    const script = createVueScriptForParsing(sfc.descriptor, text);
-    return analyzeScript(script.text, scopeDialect(file, script.lang.endsWith("x")));
+    if (sfc.errors.length || sfc.descriptor.script?.src) return null;
+    return analyzeVueScriptBlocks(sfc.descriptor, text);
   } catch {
     return null;
   }
