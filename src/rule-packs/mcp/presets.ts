@@ -5,4 +5,5 @@ export const mcpRecommendedRuleIds: string[] = [
   "mcp/tools/no-indented-json-output",
   "mcp/tools/unique-name",
   "mcp/tools/output-schema-needs-structured-content",
+  "mcp/tools/no-raw-standard-schema",
 ];

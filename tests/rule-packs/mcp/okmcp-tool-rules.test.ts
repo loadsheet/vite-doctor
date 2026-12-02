@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import {
+  noRawStandardSchema,
   outputSchemaNeedsStructuredContent,
   uniqueName,
   validName,
@@ -10,7 +11,7 @@ const nitroToolkit = { "nitro-mcp-toolkit": "^0.4.0", h3: "^2.0.0" };
 const nuxtToolkit = { "@nuxtjs/mcp-toolkit": "^0.24.0", nuxt: "^4.0.0" };
 const okmcp = { "h3-mcp": "^0.2.0", h3: "^2.0.0" };
 const sdk = { "@modelcontextprotocol/sdk": "^1.32.0" };
-const rules = [validName, uniqueName, outputSchemaNeedsStructuredContent];
+const rules = [validName, uniqueName, outputSchemaNeedsStructuredContent, noRawStandardSchema];
 
 async function run(files: Record<string, string>, dependencies: Record<string, string>) {
   const result = await runProjectFixture({ dependencies, rules, files });
@@ -157,6 +158,56 @@ describe("MCP0012 outputSchema needs structuredContent", () => {
         { ...okmcp, ...nitroToolkit },
       ),
     ).toEqual([]);
+  });
+});
+
+const installed = (name: string, version: string) => ({
+  [`node_modules/${name}/package.json`]: JSON.stringify({ name, version }),
+});
+
+describe("MCP0013 raw Standard Schema", () => {
+  test("reports schemas the installed library can't turn into JSON Schema", async () => {
+    const files = {
+      ...installed("zod", "3.25.76"),
+      ...installed("valibot", "1.5.0"),
+      ...installed("arktype", "2.1.20"),
+      "server/routes/tools.ts":
+        "import { defineTool } from 'h3-mcp'\nimport { z } from 'zod'\nimport * as v from 'valibot'\nimport { type } from 'arktype'\nimport { Order } from './schemas'\nexport const a = defineTool({ name: 'a', inputSchema: z.object({ id: z.string() }), handler: () => ({ content: [] }) })\nexport const b = defineTool({ name: 'b', inputSchema: v.object({ id: v.string() }), handler: () => ({ content: [] }) })\nexport const c = defineTool({ name: 'c', inputSchema: type({ id: 'string' }), handler: () => ({ content: [] }) })\nexport const d = defineTool({ name: 'd', inputSchema: Order, handler: () => ({ content: [] }) })\n",
+      "server/routes/schemas.ts":
+        "import { z } from 'zod/v3'\nexport const Order = z.object({ id: z.string() })\n",
+      "server/mcp/tools/order.ts":
+        "import { defineMcpTool } from 'nitro-mcp-toolkit'\nimport * as v from 'valibot'\nexport default defineMcpTool({ inputSchema: v.objectAsync({ id: v.string() }), handler: () => 'x' })\n",
+    };
+    const dependencies = { ...okmcp, ...nitroToolkit };
+    expect(await found("MCP0013", files, dependencies)).toEqual([
+      "MCP0013 server/mcp/tools/order.ts",
+      "MCP0013 server/routes/tools.ts",
+      "MCP0013 server/routes/tools.ts",
+      "MCP0013 server/routes/tools.ts",
+      "MCP0013 server/routes/tools.ts",
+    ]);
+  });
+
+  test("ignores versions with Standard JSON Schema, converted schemas, unknown versions, and the SDK", async () => {
+    const tools =
+      "import { defineTool } from 'h3-mcp'\nimport { z } from 'zod'\nimport { type } from 'arktype'\nexport const a = defineTool({ name: 'a', inputSchema: z.object({ id: z.string() }), handler: () => ({ content: [] }) })\nexport const c = defineTool({ name: 'c', inputSchema: type({ id: 'string' }), handler: () => ({ content: [] }) })\n";
+    expect(
+      await found(
+        "MCP0013",
+        {
+          ...installed("zod", "4.2.1"),
+          ...installed("arktype", "2.1.28"),
+          ...installed("valibot", "1.5.0"),
+          "server/routes/tools.ts": tools,
+          "server/mcp/tools/order.ts":
+            "import { defineMcpTool } from 'nitro-mcp-toolkit'\nimport * as v from 'valibot'\nexport default defineMcpTool({ inputSchema: v.object({ id: v.string() }), handler: () => 'x' })\n",
+          "src/sdk.ts":
+            "import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'\nimport * as v from 'valibot'\nconst server = new McpServer({ name: 's', version: '1' })\nserver.registerTool('echo', { inputSchema: v.object({}) }, async () => ({ content: [] }))\n",
+        },
+        { ...okmcp, ...nitroToolkit, ...sdk },
+      ),
+    ).toEqual([]);
+    expect(await found("MCP0013", { "server/routes/tools.ts": tools }, okmcp)).toEqual([]);
   });
 });
 

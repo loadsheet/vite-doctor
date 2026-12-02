@@ -17,6 +17,7 @@ export const allDoctorDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "MCP0004", ruleId: "mcp/tools/no-indented-json-output" },
   { code: "MCP0011", ruleId: "mcp/tools/unique-name" },
   { code: "MCP0012", ruleId: "mcp/tools/output-schema-needs-structured-content" },
+  { code: "MCP0013", ruleId: "mcp/tools/no-raw-standard-schema" },
   { code: "PINIA0001", ruleId: "pinia/stores/unique-store-id" },
   { code: "PINIA0002", ruleId: "pinia/stores/store-name-matches-id" },
   { code: "PINIA0003", ruleId: "pinia/stores/no-circular-setup-state-read" },
