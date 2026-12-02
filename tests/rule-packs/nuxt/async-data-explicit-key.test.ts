@@ -285,6 +285,7 @@ test.each([
   ["computed key", "useAsyncData(projectsKey, () => $fetch('/remote'))"],
   ["computed key option", "useFetch('/remote', { key: computed(() => projectsKey) })"],
   ["computed option name", "useFetch('/remote', { [keyName]: '/api/other' })"],
+  ["spread arguments", "useFetch(...(['/remote', { key: '/api/projects' }] as const))"],
   ["createUseFetch factory", "export const useApi = createUseFetch({ baseURL: '/remote' })"],
 ])("does not report when a %s may declare the key", async (_, producer) => {
   expect(
@@ -297,6 +298,22 @@ async function reload() { await refreshNuxtData('/api/projects') }
     }),
   ).toEqual([]);
 });
+
+test.each(["refreshNuxtData", "clearNuxtData"])(
+  "reports Nuxt's %s but not a shadowing parameter",
+  async (consumer) => {
+    expect(
+      await findings({
+        "app/app.vue": `<script setup lang="ts">
+import { ${consumer} } from '#app/composables/asyncData'
+const { data } = await useFetch('/api/projects')
+function updateLocal(${consumer}: (key: string) => void) { ${consumer}('/api/projects') }
+function updateNuxt() { ${consumer}('/api/projects') }
+</script>`,
+      }),
+    ).toEqual(["app.vue:5"]);
+  },
+);
 
 test("does not report a template key whose fixed parts fit the refresh key", async () => {
   expect(

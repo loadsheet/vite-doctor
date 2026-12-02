@@ -1,9 +1,12 @@
 import { isAbsolute, join, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { parseScript } from "../../../../core/internal/script.js";
+import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
+import { fileScriptScope } from "../../../../core/internal/script-scope.js";
 import { parseSfcFile, parseVueScripts } from "../../../../core/internal/sfc.js";
 import { AnyNode, createRule, report, walkScriptLocal } from "./shared.js";
 import { getObjectPropertyValue, isFunctionNode, unwrapExpression } from "./async-data.js";
+import { isNuxtAppExport } from "./nuxt-app-binding.js";
 
 const RULE_ID = "nuxt/async-data-explicit-key-for-refreshable";
 const KEYED_CONSUMERS = new Set(["refreshNuxtData", "clearNuxtData"]);
@@ -65,41 +68,59 @@ export const asyncDataExplicitKeyForRefreshable = createRule({
     requires: { script: true, nuxt: true, crossFile: true },
   },
   async create(ctx) {
-    if (!CONSUMER_TEXT_RE.test(ctx.file.text)) return;
+    const nuxt = ctx.project.nuxt;
+    if (!nuxt || !CONSUMER_TEXT_RE.test(ctx.file.text)) return;
     const index = await dataKeyIndex(ctx);
     if (index.incomplete) return;
     return {
-      CallExpression(node: AnyNode) {
-        if (node.callee?.type !== "Identifier" || !KEYED_CONSUMERS.has(node.callee.name)) return;
-        const callee: string = node.callee.name;
-        const clearing = callee === "clearNuxtData";
-        const unreached = consumerKeys(node).filter(
-          (key) =>
-            !mayHaveKey(index, key) &&
-            !(clearing && mayHaveKey(index.cache, key)) &&
-            index.candidates.has(key),
-        );
-        if (!unreached.length) return;
-        const keys = unreached.map((key) => JSON.stringify(key)).join(", ");
-        const multiple = unreached.length > 1;
-        const candidates = unreached
-          .flatMap((key) => index.candidates.get(key) ?? [])
-          .map((candidate) => `${relative(ctx.project.root, candidate.file)}:${candidate.line}`);
-        report(
-          ctx,
-          node,
-          RULE_ID,
-          "warn",
-          "fetching",
-          `${callee}() names ${keys}, but no useFetch() or useAsyncData() call declares ${multiple ? "these keys" : "that key"}${clearing ? ", and no useNuxtData() call can account for them" : ""}. ${multiple ? "These keys reach" : "This key reaches"} no data. Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. Unkeyed useFetch() calls for the same URL, any of which this call may have meant: ${candidates.join(", ")}.`,
-          multiple
-            ? `For each unreached key, find the intended fetch and set its key option to that key.`
-            : `Find the intended fetch and set key: ${keys} on that call, or call the ${clearing ? "clear" : "refresh"}() it returns instead.`,
-        );
+      Program() {
+        const scope = fileScriptScope(ctx);
+        if (!scope) return;
+        for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
+          const callee = call.callee;
+          if (callee?.type !== "Identifier" || !KEYED_CONSUMERS.has(callee.name)) continue;
+          if (
+            !isNuxtAppExport(
+              scope.references.get(callee),
+              nuxt,
+              callee.name,
+              "composables/asyncData",
+            )
+          )
+            continue;
+          reportUnreachedKeys(ctx, index, call, callee.name);
+        }
       },
     };
   },
 });
+
+function reportUnreachedKeys(ctx: RuleContext, index: DataKeyIndex, node: AnyNode, callee: string) {
+  const clearing = callee === "clearNuxtData";
+  const unreached = consumerKeys(node).filter(
+    (key) =>
+      !mayHaveKey(index, key) &&
+      !(clearing && mayHaveKey(index.cache, key)) &&
+      index.candidates.has(key),
+  );
+  if (!unreached.length) return;
+  const keys = unreached.map((key) => JSON.stringify(key)).join(", ");
+  const multiple = unreached.length > 1;
+  const candidates = unreached
+    .flatMap((key) => index.candidates.get(key) ?? [])
+    .map((candidate) => `${relative(ctx.project.root, candidate.file)}:${candidate.line}`);
+  report(
+    ctx,
+    node,
+    RULE_ID,
+    "warn",
+    "fetching",
+    `${callee}() names ${keys}, but no useFetch() or useAsyncData() call declares ${multiple ? "these keys" : "that key"}${clearing ? ", and no useNuxtData() call can account for them" : ""}. ${multiple ? "These keys reach" : "This key reaches"} no data. Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. Unkeyed useFetch() calls for the same URL, any of which this call may have meant: ${candidates.join(", ")}.`,
+    multiple
+      ? `For each unreached key, find the intended fetch and set its key option to that key.`
+      : `Find the intended fetch and set key: ${keys} on that call, or call the ${clearing ? "clear" : "refresh"}() it returns instead.`,
+  );
+}
 
 function consumerKeys(node: AnyNode): string[] {
   const first = unwrapExpression(node.arguments?.[0]);
@@ -208,7 +229,10 @@ function visitProducer(
     return;
   }
   if (!PRODUCERS.has(callee.name)) return;
-  if (FACTORY_CALLS.has(callee.name)) {
+  if (
+    FACTORY_CALLS.has(callee.name) ||
+    node.arguments?.some((argument: AnyNode) => argument.type === "SpreadElement")
+  ) {
     index.incomplete = true;
     return;
   }
