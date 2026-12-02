@@ -19,6 +19,10 @@ export type MessageCopy = FindingCopy | typeof suggestion;
 export const fixedColorConsequence =
   "The color stays the same when the theme or dark mode changes, so it can clash with the rest of the interface or lose contrast.";
 const fixedColor: FindingCopy = { consequence: fixedColorConsequence };
+const darkModePairConsequence =
+  "The color switches for dark mode only through its hand-written dark: pair, and no theme change reaches it, so it can clash with the rest of the interface or lose contrast.";
+const darkOnlyConsequence =
+  "The color applies only in dark mode, and no theme change reaches it, so it can clash with the rest of the interface or lose contrast.";
 const missingColor =
   "Tailwind generates no CSS for an undeclared color, so the element renders without it.";
 const offScale =
@@ -239,10 +243,11 @@ export function designSystemCopy(
     themeVariableStyle: boolean;
     baselineRestylePolicy?: "default" | "configured";
   },
+  facts: { darkMode?: "pair" | "dark-only"; attributeFix?: string; unreadLayers?: string[] } = {},
 ): { why: string; fix: string } {
   const id = message.messageId;
   const parsed = findingData(message, templates);
-  const copy =
+  let copy =
     rule === "no-inline-styles" && id === "inlineStyle" && report?.themeVariableStyle
       ? themeVariableStyle
       : rule === "no-restyle" && id === "layoutClassClosed" && report?.baselineRestylePolicy
@@ -252,6 +257,22 @@ export function designSystemCopy(
           : undefined;
   // A custom `message` option or settings note drops the messageId, so the rendered text is opaque.
   if (!copy || copy === suggestion || !parsed) return customCopy(message, docsUrl);
+  if (rule === "no-raw-colors" && facts.darkMode && id?.startsWith("paletteClass"))
+    copy = {
+      ...copy,
+      consequence: facts.darkMode === "pair" ? darkModePairConsequence : darkOnlyConsequence,
+    };
+  const { attributeFix } = facts;
+  if (rule === "no-raw-colors" && attributeFix && id?.startsWith("rawColorAttribute"))
+    copy = { ...copy, fix: () => attributeFix };
+  if (facts.unreadLayers) {
+    const layers = facts.unreadLayers.map((layer) => `"${layer}"`).join(", ");
+    copy = {
+      problem: (data) => `Doctor could not find a declaration for "${data.className}".`,
+      consequence: `Evidence is partial: Doctor could not read these Nuxt layers or their extends: ${layers}. A layer can declare this class.`,
+      fix: () => "Check the unread layers before changing the class.",
+    };
+  }
   const { template } = parsed;
   // The report also carries data its message template leaves out, such as a component's sizes.
   const data: MessageData = { ...stringData(report?.data), ...parsed.data };
