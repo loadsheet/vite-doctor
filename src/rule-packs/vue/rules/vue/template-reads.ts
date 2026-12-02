@@ -29,6 +29,7 @@ export function matchesPrefix(prefix: PropertyPath, path: PropertyPath): boolean
 interface TemplateNames {
   /** Read while the template renders, outside `v-for` and slot locals. */
   reads: Set<string>;
+  handlerReads: Set<string>;
   /** Paths assigned anywhere in the template; an empty path replaces the binding. */
   writes: Map<string, TemplateWrite[]>;
   useEvents: Map<string, Set<string | undefined>>;
@@ -40,6 +41,10 @@ interface TemplateNames {
  */
 export function renderTemplateReads(ctx: RuleContext): Set<string> {
   return templateNames(ctx).reads;
+}
+
+export function templateHandlerReads(ctx: RuleContext): Set<string> {
+  return templateNames(ctx).handlerReads;
 }
 
 /** Names the template assigns, as in `@click="items = []"` or `v-model="items"`. */
@@ -61,6 +66,7 @@ function templateNames(ctx: RuleContext): TemplateNames {
 
 function collectTemplateNames(ctx: RuleContext): TemplateNames {
   const reads = new Set<string>();
+  const handlerReads = new Set<string>();
   const writes = new Map<string, TemplateWrite[]>();
   const useEvents = new Map<string, Set<string | undefined>>();
   visitTemplateExpressions(ctx, (ast, locals, mode, event, statementBody) => {
@@ -75,7 +81,7 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
           ? event
           : undefined,
       );
-      if (mode !== "handler" && access !== "w") reads.add(id.name);
+      if (access !== "w") (mode === "handler" ? handlerReads : reads).add(id.name);
       const write =
         templateWrite(id, mode === "model" ? unwrapTs(ast) : undefined) ??
         (access !== "r" ? { path: [] } : undefined);
@@ -85,7 +91,7 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
       bindingWrites.push(write);
     }
   });
-  return { reads, writes, useEvents };
+  return { reads, handlerReads, writes, useEvents };
 }
 
 type TemplateExpressionMode = "render" | "handler" | "model";
