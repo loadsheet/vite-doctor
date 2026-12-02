@@ -10,12 +10,15 @@ export const requireWatcherCleanup = createRule({
     confidence: "heuristic-high",
     fixable: "suggestion",
     docsUrl: "https://vuejs.org/guide/essentials/watchers.html#side-effect-cleanup",
-    requires: { script: true, vue: true },
+    cacheScope: "none",
+    requires: { script: true, vue: true, crossFile: true },
   },
-  create(ctx) {
+  async create(ctx) {
+    const resources = await uncleanedWatcherResources(ctx);
+    if (!resources.length) return;
     return {
       Program() {
-        for (const resource of uncleanedWatcherResources(ctx)) {
+        for (const resource of resources) {
           report(
             ctx,
             resource,
