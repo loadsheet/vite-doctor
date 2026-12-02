@@ -1,7 +1,30 @@
-import { createRule, type RuleContext } from "../../../core/index.js";
+import {
+  createRule,
+  type ImportGraph,
+  type RuleContext,
+  type RuleVisitor,
+} from "../../../core/index.js";
+import { isClientGuardedExecution } from "../../../core/internal/doctor-helpers.js";
+import { runVisitors } from "../../../core/internal/rule-runner.js";
+import {
+  analyzeScript,
+  fileScriptScope,
+  type ScopeReference,
+} from "../../../core/internal/script-scope.js";
+import { createVueScriptForParsing, parseSfcFile } from "../../../core/internal/sfc.js";
 import { walkScriptLocal, type AnyNode } from "../../../core/rule-authoring.js";
+import {
+  isPiniaSource,
+  isTransformedAppFile,
+  nuxtForFile,
+  resolvedCalleeImport,
+} from "../../pinia/rules/shared.js";
 import { diagnostics } from "../diagnostics.js";
-import { localEvidence, storageComposableCallSites } from "./nuxt/browser-global-callers.js";
+import {
+  localEvidence,
+  provenBrowserGlobalSsrCaller,
+  storageComposableCallSites,
+} from "./nuxt/browser-global-callers.js";
 import { getRenderedReferences } from "./nuxt/execution-evidence.js";
 import { storageRendersOnServer } from "./nuxt/storage-render-context.js";
 import { isClientOnlyPath, isRenderedTemplateName, isRuntimeAppFile } from "./nuxt/shared.js";
@@ -57,103 +80,356 @@ export const requireInitOnMountedStorage = createRule({
     cacheScope: "none",
     prefilter: { names: Object.keys(STORAGE_COMPOSABLES) },
   },
-  create(ctx) {
+  async create(ctx) {
     if (!ctx.project.ssr) return;
     if (!isRuntimeAppFile(ctx) || isClientOnlyPath(ctx.file.relativePath)) return;
-    const imported = new Map<string, string>();
-    const shadowed: Array<{ name: string; scope: AnyNode }> = [];
-    const calls: AnyNode[] = [];
-    const identifiers: AnyNode[] = [];
-    return {
-      ImportDeclaration(node: AnyNode) {
-        if (node.source?.value !== "@vueuse/core" || node.importKind === "type") {
-          for (const specifier of node.specifiers ?? [])
-            if (specifier.local?.name)
-              shadowed.push({ name: specifier.local.name, scope: ownerFunction(node) });
-          return;
-        }
-        for (const specifier of node.specifiers ?? []) {
-          if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
-          const name = String(specifier.imported?.name ?? specifier.imported?.value);
-          if (name in STORAGE_COMPOSABLES) imported.set(specifier.local.name, name);
-        }
-      },
-      CallExpression(node: AnyNode) {
-        if (node.callee?.type === "Identifier") calls.push(node);
-      },
-      FunctionDeclaration(node: AnyNode) {
-        if (node.id?.name) shadowed.push({ name: node.id.name, scope: ownerFunction(node) });
-        for (const parameter of node.params ?? [])
-          collectPatternBindings(parameter, node, shadowed);
-      },
-      FunctionExpression(node: AnyNode) {
-        for (const parameter of node.params ?? [])
-          collectPatternBindings(parameter, node, shadowed);
-      },
-      ArrowFunctionExpression(node: AnyNode) {
-        for (const parameter of node.params ?? [])
-          collectPatternBindings(parameter, node, shadowed);
-      },
-      CatchClause(node: AnyNode) {
-        if (node.param) collectPatternBindings(node.param, node, shadowed);
-      },
-      VariableDeclarator(node: AnyNode) {
-        collectPatternBindings(node.id, ownerFunction(node), shadowed);
-      },
-      Identifier(node: AnyNode) {
-        identifiers.push(node);
-      },
-      "Program:exit"() {
-        if (!calls.length || !storageRendersOnServer(ctx, ctx.file.path)) return;
-        for (const call of calls) {
-          const name = call.callee.name;
-          const composable = isShadowedAtCall(name, call, shadowed)
-            ? undefined
-            : (imported.get(name) ?? autoImportedComposable(ctx, name));
-          if (!composable || !readsBrowserStorageOnSetup(ctx, call, composable)) continue;
-          if (isInsideCallback(call, DEFERRED_CALLBACKS)) continue;
-          if (isInsideDeferredFunction(call, calls)) continue;
-          const storage = explicitBrowserStorage(ctx, call, composable);
-          const evidence: StorageRenderEvidence = storage
-            ? {
-                render: reachesRender(ctx, call, identifiers) ? "rendered" : "none",
-                setupRead: false,
-              }
-            : storageRenderEvidence(ctx, call, identifiers, calls);
-          if (evidence.render === "none") continue;
-          ctx.helpers.report(
-            ctx,
-            call,
-            diagnostics.NUXT0085(
-              storage
-                ? {
-                    why: `${composable}() receives ${storage}, which does not exist on the server, so server rendering throws before initOnMounted can defer the read.`,
-                    fix: `Use ${storage === "sessionStorage" || storage === "window.sessionStorage" ? "useSessionStorage" : "useLocalStorage"}(key, value, { initOnMounted: true }), which only touches browser storage on the client, or use useCookie() for state the server must render.`,
-                  }
-                : {
-                    why:
-                      evidence.render === "partial"
-                        ? `${composable}() reads browser storage before mount. Doctor could not trace the stored value to SSR output. A hydration mismatch is possible if it changes the first client render.`
-                        : `${composable}() can read browser storage before the first client render. The server uses the default value, so a different stored value can cause a hydration mismatch.`,
-                    fix: evidence.setupRead
-                      ? `Pass { initOnMounted: true } to ${composable}(). Move the setup read into onMounted() or a watcher that runs after storage initializes, or use useCookie() for state the server must render.`
-                      : evidence.render === "partial"
-                        ? `Before passing { initOnMounted: true } to ${composable}(), check for one-time setup reads and move them until after storage initializes. Use useCookie() instead for state the server must render.`
-                        : `Pass { initOnMounted: true } to ${composable}() so it reads storage after mount, or use useCookie() for state the server must render.`,
-                  },
-            ),
-            {
-              ruleId: RULE_ID,
-              severity: ctx.severity,
-              category: "hydration",
-              ...(evidence.render === "partial" && !storage ? { confidence: "heuristic-low" } : {}),
-            },
-          );
-        }
-      },
-    };
+    if (!storageRendersOnServer(ctx, ctx.file.path)) return;
+    const pending: Array<{ call: AnyNode; composable: string; store: AnyNode; keys: string[] }> =
+      [];
+    await runVisitors([storageVisitor(ctx, pending)], ctx.file);
+    if (!pending.length) return;
+    const graph = await ctx.inventory.importGraph();
+    for (const { call, composable, store, keys } of pending) {
+      if (await storeKeysReachRender(ctx, graph, store, keys))
+        reportStorage(ctx, call, renderMismatch(composable, true));
+    }
   },
 });
+
+function storageVisitor(
+  ctx: RuleContext,
+  pending: Array<{ call: AnyNode; composable: string; store: AnyNode; keys: string[] }>,
+): RuleVisitor {
+  const imported = new Map<string, string>();
+  const shadowed: Array<{ name: string; scope: AnyNode }> = [];
+  const calls: AnyNode[] = [];
+  const identifiers: AnyNode[] = [];
+  const returns: AnyNode[] = [];
+  return {
+    ImportDeclaration(node: AnyNode) {
+      if (node.source?.value !== "@vueuse/core" || node.importKind === "type") {
+        for (const specifier of node.specifiers ?? [])
+          if (specifier.local?.name)
+            shadowed.push({ name: specifier.local.name, scope: ownerFunction(node) });
+        return;
+      }
+      for (const specifier of node.specifiers ?? []) {
+        if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
+        const name = String(specifier.imported?.name ?? specifier.imported?.value);
+        if (name in STORAGE_COMPOSABLES) imported.set(specifier.local.name, name);
+      }
+    },
+    CallExpression(node: AnyNode) {
+      calls.push(node);
+    },
+    FunctionDeclaration(node: AnyNode) {
+      if (node.id?.name) shadowed.push({ name: node.id.name, scope: ownerFunction(node) });
+      for (const parameter of node.params ?? []) collectPatternBindings(parameter, node, shadowed);
+    },
+    FunctionExpression(node: AnyNode) {
+      for (const parameter of node.params ?? []) collectPatternBindings(parameter, node, shadowed);
+    },
+    ArrowFunctionExpression(node: AnyNode) {
+      for (const parameter of node.params ?? []) collectPatternBindings(parameter, node, shadowed);
+    },
+    CatchClause(node: AnyNode) {
+      if (node.param) collectPatternBindings(node.param, node, shadowed);
+    },
+    VariableDeclarator(node: AnyNode) {
+      collectPatternBindings(node.id, ownerFunction(node), shadowed);
+    },
+    Identifier(node: AnyNode) {
+      identifiers.push(node);
+    },
+    ReturnStatement(node: AnyNode) {
+      returns.push(node);
+    },
+    "Program:exit"() {
+      const scope = fileScriptScope(ctx);
+      const references = new Map<number, ScopeReference>();
+      for (const reference of scope?.references.values() ?? [])
+        references.set(reference.identifier.range[0], reference);
+      const referenceOf = (identifier: AnyNode) => references.get(identifier.start);
+      const isPiniaCall = piniaCallResolver(ctx, referenceOf);
+      const nuxt = nuxtForFile(ctx, ctx.file.path);
+      const guardContext = { source: ctx.file.text, nuxt, vueSfc: ctx.file.path.endsWith(".vue") };
+      const isVueUseClientFlag = (node: AnyNode) => {
+        const binding = resolvedCalleeImport(node, referenceOf, nuxt);
+        return (
+          binding?.name === "isClient" &&
+          (binding.from === "@vueuse/core" || binding.from === "@vueuse/shared")
+        );
+      };
+      for (const call of calls) {
+        if (call.callee?.type !== "Identifier") continue;
+        const name = call.callee.name;
+        const composable = isShadowedAtCall(name, call, shadowed)
+          ? undefined
+          : (imported.get(name) ?? autoImportedComposable(ctx, name));
+        if (!composable || call.arguments.some((arg: AnyNode) => arg.type === "SpreadElement"))
+          continue;
+        if (isInsideCallback(call, DEFERRED_CALLBACKS)) continue;
+        if (isInsideDeferredFunction(call, calls)) continue;
+        const setup = ownerFunction(call);
+        const store = setup?.__doctorParent;
+        const inPiniaSetup = store?.arguments?.[1] === setup && isPiniaCall(store, "defineStore");
+        const storage = explicitBrowserStorage(ctx, call, composable);
+        if (storage && !isClientGuardedExecution(call, guardContext, isVueUseClientFlag)) {
+          if (inPiniaSetup || provenBrowserGlobalSsrCaller(ctx, call))
+            reportStorage(ctx, call, {
+              why: `${composable}() receives ${storage}, which does not exist on the server, so server rendering throws before initOnMounted can defer the read.`,
+              fix: `Use ${storage.endsWith("sessionStorage") ? "useSessionStorage" : "useLocalStorage"}(key, value, { initOnMounted: true }), which only touches browser storage on the client, or use useCookie() for state the server must render.`,
+            });
+          continue;
+        }
+        if (!usesBrowserStorage(ctx, call, composable)) continue;
+        const eager = readsOnSetup(call, composable);
+        if (inPiniaSetup) {
+          const state = returnedStorage(call, setup, returns, calls, referenceOf, isPiniaCall);
+          if (state.unprotected || state.delegated) {
+            reportStorage(ctx, call, {
+              why: state.unprotected
+                ? `Pinia hydration writes the server's default value over the returned storage ref, and ${composable}() can save it over the user's stored value. initOnMounted alone does not prevent this.`
+                : `The store passes the ${composable}() ref to a helper and returns part of its result. If the returned state exposes that ref, Pinia hydration can overwrite its stored value.`,
+              fix: "If returning the storage ref as Pinia state, wrap it in skipHydrate() from pinia to prevent a payload overwrite. For first-render parity when the store is created in component setup, also defer the storage read with { initOnMounted: true }; use useCookie() for state the server must render.",
+            });
+            continue;
+          }
+          if (state.keys.length) {
+            if (eager) pending.push({ call, composable, store, keys: state.keys });
+            continue;
+          }
+        }
+        if (!eager) continue;
+        const evidence = storageRenderEvidence(ctx, call, identifiers, calls);
+        if (evidence.render === "none") continue;
+        reportStorage(
+          ctx,
+          call,
+          {
+            why:
+              evidence.render === "partial"
+                ? `${composable}() reads browser storage before mount. Doctor could not trace the stored value to SSR output. A hydration mismatch is possible if it changes the first client render.`
+                : `${composable}() can read browser storage before the first client render. The server uses the default value, so a different stored value can cause a hydration mismatch.`,
+            fix: evidence.setupRead
+              ? `Pass { initOnMounted: true } to ${composable}(). Move the setup read into onMounted() or a watcher that runs after storage initializes, or use useCookie() for state the server must render.`
+              : evidence.render === "partial"
+                ? `Before passing { initOnMounted: true } to ${composable}(), check for one-time setup reads and move them until after storage initializes. Use useCookie() instead for state the server must render.`
+                : `Pass { initOnMounted: true } to ${composable}() so it reads storage after mount, or use useCookie() for state the server must render.`,
+          },
+          evidence.render === "partial",
+        );
+      }
+    },
+  };
+}
+
+function reportStorage(
+  ctx: RuleContext,
+  call: AnyNode,
+  details: { why: string; fix: string },
+  partial = false,
+) {
+  ctx.helpers.report(ctx, call, diagnostics.NUXT0085(details), {
+    ruleId: RULE_ID,
+    severity: ctx.severity,
+    category: "hydration",
+    ...(partial ? { confidence: "heuristic-low" } : {}),
+  });
+}
+
+function renderMismatch(composable: string, store = false) {
+  return {
+    why: `${composable}() reads browser storage while the component hydrates, but the server rendered the default value, so the stored value causes a hydration mismatch.${store ? " skipHydrate() prevents a Pinia payload overwrite, not a render mismatch." : ""}`,
+    fix: `Pass { initOnMounted: true } to ${composable}() so it reads storage after mount${store ? " when the store is first created in component setup" : ""}, or use useCookie() for state the server must render.`,
+  };
+}
+
+type ReferenceOf = (identifier: AnyNode) => ScopeReference | undefined;
+
+function piniaCallResolver(ctx: RuleContext, referenceOf: ReferenceOf) {
+  const nuxt = nuxtForFile(ctx, ctx.file.path);
+  const implicit =
+    !!nuxt?.autoImportEnabled && isTransformedAppFile(ctx.file.path, ctx.file.relativePath, nuxt);
+  return (call: AnyNode, name: string) => {
+    if (call?.type !== "CallExpression" || call.optional) return false;
+    const callee = unwrap(call.callee);
+    const binding = resolvedCalleeImport(
+      callee,
+      (identifier) => {
+        const reference = referenceOf(identifier);
+        return implicit || reference?.resolved ? reference : undefined;
+      },
+      nuxt,
+    );
+    if (binding) return binding.name === name && isPiniaSource(binding.from);
+    return (
+      name === "defineStore" &&
+      implicit &&
+      !nuxt?.autoImportsAuthoritative &&
+      !nuxt?.autoImports.has(name) &&
+      callee?.type === "Identifier" &&
+      callee.name === name &&
+      referenceOf(callee)?.resolved === null
+    );
+  };
+}
+
+function constDefinition(node: AnyNode, referenceOf: ReferenceOf) {
+  if (node?.type !== "Identifier") return undefined;
+  const variable = referenceOf(node)?.resolved;
+  if (variable?.defs.length !== 1) return undefined;
+  const definition = variable.defs[0];
+  return definition?.type === "Variable" && definition.parent.kind === "const"
+    ? definition.node
+    : undefined;
+}
+
+function returnedStorage(
+  call: AnyNode,
+  setup: AnyNode,
+  returns: AnyNode[],
+  calls: AnyNode[],
+  referenceOf: ReferenceOf,
+  isPiniaCall: (node: AnyNode, name: string) => boolean,
+) {
+  function trace(
+    node: AnyNode,
+    seen = new Set<number>(),
+  ): "ref" | "marked" | "delegated" | undefined {
+    const value = unwrap(node);
+    if (!value || seen.has(value.start)) return undefined;
+    if (value.type === "CallExpression" && value.start === call.start && value.end === call.end)
+      return "ref";
+    seen.add(value.start);
+    if (isPiniaCall(value, "skipHydrate")) {
+      const source = trace(value.arguments[0], seen);
+      return source === "ref" || source === "marked" ? "marked" : undefined;
+    }
+    const definition = constDefinition(value, referenceOf);
+    if (!definition || definition.range[0] >= value.start) return undefined;
+    const init = unwrap(definition.init);
+    if (definition.id.type === "Identifier") return trace(init, seen);
+    if (
+      definition.id.type === "ObjectPattern" &&
+      init?.type === "CallExpression" &&
+      init.arguments.some(
+        (arg: AnyNode) =>
+          unwrap(arg)?.type === "ObjectExpression" &&
+          unwrap(arg).properties.some(
+            (property: AnyNode) =>
+              property.type === "Property" && trace(property.value, new Set(seen)) === "ref",
+          ),
+      )
+    )
+      return "delegated";
+    return undefined;
+  }
+
+  const setupReturns =
+    setup.body.type === "BlockStatement"
+      ? returns.filter((node) => ownerFunction(node) === setup)
+      : [];
+  const markedAt = calls.find(
+    (candidate) =>
+      candidate.__doctorParent?.type === "ExpressionStatement" &&
+      candidate.__doctorParent.__doctorParent === setup.body &&
+      isPiniaCall(candidate, "skipHydrate") &&
+      trace(candidate.arguments[0]) === "ref",
+  )?.start;
+  const results =
+    setup.body.type === "BlockStatement"
+      ? setupReturns.map((node) => unwrap(node.argument))
+      : [unwrap(setup.body)];
+  const keys = new Set<string>();
+  let unprotected = false;
+  let delegated = false;
+  for (const result of results) {
+    const definition = constDefinition(result, referenceOf);
+    const object = definition?.id.type === "Identifier" ? unwrap(definition.init) : result;
+    if (object?.type !== "ObjectExpression") continue;
+    for (const property of object.properties) {
+      if (property.type !== "Property" || property.kind !== "init") continue;
+      const origin = trace(property.value);
+      if (origin === "delegated") delegated = true;
+      const marked =
+        origin === "marked" ||
+        (origin === "ref" && markedAt !== undefined && markedAt < result.start);
+      if (origin === "ref" && !marked) unprotected = true;
+      const key = propertyName(property);
+      if (marked && key !== undefined) keys.add(key);
+    }
+  }
+  return { unprotected, delegated, keys: [...keys] };
+}
+
+async function storeKeysReachRender(
+  ctx: RuleContext,
+  graph: ImportGraph,
+  store: AnyNode,
+  keys: string[],
+) {
+  const declaration = store.__doctorParent;
+  const exported =
+    declaration?.type === "VariableDeclarator" &&
+    declaration.id.type === "Identifier" &&
+    declaration.__doctorParent?.__doctorParent?.type === "ExportNamedDeclaration"
+      ? declaration.id.name
+      : undefined;
+  if (!exported) return false;
+  const importers = new Map<string, Set<string>>();
+  for (const edge of graph.importersOf(ctx.file.path)) {
+    if (edge.typeOnly || !edge.from.endsWith(".vue") || /\.(client|server)\.vue$/.test(edge.from))
+      continue;
+    if (edge.kind !== "import" && edge.kind !== "auto-import") continue;
+    const sources = importers.get(edge.from) ?? new Set<string>();
+    sources.add(edge.kind === "import" ? edge.specifier : "");
+    importers.set(edge.from, sources);
+  }
+  for (const [file, sources] of importers) {
+    const text = ctx.fs.readText(file);
+    if (!text) continue;
+    const sfc = await parseSfcFile(file, text);
+    const setup = sfc.descriptor.scriptSetup;
+    const templateAst = sfc.getTemplateAst();
+    if (!setup || !templateAst) continue;
+    const script = createVueScriptForParsing(sfc.descriptor, text);
+    const scope = analyzeScript(script.text, /[jt]sx$/.test(script.lang) ? "tsx" : "ts");
+    if (!scope) continue;
+    const consumer = { ...ctx, file: { ...ctx.file, templateAst } };
+    let rendered = false;
+    walkScriptLocal(scope.ast, (node) => {
+      if (
+        rendered ||
+        node.type !== "VariableDeclarator" ||
+        node.id.type !== "Identifier" ||
+        node.start < setup.loc.start.offset ||
+        node.start >= setup.loc.end.offset
+      )
+        return;
+      const call = unwrap(node.init);
+      if (call?.type !== "CallExpression" || call.callee?.type !== "Identifier") return;
+      const reference = scope.references.get(call.callee);
+      if (!reference || reference.from.type !== "module") return;
+      const definition = reference.resolved?.defs[0];
+      const matches = !reference.resolved
+        ? sources.has("") && call.callee.name === exported
+        : definition?.type === "ImportBinding" &&
+          definition.parent.type === "ImportDeclaration" &&
+          definition.parent.importKind !== "type" &&
+          definition.node.type === "ImportSpecifier" &&
+          definition.node.importKind !== "type" &&
+          sources.has(String(definition.parent.source.value)) &&
+          ("name" in definition.node.imported
+            ? definition.node.imported.name
+            : definition.node.imported.value) === exported;
+      if (matches && keys.some((key) => isRenderedTemplateName(consumer, node.id.name, key)))
+        rendered = true;
+    });
+    if (rendered) return true;
+  }
+  return false;
+}
 
 function autoImportedComposable(ctx: RuleContext, name: string): string | undefined {
   if (name !== "useLocalStorage" && name !== "useSessionStorage") return undefined;
@@ -175,7 +451,7 @@ function hasVueUseNuxt(ctx: RuleContext) {
   return Boolean(owner && "@vueuse/nuxt" in owner.packages);
 }
 
-function readsBrowserStorageOnSetup(ctx: RuleContext, call: AnyNode, composable: string) {
+function usesBrowserStorage(ctx: RuleContext, call: AnyNode, composable: string) {
   const shape = STORAGE_COMPOSABLES[composable]!;
   if (shape.storage !== undefined) {
     const storage = call.arguments?.[shape.storage];
@@ -185,8 +461,11 @@ function readsBrowserStorageOnSetup(ctx: RuleContext, call: AnyNode, composable:
       if (hasVueUseNuxt(ctx)) return false;
     } else if (!BROWSER_STORAGES.has(ctx.helpers.getNodeName(storage) ?? "")) return false;
   }
-  if (call.arguments?.some((argument: AnyNode) => argument.type === "SpreadElement")) return false;
-  const options = unwrap(call.arguments?.[shape.options]);
+  return true;
+}
+
+function readsOnSetup(call: AnyNode, composable: string) {
+  const options = unwrap(call.arguments?.[STORAGE_COMPOSABLES[composable]!.options]);
   if (!options || isUndefined(options)) return true;
   if (options.type !== "ObjectExpression") return false;
   let initOnMounted: AnyNode;

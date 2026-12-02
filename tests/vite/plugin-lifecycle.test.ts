@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildNuxt, loadNuxt } from "nuxt/kit";
 import {
   build,
   createBuilder,
@@ -25,6 +26,115 @@ async function withProject(run: (root: string) => Promise<void>) {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+test.each([
+  { viteEnvironmentApi: false, indirect: false, srcDir: "app" },
+  { viteEnvironmentApi: true, indirect: false, srcDir: "app" },
+  { viteEnvironmentApi: false, indirect: true, srcDir: "app" },
+  { viteEnvironmentApi: false, indirect: true, srcDir: "web" },
+  { viteEnvironmentApi: true, indirect: true, srcDir: "web" },
+])(
+  "uses Nuxt client env evidence with viteEnvironmentApi=$viteEnvironmentApi indirect=$indirect srcDir=$srcDir",
+  async ({ viteEnvironmentApi, indirect, srcDir }) => {
+    await withProject(async (root) => {
+      await symlink(
+        fileURLToPath(new URL("../../node_modules", import.meta.url)),
+        join(root, "node_modules"),
+        "junction",
+      );
+      await writeFile(
+        join(root, "package.json"),
+        JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
+      );
+      await mkdir(join(root, "app"));
+      const remappedSource = JSON.stringify(join(root, "app"));
+      const config = `{
+  srcDir: '${srcDir}/',
+  ${srcDir === "app" ? "" : `alias: { '~': ${remappedSource}, '@': ${remappedSource} },`}
+  vite: {
+    ${srcDir === "app" ? "" : `root: ${JSON.stringify(root)},`}
+    $client: { define: { 'import.meta.env.RELEASE': '"stable"' } },
+  },
+}`;
+      await writeFile(
+        join(root, "nuxt.config.ts"),
+        indirect
+          ? `const config = ${config}; export default defineNuxtConfig(config)`
+          : `export default defineNuxtConfig(${config})`,
+      );
+      if (srcDir !== "app") {
+        await mkdir(join(root, srcDir));
+        await writeFile(
+          join(root, "app/app.vue"),
+          "<script setup>console.log(import.meta.env.UNUSED_LABEL)</script><template><p>Unused</p></template>",
+        );
+      }
+      await writeFile(
+        join(root, srcDir, "app.vue"),
+        `<script setup lang="ts">
+console.log(import.meta.env.RELEASE, import.meta.env.BROWSER_LABEL)
+</script>
+<template><p>App</p></template>`,
+      );
+
+      const reports: string[] = [];
+      const builds: { environment: string; clientSsr: boolean }[] = [];
+      const capture: Plugin = {
+        name: "fixture:capture-doctor",
+        configResolved(config) {
+          const warn = config.logger.warn.bind(config.logger);
+          config.logger.warn = (message, options) => {
+            if (message.includes("VITE0030")) reports.push(message);
+            else warn(message, options);
+          };
+        },
+        buildStart() {
+          const config = this.environment.getTopLevelConfig();
+          builds.push({
+            environment: this.environment.name,
+            clientSsr: Boolean(config.environments.client.build.ssr),
+          });
+        },
+      };
+      const nuxt = await loadNuxt({
+        cwd: root,
+        overrides: {
+          telemetry: false,
+          experimental: { viteEnvironmentApi },
+          vite: {
+            plugins: [
+              capture,
+              doctor({
+                root,
+                rules: "vite/env/no-unprefixed-client-env",
+                mode: "warn",
+                cache: false,
+              }),
+            ],
+          },
+        },
+      });
+      try {
+        await buildNuxt(nuxt);
+      } finally {
+        await nuxt.close();
+      }
+      expect(builds).toEqual(
+        expect.arrayContaining([
+          { environment: "client", clientSsr: false },
+          { environment: "ssr", clientSsr: !viteEnvironmentApi },
+        ]),
+      );
+      expect(reports.length).toBeGreaterThan(0);
+      if (!viteEnvironmentApi) expect(reports).toHaveLength(1);
+      for (const message of reports) {
+        expect(message).toContain("import.meta.env.BROWSER_LABEL is undefined");
+        expect(message).not.toContain("import.meta.env.RELEASE is undefined");
+        expect(message).not.toContain("import.meta.env.UNUSED_LABEL is undefined");
+      }
+    });
+  },
+);
 
 async function installFixtureVue(root: string) {
   await mkdir(join(root, "node_modules/vue"), { recursive: true });

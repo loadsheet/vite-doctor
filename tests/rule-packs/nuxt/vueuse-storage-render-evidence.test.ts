@@ -260,6 +260,22 @@ import Prefs from '~/components/Prefs.vue'
   ).toHaveLength(1);
 });
 
+test("keeps Options API registrations when a setup binding differs only in case", async () => {
+  expect(
+    await diagnose({
+      "app/components/Prefs.vue": prefs,
+      "app/pages/index.vue": "<template><ClientOnly><Prefs /></ClientOnly></template>",
+      "app/pages/other.vue": `<script>
+import Panel from '~/components/Prefs.vue'
+export default { components: { Prefs: Panel } }
+</script><script setup>
+import { ref } from 'vue'
+const prefs = ref('compact')
+</script><template><h1>{{ prefs }}</h1><Prefs /></template>`,
+    }),
+  ).toHaveLength(1);
+});
+
 test("keeps storage diagnostics when another page renders the component in script", async () => {
   expect(
     await diagnose({

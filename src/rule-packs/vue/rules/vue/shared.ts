@@ -29,7 +29,7 @@ export const delegatedMessages: Record<string, DelegatedText> = {
   "vue/reactivity/no-ref-as-operand": "Refs used as script operands must be unwrapped with .value.",
 
   "vue/props/no-unused-props": (message) =>
-    `The ${unusedPropLabel(message)} is declared but never read in this component's script, template or style v-bind(). An unread prop is dead contract: callers can pass it and nothing changes. It is usually left behind when a refactor moved or dropped its use.`,
+    `The ${unusedPropLabel(message)} is declared but never read in this component's script, template or style v-bind(). It may be left over from a refactor. A component that inspects its slot VNodes can still read this value.`,
 
   "vue/props/no-mutating-props":
     "Props belong to the parent. Vue rejects direct writes to the props proxy in development. A deep write such as `props.user.name = 'x'` or `v-model=\"props.user.name\"` mutates the object the parent passed.",
@@ -47,7 +47,7 @@ export const delegatedSuggestions: Record<string, DelegatedText> = {
   "vue/reactivity/no-ref-as-operand": "Use .value in script expressions.",
 
   "vue/props/no-unused-props": (message) =>
-    `Remove the ${unusedPropLabel(message)} from the props declaration and from the parents that pass it, or restore the read the component lost. Once it is no longer declared, a value parents still pass falls through to the root element as an attribute. If the declaration exists to stop that, keep it and suppress this diagnostic with that reason.`,
+    `Before removing the ${unusedPropLabel(message)}, check whether a component reads it from a slot VNode or whether the declaration prevents attribute fallthrough. Keep the declaration if either applies, or restore the local read if it was lost in a refactor.`,
 
   "vue/props/no-mutating-props":
     "Emit an event or declare the value with `defineModel()` so the parent applies the change. For an independent local draft, copy a primitive directly. For an object or array, clone the data, including any nested values you edit. Putting the original object in a ref still shares it with the parent.",

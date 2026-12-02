@@ -31,6 +31,7 @@ import {
   autoRegisteredNuxtLayers,
   isNuxtManifestCurrent,
   readNuxtConfigBuiltinImports,
+  readNuxtConfigExperimentalBoolean,
   readNuxtConfigGranularCachedData,
   readNuxtConfigImportResolver,
   readNuxtConfigHydrationSsr,
@@ -183,13 +184,19 @@ async function detectNuxtInventory(
   const appRoot = join(workspaceRoot, packageRoot);
   const declaredVersion = packageDeps.nuxt ?? packageDeps["@nuxt/kit"];
   const facts = readNuxtRunFacts(appRoot);
+  const graph = resolveRuntimeGraph(workspaceRoot, "nuxt", join(appRoot, "package.json"));
+  const installedVersion = graph.packages.nuxt?.version;
   const nuxt = await detectNuxt(
     appRoot,
-    declaredVersion ?? fallbackVersion ?? ">=4",
+    (facts.manifestCurrent ? facts.manifest?.nuxtVersion : undefined) ??
+      installedVersion ??
+      facts.manifest?.nuxtVersion ??
+      declaredVersion ??
+      fallbackVersion ??
+      ">=4",
     packageDeps,
     facts,
   );
-  const graph = resolveRuntimeGraph(workspaceRoot, "nuxt", join(appRoot, "package.json"));
   const installedNitro = graph.packages.nitro;
   if (nuxt.nitroAutoImports && installedNitro?.state === "resolved")
     nuxt.nitroAutoImports.installedPackageJsonPath = installedNitro.packageJsonPath;
@@ -430,8 +437,10 @@ async function detectNuxt(
     ? inventory.resolvedComponents
     : manifest?.resolvedComponents;
   return {
-    version: cleanVersion(manifest?.nuxtVersion ?? version),
+    version: cleanVersion(version),
     appDir: resolve(root, manifest?.appDir ?? (existsSync(join(root, "app")) ? "app" : ".")),
+    resolvedAppDir:
+      manifestCurrent && manifest?.appDir ? resolve(root, manifest.appDir) : undefined,
     appRoots: [...new Set(appRoots)].sort(),
     autoImportEnabled: manifest
       ? manifest.autoImportEnabled === true
@@ -443,6 +452,7 @@ async function detectNuxt(
     autoImports: new Map(autoImportEntries.map((entry) => [entry.as ?? entry.name, entry])),
     autoImportEntries,
     runtimeAutoImportEntries: manifest?.runtimeAutoImports as AutoImportEntry[] | undefined,
+    runtimeAutoImportHasResolver: manifestCurrent ? manifest?.autoImportHasResolver : undefined,
     nitroAutoImports: manifest
       ? {
           enabled: manifest.nitroAutoImportEnabled !== false,
@@ -472,6 +482,12 @@ async function detectNuxt(
     componentTransformExclude: manifestCurrent
       ? readComponentTransformExclude(manifest?.componentTransformExclude)
       : undefined,
+    lazyHydration:
+      (manifestCurrent ? manifest?.lazyHydration : undefined) ??
+      readNuxtConfigExperimentalBoolean(root, configs, "lazyHydration"),
+    compilerComponentResolution:
+      (manifestCurrent ? manifest?.compilerComponentResolution : undefined) ??
+      readNuxtConfigExperimentalBoolean(root, configs, "compilerComponentResolution"),
     layers: manifest?.layers ?? [{ root, priority: 0 }],
     localLayerAliases: manifest?.localLayerAliases,
     productionBuildCache: manifestCurrent ? manifest?.productionBuildCache : undefined,
@@ -823,7 +839,7 @@ async function globFiles(root: string, patterns: string[]): Promise<string[]> {
 }
 
 function coreAutoImports(includeWrappers: boolean): AutoImportEntry[] {
-  const composables = [
+  const composables: AutoImportEntry[] = [
     "useFetch",
     "useLazyFetch",
     "useAsyncData",
@@ -843,6 +859,13 @@ function coreAutoImports(includeWrappers: boolean): AutoImportEntry[] {
     "definePageMeta",
     "useState",
   ].map((name) => ({ name, from: "#imports", kind: "nuxt" as const }));
+  composables.push(
+    ...["computed", "defineAsyncComponent"].map((name) => ({
+      name,
+      from: "vue",
+      kind: "vue" as const,
+    })),
+  );
   return includeWrappers
     ? [
         ...composables,

@@ -99,9 +99,10 @@ export function classifyExecutionEvidence(
   ctx: RuleContext,
   node: AnyNode,
   watcherExecution?: (callback: AnyNode) => boolean | undefined,
+  { nearbyEventHint = true } = {},
 ): NuxtExecutionEvidence {
-  if (watcherExecution || !node || typeof node !== "object")
-    return computeExecutionEvidence(ctx, node, watcherExecution);
+  if (!nearbyEventHint || watcherExecution || !node || typeof node !== "object")
+    return computeExecutionEvidence(ctx, node, watcherExecution, nearbyEventHint);
   const cache = getEvidenceCache(ctx);
   const hit = cache.get(node);
   if (hit) return hit;
@@ -1724,8 +1725,22 @@ function templateParent(node: AnyNode): AnyNode {
 }
 
 /** Whether a rendered template expression reads the script binding `name`. */
-export function isRenderedTemplateName(ctx: RuleContext, name: string) {
-  return getRenderedReferences(ctx).some((reference) => reference.name === name);
+export function isRenderedTemplateName(
+  ctx: RuleContext,
+  name: string,
+  member?: string,
+  inactive?: ReadonlySet<TemplateElementNode>,
+) {
+  return getRenderedReferences(ctx, inactive).some((reference) => {
+    if (reference.name !== name) return false;
+    if (member === undefined) return true;
+    const parent = templateParent(reference);
+    return (
+      parent?.type === "MemberExpression" &&
+      parent.object === reference &&
+      (parent.computed ? parent.property?.value : parent.property?.name) === member
+    );
+  });
 }
 
 /** Identifiers that rendered template expressions read from script, skipping template locals. */
@@ -2586,6 +2601,7 @@ function computeExecutionEvidence(
   ctx: RuleContext,
   node: AnyNode,
   watcherExecution?: (callback: AnyNode) => boolean | undefined,
+  nearbyEventHint = true,
 ): NuxtExecutionEvidence {
   if (
     isClientOnlyPath(ctx.file.relativePath) ||
@@ -2599,7 +2615,7 @@ function computeExecutionEvidence(
   if (isReturnedCommandCallback(node)) return "returned-command";
   if (
     isTemplateBoundFunction(ctx, node) ||
-    ctx.helpers.isLikelyEventHandler(ctx.file.text, node.start ?? 0)
+    (nearbyEventHint && ctx.helpers.isLikelyEventHandler(ctx.file.text, node.start ?? 0))
   )
     return "event-handler";
   if (isLifecycleOrWatcherCallback(node, watcherExecution)) return "lifecycle-only";
@@ -2714,7 +2730,7 @@ const EMPTY_BRANCHES: ReadonlySet<TemplateElementNode> = new Set();
 
 export function initiallyInactiveTemplateBranches(
   ctx: RuleContext,
-  portalSlots: ReadonlySet<TemplateElementNode>,
+  portalSlots: ReadonlySet<TemplateElementNode> = EMPTY_BRANCHES,
 ): ReadonlySet<TemplateElementNode> {
   const root = ctx.file.templateAst;
   if (!root || !/\bv-(?:if|else-if|for)\s*=/.test(getTemplateSource(ctx))) return portalSlots;

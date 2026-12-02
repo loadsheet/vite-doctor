@@ -1,7 +1,11 @@
+import { parseSync, type Program } from "oxc-parser";
+import picomatch from "picomatch";
 import { basename, dirname, relative, resolve } from "pathe";
+import { normalizeScanDirs } from "unimport";
 import type { ProjectInfo, RuleContext } from "../../../core/index.js";
+import { patternNames } from "../../../core/internal/script-index.js";
 import { diagnostics } from "../diagnostics.js";
-import { type AnyNode, createRule } from "./shared.js";
+import { type AnyNode, createRule, walkScriptLocal } from "./shared.js";
 import {
   type NitroServerFile,
   nitroServerDirs,
@@ -30,11 +34,6 @@ const NON_HELPER_DIRS = new Set([
 const SCRIPT_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const RESOLVE_EXTENSIONS = [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".tsx", ".jsx"];
 
-interface ImportedName {
-  imported: string;
-  local: string;
-}
-
 export const preferServerUtils = createRule({
   meta: {
     id: RULE_ID,
@@ -53,7 +52,6 @@ export const preferServerUtils = createRule({
     if (!SCRIPT_FILE.test(ctx.file.path) || !serverAutoImportsEnabled(ctx)) return;
     return {
       ImportDeclaration(node: AnyNode) {
-        if (node.importKind === "type") return;
         const names = valueNames(node);
         if (!names.length) return;
         const target = resolveImport(ctx, String(node.source?.value ?? ""));
@@ -64,8 +62,10 @@ export const preferServerUtils = createRule({
           // Runtime Evidence does not yet include Nitro's resolved provider and exclusion set.
           return;
         }
-        if (NON_HELPER_DIRS.has(targetFile.dir)) return;
-        reportAdHocHelper(ctx, node, names, targetFile, target);
+        if (NON_HELPER_DIRS.has(targetFile.dir) || isConfiguredImport(ctx, target)) return;
+        const destination = resolve(targetFile.serverDir, "utils", basename(target));
+        if (ctx.fs.stat(destination) || !canMoveModule(ctx, target, names)) return;
+        reportAdHocHelper(ctx, node, names, targetFile, target, destination);
       },
     };
   },
@@ -74,18 +74,18 @@ export const preferServerUtils = createRule({
 function reportAdHocHelper(
   ctx: RuleContext,
   node: AnyNode,
-  names: ImportedName[],
+  names: string[],
   targetFile: NitroServerFile,
   target: string,
+  destination: string,
 ) {
-  const utils = utilsDir(ctx.project, targetFile);
-  const destination = `${utils}/${basename(target)}`;
+  const utils = displayPath(ctx.project, dirname(destination));
   ctx.helpers.report(
     ctx,
     node,
     diagnostics.NITRO0021({
-      why: `This server file imports ${formatNames(names.map((name) => name.imported))} from ${displayPath(ctx.project, target)}. Nitro does not auto-import from ${displayPath(ctx.project, resolve(targetFile.serverDir, targetFile.dir))}/, so every caller needs a relative import.`,
-      fix: `Move ${displayPath(ctx.project, target)} to ${destination} and remove this import. Nitro auto-imports exports from ${utils}/ in server code and generates their types.`,
+      why: `This server file imports ${formatNames(names)} from ${displayPath(ctx.project, target)}. Nitro does not auto-import from ${displayPath(ctx.project, resolve(targetFile.serverDir, targetFile.dir))}/, so every caller needs a relative import.`,
+      fix: `Move ${displayPath(ctx.project, target)} to ${displayPath(ctx.project, destination)} and remove this import. Nitro auto-imports exports from ${utils}/ in server code and generates their types.`,
     }),
     { ruleId: RULE_ID, severity: "info", category: "imports" },
   );
@@ -114,13 +114,92 @@ function serverAutoImportsEnabled(ctx: RuleContext): boolean {
   );
 }
 
-function valueNames(node: AnyNode): ImportedName[] {
-  return (node.specifiers ?? []).flatMap((specifier: AnyNode) => {
+function valueNames(node: AnyNode): string[] {
+  if (node.importKind === "type") return [];
+  const names: string[] = [];
+  for (const specifier of node.specifiers ?? []) {
     if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") return [];
     const imported = specifier.imported?.name ?? specifier.imported?.value;
-    const local = specifier.local?.name;
-    return typeof imported === "string" && typeof local === "string" ? [{ imported, local }] : [];
-  });
+    if (typeof imported !== "string" || specifier.local?.name !== imported) return [];
+    names.push(imported);
+  }
+  return names;
+}
+
+function isConfiguredImport(ctx: RuleContext, target: string) {
+  const nuxt = ctx.project.framework === "nuxt";
+  const dirs = readStaticConfigOptions(ctx, nuxt ? "nuxt" : "nitro")
+    .filter(({ path }) => path.join(".") === (nuxt ? "nitro.imports.dirs" : "imports.dirs"))
+    .flatMap(({ strings }) => strings ?? []);
+  let included = false;
+  for (const { glob } of normalizeScanDirs(dirs, { cwd: ctx.project.root })) {
+    const exclude = glob.startsWith("!");
+    if (!picomatch(exclude ? glob.slice(1) : glob, { dot: false })(target)) continue;
+    if (exclude) return false;
+    included = true;
+  }
+  return included;
+}
+
+function canMoveModule(ctx: RuleContext, file: string, names: string[]) {
+  if (/\.d\.[cm]?ts$/.test(file)) return false;
+  const source = ctx.fs.readText(file);
+  if (source === undefined) return false;
+  const parsed = parseSync(file, source, { sourceType: "module" });
+  if (parsed.errors.length) return false;
+
+  if (/use (?:workflow|step)/.test(source)) {
+    let workflow = false;
+    walkScriptLocal(parsed.program, (node) => {
+      if (node.directive === "use workflow" || node.directive === "use step") workflow = true;
+    });
+    if (workflow) return false;
+  }
+
+  const runtimeBindings = localRuntimeBindings(parsed.program);
+  const valueExports = new Set<string>();
+  for (const { entries } of parsed.module.staticExports) {
+    for (const { isType, moduleRequest, localName, exportName } of entries) {
+      if (
+        !isType &&
+        moduleRequest === null &&
+        localName.name !== null &&
+        runtimeBindings.has(localName.name) &&
+        exportName.kind === "Name" &&
+        exportName.name !== null
+      ) {
+        valueExports.add(exportName.name);
+      }
+    }
+  }
+  return names.every((name) => valueExports.has(name));
+}
+
+function localRuntimeBindings(program: Program) {
+  const names = new Set<string>();
+  for (const statement of program.body) {
+    const declaration =
+      statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration"
+        ? statement.declaration
+        : statement;
+    switch (declaration?.type) {
+      case "VariableDeclaration":
+        if (!declaration.declare) {
+          for (const item of declaration.declarations) {
+            for (const name of patternNames(item.id)) names.add(name);
+          }
+        }
+        break;
+      case "ClassDeclaration":
+      case "FunctionDeclaration":
+        if (!declaration.declare && declaration.id) names.add(declaration.id.name);
+        break;
+      case "TSEnumDeclaration":
+        if (!declaration.declare && !declaration.const) names.add(declaration.id.name);
+        break;
+    }
+  }
+  return names;
 }
 
 function resolveImport(ctx: RuleContext, source: string): string | null {
@@ -157,11 +236,6 @@ function resolveSourceFile(ctx: RuleContext, path: string): string | null {
     RESOLVE_EXTENSIONS.map((extension) => `${base}${extension}`),
   );
   return candidates.find(isFile) ?? null;
-}
-
-function utilsDir(project: ProjectInfo, file: NitroServerFile) {
-  const serverDir = relative(project.root, file.serverDir);
-  return serverDir && serverDir !== "." ? `${serverDir}/utils` : "utils";
 }
 
 function displayPath(project: ProjectInfo, path: string) {
