@@ -1235,6 +1235,7 @@ function guardStatement(
       !CALLER_READER.test(read.callee.name) ||
       read.arguments[0]?.type !== "Identifier" ||
       read.arguments[0].name !== event ||
+      !read.arguments.every(isPure) ||
       [fn, ...enclosing].some((scope) => hasFunctionBinding(scope, read.callee.name))
     )
       return null;
@@ -1298,7 +1299,7 @@ function guardStatement(
         const read = sessionRead(declarator);
         for (const name of read?.users ?? []) identity.users.add(name);
         for (const name of read?.sessions ?? []) identity.sessions.add(name);
-        if (!read && !isPure(declarator.init)) effects = true;
+        if ((!read && !isPure(declarator.init)) || !isPureBinding(declarator.id)) effects = true;
       }
     } else if (statement.type === "IfStatement" && !statement.alternate) {
       if (
@@ -1537,6 +1538,27 @@ function readsOnlySessionUser(node: AnyNode, identity: SessionIdentity): boolean
     case "BinaryExpression":
     case "LogicalExpression":
       return [node.left, node.right].every((part) => readsOnlySessionUser(part, identity));
+    default:
+      return false;
+  }
+}
+
+function isPureBinding(node: AnyNode): boolean {
+  switch (node?.type) {
+    case "Identifier":
+      return true;
+    case "ObjectPattern":
+      return node.properties.every((property: AnyNode) =>
+        property.type === "RestElement"
+          ? isPureBinding(property.argument)
+          : (!property.computed || isPure(property.key)) && isPureBinding(property.value),
+      );
+    case "ArrayPattern":
+      return node.elements.every((element: AnyNode) => !element || isPureBinding(element));
+    case "RestElement":
+      return isPureBinding(node.argument);
+    case "AssignmentPattern":
+      return isPureBinding(node.left) && isPure(node.right);
     default:
       return false;
   }

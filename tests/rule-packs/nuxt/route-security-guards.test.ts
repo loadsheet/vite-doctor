@@ -856,6 +856,7 @@ export default defineHandler(async (event) => {
 
   test.each([
     "const session = await getUserSession(event); if (!session.user) throw createError({ statusCode: 401 }); return listInvoices(session.user.id)",
+    "const { user, locale = 'en' } = await getUserSession(event, { refresh: false }); if (!user) return sendRedirect(event, '/login'); return {}",
     "const { user } = await getUserSession(event); if (!user) { const login = '/login'; return await sendRedirect(event, login) } return {}",
     "const { user } = await getUserSession(event); if (!user || user.role !== 'admin') return sendRedirect(event, '/login'); return {}",
     "const { user } = await getUserSession(event); if (user?.banned) throw createError({ statusCode: 403 }); if (!user) return sendRedirect(event, '/login'); return {}",
@@ -903,6 +904,18 @@ export default defineHandler(async (event) => {
     [
       "a declaration with a side effect runs before the session check",
       "const saved = await persistAdminChanges(event); const { user } = await getUserSession(event); if (!user) throw createError({ statusCode: 401 }); return saved",
+    ],
+    [
+      "a session reader argument writes before the session check",
+      "const { user } = await getUserSession(event, await persistAdminChanges(event)); if (!user) return sendRedirect(event, '/login'); return {}",
+    ],
+    [
+      "a session binding default writes before the session check",
+      "const { user, locale = await persistAdminChanges(event) } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return {}",
+    ],
+    [
+      "a computed destructuring key writes before the session check",
+      "const { [await persistAdminChanges(event)]: saved } = event.context; const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return saved",
     ],
     [
       "the check tests a session field other than the user",
