@@ -18,6 +18,17 @@ import { wholeEnvDefineLeaks } from "./loadenv-define.js";
 // Modules whose `defineConfig` and `mergeConfig` wrap a Vite config; Vite+ re-exports Vite's.
 const VITE_CONFIG_MODULES = ["vite", "vite-plus", "vitest/config"];
 
+const DEPENDENCY_DEFINES = new Set([
+  "__VUE_OPTIONS_API__",
+  "__VUE_PROD_DEVTOOLS__",
+  "__VUE_PROD_HYDRATION_MISMATCH_DETAILS__",
+  "__VUE_I18N_FULL_INSTALL__",
+  "__VUE_I18N_LEGACY_API__",
+  "__INTLIFY_JIT_COMPILATION__",
+  "__INTLIFY_DROP_MESSAGE_COMPILER__",
+  "__INTLIFY_PROD_DEVTOOLS__",
+]);
+
 export const noUnusedDefine = createRule({
   meta: {
     id: "vite/define/no-unused-define",
@@ -40,6 +51,7 @@ export const noUnusedDefine = createRule({
         }));
         for (const config of configs) {
           for (const entry of config.define) {
+            if (DEPENDENCY_DEFINES.has(entry.key)) continue;
             const used = sources.some(
               (source) =>
                 source.file !== config.file &&
@@ -154,7 +166,12 @@ export const noUntypedDefine = createRule({
       async onWorkspaceEnd() {
         for (const config of await readViteConfigFacts(ctx)) {
           for (const entry of config.define) {
-            if (entry.key.includes(".") || hasTypeDeclaration(ctx, entry.key)) continue;
+            if (
+              DEPENDENCY_DEFINES.has(entry.key) ||
+              entry.key.includes(".") ||
+              hasTypeDeclaration(ctx, entry.key)
+            )
+              continue;
             ctx.report(
               diagnostics.VITE0006({
                 why: `Vite define global "${entry.key}" is not declared in a project .d.ts file.`,
