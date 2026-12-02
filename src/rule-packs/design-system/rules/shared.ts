@@ -131,6 +131,7 @@ export function createDesignSystemRule(options: {
             : undefined;
         const suggested = message.suggestions?.[0];
         const editable =
+          !partial &&
           suggested &&
           preservesSource(
             ctx,
@@ -139,27 +140,25 @@ export function createDesignSystemRule(options: {
           );
         ctx.report(
           diagnostic(
-            withPartialLayers(
-              designSystemCopy(
-                options.rule,
-                message,
-                templates,
-                options.docsUrl,
-                recordedReports.get(message),
-                {
-                  darkMode: darkModeOf(recordedReports.get(message)),
-                  attributeFix:
-                    options.rule === "no-raw-colors" &&
-                    message.messageId?.startsWith("rawColorAttribute")
-                      ? attributeFix(
-                          ctx,
-                          findingData(message, templates)?.data,
-                          lintRange(ctx.file.text, message, bomOffset).start,
-                        )
-                      : undefined,
-                },
-              ),
-              partial,
+            designSystemCopy(
+              options.rule,
+              message,
+              templates,
+              options.docsUrl,
+              recordedReports.get(message),
+              {
+                unreadLayers: partial,
+                darkMode: darkModeOf(recordedReports.get(message)),
+                attributeFix:
+                  options.rule === "no-raw-colors" &&
+                  message.messageId?.startsWith("rawColorAttribute")
+                    ? attributeFix(
+                        ctx,
+                        findingData(message, templates)?.data,
+                        lintRange(ctx.file.text, message, bomOffset).start,
+                      )
+                    : undefined,
+              },
             ),
           ),
           {
@@ -602,17 +601,6 @@ function isOgImageTemplate(ctx: RuleContext): boolean {
 }
 
 const undeclaredIds = new Set(["undeclaredToken", "undeclaredTokenTypo"]);
-
-function withPartialLayers(
-  copy: { why: string; fix: string },
-  unread: string[] | undefined,
-): { why: string; fix: string } {
-  if (!unread) return copy;
-  return {
-    ...copy,
-    why: `${copy.why} Evidence is partial: the Nuxt app extends ${unread.map((layer) => `"${layer}"`).join(", ")}, which Doctor could not read, and a layer can declare this class.`,
-  };
-}
 
 function styleColorFix(ctx: RuleContext, color: StyleColor, all: readonly StyleColor[]): string {
   const rgb = parseRgb(color.text);

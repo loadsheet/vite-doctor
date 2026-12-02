@@ -236,7 +236,7 @@ export function designSystemCopy(
     themeVariableStyle: boolean;
     baselineRestylePolicy?: "default" | "configured";
   },
-  facts: { darkMode?: "pair" | "dark-only"; attributeFix?: string } = {},
+  facts: { darkMode?: "pair" | "dark-only"; attributeFix?: string; unreadLayers?: string[] } = {},
 ): { why: string; fix: string } {
   const id = message.messageId;
   const parsed = findingData(message, templates);
@@ -258,6 +258,14 @@ export function designSystemCopy(
   const { attributeFix } = facts;
   if (rule === "no-raw-colors" && attributeFix && id?.startsWith("rawColorAttribute"))
     copy = { ...copy, fix: () => attributeFix };
+  if (facts.unreadLayers) {
+    const layers = facts.unreadLayers.map((layer) => `"${layer}"`).join(", ");
+    copy = {
+      problem: (data) => `Doctor could not find a declaration for "${data.className}".`,
+      consequence: `Evidence is partial: Doctor could not read these Nuxt layers or their extends: ${layers}. A layer can declare this class.`,
+      fix: () => "Check the unread layers before changing the class.",
+    };
+  }
   const { template } = parsed;
   // The report also carries data its message template leaves out, such as a component's sizes.
   const data: MessageData = { ...stringData(report?.data), ...parsed.data };

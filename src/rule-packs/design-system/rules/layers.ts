@@ -16,7 +16,7 @@ const configExtensions = ["ts", "js", "mjs", "mts", "cjs", "cts"];
 const colorPrefix =
   /^(?:bg|text|border(?:-[xytrblse])?|ring-offset|ring|inset-ring|inset-shadow|shadow|divide|outline|decoration|accent|caret|fill|stroke|from|via|to|placeholder)-(.+)$/;
 
-/** Undefined when the app extends only local layers, which @shadcn/lint already reads. */
+/** Undefined when the app is known to extend only local layers, which @shadcn/lint already reads. */
 export function packageLayers(ctx: RuleContext): PackageLayers | undefined {
   const path = resolve(ctx.project.root, ctx.file.path);
   for (const app of appsWithPackageLayers(ctx))
@@ -60,8 +60,8 @@ function readPackageLayers(
     visited.add(dir);
     if (inPackage) readStylesheets(ctx, dir, classes, colors);
     else if (dir !== root) roots.push(`${dir}/`);
-    const config = nuxtExtends(ctx, dir);
-    if (name && config.unreadable) unread.push(`${name} (its extends)`);
+    const config = nuxtExtends(ctx, dir, inPackage);
+    if (config.unreadable) unread.push(`${name ?? config.file} (its extends)`);
     for (const entry of config.entries) {
       const local = localLayer.test(entry);
       const next = local
@@ -110,15 +110,20 @@ function packageDir(ctx: RuleContext, from: string, name: string): string | unde
 }
 
 /** The string `extends` entries of the Nuxt config in `dir`, and whether any other entry exists. */
-function nuxtExtends(ctx: RuleContext, dir: string): { entries: string[]; unreadable: boolean } {
+function nuxtExtends(
+  ctx: RuleContext,
+  dir: string,
+  inPackage: boolean,
+): { entries: string[]; unreadable: boolean; file?: string } {
   for (const ext of configExtensions) {
-    const file = join(dir, `nuxt.config.${ext}`);
-    const text = ctx.fs.readText(file);
+    const file = `nuxt.config.${ext}`;
+    const path = join(dir, file);
+    const text = ctx.fs.readText(path);
     if (text === undefined) continue;
-    const value = readExportedNuxtOption(file, text, "extends");
+    const value = readExportedNuxtOption(path, text, "extends");
     const items = value?.type === "ArrayExpression" ? value.elements : value ? [value] : [];
     const entries: string[] = [];
-    let unreadable = value === null;
+    let unreadable = value === null && (inPackage || /\bextends\b/.test(text));
     for (const item of items) {
       const layer = item?.type === "ArrayExpression" ? item.elements?.[0] : item;
       if (layer?.type === "Literal" && typeof layer.value === "string") entries.push(layer.value);
@@ -126,7 +131,7 @@ function nuxtExtends(ctx: RuleContext, dir: string): { entries: string[]; unread
         entries.push(layer.quasis[0].value.cooked);
       else unreadable = true;
     }
-    return { entries, unreadable };
+    return { entries, unreadable, file };
   }
   return { entries: [], unreadable: false };
 }

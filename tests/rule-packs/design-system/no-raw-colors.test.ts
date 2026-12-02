@@ -103,7 +103,10 @@ const layeredApp = (
 const undeclared = (result: Awaited<ReturnType<typeof layeredApp>>) =>
   result.diagnostics.map((d) => [
     d.file!.slice(d.file!.indexOf("layers/")),
-    d.why.match(/^"([^"]+)" is not a declared/)?.[1],
+    (
+      d.why.match(/^"([^"]+)" is not a declared/) ??
+      d.why.match(/^Doctor could not find a declaration for "([^"]+)"/)
+    )?.[1],
   ]);
 
 test("reads the classes a package layer declares instead of calling them undeclared", async () => {
@@ -125,7 +128,7 @@ test("reports an undeclared class with partial evidence when a package layer is 
   ]);
   for (const diagnostic of result.diagnostics) {
     expect(diagnostic.why).toContain(
-      'Evidence is partial: the Nuxt app extends "@nuxtseo/pro-search", which Doctor could not read',
+      'Evidence is partial: Doctor could not read these Nuxt layers or their extends: "@nuxtseo/pro-search"',
     );
     expect(diagnostic.confidence).toBe("heuristic-low");
   }
@@ -152,9 +155,23 @@ test("qualifies undeclared classes when a package layer's extends is dynamic", a
         "import layers from './layers'; export default defineNuxtConfig({ extends: layers });",
     },
   });
-  expect(result.diagnostics.find((item) => item.why.startsWith('"text-mini"'))).toMatchObject({
+  expect(result.diagnostics.find((item) => item.why.includes('"text-mini"'))).toMatchObject({
     confidence: "heuristic-low",
     why: expect.stringContaining("@nuxtseo/pro-search (its extends)"),
+  });
+});
+
+test("qualifies undeclared classes when the app's own extends is dynamic", async () => {
+  const result = await layeredApp([], {
+    config: "import layers from './layers'; export default defineNuxtConfig({ extends: layers });",
+    installed: { ...installedLayers, "app/components/ControlBar.vue": controlBar },
+  });
+  expect(
+    result.diagnostics.find((item) => item.file?.endsWith("app/components/ControlBar.vue")),
+  ).toMatchObject({
+    confidence: "heuristic-low",
+    why: expect.stringContaining("nuxt.config.ts (its extends)"),
+    suggestion: "Check the unread layers before changing the class.",
   });
 });
 
