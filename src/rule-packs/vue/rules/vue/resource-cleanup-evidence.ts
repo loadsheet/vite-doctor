@@ -179,9 +179,9 @@ function globPathResolver(root: string, nuxt: NuxtProjectInfo, file: string) {
 }
 
 function resolvedGlobMatcher(base: string, pattern: string) {
-  if (!/^[\w./*?-]+$/.test(pattern)) return;
+  if (!/^[\w./*?{},-]+$/.test(pattern)) return;
   const segments = pattern.split("/");
-  const wildcard = segments.findIndex((segment) => /[*?]/.test(segment));
+  const wildcard = segments.findIndex((segment) => /[*?{]/.test(segment));
   const prefix = wildcard === -1 ? segments.slice(0, -1) : segments.slice(0, wildcard);
   const suffix = segments.slice(prefix.length);
   if (suffix.some((segment) => !segment || segment === "." || segment === "..")) return;
@@ -210,7 +210,9 @@ function collectGlobImports(
       (options.type !== "ObjectExpression" ||
         options.properties.some(
           (prop: AnyNode) =>
-            ["base", "caseSensitive"].includes(propertyName(prop) ?? "") ||
+            propertyName(prop) === "base" ||
+            (propertyName(prop) === "caseSensitive" &&
+              (prop.value?.type !== "Literal" || prop.value.value !== true)) ||
             prop.computed ||
             prop.type === "SpreadElement",
         ));

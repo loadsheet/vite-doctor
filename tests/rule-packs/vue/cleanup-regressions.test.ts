@@ -594,6 +594,22 @@ const utils = import.meta.glob('${prefix}utils/*.ts', { eager: true })
       "app/app.vue": globApp.replace("./components/*.client.vue", "./components/*.server.vue"),
     }),
   ).toEqual([]);
+  for (const [pattern, options, expected] of [
+    ["./utils/*.ts", ", caseSensitive: true", []],
+    ["./utils/{format,parse}.ts", "", []],
+    ["./{utils,components}/{format.ts,Timer.client.vue}", ", caseSensitive: true", ["VUE0021"]],
+  ] as const) {
+    expect(
+      await diagnose({
+        ...files,
+        "app/app.vue": globApp
+          .replace("./components/*.client.vue", pattern)
+          .replace("import: 'default'", `import: 'default'${options}`),
+        "app/utils/format.ts": "export default String",
+      }),
+      pattern,
+    ).toEqual(expected);
+  }
   for (const [pattern, options] of [
     ["./*/../components/*.client.vue", ""],
     ["./*.client.vue", ", base: './components'"],
