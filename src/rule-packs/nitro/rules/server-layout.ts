@@ -630,18 +630,20 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
   }
 }
 
-function staticRouteRules(node: unknown): Record<string, unknown> | undefined {
+function staticRouteRules(node: unknown): Record<string, Record<string, unknown>> | undefined {
   const config = unwrapConfig(node);
   if (!config) return undefined;
   const unknown = { cache: false, swr: false, isr: false, prerender: false };
   const rules = new Map<string, Record<string, unknown>>();
   for (const property of config.properties) {
-    const path = property.type === "Property" && !property.computed && propertyKey(property.key);
-    if (!path) {
-      // An unknown key can replace any earlier entry.
-      rules.clear();
+    if (property.type === "SpreadElement") {
+      const spread = staticRouteRules(property.argument);
+      if (!spread) return undefined;
+      for (const [path, options] of Object.entries(spread)) rules.set(path, options);
       continue;
     }
+    const path = property.type === "Property" && !property.computed && propertyKey(property.key);
+    if (!path) return undefined;
     const options = unwrapConfig(property.value);
     const known: Record<string, unknown> = {};
     for (const item of options?.properties ?? []) {
