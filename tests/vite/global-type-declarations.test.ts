@@ -39,6 +39,20 @@ export default service`,
   ]);
 });
 
+test("an unrelated declaration with a parser error does not hide missing declarations", async () => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "vite",
+    rules: [noUntypedDefine, noUntypedEnv],
+    files: {
+      "vite.config.ts": "export default { define: { __BUILD__: '1' } }",
+      "src/main.ts": "console.log(__BUILD__, import.meta.env.VITE_API_URL)",
+      "src/typings/legacy.d.ts": "declare namespace Legacy { interface Options {}; }",
+    },
+  });
+
+  expect(diagnostics.map(({ code }) => code).sort()).toEqual(["VITE0006", "VITE0011"]);
+});
+
 test.each([
   "declare global { const __BUILD__: string; interface ImportMetaEnv { VITE_API_URL: string } }\nexport = function legacy(): T;",
   "declare global { const __BUILD__: string }\nexport = function legacy(): T;\ndeclare global { interface ImportMetaEnv { VITE_API_URL: string } }",

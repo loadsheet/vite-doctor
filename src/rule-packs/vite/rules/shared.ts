@@ -1,4 +1,5 @@
 import { parseSync } from "oxc-parser";
+import { resolve } from "pathe";
 import type { RuleContext, SourceRange } from "../../../core/index.js";
 import { fileScriptScope } from "../../../core/internal/script-scope.js";
 
@@ -43,6 +44,12 @@ const GENERATED_SOURCE_EXCLUDE = [
   "**/.output/**",
   "**/dist/**",
   "**/coverage/**",
+];
+const DEFAULT_TYPE_DECLARATIONS = [
+  "vite-env.d.ts",
+  "env.d.ts",
+  "src/vite-env.d.ts",
+  "src/env.d.ts",
 ];
 
 export interface ViteConfigFact {
@@ -141,7 +148,7 @@ function unwrapTypeExpression(node: AnyNode): AnyNode {
 }
 
 export function hasTypeDeclaration(ctx: RuleContext, name: string, env = false): boolean {
-  const cacheKey = `vite:global-type-declarations:${ctx.project.root}`;
+  const cacheKey = `vite:global-type-declarations:${ctx.project.root}:${env}`;
   let declarations = ctx.cache.get<{
     globals: Set<string>;
     env: Set<string>;
@@ -167,8 +174,16 @@ export function hasTypeDeclaration(ctx: RuleContext, name: string, env = false):
         ]);
     }
   };
-  for (const file of ctx.fs.glob("**/*.d.ts", { exclude: GENERATED_SOURCE_EXCLUDE })) {
-    const { program, errors } = parseSync(file, ctx.fs.readText(file) ?? "", {
+  const defaultFiles = new Set(
+    DEFAULT_TYPE_DECLARATIONS.map((file) => resolve(ctx.project.root, file)),
+  );
+  const files = env
+    ? new Set([...defaultFiles, ...ctx.fs.glob("**/*.d.ts", { exclude: GENERATED_SOURCE_EXCLUDE })])
+    : defaultFiles;
+  for (const file of files) {
+    const text = ctx.fs.readText(file);
+    if (text === undefined) continue;
+    const { program, errors } = parseSync(file, text, {
       lang: "dts",
       sourceType: "module",
       astType: "ts",
@@ -177,7 +192,11 @@ export function hasTypeDeclaration(ctx: RuleContext, name: string, env = false):
     const recoverableAmbientErrors =
       program.body.some((statement) => statement.type === "EmptyStatement") &&
       errors.every((error) => error.message === "Statements are not allowed in ambient contexts.");
-    if (errors.some((error) => error.severity === "Error") && !recoverableAmbientErrors)
+    if (
+      defaultFiles.has(file) &&
+      errors.some((error) => error.severity === "Error") &&
+      !recoverableAmbientErrors
+    )
       declarations.incomplete = true;
     if (!isExternalModule(program.body)) collect(program.body);
     else {
