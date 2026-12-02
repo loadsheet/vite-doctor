@@ -290,9 +290,42 @@ export const ruleDocumentationMetadata = {
       },
     ],
   },
+  "h3/request/prefer-validated-body": {
+    description:
+      "Suggests readValidatedBody when code already reads and validates the request body.",
+    why: "The helper combines two operations. Its body parsing and error handling can differ from a separate read and validator.",
+    recommendedReplacement:
+      "Use readValidatedBody when its parsing and validation behavior matches the handler. Keep custom parsing or error handling where the helper would change it.",
+    examples: [
+      {
+        title: "Combine a strict body read and validation in H3 v1",
+        language: "ts",
+        invalid:
+          "export default defineEventHandler(async event => UserSchema.parse(await readBody(event, { strict: true })))",
+        valid:
+          "export default defineEventHandler(event => readValidatedBody(event, input => UserSchema.parse(input)))",
+      },
+    ],
+  },
+  "h3/request/prefer-validated-query": {
+    description:
+      "Suggests getValidatedQuery in H3 handlers and async functions that read and validate the query.",
+    why: "getValidatedQuery returns a promise. H3 can await a handler, while a synchronous helper's callers may rely on getting a value immediately.",
+    recommendedReplacement:
+      "Use getValidatedQuery when the callback preserves validation behavior and the caller can await the result.",
+    examples: [
+      {
+        title: "Combine a query read and validation in a handler",
+        language: "ts",
+        invalid: "export default defineEventHandler(event => SearchSchema.parse(getQuery(event)))",
+        valid:
+          "export default defineEventHandler(event => getValidatedQuery(event, input => SearchSchema.parse(input)))",
+      },
+    ],
+  },
   "h3/request/prefer-get-request-ip": {
     description:
-      "Finds request-sensitive H3 code, such as rate limiting, that reads a forwarded client IP header directly.",
+      "Finds forwarded client IP header reads passed to request-sensitive operations such as rate limiting, including values returned by a local helper.",
     why: "Reading x-forwarded-for directly trusts raw proxy input and may return a spoofed or comma-separated value instead of the client address. On H3 v2, srvx's trustProxy option decides which proxies may set the client address, and getRequestIP(event) and event.req.ip read the result.",
     recommendedReplacement:
       "Use getRequestIP(event) and configure trusted proxies centrally: srvx's trustProxy option on H3 v2.",
@@ -2891,10 +2924,11 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vue/i18n/no-untranslated-text": {
-    description: "Flags untranslated text in Vue i18n code before it leaks into runtime behavior.",
-    why: "Vue gives this pattern a specific contract. Staying inside that contract makes the code easier to test, refactor, and run across server and client runtimes.",
+    description:
+      "Flags hardcoded template copy in localized Vue projects. Locale files, an enabled Nuxt i18n module, createI18n in a Vue main entry, or a required vue-i18n dependency can activate the rule. Doctor uses a current Nuxt module inventory when available and checks static registration otherwise. Text inside code, kbd, pre, and samp is exempt. User-facing attributes are still checked.",
+    why: "Hardcoded copy stays the same when the user changes languages.",
     recommendedReplacement:
-      "Remove untranslated text, or move it to the Vue runtime/API that owns that behavior.",
+      "Move copy into a locale file and render it with t(), $t(), or <i18n-t>.",
     examples: [
       {
         title: "Use translation keys",
@@ -2906,7 +2940,7 @@ export const ruleDocumentationMetadata = {
   },
   "vue/i18n/no-unused-translations": {
     description:
-      "Flags keys in the base locale file that no source file references. A key counts as used when a t(), $t(), tc(), te() or tm() call, an <i18n-t> keypath, a v-t value, or a linked message (@:key) names it, when a template literal or concatenation with a static prefix can build it, or when a source string literal equals the full key. The base locale is the Nuxt i18n defaultLocale, or English when none is set.",
+      "Flags keys in the base locale file that project source outside hidden directories does not reference. A key counts as used when a translation call, an <i18n-t> keypath, a v-t value, a linked message (@:key), or a source literal names it. Doctor follows local constant keys and prefixes in script. When a translation call takes the first field of a split string that Doctor cannot resolve, it checks the first field of source literals with that separator. The base locale is the Nuxt i18n defaultLocale, or English when none is set.",
     why: "Every unused key is copy that translators keep paying for and that drifts out of date, and a large locale file hides which messages the UI still shows. Keys built entirely at runtime, such as t(key), can reach any message, so when Doctor finds such calls it still reports the key but lowers the confidence to heuristic-medium and names the first dynamic call in the evidence.",
     recommendedReplacement:
       "Delete the key from every locale file. If the report has heuristic-medium confidence, first check that no runtime-built key resolves to it. If the key is still needed, reference it with a literal such as t('home.title') so Doctor and readers can see the use.",
