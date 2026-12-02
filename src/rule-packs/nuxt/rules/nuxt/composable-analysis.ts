@@ -640,6 +640,7 @@ function alwaysExits(node: AnyNode): boolean {
 
 interface ModuleScope {
   imports: Map<string, string>;
+  projectImports: Map<string, string | undefined>;
   bindings: Map<string, AnyNode>;
   appAutoImports: Set<string>;
   exports: Map<string, AnyNode>;
@@ -673,6 +674,14 @@ export function createModuleScope(
   for (const entry of ctx.project.nuxt?.autoImportEntries ?? [])
     if (entry.kind === "app" || entry.kind === "layer") appAutoImports.add(entry.as ?? entry.name);
   const imports = importSources(program);
+  const projectImports = new Map<string, string | undefined>();
+  const aliases = ctx.project.nuxt ? appAliases(ctx.project.nuxt) : [];
+  for (const [local, source] of imports) {
+    const base = /^\.\.?\//.test(source)
+      ? resolve(dirname(file), source)
+      : sourcePath(source, aliases, ctx.project.root);
+    if (base || PROJECT_SOURCES.test(source)) projectImports.set(local, base);
+  }
   const importedNames = new Map<string, string>();
   for (const statement of program.body ?? [])
     if (statement.type === "ImportDeclaration")
@@ -683,11 +692,7 @@ export function createModuleScope(
             specifier.imported?.name ?? specifier.imported?.value ?? specifier.local.name,
           );
   const importMayUseFrameworkApi = (local: string, visited: Set<AnyNode>) => {
-    const source = imports.get(local)!;
-    const base = /^\.\.?\//.test(source)
-      ? resolve(dirname(file), source)
-      : sourcePath(source, appAliases(ctx.project.nuxt!), ctx.project.root);
-    const module = readProjectModule(ctx, base);
+    const module = readProjectModule(ctx, projectImports.get(local));
     const name = importedNames.get(local);
     if (!module || !name) return true;
     const scope =
@@ -700,7 +705,14 @@ export function createModuleScope(
       .filter((entry) => !entry.isDefault)
       .map((entry) => [entry.name, entry.fn]),
   );
-  const scope = { imports, bindings, appAutoImports, exports, importMayUseFrameworkApi };
+  const scope = {
+    imports,
+    projectImports,
+    bindings,
+    appAutoImports,
+    exports,
+    importMayUseFrameworkApi,
+  };
   modules.set(file, scope);
   return scope;
 }
@@ -733,10 +745,10 @@ export function mayUseFrameworkApi(
     }
     const source = scope.imports.get(name);
     if (source !== undefined) {
-      if (/^use[A-Z0-9]/.test(name) || FRAMEWORK_SOURCES.test(source)) found = true;
-      else if (!PROJECT_SOURCES.test(source)) return;
-      else if (called) found = scope.importMayUseFrameworkApi(name, visited);
-      else if (!/^[A-Z0-9_]+$/.test(name)) found = true;
+      if (/^use[A-Z0-9]/.test(name) || VUE_API_SOURCES.test(source)) found = true;
+      else if (scope.projectImports.has(name))
+        found = called ? scope.importMayUseFrameworkApi(name, visited) : !/^[A-Z0-9_]+$/.test(name);
+      else if (FRAMEWORK_SOURCES.test(source)) found = true;
       return;
     }
     if (name === "$fetch") {

@@ -504,6 +504,29 @@ export function trim(input: string) { return input === '' ? slugify('-') : input
   expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(["NUXT0078"]);
 });
 
+test.each(["#helpers", "project-helpers"])(
+  "NUXT0078 follows helpers behind the configured %s Nuxt alias",
+  async (alias) => {
+    const result = await runNuxt(noStatelessComposable, {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date().toISOString(),
+        appDir: "app",
+        aliases: { [alias]: "app/utils" },
+        autoImportEnabled: true,
+        autoImports: [],
+      }),
+      "app/composables/useMessage.ts": `import { notify, format } from '${alias}/message'
+export function useMessage() { return notify() }
+export function useFormattedMessage() { return format() }`,
+      "app/utils/message.ts": `export const notify = () => useNuxtApp()
+export const format = () => 'plain'`,
+    });
+    expect(result.diagnostics.map(({ why }) => why)).toEqual([
+      expect.stringContaining("useFormattedMessage()"),
+    ]);
+  },
+);
+
 test("NUXT0078 does not report a composable whose imported project helper it cannot read", async () => {
   const result = await runNuxt(noStatelessComposable, {
     "app/composables/useSlug.ts": `import { slugify } from '../utils/missing'
