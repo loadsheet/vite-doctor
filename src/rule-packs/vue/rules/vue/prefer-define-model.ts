@@ -1,5 +1,6 @@
 import { AnyNode, createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
 import { literalStrings, localTypes, propertyKey, typeMembers } from "./macro-types.js";
 
 interface Options {
@@ -61,9 +62,7 @@ export const preferDefineModel = createRule({
           );
         if (ctx.helpers.isCall(node, "defineEmits"))
           for (const event of emitNames(node, types ?? new Map())) emits.add(event);
-        const seededProp = vModelDefaultValueProp(node, (call, name) =>
-          ctx.helpers.isCall(call, name),
-        );
+        const seededProp = vModelDefaultValueProp(node, (id) => ctx.helpers.hasLocalBinding(id));
         if (seededProp !== null) seeded.add(seededProp);
       },
       "Program:exit"() {
@@ -71,7 +70,6 @@ export const preferDefineModel = createRule({
         const reported = new Set<string>();
         for (const prop of props) {
           if (!emits.has(`update:${prop.name}`) || reported.has(prop.name)) continue;
-          // useVModel's defaultValue can read sibling props; hoisted defineModel() options cannot.
           if (seeded.has(prop.name) || seeded.has(undefined)) continue;
           if (!options.allowDefaultModelValue && prop.name === "modelValue" && prop.hasDefault)
             continue;
@@ -97,20 +95,47 @@ export const preferDefineModel = createRule({
 
 function vModelDefaultValueProp(
   node: AnyNode,
-  isCall: (node: AnyNode, name: string) => boolean,
+  hasLocalBinding: (id: AnyNode) => boolean,
 ): string | undefined | null {
-  const many = isCall(node, "useVModels");
-  if (!many && !isCall(node, "useVModel")) return null;
-  const options = node.arguments?.[many ? 2 : 3];
-  if (
-    options?.type !== "ObjectExpression" ||
-    !(options.properties ?? []).some((option: AnyNode) => propertyKey(option) === "defaultValue")
-  )
-    return null;
+  const many = isVueUseModelCallee(node.callee, "useVModels", hasLocalBinding);
+  if (!many && !isVueUseModelCallee(node.callee, "useVModel", hasLocalBinding)) return null;
+  const optionsIndex = many ? 2 : 3;
+  const args: AnyNode[] = node.arguments;
+  const spreadIndex = args.findIndex((arg) => arg.type === "SpreadElement");
+  const options = args[optionsIndex];
+  const isUndefined = (arg: AnyNode) =>
+    arg?.type === "Identifier" && arg.name === "undefined" && !hasLocalBinding(arg);
+  if (spreadIndex < 0 || spreadIndex > optionsIndex) {
+    if (!options || isUndefined(options)) return null;
+    if (
+      options.type === "ObjectExpression" &&
+      options.properties.every((option: AnyNode) => {
+        const name = propertyKey(option);
+        return name !== undefined && name !== "defaultValue" && name !== "__proto__";
+      })
+    )
+      return null;
+  }
   if (many) return undefined;
-  const key = node.arguments?.[1];
-  if (!key || (key.type === "Identifier" && key.name === "undefined")) return "modelValue";
+  if (spreadIndex >= 0 && spreadIndex <= 1) return undefined;
+  const key = args[1];
+  if (!key || isUndefined(key)) return "modelValue";
   return typeof key.value === "string" ? key.value : undefined;
+}
+
+function isVueUseModelCallee(
+  callee: AnyNode,
+  name: "useVModel" | "useVModels",
+  hasLocalBinding: (id: AnyNode) => boolean,
+): boolean {
+  const namespace = callee?.type === "MemberExpression";
+  if (namespace && (callee.computed ? callee.property.value : callee.property.name) !== name)
+    return false;
+  const identifier = namespace ? callee.object : callee;
+  if (identifier?.type !== "Identifier") return false;
+  if (!hasLocalBinding(identifier)) return !namespace && identifier.name === name;
+  const source = namedImportSource(identifier, name, namespace);
+  return source === "@vueuse/core" || source === "#imports";
 }
 
 function defineModelCall(prop: ModelProp): string {

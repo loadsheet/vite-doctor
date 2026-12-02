@@ -487,3 +487,82 @@ const title = useVModel(props, 'title', emit, { passive: true, defaultValue: pro
     "Use defineModel<string>().",
   ]);
 });
+
+test.each([
+  [
+    "named options",
+    "import { useVModel } from '@vueuse/core'",
+    "useVModel(props, 'open', emit, seed)",
+  ],
+  [
+    "an aliased import",
+    "import { useVModel as useModel } from '@vueuse/core'",
+    "useModel(props, 'open', emit, { defaultValue: props.defaultOpen })",
+  ],
+  [
+    "spread options",
+    "import { useVModel } from '@vueuse/core'",
+    "useVModel(props, 'open', emit, { ...seed })",
+  ],
+  [
+    "computed options",
+    "import { useVModel } from '@vueuse/core'",
+    "useVModel(props, 'open', emit, { ['defaultValue']: props.defaultOpen })",
+  ],
+  [
+    "a namespace import",
+    "import * as vueuse from '@vueuse/core'",
+    "vueuse.useVModel(props, 'open', emit, seed)",
+  ],
+])("VUE0014 withholds only the affected model with %s", async (_, imports, call) => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+${imports}
+const props = defineProps<{ open?: boolean; defaultOpen?: boolean; title?: string }>()
+const emit = defineEmits<{ 'update:open': [value: boolean]; 'update:title': [value: string] }>()
+const seed = { defaultValue: props.defaultOpen }
+const open = ${call}
+</script>`,
+  );
+
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineModel<string>('title').",
+  ]);
+});
+
+test("VUE0014 withholds every model when an aliased useVModels receives unresolved options", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+import { useVModels as models } from '@vueuse/core'
+import { modelOptions } from './options'
+const props = defineProps<{ open?: boolean; title?: string }>()
+const emit = defineEmits<{ 'update:open': [value: boolean]; 'update:title': [value: string] }>()
+const refs = models(props, emit, modelOptions)
+</script>`,
+  );
+
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("VUE0014 still reports seed-free aliases and ignores shadowed or unrelated imports", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+import { useVModel as model } from '@vueuse/core'
+import { useVModel } from './helpers'
+const props = defineProps<{ open?: boolean }>()
+const emit = defineEmits<{ 'update:open': [value: boolean] }>()
+const open = model(props, 'open', emit)
+const other = useVModel(props, 'open', emit, { defaultValue: false })
+function demo(model: typeof useVModel) {
+  return model(props, 'open', emit, { defaultValue: false })
+}
+</script>`,
+  );
+
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineModel<boolean>('open').",
+  ]);
+});
