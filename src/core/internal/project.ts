@@ -449,7 +449,7 @@ async function detectNuxt(
       : undefined,
     components: nuxtComponents(
       manifest?.resolvedComponents?.filter(({ name, file }) => {
-        const path = relative(root, file);
+        const path = relative(root, resolve(root, file));
         return (
           name === "ClientOnly" ||
           (!isAbsolute(path) &&
@@ -484,6 +484,7 @@ async function detectNuxt(
     doctorConfig: manifest?.doctorConfig,
     manifestPath,
     modules: mergeDetectedModules(manifest?.modules ?? [], deps, config.anyFormat),
+    installedModules: manifestCurrent ? manifest?.installedModules : undefined,
     moduleSources: normalizeNuxtModuleSources(manifest?.moduleSources ?? []),
     manifest: createNuxtProjectInventory(
       root,
