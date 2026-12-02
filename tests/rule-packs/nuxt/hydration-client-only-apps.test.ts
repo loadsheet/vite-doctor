@@ -157,14 +157,27 @@ test.each([
   const root = mkdtempSync(join(tmpdir(), "doctor-hydration-"));
   const cwd = process.cwd();
   const externalAdminRule = ["edited-module", "edited-nitro-config"].includes(scenario);
-  const config = `export default { routeRules: { ${externalAdminRule ? "" : "'/admin': { ssr: false },"} '/aliased': { ssr: false }, '/parent': { ssr: false } } }`;
+  const config = `export default { routeRules: { ${externalAdminRule ? "" : "'/admin': { ssr: false },"} '/aliased': { ssr: false }, '/parent': { ssr: false }, '/widget/embed': { ssr: false }, '/*/widget/embed': { ssr: false } } }`;
   const nitroConfig = "export default { routeRules: { '/admin': { ssr: false } } }";
   const moduleFile = "modules/rendering.ts";
   const moduleSource = `import { extendRouteRules } from 'nuxt/kit'
 export default () => extendRouteRules('/admin', { ssr: false })`;
   const page =
     "<script setup>const width = window.innerWidth</script><template>{{ width }}</template>";
+  const widget = `<script setup>
+function postedAt(d) {
+  return Date.now() - new Date(d).getTime() < 86400000 ? timeAgo(d) : formatDate(d)
+}
+</script><template>{{ postedAt(item.createdAt) }}</template>`;
   const files = {
+    ...(scenario === "plain"
+      ? {
+          "app/components/WidgetEmbed/WidgetEmbedFeedbackList.vue": widget,
+          "app/components/WidgetEmbed/WidgetEmbedSsrList.vue": widget,
+          "app/pages/widget/embed.vue": "<template><WidgetEmbedFeedbackList /></template>",
+          "app/pages/widget/list.vue": "<template><WidgetEmbedSsrList /></template>",
+        }
+      : {}),
     "nuxt.config.ts": config,
     "app/pages/admin.vue": page,
     "app/pages/aliased.vue": page.replace(
@@ -218,7 +231,12 @@ export default () => extendRouteRules('/admin', { ssr: false })`;
       expect.stringMatching(/nuxt\/dist\/pages\/runtime\/router\.options\./),
     );
     expect(manifest.clientOnlyRoutePages).toEqual(
-      scenario === "custom-router" ? undefined : [join(root, "app/pages/admin.vue")],
+      scenario === "custom-router"
+        ? undefined
+        : [
+            ...(scenario === "plain" ? [join(root, "app/pages/widget/embed.vue")] : []),
+            join(root, "app/pages/admin.vue"),
+          ],
     );
     if (["edited-nitro-config", "added-nitro-config"].includes(scenario))
       writeFileSync(join(root, "nitro.config.ts"), nitroConfig.replace("ssr: false", "ssr: true"));
@@ -248,8 +266,16 @@ export default () => extendRouteRules('/admin', { ssr: false })`;
             defineRulePack({
               name: "fixture",
               version: "0.0.0",
-              rules: [noBrowserGlobalInUniversalCode],
-              presets: { recommended: [noBrowserGlobalInUniversalCode.meta.id] },
+              rules: [
+                noBrowserGlobalInUniversalCode,
+                noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
+              ],
+              presets: {
+                recommended: [
+                  noBrowserGlobalInUniversalCode.meta.id,
+                  noTimeDependentRenderWithoutNuxtTimeOrClientOnly.meta.id,
+                ],
+              },
             }),
           ],
         }),
@@ -265,6 +291,14 @@ export default () => extendRouteRules('/admin', { ssr: false })`;
       "index.vue",
       "parent.vue",
     ]);
+    if (scenario === "plain") {
+      expect(
+        result.diagnostics
+          .filter(({ code }) => code === "NUXT0032")
+          .map(({ file }) => file?.split("/").pop()),
+        "linkcraftstudio/feedlog app/components/WidgetEmbed/WidgetEmbedFeedbackList.vue:20",
+      ).toEqual(["WidgetEmbedSsrList.vue"]);
+    }
   } finally {
     await nuxt?.close();
     process.chdir(cwd);

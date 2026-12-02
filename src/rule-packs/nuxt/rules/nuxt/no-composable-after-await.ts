@@ -74,7 +74,7 @@ export const noComposableAfterAwait = createRule({
       const appAvailable =
         clientFile ||
         execution === "client-only" ||
-        ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text) ||
+        ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt) ||
         (restored && (!afterAwait || nativeAsyncContext)) ||
         hasNativeSetupContext(callback);
       if (appAvailable) {

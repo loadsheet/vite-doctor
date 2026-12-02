@@ -1,4 +1,7 @@
+import { relative } from "pathe";
 import type { ImportGraphEdge, RuleContext } from "../../../../core/index.js";
+import { isNuxtAppCall } from "../../../../core/internal/doctor-helpers.js";
+import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-paths.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";
 import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
@@ -7,14 +10,22 @@ import { type AnyNode, walkScriptLocal } from "./shared.js";
 export async function nativeSetupContext(ctx: RuleContext) {
   const graph = await ctx.inventory.importGraph();
   const importers = graph.importersOf(ctx.file.path).filter((edge) => !edge.typeOnly);
+  const virtualImports = graph.edges.filter(
+    (edge) => edge.kind === "import" && !edge.typeOnly && edge.specifier === "#imports",
+  );
+  const nuxt = ctx.project.nuxt;
   const conventionalName = defaultComposableName(ctx.file.path);
-  if (
+  const hasUnambiguousConventionalName =
     conventionalName &&
-    ctx.project.nuxt?.autoImportEnabled &&
-    !ctx.project.nuxt.autoImportsAuthoritative &&
+    !nuxt?.autoImportsAuthoritative &&
+    !nuxt?.autoImports.has(conventionalName) &&
     !graph.files.some(
       (file) => file !== ctx.file.path && defaultComposableName(file) === conventionalName,
-    )
+    );
+  if (
+    hasUnambiguousConventionalName &&
+    nuxt?.autoImportEnabled === true &&
+    nuxt.autoImportHasResolver !== true
   ) {
     for (const file of graph.files) {
       if (file === ctx.file.path || !ctx.fs.readText(file)?.includes(conventionalName)) continue;
@@ -29,9 +40,15 @@ export async function nativeSetupContext(ctx: RuleContext) {
   }
   const local = createLocalEvidence(ctx.file.scriptAst);
   const localSetup = setupRange(ctx.sfc);
+  const registry = new Map(
+    (nuxt?.runtimeAutoImportEntries ?? [...(nuxt?.autoImports.values() ?? [])])
+      .filter((entry) => !entry.type)
+      .map((entry) => [entry.as ?? entry.name, entry]),
+  );
+  const aliases = nuxt ? appAliases(nuxt) : [];
   const callers = new Map<string, SetupScript | null>();
   await Promise.all(
-    [...new Set(importers.map((edge) => edge.from))].map(async (file) => {
+    [...new Set([...importers, ...virtualImports].map((edge) => edge.from))].map(async (file) => {
       callers.set(file, await readSetupScript(ctx, file));
     }),
   );
@@ -41,6 +58,10 @@ export async function nativeSetupContext(ctx: RuleContext) {
     if (!fn || fn.type === "Program") return false;
     const cached = results.get(fn);
     if (cached !== undefined) return cached;
+    if (isManagedEntry(ctx, fn)) {
+      results.set(fn, true);
+      return true;
+    }
     const parent = fn.__doctorParent;
     const binding =
       fn.type === "FunctionDeclaration"
@@ -56,8 +77,32 @@ export async function nativeSetupContext(ctx: RuleContext) {
     let active = false;
     if (binding?.type === "Identifier") {
       const references = local.references(binding);
+      const virtualBinding = (name: string): boolean | undefined => {
+        const entry = registry.get(name);
+        if (entry) {
+          if (entry.name !== binding.name) return undefined;
+          const path = sourcePath(entry.from, aliases, ctx.project.root);
+          if (!path) return name === binding.name && entry.kind !== "nuxt" ? false : undefined;
+          if (path !== ctx.file.path && path !== ctx.file.path.replace(/\.[cm]?[jt]sx?$/, ""))
+            return undefined;
+          return !nuxt?.autoImportHasResolver;
+        }
+        if (name !== binding.name) return undefined;
+        return (
+          !!hasUnambiguousConventionalName &&
+          name === conventionalName &&
+          !nuxt?.autoImportHasResolver
+        );
+      };
       const entries = exported
-        ? importers.map((edge) => entryThroughSetup(edge, binding.name, callers.get(edge.from)))
+        ? [
+            ...importers.map((edge) =>
+              entryThroughSetup(edge, binding.name, callers.get(edge.from), virtualBinding),
+            ),
+            ...virtualImports.map((edge) =>
+              entryThroughSetup(edge, binding.name, callers.get(edge.from), virtualBinding),
+            ),
+          ]
         : [];
       active =
         references.every((reference) => directlyAwaitedInSetup(reference, local, localSetup)) &&
@@ -66,6 +111,35 @@ export async function nativeSetupContext(ctx: RuleContext) {
     results.set(fn, active);
     return active;
   };
+}
+
+function isManagedEntry(ctx: RuleContext, fn: AnyNode): boolean {
+  const nuxt = ctx.project.nuxt;
+  if (!nuxt) return false;
+  const path = relative(nuxt.appDir, ctx.file.path);
+  const plugin = /^plugins\/(?:[^/]+\/index|[^/]+)\.[cm]?[jt]s$/.test(path);
+  const middleware = /^middleware\/[^/]+\.[cm]?[jt]s$/.test(path);
+  if (!plugin && !middleware) return false;
+  let entry = fn;
+  const property = fn.__doctorParent;
+  if (plugin && property?.type === "Property" && property.value === fn) {
+    const options = property.__doctorParent;
+    if (options?.type !== "ObjectExpression") return false;
+    const setup = options.properties.findLast(
+      (item: AnyNode) =>
+        item.type !== "Property" || item.computed || (item.key.name ?? item.key.value) === "setup",
+    );
+    if (setup !== property || property.kind !== "init" || property.computed) return false;
+    entry = options;
+  }
+  const call = entry.__doctorParent;
+  const declaration = call?.__doctorParent;
+  return (
+    declaration?.type === "ExportDefaultDeclaration" &&
+    declaration.declaration === call &&
+    call.arguments?.[0] === entry &&
+    isNuxtAppCall(call, plugin ? "defineNuxtPlugin" : "defineNuxtRouteMiddleware", nuxt)
+  );
 }
 
 type LocalEvidence = ReturnType<typeof createLocalEvidence>;
@@ -100,14 +174,16 @@ function entryThroughSetup(
   edge: ImportGraphEdge,
   name: string,
   script: SetupScript | null | undefined,
+  virtualBinding: (name: string) => boolean | undefined,
 ): boolean | undefined {
-  if (edge.kind === "auto-import" && edge.specifier !== name) return undefined;
+  if (edge.kind === "auto-import" && edge.specifier !== name && !virtualBinding(edge.specifier))
+    return undefined;
   if (!script) return false;
   const { program, local, setup } = script;
   const references: AnyNode[] = [];
   if (edge.kind === "auto-import") {
     walkScriptLocal(program, (node) => {
-      if (node.type !== "Identifier" || node.name !== name || local.binding(node)) return;
+      if (node.type !== "Identifier" || node.name !== edge.specifier || local.binding(node)) return;
       const parent = local.parent(node);
       if (
         (parent?.type === "MemberExpression" && parent.property === node && !parent.computed) ||
@@ -120,10 +196,19 @@ function entryThroughSetup(
     for (const statement of program.body) {
       if (statement.type !== "ImportDeclaration" || statement.source.value !== edge.specifier)
         continue;
+      if (statement.importKind === "type") continue;
       for (const specifier of statement.specifiers) {
         if (specifier.type === "ImportNamespaceSpecifier") return false;
-        if (specifier.imported?.name === name && specifier.importKind !== "type")
-          references.push(...local.references(specifier.local));
+        const imported = specifier.imported?.name ?? specifier.imported?.value;
+        if (!imported || specifier.importKind === "type") continue;
+        const matches =
+          edge.specifier === "#imports" ? virtualBinding(imported) : imported === name || undefined;
+        if (matches === undefined) continue;
+        const reads = local
+          .references(specifier.local)
+          .filter((ref) => local.parent(ref) !== specifier);
+        if (!matches && reads.length) return false;
+        references.push(...reads);
       }
     }
   } else return false;

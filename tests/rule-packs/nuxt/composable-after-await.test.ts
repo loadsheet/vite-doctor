@@ -6,6 +6,50 @@ function run(files: Record<string, string>) {
   return runRuleFixture({ rule: noComposableAfterAwait, framework: "nuxt", files });
 }
 
+const asyncHelper = `export async function useExample() {
+  await load()
+  return useNuxtApp()
+}`;
+
+test.each(["./composables/useExample", "#imports"])(
+  "a directly awaited import from %s preserves the app",
+  async (source) => {
+    const result = await run({
+      "nuxt.config.ts": nativeConfig,
+      "app/composables/useExample.ts": asyncHelper,
+      "app/app.vue": `<script setup>import { useExample } from '${source}'; await useExample()</script>`,
+    });
+    expect(result.diagnostics).toHaveLength(0);
+  },
+);
+
+test("an already-started explicit #imports caller invalidates safe implicit caller evidence", async () => {
+  const result = await run({
+    "nuxt.config.ts": nativeConfig,
+    "app/composables/useExample.ts": asyncHelper,
+    "app/app.vue": `<script setup>await useExample()</script>`,
+    "app/pages/index.vue": `<script setup>
+      import { useExample as example } from '#imports'
+      const pending = example()
+      await pending
+    </script>`,
+  });
+  expect(result.diagnostics.map((item) => item.severity)).toEqual(["error"]);
+});
+
+test.each([
+  ["plugins/example.ts", `defineNuxtPlugin(async () => { await load(); useRuntimeConfig() })`],
+  ["plugins/example.ts", `defineNuxtPlugin({ async setup() { await load(); useNuxtApp() } })`],
+  [
+    "middleware/example.global.ts",
+    `defineNuxtRouteMiddleware(async () => { await load(); useNuxtApp() })`,
+  ],
+])("Nuxt wraps the default export of %s in native app context", async (file, entry) => {
+  const files = { [`app/${file}`]: `export default ${entry}` };
+  expect((await run(files)).diagnostics.map((item) => item.severity)).toEqual(["error"]);
+  expect((await run({ ...files, "nuxt.config.ts": nativeConfig })).diagnostics).toHaveLength(0);
+});
+
 test("ventic/ventic app/stores/profiles.ts:125 keeps the Nuxt app on the client", async () => {
   const files = {
     "app/stores/profiles.ts": `async function enter(p, to = localePath('/')) {
