@@ -188,7 +188,7 @@ function isObjectAssign(callee: AnyNode) {
 function isServerWrite(ctx: RuleContext, node: AnyNode, setup: SourceRange | null) {
   const watcherExecution = (callback: AnyNode) => runsDuringSsr(ctx, callback);
   return (
-    isRequestTimeWrite(ctx, node, setup, (callback) => watcherExecution(callback) === true) &&
+    isRequestTimeWrite(ctx, node, setup) &&
     SERVER_EVIDENCE.has(classifyExecutionEvidence(ctx, node, watcherExecution))
   );
 }

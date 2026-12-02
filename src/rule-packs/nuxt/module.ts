@@ -77,6 +77,7 @@ type EvidenceBuildManifest = {
 type NuxtAutoImportContext = {
   getImports?: () => Promise<unknown[]> | unknown[];
   getImportMap?: () => Promise<Map<string, unknown>> | Map<string, unknown>;
+  getInternalContext?: () => { options?: { resolveId?: unknown } };
 };
 
 type NitroAutoImportEvidence = Pick<
@@ -474,9 +475,11 @@ export async function writeManifest(
     version: entry?.meta?.version,
     doctorPlugin: entry?.doctor?.plugin,
   }));
+  const installedModules: Nuxt["options"]["_installedModules"] = nuxt.options._installedModules;
   const resolvedAutoImports = evidence?.autoImportContext?.getImports
     ? await evidence.autoImportContext.getImports()
     : toArray(nuxt.options.imports?.imports);
+  const importOptions = evidence?.autoImportContext?.getInternalContext?.().options;
   const autoImports = mergeAutoImportEntries(
     normalizeAutoImports(resolvedAutoImports),
     normalizeAutoImports(evidence?.autoImportEntries ?? []),
@@ -517,6 +520,9 @@ export async function writeManifest(
     appDir,
     buildDir,
     autoImportEnabled: nuxt.options.imports?.autoImport !== false,
+    autoImportHasResolver:
+      typeof nuxt.options.imports?.resolveId === "function" ||
+      (importOptions ? typeof importOptions.resolveId === "function" : undefined),
     autoImportTransform: serializeImportTransform(nuxt.options.imports?.transform),
     ...evidence?.nitroAutoImports,
     componentTransformExclude: serializeImportTransform(nuxt.options.components?.transform).exclude,
@@ -649,6 +655,7 @@ export async function writeManifest(
     routes: Object.hasOwn(nuxt.options.router?.options ?? {}, "routes")
       ? undefined
       : evidence?.routes,
+    rootPageRouter: hasRootPageRouter(nuxt, evidence),
     routerOptionsFiles: evidence?.routerOptions
       ? toArray(evidence.routerOptions.files)
           .map((file: any) => file?.path)
@@ -666,6 +673,9 @@ export async function writeManifest(
     ].sort(),
     buildManifest: evidence?.buildManifest ?? { hasBuildManifest: false, chunks: [] },
     modules,
+    installedModules: installedModules?.flatMap(({ meta }) =>
+      !meta.disabled && meta.name ? [meta.name] : [],
+    ),
     moduleSources: moduleSources.map(normalizeModuleSource),
     extensions: extensions.length ? extensions : undefined,
     doctorConfig: serializableDoctorConfig(nuxt.options.doctor),
@@ -715,29 +725,44 @@ export async function writeManifest(
   return manifest;
 }
 
+function hasRootPageRouter(nuxt: Nuxt, evidence: NuxtDoctorEvidence | undefined) {
+  const { app, experimental, router, runtimeConfig } = nuxt.options;
+  const options = router?.options ?? {};
+  return (
+    app?.baseURL === "/" &&
+    runtimeConfig?.app?.baseURL === "/" &&
+    !experimental?.defaults?.nuxtLink?.trailingSlash &&
+    !options.hashMode &&
+    !Object.hasOwn(options, "history") &&
+    !Object.hasOwn(options, "routes") &&
+    usesBuiltInRouterOptions(nuxt, evidence)
+  );
+}
+
+function usesBuiltInRouterOptions(nuxt: Nuxt, evidence: NuxtDoctorEvidence | undefined) {
+  const builtInDir = resolve(nuxt.options.appDir, "../pages/runtime");
+  return (
+    evidence?.routerOptions?.files?.every(
+      (file: any) =>
+        file?.optional === true &&
+        typeof file.path === "string" &&
+        dirname(file.path) === builtInDir &&
+        /^router\.options\.[cm]?[jt]s$/.test(posix.basename(file.path)),
+    ) === true
+  );
+}
+
 function clientOnlyRoutePages(
   nuxt: Nuxt,
   evidence: NuxtDoctorEvidence | undefined,
   srcDir: string,
 ): string[] | undefined {
   const pages = nuxt.options._spaOnlyPageSources;
-  const routerFiles = evidence?.routerOptions?.files;
   if (
     !Array.isArray(pages) ||
     !evidence?.routes ||
-    !routerFiles ||
+    !usesBuiltInRouterOptions(nuxt, evidence) ||
     Object.hasOwn(nuxt.options.router?.options ?? {}, "routes")
-  )
-    return;
-  const builtInDir = resolve(nuxt.options.appDir, "../pages/runtime");
-  if (
-    routerFiles.some(
-      (file: any) =>
-        file?.optional !== true ||
-        typeof file.path !== "string" ||
-        dirname(file.path) !== builtInDir ||
-        !/^router\.options\.[cm]?[jt]s$/.test(posix.basename(file.path)),
-    )
   )
     return;
   return pages.map((page) => resolve(srcDir, page));
@@ -1089,6 +1114,15 @@ async function appRegistration(
             patterns: [...patterns("*"), ...patterns("*/index")],
           })),
           files(app.plugins.map(({ src }) => src)),
+        )
+      : undefined,
+    middleware: Array.isArray(app.middleware)
+      ? await snapshot(
+          layers.map(({ appMiddleware }) => ({
+            path: appMiddleware,
+            patterns: [...patterns("*"), ...patterns("*/index")],
+          })),
+          files(app.middleware.map(({ path }) => path)),
         )
       : undefined,
   };
