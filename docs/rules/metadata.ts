@@ -28,7 +28,7 @@ export const ruleDocumentationMetadata = {
     description: "Prefer theme colors over raw color values.",
     why: "Raw palette colors and literal SVG colors bypass the project's theme. Checking undeclared color tokens and suggesting theme replacements requires a readable theme; without one, those checks are unavailable.",
     recommendedReplacement:
-      "Use a color token declared by the theme. For SVG, use currentColor with a theme color class or reference a theme variable.",
+      "Use a theme token that preserves the color and opacity at the use site. Use currentColor with a theme color class only for a monochrome SVG; otherwise use a matching theme variable for each paint.",
     examples: [
       {
         title: "Inherit the SVG color without theme lookup",
