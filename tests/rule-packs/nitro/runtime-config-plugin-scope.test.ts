@@ -3,6 +3,135 @@ import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { requireEventRuntimeConfigInServer } from "../../../src/rule-packs/nitro/rules/require-event-runtime-config-in-server.ts";
 
 test.each([
+  [
+    "srcdev/nuxt-components server/api/google-reviews.get.ts:8",
+    "server/api/google-reviews.get.ts",
+    `export default defineCachedEventHandler(
+      (event) => fetchGoogleReviews(useRuntimeConfig(event).googleReviews),
+      { maxAge: Number(useRuntimeConfig().googleReviews?.cacheMaxAge) || 3600 },
+    )`,
+  ],
+  [
+    "L33Z22L11/blog-v3 server/routes/atom.xml.get.ts:9",
+    "server/routes/atom.xml.get.ts",
+    `const runtimeConfig = useRuntimeConfig()
+    export default defineEventHandler(() => feed(runtimeConfig))`,
+  ],
+  [
+    "taovc/pr-cockpit server/utils/db.ts:5",
+    "server/utils/db.ts",
+    `export function db() {
+      const cfg = useRuntimeConfig()
+      return getDb(cfg.dbPath as string)
+    }`,
+  ],
+  [
+    "HugoRCD/f1-league server/services/resend.ts:9",
+    "server/services/resend.ts",
+    `let _resend: Resend | null = null
+    function getResend() {
+      if (_resend) return _resend
+      const config = useRuntimeConfig()
+      return _resend = new Resend(config.resendApiKey)
+    }`,
+  ],
+  [
+    "nuxt/nuxt.com server/utils/content/refs.ts:35",
+    "server/utils/content/refs.ts",
+    `export function contentGithubToken(): string | undefined {
+      return useRuntimeConfig().github.token || process.env.GITHUB_TOKEN || undefined
+    }`,
+  ],
+])("allows shared runtime config in %s", async (_reference, file, source) => {
+  const result = await runRuleFixture({
+    rule: requireEventRuntimeConfigInServer,
+    framework: "nuxt",
+    files: { [file]: source },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("names the event binding in the runtime config suggestion", async () => {
+  const result = await runRuleFixture({
+    rule: requireEventRuntimeConfigInServer,
+    framework: "nuxt",
+    files: {
+      "server/api/google-reviews.get.ts": `export default defineCachedEventHandler(
+        (request) => fetchGoogleReviews(useRuntimeConfig().googleReviews),
+        { maxAge: 3600 },
+      )`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]?.suggestion).toContain("useRuntimeConfig(request)");
+});
+
+test.each([
+  [
+    "export default defineEventHandler(req => [1].map(event => useRuntimeConfig().limit + req.path.length))",
+    "req",
+  ],
+  [
+    "import { defineCachedEventHandler as cached } from 'nitropack/runtime'; export default cached(req => useRuntimeConfig().label)",
+    "req",
+  ],
+  [
+    "const handler = req => useRuntimeConfig().label; export default cachedEventHandler(handler)",
+    "req",
+  ],
+  [
+    "import { defineEventHandler as handler } from '#imports'; export default handler(req => useRuntimeConfig().label)",
+    "req",
+  ],
+  [
+    "import { useRuntimeConfig } from 'nitropack/runtime/config'; export default defineEventHandler(req => useRuntimeConfig().limit)",
+    "req",
+  ],
+  [
+    "export default defineEventHandler(() => { const event = 'local'; return [event].map(event2 => useRuntimeConfig().label) })",
+    "event3",
+  ],
+])("suggests the request binding in %s", async (source, event) => {
+  const result = await runRuleFixture({
+    rule: requireEventRuntimeConfigInServer,
+    framework: "nuxt",
+    files: { "server/api/config.ts": source },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]?.suggestion).toContain(`useRuntimeConfig(${event})`);
+});
+
+test.each([
+  [
+    "server/utils/limits.ts",
+    "export default function resolveLimit(options) { return useRuntimeConfig().limit ?? options.limit }",
+  ],
+  [
+    "server/api/config.ts",
+    "export default defineEventHandler(request => { { const request = 'shadow'; return useRuntimeConfig().limit + request } })",
+  ],
+  [
+    "server/api/config.ts",
+    "import { defineEventHandler } from './unrelated'; export default defineEventHandler(event => useRuntimeConfig())",
+  ],
+  [
+    "server/api/config.ts",
+    "import { useRuntimeConfig } from './unrelated'; export default defineEventHandler(event => useRuntimeConfig())",
+  ],
+  [
+    "server/api/config.ts",
+    "export default defineEventHandler(req => ['start'].map(req => useRuntimeConfig().limit + req.length))",
+  ],
+])("does not suggest an unrelated value in %s: %s", async (file, source) => {
+  const result = await runRuleFixture({
+    rule: requireEventRuntimeConfigInServer,
+    framework: "nuxt",
+    files: { [file]: source },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
   "export default defineNitroPlugin(() => { console.log(useRuntimeConfig()) })",
   "export default defineNitroPlugin(() => { (() => useRuntimeConfig())() })",
   "export default defineNitroPlugin(async () => { await initialize(); configure(useRuntimeConfig()) })",
@@ -30,14 +159,9 @@ test.each([
     "server/plugins/config.ts",
     "export default defineNitroPlugin(app => { defineEventHandler(event => useRuntimeConfig()) })",
   ],
-  ["server/utils/config.ts", "export function readConfig(event) { return useRuntimeConfig() }"],
   [
-    "server/plugins/config.ts",
-    "import { defineNitroPlugin } from './request-wrapper'; export default defineNitroPlugin(event => useRuntimeConfig())",
-  ],
-  [
-    "server/plugins/config.ts",
-    "function defineNitroPlugin(callback) { return defineEventHandler(callback) }; export default defineNitroPlugin(event => useRuntimeConfig())",
+    "server/utils/config.ts",
+    "import type { H3Event } from 'h3'; export function readConfig(event: H3Event) { return useRuntimeConfig() }",
   ],
 ])("retains event-aware advice outside proven initialization: %s", async (file, source) => {
   const result = await runRuleFixture({
@@ -99,7 +223,10 @@ test.each(["utils/config.ts", "server/utils/config.ts"])(
     const result = await runRuleFixture({
       rule: requireEventRuntimeConfigInServer,
       framework: "nitro",
-      files: { [file]: "export function readConfig(event) { return useRuntimeConfig() }" },
+      files: {
+        [file]:
+          "import type { H3Event as RequestEvent } from 'h3'; export function readConfig(request: RequestEvent) { return useRuntimeConfig() }",
+      },
     });
     expect(result.diagnostics.map((d) => d.ruleId)).toEqual([
       requireEventRuntimeConfigInServer.meta.id,
@@ -115,7 +242,10 @@ test.each([
   const result = await runRuleFixture({
     rule: requireEventRuntimeConfigInServer,
     framework: "nitro",
-    files: { [file]: "export function readConfig(event) { return useRuntimeConfig() }" },
+    files: {
+      [file]:
+        "import type { H3Event } from 'h3'; export function readConfig(event: H3Event) { return useRuntimeConfig() }",
+    },
   });
   expect(result.diagnostics).toEqual([]);
 });

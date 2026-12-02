@@ -169,6 +169,134 @@ console.log(singleton, factory, callbackFactory, objectFactory)`,
     ]);
   });
 
+  test("accepts a route map that a returned local client type takes as input (Norbiros/nuxt-open-fetch src/runtime/fetch.ts:154, src/runtime/useFetch.ts:148)", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noCallerChosenResultType],
+      files: {
+        "src/runtime/fetch.ts": `type OpenFetchRequestOptions<Paths, Path extends keyof Paths> = { path?: Paths[Path] }
+type OpenFetchData<Paths, Path extends keyof Paths> = Paths[Path]
+export interface OpenFetchClient<Paths> {
+  <Path extends Extract<keyof Paths, string>>(
+    url: Path,
+    options?: OpenFetchRequestOptions<Paths, Path>,
+  ): Promise<OpenFetchData<Paths, Path>>
+  create: (defaults?: object) => OpenFetchClient<Paths>
+}
+export function createOpenFetch<Paths>(options: object): OpenFetchClient<Paths> {
+  return options as OpenFetchClient<Paths>
+}`,
+        "src/runtime/useFetch.ts": `type UseOpenFetchOptions<Lazy, Paths, Path extends keyof Paths> = { lazy?: Lazy; query?: Paths[Path] }
+export interface UseOpenFetchClient<Paths, Lazy> {
+  <Path extends Extract<keyof Paths, string>>(
+    url: Path | (() => Path),
+    options?: UseOpenFetchOptions<Lazy, Paths, Path>,
+  ): { data: Paths[Path]; pending: Lazy }
+}
+export function createUseOpenFetch<Paths, Lazy = false>(client: string, lazy?: Lazy): UseOpenFetchClient<Paths, Lazy>
+export function createUseOpenFetch<Paths, Lazy = true>(client: string, lazy?: Lazy): UseOpenFetchClient<Paths, Lazy>
+export function createUseOpenFetch<Paths, Lazy extends boolean>(client: string, lazy = false): UseOpenFetchClient<Paths, Lazy> {
+  return ((url: string) => ({ client, url, lazy })) as unknown as UseOpenFetchClient<Paths, Lazy>
+}`,
+      },
+    });
+
+    expect(result.diagnostics).toEqual([]);
+  });
+
+  test("reports a type parameter that a returned local type only hands back", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noCallerChosenResultType],
+      files: {
+        "src/index.ts": `interface Box<T> { value: T }
+interface Getter<T> { (): T }
+type Loader<T> = { load(): Promise<T>; again: () => Loader<T> }
+declare function box<T>(): Box<T>
+declare function getter<T>(): Getter<T>
+declare function loader<T>(): Loader<T>
+console.log(box, getter, loader)`,
+      },
+    });
+
+    expect(result.diagnostics.map((item) => item.range?.line)).toEqual([4, 5, 6]);
+  });
+
+  test("keeps result evidence for recursively related local interfaces and shadowed names", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noCallerChosenResultType],
+      files: {
+        "src/index.ts": `interface First<T> { next(): Second<T>; value: T }
+interface Second<T> { next(): First<T> }
+declare function pair<X, Y>(): [First<X>, Second<Y>]
+type Client<T> = (input: T) => T
+export namespace Nested {
+  interface Client<T> { value: T }
+  export declare function make<T>(): Client<T>
+}
+console.log(pair)`,
+      },
+    });
+
+    expect(result.diagnostics.map((item) => item.range?.line)).toEqual([3, 3, 7]);
+  });
+
+  test("reports result evidence that passes through omitted type arguments", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noCallerChosenResultType],
+      files: {
+        "src/index.ts": `type Box<T, U = T, V = U> = { value: V }
+type Client<T, U = T> = (input: U) => U
+export declare function box<T>(): Box<T>
+export declare function explicit<T>(): Box<T, string>
+export declare function client<T>(): Client<T>`,
+      },
+    });
+
+    expect(result.diagnostics.map((item) => item.range?.line)).toEqual([3]);
+  });
+
+  test("accepts a route map used by a returned client's URL constraint alone", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noCallerChosenResultType],
+      files: {
+        "src/index.ts": `interface Callable<Paths> {
+  <Path extends Extract<keyof Paths, string>>(url: Path): Paths[Path]
+}
+interface Client<Paths> extends Callable<Paths> {}
+const Client = Symbol()
+export declare function make<Paths>(): Client<Paths>`,
+      },
+    });
+
+    expect(result.diagnostics).toEqual([]);
+  });
+
+  test("reports caller-chosen results extracted from local callable types", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noCallerChosenResultType],
+      files: {
+        "src/index.ts": `type Client<T> = (input: T) => T
+type Result<Callback extends (...args: never[]) => unknown> = ReturnType<Callback>
+type Container<T> = { read(input: T): T }
+export declare function read<T>(): ReturnType<Client<T>>
+export declare function wrapped<T>(): Result<Client<T>>
+export declare function indexed<T>(): ReturnType<Container<T>["read"]>
+export declare function parameters<T>(): Parameters<Client<T>>
+export declare function conditional<T>(): Client<T> extends Client<string> ? 1 : 0
+type DefaultResult<T, Callback extends (...args: never[]) => unknown = Client<T>> = ReturnType<Callback>
+export declare function defaulted<T>(): DefaultResult<T>
+export declare function client<T>(): Client<T>`,
+      },
+    });
+
+    expect(result.diagnostics.map((item) => item.range?.line)).toEqual([4, 5, 6, 7, 8, 10]);
+  });
+
   test("infers type parameters from callback parameters and results", async () => {
     const result = await runProjectFixture({
       framework: "vite",
