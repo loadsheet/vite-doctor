@@ -16,7 +16,7 @@ export const noWidenThenAssert = createRule({
     title: "Keep known evidence through local assertions",
     description:
       "Detect immutable local values widened to a broad type and later asserted to a concrete type.",
-    why: "Widening a known value before asserting a new type separates the unsupported claim from its evidence. This rule follows immutable local aliases within one function; imported types and cross-function flows are outside its analysis.",
+    why: "Widening a known value before asserting a new type separates the unsupported claim from its evidence. This rule follows local const aliases within one function and skips values with property writes or deletes through those aliases. Imported types and cross-function flows are outside its analysis.",
     recommendedReplacement:
       "Preserve the original inferred type, or validate the value before claiming a different type.",
     examples: [
@@ -47,6 +47,7 @@ export const noWidenThenAssert = createRule({
         !target ||
         target.kind !== "const" ||
         target.written ||
+        evidence.memberWritten(node) ||
         target.owner !== owner ||
         seen.has(target) ||
         target.node.start >= node.start

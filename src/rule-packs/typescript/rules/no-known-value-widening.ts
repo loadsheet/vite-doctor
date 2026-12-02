@@ -1,6 +1,6 @@
 import { createRule } from "../../../core/index.js";
 import { isTypeScriptSource, report, type AnyNode } from "./shared.js";
-import { createLocalEvidence, expression } from "./local-evidence.js";
+import { createLocalEvidence, expression, isMemberExpression } from "./local-evidence.js";
 
 const ruleId = "typescript/evidence/no-known-value-widening";
 
@@ -9,9 +9,9 @@ export const noKnownValueWidening = createRule({
     id: "typescript/evidence/no-known-value-widening",
     title: "Preserve known values in local declarations",
     description: "Detect local annotations that discard known values or object keys.",
-    why: "Broad annotations can discard useful evidence from an initializer. This rule checks local variable annotations with direct syntax evidence and open Record annotations on nonempty object literals. It allows empty dictionary accumulators, finite-key Records, and bindings that rely on the declared type: exported or `let` bindings, member writes or deletes, and reads with a runtime or undeclared key. It does not infer imported types, calls, or generic aliases.",
+    why: "Broad annotations can discard useful evidence from an initializer. This rule checks local variable annotations with direct syntax evidence and open Record annotations on object literals with named properties. It skips empty and spread-only object literals, finite-key Records, exported or `let` bindings, property writes or deletes, and reads with a runtime or undeclared key at the top level. It does not infer imported types, calls, or generic aliases.",
     recommendedReplacement:
-      "Keep inference, or use satisfies to check a contract while preserving the inferred type.",
+      "Use `satisfies` to keep contextual typing and preserve more of the initializer's type. Run TypeScript to check that each use accepts the narrower type.",
     examples: [
       {
         title: "Preserve known values in local declarations",
@@ -39,6 +39,7 @@ export const noKnownValueWidening = createRule({
     // its declared type: `satisfies` would reject `table[key]` and `table.extra = …`. Template
     // expressions are outside the script AST, so a binding the template names is not checked.
     function usedAsInferred(id: AnyNode, initial: AnyNode): boolean {
+      if (evidence.memberWritten(id)) return false;
       const name = id.name.replaceAll("$", "\\$");
       if (new RegExp(`(?<![\\w$])${name}(?![\\w$])`).test(template)) return false;
       const keys = declaredKeys(initial);
@@ -60,14 +61,8 @@ export const noKnownValueWidening = createRule({
         )
           return false;
         if (["ExportSpecifier", "ExportDefaultDeclaration"].includes(parent?.type)) return false;
-        if (!["MemberExpression", "StaticMemberExpression"].includes(parent?.type)) return true;
+        if (!isMemberExpression(parent)) return true;
         if (parent.object !== value) return true;
-        const target = evidence.parent(parent);
-        if (
-          evidence.written(parent) ||
-          (target?.type === "UnaryExpression" && target.operator === "delete")
-        )
-          return false;
         const key = parent.computed
           ? parent.property?.type === "Literal" &&
             ["string", "number"].includes(typeof parent.property.value)
@@ -92,7 +87,6 @@ export const noKnownValueWidening = createRule({
         )
           return;
         const initial = expression(node.init, true);
-        if (initial?.type === "ObjectExpression" && !initial.properties.length) return;
         const losesKeys =
           evidence.globalType(annotation, "Record") &&
           ["TSStringKeyword", "TSNumberKeyword", "TSSymbolKeyword"].includes(
@@ -108,8 +102,8 @@ export const noKnownValueWidening = createRule({
           ctx,
           annotation,
           ruleId,
-          "This annotation discards known value or property evidence from the initializer, and every use of the binding works with the inferred type.",
-          "Remove the annotation, or move it after the initializer as `satisfies` (for example `const table = { key: value } satisfies Record<string, Value>`). The binding is only read by declared keys or passed whole, so either edit type-checks.",
+          "This annotation discards known value or property evidence from the initializer.",
+          "Move the annotation after the initializer as `satisfies` to keep contextual typing, then run TypeScript to check the narrower type at each use.",
         );
       },
     };
