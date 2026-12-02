@@ -248,6 +248,17 @@ test("resolves ~/server against a Nuxt 3 root srcDir", async () => {
   expect(diagnostics).toMatchObject([{ code: "NUXT0075", file: "components/PriceTag.vue" }]);
 });
 
+test("keeps root pages as app code when app/ only contains router options", async () => {
+  const diagnostics = await run(
+    {
+      "app/router.options.ts": "export default {}",
+      "pages/index.vue": `<script setup lang="ts">\nimport { formatPrice } from '../server/utils/pricing'\n</script>`,
+    },
+    { nuxt: "4.7.0" },
+  );
+  expect(diagnostics).toEqual([{ code: "NUXT0075", file: "pages/index.vue", line: 2 }]);
+});
+
 test("reports server utils from an auto-registered layer", async () => {
   const diagnostics = await run({
     "layers/billing/server/utils/tax.ts": "export const tax = 0.2",
@@ -533,4 +544,17 @@ test("wolfstar-project/wolfstar.rocks app/composables/useGuildSettings.ts:1 impo
     { code: "NUXT0076", file: "app/utils/roles.ts", line: 1 },
     { code: "NUXT0076", file: "shared/types/prisma.ts", line: 1 },
   ]);
+});
+
+test("nuxt/nuxt.com utils/factory.ts:11 is a root build helper, not app code, when app/ is the source directory", async () => {
+  const diagnostics = await run(
+    {
+      "app/app.vue": "<template><NuxtPage /></template>",
+      "server/utils/content/plugins.ts": "export const comarkPlugins = []",
+      "utils/factory.ts": `import { comarkPlugins } from '../server/utils/content/plugins'\nexport const createContent = () => comarkPlugins\n`,
+      "app/utils/content.ts": `import { comarkPlugins } from '../../server/utils/content/plugins'\n`,
+    },
+    { nuxt: "^4.7.0" },
+  );
+  expect(diagnostics).toMatchObject([{ code: "NUXT0075", file: "app/utils/content.ts" }]);
 });

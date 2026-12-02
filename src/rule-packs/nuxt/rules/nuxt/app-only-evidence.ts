@@ -1,12 +1,18 @@
-import { relative } from "pathe";
+import { dirname, relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
 import {
   analyzeScript,
   scopeDialect,
   type ScriptScope,
 } from "../../../../core/internal/script-scope.js";
+import {
+  hasUnresolvedNitroConfig,
+  readStaticConfigOptions,
+  type StaticConfigOption,
+} from "../../../nitro/rules/server-layout.js";
 import { BROWSER_GLOBALS, toPosixPath, type AnyNode } from "./shared.js";
 import {
+  isInside,
   layerFor,
   resolveSpecifier,
   sideOf,
@@ -120,9 +126,27 @@ const TYPE_DECLARATIONS = new Set([
   "TSDeclareFunction",
 ]);
 const MAX_MODULES = 40;
+const BROWSER_EXCLUSIVE_GLOBALS = new Set([
+  "window",
+  "document",
+  "ResizeObserver",
+  "IntersectionObserver",
+]);
+const SHARED_NAVIGATOR_MEMBERS = new Set(["userAgent", "platform", "hardwareConcurrency"]);
+const BROWSER_ONLY_NAVIGATOR_MEMBERS = new Set([
+  "clipboard",
+  "credentials",
+  "geolocation",
+  "getGamepads",
+  "mediaDevices",
+  "permissions",
+  "serviceWorker",
+]);
+type Availability = "available" | "unavailable" | "unknown";
+type NavigatorLocale = Availability | "no-navigator";
 
 /**
- * The first app-only API that `file`, an app module, or the app modules it imports use. Nothing
+ * The first app-only API that `file` or its local app or unclassified dependencies use. Nothing
  * when none does or when Doctor cannot read the module.
  */
 export function appOnlyUse(
@@ -165,7 +189,10 @@ function search(ctx: RuleContext, start: string, layers: LayerDirs[]): AppOnlyUs
     };
     for (const specifier of scan.imports) {
       const resolved = resolveSpecifier(ctx, specifier, importer);
-      if (!resolved || sideOf(resolved, layerFor(ctx, resolved, layers)) !== "app") continue;
+      if (!resolved) continue;
+      const layer = layerFor(ctx, resolved, layers);
+      const side = sideOf(resolved, layer);
+      if (!isInside(resolved, layer.root) || side === "shared" || side === "server") continue;
       queue.push({ file: resolved, via: [...via, path] });
     }
   }
@@ -193,7 +220,7 @@ function scanModule(scope: ScriptScope, nitroNames: Set<string>, ctx: RuleContex
   };
   let reason: string | undefined;
   let use: string | undefined;
-  walk(scope.ast, undefined, (node, parent) => {
+  walk(scope.ast, [], (node, ancestors) => {
     if (reason) return;
     switch (node.type) {
       case "ImportDeclaration":
@@ -238,7 +265,12 @@ function scanModule(scope: ScriptScope, nitroNames: Set<string>, ctx: RuleContex
           use ??= `calls ${node.callee.name}()`;
         return;
       case "Identifier":
-        if (BROWSER_GLOBALS.has(node.name) && isUnboundValue(node) && isGlobalRead(node, parent))
+        if (
+          BROWSER_GLOBALS.has(node.name) &&
+          isUnboundValue(node) &&
+          isGlobalRead(node, ancestors.at(-1)) &&
+          !isGuardedGlobalRead(ctx, node, ancestors, isUnboundValue)
+        )
           use ??= `reads the browser global ${node.name}`;
     }
   });
@@ -266,20 +298,190 @@ function isGlobalRead(node: AnyNode, parent: AnyNode) {
   return true;
 }
 
+function isGuardedGlobalRead(
+  ctx: RuleContext,
+  node: AnyNode,
+  ancestors: AnyNode[],
+  isUnboundValue: (node: AnyNode) => boolean | undefined,
+) {
+  if (!BROWSER_EXCLUSIVE_GLOBALS.has(node.name) && node.name !== "navigator") return false;
+  if (
+    node.name === "navigator" &&
+    navigatorAvailability(ctx, navigatorMember(node, ancestors.at(-1))) === "unavailable"
+  )
+    return false;
+  let child = node;
+  for (let index = ancestors.length - 1; index >= 0; index--) {
+    const parent = ancestors[index];
+    if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
+      if (
+        (child === parent.consequent || child === parent.alternate) &&
+        testsGlobalPresence(parent.test, node.name, child === parent.consequent, isUnboundValue)
+      )
+        return true;
+    } else if (
+      parent.type === "LogicalExpression" &&
+      child === parent.right &&
+      (parent.operator === "&&" || parent.operator === "||") &&
+      testsGlobalPresence(parent.left, node.name, parent.operator === "&&", isUnboundValue)
+    )
+      return true;
+    child = parent;
+  }
+  return false;
+}
+
+function navigatorMember(node: AnyNode, parent: AnyNode): string | undefined {
+  if (node.name !== "navigator" || parent?.type !== "MemberExpression" || parent.object !== node)
+    return;
+  return parent.computed ? staticString(parent.property) : parent.property.name;
+}
+
+function navigatorAvailability(ctx: RuleContext, member: string | undefined): Availability {
+  const locale = navigatorLocale(ctx);
+  if (locale === "no-navigator") return "available";
+  if (member && BROWSER_ONLY_NAVIGATOR_MEMBERS.has(member)) return "unavailable";
+  if (member === "language" || member === "languages") return locale;
+  if (member && SHARED_NAVIGATOR_MEMBERS.has(member)) return "available";
+  return "unknown";
+}
+
+function navigatorLocale(ctx: RuleContext): NavigatorLocale {
+  const key = "nuxt:nitro-navigator-locale";
+  const cached = ctx.cache.get<NavigatorLocale>(key);
+  if (cached) return cached;
+  const locale = configuredNavigatorLocale(ctx);
+  ctx.cache.set(key, locale);
+  return locale;
+}
+
+function configuredNavigatorLocale(ctx: RuleContext): NavigatorLocale {
+  const options = readStaticConfigOptions(ctx, "nuxt");
+  if (hasUnresolvedNitroConfig(ctx, options)) return "unknown";
+  const option = configLookup(options);
+  const standaloneOptions = readStaticConfigOptions(ctx, "nitro-file");
+  if (hasUnresolvedNitroConfig(ctx, standaloneOptions)) return "unknown";
+  const standalone = configLookup(standaloneOptions);
+  const merged = (path: string) => option(path) ?? standalone(path);
+  const preset = merged("nitro.preset")?.value;
+  if (typeof preset !== "string") return "unknown";
+  const name = preset.replaceAll("_", "-");
+  if (name === "node-server") return "available";
+  if (
+    !["cloudflare-module", "cloudflare-workers", "cloudflare-durable", "cloudflare-pages"].includes(
+      name,
+    )
+  )
+    return "unknown";
+
+  if (["nitro.rootDir", "nitro.cloudflare", "nitro.cloudflare.wrangler"].some(merged))
+    return "unknown";
+  if (hasExternalWorkersConfig(ctx)) return "unknown";
+  const deploy = merged("nitro.cloudflare.deployConfig");
+  if (deploy && deploy.value !== true) return "unknown";
+  const dateOverride = merged("nitro.cloudflare.wrangler.compatibility_date");
+  const date = dateOverride
+    ? dateOverride.value
+    : workersDate(
+        option("nitro.compatibilityDate"),
+        option("compatibilityDate"),
+        standalone("nitro.compatibilityDate"),
+      );
+  const flagPath = "nitro.cloudflare.wrangler.compatibility_flags";
+  const flagOptions = [option(flagPath), standalone(flagPath)];
+  if (flagOptions.some((entry) => entry && !entry.strings)) return "unknown";
+  const flags = flagOptions.flatMap((entry) => entry?.strings ?? []);
+  const knownDate = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : undefined;
+  if (flags.includes("global_navigator") && flags.includes("no_global_navigator")) return "unknown";
+  if (flags.includes("enable_navigator_language") && flags.includes("disable_navigator_language"))
+    return "unknown";
+  if (flags.includes("no_global_navigator")) return "no-navigator";
+  if (!flags.includes("global_navigator") && knownDate && knownDate < "2022-03-21")
+    return "no-navigator";
+  if (flags.includes("enable_navigator_language")) return "available";
+  if (!knownDate && !flags.includes("global_navigator")) return "unknown";
+  if (flags.includes("disable_navigator_language")) return "unavailable";
+  if (!knownDate) return "unknown";
+  return knownDate >= "2025-05-19" ? "available" : "unavailable";
+}
+
+function configLookup(options: StaticConfigOption[]) {
+  return (path: string) => options.findLast((entry) => entry.path.join(".") === path);
+}
+
+function workersDate(
+  inline: StaticConfigOption | undefined,
+  nuxt: StaticConfigOption | undefined,
+  standalone: StaticConfigOption | undefined,
+) {
+  const toDates = (option: StaticConfigOption | undefined) =>
+    !option
+      ? {}
+      : typeof option.value === "string" && option.value
+        ? { default: option.value }
+        : option.dates;
+  const input = toDates(inline ?? nuxt ?? standalone);
+  const defaults = toDates(standalone);
+  if (!input || (!defaults && (!inline || inline.dates))) return;
+  const dates = inline && !inline.dates ? input : { ...defaults, ...input };
+  return Object.hasOwn(dates, "cloudflare") ? dates.cloudflare : dates.default;
+}
+
+function hasExternalWorkersConfig(ctx: RuleContext) {
+  if (
+    ["", ".json", ".jsonc", ".json5", ".yaml", ".yml", ".toml"].some((ext) =>
+      ctx.fs.exists(resolve(ctx.project.root, `nitro.config${ext}`)),
+    )
+  )
+    return true;
+  const files = ["wrangler.toml", "wrangler.json", "wrangler.jsonc", ".nitrorc"];
+  for (let dir = ctx.project.root; ; dir = dirname(dir)) {
+    if (files.some((file) => ctx.fs.exists(resolve(dir, file)))) return true;
+    if (dir === dirname(dir)) return false;
+  }
+}
+
+function testsGlobalPresence(
+  test: AnyNode,
+  name: string,
+  outcome: boolean,
+  isUnboundValue: (node: AnyNode) => boolean | undefined,
+) {
+  if (test.type !== "BinaryExpression") return false;
+  const operator = test.operator;
+  if (outcome ? operator !== "!==" && operator !== "!=" : operator !== "===" && operator !== "==")
+    return false;
+  const isTypeofGlobal = (operand: AnyNode) =>
+    operand.type === "UnaryExpression" &&
+    operand.operator === "typeof" &&
+    operand.argument?.type === "Identifier" &&
+    operand.argument.name === name &&
+    isUnboundValue(operand.argument);
+  return (
+    (isTypeofGlobal(test.left) && staticString(test.right) === "undefined") ||
+    (isTypeofGlobal(test.right) && staticString(test.left) === "undefined")
+  );
+}
+
 function walk(
   node: AnyNode,
-  parent: AnyNode,
-  visit: (node: AnyNode, parent: AnyNode) => void,
+  ancestors: AnyNode[],
+  visit: (node: AnyNode, ancestors: AnyNode[]) => void,
 ): void {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
-    for (const child of node) walk(child, parent, visit);
+    for (const child of node) walk(child, ancestors, visit);
     return;
   }
   if (TYPE_DECLARATIONS.has(node.type)) return;
-  if (typeof node.type === "string") visit(node, parent);
+  const isNode = typeof node.type === "string";
+  if (isNode) {
+    visit(node, ancestors);
+    ancestors.push(node);
+  }
   for (const [key, value] of Object.entries(node)) {
     if (SKIPPED_KEYS.has(key) || !value || typeof value !== "object") continue;
-    walk(value, typeof node.type === "string" ? node : parent, visit);
+    walk(value, ancestors, visit);
   }
+  if (isNode) ancestors.pop();
 }
