@@ -2218,7 +2218,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/structure/no-server-types-in-app": {
-    description: "Report type-only imports from the Nuxt server directory in app or shared code.",
+    description:
+      "Report type-only imports from the Nuxt server directory in app or shared code. Types computed from a server value, such as `typeof router` or a type built on one, are skipped because moving them still needs the server import.",
     why: "Type-only imports are erased from the client bundle, but they couple app code to server internals. A refactor that adds a runtime import next to the type pulls server code into the client. Types used by both sides belong in shared/types/, which Nuxt auto-imports in both the app and the server.",
     recommendedReplacement:
       "Move types used by both the app and the server to shared/types/ and import them from there on both sides.",
