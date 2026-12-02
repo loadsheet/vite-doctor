@@ -235,7 +235,7 @@ const cases = [
     rule: noUnsafeUseHeadScript,
     id: "nuxt/security/no-unsafe-usehead-script",
     file: "app/pages/index.vue",
-    source: `<script setup lang="ts">useHead({ script: [{ innerHTML: code }] })</script>`,
+    source: `<script setup lang="ts">useHead({ script: [{ innerHTML: useRoute().query.code }] })</script>`,
   },
   {
     rule: preferUseHeadSafeForUntrustedValues,

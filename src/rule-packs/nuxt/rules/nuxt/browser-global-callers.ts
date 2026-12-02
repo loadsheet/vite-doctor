@@ -28,11 +28,8 @@ import {
   templateAstFromDescriptor,
 } from "../../../../core/internal/template.js";
 import { parseScript } from "../../../../core/internal/script.js";
-import {
-  autoRegisteredNuxtLayers,
-  readExportedNuxtOption,
-} from "../../../../core/internal/runtime-graph.js";
 import { getNodeVisitorKeys } from "../../../../core/internal/visitor-keys.js";
+import { tagCandidates } from "../../../../core/internal/component-facts.js";
 import {
   nearestFunctionOrProgram,
   TemplateNodeType,
@@ -43,13 +40,9 @@ import {
   requestImportName,
   staticRequestString,
 } from "../../../../core/internal/request-values.js";
-import { isClientOnlyPath, isClientPluginRegistration } from "./client-only-files.js";
 import { pageNeverRendersOnServer } from "../../../../core/internal/route-rules.js";
-import {
-  NUXT_CONFIG_FILES,
-  readNuxtAppSourceDirectory,
-  readNuxtConfigFile,
-} from "./app-source-directory.js";
+import { aliasLayers, NUXT_CONFIG_FILES, nuxtAliasBase } from "./app-source-directory.js";
+import { isClientOnlyPath, isClientPluginRegistration } from "./client-only-files.js";
 import {
   isExplicitPlugin,
   isNuxtSsrEntryPath,
@@ -72,6 +65,7 @@ interface Source {
   program: AnyNode;
   template: TemplateRootNode | null;
   isModule: boolean;
+  setupRange?: readonly [number, number];
 }
 
 /** Where a function runs or escapes: a call, an argument, a template render call, or a binding. */
@@ -536,13 +530,53 @@ function findSsrCaller(
     if (found) return found;
     unresolved ||= found === undefined;
   }
-  if (!owner.exports.length || !source.isModule) return unresolved ? undefined : null;
+  for (const consumer of exportedFunctionConsumers(ctx, source, owner)) {
+    const paths = owner.exportPaths?.name === consumer.name ? owner.exportPaths.paths : [[]];
+    if (consumer.reexported) {
+      const found = findSsrCaller(
+        ctx,
+        consumer.source,
+        {
+          name: `${consumer.reexported}#${consumer.name}`,
+          exports: [consumer.reexported],
+          exportPaths: { name: consumer.reexported, paths },
+        },
+        visited,
+        depth + 1,
+        initialRender,
+        graph,
+        positive,
+      );
+      if (found) return found;
+      unresolved ||= found === undefined;
+    }
+    for (const local of consumer.locals) {
+      for (const path of paths) {
+        for (const use of usesOf(trace, consumer.source, local, undefined, path)) {
+          const found = ssrCallSite(ctx, use, visited, depth, initialRender, graph, positive);
+          if (found) return found;
+          unresolved ||= found === undefined;
+        }
+      }
+    }
+  }
+  return unresolved ? undefined : null;
+}
+
+function* exportedFunctionConsumers(
+  ctx: RuleContext,
+  source: Source,
+  owner: Owner,
+  includeUntraced = false,
+) {
+  if (!owner.exports.length || !source.isModule) return;
   const root = sourceRoot(ctx, source.file);
   const nuxt = callerNuxt(ctx, source.file);
   const publicNames = new Map(
     owner.exports.map((name) => [name, autoImportNames(ctx, source.file, root, name)]),
   );
   const names = owner.exports.filter((name) => name !== "default");
+  const hasPublicNames = [...publicNames.values()].some((names) => names.length > 0);
   const mentions = new RegExp(
     `(?<![\\w$])(?:${[...names, ...[...publicNames.values()].flat(), moduleName(source.file)].map(escapeRegExp).join("|")})(?![\\w$])`,
   );
@@ -550,53 +584,280 @@ function findSsrCaller(
   for (const file of new Set([...roots].flatMap((dir) => sourceFiles(ctx, dir)))) {
     if (file === source.file) continue;
     const text = ctx.fs.readText(file);
-    if (!text || !mentions.test(text)) continue;
+    if (
+      !text ||
+      !(mentions.test(text) || (includeUntraced && hasPublicNames && text.includes("#imports")))
+    )
+      continue;
     const caller = parsedSource(ctx, file, text);
     if (!caller) continue;
     const callerInventory = callerNuxt(ctx, file);
     const matchesImport = (specifier: string) =>
       resolvesTo(ctx, specifier, file, source.file, callerInventory);
     for (const name of owner.exports) {
-      const paths = owner.exportPaths?.name === name ? owner.exportPaths.paths : [[]];
-      const reexported = reexportedName(caller.program, name, matchesImport);
-      if (reexported && caller.isModule) {
-        const found = findSsrCaller(
-          ctx,
-          caller,
-          {
-            name: `${reexported}#${name}`,
-            exports: [reexported],
-            exportPaths: { name: reexported, paths },
-          },
-          visited,
-          depth + 1,
-          initialRender,
-          graph,
-          positive,
-        );
-        if (found) return found;
-        unresolved ||= found === undefined;
-      }
+      const reexported = caller.isModule && reexportedName(caller.program, name, matchesImport);
       const locals = importedNames(caller.program, name, matchesImport);
+      let untraced = includeUntraced && hasNamespaceReference(caller, name, matchesImport);
       if (nuxt ? callerInventory === nuxt : sourceRoot(ctx, file) === root) {
+        const matchesAutoImports = (id: string) => id === "#imports";
         for (const publicName of publicNames.get(name) ?? []) {
-          locals.push(...importedNames(caller.program, publicName, (id) => id === "#imports"));
+          locals.push(...importedNames(caller.program, publicName, matchesAutoImports));
           if (callerInventory?.autoImportEnabled && !declares(caller.program, publicName))
             locals.push(publicName);
+          untraced ||=
+            includeUntraced && hasNamespaceReference(caller, publicName, matchesAutoImports);
         }
       }
-      for (const local of locals) {
-        for (const path of paths) {
-          for (const use of usesOf(trace, caller, local, undefined, path)) {
-            const found = ssrCallSite(ctx, use, visited, depth, initialRender, graph, positive);
-            if (found) return found;
-            unresolved ||= found === undefined;
-          }
-        }
-      }
+      if (reexported || locals.length || untraced)
+        yield { source: caller, name, reexported, locals, untraced };
     }
   }
-  return unresolved ? undefined : null;
+}
+
+export function storageComposableCallSites(ctx: RuleContext, fn: AnyNode) {
+  const owner =
+    functionOwner(fn) ??
+    (fn.__doctorParent?.type === "ExportDefaultDeclaration"
+      ? { name: "default", exports: ["default"] }
+      : null);
+  if (!owner?.exports.length || !ctx.file.scriptAst) return undefined;
+  const source: Source = {
+    file: ctx.file.path,
+    text: ctx.file.text,
+    program: ctx.file.scriptAst,
+    template: null,
+    isModule: true,
+  };
+  const trace: Trace = { ctx, seen: new Set(), hops: 0 };
+  const sites = new Map<string, Use>();
+  let partial = owner.target ? usesOf(trace, source, owner.name, owner.target).length > 0 : false;
+  for (const consumer of exportedFunctionConsumers(ctx, source, owner, true)) {
+    partial ||= Boolean(consumer.reexported || consumer.untraced) || consumer.source.isModule;
+    for (const local of consumer.locals) {
+      const { source: caller } = consumer;
+      const binding =
+        topLevelDeclarations(caller.program).find((node) => node?.name === local) ?? null;
+      const evidence = localEvidence(caller.program);
+      walk(caller.program, (node) => {
+        if (
+          node.type !== "Identifier" ||
+          node.name !== local ||
+          node === binding ||
+          !isReference(node)
+        )
+          return;
+        if ((evidence.binding(node)?.node ?? null) !== binding) return;
+        const parent = node.__doctorParent;
+        if (caller.isModule || parent?.type !== "CallExpression" || parent.callee !== node) {
+          partial = true;
+          return;
+        }
+        sites.set(`${caller.file}:${parent.start}`, {
+          source: caller,
+          node: parent,
+          callee: local,
+        });
+      });
+    }
+  }
+  return { sites: [...sites.values()], partial };
+}
+
+export function componentOnlyRendersOnClient(
+  ctx: RuleContext,
+  file: string,
+  clientOnlyPage: (file: string, program: AnyNode) => boolean,
+): boolean {
+  const seen = new Set<string>();
+  function visit(component: Source, depth: number): boolean {
+    if (isClientOnlyPath(component.file) || clientOnlyPage(component.file, component.program))
+      return true;
+    if (
+      depth > MAX_DEPTH ||
+      seen.has(component.file) ||
+      !nuxtComponentNames(ctx, component.file).size
+    )
+      return false;
+    seen.add(component.file);
+    try {
+      let found = false;
+      for (const consumer of componentConsumers(ctx, component, true)) {
+        const registrations = optionsComponentRegistrations(
+          consumer,
+          callerNuxt(ctx, consumer.file),
+        );
+        const match = (tag: string) =>
+          componentRenderMatch(ctx, consumer, { tag, tagType: COMPONENT }, component.file);
+        const renders = (tag: string) => match(tag) !== undefined;
+        const declarations = topLevelDeclarations(consumer.program);
+        const registeredTags = new Set(
+          [...registrations]
+            .filter(([, binding]) =>
+              rendersDeclaration(
+                ctx,
+                consumer,
+                binding.name,
+                declarations.find(
+                  (node: AnyNode) => node?.name === binding.name && !isTypeImport(node),
+                ),
+                component.file,
+              ),
+            )
+            .map(([tag]) => tag),
+        );
+        const setupBindings = componentSetupBindings(consumer);
+        let serverUse = scriptUsesComponent(
+          ctx,
+          consumer,
+          component.file,
+          new Set(registrations.values()),
+        );
+        walkTemplate(consumer.template?.children ?? [], false, (node, skipped) => {
+          if (node.type !== TemplateNodeType.ELEMENT || node.tagType !== COMPONENT) return;
+          if (node.tag === "component" || node.tag === "Component") {
+            const target = node.props.find((prop) =>
+              prop.type === TemplateNodeType.ATTRIBUTE
+                ? prop.name === "is"
+                : prop.name === "bind" && prop.arg?.isStatic && prop.arg.content === "is",
+            );
+            const bound = target?.type === TemplateNodeType.DIRECTIVE ? target.exp : undefined;
+            const value = bound && parseTemplateExpression(bound);
+            const name =
+              target?.type === TemplateNodeType.ATTRIBUTE
+                ? (target.value?.content ?? null)
+                : value?.type === "Literal" && typeof value.value === "string"
+                  ? value.value
+                  : null;
+            if (name === null) {
+              if (
+                bound &&
+                (registeredTags.size ||
+                  bound.content
+                    .split(/[^\w-]/)
+                    .some(
+                      (token) =>
+                        nuxtComponentNames(ctx, component.file).has(normalizeTag(token)) ||
+                        renders(token),
+                    ))
+              )
+                serverUse ||= !skipped;
+              return;
+            }
+            const tag = normalizeTag(name);
+            if (!registeredTags.has(tag)) {
+              if (!registrations.has(tag) && nuxtComponentNames(ctx, component.file).has(tag))
+                serverUse ||= !skipped;
+              return;
+            }
+          } else {
+            const tag = normalizeTag(node.tag);
+            const setupBinding = tagCandidates(node.tag).some((name) => setupBindings.has(name));
+            if (registrations.has(tag) && !setupBinding) {
+              if (!registeredTags.has(tag)) return;
+            } else {
+              const rendered = match(node.tag);
+              if (!rendered) return;
+              // A possible render can rule out the proof but never complete it.
+              if (rendered === "possible") {
+                serverUse ||= !skipped;
+                return;
+              }
+            }
+          }
+          found = true;
+          serverUse ||= !skipped;
+        });
+        if (serverUse && !visit(consumer, depth + 1)) return false;
+      }
+      return found;
+    } finally {
+      seen.delete(component.file);
+    }
+  }
+  const source = readSource(ctx, file);
+  return source !== null && visit(source, 0);
+}
+
+function componentSetupBindings(source: Source): Set<string> {
+  const range = source.setupRange;
+  if (!range) return new Set();
+  return new Set(
+    topLevelDeclarations(source.program).flatMap((node) => {
+      if (node?.type !== "Identifier") return [];
+      const specifier = node.__doctorParent;
+      const statement = specifier?.__doctorParent;
+      if (statement?.type === "ImportDeclaration")
+        return statement.importKind !== "type" && specifier.importKind !== "type"
+          ? [node.name]
+          : [];
+      return node.start >= range[0] && node.end <= range[1] ? [node.name] : [];
+    }),
+  );
+}
+
+function optionsComponentRegistrations(
+  source: Source,
+  nuxt?: NuxtProjectInfo,
+): Map<string, AnyNode> {
+  const registrations = new Map<string, AnyNode>();
+  if (!source.template) return registrations;
+  const exported = source.program.body.find(
+    (node: AnyNode) => node.type === "ExportDefaultDeclaration",
+  );
+  let options = expression(exported?.declaration, true);
+  if (
+    options?.type === "CallExpression" &&
+    isFrameworkApiReference(options.callee, "defineComponent", /^vue$/, nuxt)
+  )
+    options = expression(options.arguments[0], true);
+  if (options?.type !== "ObjectExpression") return registrations;
+  if (
+    options.properties.some((property: AnyNode) => {
+      const name = pluginPropertyName(property);
+      return name === null || name === "render";
+    })
+  )
+    return registrations;
+  const components = pluginProperty(options, "components");
+  if (components?.type !== "ObjectExpression") return registrations;
+  for (const property of components.properties) {
+    const name = pluginPropertyName(property);
+    if (name === null) return new Map();
+    const tag = normalizeTag(name);
+    if (registrations.has(tag) || property.kind !== "init" || property.value?.type !== "Identifier")
+      return new Map();
+    registrations.set(tag, property.value);
+  }
+  return registrations;
+}
+
+function scriptUsesComponent(
+  ctx: RuleContext,
+  consumer: Source,
+  file: string,
+  registrations: Set<AnyNode>,
+) {
+  const evidence = localEvidence(consumer.program);
+  const nuxt = callerNuxt(ctx, consumer.file);
+  return (consumer.program.body as AnyNode[]).some((statement) => {
+    if (statement.type !== "ImportDeclaration" || statement.importKind === "type") return false;
+    const path = statement.source?.value;
+    const direct = typeof path === "string" && resolvesTo(ctx, path, consumer.file, file, nuxt);
+    return statement.specifiers.some((specifier: AnyNode) => {
+      if (specifier.importKind === "type") return false;
+      if (
+        !direct &&
+        !(
+          path === "#components" &&
+          rendersComponent(ctx, consumer, { tag: specifier.local.name, tagType: COMPONENT }, file)
+        )
+      )
+        return false;
+      return evidence
+        .references(specifier.local)
+        .some((node) => !registrations.has(node) && isReference(node));
+    });
+  });
 }
 
 function autoImportNames(ctx: RuleContext, file: string, root: string, exported: string) {
@@ -981,7 +1242,7 @@ function bindingUses(trace: Trace, source: Source, root: Root, target: AnyNode, 
     templateUses(trace, source, source.template.children, [root], false, uses);
 }
 
-function localEvidence(program: AnyNode) {
+export function localEvidence(program: AnyNode) {
   let evidence = evidenceByProgram.get(program);
   if (!evidence) evidenceByProgram.set(program, (evidence = createLocalEvidence(program)));
   return evidence;
@@ -1192,10 +1453,14 @@ function walkTemplate(
   for (const node of nodes) {
     if (visit(node, clientOnly) === false) continue;
     if (node.type !== TemplateNodeType.ELEMENT) continue;
-    let inner = clientOnly;
-    if (CLIENT_ONLY_TAGS.has(node.tag)) inner = !isServerFallbackSlot(node);
-    else if (clientOnly && isServerFallbackSlot(node)) inner = false;
-    walkTemplate(node.children, inner, visit);
+    if (CLIENT_ONLY_TAGS.has(node.tag)) {
+      for (const child of node.children)
+        walkTemplate(
+          [child],
+          clientOnly || child.type !== TemplateNodeType.ELEMENT || !isServerFallbackSlot(child),
+          visit,
+        );
+    } else walkTemplate(node.children, clientOnly, visit);
   }
 }
 
@@ -1485,11 +1750,12 @@ function isDefinePropsCall(node: AnyNode): boolean {
 }
 
 /** Use only explicit imports and current Nuxt registrations to prove a prop is unused. */
-function resolveComponent(ctx: RuleContext, source: Source, tag: string): Source | null {
-  const wanted = normalizeTag(tag);
-  const local = topLevelDeclarations(source.program).find(
-    (node: AnyNode) => node?.name && normalizeTag(node.name) === wanted,
-  );
+function resolveComponent(
+  ctx: RuleContext,
+  source: Source,
+  tag: string,
+  local: AnyNode = declarationForTag(source.program, tag),
+): Source | null {
   const specifier = local?.__doctorParent;
   const statement = specifier?.__doctorParent;
   if (local && (statement?.type !== "ImportDeclaration" || statement.importKind === "type"))
@@ -1552,17 +1818,107 @@ function registeredComponentFiles(ctx: RuleContext, tag: string): string[] {
   ];
 }
 
-function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, file: string) {
-  if (element.tagType !== COMPONENT) return false;
-  const child = resolveComponent(ctx, consumer, element.tag);
-  if (child) return sameSource(ctx, child.file, file);
-  const wanted = normalizeTag(element.tag);
-  const local = topLevelDeclarations(consumer.program).find(
-    (node: AnyNode) => node?.name && normalizeTag(node.name) === wanted,
+/**
+ * The declaration Vue's compiler binds to `tag`. Vue checks binding kinds before spellings, so a
+ * constant binding wins over a ref or `let` whose name is a closer spelling of the tag. When the
+ * kinds do not single one out, the result is an unresolved local rather than a guess.
+ */
+function declarationForTag(program: AnyNode, tag: string): AnyNode {
+  const names = tagCandidates(tag);
+  const matches = topLevelDeclarations(program).filter(
+    (node: AnyNode) => names.includes(node?.name) && !isTypeImport(node),
   );
+  if (matches.length < 2) return matches[0];
+  const kinds = matches.map((node: AnyNode) => bindingKind(program, node));
+  if (kinds.includes("unknown")) return unresolvedBinding(matches);
+  const constant = matches.filter((_: AnyNode, index: number) => kinds[index] === "constant");
+  const tier = constant.length ? constant : matches;
+  return tier.length > 1 ? unresolvedBinding(tier) : tier[0];
+}
+
+/** A tag Vue could bind to any of `candidates`: it proves neither a render nor its absence. */
+function unresolvedBinding(candidates: AnyNode[]) {
+  return { type: "UnresolvedBinding", candidates };
+}
+const NEVER_REF = new Set([
+  "Literal",
+  "TemplateLiteral",
+  "ObjectExpression",
+  "ArrayExpression",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ClassExpression",
+]);
+
+/** Whether Vue compiles `local` as a constant setup binding, a possible ref or `let`, or neither is known. */
+function bindingKind(program: AnyNode, local: AnyNode): "constant" | "variable" | "unknown" {
+  const parent = local.__doctorParent;
+  const statement = parent?.__doctorParent;
+  if (statement?.type === "ImportDeclaration") {
+    const source = String(statement.source?.value ?? "");
+    const imported = parent.type === "ImportSpecifier" ? propertyName(parent.imported) : "default";
+    return parent.type === "ImportNamespaceSpecifier" ||
+      source === "vue" ||
+      (imported === "default" && source.endsWith(".vue"))
+      ? "constant"
+      : "variable";
+  }
+  if (["FunctionDeclaration", "ClassDeclaration"].includes(parent?.type)) return "constant";
+  if (parent?.type !== "VariableDeclarator" || parent.id !== local) return "unknown";
+  if (statement?.kind !== "const") return "variable";
+  let init = parent.init;
+  while (/^TS(?:As|Satisfies|NonNull)Expression$/.test(init?.type ?? "")) init = init.expression;
+  if (NEVER_REF.has(init?.type)) return "constant";
+  if (init?.type !== "CallExpression" || init.callee?.type !== "Identifier") return "unknown";
+  // Vue recognizes `reactive` and `ref` only through their import from `vue`.
+  const fromVue = topLevelDeclarations(program).find(
+    (node: AnyNode) =>
+      node?.name === init.callee.name &&
+      node.__doctorParent?.__doctorParent?.source?.value === "vue",
+  );
+  if (!fromVue) return "unknown";
+  return propertyName(fromVue.__doctorParent.imported) === "reactive" ? "constant" : "variable";
+}
+
+function isTypeImport(local: AnyNode) {
+  const specifier = local.__doctorParent;
+  return specifier?.importKind === "type" || specifier?.__doctorParent?.importKind === "type";
+}
+
+function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, file: string) {
+  return componentRenderMatch(ctx, consumer, element, file) !== undefined;
+}
+
+/** Whether `element` renders `file`: for certain, possibly through an unresolved tag, or not. */
+function componentRenderMatch(
+  ctx: RuleContext,
+  consumer: Source,
+  element: AnyNode,
+  file: string,
+): "definite" | "possible" | undefined {
+  if (element.tagType !== COMPONENT) return undefined;
+  const local = declarationForTag(consumer.program, element.tag);
+  if (local?.type !== "UnresolvedBinding")
+    return rendersDeclaration(ctx, consumer, element.tag, local, file) ? "definite" : undefined;
+  return local.candidates.some((candidate: AnyNode) =>
+    rendersDeclaration(ctx, consumer, element.tag, candidate, file),
+  )
+    ? "possible"
+    : undefined;
+}
+
+function rendersDeclaration(
+  ctx: RuleContext,
+  consumer: Source,
+  tag: string,
+  local: AnyNode,
+  file: string,
+) {
+  const child = resolveComponent(ctx, consumer, tag, local);
+  if (child) return sameSource(ctx, child.file, file);
   const specifier = local?.__doctorParent;
   if (local && specifier?.__doctorParent?.source?.value !== "#components") return false;
-  const name = local ? propertyName(specifier.imported) : element.tag;
+  const name = local ? propertyName(specifier.imported) : tag;
   if (!name) return false;
   const registered = registeredComponentFiles(ctx, name);
   if (ctx.project.nuxt?.manifest?.resolvedComponents)
@@ -1571,7 +1927,7 @@ function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, 
 }
 
 /** SFCs whose source names the component: by Nuxt name, file name, or import path. */
-function componentConsumers(ctx: RuleContext, component: Source): Source[] {
+function componentConsumers(ctx: RuleContext, component: Source, includeModules = false): Source[] {
   const names = [
     ...nuxtComponentNames(ctx, component.file),
     ...(ctx.project.nuxt?.manifest?.resolvedComponents ?? []).flatMap(({ name, file }) =>
@@ -1579,7 +1935,10 @@ function componentConsumers(ctx: RuleContext, component: Source): Source[] {
     ),
     moduleName(component.file).toLowerCase(),
   ];
-  return vueFiles(ctx, component.file).flatMap((file) => {
+  const files = includeModules
+    ? sourceFiles(ctx, sourceRoot(ctx, component.file))
+    : vueFiles(ctx, component.file);
+  return files.flatMap((file) => {
     if (file === component.file) return [];
     const text = ctx.fs.readText(file);
     if (!text) return [];
@@ -1656,6 +2015,57 @@ function importedNames(
   return locals;
 }
 
+function hasNamespaceReference(
+  source: Source,
+  name: string,
+  matchesImport: (specifier: string) => boolean,
+): boolean {
+  return (source.program.body as AnyNode[]).some((statement) => {
+    const path = statement.source?.value;
+    if (typeof path !== "string" || !matchesImport(path)) return false;
+    return (
+      (statement.type === "ExportAllDeclaration" &&
+        statement.exportKind !== "type" &&
+        Boolean(statement.exported)) ||
+      (statement.type === "ImportDeclaration" &&
+        statement.importKind !== "type" &&
+        statement.specifiers.some((specifier: AnyNode) => {
+          if (specifier.type !== "ImportNamespaceSpecifier") return false;
+          if (templateMentionsNamespace(source.template, specifier.local.name)) return true;
+          return localEvidence(source.program)
+            .references(specifier.local)
+            .some((node) => {
+              const parent = node.__doctorParent;
+              if (parent?.type !== "MemberExpression" || parent.object !== node) return true;
+              const member = staticMemberName(parent);
+              return member === null || member === name;
+            });
+        }))
+    );
+  });
+}
+
+function templateMentionsNamespace(template: TemplateRootNode | null, name: string): boolean {
+  if (!template) return false;
+  const mentions = new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`);
+  let found = false;
+  walkTemplate(template.children, false, (node) => {
+    if (found) return false;
+    if (node.type === TemplateNodeType.INTERPOLATION)
+      found = mentions.test(node.content.loc.source);
+    if (node.type === TemplateNodeType.ELEMENT)
+      found =
+        node.tag.startsWith(`${name}.`) ||
+        node.props.some(
+          (prop) =>
+            prop.type === TemplateNodeType.DIRECTIVE &&
+            (mentions.test(prop.exp?.loc.source ?? "") ||
+              (prop.arg && !prop.arg.isStatic && mentions.test(prop.arg.loc.source))),
+        );
+  });
+  return found;
+}
+
 /** The name a barrel re-exports `name` from `target` under, such as `export { x as y } from`. */
 function reexportedName(
   program: AnyNode,
@@ -1728,72 +2138,6 @@ function resolvesTo(
   return resolved === targetPath || resolved === targetPath.replace(/\/index$/, "");
 }
 
-function nuxtAliasBase(ctx: RuleContext, from: string, alias: string, nuxt?: NuxtProjectInfo) {
-  if (!nuxt) return;
-  const key = `nuxt:browser-global-callers:alias:${from}:${alias}`;
-  const cached = ctx.cache.get<string | null>(key);
-  if (cached !== undefined) return cached ?? undefined;
-  const base = resolveNuxtAliasBase(ctx, from, alias, nuxt);
-  ctx.cache.set(key, base ?? null);
-  return base;
-}
-
-function resolveNuxtAliasBase(
-  ctx: RuleContext,
-  from: string,
-  alias: string,
-  nuxt: NuxtProjectInfo,
-) {
-  const path = resolve(ctx.project.root, from);
-  const current = nuxt.manifest?.isCurrent === true;
-  const sources = aliasLayers(ctx, nuxt).map((layer) => {
-    const root = resolve(ctx.project.root, layer.root);
-    const config = readNuxtConfigFile(ctx, root);
-    const option = (name: string, nested?: string) =>
-      config ? readExportedNuxtOption(config.file, config.text, name, nested) : undefined;
-    const src = layer.srcDir === undefined ? option("srcDir") : undefined;
-    const srcDir =
-      layer.srcDir !== undefined
-        ? resolve(root, layer.srcDir)
-        : typeof src?.value === "string"
-          ? resolve(root, src.value)
-          : src !== undefined
-            ? undefined
-            : current && layer.priority === 0 && nuxt.appDir
-              ? resolve(ctx.project.root, nuxt.appDir)
-              : readNuxtAppSourceDirectory(ctx, root, config);
-    return { layer, root, srcDir, option };
-  });
-  const primary = sources.find(({ layer }) => layer.priority === 0);
-  const localAliases = primary?.option("experimental", "localLayerAliases");
-  const localLayers = sources.filter(({ layer }) => layer.priority !== 0);
-  const local =
-    (current ? nuxt.localLayerAliases : undefined) ??
-    (localAliases === undefined ? true : localAliases?.value);
-  if (
-    local !== false &&
-    localLayers.some(({ root, srcDir }) => !srcDir && path.startsWith(`${root}/`))
-  )
-    return;
-  const owner = localLayers
-    .map((source) => (source.srcDir && path.startsWith(`${source.srcDir}/`) ? source : undefined))
-    .filter((source) => source !== undefined)
-    .sort((left, right) => right.srcDir!.length - left.srcDir!.length)[0];
-  if (owner && local !== true && local !== false) return;
-  const source = local === true && owner ? owner : primary;
-  if (!source) return;
-  const configured =
-    (current && source === primary ? nuxt.manifest?.aliases[alias] : undefined) ??
-    source.layer.aliases?.[alias];
-  if (configured !== undefined) return isAbsolute(configured) ? configured : undefined;
-  const staticAlias = source.option("alias", alias);
-  if (staticAlias !== undefined) {
-    const value = staticAlias?.value;
-    return typeof value === "string" && isAbsolute(value) ? value : undefined;
-  }
-  return alias.length === 2 ? source.root : source.srcDir;
-}
-
 function withoutExtension(path: string) {
   return path.replace(/\.(?:[cm]?[jt]sx?|vue)$/, "");
 }
@@ -1836,26 +2180,6 @@ function registeredLayerRoots(ctx: RuleContext, nuxt?: NuxtProjectInfo): string[
       ),
     ),
   ];
-}
-
-function aliasLayers(ctx: RuleContext, nuxt: NuxtProjectInfo): NuxtProjectInfo["layers"] {
-  if (nuxt.manifest?.isCurrent) return nuxt.layers;
-  const root = resolve(
-    ctx.project.root,
-    nuxt.layers.find((layer) => layer.priority === 0)?.root ?? ".",
-  );
-  const key = `nuxt:browser-global-callers:local-layers:${root}`;
-  const cached = ctx.cache.get<NuxtProjectInfo["layers"]>(key);
-  if (cached) return cached;
-  const layers = [
-    { root, priority: 0 },
-    ...autoRegisteredNuxtLayers(root, ctx.fs).map((name, index) => ({
-      root: join(root, "layers", name),
-      priority: index + 1,
-    })),
-  ];
-  ctx.cache.set(key, layers);
-  return layers;
 }
 
 function belongsToRegisteredLayer(
@@ -1913,6 +2237,9 @@ function parsedSfc(file: string, text: string): Source | null {
     program: withParents(program ?? { type: "Program", body: [], start: 0, end: 0 }),
     template,
     isModule: false,
+    setupRange: descriptor.scriptSetup
+      ? [descriptor.scriptSetup.loc.start.offset, descriptor.scriptSetup.loc.end.offset]
+      : undefined,
   };
 }
 

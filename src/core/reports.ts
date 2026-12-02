@@ -249,22 +249,45 @@ function progressiveReport(
   withHints: boolean,
   textEnding = "\n",
 ): ProgressiveOutcome {
-  const groups = groupDiagnostics(result);
-  const layout =
-    format === "agent"
-      ? agentLayout(result, context, groups, maxChars)
-      : textLayout(result, context, groups, maxChars, textEnding);
-  if (layout.completeSize <= maxChars) {
-    const complete = layout.groups.map((group) => ({
+  const all = groupDiagnostics(result);
+  const reruns = new Map<string, ProgressiveOutcome>();
+  const complete = (layout: ProgressiveLayout) => {
+    if (layout.completeSize > maxChars) return undefined;
+    const shown = layout.groups.map((group) => ({
       header: true,
       rows: group.rows.length,
       detail: true,
     }));
-    return { report: layout.render(complete, []), groups, shown: complete };
-  }
+    return { report: layout.render(shown, []), shown };
+  };
+  const listed =
+    format === "agent"
+      ? agentLayout(result, context, all, maxChars, [])
+      : textLayout(result, context, all, maxChars, textEnding);
+  const whole = complete(listed);
+  if (whole) return { ...whole, groups: all };
+
+  const style = format === "agent" ? countedStyleGroups(context, all) : [];
+  const groups = style.length ? all.filter((group) => !style.includes(group)) : all;
+  const counted = countedRules(style, (group) => ({
+    rules: group.ruleId,
+    full:
+      !withHints ||
+      !ruleRerunShowsMore(
+        result,
+        context,
+        format,
+        maxChars,
+        group,
+        { header: true, rows: 0, detail: false },
+        reruns,
+      ),
+  }));
+  const layout = style.length ? agentLayout(result, context, groups, maxChars, counted) : listed;
+  const counts = style.length ? complete(layout) : undefined;
+  if (counts) return { ...counts, groups };
 
   let units = planBudget(layout.fixed, layout.groups, maxChars);
-  const reruns = new Map<string, ProgressiveOutcome>();
   for (;;) {
     const shown = shownGroups(layout.groups, units);
     const hints = groups.map((group, index) => {
@@ -317,6 +340,49 @@ function ruleRerunShowsMore(
   const other = rerun.shown[index];
   if (!other?.header) return false;
   return other.rows > state.rows || (other.detail && !state.detail);
+}
+
+/**
+ * Design-system findings an over-budget agent report counts per Rule after the framework findings,
+ * so a project full of style findings can't push hydration or server-boundary findings out of the
+ * budget. A run filtered with `rules` lists them like any other group.
+ */
+function countedStyleGroups(context: DoctorReportContext, groups: ReportGroup[]): ReportGroup[] {
+  if (context.runOptions?.rules) return [];
+  const style = groups.filter((group) => group.ruleId.startsWith("design-system/"));
+  return style.length < groups.length ? style : [];
+}
+
+interface CountedRule {
+  code: string;
+  ruleId: string;
+  title: string;
+  severity: DoctorSeverity;
+  count: number;
+  files: number;
+  hint: Exclude<GroupHint, "full">;
+}
+
+function countedRules(
+  groups: ReportGroup[],
+  hint: (group: ReportGroup) => Exclude<GroupHint, "full">,
+): CountedRule[] {
+  const rules = new Map<string, { group: ReportGroup; diagnostics: Diagnostic[] }>();
+  for (const group of groups) {
+    const key = `${group.severity}\0${group.ruleId}`;
+    const entry = rules.get(key);
+    if (entry) entry.diagnostics.push(...group.diagnostics);
+    else rules.set(key, { group, diagnostics: [...group.diagnostics] });
+  }
+  return [...rules.values()].map(({ group, diagnostics }) => ({
+    code: group.code,
+    ruleId: group.ruleId,
+    title: group.title,
+    severity: group.severity,
+    count: diagnostics.length,
+    files: new Set(diagnostics.map((diagnostic) => diagnostic.file)).size,
+    hint: hint(group),
+  }));
 }
 
 function textLayout(
@@ -635,6 +701,7 @@ function agentLayout(
   context: DoctorReportContext,
   groups: ReportGroup[],
   maxChars: number,
+  counted: CountedRule[],
 ): ProgressiveLayout {
   const status = reportStatus(result);
   const plugin = context.surface === "plugin";
@@ -669,6 +736,7 @@ function agentLayout(
     ? "Rerun the host with the group's more options or pluginOptions.full (use numeric Infinity for maxChars)."
     : "To see what the Report Budget hid, append a group's more items to commandArgs.more, or use commandArgs.full when no more items are given.";
   const codes = codeIndex(groups);
+  for (const rule of counted) codes[rule.code] = (codes[rule.code] ?? 0) + rule.count;
   const total = result.diagnostics.length;
   const live = result.diagnostics.filter((diagnostic) => diagnostic.origin?.live?.length);
   const verifyLive = live.length ? " Verify live findings against the same target." : "";
@@ -758,15 +826,34 @@ function agentLayout(
     };
   });
   const budgetGroups = parts.map((part) => part.budget);
+  const countedItems = counted.map((rule) => ({
+    code: rule.code,
+    rule: rule.ruleId,
+    title: rule.title,
+    severity: rule.severity,
+    count: rule.count,
+    files: rule.files,
+    more: plugin ? pluginHint(rule.hint) : cliHint(rule.hint),
+    rowsHidden: rule.count,
+    diagnostics: [],
+  }));
+  const countedRows = counted.reduce((sum, rule) => sum + rule.count, 0);
+  const countedHidden = { groups: counted.length, rows: countedRows, detail: countedRows };
+  const fullBudget = budgetField({
+    groups: groups.length + counted.length,
+    rows: total,
+    detail: total,
+  });
   return {
-    fixed: serialize(budgetField({ groups: groups.length, rows: total, detail: total }), []).length,
+    fixed: serialize(fullBudget, []).length,
     completeSize: parts.reduce(
       (sum, part) => sum + part.completeSize,
-      serialize(undefined, []).length + Math.max(0, parts.length - 1),
+      serialize(counted.length ? budgetField(countedHidden) : undefined, []).length +
+        Math.max(0, parts.length - 1),
     ),
     groups: budgetGroups,
     render(shown, hints) {
-      const items = parts.flatMap((part, index) => {
+      const items: object[] = parts.flatMap((part, index) => {
         const state = shown[index]!;
         if (!state.header) return [];
         return [
@@ -777,7 +864,22 @@ function agentLayout(
         ];
       });
       const hidden = hiddenCounts(budgetGroups, shown);
-      return serialize(hasHidden(hidden) ? budgetField(hidden) : undefined, items);
+      hidden.groups += counted.length;
+      hidden.rows += countedRows;
+      hidden.detail += countedRows;
+      let report = serialize(hasHidden(hidden) ? budgetField(hidden) : undefined, items);
+      if (report.length >= maxChars) return report;
+      for (const item of countedItems) {
+        const next = serialize(budgetField({ ...hidden, groups: hidden.groups - 1 }), [
+          ...items,
+          item,
+        ]);
+        if (next.length > maxChars) continue;
+        items.push(item);
+        hidden.groups--;
+        report = next;
+      }
+      return report;
     },
   };
 }

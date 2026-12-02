@@ -1070,7 +1070,11 @@ function objectProperty(
       continue;
     }
     const key = property.key;
-    const keyName = key?.name ?? key?.value;
+    if (property.computed && key?.type !== "Literal") {
+      result = { state: "unknown" };
+      continue;
+    }
+    const keyName = key?.type === "Literal" ? key.value : key?.name;
     if (keyName === name) result = { state: "resolved", value: property.value };
   }
   return result;

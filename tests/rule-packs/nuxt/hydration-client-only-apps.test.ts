@@ -147,10 +147,18 @@ test.each([
   "unrelated-module",
   "edited-nitro-config",
   "added-nitro-config",
+  "nuxtrc",
+  "edited-nuxtrc",
+  "created-update-check-nuxtrc",
+  "changed-workspace",
 ])("uses prepared SSR coverage only when it is reliable (%s)", async (scenario) => {
-  const root = mkdtempSync(join(tmpdir(), "doctor-hydration-"));
+  const fixture = mkdtempSync(join(tmpdir(), "doctor-hydration-"));
+  const root = scenario === "changed-workspace" ? join(fixture, "project") : fixture;
   const cwd = process.cwd();
-  const externalAdminRule = ["edited-module", "edited-nitro-config"].includes(scenario);
+  const originalXdgConfigHome = process.env.XDG_CONFIG_HOME;
+  const externalAdminRule = ["edited-module", "edited-nitro-config", "changed-workspace"].includes(
+    scenario,
+  );
   const config = `export default { routeRules: { ${externalAdminRule ? "" : "'/admin': { ssr: false },"} '/aliased': { ssr: false }, '/parent': { ssr: false }, '/widget/embed': { ssr: false }, '/*/widget/embed': { ssr: false } } }`;
   const nitroConfig = "export default { routeRules: { '/admin': { ssr: false } } }";
   const moduleFile = "modules/rendering.ts";
@@ -196,9 +204,22 @@ function postedAt(d) {
     ...(scenario === "unrelated-module"
       ? { "modules/unrelated.ts": "export default () => {}" }
       : {}),
+    ...(["nuxtrc", "edited-nuxtrc"].includes(scenario)
+      ? { ".nuxtrc": "telemetry.enabled=false\nupdateCheck.checkedAt=1\n" }
+      : {}),
   };
   let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
   try {
+    if (scenario === "changed-workspace") {
+      mkdirSync(root);
+      writeFileSync(join(fixture, "package.json"), "{}");
+      writeFileSync(join(fixture, ".nuxtrc"), "routeRules./admin.ssr=false\n");
+    }
+    if (scenario === "created-update-check-nuxtrc") {
+      const configHome = join(fixture, "user-config");
+      mkdirSync(configHome);
+      process.env.XDG_CONFIG_HOME = configHome;
+    }
     symlinkSync(
       fileURLToPath(new URL("../../../node_modules", import.meta.url)),
       join(root, "node_modules"),
@@ -238,6 +259,16 @@ function postedAt(d) {
     );
     if (["edited-nitro-config", "added-nitro-config"].includes(scenario))
       writeFileSync(join(root, "nitro.config.ts"), nitroConfig.replace("ssr: false", "ssr: true"));
+    if (scenario === "nuxtrc")
+      writeFileSync(join(root, ".nuxtrc"), "telemetry.enabled=false\nupdateCheck.checkedAt=2\n");
+    if (scenario === "edited-nuxtrc")
+      writeFileSync(join(root, ".nuxtrc"), "telemetry.enabled=false\nroutes.admin.ssr=true\n");
+    if (scenario === "created-update-check-nuxtrc")
+      writeFileSync(join(fixture, "user-config", ".nuxtrc"), "updateCheck.checkedAt=1\n");
+    if (scenario === "changed-workspace") {
+      expect(manifest.clientOnlyRouteInputs).toBeDefined();
+      writeFileSync(join(root, "pnpm-workspace.yaml"), "packages: []\n");
+    }
     if (scenario === "edited-module" || scenario === "added-module") {
       mkdirSync(dirname(join(root, moduleFile)), { recursive: true });
       writeFileSync(join(root, moduleFile), moduleSource.replace("ssr: false", "ssr: true"));
@@ -286,7 +317,9 @@ function postedAt(d) {
         .filter(({ code }) => code === "NUXT0029")
         .map(({ file }) => file?.split("/").pop()),
     ).toEqual([
-      ...(["plain", "nested-helper"].includes(scenario) ? [] : ["admin.vue"]),
+      ...(["plain", "nested-helper", "nuxtrc", "created-update-check-nuxtrc"].includes(scenario)
+        ? []
+        : ["admin.vue"]),
       "aliased.vue",
       "index.vue",
       "parent.vue",
@@ -308,7 +341,9 @@ function postedAt(d) {
   } finally {
     await nuxt?.close();
     process.chdir(cwd);
-    rmSync(root, { recursive: true, force: true });
+    if (originalXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = originalXdgConfigHome;
+    rmSync(fixture, { recursive: true, force: true });
   }
 });
 

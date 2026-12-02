@@ -12,6 +12,7 @@ import { staticMemberName, unwrapExpression } from "../../../../core/internal/re
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
 import {
   namePattern,
+  findAncestor,
   nearestFunctionOrProgram,
   walkScriptLocal,
   type AnyNode,
@@ -123,10 +124,11 @@ export function hasPriorAwaitInSameExecutionScope(node: AnyNode): boolean {
   const targetStart = node.start ?? node.range?.[0] ?? 0;
   walkScriptLocal(scope.body ?? scope, (current) => {
     if (seenAwait || current.type !== "AwaitExpression") return;
-    const currentStart = current.start ?? current.range?.[0] ?? Number.POSITIVE_INFINITY;
-    if (currentStart >= targetStart) return;
     if (nearestFunctionOrProgram(current) !== scope) return;
-    seenAwait = true;
+    const end = current.end ?? current.range?.[1];
+    seenAwait =
+      (end !== undefined && end <= targetStart) ||
+      findAncestor(current, (parent) => parent === node) !== null;
   });
   return seenAwait;
 }
