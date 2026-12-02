@@ -854,7 +854,9 @@ function containsNode(container: AnyNode, node: AnyNode): boolean {
 type ReadPredicate = (node: AnyNode, getterRead?: AnyNode) => boolean;
 const TRUTHY = 1;
 const FALSY = 2;
-const NULLISH = 4;
+const NULL = 4;
+const UNDEFINED = 8;
+const NULLISH = NULL | UNDEFINED;
 const ANY_VALUE = TRUTHY | FALSY | NULLISH;
 
 function logicalFallback(operator: string): number {
@@ -875,6 +877,7 @@ function someValue(input: AnyNode, matches: ReadPredicate): boolean {
 function expressionResults(
   input: AnyNode,
   visit: (node: AnyNode, kind: number) => boolean,
+  bindings = new Set<AnyNode>(),
 ): boolean {
   const node = unwrapExpression(input);
   if (
@@ -883,36 +886,70 @@ function expressionResults(
     (node.type === "UnaryExpression" && node.operator === "void") ||
     (node.type === "Identifier" && node.name === "undefined" && !resolveLexicalBinding(node))
   )
-    return visit(MISSING_VALUE, NULLISH);
+    return visit(MISSING_VALUE, UNDEFINED);
   if (node.type === "ConditionalExpression") {
     const truthiness = staticTruthiness(node.test);
     return (
-      (truthiness !== false && expressionResults(node.consequent, visit)) ||
-      (truthiness !== true && expressionResults(node.alternate, visit))
+      (truthiness !== false && expressionResults(node.consequent, visit, bindings)) ||
+      (truthiness !== true && expressionResults(node.alternate, visit, bindings))
     );
   }
   if (node.type === "LogicalExpression") {
     const fallback = logicalFallback(node.operator);
     let canFallBack = false;
-    const found = expressionResults(node.left, (value, kind) => {
-      canFallBack ||= (kind & fallback) !== 0;
-      const kept = kind & ~fallback;
-      return (
-        kept !== 0 && visit(node.operator === "&&" && kept !== kind ? FALSY_VALUE : value, kept)
-      );
-    });
-    return found || (canFallBack && expressionResults(node.right, visit));
+    const found = expressionResults(
+      node.left,
+      (value, kind) => {
+        canFallBack ||= (kind & fallback) !== 0;
+        const kept = kind & ~fallback;
+        if (kept === 0) return false;
+        if (node.operator !== "&&" || kept === kind) return visit(value, kept);
+        const present = kept & ~UNDEFINED;
+        return (
+          ((kept & UNDEFINED) !== 0 && visit(MISSING_VALUE, UNDEFINED)) ||
+          (present !== 0 && visit(FALSY_VALUE, present))
+        );
+      },
+      bindings,
+    );
+    return found || (canFallBack && expressionResults(node.right, visit, bindings));
   }
+  return visit(node, expressionKind(node, bindings));
+}
+
+function expressionKind(node: AnyNode, bindings: Set<AnyNode>): number {
+  if (node.type === "Identifier") {
+    const binding = resolveLexicalBinding(node);
+    if (isConstant(binding) && !bindings.has(binding)) {
+      bindings.add(binding);
+      let kinds = 0;
+      expressionResults(
+        binding.init,
+        (_, kind) => {
+          kinds |= kind;
+          return false;
+        },
+        bindings,
+      );
+      bindings.delete(binding);
+      return kinds;
+    }
+  }
+  if (
+    (node.type === "UnaryExpression" && node.operator === "!") ||
+    (node.type === "BinaryExpression" &&
+      ["==", "!=", "===", "!==", "<", "<=", ">", ">=", "in", "instanceof"].includes(
+        node.operator,
+      )) ||
+    (node.type === "CallExpression" &&
+      node.callee.type === "Identifier" &&
+      node.callee.name === "Boolean" &&
+      !resolveLexicalBinding(node.callee))
+  )
+    return TRUTHY | FALSY;
+  if (node.type === "Literal" && node.value === null) return NULL;
   const truthiness = staticTruthiness(node);
-  const kind =
-    node.type === "Literal" && node.value === null
-      ? NULLISH
-      : truthiness === null
-        ? ANY_VALUE
-        : truthiness
-          ? TRUTHY
-          : FALSY;
-  return visit(node, kind);
+  return truthiness === null ? ANY_VALUE : truthiness ? TRUTHY : FALSY;
 }
 
 function returnedValue(

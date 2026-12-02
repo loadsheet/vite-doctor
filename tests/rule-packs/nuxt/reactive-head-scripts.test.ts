@@ -257,6 +257,26 @@ test.each([
   [true, `useHead({ script: [{ src: config.public.widgetUrl, SRC: undefined }] })`],
   [false, `useHead({ script: [{ src: config.public.widgetUrl, SRC: null }] })`],
   [
+    true,
+    `useHead({ script: [{ src: config.public.widgetUrl, SRC: config.public.widgets?.enabled && '/fixed.js' }] })`,
+  ],
+  [
+    true,
+    `useHead({ script: [{ type: 'module', TYPE: config.public.widgets?.enabled && 'application/json', innerHTML: config.public.widgetSnippet }] })`,
+  ],
+  [
+    false,
+    `const enabled = null; useHead({ script: [{ src: config.public.widgetUrl, SRC: enabled && '/fixed.js' }] })`,
+  ],
+  [
+    true,
+    `const enabled = undefined; useHead({ script: [{ src: config.public.widgetUrl, SRC: enabled && '/fixed.js' }] })`,
+  ],
+  [
+    false,
+    `useHead({ script: [{ src: config.public.widgetUrl, SRC: (config.public.widgets?.enabled && '/fixed.js') ?? '/fallback.js' }] })`,
+  ],
+  [
     false,
     `const enabled = Boolean(config.public.enabled); useHead({ script: [{ src: config.public.widgetUrl, SRC: enabled && '/fixed.js' }] })`,
   ],
