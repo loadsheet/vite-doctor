@@ -73,6 +73,27 @@ test("recognizes declared color utilities, not size or width utilities, as dark 
   ).toContain("The color applies only in dark mode");
 });
 
+test("keeps Nuxt UI dark counterparts on the same color utility", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    dependencies: { ...tailwind, "@nuxt/ui": "^4.0.0" },
+    rules: [noRawColors],
+    files: {
+      "app/assets/theme.css": '@import "tailwindcss";',
+      "app/Box.vue": `<template>
+  <div class="ring ring-red-500 dark:ring-offset-primary" />
+  <div class="ring-offset-blue-500 dark:ring-offset-muted" />
+  <div class="ring-green-500 dark:ring-primary" />
+</template>`,
+    },
+  });
+  const why = (name: string) =>
+    result.diagnostics.find((item) => item.why.startsWith(`"${name}"`))?.why;
+  expect(why("ring-red-500")).toContain(fixedColorConsequence);
+  expect(why("ring-offset-blue-500")).toContain("only through its hand-written dark: pair");
+  expect(why("ring-green-500")).toContain("only through its hand-written dark: pair");
+});
+
 test.each([
   ["^3.4.0", "@tailwind base;"],
   ["^4.0.0", '@import "tailwindcss";'],
@@ -140,7 +161,7 @@ const installedLayers = {
   "node_modules/@nuxtseo/pro-search/nuxt.config.ts": nuxtConfig(["@nuxtseo/design-system"]),
   "node_modules/@nuxtseo/design-system/package.json": '{ "name": "@nuxtseo/design-system" }\n',
   "node_modules/@nuxtseo/design-system/nuxt.config.ts":
-    "export default defineNuxtConfig({ css: ['~/css/global.css'] })\n",
+    "export default defineNuxtConfig({ css: ['~~/node_modules/@nuxtseo/design-system/css/global.css'] })\n",
   "node_modules/@nuxtseo/design-system/css/global.css":
     ":root {\n  --ui-text-dimmed: oklch(47.5% 0.052 292);\n}\n.text-mini {\n  @apply text-[10px];\n}\n",
 };
@@ -224,6 +245,41 @@ test("only reads registered layer CSS and its stylesheet imports", async () => {
   const box = result.diagnostics.filter((item) => item.file?.endsWith("Box.vue"));
   expect(box).toHaveLength(1);
   expect(box[0]?.why).toContain('"bg-oops"');
+});
+
+test("uses the consuming app's aliases for layer CSS registrations", async () => {
+  const result = await layeredApp(["@nuxtseo/pro-search"], {
+    config:
+      "export default defineNuxtConfig({ srcDir: 'client', extends: ['@nuxtseo/pro-search'] })",
+    installed: {
+      ...installedLayers,
+      "client/components/Box.vue":
+        '<template><div class="bg-package-only bg-app-only" /></template>',
+      "client/assets/theme.css": '@import "./tokens.css";',
+      "client/assets/tokens.css": ".bg-app-only {}",
+      "node_modules/@nuxtseo/design-system/nuxt.config.ts":
+        "export default defineNuxtConfig({ srcDir: 'layer-src', css: ['~/assets/theme.css'] })",
+      "node_modules/@nuxtseo/design-system/layer-src/assets/theme.css": ".bg-package-only {}",
+    },
+  });
+  const box = result.diagnostics.filter((item) => item.file?.endsWith("Box.vue"));
+  expect(box.map((item) => item.why)).toEqual([
+    expect.stringContaining('"bg-package-only" is not a declared'),
+  ]);
+});
+
+test("does not assume a dot-relative registration is relative to the layer", async () => {
+  const result = await layeredApp(["@nuxtseo/pro-search"], {
+    installed: {
+      ...installedLayers,
+      "node_modules/@nuxtseo/design-system/nuxt.config.ts":
+        "export default defineNuxtConfig({ css: ['./css/global.css'] })",
+    },
+  });
+  expect(result.diagnostics.find((item) => item.why.includes('"text-mini"'))).toMatchObject({
+    confidence: "heuristic-low",
+    why: expect.stringContaining("@nuxtseo/design-system (its CSS)"),
+  });
 });
 
 test("qualifies undeclared classes when a package layer's extends is dynamic", async () => {

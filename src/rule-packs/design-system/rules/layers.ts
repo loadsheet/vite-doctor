@@ -1,4 +1,4 @@
-import { dirname, join, resolve } from "pathe";
+import { dirname, isAbsolute, join, resolve } from "pathe";
 import { parse as parseCss } from "postcss";
 import type { RuleContext } from "../../../core/index.js";
 import {
@@ -57,15 +57,20 @@ function readPackageLayers(
   const colors = new Set<string>();
   const projectLayers = new Set<string>();
   const packageLayers = new Set<string>();
+  const appConfig = nuxtLayerConfig(ctx, root, false);
+  const registrations: { name: string; config: ReturnType<typeof nuxtLayerConfig> }[] = [];
+  let customPaths = false;
+  let layerSrcDir = false;
   const visit = (dir: string, name: string | undefined, inPackage: boolean) => {
     const visited = inPackage ? packageLayers : projectLayers;
     if (visited.has(dir)) return;
     visited.add(dir);
     if (!inPackage && dir !== root) roots.push(`${dir}/`);
-    const config = nuxtLayerConfig(ctx, dir, inPackage);
+    const config = dir === root && !inPackage ? appConfig : nuxtLayerConfig(ctx, dir, inPackage);
+    customPaths ||= config.customPaths;
+    layerSrcDir ||= dir !== root && config.srcDir !== undefined;
     if (config.unreadable) unread.push(`${name ?? config.file} (its extends)`);
-    if (inPackage && !readStylesheets(ctx, dir, config, classes, colors))
-      unread.push(`${name ?? config.file} (its CSS)`);
+    if (inPackage) registrations.push({ config, name: name ?? config.file });
     for (const entry of config.entries) {
       const local = localLayer.test(entry);
       const next = local
@@ -82,6 +87,35 @@ function readPackageLayers(
       visit(dir, layer, false);
   }
   if (!packageLayers.size && !unread.length) return undefined;
+  const appRoot = !customPaths && !unread.length ? root : undefined;
+  const defaultSrc = () => {
+    const app = join(root, "app");
+    if (!ctx.fs.stat(app)?.isDirectory()) return root;
+    if (
+      ctx.fs
+        .readDir(app)
+        ?.some(
+          ({ name }) => name !== "spa-loading-template.html" && !name.startsWith("router.options"),
+        )
+    )
+      return app;
+    return undefined;
+  };
+  const appSource =
+    appRoot &&
+    (typeof appConfig.srcDir === "string"
+      ? resolve(appRoot, appConfig.srcDir)
+      : appConfig.srcDir === undefined && !layerSrcDir
+        ? defaultSrc()
+        : undefined);
+  const appAlias = (entry: string) => {
+    if (/^(?:~~|@@)\//.test(entry) && appRoot) return resolve(appRoot, entry.slice(3));
+    if (/^[~@]\//.test(entry) && appSource) return resolve(appSource, entry.slice(2));
+    return undefined;
+  };
+  for (const { config, name } of registrations) {
+    if (!readStylesheets(ctx, config, appAlias, classes, colors)) unread.push(`${name} (its CSS)`);
+  }
   return {
     unread: [...new Set(unread)],
     colors,
@@ -98,23 +132,18 @@ function readPackageLayers(
 /** Every color utility accepts a `--color-*` token, but only `text-` accepts a `--text-*` size. */
 function readStylesheets(
   ctx: RuleContext,
-  dir: string,
   config: ReturnType<typeof nuxtLayerConfig>,
+  appAlias: (entry: string) => string | undefined,
   classes: Set<string>,
   colors: Set<string>,
 ): boolean {
   let complete = !config.unreadableCss;
   const visited = new Set<string>();
-  const source = resolve(
-    dir,
-    config.srcDir ?? (ctx.fs.stat(join(dir, "app"))?.isDirectory() ? "app" : "."),
-  );
-  const cssPath = (from: string, entry: string) => {
-    if (/^(?:~~|@@)\//.test(entry)) return resolve(dir, entry.slice(3));
-    if (/^[~@]\//.test(entry)) return resolve(source, entry.slice(2));
-    return resolve(from, entry);
-  };
-  const visit = (file: string) => {
+  const visit = (file: string | undefined) => {
+    if (!file) {
+      complete = false;
+      return;
+    }
     if (visited.has(file)) return;
     visited.add(file);
     const text = ctx.fs.readText(file);
@@ -133,7 +162,7 @@ function readStylesheets(
       const match = /^(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^\s)]+))/.exec(rule.params);
       const entry = match?.[1] ?? match?.[2] ?? match?.[3];
       if (!entry || /^(?:[\w-]+:|\/\/)/.test(entry) || /^tailwindcss(?:\/|$)/.test(entry)) return;
-      visit(cssPath(dirname(file), entry));
+      visit(/^[~@#]/.test(entry) ? appAlias(entry) : resolve(dirname(file), entry));
     });
     css.walkAtRules("utility", (rule) => {
       if (/^[\w-]+$/.test(rule.params)) classes.add(rule.params);
@@ -150,7 +179,8 @@ function readStylesheets(
         classes.add(name!);
     });
   };
-  for (const entry of config.css) visit(cssPath(dir, entry));
+  for (const entry of config.css)
+    visit(isAbsolute(entry) && !entry.startsWith("//") ? entry : appAlias(entry));
   return complete;
 }
 
@@ -185,6 +215,7 @@ function nuxtLayerConfig(ctx: RuleContext, dir: string, inPackage: boolean) {
     const css: (string | undefined)[] = (
       cssValue?.type === "ArrayExpression" ? cssValue.elements : []
     ).map(staticString);
+    const srcDir = readExportedNuxtOption(path, text, "srcDir");
     return {
       entries,
       unreadable,
@@ -192,10 +223,22 @@ function nuxtLayerConfig(ctx: RuleContext, dir: string, inPackage: boolean) {
       css: css.filter((entry): entry is string => entry !== undefined),
       unreadableCss:
         (cssValue !== undefined && cssValue?.type !== "ArrayExpression") || css.includes(undefined),
-      srcDir: inPackage ? staticString(readExportedNuxtOption(path, text, "srcDir")) : undefined,
+      srcDir: srcDir === undefined ? undefined : (staticString(srcDir) ?? null),
+      customPaths:
+        readExportedNuxtOption(path, text, "rootDir") !== undefined ||
+        readExportedNuxtOption(path, text, "alias") !== undefined ||
+        readExportedNuxtOption(path, text, "vite", ["resolve", "alias"]) !== undefined,
     };
   }
-  return { entries: [], unreadable: inPackage, css: [], unreadableCss: false };
+  return {
+    entries: [],
+    unreadable: inPackage,
+    file: "nuxt.config",
+    css: [],
+    unreadableCss: false,
+    srcDir: undefined,
+    customPaths: false,
+  };
 }
 
 function staticString(value: ReturnType<typeof readExportedNuxtOption>): string | undefined {

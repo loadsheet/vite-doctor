@@ -17,7 +17,13 @@ import { designSystemCopy, findingData, fixedColorConsequence } from "./copy.js"
 import { ownerUses } from "./inventory.js";
 import { readScale, tailwindVersion } from "./scale.js";
 import { isUiKitFile } from "../contracts.js";
-import { isNuxtUiColorClass, isNuxtUiStyle, nuxtUiColors, type StyleCall } from "./nuxt-ui.js";
+import {
+  isNuxtUiColorClass,
+  isNuxtUiStyle,
+  nuxtUiColors,
+  nuxtUiColorUtility,
+  type StyleCall,
+} from "./nuxt-ui.js";
 import { packageLayers } from "./layers.js";
 import { parseRgb, samePaint } from "./paint.js";
 import { styleBlockColors, type StyleColor } from "./style-blocks.js";
@@ -700,9 +706,7 @@ function darkModeOf(
       value && (!value.startsWith("[") || arbitraryColor.test(value.slice(1, -1)))
         ? match?.[1]
         : (colorUtility(semanticBase, semanticColors)?.utility ??
-          (nuxtUi && isNuxtUiColorClass(semanticBase, nuxtUi)
-            ? semanticBase.split("-")[0]
-            : undefined));
+          (nuxtUi && nuxtUiColorUtility(semanticBase, nuxtUi)));
     if (!utility) return undefined;
     const dark = variants.includes("dark");
     const others = variants.filter((variant) => variant !== "dark").join(":");
