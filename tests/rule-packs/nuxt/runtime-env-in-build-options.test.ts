@@ -173,6 +173,7 @@ test("does not treat a module option named runtimeConfig as Nuxt runtime config"
 
 test.each([
   ["$production", `$production: { runtimeConfig: { foo: '' } },`],
+  ["$staging", `$staging: { runtimeConfig: { foo: '' } },`],
   ["$env", `$env: { staging: { runtimeConfig: { foo: '' } } },`],
   ["nitro", `nitro: { runtimeConfig: { foo: '' } },`],
 ])("reads runtime config keys declared under %s", async (_name, declaration) => {
@@ -337,4 +338,143 @@ test.each([
 })`);
 
   expect(result.diagnostics).toHaveLength(1);
+});
+
+test("wolfstar-project/wolfstar.rocks nuxt.config.ts:555 proxies only in development", async () => {
+  const result = await run(`export default defineNuxtConfig({
+  runtimeConfig: { public: { apiBaseUrl: '' } },
+  nitro: {
+    devProxy: { '/__bot-api': { target: process.env.NUXT_PUBLIC_API_BASE_URL || 'http://localhost:8282', changeOrigin: true } },
+    routeRules: { '/__bot-api': { proxy: process.env.NUXT_PUBLIC_API_BASE_URL } },
+  },
+  devServer: { host: process.env.NUXT_PUBLIC_API_BASE_URL },
+  vite: { server: { origin: process.env.NUXT_PUBLIC_API_BASE_URL } },
+})`);
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("nitro.routeRules./__bot-api.proxy"),
+  ]);
+});
+
+test("Rule-34/App nuxt.config.ts:111 spreads conditional resource hints", async () => {
+  const result = await run(`
+function getExternalOrigin(value) {
+  const url = value ? URL.parse(value) : null
+  return url?.origin
+}
+const externalApiOrigin = getExternalOrigin(process.env.NUXT_PUBLIC_API_URL)
+const resourceHints = [
+  ...(externalApiOrigin
+    ? [{ rel: 'preconnect', href: externalApiOrigin }, { rel: 'dns-prefetch', href: externalApiOrigin }]
+    : [])
+]
+export default defineNuxtConfig({
+  app: { head: { link: [{ rel: 'icon', href: '/favicon.ico' }, ...resourceHints] } },
+  runtimeConfig: { public: { apiUrl: undefined } },
+})`);
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("app.head.link reads NUXT_PUBLIC_API_URL"),
+  ]);
+});
+
+test("harlan-zw/requestindexing.com nuxt.config.ts:325 sets a Worker runtime variable", async () => {
+  const result = await run(`export default defineNuxtConfig({
+  runtimeConfig: { googleIndexing: { clientId: '' } },
+  $production: {
+    nitro: { cloudflare: { wrangler: {
+      vars: { NUXT_GOOGLE_INDEXING_CLIENT_ID: process.env.NUXT_GOOGLE_INDEXING_CLIENT_ID || '' },
+      name: process.env.NUXT_GOOGLE_INDEXING_CLIENT_ID,
+    } } },
+  },
+})`);
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("wrangler.name reads NUXT_GOOGLE_INDEXING_CLIENT_ID"),
+  ]);
+});
+
+test.each([
+  ["top-level", "vars: workerVars"],
+  ["named", "env: { 'staging.eu': { vars: workerVars } }"],
+])("matches the destination binding in %s Wrangler vars", async (_scope, vars) => {
+  const result = await run(`
+const workerVars = {
+  NUXT_PUBLIC_API_URL: process.env.NUXT_PUBLIC_API_URL || '',
+  UPSTREAM_URL: process.env.NUXT_PUBLIC_API_URL || '',
+  NUXT_PUBLIC_OTHER_URL: process.env.NUXT_PUBLIC_OTHER_URL || process.env.NUXT_PUBLIC_API_URL,
+}
+export default defineNuxtConfig({
+  runtimeConfig: { public: { apiUrl: '', otherUrl: '' } },
+  nitro: { cloudflare: { wrangler: {
+    ${vars},
+    name: process.env.NUXT_PUBLIC_API_URL,
+  } } },
+})`);
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("UPSTREAM_URL reads NUXT_PUBLIC_API_URL"),
+    expect.stringContaining("NUXT_PUBLIC_OTHER_URL reads NUXT_PUBLIC_API_URL"),
+    expect.stringContaining("wrangler.name reads NUXT_PUBLIC_API_URL"),
+  ]);
+});
+
+test("skips development options inside direct custom overrides", async () => {
+  const result = await run(`export default defineNuxtConfig({
+  runtimeConfig: { public: { apiUrl: '' } },
+  $staging: {
+    nitro: { devProxy: { '/api': { target: process.env.NUXT_PUBLIC_API_URL } } },
+    app: { cdnURL: process.env.NUXT_PUBLIC_API_URL },
+  },
+})`);
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("$staging.app.cdnURL reads NUXT_PUBLIC_API_URL"),
+  ]);
+});
+
+test.each([
+  ["$staging", "$production"],
+  ["$env.staging", "$production"],
+  ["$staging", "$env.production"],
+])("does not match runtime config in %s with build options in %s", async (declaration, option) => {
+  const result = await run(`export default defineNuxtConfig({
+  ${environmentOverride(declaration, "runtimeConfig: { public: { cdn: '' } }")},
+  ${environmentOverride(option, "app: { cdnURL: process.env.NUXT_PUBLIC_CDN }")},
+})`);
+
+  expect(result.diagnostics).toHaveLength(0);
+});
+
+test.each([
+  ["$staging", "$staging"],
+  ["$env.staging", "$staging"],
+  ["$staging", "$env.staging"],
+])("matches runtime config in %s with build options in %s", async (declaration, option) => {
+  const config = "nitro: { runtimeConfig: { cdn: '' } }";
+  const buildOption = "app: { cdnURL: process.env.NITRO_CDN }";
+  const properties =
+    declaration === option
+      ? environmentOverride(declaration, `${config}, ${buildOption}`)
+      : `${environmentOverride(declaration, config)}, ${environmentOverride(option, buildOption)}`;
+  const result = await run(`export default defineNuxtConfig({ ${properties} })`);
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining(`${option}.app.cdnURL reads NITRO_CDN`),
+  ]);
+});
+
+function environmentOverride(path: string, properties: string): string {
+  return path.startsWith("$env.")
+    ? `$env: { ${path.slice("$env.".length)}: { ${properties} } }`
+    : `${path}: { ${properties} }`;
+}
+
+test.each([true, false])("only checks the reachable branch of a %s spread", async (condition) => {
+  const result = await run(`export default defineNuxtConfig({
+  runtimeConfig: { public: { apiUrl: '', otherUrl: '' } },
+  app: { head: { link: [...(${condition}
+    ? [{ href: process.env.NUXT_PUBLIC_API_URL }]
+    : [{ href: process.env.NUXT_PUBLIC_OTHER_URL }])] } },
+})`);
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining(
+      `app.head.link.href reads ${condition ? "NUXT_PUBLIC_API_URL" : "NUXT_PUBLIC_OTHER_URL"}`,
+    ),
+  ]);
 });
