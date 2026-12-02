@@ -1,3 +1,4 @@
+import type { CallExpression, Node } from "oxc-parser";
 import { isAbsolute, resolve } from "pathe";
 import { coerce, gte } from "semver";
 import type {
@@ -11,12 +12,13 @@ import type {
   NuxtProjectInfo,
 } from "../primitives.js";
 import { camelize, pascalCase, tagCandidates } from "./component-facts.js";
-import { sourceFacts } from "./facts.js";
+import { sourceFacts, walkAstFacts } from "./facts.js";
 import type { ScanSession } from "./scan-session.js";
 import { NUXT_CLIENT_ONLY_TAG, nuxtDefaultSlotSsr } from "./sfc.js";
 import { createGraphIndex, type GraphIndex } from "./workspace-graph.js";
 
 const graphs = new WeakMap<ScanSession, Promise<ComponentUsageGraph>>();
+type LookupRegistry = ReadonlyMap<string, { server: string[]; browser: string[] }>;
 const LAZY_HYDRATION_PROPS = new Set([
   "hydrateOnIdle",
   "hydrateOnVisible",
@@ -75,6 +77,7 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
     });
   }
   const unresolved: ComponentUsageEdge[] = [];
+  const prunedLookups = new Map<string, Set<number>>();
   for (const fact of facts) {
     const node: ComponentNode | undefined = components.get(fact.path);
     if (!node) continue;
@@ -82,11 +85,7 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
     const nuxt = handle?.project.nuxt;
     const registry = nuxt?.components;
     const nuxtVersion = coerce(nuxt?.version);
-    const transformExclude = nuxt?.componentTransformExclude;
-    const excludedFromComponentTransform = transformExclude?.some((pattern) => {
-      pattern.lastIndex = 0;
-      return pattern.test(fact.path);
-    });
+    const excludedFromComponentTransform = componentTransformExcluded(fact.path, nuxt);
     const usesLazyHydration =
       !excludedFromComponentTransform &&
       (nuxt?.lazyHydration === true || nuxt?.lazyHydration === undefined) &&
@@ -147,8 +146,10 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
           ? { unknownSsrSlot: true }
           : {};
     };
+    const ssrDynamicBindings = new Set<string>();
     for (const render of node.facts.dynamicRenders) {
       const slot = slotEvidence(render.wrappers);
+      if (!slot.clientOnlySlot && render.binding) ssrDynamicBindings.add(render.binding);
       const binding: ComponentNode["facts"]["imports"][number] | undefined =
         node.facts.imports.find((item) => item.local === render.binding);
       const entry: { file: string; mode?: ComponentUsageEdge["nuxtMode"] } | undefined =
@@ -177,6 +178,12 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
           pascalCase(render.name).replace(/^Lazy(?=[A-Z])/, ""),
         );
       }
+    }
+    for (const { binding, offset } of node.facts.templateOnlyDynamicLookups ?? []) {
+      if (ssrDynamicBindings.has(binding)) continue;
+      const offsets = prunedLookups.get(fact.path) ?? new Set<number>();
+      offsets.add(offset);
+      prunedLookups.set(fact.path, offsets);
     }
     for (const usage of node.facts.usages) {
       const edge: ComponentUsageEdge = { from: fact.path, usage, ...slotEvidence(usage.wrappers) };
@@ -238,11 +245,46 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
       }
     }
   }
+  const lookupRegistries = new Map<NuxtProjectInfo, LookupRegistry>();
   for (const fact of facts) {
-    for (const target of indirectSfcImports(fact, resolveSfc)) {
+    const handle = session.handlesByPath.get(fact.path);
+    const nuxt = handle?.project.nuxt;
+    const ssrTargets = new Set(indirectSfcImports(fact, resolveSfc));
+    const browserTargets = new Set<string>();
+    if (
+      handle &&
+      nuxt &&
+      (handle.text.includes("#components") || handle.text.includes("resolveComponent"))
+    ) {
+      const transformsLiteralLookups =
+        /\.(?:vue|[tj]sx)$/.test(fact.path) && !componentTransformExcluded(fact.path, nuxt);
+      let registry = transformsLiteralLookups ? lookupRegistries.get(nuxt) : undefined;
+      if (transformsLiteralLookups && !registry) {
+        const entries = new Map<string, { server: string[]; browser: string[] }>();
+        for (const { name, file, mode } of nuxt.manifest?.resolvedComponents ?? []) {
+          const entry = entries.get(name) ?? { server: [], browser: [] };
+          if (mode === "server" || mode === "all") entry.server.push(file);
+          if (mode === "client" || mode === "all") entry.browser.push(file);
+          entries.set(name, entry);
+        }
+        registry = entries;
+        lookupRegistries.set(nuxt, registry);
+      }
+      collectUntrackedRegistryReferences(
+        fact,
+        handle.scriptAst,
+        nuxt.components,
+        session.root,
+        ssrTargets,
+        browserTargets,
+        registry,
+        prunedLookups.get(fact.path),
+      );
+    }
+    for (const target of new Set([...ssrTargets, ...browserTargets])) {
       const node = components.get(target);
       if (!node) continue;
-      node.hasUntrackedImporter = true;
+      if (ssrTargets.has(target)) node.hasUntrackedImporter = true;
       if (!node.indirectImporters.includes(fact.path)) node.indirectImporters.push(fact.path);
     }
   }
@@ -364,6 +406,119 @@ function indirectSfcImports(
   for (const item of fact.dynamicImports)
     if (item.source !== null) add(resolveSfc(fact, item.source, "default"));
   return targets;
+}
+
+function componentTransformExcluded(path: string, nuxt: NuxtProjectInfo | undefined) {
+  return nuxt?.componentTransformExclude?.some((pattern) => {
+    pattern.lastIndex = 0;
+    return pattern.test(path);
+  });
+}
+
+function collectUntrackedRegistryReferences(
+  fact: FileFacts,
+  ast: unknown,
+  registry: NuxtProjectInfo["components"],
+  root: string,
+  ssrTargets: Set<string>,
+  browserTargets: Set<string>,
+  lookupRegistry?: LookupRegistry,
+  prunedLookups?: ReadonlySet<number>,
+): void {
+  const resolverNames = new Set(["resolveComponent"]);
+  const calls: CallExpression[] = [];
+  const add = (name?: string, lookup?: "runtime" | "transformed", pruned = false) => {
+    const globalOnly = lookup === "runtime";
+    if (!name) {
+      for (const entry of registry.values())
+        if (entry.file && (!globalOnly || entry.global)) ssrTargets.add(resolve(root, entry.file));
+      return;
+    }
+    const normalized = pascalCase(name);
+    for (const candidate of new Set([normalized, normalized.replace(/^Lazy(?=[A-Z])/, "")])) {
+      const modes = lookup === "transformed" ? lookupRegistry?.get(candidate) : undefined;
+      for (const file of modes?.browser ?? []) browserTargets.add(resolve(root, file));
+      const entry = registry.get(candidate);
+      const fallback = entry?.file && (!globalOnly || entry.global) ? entry.file : undefined;
+      const serverFiles = modes?.server.length ? modes.server : fallback ? [fallback] : [];
+      for (const file of serverFiles)
+        (pruned ? browserTargets : ssrTargets).add(resolve(root, file));
+    }
+  };
+  const component = fact.component;
+  walkAstFacts(ast, (value) => {
+    const node = value as Node;
+    if (node.type === "ImportDeclaration" && node.importKind !== "type") {
+      for (const specifier of node.specifiers) {
+        if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") continue;
+        const name =
+          specifier.type === "ImportSpecifier"
+            ? specifier.imported.type === "Identifier"
+              ? specifier.imported.name
+              : specifier.imported.value
+            : undefined;
+        const local = specifier.local.name;
+        if (name === "resolveComponent" && ["vue", "#imports"].includes(node.source.value))
+          resolverNames.add(local);
+        if (node.source.value !== "#components") continue;
+        const templateBinding = component?.imports.some(
+          (binding) => binding.source === "#components" && binding.local === local,
+        );
+        if (!name || !templateBinding || component?.bindingReferences.includes(local)) add(name);
+      }
+    } else if (node.type === "CallExpression") {
+      calls.push(node);
+    } else if (
+      node.type === "ImportExpression" &&
+      node.source.type === "Literal" &&
+      node.source.value === "#components"
+    ) {
+      add();
+    } else if (
+      (node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") &&
+      node.exportKind !== "type" &&
+      node.source?.value === "#components"
+    ) {
+      if (node.type === "ExportAllDeclaration") {
+        add();
+      } else {
+        for (const specifier of node.specifiers) {
+          if (specifier.exportKind !== "type")
+            add(
+              specifier.local.type === "Identifier" ? specifier.local.name : specifier.local.value,
+            );
+        }
+      }
+    }
+  });
+  for (const { callee, arguments: args, start } of calls) {
+    if (
+      !(callee.type === "Identifier" && resolverNames.has(callee.name)) &&
+      !(
+        callee.type === "MemberExpression" &&
+        !callee.computed &&
+        callee.property.name === "resolveComponent"
+      )
+    )
+      continue;
+    const name = args[0];
+    const staticName =
+      name?.type === "Literal" && typeof name.value === "string"
+        ? name.value
+        : name?.type === "TemplateLiteral" && name.expressions.length === 0
+          ? (name.quasis[0]?.value.cooked ?? undefined)
+          : undefined;
+    const transformed =
+      staticName &&
+      lookupRegistry &&
+      callee.type === "Identifier" &&
+      callee.name === "resolveComponent";
+    add(
+      staticName,
+      transformed ? "transformed" : "runtime",
+      !!staticName && prunedLookups?.has(start),
+    );
+  }
 }
 
 function isSetupImport(item: ImportFact, setup: Array<{ local: string }>): boolean {
