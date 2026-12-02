@@ -1348,6 +1348,12 @@ export const ruleDocumentationMetadata = {
         valid:
           '<script setup lang="ts">\nconst width = ref<number>()\nonMounted(() => { width.value = window.innerWidth })\n</script>\n\n<template>{{ width }}</template>',
       },
+      {
+        title: "Read the URL at call time, not on import",
+        language: "ts",
+        invalid: "export const isProduction = window.location.hostname === 'example.com'",
+        valid: "export const isProduction = () => useRequestURL().hostname === 'example.com'",
+      },
     ],
   },
   "nuxt/hydration/no-browser-side-effects-in-setup": {
