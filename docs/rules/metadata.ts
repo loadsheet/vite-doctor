@@ -1839,11 +1839,10 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/routing/no-router-navigation-in-setup": {
-    description:
-      "Flags router navigation in setup in Nuxt routing code before it leaks into runtime behavior.",
-    why: "Navigation helpers only work correctly in the runtime they were designed for. Returning the navigation result keeps redirects and aborts observable to Nuxt.",
+    description: "Finds router.push() and router.replace() calls that run during component setup.",
+    why: "Setup also runs on the server, where router.push() does not send a redirect the way navigateTo() does. Doctor skips calls inside recognized client lifecycle hooks and event handlers, deferred VueUse watcher callbacks, and VueUse timer callbacks that cannot run immediately. A custom on*() name alone does not establish when its callback runs.",
     recommendedReplacement:
-      "Remove router navigation in setup, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Navigate from a client event or lifecycle hook, from route middleware, or with navigateTo() in universal code.",
     examples: [
       {
         title: "Move navigation out of setup render",
@@ -1933,7 +1932,7 @@ export const ruleDocumentationMetadata = {
   "nuxt/routing/return-navigateto-in-middleware": {
     description:
       "Finds Nuxt routing code that calls navigateto in middleware without returning the result.",
-    why: "Navigation helpers only work correctly in the runtime they were designed for. Returning the navigation result keeps redirects and aborts observable to Nuxt.",
+    why: "Nuxt only redirects or aborts when the middleware returns the navigateTo() result. The safe fix inserts `return` only when the call sits directly in the middleware function. Inside a watcher or other nested function, a `return` would leave that function instead, so Doctor offers no edit there.",
     recommendedReplacement:
       "Return navigateTo() from route middleware so Nuxt can apply the redirect.",
     examples: [

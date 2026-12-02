@@ -99,9 +99,10 @@ export function classifyExecutionEvidence(
   ctx: RuleContext,
   node: AnyNode,
   watcherExecution?: (callback: AnyNode) => boolean | undefined,
+  { nearbyEventHint = true } = {},
 ): NuxtExecutionEvidence {
-  if (watcherExecution || !node || typeof node !== "object")
-    return computeExecutionEvidence(ctx, node, watcherExecution);
+  if (!nearbyEventHint || watcherExecution || !node || typeof node !== "object")
+    return computeExecutionEvidence(ctx, node, watcherExecution, nearbyEventHint);
   const cache = getEvidenceCache(ctx);
   const hit = cache.get(node);
   if (hit) return hit;
@@ -2597,6 +2598,7 @@ function computeExecutionEvidence(
   ctx: RuleContext,
   node: AnyNode,
   watcherExecution?: (callback: AnyNode) => boolean | undefined,
+  nearbyEventHint = true,
 ): NuxtExecutionEvidence {
   if (
     isClientOnlyPath(ctx.file.relativePath) ||
@@ -2610,7 +2612,7 @@ function computeExecutionEvidence(
   if (isReturnedCommandCallback(node)) return "returned-command";
   if (
     isTemplateBoundFunction(ctx, node) ||
-    ctx.helpers.isLikelyEventHandler(ctx.file.text, node.start ?? 0)
+    (nearbyEventHint && ctx.helpers.isLikelyEventHandler(ctx.file.text, node.start ?? 0))
   )
     return "event-handler";
   if (isLifecycleOrWatcherCallback(node, watcherExecution)) return "lifecycle-only";
