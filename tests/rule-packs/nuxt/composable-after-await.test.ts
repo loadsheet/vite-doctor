@@ -48,6 +48,45 @@ test.each([
   const files = { [`app/${file}`]: `export default ${entry}` };
   expect((await run(files)).diagnostics.map((item) => item.severity)).toEqual(["error"]);
   expect((await run({ ...files, "nuxt.config.ts": nativeConfig })).diagnostics).toHaveLength(0);
+  const direct = await run({
+    ...files,
+    "nuxt.config.ts": nativeConfig,
+    "app/app.vue": `<script setup>
+      import entry from './${file}'
+      const pending = entry()
+      await pending
+    </script>`,
+  });
+  expect(direct.diagnostics.map((item) => item.severity)).toEqual(["error"]);
+});
+
+test.each([
+  ["", []],
+  ["import check from '../middleware/check'", []],
+  ["import check from '../middleware/check'; await check(route, route)", []],
+  [
+    "import check from '../middleware/check'; const pending = check(route, route); await pending",
+    ["error"],
+  ],
+])("checks direct calls to registered middleware: %s", async (setup, severities) => {
+  const result = await run({
+    "nuxt.config.ts": nativeConfig,
+    "app/middleware/check.ts": `export default defineNuxtRouteMiddleware(async () => {
+      await Promise.resolve()
+      useNuxtApp()
+    })`,
+    "app/pages/index.vue": `<script setup>
+      definePageMeta({ middleware: 'check' })
+      const route = useRoute()
+      ${setup}
+    </script>`,
+  });
+  expect(result.diagnostics.map((item) => [item.severity, item.message])).toEqual(
+    severities.map((severity) => [
+      severity,
+      expect.stringContaining("useNuxtApp() is called after await"),
+    ]),
+  );
 });
 
 test("ventic/ventic app/stores/profiles.ts:125 keeps the Nuxt app on the client", async () => {

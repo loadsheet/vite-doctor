@@ -59,8 +59,12 @@ export async function nativeSetupContext(ctx: RuleContext) {
     const cached = results.get(fn);
     if (cached !== undefined) return cached;
     if (isManagedEntry(ctx, fn)) {
-      results.set(fn, true);
-      return true;
+      const active = importers.every(
+        (edge) =>
+          entryThroughSetup(edge, "default", callers.get(edge.from), () => undefined) !== false,
+      );
+      results.set(fn, active);
+      return active;
     }
     const parent = fn.__doctorParent;
     const binding =
@@ -199,7 +203,10 @@ function entryThroughSetup(
       if (statement.importKind === "type") continue;
       for (const specifier of statement.specifiers) {
         if (specifier.type === "ImportNamespaceSpecifier") return false;
-        const imported = specifier.imported?.name ?? specifier.imported?.value;
+        const imported =
+          specifier.type === "ImportDefaultSpecifier"
+            ? "default"
+            : (specifier.imported?.name ?? specifier.imported?.value);
         if (!imported || specifier.importKind === "type") continue;
         const matches =
           edge.specifier === "#imports" ? virtualBinding(imported) : imported === name || undefined;
