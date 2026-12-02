@@ -212,3 +212,41 @@ test.each([
   });
   expect(result.diagnostics).toHaveLength(1);
 });
+
+test.each(["autoImport: false", 'autoImport: false, dirs: ["shared/composables"]'])(
+  "reports PropType when Nuxt imports uses %s",
+  async (imports) => {
+    const result = await runProjectFixture({
+      framework: "nuxt",
+      rules: [requireSafetyCommentForTypeAssertion],
+      files: {
+        "nuxt.config.ts": `export default defineNuxtConfig({ imports: { ${imports} } })`,
+        "app/components/Toc.vue":
+          '<script setup lang="ts">\ndefineProps({ tree: { type: Array as PropType<string[]> } })\n</script>',
+      },
+    });
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(["TS0008"]);
+  },
+);
+
+test.each([
+  { entries: [{ name: "PropType", type: true, from: "vue" }], expected: [] },
+  { entries: [{ name: "PropType", type: true, from: "custom-types" }], expected: ["TS0008"] },
+  { entries: [], expected: ["TS0008"] },
+])("checks the authoritative Nuxt import inventory: $entries", async ({ entries, expected }) => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [requireSafetyCommentForTypeAssertion],
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2100-01-01T00:00:00.000Z",
+        autoImportEnabled: true,
+        autoImports: entries,
+      }),
+      "app/components/Toc.vue":
+        '<script setup lang="ts">\ndefineProps({ tree: { type: Array as PropType<string[]> } })\n</script>',
+    },
+  });
+  expect(result.project.nuxt?.autoImportsAuthoritative).toBe(true);
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(expected);
+});

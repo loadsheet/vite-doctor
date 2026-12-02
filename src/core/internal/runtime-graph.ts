@@ -895,7 +895,7 @@ const NUXT_ENVIRONMENT_OVERRIDES = ["$development", "$production", "$test", "$en
 export function readNuxtConfigBuiltinImports(root: string, configs: NuxtConfigCache) {
   if (autoRegisteredNuxtLayers(root).length) return null;
   const config = readNuxtConfig(root, configs);
-  if (!config) return { autoImport: true };
+  if (!config) return { autoImport: true, includeWrappers: true };
   const program = parseScript(config.file, config.text) as { body?: AnyRuntimeNode[] } | null;
   const exported = program?.body?.find((node) => node.type === "ExportDefaultDeclaration");
   let options = unwrapExpression(exported?.declaration);
@@ -917,20 +917,18 @@ export function readNuxtConfigBuiltinImports(root: string, configs: NuxtConfigCa
   )
     return null;
   const imports = objectProperty(options, "imports");
-  if (imports.state === "absent") return { autoImport: true };
+  if (imports.state === "absent") return { autoImport: true, includeWrappers: true };
   if (imports.state !== "resolved") return null;
   const value = unwrapExpression(imports.value);
-  if (
-    !value ||
-    !staticProperties(value) ||
-    ["imports", "presets", "dirs"].some((key) => objectProperty(value, key).state !== "absent")
-  )
-    return null;
+  if (!value || !staticProperties(value)) return null;
+  const includeWrappers = ["imports", "presets", "dirs"].every(
+    (key) => objectProperty(value, key).state === "absent",
+  );
   const injection = objectProperty(value, "autoImport");
-  if (injection.state === "absent") return { autoImport: true };
+  if (injection.state === "absent") return { autoImport: true, includeWrappers };
   const setting = injection.state === "resolved" ? unwrapExpression(injection.value) : null;
   if (setting?.type === "Literal" && typeof setting.value === "boolean")
-    return { autoImport: setting.value };
+    return { autoImport: setting.value, includeWrappers };
   return null;
 }
 
