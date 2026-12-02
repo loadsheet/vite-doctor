@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "pathe";
 import { globSync } from "tinyglobby";
@@ -43,21 +43,57 @@ export function clientOnlyRouteInputsCurrent(root: string, inputs: RouteInputs |
   );
 }
 
+const WORKSPACE_MARKERS = [
+  "pnpm-workspace.yaml",
+  "lerna.json",
+  "turbo.json",
+  "rush.json",
+  "deno.json",
+  "deno.jsonc",
+  ".git/config",
+  "yarn.lock",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "npm-shrinkwrap.json",
+  "bun.lockb",
+  "bun.lock",
+  "deno.lock",
+  "upm.lock",
+  "package.json",
+  "package.json5",
+  "package.yaml",
+];
+
 function declarativeConfigHash(root: string): string | undefined {
-  const rcRoots = new Set([homedir(), process.env.XDG_CONFIG_HOME || join(homedir(), ".config")]);
-  for (let dir = root; ; dir = dirname(dir)) {
-    rcRoots.add(dir);
+  const ancestors: string[] = [];
+  for (let dir = dirname(root); dir !== root; dir = dirname(dir)) {
+    ancestors.push(dir);
     if (dir === dirname(dir)) break;
   }
-  const rcFiles = [...rcRoots]
-    .map((dir) => join(dir, ".nuxtrc"))
-    .filter((file) => lstatSync(file, { throwIfNoEntry: false }));
+  const rcRoots = new Set([
+    homedir(),
+    process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
+    root,
+    ...ancestors,
+  ]);
   const rcInputs: string[] = [];
-  for (const file of rcFiles) {
+  let hasAncestorRcInput = false;
+  for (const dir of rcRoots) {
+    const file = join(dir, ".nuxtrc");
+    if (!lstatSync(file, { throwIfNoEntry: false })) continue;
     const input = declarativeRcInput(readFileSync(file, "utf8"));
     if (input === undefined) return;
+    if (!input) continue;
+    hasAncestorRcInput ||= ancestors.includes(dir);
     rcInputs.push(`${file}\0${input}`);
   }
+  const workspaceInputs = hasAncestorRcInput
+    ? [root, ...ancestors].flatMap((dir) =>
+        WORKSPACE_MARKERS.map((name) => join(dir, name)).filter((file) =>
+          statSync(file, { throwIfNoEntry: false })?.isFile(),
+        ),
+      )
+    : [];
   const files = [
     "ts",
     "mts",
@@ -106,7 +142,9 @@ function declarativeConfigHash(root: string): string | undefined {
     )
       return;
   }
-  return sha256(["standalone-route-inputs-v3", file, text, ...rcInputs].join("\0"));
+  return sha256(
+    JSON.stringify(["standalone-route-inputs-v4", file, text, rcInputs, workspaceInputs]),
+  );
 }
 
 const UNSUPPORTED_NITRO_OPTIONS = new Set(["rootDir", "extends", "preset"]);
@@ -115,8 +153,7 @@ function unsupportedConfigKey(key: string) {
   return key.startsWith("$") || key.startsWith("_") || key === "extends" || key === "theme";
 }
 
-// Nuxt merges every `.nuxtrc` into its config through rc9, so each one is a route input. Nuxi
-// rewrites `updateCheck.*` in the user's `.nuxtrc` on its own schedule, and no Nuxt option uses it.
+// Nuxt merges project, workspace and user rc inputs. Ignore Nuxi's update-check bookkeeping.
 function declarativeRcInput(text: string): string | undefined {
   const lines: string[] = [];
   for (const line of text.split(/\n|\r|\r\n/)) {
