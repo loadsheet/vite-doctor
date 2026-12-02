@@ -226,9 +226,13 @@ export function parseTemplateParameter(expression: TemplateExpressionNode): Scri
 }
 
 /** Inline event handlers may be a statement list instead of an expression. */
-export function parseTemplateHandler(expression: TemplateExpressionNode): ScriptAstNode | null {
-  if ((expression as { ast?: { type?: string } }).ast?.type !== "Program")
-    return parseTemplateExpression(expression);
+export function parseTemplateHandler(
+  expression: TemplateExpressionNode,
+): { ast: ScriptAstNode; statementBody?: ScriptAstNode } | null {
+  if ((expression as { ast?: { type?: string } }).ast?.type !== "Program") {
+    const ast = parseTemplateExpression(expression);
+    return ast && { ast };
+  }
   const prefix = "($event) => {\n";
   const { content, loc } = expression;
   try {
@@ -238,14 +242,18 @@ export function parseTemplateHandler(expression: TemplateExpressionNode): Script
     });
     if (result.errors.some((error) => error.severity === "Error")) return null;
     const statement = result.program.body[0];
-    if (statement?.type !== "ExpressionStatement") return null;
-    const root = statement.expression as unknown as ScriptAstNode;
+    const root = statement?.type === "ExpressionStatement" ? statement.expression : undefined;
+    if (root?.type !== "ArrowFunctionExpression" || root.body.type !== "BlockStatement")
+      return null;
     shiftAndLink(
       root as unknown as Record<string, unknown>,
       undefined,
       loc.start.offset - prefix.length,
     );
-    return root;
+    return {
+      ast: root as unknown as ScriptAstNode,
+      statementBody: root.body as unknown as ScriptAstNode,
+    };
   } catch {
     return null;
   }
