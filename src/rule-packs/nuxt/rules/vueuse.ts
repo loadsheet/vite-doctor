@@ -2,12 +2,14 @@ import type { SFCDescriptor } from "@vue/compiler-sfc";
 import {
   createRule,
   defineRulePack,
+  type DoctorHelpers,
   type DoctorRule,
   type RuleContext,
 } from "../../../core/index.js";
 import { subset, validRange } from "semver";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { unwrapExpression } from "../../../core/internal/request-values.js";
+import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
@@ -299,6 +301,23 @@ export const preferUseTimers = createRule({
   },
   create(ctx) {
     if (!isVueUseRuntimeFile(ctx)) return {};
+    let references: Map<number, ScopeReference> | undefined;
+    const referencesToParameter = (identifier: AnyNode, parameter: AnyNode): boolean => {
+      if (identifier?.type !== "Identifier" || identifier.name !== parameter.name) return false;
+      references ??= new Map(
+        [...(fileScriptScope(ctx)?.references.values() ?? [])].map((reference) => [
+          reference.identifier.range[0],
+          reference,
+        ]),
+      );
+      const binding = references.get(identifier.start)?.resolved;
+      return (
+        binding?.defs.length === 1 &&
+        binding.defs[0].type === "Parameter" &&
+        binding.defs[0].name.range[0] === parameter.start &&
+        !binding.references.some((reference) => reference.isWrite())
+      );
+    };
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       const callee = ctx.helpers.getCalleeName(node);
@@ -307,6 +326,11 @@ export const preferUseTimers = createRule({
           ? VUEUSE_TIMER_REPLACEMENTS[callee as keyof typeof VUEUSE_TIMER_REPLACEMENTS]
           : null;
       if (!replacement || isWithinVueUseComposable(node)) return;
+      if (
+        replacement !== "useIntervalFn" &&
+        isPromiseWait(node, ctx.helpers, referencesToParameter, replacement === "useRafFn")
+      )
+        return;
       ctx.helpers.report(
         ctx,
         node,
@@ -324,6 +348,57 @@ export const preferUseTimers = createRule({
     return { CallExpression: visit, NewExpression: visit };
   },
 });
+
+function isPromiseWait(
+  node: AnyNode,
+  helpers: DoctorHelpers,
+  referencesToParameter: (identifier: AnyNode, parameter: AnyNode) => boolean,
+  isFrame: boolean,
+): boolean {
+  const executor = nearestFunctionOrProgram(node);
+  const promise = executor?.__doctorParent;
+  const resolver = executor?.params?.[0];
+  if (
+    resolver?.type !== "Identifier" ||
+    promise?.type !== "NewExpression" ||
+    promise.arguments[0] !== executor ||
+    promise.callee.type !== "Identifier" ||
+    promise.callee.name !== "Promise" ||
+    helpers.hasLocalBinding(promise.callee)
+  )
+    return false;
+  const callback = node.arguments[0];
+  if (callback?.type === "Identifier") return referencesToParameter(callback, resolver);
+  if (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression")
+    return false;
+  if (callback.generator) return false;
+  const [timestamp] = callback.params;
+  if (
+    callback.params.length > 0 &&
+    (!isFrame || callback.params.length !== 1 || timestamp.type !== "Identifier")
+  )
+    return false;
+  let action = callback.body;
+  if (action.type === "BlockStatement") {
+    if (action.body.length !== 1) return false;
+    const [statement] = action.body;
+    action =
+      statement.type === "ReturnStatement"
+        ? statement.argument
+        : statement.type === "ExpressionStatement"
+          ? statement.expression
+          : null;
+  }
+  if (action?.type !== "CallExpression" || !referencesToParameter(action.callee, resolver))
+    return false;
+  if (action.arguments.length === 0) return true;
+  if (action.arguments.length !== 1) return false;
+  const [value] = action.arguments;
+  return (
+    (value.type === "Literal" && !value.regex) ||
+    (timestamp !== undefined && referencesToParameter(value, timestamp))
+  );
+}
 
 export const preferUseStorage = createRule({
   meta: {
