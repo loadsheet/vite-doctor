@@ -161,3 +161,23 @@ test.each([
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("nuxt/nuxt.com app/components/header/HeaderLogo.vue:3–5 imports SVG markup", async () => {
+  const result = await runRuleFixture({
+    rule: noPublicSrcImport,
+    framework: "nuxt",
+    files: {
+      "app/components/header/HeaderLogo.vue": `<script setup lang="ts">
+import type { DropdownMenuItem } from '@nuxt/ui'
+import wordmarkDark from '~~/public/assets/design-kit/logo-green-white.svg?raw'
+import wordmarkLight from '~~/public/assets/design-kit/logo-green-black.svg?raw'
+import icon from '~~/public/assets/design-kit/icon-green.svg?raw'
+import imageUrl from '~~/public/assets/design-kit/icon-green.svg?url'
+</script>`,
+      "public/assets/design-kit/logo-green-white.svg": "<svg />",
+      "public/assets/design-kit/logo-green-black.svg": "<svg />",
+      "public/assets/design-kit/icon-green.svg": "<svg />",
+    },
+  });
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([6]);
+});
