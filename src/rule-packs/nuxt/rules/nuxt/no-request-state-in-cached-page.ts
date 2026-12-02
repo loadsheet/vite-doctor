@@ -20,6 +20,7 @@ import {
   variesOnHeaders,
 } from "../../../nitro/rules/request-helpers.js";
 import { importedName } from "./module-scope-state.js";
+import { isSkippedBySsrFlag } from "./execution-evidence.js";
 import {
   type AnyNode,
   classifyExecutionEvidence,
@@ -293,27 +294,12 @@ function renderedBinding(
 }
 
 function skipsSsrOperation(ctx: RuleContext, operation: AnyNode): boolean {
+  if (isSkippedBySsrFlag(operation)) return true;
   for (
     let child = operation, parent = child.__doctorParent;
     parent;
     child = parent, parent = child.__doctorParent
   ) {
-    if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
-      const onServer = ssrFlagValue(parent.test);
-      if (
-        (onServer === false && child === parent.consequent) ||
-        (onServer === true && child === parent.alternate)
-      )
-        return true;
-    }
-    if (parent.type === "LogicalExpression" && child === parent.right) {
-      const onServer = ssrFlagValue(parent.left);
-      if (
-        (parent.operator === "&&" && onServer === false) ||
-        (parent.operator === "||" && onServer === true)
-      )
-        return true;
-    }
     if (parent.type === "CallExpression") {
       const callback = unwrapExpression(parent.arguments[0]);
       if (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression")
@@ -324,25 +310,6 @@ function skipsSsrOperation(ctx: RuleContext, operation: AnyNode): boolean {
     }
   }
   return false;
-}
-
-function ssrFlagValue(expression: AnyNode): boolean | undefined {
-  const node = unwrapExpression(expression);
-  if (node?.type === "UnaryExpression" && node.operator === "!") {
-    const value = ssrFlagValue(node.argument);
-    return value === undefined ? undefined : !value;
-  }
-  if (node?.type !== "MemberExpression" || node.computed) return;
-  const object = unwrapExpression(node.object);
-  if (
-    object?.type !== "MetaProperty" ||
-    object.meta.name !== "import" ||
-    object.property.name !== "meta"
-  )
-    return;
-  const flag = node.property?.name;
-  if (flag === "client") return false;
-  if (flag === "server") return true;
 }
 
 function sources(ctx: RuleContext, composable: string) {
