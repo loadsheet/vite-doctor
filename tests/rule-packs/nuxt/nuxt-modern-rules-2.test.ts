@@ -317,6 +317,41 @@ export function sendWhenHidden() {
 test.each([
   ["reading the value", "console.log(theme.value)", false],
   ["assigning in setup", "theme.value = 'light'", true],
+  [
+    "assigning through chained aliases",
+    "const first = theme; const alias = first; alias.value = 'light'",
+    true,
+  ],
+  [
+    "assigning through a shadowed alias",
+    "const alias = theme; { const alias = ref('dark'); alias.value = 'light' }",
+    false,
+  ],
+  [
+    "assigning through an alias in a mount hook",
+    "const alias = theme; onMounted(() => { alias.value = 'light' })",
+    false,
+  ],
+  [
+    "assigning in a server prefetch hook",
+    "onServerPrefetch(() => { theme.value = 'light' })",
+    true,
+  ],
+  [
+    "assigning in a named server prefetch callback",
+    "function updateTheme() { theme.value = 'light' }\nonServerPrefetch(updateTheme)",
+    true,
+  ],
+  [
+    "assigning in a server prefetch hook behind a client guard",
+    "if (import.meta.client) onServerPrefetch(() => { theme.value = 'light' })",
+    false,
+  ],
+  [
+    "assigning in a shadowed prefetch callback",
+    "{ const onServerPrefetch = (_callback) => {}; onServerPrefetch(() => { theme.value = 'light' }) }",
+    false,
+  ],
   ["assigning in a mount hook", "onMounted(() => { theme.value = 'light' })", false],
   ["assigning in a hook argument", "onMounted(theme.value = 'light')", true],
   ["passing the ref to unknown code", "applyTheme(theme)", false],
@@ -341,7 +376,7 @@ test.each([
       framework: "nuxt",
       files: {
         "app/components/ThemePicker.vue": `<script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, onServerPrefetch } from 'vue'
 const theme = computed({
   get: () => 'dark',
   set: (value) => { window.localStorage.setItem('theme', value) },

@@ -487,30 +487,50 @@ export function computedSetterInvocations(
   )
     return { writes: [], mayEscape: true };
   const program = getDoctorParents(binding).at(-1);
-  const name = binding.id.name;
   if (program?.type !== "Program") return { writes: [], mayEscape: true };
 
-  const writes: any[] = [];
-  let mayEscape =
-    declaration.__doctorParent?.type === "ExportNamedDeclaration" ||
-    mayReferenceFromSfc(name, program, context);
+  const references = new Map<string, any[]>();
   walkAst(program, (node) => {
     const ref = node as any;
-    if (ref.type !== "Identifier" || ref.name !== name || ref === binding.id) return;
-    const parent = ref.__doctorParent;
-    if (!isValueReference(ref) && !(parent?.type === "ExportSpecifier" && parent.local === ref))
-      return;
-    if (constDeclarator(ref) !== binding) return;
-    if (
-      parent?.type !== "MemberExpression" ||
-      parent.object !== ref ||
-      (parent.computed ? parent.property?.value : parent.property?.name) !== "value"
-    ) {
-      mayEscape = true;
-    } else if (isWriteTarget(parent)) {
-      writes.push(parent);
-    }
+    if (ref.type !== "Identifier") return;
+    const sameName = references.get(ref.name);
+    if (sameName) sameName.push(ref);
+    else references.set(ref.name, [ref]);
   });
+  const writes: any[] = [];
+  let mayEscape = false;
+  const aliases = new Set([binding]);
+  for (const alias of aliases) {
+    mayEscape ||=
+      alias.__doctorParent?.__doctorParent?.type === "ExportNamedDeclaration" ||
+      mayReferenceFromSfc(alias.id.name, program, context);
+    for (const ref of references.get(alias.id.name) ?? []) {
+      const owner = ref.__doctorParent;
+      if (!isValueReference(ref) && !(owner?.type === "ExportSpecifier" && owner.local === ref))
+        continue;
+      if (constDeclarator(ref) !== alias) continue;
+
+      let value = ref;
+      while (unwrapTsExpression(value.__doctorParent) === ref) value = value.__doctorParent;
+      const parent = value.__doctorParent;
+      if (
+        parent?.type === "VariableDeclarator" &&
+        parent.init === value &&
+        parent.id?.type === "Identifier" &&
+        constDeclarator(parent.id) === parent
+      ) {
+        aliases.add(parent);
+      } else if (
+        parent?.type === "MemberExpression" &&
+        parent.object === value &&
+        (parent.computed ? parent.property?.value : parent.property?.name) === "value"
+      ) {
+        if (isWriteTarget(parent)) writes.push(parent);
+      } else {
+        mayEscape = true;
+      }
+    }
+  }
   return { writes, mayEscape };
 }
 

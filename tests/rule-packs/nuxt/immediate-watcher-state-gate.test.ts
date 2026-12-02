@@ -209,6 +209,9 @@ test.each([
   ["", false],
   ["onMounted(() => { enabled.value = true })", false],
   ["enabled.value = true", true],
+  ["const alias = enabled; onMounted(() => { alias.value = true })", false],
+  ["const alias = enabled; alias.value = true", true],
+  ["const alias = enabled; configure(alias)", true],
   ["configure(enabled)", true],
   ["function enable() { enabled.value = true }; configure(enable)", true],
 ] as const)(
