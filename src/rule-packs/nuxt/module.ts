@@ -112,6 +112,7 @@ type NuxtDoctorEvidence = {
   serverInventory?: Record<string, string[]>;
   serverHandlerMtimes?: Record<string, number>;
   pages?: NuxtDoctorManifest["pages"];
+  routeDiscoveryInputs?: NuxtDoctorManifest["routeDiscoveryInputs"];
   resolvedApp?: NuxtDoctorManifest["resolvedApp"];
   prerenderRoutes?: Set<string>;
   buildManifest?: EvidenceBuildManifest;
@@ -137,6 +138,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
     nitroOptions: undefined as NuxtDoctorEvidence["nitroOptions"],
     routeRulePageMtimes: undefined as NuxtDoctorEvidence["routeRulePageMtimes"],
     routeRulePageInventory: undefined as NuxtDoctorEvidence["routeRulePageInventory"],
+    routeDiscoveryInputs: undefined as NuxtDoctorEvidence["routeDiscoveryInputs"],
     appRegistration: undefined as NuxtDoctorManifest["appRegistration"],
     resolvedServerHandlers: undefined as NuxtDoctorManifest["serverHandlers"] | undefined,
     serverInventory: undefined as Record<string, string[]> | undefined,
@@ -265,8 +267,12 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
     evidence.composableScan = undefined;
   });
 
-  const resolvedPageSources = new WeakMap<unknown[], Map<string, ResolvedPageSource>>();
-  let publishedPageSources: Map<string, ResolvedPageSource> | undefined;
+  type PageResolution = {
+    sources: Map<string, ResolvedPageSource>;
+    inputs: NuxtDoctorManifest["routeDiscoveryInputs"];
+  };
+  const resolvedPageSources = new WeakMap<unknown[], PageResolution>();
+  let publishedPageResolution: PageResolution | undefined;
   nuxt.hook?.("pages:resolved", async (pages: any[]) => {
     evidence.pages = flattenPages(pages).map((page: any) => ({
       path: page.path,
@@ -277,6 +283,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
     capturePageInputs(nuxt, evidence);
     if (!nuxt.options.experimental?.scanPageMeta) return;
     const rootDir = nuxt.options.rootDir ?? process.cwd();
+    const inputs = captureRouteDiscoveryInputs(nuxt, evidence.pages);
     const sources = new Map<string, ResolvedPageSource>();
     const scans: Promise<void>[] = [];
     for (const page of evidence.pages) {
@@ -297,7 +304,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
       }
     }
     await Promise.all(scans);
-    resolvedPageSources.set(pages, sources);
+    resolvedPageSources.set(pages, { sources, inputs });
   });
 
   nuxt.hook?.("app:templates", (app: NuxtDoctorEvidence["app"]) => {
@@ -343,13 +350,18 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
             evidence.importDirs = Array.isArray(args[0]) ? [...args[0]] : [];
           if (name === "app:templates") {
             const pages = (args[0] as { pages?: unknown[] } | undefined)?.pages;
-            const sources = pages && resolvedPageSources.get(pages);
-            if (sources !== publishedPageSources) {
+            const resolution = pages && resolvedPageSources.get(pages);
+            if (resolution !== publishedPageResolution) {
               evidence.routes =
-                pages && sources
-                  ? serializeRoutes(nuxt.options.rootDir ?? process.cwd(), pages, sources)
+                pages && resolution
+                  ? serializeRoutes(
+                      nuxt.options.rootDir ?? process.cwd(),
+                      pages,
+                      resolution.sources,
+                    )
                   : undefined;
-              publishedPageSources = sources;
+              evidence.routeDiscoveryInputs = resolution?.inputs;
+              publishedPageResolution = resolution;
               await writeManifest(nuxt, evidence);
             }
           }
@@ -392,10 +404,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
     const layers = getLayerDirectories(nuxt);
     const root = nuxt.options.rootDir;
     const extensionPattern = `**/*{${nuxt.options.extensions.join(",")}}`;
-    const pagePatterns = [
-      (typeof nuxt.options.pages === "object" ? nuxt.options.pages.pattern : undefined) ??
-        extensionPattern,
-    ].flat() as string[];
+    const pagePatterns = pageDiscoveryPatterns(nuxt);
     const ignore = {
       roots: layers.map((layer) => relative(root, layer.root)),
       patterns: resolveIgnorePatterns(),
@@ -519,6 +528,7 @@ export async function writeManifest(
     srcDir,
     appDir,
     buildDir,
+    compilerScan: nuxt.options.compiler?.scan !== false,
     autoImportEnabled: nuxt.options.imports?.autoImport !== false,
     autoImportHasResolver:
       typeof nuxt.options.imports?.resolveId === "function" ||
@@ -664,6 +674,7 @@ export async function writeManifest(
           .filter((path): path is string => typeof path === "string")
           .map((path) => resolve(rootDir, path))
       : undefined,
+    routeDiscoveryInputs: evidence?.routeDiscoveryInputs,
     clientOnlyRoutePages: clientOnlyRoutePages(nuxt, evidence, srcDir),
     clientOnlyRouteInputs: evidence?.clientOnlyRouteInputs,
     resolvedApp: evidence?.resolvedApp,
@@ -1150,6 +1161,45 @@ function capturePageInputs(nuxt: Nuxt, evidence: NuxtDoctorEvidence) {
   evidence.routeRulePageInventory = Object.fromEntries(
     pageDirectories.map((directory) => [relative(root, directory), nuxtServerInventory(directory)]),
   );
+}
+
+function pageDiscoveryPatterns(nuxt: Nuxt): string[] {
+  return [
+    (typeof nuxt.options.pages === "object" ? nuxt.options.pages.pattern : undefined) ??
+      `**/*{${nuxt.options.extensions.join(",")}}`,
+  ].flat() as string[];
+}
+
+function captureRouteDiscoveryInputs(nuxt: Nuxt, pages: NonNullable<NuxtDoctorManifest["pages"]>) {
+  const root = nuxt.options.rootDir;
+  const layers = getLayerDirectories(nuxt);
+  const extensions = nuxt.options.extensions;
+  const patterns = pageDiscoveryPatterns(nuxt);
+  const routerEntries = new Set([
+    ...layers.map(({ app }) => join(app, "router.options")),
+    ...nuxt.options._layers.map(({ config }) =>
+      resolve(config.srcDir, config.dir?.app || "app", "router.options"),
+    ),
+  ]);
+  const files = new Set([
+    ...layers.map(({ root }) => join(root, ".nuxtignore")),
+    ...pages.flatMap(({ file }) => (file ? [resolve(root, file)] : [])),
+    ...[...routerEntries].flatMap((entry) => [
+      entry,
+      ...extensions.flatMap((extension) => [entry + extension, join(entry, "index" + extension)]),
+    ]),
+  ]);
+  const inputs = {
+    directories: layers.map(({ appPages }) => ({ directory: relative(root, appPages), patterns })),
+    files: [...files].map((file) => relative(root, file)),
+    ignore: {
+      roots: layers.map((layer) => relative(root, layer.root)),
+      patterns: resolveIgnorePatterns(),
+      options: nuxt.options.ignoreOptions,
+    },
+  };
+  const signature = nuxtAppInputSignature(root, inputs);
+  return signature ? { ...inputs, signature } : undefined;
 }
 
 function toArray<T = unknown>(value: T[] | Record<string, T> | undefined | null): T[] {
