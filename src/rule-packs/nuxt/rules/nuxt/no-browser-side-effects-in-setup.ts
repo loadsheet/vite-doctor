@@ -6,7 +6,7 @@ import {
   rendersOnServer,
   report,
 } from "./shared.js";
-import { hasNoSsrCaller, isNuxtUiShortcutCallback } from "./evidence.js";
+import { createNuxtRuntimeEvidence, isNuxtUiShortcutCallback, ssrCallerOf } from "./evidence.js";
 
 export const noBrowserSideEffectsInSetup = createRule({
   meta: {
@@ -27,21 +27,24 @@ export const noBrowserSideEffectsInSetup = createRule({
       !rendersOnServer(ctx)
     )
       return;
+    const evidence = createNuxtRuntimeEvidence(ctx);
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getCalleeName(node);
       if (name && BROWSER_SIDE_EFFECTS.has(name)) {
         if (ctx.helpers.isTypeOnlyContext(node)) return;
         if (
           isNuxtUiShortcutCallback(ctx, node) ||
-          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt) ||
-          hasNoSsrCaller(ctx, node)
+          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt)
         )
           return;
+        const caller = ssrCallerOf(ctx, node);
+        if (caller === null) return;
+        const runsDuringSsr = caller || evidence.executionFor(node) === "setup-time";
         report(
           ctx,
           node,
           "nuxt/hydration/no-browser-side-effects-in-setup",
-          "error",
+          runsDuringSsr ? "error" : "warn",
           "hydration",
           `${name} is a browser-only side effect in universal code. Move it to onMounted() or a client-only plugin.`,
           `Move ${name} into onMounted(), a client-only plugin, or a client-only execution branch.`,
