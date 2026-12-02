@@ -661,6 +661,28 @@ ${call}('/api/a', { method: 'DELETE' })
 
 const NUXT_DATA_REEXPORT = "export { useFetch, useAsyncData } from '#imports'";
 
+test("NUXT0018 keeps module and setup bindings separate in a Vue SFC", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataNoMutationMethods,
+    framework: "nuxt",
+    files: {
+      "app/pages/settings.vue": `<script lang="ts">
+import { useFetch } from '@vueuse/core'
+export function packageRequest() { return useFetch('/api/package', { method: 'DELETE' }) }
+</script>
+<script setup lang="ts">
+import { useLazyFetch } from '#imports'
+const useFetch = useLazyFetch
+useFetch('/api/nuxt', { method: 'DELETE' })
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ code, range }) => [code, range?.line])).toEqual([
+    ["NUXT0018", 8],
+  ]);
+});
+
 test("NUXT0018 distinguishes a package import from a shadowing Nuxt alias", async () => {
   const result = await runRuleFixture({
     rule: asyncDataNoMutationMethods,

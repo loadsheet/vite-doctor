@@ -1,5 +1,11 @@
+import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
-import { fileScriptScope, type ScopeReference } from "../../../../core/internal/script-scope.js";
+import {
+  analyzeScriptProgram,
+  fileScriptScope,
+  perFile,
+  type ScopeReference,
+} from "../../../../core/internal/script-scope.js";
 import {
   findAncestor,
   namePattern,
@@ -109,24 +115,50 @@ export function getAsyncDataCall(ctx: RuleContext, node: AnyNode): AsyncDataCall
   };
 }
 
-const referencesByOffset = new WeakMap<object, Map<number, ScopeReference>>();
+function importReferences(ctx: RuleContext): Map<number, ScopeReference> {
+  return perFile(ctx, "nuxt:async-data-import-references", () => {
+    const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
+    const program = ctx.file.scriptAst as AnyNode;
+    if (!descriptor?.script || !descriptor.scriptSetup) {
+      const references = fileScriptScope(ctx)?.references.values() ?? [];
+      return new Map(Array.from(references, (ref) => [ref.identifier.range[0], ref]));
+    }
+
+    const { start, end } = descriptor.scriptSetup.loc;
+    const moduleBody = [];
+    const setupBody = [];
+    for (const statement of program.body) {
+      if (
+        statement.start >= start.offset &&
+        statement.start < end.offset &&
+        statement.type !== "ImportDeclaration"
+      ) {
+        setupBody.push(statement);
+      } else {
+        moduleBody.push(statement);
+      }
+    }
+    const range = [start.offset, end.offset];
+    const setup = {
+      type: "FunctionDeclaration",
+      id: null,
+      params: [],
+      range,
+      body: { type: "BlockStatement", body: setupBody, range },
+    };
+    const manager = analyzeScriptProgram({ ...program, body: [...moduleBody, setup] }, "module");
+    return new Map(
+      manager.scopes.flatMap((scope) =>
+        scope.references.map((ref) => [ref.identifier.range[0], ref] as const),
+      ),
+    );
+  });
+}
 
 function isOtherPackageCall(ctx: RuleContext, call: AnyNode): boolean {
   if (call.callee?.type !== "Identifier" || !hasOtherPackageImports(ctx)) return false;
 
-  const scope = fileScriptScope(ctx);
-  if (!scope) return false;
-  let references = referencesByOffset.get(scope);
-  if (!references) {
-    references = new Map(
-      Array.from(scope.references.values(), (reference) => [
-        reference.identifier.range[0],
-        reference,
-      ]),
-    );
-    referencesByOffset.set(scope, references);
-  }
-
+  const references = importReferences(ctx);
   const seen = new Set<AnyNode>();
   let identifier = call.callee;
   while (identifier?.type === "Identifier" && !seen.has(identifier)) {
