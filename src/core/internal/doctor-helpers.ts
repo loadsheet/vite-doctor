@@ -120,6 +120,9 @@ type GuardContext = {
   vueSfc?: boolean;
   initialRender?: boolean;
   availabilityGlobal?: string;
+  provenClientFlag?: (test: any) => boolean;
+  /** Project evidence that a `.value` read is falsy during SSR, such as an unset `useState()`. */
+  emptyOnServer?: (node: unknown, initialRender?: boolean) => boolean;
 };
 
 const sfcGuardFacts = new WeakMap<
@@ -144,9 +147,7 @@ function isClientOnlyExecutionContext(
 ): boolean {
   const { source } = context;
   const parents = getDoctorParents(node);
-  if (parents.some((parent) => isClientGuardAncestor(parent, node, context))) return true;
-  if (parents.some((parent) => isShortCircuitedByClientGuard(parent, node, context))) return true;
-  if (isAfterServerExit(node, context)) return true;
+  if (hasClientGuard(node, context)) return true;
   if (
     parents.some((parent) => {
       const callee = getCalleeName(parent);
@@ -186,6 +187,24 @@ function isClientOnlyExecutionContext(
         ))
     );
   });
+}
+
+export function isClientGuardedExecution(
+  node: unknown,
+  context: Pick<GuardContext, "source" | "nuxt" | "vueSfc">,
+  provenClientFlag: NonNullable<GuardContext["provenClientFlag"]>,
+): boolean {
+  return hasClientGuard(node, { ...context, provenClientFlag });
+}
+
+function hasClientGuard(node: unknown, context: GuardContext): boolean {
+  return (
+    getDoctorParents(node).some(
+      (parent) =>
+        isClientGuardAncestor(parent, node, context) ||
+        isShortCircuitedByClientGuard(parent, node, context),
+    ) || isAfterServerExit(node, context)
+  );
 }
 
 function getDoctorParents(node: unknown): DoctorParent[] {
@@ -242,6 +261,7 @@ function isShortCircuitedByClientGuard(
 function isEmptyOnServer(node: unknown, context: GuardContext, seen = new Set<unknown>()): boolean {
   const value = unwrapTsExpression(node);
   if (!value || typeof value !== "object" || seen.has(value)) return false;
+  if (context.provenClientFlag?.(value)) return true;
   seen = new Set(seen);
   seen.add(value);
   switch (value.type) {
@@ -256,10 +276,7 @@ function isEmptyOnServer(node: unknown, context: GuardContext, seen = new Set<un
     case "UnaryExpression":
       return value.operator === "void";
     case "BinaryExpression":
-      return (
-        !context.initialRender &&
-        typeofBrowserGlobalCheck(value, context.availabilityGlobal) === "defined"
-      );
+      return !context.initialRender && guardAvailabilityCheck(value, context) === "defined";
     case "LogicalExpression":
       return value.operator === "&&"
         ? isEmptyOnServer(value.left, context, seen) || isEmptyOnServer(value.right, context, seen)
@@ -281,6 +298,7 @@ function isEmptyOnServer(node: unknown, context: GuardContext, seen = new Set<un
         name === "process.client"
       )
         return true;
+      if (context.emptyOnServer?.(value, context.initialRender)) return true;
       if (value.computed || getNodeName(value.property) !== "value") return false;
       const object = unwrapTsExpression(value.object);
       if (object?.type !== "Identifier") return false;
@@ -317,6 +335,16 @@ function typeofBrowserGlobalCheck(
   )
     return null;
   return node.operator.startsWith("!") ? "defined" : "undefined";
+}
+
+function guardAvailabilityCheck(node: any, context: GuardContext) {
+  return (
+    typeofBrowserGlobalCheck(node, context.availabilityGlobal) ??
+    (context.provenClientFlag
+      ? (typeofBrowserGlobalCheck(node, "localStorage") ??
+        typeofBrowserGlobalCheck(node, "sessionStorage"))
+      : null)
+  );
 }
 
 function verifiedCallSource(node: any, api: string, context: GuardContext): string | undefined {
@@ -469,7 +497,7 @@ function isTruthyOnServer(node: unknown, context: GuardContext): boolean {
   if (
     !context.initialRender &&
     value?.type === "BinaryExpression" &&
-    typeofBrowserGlobalCheck(value, context.availabilityGlobal) === "undefined"
+    guardAvailabilityCheck(value, context) === "undefined"
   )
     return true;
   if (value?.type === "UnaryExpression" && value.operator === "!")
@@ -693,6 +721,7 @@ function isDescendantOf(node: unknown, ancestor: unknown): boolean {
 function isClientGuardTest(node: unknown, context: GuardContext): boolean {
   const test = unwrapTsExpression(node);
   if (isEmptyOnServer(test, context)) return true;
+  if (context.provenClientFlag) return false;
   if (test?.type === "LogicalExpression") {
     const left = isClientGuardTest(test.left, context);
     const right = isClientGuardTest(test.right, context);
