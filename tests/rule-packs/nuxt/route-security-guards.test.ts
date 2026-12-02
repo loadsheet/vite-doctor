@@ -916,6 +916,14 @@ export default defineHandler(async (event) => {
       "const session = await getUserSession(event); const { user } = getQuery(event); if (!user || session.locale === 'unsupported') throw createError({ statusCode: 401 }); return await listAdminRecords()",
     ],
     [
+      "the check compares the user strictly to null, which misses an absent user",
+      "const { user } = await getUserSession(event); if (user === null) return sendRedirect(event, '/login'); return await listAdminRecords()",
+    ],
+    [
+      "an earlier branch writes before it throws",
+      "if (event.context.preview) { await persistAdminChanges(event); throw createError({ statusCode: 400 }) } const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return await listAdminRecords()",
+    ],
+    [
       "the session user check is mixed with an unrelated operand",
       "const { user } = await getUserSession(event); const query = getQuery(event); if (!user || query.preview) return sendRedirect(event, '/login'); return await listAdminRecords()",
     ],

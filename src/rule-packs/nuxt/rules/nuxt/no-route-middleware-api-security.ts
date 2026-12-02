@@ -1250,14 +1250,19 @@ function guardStatement(
     );
     return { users, sessions: [] };
   };
-  const exits = (node: AnyNode, throwOnly: boolean): boolean => {
+  const exits = (node: AnyNode): boolean => {
     const last = node.type === "BlockStatement" ? node.body.at(-1) : node;
     if (node.type === "BlockStatement" && containsReturn(node.body.slice(0, -1))) return false;
     return (
-      last?.type === "ThrowStatement" ||
-      (!throwOnly && last?.type === "ReturnStatement" && !returnsEmpty(last))
+      last?.type === "ThrowStatement" || (last?.type === "ReturnStatement" && !returnsEmpty(last))
     );
   };
+  // Any statement before the throw, such as a write, still runs on that path.
+  const onlyThrows = (node: AnyNode): boolean =>
+    node.type === "ThrowStatement" ||
+    (node.type === "BlockStatement" &&
+      node.body.length === 1 &&
+      node.body[0].type === "ThrowStatement");
   const identity: SessionIdentity = { users: new Set(), sessions: new Set() };
   // A request can already have written something by the time an inline check rejects it.
   let effects = false;
@@ -1280,12 +1285,12 @@ function guardStatement(
       if (
         inlineSession &&
         !effects &&
-        exits(statement.consequent, false) &&
+        exits(statement.consequent) &&
         isMissingSessionUser(statement.test, identity)
       )
         return index;
       // A branch that can only throw ends the request, so it cannot skip a later guard.
-      if (!exits(statement.consequent, true)) return -1;
+      if (!onlyThrows(statement.consequent)) return -1;
     } else if (statement.type !== "EmptyStatement") {
       // Stop before control flow that could bypass or catch a later guard.
       return -1;
@@ -1457,7 +1462,8 @@ interface SessionIdentity {
 }
 
 // `!user`, `user == null`, or a disjunction whose operands all read only the session's user, such
-// as `!user || user.role !== "admin"`. Each form is true whenever the session has no user.
+// as `!user || user.role !== "admin"`. Each form is true whenever the session has no user; a strict
+// `user === null` is not, because a session without a user leaves it undefined.
 function isMissingSessionUser(node: AnyNode, identity: SessionIdentity): boolean {
   if (node?.type === "LogicalExpression" && node.operator === "||") {
     const operands = disjuncts(node);
@@ -1468,7 +1474,7 @@ function isMissingSessionUser(node: AnyNode, identity: SessionIdentity): boolean
   }
   if (node?.type === "UnaryExpression" && node.operator === "!")
     return isSessionUser(node.argument, identity);
-  if (node?.type !== "BinaryExpression" || !["===", "=="].includes(node.operator)) return false;
+  if (node?.type !== "BinaryExpression" || node.operator !== "==") return false;
   const isNullish = (value: AnyNode) =>
     (value?.type === "Literal" && value.value === null) ||
     (value?.type === "Identifier" && value.name === "undefined");
