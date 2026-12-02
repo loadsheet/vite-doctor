@@ -1,11 +1,13 @@
-import { join, relative } from "pathe";
-import {
-  createRule,
-  defineRulePack,
-  type DoctorRule,
-  type RuleFileSystem,
-} from "../../../core/index.js";
+import { join } from "pathe";
+import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
+import {
+  collectMarkdownFiles,
+  contentFileToRoute,
+  findInternalLinks,
+  normalizeRoute,
+  otherRouteOwners,
+} from "./docus-links.js";
 
 type AnyNode = any;
 
@@ -37,16 +39,23 @@ export const noBrokenInternalToLink = createRule({
       onProjectEnd() {
         const contentRoot = join(ctx.project.root, "content");
         if (!ctx.fs.exists(contentRoot)) return;
-        const routes = collectContentRoutes(ctx.fs, contentRoot);
-        for (const file of collectMarkdownFiles(ctx.fs, contentRoot)) {
+        const servedElsewhere = otherRouteOwners(ctx.fs, ctx.project);
+        if (!servedElsewhere) return;
+        const files = collectMarkdownFiles(ctx.fs, contentRoot);
+        const routes = new Set(files.map((file) => contentFileToRoute(contentRoot, file)));
+        for (const file of files) {
           const text = ctx.fs.readText(file) ?? "";
-          for (const link of findInternalToLinks(text)) {
+          for (const link of findInternalLinks(text)) {
             const route = normalizeRoute(link.value);
-            if (!route || routes.has(route)) continue;
+            if (!route || routes.has(route) || servedElsewhere(route)) continue;
+            const withoutHtml = route.replace(/\.html$/, "");
+            const htmlSuffix = withoutHtml !== route && routes.has(withoutHtml || "/");
             ctx.report(
               diagnostics.NUXT0004({
                 why: `Internal content link "${link.value}" does not resolve to a content route.`,
-                fix: "Update the `to` target or add the missing content page.",
+                fix: htmlSuffix
+                  ? `Link to "${link.value.replace(/\.html(?=\/*(?:[?#]|$))/, "")}" without ".html"; content pages are served without the extension.`
+                  : "Update the link target or add the missing content page.",
               }),
               {
                 ruleId: "nuxt-content/links/no-broken-internal-to-link",
@@ -148,56 +157,6 @@ export const docusRulePack = defineRulePack({
 });
 
 export default docusRulePack;
-
-function collectMarkdownFiles(fs: RuleFileSystem, root: string): string[] {
-  const files: string[] = [];
-  for (const entry of fs.readDir(root) ?? []) {
-    const absolute = join(root, entry.name);
-    if (entry.isDirectory()) files.push(...collectMarkdownFiles(fs, absolute));
-    else if (/\.(md|mdc)$/.test(entry.name)) files.push(absolute);
-  }
-  return files;
-}
-
-function collectContentRoutes(fs: RuleFileSystem, root: string): Set<string> {
-  const routes = new Set<string>();
-  for (const file of collectMarkdownFiles(fs, root)) {
-    routes.add(contentFileToRoute(root, file));
-  }
-  return routes;
-}
-
-function contentFileToRoute(root: string, file: string): string {
-  const withoutExtension = relative(root, file).replace(/\.(md|mdc)$/, "");
-  const segments = withoutExtension
-    .split("/")
-    .map((segment) => segment.replace(/^\d+\./, ""))
-    .filter((segment) => segment !== "index");
-  return normalizeRoute(`/${segments.join("/")}`) ?? "/";
-}
-
-function findInternalToLinks(text: string): Array<{ value: string; start: number; end: number }> {
-  const links: Array<{ value: string; start: number; end: number }> = [];
-  const patterns = [/\bto:\s*(["']?)(\/[^"'\s}\]]*)\1/g, /\bto=(["'])(\/[^"']+)\1/g];
-  for (const pattern of patterns) {
-    for (const match of text.matchAll(pattern)) {
-      const value = match[2];
-      if (!value) continue;
-      const start = (match.index ?? 0) + match[0].indexOf(value);
-      links.push({ value, start, end: start + value.length });
-    }
-  }
-  return links;
-}
-
-function normalizeRoute(value: string): string | null {
-  if (!value || value.startsWith("//") || value.startsWith("/api/")) return null;
-  const [path] = value.split(/[?#]/);
-  if (!path || path === "#") return null;
-  if (path.includes(":")) return null;
-  const normalized = `/${path.replace(/^\/+|\/+$/g, "")}`;
-  return normalized === "/" ? "/" : normalized;
-}
 
 function isTrivialAppVue(text: string): boolean {
   const trimmed = text.trim();

@@ -875,10 +875,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt-content/links/no-broken-internal-to-link": {
     description:
-      "Flags broken internal to link in Nuxt links code before it leaks into runtime behavior.",
-    why: "Nuxt routing APIs preserve prefetching, SSR behavior, and route state. Raw browser or Vue Router patterns can bypass that integration.",
+      "Flags internal links in Nuxt Content pages, through `to` props or Markdown links, that no content page, app page, server route, public file or redirect serves.",
+    why: "A link to a route nothing serves renders a 404. Content pages are served without a `.html` extension, so links kept from a static-site generator break after a move to Nuxt Content.",
     recommendedReplacement:
-      "Remove broken internal to link, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Point the link at the content route, without `.html`, or add the missing page or a redirect route rule.",
     examples: [
       {
         title: "Fix broken content links",
