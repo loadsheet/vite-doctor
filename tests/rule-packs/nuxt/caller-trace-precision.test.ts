@@ -629,6 +629,19 @@ bus.hook('app:created', read)`),
     },
   ],
   [
+    "a named default import that wins over a default import for its tag",
+    {
+      ...fromPage(
+        "import { default as actionPanel } from '~/components/SsrPanel.vue'\nimport ActionPanel from '~/components/ActionPanel.vue'",
+        '<action-panel :action="read" />',
+      ),
+      "app/components/SsrPanel.vue": sfc(
+        "const props = defineProps<{ action: () => unknown }>(); props.action()",
+      ),
+      "app/components/ActionPanel.vue": sfc("defineProps<{ action: () => unknown }>()"),
+    },
+  ],
+  [
     "a global component with an unregistered namesake",
     {
       ...fromPage("", '<ActionPanel :action="read" />'),

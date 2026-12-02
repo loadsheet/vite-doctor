@@ -1807,11 +1807,11 @@ function registeredComponentFiles(ctx: RuleContext, tag: string): string[] {
  */
 function declarationForTag(program: AnyNode, tag: string): AnyNode {
   const names = tagCandidates(tag);
-  const matches = topLevelDeclarations(program).filter((node: AnyNode) =>
-    names.includes(node?.name),
+  const matches = topLevelDeclarations(program).filter(
+    (node: AnyNode) => names.includes(node?.name) && !isTypeImport(node),
   );
   if (matches.length < 2) return matches[0];
-  const kinds = matches.map(bindingKind);
+  const kinds = matches.map((node: AnyNode) => bindingKind(program, node));
   if (kinds.includes("unknown")) return UNRESOLVED_BINDING;
   const constant = matches.filter((_: AnyNode, index: number) => kinds[index] === "constant");
   const tier = constant.length ? constant : matches;
@@ -1830,14 +1830,15 @@ const NEVER_REF = new Set([
 ]);
 
 /** Whether Vue compiles `local` as a constant setup binding, a possible ref or `let`, or neither is known. */
-function bindingKind(local: AnyNode): "constant" | "variable" | "unknown" {
+function bindingKind(program: AnyNode, local: AnyNode): "constant" | "variable" | "unknown" {
   const parent = local.__doctorParent;
   const statement = parent?.__doctorParent;
   if (statement?.type === "ImportDeclaration") {
     const source = String(statement.source?.value ?? "");
+    const imported = parent.type === "ImportSpecifier" ? propertyName(parent.imported) : "default";
     return parent.type === "ImportNamespaceSpecifier" ||
       source === "vue" ||
-      (parent.type === "ImportDefaultSpecifier" && source.endsWith(".vue"))
+      (imported === "default" && source.endsWith(".vue"))
       ? "constant"
       : "variable";
   }
@@ -1848,10 +1849,19 @@ function bindingKind(local: AnyNode): "constant" | "variable" | "unknown" {
   while (/^TS(?:As|Satisfies|NonNull)Expression$/.test(init?.type ?? "")) init = init.expression;
   if (NEVER_REF.has(init?.type)) return "constant";
   if (init?.type !== "CallExpression" || init.callee?.type !== "Identifier") return "unknown";
-  if (/^(?:shallowR|r)eactive$/.test(init.callee.name)) return "constant";
-  return /^(?:ref|shallowRef|computed|customRef|toRef|useTemplateRef)$/.test(init.callee.name)
-    ? "variable"
-    : "unknown";
+  // Vue recognizes `reactive` and `ref` only through their import from `vue`.
+  const fromVue = topLevelDeclarations(program).find(
+    (node: AnyNode) =>
+      node?.name === init.callee.name &&
+      node.__doctorParent?.__doctorParent?.source?.value === "vue",
+  );
+  if (!fromVue) return "unknown";
+  return propertyName(fromVue.__doctorParent.imported) === "reactive" ? "constant" : "variable";
+}
+
+function isTypeImport(local: AnyNode) {
+  const specifier = local.__doctorParent;
+  return specifier?.importKind === "type" || specifier?.__doctorParent?.importKind === "type";
 }
 
 function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, file: string) {
