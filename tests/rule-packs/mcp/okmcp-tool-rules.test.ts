@@ -104,6 +104,27 @@ describe("MCP0011 unique tool names", () => {
     ).toEqual([]);
   });
 
+  test("compares only the h3-mcp tools that one handler's tools array lists", async () => {
+    const tools =
+      "import { defineTool } from 'h3-mcp'\nexport const live = defineTool({ name: 'echo', handler: () => ({ content: [] }) })\nexport const other = defineTool({ name: 'echo', handler: () => ({ content: [] }) })\n";
+    const handler = (list: string) =>
+      `import { defineMcpHandler } from 'h3-mcp'\nimport { live, other } from './tools'\nexport default defineMcpHandler({ name: 's', version: '1', tools: [${list}] })\n`;
+    expect(
+      await found(
+        "MCP0011",
+        { "server/routes/mcp.ts": handler("live"), "server/routes/tools.ts": tools },
+        okmcp,
+      ),
+    ).toEqual([]);
+    expect(
+      await found(
+        "MCP0011",
+        { "server/routes/mcp.ts": handler("live, other"), "server/routes/tools.ts": tools },
+        okmcp,
+      ),
+    ).toEqual(["MCP0011 server/routes/tools.ts", "MCP0011 server/routes/tools.ts"]);
+  });
+
   test("ignores h3-mcp tools in test files and Nuxt tools in different handler folders", async () => {
     expect(
       await found(
@@ -154,6 +175,31 @@ describe("MCP0012 outputSchema needs structuredContent", () => {
       (diagnostic) => diagnostic.code === "MCP0012" && diagnostic.message.includes("results.ts"),
     )?.message;
     expect(message).toContain("-32602");
+  });
+
+  test("reports results whose static isError, resultType, or structuredContent still need validation", async () => {
+    const tool = (name: string, result: string) =>
+      `export const ${name} = defineTool({ name: '${name}', outputSchema: ${outputSchema}, handler: () => (${result}) })\n`;
+    expect(
+      await found(
+        "MCP0012",
+        {
+          "server/routes/tools.ts": [
+            "import { defineTool } from 'h3-mcp'\nconst failed = Math.random() > 0.5\n",
+            tool("a", "{ content: [], isError: false }"),
+            tool("b", "{ content: [], resultType: 'complete' }"),
+            tool("c", "{ content: [], structuredContent: undefined }"),
+            tool("d", "{ content: [], isError: failed }"),
+            tool("e", "{ content: [], resultType: 'task' }"),
+          ].join(""),
+        },
+        okmcp,
+      ),
+    ).toEqual([
+      "MCP0012 server/routes/tools.ts",
+      "MCP0012 server/routes/tools.ts",
+      "MCP0012 server/routes/tools.ts",
+    ]);
   });
 
   test("ignores results that carry structuredContent, errors, plain nitro values, and unknown keys", async () => {
@@ -222,6 +268,38 @@ describe("MCP0013 raw Standard Schema", () => {
   });
 });
 
+describe("MCP0013 converted and Valibot object schemas", () => {
+  test("ignores explicit JSON Schema conversion and an empty Valibot object", async () => {
+    expect(
+      await found(
+        "MCP0013",
+        {
+          ...installed("zod", "4.1.13"),
+          ...installed("arktype", "2.1.20"),
+          ...installed("valibot", "1.5.0"),
+          "server/routes/tools.ts":
+            "import { defineTool } from 'h3-mcp'\nimport { z, toJSONSchema } from 'zod'\nimport { type } from 'arktype'\nimport * as v from 'valibot'\nexport const a = defineTool({ name: 'a', inputSchema: z.toJSONSchema(z.object({ id: z.string() })), handler: () => ({ content: [] }) })\nexport const b = defineTool({ name: 'b', inputSchema: toJSONSchema(z.object({ id: z.string() })), handler: () => ({ content: [] }) })\nexport const c = defineTool({ name: 'c', inputSchema: type({ id: 'string' }).toJsonSchema(), handler: () => ({ content: [] }) })\nexport const d = defineTool({ name: 'd', inputSchema: v.object({}), handler: () => ({ content: [] }) })\n",
+        },
+        okmcp,
+      ),
+    ).toEqual([]);
+  });
+
+  test("says a raw Valibot object loses its fields rather than the list", async () => {
+    const diagnostics = await run(
+      {
+        ...installed("valibot", "1.5.0"),
+        "server/routes/tools.ts":
+          "import { defineTool } from 'h3-mcp'\nimport * as v from 'valibot'\nexport const b = defineTool({ name: 'b', inputSchema: v.object({ id: v.string() }), handler: () => ({ content: [] }) })\n",
+      },
+      okmcp,
+    );
+    const message = diagnostics.find((diagnostic) => diagnostic.code === "MCP0013")?.message;
+    expect(message).toContain("clients see none of them");
+    expect(message).not.toContain("reject");
+  });
+});
+
 describe("MCP0014 object output schema", () => {
   test("reports array and primitive output schemas and structuredContent", async () => {
     const files = {
@@ -252,13 +330,41 @@ describe("MCP0014 object output schema", () => {
           "server/routes/dynamic.ts": "export const schema = JSON.parse(process.env.SCHEMA!)\n",
           "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
           "packages/modern/package.json": JSON.stringify({ name: "modern", dependencies: okmcp }),
-          "packages/modern/server/routes/mcp.ts": `import { defineMcpHandler, defineTool } from 'h3-mcp'\nexport default defineMcpHandler({ name: 's', version: '1', era: 'modern', tools: [] })\n${arrayTool}`,
+          "packages/modern/server/routes/mcp.ts": `import { defineMcpHandler, defineTool } from 'h3-mcp'\n${arrayTool}export default defineMcpHandler({ name: 's', version: '1', era: 'modern', tools: [a] })\n`,
           "packages/entry/package.json": JSON.stringify({ name: "entry", dependencies: okmcp }),
-          "packages/entry/server/routes/mcp.ts": `import { defineTool } from 'h3-mcp/modern'\n${arrayTool}`,
+          "packages/entry/server/routes/mcp.ts": `import { defineMcpHandler, defineTool } from 'h3-mcp/modern'\n${arrayTool}export default defineMcpHandler({ name: 's', version: '1', tools: [a] })\n`,
         },
         okmcp,
       ),
     ).toEqual([]);
+  });
+
+  test("reports tools a dual-era handler can serve, whatever else the package says", async () => {
+    const arrayTool = (name: string) =>
+      `export const ${name} = defineTool({ name: '${name}', outputSchema: { type: 'array' }, handler: () => ({ content: [] }) })\n`;
+    expect(
+      await found(
+        "MCP0014",
+        {
+          "server/routes/mcp.ts": `import { defineMcpHandler, defineTool } from 'h3-mcp'\nconst order = { era: 'modern' }\n${arrayTool("a")}export default defineMcpHandler({ name: 's', version: '1', tools: [a] })\n`,
+        },
+        okmcp,
+      ),
+    ).toEqual(["MCP0014 server/routes/mcp.ts"]);
+    expect(
+      await found(
+        "MCP0014",
+        {
+          "server/routes/legacy.ts":
+            "import { defineMcpHandler } from 'h3-mcp'\nimport { a } from './tools'\nexport default defineMcpHandler({ name: 'l', version: '1', tools: [a] })\n",
+          "server/routes/modern.ts":
+            "import { defineMcpHandler } from 'h3-mcp'\nimport { a } from './tools'\nexport default defineMcpHandler({ name: 'm', version: '1', era: 'modern', tools: [a] })\n",
+          "server/routes/tools.ts": `import { defineTool } from 'h3-mcp'\n${arrayTool("a")}`,
+          "server/routes/entry.ts": `import { defineTool } from 'h3-mcp/modern'\n${arrayTool("b")}`,
+        },
+        okmcp,
+      ),
+    ).toEqual(["MCP0014 server/routes/entry.ts", "MCP0014 server/routes/tools.ts"]);
   });
 
   test("still reports a legacy package next to a modern-only one", async () => {

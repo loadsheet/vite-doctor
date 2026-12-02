@@ -7,10 +7,23 @@ import {
   type McpToolReturn,
 } from "./shared.js";
 
-/** Whether the library sends this returned object without `structuredContent`. */
+/**
+ * Whether the library checks this returned object against `outputSchema` and finds no
+ * `structuredContent`. h3-mcp skips the check for a truthy `isError` or a `resultType` other than
+ * `"complete"`; the SDK only for a truthy `isError`. A value Doctor can't read may exempt it.
+ */
 function missesStructuredContent(tool: McpToolDefinition, output: McpToolReturn): boolean {
   const keys = output.keys;
-  if (!keys || keys.some((key) => ["structuredContent", "isError", "resultType"].includes(key)))
+  if (!keys) return false;
+  const { isError, resultType, structuredContent } = output.flags;
+  if (isError === null || isError?.value) return false;
+  if (structuredContent === null || (structuredContent && structuredContent.value !== undefined))
+    return false;
+  const h3Mcp = tool.library === "h3-mcp" || tool.library === "nitro-mcp-toolkit";
+  if (
+    resultType === null ||
+    (resultType && resultType.value !== undefined && !(h3Mcp && resultType.value === "complete"))
+  )
     return false;
   switch (tool.library) {
     case "h3-mcp":

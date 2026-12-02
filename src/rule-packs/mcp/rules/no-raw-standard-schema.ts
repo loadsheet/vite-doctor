@@ -22,6 +22,8 @@ function rawReason(tool: McpToolDefinition, schema: LibrarySchema): string | und
         ? `ArkType ${installedVersion} has no Standard JSON Schema support; ArkType adds it in 2.1.28`
         : undefined;
     case "valibot":
+      // A raw empty `object({})` lists as `{ type: "object" }`, which loses nothing.
+      if (schema.library.valibotObject === "empty") return undefined;
       if (tool.library === "nitro-mcp-toolkit")
         return factory.endsWith("Async")
           ? `nitro-mcp-toolkit converts only sync Valibot schemas, and \`${factory}()\` builds an async one`
@@ -49,7 +51,7 @@ export const noRawStandardSchema = createRule({
     title: "Give h3-mcp tools a schema it can turn into JSON Schema",
     description:
       "Report h3-mcp and nitro-mcp-toolkit tools whose `inputSchema` or `outputSchema` is a Zod, Valibot, or ArkType schema that the installed version can't turn into JSON Schema.",
-    why: "h3-mcp (okmcp) converts a schema to JSON Schema only through Standard JSON Schema (`~standard.jsonSchema`), which Zod adds in 4.2 and ArkType in 2.1.28, and Valibot doesn't have. Any other schema object goes into `tools/list` as it is, so the client gets the library's internals, such as `{ kind, entries }` or `_def`, with no `type: \"object\"`. MCP SDK clients reject that list.",
+    why: 'h3-mcp (okmcp) converts a schema to JSON Schema only through Standard JSON Schema (`~standard.jsonSchema`), which Zod adds in 4.2 and ArkType in 2.1.28, and Valibot doesn\'t have. Any other schema object goes into `tools/list` as it is, so the client gets the library\'s internals, such as `{ kind, entries }` or `_def`, with no `type: "object"`, and MCP SDK clients reject that list. A Valibot `object()` does have `type: "object"`, but clients see none of its fields.',
     recommendedReplacement:
       "Upgrade the schema library to a version with Standard JSON Schema, or pass the JSON Schema the library generates.",
     examples: [
@@ -88,10 +90,13 @@ export const noRawStandardSchema = createRule({
             const librarySchema = schema as LibrarySchema;
             const reason = rawReason(tool, librarySchema);
             if (!reason) continue;
-            const { vendor, factory, installedVersion } = librarySchema.library;
+            const { vendor, factory, installedVersion, valibotObject } = librarySchema.library;
+            const consequence = valibotObject
+              ? 'It has `type: "object"` but keeps its fields in `entries` instead of `properties`, so clients see none of them'
+              : 'It has no `type: "object"`, so MCP SDK clients reject the whole list';
             ctx.report(
               diagnostics.MCP0013({
-                why: `MCP tool ${toolLabel(tool)} passes a ${vendor === "zod" ? "Zod" : vendor === "arktype" ? "ArkType" : "Valibot"} schema as \`${option}\`. ${reason}, so h3-mcp sends the schema object itself in \`tools/list\`, without \`type: "object"\`, and MCP SDK clients reject the whole list.`,
+                why: `MCP tool ${toolLabel(tool)} passes a ${vendor === "zod" ? "Zod" : vendor === "arktype" ? "ArkType" : "Valibot"} schema as \`${option}\`. ${reason}, so h3-mcp sends the schema object itself in \`tools/list\`. ${consequence}.`,
                 fix: fix(tool, librarySchema),
               }),
               {

@@ -101,6 +101,11 @@ export interface McpSchema {
     vendor: McpSchemaVendor;
     source: string;
     factory: string;
+    /**
+     * Valibot's `object()` serializes with `type: "object"`, so a raw one passes list validation
+     * and loses only its fields, which an empty object doesn't have.
+     */
+    valibotObject?: "empty" | "entries";
     /** The version installed for the file that builds the schema. */
     installedVersion?: string;
   };
@@ -117,9 +122,16 @@ export interface McpToolReturn {
   /** Undefined when a spread or computed key hides one. */
   keys?: string[];
   structuredContent?: McpReturnShape;
+  /**
+   * Keys that decide whether the library checks the result against `outputSchema`, with their
+   * static value, or `null` when the value isn't static.
+   */
+  flags: Partial<Record<ResultFlag, { value: unknown } | null>>;
   /** nitro-mcp-toolkit's `toolResult()` wraps the object, so the toolkit sends it as written. */
   explicit: boolean;
 }
+
+export type ResultFlag = "isError" | "resultType" | "structuredContent";
 
 export interface McpHttpErrorThrow {
   range: SourceRange;
@@ -272,22 +284,24 @@ async function readMcpTools(ctx: RuleContext): Promise<McpToolDefinition[]> {
       ".";
     let facts = packages.get(packageRoot);
     if (!facts) {
-      facts = { root: packageRoot, modernOnly: false, h3McpHandlers: 0 };
+      facts = { root: packageRoot, modernOnly: false };
       packages.set(packageRoot, facts);
     }
     return facts;
   };
   const found: Array<{ module: ParsedModule; call: ToolCall; facts: PackageFacts }> = [];
+  const handlers: Array<{ module: ParsedModule; call: AnyNode }> = [];
   for (const entry of modules.scanned) {
     const text = ctx.fs.readText(entry.path);
     if (!text) continue;
-    if (MODERN_ONLY.test(text)) packageFacts(entry.path).modernOnly = true;
-    const handlers = text.includes("defineMcpHandler");
-    if (!handlers && !TOOL_CALLEES.test(text)) continue;
+    if (HOST_CONFIG.test(entry.displayPath) && MODERN_ERA.test(text))
+      packageFacts(entry.path).modernOnly = true;
+    const definesHandler = text.includes("defineMcpHandler");
+    if (!definesHandler && !TOOL_CALLEES.test(text)) continue;
     const module = loadModule(modules, entry.path, entry.displayPath);
     if (!module) continue;
-    if (handlers && !TEST_FILE.test(entry.displayPath))
-      packageFacts(entry.path).h3McpHandlers += countH3McpHandlers(module);
+    if (definesHandler && !TEST_FILE.test(entry.displayPath))
+      for (const call of findH3McpHandlers(module)) handlers.push({ module, call });
     for (const call of findToolCalls(module, autoImportsNuxtToolkit)) {
       if (call.library === "@nuxtjs/mcp-toolkit") {
         modules.toolkitJsonResultAutoImport ??= await hasToolkitJsonResultAutoImport(modules);
@@ -295,30 +309,104 @@ async function readMcpTools(ctx: RuleContext): Promise<McpToolDefinition[]> {
       found.push({ module, call, facts: packageFacts(entry.path) });
     }
   }
-  return found.map(({ module, call, facts }) => readDefinition(modules, module, call, facts));
+  const registrations = h3McpRegistrations(modules, handlers);
+  return found.map(({ module, call, facts }) =>
+    readDefinition(modules, module, call, facts, registrations),
+  );
 }
 
 interface PackageFacts {
   root: string;
-  /** A file in the package pins the 2026-07-28 revision: `era: 'modern'` or an h3-mcp `/modern` import. */
+  /** The package's Nitro or Nuxt config sets nitro-mcp-toolkit's `era: 'modern'`. */
   modernOnly: boolean;
-  /** `defineMcpHandler()` calls from h3-mcp or okmcp outside test files. */
-  h3McpHandlers: number;
 }
 
-const MODERN_ONLY = /\bera\s*:\s*["'`]modern["'`]|from\s*["'](?:h3-mcp|okmcp)\/modern["']/;
+/**
+ * The h3-mcp handlers each tool definition call is listed in, by handler, and which handlers serve
+ * only the 2026-07-28 revision. A handler whose `tools` Doctor can't read may serve any tool.
+ */
+interface H3McpRegistrations {
+  handlers: Map<AnyNode, string[]>;
+  modern: Set<string>;
+  unreadNonModern: boolean;
+}
+
+const HOST_CONFIG = /(?:^|\/)(?:nitro|nuxt)\.config\.[cm]?[jt]s$/;
+const MODERN_ERA = /\bera\s*:\s*["'`]modern["'`]/;
 const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|fixtures?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
-function countH3McpHandlers(module: ParsedModule): number {
-  let count = 0;
+function findH3McpHandlers(module: ParsedModule): AnyNode[] {
+  const calls: AnyNode[] = [];
   walk(module.program, (node) => {
     if (node.type !== "CallExpression") return;
     const callee = unwrap(node.callee);
     if (callee?.type !== "Identifier") return;
     const binding = importOf(module, callee);
-    if (binding?.imported === "defineMcpHandler" && H3_MCP_IMPORT.test(binding.source)) count++;
+    if (binding?.imported === "defineMcpHandler" && H3_MCP_IMPORT.test(binding.source))
+      calls.push(node);
   });
-  return count;
+  return calls;
+}
+
+function h3McpRegistrations(
+  modules: ProjectModules,
+  handlers: Array<{ module: ParsedModule; call: AnyNode }>,
+): H3McpRegistrations {
+  const registrations: H3McpRegistrations = {
+    handlers: new Map(),
+    modern: new Set(),
+    unreadNonModern: false,
+  };
+  for (const { module, call } of handlers) {
+    const id = `h3-mcp:${module.displayPath}:${call.start}`;
+    const options = unwrap(call.arguments?.[0]);
+    const modern =
+      importOf(module, unwrap(call.callee))!.source.endsWith("/modern") ||
+      (options?.type === "ObjectExpression" &&
+        staticString(findProperty(options, "era")?.value) === "modern");
+    if (modern) registrations.modern.add(id);
+    const tools = handlerTools(modules, module, options);
+    if (!tools) {
+      registrations.unreadNonModern ||= !modern;
+      continue;
+    }
+    for (const tool of tools)
+      registrations.handlers.set(tool, [...(registrations.handlers.get(tool) ?? []), id]);
+  }
+  return registrations;
+}
+
+/** The calls a handler's `tools` array lists, or undefined when Doctor can't read every entry. */
+function handlerTools(
+  modules: ProjectModules,
+  module: ParsedModule,
+  options: AnyNode,
+): AnyNode[] | undefined {
+  if (options?.type !== "ObjectExpression") return undefined;
+  const option = findProperty(options, "tools");
+  if (!option || option.kind !== "init" || option.method) return undefined;
+  let value = unwrap(option.value);
+  // `tools: () => tools` lists the same array on every request.
+  if (value?.type === "ArrowFunctionExpression" && value.expression) value = unwrap(value.body);
+  const list = resolvedValue(modules, module, value);
+  if (list?.node.type !== "ArrayExpression") return undefined;
+  const tools: AnyNode[] = [];
+  for (const element of list.node.elements) {
+    const item = resolvedValue(modules, list.module, unwrap(element));
+    if (item?.node.type !== "CallExpression") return undefined;
+    tools.push(item.node);
+  }
+  return tools;
+}
+
+function resolvedValue(
+  modules: ProjectModules,
+  module: ParsedModule,
+  node: AnyNode,
+): { module: ParsedModule; node: AnyNode } | undefined {
+  if (node?.type !== "Identifier") return node ? { module, node } : undefined;
+  const target = resolveIdentifier(modules, module, node, false);
+  return "reason" in target ? undefined : { module: target.module, node: unwrap(target.node) };
 }
 
 const H3_MCP_IMPORT = /^(?:h3-mcp|okmcp)(?:\/|$)/;
@@ -556,6 +644,7 @@ function readDefinition(
   module: ParsedModule,
   found: ToolCall,
   facts: PackageFacts,
+  registrations: H3McpRegistrations,
 ): McpToolDefinition {
   const range = (node: AnyNode) =>
     modules.ctx.helpers.rangeFromOffsets(module.file, module.text, node.start, node.end);
@@ -640,10 +729,8 @@ function readDefinition(
         ? { value: literalDescription, source: "literal", range: range(unwrap(descriptionNode)) }
         : undefined,
     importSource: found.source,
-    server: toolServer(found, module, facts, discovered),
-    modernOnly:
-      (found.library === "h3-mcp" || found.library === "nitro-mcp-toolkit") &&
-      (facts.modernOnly || found.source.endsWith("/modern")),
+    server: toolServer(found, module, registrations, discovered),
+    modernOnly: modernOnly(found, facts, registrations),
     optionsSpread,
     inputSchema: schema("inputSchema"),
     outputSchema: schema("outputSchema"),
@@ -681,23 +768,43 @@ function readDefinition(
 
 /**
  * Tools that register on the same server. SDK tools share an `McpServer` binding; toolkit tools
- * share the directory they're discovered from; h3-mcp tools share the package's only handler.
+ * share the directory they're discovered from; h3-mcp tools share the one handler whose `tools`
+ * array lists them.
  */
 function toolServer(
   found: ToolCall,
   module: ParsedModule,
-  facts: PackageFacts,
+  registrations: H3McpRegistrations,
   discovered: boolean,
 ): string | undefined {
   if (found.library === "@modelcontextprotocol/sdk") return found.server;
   if (found.library === "@vite-hub/mcp") return undefined;
-  if (found.library === "h3-mcp")
-    return facts.h3McpHandlers === 1 && !TEST_FILE.test(module.displayPath)
-      ? `h3-mcp:${facts.root}`
-      : undefined;
+  if (found.library === "h3-mcp") {
+    const handlers = registrations.handlers.get(found.call);
+    return handlers?.length === 1 && !TEST_FILE.test(module.displayPath) ? handlers[0] : undefined;
+  }
   if (!discovered) return undefined;
   const directory = /^(.*?(?:^|\/)mcp\/)tools\//.exec(module.displayPath)?.[1];
   return directory === undefined ? undefined : `${found.library}:${directory}`;
+}
+
+/**
+ * Only the serving handler pins the protocol revision: every h3-mcp handler that lists the tool,
+ * and any handler whose tools Doctor can't read, must serve 2026-07-28 only.
+ */
+function modernOnly(
+  found: ToolCall,
+  facts: PackageFacts,
+  registrations: H3McpRegistrations,
+): boolean {
+  if (found.library === "nitro-mcp-toolkit") return facts.modernOnly;
+  if (found.library !== "h3-mcp") return false;
+  const handlers = registrations.handlers.get(found.call) ?? [];
+  return (
+    handlers.length > 0 &&
+    handlers.every((handler) => registrations.modern.has(handler)) &&
+    !registrations.unreadNonModern
+  );
 }
 
 function fileToolName(library: McpLibrary, fileName: string, toolPath: string | undefined) {
@@ -946,8 +1053,27 @@ function toolReturn(
     keys: staticKeys(site.node),
     structuredContent:
       structuredContent === undefined ? undefined : returnShape(site.module, structuredContent),
+    flags: Object.fromEntries(
+      (["isError", "resultType", "structuredContent"] as const).flatMap((key) => {
+        const value = outputProperty(site.node, key);
+        return value === undefined ? [] : [[key, staticResultValue(site.module, value)]];
+      }),
+    ),
     explicit: site.explicit,
   };
+}
+
+function staticResultValue(module: ParsedModule, expression: AnyNode): { value: unknown } | null {
+  const node = unwrap(expression);
+  if (node?.type === "Literal" && !node.regex) return { value: node.value };
+  if (node?.type === "UnaryExpression" && node.operator === "void") return { value: undefined };
+  if (
+    node?.type === "Identifier" &&
+    node.name === "undefined" &&
+    !module.references.get(node.start)?.resolved
+  )
+    return { value: undefined };
+  return null;
 }
 
 function returnShape(module: ParsedModule, expression: AnyNode): McpReturnShape {
@@ -1096,7 +1222,10 @@ interface SchemaCall {
   factory: string;
   shape: McpSchemaShape;
   module: ParsedModule;
+  valibotObject?: "empty" | "entries";
 }
+
+const JSON_SCHEMA_CONVERTERS = new Set(["toJSONSchema", "toJsonSchema"]);
 
 function schemaVendor(source: string): McpSchemaVendor | undefined {
   if (/^zod(?:\/|$)/.test(source)) return "zod";
@@ -1113,6 +1242,8 @@ function readSchemaCall(module: ParsedModule, expression: AnyNode): SchemaCall |
   if (callee?.type === "MemberExpression" && !callee.computed) {
     const receiver = unwrap(callee.object);
     const method = callee.property?.name;
+    // `z.toJSONSchema(schema)` and `schema.toJsonSchema()` already return plain JSON Schema.
+    if (JSON_SCHEMA_CONVERTERS.has(method)) return undefined;
     if (receiver?.type === "CallExpression") {
       const inner = readSchemaCall(module, receiver);
       if (!inner) return undefined;
@@ -1139,6 +1270,7 @@ function readSchemaCall(module: ParsedModule, expression: AnyNode): SchemaCall |
   const binding = importOf(module, callee);
   const vendor = binding && schemaVendor(binding.source);
   if (!vendor || binding.imported === "*" || binding.imported === "default") return undefined;
+  if (JSON_SCHEMA_CONVERTERS.has(binding.imported)) return undefined;
   return schemaFactory(module, vendor, binding.source, binding.imported, node);
 }
 
@@ -1163,6 +1295,21 @@ function schemaFactory(
     if (base === "pipe") {
       const inner = readSchemaCall(module, call.arguments?.[0]);
       shape = inner?.vendor === "valibot" ? inner.shape : "unknown";
+      if (inner?.vendor === "valibot" && inner.valibotObject)
+        return { vendor, source, factory, shape, module, valibotObject: inner.valibotObject };
+    } else if (base === "object") {
+      const entries = unwrap(call.arguments?.[0]);
+      return {
+        vendor,
+        source,
+        factory,
+        shape: "object",
+        module,
+        valibotObject:
+          entries?.type === "ObjectExpression" && entries.properties.length === 0
+            ? "empty"
+            : "entries",
+      };
     } else
       shape = VALIBOT_OBJECT.has(base)
         ? "object"
@@ -1245,6 +1392,7 @@ function readSchema(
       vendor: call.vendor,
       source: call.source,
       factory: call.factory,
+      ...(call.valibotObject ? { valibotObject: call.valibotObject } : {}),
       installedVersion: installedVersion(
         modules,
         call.module.file,
