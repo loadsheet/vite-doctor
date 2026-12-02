@@ -10,7 +10,6 @@ import { subset, validRange } from "semver";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
-import { nearestFunctionOrProgram } from "../../../core/rule-authoring.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
 import { nearestFunctionOrProgram } from "../../../core/rule-authoring.js";
