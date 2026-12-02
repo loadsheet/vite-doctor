@@ -25,9 +25,14 @@ const app = {
   "src/Page.vue": page,
 };
 
-async function run(files: Record<string, string>, resolvedHmr?: boolean, unrelatedHost = false) {
+async function run(
+  files: Record<string, string>,
+  resolvedHmr?: boolean,
+  unrelatedHost = false,
+  framework: "vue" | "nuxt" = "vue",
+) {
   const result = await runProjectFixture({
-    framework: "vue",
+    framework,
     rules: [noCircularImportAtHmrBoundary],
     files,
     extensions:
@@ -308,4 +313,165 @@ test("is Strict-only and reports nothing under the Recommended Preset", async ()
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test.each(["", "import { computed, defineAsyncComponent } from 'vue'"])(
+  "Meiliweb's Nuxt components render each other (Vue imports: %j)",
+  async (vueImports) => {
+    const diagnostics = await run(
+      {
+        ...app,
+        "app/components/documents/ArrayValueRenderer.vue": `<template>
+  <ValueRenderer v-for="value in values" :value="value" />
+</template>
+<script setup lang="ts">
+import ValueRenderer from './ValueRenderer.vue'
+defineProps<{ values: unknown[] }>()
+</script>`,
+        "app/components/documents/ValueRenderer.vue": `<template><component :is="component" :values="value" /></template>
+<script setup lang="ts">
+${vueImports}
+const props = defineProps<{ value: unknown }>()
+const ArrayValueRenderer = defineAsyncComponent(() => import('./ArrayValueRenderer.vue'))
+const component = computed(() => {
+  if (Array.isArray(props.value)) return ArrayValueRenderer
+  return 'span'
+})
+</script>`,
+        "app/components/settings/embedder/CompositeEmbedderForm.vue": `<template><EmbedderSourceForm v-model="embedder[part]" :part /></template>
+<script setup lang="ts">
+import EmbedderSourceForm from './EmbedderSourceForm.vue'
+</script>`,
+        "app/components/settings/embedder/EmbedderSourceForm.vue": `<template><CompositeEmbedderForm v-if="embedder.source === 'composite'" v-model="embedder" /></template>
+<script setup lang="ts">
+import CompositeEmbedderForm from './CompositeEmbedderForm.vue'
+</script>`,
+      },
+      undefined,
+      false,
+      "nuxt",
+    );
+
+    expect(diagnostics).toHaveLength(3);
+    const componentCycles = diagnostics.filter(({ file }) => file.startsWith("app/"));
+    expect(componentCycles.map(({ fix }) => fix)).toEqual([
+      expect.stringContaining("Preserve the recursive render"),
+      expect.stringContaining("Preserve the recursive render"),
+    ]);
+    expect(diagnostics.find(({ file }) => file === "src/router.ts")?.fix).toContain(
+      "Remove the import",
+    );
+  },
+);
+
+test("an async component used only in script does not prove a recursive render", async () => {
+  const diagnostics = await run({
+    "src/Parent.vue": `<template><Child /></template>
+<script setup>import Child from './Child.vue'</script>`,
+    "src/Child.vue": `<template><component :is="element" /></template>
+<script setup>
+import { defineAsyncComponent } from 'vue'
+const Parent = defineAsyncComponent(() => import('./Parent.vue'))
+const element = 'span'
+console.log(Parent)
+</script>`,
+  });
+
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]!.fix).toContain("Check how the component imported");
+  expect(diagnostics[0]!.fix).not.toContain("Remove the import");
+});
+
+test("a competing template binding is not evidence that the cycle renders", async () => {
+  const diagnostics = await run({
+    "src/Parent.vue": `<template><Child /></template>
+<script setup>import Child from './Child.vue'</script>`,
+    "src/Child.vue": `<template><parent-view /></template>
+<script setup>
+import ParentView from './Parent.vue'
+import parentView from './Other.vue'
+console.log(ParentView)
+</script>`,
+    "src/Other.vue": `<template><span /></template>`,
+  });
+
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]!.fix).toContain("Check how the component imported");
+  expect(diagnostics[0]!.fix).not.toContain("Preserve the recursive render");
+});
+
+test.each([
+  ["a local computed", "const computed = (getter) => 'span'", ""],
+  ["a shadowed return value", "", "const Parent = 'span'"],
+])("%s is not evidence that the cycle renders", async (_, localHelper, localReturn) => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [noCircularImportAtHmrBoundary],
+    files: {
+      "app/components/Parent.vue": `<template><Child /></template>
+<script setup>import Child from './Child.vue'</script>`,
+      "app/components/Child.vue": `<template><component :is="element" /></template>
+<script setup>
+import Parent from './Parent.vue'
+${localHelper}
+const element = computed(() => {
+  ${localReturn}
+  return Parent
+})
+</script>`,
+    },
+  });
+
+  const diagnostics = result.diagnostics.filter((item) => item.ruleId === ruleId);
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]!.diagnostic.fix).toContain("Check how the component imported");
+});
+
+test("recursive render advice in Nuxt avoids adding an auto-import back into the cycle", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [noCircularImportAtHmrBoundary],
+    files: {
+      "app/components/Parent.vue": `<template><Child /></template>
+<script setup>import Child from './Child.vue'</script>`,
+      "app/components/Child.vue": `<template><Parent v-if="nested" /></template>
+<script setup>
+import Parent from './Parent.vue'
+defineProps(['nested'])
+</script>`,
+    },
+  });
+
+  const diagnostics = result.diagnostics.filter((item) => item.ruleId === ruleId);
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]!.diagnostic.fix).toContain("a name Nuxt does not auto-import");
+});
+
+test("a statically imported component rendered via :is can close the recursive render", async () => {
+  const diagnostics = await run({
+    "src/Parent.vue": `<template><Child /></template>
+<script setup>import Child from './Child.vue'</script>`,
+    "src/Child.vue": `<template><component :is="Parent" /></template>
+<script setup>import Parent from './Parent.vue'</script>`,
+  });
+
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]!.fix).toContain("Preserve the recursive render");
+});
+
+test("a computed render choice can close a static component cycle", async () => {
+  const diagnostics = await run({
+    "src/Parent.vue": `<template><Child /></template>
+<script setup>import Child from './Child.vue'</script>`,
+    "src/Child.vue": `<template><component :is="element" /></template>
+<script setup>
+import { computed } from 'vue'
+import Parent from './Parent.vue'
+const props = defineProps(['nested'])
+const element = computed(() => props.nested ? Parent : 'span')
+</script>`,
+  });
+
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]!.fix).toContain("Preserve the recursive render");
 });
