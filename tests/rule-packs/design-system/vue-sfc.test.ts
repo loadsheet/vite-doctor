@@ -679,17 +679,17 @@ test("adds no second evidence gap for an SFC script Doctor could not parse eithe
 test("an edit for a Vue template class applies and compiles, including in a BOM-prefixed SFC", async () => {
   const { parse, compileTemplate } = await import("@vue/compiler-sfc");
   for (const source of [
-    "<template>\n  <div :class=\"'p-[13px]'\" />\n</template>\n",
-    '﻿<template>\n  <div class="p-[13px]" />\n</template>\n',
+    "<template>\n  <div :class=\"'bg-blue-500'\" />\n</template>\n",
+    '﻿<template>\n  <div class="bg-blue-500" />\n</template>\n',
   ]) {
     const result = await runProjectFixture({
       framework: "vue",
       dependencies: tailwind,
-      rules: [noArbitraryValues],
+      rules: [noRawColors],
       files: { "src/styles.css": theme, "src/Box.vue": source },
     });
     const fixed = applied(source, result.diagnostics[0]);
-    expect(fixed).toBe(source.replace("p-[13px]", "p-3.25"));
+    expect(fixed).toBe(source.replace("bg-blue-500", "bg-primary"));
     const { descriptor, errors } = parse(fixed);
     expect(errors).toEqual([]);
     const compiled = compileTemplate({
@@ -703,15 +703,15 @@ test("an edit for a Vue template class applies and compiles, including in a BOM-
 
 test("offers no edit when the template attribute encodes characters the edit would decode", async () => {
   const source =
-    "<template>\n  <div :class=\"'p-[13px] before:content-[&quot;hi&quot;]'\" />\n</template>\n";
+    "<template>\n  <div :class=\"'bg-blue-500 before:content-[&quot;hi&quot;]'\" />\n</template>\n";
   const result = await runProjectFixture({
     framework: "vue",
     dependencies: tailwind,
-    rules: [noArbitraryValues],
+    rules: [noRawColors],
     files: { "src/styles.css": theme, "src/Quote.vue": source },
   });
-  expect(result.diagnostics.map((d) => [d.code, d.fix ?? null])).toEqual([["DS0003", null]]);
-  expect(result.diagnostics[0]?.suggestion).toContain("p-3.25");
+  expect(result.diagnostics.map((d) => [d.code, d.fix ?? null])).toEqual([["DS0002", null]]);
+  expect(result.diagnostics[0]?.suggestion).toContain("bg-primary");
 });
 
 test("Nuxt UI tokens stay exempt when a custom message or settings note rewrites the finding", async () => {

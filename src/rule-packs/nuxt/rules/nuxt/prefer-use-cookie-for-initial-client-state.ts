@@ -7,6 +7,8 @@ import {
   report,
 } from "./shared.js";
 import { hasNoSsrCaller, isNuxtUiShortcutCallback } from "./evidence.js";
+import { nuxtStateInitializer } from "./no-diverging-usestate-init.js";
+import { returnsDefinedOnServer } from "../../../../core/internal/doctor-helpers.js";
 
 export const preferUseCookieForInitialClientState = createRule({
   meta: {
@@ -32,10 +34,15 @@ export const preferUseCookieForInitialClientState = createRule({
           )
         )
           return;
+        const initializer = nuxtStateInitializer(ctx, node);
         if (
           isNuxtUiShortcutCallback(ctx, node) ||
-          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt) ||
-          hasNoSsrCaller(ctx, node)
+          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, {
+            initialRender: !initializer || !returnsDefinedOnServer(initializer, ctx.file.text),
+            vueSfc: ctx.file.isVueSfc,
+            nuxt: ctx.project.nuxt,
+          }) ||
+          hasNoSsrCaller(ctx, node, true)
         )
           return;
         report(
