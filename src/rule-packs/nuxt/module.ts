@@ -97,6 +97,7 @@ type NuxtDoctorEvidence = {
     dev?: boolean;
     preset?: string;
     scanDirs?: string[];
+    alias?: Record<string, string>;
     plugins?: string[];
     virtual?: Record<string, unknown>;
     storage?: Record<string, unknown>;
@@ -187,7 +188,10 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
           );
         })
         .map((handler: any) => ({
-          file: relative(nuxt.options.rootDir, handler.handler),
+          file: relative(
+            nuxt.options.rootDir,
+            nitroRegistrationFile(handler.handler, nitro.options.alias) ?? handler.handler,
+          ),
           route: handler.route,
           method: handler.method,
           middleware: handler.middleware,
@@ -1357,6 +1361,15 @@ function serializeImportTransform(transform: any) {
   };
 }
 
+function nitroRegistrationFile(id: string, aliases: Record<string, string> = {}) {
+  const path = resolveNitroAlias(id, aliases);
+  if (!isAbsolute(path)) return;
+  const extensions = ["", ".mjs", ".cjs", ".js", ".mts", ".cts", ".ts", ".json"];
+  return [path, join(path, "index")]
+    .flatMap((base) => extensions.map((extension) => base + extension))
+    .find((file) => statSync(file, { throwIfNoEntry: false })?.isFile());
+}
+
 function nitroPluginEvidence(
   options: NonNullable<NuxtDoctorEvidence["nitroOptions"]>,
   rootDir: string,
@@ -1385,7 +1398,7 @@ function nitroPluginEvidence(
     if (key !== undefined && (nitro2 ? resolved.has(key) : Object.hasOwn(virtual, key))) {
       assessments[id] = assessVirtualPlugin(id, nitro2 ? resolved.get(key) : virtual[key]);
     } else {
-      files.push(resolve(rootDir, id));
+      files.push(nitroRegistrationFile(id, options.alias) ?? resolve(rootDir, id));
     }
   }
   return {

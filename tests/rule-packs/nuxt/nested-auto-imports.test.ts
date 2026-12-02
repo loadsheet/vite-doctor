@@ -1,5 +1,12 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { buildNuxt, loadNuxt } from "nuxt/kit";
+import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
+import { defineDoctorExtension, defineRulePack, runDoctor } from "../../../src/core/index.ts";
 import { runProjectFixture, runRuleFixture } from "../../../src/core/testkit.ts";
+import nuxtDoctorModule from "../../../src/rule-packs/nuxt/module.ts";
 import {
   noNestedAutoimportAssumption,
   noNestedSharedAutoimportAssumption,
@@ -128,6 +135,78 @@ test.each(["handler", "plugin"])(
     ]);
   },
 );
+
+test("uses the Nitro registry for aliased handlers and extensionless plugins in a Nuxt manifest", async () => {
+  const root = mkdtempSync(join(tmpdir(), "doctor-nitro-consumers-"));
+  const cwd = process.cwd();
+  let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
+  try {
+    symlinkSync(
+      fileURLToPath(new URL("../../../node_modules", import.meta.url)),
+      join(root, "node_modules"),
+      "junction",
+    );
+    const files = {
+      "package.json": JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
+      "nuxt.config.ts": `export default defineNuxtConfig({
+        serverHandlers: [{ route: '/api/total', handler: '~~/backend/handler.ts' }],
+        nitro: {
+          plugins: ['~~/backend/plugin'],
+          imports: { imports: [{ name: 'nitroOnly', from: '~~/shared/utils/deep/nitro-only.ts' }] },
+        },
+      })`,
+      "app/app.vue":
+        "<script setup>const value = nitroOnly()</script><template>{{ value }}</template>",
+      "backend/handler.ts": "export default defineEventHandler(() => nitroOnly())",
+      "backend/plugin.ts": "export default defineNitroPlugin(() => { nitroOnly() })",
+      "shared/utils/deep/nitro-only.ts": "export const nitroOnly = () => 2",
+    };
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), text);
+    }
+    process.chdir(root);
+    nuxt = await loadNuxt({
+      cwd: root,
+      overrides: { _prepare: true, modules: [nuxtDoctorModule], telemetry: false },
+    });
+    await buildNuxt(nuxt);
+    await nuxt.close();
+    nuxt = undefined;
+    const result = await runDoctor({
+      root,
+      framework: "nuxt",
+      cache: false,
+      extensions: [
+        defineDoctorExtension({
+          name: "fixture",
+          rulePacks: [
+            defineRulePack({
+              name: "fixture",
+              version: "0.0.0",
+              rules,
+              presets: { recommended: rules.map((rule) => rule.meta.id) },
+            }),
+          ],
+        }),
+      ],
+    });
+    const findings = result.diagnostics.filter(({ code }) => code === "NUXT0058");
+    expect(findings.flatMap(({ related }) => related?.map(({ file }) => file))).toEqual([
+      join(root, "app/app.vue"),
+    ]);
+    const manifest = JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"));
+    expect(manifest.resolvedServerHandlers).toContainEqual({
+      route: "/api/total",
+      file: "backend/handler.ts",
+    });
+    expect(manifest.nitroPlugins).toContain(join(root, "backend/plugin.ts"));
+  } finally {
+    await nuxt?.close();
+    process.chdir(cwd);
+    rmSync(root, { force: true, recursive: true });
+  }
+});
 
 test("source-only environment overrides leave app registration unknown", async () => {
   const result = await runProjectFixture({
