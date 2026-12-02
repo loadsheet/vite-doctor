@@ -1,6 +1,6 @@
 import { relative } from "pathe";
 import { gte, valid } from "semver";
-import type { RuleContext } from "../../../../core/index.js";
+import type { ImportGraph, RuleContext } from "../../../../core/index.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
 import { AnyNode, createRule, toPosixPath } from "./shared.js";
@@ -14,8 +14,10 @@ import {
   layerSrcDir,
   resolveSpecifier,
   rootLayer,
+  sideOf,
   staticString,
   type BoundaryFile,
+  type LayerDirs,
 } from "./import-boundaries.js";
 import { diagnostics } from "../../diagnostics.js";
 import { importsInferredServerTypes } from "./server-type-origin.js";
@@ -112,11 +114,8 @@ async function serverImportVisitor(
   if (!importer || importer.side === "server") return;
   const side = importer.side;
   if (
-    side === "app" &&
-    SERVER_ONLY_APP_ENTRY.test(
-      relative(layerSrcDir(importer.file, importer.layer), importer.file),
-    ) &&
-    !(await ctx.inventory.importGraph()).importersOf(ctx.file.path).some((edge) => !edge.typeOnly)
+    isServerOnlyAppEntry(importer.file, importer.layer) &&
+    !hasClientCapableImporter(ctx, await ctx.inventory.importGraph(), importer)
   )
     return;
   let serverOnly: Set<number> | undefined;
@@ -127,6 +126,27 @@ async function serverImportVisitor(
       return;
     onImport(found, side);
   });
+}
+
+function isServerOnlyAppEntry(file: string, layer: LayerDirs): boolean {
+  return (
+    sideOf(file, layer) === "app" &&
+    SERVER_ONLY_APP_ENTRY.test(relative(layerSrcDir(file, layer), file))
+  );
+}
+
+function hasClientCapableImporter(ctx: RuleContext, graph: ImportGraph, importer: BoundaryFile) {
+  const pending = [importer.file];
+  const visited = new Set(pending);
+  for (const file of pending) {
+    for (const edge of graph.importersOf(file)) {
+      if (edge.typeOnly || edge.clientReachable === false || visited.has(edge.from)) continue;
+      if (!isServerOnlyAppEntry(edge.from, layerFor(ctx, edge.from, importer.layers))) return true;
+      visited.add(edge.from);
+      pending.push(edge.from);
+    }
+  }
+  return false;
 }
 
 function serverOnlyImports(ctx: RuleContext): Set<number> {

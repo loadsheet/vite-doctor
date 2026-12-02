@@ -495,6 +495,71 @@ export default defineNuxtPlugin(() => {})`,
 });
 
 test.each([
+  ["no client importer", {}],
+  [
+    "a type-only client importer",
+    {
+      "app/app.vue": `<script setup lang="ts">
+import type { Audit } from './plugins/audit.server'
+</script>`,
+    },
+  ],
+  [
+    "a direct client importer",
+    {
+      "app/app.vue": `<script setup>
+import { audit } from './plugins/audit.server'
+audit()
+</script>`,
+    },
+  ],
+  [
+    "a transitive client importer",
+    {
+      "app/app.vue": `<script setup>
+import { consume } from './plugins/consumer.server'
+consume()
+</script>`,
+    },
+  ],
+] as const)("checks a server plugin chain with %s", async (scenario, clientFiles) => {
+  const file = "app/plugins/audit.server.ts";
+  const diagnostics = await run({
+    "server/utils/pricing.ts": `${serverUtils["server/utils/pricing.ts"]}\nexport type Price = number`,
+    [file]: `import { formatPrice } from '#server/utils/pricing'
+import type { Price } from '#server/utils/pricing'
+export type Audit = Price
+export const audit = () => formatPrice(100)
+export default defineNuxtPlugin(() => { audit() })`,
+    "app/plugins/consumer.server.ts": `import { audit } from './audit.server'
+export const consume = () => audit()
+export default defineNuxtPlugin(consume)`,
+    ...clientFiles,
+  });
+  expect(diagnostics).toEqual(
+    scenario === "a direct client importer" || scenario === "a transitive client importer"
+      ? [
+          { code: "NUXT0075", file, line: 1 },
+          { code: "NUXT0076", file, line: 2 },
+        ]
+      : [],
+  );
+});
+
+test("terminates a cycle of server-only app entries", async () => {
+  const diagnostics = await run({
+    "app/plugins/audit.server.ts": `import { consume } from './consumer.server'
+import { formatPrice } from '#server/utils/pricing'
+export const audit = () => formatPrice(100)
+export default defineNuxtPlugin(consume)`,
+    "app/plugins/consumer.server.ts": `import { audit } from './audit.server'
+export const consume = () => audit()
+export default defineNuxtPlugin(() => {})`,
+  });
+  expect(diagnostics).toEqual([]);
+});
+
+test.each([
   "app/plugins/audit.client.ts",
   "app/plugins/nested/index.server.ts",
   "app/utils/audit.server.ts",
