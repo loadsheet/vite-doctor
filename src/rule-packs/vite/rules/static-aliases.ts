@@ -1,5 +1,5 @@
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { dirname, isAbsolute, resolve } from "pathe";
+import { dirname, isAbsolute, normalize, resolve } from "pathe";
 import type { RuleFileSystem } from "../../../core/index.js";
 import {
   analyzeScript,
@@ -98,7 +98,7 @@ function aliasReplacement(scope: ScriptScope, node: AnyNode, file: string): stri
           !scope.references.get(constructor)?.resolved))
     ) {
       try {
-        return resolve(fileURLToPath(new URL(url, pathToFileURL(file))));
+        return normalize(fileURLToPath(new URL(url, pathToFileURL(file))));
       } catch {
         return;
       }
