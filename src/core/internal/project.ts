@@ -494,6 +494,10 @@ async function detectNuxt(
     layers: manifest?.layers ?? [{ root, priority: 0 }],
     localLayerAliases: manifest?.localLayerAliases,
     productionBuildCache: manifestCurrent ? manifest?.productionBuildCache : undefined,
+    asyncContext:
+      (manifestCurrent ? manifest?.asyncContext : undefined) ??
+      readNuxtConfigExperimentalBoolean(root, configs, "asyncContext") ??
+      undefined,
     granularCachedData:
       manifestCurrent && typeof manifest?.granularCachedData === "boolean"
         ? { enabled: manifest.granularCachedData, source: "manifest" }

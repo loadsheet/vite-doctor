@@ -4,7 +4,7 @@ vite-doctor/nuxt               77 rules
 vite-doctor/vue                53 rules
 vite-doctor/vite               33 rules
 vite-doctor/nitro              23 rules
-vite-doctor/h3                 20 rules
+vite-doctor/h3                 21 rules
 vite-doctor/typescript         15 rules
 vite-doctor/vueuse             10 rules
 vite-doctor/design-system       9 rules
