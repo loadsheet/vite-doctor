@@ -33,7 +33,7 @@ function rawReason(tool: McpToolDefinition, schema: LibrarySchema): string | und
 function fix(tool: McpToolDefinition, schema: LibrarySchema): string {
   switch (schema.library.vendor) {
     case "zod":
-      return "Build the schema with Zod 4.2 or later imported from `zod`, which h3-mcp converts itself, or pass `z.toJSONSchema(schema)` instead.";
+      return "Build the schema with Zod 4.2 or later imported from `zod`, which h3-mcp converts itself, or pass the JSON Schema it generates, such as `z.toJSONSchema(schema)` on Zod 4.";
     case "arktype":
       return "Upgrade ArkType to 2.1.28 or later, or pass `schema.toJsonSchema()` instead.";
     case "valibot":
