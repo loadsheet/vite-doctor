@@ -644,7 +644,7 @@ console.log(manifest, token, read)`,
   const unknownBody = await response.json() as unknown
   const identity = (await response.json()) as { email?: unknown; profile?: { name?: unknown } } | null
   const parsed: { id?: unknown } | null = JSON.parse(text)
-  const error = await response.json().catch(() => undefined) as { message?: string } | undefined
+  const error = await response.json().catch(() => undefined) as { message?: unknown } | undefined
   return { user, items, raw, validated, unknownBody, identity, parsed, error }
 }`,
       },
