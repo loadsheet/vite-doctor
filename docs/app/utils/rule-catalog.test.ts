@@ -479,8 +479,8 @@ test("fetch factory docs demonstrate createUseFetch", async () => {
   const rule = docs.find((item) => item.id === "nuxt/fetch/prefer-create-use-fetch");
 
   expect(rule).toBeTruthy();
-  expect(rule!.examples[0]!.invalid).toContain("useFetch('/api/orders')");
-  expect(rule!.examples[0]!.valid).toContain("createUseFetch('/api/orders')");
+  expect(rule!.examples[0]!.invalid).toContain("useFetch(path, { baseURL: '/api' })");
+  expect(rule!.examples[0]!.valid).toContain("createUseFetch({ baseURL: '/api' })");
 });
 
 test("rule explorer model filters and sorts rules", async () => {
