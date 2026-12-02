@@ -2338,7 +2338,7 @@ export const ruleDocumentationMetadata = {
   },
   "vite/assets/no-public-src-import": {
     description: "Flags media and font imports from the project's root public directory.",
-    why: "Files in public are copied as-is and served from the root URL. Import image, font, and media assets from source when they need bundling, or reference public assets by URL when they should stay static. Dependency subpaths and source folders named public are not the project public directory. This rule resolves relative paths and standard Nuxt aliases against Project Inventory and uses the resolved publicDir supplied by the Vite Plugin Surface, including disabled directories. Without that inventory it assumes the default root public directory; custom Vite aliases and executable config settings are not inferred. Static JSON data imports are allowed because SSR pages may need build-time data instead of a runtime fetch.",
+    why: "Files in public are copied as-is and served from the root URL. Import image, font, and media assets from source when they need bundling, or reference public assets by URL when they should stay static. Dependency subpaths and source folders named public are not the project public directory. This rule resolves relative paths and standard Nuxt aliases against Project Inventory and uses the resolved publicDir supplied by the Vite Plugin Surface, including disabled directories. Without that inventory it assumes the default root public directory; custom Vite aliases and executable config settings are not inferred. Static JSON data imports are allowed because SSR pages may need build-time data instead of a runtime fetch. Explicit ?raw and ?inline imports are allowed because they ask Vite for content that a public URL does not provide.",
     recommendedReplacement:
       "Reference public media and font assets by root-relative URL, or move bundled assets into source.",
     examples: [
@@ -3546,7 +3546,7 @@ export const ruleDocumentationMetadata = {
   "vue/template/no-index-key-on-stateful-list": {
     description:
       'Finds v-for lists keyed by the iteration index where the keyed element holds state: an element with v-model, a native input, textarea or select, a child of <TransitionGroup>, or a component whose source keeps local state. Doctor reads the component it resolves through a relative .vue import or the Nuxt component registry, and counts ref(), reactive(), defineModel(), Options API data(), v-model, form controls, <details>, transitions, and child components that keep state. A ref the template binds with ref="name" is a DOM handle and does not count. A component Doctor cannot read is reported, with low confidence, only when its name says it holds input or open state, such as UInput or SelectMenu.',
-    why: "Vue reuses DOM nodes and component instances by key. With an index key, inserting, removing or reordering items keeps each instance at its position and only patches its props, so component state, unbound input values, focus and <TransitionGroup> animations attach to a different item. A child that only renders its props and slots has nothing to misplace, so an index key there is fine. Lists over number ranges, literal arrays and top-level const array literals are skipped because they never change.",
+    why: "Vue reuses DOM nodes and component instances by key. With an index key, inserting, removing or reordering items keeps each instance at its position and only patches its props, so component state, unbound input values, focus and <TransitionGroup> animations attach to a different item. A child that only renders its props and slots has nothing to misplace. Doctor skips fixed array literals, including computed arrays whose entries are built from literals and fixed translation keys. It also skips inputs over character slots made by padding and slicing a string when the bound value is the item and the ID, ref and input handler all identify the slot by index. Unresolved layout names such as InputGroup alone do not establish state.",
     recommendedReplacement:
       'Key each item by a stable, unique field of the item itself. The fix names that field, such as :key="todo.id", when the template reads it or the item\'s literal or declared type has it. If the data has no id, assign one when the item is created rather than deriving it from its position.',
     examples: [
@@ -3694,9 +3694,10 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/prefer-use-scroll-and-element": {
     description:
-      "Finds VueUse project code that should use the supported use scroll and element pattern instead.",
-    why: "VueUse scroll helpers provide reactive coordinates and manage listeners across mounting, target changes, and disposal.",
-    recommendedReplacement: "Use the VueUse-supported use scroll and element pattern instead.",
+      "Finds scroll coordinate and element bounds reads that can use reactive VueUse state. Skips scroll commands and layout snapshots in template gesture handlers, in a Vue nextTick() callback or after a confirmed await, and in watchers with explicit pre or post flush timing. Named callbacks used outside these handlers or schedulers do not get the callback exemption.",
+    why: "VueUse scroll and bounds helpers keep values reactive and manage their listeners and observers.",
+    recommendedReplacement:
+      "Use useWindowScroll() or useElementBounding() when the value needs to stay reactive. Keep native APIs for one-time measurements and scroll commands.",
     examples: [
       {
         title: "Use VueUse scroll helpers",
