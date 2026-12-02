@@ -2624,7 +2624,7 @@ function getTemplateBlock(ctx: RuleContext) {
   )?.template;
 }
 
-const CLIENT_ONLY_TAGS = new Set(["ClientOnly", "client-only"]);
+export const CLIENT_ONLY_TAGS: ReadonlySet<string> = new Set(["ClientOnly", "client-only"]);
 const NUXT_TIME_TAGS = new Set(["NuxtTime", "nuxt-time"]);
 const CONTROL_DIRECTIVES = new Set(["if", "else-if", "show", "for"]);
 
