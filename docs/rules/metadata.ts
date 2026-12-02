@@ -3366,14 +3366,16 @@ export const ruleDocumentationMetadata = {
   "vue/style/prefer-define-model": {
     description: "Finds Vue style code that should use the supported define model pattern instead.",
     why: "defineModel() keeps a component's model prop, update event, modifiers, and type in one compiler-checked declaration.",
-    recommendedReplacement: "Use the Vue-supported define model pattern instead.",
+    recommendedReplacement:
+      "Use defineModel() and keep the prop's type, required, and default options in its options object.",
     examples: [
       {
         title: "Use defineModel",
         language: "vue",
         invalid:
           "<script setup lang=\"ts\">\ndefineProps<{ modelValue: string }>()\nconst emit = defineEmits<{ 'update:modelValue': [value: string] }>()\n</script>",
-        valid: '<script setup lang="ts">\nconst modelValue = defineModel<string>()\n</script>',
+        valid:
+          '<script setup lang="ts">\nconst modelValue = defineModel<string>({ required: true })\n</script>',
       },
     ],
   },
@@ -3545,7 +3547,7 @@ export const ruleDocumentationMetadata = {
   "vue/template/no-index-key-on-stateful-list": {
     description:
       'Finds v-for lists keyed by the iteration index where the keyed element holds state: an element with v-model, a native input, textarea or select, a child of <TransitionGroup>, or a component whose source keeps local state. Doctor reads the component it resolves through a relative .vue import or the Nuxt component registry, and counts ref(), reactive(), defineModel(), Options API data(), v-model, form controls, <details>, transitions, and child components that keep state. A ref the template binds with ref="name" is a DOM handle and does not count. A component Doctor cannot read is reported, with low confidence, only when its name says it holds input or open state, such as UInput or SelectMenu.',
-    why: "Vue reuses DOM nodes and component instances by key. With an index key, inserting, removing or reordering items keeps each instance at its position and only patches its props, so component state, unbound input values, focus and <TransitionGroup> animations attach to a different item. A child that only renders its props and slots has nothing to misplace, so an index key there is fine. Lists over number ranges, literal arrays and top-level const array literals are skipped because they never change.",
+    why: "Vue reuses DOM nodes and component instances by key. With an index key, inserting, removing or reordering items keeps each instance at its position and only patches its props, so component state, unbound input values, focus and <TransitionGroup> animations attach to a different item. A child that only renders its props and slots has nothing to misplace. Doctor skips fixed array literals, including computed arrays whose entries are built from literals and fixed translation keys. It also skips inputs over character slots made by padding and slicing a string when the bound value is the item and the ID, ref and input handler all identify the slot by index. Unresolved layout names such as InputGroup alone do not establish state.",
     recommendedReplacement:
       'Key each item by a stable, unique field of the item itself. The fix names that field, such as :key="todo.id", when the template reads it or the item\'s literal or declared type has it. If the data has no id, assign one when the item is created rather than deriving it from its position.',
     examples: [
