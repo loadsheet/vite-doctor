@@ -580,6 +580,34 @@ local.setLocaleMessage('en', { notice: 'Updated' })
   expect(diagnostics.map(({ severity }) => severity)).toEqual(expected);
 });
 
+test.each<{ configOverride: string; layers: Record<string, string>; expected: string[] }>([
+  { configOverride: "", layers: {}, expected: [] },
+  { configOverride: ",$production: { i18n: false }", layers: {}, expected: ["warn"] },
+  {
+    configOverride: "",
+    layers: { "layers/ui/nuxt.config.ts": "export default defineNuxtConfig({ i18n: false })" },
+    expected: ["warn"],
+  },
+])(
+  "traces JSON loaded by an imported Nuxt I18n module only without config overrides",
+  async ({ configOverride, layers, expected }) => {
+    const diagnostics = await vHtml(
+      {
+        ...layers,
+        "nuxt.config.ts": `import i18n from '@nuxtjs/i18n'
+export default defineNuxtConfig({
+  modules: [[i18n, { locales: [{ code: 'en', file: 'en.json' }] }]]${configOverride}
+})`,
+        "i18n/locales/en.json": JSON.stringify({ notice: "<p>Static</p>" }),
+        "app/components/Page.vue": `<template><div v-html="$t('notice')" /></template>`,
+      },
+      "nuxt",
+      { "@nuxtjs/i18n": "^10.0.0" },
+    );
+    expect(diagnostics.map(({ severity }) => severity)).toEqual(expected);
+  },
+);
+
 test("uses the v8 locale directory rather than a leftover v9 locale file", async () => {
   const diagnostics = await vHtml(
     {
