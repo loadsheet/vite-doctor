@@ -555,6 +555,25 @@ test("wolfstar-project/wolfstar.rocks .storybook/main.ts:143 resolves #component
   ]);
 });
 
+test("finds the Storybook config in a workspace package", async () => {
+  const result = await run({
+    "package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+    "packages/ui/package.json": JSON.stringify({ dependencies: { vite: "^8.0.0" } }),
+    ...Object.fromEntries(
+      Object.entries(storybookFixture()).map(([file, source]) => [`packages/ui/${file}`, source]),
+    ),
+  });
+  expect(result.diagnostics).toMatchObject([
+    {
+      code: "VITE0028",
+      file: expect.stringMatching(/\/packages\/ui\/\.storybook\/main\.ts$/),
+      related: [
+        { file: expect.stringMatching(/\/packages\/ui\/app\/components\/mana\/Button\.vue$/) },
+      ],
+    },
+  ]);
+});
+
 test.each([
   "newConfig.plugins = [];",
   "newConfig.plugins.shift();",
