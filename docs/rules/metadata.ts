@@ -1009,16 +1009,18 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/async-data-explicit-key-for-refreshable": {
     description:
-      "Finds Nuxt project code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
+      "Finds a keyed refreshNuxtData() call whose key no useFetch() or useAsyncData() call declares, while an unkeyed useFetch() fetches that same URL.",
+    why: "Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. A keyed refresh using the URL therefore misses that fetch, while the returned refresh() already targets the generated key. This rule does not check clearNuxtData(), which can clear payload entries even if no async-data call registered the key.",
     recommendedReplacement:
-      "Use the Nuxt-supported async data explicit key for refreshable pattern instead.",
+      "Find the fetch the keyed refresh is meant for. Set its key option to the matching key, or use the refresh() that the fetch returns.",
     examples: [
       {
-        title: "Add explicit refresh key",
+        title: "Give the intended fetch the key a keyed refresh names",
         language: "ts",
-        invalid: "const { data, refresh } = await useFetch('/api/profile')",
-        valid: "const { data, refresh } = await useFetch('/api/profile', {\n  key: 'profile',\n})",
+        invalid:
+          "// app.vue\nconst { data: projects } = await useFetch('/api/projects')\n\n// pages/projects/[id].vue\nawait refreshNuxtData('/api/projects')",
+        valid:
+          "// app.vue\nconst { data: projects } = await useFetch('/api/projects', {\n  key: '/api/projects',\n})\n\n// pages/projects/[id].vue\nawait refreshNuxtData('/api/projects')",
       },
     ],
   },
