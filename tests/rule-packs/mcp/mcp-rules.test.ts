@@ -711,6 +711,77 @@ describe("MCP tool output", () => {
     ).toEqual([]);
   });
 
+  test("reports incubrain/foundry layer/server/mcp/tools/what-changed.ts:70, an auto-imported jsonResult()", async () => {
+    const handler =
+      "async ({ since }) => {\n  try {\n    const items = (await listPages()).flat()\n" +
+      "    return jsonResult({\n      items,\n      total: items.length,\n      since: since || null,\n    })\n  }\n" +
+      "  catch (error) {\n    return errorResult(`Failed to check changes: ${String(error)}`)\n  }\n}";
+    const found = await messages(
+      {
+        "server/mcp/tools/what-changed.ts": `export default defineMcpTool({\n  description: 'Change detection',\n  annotations: { title: 'What changed', readOnlyHint: true },\n  cache: '5m',\n  handler: ${handler},\n})\n`,
+        "server/mcp/tools/compact.ts":
+          "export default defineMcpTool({ annotations: { title: 'Compact', readOnlyHint: true }, handler: () => jsonResult({ a: 1 }, false) })\n",
+      },
+      { "@nuxtjs/mcp-toolkit": "^0.18.1", nuxt: "^4.0.0" },
+    );
+    expect(
+      found.map((diagnostic) => `${diagnostic.code} ${relativePath(diagnostic.file)}`),
+    ).toEqual(["MCP0004 server/mcp/tools/what-changed.ts"]);
+    expect(found[0]?.suggestion).toContain("Pass `false`");
+  });
+
+  test.each([
+    ["server/utils/json.ts", "export const jsonResult = (data: unknown) => JSON.stringify(data)"],
+    ["server/utils/jsonResult.ts", "export default (data: unknown) => JSON.stringify(data)"],
+    [
+      "shared/utils/json.ts",
+      "const compact = (data: unknown) => JSON.stringify(data); export { compact as jsonResult }",
+    ],
+  ])("skips the project's auto-imported jsonResult from %s", async (file, source) => {
+    expect(
+      await codes(
+        {
+          [file]: source,
+          "server/mcp/tools/docs.ts":
+            "export default defineMcpTool({ annotations: { title: 'Docs', readOnlyHint: true }, handler: () => jsonResult({ id: 1 }) })\n",
+        },
+        nuxtToolkit,
+      ),
+    ).toEqual([]);
+  });
+
+  test.each([
+    ["@nuxtjs/mcp-toolkit/server", true],
+    ["/project/node_modules/@nuxtjs/mcp-toolkit/dist/runtime/server/utils/result.js", true],
+    ["/project/layers/custom/server/utils/result.ts", false],
+    [undefined, false],
+  ])("uses Nitro's resolved jsonResult source (%s)", async (from, reports) => {
+    const result = await runProjectFixture({
+      framework: "nuxt",
+      dependencies: nuxtToolkit,
+      rules,
+      files: {
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: new Date(Date.now() + 10_000).toISOString(),
+          nuxtVersion: "4.5.2",
+          appDir: "app",
+          components: [],
+          layers: [],
+          nitroAutoImportEnabled: true,
+          nitroAutoImports: from ? [{ name: "jsonResult", from }] : [],
+        }),
+        "server/mcp/tools/docs.ts":
+          "export default defineMcpTool({ annotations: { title: 'Docs', readOnlyHint: true }, handler: () => jsonResult({ id: 1 }) })\n",
+        ...(reports && {
+          "server/utils/jsonResult.ts": "export default (data: unknown) => JSON.stringify(data)",
+        }),
+      },
+    });
+    expect(result.diagnostics.filter(({ code }) => code === "MCP0004")).toHaveLength(
+      reports ? 1 : 0,
+    );
+  });
+
   test("leaves plain values alone for libraries that don't indent them", async () => {
     expect(
       await codes({
