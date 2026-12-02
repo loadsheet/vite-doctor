@@ -1,20 +1,25 @@
 import { isAbsolute, join, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
-import { parseScript } from "../../../../core/internal/script.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
-import { fileScriptScope } from "../../../../core/internal/script-scope.js";
-import { parseSfcFile, parseVueScripts } from "../../../../core/internal/sfc.js";
-import { AnyNode, createRule, report, walkScriptLocal } from "./shared.js";
+import {
+  analyzeScript,
+  fileScriptScope,
+  scopeDialect,
+  type ScriptScope,
+  type ScopeReference,
+} from "../../../../core/internal/script-scope.js";
+import { createVueScriptForParsing, parseSfcFile } from "../../../../core/internal/sfc.js";
+import { AnyNode, createRule, report } from "./shared.js";
 import { getObjectPropertyValue, isFunctionNode, unwrapExpression } from "./async-data.js";
-import { isNuxtAppExport } from "./nuxt-app-binding.js";
+import { isNuxtAppExport, isNuxtAppSource } from "./nuxt-app-binding.js";
 
 const RULE_ID = "nuxt/async-data-explicit-key-for-refreshable";
-const KEYED_CONSUMERS = new Set(["refreshNuxtData", "clearNuxtData"]);
+const REFRESH = "refreshNuxtData";
 const FETCH_CALLS = new Set(["useFetch", "useLazyFetch"]);
 const ASYNC_DATA_CALLS = new Set(["useAsyncData", "useLazyAsyncData"]);
 const FACTORY_CALLS = new Set(["createUseFetch", "createUseAsyncData"]);
 const PRODUCERS = new Set([...FETCH_CALLS, ...ASYNC_DATA_CALLS, ...FACTORY_CALLS]);
-const CACHE_ACCESSOR = "useNuxtData";
+const PRODUCER_MODULES = ["composables/fetch", "composables/asyncData"];
 // Options that feed useFetch's generated key or change what it fetches or caches. A candidate with
 // one of these is not the same request as the consumer's URL key.
 const NOT_CANDIDATE_OPTIONS = [
@@ -26,16 +31,17 @@ const NOT_CANDIDATE_OPTIONS = [
   "$fetch",
   "getCachedData",
 ];
-const CONSUMER_TEXT_RE = /\b(?:refreshNuxtData|clearNuxtData)\b/;
+const CONSUMER_TEXT_RE = /\brefreshNuxtData\b/;
 const DATA_KEY_TEXT_RE =
-  /\b(?:refreshNuxtData|clearNuxtData|useNuxtData|use(?:Lazy)?(?:Fetch|AsyncData)|createUse(?:Fetch|AsyncData))\b/;
+  /(?:#app\b|#imports\b|["']nuxt(?:["'/])|\/nuxt\/dist\/app\/|\b(?:use(?:Lazy)?(?:Fetch|AsyncData)|createUse(?:Fetch|AsyncData))\b)/;
 const SCRIPT_RE = /\.(?:vue|[cm]?[jt]sx?)$/;
-const NUXT_CONFIG_RE = /(?:^|\/)nuxt\.config\.[cm]?[jt]s$/;
+const NUXT_CONFIG_RE = /(?:^|\/)nuxt\.config\.(?:[cm]?[jt]s|json)$/;
 const NUXT_CONFIG_FILES = [
   "nuxt.config.ts",
   "nuxt.config.mts",
   "nuxt.config.js",
   "nuxt.config.mjs",
+  "nuxt.config.json",
 ];
 
 interface Candidate {
@@ -50,7 +56,6 @@ interface KeyEvidence {
 }
 
 interface DataKeyIndex extends KeyEvidence {
-  cache: KeyEvidence;
   /** Unkeyed useFetch calls by their static URL. */
   candidates: Map<string, Candidate[]>;
 }
@@ -78,30 +83,21 @@ export const asyncDataExplicitKeyForRefreshable = createRule({
         if (!scope) return;
         for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
           const callee = call.callee;
-          if (callee?.type !== "Identifier" || !KEYED_CONSUMERS.has(callee.name)) continue;
+          if (callee?.type !== "Identifier" || callee.name !== REFRESH) continue;
           if (
-            !isNuxtAppExport(
-              scope.references.get(callee),
-              nuxt,
-              callee.name,
-              "composables/asyncData",
-            )
+            !isNuxtAppExport(scope.references.get(callee), nuxt, REFRESH, "composables/asyncData")
           )
             continue;
-          reportUnreachedKeys(ctx, index, call, callee.name);
+          reportUnreachedKeys(ctx, index, call);
         }
       },
     };
   },
 });
 
-function reportUnreachedKeys(ctx: RuleContext, index: DataKeyIndex, node: AnyNode, callee: string) {
-  const clearing = callee === "clearNuxtData";
+function reportUnreachedKeys(ctx: RuleContext, index: DataKeyIndex, node: AnyNode) {
   const unreached = consumerKeys(node).filter(
-    (key) =>
-      !mayHaveKey(index, key) &&
-      !(clearing && mayHaveKey(index.cache, key)) &&
-      index.candidates.has(key),
+    (key) => !mayHaveKey(index, key) && index.candidates.has(key),
   );
   if (!unreached.length) return;
   const keys = unreached.map((key) => JSON.stringify(key)).join(", ");
@@ -115,10 +111,10 @@ function reportUnreachedKeys(ctx: RuleContext, index: DataKeyIndex, node: AnyNod
     RULE_ID,
     "warn",
     "fetching",
-    `${callee}() names ${keys}, but no useFetch() or useAsyncData() call declares ${multiple ? "these keys" : "that key"}${clearing ? ", and no useNuxtData() call can account for them" : ""}. ${multiple ? "These keys reach" : "This key reaches"} no data. Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. Unkeyed useFetch() calls for the same URL, any of which this call may have meant: ${candidates.join(", ")}.`,
+    `${REFRESH}() names ${keys}, but no useFetch() or useAsyncData() call declares ${multiple ? "these keys" : "that key"}. ${multiple ? "These keys reach" : "This key reaches"} no data. Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. Unkeyed useFetch() calls for the same URL, any of which this call may have meant: ${candidates.join(", ")}.`,
     multiple
       ? `For each unreached key, find the intended fetch and set its key option to that key.`
-      : `Find the intended fetch and set key: ${keys} on that call, or call the ${clearing ? "clear" : "refresh"}() it returns instead.`,
+      : `Find the intended fetch and set key: ${keys} on that call, or call the refresh() it returns instead.`,
   );
 }
 
@@ -146,23 +142,29 @@ async function buildDataKeyIndex(ctx: RuleContext): Promise<DataKeyIndex> {
   const index: DataKeyIndex = {
     declared: new Set(),
     patterns: [],
-    cache: { declared: new Set(), patterns: [], incomplete: false },
     candidates: new Map(),
     incomplete: hasExternalLayers(ctx),
   };
   if (index.incomplete) return index;
   for (const file of (await ctx.inventory.importGraph()).files) {
-    if (!SCRIPT_RE.test(file) || /\.d\.[cm]?ts$/.test(file)) continue;
+    const config = NUXT_CONFIG_RE.test(file);
+    if (!config && (!SCRIPT_RE.test(file) || /\.d\.[cm]?ts$/.test(file))) continue;
     const text = ctx.fs.readText(file);
     if (text === undefined) continue;
-    if (NUXT_CONFIG_RE.test(file)) {
-      if (/\bextends\b/.test(text)) index.incomplete = true;
+    if (config) {
+      if (/\bextends\b/.test(text)) {
+        index.incomplete = true;
+        return index;
+      }
       continue;
     }
     if (!mayNameDataCall(text)) continue;
-    const program = await parseProgram(file, text);
-    if (!program) continue;
-    walkScriptLocal(program, (node: AnyNode) => visitProducer(ctx, index, file, text, node));
+    const scope = await parseProducerScope(file, text);
+    if (!scope) {
+      index.incomplete = true;
+      return index;
+    }
+    collectProducers(ctx, index, scope, file, text);
     if (index.incomplete) return index;
   }
   return index;
@@ -196,51 +198,116 @@ function isOutside(root: string, path: string): boolean {
   return rel.startsWith("..") || isAbsolute(rel) || rel.split("/").includes("node_modules");
 }
 
-function visitProducer(
+function collectProducers(
   ctx: RuleContext,
   index: DataKeyIndex,
+  scope: ScriptScope,
+  file: string,
+  text: string,
+) {
+  const nuxt = ctx.project.nuxt;
+  if (!nuxt) return;
+  const calls = new Map<AnyNode, AnyNode>();
+  for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
+    const callee = unwrapExpression(call.callee);
+    if (callee?.type === "Identifier") calls.set(callee, call);
+    if (callee?.type === "MemberExpression" && PRODUCERS.has(memberName(callee) ?? "")) {
+      index.incomplete = true;
+      return;
+    }
+  }
+  const members = new Map<AnyNode, AnyNode>();
+  for (const member of scriptNodesOfType(scope.ast, "MemberExpression")) {
+    members.set(unwrapExpression(member.object), member);
+  }
+  for (const reference of scope.references.values()) {
+    if (!reference.isValueReference || !reference.isRead()) continue;
+    const local = reference.identifier;
+    if (isNuxtProducerNamespace(reference)) {
+      const member = members.get(local);
+      const name = member && memberName(member);
+      if (!name || PRODUCERS.has(name)) {
+        index.incomplete = true;
+        return;
+      }
+      continue;
+    }
+    const definition = reference.resolved?.defs[0];
+    let producer = nuxt.autoImports.get(local.name)?.name ?? local.name;
+    if (reference.resolved) {
+      if (
+        definition?.type !== "ImportBinding" ||
+        definition.node.type !== "ImportSpecifier" ||
+        definition.parent.type !== "ImportDeclaration"
+      )
+        continue;
+      const { imported } = definition.node;
+      producer = "name" in imported ? imported.name : imported.value;
+      if (definition.parent.source.value === "#imports")
+        producer = nuxt.autoImports.get(producer)?.name ?? producer;
+    }
+    if (
+      !PRODUCERS.has(producer) ||
+      !isNuxtAppExport(reference, nuxt, producer, producerModule(producer))
+    )
+      continue;
+    const call = calls.get(local);
+    if (!call || local.name !== producer) {
+      index.incomplete = true;
+      return;
+    }
+    collectProducerCall(ctx, index, scope, file, text, call, producer);
+    if (index.incomplete) return;
+  }
+}
+
+function producerModule(name: string): string {
+  return name.endsWith("Fetch") ? "composables/fetch" : "composables/asyncData";
+}
+
+function isNuxtProducerNamespace(reference: ScopeReference): boolean {
+  return (
+    reference.resolved?.defs.some((definition) => {
+      if (
+        definition.type !== "ImportBinding" ||
+        definition.node.type !== "ImportNamespaceSpecifier" ||
+        definition.parent.type !== "ImportDeclaration"
+      )
+        return false;
+      const { source, importKind } = definition.parent;
+      return (
+        importKind !== "type" &&
+        (source.value === "#imports" ||
+          PRODUCER_MODULES.some((module) => isNuxtAppSource(source.value, module)))
+      );
+    }) ?? false
+  );
+}
+
+function collectProducerCall(
+  ctx: RuleContext,
+  index: DataKeyIndex,
+  scope: ScriptScope,
   file: string,
   text: string,
   node: AnyNode,
+  name: string,
 ) {
-  if (node.type === "ImportSpecifier") {
-    const imported = node.imported?.name ?? node.imported?.value;
-    if (node.local?.name !== imported) markOpaqueKeySource(index, imported);
-    return;
-  }
   if (
-    node.type === "VariableDeclarator" ||
-    node.type === "AssignmentExpression" ||
-    node.type === "Property"
-  ) {
-    const value = unwrapExpression(node.init ?? node.right ?? node.value);
-    if (value?.type === "Identifier") markOpaqueKeySource(index, value.name);
-    return;
-  }
-  if (node.type !== "CallExpression") return;
-  const callee = unwrapExpression(node.callee);
-  if (callee?.type === "MemberExpression" || callee?.type === "StaticMemberExpression") {
-    markOpaqueKeySource(index, memberName(callee));
-    return;
-  }
-  if (callee?.type !== "Identifier") return;
-  if (callee.name === CACHE_ACCESSOR) {
-    collectKey(index.cache, node.arguments?.[0]);
-    return;
-  }
-  if (!PRODUCERS.has(callee.name)) return;
-  if (
-    FACTORY_CALLS.has(callee.name) ||
+    FACTORY_CALLS.has(name) ||
     node.arguments?.some((argument: AnyNode) => argument.type === "SpreadElement")
   ) {
     index.incomplete = true;
     return;
   }
-  if (ASYNC_DATA_CALLS.has(callee.name)) {
+  if (ASYNC_DATA_CALLS.has(name)) {
     const first = unwrapExpression(node.arguments?.[0]);
     const second = unwrapExpression(node.arguments?.[1]);
-    const hasPossibleHandler = second && second.type !== "ObjectExpression";
-    if (first && (!isFunctionNode(first) || hasPossibleHandler)) collectKey(index, first);
+    const handlerOnly =
+      node.arguments?.length <= 2 &&
+      isFunctionNode(localArgumentValue(scope, first)) &&
+      (!second || localArgumentValue(scope, second)?.type === "ObjectExpression");
+    if (first && !handlerOnly) collectKey(index, first);
     return;
   }
   const options = unwrapExpression(node.arguments?.[1]);
@@ -277,9 +344,16 @@ function memberName(node: AnyNode): string | null {
   return literalString(property);
 }
 
-function markOpaqueKeySource(index: DataKeyIndex, name: string | null) {
-  if (name === CACHE_ACCESSOR) index.cache.incomplete = true;
-  else if (name && PRODUCERS.has(name)) index.incomplete = true;
+function localArgumentValue(scope: ScriptScope, node: AnyNode): AnyNode {
+  if (node?.type !== "Identifier") return node;
+  const binding = scope.references.get(node)?.resolved;
+  if (binding?.defs.length !== 1 || binding.references.some((ref) => ref.isWrite() && !ref.init))
+    return node;
+  const definition = binding.defs[0];
+  if (definition?.type === "FunctionName") return definition.node;
+  if (definition?.type === "Variable" && definition.node.id.type === "Identifier")
+    return unwrapExpression(definition.node.init);
+  return node;
 }
 
 function mayHaveKey(evidence: KeyEvidence, key: string): boolean {
@@ -301,11 +375,12 @@ function collectKey(index: KeyEvidence, value: AnyNode) {
   else index.incomplete = true;
 }
 
-async function parseProgram(file: string, text: string): Promise<AnyNode> {
+async function parseProducerScope(file: string, text: string): Promise<ScriptScope | null> {
   try {
-    if (!file.endsWith(".vue")) return parseScript(file, text);
+    if (!file.endsWith(".vue")) return analyzeScript(text, scopeDialect(file));
     const sfc = await parseSfcFile(file, text);
-    return parseVueScripts(file, sfc.descriptor, text);
+    const script = createVueScriptForParsing(sfc.descriptor, text);
+    return analyzeScript(script.text, scopeDialect(file, script.lang.endsWith("x")));
   } catch {
     return null;
   }

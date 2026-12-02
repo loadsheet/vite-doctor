@@ -991,10 +991,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/async-data-explicit-key-for-refreshable": {
     description:
-      "Finds a keyed refreshNuxtData() or clearNuxtData() call whose key no useFetch() or useAsyncData() call declares, while an unkeyed useFetch() fetches that same URL.",
-    why: "Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. A keyed refresh or clear using the URL therefore misses that fetch. A clear can still reach a cache entry accessed through useNuxtData(), so the rule also checks for those keys before reporting a clear. The refresh() and clear() a call returns already target the call's own generated key.",
+      "Finds a keyed refreshNuxtData() call whose key no useFetch() or useAsyncData() call declares, while an unkeyed useFetch() fetches that same URL.",
+    why: "Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. A keyed refresh using the URL therefore misses that fetch, while the returned refresh() already targets the generated key. This rule does not check clearNuxtData(), which can clear payload entries even if no async-data call registered the key.",
     recommendedReplacement:
-      "Find the fetch the keyed refresh or clear is meant for. Set its key option to the matching key, or use the corresponding refresh() or clear() that the fetch returns.",
+      "Find the fetch the keyed refresh is meant for. Set its key option to the matching key, or use the refresh() that the fetch returns.",
     examples: [
       {
         title: "Give the intended fetch the key a keyed refresh names",

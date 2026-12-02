@@ -152,15 +152,16 @@ test.each(Object.keys(unmountedPages))(
   },
 );
 
-test("reports a keyed clearNuxtData once for all its unreached keys", async () => {
+test("reports a keyed refreshNuxtData once for all its unreached keys", async () => {
   expect(
     await findings({
       "app/pages/settings.vue": `<script setup lang="ts">
 const { data } = useLazyFetch('/api/settings', { server: false })
-async function logout() { clearNuxtData(['/api/settings', 'user']) }
+const { data: user } = useFetch('user')
+async function reload() { refreshNuxtData(['/api/settings', 'user']) }
 </script>`,
     }),
-  ).toEqual(["pages/settings.vue:3"]);
+  ).toEqual(["pages/settings.vue:4"]);
 });
 
 test("distinguishes clearing a useNuxtData cache entry from refreshing it", async () => {
@@ -177,19 +178,19 @@ await refreshNuxtData('/api/projects')
   ).toEqual(["app.vue:6"]);
 });
 
-test.each([
-  "useNuxtData(projectKey)",
-  "import { useNuxtData as cache } from '#imports'; cache('/api/projects')",
-])("does not report a clear when %s may access its cache entry", async (cache) => {
+test("leaves clears alone even when a plugin seeds a payload entry directly", async () => {
   expect(
     await findings({
       "app/app.vue": `<script setup lang="ts">
 const { data: projects } = await useFetch('/api/projects')
 clearNuxtData('/api/projects')
+await refreshNuxtData('/api/projects')
 </script>`,
-      "app/composables/projects.ts": cache,
+      "app/plugins/projects.ts": `export default defineNuxtPlugin((nuxtApp) => {
+  nuxtApp.payload.data['/api/projects'] = []
+})`,
     }),
-  ).toEqual([]);
+  ).toEqual(["app.vue:4"]);
 });
 
 // Probe: aliased-key. A plugin declares the key through an aliased useAsyncData.
@@ -223,11 +224,60 @@ async function reload() { await refreshNuxtData('/api/projects') }
   ).toEqual([]);
 });
 
-// Probe: external-layer. The key lives in a plugin of a sibling layer that Doctor's source walk misses.
-test("does not report when nuxt.config extends a layer", async () => {
+test.each(["const load = imports.useAsyncData", "const { useAsyncData: load } = imports"])(
+  "treats a Nuxt namespace escape as opaque: %s",
+  async (binding) => {
+    expect(
+      await findings({
+        "app/app.vue": appShell,
+        "app/pages/projects/[id].vue": projectsDetail,
+        "app/plugins/projects.ts": `import * as imports from '#app'
+${binding}
+export default defineNuxtPlugin(() => load('/api/projects', () => $fetch('/remote')))`,
+      }),
+    ).toEqual([]);
+  },
+);
+
+test.each([
+  "import { useFetch } from '@vueuse/core'\nuseFetch('/api/projects')",
+  "function local(useFetch: (url: string) => unknown) { useFetch('/api/projects') }",
+])("ignores a non-Nuxt fetch as a candidate: %s", async (producer) => {
   expect(
     await findings({
-      "nuxt.config.ts": `export default defineNuxtConfig({ extends: ['../shared'] })`,
+      "app/app.vue": `<script setup lang="ts">
+${producer}
+await refreshNuxtData('/api/projects')
+</script>`,
+    }),
+  ).toEqual([]);
+});
+
+test("does not let unrelated imports or shadowing register or obscure Nuxt keys", async () => {
+  expect(
+    await findings({
+      "app/app.vue": appShell,
+      "app/pages/projects/[id].vue": projectsDetail,
+      "app/plugins/local.ts": `import { useAsyncData } from './local'
+import { useFetch as fetchLocal } from '@vueuse/core'
+useAsyncData('/api/projects', () => loadProjects())
+fetchLocal('/api/projects')
+function shadow(useFetch: (url: string, opts: object) => unknown) {
+  const load = useFetch
+  load('/api/projects', { key: '/api/projects' })
+}`,
+    }),
+  ).toEqual(["pages/projects/[id].vue:5"]);
+});
+
+// Probe: external-layer. The key lives in a plugin of a sibling layer that Doctor's source walk misses.
+test.each([
+  ["nuxt.config.ts", `export default defineNuxtConfig({ extends: ['../shared'] })`],
+  ["nuxt.config.json", '{"extends":["../shared"]}'],
+])("does not report when %s extends a layer", async (file, config) => {
+  expect(
+    await findings({
+      [file]: config,
       "app/app.vue": `<script setup lang="ts">
 const { data: localCatalog } = await useFetch('/api/catalog')
 async function refreshSharedCatalog() { await refreshNuxtData('/api/catalog') }
@@ -304,33 +354,37 @@ async function reload() { await refreshNuxtData('/api/projects') }
   ).toEqual([]);
 });
 
-test("still reports when useAsyncData takes an inline handler and options, not a key", async () => {
+test.each([
+  "useAsyncData(() => $fetch('/remote'), { lazy: true })",
+  "const load = () => $fetch('/remote'); useAsyncData(load)",
+  "const load = () => $fetch('/remote'); useAsyncData(load, { lazy: true })",
+  "const options = { lazy: true }; useAsyncData(() => $fetch('/remote'), options)",
+  "function load() { return $fetch('/remote') }; useLazyAsyncData(load, { lazy: true })",
+])("still reports when useAsyncData takes a provable handler, not a key: %s", async (producer) => {
   expect(
     await findings({
       "app/app.vue": `<script setup lang="ts">
 const { data } = await useFetch('/api/projects')
-useAsyncData(() => $fetch('/remote'), { lazy: true })
+${producer}
 async function reload() { await refreshNuxtData('/api/projects') }
 </script>`,
     }),
   ).toEqual(["app.vue:4"]);
 });
 
-test.each(["refreshNuxtData", "clearNuxtData"])(
-  "reports Nuxt's %s but not a shadowing parameter",
-  async (consumer) => {
-    expect(
-      await findings({
-        "app/app.vue": `<script setup lang="ts">
-import { ${consumer} } from '#app/composables/asyncData'
+test("reports Nuxt's refresh but not a shadowing parameter", async () => {
+  expect(
+    await findings({
+      "app/app.vue": `<script setup lang="ts">
+import { refreshNuxtData } from '#app/composables/asyncData'
+import { useFetch } from 'nuxt/app'
 const { data } = await useFetch('/api/projects')
-function updateLocal(${consumer}: (key: string) => void) { ${consumer}('/api/projects') }
-function updateNuxt() { ${consumer}('/api/projects') }
+function updateLocal(refreshNuxtData: (key: string) => void) { refreshNuxtData('/api/projects') }
+function updateNuxt() { refreshNuxtData('/api/projects') }
 </script>`,
-      }),
-    ).toEqual(["app.vue:5"]);
-  },
-);
+    }),
+  ).toEqual(["app.vue:6"]);
+});
 
 test("does not report a template key whose fixed parts fit the refresh key", async () => {
   expect(

@@ -63,7 +63,7 @@ const asyncDataCases = [
   {
     rule: asyncDataExplicitKeyForRefreshable,
     id: "nuxt/async-data-explicit-key-for-refreshable",
-    source: `<script setup lang="ts">const { data } = useFetch('/api/settings')\nclearNuxtData('/api/settings')</script>`,
+    source: `<script setup lang="ts">const { data } = useFetch('/api/settings')\nrefreshNuxtData('/api/settings')</script>`,
   },
   {
     rule: asyncDataNoMutationMethods,
