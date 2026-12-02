@@ -1,4 +1,12 @@
-import { AnyNode, createRule, isClientOnlyPath, isNuxtRuntimeFile, report } from "./shared.js";
+import {
+  AnyNode,
+  createRule,
+  isClientOnlyPath,
+  isNuxtRuntimeFile,
+  rendersOnServer,
+  report,
+} from "./shared.js";
+import { hasNoSsrCaller, isNuxtUiShortcutCallback } from "./evidence.js";
 
 export const preferUseCookieForInitialClientState = createRule({
   meta: {
@@ -13,7 +21,8 @@ export const preferUseCookieForInitialClientState = createRule({
     prefilter: { calls: ["localStorage.getItem", "sessionStorage.getItem"] },
   },
   create(ctx) {
-    if (!isNuxtRuntimeFile(ctx) || isClientOnlyPath(ctx.file.relativePath)) return;
+    if (!isNuxtRuntimeFile(ctx) || isClientOnlyPath(ctx.file.relativePath) || !rendersOnServer(ctx))
+      return;
     return {
       CallExpression(node: AnyNode) {
         if (
@@ -23,7 +32,12 @@ export const preferUseCookieForInitialClientState = createRule({
           )
         )
           return;
-        if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
+        if (
+          isNuxtUiShortcutCallback(ctx, node) ||
+          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt) ||
+          hasNoSsrCaller(ctx, node)
+        )
+          return;
         report(
           ctx,
           node,

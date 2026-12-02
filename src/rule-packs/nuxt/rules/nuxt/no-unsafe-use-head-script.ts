@@ -76,7 +76,7 @@ interface ValueReader {
 const MISSING_VALUE = { type: "MissingValue" };
 const UNKNOWN_VALUE = { type: "UnknownValue" };
 const REF_WRAPPERS = new Set(["ref", "shallowRef"]);
-const NUXT_READY_SOURCES = /^(?:nuxt\/app|#app(?:\/composables(?:\/ready)?)?)$/;
+const NUXT_READY_SOURCES = /^(?:nuxt\/app|#app(?:\/composables(?:\/ready(?:\.js)?)?)?)$/;
 const PLUGIN_MODE_PATH = /(?:^|\/)plugins\/(?:[^/]+\/)*[^/]+\.(server|client)\.[cm]?[jt]sx?$/;
 const OPAQUE_ENTRIES = { type: "UnorderedEntries", entries: [] };
 const MAX_ARRAY_LAYOUTS = 16;

@@ -1,4 +1,12 @@
-import { AnyNode, BROWSER_SIDE_EFFECTS, createRule, isNuxtRuntimeFile, report } from "./shared.js";
+import {
+  AnyNode,
+  BROWSER_SIDE_EFFECTS,
+  createRule,
+  isNuxtRuntimeFile,
+  rendersOnServer,
+  report,
+} from "./shared.js";
+import { hasNoSsrCaller, isNuxtUiShortcutCallback } from "./evidence.js";
 
 export const noBrowserSideEffectsInSetup = createRule({
   meta: {
@@ -13,12 +21,22 @@ export const noBrowserSideEffectsInSetup = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    if (!isNuxtRuntimeFile(ctx) || ctx.file.relativePath.includes(".client.")) return;
+    if (
+      !isNuxtRuntimeFile(ctx) ||
+      ctx.file.relativePath.includes(".client.") ||
+      !rendersOnServer(ctx)
+    )
+      return;
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getCalleeName(node);
       if (name && BROWSER_SIDE_EFFECTS.has(name)) {
         if (ctx.helpers.isTypeOnlyContext(node)) return;
-        if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)) return;
+        if (
+          isNuxtUiShortcutCallback(ctx, node) ||
+          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt) ||
+          hasNoSsrCaller(ctx, node)
+        )
+          return;
         report(
           ctx,
           node,

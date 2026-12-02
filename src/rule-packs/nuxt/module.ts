@@ -4,6 +4,7 @@ import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Expression } from "oxc-parser";
 import { nuxtAppInputSignature } from "../../core/internal/nuxt-app-inputs.js";
+import { captureClientOnlyRouteInputs } from "../../core/internal/nuxt-route-inputs.js";
 import { walkAstFacts } from "../../core/internal/facts.js";
 import { unwrapExpression } from "../../core/internal/nuxt-module-inventory.js";
 import { langFromFile, parseScriptResult, parseScriptSync } from "../../core/internal/script.js";
@@ -76,6 +77,7 @@ type EvidenceBuildManifest = {
 type NuxtAutoImportContext = {
   getImports?: () => Promise<unknown[]> | unknown[];
   getImportMap?: () => Promise<Map<string, unknown>> | Map<string, unknown>;
+  getInternalContext?: () => { options?: { resolveId?: unknown } };
 };
 
 type NitroAutoImportEvidence = Pick<
@@ -125,6 +127,7 @@ type NuxtDoctorEvidence = {
   app?: { middleware?: unknown[] };
   routes?: NuxtResolvedRoute[];
   routerOptions?: { files?: unknown[] };
+  clientOnlyRouteInputs?: NuxtDoctorManifest["clientOnlyRouteInputs"];
 };
 
 async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
@@ -155,10 +158,12 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
     app: undefined as NuxtDoctorEvidence["app"],
     routes: undefined as NuxtDoctorEvidence["routes"],
     routerOptions: undefined as NuxtDoctorEvidence["routerOptions"],
+    clientOnlyRouteInputs: undefined as NuxtDoctorEvidence["clientOnlyRouteInputs"],
   };
 
   // Nuxt removes every hook when it starts closing, so the final manifest write cannot call them.
   nuxt.hook?.("modules:done", async () => {
+    evidence.clientOnlyRouteInputs = clientOnlyRouteInputs(nuxt);
     evidence.moduleSources = await collectModuleSources(nuxt);
     evidence.extensions = await collectExtensionEntries(nuxt);
   });
@@ -489,9 +494,11 @@ export async function writeManifest(
     version: entry?.meta?.version,
     doctorPlugin: entry?.doctor?.plugin,
   }));
+  const installedModules: Nuxt["options"]["_installedModules"] = nuxt.options._installedModules;
   const resolvedAutoImports = evidence?.autoImportContext?.getImports
     ? await evidence.autoImportContext.getImports()
     : toArray(nuxt.options.imports?.imports);
+  const importOptions = evidence?.autoImportContext?.getInternalContext?.().options;
   const autoImports = mergeAutoImportEntries(
     normalizeAutoImports(resolvedAutoImports),
     normalizeAutoImports(evidence?.autoImportEntries ?? []),
@@ -532,6 +539,9 @@ export async function writeManifest(
     appDir,
     buildDir,
     autoImportEnabled: nuxt.options.imports?.autoImport !== false,
+    autoImportHasResolver:
+      typeof nuxt.options.imports?.resolveId === "function" ||
+      (importOptions ? typeof importOptions.resolveId === "function" : undefined),
     autoImportTransform: serializeImportTransform(nuxt.options.imports?.transform),
     ...evidence?.nitroAutoImports,
     componentTransformExclude: serializeImportTransform(nuxt.options.components?.transform).exclude,
@@ -671,6 +681,8 @@ export async function writeManifest(
           .filter((path): path is string => typeof path === "string")
           .map((path) => resolve(rootDir, path))
       : undefined,
+    clientOnlyRoutePages: clientOnlyRoutePages(nuxt, evidence, srcDir),
+    clientOnlyRouteInputs: evidence?.clientOnlyRouteInputs,
     resolvedApp: evidence?.resolvedApp,
     prerenderRoutes: [
       ...new Set([
@@ -680,6 +692,9 @@ export async function writeManifest(
     ].sort(),
     buildManifest: evidence?.buildManifest ?? { hasBuildManifest: false, chunks: [] },
     modules,
+    installedModules: installedModules?.flatMap(({ meta }) =>
+      !meta.disabled && meta.name ? [meta.name] : [],
+    ),
     moduleSources: moduleSources.map(normalizeModuleSource),
     extensions: extensions.length ? extensions : undefined,
     doctorConfig: serializableDoctorConfig(nuxt.options.doctor),
@@ -727,6 +742,57 @@ export async function writeManifest(
     manifest.generatedAt = lastManifestWrite.generatedAt;
   }
   return manifest;
+}
+
+function clientOnlyRoutePages(
+  nuxt: Nuxt,
+  evidence: NuxtDoctorEvidence | undefined,
+  srcDir: string,
+): string[] | undefined {
+  const pages = nuxt.options._spaOnlyPageSources;
+  const routerFiles = evidence?.routerOptions?.files;
+  if (
+    !Array.isArray(pages) ||
+    !evidence?.routes ||
+    !routerFiles ||
+    Object.hasOwn(nuxt.options.router?.options ?? {}, "routes")
+  )
+    return;
+  const builtInDir = resolve(nuxt.options.appDir, "../pages/runtime");
+  if (
+    routerFiles.some(
+      (file: any) =>
+        file?.optional !== true ||
+        typeof file.path !== "string" ||
+        dirname(file.path) !== builtInDir ||
+        !/^router\.options\.[cm]?[jt]s$/.test(posix.basename(file.path)),
+    )
+  )
+    return;
+  return pages.map((page) => resolve(srcDir, page));
+}
+
+function clientOnlyRouteInputs(nuxt: Nuxt) {
+  const { _layers, _installedModules, rootDir, srcDir, dir, extensions } = nuxt.options;
+  if (_layers?.length !== 1 || !_installedModules) return;
+  if (
+    _installedModules.some(
+      ({ meta, entryPath }) =>
+        meta.name !== "vite-doctor" &&
+        !(
+          entryPath &&
+          entryPath === meta.name &&
+          ["@nuxt/devtools", "@nuxt/devtools-onboard", "@nuxt/telemetry"].includes(entryPath)
+        ) &&
+        (entryPath || !meta.name?.startsWith("nuxt:")),
+    )
+  )
+    return;
+  return captureClientOnlyRouteInputs(
+    rootDir,
+    resolve(srcDir, dir.modules || "modules"),
+    extensions,
+  );
 }
 
 const lastManifestWrite: { path: string; signature: string; generatedAt?: string } = {
@@ -941,6 +1007,7 @@ function serializeRoutes(
   pages: unknown[],
   sources: Map<string, ResolvedPageSource>,
   parentPath?: string,
+  parentFiles: string[] = [],
 ): NuxtResolvedRoute[] {
   return pages.flatMap((page: any) => {
     const own = typeof page?.path === "string" ? page.path : "";
@@ -953,7 +1020,7 @@ function serializeRoutes(
       legacyDynamic instanceof Set ? [...legacyDynamic].map(String) : [],
     );
     const alias = (Array.isArray(page?.alias) ? page.alias : [page?.alias]).filter(Boolean);
-    const route: NuxtResolvedRoute = { path };
+    const route: NuxtResolvedRoute = { path, parentFiles };
     if (typeof page?.name === "string") route.name = page.name;
     if (typeof page?.file === "string") {
       route.file = resolve(rootDir, page.file);
@@ -964,7 +1031,8 @@ function serializeRoutes(
     if (page?.redirect !== undefined) route.redirect = page.redirect;
     if (alias.length) route.alias = alias;
     if (dynamic.size) route.dynamic = [...dynamic];
-    return [route, ...serializeRoutes(rootDir, toArray(page?.children), sources, path)];
+    const ancestors = route.file ? [...parentFiles, route.file] : parentFiles;
+    return [route, ...serializeRoutes(rootDir, toArray(page?.children), sources, path, ancestors)];
   });
 }
 

@@ -283,6 +283,7 @@ export interface NuxtProjectInfo {
   appDir: string;
   appRoots: string[];
   autoImportEnabled: boolean;
+  autoImportHasResolver?: boolean;
   autoImportsAuthoritative: boolean;
   autoImports: Map<string, AutoImportEntry>;
   /** All resolved auto-import entries, including names shadowed in the lookup map. */
@@ -342,6 +343,8 @@ export interface NuxtProjectInfo {
   ssr?: boolean;
   /** Whether the resolved config or statically known defaults enable SSR for hydration rules. */
   hydrationSsr?: boolean;
+  /** Resolved or statically proven app-wide opt-out, not an inconclusive config read. */
+  ssrDisabled?: boolean;
   runtimeConfig?: unknown;
   serverDirs: {
     api: string[];
@@ -352,6 +355,7 @@ export interface NuxtProjectInfo {
   doctorConfig?: DoctorSerializableConfig;
   manifestPath?: string;
   modules?: Array<{ name: string; version?: string; doctorPlugin?: string }>;
+  installedModules?: string[];
   moduleSources?: NuxtModuleSource[];
   manifest?: {
     scannedComposableFiles?: string[];
@@ -361,6 +365,7 @@ export interface NuxtProjectInfo {
     resolvedPlugins?: NuxtDoctorManifest["resolvedPlugins"];
     resolvedMiddleware?: NuxtDoctorManifest["resolvedMiddleware"];
     resolvedComponents?: NuxtDoctorManifest["resolvedComponents"];
+    componentRegistrationStatus?: "current" | "stale";
     hasServerPageIslands?: boolean;
     componentIslands?: NuxtDoctorManifest["componentIslands"];
     keyedComposables: NuxtKeyedComposable[];
@@ -390,6 +395,7 @@ export interface NuxtProjectInfo {
     routes?: NuxtResolvedRoute[];
     /** Absolute router.options files Nuxt merges into the router. */
     routerOptionsFiles?: string[];
+    clientOnlyRoutePages?: string[];
     prerenderRoutes?: string[];
     buildManifest?: {
       hasBuildManifest: boolean;
@@ -417,6 +423,8 @@ export interface NuxtResolvedMiddleware {
  */
 export interface NuxtResolvedRoute {
   path: string;
+  /** Files of parent route records, even for children with absolute paths. */
+  parentFiles?: string[];
   name?: string;
   file?: string;
   sourceHash?: string;
@@ -507,6 +515,7 @@ export interface NuxtDoctorManifest {
   appDir: string;
   buildDir: string;
   autoImportEnabled?: boolean;
+  autoImportHasResolver?: boolean;
   autoImportTransform?: {
     include: Array<{ source: string; flags: string }>;
     exclude: Array<{ source: string; flags: string }>;
@@ -604,12 +613,16 @@ export interface NuxtDoctorManifest {
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
   routerOptionsFiles?: string[];
+  /** Pages Nuxt stubs out of the server route table because of route rules. */
+  clientOnlyRoutePages?: string[];
+  clientOnlyRouteInputs?: { configHash: string; modulesDir: string; extensions: string[] };
   prerenderRoutes?: string[];
   buildManifest?: {
     hasBuildManifest: boolean;
     chunks: Array<{ file?: string; src?: string; isEntry?: boolean; isDynamicEntry?: boolean }>;
   };
   modules: Array<{ name: string; version?: string; doctorPlugin?: string }>;
+  installedModules?: string[];
   moduleSources?: NuxtModuleSource[];
   /** Absolute Doctor Extension entry modules registered through `doctor:extendExtensions`. */
   extensions?: string[];
@@ -1086,6 +1099,8 @@ export interface ComponentUsageEdge {
   resolvedBy?: "import" | "nuxt-components";
   /** Mode applied by Nuxt to this auto-import or `#components` binding, not to direct imports. */
   nuxtMode?: "client" | "server" | "all";
+  /** Nuxt supplies an import or a global binding, rather than only a possible registry match. */
+  nuxtRuntimeBinding?: true;
   /** This usage is inside a recognized client-only default slot. */
   clientOnlySlot?: true;
   /** The server render of this Nuxt slot could not be established. */
@@ -1109,6 +1124,7 @@ export interface ComponentNode {
   >;
   /** A dynamic component outside a recognized client-only default slot may render other SFCs. */
   hasUnresolvedDynamicRender?: true;
+  unresolvedDynamicNames?: string[];
   /** An import can render this SFC outside the tracked static and dynamic usages. */
   hasUntrackedImporter?: true;
   /**
@@ -1198,7 +1214,7 @@ export interface ImportGraph {
 
 /** Project Inventory derived from the Doctor Run's source files. */
 export interface RuleInventory {
-  /** Available to `workspace` and `manifest` Rules, which see the whole project. */
+  /** Available to project Rules and uncached file Rules that require cross-file context. */
   componentUsage(): Promise<ComponentUsageGraph>;
   /** Also available to uncached file Rules that require cross-file context. */
   importGraph(): Promise<ImportGraph>;
@@ -1293,11 +1309,7 @@ export interface RuleFileSystem {
 export interface DoctorHelpers {
   rangeFromOffsets(file: string, source: string, start: number, end?: number): SourceRange;
   isInSetupLikeContext(node: unknown): boolean;
-  isClientOnlyExecutionContext(
-    node: unknown,
-    source: string,
-    runsImmediately?: (callback: unknown) => boolean,
-  ): boolean;
+  isClientOnlyExecutionContext(node: unknown, source: string, nuxt?: NuxtProjectInfo): boolean;
   isTypeOnlyContext(node: unknown): boolean;
   /**
    * Whether the identifier names a binding declared in an enclosing scope (parameter, variable,

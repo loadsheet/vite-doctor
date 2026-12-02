@@ -474,6 +474,8 @@ test.each([
 test.each([
   ["", "onNuxtReady", false],
   ["import { onNuxtReady as ready } from '#app';", "ready", false],
+  ["import { onNuxtReady } from '#app/composables/ready';", "onNuxtReady", false],
+  ["import { onNuxtReady } from '#app/composables/ready.js';", "onNuxtReady", false],
   ["import { onNuxtReady } from './widget-helper';", "onNuxtReady", true],
 ])("checks server callback reachability (%#)", async (imports, callee, reports) => {
   const result = await nuxtProject.run({
