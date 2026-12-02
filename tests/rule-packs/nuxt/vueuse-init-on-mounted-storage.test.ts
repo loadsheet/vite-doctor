@@ -304,6 +304,20 @@ const draft = import.meta.client ? useStorage('draft', '', localStorage) : ''`,
   expect(result.diagnostics[0]!.why).toContain("hydration mismatch");
 });
 
+test("only exempts short-circuit storage reads whose right side cannot run on the server", async () => {
+  expect(
+    await lines({
+      "app/components/ShortCircuit.vue": component(
+        `import { isClient, useStorage } from '@vueuse/core'
+import.meta.server || useStorage('server-or', '', localStorage)
+isClient && useStorage('client-and', '', localStorage)
+!isClient || useStorage('not-client-or', '', localStorage)
+isClient || useStorage('client-or', '', localStorage)`,
+      ),
+    }),
+  ).toEqual(["ShortCircuit.vue:6"]);
+});
+
 test("recognizes bound VueUse guards and SSR expressions in templates with aliases", async () => {
   const handler = `import { useStorage } from '@vueuse/core'
 function save() { useStorage('draft', '', localStorage); return [] }`;
@@ -702,4 +716,19 @@ const store = useColor()`,
   expect(result.diagnostics.map((diagnostic) => diagnostic.range?.line)).toEqual([3]);
   expect(result.diagnostics[0]!.why).toContain("hydration mismatch");
   expect(result.diagnostics[0]!.suggestion).toContain("initOnMounted: true");
+});
+
+test("prefer-use-storage reports a storage key on window but not a string naming the global", async () => {
+  const result = await ssrProject.run({
+    rule: preferUseStorage,
+    files: {
+      "app/utils/globals.ts": `export const browserGlobals = ["window", "localStorage", "sessionStorage"]
+export const isStorage = (name: string) => name === "localStorage"
+export const read = () => window["sessionStorage"].getItem("tab")
+`,
+    },
+  });
+  expect(
+    result.diagnostics.map((diagnostic) => `${diagnostic.range?.line}:${diagnostic.message}`),
+  ).toEqual([expect.stringMatching(/^3:/)]);
 });

@@ -186,7 +186,7 @@ function hasClientGuard(
     getDoctorParents(node).some(
       (parent) =>
         isClientGuardAncestor(parent, node, guard, serverTruthy) ||
-        isShortCircuitedByClientGuard(parent, node, guard),
+        isShortCircuitedByClientGuard(parent, node, guard, serverTruthy),
     ) || isAfterServerExit(node, serverTruthy)
   );
 }
@@ -231,12 +231,15 @@ function isShortCircuitedByClientGuard(
   parent: unknown,
   node: unknown,
   guard: (test: unknown) => boolean = isClientGuardTest,
+  serverTruthy = isTruthyOnServer,
 ): boolean {
   const value = parent as any;
-  if (value?.type !== "LogicalExpression" || value.operator !== "&&") return false;
+  if (value?.type !== "LogicalExpression") return false;
   if (node !== value.right && !isDescendantOf((node as any)?.__doctorParent, value.right))
     return false;
-  return guard(value.left);
+  // `import.meta.client && x` and `import.meta.server || x` both evaluate x only on the client.
+  if (value.operator === "||") return serverTruthy(value.left);
+  return value.operator === "&&" && guard(value.left);
 }
 
 // Only `const` and getter-only `computed()` bindings count, so no later write can fill them on the server.
