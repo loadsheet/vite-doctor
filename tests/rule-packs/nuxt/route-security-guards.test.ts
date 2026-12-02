@@ -119,6 +119,125 @@ export default handle(async (event) => { await requireUserSession(event); return
   });
 });
 
+describe("guards in route middleware", () => {
+  const signedIn = `export const signedIn = onRequest(async (event) => {
+  await requireUserSession(event)
+})`;
+
+  const file = "server/api/admin/index.get.ts";
+  const denial = `async (event) => {
+    const { user } = await getUserSession(event)
+    if (!user) return new Response(null, { status: 401 })
+  }`;
+  const syncGuard = `onRequest((event) => {
+    if (!event.context.user) throw createError({ statusCode: 401 })
+  })`;
+
+  test.each(["defineEventHandler", "eventHandler"])(
+    "does not count middleware on H3 v1 %s",
+    async (factory) => {
+      expect(
+        await reported(
+          {
+            [file]: `import { ${factory} as handle } from 'h3'; export default handle({ middleware: [requireUserSession], handler: () => ({}) })`,
+          },
+          { dependencies: { h3: "1.15.11", nitropack: "2.14.0", nuxt: "4.0.0" } },
+        ),
+      ).toEqual([file]);
+    },
+  );
+
+  test.each([
+    `import { defineEventHandler as handle } from 'h3'; export default handle({ middleware: [requireUserSession], handler: () => ({}) })`,
+    `export default defineHandler({ middleware: [${denial}], handler: () => ({}) })`,
+    `export default defineHandler({ ...options, middleware: [requireUserSession], handler: () => ({}) })`,
+    `import { check } from '../../utils/session'; export default defineHandler((event) => check(event))`,
+    `import { check as signedIn } from '#imports'; export default defineHandler({ middleware: [signedIn], handler: () => ({}) })`,
+  ])("recognizes effective guards: %s", async (source) => {
+    expect(
+      await reported({
+        [file]: source,
+        "server/utils/session.ts": `export const check = ${syncGuard}`,
+      }),
+    ).toEqual([]);
+  });
+
+  test.each([
+    `export default defineCachedHandler({ middleware: [requireUserSession], handler: () => ({}) })`,
+    `import { defineHandler } from './shim'; export default defineHandler({ middleware: [requireUserSession], handler: () => ({}) })`,
+    `export default defineHandler({ middleware: [onRequest(${denial})], handler: () => ({}) })`,
+    `const deny = ${denial}; export default defineHandler({ middleware: [onRequest(deny)], handler: () => ({}) })`,
+    `export default defineHandler({ middleware: [onRequest(async (event) => { const { user } = await getUserSession(event); if (!user) return forbiddenResponse })], handler: () => ({}) })`,
+    `export default defineHandler({ middleware: [wrappedDenial], handler: () => ({}) })`,
+    `import { check } from '../../utils/session'; export default defineHandler((event) => { check(event); return {} })`,
+    `export default defineHandler({ middleware: [requireUserSession], ...options, handler: () => ({}) })`,
+    `export default defineHandler({ middleware: [requireUserSession], [key]: [], handler: () => ({}) })`,
+    `export default defineHandler({ middleware: [requireUserSession], middleware: [], handler: () => ({}) })`,
+    `export default defineEndpoint({ get: { middleware: [requireUserSession], handler: () => ({}) }, ...operations })`,
+    `const requireAuth = () => {}; export default defineHandler({ middleware: [requireAuth], handler: () => ({}) })`,
+    `import { log as requireAuth } from 'audit'; export default defineHandler({ middleware: [requireAuth], handler: () => ({}) })`,
+    `export default defineEndpoint({ get: { handler: requireAuth }, delete: { middleware: [requireUserSession], handler: () => ({}) } })`,
+  ])("does not suppress the diagnostic without effective guard evidence: %s", async (source) => {
+    expect(
+      await reported({
+        [file]: source,
+        "server/utils/session.ts": `export const check = ${syncGuard}; export const wrappedDenial = onRequest(${denial}); export const requireAuth = () => {}`,
+      }),
+    ).toEqual([file]);
+  });
+
+  test.each([
+    "export default defineValidatedHandler({ middleware: [signedIn], validate: { query: Query }, handler: async (event) => ({}) })",
+    "export default defineValidatedHandler({ middleware: [requireAdmin], validate: { query: Query }, handler: async (event) => ({}) })",
+    "export default defineValidatedHandler({ middleware: [onRequest(requireUserSession)], validate: { params: Params }, handler: async () => ({}) })",
+    "export default defineHandler({ middleware: [async (event) => { await requireUserSession(event) }], handler: async () => ({}) })",
+    "export default defineHandler({ middleware: [onRequest(async (event) => { await requireUserSession(event); return; })], handler: async () => ({}) })",
+    "import { onRequest } from 'h3'; const adminsOnly = onRequest(requireAdmin); export default defineHandler({ middleware: [adminsOnly], handler: async () => ({}) })",
+    "import { authMiddleware } from '@vite-hub/auth/server'; export default defineValidatedHandler({ middleware: [authMiddleware()], validate: { query: Query }, handler: async () => ({}) })",
+    "export default defineValidatedHandler({ middleware: [authMiddleware(({ user }) => user.role === 'admin')], validate: { query: Query }, handler: async () => ({}) })",
+    "const guests = authMiddleware(); export default defineHandler({ middleware: [guests], handler: async () => ({}) })",
+    "import { defineEndpoint } from 'h3-route-tools'; export default defineEndpoint({ middleware: [signedIn], validate: { query: Query }, handler: async () => ({}) })",
+    "export default defineEndpoint({ validate: { query: Query }, handler: async (event) => { await requireUserSession(event); return {} } })",
+    "export default defineEndpoint({ validate: { params: Params }, get: { middleware: [signedIn], handler: () => ({}) }, delete: { handler: async (event) => { await requireAdmin(event); return {} } } })",
+  ])("accepts a route guarded by its middleware: %s", async (handler) => {
+    expect(
+      await reported({
+        "server/utils/identity.ts": identity,
+        "server/utils/session.ts": signedIn,
+        "server/api/admin/index.get.ts": handler,
+      }),
+    ).toEqual([]);
+  });
+
+  test.each([
+    "export default defineValidatedHandler({ middleware: [logRequest], validate: { query: Query }, handler: async () => ({}) })",
+    "export default defineHandler({ middleware: [onRequest(() => {})], handler: async () => ({}) })",
+    "export default defineHandler({ middleware: [onRequest(async (event) => { if (event.method === 'HEAD') return; await requireUserSession(event); })], handler: async () => ({}) })",
+    "function authMiddleware() { return () => {} }; export default defineHandler({ middleware: [authMiddleware()], handler: async () => ({}) })",
+    "import { authMiddleware } from '~~/server/lib/log'; export default defineHandler({ middleware: [authMiddleware()], handler: async () => ({}) })",
+    "export default defineEndpoint({ get: { middleware: [signedIn], handler: () => ({}) }, delete: { handler: () => ({}) } })",
+    "function defineEndpoint(options) { return () => ({}) }; export default defineEndpoint({ handler: async (event) => { await requireUserSession(event); return {} } })",
+  ])("still reports a route whose middleware does not guard it: %s", async (handler) => {
+    expect(
+      await reported({
+        "server/utils/session.ts": signedIn,
+        "server/utils/log.ts": "export function logRequest(event) { console.log(event.path) }",
+        "server/api/admin/index.get.ts": handler,
+      }),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+
+  test("does not trust authMiddleware when a server util defines it", async () => {
+    expect(
+      await reported({
+        "server/utils/audit.ts": "export function authMiddleware() { return () => {} }",
+        "server/api/admin/index.get.ts":
+          "export default defineHandler({ middleware: [authMiddleware()], handler: async () => ({}) })",
+      }),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+});
+
 describe("app guards proven by their implementation", () => {
   test.each([
     `import { requireAdmin } from "../../../utils/identity"
@@ -338,6 +457,33 @@ export default defineHandler(async (event) => {
     ).toEqual([]);
   });
 
+  test.each<[string, Record<string, string>, string]>([
+    [
+      "local helper",
+      {},
+      "async function requireAdmin(event) { return policy.requireAdmin(event) }",
+    ],
+    [
+      "imported project helper",
+      {
+        "server/utils/identity.ts":
+          "export const requireAdmin = (event) => policy.requireAdmin(event)",
+      },
+      'import { requireAdmin } from "../../utils/identity"',
+    ],
+  ])("accepts an opaque %s only when configured and awaited", async (_, utils, declaration) => {
+    const file = "server/api/admin/index.get.ts";
+    const files = (call: string) => ({
+      ...utils,
+      [file]: `${declaration}\nexport default defineHandler(async (event) => { ${call}; return [] })`,
+    });
+    const options = { guards: ["requireAdmin"] };
+    expect(await reported(files("await requireAdmin(event)"))).toEqual([file]);
+    expect(await reported(files("await requireAdmin(event)"), options)).toEqual([]);
+    expect(await reported(files("requireAdmin(event)"), options)).toEqual([file]);
+    expect(await reported(files("await requireAdmin(other)"), options)).toEqual([file]);
+  });
+
   test("still requires the configured guard to run first with the event", async () => {
     expect(
       await reported(
@@ -351,6 +497,23 @@ export default defineHandler(async (event) => {
         { guards: ["requireAdmin"] },
       ),
     ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+});
+
+describe("published guard imports", () => {
+  test.each([
+    ['import { requireAuth } from "@vite-hub/auth/server"', "requireAuth", true],
+    ['import { requireAuth as signedIn } from "@vite-hub/auth/server"', "signedIn", true],
+    ['import { log as requireAuth } from "@vite-hub/auth/server"', "requireAuth", false],
+    ['import { requireAuth } from "@acme/log"', "requireAuth", false],
+    ['import type { requireAuth } from "@vite-hub/auth/server"', "requireAuth", false],
+  ])("checks the source and export of %s", async (declaration, name, guarded) => {
+    const file = "server/api/admin/index.get.ts";
+    expect(
+      await reported({
+        [file]: `${declaration}\nexport default defineHandler(async (event) => { await ${name}(event); return [] })`,
+      }),
+    ).toEqual(guarded ? [] : [file]);
   });
 });
 
