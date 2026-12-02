@@ -355,6 +355,7 @@ export interface NuxtProjectInfo {
   doctorConfig?: DoctorSerializableConfig;
   manifestPath?: string;
   modules?: Array<{ name: string; version?: string; doctorPlugin?: string }>;
+  installedModules?: string[];
   moduleSources?: NuxtModuleSource[];
   manifest?: {
     compilerScan?: boolean;
@@ -625,6 +626,7 @@ export interface NuxtDoctorManifest {
     chunks: Array<{ file?: string; src?: string; isEntry?: boolean; isDynamicEntry?: boolean }>;
   };
   modules: Array<{ name: string; version?: string; doctorPlugin?: string }>;
+  installedModules?: string[];
   moduleSources?: NuxtModuleSource[];
   /** Absolute Doctor Extension entry modules registered through `doctor:extendExtensions`. */
   extensions?: string[];

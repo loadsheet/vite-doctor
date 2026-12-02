@@ -3,7 +3,7 @@ import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleFileSystem, SfcBlockHashes, SfcHandle, SourceRange } from "../primitives.js";
 import { loadTypeScript, loadVueCompilerSfc } from "./lazy-parsers.js";
 import { lineColumnAt } from "./line-index.js";
-import { parseScriptResult, type ScriptParseLang } from "./script.js";
+import { parseScriptResult, type ParsedScriptAst, type ScriptParseLang } from "./script.js";
 import { SFC_TEMPLATE_PARSE_OPTIONS, templateAstFromDescriptor } from "./template.js";
 
 const optionalImport = <T>(specifier: string) => import(/* @vite-ignore */ specifier) as Promise<T>;
@@ -231,14 +231,14 @@ export function parseVueScriptsResult(
   file: string,
   descriptor: any,
   source: string,
-): { ast: Record<string, unknown> | null; errors: string[]; incomplete: boolean } {
+): { ast: ParsedScriptAst | null; errors: string[]; incomplete: boolean } {
   const blocks = [descriptor?.script, descriptor?.scriptSetup]
     .filter(Boolean)
     .sort((left, right) => (left.loc?.start?.offset ?? 0) - (right.loc?.start?.offset ?? 0));
   const lang = vueScriptLang(blocks);
-  let program: Record<string, unknown> | null = null;
-  let moduleStatements: Record<string, unknown>[] | undefined;
-  let setupImports: Record<string, unknown>[] | undefined;
+  let program: ParsedScriptAst | null = null;
+  let moduleStatements: ParsedScriptAst["body"] | undefined;
+  let setupImports: ParsedScriptAst["body"] | undefined;
   const errors: string[] = [];
   let incomplete = false;
   for (const block of blocks) {
@@ -252,15 +252,15 @@ export function parseVueScriptsResult(
     incomplete ||= parsed.incomplete;
     const ast = parsed.ast;
     if (!ast) continue;
-    const body = ast.body as Record<string, unknown>[];
+    const body = ast.body;
     if (blocks.length === 2) {
       if (block === descriptor.script) moduleStatements = body.slice();
       else setupImports = body.filter((statement) => statement.type === "ImportDeclaration");
     }
     if (!program) program = ast;
     else {
-      (program.body as unknown[]).push(...body);
-      (program.comments as unknown[]).push(...(ast.comments as unknown[]));
+      program.body.push(...body);
+      program.comments.push(...ast.comments);
     }
   }
   if (moduleStatements && setupImports) {
