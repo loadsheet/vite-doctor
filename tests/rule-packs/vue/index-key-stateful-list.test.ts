@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "vite-plus/test";
-import { createProjectFixture } from "../../../src/core/testkit.ts";
+import { createProjectFixture, runNuxtManifestRuleFixture } from "../../../src/core/testkit.ts";
 import vueRulePack from "../../../src/rule-packs/vue/rules/vue/index.ts";
 import { noIndexKeyOnStatefulList } from "../../../src/rule-packs/vue/rules/vue/no-index-key-on-stateful-list.ts";
 
@@ -369,6 +369,43 @@ test.each([
     ${close}`,
     );
     expect(result.diagnostics).toEqual([]);
+  },
+);
+
+test.each([
+  ["vue-i18n", "useI18n", ["vue-i18n"], false],
+  ["#imports", "useI18n", ["vue-i18n"], false],
+  [
+    "#imports",
+    "useI18n as createComposer",
+    ["/app/node_modules/vue-i18n/dist/vue-i18n.mjs"],
+    false,
+  ],
+  ["#imports", "useI18n", ["~/composables/custom-i18n"], true],
+  ["#imports", "useI18n", [], true],
+  ["#imports", "useI18n", ["vue-i18n", "~/composables/custom-i18n"], true],
+] as const)(
+  "checks fixed FAQ identity for %s binding %s from %j",
+  async (source, binding, origins, warns) => {
+    const factory = binding.split(" as ").at(-1);
+    const result = await runNuxtManifestRuleFixture(noIndexKeyOnStatefulList, {
+      "nuxt.config.ts": "export default defineNuxtConfig({ imports: { autoImport: false } })",
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date(Date.now() + 10_000).toISOString(),
+        nuxtVersion: "4.5.2",
+        appDir: "app",
+        autoImportEnabled: false,
+        runtimeAutoImports: origins.map((from) => ({ name: "useI18n", from, kind: "module" })),
+      }),
+      "app/app.vue": `<script setup>
+import { computed } from 'vue'
+import { ${binding} } from '${source}'
+const { t } = ${factory}()
+const faqs = computed(() => [{ question: t('faq1') }, { question: t('faq2') }])
+</script>
+<template><input v-for="(faq, index) in faqs" :key="index" :value="faq.question"></template>`,
+    });
+    expect(result.diagnostics.map(({ ruleId }) => ruleId)).toEqual(warns ? [RULE_ID] : []);
   },
 );
 

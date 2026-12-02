@@ -19,8 +19,15 @@ import {
   nameSuggestsState,
   resolveComponentFile,
 } from "./component-state.js";
+import { isNuxtI18nImport } from "./i18n-imports.js";
 import { bindingNames, type AnyNode } from "./shared.js";
-import { indexedScript, memberName, vueApiCall, type IndexedScript } from "./vue-api.js";
+import {
+  indexedScript,
+  memberName,
+  propertyName,
+  vueApiCall,
+  type IndexedScript,
+} from "./vue-api.js";
 
 const KEY_FIELDS = ["id", "uuid", "key"];
 const DYNAMIC_COMPONENT_TAGS = new Set(["component", "Component"]);
@@ -533,7 +540,7 @@ function collectPositionalBindings(ctx: RuleContext) {
         const value = returnedExpression(init.arguments[0], 0);
         if (
           value?.type === "ArrayExpression" &&
-          value.elements.every((item: AnyNode) => isFixedEntry(script, item))
+          value.elements.every((item: AnyNode) => isFixedEntry(ctx, script, item))
         )
           arrays.add(declarator.id.name);
         else if (isCharacterSlots(script, value)) characterSlots.add(declarator.id.name);
@@ -564,7 +571,7 @@ function isStringLiteral(node: AnyNode): boolean {
   return node?.type === "Literal" && typeof node.value === "string";
 }
 
-function isFixedEntry(script: IndexedScript, node: AnyNode): boolean {
+function isFixedEntry(ctx: RuleContext, script: IndexedScript, node: AnyNode): boolean {
   node = unwrapTs(node);
   if (node?.type === "Literal") return true;
   if (node?.type === "ObjectExpression") {
@@ -573,7 +580,7 @@ function isFixedEntry(script: IndexedScript, node: AnyNode): boolean {
         prop.type === "Property" &&
         prop.kind === "init" &&
         !prop.computed &&
-        isFixedEntry(script, prop.value),
+        isFixedEntry(ctx, script, prop.value),
     );
   }
   if (
@@ -593,12 +600,13 @@ function isFixedEntry(script: IndexedScript, node: AnyNode): boolean {
     return false;
   const factory = script.references.get(composer.callee)?.resolved;
   const isUseI18n = factory
-    ? factory.defs.some(
-        ({ type, node, parent }) =>
-          type === "ImportBinding" &&
-          (node as AnyNode).imported?.name === "useI18n" &&
-          (parent as AnyNode)?.source?.value === "vue-i18n",
-      )
+    ? factory.defs.some(({ type, node, parent }) => {
+        if (type !== "ImportBinding") return false;
+        const imported = propertyName((node as AnyNode).imported);
+        const source = (parent as AnyNode)?.source?.value;
+        if (source === "vue-i18n") return imported === "useI18n";
+        return source === "#imports" && !!imported && isNuxtI18nImport(ctx.project.nuxt, imported);
+      })
     : composer.callee.name === "useI18n";
   return (
     isUseI18n &&
