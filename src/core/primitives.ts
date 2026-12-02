@@ -1228,7 +1228,7 @@ export interface RuleInventory {
   componentUsage(): Promise<ComponentUsageGraph>;
   /** Also available to uncached file Rules that require cross-file context. */
   importGraph(): Promise<ImportGraph>;
-  /** Authored files selected by the run, including HTML when requested separately. */
+  /** Authored files selected by the run. Uncached cross-file Rules may request HTML paths. */
   sourcePaths(kind?: "html"): Promise<readonly string[]>;
 }
 
