@@ -2,9 +2,11 @@ import { relative } from "pathe";
 import type { ImportGraphEdge, RuleContext } from "../../../../core/index.js";
 import { isNuxtAppCall } from "../../../../core/internal/doctor-helpers.js";
 import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-paths.js";
+import { linkScriptParents } from "../../../../core/internal/rule-runner.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";
 import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
+import { nuxtPagePath } from "./file-classification.js";
 import { type AnyNode, walkScriptLocal } from "./shared.js";
 
 export async function nativeSetupContext(ctx: RuleContext) {
@@ -58,11 +60,23 @@ export async function nativeSetupContext(ctx: RuleContext) {
     if (!fn || fn.type === "Program") return false;
     const cached = results.get(fn);
     if (cached !== undefined) return cached;
-    if (isManagedEntry(ctx, fn)) {
-      const active = importers.every(
-        (edge) =>
-          entryThroughSetup(edge, "default", callers.get(edge.from), () => undefined) !== false,
-      );
+    const managed = managedEntry(ctx, fn);
+    if (managed) {
+      const active = importers.every((edge) => {
+        const script = callers.get(edge.from);
+        return (
+          entryThroughSetup(
+            edge,
+            "default",
+            script,
+            () => undefined,
+            (ref) =>
+              managed === "middleware" && script
+                ? registersMiddleware(ctx, edge.from, script, ref)
+                : false,
+          ) !== false
+        );
+      });
       results.set(fn, active);
       return active;
     }
@@ -117,7 +131,7 @@ export async function nativeSetupContext(ctx: RuleContext) {
   };
 }
 
-function isManagedEntry(ctx: RuleContext, fn: AnyNode): boolean {
+function managedEntry(ctx: RuleContext, fn: AnyNode): "plugin" | "middleware" | false {
   const nuxt = ctx.project.nuxt;
   if (!nuxt) return false;
   const path = relative(nuxt.appDir, ctx.file.path);
@@ -138,12 +152,14 @@ function isManagedEntry(ctx: RuleContext, fn: AnyNode): boolean {
   }
   const call = entry.__doctorParent;
   const declaration = call?.__doctorParent;
-  return (
-    declaration?.type === "ExportDefaultDeclaration" &&
+  return declaration?.type === "ExportDefaultDeclaration" &&
     declaration.declaration === call &&
     call.arguments?.[0] === entry &&
     isNuxtAppCall(call, plugin ? "defineNuxtPlugin" : "defineNuxtRouteMiddleware", nuxt)
-  );
+    ? plugin
+      ? "plugin"
+      : "middleware"
+    : false;
 }
 
 type LocalEvidence = ReturnType<typeof createLocalEvidence>;
@@ -167,6 +183,7 @@ async function readSetupScript(ctx: RuleContext, file: string): Promise<SetupScr
   const sfc =
     text !== undefined && file.endsWith(".vue") ? await parseSfcFile(file, text) : undefined;
   const program = sfc ? sfc.getScriptAst() : text === undefined ? null : parseScript(file, text);
+  if (program) linkScriptParents(program);
   const result = program
     ? { program, local: createLocalEvidence(program), setup: setupRange(sfc) }
     : null;
@@ -179,6 +196,7 @@ function entryThroughSetup(
   name: string,
   script: SetupScript | null | undefined,
   virtualBinding: (name: string) => boolean | undefined,
+  registration?: (ref: AnyNode) => boolean,
 ): boolean | undefined {
   if (edge.kind === "auto-import" && edge.specifier !== name && !virtualBinding(edge.specifier))
     return undefined;
@@ -220,8 +238,49 @@ function entryThroughSetup(
     }
   } else return false;
   return references.length
-    ? references.every((ref) => directlyAwaitedInSetup(ref, local, setup))
+    ? references.every((ref) => registration?.(ref) || directlyAwaitedInSetup(ref, local, setup))
     : undefined;
+}
+
+function registersMiddleware(ctx: RuleContext, file: string, script: SetupScript, ref: AnyNode) {
+  const { local } = script;
+  const parent = local.parent(ref);
+  const nuxt = ctx.project.nuxt;
+  if (parent?.type === "CallExpression" && isNuxtAppCall(parent, "addRouteMiddleware", nuxt)) {
+    const [first, second] = parent.arguments;
+    return (
+      first === ref ||
+      (second === ref &&
+        ((first?.type === "Literal" && typeof first.value === "string") ||
+          first?.type === "TemplateLiteral"))
+    );
+  }
+
+  const inArray = parent?.type === "ArrayExpression" && parent.elements.includes(ref);
+  const value = inArray ? parent : ref;
+  const property = inArray ? local.parent(parent) : parent;
+  if (
+    property?.type !== "Property" ||
+    property.value !== value ||
+    property.kind !== "init" ||
+    property.computed ||
+    (property.key.name ?? property.key.value) !== "middleware"
+  )
+    return false;
+  const meta = local.parent(property);
+  const call = meta && local.parent(meta);
+  return (
+    meta?.type === "ObjectExpression" &&
+    call?.type === "CallExpression" &&
+    !call.optional &&
+    call.arguments[0] === meta &&
+    call.callee?.type === "Identifier" &&
+    call.callee.name === "definePageMeta" &&
+    !local.binding(call.callee) &&
+    local.owner(call)?.type === "Program" &&
+    file.endsWith(".vue") &&
+    nuxtPagePath(ctx, file) !== null
+  );
 }
 
 function directlyAwaitedInSetup(ref: AnyNode, local: LocalEvidence, setup: SetupRange | undefined) {

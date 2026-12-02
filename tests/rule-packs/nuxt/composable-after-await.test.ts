@@ -89,6 +89,41 @@ test.each([
   );
 });
 
+const middlewareRegistrations = [
+  "definePageMeta({ middleware: check })",
+  "definePageMeta({ middleware: ['other', check] })",
+  "addRouteMiddleware(check)",
+  "addRouteMiddleware('check', check)",
+  "register('check', check)",
+];
+
+test.each([
+  ...middlewareRegistrations.flatMap((registration) => [
+    [registration, []] as const,
+    [`${registration}; const pending = check(route, route); await pending`, ["error"]] as const,
+  ]),
+  ["consume(check)", ["error"]] as const,
+  ["const addRouteMiddleware = consume; addRouteMiddleware(check)", ["error"]] as const,
+  ["const definePageMeta = consume; definePageMeta({ middleware: check })", ["error"]] as const,
+  ["definePageMeta({ other: check })", ["error"]] as const,
+  ["addRouteMiddleware('check', other, check)", ["error"]] as const,
+])("distinguishes middleware registration from other reads: %s", async (setup, severities) => {
+  const result = await run({
+    "nuxt.config.ts": nativeConfig,
+    "app/middleware/check.ts": `export default defineNuxtRouteMiddleware(async () => {
+      await Promise.resolve()
+      useNuxtApp()
+    })`,
+    "app/pages/index.vue": `<script setup>
+      import check from '../middleware/check'
+      import { addRouteMiddleware as register } from '#app'
+      const route = useRoute()
+      ${setup}
+    </script>`,
+  });
+  expect(result.diagnostics.map((item) => item.severity)).toEqual(severities);
+});
+
 test("ventic/ventic app/stores/profiles.ts:125 keeps the Nuxt app on the client", async () => {
   const files = {
     "app/stores/profiles.ts": `async function enter(p, to = localePath('/')) {
