@@ -319,6 +319,49 @@ describe("an agent report counts design-system findings per Rule", () => {
     expect(agent.budget.hidden.rows).toBeGreaterThanOrEqual(412);
   });
 
+  test("a tight Report Budget can omit design-system count entries", () => {
+    const full = JSON.parse(
+      createReport(style, "agent", { runOptions: { ...styleOptions, maxChars: Infinity } }),
+    );
+    const agentDefault = JSON.parse(createReport(style, "agent", { runOptions: styleOptions }));
+    const hidden = {
+      groups: full.groups.length,
+      rows: style.diagnostics.length,
+      detail: style.diagnostics.length,
+    };
+    // Leave room for the head, but not a group, regardless of the fixture path length.
+    const maxChars =
+      JSON.stringify({ ...agentDefault, budget: { maxChars: 8000, hidden }, groups: [] }).length +
+      8;
+    const output = createReport(style, "agent", { runOptions: { ...styleOptions, maxChars } });
+    expect(output.length).toBeLessThanOrEqual(maxChars);
+    const agent = JSON.parse(output);
+    expect(agent.groups).toEqual([]);
+    expect(agent.budget.hidden).toEqual(hidden);
+    expect(agent.codes).toEqual(full.codes);
+    expect(agent.summary).toEqual(full.summary);
+  });
+
+  test("framework detail takes precedence over design-system count entries", () => {
+    const agentDefault = JSON.parse(createReport(style, "agent", { runOptions: styleOptions }));
+    const frameworkGroups = agentDefault.groups.filter(
+      (group: { rule: string }) => !isStyle(group.rule),
+    );
+    expect(frameworkGroups.length).toBeGreaterThan(0);
+    const hidden = { ...agentDefault.budget.hidden, groups: 2 };
+    const maxChars =
+      JSON.stringify({
+        ...agentDefault,
+        budget: { maxChars: 8000, hidden },
+        groups: frameworkGroups,
+      }).length + 8;
+    const output = createReport(style, "agent", { runOptions: { ...styleOptions, maxChars } });
+    expect(output.length).toBeLessThanOrEqual(maxChars);
+    const agent = JSON.parse(output);
+    expect(agent.groups).toEqual(frameworkGroups);
+    expect(agent.budget.hidden).toEqual(hidden);
+  });
+
   test("a count line's more flags list that Rule's findings", async () => {
     const agent = JSON.parse(createReport(style, "agent", { runOptions: styleOptions }));
     const counted = agent.groups.find((group: { rule: string }) => isStyle(group.rule));

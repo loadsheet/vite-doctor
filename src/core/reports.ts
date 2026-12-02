@@ -838,20 +838,22 @@ function agentLayout(
     diagnostics: [],
   }));
   const countedRows = counted.reduce((sum, rule) => sum + rule.count, 0);
-  // Counted rules always render, so the plan treats them like the head.
-  const countedSize = countedItems.reduce((sum, item) => sum + jsonItemSize(item), 0);
-  const fullBudget = budgetField({ groups: groups.length, rows: total, detail: total });
+  const countedHidden = { groups: counted.length, rows: countedRows, detail: countedRows };
+  const fullBudget = budgetField({
+    groups: groups.length + counted.length,
+    rows: total,
+    detail: total,
+  });
   return {
-    fixed: serialize(fullBudget, []).length + countedSize,
+    fixed: serialize(fullBudget, []).length,
     completeSize: parts.reduce(
       (sum, part) => sum + part.completeSize,
-      serialize(counted.length ? fullBudget : undefined, []).length +
-        countedSize +
+      serialize(counted.length ? budgetField(countedHidden) : undefined, []).length +
         Math.max(0, parts.length - 1),
     ),
     groups: budgetGroups,
     render(shown, hints) {
-      const items = parts.flatMap((part, index) => {
+      const items: object[] = parts.flatMap((part, index) => {
         const state = shown[index]!;
         if (!state.header) return [];
         return [
@@ -862,12 +864,22 @@ function agentLayout(
         ];
       });
       const hidden = hiddenCounts(budgetGroups, shown);
+      hidden.groups += counted.length;
       hidden.rows += countedRows;
       hidden.detail += countedRows;
-      return serialize(hasHidden(hidden) ? budgetField(hidden) : undefined, [
-        ...items,
-        ...countedItems,
-      ]);
+      let report = serialize(hasHidden(hidden) ? budgetField(hidden) : undefined, items);
+      if (report.length >= maxChars) return report;
+      for (const item of countedItems) {
+        const next = serialize(budgetField({ ...hidden, groups: hidden.groups - 1 }), [
+          ...items,
+          item,
+        ]);
+        if (next.length > maxChars) continue;
+        items.push(item);
+        hidden.groups--;
+        report = next;
+      }
+      return report;
     },
   };
 }
