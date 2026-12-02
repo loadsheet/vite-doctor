@@ -2,6 +2,7 @@ import { parseSync } from "oxc-parser";
 import { resolve } from "pathe";
 import type { RuleContext, SourceRange } from "../../../core/index.js";
 import { fileScriptScope } from "../../../core/internal/script-scope.js";
+import { envTypeProjects } from "./env-type-projects.js";
 
 export type AnyNode = any;
 
@@ -148,7 +149,24 @@ export function unwrapTypeExpression(node: AnyNode): AnyNode {
 }
 
 export function hasTypeDeclaration(ctx: RuleContext, name: string, env = false): boolean {
-  const cacheKey = `vite:global-type-declarations:${ctx.project.root}:${env}`;
+  if (env) {
+    const projects = envTypeProjects(ctx);
+    if (projects.length)
+      return projects.every(({ config, declarations }) =>
+        hasDeclaration(ctx, name, true, config, declarations),
+      );
+  }
+  return hasDeclaration(ctx, name, env);
+}
+
+function hasDeclaration(
+  ctx: RuleContext,
+  name: string,
+  env: boolean,
+  config?: string,
+  projectFiles?: string[],
+): boolean {
+  const cacheKey = `vite:global-type-declarations:${ctx.project.root}:${env}:${config ?? ""}`;
   let declarations = ctx.cache.get<{
     globals: Set<string>;
     env: Set<string>;
@@ -177,9 +195,14 @@ export function hasTypeDeclaration(ctx: RuleContext, name: string, env = false):
   const defaultFiles = new Set(
     DEFAULT_TYPE_DECLARATIONS.map((file) => resolve(ctx.project.root, file)),
   );
-  const files = env
-    ? new Set([...defaultFiles, ...ctx.fs.glob("**/*.d.ts", { exclude: GENERATED_SOURCE_EXCLUDE })])
-    : defaultFiles;
+  const files =
+    projectFiles ??
+    (env
+      ? new Set([
+          ...defaultFiles,
+          ...ctx.fs.glob("**/*.d.ts", { exclude: GENERATED_SOURCE_EXCLUDE }),
+        ])
+      : defaultFiles);
   for (const file of files) {
     const text = ctx.fs.readText(file);
     if (text === undefined) continue;

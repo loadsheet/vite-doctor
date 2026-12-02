@@ -1,3 +1,4 @@
+import { relative } from "pathe";
 import { expect, test } from "vite-plus/test";
 import ts from "typescript";
 import { runProjectFixture } from "../../src/core/testkit.ts";
@@ -51,6 +52,48 @@ test("an unrelated declaration with a parser error does not hide missing declara
   });
 
   expect(diagnostics.map(({ code }) => code).sort()).toEqual(["VITE0006", "VITE0011"]);
+});
+
+test.each([
+  ["excluded", "", ["VITE0011"]],
+  ["referenced", '/// <reference path="../fixtures/env.d.ts" />\n', []],
+  ["imported", 'import "../fixtures/env";\n', []],
+])("uses an %s declaration only if TypeScript loads it", async (_, dependency, codes) => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "vite",
+    rules: [noUntypedEnv],
+    files: {
+      "tsconfig.json": '{ "include": ["src"], "exclude": ["fixtures", "env.d.ts"] }',
+      "src/main.ts": `${dependency}console.log(import.meta.env.VITE_API_URL)`,
+      "fixtures/env.d.ts": "interface ImportMetaEnv { VITE_API_URL: string }",
+      "env.d.ts": "interface ImportMetaEnv { VITE_API_URL: string }",
+    },
+  });
+
+  expect(diagnostics.map(({ code }) => code)).toEqual(codes);
+});
+
+test("keeps declaration evidence separate for referenced TypeScript projects", async () => {
+  const { diagnostics, root } = await runProjectFixture({
+    framework: "vite",
+    rules: [noUntypedEnv],
+    files: {
+      "tsconfig.json":
+        '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.tools.json" }] }',
+      "tsconfig.app.json": '{ "extends": "./app/tsconfig.base.json" }',
+      "app/tsconfig.base.json": '{ "include": ["./**/*"] }',
+      "tsconfig.tools.json": '{ "include": ["tools"] }',
+      "app/main.ts": "console.log(import.meta.env.VITE_API_URL)",
+      "app/App.vue": '<script setup lang="ts">console.log(import.meta.env.VITE_API_URL)</script>',
+      "tools/main.ts": "console.log(import.meta.env.VITE_API_URL)",
+      "tools/env.d.ts": "interface ImportMetaEnv { VITE_API_URL: string }",
+    },
+  });
+
+  expect(diagnostics.map(({ file }) => relative(root, file)).sort()).toEqual([
+    "app/App.vue",
+    "app/main.ts",
+  ]);
 });
 
 test.each([

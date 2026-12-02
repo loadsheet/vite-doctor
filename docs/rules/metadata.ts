@@ -2541,7 +2541,7 @@ export const ruleDocumentationMetadata = {
   "vite/env/no-untyped-env": {
     description:
       "Reports import.meta.env keys missing from the project's global ImportMetaEnv interface.",
-    why: "A global declaration gives TypeScript the type of the env key. Doctor looks for ambient declarations and global augmentations in the project's source .d.ts files.",
+    why: "A global declaration gives TypeScript the type of the env key. When Doctor can identify the TypeScript project for an env read, it only counts declarations loaded by that project.",
     recommendedReplacement:
       "Add the key to the global ImportMetaEnv interface in a .d.ts file included in your TypeScript project.",
     examples: [
