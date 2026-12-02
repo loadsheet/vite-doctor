@@ -1,6 +1,5 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
-import { fileScriptScope, perFile } from "../../../../core/internal/script-scope.js";
 import {
   analyzeScriptProgram,
   fileScriptScope,
