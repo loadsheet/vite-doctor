@@ -78,7 +78,7 @@ export const noStatelessComposable = createRule({
           const helperName = lowerFirst(exported.name.slice(3));
           ctx.report(
             diagnostics.NUXT0078({
-              why: `${exported.name}() is exported from composables/ but uses no Vue or Nuxt API and calls no composable, so it is a plain helper that can run anywhere.`,
+              why: `${exported.name}() is exported from composables/ but uses no Vue or Nuxt API and calls no composable, directly or through the project helpers it imports, so it is a plain helper that can run anywhere.`,
               fix: `Move ${exported.name} to utils/ and rename it to ${helperName} so the use prefix keeps meaning "call from setup".`,
             }),
             {
