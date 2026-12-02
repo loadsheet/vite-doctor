@@ -868,11 +868,16 @@ export function readNuxtConfigGranularCachedData(
   return config ? readExportedGranularCachedData(config.file, config.text) : undefined;
 }
 
-export function readNuxtConfigAsyncContext(root: string, configs: NuxtConfigCache) {
+export function readNuxtConfigExperimentalBoolean(
+  root: string,
+  configs: NuxtConfigCache,
+  option: string,
+): boolean | null | undefined {
   const config = readNuxtConfig(root, configs);
   if (!config) return undefined;
-  const value = readExportedExperimentalOption(config.file, config.text, "asyncContext");
-  return value?.type === "Literal" && typeof value.value === "boolean" ? value.value : undefined;
+  const value = readExportedExperimentalOption(config.file, config.text, option);
+  if (value === undefined) return undefined;
+  return value?.type === "Literal" && typeof value.value === "boolean" ? value.value : null;
 }
 
 export function readNuxtConfigImportResolver(root: string, configs: NuxtConfigCache): boolean {
