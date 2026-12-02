@@ -145,6 +145,7 @@ function storageVisitor(
       const referenceOf = (identifier: AnyNode) => references.get(identifier.start);
       const isPiniaCall = piniaCallResolver(ctx, referenceOf);
       const nuxt = nuxtForFile(ctx, ctx.file.path);
+      const guardContext = { source: ctx.file.text, nuxt, vueSfc: ctx.file.path.endsWith(".vue") };
       const isVueUseClientFlag = (node: AnyNode) => {
         const binding = resolvedCalleeImport(node, referenceOf, nuxt);
         return (
@@ -166,7 +167,7 @@ function storageVisitor(
         const store = setup?.__doctorParent;
         const inPiniaSetup = store?.arguments?.[1] === setup && isPiniaCall(store, "defineStore");
         const storage = explicitBrowserStorage(ctx, call, composable);
-        if (storage && !isClientGuardedExecution(call, isVueUseClientFlag)) {
+        if (storage && !isClientGuardedExecution(call, guardContext, isVueUseClientFlag)) {
           if (setup?.type === "Program" || inPiniaSetup || browserGlobalSsrCaller(ctx, call))
             reportStorage(ctx, call, {
               why: `${composable}() receives ${storage}, which does not exist on the server, so server rendering throws before initOnMounted can defer the read.`,

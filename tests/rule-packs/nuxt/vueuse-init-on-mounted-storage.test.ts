@@ -344,6 +344,31 @@ if (browser) useStorage('draft', '', window.localStorage)`,
   ).toEqual(["RenderedLoop.vue:3", "ShadowedImport.vue:3"]);
 });
 
+test("recognizes composed client guards for explicit storage", async () => {
+  expect(
+    await lines({
+      "app/components/Alias.vue": component(
+        `import { isClient as browser, useStorage } from '@vueuse/core'
+const canRead = browser
+if (canRead) useStorage('draft', '', localStorage)`,
+      ),
+      "app/components/Mounted.vue": component(
+        `import { useMounted, useStorage } from '@vueuse/core'
+const mounted = useMounted()
+if (mounted.value) useStorage('draft', '', localStorage)`,
+      ),
+      "app/components/EarlyExit.vue": component(
+        `import { useStorage } from '@vueuse/core'
+function save() {
+  if ('undefined' === typeof localStorage) return
+  useStorage('draft', '', localStorage)
+}
+save()`,
+      ),
+    }),
+  ).toEqual([]);
+});
+
 test("does not trust client guard names or a shadowed browser global", async () => {
   expect(
     await lines({
