@@ -3,6 +3,7 @@ import { dirname, isAbsolute, relative, resolve } from "pathe";
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { analyzeScript } from "../../../core/internal/script-scope.js";
 import { VITE_CONFIG_FILES } from "../../../core/internal/vite-config-file.js";
+import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { resolveConst, staticConfig } from "./static-config.js";
 import {
   globalReferenceStarts,
@@ -149,21 +150,7 @@ function isPublicWorker(ctx: RuleContext, url: string): boolean {
   if (!url.startsWith("/") || url.startsWith("//")) return false;
   const path = url.split(/[?#]/, 1)[0]!;
   if (path.includes("\\")) return false;
-  const { root, inventory, workspacePackages } = ctx.project;
-  const vite = inventory?.vite as { root?: string; publicDir?: string } | undefined;
-  const owner = (workspacePackages ?? [])
-    .filter((pkg) => ctx.file.relativePath.startsWith(`${pkg.root}/`))
-    .sort((left, right) => right.root.length - left.root.length)[0];
-  const projectRoot = resolve(root, owner?.root ?? ".");
-  const key = `vite:worker-public-dir:${projectRoot}`;
-  let publicDir = ctx.cache.get<string | false>(key);
-  if (publicDir === undefined) {
-    publicDir =
-      vite?.publicDir !== undefined && (!vite.root || vite.root === projectRoot)
-        ? vite.publicDir && resolve(projectRoot, vite.publicDir)
-        : staticPublicDir(ctx, projectRoot);
-    ctx.cache.set(key, publicDir);
-  }
+  const publicDir = workerPublicDir(ctx);
   if (!publicDir) return false;
   const target = resolve(publicDir, `.${path}`);
   const subpath = relative(publicDir, target);
@@ -174,6 +161,24 @@ function isPublicWorker(ctx: RuleContext, url: string): boolean {
     !isAbsolute(subpath) &&
     ctx.fs.stat(target)?.isFile() === true
   );
+}
+
+function workerPublicDir(ctx: RuleContext): string | false {
+  const { root, inventory, workspacePackages } = ctx.project;
+  const vite = inventory?.vite as { root?: string; publicDir?: string | false } | undefined;
+  if (vite?.publicDir !== undefined) {
+    return vite.publicDir ? resolve(root, vite.root ?? ".", vite.publicDir) : false;
+  }
+  const projectRoot = resolve(
+    root,
+    owningWorkspacePackage(workspacePackages ?? [], ctx.file.relativePath),
+  );
+  const key = `vite:worker-public-dir:${projectRoot}`;
+  const cached = ctx.cache.get<string | false>(key);
+  if (cached !== undefined) return cached;
+  const publicDir = staticPublicDir(ctx, projectRoot);
+  ctx.cache.set(key, publicDir);
+  return publicDir;
 }
 
 function staticPublicDir(ctx: RuleContext, root: string): string | false {
