@@ -513,12 +513,13 @@ export default function plugin(): Plugin {
   });
 });
 
-test("wolfstar-project/wolfstar.rocks .storybook/main.ts:143 resolves #components in viteFinal", async () => {
-  const result = await run({
+function storybookFixture(afterPlugin = "") {
+  return {
     ".storybook/main.ts": `const config = {
   framework: "@storybook-vue/nuxt",
   stories: ["../app/**/*.stories.ts"],
   async viteFinal(newConfig) {
+    newConfig.define = { STORYBOOK: true };
     newConfig.plugins ??= [];
     newConfig.plugins.unshift({
       name: "storybook-nuxt-components",
@@ -528,6 +529,7 @@ test("wolfstar-project/wolfstar.rocks .storybook/main.ts:143 resolves #component
         return null;
       },
     });
+    ${afterPlugin}
     return newConfig;
   },
 } satisfies StorybookConfig;
@@ -539,7 +541,11 @@ import { NuxtLink } from "#components";
     "app/components/mana/Button.stories.ts": `import Button from "./Button.vue";
 export default { component: Button };`,
     "server/status.ts": 'import "#components";',
-  });
+  };
+}
+
+test("wolfstar-project/wolfstar.rocks .storybook/main.ts:143 resolves #components in viteFinal", async () => {
+  const result = await run(storybookFixture());
   expect(result.diagnostics).toMatchObject([
     {
       code: "VITE0028",
@@ -547,4 +553,19 @@ export default { component: Button };`,
       related: [{ file: expect.stringMatching(/Button\.vue$/) }],
     },
   ]);
+});
+
+test.each([
+  "newConfig.plugins = [];",
+  "newConfig.plugins.shift();",
+  "const plugins = newConfig.plugins; plugins.shift();",
+  "if (process.env.STORYBOOK) return { ...newConfig, plugins: [] };",
+])("does not report a Storybook resolver when viteFinal can discard it: %s", async (statement) => {
+  expect((await run(storybookFixture(statement))).diagnostics).toEqual([]);
+});
+
+test("honors a Doctor exclusion for .storybook/main.ts", async () => {
+  expect((await run(storybookFixture(), { exclude: [".storybook/main.ts"] })).diagnostics).toEqual(
+    [],
+  );
 });

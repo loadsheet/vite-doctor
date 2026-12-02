@@ -23,6 +23,7 @@ const DEFAULT_INCLUDE = [
   "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}",
   "vite.config.{ts,js,mjs,cjs,mts,cts}",
   "vitest.config.{ts,js,mjs,cjs,mts,cts}",
+  "**/.storybook/main.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
 ];
 const CONTENT_INCLUDE = ["content/**/*.{md,mdc}"];
 const GENERATED_HEADER_BYTES = 800;

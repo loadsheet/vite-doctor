@@ -3,6 +3,7 @@ import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { dirname, isAbsolute, relative, resolve } from "pathe";
 import picomatch from "picomatch";
 import { createRule, type RuleContext, type SourceRange } from "../../../core/index.js";
+import { walkAstFacts } from "../../../core/internal/facts.js";
 import { parseScript } from "../../../core/internal/script.js";
 import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
 import { diagnostics } from "../../../diagnostics.js";
@@ -583,7 +584,7 @@ interface StorybookApp extends ViteApp {
   matchesStory: (path: string) => boolean;
 }
 
-function storybookApps(modules: ModuleReader, files: Set<string>): StorybookApp[] {
+function storybookApps(modules: ModuleReader, files: ReadonlySet<string>): StorybookApp[] {
   const { ctx } = modules;
   const roots = new Set([
     ctx.project.root,
@@ -597,7 +598,7 @@ function storybookApps(modules: ModuleReader, files: Set<string>): StorybookApp[
       .filter((file) => ctx.fs.stat(file)?.isFile());
     if (candidates.length !== 1) continue;
     const configFile = candidates[0]!;
-    files.add(configFile);
+    if (!files.has(configFile)) continue;
     const module = modules.read(configFile);
     if (!module) continue;
     const exported = module.program.body.find(
@@ -631,16 +632,39 @@ function storybookPreHooks(hook: AnyNode, scope: Scope): ResolveIdHook[] {
   const param = hook.params[0].name;
   const statements = hook.body.body;
   const last = statements.at(-1);
-  if (last?.type !== "ReturnStatement" || last.argument?.name !== param) return [];
+  if (
+    last?.type !== "ReturnStatement" ||
+    last.argument?.type !== "Identifier" ||
+    last.argument.name !== param
+  )
+    return [];
 
   const hooks: ResolveIdHook[] = [];
   for (const statement of statements.slice(0, -1)) {
-    if (statement.type === "ReturnStatement") return [];
-    const call = statement.expression;
-    const method = memberPath(call?.callee);
-    if (method !== `${param}.plugins.unshift` && method !== `${param}.plugins.push`) continue;
+    const expression =
+      statement.type === "ExpressionStatement" ? unwrap(statement.expression) : null;
+    if (
+      expression?.type === "AssignmentExpression" &&
+      expression.operator === "??=" &&
+      memberPath(expression.left) === `${param}.plugins` &&
+      expression.right.type === "ArrayExpression" &&
+      expression.right.elements.length === 0
+    )
+      continue;
+
+    const method = expression?.type === "CallExpression" && memberPath(expression.callee);
+    if (method !== `${param}.plugins.unshift` && method !== `${param}.plugins.push`) {
+      if (mayChangeStorybookPlugins(statement, param)) return [];
+      continue;
+    }
     const added: ResolveIdHook[] = [];
-    if (!call.arguments.every((plugin: AnyNode) => collectPlugins(plugin, scope, added))) return [];
+    if (
+      !expression.arguments.every(
+        (plugin: AnyNode) =>
+          !mayChangeStorybookPlugins(plugin, param, false) && collectPlugins(plugin, scope, added),
+      )
+    )
+      return [];
     if (method.endsWith(".unshift")) hooks.unshift(...added);
     else hooks.push(...added);
   }
@@ -648,6 +672,23 @@ function storybookPreHooks(hook: AnyNode, scope: Scope): ResolveIdHook[] {
   return hooks.sort(
     (left, right) => left.priority - right.priority || left.enforce - right.enforce,
   );
+}
+
+function mayChangeStorybookPlugins(node: AnyNode, param: string, checkReturns = true): boolean {
+  const otherConfigProperties = new Set<AnyNode>();
+  let uncertain = false;
+  walkAstFacts(node, (entry) => {
+    const child = entry as AnyNode;
+    if (checkReturns && child.type === "ReturnStatement") uncertain = true;
+    if (child.type === "MemberExpression" && child.object?.type === "Identifier") {
+      const property =
+        !child.computed || child.property?.type === "Literal" ? propertyName(child.property) : null;
+      if (property && property !== "plugins") otherConfigProperties.add(child.object);
+    }
+    if (child.type === "Identifier" && child.name === param && !otherConfigProperties.has(child))
+      uncertain = true;
+  });
+  return uncertain;
 }
 
 async function storybookModules(
