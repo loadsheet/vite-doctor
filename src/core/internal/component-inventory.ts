@@ -49,6 +49,13 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
   for (const fact of facts) {
     if (!fact.component) continue;
     const nuxt = session.handlesByPath.get(fact.path)?.project.nuxt;
+    const setupNames = new Set([
+      ...fact.component.setupBindings,
+      ...fact.component.imports.map(({ local }) => local),
+    ]);
+    const registeredImports = fact.component.registeredComponentImports.filter(
+      ({ local }) => !tagCandidates(local).some((name) => setupNames.has(name)),
+    );
     components.set(fact.path, {
       file: fact.path,
       relativePath: fact.relativePath,
@@ -60,7 +67,7 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
       callers: [],
       indirectImporters: [],
       importedComponents: new Map(
-        fact.component.imports.map(({ local, source, imported }) => [
+        [...registeredImports, ...fact.component.imports].map(({ local, source, imported }) => [
           local,
           resolveSfc(fact, source, imported),
         ]),

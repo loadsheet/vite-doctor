@@ -48,6 +48,9 @@ catalogs:
     postcss:
       specifier: ^8.5.33
       version: 8.5.34
+    postcss-selector-parser:
+      specifier: ^7.2.1
+      version: 7.2.1
     typescript:
       specifier: ^6.0.3
       version: 6.0.3
@@ -284,6 +287,9 @@ importers:
       postcss:
         specifier: catalog:analysis
         version: 8.5.34
+      postcss-selector-parser:
+        specifier: catalog:analysis
+        version: 7.2.1
       radix3:
         specifier: catalog:prod
         version: 1.1.2
