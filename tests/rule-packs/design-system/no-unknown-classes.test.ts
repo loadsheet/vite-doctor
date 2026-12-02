@@ -108,6 +108,46 @@ export default defineNuxtConfig({
   expect(diagnostics).toEqual([]);
 });
 
+test("resolves Nuxt stylesheet aliases against the configured source directory", async () => {
+  const { diagnostics } = await diagnose({
+    "nuxt.config.ts": `export default defineNuxtConfig({
+  srcDir: 'frontend/',
+  css: ['~/assets/classes.css'],
+})`,
+    "frontend/assets/theme.css": theme,
+    "frontend/assets/classes.css": ".site-banner { display: block }",
+    "frontend/assets/extra.css": ".site-footer { display: block }",
+    "app/assets/classes.css": ".flex-cols { display: flex }",
+    "frontend/app.vue": `<script setup>import '@/assets/extra.css'</script>
+<template><div class="site-banner site-footer flex-cols" /></template>`,
+  });
+  expect(diagnostics.map(({ why }) => why)).toEqual([expect.stringContaining('"flex-cols"')]);
+});
+
+test("keeps root and relative Nuxt CSS evidence when the source directory is unknown", async () => {
+  const { diagnostics } = await diagnose({
+    "nuxt.config.ts": `export default defineNuxtConfig({
+  srcDir: process.env.APP_SOURCE,
+  css: ['~/assets/classes.css', '~~/assets/banner.css', './assets/footer.css'],
+})`,
+    "app/assets/theme.css": theme,
+    "app/assets/classes.css": ".flex-cols { display: flex }",
+    "app/assets/extra.css": ".items-middle { align-items: center }",
+    "assets/banner.css": ".site-banner { display: block }",
+    "assets/footer.css": ".site-footer { display: block }",
+    "assets/header.css": ".site-header { display: block }",
+    "app/app.vue": `<script setup>
+import '@/assets/extra.css'
+import '@@/assets/header.css'
+</script>
+<template><div class="flex-cols items-middle site-banner site-footer site-header" /></template>`,
+  });
+  expect(diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining('"flex-cols"'),
+    expect.stringContaining('"items-middle"'),
+  ]);
+});
+
 test("tranxuanthang/lrcget src/components/library/edit-lyrics-v2/SyncedInsertButton.vue:4", async () => {
   const { diagnostics } = await diagnose(
     {

@@ -13,7 +13,7 @@ import { parseScriptSync } from "../../../core/internal/script.js";
 import { analyzeScriptProgram } from "../../../core/internal/script-scope.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { walkScriptLocal } from "../../../core/rule-authoring.js";
-import { inferNuxtAppSourceDirectory } from "../../nuxt/rules/nuxt/app-source-directory.js";
+import { readNuxtAppSourceDirectory } from "../../nuxt/rules/nuxt/app-source-directory.js";
 import { ownerRoot } from "./inventory.js";
 
 const classEvidenceByProject = new WeakMap<
@@ -59,12 +59,13 @@ async function collectProjectClasses(
   const isNuxt =
     packages.find(({ root }) => root === owner)?.framework === "nuxt" ||
     files("nuxt.config.{ts,mts,cts,js,mjs,cjs}").length > 0;
-  const appSource = isNuxt ? inferNuxtAppSourceDirectory(ctx, cwd) : undefined;
+  const appSource = isNuxt ? readNuxtAppSourceDirectory(ctx, cwd) : undefined;
   const visitImport = (from: string, source: string, inCss: boolean) => {
     if (/^(?:[\w+.-]+:|\/\/|tailwindcss(?:\/|$))|[?#]/.test(source)) return;
-    const alias = /^([~@]{1,2})\/(.*)$/.exec(source);
+    const alias = /^(~~?|@@?)\/(.*)$/.exec(source);
+    const aliasRoot = alias?.[1]?.length === 1 ? appSource : isNuxt ? cwd : undefined;
     const local = alias
-      ? appSource && resolve(alias[1]?.length === 1 ? appSource : cwd, alias[2] ?? "")
+      ? aliasRoot && resolve(aliasRoot, alias[2] ?? "")
       : source.startsWith("/")
         ? resolve(cwd, `.${source}`)
         : source.startsWith(".") || inCss
@@ -100,7 +101,7 @@ async function collectProjectClasses(
   };
 
   const collectScript = (file: string, source: string, lang?: string) => {
-    const config = appSource && nuxtConfig.test(basename(file)) && dirname(file) === cwd;
+    const config = isNuxt && nuxtConfig.test(basename(file)) && dirname(file) === cwd;
     if (!config && !source.includes(".css") && !selectorCall.test(source)) return;
     const { program, errors } = parseScriptSync(lang ? `${file}.${lang}` : file, source, {
       preserveParens: false,
