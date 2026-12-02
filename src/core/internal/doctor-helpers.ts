@@ -191,7 +191,7 @@ function isClientOnlyExecutionContext(
 
 export function isClientGuardedExecution(
   node: unknown,
-  context: Pick<GuardContext, "source" | "nuxt" | "vueSfc">,
+  context: Pick<GuardContext, "source" | "nuxt" | "vueSfc" | "emptyOnServer">,
   provenClientFlag: NonNullable<GuardContext["provenClientFlag"]>,
 ): boolean {
   return hasClientGuard(node, { ...context, provenClientFlag });

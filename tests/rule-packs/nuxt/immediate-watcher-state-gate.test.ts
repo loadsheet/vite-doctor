@@ -6,6 +6,7 @@ import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
 import { defineDoctorExtension, defineRulePack, runDoctor } from "../../../src/core/index.ts";
 import nuxtDoctorModule from "../../../src/rule-packs/nuxt/module.ts";
+import { requireLifecycleCleanup } from "../../../src/rule-packs/vue/rules/vue/index.js";
 import {
   noBrowserGlobalInUniversalCode,
   preferUseCookieForInitialClientState,
@@ -185,6 +186,24 @@ const feedlog = (composable = onboarding(), extra: Record<string, string> = {}) 
   ...consumers,
   ...extra,
 });
+
+test.each([
+  ["false", "", false],
+  ["true", "", true],
+  ["false", "  tryDemo()\n", true],
+] as const)(
+  "VUE0004 respects the immediate watcher gate (initial: %s, setup: %s)",
+  async (initial, setup, leaks) => {
+    const widget = "app/components/onboarding/OnboardingDemoWidget.vue";
+    const source = demoWidget.replace("</script>", "onBeforeUnmount(stopWatching)\n</script>");
+    const line = source.slice(0, source.indexOf("poller = setInterval")).split("\n").length;
+    const lines = await reported(
+      requireLifecycleCleanup,
+      feedlog(onboarding(initial, setup), { [widget]: source }),
+    );
+    expect(lines.includes(`${widget}:${line}`)).toBe(leaks);
+  },
+);
 
 test("immediate watchers behind a useState flag only client actions set do not run browser code on the server (linkcraftstudio/feedlog app/components/onboarding/OnboardingDemoWidget.vue:32)", async () => {
   expect(await reported(noBrowserGlobalInUniversalCode, feedlog())).toEqual([]);

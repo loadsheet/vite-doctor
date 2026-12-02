@@ -2,6 +2,7 @@ import { dirname, isAbsolute, resolve } from "pathe";
 import picomatch from "picomatch";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { ImportGraph, NuxtProjectInfo, RuleContext } from "../../../../core/index.js";
+import { isClientGuardedExecution } from "../../../../core/internal/doctor-helpers.js";
 import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { appAliases } from "../../../../core/internal/nuxt-import-paths.js";
 import { parseScriptResult } from "../../../../core/internal/script.js";
@@ -14,6 +15,7 @@ import {
 } from "../../../../core/internal/script-scope.js";
 import { parseVueScriptsResult } from "../../../../core/internal/sfc.js";
 import { SFC_TEMPLATE_PARSE_OPTIONS } from "../../../../core/internal/template.js";
+import { stateEmptyOnServer } from "../../../nuxt/rules/nuxt/browser-global-callers.js";
 import { renderTemplateReads, templateHandlerReads } from "./template-reads.js";
 import { type AnyNode, namePattern } from "./shared.js";
 
@@ -303,6 +305,8 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   const variableIds = new Map<Variable, number>();
   const setupPrograms = new Set<AnyNode>();
   const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
+  const emptyOnServer =
+    descriptor && ctx.project.framework === "nuxt" ? stateEmptyOnServer(ctx) : undefined;
   const blocks = descriptor
     ? [descriptor.script, descriptor.scriptSetup]
         .filter((block) => block !== null)
@@ -355,7 +359,11 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
 
   function index(node: AnyNode, parent: AnyNode, offset: number) {
     if (!node || typeof node !== "object" || typeof node.type !== "string") return;
-    if (parent) parents.set(node, parent);
+    if (parent) {
+      parents.set(node, parent);
+      if (emptyOnServer)
+        Object.defineProperty(node, "__doctorParent", { value: parent, configurable: true });
+    }
     if (node.range) {
       node.start = offset + node.range[0];
       node.end = offset + node.range[1];
@@ -753,7 +761,15 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
             insideClientGuard(call) ||
             skipsDuringSsr(call) ||
             isMountCallback(callOwner) ||
-            (clientComponent && (setupPrograms.has(callOwner) || isComponentSetup(callOwner)))
+            (clientComponent && (setupPrograms.has(callOwner) || isComponentSetup(callOwner))) ||
+            (emptyOnServer &&
+              vueApi(call.callee) === "watch" &&
+              call.arguments[1] === scope &&
+              isClientGuardedExecution(
+                node,
+                { source: ctx.file.text, nuxt: ctx.project.nuxt, vueSfc: true, emptyOnServer },
+                () => false,
+              ))
           );
         })
       );
@@ -1271,6 +1287,8 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     const containsRegistration = (candidate: AnyNode) =>
       candidate && candidate.start <= registration.start && candidate.end >= registration.end;
     if (node.type === "AwaitExpression" && !containsRegistration(node)) return true;
+    if (node.type === "ForOfStatement" && node.await && !containsRegistration(node.right))
+      return true;
     if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
       if (suspendsBefore(node.test, registration, resource)) return true;
       if (containsRegistration(node.test)) return false;
@@ -1401,12 +1419,15 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (node.type !== "CallExpression") return false;
     if (releases(node, resource)) return !emptiedBefore(node, resource);
     const helper = callback(node.callee, deferred);
-    // An async helper can clear the handle after the caller has already reassigned it.
-    if (!helper || seen.has(helper) || (!deferred && helper.async)) return false;
-    seen.add(helper);
+    if (!helper || helper.generator || seen.has(helper)) return false;
+    const next = new Set(seen).add(helper);
     return executes(
       helper.body,
-      (call) => releasesThrough(call, resource, deferred, seen),
+      (call) =>
+        (deferred ||
+          (owner(call, false) === helper &&
+            (!helper.async || !suspendsBefore(helper.body, call, resource)))) &&
+        releasesThrough(call, resource, deferred, next),
       resource,
     );
   }

@@ -177,6 +177,33 @@ test.each(["vue", "nuxt"] as const)(
 );
 
 test.each([
+  ["clearInterval(poller); poller = undefined; await Promise.resolve()", 0],
+  ["await Promise.resolve(); clearInterval(poller); poller = undefined", 1],
+  ["for await (const item of [1]) {} clearInterval(poller); poller = undefined", 1],
+] as const)(
+  "watcher reuse checks when an async helper clears the interval: %s",
+  async (stop, count) => {
+    const result = await runRuleFixture({
+      rule: requireLifecycleCleanup,
+      files: {
+        "app/components/Poller.vue": `<script setup lang="ts">
+import { onBeforeUnmount, ref, watch } from "vue"
+const open = ref(false)
+let poller: ReturnType<typeof setInterval> | undefined
+async function stopWatching() { ${stop} }
+watch(open, () => {
+  stopWatching()
+  poller = setInterval(() => {}, 3000)
+})
+onBeforeUnmount(stopWatching)
+</script>`,
+      },
+    });
+    expect(result.diagnostics).toHaveLength(count);
+  },
+);
+
+test.each([
   ["vue", "the helper onBeforeUnmount calls does not clear it", { stop: "poller = undefined" }],
   ["vue", "the helper starts again without clearing the previous one", { start: "" }],
   [
