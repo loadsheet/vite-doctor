@@ -1101,10 +1101,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/context/no-composable-after-await": {
     description:
-      "Flags composable after await in Nuxt context code before it leaks into runtime behavior.",
-    why: "Nuxt gives this pattern a specific contract. Staying inside that contract makes the code easier to test, refactor, and run across server and client runtimes.",
+      "Flags composables that may lose Nuxt context or Vue component scope after an await.",
+    why: "On the server, an await can interrupt the implicit Nuxt app context. With experimental.asyncContext, a helper started inside Nuxt's async context can keep the app across awaits. That does not preserve Vue component scope, which can also be lost in client-only code.",
     recommendedReplacement:
-      "Remove composable after await, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Call the composable before the first await or from top-level script setup. A captured Nuxt app can restore Nuxt context with runWithContext.",
     examples: [
       {
         title: "Call composables before await",

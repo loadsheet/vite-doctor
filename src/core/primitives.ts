@@ -341,6 +341,7 @@ export interface NuxtProjectInfo {
   localLayerAliases?: boolean;
   /** Production-resolved `experimental.buildCache`; unset for development or old manifests. */
   productionBuildCache?: boolean;
+  asyncContext?: boolean;
   /**
    * `experimental.granularCachedData` as the manifest resolved it or nuxt.config sets it
    * statically. Unset when nuxt.config leaves it to the default; `null` when Doctor cannot read it.
@@ -596,6 +597,7 @@ export interface NuxtDoctorManifest {
   localLayerAliases?: boolean;
   productionBuildCache?: boolean;
   granularCachedData?: boolean;
+  asyncContext?: boolean;
   aliases: Record<string, string>;
   routeRules: Record<string, unknown>;
   /** Nitro's resolved `routeRules`; unset when the manifest was written before Nitro started. */
