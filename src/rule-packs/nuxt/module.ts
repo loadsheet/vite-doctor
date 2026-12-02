@@ -77,6 +77,7 @@ type EvidenceBuildManifest = {
 type NuxtAutoImportContext = {
   getImports?: () => Promise<unknown[]> | unknown[];
   getImportMap?: () => Promise<Map<string, unknown>> | Map<string, unknown>;
+  getInternalContext?: () => { options?: { resolveId?: unknown } };
 };
 
 type NitroAutoImportEvidence = Pick<
@@ -474,9 +475,11 @@ export async function writeManifest(
     version: entry?.meta?.version,
     doctorPlugin: entry?.doctor?.plugin,
   }));
+  const installedModules: Nuxt["options"]["_installedModules"] = nuxt.options._installedModules;
   const resolvedAutoImports = evidence?.autoImportContext?.getImports
     ? await evidence.autoImportContext.getImports()
     : toArray(nuxt.options.imports?.imports);
+  const importOptions = evidence?.autoImportContext?.getInternalContext?.().options;
   const autoImports = mergeAutoImportEntries(
     normalizeAutoImports(resolvedAutoImports),
     normalizeAutoImports(evidence?.autoImportEntries ?? []),
@@ -517,6 +520,9 @@ export async function writeManifest(
     appDir,
     buildDir,
     autoImportEnabled: nuxt.options.imports?.autoImport !== false,
+    autoImportHasResolver:
+      typeof nuxt.options.imports?.resolveId === "function" ||
+      (importOptions ? typeof importOptions.resolveId === "function" : undefined),
     autoImportTransform: serializeImportTransform(nuxt.options.imports?.transform),
     ...evidence?.nitroAutoImports,
     componentTransformExclude: serializeImportTransform(nuxt.options.components?.transform).exclude,
@@ -666,6 +672,9 @@ export async function writeManifest(
     ].sort(),
     buildManifest: evidence?.buildManifest ?? { hasBuildManifest: false, chunks: [] },
     modules,
+    installedModules: installedModules?.flatMap(({ meta }) =>
+      !meta.disabled && meta.name ? [meta.name] : [],
+    ),
     moduleSources: moduleSources.map(normalizeModuleSource),
     extensions: extensions.length ? extensions : undefined,
     doctorConfig: serializableDoctorConfig(nuxt.options.doctor),

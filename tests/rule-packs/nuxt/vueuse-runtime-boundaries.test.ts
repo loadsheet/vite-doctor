@@ -5,6 +5,7 @@ import {
   preferUseEventListener,
   preferUseObservers,
   preferUseScrollAndElement,
+  preferUseStorage,
   preferUseTimers,
   preferUseWindowSize,
 } from "../../../src/rule-packs/nuxt/rules/vueuse.ts";
@@ -142,4 +143,20 @@ export default defineNuxtConfig({ app: { head: { script: [
     },
   });
   expect(diagnostics.map(({ file }) => file.split("/").pop())).toEqual(["useTimer.js"]);
+});
+
+test("only suggests VueUse for browser storage references in Nuxt app files", async () => {
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferUseStorage],
+    files: {
+      "app/composables/useTheme.ts": `const sessionStorage = new Map()
+sessionStorage.get('theme')
+export const useTheme = () => window['localStorage'].getItem('theme')`,
+      "app/__test-utils__/theme.ts": "window['localStorage'].getItem('theme')",
+    },
+  });
+  expect(diagnostics.map(({ file, range }) => [file.split("/").pop(), range?.line])).toEqual([
+    ["useTheme.ts", 3],
+  ]);
 });
