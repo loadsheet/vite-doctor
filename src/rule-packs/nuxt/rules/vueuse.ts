@@ -78,7 +78,7 @@ export const preferUseWindowSize = createRule({
         },
       );
     };
-    return { MemberExpression: visit, Literal: visit };
+    return { MemberExpression: visit, Literal: memberKey(visit) };
   },
 });
 
@@ -112,7 +112,7 @@ export const preferUseBreakpoints = createRule({
         },
       );
     };
-    return { Identifier: visit, Literal: visit, MemberExpression: visit };
+    return { Identifier: visit, Literal: memberKey(visit), MemberExpression: visit };
   },
 });
 
@@ -139,8 +139,7 @@ export const preferUseClipboard = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
-    if (isSkippedNuxtVueUsePath(ctx.file.relativePath.replace(".client.", "."), ctx.file.text))
-      return {};
+    if (isSkippedNuxtVueUsePath(ctx, ctx.file.relativePath.replace(".client.", "."))) return {};
     // A file that already calls useClipboard keeps a direct write on purpose, usually as a fallback.
     if (/\buseClipboard(?:Items)?\s*\(/.test(ctx.file.text)) return {};
     if (!isVueUseRuntimeFile(ctx)) return {};
@@ -216,7 +215,7 @@ export const preferUseEventListener = createRule({
     };
     return {
       Identifier: visit,
-      Literal: visit,
+      Literal: memberKey(visit),
       MemberExpression: visit,
       CallExpression: visit,
       NewExpression: visit,
@@ -367,7 +366,7 @@ export const preferUseStorage = createRule({
         },
       );
     };
-    return { Identifier: visit, Literal: visit, MemberExpression: visit };
+    return { Identifier: visit, Literal: memberKey(visit), MemberExpression: visit };
   },
 });
 
@@ -457,7 +456,12 @@ export const preferUseScrollAndElement = createRule({
         },
       );
     };
-    return { MemberExpression: visit, Literal: visit, CallExpression: visit, NewExpression: visit };
+    return {
+      MemberExpression: visit,
+      Literal: memberKey(visit),
+      CallExpression: visit,
+      NewExpression: visit,
+    };
   },
 });
 
@@ -532,11 +536,15 @@ export default vueUseRulePack;
 
 function shouldCheckVueUsePreference(ctx: any, node: AnyNode) {
   if (ctx.helpers.isTypeOnlyContext(node)) return false;
-  if (isSkippedNuxtVueUsePath(ctx.file.relativePath, ctx.file.text)) return false;
+  if (isSkippedNuxtVueUsePath(ctx, ctx.file.relativePath)) return false;
   return true;
 }
 
-function isSkippedNuxtVueUsePath(relativePath: string, text: string) {
+function isSkippedNuxtVueUsePath(ctx: any, path: string) {
+  // The folder skips below describe a Nuxt app's own layout, so match them against the path inside
+  // the workspace package that owns the file: a monorepo's docs/ or packages/ app is still checked.
+  const owner = owningWorkspacePackage(projectWorkspacePackages(ctx.project), path);
+  const relativePath = owner === "." ? path : path.slice(owner.length + 1);
   if (
     relativePath.includes(".client.") ||
     /\.(md|mdc|markdown)$/.test(relativePath) ||
@@ -545,7 +553,7 @@ function isSkippedNuxtVueUsePath(relativePath: string, text: string) {
     )
   )
     return true;
-  if (/^\s*\/\/\s*@generated/m.test(text)) return true;
+  if (/^\s*\/\/\s*@generated/m.test(ctx.file.text)) return true;
   return false;
 }
 
@@ -557,6 +565,15 @@ function isWithinVueUseComposable(node: AnyNode) {
     current = current.__doctorParent ?? current.parent;
   }
   return false;
+}
+
+// A string only names a browser API as a computed key, as in window['localStorage']. Elsewhere it
+// is data, such as a list of global names.
+function memberKey(visit: (node: AnyNode) => void) {
+  return (node: AnyNode) => {
+    const parent = node.__doctorParent ?? node.parent;
+    if (parent?.computed && parent.property === node) visit(node);
+  };
 }
 
 function getCalleeName(node: AnyNode) {
