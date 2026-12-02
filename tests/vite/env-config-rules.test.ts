@@ -647,3 +647,165 @@ describe("vite/env/no-empty-env-prefix", () => {
     ]);
   });
 });
+
+test("yeonjulee1005/dewdew_v5 app/app.vue:18 reads an unexposed Vercel key", async () => {
+  expect(
+    await run(
+      [noUnprefixedClientEnv, noUntypedEnv],
+      {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vite: { build: { sourcemap: true } } })",
+        "app/app.vue": `<script setup lang="ts">
+const isVercel = import.meta.env.VERCEL === '1'
+const isVercelProduction = import.meta.env.VERCEL_ENV === 'production' || (isVercel && import.meta.env.PROD)
+const publicValue = import.meta.env.VITE_API_URL
+</script>`,
+      },
+      "nuxt",
+    ),
+  ).toEqual([
+    "VITE0011: import.meta.env.VITE_API_URL is used but not declared on ImportMetaEnv.",
+    expect.stringMatching(/^VITE0030: import\.meta\.env\.VERCEL is undefined/),
+    expect.stringMatching(/^VITE0030: import\.meta\.env\.VERCEL_ENV is undefined/),
+  ]);
+});
+
+test("uses Nuxt's configured Vite client prefixes and defines", async () => {
+  expect(
+    await run(
+      [noUnprefixedClientEnv],
+      {
+        "nuxt.config.ts": `export default defineNuxtConfig({
+  experimental: { componentIslands: true },
+  vite: { envPrefix: ['APP_'], define: { 'import.meta.env.VERCEL': '"1"' } },
+})`,
+        "app/app.vue": `<script setup lang="ts">
+console.log(import.meta.env.APP_NAME, import.meta.env.VERCEL, import.meta.env.VITE_API_URL)
+</script>`,
+        "app/components/Status.server.vue": `<script setup lang="ts">
+console.log(import.meta.env.SERVER_ONLY)
+</script>
+<template><p>Status</p></template>`,
+        "server/api/status.ts": "console.log(import.meta.env.SERVER_ONLY)",
+      },
+      "nuxt",
+    ),
+  ).toEqual([expect.stringMatching(/^VITE0030: import\.meta\.env\.VITE_API_URL is undefined/)]);
+});
+
+test.each([
+  "$production: { vite: { define: { 'import.meta.env.RELEASE': '\"stable\"' } } }",
+  "$env: { staging: { vite: { envPrefix: ['RELEASE'] } } }",
+  "vite: { $client: { define: { 'import.meta.env.RELEASE': '\"stable\"' } } }",
+  "vite: { $client: { envPrefix: ['RELEASE'] } }",
+])("leaves Nuxt env reads to VITE0011 when the config has %s", async (override) => {
+  expect(
+    await run(
+      [noUnprefixedClientEnv, noUntypedEnv],
+      {
+        "nuxt.config.ts": `export default defineNuxtConfig({ ${override} })`,
+        "app/app.vue": '<script setup lang="ts">console.log(import.meta.env.RELEASE)</script>',
+      },
+      "nuxt",
+    ),
+  ).toEqual(["VITE0011: import.meta.env.RELEASE is used but not declared on ImportMetaEnv."]);
+});
+
+const releaseRead = '<script setup lang="ts">console.log(import.meta.env.RELEASE)</script>';
+const releaseDefine = `vite: { define: { 'import.meta.env.RELEASE': '"stable"' } }`;
+
+test("defers Nuxt exposure for an indirect config without runtime evidence", async () => {
+  expect(
+    await run(
+      [noUnprefixedClientEnv, noUntypedEnv],
+      {
+        "nuxt.config.ts": "const config = {}; export default defineNuxtConfig(config)",
+        "app/app.vue": releaseRead,
+      },
+      "nuxt",
+    ),
+  ).toEqual(["VITE0011: import.meta.env.RELEASE is used but not declared on ImportMetaEnv."]);
+});
+
+test.each([
+  [
+    "an auto-scanned layer",
+    {
+      "layers/base/nuxt.config.ts": `export default defineNuxtConfig({ ${releaseDefine} })`,
+    },
+  ],
+  [
+    "a registered module",
+    {
+      "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['./setup'] })",
+      "setup.ts": `export default (_, nuxt) => { nuxt.options.vite = { define: { 'import.meta.env.RELEASE': '"stable"' } } }`,
+    },
+  ],
+  [
+    "an auto-registered module",
+    {
+      "app/modules/setup.ts": `export default (_, nuxt) => { nuxt.options.vite = { define: { 'import.meta.env.RELEASE': '"stable"' } } }`,
+    },
+  ],
+  [
+    "ambiguous config files",
+    {
+      "nuxt.config.js": `export default defineNuxtConfig({ ${releaseDefine} })`,
+    },
+  ],
+] satisfies [string, Record<string, string>][])(
+  "defers Nuxt exposure with %s",
+  async (_, files) => {
+    expect(
+      await run(
+        [noUnprefixedClientEnv, noUntypedEnv],
+        {
+          "nuxt.config.ts": "export default defineNuxtConfig({})",
+          "app/app.vue": releaseRead,
+          ...files,
+        },
+        "nuxt",
+      ),
+    ).toEqual(["VITE0011: import.meta.env.RELEASE is used but not declared on ImportMetaEnv."]);
+  },
+);
+
+test("uses the configured Nuxt source directory instead of a leftover app directory", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [noUnprefixedClientEnv, noUntypedEnv],
+    files: {
+      "nuxt.config.ts": "export default defineNuxtConfig({ srcDir: 'web/' })",
+      "app/app.vue": releaseRead,
+      "web/app.vue": releaseRead,
+    },
+  });
+  expect(
+    result.diagnostics
+      .map(({ code, file }) => `${code}: ${file.split("/").slice(-2).join("/")}`)
+      .sort(),
+  ).toEqual(["VITE0011: app/app.vue", "VITE0030: web/app.vue"]);
+});
+
+test("uses the client contract only for client-reachable Nuxt reads", async () => {
+  expect(
+    await run(
+      [noUnprefixedClientEnv, noUntypedEnv],
+      {
+        "nuxt.config.ts": `export default defineNuxtConfig({ vite: { $server: { define: {
+      'import.meta.env.RELEASE': '"stable"',
+      'import.meta.env.SERVER_LABEL': '"ssr"',
+    } } } })`,
+        "app/app.vue": `<script setup lang="ts">
+if (import.meta.server) console.log(import.meta.env.RELEASE)
+console.log(import.meta.client ? import.meta.env.BROWSER_LABEL : import.meta.env.SERVER_LABEL)
+</script>`,
+      },
+      "nuxt",
+    ),
+  ).toEqual([
+    "VITE0011: import.meta.env.RELEASE is used but not declared on ImportMetaEnv.",
+    "VITE0011: import.meta.env.SERVER_LABEL is used but not declared on ImportMetaEnv.",
+    expect.stringMatching(/^VITE0030: import\.meta\.env\.BROWSER_LABEL is undefined/),
+  ]);
+});

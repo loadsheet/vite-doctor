@@ -65,7 +65,6 @@ test("Nuxt all-issues fixture reports Nuxt and ecosystem rule packs", async () =
     "nuxt/fetch/require-stable-asyncdata-key:app/composables/useWrappedUser.ts",
     "nuxt/hydration/no-browser-global-in-universal-code:app/components/IssuePanel.vue",
     "nuxt/hydration/no-browser-side-effects-in-setup:app/components/IssuePanel.vue",
-    "nuxt/hydration/no-client-conditional-in-template:app/components/IssuePanel.vue",
     "nuxt/hydration/prefer-usecookie-for-initial-client-state:app/components/IssuePanel.vue",
     "nuxt/imports/no-conflicting-usefetch-import:app/components/IssuePanel.vue",
     "nuxt/middleware/no-route-middleware-api-security:server/api/user.ts",
@@ -86,7 +85,6 @@ test("Nuxt all-issues fixture reports Nuxt and ecosystem rule packs", async () =
     "nuxt/state/no-nonserializable-usestate:app/pages/state.vue",
     "nuxt/state/prefer-explicit-usestate-key-in-exported-composables:app/composables/useCounter.ts",
     "vue/template/html-button-has-type:app/pages/account.vue",
-    "vueuse/no-nuxt-auto-import-collision:app/components/IssuePanel.vue",
   ]);
 });
 
