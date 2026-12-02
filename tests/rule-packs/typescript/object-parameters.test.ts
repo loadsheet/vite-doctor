@@ -36,8 +36,61 @@ export function setAccount(app: object, read: () => string) {
 export function visit(value: object) { if (seen.has(value)) return; seen.add(value) }`,
   ],
   ["the right side of in", `export const hasId = (value: object) => 'id' in value`],
+  [
+    "a guarded numeric key",
+    `export function first(value: object) { if (0 in value) return value[0] }`,
+  ],
+  [
+    "a guarded unknown alias",
+    `export function read(doc: object) {
+  const current: unknown = doc
+  if (current && typeof current === 'object' && 'id' in current) return current.id
+}`,
+  ],
   ["Object.keys", `export const size = (value: object) => Object.keys(value).length`],
-])("does not report object used only for identity or reflection: %s", async (_name, source) => {
+  [
+    "a JSON.stringify argument (CorentinTh/it-tools src/composable/queryParams.ts:24)",
+    `const transformers = {
+  object: {
+    fromQuery: (value: string) => JSON.parse(value),
+    toQuery: (value: object) => JSON.stringify(value),
+  },
+}`,
+  ],
+  [
+    "a payload written as JSON (taovc/pr-cockpit core/github/post.ts:345)",
+    `declare function writeFile(file: string, data: string): Promise<void>
+export const run = async (payload: object) => {
+  await writeFile('payload.json', JSON.stringify(payload))
+}`,
+  ],
+  [
+    "a key probed with in and then read (alexanderop/excalidrawNuxt packages/core/src/features/binding/updateBoundPoints.ts:16)",
+    `export function getBindingMode(binding: object): 'orbit' | 'inside' | undefined {
+  if (!("mode" in binding)) return undefined;
+  const { mode } = binding as { mode: unknown };
+  if (mode === "orbit" || mode === "inside") return mode;
+  return undefined;
+}`,
+  ],
+  [
+    "a type guard over a probed key (alexanderop/second-brain-nuxt app/pages/newsletters/[slug].vue:67)",
+    `export function hasStringSlug(obj: object): obj is { slug: string } {
+  return "slug" in obj && typeof obj.slug === "string";
+}`,
+  ],
+  [
+    "an unknown binding (NationalGenomicsInfrastructure/ngi-firn server/search/projections.ts:239)",
+    `export function projectString(doc: object, path: string[]): string | null {
+  let current: unknown = doc
+  for (const key of path) {
+    if (current == null || typeof current !== 'object') return null
+    current = (current as Record<string, unknown>)[key]
+  }
+  return typeof current === 'string' ? current : null
+}`,
+  ],
+])("does not report when no particular object shape is required: %s", async (_name, source) => {
   expect(await lines(source)).toEqual([]);
 });
 
@@ -53,7 +106,79 @@ function bindingsOf(event: object) { return (event as { env?: Record<string, unk
   ],
   [
     "a value read as a record",
-    `export function save(value: object) { return JSON.stringify(value) }`,
+    `export function save(value: object) { return (value as Record<string, string>).id }`,
+    [1],
+  ],
+  [
+    "a property read that no in check probed",
+    `export function mode(binding: object) {
+  if (!("mode" in binding)) return undefined
+  return (binding as { kind: unknown }).kind
+}`,
+    [1],
+  ],
+  [
+    "a debug-only probe",
+    `export function read(value: object, debug: boolean) {
+  if (debug) console.log('id' in value)
+  return (value as { id: unknown }).id
+}`,
+    [1],
+  ],
+  [
+    "a probe after the asserted read",
+    `export function read(value: object) {
+  const { id } = value as { id: unknown }
+  if (!('id' in value)) return undefined
+  return id
+}`,
+    [1],
+  ],
+  [
+    "a probe that need not succeed on the asserted branch",
+    `export function read(value: object, debug: boolean) {
+  if ('id' in value || debug) return (value as { id: unknown }).id
+}`,
+    [1],
+  ],
+  [
+    "a guard on a shadowing binding",
+    `export function read(value: object) {
+  const original: unknown = value
+  {
+    const value = { id: 'local' }
+    if ('id' in value) return (original as { id: unknown }).id
+  }
+}`,
+    [1],
+  ],
+  [
+    "a concrete assertion through an unknown alias",
+    `export function read(doc: object) {
+  const current: unknown = doc
+  return (current as { id: string }).id.trim()
+}`,
+    [1],
+  ],
+  [
+    "an unchecked record assertion through an unknown alias",
+    `export function read(doc: object, key: string) {
+  const current: unknown = doc
+  return (current as Record<string, unknown>)[key]
+}`,
+    [1],
+  ],
+  [
+    "a probed key asserted to a concrete type",
+    `export function mode(binding: object) {
+  if (!("mode" in binding)) return undefined
+  return (binding as { mode: string }).mode
+}`,
+    [1],
+  ],
+  [
+    "a value widened to a record binding",
+    `export function read(doc: object) { const current: Record<string, unknown> = doc; return current.id }`,
     [1],
   ],
   [
