@@ -136,7 +136,26 @@ test.each(["handler", "plugin"])(
   },
 );
 
-test("uses the Nitro registry for aliased handlers and extensionless plugins in a Nuxt manifest", async () => {
+test("unknown Nitro registration ownership only suppresses plausible Nitro imports", async () => {
+  const result = await runProjectFixture({
+    rules,
+    framework: "nuxt",
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        ...JSON.parse(manifest([], ["nitroOnly"])),
+        nitroRegistrationResolutionIncomplete: true,
+      }),
+      "shared/utils/deep/nitro-only.ts": "export const nitroOnly = () => 1",
+      "shared/utils/deep/missing.ts": "export const missing = () => 2",
+      "backend/entry.ts": "export default () => [nitroOnly(), missing()]",
+    },
+  });
+  expect(result.diagnostics.map(({ code, file }) => [code, file.split("/").at(-1)])).toEqual([
+    ["NUXT0058", "missing.ts"],
+  ]);
+});
+
+test("uses the Nitro registry for resolved handler and plugin registrations", async () => {
   const root = mkdtempSync(join(tmpdir(), "doctor-nitro-consumers-"));
   const cwd = process.cwd();
   let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
@@ -149,9 +168,12 @@ test("uses the Nitro registry for aliased handlers and extensionless plugins in 
     const files = {
       "package.json": JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
       "nuxt.config.ts": `export default defineNuxtConfig({
-        serverHandlers: [{ route: '/api/total', handler: '~~/backend/handler.ts' }],
+        serverHandlers: [
+          { route: '/api/total', handler: '~~/backend/handler.ts' },
+          { route: '/api/package', handler: '~~/backend/handler-package' },
+        ],
         nitro: {
-          plugins: ['~~/backend/plugin'],
+          plugins: ['~~/backend/plugin', '~~/backend/plugin-package'],
           imports: { imports: [{ name: 'nitroOnly', from: '~~/shared/utils/deep/nitro-only.ts' }] },
         },
       })`,
@@ -159,6 +181,12 @@ test("uses the Nitro registry for aliased handlers and extensionless plugins in 
         "<script setup>const value = nitroOnly()</script><template>{{ value }}</template>",
       "backend/handler.ts": "export default defineEventHandler(() => nitroOnly())",
       "backend/plugin.ts": "export default defineNitroPlugin(() => { nitroOnly() })",
+      "backend/handler-package/package.json": JSON.stringify({ main: "./entry.ts" }),
+      "backend/handler-package/entry.ts": "export default defineEventHandler(() => nitroOnly())",
+      "backend/handler-package/index.ts": "export default () => nitroOnly()",
+      "backend/plugin-package/package.json": JSON.stringify({ main: "./entry.ts" }),
+      "backend/plugin-package/entry.ts": "export default defineNitroPlugin(() => { nitroOnly() })",
+      "backend/plugin-package/index.ts": "export default () => nitroOnly()",
       "shared/utils/deep/nitro-only.ts": "export const nitroOnly = () => 2",
     };
     for (const [file, text] of Object.entries(files)) {
@@ -194,6 +222,8 @@ test("uses the Nitro registry for aliased handlers and extensionless plugins in 
     const findings = result.diagnostics.filter(({ code }) => code === "NUXT0058");
     expect(findings.flatMap(({ related }) => related?.map(({ file }) => file))).toEqual([
       join(root, "app/app.vue"),
+      join(root, "backend/handler-package/index.ts"),
+      join(root, "backend/plugin-package/index.ts"),
     ]);
     const manifest = JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"));
     expect(manifest.resolvedServerHandlers).toContainEqual({
@@ -201,6 +231,11 @@ test("uses the Nitro registry for aliased handlers and extensionless plugins in 
       file: "backend/handler.ts",
     });
     expect(manifest.nitroPlugins).toContain(join(root, "backend/plugin.ts"));
+    expect(manifest.resolvedServerHandlers).toContainEqual({
+      route: "/api/package",
+      file: "backend/handler-package/entry.ts",
+    });
+    expect(manifest.nitroPlugins).toContain(join(root, "backend/plugin-package/entry.ts"));
   } finally {
     await nuxt?.close();
     process.chdir(cwd);

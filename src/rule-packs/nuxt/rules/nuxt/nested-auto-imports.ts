@@ -172,6 +172,8 @@ export async function nestedAutoImportAssumptions(
         : isTransformedAppScript(consumer, descriptor, appTransform, scriptText, appMarkers);
     const registered = server ? nitroNames : appNames;
     const changedProviders = server ? uncertainNitroNames : uncertainAppNames;
+    const couldBeNitro =
+      !server && kind === "shared" && currentManifest?.nitroRegistrationResolutionIncomplete;
     const scope = analyzeScript(
       scriptText,
       scopeDialect(consumer, script?.lang === "tsx" || script?.lang === "jsx"),
@@ -192,7 +194,14 @@ export async function nestedAutoImportAssumptions(
       if (
         !file ||
         file === consumer ||
-        (eligible !== false && (registered.has(key) || changedProviders.has(key)))
+        (eligible !== false && (registered.has(key) || changedProviders.has(key))) ||
+        (couldBeNitro &&
+          !nitroDisabled &&
+          (!resolvedNitro ||
+            nitro.customResolver ||
+            nitroNames.has(key) ||
+            uncertainNitroNames.has(key)) &&
+          (!nitroTransform || isTransformedNitroFile(consumer, scriptText, nitroTransform)))
       )
         continue;
       let finding = findings.get(file);
