@@ -828,3 +828,89 @@ export default defineEventHandler(async event => {
     },
   );
 });
+
+describe("inline session checks in the handler", () => {
+  test("nuxt/nuxt.com server/api/auth/discord/index.get.ts:13 accepts a redirect when the session has no user", async () => {
+    expect(
+      await reported(
+        {
+          "server/api/auth/discord/index.get.ts": `import { createError, defineHandler, sendRedirect } from 'nuxt/server'
+export default defineHandler(async (event) => {
+  if (!nuxtersDiscord.config().enabled) {
+    throw createError({ status: 404, message: 'Discord is not configured' })
+  }
+
+  const { user } = await getUserSession(event)
+  if (!user) {
+    return sendRedirect(event, '/api/auth/github?redirect=/nuxters')
+  }
+
+  const auth = await useAuth()
+  return linkDiscord(auth, user)
+})`,
+        },
+        { dependencies: NUXT_SERVER_WITH_H3_V1 },
+      ),
+    ).toEqual([]);
+  });
+
+  test.each([
+    "const session = await getUserSession(event); if (!session.user) throw createError({ statusCode: 401 }); return listInvoices(session.user.id)",
+    "const { user } = await getUserSession(event); if (!user || user.role !== 'admin') return sendRedirect(event, '/login'); return {}",
+    "const { user } = await getUserSession(event); if (user?.banned) throw createError({ statusCode: 403 }); if (!user) return sendRedirect(event, '/login'); return {}",
+  ])("accepts an exit when the session read finds no user: %s", async (body) => {
+    expect(
+      await reported({
+        "server/api/admin/index.get.ts": `export default defineEventHandler(async (event) => { ${body} })`,
+      }),
+    ).toEqual([]);
+  });
+
+  test.each([
+    [
+      "the check runs before the session read",
+      "if (!user) return sendRedirect(event, '/login'); const { user } = await getUserSession(event); return user",
+    ],
+    [
+      "the session check does not exit",
+      "const { user } = await getUserSession(event); if (!user) console.warn('anonymous'); return listInvoices()",
+    ],
+    [
+      "the check tests another value",
+      "const { user } = await getUserSession(event); const body = await readBody(event); if (!body.user) return null; return listInvoices()",
+    ],
+    [
+      "the value does not come from a session read",
+      "const { user } = await readBody(event); if (!user) return sendRedirect(event, '/login'); return listInvoices()",
+    ],
+    [
+      "an earlier branch returns",
+      "if (getQuery(event).preview) return listInvoices(); const { user } = await getUserSession(event); if (!user) throw createError({ statusCode: 401 }); return {}",
+    ],
+    [
+      "the exit returns nothing",
+      "const { user } = await getUserSession(event); if (!user) return; return listInvoices()",
+    ],
+    [
+      "the session check has an else branch",
+      "const { user } = await getUserSession(event); if (!user) { return sendRedirect(event, '/login') } else { console.log(user) } return listInvoices()",
+    ],
+  ])("still reports when %s", async (_, body) => {
+    expect(
+      await reported({
+        "server/api/admin/index.get.ts": `export default defineEventHandler(async (event) => { ${body} })`,
+      }),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+
+  test("does not treat an app helper that redirects a missing user as a guard", async () => {
+    expect(
+      await reported({
+        "server/api/admin/index.get.ts":
+          "export default defineEventHandler(async (event) => { await loginOrRedirect(event); return listInvoices() })",
+        "server/utils/login.ts":
+          "export async function loginOrRedirect(event) { const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return user }",
+      }),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+});

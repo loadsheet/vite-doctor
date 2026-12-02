@@ -1043,7 +1043,7 @@ function hasGuardOrPublicMarker(ctx: RuleContext, file: string, { route = false 
       factory.callee.type === "Identifier"
     )
       return isGuardedRouteHelper(resolver, module, factory.callee.name);
-    return isGuardedFunction(resolver, module, handler);
+    return isGuardedFunction(resolver, module, handler, { inlineSession: true });
   } catch {
     return false;
   }
@@ -1183,12 +1183,20 @@ function references(node: AnyNode, names: string[]): boolean {
   );
 }
 
-// A handler is guarded when it awaits a guard with its event before any control flow.
-function isGuardedFunction(resolver: GuardResolver, module: ParsedModule, fn: AnyNode): boolean {
+// `inlineSession` is for route handlers only: an app helper's exit just returns to its caller.
+function isGuardedFunction(
+  resolver: GuardResolver,
+  module: ParsedModule,
+  fn: AnyNode,
+  { inlineSession = false } = {},
+): boolean {
   if (!["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(fn?.type))
     return false;
   const event = fn.params[0];
-  return event?.type === "Identifier" && guardStatement(resolver, module, fn, event.name) >= 0;
+  return (
+    event?.type === "Identifier" &&
+    guardStatement(resolver, module, fn, event.name, [], inlineSession) >= 0
+  );
 }
 
 // The index of the statement in fn's body that guards with `event` before any control flow, or -1.
@@ -1198,6 +1206,7 @@ function guardStatement(
   fn: AnyNode,
   event: string,
   enclosing: AnyNode[] = [],
+  inlineSession = false,
 ): number {
   const isGuard = (expression: AnyNode, mustSettle: boolean): boolean => {
     const awaited = expression?.type === "AwaitExpression";
@@ -1216,6 +1225,35 @@ function guardStatement(
     const verdict = guardVerdict(resolver, module, expression.callee.name);
     return verdict !== null && (!mustSettle || awaited || verdict.sync);
   };
+  const sessionBindings = (declarator: AnyNode): string[] => {
+    let read = declarator.init;
+    if (read?.type === "AwaitExpression") read = read.argument;
+    if (
+      read?.type !== "CallExpression" ||
+      read.callee.type !== "Identifier" ||
+      !CALLER_READER.test(read.callee.name) ||
+      read.arguments[0]?.type !== "Identifier" ||
+      read.arguments[0].name !== event ||
+      [fn, ...enclosing].some((scope) => hasFunctionBinding(scope, read.callee.name))
+    )
+      return [];
+    if (declarator.id.type === "Identifier") return [declarator.id.name];
+    if (declarator.id.type !== "ObjectPattern") return [];
+    return declarator.id.properties.flatMap((property: AnyNode) =>
+      property.type === "Property" && property.value.type === "Identifier"
+        ? [property.value.name]
+        : [],
+    );
+  };
+  const exits = (node: AnyNode, throwOnly: boolean): boolean => {
+    const last = node.type === "BlockStatement" ? node.body.at(-1) : node;
+    if (node.type === "BlockStatement" && containsReturn(node.body.slice(0, -1))) return false;
+    return (
+      last?.type === "ThrowStatement" ||
+      (!throwOnly && last?.type === "ReturnStatement" && !returnsEmpty(last))
+    );
+  };
+  const session: string[] = [];
   if (fn.body.type !== "BlockStatement") return isGuard(fn.body, false) ? 0 : -1;
   for (const [index, statement] of fn.body.body.entries()) {
     if (statement.type === "ReturnStatement")
@@ -1224,6 +1262,17 @@ function guardStatement(
       if (isGuard(statement.expression, true)) return index;
     } else if (statement.type === "VariableDeclaration") {
       if (statement.declarations.some((item: AnyNode) => isGuard(item.init, true))) return index;
+      if (inlineSession) session.push(...statement.declarations.flatMap(sessionBindings));
+    } else if (statement.type === "IfStatement" && !statement.alternate) {
+      if (
+        session.length &&
+        exits(statement.consequent, false) &&
+        isMissingIdentityCondition(statement.test) &&
+        references(statement.test, session)
+      )
+        return index;
+      // A branch that can only throw ends the request, so it cannot skip a later guard.
+      if (!exits(statement.consequent, true)) return -1;
     } else if (statement.type !== "EmptyStatement") {
       // Stop before control flow that could bypass or catch a later guard.
       return -1;
