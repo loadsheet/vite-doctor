@@ -172,17 +172,24 @@ function staticString(node: Node | undefined): string | undefined {
 
 /** Whether a class uses a color token Nuxt UI declares, such as `text-muted` or `bg-primary/10`. */
 export function isNuxtUiColorClass(className: string, colors: ReadonlySet<string>): boolean {
+  return nuxtUiColorUtility(className, colors) !== undefined;
+}
+
+export function nuxtUiColorUtility(
+  className: string,
+  colors: ReadonlySet<string>,
+): string | undefined {
   const utility = className
     .slice(className.lastIndexOf(":") + 1)
     .replace(/^!|!$/g, "")
     .replace(/\/[^/]+$/, "");
   const match = colorUtility.exec(utility);
-  if (!match) return false;
+  if (!match) return undefined;
   const prefix = match[1]!;
   const value = match[2]!;
-  if (colors.has(value)) return true;
+  if (colors.has(value)) return prefix;
   const shade = /^(.+)-(\d+)$/.exec(value);
-  if (shade && colors.has(shade[1]!) && shades.includes(shade[2]!)) return true;
+  if (shade && colors.has(shade[1]!) && shades.includes(shade[2]!)) return prefix;
   const namespace = namespaceOf[prefix] ?? prefix.replace(/-[xytrblse]$/, "");
-  return semanticTokens[namespace]?.includes(value) ?? false;
+  return semanticTokens[namespace]?.includes(value) ? prefix : undefined;
 }
