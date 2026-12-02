@@ -145,7 +145,7 @@ export function browserGlobalSsrCaller(
   return entry ? (caller ?? null) : caller;
 }
 
-export function provenBrowserGlobalSsrCaller(ctx: RuleContext, node: AnyNode) {
+export function provenBrowserGlobalSsrCaller(ctx: RuleContext, node: AnyNode, graph?: ImportGraph) {
   if (!ctx.file.scriptAst) return undefined;
   const source: Source = {
     file: ctx.file.path,
@@ -154,7 +154,7 @@ export function provenBrowserGlobalSsrCaller(ctx: RuleContext, node: AnyNode) {
     template: ctx.file.templateAst ?? null,
     isModule: !ctx.file.isVueSfc,
   };
-  return ssrCallSite(ctx, { source, node, callee: "" }, new Set(), 0, false, undefined, true);
+  return ssrCallSite(ctx, { source, node, callee: "" }, new Set(), 0, false, graph, true);
 }
 
 export function requiresNuxtSsrProof(ctx: RuleContext) {
@@ -902,7 +902,10 @@ function ssrCallSite(
   positive = false,
 ): SsrCaller | null | undefined {
   const { source, node } = use;
-  if (positive && use.passed) return undefined;
+  const nuxt = callerNuxt(ctx, source.file);
+  const prefetchRegistration =
+    positive && use.passed ? serverPrefetchRegistration(node, nuxt) : null;
+  if (positive && use.passed && !prefetchRegistration) return undefined;
   if (
     isClientOnlyPath(source.file) ||
     ctx.helpers.isNuxtServerFile(relative(ctx.project.root, source.file))
@@ -927,7 +930,6 @@ function ssrCallSite(
     return imports ? { ...site(), imports } : null;
   };
   if (use.rendered) return reachableSite();
-  const nuxt = callerNuxt(ctx, source.file);
   if (
     positive &&
     isClientGuardedExecution(
@@ -955,6 +957,7 @@ function ssrCallSite(
   )
     return null;
   let fn = nearestFunctionOrProgram(node.__doctorParent);
+  if (prefetchRegistration && source.isModule && fn?.type === "Program") return undefined;
   while (fn && fn.type !== "Program") {
     if (positive && fn.generator) return undefined;
     if (isRouterScrollBehavior(source, fn)) return null;
@@ -985,6 +988,12 @@ function ssrCallSite(
         invocation.callee === callee;
       if (directCall) {
         fn = nearestFunctionOrProgram(invocation);
+        continue;
+      }
+      const registration = serverPrefetchRegistration(callee, nuxt);
+      if (registration) {
+        fn = nearestFunctionOrProgram(registration);
+        if (source.isModule && fn?.type === "Program") return undefined;
         continue;
       }
       if (!clientPlugin && isSsrPluginSetup(ctx, source, fn, holder, nuxt)) return reachableSite();
@@ -1024,6 +1033,20 @@ function ssrCallSite(
     positive,
   );
   return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : caller;
+}
+
+function serverPrefetchRegistration(callback: AnyNode, nuxt?: NuxtProjectInfo): AnyNode {
+  const call = callback.__doctorParent;
+  return call?.type === "CallExpression" &&
+    call.arguments[0] === callback &&
+    isFrameworkApiReference(
+      call.callee,
+      "onServerPrefetch",
+      /^(?:vue|@vue\/runtime-(?:core|dom))$/,
+      nuxt,
+    )
+    ? call
+    : null;
 }
 
 function isSsrPluginSetup(

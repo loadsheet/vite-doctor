@@ -314,6 +314,82 @@ export function sendWhenHidden() {
   expect(time.diagnostics).toHaveLength(0);
 });
 
+test.each([
+  ["reading the value", "console.log(theme.value)", false],
+  ["assigning in setup", "theme.value = 'light'", true],
+  [
+    "assigning through chained aliases",
+    "const first = theme; const alias = first; alias.value = 'light'",
+    true,
+  ],
+  [
+    "assigning through a shadowed alias",
+    "const alias = theme; { const alias = ref('dark'); alias.value = 'light' }",
+    false,
+  ],
+  [
+    "assigning through an alias in a mount hook",
+    "const alias = theme; onMounted(() => { alias.value = 'light' })",
+    false,
+  ],
+  [
+    "assigning in a server prefetch hook",
+    "onServerPrefetch(() => { theme.value = 'light' })",
+    true,
+  ],
+  [
+    "assigning in a named server prefetch callback",
+    "function updateTheme() { theme.value = 'light' }\nonServerPrefetch(updateTheme)",
+    true,
+  ],
+  [
+    "assigning in a server prefetch hook behind a client guard",
+    "if (import.meta.client) onServerPrefetch(() => { theme.value = 'light' })",
+    false,
+  ],
+  [
+    "assigning in a shadowed prefetch callback",
+    "{ const onServerPrefetch = (_callback) => {}; onServerPrefetch(() => { theme.value = 'light' }) }",
+    false,
+  ],
+  ["assigning in a mount hook", "onMounted(() => { theme.value = 'light' })", false],
+  ["assigning in a hook argument", "onMounted(theme.value = 'light')", true],
+  ["passing the ref to unknown code", "applyTheme(theme)", false],
+  ["assigning in an unused helper", "function updateTheme() { theme.value = 'light' }", false],
+  [
+    "assigning in a native event handler",
+    "function updateTheme() { theme.value = 'light' }",
+    false,
+    '<template><button @click="updateTheme">Update</button></template>',
+  ],
+  [
+    "calling the same event handler in setup",
+    "function updateTheme() { theme.value = 'light' }\nupdateTheme()",
+    true,
+    '<template><button @click="updateTheme">Update</button></template>',
+  ],
+] as const)(
+  "writable computed setter SSR reachability: %s",
+  async (_label, setup, runsOnServer, template?: string) => {
+    const result = await runRuleFixture({
+      rule: noBrowserGlobalInUniversalCode,
+      framework: "nuxt",
+      files: {
+        "app/components/ThemePicker.vue": `<script setup lang="ts">
+import { computed, onMounted, onServerPrefetch } from 'vue'
+const theme = computed({
+  get: () => 'dark',
+  set: (value) => { window.localStorage.setItem('theme', value) },
+})
+${setup}
+</script>
+${template ?? ""}`,
+      },
+    });
+    expect(result.diagnostics).toHaveLength(runsOnServer ? 1 : 0);
+  },
+);
+
 test("Nuxt runtime rules skip content, config, generated, client-only, and external package noise", async () => {
   const markdownMiddleware = await runRuleFixture({
     rule: noRouteMiddlewareApiSecurity,

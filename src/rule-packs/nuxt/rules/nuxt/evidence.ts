@@ -1,8 +1,10 @@
 import type { ImportGraph, ImportGraphEdge, RuleContext } from "../../../../core/index.js";
 import {
+  computedSetterInvocations,
   isBrowserGlobalAvailabilityGuarded,
   namedImportSource,
 } from "../../../../core/internal/doctor-helpers.js";
+import { nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
 import {
   classifyExecutionEvidence,
   classifyNuxtFile,
@@ -25,6 +27,7 @@ import {
 import { isClientOnlyPath, isClientPluginRegistration } from "./client-only-files.js";
 import {
   browserGlobalSsrCaller,
+  provenBrowserGlobalSsrCaller,
   requiresNuxtSsrProof,
   ssrImportPath,
   stateEmptyOnServer,
@@ -122,6 +125,18 @@ function universalBrowserGlobalEvidence(
     })
   )
     return;
+  const setter = computedSetterInvocations(nearestFunctionOrProgram(node), {
+    source: ctx.file.text,
+    nuxt: ctx.project.nuxt,
+    vueSfc: ctx.file.isVueSfc,
+  });
+  if (setter) {
+    for (const write of setter.writes) {
+      const caller = provenBrowserGlobalSsrCaller(ctx, write, graph);
+      if (caller) return { caller: caller.callee ? caller : undefined, imports: caller.imports };
+    }
+    return;
+  }
   const caller = graph ? browserGlobalSsrCaller(ctx, node, graph) : ssrCallerOf(ctx, node);
   if (caller) return { caller, imports: caller.imports };
   if (caller === null || isClientCallableEvidence(ctx, node)) return;

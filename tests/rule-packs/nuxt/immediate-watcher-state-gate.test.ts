@@ -6,6 +6,7 @@ import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
 import { defineDoctorExtension, defineRulePack, runDoctor } from "../../../src/core/index.ts";
 import nuxtDoctorModule from "../../../src/rule-packs/nuxt/module.ts";
+import { requireLifecycleCleanup } from "../../../src/rule-packs/vue/rules/vue/index.js";
 import {
   noBrowserGlobalInUniversalCode,
   preferUseCookieForInitialClientState,
@@ -185,6 +186,56 @@ const feedlog = (composable = onboarding(), extra: Record<string, string> = {}) 
   ...consumers,
   ...extra,
 });
+
+test.each([
+  ["false", "", false],
+  ["true", "", true],
+  ["false", "  tryDemo()\n", true],
+] as const)(
+  "VUE0004 respects the immediate watcher gate (initial: %s, setup: %s)",
+  async (initial, setup, leaks) => {
+    const widget = "app/components/onboarding/OnboardingDemoWidget.vue";
+    const source = demoWidget.replace("</script>", "onBeforeUnmount(stopWatching)\n</script>");
+    const line = source.slice(0, source.indexOf("poller = setInterval")).split("\n").length;
+    const lines = await reported(
+      requireLifecycleCleanup,
+      feedlog(onboarding(initial, setup), { [widget]: source }),
+    );
+    expect(lines.includes(`${widget}:${line}`)).toBe(leaks);
+  },
+);
+
+test.each([
+  ["", false],
+  ["onMounted(() => { enabled.value = true })", false],
+  ["enabled.value = true", true],
+  ["const alias = enabled; onMounted(() => { alias.value = true })", false],
+  ["const alias = enabled; alias.value = true", true],
+  ["const alias = enabled; configure(alias)", true],
+  ["configure(enabled)", true],
+  ["function enable() { enabled.value = true }; configure(enable)", true],
+] as const)(
+  "VUE0004 traces writable computed assignments before an immediate watcher (%s)",
+  async (setup, leaks) => {
+    const file = "app/components/Poller.vue";
+    const lines = await reported(requireLifecycleCleanup, {
+      [file]: `<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, watch } from "vue"
+const ready = useState('polling-ready', () => false)
+const enabled = computed({ get: () => ready.value, set: value => { ready.value = value } })
+let timer: ReturnType<typeof setInterval> | undefined
+${setup}
+watch(() => ready.value, (value) => {
+  if (!value) return
+  clearInterval(timer)
+  timer = setInterval(() => {}, 1000)
+}, { immediate: true })
+onBeforeUnmount(() => clearInterval(timer))
+</script>`,
+    });
+    expect(lines).toEqual(leaks ? [`${file}:10`] : []);
+  },
+);
 
 test("immediate watchers behind a useState flag only client actions set do not run browser code on the server (linkcraftstudio/feedlog app/components/onboarding/OnboardingDemoWidget.vue:32)", async () => {
   expect(await reported(noBrowserGlobalInUniversalCode, feedlog())).toEqual([]);

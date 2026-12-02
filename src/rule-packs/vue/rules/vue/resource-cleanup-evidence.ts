@@ -2,6 +2,7 @@ import { dirname, isAbsolute, resolve } from "pathe";
 import picomatch from "picomatch";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { ImportGraph, NuxtProjectInfo, RuleContext } from "../../../../core/index.js";
+import { isClientGuardedExecution } from "../../../../core/internal/doctor-helpers.js";
 import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { appAliases } from "../../../../core/internal/nuxt-import-paths.js";
 import { parseScriptResult } from "../../../../core/internal/script.js";
@@ -14,6 +15,7 @@ import {
 } from "../../../../core/internal/script-scope.js";
 import { parseVueScriptsResult } from "../../../../core/internal/sfc.js";
 import { SFC_TEMPLATE_PARSE_OPTIONS } from "../../../../core/internal/template.js";
+import { stateEmptyOnServer } from "../../../nuxt/rules/nuxt/browser-global-callers.js";
 import { renderTemplateReads, templateHandlerReads } from "./template-reads.js";
 import { type AnyNode, namePattern } from "./shared.js";
 
@@ -303,6 +305,8 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   const variableIds = new Map<Variable, number>();
   const setupPrograms = new Set<AnyNode>();
   const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
+  const emptyOnServer =
+    descriptor && ctx.project.framework === "nuxt" ? stateEmptyOnServer(ctx) : undefined;
   const blocks = descriptor
     ? [descriptor.script, descriptor.scriptSetup]
         .filter((block) => block !== null)
@@ -355,7 +359,11 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
 
   function index(node: AnyNode, parent: AnyNode, offset: number) {
     if (!node || typeof node !== "object" || typeof node.type !== "string") return;
-    if (parent) parents.set(node, parent);
+    if (parent) {
+      parents.set(node, parent);
+      if (emptyOnServer)
+        Object.defineProperty(node, "__doctorParent", { value: parent, configurable: true });
+    }
     if (node.range) {
       node.start = offset + node.range[0];
       node.end = offset + node.range[1];
@@ -724,24 +732,68 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     const receiver = unwrap(callee.object);
     if (callee.type === "Identifier" && browserApi(callee) === "addEventListener") return true;
     if (browserApi(callee) && ["window", "document", "self"].includes(receiver?.name)) return true;
-    const scope = owner(acquisition, false);
+    return runsOnlyOnClient(acquisition);
+  }
+
+  function runsOnlyOnClient(node: AnyNode, seen = new Set<AnyNode>()): boolean {
+    const scope = owner(node, false);
     if (isMountCallback(scope)) return true;
     const option = componentOption(scope);
     if (option?.factory === "createApp" || ["beforeMount", "mounted"].includes(option?.name ?? ""))
       return true;
-    if (insideClientGuard(acquisition)) return true;
+    if (insideClientGuard(node)) return true;
     const calls = watcherCalls.get(scope);
+    if (calls?.length) {
+      if (seen.has(scope)) return false;
+      const next = new Set(seen).add(scope);
+      // `watch(open, onChange)` is lazy, but a direct `onChange(true)` from setup runs during SSR.
+      const direct = (functionBinding(scope)?.references ?? []).flatMap((reference) => {
+        const call = parents.get(reference.identifier);
+        return call?.type === "CallExpression" && call.callee === reference.identifier
+          ? [call]
+          : [];
+      });
+      return (
+        direct.every((site) => runsOnlyOnClient(site, next)) &&
+        calls.every((call) => {
+          const callOwner = owner(call, false);
+          return (
+            insideClientGuard(call) ||
+            skipsDuringSsr(call) ||
+            isMountCallback(callOwner) ||
+            (clientComponent && (setupPrograms.has(callOwner) || isComponentSetup(callOwner))) ||
+            (emptyOnServer &&
+              vueApi(call.callee) === "watch" &&
+              call.arguments[1] === scope &&
+              isClientGuardedExecution(
+                node,
+                { source: ctx.file.text, nuxt: ctx.project.nuxt, vueSfc: true, emptyOnServer },
+                () => false,
+              ))
+          );
+        })
+      );
+    }
+    // A local helper runs only on the client when every caller does, e.g. a lazy watcher.
+    if (!isFunction(scope) || seen.has(scope) || exported(scope)) return false;
+    if (isScopeHook(parents.get(scope), scope)) return false;
+    const sites = callSites(scope);
+    const next = new Set(seen).add(scope);
     return (
-      !!calls?.length &&
-      calls.every((call) => {
-        const callOwner = owner(call, false);
-        return (
-          insideClientGuard(call) ||
-          skipsDuringSsr(call) ||
-          isMountCallback(callOwner) ||
-          (clientComponent && (setupPrograms.has(callOwner) || isComponentSetup(callOwner)))
-        );
-      })
+      !!sites?.length &&
+      sites.every(
+        (site) => MOUNT_HOOKS.has(vueApi(site.callee) ?? "") || runsOnlyOnClient(site, next),
+      )
+    );
+  }
+
+  function exported(fn: AnyNode): boolean {
+    let declaration = parents.get(fn);
+    if (declaration?.type === "VariableDeclarator")
+      declaration = parents.get(parents.get(declaration));
+    return (
+      declaration?.type === "ExportNamedDeclaration" ||
+      declaration?.type === "ExportDefaultDeclaration"
     );
   }
 
@@ -926,6 +978,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (isFunction(resource.owner) && optionsCleanup(resource)) return true;
     if (!insideWatcher(resource.node) && lifecycleCleanup(resource.owner, resource, resource.node))
       return true;
+    if (helperCleanup(resource)) return true;
     if (!resource.event || insideWatcher(resource.node)) return false;
     for (
       let scope = owner(resource.owner, false);
@@ -935,6 +988,21 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       if (lifecycleCleanup(scope, resource, entryInScope(resource.node, scope))) return true;
     }
     return sharedListenerCleanup(resource);
+  }
+
+  // `function start() { stop(); timer = setInterval(...) }` with `onBeforeUnmount(stop)`: a local
+  // helper that reuses one outer handle releases it before every reassignment, and teardown
+  // releases the last one, so no run's resource is lost.
+  function helperCleanup(resource: Resource): boolean {
+    return (
+      !resource.event &&
+      isFunction(resource.owner) &&
+      !watchers.has(resource.owner) &&
+      !insideWatcher(resource.node) &&
+      owner(resource.node, false) === resource.owner &&
+      releasesBeforeReuse(resource) &&
+      releasedOnTeardown(resource)
+    );
   }
 
   function bodyOf(scope: AnyNode): AnyNode {
@@ -1219,6 +1287,8 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     const containsRegistration = (candidate: AnyNode) =>
       candidate && candidate.start <= registration.start && candidate.end >= registration.end;
     if (node.type === "AwaitExpression" && !containsRegistration(node)) return true;
+    if (node.type === "ForOfStatement" && node.await && !containsRegistration(node.right))
+      return true;
     if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
       if (suspendsBefore(node.test, registration, resource)) return true;
       if (containsRegistration(node.test)) return false;
@@ -1349,11 +1419,15 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (node.type !== "CallExpression") return false;
     if (releases(node, resource)) return !emptiedBefore(node, resource);
     const helper = callback(node.callee, deferred);
-    if (!helper || seen.has(helper)) return false;
-    seen.add(helper);
+    if (!helper || helper.generator || seen.has(helper)) return false;
+    const next = new Set(seen).add(helper);
     return executes(
       helper.body,
-      (call) => releasesThrough(call, resource, deferred, seen),
+      (call) =>
+        (deferred ||
+          (owner(call, false) === helper &&
+            (!helper.async || !suspendsBefore(helper.body, call, resource)))) &&
+        releasesThrough(call, resource, deferred, next),
       resource,
     );
   }
@@ -1629,6 +1703,13 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       const registeredIn = owner(node);
       const calls = watcherCalls.get(resource.owner) ?? [];
       if (!calls.every((call) => owner(call) === registeredIn)) return false;
+      if (!watchers.has(resource.owner)) {
+        // A helper's teardown counts only when it registers in the live setup or composable that
+        // declares the helper, not in an uncalled function, a watcher, or another composable.
+        const scope = activeVueScope(node);
+        if (!scope || resource.owner.start < scope.start || resource.owner.end > scope.end)
+          return false;
+      }
       if (
         !executes(bodyOf(registeredIn), (n) => n === node, registrationEvidence) &&
         !registeredWithWatcher(node, calls, registrationEvidence)
