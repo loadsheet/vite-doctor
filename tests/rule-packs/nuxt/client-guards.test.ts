@@ -156,6 +156,67 @@ test.each(["~/utils", "@/utils", "~~/app/utils", "@@/app/utils"])(
   },
 );
 
+test.each(["~/utils", "@/utils"])(
+  "resolves %s JavaScript specifiers to TypeScript only without an exact file",
+  async (alias) => {
+    const files = {
+      "app/utils/direct.ts": "export const direct = () => document.title",
+      "app/utils/read-title.ts": "export const readTitle = () => document.title",
+      "app/utils/barrel.ts": `export { readTitle } from '${alias}/read-title.js'`,
+      "app/pages/index.vue": page(
+        `import { direct } from '${alias}/direct.js'
+         import { readTitle } from '${alias}/barrel'
+         const title = direct() + readTitle()`,
+        "{{ title }}",
+      ),
+    };
+    expect(await reported(noBrowserGlobalInUniversalCode, files)).toEqual([
+      "app/utils/direct.ts:1",
+      "app/utils/read-title.ts:1",
+    ]);
+    expect(
+      await reported(noBrowserGlobalInUniversalCode, {
+        ...files,
+        "app/utils/direct.js": "export const direct = () => 'safe'",
+        "app/utils/read-title.js": "export const readTitle = () => 'safe'",
+      }),
+    ).toEqual([]);
+  },
+);
+
+test("resolves aliases in an auto-registered local layer without a manifest", async () => {
+  expect(
+    await reported(noBrowserGlobalInUniversalCode, {
+      "app/utils/read-title.ts": "export const readTitle = () => 'host'",
+      "layers/base/nuxt.config.ts": "export default defineNuxtConfig({})",
+      "layers/base/app/utils/read-title.ts": "export const readTitle = () => document.title",
+      "layers/base/app/pages/index.vue": page(
+        "import { readTitle } from '~/utils/read-title'\nconst title = readTitle()",
+        "{{ title }}",
+      ),
+    }),
+  ).toEqual(["app/utils/read-title.ts:1"]);
+});
+
+test("resolves aliases from current configuration instead of a stale manifest", async () => {
+  expect(
+    await reported(noBrowserGlobalInUniversalCode, {
+      "nuxt.config.ts": "export default defineNuxtConfig({ srcDir: 'app' })",
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2000-01-01T00:00:00.000Z",
+        appDir: "old",
+        aliases: { "~": "/old" },
+        layers: [{ root: ".", srcDir: "old", priority: 0 }],
+      }),
+      "app/utils/read-title.ts": "export const readTitle = () => document.title",
+      "app/pages/index.vue": page(
+        "import { readTitle } from '~/utils/read-title'\nconst title = readTitle()",
+        "{{ title }}",
+      ),
+    }),
+  ).toEqual(["app/utils/read-title.ts:1"]);
+});
+
 test("an unknown Nuxt srcDir is not evidence for a suffix match", async () => {
   expect(
     await reported(noBrowserGlobalInUniversalCode, {

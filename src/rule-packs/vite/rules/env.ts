@@ -13,10 +13,10 @@ import {
   hasTypeDeclaration,
   isLikelySsrFile,
   isViteConfigFile,
+  looksLikeSecretName,
   memberPath,
   propertyName,
   readViteConfigFacts,
-  SECRET_NAME_RE,
   staticString,
   type AnyNode,
 } from "./shared.js";
@@ -72,7 +72,7 @@ export const noClientSecretPattern = createRule({
     return {
       MemberExpression(node: AnyNode) {
         const name = importMetaEnvKey(node);
-        if (!name || !SECRET_NAME_RE.test(name)) return;
+        if (!name || !looksLikeSecretName(name)) return;
         if (
           exposure &&
           !exposure.hasObjectDefine &&
@@ -281,7 +281,7 @@ export const noUnprefixedClientEnv = createRule({
         if (!contract || contract.exposes(name)) return;
         if (vitestEnvKeys.has(name) && owningProjectUsesVitest(ctx)) return;
         // Without host evidence VITE0009 reports secret-looking names as possibly exposed.
-        if (contract.source === "config" && SECRET_NAME_RE.test(name)) return;
+        if (contract.source === "config" && looksLikeSecretName(name)) return;
         const prefixes =
           contract.prefixes.map((prefix) => `"${prefix}"`).join(", ") || "none configured";
         const serverOnly = `Read ${name} in server-only code.`;
@@ -290,7 +290,7 @@ export const noUnprefixedClientEnv = createRule({
           diagnostics.VITE0030({
             why: `import.meta.env.${name} is undefined at runtime: Vite exposes only env variables whose names start with an envPrefix (${prefixes}) and keys set through define.`,
             fix:
-              !publicPrefix || SECRET_NAME_RE.test(name)
+              !publicPrefix || looksLikeSecretName(name)
                 ? serverOnly
                 : `If ${name} is public, rename it with the ${publicPrefix} prefix in both the .env file and the code. Otherwise, read it in server-only code.`,
           }),
