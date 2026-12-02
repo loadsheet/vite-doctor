@@ -8,6 +8,7 @@ import {
 } from "../../../core/index.js";
 import { subset, validRange } from "semver";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
+import { unwrapExpression } from "../../../core/internal/request-values.js";
 import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
@@ -108,15 +109,29 @@ export const preferUseBreakpoints = createRule({
   },
   create(ctx) {
     if (!isVueUseRuntimeFile(ctx)) return {};
-    const visit = (node: AnyNode) => {
+    const visit = (call: AnyNode) => {
+      const node = unwrapExpression(call.callee);
+      if (node?.type !== "Identifier" && node?.type !== "MemberExpression") return;
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.matchMedia" && name !== "matchMedia") return;
+      if (
+        ctx.helpers.hasLocalBinding(node.type === "MemberExpression" ? node.object : node) ||
+        (node.type === "MemberExpression" && node.computed && node.property.type !== "Literal")
+      )
+        return;
+      const query = call.arguments[0];
+      const width =
+        query?.type === "Literal" &&
+        typeof query.value === "string" &&
+        /^\(\s*(?:min|max)-width\s*:\s*\d+(?:\.\d+)?(?:px|em|rem)\s*\)$/i.test(query.value.trim());
       ctx.helpers.report(
         ctx,
         node,
         diagnostics.NUXT0069({
-          why: "Raw media query reads are browser-only and not semantic app state.",
-          fix: "Use VueUse useBreakpoints() for responsive state.",
+          why: "VueUse composables expose reactive media query state and manage change listeners for you.",
+          fix: width
+            ? "Use VueUse useBreakpoints() for reactive viewport width."
+            : "Pass the same media query to VueUse useMediaQuery() for a reactive match.",
         }),
         {
           ruleId: "vueuse/prefer-usebreakpoints",
@@ -125,7 +140,7 @@ export const preferUseBreakpoints = createRule({
         },
       );
     };
-    return { Identifier: visit, Literal: memberKey(visit), MemberExpression: visit };
+    return { CallExpression: visit };
   },
 });
 
