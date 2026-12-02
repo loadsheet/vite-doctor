@@ -17,6 +17,7 @@ import { appAliases, sourcePath } from "./nuxt-import-paths.js";
 import {
   analyzeScript,
   scopeDialect,
+  unresolvedScriptReferences,
   type ScopeDialect,
   type ScopeReference,
   type ScriptScope,
@@ -30,6 +31,7 @@ export interface AutoImportEdge {
   autoImportBundle: NonNullable<ImportGraphEdge["autoImportBundle"]>;
   /** The auto-imported identifier, such as `useCart`. */
   name: string;
+  possible?: true;
   /** The imported name in `#imports`, or the file's first unshadowed read of `name`. */
   range: SourceRange;
   requiresVerbatimModuleSyntax?: boolean;
@@ -148,10 +150,7 @@ async function collect(
     }
     if (!entries) return;
     const text = handle.text;
-    const implicit = server
-      ? isTransformedNitroFile(fact.path, text, nitro?.transform)
-      : nuxt.autoImportEnabled && isTransformedAppFile(fact.path, nuxt);
-    if (!implicit && !written) return;
+    if (server && !isTransformedNitroFile(fact.path, text, nitro?.transform)) return;
     let registry = registries.get(key);
     if (!registry) {
       const scan = server ? nitro?.scan : undefined;
@@ -185,7 +184,19 @@ async function collect(
     // A Unicode escape can spell a registered name without its literal text.
     if (!text.includes("\\u") && ![...owned.keys()].some((name) => text.includes(name))) return;
     const script = await scriptSource(fact, handle);
-    const scope = script && analyzeScript(script.text, script.dialect);
+    if (!script) return;
+    const eligible =
+      server ||
+      (nuxt.autoImportEnabled &&
+        isTransformedAppScript(
+          fact.path,
+          script.descriptor,
+          nuxt.manifest?.autoImportTransform,
+          script.text,
+          nuxt.manifest?.autoImportCommentsDisable,
+        ));
+    if (eligible === false && !written) return;
+    const scope = analyzeScript(script.text, script.dialect);
     if (!scope) return;
     const seen = new Map<string, AutoImportEdge>();
     const addEdge = (
@@ -193,24 +204,39 @@ async function collect(
       start: number,
       end: number,
       requiresVerbatimModuleSyntax = false,
+      possible = false,
     ) => {
       const to = owned.get(name);
       if (to === undefined || to === fact.fileId) return;
       const previous = seen.get(name);
-      if (previous) {
+      if (previous && !possible) {
         if (!requiresVerbatimModuleSyntax) delete previous.requiresVerbatimModuleSyntax;
         return;
       }
-      if (followDependencies) enqueue(to, nuxt, server);
+      if (possible) {
+        if (previous && !previous.requiresVerbatimModuleSyntax) return;
+        if (seen.has(`possible:${name}`)) return;
+        const gapKey = `${key}:transform`;
+        const gap = gaps.get(gapKey);
+        if (!gap)
+          gaps.set(gapKey, {
+            source: "vite-doctor/nuxt",
+            message:
+              "Doctor cannot establish Nuxt auto-import transform eligibility for these scripts. Possible uses prevent unused-code findings but are omitted from the import graph.",
+            files: [fact.relativePath],
+          });
+        else if (!gap.files?.includes(fact.relativePath)) gap.files?.push(fact.relativePath);
+      } else if (followDependencies) enqueue(to, nuxt, server);
       const edge: AutoImportEdge = {
         from: fact.fileId,
         to,
         autoImportBundle: server ? "nitro" : "nuxt",
         name,
+        ...(possible && { possible: true }),
         range: session.helpers.rangeFromOffsets(fact.path, text, start, end),
         ...(requiresVerbatimModuleSyntax && { requiresVerbatimModuleSyntax }),
       };
-      seen.set(name, edge);
+      seen.set(possible ? `possible:${name}` : name, edge);
       edges.push(edge);
     };
     if (written) {
@@ -251,10 +277,10 @@ async function collect(
       for (const { name, local, start, end, elidable } of imports)
         addEdge(name, start, end, elidable && !used.has(local));
     }
-    if (implicit) {
+    if (eligible !== false) {
       for (const reference of runtimeReads(scope, script.setup)) {
         const [start, end] = reference.identifier.range;
-        addEdge(reference.identifier.name, start, end);
+        addEdge(reference.identifier.name, start, end, false, eligible === undefined);
       }
     }
   }
@@ -318,19 +344,7 @@ async function collect(
  * normal `<script>`; imports from either block are hoisted and still shadow.
  */
 export function runtimeReads(scope: ScriptScope, setup?: [number, number]): ScopeReference[] {
-  const references = [...(scope.scopeManager.globalScope?.through ?? [])];
-  const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
-  if (setup && moduleScope)
-    for (const variable of moduleScope.variables) {
-      const setupLocal =
-        variable.defs.length > 0 &&
-        variable.defs.every(
-          (def) => def.type !== "ImportBinding" && within(def.name.range[0], setup),
-        );
-      if (!setupLocal) continue;
-      for (const reference of variable.references)
-        if (!within(reference.identifier.range[0], setup)) references.push(reference);
-    }
+  const references = unresolvedScriptReferences(scope, setup);
   const typeQueries = typeQueryRanges(scope);
   return references
     .filter((reference) => isRuntimeRead(reference, typeQueries))
@@ -398,24 +412,38 @@ function exportsValue(fact: FileFacts, name: string): boolean {
 }
 
 interface SfcBlock {
+  lang?: string;
+  src?: string;
+  attrs?: Record<string, string | true>;
   loc?: { start?: { offset?: number }; end?: { offset?: number } };
+}
+
+interface ScriptDescriptor {
+  script?: SfcBlock | null;
+  scriptSetup?: SfcBlock | null;
 }
 
 async function scriptSource(
   fact: FileFacts,
   handle: SourceFileHandle,
 ): Promise<
-  { text: string; dialect: ScopeDialect; typescript: boolean; setup?: [number, number] } | undefined
+  | {
+      text: string;
+      dialect: ScopeDialect;
+      typescript: boolean;
+      setup?: [number, number];
+      descriptor?: ScriptDescriptor;
+    }
+  | undefined
 > {
   if (fact.lang === "vue") {
     await loadSourceFile(handle);
-    const descriptor = handle.sfc?.descriptor as
-      | { script?: SfcBlock; scriptSetup?: SfcBlock }
-      | undefined;
+    const descriptor = handle.sfc?.descriptor as ScriptDescriptor | undefined;
     if (!descriptor?.script && !descriptor?.scriptSetup) return undefined;
     const script = createVueScriptForParsing(descriptor, handle.text);
     const setup = descriptor.scriptSetup?.loc;
     return {
+      descriptor,
       text: script.text,
       dialect: script.lang === "jsx" || script.lang === "tsx" ? "tsx" : "ts",
       typescript: script.lang === "ts" || script.lang === "tsx",
@@ -475,12 +503,62 @@ export function isTransformedNitroFile(
   return (
     !transform.exclude.some(matches) &&
     transform.include.some(matches) &&
-    !transform.commentsDisable.some((marker) => text.includes(marker))
+    !hasAutoImportOptOut(text, transform.commentsDisable)
   );
 }
 
+function hasAutoImportOptOut(
+  text: string,
+  markers: string[] = ["@unimport-disable", "@imports-disable"],
+): boolean {
+  return markers.some((marker) => text.includes(marker));
+}
+
+export function isTransformedAppScript(
+  file: string,
+  descriptor: ScriptDescriptor | undefined,
+  transform: NonNullable<NuxtProjectInfo["manifest"]>["autoImportTransform"],
+  text: string,
+  markers?: string[],
+): boolean | undefined {
+  const eligible = matchesAppScript(file, descriptor, transform);
+  if (eligible === false || !hasAutoImportOptOut(text, markers)) return eligible;
+  return descriptor ? undefined : false;
+}
+
+function matchesAppScript(
+  file: string,
+  descriptor: ScriptDescriptor | undefined,
+  transform: NonNullable<NuxtProjectInfo["manifest"]>["autoImportTransform"],
+): boolean | undefined {
+  const block = descriptor?.scriptSetup ?? descriptor?.script;
+  if (block?.src) return undefined;
+  const eligible = (id: string) => matchesAppTransform(id, transform);
+  const lang = descriptor?.script?.lang || descriptor?.scriptSetup?.lang;
+  if (!block || !lang || lang === "js") return eligible(file);
+  const attrs = Object.entries(block.attrs ?? {})
+    .filter(
+      ([name]) =>
+        !["id", "index", "src", "type", "lang", "module", "scoped", "generic"].includes(name),
+    )
+    .map(
+      ([name, value]) =>
+        `&${encodeURIComponent(name)}${value ? `=${encodeURIComponent(value)}` : ""}`,
+    )
+    .join("");
+  const scriptEligible = eligible(`${file}?vue&type=script${attrs}&lang.${lang}`);
+  if (lang === "ts" && eligible(file) !== scriptEligible) return undefined;
+  return scriptEligible;
+}
+
 export function isTransformedAppFile(file: string, nuxt: NuxtProjectInfo): boolean {
-  const transform = nuxt.manifest?.autoImportTransform;
+  return matchesAppTransform(file, nuxt.manifest?.autoImportTransform);
+}
+
+function matchesAppTransform(
+  file: string,
+  transform: NonNullable<NuxtProjectInfo["manifest"]>["autoImportTransform"],
+): boolean {
   if (!transform) return true;
   if (transform.include.some((pattern) => matchesPattern(file, pattern))) return true;
   return !transform.exclude.some((pattern) => matchesPattern(file, pattern));
