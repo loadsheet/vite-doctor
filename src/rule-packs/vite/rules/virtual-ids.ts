@@ -1,11 +1,11 @@
 import { isAbsolute as isNativeAbsolute } from "node:path";
-import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { dirname, isAbsolute, relative, resolve } from "pathe";
 import picomatch from "picomatch";
 import { createRule, type RuleContext, type SourceRange } from "../../../core/index.js";
 import { parseScript } from "../../../core/internal/script.js";
 import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
 import { diagnostics } from "../../../diagnostics.js";
+import { htmlModuleScripts, importSites, type ImportSite } from "./html-module-scripts.js";
 import { propertyName, type AnyNode } from "./shared.js";
 
 const RULE_ID = "vite/plugin/no-fragment-in-virtual-id";
@@ -954,12 +954,6 @@ function walk(node: AnyNode, visit: (node: AnyNode) => void) {
   }
 }
 
-interface ImportSite {
-  specifier: string;
-  start: number;
-  end: number;
-}
-
 async function findBrowserImports(
   ctx: RuleContext,
   files: ReadonlySet<string>,
@@ -1008,41 +1002,6 @@ function directBrowserEvidence(path: string, sites: ImportSite[]): string | null
   return null;
 }
 
-function importSites(program: AnyNode): ImportSite[] {
-  const sites: ImportSite[] = [];
-  const add = (source: AnyNode) => {
-    if (typeof source?.value !== "string") return;
-    sites.push({
-      specifier: source.value,
-      start: source.start,
-      end: source.end,
-    });
-  };
-  for (const statement of program.body ?? []) {
-    if (statement.type === "ImportDeclaration") {
-      const typeOnly =
-        statement.importKind === "type" ||
-        (statement.specifiers?.length > 0 &&
-          statement.specifiers.every((item: AnyNode) => item.importKind === "type"));
-      if (!typeOnly) add(statement.source);
-    }
-    if (
-      (statement.type === "ExportNamedDeclaration" || statement.type === "ExportAllDeclaration") &&
-      statement.source &&
-      statement.exportKind !== "type" &&
-      !(
-        statement.specifiers?.length > 0 &&
-        statement.specifiers.every((item: AnyNode) => item.exportKind === "type")
-      )
-    )
-      add(statement.source);
-  }
-  walk(program, (node) => {
-    if (node.type === "ImportExpression") add(unwrap(node.source));
-  });
-  return sites;
-}
-
 /** Modules that an HTML page loads with `<script type="module">`, directly or through relative imports. */
 async function htmlEntryModules(
   ctx: RuleContext,
@@ -1075,51 +1034,19 @@ async function htmlEntryModules(
     const app = owningApp(apps, page);
     if (!app?.hooks?.length || !within(app.root, page)) continue;
     const html = ctx.fs.readText(page);
-    if (!html || !/module/i.test(html)) continue;
+    if (!html) continue;
     const pageName = relative(ctx.project.root, page);
-    const prefix = "<template>";
-    const parsed = await parseSfcFile(page, `${prefix}${html}</template>`);
-    const descriptor = parsed.descriptor as SFCDescriptor;
-    const visit = (
-      node: NonNullable<NonNullable<typeof descriptor.template>["ast"]>["children"][number],
-    ) => {
-      if (node.type !== 1) return;
-      const tag = node.tag.toLowerCase();
-      if (
-        [
-          "template",
-          "noscript",
-          "textarea",
-          "title",
-          "style",
-          "xmp",
-          "iframe",
-          "noembed",
-          "noframes",
-        ].includes(tag)
-      )
-        return;
-      if (tag !== "script") {
-        node.children.forEach(visit);
-        return;
+    const evidence = `loaded by ${pageName}`;
+    for (const script of await htmlModuleScripts(page, html)) {
+      if ("src" in script) {
+        const { src } = script;
+        if (!/^[\w+.-]+:/.test(src))
+          enqueue(dependency(page, app, /^[./]/.test(src) ? src : `./${src}`), app, evidence);
+        continue;
       }
-      const attribute = (name: string) =>
-        node.props.find((prop) => prop.type === 6 && prop.name.toLowerCase() === name);
-      const type = attribute("type");
-      if (type?.type !== 6 || type.value?.content !== "module") return;
-      const src = attribute("src");
-      const evidence = `loaded by ${pageName}`;
-      if (src?.type === 6) {
-        const value = src.value?.content;
-        if (value && !/^[\w+.-]+:/.test(value))
-          enqueue(dependency(page, app, /^[./]/.test(value) ? value : `./${value}`), app, evidence);
-        return;
-      }
-      const inline = node.children[0];
-      if (inline?.type !== 2) return;
-      const offset = inline.loc.start.offset - prefix.length;
-      const program = parseScript(`${page}.inline.js`, inline.loc.source, "js");
-      if (!program) return;
+      const { offset } = script;
+      const program = parseScript(`${page}.inline.js`, script.text, "js");
+      if (!program) continue;
       for (const site of importSites(program)) {
         enqueue(dependency(page, app, site.specifier), app, evidence);
         if (site.specifier.includes("#"))
@@ -1132,8 +1059,7 @@ async function htmlEntryModules(
             app,
           });
       }
-    };
-    descriptor.template?.ast?.children.forEach(visit);
+    }
   }
   for (let index = 0; index < queue.length && index < 5000; index++) {
     const { file, app, evidence } = queue[index]!;
