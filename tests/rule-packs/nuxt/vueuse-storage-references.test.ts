@@ -26,6 +26,8 @@ test("incubrain/foundry layer/app/composables/useAppStorage.ts:43 can enumerate 
     framework: "nuxt",
     rules: [preferUseStorage],
     files: {
+      "nuxt.config.ts": "export default defineNuxtConfig({ extends: ['./layer'] })",
+      "layer/nuxt.config.ts": "export default defineNuxtConfig({})",
       "layer/app/composables/useAppStorage.ts": `export function all(prefix: string) {
   if (import.meta.server) return []
   return Object.keys(localStorage).filter(key => key.startsWith(prefix))
