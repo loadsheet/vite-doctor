@@ -444,6 +444,29 @@ import { ReportPanel as Panel } from '#components'
   expect(result.diagnostics.some(({ file }) => file.endsWith("app/app.vue"))).toBe(true);
 });
 
+test.each([
+  ["export { Other as Panel, type Clock } from '#components'", false, true],
+  ["export type { Clock, Other } from '#components'", false, false],
+  ["export * from '#components'", true, true],
+  ["export * as registry from '#components'", true, true],
+])("tracks only possible runtime component references in %s", async (barrel, clock, other) => {
+  const components = { Clock: "app/components/Clock.vue", Other: "app/components/Other.vue" };
+  const wrapper = "<template><ClientOnly><div>Chart</div></ClientOnly></template>";
+  const result = await runRuleFixture({
+    rule: requireClientOnlyFallback,
+    framework: "nuxt",
+    files: {
+      [components.Clock]: wrapper,
+      [components.Other]: wrapper,
+      ".nuxt/doctor.manifest.json": JSON.stringify(registration(components)),
+      "app/app.vue": "<template><ClientOnly><Clock /><Other /></ClientOnly></template>",
+      "app/utils/component-barrel.ts": barrel,
+    },
+  });
+  expect(result.diagnostics.some(({ file }) => file.endsWith(components.Clock))).toBe(clock);
+  expect(result.diagnostics.some(({ file }) => file.endsWith(components.Other))).toBe(other);
+});
+
 test("keeps the inner diagnostic when a prepared client registration becomes stale", async () => {
   const panel = "app/components/ReportPanel.vue";
   const module = "modules/dashboard.ts";

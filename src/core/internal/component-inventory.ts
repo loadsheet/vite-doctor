@@ -432,7 +432,16 @@ function untrackedRegistryReferences(
       node.exportKind !== "type" &&
       node.source?.value === "#components"
     ) {
-      add();
+      if (node.type === "ExportAllDeclaration") {
+        add();
+      } else {
+        for (const specifier of node.specifiers) {
+          if (specifier.exportKind !== "type")
+            add(
+              specifier.local.type === "Identifier" ? specifier.local.name : specifier.local.value,
+            );
+        }
+      }
     }
   });
   for (const { callee, arguments: args } of calls) {
