@@ -1,9 +1,15 @@
 import type { DoctorHelpers, NuxtProjectInfo } from "../primitives.js";
+import { loadVueCompilerSfc } from "./lazy-parsers.js";
 import { lineColumnAt } from "./line-index.js";
+import { vueModuleScopeForStatement } from "./sfc.js";
 import {
   findTemplateAttribute,
   findTemplateDirective,
   parseTemplateExpression,
+  templateAstFromDescriptor,
+  templateExpressionReferences,
+  TemplateNodeType,
+  walkTemplate,
 } from "./template.js";
 import { getNodeVisitorKeys } from "./visitor-keys.js";
 
@@ -134,6 +140,7 @@ function isClientOnlyExecutionContext(
   return functionAncestors.some((functionAncestor) => {
     if (isClientOnlyNuxtHookCallback(functionAncestor, nuxt)) return true;
     if (isClientOnlyCallback(functionAncestor, source)) return true;
+    if (isClientOnlyComponentOption(functionAncestor, source, nuxt)) return true;
     if (isDeferredVueWatcherCallback(functionAncestor, source, nuxt)) return true;
     if (isComputedSetter(functionAncestor)) return true;
     const propertyName = getObjectPropertyKeyName(functionAncestor);
@@ -807,6 +814,92 @@ function isNuxtClientHookProperty(functionNode: unknown, nuxt?: NuxtProjectInfo)
   );
 }
 
+const CLIENT_LIFECYCLE_OPTIONS = new Set(["beforeMount", "mounted", "beforeUnmount", "unmounted"]);
+
+function isClientOnlyComponentOption(
+  functionNode: unknown,
+  source: string,
+  nuxt?: NuxtProjectInfo,
+): boolean {
+  const path = componentOptionPath(functionNode, source, nuxt);
+  return path?.length === 1 && CLIENT_LIFECYCLE_OPTIONS.has(path[0]!);
+}
+
+/** The keys a function sits under in a component's options object, such as `["methods", "load"]`. */
+function componentOptionPath(
+  functionNode: unknown,
+  source: string,
+  nuxt?: NuxtProjectInfo,
+): string[] | null {
+  const path: string[] = [];
+  let value = functionNode as any;
+  for (let depth = 0; depth < 2; depth++) {
+    const property = value?.__doctorParent;
+    if (
+      property?.type !== "Property" ||
+      property.kind !== "init" ||
+      property.value !== value ||
+      property.computed
+    )
+      return null;
+    const key = property.key?.name ?? property.key?.value;
+    if (typeof key !== "string") return null;
+    path.unshift(key);
+    const object = property.__doctorParent;
+    if (object?.type !== "ObjectExpression") return null;
+    if (isComponentOptionsObject(object, source, nuxt)) return path;
+    value = object;
+  }
+  return null;
+}
+
+function isComponentOptionsObject(object: any, source: string, nuxt?: NuxtProjectInfo): boolean {
+  const parent = object.__doctorParent;
+  if (parent?.type === "ExportDefaultDeclaration")
+    return [...source.matchAll(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi)].some(
+      (match) =>
+        match.index + match[0].indexOf(">") < parent.start &&
+        parent.end <= match.index + match[0].lastIndexOf("</"),
+    );
+  if (parent?.type !== "CallExpression" || parent.arguments?.[0] !== object) return false;
+  return (
+    isFrameworkApiReference(
+      parent.callee,
+      "defineComponent",
+      /^(?:vue|@vue\/(?:runtime-core|runtime-dom))$/,
+      nuxt,
+    ) ||
+    isFrameworkApiReference(
+      parent.callee,
+      "defineNuxtComponent",
+      /^(?:#app(?:\/composables\/component)?|nuxt\/app)$/,
+      nuxt,
+    )
+  );
+}
+
+export function isFrameworkApiReference(
+  node: unknown,
+  api: string,
+  origins: RegExp,
+  nuxt?: NuxtProjectInfo,
+): boolean {
+  const callee = unwrapTsExpression(node);
+  const namespace = callee?.type === "MemberExpression" && !callee.computed;
+  const reference = namespace ? callee.object : callee;
+  if (reference?.type !== "Identifier") return false;
+  if (namespace && getNodeName(callee.property) !== api) return false;
+  if (origins.test(namedImportSource(reference, api, namespace) ?? "")) return true;
+  if (namespace || !nuxt || (nuxt.manifestPath && !nuxt.autoImportsAuthoritative)) return false;
+  for (const [name, entry] of nuxt.autoImports) {
+    if (entry.type || entry.name !== api || !origins.test(entry.from)) continue;
+    if (namedImportSource(reference, name) === "#imports") return true;
+    if (nuxt.autoImportEnabled && reference.name === name && !hasLocalBinding(reference))
+      return true;
+  }
+  return false;
+}
+
 function isComputedSetter(functionNode: unknown): boolean {
   const property = (functionNode as any)?.__doctorParent;
   if (property?.type !== "Property") return false;
@@ -989,34 +1082,43 @@ function isOnlyCalledFromClientOnlyContextInner(
 ): boolean {
   if (!root || typeof root !== "object") return false;
   if (seen.has(name)) return false;
-  seen.add(name);
+  const chain = new Set(seen).add(name);
   const declarationRange = getFunctionDeclarationRange(declaration);
+  const isMethod = componentOptionPath(declaration, source, nuxt)?.[0] === "methods";
+  // A template expression that renders it runs during SSR, and a method named in a string, such as
+  // a `watch` handler, runs wherever Vue looks it up.
+  if (isMethod && isTemplateRenderReference(source, name)) return false;
   const calls: any[] = [];
+  let namedInString = false;
   walkAst(root, (node) => {
     const value = node as any;
     if (value?.type === "CallExpression" && getCalleeName(node) === name) calls.push(node);
     else if (value?.type === "Identifier" && value.name === name && isValueReference(value))
       calls.push(value);
+    else if (isThisMemberReference(value, name)) calls.push(value);
+    else if (isMethod && value?.type === "Literal" && value.value === name)
+      namedInString ||= value.__doctorParent?.type === "Property";
   });
+  if (namedInString) return false;
   const externalCalls = calls.filter(
     (call) => !isInsideDeclaration(call, declaration) && !isInsideRange(call, declarationRange),
   );
   if (!externalCalls.length) return false;
   return externalCalls.every((call) => {
-    if (isClientOnlyExecutionContext(call, source, nuxt, seen)) return true;
+    if (isClientOnlyExecutionContext(call, source, nuxt, chain)) return true;
     const parent = (call as any).__doctorParent;
     const callee = parent?.type === "CallExpression" ? getCalleeName(parent) : null;
     if (
       callee &&
       TIMER_CALLBACK_CALLEES.has(callee) &&
-      isClientOnlyExecutionContext(parent, source, nuxt, seen)
+      isClientOnlyExecutionContext(parent, source, nuxt, chain)
     )
       return true;
     const caller = getDoctorParents(call).find((parent) => isFunctionLike(parent));
     const callerName = getFunctionLikeName(caller);
     return (
       !!callerName &&
-      isOnlyCalledFromClientOnlyContextInner(callerName, caller, root, source, nuxt, seen)
+      isOnlyCalledFromClientOnlyContextInner(callerName, caller, root, source, nuxt, chain)
     );
   });
 }
@@ -1145,14 +1247,42 @@ function getObjectPropertyKeyName(functionNode: unknown): string | null {
   return null;
 }
 
+/** `this.load` handed on as a value, such as `addEventListener('scroll', this.load)`. */
+function isThisMemberReference(node: any, name: string): boolean {
+  if (node?.type !== "MemberExpression" || node.object?.type !== "ThisExpression") return false;
+  const key = unwrapTsExpression(node.property);
+  if (node.computed && key?.type !== "Literal") return true;
+  return getNodeName(key) === name;
+}
+
 function isTemplateEventHandlerReference(source: string, name: string): boolean {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (!new RegExp(`(?:@|v-on:)[\\w:-]+\\s*=\\s*["'][^"']*\\b${escaped}\\b`).test(source))
     return false;
   // A render expression that also uses it runs during SSR, whatever the event handlers do.
-  return !new RegExp(
-    `\\{\\{[^}]*\\b${escaped}\\b|\\s(?::|#|v-(?!on\\b)[\\w-]+)[\\w:.\\[\\]-]*\\s*=\\s*("[^"]*\\b${escaped}\\b[^"]*"|'[^']*\\b${escaped}\\b[^']*')`,
-  ).test(source);
+  return !isTemplateRenderReference(source, name);
+}
+
+function isTemplateRenderReference(source: string, name: string): boolean {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (
+    new RegExp(
+      `\\{\\{[^}]*\\b${escaped}\\b|\\s(?::|#|v-(?!on\\b)[\\w-]+)[\\w:.\\[\\]-]*\\s*=\\s*("[^"]*\\b${escaped}\\b[^"]*"|'[^']*\\b${escaped}\\b[^']*')`,
+    ).test(source)
+  )
+    return true;
+  if (!/(?:[:@#]|v-[\w-]+:)\[/.test(source) || !/<template\b/.test(source)) return false;
+  const { descriptor } = loadVueCompilerSfc().parse(source);
+  const template = templateAstFromDescriptor(descriptor);
+  if (!template) return true;
+  let referenced = false;
+  walkTemplate(template, (node) => {
+    if (node.type !== TemplateNodeType.DIRECTIVE || !node.arg || node.arg.isStatic) return;
+    const expression = parseTemplateExpression(node.arg);
+    referenced ||=
+      !expression || templateExpressionReferences(expression).some(({ id }) => id.name === name);
+  });
+  return referenced;
 }
 
 function isTypeOnlyContext(node: unknown): boolean {
@@ -1197,8 +1327,12 @@ function hasLocalBinding(node: unknown): boolean {
     (parent.parent ?? parent.__doctorParent)?.type === "ObjectPattern"
   )
     return true;
-  for (let scope = value.__doctorParent; scope; scope = scope.__doctorParent) {
-    if (scopeBindings(scope).has(value.name)) return true;
+  let child = value;
+  for (let scope = parent; scope; scope = scope.__doctorParent) {
+    const bindingScope =
+      scope.type === "Program" ? (vueModuleScopeForStatement(child) ?? scope) : scope;
+    if (scopeBindings(bindingScope).has(value.name)) return true;
+    child = scope;
   }
   return false;
 }
