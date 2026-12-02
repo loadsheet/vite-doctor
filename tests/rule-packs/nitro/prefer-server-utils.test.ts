@@ -342,3 +342,128 @@ describe("server auto-import activation", () => {
     ).toEqual([]);
   });
 });
+test("nuxt/nuxt.com server/api/webhooks/nuxters.post.ts:4 keeps a compiled workflow in place", async () => {
+  expect(
+    await codes({
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ nitro: { workflow: { dirs: ['server/workflows'] } } })",
+      "server/api/webhooks/nuxters.post.ts": `import { syncNuxtersWorkflow } from '../../workflows/sync-nuxters'
+      export default defineEventHandler(() => start(syncNuxtersWorkflow))`,
+      "server/workflows/sync-nuxters.ts": `export async function syncNuxtersWorkflow(input) {
+        'use workflow'
+        return importNuxters(input)
+      }`,
+    }),
+  ).toEqual([]);
+});
+
+test.each([
+  [
+    "the source is already scanned",
+    {
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ nitro: { imports: { dirs: ['./server/services'] } } })",
+    },
+  ],
+  [
+    "the intended destination is occupied",
+    {
+      "server/utils/pitwall.ts": "export async function getPitwallUser(event) {}",
+    },
+  ],
+])(
+  "HugoRCD/f1-league server/tasks/pitwall-predict.ts:4 skips the move when %s",
+  async (_reason, files) => {
+    expect(
+      await codes({
+        "server/tasks/pitwall-predict.ts": `import { generatePitwallPrediction } from '../services/pitwall'
+      export default defineTask({ run: generatePitwallPrediction })`,
+        "server/services/pitwall.ts": "export async function generatePitwallPrediction() {}",
+        ...files,
+      }),
+    ).toEqual([]);
+  },
+);
+
+test.each([
+  ["routes/sponsor.svg.tsx", "SponsorTier"],
+  ["routes/webhook.ts", "WebHookRequest"],
+])(
+  "gizmo-ds/afdian-connect %s preserves a type binding from the imported module",
+  async (file, name) => {
+    expect(
+      await codes(
+        {
+          [file]: `import { ${name} } from '../afdian/types'
+        export default eventHandler(() => ({} as ${name}))`,
+          "afdian/types.ts": `export interface ${name} { id: string }`,
+        },
+        "nitro",
+      ),
+    ).toEqual([]);
+  },
+);
+
+test("still proposes moving an available runtime helper outside the configured scan", async () => {
+  expect(
+    await codes({
+      ...helpers,
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ nitro: { imports: { dirs: ['./server/services'] } } })",
+      "server/api/users.ts": `import { requireAdmin } from '../lib/auth'\n${handler}`,
+    }),
+  ).toEqual(["NITRO0021"]);
+});
+
+test.each([
+  [["./server/services/*"], "format", []],
+  [["./server/services/*"], "auth/format", ["NITRO0021"]],
+  [["./server/services/**"], "auth/format", []],
+  [["./server/services/{auth,billing}"], "auth/format", []],
+  [["./server/services/{auth,billing}"], "internal/format", ["NITRO0021"]],
+  [["./server/services/**/auth"], "internal/auth/format", []],
+  [["./server/services/**", "!./server/services/{auth,billing}"], "auth/format", ["NITRO0021"]],
+])("matches the configured scan %j for %s", async (dirs, helper, expected) => {
+  expect(
+    await codes({
+      "nuxt.config.ts": `export default defineNuxtConfig({ nitro: { imports: { dirs: ${JSON.stringify(dirs)} } } })`,
+      "server/api/users.ts": `import { format } from '../services/${helper}'
+        export default defineEventHandler(() => format())`,
+      [`server/services/${helper}.ts`]: "export function format() { return 'user' }",
+    }),
+  ).toEqual(expected);
+});
+
+test.each([
+  ["an unresolved re-export", "export { Session } from '../models/session'"],
+  [
+    "a local export of an imported type",
+    "import { Session } from '../models/session'; export { Session }",
+  ],
+  [
+    "an interface exported under another name",
+    "export interface Model {}; export { Model as Session }",
+  ],
+  ["an ambient binding", "declare const Session: { id: string }; export { Session }"],
+  ["a const enum", "export const enum Session { Active }"],
+])("preserves an explicit import for %s", async (_label, source) => {
+  expect(
+    await codes({
+      "server/api/users.ts": `import { Session } from '../lib/contracts'
+        export default defineEventHandler(() => ({} as Session))`,
+      "server/lib/contracts.ts": source,
+      "server/models/session.ts": "export interface Session { id: string }",
+    }),
+  ).toEqual([]);
+});
+
+test("recognizes renamed exports of local runtime declarations", async () => {
+  expect(
+    await codes({
+      "server/api/users.ts": `import { requireAdmin } from '../lib/auth'
+        export default defineEventHandler(() => requireAdmin())`,
+      "server/lib/auth.ts":
+        "const { check } = { check: () => true }; export { check as requireAdmin }",
+    }),
+  ).toEqual(["NITRO0021"]);
+});
