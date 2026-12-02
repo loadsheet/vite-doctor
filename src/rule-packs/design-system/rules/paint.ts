@@ -1,4 +1,5 @@
 import { resolve } from "pathe";
+import { parse as parseCss, type Declaration, type Root } from "postcss";
 import { subset, validRange } from "semver";
 import type { RuleContext } from "../../../core/index.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
@@ -30,7 +31,7 @@ export function parseRgb(text: string): Rgb | undefined {
   const parts = channels.split(/[\s,]+/).filter(Boolean);
   const alphaPart = alphaText ?? (parts.length === 4 ? parts.pop() : undefined);
   if (parts.length !== 3) return undefined;
-  const alpha = alphaPart === undefined ? 1 : number(alphaPart, 1);
+  const alpha = alphaPart === undefined ? 1 : parseAlpha(alphaPart);
   const [x, y, z] = [number(parts[0]!, 1), number(parts[1]!, 1), number(parts[2]!, 1)];
   if ([alpha, x, y, z].some((n) => n === undefined)) return undefined;
   const pct = (part: string, scale: number) =>
@@ -68,6 +69,22 @@ function number(text: string, percentScale: number): number | undefined {
   if (!match) return text.trim() === "none" ? 0 : undefined;
   const value = Number(match[1]);
   return match[2] === "%" ? (value / 100) * percentScale : value;
+}
+
+export function alphaOf(color: string): number | undefined {
+  if (color.startsWith("#")) return parseRgb(color)?.[3];
+  const args = color
+    .slice(color.indexOf("(") + 1, color.lastIndexOf(")"))
+    .replace(/\/\*[\s\S]*?\*\//g, " ");
+  const slash = args.lastIndexOf("/");
+  const commas = args.split(",");
+  const alpha = slash !== -1 ? args.slice(slash + 1) : commas.length === 4 ? commas[3] : undefined;
+  return alpha === undefined ? 1 : parseAlpha(alpha);
+}
+
+function parseAlpha(text: string): number | undefined {
+  const alpha = number(text.toLowerCase(), 1);
+  return alpha === undefined ? undefined : Math.max(0, Math.min(1, alpha));
 }
 
 function fromHsl(h: number, s: number, l: number): [number, number, number] {
@@ -109,6 +126,7 @@ function declaredColorTokens(ctx: RuleContext): Map<string, Rgb[]> {
   const cached = ctx.cache.get<Map<string, Rgb[]>>(key);
   if (cached) return cached;
   const declared = new Map<string, string[]>();
+  const global = new Set<string>();
   const files = ctx.fs.glob("**/*.css", {
     cwd: root,
     exclude: ["**/node_modules/**", "**/.nuxt/**", "**/.output/**", "**/dist/**"],
@@ -119,16 +137,30 @@ function declaredColorTokens(ctx: RuleContext): Map<string, Rgb[]> {
     ?.packages.tailwindcss;
   const importsV4 = tailwindVersion && validRange(tailwindVersion) && subset(tailwindVersion, "^4");
   for (const file of files) {
-    const css = (ctx.fs.readText(file) ?? "").replace(/\/\*[\s\S]*?\*\//g, "");
-    importsDefaultTheme ||=
-      /@import\s+["']tailwindcss\/theme\.css["']/.test(css) ||
-      Boolean(importsV4 && /@import\s+["']tailwindcss["']/.test(css));
-    resetsDefaultColors ||= /--(?:color-)?\*\s*:\s*initial\b/i.test(css);
-    for (const [, name, value] of css.matchAll(/(?<![\w-])--([\w-]+)\s*:\s*([^;{}]+)/g)) {
-      const values = declared.get(name!) ?? [];
-      values.push(value!.replace(/!important\s*$/, "").trim());
-      declared.set(name!, values);
+    let stylesheet: Root;
+    try {
+      stylesheet = parseCss(ctx.fs.readText(file) ?? "");
+    } catch {
+      continue;
     }
+    stylesheet.walkAtRules("import", (rule) => {
+      if (rule.parent !== stylesheet) return;
+      const imported = /^["'](tailwindcss(?:\/theme\.css)?)["'](?:\s+layer(?:\([^)]*\))?)?$/.exec(
+        rule.params,
+      )?.[1];
+      importsDefaultTheme ||=
+        imported === "tailwindcss/theme.css" || Boolean(importsV4 && imported);
+    });
+    stylesheet.walkDecls(/^--/, (decl) => {
+      const name = decl.prop.slice(2);
+      const value = decl.value.trim();
+      if (/^(?:color-)?\*$/.test(name) && value === "initial") resetsDefaultColors = true;
+      if (!/^[\w-]+$/.test(name)) return;
+      const values = declared.get(name) ?? [];
+      values.push(value);
+      declared.set(name, values);
+      if (globallyDeclared(decl)) global.add(name);
+    });
   }
   if (importsDefaultTheme && !resetsDefaultColors) {
     for (const [name, value] of [
@@ -136,6 +168,7 @@ function declaredColorTokens(ctx: RuleContext): Map<string, Rgb[]> {
       ["color-white", "#fff"],
     ] as const) {
       declared.set(name, [...(declared.get(name) ?? []), value]);
+      global.add(name);
     }
   }
   const resolveValue = (value: string, depth: number): Rgb[] | undefined => {
@@ -144,14 +177,14 @@ function declaredColorTokens(ctx: RuleContext): Map<string, Rgb[]> {
       const color = parseRgb(value);
       return color && [color];
     }
-    const targets = depth < 4 ? declared.get(reference) : undefined;
+    const targets = depth < 4 && global.has(reference) ? declared.get(reference) : undefined;
     if (!targets) return undefined;
     const colors = targets.map((target) => resolveValue(target, depth + 1));
     return colors.every(Boolean) ? colors.flatMap((c) => c!) : undefined;
   };
   const tokens = new Map<string, Rgb[]>();
   for (const [name, values] of declared) {
-    if (!name.startsWith("color-")) continue;
+    if (!name.startsWith("color-") || !global.has(name)) continue;
     const colors = values.map((value) => resolveValue(value, 0));
     if (colors.every(Boolean))
       tokens.set(
@@ -161,4 +194,15 @@ function declaredColorTokens(ctx: RuleContext): Map<string, Rgb[]> {
   }
   ctx.cache.set(key, tokens);
   return tokens;
+}
+
+function globallyDeclared(decl: Declaration): boolean {
+  const parent = decl.parent;
+  const global =
+    (parent?.type === "rule" && /^(?::root|html)$/.test(parent.selector.trim())) ||
+    (parent?.type === "atrule" && parent.name === "theme" && !/\breference\b/.test(parent.params));
+  if (!global) return false;
+  let scope = parent?.parent;
+  while (scope?.type === "atrule" && scope.name === "layer") scope = scope.parent;
+  return scope?.type === "root";
 }

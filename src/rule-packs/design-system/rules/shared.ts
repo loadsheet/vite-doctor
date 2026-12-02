@@ -20,7 +20,7 @@ import { isNuxtUiColorClass, isNuxtUiStyle, nuxtUiColors, type StyleCall } from 
 import { packageLayers } from "./layers.js";
 import { parseRgb, samePaint, samePaintToken } from "./paint.js";
 import { styleBlockColors, type StyleColor } from "./style-blocks.js";
-import { baseUtility } from "./tailwind.js";
+import { baseUtility, splitVariants } from "./tailwind.js";
 
 // Upstream ESLint rule names keep the `shadcn/` plugin key, so `eslint-disable shadcn/...` comments still apply.
 const ruleName = (id: string) => `shadcn/${id.slice("design-system/".length)}`;
@@ -618,12 +618,15 @@ function styleColorFix(ctx: RuleContext, color: StyleColor, all: readonly StyleC
   const rgb = parseRgb(color.text);
   const token = rgb && samePaintToken(ctx, rgb);
   const variable = `var(${token ?? "--color-<name>"})`;
-  const percent = color.alpha === undefined ? undefined : `${Math.round(color.alpha * 1000) / 10}%`;
+  const percent = opacityPercent(color.alpha);
   const value = percent ? `color-mix(in srgb, ${variable} ${percent}, transparent)` : variable;
   const why = token
     ? `${token} has the same color`
     : "--color-<name> is a theme variable with the same color, declared in the theme stylesheet if none exists";
-  const fix = `Replace ${color.text} with ${value}, where ${why}${percent ? `, and the mix keeps its ${percent} opacity` : ""}.`;
+  const fix =
+    color.alpha === undefined
+      ? `Use a theme variable with the same color in place of ${color.text}, keeping its opacity.`
+      : `Replace ${color.text} with ${value}, where ${why}${percent ? `, and the mix keeps its ${percent} opacity` : ""}.`;
   const twins = all.filter((other) => {
     if (other === color || other.rule !== color.rule) return false;
     const paint = parseRgb(other.text);
@@ -634,22 +637,30 @@ function styleColorFix(ctx: RuleContext, color: StyleColor, all: readonly StyleC
   return `${fix} Use the same variable for ${places} in this rule, so the colors stay matched.`;
 }
 
+function opacityPercent(alpha: number | undefined): string | undefined {
+  return alpha !== undefined && alpha < 1 ? `${Number((alpha * 100).toPrecision(15))}%` : undefined;
+}
+
 function stringValue(node: ReportDescriptor["node"]): string | undefined {
   if (typeof node?.value === "string") return node.value;
   return node?.quasis?.map(({ value }) => value.cooked ?? "").join(" ");
 }
 
 const paletteColorClass =
-  /^(.+?)-((?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|mauve|olive|mist|taupe)-\d+|black|white|\[[^\]]+\])(?:\/[\w.%[\]]+)?$/;
+  /^(.+?)-((?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|mauve|olive|mist|taupe)-\d+|black|white|\[.+\])(?:\/[\w.%[\]]+)?$/;
+const arbitraryColor =
+  /^(?:color:|#[\da-f]+$|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\()/i;
 
 /** A `border` width next to `dark:border-zinc-700` sets no color, so it is not a pair. */
 function darkModeOf(report: RecordedReport | undefined): "pair" | "dark-only" | undefined {
   const className = report?.data.className;
   if (!report?.classList || typeof className !== "string") return undefined;
   const color = (token: string) => {
-    const variants = token.split(":");
-    const utility = paletteColorClass.exec(variants.pop()!.replace(/^!|!$/g, ""))?.[1];
-    if (!utility) return undefined;
+    const variants = splitVariants(token);
+    const match = paletteColorClass.exec(variants.pop()!.replace(/^!|!$/g, ""));
+    if (!match) return undefined;
+    const [, utility, value] = match;
+    if (value!.startsWith("[") && !arbitraryColor.test(value!.slice(1, -1))) return undefined;
     const dark = variants.includes("dark");
     const others = variants.filter((variant) => variant !== "dark").join(":");
     return { dark, key: `${others}:${utility}` };
@@ -678,9 +689,15 @@ function attributeFix(
   const { attribute, value } = data;
   const rgb = parseRgb(value);
   const token = rgb && samePaintToken(ctx, rgb);
+  const percent = opacityPercent(rgb?.[3]);
+  const mix = (variable: string) => `color-mix(in srgb, ${variable} ${percent}, transparent)`;
   const variable = token
-    ? `var(${token}), which has the same color`
-    : "a theme variable with the same color, declaring --color-<name> in the theme stylesheet if none exists";
+    ? percent
+      ? `${mix(`var(${token})`)}, which keeps the color and its opacity`
+      : `var(${token}), which has the same color`
+    : percent
+      ? `${mix("var(--color-<name>)")}, where --color-<name> is an opaque theme variable with the same color`
+      : "a theme variable with the same color, declaring --color-<name> in the theme stylesheet if none exists";
   const paints = svgPaints(ctx.file.text, offset);
   const twins = rgb
     ? paints.filter((paint) => {
@@ -693,9 +710,17 @@ function attributeFix(
   const shared = lines.length
     ? ` Use the same variable for the other paint attributes set to ${value} on line${lines.length === 1 ? "" : "s"} ${lines.join(", ")}, so they stay matched.`
     : "";
-  const multicolor = new Set(paints.map((paint) => paint.value.toLowerCase())).size > 1;
-  if (!multicolor) return `Use currentColor with a text color class, or ${variable}.${shared}`;
-  return `Replace ${attribute}="${value}" on this shape with ${variable}.${shared} The <svg> paints several colors, so currentColor would give its shapes the same color.`;
+  const firstPaint = paints[0]?.value.toLowerCase();
+  const firstRgb = firstPaint && parseRgb(firstPaint);
+  const multicolor = paints.some((paint) => {
+    const other = paint.value.toLowerCase();
+    if (other === firstPaint) return false;
+    const otherRgb = parseRgb(other);
+    return !firstRgb || !otherRgb || !samePaint(firstRgb, otherRgb);
+  });
+  if (!multicolor && !percent)
+    return `Use currentColor with a text color class, or ${variable}.${shared}`;
+  return `Replace ${attribute}="${value}" on this shape with ${variable}.${shared}${multicolor ? " The <svg> paints several colors, so currentColor would give its shapes the same color." : ""}`;
 }
 
 function lineAt(text: string, offset: number): number {

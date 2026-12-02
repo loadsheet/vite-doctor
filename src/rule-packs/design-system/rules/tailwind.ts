@@ -1,4 +1,9 @@
 export function baseUtility(token: string): string {
+  return splitVariants(token).pop()!;
+}
+
+export function splitVariants(token: string): string[] {
+  const parts: string[] = [];
   let start = 0;
   let depth = 0;
   let quote = "";
@@ -10,7 +15,11 @@ export function baseUtility(token: string): string {
     } else if (depth && (char === '"' || char === "'")) quote = char;
     else if (char === "[" || char === "(") depth++;
     else if (char === "]" || char === ")") depth--;
-    else if (char === ":" && depth === 0) start = index + 1;
+    else if (char === ":" && depth === 0) {
+      parts.push(token.slice(start, index));
+      start = index + 1;
+    }
   }
-  return token.slice(start);
+  parts.push(token.slice(start));
+  return parts;
 }

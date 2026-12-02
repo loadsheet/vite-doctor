@@ -1,4 +1,5 @@
 import type { AnyNode, Declaration, Root } from "postcss";
+import { alphaOf } from "./paint.js";
 
 export interface StyleColor {
   /** SFC offsets of the color literal. */
@@ -114,26 +115,12 @@ export async function styleBlockColors(
           text,
           property: decl.prop,
           rule: ruleIds.get(decl.parent!) ?? ruleIds.set(decl.parent!, ruleIds.size).size - 1,
-          ...(alpha !== undefined && alpha < 1 && { alpha }),
+          alpha,
         });
       }
     });
   }
   return { colors, unparsed };
-}
-
-function alphaOf(color: string): number | undefined {
-  const hex = /^#(?:[\da-f]{3}([\da-f])|[\da-f]{6}([\da-f]{2}))$/i.exec(color);
-  if (hex) return hex[1] ? parseInt(hex[1], 16) / 15 : parseInt(hex[2]!, 16) / 255;
-  if (color.startsWith("#")) return 1;
-  const args = color.slice(color.indexOf("(") + 1, color.lastIndexOf(")"));
-  const slash = args.lastIndexOf("/");
-  const commas = args.split(",");
-  const alpha = slash !== -1 ? args.slice(slash + 1) : commas.length === 4 ? commas[3]! : undefined;
-  if (alpha === undefined) return 1;
-  const number = /^\s*(\d*\.?\d+)(%?)\s*$/.exec(alpha);
-  if (!number) return undefined;
-  return Math.min(1, Number(number[1]) / (number[2] ? 100 : 1));
 }
 
 function loadPostcss(): Promise<Parse> {

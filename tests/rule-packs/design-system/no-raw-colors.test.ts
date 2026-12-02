@@ -36,6 +36,23 @@ test.each([
   expect(exact).not.toContain("Use the same variable");
 });
 
+test("does not recommend a token available only in another selector", async () => {
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: tailwind,
+    rules: [noRawColors],
+    files: {
+      "src/styles.css": `${theme}
+.unrelated { --color-local: #123456; }
+:root { --color-alias: var(--color-local); }
+.sample::after { content: "--color-example: #123456;"; }`,
+      "src/App.vue": `<template><div class="example" /></template>
+<style>.example { color: #123456; }</style>`,
+    },
+  });
+  expect(result.diagnostics[0]?.suggestion).toContain("var(--color-<name>)");
+});
+
 // harlan-zw/requestindexing.com layers/pro-gsc/app/components/pro/ProGscControlBar.vue:468
 const controlBar = [
   "<template>",
@@ -112,6 +129,33 @@ test("reports an undeclared class with partial evidence when a package layer is 
     );
     expect(diagnostic.confidence).toBe("heuristic-low");
   }
+});
+
+test("finds package layers reached through a local layer", async () => {
+  const result = await layeredApp(["./layers/pro-gsc"], {
+    installed: {
+      ...installedLayers,
+      "app/components/ControlBar.vue": controlBar,
+      "layers/pro-gsc/nuxt.config.ts": nuxtConfig(["@nuxtseo/pro-search"]),
+    },
+  });
+  expect(undeclared(result)).toEqual([
+    ["layers/pro-saas/app/components/ProLiveWorkDetails.vue", "bg-dimmed"],
+  ]);
+});
+
+test("qualifies undeclared classes when a package layer's extends is dynamic", async () => {
+  const result = await layeredApp(["@nuxtseo/pro-search"], {
+    installed: {
+      ...installedLayers,
+      "node_modules/@nuxtseo/pro-search/nuxt.config.ts":
+        "import layers from './layers'; export default defineNuxtConfig({ extends: layers });",
+    },
+  });
+  expect(result.diagnostics.find((item) => item.why.startsWith('"text-mini"'))).toMatchObject({
+    confidence: "heuristic-low",
+    why: expect.stringContaining("@nuxtseo/pro-search (its extends)"),
+  });
 });
 
 test.each([
@@ -215,6 +259,8 @@ const darkClasses = [
   '  <div class="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Volume</div>',
   '  <div class="bg-gray-100 dark:text-gray-400">Items</div>',
   '  <div class="p-[5px] rounded-xl overflow-auto border dark:border-zinc-700 bg-slate-200 dark:bg-zinc-900 ">Apps</div>',
+  '  <div class="text-[12px] dark:text-red-500">Size is not a color</div>',
+  '  <div class="hover:bg-blue-500 dark:hover:bg-[color:#414755]">Typed color</div>',
   "</template>",
   "",
 ].join("\n");
@@ -238,6 +284,28 @@ test("claims a dark: pair only when the class string sets the same color utility
   );
   expect(why("bg-slate-200")).toEqual(paired);
   expect(why("dark:bg-zinc-900")).toEqual(paired);
+  expect(why("dark:text-red-500")).toContain("The color applies only in dark mode");
+  expect(why("hover:bg-blue-500")).toEqual(paired);
+});
+
+test("preserves small CSS and SVG alpha values", async () => {
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: tailwind,
+    rules: [noRawColors],
+    files: {
+      "src/styles.css": `${theme}\n:root { --color-ink: #003366; }`,
+      "src/App.vue": `<template><svg><path fill="#00336680" /><path fill="#fff" /></svg></template>
+<style>
+.example { color: rgb(0 51 102 / 1e-4); background: rgb(0 51 102 / -10%); }
+</style>`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(3);
+  const suggestion = (color: string) =>
+    result.diagnostics.find((item) => item.why.includes(color))?.suggestion;
+  expect(suggestion("1e-4")).toContain("color-mix(in srgb, var(--color-ink) 0.01%, transparent)");
+  expect(suggestion("#00336680")).toContain("color-mix(in srgb, var(--color-ink) 50.196");
 });
 
 // hslr-s/sun-panel src/icons/500.vue:3, Ojansen/co-driver app/components/cluster/Dial.vue:53,

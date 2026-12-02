@@ -1,6 +1,7 @@
 import { dirname, join, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { readExportedNuxtOption } from "../../../core/internal/runtime-graph.js";
+import { baseUtility } from "./tailwind.js";
 
 /** What the package layers a Nuxt app extends declare, as far as Doctor could read them. */
 export interface PackageLayers {
@@ -35,43 +36,47 @@ function appsWithPackageLayers(ctx: RuleContext): App[] {
   if (found) return found;
   found = [];
   for (const root of ctx.project.nuxt?.appRoots ?? []) {
-    const { entries } = nuxtExtends(ctx, root);
-    if (entries.every((entry) => localLayer.test(entry))) continue;
     const roots = [`${root}/`];
-    for (const entry of entries)
-      if (localLayer.test(entry))
-        roots.push(`${resolve(root, entry.replace(/^(?:~~|@@)\//, ""))}/`);
-    found.push({ roots, layers: readPackageLayers(ctx, root, entries) });
+    const layers = readPackageLayers(ctx, root, roots);
+    if (layers) found.push({ roots, layers });
   }
   apps.set(ctx.project, found);
   return found;
 }
 
-function readPackageLayers(ctx: RuleContext, root: string, entries: string[]): PackageLayers {
+function readPackageLayers(
+  ctx: RuleContext,
+  root: string,
+  roots: string[],
+): PackageLayers | undefined {
   const unread: string[] = [];
   const classes = new Set<string>();
   const colors = new Set<string>();
-  const seen = new Set<string>();
-  const visit = (from: string, entry: string) => {
-    const dir = localLayer.test(entry) ? resolve(from, entry) : packageDir(ctx, from, entry);
-    if (!dir) {
-      unread.push(entry);
-      return;
-    }
-    if (seen.has(dir)) return;
-    seen.add(dir);
-    readStylesheets(ctx, dir, classes, colors);
+  const projectLayers = new Set<string>();
+  const packageLayers = new Set<string>();
+  const visit = (dir: string, name: string | undefined, inPackage: boolean) => {
+    const visited = inPackage ? packageLayers : projectLayers;
+    if (visited.has(dir)) return;
+    visited.add(dir);
+    if (inPackage) readStylesheets(ctx, dir, classes, colors);
+    else if (dir !== root) roots.push(`${dir}/`);
     const config = nuxtExtends(ctx, dir);
-    if (config.unreadable) unread.push(`${entry} (its extends)`);
-    for (const next of config.entries) visit(dir, next);
+    if (name && config.unreadable) unread.push(`${name} (its extends)`);
+    for (const entry of config.entries) {
+      const local = localLayer.test(entry);
+      const next = local
+        ? resolve(dir, entry.replace(/^(?:~~?|@@?)\//, ""))
+        : packageDir(ctx, dir, entry);
+      if (next) visit(next, entry, inPackage || !local);
+      else unread.push(entry);
+    }
   };
-  for (const entry of entries) if (!localLayer.test(entry)) visit(root, entry);
+  visit(root, undefined, false);
+  if (!packageLayers.size && !unread.length) return undefined;
   return {
     unread,
     declares(className) {
-      const base = className
-        .split(":")
-        .pop()!
+      const base = baseUtility(className)
         .replace(/^!|!$/g, "")
         .replace(/\/[\w.%[\]]+$/, "");
       if (classes.has(base)) return true;
