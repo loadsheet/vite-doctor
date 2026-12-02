@@ -304,3 +304,35 @@ test("a later computed config key can override the native async context setting"
   });
   expect(result.diagnostics.map((item) => item.severity)).toEqual(["error"]);
 });
+
+test("an await that wraps the reported call is not a prior await (#468)", async () => {
+  const result = await run({
+    "nuxt.config.ts": nativeConfig,
+    "app/stores/credentials.ts": `export const useCredentials = defineStore('credentials', () => {
+      const switchInstance = async (id) => {
+        const record = self.records.get(id)
+        if (record) {
+          self.credentials = toRaw(record)
+          await navigateTo('/indexes', { external: true })
+        }
+      }
+      return { switchInstance }
+    })`,
+  });
+  expect(result.diagnostics.filter((item) => item.message.includes("after await"))).toHaveLength(0);
+});
+
+test("a data composable awaited first in a click-handler util never claims a prior await (#468)", async () => {
+  const result = await run({
+    "nuxt.config.ts": nativeConfig,
+    "app/utils/download.ts": `export async function downloadImage(imageSrc) {
+      const { data } = await useFetch(imageSrc)
+      return data.value
+    }`,
+    "app/app.vue": `<script setup>
+      import { downloadImage } from './utils/download'
+    </script>
+    <template><button @click="downloadImage('/a.png')">Download</button></template>`,
+  });
+  expect(result.diagnostics.filter((item) => item.message.includes("after await"))).toHaveLength(0);
+});
