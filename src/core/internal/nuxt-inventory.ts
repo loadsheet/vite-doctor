@@ -27,6 +27,7 @@ export interface NuxtProjectInventory {
   resolvedPlugins?: NuxtDoctorManifest["resolvedPlugins"];
   resolvedMiddleware?: NuxtDoctorManifest["resolvedMiddleware"];
   resolvedComponents?: NuxtDoctorManifest["resolvedComponents"];
+  componentRegistrationStatus?: "current" | "stale";
   hasServerPageIslands?: boolean;
   componentIslands?: NuxtDoctorManifest["componentIslands"];
   keyedComposables: NuxtKeyedComposable[];
@@ -85,6 +86,11 @@ export function createNuxtProjectInventory(
   const discovery = registrationFilter(root, ignoreEvidence);
   const current = (kind: "components" | "pages" | "plugins") =>
     discovery && registrationIsCurrent(root, discovery, manifest?.appRegistration?.[kind]);
+  const componentRegistrationStatus = manifest?.appRegistration?.components
+    ? current("components")
+      ? "current"
+      : "stale"
+    : undefined;
   return {
     scannedComposableFiles: manifest?.scannedComposableFiles?.map((file) => resolve(root, file)),
     importsDirs: (manifest?.importsDirs ?? fallbackImportsDirs).map((dir) => resolve(root, dir)),
@@ -98,7 +104,9 @@ export function createNuxtProjectInventory(
           file: resolve(root, plugin.file),
         }))
       : undefined,
-    resolvedComponents: current("components") ? manifest?.resolvedComponents : undefined,
+    resolvedComponents:
+      componentRegistrationStatus === "current" ? manifest?.resolvedComponents : undefined,
+    componentRegistrationStatus,
     resolvedMiddleware: isCurrent ? manifest?.resolvedMiddleware : undefined,
     hasServerPageIslands: current("pages") ? manifest?.hasServerPageIslands : undefined,
     componentIslands: isCurrent ? manifest?.componentIslands : undefined,

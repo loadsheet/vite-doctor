@@ -150,7 +150,7 @@ async function collect(
     const text = handle.text;
     const implicit = server
       ? isTransformedNitroFile(fact.path, text, nitro?.transform)
-      : nuxt.autoImportEnabled && isTransformedAppFile(fact, nuxt);
+      : nuxt.autoImportEnabled && isTransformedAppFile(fact.path, nuxt);
     if (!implicit && !written) return;
     let registry = registries.get(key);
     if (!registry) {
@@ -317,7 +317,7 @@ async function collect(
  * SFC, a `<script setup>` local lives inside `setup()`, so it cannot shadow a reference in the
  * normal `<script>`; imports from either block are hoisted and still shadow.
  */
-function runtimeReads(scope: ScriptScope, setup: [number, number] | undefined): ScopeReference[] {
+export function runtimeReads(scope: ScriptScope, setup?: [number, number]): ScopeReference[] {
   const references = [...(scope.scopeManager.globalScope?.through ?? [])];
   const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
   if (setup && moduleScope)
@@ -479,11 +479,11 @@ export function isTransformedNitroFile(
   );
 }
 
-function isTransformedAppFile(fact: FileFacts, nuxt: NuxtProjectInfo): boolean {
+export function isTransformedAppFile(file: string, nuxt: NuxtProjectInfo): boolean {
   const transform = nuxt.manifest?.autoImportTransform;
   if (!transform) return true;
-  if (transform.include.some((pattern) => matchesPattern(fact.path, pattern))) return true;
-  return !transform.exclude.some((pattern) => matchesPattern(fact.path, pattern));
+  if (transform.include.some((pattern) => matchesPattern(file, pattern))) return true;
+  return !transform.exclude.some((pattern) => matchesPattern(file, pattern));
 }
 
 function matchesPattern(file: string, pattern: { source: string; flags: string }): boolean {

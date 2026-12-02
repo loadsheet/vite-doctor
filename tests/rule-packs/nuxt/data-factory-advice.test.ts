@@ -18,12 +18,17 @@ const factoryRules = [preferCreateUseFetch, createUseFetchMustBeExportedInScanne
 const allFactoryRules = [...factoryRules, keyedComposableRegistrationRequired];
 
 test.each([
-  ["app/pages/index.client.vue", "<template><p>Replacement page</p></template>", false],
-  ["app/router.options/index.ts", "export default { routes: () => [] }", false],
-  ["app/shell/router.options/index.ts", "export default { routes: () => [] }", true],
+  ["app/pages/index.client.vue", "<template><p>Replacement page</p></template>", false, undefined],
+  [
+    "app/router.options/index.ts",
+    "export default { routes: () => [] }",
+    false,
+    "app/router.options",
+  ],
+  ["app/shell/router.options/index.ts", "export default { routes: () => [] }", true, undefined],
 ])(
   "does not trust prepared routes after adding %s",
-  async (addedFile, addedSource, customAppDir) => {
+  async (addedFile, addedSource, customAppDir, replacedRouterOptions) => {
     const root = mkdtempSync(join(tmpdir(), "doctor-factory-routes-"));
     const cwd = process.cwd();
     const write = (file: string, text: string) => {
@@ -51,6 +56,7 @@ await useOrders(async () => [])
 </script><template><p>Orders</p></template>`,
       );
       if (addedFile.endsWith(".vue")) write("app/router.options.ts", "export default {}");
+      if (replacedRouterOptions) write(replacedRouterOptions, "export default {}");
 
       process.chdir(root);
       const prepare = async () => {
@@ -89,6 +95,7 @@ await useOrders(async () => [])
       write(manifestFile, JSON.stringify(legacyManifest));
       expect(await codes()).toEqual([]);
       write(manifestFile, preparedManifest);
+      if (replacedRouterOptions) rmSync(join(root, replacedRouterOptions));
       write(addedFile, addedSource);
       expect(await codes()).toEqual([]);
       await prepare();
