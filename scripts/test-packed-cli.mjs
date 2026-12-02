@@ -53,6 +53,7 @@ try {
   verifyLightweightEntries();
   verifyServeRunWorker();
   verifyDoctorProcess();
+  verifyStdoutOwnership();
   writeFileSync(
     join(fixture, "package.json"),
     `${JSON.stringify({ private: true, dependencies: { nuxt: nuxtVersion } }, null, 2)}\n`,
@@ -139,6 +140,40 @@ try {
   );
 } finally {
   rmSync(temporary, { recursive: true, force: true });
+}
+
+// daisyUI prints a banner when Tailwind loads it inside @shadcn/lint's worker thread. The worker's
+// output reaches the parent after the report is written, so only the real binary shows it.
+function verifyStdoutOwnership() {
+  const project = join(temporary, "stdout-ownership");
+  const files = {
+    "package.json": JSON.stringify({ private: true, devDependencies: { tailwindcss: "^4.0.0" } }),
+    "node_modules/tailwindcss/package.json": JSON.stringify({
+      name: "tailwindcss",
+      version: "4.1.0",
+      type: "module",
+      exports: { ".": "./index.js", "./package.json": "./package.json" },
+    }),
+    "node_modules/tailwindcss/index.js":
+      'export async function __unstable__loadDesignSystem() {\n  process.stdout.write("/*! 🌼 daisyUI 5.8.3 */\\n");\n  throw new Error("fixture Tailwind");\n}\n',
+    "src/style.css": '@import "tailwindcss";\n',
+    "src/App.tsx": 'export const App = () => <div className="flex" />;\n',
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(project, path)), { recursive: true });
+    writeFileSync(join(project, path), text);
+  }
+  const result = spawnSync(
+    pnpmCommand,
+    pnpmArgs(["exec", "vite-doctor", project, "--format", "json", "--no-cache", "--strict"]),
+    { cwd: temporary, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  if (result.error) throw result.error;
+  assert.match(result.stderr, /daisyUI 5\.8\.3/, "the fixture Tailwind worker did not run");
+  assert.doesNotThrow(
+    () => JSON.parse(result.stdout),
+    `stdout is not the report: ${result.stdout}`,
+  );
 }
 
 function verifyDoctor(args, expectedStatuses = [0], expectedCode, expectedFramework = "nuxt") {
