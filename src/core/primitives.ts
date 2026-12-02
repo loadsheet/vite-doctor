@@ -359,6 +359,8 @@ export interface NuxtProjectInfo {
   installedModules?: string[];
   moduleSources?: NuxtModuleSource[];
   manifest?: {
+    compilerScan?: boolean;
+    appRegistrationIgnore?: NuxtAppRegistrationIgnore;
     scannedComposableFiles?: string[];
     importsDirs: string[];
     pluginFiles: string[];
@@ -397,6 +399,7 @@ export interface NuxtProjectInfo {
     rootPageRouter?: boolean;
     /** Absolute router.options files Nuxt merges into the router. */
     routerOptionsFiles?: string[];
+    routeDiscoveryCurrent?: boolean;
     clientOnlyRoutePages?: string[];
     prerenderRoutes?: string[];
     buildManifest?: {
@@ -516,6 +519,7 @@ export interface NuxtDoctorManifest {
   srcDir: string;
   appDir: string;
   buildDir: string;
+  compilerScan?: boolean;
   autoImportEnabled?: boolean;
   autoImportHasResolver?: boolean;
   autoImportTransform?: {
@@ -616,6 +620,7 @@ export interface NuxtDoctorManifest {
   routes?: NuxtResolvedRoute[];
   rootPageRouter?: boolean;
   routerOptionsFiles?: string[];
+  routeDiscoveryInputs?: NuxtAppInventoryInputs;
   /** Pages Nuxt stubs out of the server route table because of route rules. */
   clientOnlyRoutePages?: string[];
   clientOnlyRouteInputs?: { configHash: string; modulesDir: string; extensions: string[] };
@@ -1163,18 +1168,20 @@ export interface ImportGraphEdge {
   specifier: string;
   /**
    * `import` declarations, `export ... from` re-exports, `import()` with a string literal, or a
-   * script reference to a Nuxt auto-import whose source is a file of the run.
+   * script reference to a project-owned auto-import (including a named runtime import from `#imports`).
    */
   kind: "import" | "re-export" | "dynamic-import" | "auto-import";
-  /** The transform that injects an auto-import. Written dependencies have no transform tag. */
+  /** The runtime registry that resolves an auto-import or a named `#imports` binding. */
   autoImportBundle?: "nuxt" | "nitro";
   /** Nuxt client participation; absent when unknown or not applicable. */
   clientReachable?: boolean;
+  /** A written TypeScript auto-import with no value read in the script. */
+  requiresVerbatimModuleSyntax?: boolean;
   /** Whether TypeScript erases the dependency: `import type` or `export type ... from`. */
   typeOnly: boolean;
   /**
    * The import or re-export declaration, the `import()` call, or the file's first
-   * unshadowed reference to the auto-imported identifier.
+   * unshadowed reference to the auto-imported identifier (or its imported name in `#imports`).
    */
   range?: SourceRange;
 }
