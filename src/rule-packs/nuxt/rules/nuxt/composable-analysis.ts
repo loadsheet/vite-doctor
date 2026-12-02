@@ -1,5 +1,7 @@
 import { relative, resolve } from "pathe";
-import type { RuleContext } from "../../../../core/index.js";
+import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
+import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-paths.js";
+import { parseScriptResult } from "../../../../core/internal/script.js";
 import type { AnyNode } from "./shared.js";
 
 export interface ExportedFunction {
@@ -33,6 +35,20 @@ const CONTEXT_GUARDS = new Set([
   "tryUseNuxtApp",
 ]);
 
+const NUXT_CONTEXT_APIS = new Map([
+  ["useAsyncData", "composables/asyncData"],
+  ["useLazyAsyncData", "composables/asyncData"],
+  ["useFetch", "composables/fetch"],
+  ["useLazyFetch", "composables/fetch"],
+  ["useHead", "composables/head"],
+  ["useHeadSafe", "composables/head"],
+  ["useSeoMeta", "composables/head"],
+  ["useServerHead", "composables/head"],
+  ["useServerHeadSafe", "composables/head"],
+  ["useServerSeoMeta", "composables/head"],
+  ["useRoute", "composables/router"],
+]);
+
 // Nuxt resolves these through useNuxtApp(), so plugins, middleware and Nuxt's own
 // non-composable utilities such as navigateTo() can call them outside component setup.
 const APP_CONTEXT_ACCESSORS = new Set([
@@ -57,6 +73,7 @@ const FRAMEWORK_SOURCES =
   /^(#|nuxt(\/|$)|vue(-|\/|$)|@vue\/|@vueuse\/|@nuxt\/|@nuxtjs\/|pinia|@pinia\/|@unhead\/|unhead)/;
 const NON_COMPOSABLE_SOURCES = /^(@nuxt\/kit|nuxt\/kit|h3|nitropack|nitro|unstorage)(\/|$)/;
 const PROJECT_SOURCES = /^(\.|~|@\/|@@\/|~~\/)/;
+const SCRIPT_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts"];
 
 const PLAIN_GLOBALS = new Set([
   "Array",
@@ -212,29 +229,133 @@ export function importSources(program: AnyNode): Map<string, string> {
 }
 
 /**
- * Returns the API that binds the function to component setup, considering only calls in
+ * Returns the API that binds the function to a Vue or Nuxt context, considering only calls in
  * the function's own body; nested callbacks run later and are not part of the contract.
  */
-export function setupContextSignal(
+export function createSetupContextAnalyzer(ctx: RuleContext) {
+  const nuxt = ctx.project.nuxt!;
+  const autoImports: ReadonlyMap<string, AutoImportEntry> =
+    nuxt.autoImportsAuthoritative && nuxt.runtimeAutoImportEntries
+      ? new Map(nuxt.runtimeAutoImportEntries.map((entry) => [entry.as ?? entry.name, entry]))
+      : nuxt.autoImports;
+  const modules = new WeakMap<object, ReturnType<typeof setupModule>>();
+  const active = new Set<AnyNode>();
+  const aliases = appAliases(nuxt);
+
+  function moduleScope(program: AnyNode) {
+    let scope = modules.get(program);
+    if (!scope) {
+      scope = setupModule(program);
+      modules.set(program, scope);
+    }
+    return scope;
+  }
+
+  function localExportRequiresContext(source: string, name: string) {
+    if (active.size >= 8) return false;
+    const base = sourcePath(source, aliases, ctx.project.root);
+    if (!base || base.split("/").includes("node_modules")) return false;
+    const resolutionKey = `nuxt/setup-context-path:${base}`;
+    let path = ctx.cache.get<string | null>(resolutionKey);
+    if (path === undefined) {
+      if (ctx.fs.stat(base)?.isFile()) {
+        path = SCRIPT_EXTENSIONS.some((ext) => base.endsWith(ext)) ? base : null;
+      } else {
+        const candidates = [...SCRIPT_EXTENSIONS, ".json", ".vue"].flatMap((ext) => [
+          `${base}${ext}`,
+          `${base}/index${ext}`,
+        ]);
+        const matches = candidates.filter((candidate) => ctx.fs.stat(candidate)?.isFile());
+        path =
+          matches.length === 1 && SCRIPT_EXTENSIONS.some((ext) => matches[0]!.endsWith(ext))
+            ? matches[0]!
+            : null;
+      }
+      ctx.cache.set(resolutionKey, path);
+    }
+    if (!path) return false;
+    const key = `nuxt/setup-context-ast:${path}`;
+    let program = ctx.cache.get<Record<string, unknown> | null>(key);
+    if (program === undefined) {
+      const text = ctx.fs.readText(path);
+      const parsed = text === undefined ? null : parseScriptResult(path, text);
+      program = parsed && !parsed.errors.length ? parsed.ast : null;
+      ctx.cache.set(key, program);
+    }
+    if (!program) return false;
+    const scope = moduleScope(program);
+    const exported = scope.exports.get(name);
+    if (!exported || active.has(exported)) return false;
+    active.add(exported);
+    try {
+      return scanSetupContext(exported, scope, options, true) !== null;
+    } finally {
+      active.delete(exported);
+    }
+  }
+
+  const options = { nuxt, autoImports, localExportRequiresContext };
+  return (fn: AnyNode, program: AnyNode) => scanSetupContext(fn, moduleScope(program), options);
+}
+
+function scanSetupContext(
   fn: AnyNode,
-  imports: Map<string, string>,
-  program: AnyNode,
+  { imports, lexical }: ReturnType<typeof setupModule>,
+  {
+    nuxt,
+    autoImports,
+    localExportRequiresContext,
+  }: {
+    nuxt: NonNullable<RuleContext["project"]["nuxt"]>;
+    autoImports: ReadonlyMap<string, AutoImportEntry>;
+    localExportRequiresContext: (source: string, name: string) => boolean;
+  },
+  strict = false,
 ): string | null {
-  const lexical = lexicalBindings(program);
-  const frameworkCall = (call: AnyNode) => {
+  const resolveCall = (call: AnyNode) => {
     const name = calleeName(call);
-    if (!name) return false;
+    if (!name) return null;
     const binding = lexical.resolve(call, name);
-    if (binding && !binding.type.startsWith("Import")) return false;
-    const source = imports.get(name);
-    return source === undefined || VUE_API_SOURCES.test(source);
+    const importedSource = imports.get(name);
+    if (binding ? !binding.type.startsWith("Import") || !importedSource : !nuxt.autoImportEnabled)
+      return null;
+    if (importedSource === "#imports" && binding?.type !== "ImportSpecifier") return null;
+    const exportName =
+      binding?.type === "ImportSpecifier"
+        ? (binding.imported.name ?? binding.imported.value)
+        : name;
+    const autoImported = !importedSource || importedSource === "#imports";
+    const entry = autoImported ? autoImports.get(exportName) : undefined;
+    if (entry?.type) return null;
+    if (autoImported && !entry) {
+      if (nuxt.autoImportsAuthoritative) return null;
+      if (
+        !LIFECYCLE_HOOKS.has(exportName) &&
+        !CONTEXT_GUARDS.has(exportName) &&
+        exportName !== "inject" &&
+        exportName !== "provide"
+      )
+        return null;
+    }
+    return {
+      name,
+      exportName: entry?.name ?? exportName,
+      source: entry?.from ?? importedSource ?? "vue",
+      entry,
+      autoImported,
+    };
+  };
+  const contextGuard = (call: AnyNode): string | null => {
+    const resolved = resolveCall(call);
+    return resolved &&
+      CONTEXT_GUARDS.has(resolved.exportName) &&
+      VUE_API_SOURCES.test(packageImportSource(resolved.source))
+      ? resolved.exportName
+      : null;
   };
   const guardName = (expression: AnyNode): string | null => {
     const value = unwrapExpression(expression);
-    if (value?.type === "CallExpression" && frameworkCall(value)) {
-      const name = calleeName(value);
-      return name && CONTEXT_GUARDS.has(name) ? name : null;
-    }
+    if (value?.type === "CallExpression") return contextGuard(value);
     if (value?.type === "Identifier") {
       const binding = lexical.resolve(value, value.name);
       if (
@@ -242,10 +363,7 @@ export function setupContextSignal(
         lexical.parents.get(binding)?.kind === "const"
       ) {
         const init = unwrapExpression(binding.init);
-        if (init?.type === "CallExpression" && frameworkCall(init)) {
-          const name = calleeName(init);
-          return name && CONTEXT_GUARDS.has(name) ? name : null;
-        }
+        if (init?.type === "CallExpression") return contextGuard(init);
       }
     }
     return null;
@@ -306,24 +424,201 @@ export function setupContextSignal(
         return;
       }
       if (node.type !== "CallExpression") return;
-      const name = calleeName(node);
-      if (!name) return;
-      const binding = lexical.resolve(node, name);
-      if (binding && !binding.type.startsWith("Import")) return;
-      if (LIFECYCLE_HOOKS.has(name) || name === "inject" || name === "provide") {
-        if (frameworkCall(node)) signal = name;
+      const call = resolveCall(node);
+      if (!call) return;
+      const { name, exportName, source, entry, autoImported } = call;
+      const packageSource = packageImportSource(source);
+      if (LIFECYCLE_HOOKS.has(exportName) || exportName === "inject" || exportName === "provide") {
+        if (VUE_API_SOURCES.test(packageSource)) {
+          signal = name;
+          return;
+        }
+      }
+      if (APP_CONTEXT_ACCESSORS.has(exportName) || /^use\w*Store$/.test(exportName)) return;
+      if (exportName === "useQuery" && /^@tanstack\/vue-query(?:$|\/)/.test(packageSource)) {
+        signal = name;
         return;
       }
-      if (!/^use[A-Z0-9]/.test(name)) return;
-      if (APP_CONTEXT_ACCESSORS.has(name) || /^use\w*Store$/.test(name)) return;
-      const source = imports.get(name);
-      if (source && NON_COMPOSABLE_SOURCES.test(source)) return;
-      signal = name;
+      const nuxtModule = NUXT_CONTEXT_APIS.get(exportName);
+      const headApi = nuxtModule === "composables/head";
+      if (
+        nuxtModule &&
+        (packageSource === "#imports" ||
+          packageSource === "#app" ||
+          packageSource === "nuxt/app" ||
+          packageSource === `#app/${nuxtModule}` ||
+          packageSource === `nuxt/dist/app/${nuxtModule}` ||
+          (headApi &&
+            [
+              "nuxt/app/composables/head",
+              "nuxt/dist/head/runtime/composables",
+              "#unhead/composables",
+            ].includes(packageSource)) ||
+          (exportName === "useRoute" && packageSource === "vue-router"))
+      ) {
+        if (!headApi || headCanUseAmbientContext(node, lexical)) signal = name;
+        return;
+      }
+      if (entry) {
+        if (localExportRequiresContext(source, exportName)) signal = name;
+        return;
+      }
+      if (
+        !strict &&
+        !autoImported &&
+        /^use[A-Z0-9]/.test(name) &&
+        !NON_COMPOSABLE_SOURCES.test(packageSource)
+      )
+        signal = name;
     },
     fn,
     "body",
   );
   return signal;
+}
+
+function setupModule(program: AnyNode) {
+  return {
+    imports: importSources(program),
+    lexical: lexicalBindings(program),
+    exports: new Map(
+      exportedFunctions(program).map(({ fn, name, isDefault }) => [
+        isDefault ? "default" : name,
+        fn,
+      ]),
+    ),
+  };
+}
+
+function packageImportSource(source: string) {
+  return source.replace(/^(?:.*\/)?node_modules\//, "").replace(/\.[cm]?[jt]s$/, "");
+}
+
+type ContextPresence = "absent" | "maybe-absent" | "present" | "unknown";
+
+function headCanUseAmbientContext(
+  call: AnyNode,
+  lexical: ReturnType<typeof setupModule>["lexical"],
+) {
+  if (call.arguments[0]?.type === "SpreadElement") return false;
+  let remainingVisits = 256;
+  const visit = () => remainingVisits-- > 0;
+  const resolveValue = (node: AnyNode, seen: Set<AnyNode>): AnyNode => {
+    if (!visit()) return undefined;
+    const value = unwrapExpression(node, false);
+    if (value?.type !== "Identifier") return value;
+    const binding = lexical.resolve(value, value.name);
+    if (
+      binding?.type !== "VariableDeclarator" ||
+      binding.id.type !== "Identifier" ||
+      !binding.init ||
+      lexical.parents.get(binding)?.kind !== "const"
+    )
+      return value;
+    if (seen.has(binding)) return value;
+    seen.add(binding);
+    return resolveValue(binding.init, seen);
+  };
+  const propertyName = (property: AnyNode): string | undefined =>
+    property.key.type === "Literal"
+      ? String(property.key.value)
+      : !property.computed
+        ? property.key.name
+        : undefined;
+  const readProperty = (
+    node: AnyNode,
+    key: string,
+    seen: Set<AnyNode>,
+  ): ContextPresence | undefined => {
+    const object = resolveValue(node, seen);
+    if (object?.type !== "ObjectExpression") return "unknown";
+    for (let index = object.properties.length - 1; index >= 0; index--) {
+      if (!visit()) return "unknown";
+      const property = object.properties[index];
+      if (property.type === "SpreadElement") {
+        const spread = readProperty(property.argument, key, new Set(seen));
+        if (spread !== undefined) return spread;
+        continue;
+      }
+      const name = propertyName(property);
+      if (name === undefined) return "unknown";
+      if (name === key)
+        return property.kind === "init" ? valuePresence(property.value, seen) : "unknown";
+    }
+    return undefined;
+  };
+  const canBeAbsent = (presence: ContextPresence) =>
+    presence === "absent" || presence === "maybe-absent";
+  const valuePresence = (node: AnyNode, seen: Set<AnyNode>): ContextPresence => {
+    const value = resolveValue(node, seen);
+    switch (value?.type) {
+      case "ConditionalExpression": {
+        const test = valuePresence(value.test, new Set(seen));
+        if (test === "present") return valuePresence(value.consequent, seen);
+        if (test === "absent") return valuePresence(value.alternate, seen);
+        const consequent = valuePresence(value.consequent, new Set(seen));
+        const alternate = valuePresence(value.alternate, seen);
+        if (consequent === alternate) return consequent;
+        return canBeAbsent(consequent) || canBeAbsent(alternate) ? "maybe-absent" : "unknown";
+      }
+      case "ObjectExpression":
+      case "NewExpression":
+        return "present";
+      case "Literal":
+        return value.value ? "present" : "absent";
+      case "UnaryExpression":
+        return value.operator === "void" ? "absent" : "unknown";
+      case "Identifier": {
+        const binding = lexical.resolve(value, value.name);
+        const parent = lexical.parents.get(binding);
+        if (!binding && value.name === "undefined") return "absent";
+        if (binding?.optional && isFunctionNode(parent) && parent.params.includes(binding))
+          return "maybe-absent";
+        if (
+          binding?.type === "VariableDeclarator" &&
+          parent?.kind === "const" &&
+          binding.id.type === "ObjectPattern" &&
+          !seen.has(binding)
+        ) {
+          const property = binding.id.properties.find(
+            (entry: AnyNode) => entry.type === "Property" && entry.value.name === value.name,
+          );
+          const key = property && propertyName(property);
+          if (key === undefined) return "unknown";
+          seen.add(binding);
+          const source = resolveValue(binding.init, seen);
+          const parameter =
+            source?.type === "Identifier" ? lexical.resolve(source, source.name) : undefined;
+          if (parameter?.type === "AssignmentPattern") {
+            const fallback = readProperty(parameter.right, key, seen) ?? "absent";
+            return canBeAbsent(fallback) ? "maybe-absent" : "unknown";
+          }
+          return readProperty(source, key, seen) ?? "absent";
+        }
+        return "unknown";
+      }
+      default:
+        return "unknown";
+    }
+  };
+  const readsAmbientContext = (node: AnyNode, seen: Set<AnyNode>): boolean => {
+    const options = resolveValue(node, seen);
+    if (options?.type === "ConditionalExpression") {
+      const test = valuePresence(options.test, new Set(seen));
+      return (
+        (test !== "absent" && readsAmbientContext(options.consequent, new Set(seen))) ||
+        (test !== "present" && readsAmbientContext(options.alternate, seen))
+      );
+    }
+    if (!options || (options.type === "UnaryExpression" && options.operator === "void"))
+      return true;
+    if (options.type === "Identifier" && options.name === "undefined")
+      return !lexical.resolve(options, options.name);
+    const head = readProperty(options, "head", new Set(seen)) ?? "absent";
+    const nuxt = readProperty(options, "nuxt", seen) ?? "absent";
+    return (head === "absent" && canBeAbsent(nuxt)) || (nuxt === "absent" && canBeAbsent(head));
+  };
+  return readsAmbientContext(call.arguments[1], new Set()) && remainingVisits >= 0;
 }
 
 function alwaysExits(node: AnyNode): boolean {
@@ -539,13 +834,13 @@ function isFunctionNode(node: AnyNode) {
   );
 }
 
-function unwrapExpression(node: AnyNode): AnyNode {
+function unwrapExpression(node: AnyNode, unwrapChain = true): AnyNode {
   let current = node;
   while (
     current &&
     (TYPE_EXPRESSION_WRAPPERS.has(current.type) ||
       current.type === "ParenthesizedExpression" ||
-      current.type === "ChainExpression")
+      (unwrapChain && current.type === "ChainExpression"))
   )
     current = current.expression;
   return current;

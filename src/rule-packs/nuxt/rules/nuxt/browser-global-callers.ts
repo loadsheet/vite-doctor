@@ -24,7 +24,10 @@ import {
   templateAstFromDescriptor,
 } from "../../../../core/internal/template.js";
 import { parseScript } from "../../../../core/internal/script.js";
-import { readExportedNuxtOption } from "../../../../core/internal/runtime-graph.js";
+import {
+  autoRegisteredNuxtLayers,
+  readExportedNuxtOption,
+} from "../../../../core/internal/runtime-graph.js";
 import { getNodeVisitorKeys } from "../../../../core/internal/visitor-keys.js";
 import {
   nearestFunctionOrProgram,
@@ -33,10 +36,14 @@ import {
   type AnyNode,
 } from "../../../../core/rule-authoring.js";
 import { isClientOnlyPath, isClientPluginRegistration } from "./client-only-files.js";
+import {
+  NUXT_CONFIG_FILES,
+  readNuxtAppSourceDirectory,
+  readNuxtConfigFile,
+} from "./app-source-directory.js";
 
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,js,jsx,mjs}";
 const SOURCE_EXCLUDE = [...DEFAULT_EXCLUDE, "**/*.config.*", "**/{scripts,build}/**"];
-const NUXT_CONFIGS = ["nuxt.config.ts", "nuxt.config.js", "nuxt.config.mjs", "nuxt.config.mts"];
 // Nuxt runs these callbacks while it renders a request on the server.
 const SSR_CALLBACK_CALLEES = new Set(["defineNuxtPlugin", "defineNuxtRouteMiddleware"]);
 const AUTO_IMPORTED_PATH = /(?:^|\/)(?:utils|composables)\/(?:[^/]+|[^/]+\/index)\.[cm]?[jt]sx?$/;
@@ -1240,20 +1247,32 @@ function resolvesTo(
   target: string,
   nuxt?: NuxtProjectInfo,
 ): boolean {
-  if (specifier === target) return true;
-  const targetPath = withoutExtension(target);
-  const candidates = [targetPath, targetPath.replace(/\/index$/, "")];
-  if (specifier.startsWith(".")) {
-    const resolved = withoutExtension(resolve(dirname(from), specifier));
-    return candidates.includes(resolved);
+  const file = resolve(ctx.project.root, target);
+  let resolved: string;
+  if (isAbsolute(specifier)) {
+    resolved = resolve(specifier);
+  } else if (specifier.startsWith(".")) {
+    resolved = resolve(ctx.project.root, dirname(from), specifier);
+  } else {
+    const alias = /^(~~|@@|~|@)\/(.+)$/.exec(specifier);
+    if (!alias) return false;
+    const base = nuxtAliasBase(ctx, from, alias[1]!, nuxt);
+    if (!base) return false;
+    resolved = resolve(base, alias[2]!);
   }
-  const alias = /^(~~|@@|~|@)\/(.+)$/.exec(specifier);
-  if (!alias) return false;
-  const base = nuxtAliasBase(ctx, from, alias[1]!, nuxt);
-  if (!base) return false;
-  const resolved = resolve(base, alias[2]!);
-  if (withoutExtension(resolved) !== resolved) return resolved === target;
-  return candidates.includes(resolved);
+  if (resolved === file) return true;
+  if (ctx.fs.stat(resolved)?.isFile()) return false;
+  const jsExtension = /\.(?:js|mjs|cjs|jsx)$/.exec(resolved)?.[0];
+  if (jsExtension) {
+    const stem = resolved.slice(0, -jsExtension.length);
+    const ts = stem + jsExtension.replace("js", "ts");
+    return (
+      file === ts || (jsExtension === ".js" && file === `${stem}.tsx` && !ctx.fs.stat(ts)?.isFile())
+    );
+  }
+  if (withoutExtension(resolved) !== resolved) return false;
+  const targetPath = withoutExtension(file);
+  return resolved === targetPath || resolved === targetPath.replace(/\/index$/, "");
 }
 
 function nuxtAliasBase(ctx: RuleContext, from: string, alias: string, nuxt?: NuxtProjectInfo) {
@@ -1273,12 +1292,12 @@ function resolveNuxtAliasBase(
   nuxt: NuxtProjectInfo,
 ) {
   const path = resolve(ctx.project.root, from);
-  const sources = nuxt.layers.map((layer) => {
+  const current = nuxt.manifest?.isCurrent === true;
+  const sources = aliasLayers(ctx, nuxt).map((layer) => {
     const root = resolve(ctx.project.root, layer.root);
-    const config = NUXT_CONFIGS.map((name) => join(root, name)).find((file) => ctx.fs.exists(file));
-    const text = config && ctx.fs.readText(config);
+    const config = readNuxtConfigFile(ctx, root);
     const option = (name: string, nested?: string) =>
-      config && text !== undefined ? readExportedNuxtOption(config, text, name, nested) : undefined;
+      config ? readExportedNuxtOption(config.file, config.text, name, nested) : undefined;
     const src = layer.srcDir === undefined ? option("srcDir") : undefined;
     const srcDir =
       layer.srcDir !== undefined
@@ -1287,17 +1306,17 @@ function resolveNuxtAliasBase(
           ? resolve(root, src.value)
           : src !== undefined
             ? undefined
-            : layer.priority === 0 && nuxt.appDir
+            : current && layer.priority === 0 && nuxt.appDir
               ? resolve(ctx.project.root, nuxt.appDir)
-              : ctx.fs.exists(join(root, "app"))
-                ? join(root, "app")
-                : root;
+              : readNuxtAppSourceDirectory(ctx, root, config);
     return { layer, root, srcDir, option };
   });
   const primary = sources.find(({ layer }) => layer.priority === 0);
   const localAliases = primary?.option("experimental", "localLayerAliases");
   const localLayers = sources.filter(({ layer }) => layer.priority !== 0);
-  const local = nuxt.localLayerAliases ?? (localAliases === undefined ? true : localAliases?.value);
+  const local =
+    (current ? nuxt.localLayerAliases : undefined) ??
+    (localAliases === undefined ? true : localAliases?.value);
   if (
     local !== false &&
     localLayers.some(({ root, srcDir }) => !srcDir && path.startsWith(`${root}/`))
@@ -1311,7 +1330,7 @@ function resolveNuxtAliasBase(
   const source = local === true && owner ? owner : primary;
   if (!source) return;
   const configured =
-    (source === primary ? nuxt.manifest?.aliases[alias] : undefined) ??
+    (current && source === primary ? nuxt.manifest?.aliases[alias] : undefined) ??
     source.layer.aliases?.[alias];
   if (configured !== undefined) return isAbsolute(configured) ? configured : undefined;
   const staticAlias = source.option("alias", alias);
@@ -1334,7 +1353,7 @@ function sourceRoot(ctx: RuleContext, file: string): string {
   const projectRoot = resolve(ctx.project.root);
   let dir = dirname(resolve(projectRoot, file));
   while (dir.startsWith(projectRoot) && dir !== projectRoot) {
-    if ([...NUXT_CONFIGS, "package.json"].some((name) => ctx.fs.exists(join(dir, name))))
+    if ([...NUXT_CONFIG_FILES, "package.json"].some((name) => ctx.fs.exists(join(dir, name))))
       return dir;
     dir = dirname(dir);
   }
@@ -1356,7 +1375,34 @@ function callerNuxt(ctx: RuleContext, file: string) {
 }
 
 function registeredLayerRoots(ctx: RuleContext, nuxt?: NuxtProjectInfo): string[] {
-  return nuxt?.layers.map(({ root }) => resolve(ctx.project.root, root)) ?? [];
+  if (!nuxt) return [];
+  return [
+    ...new Set(
+      [...nuxt.layers, ...aliasLayers(ctx, nuxt)].map(({ root }) =>
+        resolve(ctx.project.root, root),
+      ),
+    ),
+  ];
+}
+
+function aliasLayers(ctx: RuleContext, nuxt: NuxtProjectInfo): NuxtProjectInfo["layers"] {
+  if (nuxt.manifest?.isCurrent) return nuxt.layers;
+  const root = resolve(
+    ctx.project.root,
+    nuxt.layers.find((layer) => layer.priority === 0)?.root ?? ".",
+  );
+  const key = `nuxt:browser-global-callers:local-layers:${root}`;
+  const cached = ctx.cache.get<NuxtProjectInfo["layers"]>(key);
+  if (cached) return cached;
+  const layers = [
+    { root, priority: 0 },
+    ...autoRegisteredNuxtLayers(root, ctx.fs).map((name, index) => ({
+      root: join(root, "layers", name),
+      priority: index + 1,
+    })),
+  ];
+  ctx.cache.set(key, layers);
+  return layers;
 }
 
 function belongsToRegisteredLayer(

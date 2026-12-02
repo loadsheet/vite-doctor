@@ -449,7 +449,7 @@ async function detectNuxt(
       : undefined,
     components: nuxtComponents(
       manifest?.resolvedComponents?.filter(({ name, file }) => {
-        const path = relative(root, file);
+        const path = relative(root, resolve(root, file));
         return (
           name === "ClientOnly" ||
           (!isAbsolute(path) &&
@@ -820,7 +820,15 @@ async function globFiles(root: string, patterns: string[]): Promise<string[]> {
 function coreAutoImports(includeWrappers: boolean): AutoImportEntry[] {
   const composables = [
     "useFetch",
+    "useLazyFetch",
     "useAsyncData",
+    "useLazyAsyncData",
+    "useHead",
+    "useHeadSafe",
+    "useSeoMeta",
+    "useServerHead",
+    "useServerHeadSafe",
+    "useServerSeoMeta",
     "useRoute",
     "useRouter",
     "useRuntimeConfig",

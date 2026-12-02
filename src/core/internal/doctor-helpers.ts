@@ -1,6 +1,7 @@
 import type { DoctorHelpers, NuxtProjectInfo } from "../primitives.js";
 import { loadVueCompilerSfc } from "./lazy-parsers.js";
 import { lineColumnAt } from "./line-index.js";
+import { vueModuleScopeForStatement } from "./sfc.js";
 import {
   findTemplateAttribute,
   findTemplateDirective,
@@ -747,6 +748,7 @@ function isNuxtClientHookCallback(value: unknown, call: any, nuxt?: NuxtProjectI
 interface HookDispatchEvidence {
   unknown: boolean;
   events: Set<string>;
+  remappedEvents: Set<string>;
 }
 
 const hookDispatchCache = new WeakMap<
@@ -773,11 +775,15 @@ function mayRunHookOnServer(call: any, event: string, nuxt?: NuxtProjectInfo): b
     evidence = collectHookDispatchEvidence(program, nuxt);
     byProject.set(nuxt, evidence);
   }
-  return evidence.unknown || evidence.events.has(event);
+  return evidence.unknown || evidence.events.has(event) || evidence.remappedEvents.has(event);
 }
 
 function collectHookDispatchEvidence(program: any, nuxt?: NuxtProjectInfo): HookDispatchEvidence {
-  const evidence: HookDispatchEvidence = { unknown: false, events: new Set() };
+  const evidence: HookDispatchEvidence = {
+    unknown: false,
+    events: new Set(),
+    remappedEvents: new Set(),
+  };
   const context: GuardContext = { source: "", nuxt };
   const isReceiver = (value: any) => isNuxtAppValue(value, nuxt, 0, true);
   const writesMember = (target: any): boolean => {
@@ -813,10 +819,14 @@ function collectHookDispatchEvidence(program: any, nuxt?: NuxtProjectInfo): Hook
     if (node.type === "ForInStatement" || node.type === "ForOfStatement")
       unknown = writesMember(node.left);
     let event: string | undefined;
+    let remappedEvents: string[] | undefined;
     if (node.type === "MemberExpression" && isReceiver(node.object)) {
       const name = hookMemberName(node);
-      if (name === undefined || hookRemapMethods.has(name)) {
+      if (name === undefined) {
         unknown = true;
+      } else if (hookRemapMethods.has(name)) {
+        remappedEvents = remappedHookNames(node, name);
+        unknown = remappedEvents === undefined;
       } else if (hookDispatchMethods.has(name)) {
         event = dispatchedHookName(node, name);
         unknown = event === undefined;
@@ -829,7 +839,7 @@ function collectHookDispatchEvidence(program: any, nuxt?: NuxtProjectInfo): Hook
       isReceiver(node)
     )
       unknown ||= hookReceiverEscapes(node);
-    if (!unknown && event === undefined) return;
+    if (!unknown && event === undefined && remappedEvents === undefined) return;
     const parents = getDoctorParents(node);
     if (
       parents.some(
@@ -842,19 +852,46 @@ function collectHookDispatchEvidence(program: any, nuxt?: NuxtProjectInfo): Hook
       return;
     if (unknown) evidence.unknown = true;
     if (event !== undefined) evidence.events.add(event);
+    for (const name of remappedEvents ?? []) evidence.remappedEvents.add(name);
   });
   return evidence;
 }
 
-function dispatchedHookName(member: any, method: string): string | undefined {
+function directHookCall(member: any) {
   let call = member.__doctorParent;
   while (call && unwrapTsExpression(call) === member) call = call.__doctorParent;
-  if (call?.type !== "CallExpression" || unwrapTsExpression(call.callee) !== member) return;
+  if (call?.type === "CallExpression" && unwrapTsExpression(call.callee) === member) return call;
+}
+
+function dispatchedHookName(member: any, method: string): string | undefined {
+  const call = directHookCall(member);
+  if (!call) return;
   const index = method === "callHookWith" ? 1 : 0;
   if (index && call.arguments[0]?.type === "SpreadElement") return;
-  let event = unwrapTsExpression(call.arguments[index]);
-  if (event?.type === "Identifier") event = unwrapTsExpression(constInitializer(event));
-  if (event?.type === "Literal" && typeof event.value === "string") return event.value;
+  return staticHookName(call.arguments[index]);
+}
+
+function staticHookName(node: any): string | undefined {
+  let value = unwrapTsExpression(node);
+  if (value?.type === "Identifier") value = unwrapTsExpression(constInitializer(value));
+  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
+}
+
+function remappedHookNames(member: any, method: string): string[] | undefined {
+  const input = unwrapTsExpression(directHookCall(member)?.arguments[0]);
+  if (method === "deprecateHook") {
+    const name = staticHookName(input);
+    return name === undefined || name === "__proto__" ? undefined : [name];
+  }
+  if (input?.type !== "ObjectExpression") return;
+  const names: string[] = [];
+  for (const property of input.properties) {
+    if (property.type !== "Property" || property.computed || property.kind !== "init") return;
+    const name = getNodeName(property.key);
+    if (name === null || name === "__proto__") return;
+    names.push(name);
+  }
+  return names;
 }
 
 function hookMemberName(node: any): string | undefined {
@@ -1635,8 +1672,12 @@ function hasLocalBinding(node: unknown): boolean {
     (parent.parent ?? parent.__doctorParent)?.type === "ObjectPattern"
   )
     return true;
-  for (let scope = value.__doctorParent; scope; scope = scope.__doctorParent) {
-    if (scopeBindings(scope).has(value.name)) return true;
+  let child = value;
+  for (let scope = parent; scope; scope = scope.__doctorParent) {
+    const bindingScope =
+      scope.type === "Program" ? (vueModuleScopeForStatement(child) ?? scope) : scope;
+    if (scopeBindings(bindingScope).has(value.name)) return true;
+    child = scope;
   }
   return false;
 }

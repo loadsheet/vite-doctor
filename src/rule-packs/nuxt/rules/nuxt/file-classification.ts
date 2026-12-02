@@ -8,6 +8,7 @@ import type { RuleContext } from "../../../../core/index.js";
 import { projectWorkspacePackages } from "../../../../core/internal/applicability.js";
 import { owningWorkspacePackage } from "../../../../core/internal/workspace-packages.js";
 import { pageNeverRendersOnServer } from "../../../../core/internal/route-rules.js";
+import { readNuxtAppSourceDirectory } from "./app-source-directory.js";
 
 export const NUXT_APP_DIRS = new Set([
   "assets",
@@ -266,13 +267,14 @@ export function nuxtAppSources(ctx: RuleContext): NuxtAppSource[] {
   ]);
   const sources = [...roots].map((root): NuxtAppSource => {
     const layer = layers.find((candidate) => candidate.root === root);
-    const srcDir = layer?.srcDir
-      ? resolve(root, layer.srcDir)
-      : root === primaryRoot && nuxt?.appDir
-        ? resolve(ctx.project.root, nuxt.appDir)
-        : ctx.fs.exists(join(root, "app"))
-          ? join(root, "app")
-          : root;
+    const preparedSrcDir = nuxt?.manifest?.isCurrent
+      ? layer?.srcDir !== undefined
+        ? resolve(root, layer.srcDir)
+        : root === primaryRoot && nuxt.appDir
+          ? resolve(ctx.project.root, nuxt.appDir)
+          : undefined
+      : undefined;
+    const srcDir = preparedSrcDir ?? readNuxtAppSourceDirectory(ctx, root) ?? root;
     return {
       root,
       srcDir: toPosixPath(srcDir),
