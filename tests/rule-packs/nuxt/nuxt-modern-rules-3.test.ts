@@ -111,7 +111,7 @@ test("Nuxt runtime evidence classifies setup, client, server, lifecycle, command
           if (!ctx.helpers.isCall(node, "mark")) return;
           ctx.report(
             allDiagnostics.DOC9999({
-              why: evidence.executionFor(node),
+              why: `${node.arguments[0].value}: ${evidence.executionFor(node)}`,
               fix: "Inspect the Nuxt runtime evidence.",
             }),
             {
@@ -136,7 +136,7 @@ mark('setup')
 function handleClick() { mark('event') }
 onMounted(() => mark('lifecycle'))
 const commands = { open() { mark('command') } }
-function helper() { mark('unknown') }
+function helper() { mark('unrelated') }
 </script>
 <template><button @click="handleClick">Open</button></template>`,
       "server/api/user.ts": `export default defineEventHandler(() => mark('server'))`,
@@ -146,14 +146,14 @@ function helper() { mark('unknown') }
   });
 
   expect(result.diagnostics.map((item) => item.message).sort()).toEqual([
-    "client-only",
-    "client-only",
-    "client-only",
-    "event-handler",
-    "returned-command",
-    "server-only",
-    "setup-time",
-    "unknown",
+    "client: client-only",
+    "command: returned-command",
+    "event: client-only",
+    "lifecycle: client-only",
+    "server: server-only",
+    "setup: setup-time",
+    "unknown: unknown",
+    "unrelated: unknown",
   ]);
 });
 
