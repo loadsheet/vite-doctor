@@ -63,7 +63,7 @@ const asyncDataCases = [
   {
     rule: asyncDataExplicitKeyForRefreshable,
     id: "nuxt/async-data-explicit-key-for-refreshable",
-    source: `<script setup lang="ts">const { refresh } = useFetch('/api/settings')</script>`,
+    source: `<script setup lang="ts">const { data } = useFetch('/api/settings')\nrefreshNuxtData('/api/settings')</script>`,
   },
   {
     rule: asyncDataNoMutationMethods,
@@ -993,13 +993,13 @@ const { refresh: refreshB } = useFetch('/api/settings', { key: 'settings' })
   expect(result.diagnostics).toHaveLength(0);
 });
 
-test("refreshable async data key rule reports only locally refreshable unkeyed entries", async () => {
+test("refreshable async data key rule reports only the unkeyed call a keyed refresh names", async () => {
   const result = await runRuleFixture({
     rule: asyncDataExplicitKeyForRefreshable,
     framework: "nuxt",
     files: {
       "app/pages/settings.vue": `<script setup lang="ts">
-refreshNuxtData('settings')
+refreshNuxtData('/api/settings')
 useFetch('/api/passive')
 const { refresh } = useFetch('/api/settings')
 </script>`,
@@ -1009,7 +1009,7 @@ const { refresh } = useFetch('/api/settings')
   expect(result.diagnostics).toHaveLength(1);
 });
 
-test("refreshable async data key rule warns for a single unkeyed entry with keyed refresh", async () => {
+test("refreshable async data key rule ignores a keyed refresh that names no call's URL", async () => {
   const result = await runRuleFixture({
     rule: asyncDataExplicitKeyForRefreshable,
     framework: "nuxt",
@@ -1021,49 +1021,62 @@ refreshNuxtData('settings')
     },
   });
 
-  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics).toHaveLength(0);
 });
 
-test("refreshable async data key rule follows aliased and escaped async data calls", async () => {
+test("refreshable async data key rule reads escaped async data calls", async () => {
   const result = await runRuleFixture({
     rule: asyncDataExplicitKeyForRefreshable,
     framework: "nuxt",
     files: {
-      "app/pages/aliased.vue": `<script setup lang="ts">
-const load = useFetch
-const { refresh } = load('/api/settings')
-</script>`,
       "app/pages/escaped.vue": `<script setup lang="ts">
-const { refresh } = \\u0075seFetch('/api/settings')
+const { data } = \\u0075seFetch('/api/settings')
+refreshNuxtData('/api/settings')
 </script>`,
     },
   });
 
-  expect(new Set(result.diagnostics.map((item) => item.file.split("/").pop()))).toEqual(
-    new Set(["aliased.vue", "escaped.vue"]),
-  );
-  expect(result.diagnostics).toHaveLength(2);
+  expect(result.diagnostics).toHaveLength(1);
 });
 
 test.each(["\n", "\r", "\r\n", "\u2028", "\u2029", ""])(
-  "refreshable async data preserves escaped computed calls and aliases (%j)",
+  "refreshable async data key rule reports nothing when a producer is aliased or called through a member (%j)",
   async (continuation) => {
     const result = await runRuleFixture({
       rule: asyncDataExplicitKeyForRefreshable,
       framework: "nuxt",
       files: {
-        "app/pages/direct.vue": `<script setup lang="ts">
-const { refresh } = getApi()["useF\\${continuation}etch"]('/api/settings')
+        "app/pages/settings.vue": `<script setup lang="ts">
+const { data } = useFetch('/api/settings')
+refreshNuxtData('/api/settings')
 </script>`,
-        "app/pages/alias.vue": `<script setup lang="ts">
-const load = getApi()["useF\\${continuation}etch"]
-const { refresh } = load('/api/settings')
+        "app/pages/direct.vue": `<script setup lang="ts">
+getApi()["useA\\${continuation}syncData"]('/api/settings', () => $fetch('/remote'))
 </script>`,
       },
     });
-    expect(result.diagnostics).toHaveLength(2);
+    expect(result.diagnostics).toHaveLength(0);
   },
 );
+
+test("refreshable async data key rule reports nothing when a producer is assigned to another name", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataExplicitKeyForRefreshable,
+    framework: "nuxt",
+    files: {
+      "app/pages/settings.vue": `<script setup lang="ts">
+const { data } = useFetch('/api/settings')
+refreshNuxtData('/api/settings')
+</script>`,
+      "app/pages/aliased.vue": `<script setup lang="ts">
+const load = useAsyncData
+load('/api/settings', () => $fetch('/remote'))
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics).toHaveLength(0);
+});
 
 test("async data handler purity reports replayable side effects conservatively", async () => {
   const result = await runRuleFixture({
@@ -2333,4 +2346,149 @@ test("page-local missing async data key is suppressed while reusable composable 
 
   expect(page.diagnostics).toHaveLength(0);
   expect(composable.diagnostics[0]?.ruleId).toBe("nuxt/fetch/require-stable-asyncdata-key");
+});
+
+test("async data handler purity warns, not errors, on a POST with no write evidence (Mokkapps/nuxt-email-renderer client/app/components/EmailTemplateViewer.vue:21)", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/components/EmailTemplateViewer.vue": `<script setup lang="ts">
+const props = defineProps<{ template: { filename: string } | null }>()
+const url = useRequestURL()
+const { data } = useAsyncData(async () => {
+  const { html, subject } = await $fetch(\`\${url.origin}/__nuxt-email-renderer/api/render\`, {
+    method: 'POST',
+    body: { name: props.template.filename, pretty: true },
+  })
+  return { html, subject }
+}, { watch: [() => props.template] })
+useAsyncData('save', () => $fetch('/api/drafts/save', { method: 'POST', body: data.value }))
+</script>`,
+    },
+  });
+
+  expect(
+    result.diagnostics.map((item) => [item.range?.line, item.severity, item.confidence]),
+  ).toEqual([
+    [5, "warn", "heuristic-medium"],
+    [11, "error", "heuristic-high"],
+  ]);
+  expect(result.diagnostics[0]?.message).toBe(
+    "This async-data handler sends a POST $fetch() request that may write and can replay.",
+  );
+});
+
+test("async data handler purity prefers the first non-exempt write over warnings", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/composables/useDraft.ts": `useAsyncData('draft', async () => {
+  await $fetch('/api/render', { method: 'POST' })
+  await $fetch('/api/drafts/save', { method: 'POST' })
+  return $fetch('/api/drafts', { method: 'DELETE' })
+})
+useAsyncData('marked', async () => {
+  /* nuxt-doctor: async-data-readonly */
+  await $fetch('/api/render', { method: 'POST' })
+  return $fetch('/api/drafts', { method: 'DELETE' })
+})`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ range, severity }) => [range?.line, severity])).toEqual([
+    [3, "error"],
+    [9, "error"],
+  ]);
+});
+
+test.each([
+  ["'/api/render?template=order-update'", "warn"],
+  ["'https://update-service.example.com/api/render'", "warn"],
+  ["'//update-service.example.com/api/render'", "warn"],
+  ["'/api/render#update'", "warn"],
+  ["endpoints.update", "warn"],
+  ["`https://${host}/api/render?template=order-update`", "warn"],
+  ["`/api/render/${query}/update`", "warn"],
+  ["`/api/drafts/${encodeURIComponent(id)}/save`", "error"],
+  [
+    "`https://example.com/api/drafts/${encodeURIComponent(id)}/save/${encodeURIComponent('..')}/preview`",
+    "warn",
+  ],
+  ["'https://example.com/api/drafts/42/save/../preview'", "warn"],
+  ["`/api/drafts/save/${encodeURIComponent(id)}/preview`", "warn"],
+  ["`/api/drafts/save/%2e${encodeURIComponent(id)}/preview`", "warn"],
+  ["`/api/drafts/save/%${encodeURIComponent(id)}2e/../preview`", "warn"],
+  ["`/api/drafts/save/${encodeURIComponent(id)}-${encodeURIComponent(revision)}/preview`", "error"],
+  ["`/api/drafts/save/${encodeURIComponent('42')}/preview`", "error"],
+  ["`/api/drafts/save/${query}`", "warn"],
+  ["`/${encodeURIComponent(id)}/save`", "warn"],
+  ["`/api/drafts/${encodeURIComponent(id)}save`", "warn"],
+  ["`/api/drafts/${encodeURIComponent(id)}?action=/save`", "warn"],
+  ["`/api/drafts/${encodeURIComponent(id)}/${query}/save`", "warn"],
+  ["'https://example.com/api/drafts/save?template=preview'", "error"],
+  ["`/api/drafts/save?template=${query}`", "error"],
+])("async data handler purity uses pathname evidence from %s", async (endpoint, severity) => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/composables/useDraft.ts": `const endpoints = { update: '/api/render' }
+useAsyncData('draft', () => $fetch(${endpoint}, { method: 'POST' }))`,
+    },
+  });
+
+  expect(result.diagnostics.map((item) => [item.severity, item.confidence])).toEqual([
+    [severity, severity === "error" ? "heuristic-high" : "heuristic-medium"],
+  ]);
+});
+
+test("async data handler purity recognizes a write path after a zero-argument encoder", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/composables/useDraft.js": `useAsyncData('draft', () => $fetch(\`/api/drafts/\${encodeURIComponent()}/save\`, { method: 'POST' }))`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ severity, confidence }) => [severity, confidence])).toEqual([
+    ["error", "heuristic-high"],
+  ]);
+});
+
+test("async data handler purity does not treat a shadowed encoder as pathname evidence", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/components/Drafts.vue": `<script setup lang="ts">
+const id = '42'
+function load(encodeURIComponent: (value: string) => string) {
+  return useAsyncData('maybe-read', () => $fetch(\`/api/drafts/\${encodeURIComponent(id)}/save\`, { method: 'POST' }))
+}
+useAsyncData('write', () => $fetch(\`/api/drafts/\${encodeURIComponent(id)}/save\`, { method: 'POST' }))
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ range, severity }) => [range?.line, severity])).toEqual([
+    [4, "warn"],
+    [6, "error"],
+  ]);
+});
+
+test("async data handler purity suggests a working handler-wide readonly marker", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/composables/usePreview.ts": `useAsyncData('preview', () => $fetch('/api/render', { method: 'POST' }))
+useAsyncData('marked', /* nuxt-doctor: async-data-readonly */ () => $fetch('/api/render', { method: 'POST' }))`,
+    },
+  });
+
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]?.suggestion).toContain("/* nuxt-doctor: async-data-readonly */");
 });

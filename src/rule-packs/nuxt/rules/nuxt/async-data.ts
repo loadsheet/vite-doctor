@@ -80,6 +80,7 @@ const ASYNC_DATA_TEXT_RE = namePattern([
   "useAsyncData",
   "useLazyAsyncData",
 ]);
+const REQUEST_URL_BASE = "https://example.invalid/";
 
 export function fileMayCallAsyncData(ctx: RuleContext): boolean {
   return ASYNC_DATA_TEXT_RE.test(ctx.file.text);
@@ -367,6 +368,101 @@ export function isWriteLikePath(path: string | null, options: AsyncDataRuleOptio
     .some((part) => segments.some((segment) => part.toLowerCase() === segment.toLowerCase()));
 }
 
+function getStaticRequestPathname(
+  ctx: RuleContext,
+  node: AnyNode,
+  options: AsyncDataRuleOptions,
+): string | null {
+  const request = unwrapExpression(node);
+  if (!request || isMemberExpression(request)) return null;
+  const prefix =
+    request.type === "TemplateLiteral" && request.expressions?.length
+      ? getKnownTemplatePrefix(ctx, request, options)
+      : getStaticString(request);
+  return prefix ? (URL.parse(prefix, REQUEST_URL_BASE)?.pathname ?? null) : null;
+}
+
+function getKnownTemplatePrefix(
+  ctx: RuleContext,
+  request: AnyNode,
+  options: AsyncDataRuleOptions,
+): string | undefined {
+  const quasis: string[] = request.quasis.map((quasi: AnyNode) =>
+    (quasi.value.cooked ?? "").replace(/[\t\n\r]/g, ""),
+  );
+  let prefix = quasis[0];
+  const segments = options.writeLikePathSegments ?? DEFAULT_WRITE_LIKE_PATH_SEGMENTS;
+  let placeholder = "^" + "_".repeat(segments.reduce((max, part) => Math.max(max, part.length), 0));
+  while (quasis.some((quasi) => quasi.includes(placeholder))) placeholder += "_";
+  for (const [index, expression] of request.expressions.entries()) {
+    const queryOrFragment = prefix.search(/[?#]/);
+    if (queryOrFragment >= 0) {
+      prefix = prefix.slice(0, queryOrFragment + 1);
+      break;
+    }
+    if (!isEncodedURIComponent(ctx, expression)) return undefined;
+    const argument = unwrapExpression(unwrapExpression(expression)?.arguments?.[0]);
+    const value = !argument
+      ? "undefined"
+      : isMemberExpression(argument)
+        ? null
+        : getStaticString(argument);
+    if (value !== null && value.isWellFormed()) {
+      prefix += encodeURIComponent(value) + quasis[index + 1];
+      continue;
+    }
+    const completePrefix = prefix.match(/^.*[/\\]/s)?.[0];
+    if (
+      !completePrefix ||
+      completePrefix.trim() === "/" ||
+      completePrefix.trim() === "\\" ||
+      !URL.parse(completePrefix, REQUEST_URL_BASE)
+    ) {
+      return undefined;
+    }
+    prefix += placeholder + quasis[index + 1];
+  }
+  return prefix.replace(/^[^?#]*/, (path) =>
+    path.replace(/[^/\\]+/g, (segment) => {
+      if (!segment.includes(placeholder)) return segment;
+      const parts = segment.split(placeholder);
+      const literal = parts.join("");
+      if (literal.length > 6 || /[^.%2e]/i.test(literal)) return segment;
+      const pattern = new RegExp(
+        `^${parts
+          .filter((part, index) => part || index === 0 || index === parts.length - 1)
+          .map((part) => part.replaceAll(".", "\\."))
+          .join("[.2e]*")}$`,
+        "i",
+      );
+      if (["..", ".%2e", "%2e.", "%2e%2e"].some((dots) => pattern.test(dots))) return "..";
+      if ([".", "%2e"].some((dots) => pattern.test(dots))) return ".";
+      return segment;
+    }),
+  );
+}
+
+function isEncodedURIComponent(ctx: RuleContext, expression: AnyNode): boolean {
+  const call = unwrapExpression(expression);
+  const callee = unwrapExpression(call?.callee);
+  if (
+    call?.type !== "CallExpression" ||
+    call.optional ||
+    callee?.type !== "Identifier" ||
+    callee.name !== "encodeURIComponent"
+  )
+    return false;
+  const globalReferences = perFile(ctx, "nuxt:global-encode-uri-component", () => {
+    const offsets = new Set<number>();
+    for (const reference of fileScriptScope(ctx)?.references.values() ?? []) {
+      if (!reference.resolved && reference.identifier.name === "encodeURIComponent")
+        offsets.add(reference.identifier.range[0]);
+    }
+    return offsets;
+  });
+  return globalReferences.has(callee.start);
+}
+
 export function collectReplayableSideEffects(ctx: RuleContext, root: AnyNode): SideEffectMatch[] {
   const matches: SideEffectMatch[] = [];
   const options = asyncDataRuleOptions(ctx);
@@ -389,12 +485,17 @@ export function collectReplayableSideEffects(ctx: RuleContext, root: AnyNode): S
     if (callee === "$fetch") {
       const method = resolveHttpMethod(getObjectPropertyValue(getFetchOptions(node), "method"));
       if (method && WRITE_METHODS.has(method)) {
+        const path = getStaticRequestPath(node.arguments?.[0]);
         matches.push({
           node,
           kind: "mutating-fetch",
           method,
-          path: getStaticRequestPath(node.arguments?.[0]),
-          confidence: "proven-write",
+          path,
+          confidence:
+            method !== "POST" ||
+            isWriteLikePath(getStaticRequestPathname(ctx, node.arguments?.[0], options), options)
+              ? "proven-write"
+              : "heuristic-side-effect",
         });
       }
       return;
@@ -421,17 +522,6 @@ export function collectReplayableSideEffects(ctx: RuleContext, root: AnyNode): S
       matches.push({ node, kind: "analytics", confidence: "heuristic-side-effect" });
   });
   return dedupeSideEffects(matches);
-}
-
-export function hasKeyedRefreshNuxtDataCall(ctx: RuleContext): boolean {
-  let hasKeyedRefresh = false;
-  walkScriptLocal(ctx.file.scriptAst, (node) => {
-    if (hasKeyedRefresh || !ctx.helpers.isCall(node, "refreshNuxtData")) return;
-    const first = node.arguments?.[0];
-    if (!first) return;
-    if (getStaticString(first) || first.type === "ArrayExpression") hasKeyedRefresh = true;
-  });
-  return hasKeyedRefresh;
 }
 
 export function isInsideRouteHook(ctx: RuleContext, node: AnyNode): boolean {

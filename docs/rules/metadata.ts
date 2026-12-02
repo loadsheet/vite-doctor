@@ -1007,24 +1007,27 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/async-data-explicit-key-for-refreshable": {
     description:
-      "Finds Nuxt project code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
+      "Finds a keyed refreshNuxtData() call whose key no useFetch() or useAsyncData() call declares, while an unkeyed useFetch() fetches that same URL.",
+    why: "Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. A keyed refresh using the URL therefore misses that fetch, while the returned refresh() already targets the generated key. This rule does not check clearNuxtData(), which can clear payload entries even if no async-data call registered the key.",
     recommendedReplacement:
-      "Use the Nuxt-supported async data explicit key for refreshable pattern instead.",
+      "Find the fetch the keyed refresh is meant for. Set its key option to the matching key, or use the refresh() that the fetch returns.",
     examples: [
       {
-        title: "Add explicit refresh key",
+        title: "Give the intended fetch the key a keyed refresh names",
         language: "ts",
-        invalid: "const { data, refresh } = await useFetch('/api/profile')",
-        valid: "const { data, refresh } = await useFetch('/api/profile', {\n  key: 'profile',\n})",
+        invalid:
+          "// app.vue\nconst { data: projects } = await useFetch('/api/projects')\n\n// pages/projects/[id].vue\nawait refreshNuxtData('/api/projects')",
+        valid:
+          "// app.vue\nconst { data: projects } = await useFetch('/api/projects', {\n  key: '/api/projects',\n})\n\n// pages/projects/[id].vue\nawait refreshNuxtData('/api/projects')",
       },
     ],
   },
   "nuxt/async-data-handler-pure": {
     description:
-      "Finds Nuxt project code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
-    recommendedReplacement: "Use the Nuxt-supported async data handler pure pattern instead.",
+      "Finds side effects inside useAsyncData() handlers, which Nuxt can run again on refresh, watch, or key changes.",
+    why: "Nuxt reruns an async-data handler whenever it refreshes the data, so a write or a toast inside it repeats. PUT, PATCH, and DELETE requests, and POST requests with a write-like pathname segment such as /save or /delete, are errors. Other POSTs are warnings, because many endpoints use POST only to carry a read query in the body. List a read-only endpoint in this rule's readonlyPaths, or place /* nuxt-doctor: async-data-readonly */ inside the useAsyncData() call if all POSTs in that handler are read-only.",
+    recommendedReplacement:
+      "Return data from the handler and move writes to explicit event handlers or callOnce().",
     examples: [
       {
         title: "Keep async data handlers pure",
