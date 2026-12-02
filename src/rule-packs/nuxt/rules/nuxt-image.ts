@@ -10,6 +10,7 @@ import { projectWorkspacePackages } from "../../../core/internal/applicability.j
 import { TemplateNodeType } from "../../../core/rule-authoring.js";
 import { ownerRoot } from "../../design-system/rules/inventory.js";
 import { diagnostics } from "../diagnostics.js";
+import { isBundledImageSource } from "./bundled-image-source.js";
 import { isUnoptimizedRemoteImage } from "./remote-image-source.js";
 
 const nuxtImageTags = new Set([
@@ -78,7 +79,10 @@ export const preferNuxtImg = createRule({
     return {
       template: {
         element(node) {
-          if (node.tag !== "img" || isUnoptimizedRemoteImage(ctx, node)) return;
+          if (node.tag !== "img") return;
+          const src = ctx.helpers.getStaticVueAttributeValue(node, "src");
+          if (src && isBundledImageSource(ctx, src)) return;
+          if (isUnoptimizedRemoteImage(ctx, node)) return;
           ctx.helpers.report(
             ctx,
             node,
