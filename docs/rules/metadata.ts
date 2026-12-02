@@ -2988,8 +2988,8 @@ export const ruleDocumentationMetadata = {
   },
   "vue/lifecycle/require-cleanup": {
     description:
-      "Checks that Vue lifecycle code includes the cleanup needed for predictable behavior.",
-    why: "Effects that outlive their component create leaks and stale updates. Register cleanup where Vue or VueUse can dispose it automatically.",
+      "Checks browser resources acquired inside Vue components, composables, and lifecycle hooks for matching cleanup.",
+    why: "Effects that outlive their owning Vue scope create leaks and stale updates. Register cleanup where Vue or VueUse can dispose of the resource.",
     recommendedReplacement:
       "Add cleanup where Vue expects it, close to the code that depends on it.",
     examples: [
@@ -3005,10 +3005,10 @@ export const ruleDocumentationMetadata = {
   },
   "vue/lifecycle/prefer-use-event-listener": {
     description:
-      "Finds Vue scopes that manually pair DOM event listener setup and cleanup when VueUse is already available.",
+      "Finds listeners that VueUse can manage through the same component, composable, or watcher cleanup that currently removes them.",
     why: "DOM listeners are lifecycle resources. Keeping setup and disposal behind a composable makes repeated watcher runs, component unmounts, and composable scope disposal harder to drift apart.",
     recommendedReplacement:
-      "Use VueUse useEventListener() for DOM listeners. In watcher callbacks, keep the returned stop handle in watcher cleanup when each watcher run owns a fresh listener.",
+      "Use VueUse useEventListener() for DOM listeners. Call its returned stop handle at the original removal point, including in lifecycle hooks or per-run watcher cleanup, when automatic scope disposal would change listener timing.",
     examples: [
       {
         title: "Use VueUse for watcher-owned listeners",
