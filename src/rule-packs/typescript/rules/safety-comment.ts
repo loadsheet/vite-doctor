@@ -194,6 +194,7 @@ export function isVuePropTypeAssertion(ctx: RuleContext, node: AnyNode): boolean
   const referenced = namespace ? name.left : name;
   if (referenced?.type !== "Identifier") return false;
   const binding = resolver.rootBinding(annotation, referenced.name, namespace);
+  if (!binding) return !namespace && referenced.name === "PropType" && nuxtAutoImportsPropType(ctx);
   const body = (program.body as AnyNode[] | undefined) ?? [];
   for (const statement of body) {
     if (statement.type !== "ImportDeclaration" || !vueModules.has(statement.source?.value)) {
@@ -221,6 +222,16 @@ export function isVuePropTypeAssertion(ctx: RuleContext, node: AnyNode): boolean
     }
   }
   return false;
+}
+
+// Nuxt auto-imports Vue's types, PropType among them, so SFCs use it without an import.
+function nuxtAutoImportsPropType(ctx: RuleContext): boolean {
+  const nuxt = ctx.project.nuxt;
+  if (!nuxt?.autoImportEnabled) return false;
+  const entry = nuxt.autoImports.get("PropType");
+  return entry
+    ? entry.name === "PropType" && vueModules.has(entry.from)
+    : !nuxt.autoImportsAuthoritative;
 }
 
 function importedName(specifier: AnyNode): string | undefined {

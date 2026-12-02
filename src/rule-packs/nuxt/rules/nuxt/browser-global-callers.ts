@@ -33,6 +33,7 @@ import {
 } from "../../../../core/rule-authoring.js";
 import { isClientOnlyPath, isClientPluginRegistration } from "./client-only-files.js";
 import { isExplicitPlugin, isNuxtSsrEntryPath, isNuxtStoryPath } from "./file-classification.js";
+import { isVueUseClientCallbackRegistration } from "./vueuse-callback-evidence.js";
 
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 const SOURCE_EXCLUDE = [...DEFAULT_EXCLUDE, "**/*.config.*", "**/{scripts,build}/**"];
@@ -507,6 +508,7 @@ function ssrCallSite(
   let fn = nearestFunctionOrProgram(node.__doctorParent);
   while (fn && fn.type !== "Program") {
     if (isRouterScrollBehavior(source, fn)) return null;
+    if (isVueUseClientCallbackRegistration(ctx, source, fn)) return null;
     const pluginEntry = clientPluginEntryOwner(ctx, source, fn);
     if (pluginEntry) {
       const caller = findSsrCaller(ctx, source, pluginEntry, visited, depth + 1, graph);
@@ -717,6 +719,7 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
   }
   const parent = value.__doctorParent;
   if (!path.length && isClientOnlyNuxtHookCallback(value, trace.ctx.project.nuxt)) return;
+  if (!path.length && isVueUseClientCallbackRegistration(trace.ctx, source, value)) return;
   if ((parent?.type === "CallExpression" || parent?.type === "NewExpression") && parent) {
     if (parent.callee === value) {
       if (!path.length)
