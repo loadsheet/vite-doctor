@@ -1309,8 +1309,11 @@ function guardStatement(
         isMissingSessionUser(statement.test, identity)
       )
         return index;
-      // A branch that can only throw ends the request, so it cannot skip a later guard.
-      if (!exits(statement.consequent, false)) return -1;
+      if (
+        !exits(statement.consequent, false) ||
+        (!isPure(statement.test) && !readsConfigFlag(statement.test))
+      )
+        return -1;
     } else if (statement.type !== "EmptyStatement") {
       // Stop before control flow that could bypass or catch a later guard.
       return -1;
@@ -1562,6 +1565,20 @@ function isPureBinding(node: AnyNode): boolean {
     default:
       return false;
   }
+}
+
+function readsConfigFlag(node: AnyNode): boolean {
+  if (node.type === "UnaryExpression" && node.operator === "!") node = node.argument;
+  if (node.type !== "MemberExpression" || node.computed) return false;
+  const call = node.object;
+  return (
+    call.type === "CallExpression" &&
+    call.arguments.length === 0 &&
+    call.callee.type === "MemberExpression" &&
+    !call.callee.computed &&
+    call.callee.object.type === "Identifier" &&
+    call.callee.property.name === "config"
+  );
 }
 
 // Values whose evaluation cannot write anything, so a declaration of one is not an earlier effect.

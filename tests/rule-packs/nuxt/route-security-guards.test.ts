@@ -938,6 +938,14 @@ export default defineHandler(async (event) => {
       "if (event.context.preview) { await persistAdminChanges(event); throw createError({ statusCode: 400 }) } const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return await listAdminRecords()",
     ],
     [
+      "the condition of an earlier throw calls a write",
+      "if (await persistAdminChanges(event)) throw createError({ statusCode: 400 }); const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return {}",
+    ],
+    [
+      "the condition of an earlier throw mutates the event",
+      "if ((event.context.preview = true)) throw createError({ statusCode: 400 }); const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return {}",
+    ],
+    [
       "the rejection block writes before redirecting",
       "const { user } = await getUserSession(event); if (!user) { await persistAdminChanges(event); return sendRedirect(event, '/login') } return {}",
     ],
