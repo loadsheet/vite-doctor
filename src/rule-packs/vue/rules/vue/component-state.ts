@@ -373,24 +373,35 @@ function vitePropsDestructure(
 ): boolean | undefined {
   if (source === undefined) return undefined;
   try {
-    const settings: (boolean | undefined)[] = [];
+    // @vitejs/plugin-vue prefers `features.propsDestructure` over `script.propsDestructure`.
+    const features: (boolean | undefined)[] = [];
+    const others: (boolean | undefined)[] = [];
+    const owners = new Map<AnyNode, string | undefined>();
     walkScriptLocal(parseScriptScope(source, { sourceType: "module" }).ast, (node) => {
-      if (node.type === "Property" && propertyName(node.key) === "propsDestructure")
-        settings.push(literalSetting(node.value));
+      if (node.type !== "Property") return;
+      const value = unwrapTs(node.value);
+      if (value?.type === "ObjectExpression")
+        for (const child of value.properties) owners.set(child, propertyName(node.key));
+      if (propertyName(node.key) === "propsDestructure")
+        (owners.get(node) === "features" ? features : others).push(literalSetting(node.value));
     });
-    return settings.length ? combineSettings(settings) : vueDefault;
+    if (features.length) return combineSettings(features);
+    return others.length ? combineSettings(others) : vueDefault;
   } catch {
     return undefined;
   }
 }
 
 /**
- * Nuxt deep-merges the app config over its auto-registered layers, then resolves Vite's
- * `features.propsDestructure` from `vue.script.propsDestructure ?? vue.propsDestructure` unless the
- * feature flag is set. Modules, hooks, and extended layers can still change the result, so with any
- * of them present only an explicit setting is conclusive.
+ * Nuxt deep-merges the app config over its auto-registered layers (a later layer name wins), then
+ * resolves Vite's `features.propsDestructure` from `vue.script.propsDestructure ??
+ * vue.propsDestructure` unless the feature flag is set; `vite.$client` and `vite.$server` override
+ * it per build. Modules, hooks, and extended layers can still change the result, so with any of
+ * them present only an explicit setting is conclusive.
  */
 const NUXT_PROPS_DESTRUCTURE_PATHS = [
+  ["vite", "$client", "vue", "features", "propsDestructure"],
+  ["vite", "$server", "vue", "features", "propsDestructure"],
   ["vite", "vue", "features", "propsDestructure"],
   ["vue", "script", "propsDestructure"],
   ["vue", "propsDestructure"],
@@ -403,32 +414,30 @@ function nuxtPropsDestructure(
   nuxtDefault: boolean | undefined,
 ): boolean | undefined {
   const app = configs.map((file) => nuxtConfigPropsDestructure(ctx, file, false));
-  const layers = autoRegisteredNuxtLayers(root, ctx.fs).flatMap((layer) =>
-    ctx.fs
-      .glob("nuxt.config.{js,mjs,ts,cjs,mts,cts}", { cwd: resolve(root, "layers", layer) })
-      .map((file) => nuxtConfigPropsDestructure(ctx, file, true)),
-  );
+  const layers = autoRegisteredNuxtLayers(root, ctx.fs)
+    .reverse()
+    .flatMap((layer) =>
+      ctx.fs
+        .glob("nuxt.config.{js,mjs,ts,cjs,mts,cts}", { cwd: resolve(root, "layers", layer) })
+        .map((file) => nuxtConfigPropsDestructure(ctx, file, true)),
+    );
   const modules = ctx.fs.readDir(resolve(root, "modules"));
   const extensible =
     [...app, ...layers].some((config) => !config || config.extensible) ||
     modules?.some((entry) => entry.isDirectory() || /\.[cm]?[jt]s$/.test(entry.name));
   // Other builders resolve these options in a different order.
   if ([...app, ...layers].some((config) => !config || config.builder)) return undefined;
-  for (let index = 0; index < NUXT_PROPS_DESTRUCTURE_PATHS.length; index++) {
-    const appValues = app.map((config) => config?.values[index]);
-    const layerValues = layers.map((config) => config?.values[index]);
-    const appValue = appValues.find((value) => value !== undefined);
-    const layerValue = new Set(layerValues.filter((value) => value !== undefined));
-    const value =
-      appValue !== undefined
-        ? appValue
-        : layerValue.size > 1
-          ? null
-          : (layerValue.values().next().value as boolean | null | undefined);
-    if (value === null) return undefined;
-    if (value !== undefined) return value;
-  }
-  return extensible ? undefined : nuxtDefault;
+  const effective = (build: number) => {
+    for (const index of [build, 2, 3, 4]) {
+      const value = [...app, ...layers]
+        .map((config) => config?.values[index])
+        .find((value) => value !== undefined);
+      if (value !== undefined) return value ?? undefined;
+    }
+    return extensible ? undefined : nuxtDefault;
+  };
+  const client = effective(0);
+  return client === effective(1) ? client : undefined;
 }
 
 /**
@@ -457,7 +466,12 @@ function nuxtConfigPropsDestructure(
     }) ||
     option("hooks") !== undefined ||
     (!isLayer && option("dir", "modules") !== undefined);
-  return { values, extensible, builder: option("builder") !== undefined };
+  const builder = option("builder");
+  const builderName = builder && unwrapTs(builder);
+  const viteBuilder =
+    builderName?.type === "Literal" &&
+    (builderName.value === "vite" || builderName.value === "@nuxt/vite-builder");
+  return { values, extensible, builder: builder !== undefined && !viteBuilder };
 }
 
 function isDerivedGetter(

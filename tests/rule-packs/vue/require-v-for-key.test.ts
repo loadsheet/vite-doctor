@@ -735,6 +735,68 @@ test.each([
     },
   ],
   [
+    "an explicit Vite builder in Nuxt",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ builder: 'vite', vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "the later of two conflicting Nuxt layers",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({})",
+        "layers/a/nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: true } })",
+        "layers/z/nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "client and server Vite overrides over Nuxt's Vue option",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false }, vite: { $client: { vue: { features: { propsDestructure: true } } }, $server: { vue: { features: { propsDestructure: true } } } } })",
+      },
+    },
+  ],
+  [
+    "a standalone Vite feature flag over the script option",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      config: {
+        "vite.config.ts":
+          "import vue from '@vitejs/plugin-vue'; export default { plugins: [vue({ features: { propsDestructure: true }, script: { propsDestructure: false } })] }",
+      },
+    },
+  ],
+  [
     "an explicit Nuxt opt-out with an unknown Nuxt version",
     "",
     "() => label",
