@@ -1070,7 +1070,17 @@ class HandlerWrites {
 }
 
 function combine(first: Origin, second: Origin): Origin {
-  return first.kind === second.kind ? first : UNKNOWN_ORIGIN;
+  if (first.kind !== second.kind) return UNKNOWN_ORIGIN;
+  if (first.kind === "statement") {
+    const statement =
+      first.statement === "write" || second.statement === "write"
+        ? "write"
+        : first.statement === "read" && second.statement === "read"
+          ? "read"
+          : "unknown";
+    return { ...first, statement };
+  }
+  return first;
 }
 
 function unwrap(node: AnyNode): AnyNode {

@@ -1,5 +1,11 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildNuxt, loadNuxt } from "nuxt/kit";
 import { expect, test } from "vite-plus/test";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
+import nuxtDoctorModule from "../../../src/rule-packs/nuxt/module.ts";
 import { asyncDataHandlerPure } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
 
 const page = (request: string) => `<script setup lang="ts">
@@ -126,6 +132,71 @@ const possibleWrite = {
 const preview = { "app/components/Preview.vue": page("'/api/render'") };
 const handler = (body: string) => `export default defineEventHandler(async (event) => { ${body} })`;
 const storageWrite = "useStorage('data').setItem('key', 'value')";
+
+test.each([
+  ["'SELECT 1'", "'INSERT INTO renders VALUES (1)'", "error"],
+  ["'INSERT INTO renders VALUES (1)'", "'SELECT 1'", "error"],
+  ["'SELECT 1'", "'SELECT 2'", undefined],
+  ["'SELECT 1'", "query.sql", "warn"],
+])(
+  "preserves prepared statement effects across branches (%s, %s)",
+  async (left, right, severity) => {
+    const source = `import { useDatabase } from 'nitropack/runtime'; ${handler(`
+    const query = getQuery(event)
+    const db = useDatabase()
+    const stmt = query.preview ? db.prepare(${left}) : db.prepare(${right})
+    return stmt.run()
+  `)}`;
+    const diagnostics = await findings({ ...preview, "server/api/render.post.ts": source });
+    expect(diagnostics.map((diagnostic) => diagnostic.severity)).toEqual(
+      severity ? [severity] : [],
+    );
+  },
+);
+
+test("captures dispatch after a Nuxt production build", async () => {
+  const root = mkdtempSync(join(tmpdir(), "doctor-post-dispatch-"));
+  const cwd = process.cwd();
+  let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
+  try {
+    symlinkSync(
+      fileURLToPath(new URL("../../../node_modules", import.meta.url)),
+      join(root, "node_modules"),
+      "junction",
+    );
+    const files = {
+      "package.json": JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
+      "app/app.vue": "<template><div>Preview</div></template>",
+      "server/api/render.post.ts": "export default defineEventHandler(() => 'preview')",
+    };
+    for (const [file, source] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), source);
+    }
+    process.chdir(root);
+    nuxt = await loadNuxt({
+      cwd: root,
+      dev: false,
+      overrides: { telemetry: false, modules: [nuxtDoctorModule] },
+    });
+    await buildNuxt(nuxt);
+    const manifest = JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"));
+    expect(manifest.resolvedServerHandlers).toContainEqual({
+      route: "/api/render",
+      method: "post",
+      middleware: false,
+      file: "server/api/render.post.ts",
+    });
+    expect(manifest.serverDispatchCaptured).toBe(true);
+  } finally {
+    process.chdir(cwd);
+    try {
+      await nuxt?.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
 
 test.each([
   [

@@ -192,7 +192,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
         (nitro.meta?.majorVersion ?? 2) < 3 &&
         (!nitro.options.baseURL || nitro.options.baseURL === "/") &&
         !Object.keys(nitro.options.routes ?? {}).length &&
-        !toArray(nitro.options.devHandlers).length;
+        (!nitro.options.dev || !toArray(nitro.options.devHandlers).length);
       evidence.resolvedServerHandlers = [...nitro.scannedHandlers, ...nitro.options.handlers]
         .filter((handler: any) => {
           const environmentsForHandler = [handler.env].flat().filter(Boolean);
