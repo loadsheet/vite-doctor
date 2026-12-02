@@ -781,6 +781,17 @@ bus.hook('app:created', read)`),
     },
   ],
   [
+    "a slot prop called through a tag that could bind either of two imports",
+    {
+      [pagePath]: sfc(
+        "import childPanel from '~/components/ChildPanel.vue'\nimport ChildPanel from '~/components/Other.vue'",
+        '<child-panel v-slot="{ read }">{{ read() }}</child-panel>',
+      ),
+      "app/components/ChildPanel.vue": sfc(inline, '<div><slot :read="read" /></div>'),
+      "app/components/Other.vue": "<template><div /></template>",
+    },
+  ],
+  [
     "a ClientOnly condition reaches a helper",
     fromPage("", '<ClientOnly v-if="read().length"><div /></ClientOnly>'),
   ],

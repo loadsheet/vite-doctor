@@ -276,6 +276,20 @@ const prefs = ref('compact')
   ).toHaveLength(1);
 });
 
+test("keeps the report when an SSR tag could bind either of two imports", async () => {
+  expect(
+    await diagnose({
+      "app/components/PrefsPanel.vue": prefs,
+      "app/components/Other.vue": "<template><div /></template>",
+      "app/pages/index.vue": "<template><ClientOnly><PrefsPanel /></ClientOnly></template>",
+      "app/pages/other.vue": `<script setup>
+import prefsPanel from '~/components/PrefsPanel.vue'
+import PrefsPanel from '~/components/Other.vue'
+</script><template><prefs-panel /></template>`,
+    }),
+  ).toHaveLength(1);
+});
+
 test.each([
   ["Prefs", "const prefs = 'compact'"],
   ["prefs-panel", "const prefsPanel = ref('compact')"],

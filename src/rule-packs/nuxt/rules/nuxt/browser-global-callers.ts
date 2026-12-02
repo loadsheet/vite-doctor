@@ -1736,8 +1736,12 @@ function isDefinePropsCall(node: AnyNode): boolean {
 }
 
 /** Use only explicit imports and current Nuxt registrations to prove a prop is unused. */
-function resolveComponent(ctx: RuleContext, source: Source, tag: string): Source | null {
-  const local = declarationForTag(source.program, tag);
+function resolveComponent(
+  ctx: RuleContext,
+  source: Source,
+  tag: string,
+  local: AnyNode = declarationForTag(source.program, tag),
+): Source | null {
   const specifier = local?.__doctorParent;
   const statement = specifier?.__doctorParent;
   if (local && (statement?.type !== "ImportDeclaration" || statement.importKind === "type"))
@@ -1812,13 +1816,16 @@ function declarationForTag(program: AnyNode, tag: string): AnyNode {
   );
   if (matches.length < 2) return matches[0];
   const kinds = matches.map((node: AnyNode) => bindingKind(program, node));
-  if (kinds.includes("unknown")) return UNRESOLVED_BINDING;
+  if (kinds.includes("unknown")) return unresolvedBinding(matches);
   const constant = matches.filter((_: AnyNode, index: number) => kinds[index] === "constant");
   const tier = constant.length ? constant : matches;
-  return tier.length > 1 ? UNRESOLVED_BINDING : tier[0];
+  return tier.length > 1 ? unresolvedBinding(tier) : tier[0];
 }
 
-const UNRESOLVED_BINDING = { type: "UnresolvedBinding" };
+/** A tag Vue could bind to any of `candidates`: it proves neither a render nor its absence. */
+function unresolvedBinding(candidates: AnyNode[]) {
+  return { type: "UnresolvedBinding", candidates };
+}
 const NEVER_REF = new Set([
   "Literal",
   "TemplateLiteral",
@@ -1866,12 +1873,25 @@ function isTypeImport(local: AnyNode) {
 
 function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, file: string) {
   if (element.tagType !== COMPONENT) return false;
-  const child = resolveComponent(ctx, consumer, element.tag);
-  if (child) return sameSource(ctx, child.file, file);
   const local = declarationForTag(consumer.program, element.tag);
+  const locals = local?.type === "UnresolvedBinding" ? local.candidates : [local];
+  return locals.some((candidate: AnyNode) =>
+    rendersDeclaration(ctx, consumer, element.tag, candidate, file),
+  );
+}
+
+function rendersDeclaration(
+  ctx: RuleContext,
+  consumer: Source,
+  tag: string,
+  local: AnyNode,
+  file: string,
+) {
+  const child = resolveComponent(ctx, consumer, tag, local);
+  if (child) return sameSource(ctx, child.file, file);
   const specifier = local?.__doctorParent;
   if (local && specifier?.__doctorParent?.source?.value !== "#components") return false;
-  const name = local ? propertyName(specifier.imported) : element.tag;
+  const name = local ? propertyName(specifier.imported) : tag;
   if (!name) return false;
   const registered = registeredComponentFiles(ctx, name);
   if (ctx.project.nuxt?.manifest?.resolvedComponents)
