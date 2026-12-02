@@ -1,3 +1,4 @@
+import { splitByCase } from "../../../../core/internal/split-by-case.js";
 import {
   FUNCTION_TYPES,
   declaredNames,
@@ -339,40 +340,4 @@ function isRuntimeEnvName(name: string): boolean {
 // Nitro maps runtimeConfig paths to env names with scule: snakeCase(path.join("_")).toUpperCase().
 function envKey(path: string[]): string {
   return splitByCase(path.join("_")).join("_").toUpperCase();
-}
-
-// A port of scule's splitByCase, so acronym and digit boundaries match Nitro exactly.
-function splitByCase(value: string): string[] {
-  const parts: string[] = [];
-  let buffer = "";
-  let previousUpper: boolean | undefined;
-  let previousSplitter: boolean | undefined;
-  for (const char of value) {
-    if (["-", "_", "/", "."].includes(char)) {
-      parts.push(buffer);
-      buffer = "";
-      previousUpper = undefined;
-      continue;
-    }
-    const isUpper = /\d/.test(char) ? undefined : char !== char.toLowerCase();
-    if (previousSplitter === false) {
-      if (previousUpper === false && isUpper === true) {
-        parts.push(buffer);
-        buffer = char;
-        previousUpper = isUpper;
-        continue;
-      }
-      if (previousUpper === true && isUpper === false && buffer.length > 1) {
-        parts.push(buffer.slice(0, -1));
-        buffer = buffer.at(-1) + char;
-        previousUpper = isUpper;
-        continue;
-      }
-    }
-    buffer += char;
-    previousUpper = isUpper;
-    previousSplitter = false;
-  }
-  parts.push(buffer);
-  return parts;
 }
