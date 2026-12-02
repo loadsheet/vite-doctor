@@ -49,7 +49,7 @@ export const requireStaticClasses = createDesignSystemRule({
 export const noUnknownClasses = createDesignSystemRule({
   id: "design-system/no-unknown-classes",
   title: "Use known design-system classes",
-  description: "Avoid classes that are not declared by the project's Tailwind theme.",
+  description: "Flag class names that Doctor cannot resolve as utilities or known selectors.",
   rule: "no-unknown-classes",
   confidence: "heuristic-medium",
   docsUrl: "https://github.com/shadcn-ui/lint/blob/main/docs/rules/no-unknown-classes.md",

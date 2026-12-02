@@ -83,10 +83,10 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "design-system/no-unknown-classes": {
-    description: "Avoid classes that are not declared by the project's Tailwind theme.",
-    why: "Misspelled or unsupported class names generate no CSS. Without a resolvable Tailwind theme, the Rule uses a reduced fallback that includes bundled utility names plus discovered @utility names and CSS class selectors, as in the example below. That fallback cannot validate theme tokens or provide spelling suggestions.",
+    description: "Flag class names that Doctor cannot resolve as utilities or known selectors.",
+    why: "Misspelled utilities have no styling effect. Doctor checks the Tailwind theme, class selectors in statically referenced global stylesheets, literal DOM selectors, and exact class selectors documented in Markdown. When the Tailwind theme cannot be built, Doctor uses the bundled utility grammar, which cannot validate theme tokens or suggest spellings.",
     recommendedReplacement:
-      "Correct the class name or declare the intended utility in the theme. Allow external stylesheet classes by exact name only when the application loads their CSS.",
+      "Keep intentional hooks. For styling, verify the intended utility against the theme and correct its spelling or declare a new utility.",
     examples: [
       {
         title: "Correct a utility name using the fallback grammar",
@@ -932,9 +932,11 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt-image/require-alt": {
-    description: "Checks that Nuxt project code includes the alt needed for predictable behavior.",
-    why: "Images affect accessibility, layout stability, and performance. Nuxt Image gives the framework enough information to optimize them.",
-    recommendedReplacement: "Add meaningful alt text, or an empty alt for decorative images.",
+    description:
+      "Checks for missing alt on image elements. Missing alt is a warning when static template evidence shows that the rendered image is hidden from assistive technology or has a presentational role that is not overridden.",
+    why: "An alt attribute gives an image a text alternative or explicitly marks it as decorative.",
+    recommendedReplacement:
+      'Describe meaningful images in alt. Add alt="" when an image is decorative or repeats a visible label.',
     examples: [
       {
         title: "Add alt",
@@ -1083,17 +1085,17 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/composables/no-nested-autoimport-assumption": {
     description:
-      "Flags nested autoimport assumption in Nuxt composables code before it leaks into runtime behavior.",
-    why: "Auto-imports are global within a project. Explicit names and imports prevent local code from shadowing framework composables.",
+      "Reports a nested composable when a script references its name without an import and the app's auto-import evidence shows the name is unavailable. Without a resolved registry, the rule only checks source configurations it can interpret.",
+    why: "Nuxt scans top-level composable files and follows their re-exports. A nested export outside that scan needs an explicit import.",
     recommendedReplacement:
-      "Remove nested autoimport assumption, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Import the composable explicitly, re-export it from a top-level composables file, or configure imports.dirs.",
     examples: [
       {
-        title: "Export nested composables explicitly",
+        title: "Re-export a nested composable",
         language: "ts",
         invalid:
-          "// app/composables/nested/useThing.ts\nexport function useThing() {\n  return useState('thing')\n}",
-        valid: "// app/composables/useThing.ts\nexport { useThing } from './nested/useThing'",
+          "// app/composables/nested/useThing.ts\nexport function useThing() { return useState('thing') }\n// app/pages/index.vue (script setup)\nuseThing()",
+        valid: "// app/composables/index.ts\nexport { useThing } from './nested/useThing'",
       },
     ],
   },
@@ -1144,8 +1146,8 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/config/no-runtime-env-in-build-options": {
     description:
-      "Finds nuxt.config options outside runtimeConfig whose value comes from a NUXT_ or NITRO_ environment variable that also overrides a declared runtimeConfig key.",
-    why: "nuxt.config runs once, when the app is built, so every option outside runtimeConfig keeps the value the variable had at build time. Nuxt applies NUXT_ variables to runtimeConfig again when the server starts, which is why they are the usual way to configure one build per environment or tenant. An option that reads the same variable gets the build-time value instead, often empty in a Docker build that sets the variable only on the running container. Doctor only reports values whose environment reads are all NUXT_ or NITRO_ variables and at least one of them matches a key declared in runtimeConfig. A fallback to a variable without a NUXT_ or NITRO_ prefix, or passing process.env as a whole, is treated as an intentional build-time source.",
+      "Finds deployment build options in nuxt.config whose value comes from a NUXT_ or NITRO_ environment variable that also overrides a declared runtimeConfig key.",
+    why: "Nuxt evaluates deployment build options when the app is built. Development server options are evaluated at dev startup. Wrangler vars, including those in named environments, supply the deployed Worker's runtime bindings: Doctor ignores reads into a binding of the same name but still checks copies into a different binding. Nuxt applies NUXT_ variables to runtimeConfig again when the server starts, which is why they are the usual way to configure one build per environment or tenant. An option that reads the same variable gets the build-time value instead, often empty in a Docker build that sets the variable only on the running container. Doctor only reports values whose environment reads are all NUXT_ or NITRO_ variables and at least one of them matches a key declared in runtimeConfig. A fallback to a variable without a NUXT_ or NITRO_ prefix, or passing process.env as a whole, is treated as an intentional build-time source.",
     recommendedReplacement:
       "Read the value from useRuntimeConfig() where it is used, or set the variable in the build environment when the option has to be fixed at build time.",
     examples: [
@@ -2027,17 +2029,18 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/shared/no-nested-shared-autoimport-assumption": {
     description:
-      "Flags nested shared autoimport assumption in Nuxt shared code before it leaks into runtime behavior.",
-    why: "Auto-imports are global within a project. Explicit names and imports prevent local code from shadowing framework composables.",
+      "Reports a nested shared utility or type when a script references its name without an import and the name is unavailable in that consumer's app or Nitro auto-import registry. Without a resolved registry, the rule only checks source configurations it can interpret.",
+    why: "Nuxt scans the top level of shared/utils and shared/types. A nested export outside that scan needs an explicit import.",
     recommendedReplacement:
-      "Remove nested shared autoimport assumption, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Import the export explicitly or re-export it from a top-level shared/utils or shared/types file.",
     examples: [
       {
-        title: "Export nested shared utilities explicitly",
+        title: "Import a nested shared utility",
         language: "ts",
         invalid:
-          "// shared/utils/nested/math.ts\nexport const add = (a: number, b: number) => a + b",
-        valid: "// shared/utils/math.ts\nexport { add } from './nested/math'",
+          "// shared/utils/nested/math.ts\nexport const add = (a: number, b: number) => a + b\n// app/composables/useTotal.ts\nexport const useTotal = () => add(1, 2)",
+        valid:
+          "// app/composables/useTotal.ts\nimport { add } from '#shared/utils/nested/math'\nexport const useTotal = () => add(1, 2)",
       },
     ],
   },
@@ -2272,9 +2275,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxthub/prefer-cached-event-handler": {
     description:
-      "Finds Nuxthub project code that should use the supported cached event handler pattern instead.",
-    why: "Cached server responses are shared beyond one request. Personalized data in a shared cache can leak state or serve stale content.",
-    recommendedReplacement: "Use the Nuxthub-supported cached event handler pattern instead.",
+      "Suggests response caching for NuxtHub routes that fetch upstream data or query content, database, or KV storage.",
+    why: "Caching can avoid repeating expensive work for public responses. Doctor looks for work in the exported event handler and local functions it calls. It skips handlers that read request bodies, cookies, headers, or session data, or set a Cache-Control header on the response. It also checks for prerendering and route rules that cover the route, including wildcard rules. Without resolved Nitro route rules, Doctor skips this suggestion if it cannot read the configured route-rule map statically.",
+    recommendedReplacement:
+      "Consider cachedEventHandler() or a Nitro cache route rule when the response is public.",
     examples: [
       {
         title: "Cache public expensive handlers",
@@ -3223,10 +3227,10 @@ export const ruleDocumentationMetadata = {
   },
   "vue/reactivity/prefer-computed-over-watch-assign": {
     description:
-      "Finds watchers whose only effect is assigning a value derived from their sources to a local ref.",
-    why: "A ref fed by a watcher is a second copy of derived state. A watch() without immediate does not run until a source changes, and Vue skips it entirely during server rendering, so the ref keeps its initial value until then. Other watchers write the ref in a later flush, so code that reads it right after changing a source sees the old value. computed() derives the value on read, caches it, and cannot drift from its sources.",
+      "Finds watchers that assign a value derived from their sources to a local ref. The rule skips assignments that call functions or take snapshots of other state.",
+    why: "A ref fed by a watcher is a second copy of derived state. A watch() without immediate keeps the ref's initial value until a source changes. Other watchers write the ref in a later flush, so code that reads it right after changing a source sees the old value. computed() derives the value on read and caches it.",
     recommendedReplacement:
-      "Replace the ref and the watcher with a computed(). This Rule is in the strict preset: a non-immediate watcher also skips its first run on the client, so server and client render the same initial value and the pattern is a design choice, not a hydration defect.",
+      "Use computed() when the value should be derived on the first read. Keep a non-immediate watcher if the ref should keep its initial value until the source changes.",
     examples: [
       {
         title: "Derive state with computed()",
@@ -3770,9 +3774,9 @@ export const ruleDocumentationMetadata = {
   "vueuse/prefer-useclipboard": {
     description:
       "Finds navigator.clipboard.writeText() and write() calls in projects that depend on @vueuse/core or @vueuse/nuxt. Files that already call useClipboard() are skipped, since a direct write there is usually a deliberate fallback.",
-    why: "useClipboard() checks isSupported for insecure contexts and browsers without the Clipboard API, keeps a copied ref that resets after copiedDuring, and can fall back to execCommand with legacy: true. A direct call leaves each component to rebuild the copied flag and its timer.",
+    why: "VueUse exposes isSupported and a copied ref that resets after copiedDuring. useClipboard() can fall back to a legacy copy and set copied without confirming a successful write.",
     recommendedReplacement:
-      "Use VueUse useClipboard() for text and useClipboardItems() for ClipboardItem writes.",
+      "Use VueUse useClipboard() for best-effort text copies and useClipboardItems() for ClipboardItem writes. Keep the direct text write if rejection controls success or error handling.",
     examples: [
       {
         title: "Use VueUse clipboard",
@@ -3818,10 +3822,10 @@ export const ruleDocumentationMetadata = {
   },
   "vue/state/no-external-shared-state-mutation": {
     description:
-      "Finds shared state that a module exports with Vue's `reactive()` or `ref()` and changes directly in a public function or state method, but that two or more other files still write directly. Doctor detects assignments (including destructuring), `++`/`--`, `delete`, builtin `Object.assign`, and mutating methods on arrays, Maps, or Sets identified from the initializer. It also detects these writes and `v-model` in `<script setup>` templates. It follows static imports and named, default, namespace, and single-star forwarding, but does not guess which export wins in a barrel with multiple star exports. It reports at the declaration and links each detected external write. Reads, writes inside the owning module, writes through an alias such as `const s = store`, Pinia stores, props, and `defineModel` are not reported. Strict Preset only.",
+      "Finds shared state that a module exports with Vue's `reactive()` or `ref()` and changes directly in a public function or state method, but that two or more other files still write directly. Doctor detects assignments (including destructuring), `++`/`--`, `delete`, builtin `Object.assign`, and mutating methods on arrays, Maps, or Sets identified from the initializer. It also detects these writes and `v-model` in `<script setup>` templates. It follows static imports and named, default, namespace, and single-star forwarding, but does not guess which export wins in a barrel with multiple star exports. It reports at the declaration and links each detected external write. Named reset functions that only restore the initial values do not establish an action API. Reads, writes inside the owning module, writes through an alias such as `const s = store`, Pinia stores, props, and `defineModel` are not reported. Strict Preset only.",
     why: "Vue's state management guide shows a module that exports reactive state and recommends defining the actions that mutate it in the same module, so every change can be found and traced from one place. When the module already provides those actions and components still write the state directly, the changes are scattered across files and skip whatever the actions enforce, such as validation or derived bookkeeping.",
     recommendedReplacement:
-      "Call the module's existing actions from the components, or add an action for a change the module does not cover yet, such as a reset. Keep the state in the module; do not copy it into each component or move ownership into one component.",
+      "Call the module's existing actions from the components, or add an action for a change the module does not cover yet. Keep the state in the module; do not copy it into each component or move ownership into one component.",
     examples: [
       {
         title: "Change shared state through the store's actions",
@@ -3835,7 +3839,7 @@ export const ruleDocumentationMetadata = {
   },
   "vue/reactivity/no-shallow-ref-deep-mutation": {
     description:
-      "Finds in-place changes to a plain object, array, `Map`, or `Set` inside a `const` `shallowRef()`, such as `list.value.push(item)`. Doctor looks for a template, `computed()`, or watcher in the same file that reads the ref, and for a change that can run after setup, such as one in a mounted hook, a post-flush watcher, a timer, or a template event handler. It leaves synchronous setup writes, accessors, and receivers that may have been replaced with reactive values alone. A `triggerRef()` call for the ref, a `.value` assignment in the same function, a template that replaces the ref's value, or passing the ref to code Doctor cannot follow keeps it quiet. Refs imported from another file are not followed.",
+      "Finds in-place changes to a plain object, array, `Map`, or `Set` inside a `const` `shallowRef()`, such as `list.value.push(item)`. Doctor looks for a template, `computed()`, or watcher in the same file that reads the ref, and for a change that can run after setup, such as one in a mounted hook, Nuxt’s `onNuxtReady()`, a post-flush watcher, a timer, or a template event handler. It leaves synchronous setup writes, accessors, and receivers that may have been replaced with reactive values alone. A `triggerRef()` call for the ref, a `.value` assignment in the same function, a template that replaces the ref's value, or passing the ref to code Doctor cannot follow keeps it quiet. Refs imported from another file are not followed.",
     why: "A `shallowRef()` tracks only its `.value` property: the getter tracks `value` and only the `.value` setter or `triggerRef()` triggers. The object inside stays a plain object, so pushing to an array or setting a property in it notifies nothing. The template, `computed()` values, and watchers that read the ref keep showing the old contents until something unrelated re-runs them, and a `computed()` keeps returning its cached result.",
     recommendedReplacement:
       "Call `triggerRef(ref)` after changing the value in place, or assign a new object or array to `.value`, such as `list.value = [...list.value, item]`. Use `ref()` when the value should track nested changes.",
