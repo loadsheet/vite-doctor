@@ -194,17 +194,23 @@ export function hasNitroRouteCoverage(
   }
 
   const segments = routeSegments(route);
+  const foldedSegments = routeSegments(route.toLowerCase());
   const covering = new Set<string>();
-  const partial: NitroRouteRules[] = [];
+  const possibleOptOuts: NitroRouteRules[] = [];
   for (const [pattern, rules] of matcher.rules) {
     const coverage = routeRuleCoverage(routeSegments(pattern), segments);
     if (coverage === "full") covering.add(pattern);
-    if (coverage === "partial") partial.push(rules);
+    else if (
+      (rules.cache === false || rules.isr === false) &&
+      (coverage === "partial" ||
+        routeRuleCoverage(routeSegments(pattern.toLowerCase()), foldedSegments) !== "disjoint")
+    )
+      possibleOptOuts.push(rules);
   }
   const { rules } = match(matcher, nitroHandlerRulePath(route), (pattern) => covering.has(pattern));
   return (
-    (Boolean(rules.cache) && !partial.some((rule) => rule.cache === false)) ||
-    (isrEnabled(rules) && !partial.some((rule) => rule.isr === false))
+    (Boolean(rules.cache) && !possibleOptOuts.some((rule) => rule.cache === false)) ||
+    (isrEnabled(rules) && !possibleOptOuts.some((rule) => rule.isr === false))
   );
 }
 

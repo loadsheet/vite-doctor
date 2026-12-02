@@ -103,6 +103,7 @@ test.each([
   ["'/api/catalog/**': { prerender: true }", ["NUXT0063"]],
   ["'/api/catalog/_': { cache: { maxAge: 60 } }", ["NUXT0063"]],
   ["'/api/catalog/**': { swr: 60 }, '/api/catalog/fresh': { cache: false }", ["NUXT0063"]],
+  ["'/api/catalog/**': { swr: 60 }, '/api/Catalog/fresh': { cache: false }", ["NUXT0063"]],
 ])("requires route-wide coverage with %s", async (rules, expected) => {
   expect(
     await findings({
@@ -168,6 +169,8 @@ test.each([
   [{ "/api/catalog/_": { cache: {} } }, ["NUXT0063"]],
   [{ "/api/catalog/**": { cache: {} } }, []],
   [{ "/api/catalog/**": { cache: {} }, "/api/catalog/fresh": { cache: false } }, ["NUXT0063"]],
+  [{ "/api/catalog/**": { cache: {} }, "/api/Catalog/fresh": { cache: false } }, ["NUXT0063"]],
+  [{ "/api/catalog/**": { cache: {} }, "/api/Catalogue/fresh": { cache: false } }, []],
 ])("checks coverage of resolved Nitro routes with %j", async (resolvedRouteRules, expected) => {
   const file = "server/api/catalog/[id].get.ts";
   expect(
