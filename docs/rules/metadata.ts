@@ -3469,9 +3469,9 @@ export const ruleDocumentationMetadata = {
   "vue/template/no-useless-template-attributes": {
     description:
       "Flags attributes and directives Vue does not apply on a `<template>` with `v-if`, `v-else-if`, `v-else`, `v-for` or `v-slot`.",
-    why: "A structural `<template>` renders its children, not an element that can receive an `id`, `class`, listener, `ref` or native `slot` attribute. `key` and `v-memo` still work on a non-slot `<template v-for>`. `v-once` still works on non-slot `v-if` and `v-for` templates unless they are `v-else-if` or `v-else` branches. The rule also skips `v-cloak` and legacy Vue 2 `slot-scope` and `scope` attributes.",
+    why: "A structural `<template>` renders its children, not an element that can receive an `id`, `class`, listener, `ref` or native `slot` attribute. Vue ignores the authored `key` when the template defines a slot. `key` and `v-memo` still work on a non-slot `<template v-for>`. `v-once` still works on non-slot `v-if` and `v-for` templates unless they are `v-else-if` or `v-else` branches. The rule also skips `v-cloak` and legacy Vue 2 `slot-scope` and `scope` attributes.",
     recommendedReplacement:
-      "Apply the attribute or directive to an intended rendered target that supports it. Keep `v-show` separate from branch selection: hiding an element should not unmount it or select another branch.",
+      "Remove a discarded `key` on a slot template. Apply other attributes or directives to an intended rendered target that supports them. Keep `v-show` separate from branch selection: hiding an element should not unmount it or select another branch.",
     examples: [
       {
         title: "Put the id on a rendered element",
