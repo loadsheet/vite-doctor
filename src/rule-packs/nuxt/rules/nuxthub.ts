@@ -7,14 +7,18 @@ import {
 import {
   FUNCTION_TYPES,
   holdsRequestValue,
+  requestImportName,
+  resolveLexicalBinding,
   staticRequestString,
   type RequestValueSources,
 } from "../../../core/internal/request-values.js";
 import {
   handlerRouteRules,
+  hasNitroRouteCoverage,
   hasRouteRulesEvidence,
   recordRouteRulesGap,
 } from "../../../core/internal/route-rules.js";
+import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
 import { walkScriptLocal } from "../../../core/rule-authoring.js";
 import {
   h3Name,
@@ -24,17 +28,14 @@ import {
   routeMethodSuffix,
   variesOnHeaders,
 } from "../../nitro/rules/request-helpers.js";
+import {
+  nitroFileRoutePath,
+  nitroRouteFile,
+  readStaticConfigOptions,
+} from "../../nitro/rules/server-layout.js";
 import { diagnostics } from "../diagnostics.js";
 
 type AnyNode = any;
-
-function isCachedEventHandler(node: AnyNode) {
-  return (
-    node.type === "CallExpression" &&
-    node.callee?.type === "Identifier" &&
-    (node.callee.name === "cachedEventHandler" || node.callee.name === "defineCachedEventHandler")
-  );
-}
 
 function propertyName(property: AnyNode) {
   if (!property.computed && property.key?.type === "Identifier") return property.key.name;
@@ -320,7 +321,7 @@ const PERSONAL_READERS = new Set([
 function exportedEventHandler(program: AnyNode): AnyNode {
   for (const statement of program.body ?? []) {
     if (statement.type !== "ExportDefaultDeclaration") continue;
-    const call = unwrap(statement.declaration);
+    const call = localValue(statement.declaration);
     return call?.type === "CallExpression" && EVENT_HANDLERS.has(h3Name(unwrap(call.callee)) ?? "")
       ? call
       : null;
@@ -328,14 +329,23 @@ function exportedEventHandler(program: AnyNode): AnyNode {
   return null;
 }
 
+function localValue(expression: AnyNode): AnyNode {
+  const node = unwrap(expression);
+  if (node?.type !== "Identifier") return node;
+  const binding = resolveLexicalBinding(node);
+  if (binding?.type === "VariableDeclarator" && binding.__doctorParent?.kind === "const")
+    return unwrap(binding.init);
+  return binding;
+}
+
 /** The function an h3 handler factory receives, or its `{ handler }` option. */
 function handlerFunction(call: AnyNode): AnyNode {
   const argument = unwrap(call.arguments?.[0]);
-  if (argument?.type !== "ObjectExpression") return argument;
+  if (argument?.type !== "ObjectExpression") return localValue(argument);
   const property = argument.properties.find(
     (entry: AnyNode) => entry.type === "Property" && propertyName(entry) === "handler",
   );
-  return property ? unwrap(property.value) : null;
+  return property ? localValue(property.value) : null;
 }
 
 function personalReads(input: AnyNode): Array<EventRequestRead & { label: string }> {
@@ -347,21 +357,25 @@ function personalReads(input: AnyNode): Array<EventRequestRead & { label: string
   };
   const reads: Array<EventRequestRead & { label: string }> = [];
   walkScriptLocal(handler.body, (node) => {
-    if (node.type === "CallExpression") {
-      const name = h3Name(unwrap(node.callee));
-      if (name && PERSONAL_READERS.has(name) && node.arguments?.[0])
-        if (holdsRequestValue(node.arguments[0], event))
-          reads.push({ ...eventReaderDependency(name, node.arguments), label: `${name}()` });
-    } else {
-      const dependency = eventMemberDependency(node);
-      if (dependency && holdsRequestValue(node.object, event))
-        reads.push({
-          ...dependency,
-          label: dependency.kind === "event" ? "event.context" : "request headers",
-        });
-    }
+    const read = personalRead(node, event);
+    if (read) reads.push(read);
   });
   return reads;
+}
+
+function personalRead(node: AnyNode, event: RequestValueSources) {
+  if (node.type === "CallExpression") {
+    const name = h3Name(unwrap(node.callee));
+    if (name && PERSONAL_READERS.has(name) && holdsRequestValue(node.arguments?.[0], event))
+      return { ...eventReaderDependency(name, node.arguments), label: `${name}()` };
+  } else {
+    const dependency = eventMemberDependency(node);
+    if (dependency && holdsRequestValue(node.object, event))
+      return {
+        ...dependency,
+        label: dependency.kind === "event" ? "event.context" : "request headers",
+      };
+  }
 }
 
 export const preferCachedEventHandler = createRule({
@@ -374,6 +388,7 @@ export const preferCachedEventHandler = createRule({
     fixable: "suggestion",
     docsUrl: "https://hub.nuxt.com/docs/features/cache#when-to-use-cache",
     requires: { script: true, nuxt: true },
+    cacheScope: "none",
   },
   create(ctx) {
     if (!ctx.helpers.isNuxtServerFile(ctx.file.relativePath)) return;
@@ -381,28 +396,28 @@ export const preferCachedEventHandler = createRule({
     if (method && method !== "GET" && method !== "HEAD") return;
     return {
       Program(node: AnyNode) {
-        let hasCachedHandler = false;
-        let consumesBody = false;
-        walkScriptLocal(node, (child) => {
-          if (isCachedEventHandler(child)) hasCachedHandler = true;
-          if (
-            [
-              "readBody",
-              "readValidatedBody",
-              "readRawBody",
-              "readMultipartFormData",
-              "readFormData",
-            ].includes(ctx.helpers.getCalleeName(child) ?? "")
-          )
-            consumesBody = true;
-        });
-        if (hasCachedHandler || consumesBody) return;
-        if (!/(await\s+\$fetch|queryCollection|hubDatabase|hubKV)/.test(ctx.file.text)) return;
-        if (/(getUserSession|getCookie|getHeader|authorization|tenant|user)/i.test(ctx.file.text))
+        const call = exportedEventHandler(node);
+        const roots = call && eventHandlerFunctions(call);
+        if (!roots) return;
+        if (!isUncoveredRoute(ctx)) return;
+        const calls = publicHandlerCalls(roots);
+        if (!calls) return;
+        if (
+          !calls.some((call) => {
+            const name = requestImportName(
+              unwrap(call.callee),
+              (source) =>
+                source === "@nuxt/content/server" ||
+                source === "@nuxthub/core" ||
+                source === "#imports",
+            );
+            return EXPENSIVE_CALLS.has(name === undefined ? call.callee.name : (name ?? ""));
+          })
+        )
           return;
         ctx.helpers.report(
           ctx,
-          node,
+          call,
           diagnostics.NUXT0063({
             why: "This public-looking server handler does expensive work and may be cacheable.",
             fix: "Consider cachedEventHandler() with route rules when the response is public.",
@@ -417,6 +432,137 @@ export const preferCachedEventHandler = createRule({
     };
   },
 });
+
+const EXPENSIVE_CALLS = new Set(["$fetch", "queryCollection", "hubDatabase", "hubKV"]);
+const BODY_READERS = new Set([
+  "readBody",
+  "readValidatedBody",
+  "readRawBody",
+  "readMultipartFormData",
+  "readFormData",
+]);
+
+function eventHandlerFunctions(call: AnyNode): AnyNode[] | undefined {
+  const options = localValue(call.arguments?.[0]);
+  if (FUNCTION_TYPES.has(options?.type)) return [options];
+  if (options?.type !== "ObjectExpression") return;
+  const properties = new Map<string, AnyNode>();
+  for (const property of options.properties) {
+    if (property.type !== "Property" || propertyName(property) === undefined) return;
+    properties.set(propertyName(property)!, property);
+  }
+  const handler = localValue(properties.get("handler")?.value);
+  if (properties.get("handler")?.kind !== "init" || !FUNCTION_TYPES.has(handler?.type)) return;
+  const roots = [handler];
+  for (const name of ["onRequest", "onBeforeResponse"]) {
+    const property = properties.get(name);
+    if (!property) continue;
+    if (property.kind !== "init") return;
+    const value = localValue(property.value);
+    const hooks = value?.type === "ArrayExpression" ? value.elements.map(localValue) : [value];
+    if (hooks.some((hook: AnyNode) => !FUNCTION_TYPES.has(hook?.type))) return;
+    roots.push(...hooks);
+  }
+  return roots;
+}
+
+function publicHandlerCalls(roots: AnyNode[]): AnyNode[] | undefined {
+  const functions = new Set(roots);
+  const calls: AnyNode[] = [];
+  const members: AnyNode[] = [];
+  const edges: Array<{ callee: AnyNode; arguments: AnyNode[] }> = [];
+  for (const fn of functions) {
+    walkHandlerBody(fn.body, functions, (node) => {
+      if (node.type === "MemberExpression") members.push(node);
+      if (node.type !== "CallExpression") return;
+      calls.push(node);
+      const callee = localValue(node.callee);
+      if (FUNCTION_TYPES.has(callee?.type)) {
+        functions.add(callee);
+        edges.push({ callee, arguments: node.arguments });
+      }
+    });
+  }
+  const parameters = new Map<AnyNode, Set<number>>(roots.map((fn) => [fn, new Set([0])]));
+  const event: RequestValueSources = {
+    isSource: () => false,
+    parameter: (fn, index) => parameters.get(fn)?.has(index) ?? false,
+  };
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const edge of edges) {
+      for (const [index, argument] of edge.arguments.entries()) {
+        if (index >= edge.callee.params.length) break;
+        if (argument.type === "SpreadElement") break;
+        if (parameters.get(edge.callee)?.has(index) || !holdsRequestValue(argument, event))
+          continue;
+        const indexes = parameters.get(edge.callee) ?? new Set<number>();
+        indexes.add(index);
+        parameters.set(edge.callee, indexes);
+        changed = true;
+      }
+    }
+  }
+  if (members.some((node) => personalRead(node, event))) return;
+  if (
+    calls.some((node) => {
+      const name = h3Name(unwrap(node.callee));
+      return (
+        personalRead(node, event) ||
+        BODY_READERS.has(name ?? "") ||
+        ((name === "setResponseHeader" || name === "setHeader") &&
+          node.arguments.length >= 3 &&
+          staticRequestString(node.arguments[1])?.toLowerCase() === "cache-control" &&
+          holdsRequestValue(node.arguments[0], event))
+      );
+    })
+  )
+    return;
+  return calls;
+}
+
+function walkHandlerBody(node: AnyNode, functions: Set<AnyNode>, visit: (node: AnyNode) => void) {
+  if (!node?.type) return;
+  if (FUNCTION_TYPES.has(node.type)) {
+    if (node.__doctorParent?.type === "CallExpression") functions.add(node);
+    return;
+  }
+  visit(node);
+  for (const key of getNodeVisitorKeys(node)) {
+    const child = node[key];
+    if (Array.isArray(child)) {
+      for (const entry of child) walkHandlerBody(entry, functions, visit);
+    } else walkHandlerBody(child, functions, visit);
+  }
+}
+
+function isUncoveredRoute(ctx: RuleContext) {
+  const fact = handlerRouteRules(ctx.project, ctx.file.path);
+  const manifest = ctx.project.nuxt?.manifest;
+  if (fact.state === "absent") return false;
+  if (fact.state === "resolved")
+    return fact.routes.some(
+      ({ route }) =>
+        !hasNitroRouteCoverage(
+          manifest?.resolvedRouteRules ?? {},
+          route,
+          manifest?.prerenderRoutes,
+        ),
+    );
+  const file = nitroRouteFile(ctx, ctx.file.path);
+  if (!file) return false;
+  const options = readStaticConfigOptions(ctx, "nuxt");
+  const route = nitroFileRoutePath(ctx, file);
+  const prerender =
+    options.findLast(({ path }) => path.join(".") === "nitro.prerender")?.prerenderRoutes ??
+    options.findLast(({ path }) => path.join(".") === "prerender")?.prerenderRoutes;
+  const rootRules = options.findLast(({ path }) => path.join(".") === "routeRules");
+  const nitroRules = options.findLast(({ path }) => path.join(".") === "nitro.routeRules");
+  if ([rootRules, nitroRules].some((option) => option && !option.routeRules)) return false;
+  const rules = { ...rootRules?.routeRules, ...nitroRules?.routeRules };
+  return !hasNitroRouteCoverage(rules, route, prerender?.paths);
+}
 
 export const rules: DoctorRule[] = [noPersonalizedCachedHandler, preferCachedEventHandler];
 

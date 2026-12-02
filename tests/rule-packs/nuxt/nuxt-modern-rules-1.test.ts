@@ -1,11 +1,8 @@
 import { expect, test } from "vite-plus/test";
 import {
   noBrowserGlobalInUniversalCode,
-  noClientConditionalInTemplate,
   noHashSensitiveRouteFullpathInSsrMarkup,
   noLegacyProcessClientServer,
-  noNestedAutoimportAssumption,
-  noNestedSharedAutoimportAssumption,
   noRouteObjectPageKey,
   noSubdirPluginAutoRegistrationAssumption,
   noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
@@ -100,12 +97,6 @@ const cases = [
     source: `<script setup lang="ts">const width = window.innerWidth</script>`,
   },
   {
-    rule: noClientConditionalInTemplate,
-    id: "nuxt/hydration/no-client-conditional-in-template",
-    file: "app/pages/index.vue",
-    source: `<template><div v-if="import.meta.client">client</div></template>`,
-  },
-  {
     rule: preferUseCookieForInitialClientState,
     id: "nuxt/hydration/prefer-usecookie-for-initial-client-state",
     file: "app/pages/index.vue",
@@ -142,22 +133,10 @@ const cases = [
     source: `<template><p>{{ route.fullPath }}</p></template>`,
   },
   {
-    rule: noNestedAutoimportAssumption,
-    id: "nuxt/composables/no-nested-autoimport-assumption",
-    file: "app/composables/nested/useThing.ts",
-    source: `export function useThing() { return true }`,
-  },
-  {
     rule: noVueOrNitroContextInShared,
     id: "nuxt/shared/no-vue-or-nitro-context-in-shared",
     file: "shared/utils/state.ts",
     source: `import { ref } from 'vue'\nexport const value = ref(1)`,
-  },
-  {
-    rule: noNestedSharedAutoimportAssumption,
-    id: "nuxt/shared/no-nested-shared-autoimport-assumption",
-    file: "shared/utils/nested/math.ts",
-    source: `export const one = 1`,
   },
   {
     rule: noSubdirPluginAutoRegistrationAssumption,
@@ -1901,26 +1880,6 @@ test("static head attributes are ignored by useHeadSafe preference", async () =>
     files: {
       "app/error.vue": `<script setup lang="ts">
 useHead({ htmlAttrs: { lang: 'en' } })
-</script>`,
-    },
-  });
-
-  expect(result.diagnostics).toHaveLength(0);
-});
-
-test("client-only string props are ignored by template conditional rule", async () => {
-  const result = await runRuleFixture({
-    rule: noClientConditionalInTemplate,
-    framework: "nuxt",
-    files: {
-      "app/pages/index.vue": `<template>
-<section>
-  <CodeBlock :code="\`if (import.meta.client) console.log('client')\`" />
-  <div v-if="show">Visible</div>
-</section>
-</template>
-<script setup lang="ts">
-const show = true
 </script>`,
     },
   });

@@ -8,6 +8,7 @@ import {
 } from "../../../core/index.js";
 import { subset, validRange } from "semver";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
+import { unwrapExpression } from "../../../core/internal/request-values.js";
 import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
@@ -108,15 +109,29 @@ export const preferUseBreakpoints = createRule({
   },
   create(ctx) {
     if (!isVueUseRuntimeFile(ctx)) return {};
-    const visit = (node: AnyNode) => {
+    const visit = (call: AnyNode) => {
+      const node = unwrapExpression(call.callee);
+      if (node?.type !== "Identifier" && node?.type !== "MemberExpression") return;
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.matchMedia" && name !== "matchMedia") return;
+      if (
+        ctx.helpers.hasLocalBinding(node.type === "MemberExpression" ? node.object : node) ||
+        (node.type === "MemberExpression" && node.computed && node.property.type !== "Literal")
+      )
+        return;
+      const query = call.arguments[0];
+      const width =
+        query?.type === "Literal" &&
+        typeof query.value === "string" &&
+        /^\(\s*(?:min|max)-width\s*:\s*\d+(?:\.\d+)?(?:px|em|rem)\s*\)$/i.test(query.value.trim());
       ctx.helpers.report(
         ctx,
         node,
         diagnostics.NUXT0069({
-          why: "Raw media query reads are browser-only and not semantic app state.",
-          fix: "Use VueUse useBreakpoints() for responsive state.",
+          why: "VueUse composables expose reactive media query state and manage change listeners for you.",
+          fix: width
+            ? "Use VueUse useBreakpoints() for reactive viewport width."
+            : "Pass the same media query to VueUse useMediaQuery() for a reactive match.",
         }),
         {
           ruleId: "vueuse/prefer-usebreakpoints",
@@ -125,14 +140,14 @@ export const preferUseBreakpoints = createRule({
         },
       );
     };
-    return { Identifier: visit, Literal: memberKey(visit), MemberExpression: visit };
+    return { CallExpression: visit };
   },
 });
 
 const CLIPBOARD_WRITES: Record<string, { composable: string; fix: string }> = {
   writeText: {
     composable: "useClipboard",
-    fix: "Use `const { copy, copied, isSupported } = useClipboard()` and call `copy(text)`. Pass `{ copiedDuring }` instead of a timer, and `{ legacy: true }` to fall back to execCommand where the Clipboard API is missing.",
+    fix: "Keep the direct write if error handling or a success message depends on rejection. useClipboard() can fall back to a legacy copy and set copied without confirming a successful write. For a best-effort copy, use `const { copy, copied, isSupported } = useClipboard()` and call `copy(text)`. Pass `{ copiedDuring }` to set the copied indicator's duration.",
   },
   write: {
     composable: "useClipboardItems",
@@ -173,7 +188,7 @@ export const preferUseClipboard = createRule({
           ctx,
           node,
           diagnostics.NUXT0070({
-            why: `This project depends on VueUse, whose ${write.composable}() wraps navigator.clipboard.${method}() with an isSupported check for insecure contexts and older browsers, and a copied ref that resets after copiedDuring.`,
+            why: `VueUse ${write.composable}() exposes isSupported and a copied ref that resets after copiedDuring.`,
             fix: write.fix,
           }),
           {
@@ -675,45 +690,6 @@ function isScheduledSnapshot(script: IndexedScript, call: AnyNode, callback: Any
   return false;
 }
 
-export const noVueUseNuxtAutoImportCollision = createRule({
-  meta: {
-    id: "vueuse/no-nuxt-auto-import-collision",
-    title: "Avoid VueUse names that collide with Nuxt auto-imports",
-    category: "imports",
-    severity: "warn",
-    confidence: "proven",
-    fixable: "suggestion",
-    docsUrl:
-      "https://nuxt.com/docs/4.x/guide/concepts/auto-imports#auto-import-from-third-party-packages",
-    requires: { script: true, nuxt: true },
-  },
-  create(ctx) {
-    const colliding = new Set(["useFetch", "useCookie", "useHead", "useStorage", "useImage"]);
-    return {
-      ImportDeclaration(node: AnyNode) {
-        if (node.source?.value !== "@vueuse/core" && node.source?.value !== "@vueuse/nuxt") return;
-        for (const specifier of node.specifiers ?? []) {
-          const name = specifier.imported?.name;
-          if (!colliding.has(name)) continue;
-          ctx.helpers.report(
-            ctx,
-            specifier,
-            diagnostics.NUXT0064({
-              why: `${name} collides with a Nuxt built-in name.`,
-              fix: `Alias the VueUse import, or prefer Nuxt's ${name} when you need Nuxt runtime semantics.`,
-            }),
-            {
-              ruleId: "vueuse/no-nuxt-auto-import-collision",
-              severity: "warn",
-              category: "imports",
-            },
-          );
-        }
-      },
-    };
-  },
-});
-
 export const rules: DoctorRule[] = [
   preferUseWindowSize,
   preferUseBreakpoints,
@@ -723,7 +699,6 @@ export const rules: DoctorRule[] = [
   preferUseTimers,
   preferUseStorage,
   preferUseScrollAndElement,
-  noVueUseNuxtAutoImportCollision,
   requireInitOnMountedStorage,
 ];
 
@@ -733,11 +708,7 @@ export const vueUseRulePack = defineRulePack({
   activation: { nuxt: ">=4", packages: ["@vueuse/core", "@vueuse/nuxt"] },
   rules,
   presets: {
-    recommended: [
-      noVueUseNuxtAutoImportCollision.meta.id,
-      requireInitOnMountedStorage.meta.id,
-      preferUseClipboard.meta.id,
-    ],
+    recommended: [requireInitOnMountedStorage.meta.id, preferUseClipboard.meta.id],
     strict: rules.map((rule) => rule.meta.id),
   },
 });

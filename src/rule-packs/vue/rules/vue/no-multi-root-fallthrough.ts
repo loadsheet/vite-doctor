@@ -1,9 +1,10 @@
-import type { ComponentFacts, ComponentUsageFact, SourceRange } from "../../../../core/index.js";
+import type { ComponentFacts, ComponentUsageEdge, SourceRange } from "../../../../core/index.js";
 import { diagnostics } from "../../diagnostics.js";
 import { camelize, displayName } from "./component-usage.js";
 import { createRule } from "./shared.js";
 
 const RULE_ID = "vue/attrs/no-multi-root-fallthrough";
+const NUXT_LAZY_HYDRATION_EMITS = new Set(["hydrated"]);
 
 const RESERVED = new Set([
   "",
@@ -43,7 +44,7 @@ export const noMultiRootFallthrough = createRule({
           const facts = node.facts;
           if (facts.rootNodes < 2 || facts.inheritAttrs !== true || facts.readsAttrs) continue;
           for (const edge of node.callers) {
-            const dropped = fallthroughAttributes(facts, edge.usage);
+            const dropped = fallthroughAttributes(facts, edge);
             if (!dropped.length) continue;
             const name = displayName(node);
             const names = dropped.map((attribute) => attribute.name).join(", ");
@@ -87,7 +88,7 @@ export const noMultiRootFallthrough = createRule({
  */
 function fallthroughAttributes(
   facts: ComponentFacts,
-  usage: ComponentUsageFact,
+  { usage, nuxtLazyHydration }: ComponentUsageEdge,
 ): Array<{ name: string; range: SourceRange; listener: boolean }> {
   if (!facts.props) return [];
   const props = new Set(facts.props.map((prop) => prop.name));
@@ -114,9 +115,16 @@ function fallthroughAttributes(
   ];
   const dropped: Array<{ name: string; range: SourceRange; listener: boolean }> = [];
   for (const { name, vnodeKey, range } of candidates) {
-    if (RESERVED.has(vnodeKey) || props.has(camelize(vnodeKey))) continue;
+    const prop = camelize(vnodeKey);
+    if (RESERVED.has(vnodeKey) || prop === nuxtLazyHydration?.prop || props.has(prop)) continue;
     const listener = /^on[^a-z]/.test(vnodeKey);
-    if (listener && (!emits || isEmitListener(emits, vnodeKey) || vnodeKey.startsWith("onUpdate:")))
+    if (
+      listener &&
+      (!emits ||
+        isEmitListener(emits, vnodeKey) ||
+        (nuxtLazyHydration && isEmitListener(NUXT_LAZY_HYDRATION_EMITS, vnodeKey)) ||
+        vnodeKey.startsWith("onUpdate:"))
+    )
       continue;
     dropped.push({ name, range, listener });
   }
