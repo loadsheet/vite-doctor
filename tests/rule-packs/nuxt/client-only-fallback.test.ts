@@ -196,7 +196,9 @@ async function generativeDrop(files: Record<string, string>) {
       ...files,
     },
   });
-  return result.diagnostics.map(({ file }) => file.split("/").at(-1)).sort();
+  return result.diagnostics
+    .map(({ file }) => file.split("/").at(-1)!)
+    .sort((left, right) => left.localeCompare(right));
 }
 
 test("chaotic-art/app app/components/drop/GenerativeDrop.vue:131 only renders inside ClientOnly", async () => {
@@ -374,7 +376,7 @@ test.each([
   async (kind, reportsPanel) => {
     const panel = "app/components/ReportPanel.vue";
     const isPrefixed = kind === "prefixed";
-    const alternate = '<component :is="resolvedPanel" />';
+    const alternate = '<component :is="ReportPanel" />';
     const result = await runRuleFixture({
       rule: requireClientOnlyFallback,
       framework: "nuxt",
@@ -382,7 +384,6 @@ test.each([
         [panel]: "<template><ClientOnly><div>Chart</div></ClientOnly></template>",
         "app/app.vue": `<script setup>
 import ReportPanel from './components/ReportPanel.vue'
-${isPrefixed ? "" : "const resolvedPanel = resolveComponent('ReportPanel')"}
 </script>
 <template>
   <ClientOnly><ReportPanel /></ClientOnly>
@@ -404,11 +405,22 @@ ${isPrefixed ? "" : "const resolvedPanel = resolveComponent('ReportPanel')"}
 );
 
 test.each([
-  ["registry import", "import { ReportPanel as Panel } from '#components'", "Panel"],
-  ["global lookup", "import { resolveComponent as lookup } from 'vue'", "lookup('ReportPanel')"],
-])("keeps the inner diagnostic for a script-side %s", async (_, imports, component) => {
+  ["registry import", "import { ReportPanel as Panel } from '#components'", "Panel", false],
+  [
+    "global lookup",
+    "import { resolveComponent as lookup } from 'vue'",
+    "lookup('ReportPanel')",
+    true,
+  ],
+  [
+    "Nuxt lookup",
+    "import { resolveComponent } from 'vue'",
+    "resolveComponent('ReportPanel')",
+    false,
+  ],
+])("keeps the inner diagnostic for a script-side %s", async (_, imports, component, global) => {
   const panel = "app/components/ReportPanel.vue";
-  const manifest = registration({ ReportPanel: panel }, "all", undefined, true);
+  const manifest = registration({ ReportPanel: panel }, "all", undefined, global);
   const result = await runRuleFixture({
     rule: requireClientOnlyFallback,
     framework: "nuxt",

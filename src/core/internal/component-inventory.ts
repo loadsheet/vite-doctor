@@ -83,11 +83,7 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
     const nuxt = handle?.project.nuxt;
     const registry = nuxt?.components;
     const nuxtVersion = coerce(nuxt?.version);
-    const transformExclude = nuxt?.componentTransformExclude;
-    const excludedFromComponentTransform = transformExclude?.some((pattern) => {
-      pattern.lastIndex = 0;
-      return pattern.test(fact.path);
-    });
+    const excludedFromComponentTransform = componentTransformExcluded(fact.path, nuxt);
     const usesLazyHydration =
       !excludedFromComponentTransform &&
       (nuxt?.lazyHydration === true || nuxt?.lazyHydration === undefined) &&
@@ -241,14 +237,25 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
   }
   for (const fact of facts) {
     const handle = session.handlesByPath.get(fact.path);
-    const registry = handle?.project.nuxt?.components;
+    const nuxt = handle?.project.nuxt;
+    const registry = nuxt?.components;
     const targets = indirectSfcImports(fact, resolveSfc);
     if (
       handle &&
       registry?.size &&
       (handle.text.includes("#components") || handle.text.includes("resolveComponent"))
     ) {
-      targets.push(...untrackedRegistryReferences(fact, handle.scriptAst, registry, session.root));
+      const transformsLiteralLookups =
+        /\.(?:vue|[tj]sx)$/.test(fact.path) && !componentTransformExcluded(fact.path, nuxt);
+      targets.push(
+        ...untrackedRegistryReferences(
+          fact,
+          handle.scriptAst,
+          registry,
+          session.root,
+          transformsLiteralLookups,
+        ),
+      );
     }
     for (const target of targets) {
       const node = components.get(target);
@@ -377,11 +384,19 @@ function indirectSfcImports(
   return targets;
 }
 
+function componentTransformExcluded(path: string, nuxt: NuxtProjectInfo | undefined) {
+  return nuxt?.componentTransformExclude?.some((pattern) => {
+    pattern.lastIndex = 0;
+    return pattern.test(path);
+  });
+}
+
 function untrackedRegistryReferences(
   fact: FileFacts,
   ast: unknown,
   registry: NuxtProjectInfo["components"],
   root: string,
+  transformsLiteralLookups: boolean,
 ): Set<string> {
   const targets = new Set<string>();
   const resolverNames = new Set(["resolveComponent"]);
@@ -455,7 +470,17 @@ function untrackedRegistryReferences(
     )
       continue;
     const name = args[0];
-    add(name?.type === "Literal" && typeof name.value === "string" ? name.value : undefined, true);
+    const staticName =
+      name?.type === "Literal" && typeof name.value === "string"
+        ? name.value
+        : name?.type === "TemplateLiteral" && name.expressions.length === 0
+          ? (name.quasis[0]?.value.cooked ?? undefined)
+          : undefined;
+    const transformed =
+      transformsLiteralLookups &&
+      callee.type === "Identifier" &&
+      callee.name === "resolveComponent";
+    add(staticName, !staticName || !transformed);
   }
   return targets;
 }
