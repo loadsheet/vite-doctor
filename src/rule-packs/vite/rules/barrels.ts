@@ -130,29 +130,30 @@ async function buildOnlyFiles(ctx: RuleContext): Promise<Set<string>> {
     ...sharedDirs,
   ];
   const graph = await ctx.inventory.importGraph();
-  const buildEntries = new Set(modules.map(({ entry }) => entry));
+  const buildOnlyEntries = new Set(modules.map(({ entry }) => entry));
+  const likelySsrEntries = new Set<string>();
   for (const file of graph.files) {
     const path = relative(root, file);
     if (
       /(?:^|\/)(?:nuxt|nitro|vite|vitest)\.config\.[cm]?[jt]s$/.test(path) ||
       /\.server\.[cm]?[jt]sx?$/.test(path) ||
-      isLikelySsrFile(path) ||
       serverDirs.some((dir) => within(dir, file))
     )
-      buildEntries.add(file);
+      buildOnlyEntries.add(file);
+    else if (isLikelySsrFile(path)) likelySsrEntries.add(file);
   }
-  if (!buildEntries.size) return buildEntries;
+  if (!buildOnlyEntries.size && !likelySsrEntries.size) return buildOnlyEntries;
 
-  const fromBuild = reachableFiles(graph, buildEntries);
+  const fromBuild = reachableFiles(graph, [...buildOnlyEntries, ...likelySsrEntries]);
   const maybeClient = graph.files.filter(
     (file) =>
-      !buildEntries.has(file) &&
+      !buildOnlyEntries.has(file) &&
       (!fromBuild.has(file) ||
         file.endsWith(".vue") ||
-        /\.client\.[cm]?[jt]sx?$/.test(file) ||
+        /(?:\.client|\/entry-client)\.[cm]?[jt]sx?$/.test(file) ||
         runtimeDirs.some((dir) => within(dir, file))),
   );
-  for (const file of reachableFiles(graph, maybeClient, buildEntries)) fromBuild.delete(file);
+  for (const file of reachableFiles(graph, maybeClient, buildOnlyEntries)) fromBuild.delete(file);
   return fromBuild;
 }
 

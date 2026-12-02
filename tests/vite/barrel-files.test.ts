@@ -62,6 +62,31 @@ const today = formatDate(new Date())
     ]);
   });
 
+  test("reports a renderer reached from a client entry even when SSR also loads it", async () => {
+    const result = await run({
+      ...utils,
+      "src/entry-server.ts": "import './entry-client'\nexport { render } from './renderer'",
+      "src/entry-client.ts": "import { render } from './renderer'\nrender()",
+      "src/renderer.ts":
+        "import { formatDate } from './utils'\nexport const render = () => formatDate(new Date())",
+    });
+
+    expect(result.diagnostics).toMatchObject([
+      { code: "VITE0023", file: expect.stringMatching(/src\/renderer\.ts$/) },
+    ]);
+  });
+
+  test("ignores a renderer reached only from an SSR entry", async () => {
+    const result = await run({
+      ...utils,
+      "src/entry-server.ts": "export { render } from './renderer'",
+      "src/renderer.ts":
+        "import { formatDate } from './utils'\nexport const render = () => formatDate(new Date())",
+    });
+
+    expect(result.diagnostics).toEqual([]);
+  });
+
   test("groups relative imports by defining module and keeps local aliases", async () => {
     const result = await run({
       ...utils,
