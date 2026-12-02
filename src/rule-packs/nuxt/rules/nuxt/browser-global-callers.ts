@@ -1,5 +1,7 @@
 import { dirname, join, relative, resolve } from "pathe";
 import type {
+  ImportGraph,
+  ImportGraphEdge,
   SourceRange,
   RuleContext,
   TemplateAstNode,
@@ -30,9 +32,10 @@ import {
   type AnyNode,
 } from "../../../../core/rule-authoring.js";
 import { isClientOnlyPath, isClientPluginRegistration } from "./client-only-files.js";
+import { isExplicitPlugin, isNuxtSsrEntryPath, isNuxtStoryPath } from "./file-classification.js";
 import { isVueUseClientCallbackRegistration } from "./vueuse-callback-evidence.js";
 
-const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,js,jsx,mjs}";
+const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 const SOURCE_EXCLUDE = [...DEFAULT_EXCLUDE, "**/*.config.*", "**/{scripts,build}/**"];
 const NUXT_CONFIGS = ["nuxt.config.ts", "nuxt.config.js", "nuxt.config.mjs", "nuxt.config.mts"];
 // Nuxt runs these callbacks while it renders a request on the server.
@@ -86,6 +89,7 @@ export interface SsrCaller {
   callee: string;
   range: SourceRange;
   via?: SsrCaller[];
+  imports?: readonly ImportGraphEdge[];
 }
 
 /**
@@ -97,6 +101,7 @@ export interface SsrCaller {
 export function browserGlobalSsrCaller(
   ctx: RuleContext,
   node: AnyNode,
+  graph?: ImportGraph,
 ): SsrCaller | null | undefined {
   if (!ctx.file.scriptAst) return undefined;
   const fn = outermostFunction(node);
@@ -112,11 +117,48 @@ export function browserGlobalSsrCaller(
   const owner = entry ?? functionOwner(fn);
   if (
     !owner ||
-    (!entry && isComposableName(owner.name)) ||
+    (!entry && isComposableName(owner.name) && !requiresNuxtSsrProof(ctx)) ||
     (!source.isModule && owner.exports.length)
   )
     return undefined;
-  return findSsrCaller(ctx, source, owner, new Set(), 0);
+  const caller = findSsrCaller(ctx, source, owner, new Set(), 0, graph);
+  return entry ? (caller ?? null) : caller;
+}
+
+export function requiresNuxtSsrProof(ctx: RuleContext) {
+  return (
+    isClientPluginRegistration(ctx, ctx.file.path) ||
+    (isNuxtStoryPath(ctx.file.relativePath) && !isExplicitPlugin(ctx))
+  );
+}
+
+export function ssrImportPath(
+  ctx: RuleContext,
+  file: string,
+  graph?: ImportGraph,
+): ImportGraphEdge[] | undefined {
+  const pending = [file];
+  const nextEdge = new Map<string, ImportGraphEdge | undefined>([[file, undefined]]);
+  for (const path of pending) {
+    if (isClientOnlyPath(path)) continue;
+    if (isNuxtSsrEntryPath(ctx, path)) {
+      const imports = [];
+      for (let edge = nextEdge.get(path); edge; edge = nextEdge.get(edge.to!)) imports.push(edge);
+      return imports;
+    }
+    for (const edge of graph?.importersOf(path) ?? []) {
+      if (
+        edge.typeOnly ||
+        edge.kind === "dynamic-import" ||
+        edge.autoImportBundle === "nitro" ||
+        nextEdge.has(edge.from)
+      )
+        continue;
+      nextEdge.set(edge.from, edge);
+      pending.push(edge.from);
+    }
+  }
+  return undefined;
 }
 
 function outermostFunction(node: AnyNode): AnyNode {
@@ -209,6 +251,7 @@ function findSsrCaller(
   owner: Owner,
   visited: Set<string>,
   depth: number,
+  graph?: ImportGraph,
 ): SsrCaller | null | undefined {
   const key = `${source.file}#${owner.target?.start ?? owner.name}`;
   if (depth > MAX_DEPTH) return undefined;
@@ -222,7 +265,7 @@ function findSsrCaller(
   };
   let unresolved = false;
   for (const use of usesOf(trace, source, owner.name, owner.target)) {
-    const found = ssrCallSite(ctx, use, visited, depth);
+    const found = ssrCallSite(ctx, use, visited, depth, graph);
     if (found) return found;
     unresolved ||= found === undefined;
   }
@@ -255,6 +298,7 @@ function findSsrCaller(
           },
           visited,
           depth + 1,
+          graph,
         );
         if (found) return found;
         unresolved ||= found === undefined;
@@ -268,7 +312,7 @@ function findSsrCaller(
       for (const local of locals) {
         for (const path of paths) {
           for (const use of usesOf(trace, caller, local, undefined, path)) {
-            const found = ssrCallSite(ctx, use, visited, depth);
+            const found = ssrCallSite(ctx, use, visited, depth, graph);
             if (found) return found;
             unresolved ||= found === undefined;
           }
@@ -289,6 +333,7 @@ function autoImportNames(ctx: RuleContext, file: string, root: string, exported:
         : [],
     );
   }
+  if (isNuxtStoryPath(file) && !isExplicitPlugin(ctx, file)) return [];
   return AUTO_IMPORTED_PATH.test(relative(root, file))
     ? [exported === "default" ? camelize(moduleName(file)) : exported]
     : [];
@@ -315,6 +360,7 @@ function ssrCallSite(
   use: Use,
   visited: Set<string>,
   depth: number,
+  graph?: ImportGraph,
 ): SsrCaller | null | undefined {
   const { source, node } = use;
   if (
@@ -333,7 +379,14 @@ function ssrCallSite(
       column: node.start - source.text.lastIndexOf("\n", node.start - 1),
     },
   });
-  if (use.rendered) return site();
+  const clientPlugin = isClientPluginRegistration(ctx, source.file);
+  const requiresProof = graph !== undefined && (requiresNuxtSsrProof(ctx) || clientPlugin);
+  const reachableSite = () => {
+    if (!requiresProof) return site();
+    const imports = ssrImportPath(ctx, source.file, graph);
+    return imports ? { ...site(), imports } : null;
+  };
+  if (use.rendered) return reachableSite();
   if (ctx.helpers.isClientOnlyExecutionContext(node, source.text, ctx.project.nuxt)) return null;
   let fn = nearestFunctionOrProgram(node.__doctorParent);
   while (fn && fn.type !== "Program") {
@@ -341,8 +394,8 @@ function ssrCallSite(
     if (isVueUseClientCallbackRegistration(ctx, source, fn)) return null;
     const pluginEntry = clientPluginEntryOwner(ctx, source, fn);
     if (pluginEntry) {
-      const caller = findSsrCaller(ctx, source, pluginEntry, visited, depth + 1);
-      return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : caller;
+      const caller = findSsrCaller(ctx, source, pluginEntry, visited, depth + 1, graph);
+      return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : null;
     }
     const holder = objectHolding(fn);
     const parent = holder.__doctorParent;
@@ -351,21 +404,23 @@ function ssrCallSite(
       (parent.arguments?.includes(holder) || parent.callee === fn)
     ) {
       if (parent.callee?.type === "Identifier" && SSR_CALLBACK_CALLEES.has(parent.callee.name))
-        return site();
+        return !clientPlugin && (!requiresProof || isNuxtSsrEntryPath(ctx, source.file))
+          ? site()
+          : null;
       fn = nearestFunctionOrProgram(parent);
       continue;
     }
     // An Options API component's `setup()` or `data()`.
     if (holder !== fn && parent?.type === "ExportDefaultDeclaration" && !source.isModule)
-      return site();
+      return reachableSite();
     break;
   }
   if (!fn) return undefined;
-  if (fn.type === "Program") return site();
+  if (fn.type === "Program") return reachableSite();
   const owner = functionOwner(fn);
   if (!owner) return undefined;
-  if (isComposableName(owner.name)) return site();
-  const caller = findSsrCaller(ctx, source, owner, visited, depth + 1);
+  if (isComposableName(owner.name) && !requiresProof) return site();
+  const caller = findSsrCaller(ctx, source, owner, visited, depth + 1, graph);
   return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : caller;
 }
 
