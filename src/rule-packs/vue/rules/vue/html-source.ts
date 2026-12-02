@@ -1,5 +1,5 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from "pathe";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "pathe";
 import { minVersion, validRange } from "semver";
 import { parseDocument } from "yaml";
 import type { RuleContext } from "../../../../core/index.js";
@@ -14,6 +14,7 @@ import {
   readStaticViteAliases,
   type StaticViteAlias,
 } from "../../../vite/rules/static-aliases.js";
+import { isNuxtI18nImport } from "./i18n-imports.js";
 import { readNuxtConfigObject, staticNuxtLocaleKeys } from "./i18n-locales.js";
 import type { AnyNode } from "./shared.js";
 import {
@@ -888,17 +889,8 @@ export class HtmlSourceTracer {
       name = imported;
     }
     const nuxt = this.ctx.project.nuxt;
-    if (!nuxt?.autoImportsAuthoritative || (!variable && !nuxt.autoImportEnabled)) return false;
-    const entries = (nuxt.runtimeAutoImportEntries ?? nuxt.autoImportEntries ?? []).filter(
-      (entry) => !entry.type && (entry.as ?? entry.name) === name,
-    );
-    if (entries.length !== 1 || entries[0].name !== "useI18n") return false;
-    const { from } = entries[0];
-    return (
-      from === "vue-i18n" ||
-      (isAbsolute(from) &&
-        /\/node_modules\/vue-i18n\/dist\/vue-i18n(?:\.runtime)?\.mjs$/.test(normalize(from)))
-    );
+    if (!variable && !nuxt?.autoImportEnabled) return false;
+    return isNuxtI18nImport(nuxt, name);
   }
 
   private translationParameter(node: AnyNode, where: Where): HtmlSource {
