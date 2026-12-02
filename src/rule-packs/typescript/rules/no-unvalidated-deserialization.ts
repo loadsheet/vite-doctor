@@ -5,7 +5,7 @@ import {
   isHonestJsonType,
   type TypeScope,
 } from "./json-type-claims.js";
-import { createLocalEvidence } from "./local-evidence.js";
+import { createLocalEvidence, expression } from "./local-evidence.js";
 import {
   isOutermostTypeAssertion,
   isTypeAssertion,
@@ -27,7 +27,7 @@ export const noUnvalidatedDeserialization = createRule({
     title: "Validate deserialized values before typing them",
     description:
       "Reject direct type claims on values returned by JSON parsing, Fetch API bodies, and browser storage.",
-    why: "JSON, Fetch API bodies, and browser storage contain runtime data. A TypeScript annotation or assertion does not validate that data, so malformed values can enter the program under a trusted domain type.",
+    why: "JSON, Fetch API bodies, and browser storage contain runtime data. A TypeScript annotation or assertion does not validate that data, so malformed values can enter the program under a trusted domain type. A catch handler only handles rejection and leaves the fulfilled JSON unchecked.",
     recommendedReplacement:
       "Deserialize to unknown, or to a JSON type that claims nothing about the contents (unknown[], Record<string, unknown>, a JSON value union), and validate with the domain parser before using the value. Keep browser storage reads as string | null.",
     examples: [
@@ -49,9 +49,13 @@ export const noUnvalidatedDeserialization = createRule({
   create(ctx) {
     let evidence: LocalEvidence;
     let types: TypeScope;
-    const checkClaim = (value: AnyNode, claim: AnyNode, at: AnyNode = value) => {
+    const checkClaim = (value: AnyNode, claim: AnyNode, at: AnyNode = value, fn?: AnyNode) => {
+      if (!claim) return;
       const source = untrustedSource(ctx, evidence, value);
-      if (!source || isHonestClaim(ctx, types, source, claim)) return;
+      if (!source) return;
+      if (fn?.async || (source.kind === "fetch-json" && source.promised))
+        claim = promiseValueType(evidence, claim) ?? claim;
+      if ((fn && isAnyType(claim)) || isHonestClaim(ctx, types, source, claim)) return;
       reportBoundary(ctx, at, source, claim);
     };
     const visitAssertion = (node: AnyNode) => {
@@ -66,19 +70,12 @@ export const noUnvalidatedDeserialization = createRule({
       TSTypeAssertion: visitAssertion,
       ReturnStatement(node: AnyNode) {
         if (!node.argument || isTypeAssertion(node.argument)) return;
-        const claim = declaredReturnType(
-          containingFunction(node),
-          untrustedSource(ctx, evidence, node.argument)?.label.endsWith(".json()") === true,
-        );
-        if (claim) checkClaim(node.argument, claim);
+        const fn = containingFunction(node);
+        checkClaim(node.argument, fn?.returnType?.typeAnnotation, node.argument, fn);
       },
       ArrowFunctionExpression(node: AnyNode) {
         if (node.body?.type === "BlockStatement" || isTypeAssertion(node.body)) return;
-        const claim = declaredReturnType(
-          node,
-          untrustedSource(ctx, evidence, node.body)?.label.endsWith(".json()") === true,
-        );
-        if (claim) checkClaim(node.body, claim);
+        checkClaim(node.body, node.returnType?.typeAnnotation, node.body, node);
       },
       PropertyDefinition(node: AnyNode) {
         const claim = node.typeAnnotation?.typeAnnotation;
@@ -92,7 +89,9 @@ export const noUnvalidatedDeserialization = createRule({
   },
 });
 
-type UntrustedSource = { label: string; kind: "json" | "storage" };
+type UntrustedSource =
+  | { label: string; kind: "json" | "storage" }
+  | { label: string; kind: "fetch-json"; promised: boolean };
 
 function isHonestClaim(
   ctx: RuleContext,
@@ -134,16 +133,21 @@ function typeText(ctx: RuleContext, node: AnyNode): string {
 function untrustedSource(
   ctx: RuleContext,
   evidence: LocalEvidence,
-  expression: AnyNode,
+  value: AnyNode,
 ): UntrustedSource | null {
-  const node = unwrapExpression(expression);
+  const node = unwrapExpression(value);
   if (node?.type !== "CallExpression") return null;
   const callee = node.callee;
   if (callee?.type !== "MemberExpression" && callee?.type !== "StaticMemberExpression") {
     return null;
   }
-  const objectName = deserializerObjectName(ctx, callee.object);
   const propertyName = memberPropertyName(callee);
+  const promised = expression(value, true)?.type !== "AwaitExpression";
+  if (propertyName === "catch" && !node.optional && !callee.optional) {
+    const source = untrustedSource(ctx, evidence, callee.object);
+    return source?.kind === "fetch-json" && source.promised ? { ...source, promised } : null;
+  }
+  const objectName = deserializerObjectName(ctx, callee.object);
   if (objectName === "JSON" && propertyName === "parse") {
     return isJsonStringifyCall(ctx, node.arguments?.[0])
       ? null
@@ -160,28 +164,82 @@ function untrustedSource(
     propertyName !== "json" ||
     node.optional ||
     node.arguments?.length ||
-    !isFetchBody(evidence, callee.object)
+    fetchValue(evidence, callee.object) !== "body"
   ) {
     return null;
   }
   const receiver = unwrapExpression(callee.object);
   const label = receiver?.type === "Identifier" ? `${receiver.name}.json()` : "Response.json()";
-  return { label, kind: "json" };
+  return { label, kind: "fetch-json", promised };
 }
 
-// Without type information, only a Fetch API annotation or an unshadowed fetch() result proves a body.
-function isFetchBody(evidence: LocalEvidence, receiver: AnyNode): boolean {
-  const node = unwrapExpression(receiver);
-  if (isGlobalFetchCall(evidence, node)) return true;
-  const target = evidence.binding(node);
-  if (!target || target.written || target.node.start >= node.start) return false;
-  if (
-    target.annotation &&
-    fetchBodyTypeNames.some((name) => evidence.globalType(target.annotation, name))
-  ) {
-    return true;
+type FetchValue = "body" | "promise";
+
+function fetchValue(
+  evidence: LocalEvidence,
+  value: AnyNode,
+  seen = new Set<AnyNode>(),
+): FetchValue | null {
+  const node = expression(value, true);
+  if (!node || seen.has(node)) return null;
+  seen.add(node);
+  if (node.type === "AwaitExpression")
+    return fetchValue(evidence, node.argument, seen) ? "body" : null;
+  if (node.type === "CallExpression") {
+    if (node.optional) return null;
+    if (isGlobalFetchCall(evidence, node)) return "promise";
+    const callee = expression(node.callee);
+    if (isMember(callee, "catch"))
+      return fetchValue(evidence, callee.object, seen) === "promise" ? "promise" : null;
+    const target = evidence.binding(callee);
+    if (!target || target.written) return null;
+    const declaration = evidence.parent(target.node);
+    if (declaration?.type === "FunctionDeclaration")
+      return fetchType(evidence, declaration.returnType?.typeAnnotation);
+    if (target.kind !== "const" || target.node.start >= node.start) return null;
+    const initializer = expression(target.init);
+    return initializer?.type === "ArrowFunctionExpression" ||
+      initializer?.type === "FunctionExpression"
+      ? fetchType(evidence, initializer.returnType?.typeAnnotation)
+      : null;
   }
-  return target.kind === "const" && isGlobalFetchCall(evidence, unwrapExpression(target.init));
+
+  const target = evidence.binding(node);
+  if (!target || target.written || target.node.start >= node.start) return null;
+  const annotated = fetchType(evidence, target.annotation);
+  if (annotated) return annotated;
+  if (target.kind === "const") return fetchValue(evidence, target.init, seen);
+  if (target.kind !== "parameter" || target.owner.params[0] !== target.node) return null;
+
+  let callback = target.owner;
+  let call = evidence.parent(callback);
+  while (call && expression(call, true) === target.owner) {
+    callback = call;
+    call = evidence.parent(callback);
+  }
+  if (
+    call?.type === "CallExpression" &&
+    !call.optional &&
+    call.arguments[0] === callback &&
+    isMember(call.callee, "then") &&
+    fetchValue(evidence, call.callee.object, seen) === "promise"
+  )
+    return "body";
+  return null;
+}
+
+function fetchType(evidence: LocalEvidence, annotation: AnyNode): FetchValue | null {
+  if (fetchBodyTypeNames.some((name) => evidence.globalType(annotation, name))) return "body";
+  const payload = promiseValueType(evidence, annotation);
+  return fetchBodyTypeNames.some((name) => evidence.globalType(payload, name)) ? "promise" : null;
+}
+
+function isMember(node: AnyNode, name: string): boolean {
+  return (
+    (node?.type === "MemberExpression" || node?.type === "StaticMemberExpression") &&
+    !node.optional &&
+    memberPropertyName(node) === name
+  );
 }
 
 function isGlobalFetchCall(evidence: LocalEvidence, node: AnyNode): boolean {
@@ -243,19 +301,14 @@ function containingFunction(node: AnyNode): AnyNode {
   return null;
 }
 
-function declaredReturnType(node: AnyNode, fetchPromise: boolean): AnyNode {
-  let annotation = node?.returnType?.typeAnnotation;
-  // `async` bodies and `.json()` both resolve the Promise, so the claim is about its contents.
+function promiseValueType(evidence: LocalEvidence, annotation: AnyNode): AnyNode {
   if (
-    (node?.async || fetchPromise) &&
-    annotation?.type === "TSTypeReference" &&
-    annotation.typeName?.type === "Identifier" &&
-    annotation.typeName.name === "Promise" &&
+    evidence.globalType(annotation, "Promise") &&
     annotation.typeArguments?.params?.length === 1
   ) {
-    annotation = annotation.typeArguments.params[0];
+    return annotation.typeArguments.params[0];
   }
-  return annotation && !isAnyType(annotation) ? annotation : null;
+  return null;
 }
 
 function isAnyType(node: AnyNode): boolean {
