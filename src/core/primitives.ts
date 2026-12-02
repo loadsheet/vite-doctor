@@ -285,6 +285,8 @@ export interface NuxtProjectInfo {
   appRoots: string[];
   autoImportEnabled: boolean;
   autoImportHasResolver?: boolean;
+  autoImportHasConfiguredResolver?: boolean;
+  autoImportMayOverrideNuxtReady?: boolean;
   autoImportsAuthoritative: boolean;
   autoImports: Map<string, AutoImportEntry>;
   /** All resolved auto-import entries, including names shadowed in the lookup map. */
