@@ -82,6 +82,7 @@ function readConfiguredPlugins(ctx: RuleContext): ConfiguredPlugins {
     if (plugins === undefined) continue;
     if (plugins?.type !== "ArrayExpression") return { modes: new Map(), complete: false };
     const registrations = new Map<string, PluginModes>();
+    const definiteRegistrations = new Set<string>();
     for (const element of plugins.elements ?? []) {
       if (!element) continue;
       const entry = pluginEntry(unwrap(element));
@@ -89,6 +90,8 @@ function readConfiguredPlugins(ctx: RuleContext): ConfiguredPlugins {
       const paths = resolvePluginSources(ctx, entry.src, root, srcDir, layer.aliases);
       if (!paths.length && !entry.allowsServerSuffix) complete = false;
       for (const path of paths) {
+        if (definiteRegistrations.has(path)) continue;
+        if (paths.length === 1) definiteRegistrations.add(path);
         const previous = registrations.get(path);
         registrations.set(path, {
           clientOnly: previous?.clientOnly ?? (entry.clientOnly && paths.length === 1),

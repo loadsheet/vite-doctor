@@ -563,6 +563,8 @@ test.each([
   ["explicit client mode", "config", "client", true],
   ["explicit all mode", "config", "all", true],
   ["explicit server mode", "config", "server", false],
+  ["duplicate modes with server first", "duplicates", "server", false],
+  ["duplicate modes with client first", "duplicates", "client", true],
   ["a dynamic mode", "config", "dynamic", true],
   ["an auto-registered layer's client mode", "layer", "client", true],
   ["a resolved client mode", "manifest", "client", true],
@@ -575,7 +577,11 @@ test.each([
   const config = `export default defineNuxtConfig({
     plugins: [{ src: '~/plugins/consumer.server.ts', mode: ${
       configMode === "dynamic" ? "process.env.PLUGIN_MODE" : JSON.stringify(configMode)
-    } }]
+    } }${
+      source === "duplicates"
+        ? `, { src: '~~/app/plugins/consumer.server.ts', mode: '${mode === "server" ? "client" : "server"}' }`
+        : ""
+    }]
   })`;
   const manifest = {
     generatedAt: new Date(Date.now() + 10_000).toISOString(),
