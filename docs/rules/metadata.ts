@@ -1984,16 +1984,16 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/security/prefer-useheadsafe-for-untrusted-values": {
     description:
-      "Reports route parameters, query values, or other runtime input that reaches head metadata.",
-    why: "Runtime input can supply unsafe head attributes or URLs. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
+      "Reports runtime input that reaches sensitive head fields such as scripts, styles, link URLs, html or body attributes, and http-equiv meta directives. Display-only titles and ordinary descriptive meta entries with static controls are exempt. The rule still checks runtime titles substituted into links or opted-in inline scripts and styles in the same call, and meta entries that explicitly merge or can merge with a visible keyed directive.",
+    why: "Unhead escapes title text and quoted meta content, but not inline scripts and styles, event handler attributes, link URLs, or http-equiv directives. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
     recommendedReplacement:
       "Validate values in useHead(), or use useHeadSafe() for fields it supports. Validate canonical URLs against the site's origin.",
     examples: [
       {
         title: "Use useHeadSafe for untrusted values",
         language: "ts",
-        invalid: "const route = useRoute()\nuseHead({\n  title: route.query.title as string,\n})",
-        valid: "const route = useRoute()\nuseHeadSafe({\n  title: route.query.title as string,\n})",
+        invalid: "const route = useRoute()\nuseHead({\n  bodyAttrs: { ...route.query },\n})",
+        valid: "const route = useRoute()\nuseHeadSafe({\n  bodyAttrs: { ...route.query },\n})",
       },
     ],
   },
