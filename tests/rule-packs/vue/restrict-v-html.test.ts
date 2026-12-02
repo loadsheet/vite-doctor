@@ -696,3 +696,122 @@ test("uses the v8 locale directory rather than a leftover v9 locale file", async
   );
   expect(diagnostics.map(({ line }) => line)).toEqual([3]);
 });
+
+test("trusts text that a hand-written escape replaced every < in", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup lang="ts">
+import { useRoute } from "vue-router"
+const route = useRoute()
+const raw = String(route.query.note ?? "")
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
+const md = (s: string) => esc(s).replace(/\`([^\`]+)\`/g, "<code>$1</code>")
+const chained = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+const partial = (s: string) => s.replace(/<script>/g, "")
+const once = (s: string) => s.replace("<", "&lt;")
+const back = (s: string) => s.replace(/</g, "$&")
+</script>
+<template>
+  <p v-html="md(raw)" />
+  <p v-html="chained(raw)" />
+  <p v-html="partial(raw)" />
+  <p v-html="once(raw)" />
+  <p v-html="back(raw)" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line }) => line)).toEqual([15, 16, 17]);
+});
+
+test("rejects incomplete escapes and preserves text provenance in HTML composition", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup lang="ts">
+import { useRoute } from "vue-router"
+const raw = String(useRoute().query.note)
+const escaped = raw.replace(/</g, "&lt;")
+const attr = \`<p title="\${escaped}">Note</p>\`
+const added = '<p title="' + escaped + '">Note</p>'
+const joined = '<p title="'.concat(escaped, '">Note</p>')
+const replacedAll = raw.replaceAll(/</g, '&lt;')
+const concatenated = raw.concat(/</g, '&lt;')
+const sticky = raw.replace(/</gy, '&lt;')
+const intersection = raw.replace(/[a&&<]/gv, '&lt;')
+</script>
+<template>
+  <p v-html="escaped" />
+  <p v-html="replacedAll" />
+  <p v-html="concatenated" />
+  <p v-html="sticky" />
+  <p v-html="intersection" />
+  <p v-html="attr" />
+  <p v-html="added" />
+  <p v-html="joined" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    [16, 17, 18, 19, 20, 21].map((line) => [line, "error"]),
+  );
+});
+
+test("preserves text escaping through composition only when every part is text", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup>
+import { useRoute } from "vue-router"
+const raw = String(useRoute().query.note)
+const escaped = raw.replace(/</g, "&lt;")
+const prefix = 'Note: '
+const added = prefix + escaped
+const concatenated = prefix.concat(escaped)
+const joined = [prefix, escaped].join('')
+const templated = \`Note: \${escaped} / \${escaped}\`
+const mixed = ['<p title="', escaped, '">Note</p>'].join('')
+const withMarkup = ['title="', escaped].join('<p ')
+const choice = raw.length ? prefix : '<p title="'
+const withChoice = choice + escaped
+const withRaw = \`\${escaped} / \${raw}\`
+</script>
+<template>
+  <p v-html="added" />
+  <p v-html="concatenated" />
+  <p v-html="joined" />
+  <p v-html="templated" />
+  <p v-html="mixed" />
+  <p v-html="withMarkup" />
+  <p v-html="withChoice" />
+  <p v-html="withRaw" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    [21, 22, 23, 24].map((line) => [line, "error"]),
+  );
+});
+
+test("keeps the HTML diagnostic when replacement or append puts escaped text in markup", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup>
+import { useRoute } from "vue-router"
+import { ref } from "vue"
+const escaped = String(useRoute().query.note).replace(/</g, "&lt;")
+const replaced = '<p title="NOTE">Note</p>'.replace('NOTE', escaped)
+let appended = '<p title="'
+appended += escaped
+appended += '">Note</p>'
+const reactive = ref('<p title="')
+reactive.value += escaped
+reactive.value += '">Note</p>'
+let text = 'Note: '
+text += escaped
+</script>
+<template>
+  <div v-html="replaced" />
+  <div v-html="appended" />
+  <div v-html="reactive" />
+  <div v-html="text" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    [16, 17, 18].map((line) => [line, "error"]),
+  );
+});
