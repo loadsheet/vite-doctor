@@ -9,6 +9,8 @@ import {
   type ProjectInfo,
   type RuleContext,
 } from "../../../core/index.js";
+import { join, resolve } from "pathe";
+import { readExportedNuxtOption } from "../../../core/internal/runtime-graph.js";
 import { TemplateNodeType, walkTemplate } from "../../../core/internal/template.js";
 import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
@@ -75,6 +77,7 @@ export function createDesignSystemRule(options: {
       const bomOffset = ctx.file.text.startsWith("\uFEFF") ? 1 : 0;
       // A mask's colors set its luminance, which is never painted.
       const masks = options.rule === "no-raw-colors" ? svgMasks(ctx) : [];
+      let unseenLayerColors = 0;
       const messages = linted.filter((message) => {
         if (masks.length) {
           const { start } = lintRange(ctx.file.text, message, bomOffset);
@@ -93,13 +96,23 @@ export function createDesignSystemRule(options: {
           !nuxtUi || !nuxtUiTokenRules.has(options.rule) || !isNuxtUiColorClass(className, nuxtUi)
         );
       });
+      if (options.rule === "no-raw-colors" && extendsUnreadLayer(ctx))
+        for (let index = messages.length - 1; index >= 0; index--) {
+          const id = messages[index]!.messageId;
+          if (id !== "undeclaredToken" && id !== "undeclaredTokenTypo") continue;
+          messages.splice(index, 1);
+          unseenLayerColors++;
+        }
+      if (unseenLayerColors)
+        addEvidenceGap(
+          ctx,
+          `DS0002 did not report ${unseenLayerColors} undeclared color class${unseenLayerColors === 1 ? "" : "es"} in ${ctx.file.relativePath}, because its Nuxt app extends a layer by package name, whose CSS can declare those classes.`,
+        );
       for (const color of styleColors)
         ctx.report(
           diagnostic({
             why: `The <style> block hardcodes the color ${color.text} in "${color.property}". ${fixedColorConsequence}`,
-            fix: nuxtUi
-              ? `Replace ${color.text} with a Nuxt UI color variable such as var(--ui-primary) or var(--ui-text-muted), or a theme variable declared in the theme stylesheet.`
-              : `Replace ${color.text} with a theme color variable such as var(--color-<name>), and declare --color-<name> in the theme stylesheet first if the color is new.`,
+            fix: styleColorFix(color, !!nuxtUi),
           }),
           {
             ruleId: options.id,
@@ -129,13 +142,14 @@ export function createDesignSystemRule(options: {
           );
         ctx.report(
           diagnostic(
-            designSystemCopy(
-              options.rule,
-              message,
-              templates,
-              options.docsUrl,
-              recordedReports.get(message)?.themeVariableStyle,
-            ),
+            designSystemCopy(options.rule, message, templates, options.docsUrl, {
+              themeVariableStyle: recordedReports.get(message)?.themeVariableStyle,
+              darkModePair: hasDarkModePair(recordedReports.get(message)),
+              multicolorSvg:
+                options.rule === "no-raw-colors" &&
+                message.messageId?.startsWith("rawColorAttribute") &&
+                inMulticolorSvg(ctx.file.text, lintRange(ctx.file.text, message, bomOffset).start),
+            }),
           ),
           {
             ruleId: options.id,
@@ -225,6 +239,8 @@ type RecordedReport = {
   data: Record<string, unknown>;
   defaultArbitraryPolicy: boolean;
   themeVariableStyle: boolean;
+  /** The whole class string a raw palette class was found in. */
+  classList?: string;
 };
 const recordedReports = new WeakMap<Linter.LintMessage, RecordedReport>();
 let reports: Map<string, RecordedReport[]> | undefined;
@@ -275,6 +291,10 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
                         descriptor.messageId === "inlineStyle" &&
                         typeof data.property === "string" &&
                         isThemeVariableStyle(descriptor.node, data.property),
+                      classList:
+                        name === "no-raw-colors" && descriptor.messageId?.startsWith("paletteClass")
+                          ? stringValue(descriptor.node)
+                          : undefined,
                     };
                     const queue = reports.get(key);
                     if (queue) queue.push(report);
@@ -470,6 +490,129 @@ function isOgImageTemplate(ctx: RuleContext): boolean {
   if (/(?:^|\/)app\/(?:.+\/)?(?:opengraph|twitter)-image\.[jt]sx$/.test(path))
     return ownerUses(ctx, ["next"]);
   return false;
+}
+
+function styleColorFix(color: { text: string; alpha?: number }, nuxtUi: boolean): string {
+  if (color.alpha !== undefined) {
+    const percent = `${Math.round(color.alpha * 1000) / 10}%`;
+    return nuxtUi
+      ? `Replace ${color.text} with a Nuxt UI color variable at the same ${percent} opacity, such as color-mix(in srgb, var(--ui-primary) ${percent}, transparent), or a theme variable declared in the theme stylesheet.`
+      : `Replace ${color.text} with a theme color variable at the same ${percent} opacity, such as color-mix(in srgb, var(--color-<name>) ${percent}, transparent), and declare --color-<name> in the theme stylesheet first if the color is new.`;
+  }
+  return nuxtUi
+    ? `Replace ${color.text} with a Nuxt UI color variable such as var(--ui-primary) or var(--ui-text-muted), or a theme variable declared in the theme stylesheet.`
+    : `Replace ${color.text} with a theme color variable such as var(--color-<name>), and declare --color-<name> in the theme stylesheet first if the color is new.`;
+}
+
+function stringValue(node: ReportDescriptor["node"]): string | undefined {
+  if (typeof node?.value === "string") return node.value;
+  return node?.quasis?.map(({ value }) => value.cooked ?? "").join(" ");
+}
+
+const paletteColorSuffix = /[a-z]+(?:-\d+)?(?:\/[\w.%]+)?!?$/;
+
+/**
+ * Whether the class string sets the same color utility for dark mode, as in
+ * `text-gray-500 dark:text-gray-400`, so the color does change with dark mode.
+ */
+function hasDarkModePair(report: RecordedReport | undefined): boolean {
+  const className = report?.data.className;
+  if (!report?.classList || typeof className !== "string") return false;
+  const utility = (token: string) => {
+    const variants = token.split(":");
+    const base = variants.pop()!.replace(/^!/, "");
+    return { dark: variants.includes("dark"), prefix: base.replace(paletteColorSuffix, "") };
+  };
+  const flagged = utility(className);
+  if (flagged.dark) return true;
+  return report.classList.split(/\s+/).some((token) => {
+    const other = utility(token);
+    return other.dark && other.prefix === flagged.prefix;
+  });
+}
+
+const svgPaint =
+  /(?<=\s)(?:fill|stroke|color|stop-color|flood-color|lighting-color)\s*=\s*(["'])(.*?)\1/gi;
+const noPaint = /^(?:none|transparent|inherit|unset|initial|url\(.*\))$/i;
+
+/**
+ * Whether the `<svg>` around `offset` paints two or more different colors outside its masks, so
+ * `currentColor` on one shape would repaint it in the color of the others.
+ */
+function inMulticolorSvg(text: string, offset: number): boolean {
+  const svg = enclosingElement(text, "svg", offset);
+  if (!svg) return false;
+  let body = text.slice(svg.start, svg.end);
+  for (let mask = enclosingElement(body, "mask"); mask; mask = enclosingElement(body, "mask"))
+    body = body.slice(0, mask.start) + body.slice(mask.end);
+  const paints = new Set<string>();
+  for (const [, , value] of body.matchAll(svgPaint)) {
+    const paint = value!.trim().toLowerCase();
+    if (paint && !noPaint.test(paint)) paints.add(paint);
+  }
+  return paints.size > 1;
+}
+
+/** The outermost `<tag>` element containing `offset`, or the first one when `offset` is omitted. */
+function enclosingElement(text: string, tag: string, offset?: number): SourceSpan | undefined {
+  const open = new RegExp(`<${tag}(?=[\\s/>])|</${tag}\\s*>`, "g");
+  let depth = 0;
+  let start = 0;
+  for (const match of text.matchAll(open)) {
+    if (!match[0].startsWith("</")) {
+      if (depth++ === 0) start = match.index;
+      continue;
+    }
+    if (depth === 0 || --depth > 0) continue;
+    const end = match.index + match[0].length;
+    if (offset === undefined || (offset >= start && offset < end)) return { start, end };
+  }
+  return undefined;
+}
+
+const unreadLayers = new WeakMap<ProjectInfo, string[]>();
+const localLayer = /^(?:\.{1,2}(?:\/|$)|\/|~~?\/|@@?\/)/;
+
+/**
+ * Whether a Nuxt app that renders the file extends a layer by package name, such as
+ * `@nuxtseo/pro-search`. That layer's CSS can declare theme colors and classes @shadcn/lint never sees.
+ */
+function extendsUnreadLayer(ctx: RuleContext): boolean {
+  let roots = unreadLayers.get(ctx.project);
+  if (!roots) {
+    roots = [];
+    for (const root of ctx.project.nuxt?.appRoots ?? []) {
+      const layers = nuxtExtends(ctx, root);
+      if (layers.every((layer) => localLayer.test(layer))) continue;
+      roots.push(`${root}/`);
+      for (const layer of layers)
+        if (localLayer.test(layer))
+          roots.push(`${resolve(root, layer.replace(/^(?:~~|@@)\//, ""))}/`);
+    }
+    unreadLayers.set(ctx.project, roots);
+  }
+  const path = resolve(ctx.project.root, ctx.file.path);
+  return roots.some((root) => path.startsWith(root));
+}
+
+/** The string `extends` entries of the Nuxt config in `root`. */
+function nuxtExtends(ctx: RuleContext, root: string): string[] {
+  for (const ext of ["ts", "js", "mjs", "mts", "cjs", "cts"]) {
+    const file = join(root, `nuxt.config.${ext}`);
+    const text = ctx.fs.readText(file);
+    if (text === undefined) continue;
+    const value = readExportedNuxtOption(file, text, "extends");
+    const entries = value?.type === "ArrayExpression" ? value.elements : value ? [value] : [];
+    const layers: string[] = [];
+    for (const entry of entries) {
+      const layer = entry?.type === "ArrayExpression" ? entry.elements?.[0] : entry;
+      if (layer?.type === "Literal" && typeof layer.value === "string") layers.push(layer.value);
+      else if (layer?.type === "TemplateLiteral" && !layer.expressions?.length)
+        layers.push(layer.quasis[0].value.cooked);
+    }
+    return layers;
+  }
+  return [];
 }
 
 interface SourceSpan {

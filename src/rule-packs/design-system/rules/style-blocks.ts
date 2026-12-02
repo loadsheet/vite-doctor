@@ -6,6 +6,8 @@ export interface StyleColor {
   end: number;
   text: string;
   property: string;
+  /** Opacity from 0 to 1 when the literal sets one, such as `rgba(0, 0, 0, 0.3)` or `#0000004d`. */
+  alpha?: number;
 }
 
 interface StyleBlock {
@@ -69,7 +71,7 @@ const relativeColor = /^\s*from\s+/i;
  * Hardcoded color literals in an SFC's `<style>` blocks: hex colors and color functions with
  * literal arguments in plain declarations. Custom property definitions, `@theme` and `@property`
  * blocks, rules scoped to a color scheme or theme, `light-dark()`, `v-bind()`, `var()` fallbacks,
- * strings, and URLs are not colors the block hardcodes.
+ * strings, URLs, and fully transparent colors, which paint nothing, are not colors the block hardcodes.
  * Blocks with `src`, Sass indented syntax, or Stylus are skipped; blocks PostCSS cannot parse are
  * counted in `unparsed`.
  */
@@ -99,16 +101,35 @@ export async function styleBlockColors(
       const start = valueOffset(decl);
       if (start === undefined) return;
       const value = decl.raws.value?.raw ?? decl.value;
-      for (const literal of colorLiterals(value, css.slice(start, start + value.length)))
+      for (const literal of colorLiterals(value, css.slice(start, start + value.length))) {
+        const text = block.content.slice(start + literal.start, start + literal.end);
+        const alpha = alphaOf(text);
+        if (alpha === 0) continue;
         colors.push({
           start: block.loc.start.offset + start + literal.start,
           end: block.loc.start.offset + start + literal.end,
-          text: block.content.slice(start + literal.start, start + literal.end),
+          text,
           property: decl.prop,
+          ...(alpha !== undefined && alpha < 1 && { alpha }),
         });
+      }
     });
   }
   return { colors, unparsed };
+}
+
+function alphaOf(color: string): number | undefined {
+  const hex = /^#(?:[\da-f]{3}([\da-f])|[\da-f]{6}([\da-f]{2}))$/i.exec(color);
+  if (hex) return hex[1] ? parseInt(hex[1], 16) / 15 : parseInt(hex[2]!, 16) / 255;
+  if (color.startsWith("#")) return 1;
+  const args = color.slice(color.indexOf("(") + 1, color.lastIndexOf(")"));
+  const slash = args.lastIndexOf("/");
+  const commas = args.split(",");
+  const alpha = slash !== -1 ? args.slice(slash + 1) : commas.length === 4 ? commas[3]! : undefined;
+  if (alpha === undefined) return 1;
+  const number = /^\s*(\d*\.?\d+)(%?)\s*$/.exec(alpha);
+  if (!number) return undefined;
+  return Math.min(1, Number(number[1]) / (number[2] ? 100 : 1));
 }
 
 function loadPostcss(): Promise<Parse> {
