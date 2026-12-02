@@ -3,4 +3,5 @@ export const mcpRecommendedRuleIds: string[] = [
   "mcp/tools/require-safety-hint",
   "mcp/tools/valid-name",
   "mcp/tools/no-indented-json-output",
+  "mcp/tools/unique-name",
 ];

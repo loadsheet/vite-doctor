@@ -62,9 +62,68 @@ export interface McpToolDefinition {
   callee: SourceRange;
   name?: McpStaticValue;
   title?: McpStaticValue;
+  description?: McpStaticValue;
   annotations: McpToolAnnotations;
   /** Output the tool returns as indented JSON text. */
   indentedJson: McpIndentedJson[];
+  /** The module the definition helper comes from, such as `h3-mcp/modern`. */
+  importSource: string;
+  /**
+   * The server the tool registers on, when the library fixes it: an SDK `McpServer`, a toolkit's
+   * discovery directory, or the only h3-mcp handler in its workspace package.
+   */
+  server?: string;
+  /** The workspace package serves only the 2026-07-28 protocol revision. */
+  modernOnly: boolean;
+  /** The options spread another object, so any option may be set without Doctor seeing it. */
+  optionsSpread: boolean;
+  inputSchema?: McpSchema;
+  outputSchema?: McpSchema;
+  /** The handler's first parameter, when it destructures an object in the tool's file. */
+  firstParameterPattern?: { keys: string[]; range: SourceRange };
+  /** Object literals the handler returns, directly or from a helper up to two levels deep. */
+  returns: McpToolReturn[];
+  /** `throw createError()` or `throw new HTTPError()` in the handler body, outside a `try`. */
+  httpErrorThrows: McpHttpErrorThrow[];
+}
+
+export type McpSchemaShape = "object" | "array" | "primitive" | "unknown";
+export type McpSchemaVendor = "zod" | "valibot" | "arktype";
+
+export interface McpSchema {
+  /** The option's value in the tool definition. */
+  range: SourceRange;
+  kind: "json-schema" | "library" | "unknown";
+  /** The top-level JSON type the schema advertises, when Doctor can read it. */
+  shape: McpSchemaShape;
+  /** A schema built by calling a Standard Schema library directly. */
+  library?: {
+    vendor: McpSchemaVendor;
+    source: string;
+    factory: string;
+    /** The version installed for the file that builds the schema. */
+    installedVersion?: string;
+  };
+  /** Where the schema is built, when the option names a binding. */
+  definition?: { file: string; displayPath: string; range: SourceRange };
+}
+
+export type McpReturnShape = "array" | "object" | "primitive" | "unknown";
+
+export interface McpToolReturn {
+  /** The returned object, or the call that returns it, in the tool's file. */
+  range: SourceRange;
+  helper?: { file: string; displayPath: string; range: SourceRange };
+  /** Undefined when a spread or computed key hides one. */
+  keys?: string[];
+  structuredContent?: McpReturnShape;
+  /** nitro-mcp-toolkit's `toolResult()` wraps the object, so the toolkit sends it as written. */
+  explicit: boolean;
+}
+
+export interface McpHttpErrorThrow {
+  range: SourceRange;
+  kind: "createError" | "HTTPError";
 }
 
 /**
@@ -202,20 +261,92 @@ async function readMcpTools(ctx: RuleContext): Promise<McpToolDefinition[]> {
   const autoImportsNuxtToolkit = projectWorkspacePackages(ctx.project).some(
     (item) => "@nuxtjs/mcp-toolkit" in item.packages,
   );
-  const definitions: McpToolDefinition[] = [];
+  const packageRoots = projectWorkspacePackages(ctx.project)
+    .map((item) => item.root)
+    .sort((a, b) => b.length - a.length);
+  const packages = new Map<string, PackageFacts>();
+  const packageFacts = (file: string) => {
+    const path = relative(root, file);
+    const packageRoot =
+      packageRoots.find((item) => item === "." || path === item || path.startsWith(`${item}/`)) ??
+      ".";
+    let facts = packages.get(packageRoot);
+    if (!facts) {
+      facts = { root: packageRoot, modernOnly: false, h3McpHandlers: 0 };
+      packages.set(packageRoot, facts);
+    }
+    return facts;
+  };
+  const found: Array<{ module: ParsedModule; call: ToolCall; facts: PackageFacts }> = [];
   for (const entry of modules.scanned) {
     const text = ctx.fs.readText(entry.path);
-    if (!text || !TOOL_CALLEES.test(text)) continue;
+    if (!text) continue;
+    if (MODERN_ONLY.test(text)) packageFacts(entry.path).modernOnly = true;
+    const handlers = text.includes("defineMcpHandler");
+    if (!handlers && !TOOL_CALLEES.test(text)) continue;
     const module = loadModule(modules, entry.path, entry.displayPath);
     if (!module) continue;
-    for (const found of findToolCalls(module, autoImportsNuxtToolkit)) {
-      if (found.library === "@nuxtjs/mcp-toolkit") {
+    if (handlers && !TEST_FILE.test(entry.displayPath))
+      packageFacts(entry.path).h3McpHandlers += countH3McpHandlers(module);
+    for (const call of findToolCalls(module, autoImportsNuxtToolkit)) {
+      if (call.library === "@nuxtjs/mcp-toolkit") {
         modules.toolkitJsonResultAutoImport ??= await hasToolkitJsonResultAutoImport(modules);
       }
-      definitions.push(readDefinition(modules, module, found));
+      found.push({ module, call, facts: packageFacts(entry.path) });
     }
   }
-  return definitions;
+  return found.map(({ module, call, facts }) => readDefinition(modules, module, call, facts));
+}
+
+interface PackageFacts {
+  root: string;
+  /** A file in the package pins the 2026-07-28 revision: `era: 'modern'` or an h3-mcp `/modern` import. */
+  modernOnly: boolean;
+  /** `defineMcpHandler()` calls from h3-mcp or okmcp outside test files. */
+  h3McpHandlers: number;
+}
+
+const MODERN_ONLY = /\bera\s*:\s*["'`]modern["'`]|from\s*["'](?:h3-mcp|okmcp)\/modern["']/;
+const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|fixtures?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+function countH3McpHandlers(module: ParsedModule): number {
+  let count = 0;
+  walk(module.program, (node) => {
+    if (node.type !== "CallExpression") return;
+    const callee = unwrap(node.callee);
+    if (callee?.type !== "Identifier") return;
+    const binding = importOf(module, callee);
+    if (binding?.imported === "defineMcpHandler" && H3_MCP_IMPORT.test(binding.source)) count++;
+  });
+  return count;
+}
+
+const H3_MCP_IMPORT = /^(?:h3-mcp|okmcp)(?:\/|$)/;
+
+interface ImportedBinding {
+  source: string;
+  /** The exported name, or `*` for a namespace import and `default` for a default import. */
+  imported: string;
+}
+
+/** The runtime import an identifier resolves to in its module. */
+function importOf(module: ParsedModule, identifier: AnyNode): ImportedBinding | undefined {
+  const variable = module.references.get(identifier?.start)?.resolved;
+  for (const definition of variable?.defs ?? []) {
+    if (
+      definition.type !== "ImportBinding" ||
+      definition.parent.type !== "ImportDeclaration" ||
+      definition.parent.importKind === "type"
+    )
+      continue;
+    const node = definition.node as AnyNode;
+    const source = (definition.parent as AnyNode).source.value;
+    if (node.type === "ImportNamespaceSpecifier") return { source, imported: "*" };
+    if (node.type === "ImportDefaultSpecifier") return { source, imported: "default" };
+    if (node.type === "ImportSpecifier" && node.importKind !== "type")
+      return { source, imported: specifierName(node.imported) };
+  }
+  return undefined;
 }
 
 function loadModule(
@@ -302,6 +433,16 @@ interface ToolCall {
   /** `registerTool(name, …)` carries the name as its first argument. */
   nameNode?: AnyNode;
   defaultExport: boolean;
+  /** The module the definition helper or `McpServer` comes from. */
+  source: string;
+  /** The `McpServer` binding an SDK tool registers on. */
+  server?: string;
+}
+
+interface ToolBinding {
+  library: McpLibrary;
+  source: string;
+  server?: string;
 }
 
 function findToolCalls(module: ParsedModule, autoImportsNuxtToolkit: boolean): ToolCall[] {
@@ -315,25 +456,31 @@ function findToolCalls(module: ParsedModule, autoImportsNuxtToolkit: boolean): T
   walk(module.program, (node) => {
     if (node.type !== "CallExpression") return;
     const callee = unwrap(node.callee);
-    const library = bindings.get(callee?.start);
-    if (callee?.type === "Identifier" && library && library !== "@modelcontextprotocol/sdk") {
+    const binding = bindings.get(callee?.start);
+    if (
+      callee?.type === "Identifier" &&
+      binding &&
+      binding.library !== "@modelcontextprotocol/sdk"
+    ) {
       const options = unwrap(node.arguments?.[0]);
       if (options?.type === "ObjectExpression")
         calls.push({
           call: node,
-          library,
+          library: binding.library,
           options,
           defaultExport: defaultExportCalls.has(node.start),
+          source: binding.source,
         });
       return;
     }
-    if (
+    const server =
       callee?.type === "MemberExpression" &&
       !callee.computed &&
       callee.property?.name === "registerTool" &&
-      unwrap(callee.object)?.type === "Identifier" &&
-      bindings.get(unwrap(callee.object)?.start) === "@modelcontextprotocol/sdk"
-    ) {
+      unwrap(callee.object)?.type === "Identifier"
+        ? bindings.get(unwrap(callee.object)?.start)
+        : undefined;
+    if (server?.library === "@modelcontextprotocol/sdk") {
       const options = unwrap(node.arguments?.[1]);
       if (options?.type === "ObjectExpression")
         calls.push({
@@ -342,6 +489,8 @@ function findToolCalls(module: ParsedModule, autoImportsNuxtToolkit: boolean): T
           options,
           nameNode: node.arguments?.[0],
           defaultExport: false,
+          source: server.source,
+          server: server.server,
         });
     }
   });
@@ -352,8 +501,8 @@ function findToolCalls(module: ParsedModule, autoImportsNuxtToolkit: boolean): T
 function bindingsByCalleeStart(
   module: ParsedModule,
   autoImportsNuxtToolkit: boolean,
-): Map<number, McpLibrary> {
-  const found = new Map<number, McpLibrary>();
+): Map<number, ToolBinding> {
+  const found = new Map<number, ToolBinding>();
   const scope = module.scope;
   if (!scope) return found;
   for (const reference of module.references.values()) {
@@ -361,7 +510,7 @@ function bindingsByCalleeStart(
     const variable = reference.resolved;
     if (!variable) {
       if (identifier.name === "defineMcpTool" && autoImportsNuxtToolkit)
-        found.set(identifier.range[0], "@nuxtjs/mcp-toolkit");
+        found.set(identifier.range[0], { library: "@nuxtjs/mcp-toolkit", source: "#imports" });
       continue;
     }
     for (const definition of variable.defs) {
@@ -369,19 +518,22 @@ function bindingsByCalleeStart(
         const init = unwrap(definition.node.init);
         const constructor = init?.type === "NewExpression" ? unwrap(init.callee) : undefined;
         const imported = scope.references.get(constructor)?.resolved;
-        if (
-          imported?.defs.some(
-            (item) =>
-              item.type === "ImportBinding" &&
-              item.parent.type === "ImportDeclaration" &&
-              item.parent.importKind !== "type" &&
-              item.node.type === "ImportSpecifier" &&
-              item.node.importKind !== "type" &&
-              specifierName(item.node.imported) === "McpServer" &&
-              isSdkServerImport(item.parent.source.value),
-          )
-        )
-          found.set(identifier.range[0], "@modelcontextprotocol/sdk");
+        const sdkImport = imported?.defs.find(
+          (item) =>
+            item.type === "ImportBinding" &&
+            item.parent.type === "ImportDeclaration" &&
+            item.parent.importKind !== "type" &&
+            item.node.type === "ImportSpecifier" &&
+            item.node.importKind !== "type" &&
+            specifierName(item.node.imported) === "McpServer" &&
+            isSdkServerImport(item.parent.source.value),
+        );
+        if (sdkImport)
+          found.set(identifier.range[0], {
+            library: "@modelcontextprotocol/sdk",
+            source: (sdkImport.parent as AnyNode).source.value,
+            server: `${module.file}#${definition.name.range[0]}`,
+          });
       }
       if (
         definition.type !== "ImportBinding" ||
@@ -391,11 +543,9 @@ function bindingsByCalleeStart(
         definition.node.importKind === "type"
       )
         continue;
-      const library = libraryForImport(
-        definition.parent.source.value,
-        specifierName(definition.node.imported),
-      );
-      if (library) found.set(identifier.range[0], library);
+      const source = definition.parent.source.value;
+      const library = libraryForImport(source, specifierName(definition.node.imported));
+      if (library) found.set(identifier.range[0], { library, source });
     }
   }
   return found;
@@ -405,6 +555,7 @@ function readDefinition(
   modules: ProjectModules,
   module: ParsedModule,
   found: ToolCall,
+  facts: PackageFacts,
 ): McpToolDefinition {
   const range = (node: AnyNode) =>
     modules.ctx.helpers.rangeFromOffsets(module.file, module.text, node.start, node.end);
@@ -466,6 +617,17 @@ function readDefinition(
     found.library === "@modelcontextprotocol/sdk"
       ? found.call.arguments?.[2]
       : outputProperty(found.options, "handler");
+  const descriptionNode = property("description")?.value;
+  const literalDescription = staticString(descriptionNode);
+  const optionsSpread = found.options.properties?.some(
+    (item: AnyNode) => item.type === "SpreadElement",
+  );
+  const schema = (key: string) => {
+    const option = property(key);
+    if (!option || option.kind !== "init" || option.method) return undefined;
+    return readSchema(modules, module, option.value);
+  };
+  const handlerFunction = sameModuleFunction(module, handler);
   return {
     file: module.file,
     displayPath: module.displayPath,
@@ -473,6 +635,28 @@ function readDefinition(
     callee,
     name,
     title,
+    description:
+      literalDescription !== undefined
+        ? { value: literalDescription, source: "literal", range: range(unwrap(descriptionNode)) }
+        : undefined,
+    importSource: found.source,
+    server: toolServer(found, module, facts, discovered),
+    modernOnly:
+      (found.library === "h3-mcp" || found.library === "nitro-mcp-toolkit") &&
+      (facts.modernOnly || found.source.endsWith("/modern")),
+    optionsSpread,
+    inputSchema: schema("inputSchema"),
+    outputSchema: schema("outputSchema"),
+    firstParameterPattern: firstParameterPattern(handlerFunction, range),
+    returns: findObjectReturns(modules, module, handler, found.library).map((site) =>
+      toolReturn(modules, module, site),
+    ),
+    httpErrorThrows: handlerFunction
+      ? findHttpErrorThrows(module, handlerFunction).map((site) => ({
+          range: range(site.node),
+          kind: site.kind,
+        }))
+      : [],
     annotations,
     indentedJson: findIndentedJsonOutput(modules, module, handler, found.library).map((site) => ({
       source: site.source,
@@ -493,6 +677,27 @@ function readDefinition(
         : {}),
     })),
   };
+}
+
+/**
+ * Tools that register on the same server. SDK tools share an `McpServer` binding; toolkit tools
+ * share the directory they're discovered from; h3-mcp tools share the package's only handler.
+ */
+function toolServer(
+  found: ToolCall,
+  module: ParsedModule,
+  facts: PackageFacts,
+  discovered: boolean,
+): string | undefined {
+  if (found.library === "@modelcontextprotocol/sdk") return found.server;
+  if (found.library === "@vite-hub/mcp") return undefined;
+  if (found.library === "h3-mcp")
+    return facts.h3McpHandlers === 1 && !TEST_FILE.test(module.displayPath)
+      ? `h3-mcp:${facts.root}`
+      : undefined;
+  if (!discovered) return undefined;
+  const directory = /^(.*?(?:^|\/)mcp\/)tools\//.exec(module.displayPath)?.[1];
+  return directory === undefined ? undefined : `${found.library}:${directory}`;
 }
 
 function fileToolName(library: McpLibrary, fileName: string, toolPath: string | undefined) {
@@ -630,6 +835,437 @@ function findIndentedJsonOutput(
     readFunction(module, value, "result", 0);
   }
   return found;
+}
+
+interface ObjectReturnSite {
+  /** The call in the tool's file that leads to a helper's return. */
+  anchor?: AnyNode;
+  module: ParsedModule;
+  node: AnyNode;
+  explicit: boolean;
+}
+
+/** Object literals the handler returns, following helper calls like `findIndentedJsonOutput`. */
+function findObjectReturns(
+  modules: ProjectModules,
+  module: ParsedModule,
+  handler: AnyNode,
+  library: McpLibrary,
+): ObjectReturnSite[] {
+  const found: ObjectReturnSite[] = [];
+  const autoImports = library === "@nuxtjs/mcp-toolkit" || library === "nitro-mcp-toolkit";
+  const resolveModule = library === "@vite-hub/mcp" ? resolveViteModule : resolveRelativeModule;
+  const resolveBinding = (current: ParsedModule, identifier: AnyNode) =>
+    resolveIdentifier(modules, current, identifier, autoImports, resolveModule);
+  const visited = new Set<AnyNode>();
+
+  function readFunction(current: ParsedModule, node: AnyNode, depth: number, anchor?: AnyNode) {
+    const fn = unwrap(node);
+    if (!FUNCTION_TYPES.has(fn?.type) || fn.generator || !fn.body || visited.has(fn)) return;
+    visited.add(fn);
+    if (fn.body.type !== "BlockStatement") readValue(current, fn.body, depth, false, anchor);
+    else visitReturns(fn.body, (value) => readValue(current, value, depth, false, anchor));
+  }
+
+  function readValue(
+    current: ParsedModule,
+    expression: AnyNode,
+    depth: number,
+    explicit: boolean,
+    anchor?: AnyNode,
+  ) {
+    const node = unwrap(expression);
+    const read = (child: AnyNode, wrapped = explicit) =>
+      readValue(current, child, depth, wrapped, anchor);
+    switch (node?.type) {
+      case "ConditionalExpression":
+        read(node.consequent);
+        read(node.alternate);
+        return;
+      case "LogicalExpression":
+        // An object literal is truthy, so `object && other` never returns the object.
+        if (node.operator !== "&&") read(node.left);
+        read(node.right);
+        return;
+      case "AwaitExpression":
+        read(node.argument);
+        return;
+      case "ObjectExpression":
+        found.push({ anchor, module: current, node, explicit });
+        return;
+      case "Identifier":
+        read(stableLocalInitializer(current, node));
+        return;
+      case "CallExpression": {
+        const callee = unwrap(node.callee);
+        if (library === "nitro-mcp-toolkit" && isNitroToolResult(current, callee)) {
+          read(node.arguments?.[0], true);
+          return;
+        }
+        if (callee?.type !== "Identifier" || depth >= MAX_HELPER_DEPTH) return;
+        const target = resolveBinding(current, callee);
+        if (!("reason" in target))
+          readFunction(target.module, target.node, depth + 1, anchor ?? node);
+      }
+    }
+  }
+
+  const value = unwrap(handler);
+  if (value?.type === "Identifier") {
+    const target = resolveBinding(module, value);
+    if (!("reason" in target)) readFunction(target.module, target.node, 0, value);
+  } else {
+    readFunction(module, value, 0);
+  }
+  return found;
+}
+
+function toolReturn(
+  modules: ProjectModules,
+  module: ParsedModule,
+  site: ObjectReturnSite,
+): McpToolReturn {
+  const anchor = site.anchor ?? site.node;
+  const structuredContent = outputProperty(site.node, "structuredContent");
+  return {
+    range: modules.ctx.helpers.rangeFromOffsets(module.file, module.text, anchor.start, anchor.end),
+    ...(site.anchor
+      ? {
+          helper: {
+            file: site.module.file,
+            displayPath: site.module.displayPath,
+            range: modules.ctx.helpers.rangeFromOffsets(
+              site.module.file,
+              site.module.text,
+              site.node.start,
+              site.node.end,
+            ),
+          },
+        }
+      : {}),
+    keys: staticKeys(site.node),
+    structuredContent:
+      structuredContent === undefined ? undefined : returnShape(site.module, structuredContent),
+    explicit: site.explicit,
+  };
+}
+
+function returnShape(module: ParsedModule, expression: AnyNode): McpReturnShape {
+  const node = unwrap(expression);
+  if (node?.type === "ObjectExpression") return "object";
+  if (node?.type === "TemplateLiteral") return "primitive";
+  if (node?.type === "Literal") return node.regex ? "unknown" : "primitive";
+  if (node?.type === "Identifier" && node.name !== "undefined") {
+    const init = stableLocalInitializer(module, node);
+    return init ? returnShape(module, init) : "unknown";
+  }
+  const shape = valueShape(module, node);
+  return shape === "array" || shape === "empty-array" ? "array" : "unknown";
+}
+
+/** The handler as a function in the tool's own file, inline or bound to a `const`. */
+function sameModuleFunction(module: ParsedModule, handler: AnyNode): AnyNode {
+  let value = unwrap(handler);
+  if (value?.type === "Identifier") {
+    const variable = module.references.get(value.start)?.resolved;
+    const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
+    if (definition?.type === "FunctionName" && module.stableFunctions.has(definition.node.range[0]))
+      value = definition.node;
+    else if (definition?.type === "Variable" && definition.parent.kind === "const")
+      value = unwrap(module.constants.get(definition.name.range[0]));
+    else return undefined;
+  }
+  return FUNCTION_TYPES.has(value?.type) && value.body ? value : undefined;
+}
+
+function firstParameterPattern(
+  fn: AnyNode,
+  range: (node: AnyNode) => SourceRange,
+): McpToolDefinition["firstParameterPattern"] {
+  let parameter = fn?.params?.[0];
+  if (parameter?.type === "AssignmentPattern") parameter = parameter.left;
+  if (parameter?.type !== "ObjectPattern") return undefined;
+  const keys: string[] = [];
+  for (const item of parameter.properties ?? []) {
+    if (item.type === "RestElement") keys.push("...");
+    else if (!item.computed && item.key?.type === "Identifier") keys.push(item.key.name);
+    else {
+      const key = staticString(item.key);
+      keys.push(key ?? "[computed]");
+    }
+  }
+  return { keys, range: range(parameter) };
+}
+
+const H3_ERROR_SOURCES =
+  /^(?:h3|nitro|nitro\/h3|nitro\/runtime|nitropack|nitropack\/runtime|#imports)$/;
+
+/** `throw createError()` and `throw new HTTPError()` the handler body reaches, outside a `try`. */
+function findHttpErrorThrows(
+  module: ParsedModule,
+  fn: AnyNode,
+): Array<{ node: AnyNode; kind: McpHttpErrorThrow["kind"] }> {
+  const found: Array<{ node: AnyNode; kind: McpHttpErrorThrow["kind"] }> = [];
+  const isH3 = (identifier: AnyNode, name: string) => {
+    if (identifier?.type !== "Identifier" || identifier.name !== name) return false;
+    const reference = module.references.get(identifier.start);
+    if (!reference) return false;
+    if (!reference.resolved) return true;
+    const binding = importOf(module, identifier);
+    return binding?.imported === name && H3_ERROR_SOURCES.test(binding.source);
+  };
+  const visit = (node: AnyNode) => {
+    if (!node || typeof node !== "object" || typeof node.type !== "string") return;
+    if (FUNCTION_TYPES.has(node.type) || node.type === "ClassBody") return;
+    if (node.type === "TryStatement") {
+      if (!node.handler) visit(node.block);
+      visit(node.handler?.body);
+      visit(node.finalizer);
+      return;
+    }
+    if (node.type === "ThrowStatement") {
+      const error = unwrap(node.argument);
+      if (error?.type === "CallExpression" && isH3(unwrap(error.callee), "createError"))
+        found.push({ node: error, kind: "createError" });
+      else if (error?.type === "NewExpression" && isH3(unwrap(error.callee), "HTTPError"))
+        found.push({ node: error, kind: "HTTPError" });
+      return;
+    }
+    for (const key of getNodeVisitorKeys(node)) {
+      const value = node[key];
+      if (Array.isArray(value)) for (const child of value) visit(child);
+      else visit(value);
+    }
+  };
+  if (fn.body.type === "BlockStatement") visit(fn.body);
+  return found;
+}
+
+const ZOD_OBJECT = new Set(["object", "strictObject", "looseObject", "record", "partialRecord"]);
+const ZOD_ARRAY = new Set(["array", "tuple"]);
+const ZOD_PRIMITIVE = new Set([
+  "string",
+  "number",
+  "int",
+  "boolean",
+  "bigint",
+  "literal",
+  "enum",
+  "nativeEnum",
+  "null",
+  "email",
+  "url",
+  "uuid",
+]);
+const VALIBOT_OBJECT = new Set([
+  "object",
+  "strictObject",
+  "looseObject",
+  "objectWithRest",
+  "record",
+]);
+const VALIBOT_ARRAY = new Set(["array", "tuple", "strictTuple", "looseTuple", "tupleWithRest"]);
+const VALIBOT_PRIMITIVE = new Set([
+  "string",
+  "number",
+  "boolean",
+  "bigint",
+  "literal",
+  "picklist",
+  "enum",
+  "null",
+]);
+/** Chained methods that change a schema's top-level JSON type or can't be read statically. */
+const SHAPE_CHANGING_METHODS = new Set([
+  "optional",
+  "nullable",
+  "nullish",
+  "or",
+  "and",
+  "transform",
+  "pipe",
+  "preprocess",
+  "default",
+  "prefault",
+  "catch",
+]);
+
+interface SchemaCall {
+  vendor: McpSchemaVendor;
+  source: string;
+  factory: string;
+  shape: McpSchemaShape;
+  module: ParsedModule;
+}
+
+function schemaVendor(source: string): McpSchemaVendor | undefined {
+  if (/^zod(?:\/|$)/.test(source)) return "zod";
+  if (source === "valibot") return "valibot";
+  if (source === "arktype") return "arktype";
+  return undefined;
+}
+
+/** A schema built by calling Zod, Valibot, or ArkType imported in the same module. */
+function readSchemaCall(module: ParsedModule, expression: AnyNode): SchemaCall | undefined {
+  const node = unwrap(expression);
+  if (node?.type !== "CallExpression") return undefined;
+  const callee = unwrap(node.callee);
+  if (callee?.type === "MemberExpression" && !callee.computed) {
+    const receiver = unwrap(callee.object);
+    const method = callee.property?.name;
+    if (receiver?.type === "CallExpression") {
+      const inner = readSchemaCall(module, receiver);
+      if (!inner) return undefined;
+      const shape =
+        method === "array" && inner.vendor !== "valibot"
+          ? "array"
+          : SHAPE_CHANGING_METHODS.has(method)
+            ? "unknown"
+            : inner.shape;
+      return { ...inner, shape };
+    }
+    if (receiver?.type !== "Identifier") return undefined;
+    const binding = importOf(module, receiver);
+    const vendor = binding && schemaVendor(binding.source);
+    // `z.object()` with `import { z }`, `import * as z`, or `import z`; `v.object()` likewise.
+    if (
+      !vendor ||
+      (binding.imported !== "*" && binding.imported !== "default" && binding.imported !== "z")
+    )
+      return undefined;
+    return schemaFactory(module, vendor, binding.source, method, node);
+  }
+  if (callee?.type !== "Identifier") return undefined;
+  const binding = importOf(module, callee);
+  const vendor = binding && schemaVendor(binding.source);
+  if (!vendor || binding.imported === "*" || binding.imported === "default") return undefined;
+  return schemaFactory(module, vendor, binding.source, binding.imported, node);
+}
+
+function schemaFactory(
+  module: ParsedModule,
+  vendor: McpSchemaVendor,
+  source: string,
+  factory: string,
+  call: AnyNode,
+): SchemaCall {
+  const base = factory.replace(/Async$/, "");
+  let shape: McpSchemaShape = "unknown";
+  if (vendor === "zod")
+    shape = ZOD_OBJECT.has(base)
+      ? "object"
+      : ZOD_ARRAY.has(base)
+        ? "array"
+        : ZOD_PRIMITIVE.has(base)
+          ? "primitive"
+          : "unknown";
+  else if (vendor === "valibot") {
+    if (base === "pipe") {
+      const inner = readSchemaCall(module, call.arguments?.[0]);
+      shape = inner?.vendor === "valibot" ? inner.shape : "unknown";
+    } else
+      shape = VALIBOT_OBJECT.has(base)
+        ? "object"
+        : VALIBOT_ARRAY.has(base)
+          ? "array"
+          : VALIBOT_PRIMITIVE.has(base)
+            ? "primitive"
+            : "unknown";
+  } else if (factory === "type" && unwrap(call.arguments?.[0])?.type === "ObjectExpression")
+    shape = "object";
+  return { vendor, source, factory, shape, module };
+}
+
+const JSON_SCHEMA_PRIMITIVES = new Set(["string", "number", "integer", "boolean", "null"]);
+
+function readSchema(
+  modules: ProjectModules,
+  module: ParsedModule,
+  expression: AnyNode,
+  definition?: { module: ParsedModule; node: AnyNode },
+): McpSchema | undefined {
+  const node = unwrap(expression);
+  if (!node) return undefined;
+  const reference = node.type === "Identifier" ? module.references.get(node.start) : undefined;
+  if (node.type === "Identifier" && node.name === "undefined" && reference && !reference.resolved)
+    return undefined;
+  const range = modules.ctx.helpers.rangeFromOffsets(
+    module.file,
+    module.text,
+    node.start,
+    node.end,
+  );
+  const located = (schema: McpSchema): McpSchema =>
+    definition
+      ? {
+          ...schema,
+          definition: {
+            file: definition.module.file,
+            displayPath: definition.module.displayPath,
+            range: modules.ctx.helpers.rangeFromOffsets(
+              definition.module.file,
+              definition.module.text,
+              definition.node.start,
+              definition.node.end,
+            ),
+          },
+        }
+      : schema;
+  if (node.type === "Identifier" && !definition) {
+    const target = resolveIdentifier(modules, module, node, false);
+    if ("reason" in target) return { range, kind: "unknown", shape: "unknown" };
+    const resolved = readSchema(modules, target.module, target.node, target);
+    return resolved && { ...resolved, range };
+  }
+  if (node.type === "ObjectExpression") {
+    const type = outputProperty(node, "type");
+    const literal = staticString(type);
+    if (literal !== undefined)
+      return located({
+        range,
+        kind: "json-schema",
+        shape:
+          literal === "object"
+            ? "object"
+            : literal === "array"
+              ? "array"
+              : JSON_SCHEMA_PRIMITIVES.has(literal)
+                ? "primitive"
+                : "unknown",
+      });
+    return located({ range, kind: "unknown", shape: "unknown" });
+  }
+  const call = readSchemaCall(module, node);
+  if (!call) return located({ range, kind: "unknown", shape: "unknown" });
+  return located({
+    range,
+    kind: "library",
+    shape: call.shape,
+    library: {
+      vendor: call.vendor,
+      source: call.source,
+      factory: call.factory,
+      installedVersion: installedVersion(
+        modules,
+        call.module.file,
+        call.vendor === "zod" ? "zod" : call.vendor,
+      ),
+    },
+  });
+}
+
+/** The version of `name` that Node resolves from `file`, read from its installed package.json. */
+function installedVersion(modules: ProjectModules, file: string, name: string): string | undefined {
+  let directory = dirname(file);
+  for (;;) {
+    const manifest = modules.ctx.fs.readJson(join(directory, "node_modules", name, "package.json"));
+    const version = (manifest as { version?: unknown } | null)?.version;
+    if (typeof version === "string") return version;
+    if (directory === modules.root || !directory.startsWith(modules.root)) return undefined;
+    const parent = dirname(directory);
+    if (parent === directory) return undefined;
+    directory = parent;
+  }
 }
 
 /** Keys of an object literal, or undefined when a spread or computed key hides one. */

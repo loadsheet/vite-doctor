@@ -1,0 +1,143 @@
+import { describe, expect, test } from "vite-plus/test";
+import { runProjectFixture } from "../../../src/core/testkit.ts";
+import { uniqueName, validName } from "../../../src/rule-packs/mcp/index.ts";
+
+const nitroToolkit = { "nitro-mcp-toolkit": "^0.4.0", h3: "^2.0.0" };
+const nuxtToolkit = { "@nuxtjs/mcp-toolkit": "^0.24.0", nuxt: "^4.0.0" };
+const okmcp = { "h3-mcp": "^0.2.0", h3: "^2.0.0" };
+const sdk = { "@modelcontextprotocol/sdk": "^1.32.0" };
+const rules = [validName, uniqueName];
+
+async function run(files: Record<string, string>, dependencies: Record<string, string>) {
+  const result = await runProjectFixture({ dependencies, rules, files });
+  return result.diagnostics.filter((diagnostic) => diagnostic.code.startsWith("MCP"));
+}
+
+async function found(
+  code: string,
+  files: Record<string, string>,
+  dependencies: Record<string, string>,
+) {
+  return (await run(files, dependencies))
+    .filter((diagnostic) => diagnostic.code === code)
+    .map((diagnostic) => `${diagnostic.code} ${relativePath(diagnostic.file)}`)
+    .sort();
+}
+
+const nitroTool = (options: string) =>
+  `import { defineMcpTool } from 'nitro-mcp-toolkit'\nexport default defineMcpTool(${options})\n`;
+const h3Handler =
+  "import { defineMcpHandler } from 'h3-mcp'\nimport { tools } from './tools'\nexport default defineMcpHandler({ name: 's', version: '1', tools: () => tools })\n";
+
+describe("MCP0011 unique tool names", () => {
+  test("reports file-discovered toolkit tools that share a file name", async () => {
+    const files = {
+      "server/mcp/tools/orders/list.ts": nitroTool("{ handler: () => 'orders' }"),
+      "server/mcp/tools/users/list.ts": nitroTool("{ handler: () => 'users' }"),
+      "server/mcp/tools/users/get.ts": nitroTool("{ name: 'list', handler: () => 'user' }"),
+    };
+    const diagnostics = await run(files, nitroToolkit);
+    expect(await found("MCP0011", files, nitroToolkit)).toEqual([
+      "MCP0011 server/mcp/tools/orders/list.ts",
+      "MCP0011 server/mcp/tools/users/get.ts",
+      "MCP0011 server/mcp/tools/users/list.ts",
+    ]);
+    const message = diagnostics.find(
+      (diagnostic) => relativePath(diagnostic.file) === "server/mcp/tools/orders/list.ts",
+    )?.message;
+    expect(message).toContain("server/mcp/tools/users/list.ts");
+    expect(message).toContain("refuses to start");
+  });
+
+  test("reports h3-mcp tools in a package with one handler and SDK tools on one server", async () => {
+    expect(
+      await found(
+        "MCP0011",
+        {
+          "server/routes/mcp.ts": h3Handler,
+          "server/routes/tools.ts":
+            "import { defineTool } from 'h3-mcp'\nexport const tools = [\n  defineTool({ name: 'search', handler: () => ({ content: [] }) }),\n  defineTool({ name: 'search', handler: () => ({ content: [] }) }),\n]\n",
+          "src/sdk.ts":
+            "import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'\nconst server = new McpServer({ name: 's', version: '1' })\nserver.registerTool('echo', {}, async () => ({ content: [] }))\nserver.registerTool('echo', {}, async () => ({ content: [] }))\n",
+        },
+        { ...okmcp, ...sdk },
+      ),
+    ).toEqual([
+      "MCP0011 server/routes/tools.ts",
+      "MCP0011 server/routes/tools.ts",
+      "MCP0011 src/sdk.ts",
+      "MCP0011 src/sdk.ts",
+    ]);
+  });
+
+  test("stays silent when names aren't fully resolved or the tools may sit on different servers", async () => {
+    expect(
+      await found(
+        "MCP0011",
+        {
+          // Two handlers in one package can serve the same name on purpose.
+          "server/routes/a.ts":
+            "import { defineMcpHandler, defineTool } from 'h3-mcp'\nexport default defineMcpHandler({ name: 'a', version: '1', tools: [defineTool({ name: 'search', handler: () => ({ content: [] }) })] })\n",
+          "server/routes/b.ts":
+            "import { defineMcpHandler, defineTool } from 'h3-mcp'\nexport default defineMcpHandler({ name: 'b', version: '1', tools: [defineTool({ name: 'search', handler: () => ({ content: [] }) })] })\n",
+          "src/sdk.ts":
+            "import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'\nconst prefix = process.env.PREFIX\nconst one = new McpServer({ name: 'one', version: '1' })\nconst two = new McpServer({ name: 'two', version: '1' })\none.registerTool('echo', {}, async () => ({ content: [] }))\ntwo.registerTool('echo', {}, async () => ({ content: [] }))\none.registerTool(`${prefix}_x`, {}, async () => ({ content: [] }))\none.registerTool(`${prefix}_x`, {}, async () => ({ content: [] }))\n",
+        },
+        { ...okmcp, ...sdk },
+      ),
+    ).toEqual([]);
+  });
+
+  test("ignores h3-mcp tools in test files and Nuxt tools in different handler folders", async () => {
+    expect(
+      await found(
+        "MCP0011",
+        {
+          "server/routes/mcp.ts": h3Handler,
+          "server/routes/tools.ts":
+            "import { defineTool } from 'h3-mcp'\nexport const tools = [defineTool({ name: 'search', handler: () => ({ content: [] }) })]\n",
+          "test/tools.test.ts":
+            "import { defineTool } from 'h3-mcp'\nconst a = defineTool({ name: 'search', handler: () => ({ content: [] }) })\n",
+        },
+        okmcp,
+      ),
+    ).toEqual([]);
+    expect(
+      await found(
+        "MCP0011",
+        {
+          "server/mcp/tools/list.ts": "export default defineMcpTool({ handler: () => 'a' })\n",
+          "layers/admin/server/mcp/tools/list.ts":
+            "export default defineMcpTool({ handler: () => 'b' })\n",
+        },
+        nuxtToolkit,
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("MCP0003 on h3-mcp", () => {
+  test("says an invalid name takes down the whole list", async () => {
+    const [h3] = await run(
+      {
+        "server/routes/mcp.ts":
+          "import { defineTool } from 'h3-mcp'\nexport const t = defineTool({ name: 'list orders', handler: () => ({ content: [] }) })\n",
+      },
+      okmcp,
+    );
+    expect(h3?.code).toBe("MCP0003");
+    expect(h3?.message).toContain("takes down the whole list");
+    const [long] = await run(
+      {
+        "server/routes/mcp.ts": `import { defineTool } from 'h3-mcp'\nexport const t = defineTool({ name: '${"x".repeat(70)}', handler: () => ({ content: [] }) })\n`,
+      },
+      okmcp,
+    );
+    expect(long?.code).toBe("MCP0003");
+    expect(long?.message).not.toContain("takes down the whole list");
+  });
+});
+
+function relativePath(file: string) {
+  return file.slice(file.search(/(?:server|src|test|layers)\//));
+}
