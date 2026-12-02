@@ -281,7 +281,7 @@ function storageRenderEvidence(
       if (node.type === "CallExpression") sourceCalls.push(node);
     });
     const sourceOwner = ownerFunction(node);
-    const templateNames = getRenderedReferences(ctx, source.template);
+    const templateNames = getRenderedReferences(ctx, undefined, source.template);
     const sourceCtx = { ...ctx, file: { ...ctx.file, templateAst: source.template } };
     if (sourceOwner?.type !== "Program") partial = true;
     for (const field of paths) {
