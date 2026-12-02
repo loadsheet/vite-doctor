@@ -559,7 +559,7 @@ function isUncoveredRoute(ctx: RuleContext) {
     options.findLast(({ path }) => path.join(".") === "prerender")?.prerenderRoutes;
   const rootRules = options.findLast(({ path }) => path.join(".") === "routeRules");
   const nitroRules = options.findLast(({ path }) => path.join(".") === "nitro.routeRules");
-  if ([rootRules, nitroRules].some((option) => option && !option.routeRules)) return true;
+  if ([rootRules, nitroRules].some((option) => option && !option.routeRules)) return false;
   const rules = { ...rootRules?.routeRules, ...nitroRules?.routeRules };
   return !hasNitroRouteCoverage(rules, route, prerender?.paths);
 }

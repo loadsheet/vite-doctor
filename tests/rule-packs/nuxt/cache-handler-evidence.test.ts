@@ -64,16 +64,25 @@ const nuxterCardHandler = (header = "") => `export default defineEventHandler(as
   return sendRedirect(event, image, 302)
 })`;
 
-test.each(["/nuxters/**", "/nuxters/*/card.png"])(
-  "nuxt/nuxt.com server/routes/nuxters/[username]/card.png.get.ts:9 honors ISR under %s",
-  async (pattern) => {
+test.each(
+  ["/nuxters/**", "/nuxters/*/card.png"].flatMap((pattern) => [
+    [pattern, "{ '/fr/docs/**': { isr: CONTENT_ISR } }"],
+    [
+      pattern,
+      "Object.fromEntries(L10N_LOCALE_CODES.map(locale => [`/${locale}/docs/**`, { isr: CONTENT_ISR }]))",
+    ],
+  ]),
+)(
+  "nuxt/nuxt.com server/routes/nuxters/[username]/card.png.get.ts:9 skips ISR under %s with spread %s",
+  async (pattern, spread) => {
     expect(
       await findings({
         "nuxt.config.ts": `const CONTENT_ISR = 3600
+const L10N_LOCALE_CODES = ['fr']
 export default defineNuxtConfig({
   routeRules: {
     '/docs/**': { isr: CONTENT_ISR },
-    ...{ '/fr/docs/**': { isr: CONTENT_ISR } },
+    ...${spread},
     '${pattern}': { isr: { expiration: 60 * 60, allowQuery: ['period'], passQuery: true } },
     '/api/v1/teams': { isr: 60 * 60 },
   },
@@ -117,18 +126,29 @@ test.each([
     "'/api/catalog/fresh': { cache: false }, '/api/catalog/**': { cache: { maxAge: 60 } }",
     ["NUXT0063"],
   ],
-  ["...optOuts, '/api/catalog/**': { cache: { maxAge: 60 } }", ["NUXT0063"]],
   ["...{ '/api/catalog/fresh': { cache: false } }, '/api/catalog/**': { swr: 60 }", ["NUXT0063"]],
   ["...{ '/api/catalog/**': { swr: 60 } }", []],
   ["...{ '/api/catalog/**': { cache: false } }, '/api/catalog/**': { swr: 60 }", []],
 ])("checks cache coverage with route-rule spreads: %s", async (rules, expected) => {
   expect(
     await findings({
-      "nuxt.config.ts": `const optOuts = { '/api/catalog/fresh': { cache: false } }
-export default defineNuxtConfig({ routeRules: { ${rules} } })`,
+      "nuxt.config.ts": `export default defineNuxtConfig({ routeRules: { ${rules} } })`,
       "server/api/catalog/[id].get.ts": publicHandler,
     }),
   ).toEqual(expected);
+});
+
+test.each([
+  "routeRules: { ...rules, '/api/catalog/**': { swr: 60 } }",
+  "nitro: { routeRules: rules }",
+])("abstains when static route-rule coverage is unknown: %s", async (options) => {
+  expect(
+    await findings({
+      "nuxt.config.ts": `const rules = Object.fromEntries([['/api/catalog/fresh', { cache: false }]])
+export default defineNuxtConfig({ ${options} })`,
+      "server/api/catalog/[id].get.ts": publicHandler,
+    }),
+  ).toEqual([]);
 });
 
 test.each([
@@ -194,6 +214,8 @@ test.each([
   expect(
     await findings({
       [file]: publicHandler,
+      "nuxt.config.ts": `import { rules } from './route-rules'
+export default defineNuxtConfig({ routeRules: { ...rules } })`,
       ".nuxt/doctor.manifest.json": JSON.stringify({
         generatedAt: "2100-01-01T00:00:00.000Z",
         resolvedServerHandlers: [{ file, route: "/api/catalog/:id", method: "get" }],

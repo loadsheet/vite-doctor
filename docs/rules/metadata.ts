@@ -2267,7 +2267,7 @@ export const ruleDocumentationMetadata = {
   "nuxthub/prefer-cached-event-handler": {
     description:
       "Suggests response caching for NuxtHub routes that fetch upstream data or query content, database, or KV storage.",
-    why: "Caching can avoid repeating expensive work for public responses. Doctor looks for work in the exported event handler and local functions it calls. It skips handlers that read request bodies, cookies, headers, or session data, or set a Cache-Control header on the response. It also checks for prerendering and route rules that cover the route, including wildcard rules.",
+    why: "Caching can avoid repeating expensive work for public responses. Doctor looks for work in the exported event handler and local functions it calls. It skips handlers that read request bodies, cookies, headers, or session data, or set a Cache-Control header on the response. It also checks for prerendering and route rules that cover the route, including wildcard rules. Without resolved Nitro route rules, Doctor skips this suggestion if it cannot read the configured route-rule map statically.",
     recommendedReplacement:
       "Consider cachedEventHandler() or a Nitro cache route rule when the response is public.",
     examples: [
