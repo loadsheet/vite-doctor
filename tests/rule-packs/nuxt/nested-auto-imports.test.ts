@@ -104,6 +104,31 @@ test("a Nitro-only shared scan root does not supply app auto-imports", async () 
   expect(result.diagnostics[0]?.related?.[0]?.file).toMatch(/index\.vue$/);
 });
 
+test.each(["handler", "plugin"])(
+  "a registered Nitro %s uses the Nitro registry outside server/",
+  async (kind) => {
+    const file = `backend/${kind}.ts`;
+    const result = await runProjectFixture({
+      rules,
+      framework: "nuxt",
+      files: {
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          ...JSON.parse(manifest(["appOnly"], ["nitroOnly"])),
+          ...(kind === "handler"
+            ? { resolvedServerHandlers: [{ file, route: "/api/total" }] }
+            : { nitroPlugins: [file] }),
+        }),
+        "shared/utils/deep/app-only.ts": "export const appOnly = () => 1",
+        "shared/utils/deep/nitro-only.ts": "export const nitroOnly = () => 2",
+        [file]: "export default () => [appOnly(), nitroOnly()]",
+      },
+    });
+    expect(result.diagnostics.map(({ code, file }) => [code, file.split("/").at(-1)])).toEqual([
+      ["NUXT0058", "app-only.ts"],
+    ]);
+  },
+);
+
 test("source-only environment overrides leave app registration unknown", async () => {
   const result = await runProjectFixture({
     rules,

@@ -140,12 +140,18 @@ export async function nestedAutoImportAssumptions(
     : scan.appCommentsDisable;
   const nitroDisabled = currentManifest && nitro ? !nitro.enabled : scan.nitroDisabled;
   const nitroTransform = resolvedNitro ? nitro.transform : scan.nitroTransform;
+  const registeredNitroFiles = new Set([
+    ...(currentManifest?.resolvedServerHandlers ?? []).map(({ file }) => file),
+    ...(currentManifest ? (nitro?.plugins ?? []) : []),
+  ]);
 
   const findings = new Map<string, Assumption>();
   for (const consumer of files) {
     const vue = consumer.endsWith(".vue");
     if (!vue && !scripts.has(consumer)) continue;
-    const server = sources.some(({ serverDir }) => consumer.startsWith(`${serverDir}/`));
+    const server =
+      registeredNitroFiles.has(consumer) ||
+      sources.some(({ serverDir }) => consumer.startsWith(`${serverDir}/`));
     if (server && kind === "imports") continue;
     const text = ctx.fs.readText(consumer);
     if (!text || (!text.includes("\\u") && !names.some((name) => text.includes(name)))) continue;
