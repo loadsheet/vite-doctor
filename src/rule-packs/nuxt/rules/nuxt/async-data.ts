@@ -94,7 +94,7 @@ export function getAsyncDataCall(ctx: RuleContext, node: AnyNode): AsyncDataCall
   if (!ctx.helpers.isCall(node)) return null;
   const name = resolveLocalCalleeName(ctx, node);
   if (!name || !ASYNC_DATA_COMPOSABLES.has(name)) return null;
-  if (isOtherPackageCall(ctx, node, name)) return null;
+  if (isOtherPackageCall(ctx, node)) return null;
   const options = getAsyncDataOptions(name, node);
   return {
     node,
@@ -111,10 +111,8 @@ export function getAsyncDataCall(ctx: RuleContext, node: AnyNode): AsyncDataCall
 
 const referencesByOffset = new WeakMap<object, Map<number, ScopeReference>>();
 
-function isOtherPackageCall(ctx: RuleContext, call: AnyNode, name: string): boolean {
-  if (call.callee?.type !== "Identifier") return false;
-  const imports = otherPackageImports(ctx);
-  if (!imports.has(name) && !imports.has(call.callee.name)) return false;
+function isOtherPackageCall(ctx: RuleContext, call: AnyNode): boolean {
+  if (call.callee?.type !== "Identifier" || !hasOtherPackageImports(ctx)) return false;
 
   const scope = fileScriptScope(ctx);
   if (!scope) return false;
@@ -142,26 +140,25 @@ function isOtherPackageCall(ctx: RuleContext, call: AnyNode, name: string): bool
         isOtherPackageSource(parent.source.value)
       );
     }
-    if (definition?.type !== "Variable") break;
+    if (definition?.type !== "Variable" || definition.node.id.type !== "Identifier") break;
     identifier = definition.node.init;
   }
   return false;
 }
 
-function otherPackageImports(ctx: RuleContext): Set<string> {
+function hasOtherPackageImports(ctx: RuleContext): boolean {
   const key = `nuxt:other-package-imports:${ctx.file.hash}`;
-  const cached = ctx.cache.get<Set<string>>(key);
-  if (cached) return cached;
-  const names = new Set<string>();
-  for (const statement of (ctx.file.scriptAst as AnyNode)?.body ?? []) {
-    if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    if (!isOtherPackageSource(statement.source.value)) continue;
-    for (const specifier of statement.specifiers ?? []) {
-      if (specifier.importKind !== "type") names.add(specifier.local.name);
-    }
-  }
-  ctx.cache.set(key, names);
-  return names;
+  const cached = ctx.cache.get<boolean>(key);
+  if (cached !== undefined) return cached;
+  const hasImports = ((ctx.file.scriptAst as AnyNode)?.body ?? []).some(
+    (statement: AnyNode) =>
+      statement.type === "ImportDeclaration" &&
+      statement.importKind !== "type" &&
+      isOtherPackageSource(statement.source.value) &&
+      statement.specifiers?.some((specifier: AnyNode) => specifier.importKind !== "type"),
+  );
+  ctx.cache.set(key, hasImports);
+  return hasImports;
 }
 
 // `vue`, `@vueuse/core`, `ofetch/node`; not `./x`, `/x`, `~/x`, `@/x`, `#x` or `node:x`.

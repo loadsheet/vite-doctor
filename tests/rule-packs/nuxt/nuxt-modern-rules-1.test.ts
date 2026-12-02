@@ -639,6 +639,7 @@ useLazyFetch('/api/b', { method: HttpMethod.DELETE })
 test.each([
   [`import { useFetch } from "@vueuse/core";`, 0],
   [`import { useFetch } from "@vueuse/core";\nconst request = useFetch;`, 0],
+  [`import { useFetch as vueUseFetch } from "@vueuse/core";\nconst useFetch = vueUseFetch;`, 0],
   [`import { useFetch } from "#imports";`, 1],
   [`import { useFetch } from "nuxt/app";`, 1],
   [`import type { UseFetchOptions } from "@vueuse/core";`, 1],
