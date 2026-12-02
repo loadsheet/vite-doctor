@@ -129,6 +129,7 @@
     "nuxt": "catalog:frontend",
     "nuxt-better-auth": "catalog:frontend",
     "pkg-pr-new": "catalog:release",
+    "tailwindcss": "catalog:frontend",
     "tsdown": "catalog:build",
     "vite": "catalog:build",
     "vite-plus": "catalog:build",

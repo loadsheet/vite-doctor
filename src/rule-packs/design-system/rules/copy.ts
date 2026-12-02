@@ -38,7 +38,22 @@ const respaced =
   "The class overrides the component's own spacing, so this instance is sized differently from the same component elsewhere in the app.";
 const relaidOut =
   "Layout classes on the component can fight the layout it sets itself, so this instance can render differently from the same component elsewhere in the app.";
-const noCss = "The element renders without the style that class was meant to add.";
+const unknownClassCopy: FindingCopy = {
+  problem: (d) =>
+    `Doctor could not resolve "${d.className}" as a Tailwind utility or find a matching class selector.`,
+  consequence: "A misspelled utility has no styling effect.",
+  fix: (d) =>
+    `Keep the class if it is an intentional hook. For styling, check the spelling or declare it with @utility in ${d.file}.`,
+};
+
+export function suggestsZeroLineHeight(className: unknown, replacement: unknown): boolean {
+  return (
+    typeof className === "string" &&
+    /(?:^|:)!?leading-[a-z][a-z-]*!?$/.test(className) &&
+    typeof replacement === "string" &&
+    /(?:^|:)!?leading-0!?$/.test(replacement)
+  );
+}
 
 // A size or padding class changes the component's own box, which nothing outside it can change.
 function boxFix(d: MessageData): string | undefined {
@@ -172,10 +187,13 @@ export const designSystemMessageCopy: Record<string, Record<string, MessageCopy>
     },
   },
   "no-unknown-classes": {
-    unknownClass: { consequence: noCss },
+    unknownClass: unknownClassCopy,
     unknownClassSuggest: {
-      consequence: noCss,
-      fix: (d) => `Replace "${d.className}" with "${d.suggestion}".`,
+      ...unknownClassCopy,
+      fix: (d) =>
+        suggestsZeroLineHeight(d.className, d.suggestion)
+          ? `Check the intended line height for "${d.className}" and remove it if the font size utility already sets the desired line height.`
+          : `If "${d.className}" is a typo, replace it with "${d.suggestion}". Keep it if it is an intentional hook.`,
     },
     unknownVariant: { consequence: "The styles behind that variant never apply." },
     useSuggestion: suggestion,

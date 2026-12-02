@@ -381,6 +381,9 @@ importers:
       pkg-pr-new:
         specifier: catalog:release
         version: 0.0.94
+      tailwindcss:
+        specifier: catalog:frontend
+        version: 4.3.5
       tsdown:
         specifier: catalog:build
         version: 0.23.7(@volar/typescript@2.4.30(typescript@6.0.3))(@vue/language-core@3.3.14)(typescript@6.0.3)
