@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeStdout } from "../cli-stdout.js";
 import { findViteConfigFile } from "../core/internal/vite-config-file.js";
 import { viteDoctorVersion } from "../version.js";
 import {
@@ -244,7 +245,9 @@ function spawnDoctorProcess(entry: URL, launch: DoctorProcessLaunch) {
 
 function writeOutput(output: OutputChunk[]): void {
   for (const [fd, chunk] of output) {
-    (fd === 1 ? process.stdout : process.stderr).write(Buffer.from(chunk, "base64"));
+    const bytes = Buffer.from(chunk, "base64");
+    if (fd === 1) writeStdout(bytes);
+    else process.stderr.write(bytes);
   }
 }
 
