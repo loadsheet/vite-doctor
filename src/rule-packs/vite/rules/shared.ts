@@ -1,7 +1,8 @@
-import { resolve } from "pathe";
 import { parseSync } from "oxc-parser";
+import { resolve } from "pathe";
 import type { RuleContext, SourceRange } from "../../../core/index.js";
 import { fileScriptScope } from "../../../core/internal/script-scope.js";
+import { envTypeProjects } from "./env-type-projects.js";
 
 export type AnyNode = any;
 
@@ -38,13 +39,18 @@ export function looksLikeSecretName(text: string): boolean {
 
 export const VITE_CONFIG_RE = /(?:^|\/)(?:vite|vitest)\.config\.[cm]?[jt]s$/;
 export const SOURCE_GLOB = "**/*.{vue,ts,tsx,js,jsx,mjs,cjs,mts,cts}";
-export const SOURCE_EXCLUDE = [
+const GENERATED_SOURCE_EXCLUDE = [
   "**/node_modules/**",
   "**/.nuxt/**",
   "**/.output/**",
   "**/dist/**",
   "**/coverage/**",
-  "**/*.d.ts",
+];
+const DEFAULT_TYPE_DECLARATIONS = [
+  "vite-env.d.ts",
+  "env.d.ts",
+  "src/vite-env.d.ts",
+  "src/env.d.ts",
 ];
 
 export interface ViteConfigFact {
@@ -77,7 +83,9 @@ export async function readProjectSources(
   ctx: RuleContext,
 ): Promise<Array<{ file: string; text: string }>> {
   const files: Array<{ file: string; text: string }> = [];
-  for (const file of ctx.fs.glob(SOURCE_GLOB, { exclude: SOURCE_EXCLUDE })) {
+  for (const file of ctx.fs.glob(SOURCE_GLOB, {
+    exclude: [...GENERATED_SOURCE_EXCLUDE, "**/*.d.ts"],
+  })) {
     if (!ctx.fs.stat(file)?.isFile()) continue;
     files.push({ file, text: ctx.fs.readText(file) ?? "" });
   }
@@ -141,7 +149,25 @@ export function unwrapTypeExpression(node: AnyNode): AnyNode {
 }
 
 export function hasTypeDeclaration(ctx: RuleContext, name: string, env = false): boolean {
-  const cacheKey = `vite:global-type-declarations:${ctx.project.root}`;
+  if (env) {
+    const projects = envTypeProjects(ctx);
+    if (projects.length)
+      return projects.every(
+        ({ config, declarations, incomplete }) =>
+          incomplete || hasDeclaration(ctx, name, true, config, declarations),
+      );
+  }
+  return hasDeclaration(ctx, name, env);
+}
+
+function hasDeclaration(
+  ctx: RuleContext,
+  name: string,
+  env: boolean,
+  config?: string,
+  projectFiles?: string[],
+): boolean {
+  const cacheKey = `vite:global-type-declarations:${ctx.project.root}:${env}:${config ?? ""}`;
   let declarations = ctx.cache.get<{
     globals: Set<string>;
     env: Set<string>;
@@ -167,8 +193,21 @@ export function hasTypeDeclaration(ctx: RuleContext, name: string, env = false):
         ]);
     }
   };
-  for (const file of findDeclarationFiles(ctx)) {
-    const { program, errors } = parseSync(file, ctx.fs.readText(file) ?? "", {
+  const defaultFiles = new Set(
+    DEFAULT_TYPE_DECLARATIONS.map((file) => resolve(ctx.project.root, file)),
+  );
+  const files =
+    projectFiles ??
+    (env
+      ? new Set([
+          ...defaultFiles,
+          ...ctx.fs.glob("**/*.d.ts", { exclude: GENERATED_SOURCE_EXCLUDE }),
+        ])
+      : defaultFiles);
+  for (const file of files) {
+    const text = ctx.fs.readText(file);
+    if (text === undefined) continue;
+    const { program, errors } = parseSync(file, text, {
       lang: "dts",
       sourceType: "module",
       astType: "ts",
@@ -177,7 +216,11 @@ export function hasTypeDeclaration(ctx: RuleContext, name: string, env = false):
     const recoverableAmbientErrors =
       program.body.some((statement) => statement.type === "EmptyStatement") &&
       errors.every((error) => error.message === "Statements are not allowed in ambient contexts.");
-    if (errors.some((error) => error.severity === "Error") && !recoverableAmbientErrors)
+    if (
+      defaultFiles.has(file) &&
+      errors.some((error) => error.severity === "Error") &&
+      !recoverableAmbientErrors
+    )
       declarations.incomplete = true;
     if (!isExternalModule(program.body)) collect(program.body);
     else {
@@ -285,11 +328,4 @@ function isExternalModule(statements: AnyNode[]): boolean {
       (statement.type === "TSImportEqualsDeclaration" &&
         statement.moduleReference.type === "TSExternalModuleReference"),
   );
-}
-
-function findDeclarationFiles(ctx: RuleContext): string[] {
-  const candidates = ["vite-env.d.ts", "env.d.ts", "src/vite-env.d.ts", "src/env.d.ts"];
-  return candidates
-    .map((file) => resolve(ctx.project.root, file))
-    .filter((file) => ctx.fs.exists(file));
 }
