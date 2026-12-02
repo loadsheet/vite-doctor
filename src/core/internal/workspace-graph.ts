@@ -606,6 +606,7 @@ function sessionImportGraph(session: ScanSession, index?: GraphIndex): ImportGra
         specifier: edge.name,
         kind: "auto-import" as const,
         autoImportBundle: edge.autoImportBundle,
+        ...(edge.requiresVerbatimModuleSyntax && { requiresVerbatimModuleSyntax: true }),
         ...(edge.autoImportBundle === "nitro" && { clientReachable: false }),
         typeOnly: false,
         range: edge.range,
