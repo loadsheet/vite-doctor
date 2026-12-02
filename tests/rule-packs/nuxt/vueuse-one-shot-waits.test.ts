@@ -3,12 +3,8 @@ import { expect, test } from "vite-plus/test";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import { preferUseTimers } from "../../../src/rule-packs/nuxt/rules/vueuse.ts";
 
-test("alexanderop/excalidrawNuxt app/__test-utils__/browser/waiters.ts:22 keeps a one-frame wait", async () => {
-  const { diagnostics } = await runProjectFixture({
-    framework: "nuxt",
-    rules: [preferUseTimers],
-    files: {
-      "app/__test-utils__/browser/waiters.ts": `export async function waitForPaint(): Promise<void> {
+test("keeps the excalidrawNuxt one-frame wait when used in Nuxt app code", async () => {
+  const source = `export async function waitForPaint(): Promise<void> {
   await new Promise<void>((r) => requestAnimationFrame(() => r()));
 }
 async function wait(intervalMs: number) {
@@ -17,10 +13,18 @@ async function wait(intervalMs: number) {
 }
 setTimeout(doWork, 200)
 requestAnimationFrame(function tick() { requestAnimationFrame(tick) })
-new Promise<void>((done) => setTimeout(() => { doWork(); done() }, 200))`,
+new Promise<void>((done) => setTimeout(() => { doWork(); done() }, 200))`;
+  const { diagnostics } = await runProjectFixture({
+    framework: "nuxt",
+    rules: [preferUseTimers],
+    files: {
+      "app/__test-utils__/browser/waiters.ts": source,
+      "app/utils/runtime-waiters.ts": source,
     },
   });
-  expect(diagnostics.map(({ range }) => range?.line)).toEqual([8, 9, 9, 10]);
+  expect(diagnostics.map(({ file, range }) => [basename(file), range?.line])).toEqual(
+    [8, 9, 9, 10].map((line) => ["runtime-waiters.ts", line]),
+  );
 });
 
 test("only exempts callbacks that settle the enclosing Promise without doing timer work", async () => {

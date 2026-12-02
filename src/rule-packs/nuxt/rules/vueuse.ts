@@ -9,10 +9,11 @@ import { subset, validRange } from "semver";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
+import { nearestFunctionOrProgram } from "../../../core/rule-authoring.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
 import { isNonReference } from "./nuxt/nuxt-config-ast.js";
-import { nearestFunctionOrProgram } from "../../../core/rule-authoring.js";
+import { isVueUseRuntimeFile } from "./vueuse-runtime.js";
 
 export { requireInitOnMountedStorage };
 
@@ -60,6 +61,7 @@ export const preferUseWindowSize = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.innerWidth" && name !== "window.innerHeight") return;
@@ -95,6 +97,7 @@ export const preferUseBreakpoints = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.matchMedia" && name !== "matchMedia") return;
@@ -143,6 +146,7 @@ export const preferUseClipboard = createRule({
       return {};
     // A file that already calls useClipboard keeps a direct write on purpose, usually as a fallback.
     if (/\buseClipboard(?:Items)?\s*\(/.test(ctx.file.text)) return {};
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const packages = projectWorkspacePackages(ctx.project);
     const owner = owningWorkspacePackage(packages, ctx.file.relativePath);
     const deps = packages.find((item) => item.root === owner)?.packages;
@@ -186,6 +190,7 @@ export const preferUseEventListener = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       const callee = getCalleeName(node);
@@ -234,6 +239,7 @@ export const preferUseObservers = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     return {
       NewExpression(node: AnyNode) {
         if (!shouldCheckVueUsePreference(ctx, node)) return;
@@ -270,6 +276,7 @@ export const preferUseTimers = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     let references: Map<number, ScopeReference> | undefined;
     const referencesToParameter = (identifier: AnyNode, parameter: AnyNode): boolean => {
       if (identifier?.type !== "Identifier" || identifier.name !== parameter.name) return false;
@@ -381,6 +388,7 @@ export const preferUseStorage = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (reference: AnyNode) => {
       const node = reference.type === "Literal" ? reference.__doctorParent : reference;
       if (reference.type === "Literal") {
@@ -486,6 +494,7 @@ export const preferUseScrollAndElement = createRule({
     requires: { script: true, nuxt: true },
   },
   create(ctx) {
+    if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: AnyNode) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       if (isWithinVueUseComposable(node)) return;
