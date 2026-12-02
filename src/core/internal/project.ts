@@ -420,6 +420,16 @@ async function detectNuxt(
     ...(manifest?.layers ?? []).map((layer) => resolve(root, layer.root)),
     ...detectedAppRoots,
   ];
+  const inventory = createNuxtProjectInventory(
+    root,
+    manifest,
+    manifestPath,
+    readNuxtImportsDirs(config.primary),
+    manifestCurrent,
+  );
+  const registrations = inventory.componentRegistrationStatus
+    ? inventory.resolvedComponents
+    : manifest?.resolvedComponents;
   return {
     version: cleanVersion(manifest?.nuxtVersion ?? version),
     appDir: resolve(root, manifest?.appDir ?? (existsSync(join(root, "app")) ? "app" : ".")),
@@ -449,7 +459,7 @@ async function detectNuxt(
         }
       : undefined,
     components: nuxtComponents(
-      manifest?.resolvedComponents?.filter(({ name, file }) => {
+      registrations?.filter(({ name, file }) => {
         const path = relative(root, resolve(root, file));
         return (
           name === "ClientOnly" ||
@@ -457,7 +467,7 @@ async function detectNuxt(
             !path.startsWith("../") &&
             !path.split("/").includes("node_modules"))
         );
-      }) ?? manifest?.components,
+      }) ?? (inventory.componentRegistrationStatus ? undefined : manifest?.components),
       manifestCurrent,
     ),
     componentTransformExclude: manifestCurrent
@@ -490,13 +500,7 @@ async function detectNuxt(
     modules: mergeDetectedModules(manifest?.modules ?? [], deps, config.anyFormat),
     installedModules: manifestCurrent ? manifest?.installedModules : undefined,
     moduleSources: normalizeNuxtModuleSources(manifest?.moduleSources ?? []),
-    manifest: createNuxtProjectInventory(
-      root,
-      manifest,
-      manifestPath,
-      readNuxtImportsDirs(config.primary),
-      manifestCurrent,
-    ),
+    manifest: inventory,
   };
 }
 
