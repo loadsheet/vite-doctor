@@ -49,8 +49,15 @@ function declarativeConfigHash(root: string): string | undefined {
     rcRoots.add(dir);
     if (dir === dirname(dir)) break;
   }
-  if ([...rcRoots].some((dir) => lstatSync(join(dir, ".nuxtrc"), { throwIfNoEntry: false })))
-    return;
+  const rcFiles = [...rcRoots]
+    .map((dir) => join(dir, ".nuxtrc"))
+    .filter((file) => lstatSync(file, { throwIfNoEntry: false }));
+  const rcInputs: string[] = [];
+  for (const file of rcFiles) {
+    const input = declarativeRcInput(readFileSync(file, "utf8"));
+    if (input === undefined) return;
+    rcInputs.push(`${file}\0${input}`);
+  }
   const files = [
     "ts",
     "mts",
@@ -83,12 +90,12 @@ function declarativeConfigHash(root: string): string | undefined {
   if (config.type !== "ObjectExpression" || !isLiteralConfig(config)) return;
   for (const prop of config.properties) {
     const key = prop.key.name ?? prop.key.value;
-    if (key.startsWith("$") || key.startsWith("_") || key === "extends" || key === "theme") return;
+    if (unsupportedConfigKey(key)) return;
     if (
       key === "nitro" &&
       (prop.value.type !== "ObjectExpression" ||
         prop.value.properties.some((option: ConfigNode) =>
-          ["rootDir", "extends", "preset"].includes(option.key.name ?? option.key.value),
+          UNSUPPORTED_NITRO_OPTIONS.has(option.key.name ?? option.key.value),
         ))
     )
       return;
@@ -99,7 +106,33 @@ function declarativeConfigHash(root: string): string | undefined {
     )
       return;
   }
-  return sha256(`standalone-route-inputs-v2\0${file}\0${text}`);
+  return sha256(["standalone-route-inputs-v3", file, text, ...rcInputs].join("\0"));
+}
+
+const UNSUPPORTED_NITRO_OPTIONS = new Set(["rootDir", "extends", "preset"]);
+
+function unsupportedConfigKey(key: string) {
+  return key.startsWith("$") || key.startsWith("_") || key === "extends" || key === "theme";
+}
+
+// Nuxt merges every `.nuxtrc` into its config through rc9, so each one is a route input. Nuxi
+// rewrites `updateCheck.*` in the user's `.nuxtrc` on its own schedule, and no Nuxt option uses it.
+function declarativeRcInput(text: string): string | undefined {
+  const lines: string[] = [];
+  for (const line of text.split(/\n|\r|\r\n/)) {
+    const key = line.match(/^\s*([^\s=]+)\s*=/)?.[1]?.replace(/\[\]$/, "");
+    if (!key) continue;
+    const [name, option] = key.split(".");
+    if (name === "updateCheck") continue;
+    if (
+      unsupportedConfigKey(name!) ||
+      name === "modules" ||
+      (name === "nitro" && (!option || UNSUPPORTED_NITRO_OPTIONS.has(option)))
+    )
+      return;
+    lines.push(line);
+  }
+  return lines.join("\n");
 }
 
 function isLiteralConfig(node: ConfigNode): boolean {

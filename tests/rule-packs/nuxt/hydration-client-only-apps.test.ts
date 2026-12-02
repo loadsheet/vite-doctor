@@ -147,6 +147,8 @@ test.each([
   "unrelated-module",
   "edited-nitro-config",
   "added-nitro-config",
+  "nuxtrc",
+  "edited-nuxtrc",
 ])("uses prepared SSR coverage only when it is reliable (%s)", async (scenario) => {
   const root = mkdtempSync(join(tmpdir(), "doctor-hydration-"));
   const cwd = process.cwd();
@@ -196,6 +198,9 @@ function postedAt(d) {
     ...(scenario === "unrelated-module"
       ? { "modules/unrelated.ts": "export default () => {}" }
       : {}),
+    ...(scenario.endsWith("nuxtrc")
+      ? { ".nuxtrc": "telemetry.enabled=false\nupdateCheck.checkedAt=1\n" }
+      : {}),
   };
   let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
   try {
@@ -238,6 +243,10 @@ function postedAt(d) {
     );
     if (["edited-nitro-config", "added-nitro-config"].includes(scenario))
       writeFileSync(join(root, "nitro.config.ts"), nitroConfig.replace("ssr: false", "ssr: true"));
+    if (scenario === "nuxtrc")
+      writeFileSync(join(root, ".nuxtrc"), "telemetry.enabled=false\nupdateCheck.checkedAt=2\n");
+    if (scenario === "edited-nuxtrc")
+      writeFileSync(join(root, ".nuxtrc"), "telemetry.enabled=false\nroutes.admin.ssr=true\n");
     if (scenario === "edited-module" || scenario === "added-module") {
       mkdirSync(dirname(join(root, moduleFile)), { recursive: true });
       writeFileSync(join(root, moduleFile), moduleSource.replace("ssr: false", "ssr: true"));
@@ -286,7 +295,7 @@ function postedAt(d) {
         .filter(({ code }) => code === "NUXT0029")
         .map(({ file }) => file?.split("/").pop()),
     ).toEqual([
-      ...(["plain", "nested-helper"].includes(scenario) ? [] : ["admin.vue"]),
+      ...(["plain", "nested-helper", "nuxtrc"].includes(scenario) ? [] : ["admin.vue"]),
       "aliased.vue",
       "index.vue",
       "parent.vue",
