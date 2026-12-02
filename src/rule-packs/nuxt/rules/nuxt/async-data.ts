@@ -359,6 +359,68 @@ function readonlyRequest(call: AnyNode) {
   return { path, method };
 }
 
+/**
+ * The pathname a `$fetch()` call requests from this app's own server: a root-relative URL, or one
+ * built on `useRequestURL().origin`. `null` when the request may leave the app or is not static.
+ */
+export function getSameOriginRequestPathname(ctx: RuleContext, call: AnyNode): string | null {
+  const options = unwrapExpression(call.arguments?.[1]);
+  if (
+    options &&
+    (options.type !== "ObjectExpression" ||
+      options.properties.some(
+        (property: AnyNode) =>
+          property.type !== "Property" ||
+          property.computed ||
+          ["baseURL", "baseUrl"].includes(propertyKeyName(property) ?? ""),
+      ))
+  )
+    return null;
+  const request = unwrapExpression(call.arguments?.[0]);
+  let path: string | null = null;
+  if (request?.type === "TemplateLiteral" && request.expressions.length) {
+    const [head, tail] = request.quasis.map((quasi: AnyNode) => quasi.value.cooked ?? "");
+    if (
+      request.expressions.length === 1 &&
+      head === "" &&
+      isRequestOrigin(ctx, request.expressions[0])
+    )
+      path = tail;
+  } else if (request && !isMemberExpression(request)) {
+    path = getStaticStringValue(request);
+  }
+  if (!path?.startsWith("/") || path.startsWith("//") || path.includes("\\")) return null;
+  const url = URL.parse(path, REQUEST_URL_BASE);
+  return url?.origin === new URL(REQUEST_URL_BASE).origin ? url.pathname : null;
+}
+
+function isRequestOrigin(ctx: RuleContext, node: AnyNode): boolean {
+  const member = unwrapExpression(node);
+  if (!member || !isMemberExpression(member) || staticMemberPropertyName(member) !== "origin")
+    return false;
+  let value = unwrapExpression(member.object);
+  if (value?.type === "Identifier") {
+    const variable = importReferences(ctx).get(value.start ?? value.range?.[0])?.resolved;
+    const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
+    if (
+      definition?.type !== "Variable" ||
+      (definition.parent as AnyNode)?.kind !== "const" ||
+      (definition.node as AnyNode).id !== definition.name
+    )
+      return false;
+    value = unwrapExpression((definition.node as AnyNode).init);
+  }
+  if (value?.type !== "CallExpression" || value.callee?.type !== "Identifier") return false;
+  if (value.callee.name !== "useRequestURL") return false;
+  const callee = importReferences(ctx).get(value.callee.start ?? value.callee.range?.[0]);
+  const definition = callee?.resolved?.defs[0];
+  return (
+    !callee?.resolved ||
+    (definition?.type === "ImportBinding" &&
+      /^(?:#imports|#app|nuxt\/app)$/.test((definition.parent as AnyNode).source.value))
+  );
+}
+
 export function isWriteLikePath(path: string | null, options: AsyncDataRuleOptions): boolean {
   if (!path) return false;
   const segments = options.writeLikePathSegments ?? DEFAULT_WRITE_LIKE_PATH_SEGMENTS;
