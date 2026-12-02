@@ -31,6 +31,7 @@ test.each([
   { viteEnvironmentApi: false, indirect: false, srcDir: "app" },
   { viteEnvironmentApi: true, indirect: false, srcDir: "app" },
   { viteEnvironmentApi: false, indirect: true, srcDir: "app" },
+  { viteEnvironmentApi: false, indirect: true, srcDir: "web" },
   { viteEnvironmentApi: true, indirect: true, srcDir: "web" },
 ])(
   "uses Nuxt client env evidence with viteEnvironmentApi=$viteEnvironmentApi indirect=$indirect srcDir=$srcDir",
@@ -46,9 +47,14 @@ test.each([
         JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
       );
       await mkdir(join(root, "app"));
+      const remappedSource = JSON.stringify(join(root, "app"));
       const config = `{
   srcDir: '${srcDir}/',
-  vite: { $client: { define: { 'import.meta.env.RELEASE': '"stable"' } } },
+  ${srcDir === "app" ? "" : `alias: { '~': ${remappedSource}, '@': ${remappedSource} },`}
+  vite: {
+    ${srcDir === "app" ? "" : `root: ${JSON.stringify(root)},`}
+    $client: { define: { 'import.meta.env.RELEASE': '"stable"' } },
+  },
 }`;
       await writeFile(
         join(root, "nuxt.config.ts"),
