@@ -404,3 +404,20 @@ score.count += timeLeft`,
     expect.stringContaining("which also exports addScore() to change it"),
   ]);
 });
+
+test("keeps reset actions that use a different binding from the initializer", async () => {
+  const result = await run({
+    "src/store.ts": `const defaults = { count: 0 }
+export const store = reactive({ count: defaults.count })
+export function resetCount(defaults: { count: number }) {
+  store.count = defaults.count
+}
+`,
+    "src/a.ts": writer,
+    "src/b.ts": writer,
+  });
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("which also exports resetCount() to change it"),
+  ]);
+});
