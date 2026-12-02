@@ -127,33 +127,35 @@ async function isComponentRecursion(
     const component = usage.components.get(edge.from);
     if (!component) return false;
     const dynamicBindings = new Set(component.facts.dynamicRenders.map(({ binding }) => binding));
+    const rendersBinding = (binding: string) =>
+      dynamicBindings.has(binding) || rendersTagBinding(component, binding);
+    const bindings: string[] = [];
     if (edge.kind === "import") {
-      if (
-        component.facts.imports.some(
-          ({ local, source }) =>
-            source === edge.specifier &&
-            component.importedComponents.get(local) === edge.to &&
-            (dynamicBindings.has(local) || rendersTagBinding(component, local)),
-        )
-      )
-        continue;
+      for (const { local, source } of component.facts.imports) {
+        if (source === edge.specifier && component.importedComponents.get(local) === edge.to)
+          bindings.push(local);
+      }
+      if (bindings.some(rendersBinding)) continue;
+      if (!bindings.length || !dynamicBindings.size) return false;
+    } else if (edge.kind !== "dynamic-import") {
+      return false;
     }
+    const text = ctx.fs.readText(edge.from);
+    if (!text) return false;
+    const { descriptor } = await parseSfcFile(edge.from, text);
+    const script = parseVueScripts(edge.from, { scriptSetup: descriptor?.scriptSetup }, text);
+    const declarations = ((script?.body ?? []) as AnyNode[])
+      .filter((node) => node.type === "VariableDeclaration" && node.kind === "const")
+      .flatMap((node) => node.declarations as AnyNode[])
+      .filter((node) => node.id.type === "Identifier");
+    const vueCall = (node: AnyNode, name: string) =>
+      node?.type === "CallExpression" &&
+      node.callee.type === "Identifier" &&
+      component.facts.imports.some(
+        ({ source, imported, local }) =>
+          source === "vue" && imported === name && local === node.callee.name,
+      );
     if (edge.kind === "dynamic-import") {
-      const text = ctx.fs.readText(edge.from);
-      if (!text) return false;
-      const { descriptor } = await parseSfcFile(edge.from, text);
-      const script = parseVueScripts(edge.from, { scriptSetup: descriptor?.scriptSetup }, text);
-      const declarations = ((script?.body ?? []) as AnyNode[])
-        .filter((node) => node.type === "VariableDeclaration" && node.kind === "const")
-        .flatMap((node) => node.declarations as AnyNode[])
-        .filter((node) => node.id.type === "Identifier");
-      const vueCall = (node: AnyNode, name: string) =>
-        node?.type === "CallExpression" &&
-        node.callee.type === "Identifier" &&
-        component.facts.imports.some(
-          ({ source, imported, local }) =>
-            source === "vue" && imported === name && local === node.callee.name,
-        );
       const loaded = declarations.find(({ init }) => {
         if (!vueCall(init, "defineAsyncComponent")) return false;
         const loader = init.arguments[0];
@@ -164,22 +166,19 @@ async function isComponentRecursion(
         );
       });
       if (!loaded) return false;
-      const name = loaded.id.name;
-      if (rendersTagBinding(component, name) || dynamicBindings.has(name)) continue;
-      if (
-        declarations.some(({ id, init }) => {
-          if (!dynamicBindings.has(id.name) || !vueCall(init, "computed")) return false;
-          const getter = init.arguments[0];
-          return (
-            getter?.type === "ArrowFunctionExpression" &&
-            getter.params.length === 0 &&
-            renderChoice(getter.body, name)
-          );
-        })
-      )
-        continue;
+      if (rendersBinding(loaded.id.name)) continue;
+      bindings.push(loaded.id.name);
     }
-    return false;
+    const rendersComputedChoice = declarations.some(({ id, init }) => {
+      if (!dynamicBindings.has(id.name) || !vueCall(init, "computed")) return false;
+      const getter = init.arguments[0];
+      return (
+        getter?.type === "ArrowFunctionExpression" &&
+        getter.params.length === 0 &&
+        bindings.some((binding) => renderChoice(getter.body, binding))
+      );
+    });
+    if (!rendersComputedChoice) return false;
   }
   return true;
 }

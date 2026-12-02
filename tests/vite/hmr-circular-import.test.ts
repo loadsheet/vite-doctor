@@ -376,3 +376,20 @@ test("a statically imported component rendered via :is can close the recursive r
   expect(diagnostics).toHaveLength(1);
   expect(diagnostics[0]!.fix).toContain("Preserve the recursive render");
 });
+
+test("a computed render choice can close a static component cycle", async () => {
+  const diagnostics = await run({
+    "src/Parent.vue": `<template><Child /></template>
+<script setup>import Child from './Child.vue'</script>`,
+    "src/Child.vue": `<template><component :is="element" /></template>
+<script setup>
+import { computed } from 'vue'
+import Parent from './Parent.vue'
+const props = defineProps(['nested'])
+const element = computed(() => props.nested ? Parent : 'span')
+</script>`,
+  });
+
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]!.fix).toContain("Preserve the recursive render");
+});
