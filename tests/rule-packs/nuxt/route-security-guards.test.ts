@@ -119,6 +119,61 @@ export default handle(async (event) => { await requireUserSession(event); return
   });
 });
 
+describe("guards in route middleware", () => {
+  const signedIn = `export const signedIn = onRequest(async (event) => {
+  await requireUserSession(event)
+})`;
+
+  test.each([
+    "export default defineValidatedHandler({ middleware: [signedIn], validate: { query: Query }, handler: async (event) => ({}) })",
+    "export default defineValidatedHandler({ middleware: [requireAdmin], validate: { query: Query }, handler: async (event) => ({}) })",
+    "export default defineValidatedHandler({ middleware: [onRequest(requireUserSession)], validate: { params: Params }, handler: async () => ({}) })",
+    "export default defineHandler({ middleware: [async (event) => { await requireUserSession(event) }], handler: async () => ({}) })",
+    "import { onRequest } from 'h3'; const adminsOnly = onRequest(requireAdmin); export default defineHandler({ middleware: [adminsOnly], handler: async () => ({}) })",
+    "import { authMiddleware } from '@vite-hub/auth/server'; export default defineValidatedHandler({ middleware: [authMiddleware()], validate: { query: Query }, handler: async () => ({}) })",
+    "export default defineValidatedHandler({ middleware: [authMiddleware(({ user }) => user.role === 'admin')], validate: { query: Query }, handler: async () => ({}) })",
+    "const guests = authMiddleware(); export default defineHandler({ middleware: [guests], handler: async () => ({}) })",
+    "import { defineEndpoint } from 'h3-route-tools'; export default defineEndpoint({ middleware: [signedIn], validate: { query: Query }, handler: async () => ({}) })",
+    "export default defineEndpoint({ validate: { query: Query }, handler: async (event) => { await requireUserSession(event); return {} } })",
+    "export default defineEndpoint({ validate: { params: Params }, get: { middleware: [signedIn], handler: () => ({}) }, delete: { handler: async (event) => { await requireAdmin(event); return {} } } })",
+  ])("accepts a route guarded by its middleware: %s", async (handler) => {
+    expect(
+      await reported({
+        "server/utils/identity.ts": identity,
+        "server/utils/session.ts": signedIn,
+        "server/api/admin/index.get.ts": handler,
+      }),
+    ).toEqual([]);
+  });
+
+  test.each([
+    "export default defineValidatedHandler({ middleware: [logRequest], validate: { query: Query }, handler: async () => ({}) })",
+    "export default defineHandler({ middleware: [onRequest(() => {})], handler: async () => ({}) })",
+    "function authMiddleware() { return () => {} }; export default defineHandler({ middleware: [authMiddleware()], handler: async () => ({}) })",
+    "import { authMiddleware } from '~~/server/lib/log'; export default defineHandler({ middleware: [authMiddleware()], handler: async () => ({}) })",
+    "export default defineEndpoint({ get: { middleware: [signedIn], handler: () => ({}) }, delete: { handler: () => ({}) } })",
+    "function defineEndpoint(options) { return () => ({}) }; export default defineEndpoint({ handler: async (event) => { await requireUserSession(event); return {} } })",
+  ])("still reports a route whose middleware does not guard it: %s", async (handler) => {
+    expect(
+      await reported({
+        "server/utils/session.ts": signedIn,
+        "server/utils/log.ts": "export function logRequest(event) { console.log(event.path) }",
+        "server/api/admin/index.get.ts": handler,
+      }),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+
+  test("does not trust authMiddleware when a server util defines it", async () => {
+    expect(
+      await reported({
+        "server/utils/audit.ts": "export function authMiddleware() { return () => {} }",
+        "server/api/admin/index.get.ts":
+          "export default defineHandler({ middleware: [authMiddleware()], handler: async () => ({}) })",
+      }),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+});
+
 describe("app guards proven by their implementation", () => {
   test.each([
     `import { requireAdmin } from "../../../utils/identity"

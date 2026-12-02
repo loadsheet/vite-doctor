@@ -915,6 +915,24 @@ const HANDLER_FACTORY_SOURCES = [
   "nitropack/runtime",
   "nuxt/server",
 ];
+// h3-route-tools endpoints run their middleware before they validate the request.
+const ENDPOINT_SOURCES = ["h3-route-tools", "#imports"];
+const ENDPOINT_METHOD_KEYS = new Set([
+  "get",
+  "head",
+  "post",
+  "put",
+  "patch",
+  "delete",
+  "options",
+  "connect",
+  "trace",
+  "query",
+]);
+const ON_REQUEST_SOURCES = ["h3", "nitro/h3", "#imports"];
+// Middleware factories that answer 401 or 403 when the request has no allowed session.
+const GUARD_MIDDLEWARE_FACTORIES = new Set(["authMiddleware"]);
+const GUARD_MIDDLEWARE_SOURCES = ["@vite-hub/auth/server", "#imports"];
 
 interface RouteSecurityOptions {
   guards?: unknown;
@@ -979,8 +997,22 @@ function handlerFactories(ctx: RuleContext): Set<string> {
   ]);
 }
 
-function handlerFromFactory(ctx: RuleContext, program: AnyNode, factory: AnyNode): AnyNode {
+interface RouteDefinition {
+  argument: AnyNode;
+  endpoint: boolean;
+}
+
+function routeDefinition(
+  ctx: RuleContext,
+  program: AnyNode,
+  factory: AnyNode,
+): RouteDefinition | undefined {
   if (factory?.type !== "CallExpression" || factory.callee.type !== "Identifier") return undefined;
+  if (
+    serverImportName(scriptReferences(program), factory.callee, ENDPOINT_SOURCES) ===
+    "defineEndpoint"
+  )
+    return { argument: factory.arguments[0], endpoint: true };
   const imported = program.body
     .filter((node: AnyNode) => node.type === "ImportDeclaration")
     .flatMap((node: AnyNode) =>
@@ -998,15 +1030,83 @@ function handlerFromFactory(ctx: RuleContext, program: AnyNode, factory: AnyNode
       : factory.callee.name;
   if (!(directFrameworkImport ? ALL_HANDLER_FACTORIES : handlerFactories(ctx)).has(name))
     return undefined;
-  const argument = factory.arguments[0];
+  return { argument: factory.arguments[0], endpoint: false };
+}
+
+function handlerFromFactory(ctx: RuleContext, program: AnyNode, factory: AnyNode): AnyNode {
+  const argument = routeDefinition(ctx, program, factory)?.argument;
   if (argument?.type !== "ObjectExpression") return argument;
   // Object form: defineHandler({ handler }), defineValidatedHandler({ validate, handler }).
-  return argument.properties.find(
-    (property: AnyNode) =>
-      property.type === "Property" &&
-      !property.computed &&
-      (property.key.name ?? property.key.value) === "handler",
+  return objectProperty(argument, "handler");
+}
+
+function objectProperty(object: AnyNode, name: string): AnyNode {
+  return object.properties.find(
+    (property: AnyNode) => property.type === "Property" && staticPropertyName(property) === name,
   )?.value;
+}
+
+// Route middleware runs before the handler, and before H3 or h3-route-tools validate the request.
+function isGuardedByMiddleware(
+  resolver: GuardResolver,
+  module: ParsedModule,
+  { argument, endpoint }: RouteDefinition,
+): boolean {
+  if (argument?.type !== "ObjectExpression") return false;
+  if (hasGuardMiddleware(resolver, module, argument)) return true;
+  if (!endpoint || objectProperty(argument, "handler")) return false;
+  const operations = argument.properties.filter(
+    (property: AnyNode) =>
+      property.type === "Property" && ENDPOINT_METHOD_KEYS.has(staticPropertyName(property)),
+  );
+  return (
+    operations.length > 0 &&
+    operations.every(
+      ({ value }: AnyNode) =>
+        value.type === "ObjectExpression" &&
+        (hasGuardMiddleware(resolver, module, value) ||
+          isGuardedHandler(resolver, module, objectProperty(value, "handler"))),
+    )
+  );
+}
+
+function hasGuardMiddleware(resolver: GuardResolver, module: ParsedModule, options: AnyNode) {
+  const middleware = objectProperty(options, "middleware");
+  return (
+    middleware?.type === "ArrayExpression" &&
+    middleware.elements.some((layer: AnyNode) => isGuardLayer(resolver, module, layer, new Set()))
+  );
+}
+
+// `requireAuth`, `onRequest(requireAdmin)`, `onRequest(async (event) => { ... })`, `authMiddleware()`,
+// or a local const bound to one of them.
+function isGuardLayer(
+  resolver: GuardResolver,
+  module: ParsedModule,
+  layer: AnyNode,
+  visited: Set<string>,
+): boolean {
+  if (["ArrowFunctionExpression", "FunctionExpression"].includes(layer?.type))
+    return isGuardedFunction(resolver, module, layer, { inlineSession: true });
+  const references = scriptReferences(module.program);
+  if (layer?.type === "CallExpression") {
+    const factory = serverImportName(references, layer.callee, GUARD_MIDDLEWARE_SOURCES);
+    if (factory && GUARD_MIDDLEWARE_FACTORIES.has(factory))
+      return !serverUtilExports(resolver).has(layer.callee.name);
+    return (
+      serverImportName(references, layer.callee, ON_REQUEST_SOURCES) === "onRequest" &&
+      isGuardLayer(resolver, module, layer.arguments[0], visited)
+    );
+  }
+  if (layer?.type !== "Identifier" || visited.has(layer.name)) return false;
+  visited.add(layer.name);
+  if (guardVerdict(resolver, module, layer.name) !== null) return true;
+  return isGuardLayer(resolver, module, localConst(references, layer)?.init, visited);
+}
+
+function isGuardedHandler(resolver: GuardResolver, module: ParsedModule, handler: AnyNode) {
+  if (handler?.type === "Identifier") return guardVerdict(resolver, module, handler.name) !== null;
+  return isGuardedFunction(resolver, module, handler, { inlineSession: true });
 }
 
 // `route` marks a route handler rather than server middleware: it may be marked public, and a
@@ -1033,6 +1133,8 @@ function hasGuardOrPublicMarker(ctx: RuleContext, file: string, { route = false 
         .find((node: AnyNode) => node.id.type === "Identifier" && node.id.name === factory.name);
       factory = binding?.init;
     }
+    const definition = routeDefinition(ctx, parsed.program, factory);
+    if (definition && isGuardedByMiddleware(resolver, module, definition)) return true;
     const handler = handlerFromFactory(ctx, parsed.program, factory);
     if (handler?.type === "Identifier")
       return guardVerdict(resolver, module, handler.name) !== null;
@@ -1824,8 +1926,12 @@ function findGuardFunction(
 }
 
 // undefined when the module does not bind the name, null when it binds something else.
-function localFunction(module: ParsedModule, name: string): GuardFunction | null | undefined {
-  for (let statement of module.program.body) {
+function localFunction(
+  module: ParsedModule,
+  name: string,
+  statements: AnyNode[] = module.program.body,
+): GuardFunction | null | undefined {
+  for (let statement of statements) {
     if (statement.type === "ExportNamedDeclaration" && statement.declaration)
       statement = statement.declaration;
     if (statement.type === "FunctionDeclaration" && statement.id?.name === name)
@@ -1834,10 +1940,20 @@ function localFunction(module: ParsedModule, name: string): GuardFunction | null
     if (statement.type !== "VariableDeclaration") continue;
     for (const declarator of statement.declarations) {
       if (!bindsName(declarator.id, name)) continue;
+      // `onRequest(fn)` returns a middleware that awaits fn with the event, so it guards as fn does.
+      const fn =
+        declarator.init?.type === "CallExpression" &&
+        serverImportName(
+          scriptReferences(module.program),
+          declarator.init.callee,
+          ON_REQUEST_SOURCES,
+        ) === "onRequest"
+          ? declarator.init.arguments[0]
+          : declarator.init;
       return statement.kind === "const" &&
         declarator.id.type === "Identifier" &&
-        ["ArrowFunctionExpression", "FunctionExpression"].includes(declarator.init?.type)
-        ? { module, fn: declarator.init }
+        ["ArrowFunctionExpression", "FunctionExpression"].includes(fn?.type)
+        ? { module, fn }
         : null;
     }
   }
@@ -1868,7 +1984,7 @@ function exportedFunction(
     }
     if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") continue;
     if (statement.declaration) {
-      const local = localFunction({ ...module, program: { body: [statement] } }, name);
+      const local = localFunction(module, name, [statement]);
       if (local) return { module, fn: local.fn };
       continue;
     }
