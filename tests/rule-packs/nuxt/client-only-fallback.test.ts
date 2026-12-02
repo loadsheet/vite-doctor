@@ -146,7 +146,7 @@ import { SpeedInsights as Insights } from '@vercel/speed-insights/vue'
   expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(["index.vue"]);
 });
 
-test("keeps a diagnostic when only a cross-file mount is inside ClientOnly", async () => {
+async function generativeDrop(files: Record<string, string>) {
   const panel = "app/components/drop/GenerativeDrop.vue";
   const result = await runRuleFixture({
     rule: requireClientOnlyFallback,
@@ -154,15 +154,51 @@ test("keeps a diagnostic when only a cross-file mount is inside ClientOnly", asy
     files: {
       "nuxt.config.ts":
         "export default defineNuxtConfig({ components: { dirs: [{ path: '~/components', pathPrefix: false }] } })",
-      ".nuxt/doctor.manifest.json": registration({ GenerativeDrop: panel }),
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        ...JSON.parse(registration({ GenerativeDrop: panel })),
+        resolvedComponents: [
+          { name: "GenerativeDrop", file: panel, mode: "all" },
+          { name: "DropShell", file: "app/components/drop/DropShell.client.vue", mode: "client" },
+        ],
+      }),
       [panel]: "<template><ClientOnly><div><DropPreviewItem /></div></ClientOnly></template>",
       "app/pages/[chain]/drops/[slug].vue":
         "<template><ClientOnly><GenerativeDrop /></ClientOnly></template>",
+      ...files,
     },
   });
-  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(
-    expect.arrayContaining(["GenerativeDrop.vue", "[slug].vue"]),
-  );
+  return result.diagnostics.map(({ file }) => file.split("/").at(-1)).sort();
+}
+
+test("chaotic-art/app app/components/drop/GenerativeDrop.vue:131 only renders inside ClientOnly", async () => {
+  expect(await generativeDrop({})).toEqual(["[slug].vue"]);
+});
+
+test("skips ClientOnly in a component that only a .client component mounts", async () => {
+  expect(
+    await generativeDrop({
+      "app/components/drop/DropShell.client.vue": "<template><GenerativeDrop /></template>",
+      "app/pages/drops.vue": "<template><DropShell /></template>",
+    }),
+  ).toEqual(["[slug].vue"]);
+});
+
+test.each([
+  [
+    "a mount outside ClientOnly",
+    { "app/pages/index.vue": "<template><GenerativeDrop /></template>" },
+  ],
+  [
+    "an import Doctor cannot follow to a mount",
+    {
+      "app/utils/drops.ts":
+        "import GenerativeDrop from '../components/drop/GenerativeDrop.vue'\nexport const drops = { GenerativeDrop }",
+    },
+  ],
+  ["no known mount", { "app/pages/[chain]/drops/[slug].vue": "<template><div /></template>" }],
+  ["no current component registry", { ".nuxt/doctor.manifest.json": "{}" }],
+])("keeps the inner ClientOnly diagnostic with %s", async (_, files) => {
+  expect(await generativeDrop(files)).toContain("GenerativeDrop.vue");
 });
 
 test("only skips nested wrappers in the same template's client-only slot", async () => {
@@ -300,9 +336,12 @@ export default defineNuxtModule({ setup(_, nuxt) {
   },
 );
 
-test.each(["all", "client"])(
-  "does not use a prepared %s registration as proof of SSR call sites",
-  async (mode) => {
+test.each([
+  ["all", true],
+  ["client", false],
+])(
+  "a prepared %s registration decides whether a module mount renders on the server",
+  async (mode, reportsPanel) => {
     const panel = "app/components/ReportPanel.vue";
     const result = await runRuleFixture({
       rule: requireClientOnlyFallback,
@@ -323,13 +362,17 @@ import ImportedPanel from './components/ReportPanel.vue'
 </template>`,
       },
     });
-    expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(true);
+    expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(reportsPanel);
   },
 );
 
-test.each(["prefixed", "dynamic", "client-only-dynamic"])(
-  "keeps the inner diagnostic without proof for the alternate %s mount",
-  async (kind) => {
+test.each([
+  ["prefixed", true],
+  ["dynamic", true],
+  ["client-only-dynamic", false],
+])(
+  "the alternate %s mount decides whether the inner diagnostic stays",
+  async (kind, reportsPanel) => {
     const panel = "app/components/ReportPanel.vue";
     const isPrefixed = kind === "prefixed";
     const alternate = '<component :is="resolvedPanel" />';
@@ -356,6 +399,6 @@ ${isPrefixed ? "" : "const resolvedPanel = resolveComponent('ReportPanel')"}
             }),
       },
     });
-    expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(true);
+    expect(result.diagnostics.some(({ file }) => file.endsWith(panel))).toBe(reportsPanel);
   },
 );
