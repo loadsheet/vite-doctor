@@ -280,7 +280,6 @@ export const allDoctorDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "NUXT0061", ruleId: "nuxt/state/prefer-explicit-usestate-key-in-exported-composables" },
   { code: "NUXT0062", ruleId: "nuxthub/no-personalized-cached-handler" },
   { code: "NUXT0063", ruleId: "nuxthub/prefer-cached-event-handler" },
-  { code: "NUXT0064", ruleId: "vueuse/no-nuxt-auto-import-collision" },
   { code: "NUXT0065", ruleId: "vueuse/prefer-use-observers" },
   { code: "NUXT0066", ruleId: "vueuse/prefer-use-scroll-and-element" },
   { code: "NUXT0067", ruleId: "vueuse/prefer-use-storage" },

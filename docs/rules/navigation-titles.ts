@@ -142,7 +142,6 @@ export const ruleNavigationTitles: Record<string, string> = {
   "nuxt/structure/no-app-types-in-server": "App types in server",
   "nuxthub/no-personalized-cached-handler": "Per-user caching",
   "nuxthub/prefer-cached-event-handler": "Cached handlers",
-  "vueuse/no-nuxt-auto-import-collision": "VueUse collisions",
   "vueuse/prefer-use-observers": "Observers",
   "vueuse/prefer-use-scroll-and-element": "Scroll & element",
   "vueuse/prefer-use-storage": "Storage",
