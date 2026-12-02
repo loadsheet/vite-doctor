@@ -45,6 +45,16 @@ interface Matcher {
 const ROUTE_RULES_GAP = "vite-doctor/nuxt-route-rules";
 const matchers = new WeakMap<object, Matcher>();
 
+export function resolvedRouteRulesForPath(
+  project: RouteRulesProject,
+  path: string,
+): NitroRouteRules | undefined {
+  const manifest = project.nuxt?.manifest;
+  if (!manifest?.isCurrent || manifest.routeRulePagesCurrent !== true) return;
+  const matcher = routeRulesMatcher(project);
+  return matcher ? match(matcher, path).rules : undefined;
+}
+
 /** Route rules for the page that `file` defines, from the pages Nuxt resolved. */
 export function pageRouteRules(project: RouteRulesProject, file: string): RouteRulesFact {
   const manifest = project.nuxt?.manifest;
