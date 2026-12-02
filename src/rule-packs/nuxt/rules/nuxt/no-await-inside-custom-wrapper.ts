@@ -1,4 +1,14 @@
-import { AnyNode, createRule, report } from "./shared.js";
+import type { RuleContext } from "../../../../core/index.js";
+import {
+  resolveLexicalBinding,
+  unwrapExpression,
+} from "../../../../core/internal/request-values.js";
+import { importedName } from "./module-scope-state.js";
+import { type AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
+
+const DATA_COMPOSABLES = new Set(["useFetch", "useAsyncData"]);
+const NUXT_SOURCES = /^(?:#app|nuxt\/(?:dist\/)?app)(?:\/|\.[cm]?[jt]s$|$)/;
+const WRAPPER_NAME = /^use[A-Z]\w*$/;
 
 export const noAwaitInsideCustomWrapper = createRule({
   meta: {
@@ -14,21 +24,55 @@ export const noAwaitInsideCustomWrapper = createRule({
   create(ctx) {
     return {
       AwaitExpression(node: AnyNode) {
-        if (["useFetch", "useAsyncData"].includes(ctx.helpers.getCalleeName(node.argument) ?? "")) {
-          const text = ctx.file.text.slice(Math.max(0, node.start - 80), node.start);
-          if (/function\s+use[A-Z]\w+|const\s+use[A-Z]\w+\s*=/.test(text)) {
-            report(
-              ctx,
-              node,
-              "nuxt/fetch/no-await-inside-custom-wrapper",
-              "error",
-              "fetching",
-              "Custom wrappers around useFetch/useAsyncData should return the composable directly. Awaiting inside the wrapper can break Nuxt async context behavior.",
-              "Return the useFetch/useAsyncData promise directly from the custom wrapper.",
-            );
-          }
-        }
+        const wrapper = nearestFunctionOrProgram(node);
+        if (!WRAPPER_NAME.test(functionName(wrapper) ?? "")) return;
+        if (!awaitsDataComposable(ctx, node.argument, wrapper)) return;
+        report(
+          ctx,
+          node,
+          "nuxt/fetch/no-await-inside-custom-wrapper",
+          "error",
+          "fetching",
+          "Custom wrappers around useFetch/useAsyncData should return the composable directly. Awaiting inside the wrapper can break Nuxt async context behavior.",
+          "Return the useFetch/useAsyncData promise directly from the custom wrapper.",
+        );
       },
     };
   },
 });
+
+function functionName(fn: AnyNode): string | null {
+  if (fn?.type === "FunctionDeclaration") return fn.id?.name ?? null;
+  if (fn?.type !== "FunctionExpression" && fn?.type !== "ArrowFunctionExpression") return null;
+  let parent = fn.__doctorParent;
+  while (parent && unwrapExpression(parent) === fn) parent = parent.__doctorParent;
+  if (parent?.type === "VariableDeclarator" && unwrapExpression(parent.init) === fn)
+    return parent.id?.type === "Identifier" ? parent.id.name : null;
+  return fn.id?.name ?? null;
+}
+
+function isDataComposableCall(ctx: RuleContext, expression: AnyNode) {
+  const node = unwrapExpression(expression);
+  if (node?.type !== "CallExpression") return false;
+  const name = importedName(
+    ctx,
+    unwrapExpression(node.callee),
+    (source) => NUXT_SOURCES.test(source.replace(/^(?:.*\/)?node_modules\//, "")),
+    { fallbackOnStaleAutoImports: true },
+  );
+  return name !== null && DATA_COMPOSABLES.has(name);
+}
+
+function awaitsDataComposable(ctx: RuleContext, operand: AnyNode, wrapper: AnyNode) {
+  const argument = unwrapExpression(operand);
+  if (isDataComposableCall(ctx, argument)) return true;
+  if (argument?.type !== "Identifier") return false;
+  const declarator = resolveLexicalBinding(argument);
+  return (
+    declarator?.type === "VariableDeclarator" &&
+    declarator.id?.type === "Identifier" &&
+    declarator.__doctorParent?.kind === "const" &&
+    nearestFunctionOrProgram(declarator) === wrapper &&
+    isDataComposableCall(ctx, declarator.init)
+  );
+}
