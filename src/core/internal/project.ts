@@ -826,7 +826,7 @@ async function globFiles(root: string, patterns: string[]): Promise<string[]> {
 }
 
 function coreAutoImports(includeWrappers: boolean): AutoImportEntry[] {
-  const composables = [
+  const composables: AutoImportEntry[] = [
     "useFetch",
     "useLazyFetch",
     "useAsyncData",
@@ -846,6 +846,13 @@ function coreAutoImports(includeWrappers: boolean): AutoImportEntry[] {
     "definePageMeta",
     "useState",
   ].map((name) => ({ name, from: "#imports", kind: "nuxt" as const }));
+  composables.push(
+    ...["computed", "defineAsyncComponent"].map((name) => ({
+      name,
+      from: "vue",
+      kind: "vue" as const,
+    })),
+  );
   return includeWrappers
     ? [
         ...composables,
