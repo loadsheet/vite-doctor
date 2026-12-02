@@ -147,7 +147,7 @@ export const preferUseBreakpoints = createRule({
 const CLIPBOARD_WRITES: Record<string, { composable: string; fix: string }> = {
   writeText: {
     composable: "useClipboard",
-    fix: "Use `const { copy, copied, isSupported } = useClipboard()` and call `copy(text)`. Pass `{ copiedDuring }` instead of a timer, and `{ legacy: true }` to fall back to execCommand where the Clipboard API is missing.",
+    fix: "Keep the direct write if error handling or a success message depends on rejection. useClipboard() can fall back to a legacy copy and set copied without confirming a successful write. For a best-effort copy, use `const { copy, copied, isSupported } = useClipboard()` and call `copy(text)`. Pass `{ copiedDuring }` to set the copied indicator's duration.",
   },
   write: {
     composable: "useClipboardItems",
@@ -188,7 +188,7 @@ export const preferUseClipboard = createRule({
           ctx,
           node,
           diagnostics.NUXT0070({
-            why: `This project depends on VueUse, whose ${write.composable}() wraps navigator.clipboard.${method}() with an isSupported check for insecure contexts and older browsers, and a copied ref that resets after copiedDuring.`,
+            why: `VueUse ${write.composable}() exposes isSupported and a copied ref that resets after copiedDuring.`,
             fix: write.fix,
           }),
           {
