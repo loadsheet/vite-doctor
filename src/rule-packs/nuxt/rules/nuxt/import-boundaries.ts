@@ -5,6 +5,7 @@ import {
   runtimeMajor,
   staticOptionValue,
 } from "../../../nitro/rules/server-layout.js";
+import { inferNuxtAppSourceDirectory } from "./app-source-directory.js";
 import { AnyNode, NUXT_APP_DIRS, toPosixPath } from "./shared.js";
 
 const ROOT_RELATIVE_ALIASES = new Set(["~~", "@@"]);
@@ -176,7 +177,8 @@ export function projectLayers(ctx: RuleContext): LayerDirs[] {
   const rootSrcDir =
     (nuxt?.manifest?.hasManifest ? nuxt.appDir : undefined) ??
     (typeof configuredSrc === "string" && configuredSrc ? configuredSrc : undefined) ??
-    (usesAppLayout ? inferRootSrcDir(ctx, root, options) : root);
+    (usesAppLayout ? inferNuxtAppSourceDirectory(ctx, root) : undefined) ??
+    root;
   const layers = inventory.map((layer): LayerDirs => {
     const layerRoot = absolute(root, layer.root);
     const isRoot = layerRoot === root;
@@ -203,31 +205,6 @@ export function projectLayers(ctx: RuleContext): LayerDirs[] {
   });
   ctx.cache.set(key, layers);
   return layers;
-}
-
-function inferRootSrcDir(
-  ctx: RuleContext,
-  root: string,
-  options: ReturnType<typeof readStaticConfigOptions>,
-) {
-  const app = resolve(root, "app");
-  if (!ctx.fs.exists(app)) return root;
-  const entries = ctx.fs.readDir(app) ?? [];
-  if (
-    entries.some(
-      ({ name }) => name !== "spa-loading-template.html" && !name.startsWith("router.options"),
-    )
-  )
-    return app;
-  const legacyPaths = [
-    "app.vue",
-    "App.vue",
-    ...["assets", "layouts", "middleware", "pages", "plugins"].map((dir) => {
-      const option = staticOptionValue(options, (path) => path.join(".") === `dir.${dir}`);
-      return typeof option === "string" ? option : dir;
-    }),
-  ];
-  return legacyPaths.some((path) => ctx.fs.exists(resolve(root, path))) ? root : app;
 }
 
 export function rootLayer(ctx: RuleContext): LayerDirs {
@@ -262,10 +239,10 @@ function defaultServerDirs(root: string, major: number, srcDir?: string) {
 export function sideOf(file: string, layer: LayerDirs): Side | undefined {
   if (layer.serverDirs.some((dir) => isInside(file, dir))) return "server";
   if (isInside(file, layer.sharedDir)) return "shared";
-  const path = toPosixPath(relative(layer.root, file));
-  if (path.startsWith("app/") || /^(?:app|error)\.vue$/.test(path)) return "app";
   if (layer.srcDir && layer.srcDir !== layer.root)
     return isInside(file, layer.srcDir) ? "app" : undefined;
+  const path = toPosixPath(relative(layer.root, file));
+  if (path.startsWith("app/") || /^(?:app|error)\.vue$/.test(path)) return "app";
   const [first] = path.split("/");
   return first && NUXT_APP_DIRS.has(first) && path.includes("/") ? "app" : undefined;
 }

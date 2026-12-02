@@ -245,28 +245,22 @@ export function hasUnresolvedNitroConfig(ctx: RuleContext, options: StaticConfig
 export function readStaticConfigOptions(
   ctx: RuleContext,
   kind: "nitro" | "nuxt" | "nitro-file",
+  root = ctx.project.root,
 ): StaticConfigOption[] {
-  const key = `nitro:static-config-options:${kind}`;
+  const key = `nitro:static-config-options:${kind}:${root}`;
   let options = ctx.cache.get<StaticConfigOption[]>(key);
   if (!options) {
-    const files =
-      kind === "nuxt"
-        ? NUXT_CONFIG_FILES
-        : kind === "nitro-file"
-          ? NITRO_CONFIG_FILES.filter((file) =>
-              ctx.fs.stat(resolve(ctx.project.root, file))?.isFile(),
-            )
-          : [...NITRO_CONFIG_FILES, ...VITE_CONFIG_FILES];
-    options =
-      kind === "nitro-file" && files.length > 1
-        ? [{ path: [], value: null }]
-        : files.flatMap((file) =>
-            configOptions(
-              ctx.fs,
-              resolve(ctx.project.root, file),
-              kind === "nitro-file" ? ["nitro"] : [],
-            ),
-          );
+    if (kind === "nitro-file") {
+      const files = NITRO_CONFIG_FILES.filter((file) => ctx.fs.stat(resolve(root, file))?.isFile());
+      options =
+        files.length > 1
+          ? [{ path: [], value: null }]
+          : files.flatMap((file) => configOptions(ctx.fs, resolve(root, file), ["nitro"]));
+    } else {
+      const files =
+        kind === "nuxt" ? NUXT_CONFIG_FILES : [...NITRO_CONFIG_FILES, ...VITE_CONFIG_FILES];
+      options = files.flatMap((file) => configOptions(ctx.fs, resolve(root, file)));
+    }
     ctx.cache.set(key, options);
   }
   return options;
@@ -326,19 +320,31 @@ function standaloneNitroServerDirs(ctx: RuleContext): string[] {
   const project = ctx.project;
   const root = project.root;
   const options = readStaticConfigOptions(ctx, "nitro");
+  const major = runtimeMajor(project, "nitro") ?? 2;
+  const dir = standaloneNitroDirectoryOption(options, major);
+  const resolvedDir = resolveStandaloneNitroDirectory(root, dir, major);
+  return resolvedDir ? [resolvedDir] : [];
+}
+
+export function standaloneNitroDirectoryOption(options: StaticConfigOption[], major: number) {
+  const srcDir = staticOptionValue(options, (path) => path.at(-1) === "srcDir");
+  if (major < 3) return srcDir;
   const serverDir = staticOptionValue(
     options,
     (path) => path.at(-1) === "serverDir" && path.at(-2) !== "output",
   );
-  const srcDir = staticOptionValue(options, (path) => path.at(-1) === "srcDir");
-  if ((runtimeMajor(project, "nitro") ?? 2) >= 3) {
-    // Nitro 3 scans nothing unless serverDir (or the deprecated srcDir alias) is set.
-    const dir = serverDir === undefined ? srcDir : serverDir;
-    if (dir === true) return [resolve(root, "server")];
-    return typeof dir === "string" ? [resolve(root, dir || ".")] : [];
-  }
-  if (srcDir === undefined) return [root];
-  return typeof srcDir === "string" ? [resolve(root, srcDir || ".")] : [];
+  return serverDir === undefined ? srcDir : serverDir;
+}
+
+export function resolveStandaloneNitroDirectory(
+  root: string,
+  dir: string | boolean | null | undefined,
+  major: number,
+) {
+  if (typeof dir === "string") return resolve(root, dir || ".");
+  // Nitro 3 has no default scan directory unless serverDir is enabled.
+  if (major >= 3) return dir === true ? resolve(root, "server") : undefined;
+  return dir === undefined ? root : undefined;
 }
 
 function isIgnoredByNuxtDefaults(path: string) {
@@ -350,7 +356,11 @@ export function configFiles(base: string) {
   return ["ts", "mts", "cts", "js", "mjs", "cjs"].map((extension) => `${base}.${extension}`);
 }
 
-function configOptions(fs: RuleFileSystem, file: string, path: string[]): StaticConfigOption[] {
+function configOptions(
+  fs: RuleFileSystem,
+  file: string,
+  path: string[] = [],
+): StaticConfigOption[] {
   const text = fs.readText(file);
   if (text === undefined) return path.length ? [{ path: [], value: null }] : [];
   let program: unknown;
@@ -602,6 +612,7 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
     }
     if (
       ![
+        "rootDir",
         "srcDir",
         "serverDir",
         "scanDirs",
@@ -622,7 +633,7 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
       continue;
     const next = [...path, key];
     const option: StaticConfigOption = { path: next, value: literalValue(property.value) };
-    if (key === "scanSuffixes" && property.kind === "init") {
+    if ((key === "scanSuffixes" || key === "scanDirs") && property.kind === "init") {
       const strings = literalStringArray(property.value);
       if (strings) option.strings = strings;
     }

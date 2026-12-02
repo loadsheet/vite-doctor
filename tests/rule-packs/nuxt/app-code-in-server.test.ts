@@ -291,9 +291,11 @@ test("uses literal srcDir and serverDir without a manifest", async () => {
     files: {
       "nuxt.config.ts": `export default defineNuxtConfig({ srcDir: 'frontend', serverDir: 'backend' })`,
       "frontend/lib/format.ts": `import '#server/utils/price'\nexport const locale = navigator.language`,
+      "app/utils/task.ts": `import '#server/utils/price'\nexport type Task = string`,
       "backend/utils/price.ts": `import '~/lib/format'`,
+      "backend/utils/task.ts": `import type { Task } from '~~/app/utils/task'`,
     },
-    rules: [noAppCodeInServer, noServerUtilsInApp],
+    rules: [noAppCodeInServer, noAppTypesInServer, noServerUtilsInApp],
   });
   expect(result.diagnostics.map(({ code }) => code).sort()).toEqual(["NUXT0075", "NUXT0108"]);
 });
