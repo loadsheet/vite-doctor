@@ -392,10 +392,16 @@ test.each([
     reports: true,
   },
   { prepared: true, usage: '<ClientOnly><component :is="Panel" /></ClientOnly>', reports: false },
+  {
+    prepared: true,
+    usage: '<div><ClientOnly><component :is="Panel" /></ClientOnly><RenderPanel /></div>',
+    script: "import { h } from 'vue'; const RenderPanel = () => h(Panel)",
+    reports: true,
+  },
   { prepared: false, usage: "<Unrelated />", reports: false },
 ])(
   "VUE0052 keeps possible SSR callers (prepared: $prepared, usage: $usage)",
-  async ({ prepared, usage, reports }) => {
+  async ({ prepared, usage, script, reports }) => {
     const result = await runRuleFixture({
       rule: noInvalidRootNesting,
       framework: "nuxt",
@@ -413,7 +419,10 @@ test.each([
           "<ClientOnly><Panel /></ClientOnly>",
           "../components/dashboard",
         ),
-        "app/pages/about.vue": `<script setup>const Panel = resolveComponent('Panel')</script>${component(usage)}`,
+        "app/pages/about.vue": `<script setup>
+const Panel = resolveComponent('Panel')
+${script ?? ""}
+</script>${component(usage)}`,
       },
     });
     expect(located(result)).toEqual(

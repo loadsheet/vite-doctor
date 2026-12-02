@@ -95,6 +95,7 @@ export function createComponentFactsCollector(
   const namespaceAttrsReaders = new Set<AnyNode>();
   let importEnd = -1;
   readScriptDeclarations(facts, descriptor, scriptAst, rangeOf);
+  const lookups = setupComponentLookups(descriptor, scriptAst);
   return {
     visitScript(node) {
       if (
@@ -108,7 +109,8 @@ export function createComponentFactsCollector(
         return;
       }
       if (node.type === "Identifier" || node.type === "JSXIdentifier") {
-        if (node.start >= importEnd) references.add(node.name);
+        const lookup = lookups.get(node.name);
+        if (lookup ? node !== lookup.id : node.start >= importEnd) references.add(node.name);
         return;
       }
       if (
@@ -124,7 +126,22 @@ export function createComponentFactsCollector(
       }
     },
     finish(template, visitAttribute) {
-      if (template) walkComponentTemplate(facts, template, references, rangeOf, visitAttribute);
+      if (template)
+        walkComponentTemplate(facts, template, references, lookups, rangeOf, visitAttribute);
+      if (lookups.size) {
+        const dynamicBindings = new Set(facts.dynamicRenders.map(({ binding }) => binding));
+        const staticBindings = new Set(
+          facts.usages.flatMap(({ tag }) => tagCandidates(tag.split(".")[0]!)),
+        );
+        for (const [binding, { offset }] of lookups) {
+          if (
+            dynamicBindings.has(binding) &&
+            !staticBindings.has(binding) &&
+            !references.has(binding)
+          )
+            (facts.templateOnlyDynamicLookups ??= []).push({ binding, offset });
+        }
+      }
       facts.readsAttrs ||= references.has("$attrs");
       if (!facts.readsAttrs)
         readAttrsReferences(facts, scriptAst, references, namespaceAttrsReaders);
@@ -133,6 +150,31 @@ export function createComponentFactsCollector(
       return facts;
     },
   };
+}
+
+function setupComponentLookups(descriptor: AnyNode, program: AnyNode) {
+  const lookups = new Map<string, { id: AnyNode; offset: number }>();
+  const setup = blockRange(descriptor?.scriptSetup);
+  if (!setup || descriptor?.script?.src) return lookups;
+  for (const statement of program?.body ?? []) {
+    if (
+      statement.type !== "VariableDeclaration" ||
+      statement.kind !== "const" ||
+      statement.start < setup[0] ||
+      statement.end > setup[1]
+    )
+      continue;
+    for (const { id, init } of statement.declarations) {
+      if (
+        id.type === "Identifier" &&
+        init?.type === "CallExpression" &&
+        init.callee.type === "Identifier" &&
+        init.callee.name === "resolveComponent"
+      )
+        lookups.set(id.name, { id, offset: init.start });
+    }
+  }
+  return lookups;
 }
 
 function inlineRouteRulesMayDisableSsr(argument: AnyNode): boolean {
@@ -972,6 +1014,7 @@ function memberPath(node: AnyNode): string | undefined {
 interface TemplateWalk {
   facts: ComponentFacts;
   references: Set<string>;
+  lookups: ReadonlyMap<string, unknown>;
   rangeOf: RangeOf;
   visitAttribute: (name: string, value: string | undefined, start: number, end: number) => void;
 }
@@ -980,10 +1023,11 @@ function walkComponentTemplate(
   facts: ComponentFacts,
   root: TemplateRootNode,
   references: Set<string>,
+  lookups: TemplateWalk["lookups"],
   rangeOf: RangeOf,
   visitAttribute: TemplateWalk["visitAttribute"],
 ): void {
-  const walk: TemplateWalk = { facts, references, rangeOf, visitAttribute };
+  const walk: TemplateWalk = { facts, references, lookups, rangeOf, visitAttribute };
   for (const node of templateRoots(root)) {
     if (node.type === "comment") continue;
     const branches =
@@ -1077,7 +1121,7 @@ function walkElement(walk: TemplateWalk, element: TemplateElementNode, place: Wa
     : undefined;
   const dynamicIs = explicitDynamic ? isProp : undefined;
   let dynamicLiteral = false;
-  let dynamicImport: string | undefined;
+  let trackedDynamicBinding: string | undefined;
   if (dynamicIs?.type === TemplateNodeType.ATTRIBUTE) {
     if (dynamicIs.value)
       walk.facts.dynamicRenders.push({ wrappers, name: dynamicIs.value.content });
@@ -1089,7 +1133,11 @@ function walkElement(walk: TemplateWalk, element: TemplateElementNode, place: Wa
     const name =
       target?.type === "Literal" && typeof target.value === "string" ? target.value : undefined;
     dynamicLiteral = name !== undefined;
-    if (walk.facts.imports.some((item) => item.local === binding)) dynamicImport = binding;
+    if (
+      binding &&
+      (walk.lookups.has(binding) || walk.facts.imports.some((item) => item.local === binding))
+    )
+      trackedDynamicBinding = binding;
     walk.facts.dynamicRenders.push({ wrappers, binding, name });
   }
   const here = {
@@ -1129,7 +1177,15 @@ function walkElement(walk: TemplateWalk, element: TemplateElementNode, place: Wa
       prop.name !== "slot" &&
       (prop !== dynamicIs || !dynamicLiteral)
     )
-      readExpression(walk, prop.exp.content, prop === dynamicIs ? dynamicImport : undefined);
+      readExpression(
+        walk,
+        prop.exp.content,
+        prop === dynamicIs ? trackedDynamicBinding : undefined,
+      );
+    if (prop.name === "bind" && !prop.exp && prop.arg?.isStatic && prop !== dynamicIs) {
+      const name = camelize(prop.arg.content);
+      if (walk.lookups.has(name)) walk.references.add(name);
+    }
     if (prop.name === "for" && prop.forParseResult)
       readExpression(walk, prop.forParseResult.source.content);
     if (prop.arg && !prop.arg.isStatic) readExpression(walk, prop.arg.content);

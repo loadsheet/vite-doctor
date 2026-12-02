@@ -7,10 +7,15 @@ import { captureClientOnlyRouteInputs } from "../../../src/core/internal/nuxt-ro
 import { sha256 } from "../../../src/core/internal/utils.ts";
 import { runViteDoctor } from "../../../src/doctor.ts";
 import { withFixture, writeFileManifest } from "./nuxt-modern-rules-fixture.ts";
-import { createProjectFixture, runRuleFixture } from "../../../src/core/testkit.ts";
+import {
+  createProjectFixture,
+  runProjectFixture,
+  runRuleFixture,
+} from "../../../src/core/testkit.ts";
 import nuxtRulePack, {
   requireClientOnlyFallback,
 } from "../../../src/rule-packs/nuxt/rules/nuxt/index.ts";
+import { noUnpassedProps } from "../../../src/rule-packs/vue/rules/vue/no-unpassed-props.ts";
 import { getRuleDocuments, rulesCollectionSource } from "../../../docs/rules/source.ts";
 
 const ruleId = "nuxt/hydration/require-clientonly-fallback";
@@ -456,30 +461,43 @@ import { ReportPanel as Panel } from '#components'
   expect(result.diagnostics.some(({ file }) => file.endsWith("app/app.vue"))).toBe(true);
 });
 
-test("still suppresses the inner diagnostic when a literal lookup renders a server placeholder", async () => {
-  const panel = "app/components/ReportPanel.vue";
-  const manifest = registration({ ReportPanel: panel }, "client");
-  manifest.resolvedComponents.push({
-    name: "ReportPanel",
-    file: "node_modules/nuxt/dist/app/components/server-placeholder.js",
-    mode: "all",
-    global: false,
-  });
-  const result = await runRuleFixture({
-    rule: requireClientOnlyFallback,
-    framework: "nuxt",
-    files: {
-      [panel]: "<template><ClientOnly><div>Chart</div></ClientOnly></template>",
-      ".nuxt/doctor.manifest.json": JSON.stringify(manifest),
-      "app/app.vue": "<template><ClientOnly><ReportPanel /></ClientOnly><NuxtPage /></template>",
-      "app/pages/index.vue": `<script>
+test.each([false, true])(
+  "keeps browser callers separate from server placeholders (lookup: %s)",
+  async (lookup) => {
+    const panel = "app/components/ReportPanel.vue";
+    const manifest = registration({ ReportPanel: panel }, "client");
+    manifest.resolvedComponents.push({
+      name: "ReportPanel",
+      file: "node_modules/nuxt/dist/app/components/server-placeholder.js",
+      mode: "all",
+      global: false,
+    });
+    const result = await runProjectFixture({
+      rules: [requireClientOnlyFallback, noUnpassedProps],
+      framework: "nuxt",
+      files: {
+        [panel]: `<script setup lang="ts">defineProps<{ label?: string }>()</script>
+<template><ClientOnly><div>{{ label }}</div></ClientOnly></template>`,
+        ".nuxt/doctor.manifest.json": JSON.stringify(manifest),
+        "app/app.vue": "<template><ClientOnly><ReportPanel /></ClientOnly><NuxtPage /></template>",
+        ...(lookup && {
+          "app/pages/index.vue": `<script>
 import { h, resolveComponent } from 'vue'
-export default { render() { return h(resolveComponent('ReportPanel')) } }
+export default { render() { return h(resolveComponent('ReportPanel'), { label: 'live' }) } }
 </script>`,
-    },
-  });
-  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(["app.vue"]);
-});
+        }),
+      },
+    });
+    expect(
+      result.diagnostics
+        .filter(({ code }) => code === "NUXT0086")
+        .map(({ file }) => file.split("/").at(-1)),
+    ).toEqual(["app.vue"]);
+    expect(result.diagnostics.filter(({ code }) => code === "VUE0039")).toHaveLength(
+      lookup ? 0 : 1,
+    );
+  },
+);
 
 test.each([
   ["export { Other as Panel, type Clock } from '#components'", false, true],
