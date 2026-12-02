@@ -234,3 +234,27 @@ test("skips templates written in another language", async () => {
   });
   expect(result.diagnostics).toEqual([]);
 });
+
+test("explains the dropped slot key in incubrain/foundry layer/app/components/section/SectionWrapper.vue:60", async () => {
+  const diagnostics = await diagnose(`
+  <UPageSection>
+    <template v-for="(_, slot) in $slots" :key="slot" #[slot]="scope">
+      <slot :name="slot" v-bind="scope || {}" />
+    </template>
+  </UPageSection>
+  <template v-for="item in items" :key="item.id"><span>{{ item.label }}</span></template>
+  <template v-if="open" :key="panel"><section /></template>`);
+
+  expect(diagnostics.map(({ source, why, suggestion }) => [source, why, suggestion])).toEqual([
+    [
+      ':key="slot"',
+      "`:key` on <template #[slot]> is dropped. Vue uses this template to define a slot, so the authored key does not control runtime identity.",
+      "Remove `:key` from the slot template.",
+    ],
+    [
+      ':key="panel"',
+      "`:key` on <template v-if> is dropped. A <template> with v-if renders only its children, so Vue never applies `:key`: the authored key does not control runtime identity.",
+      "Put `:key` on the rendered element or component whose identity it should control.",
+    ],
+  ]);
+});
