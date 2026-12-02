@@ -10,15 +10,10 @@ const route = useRoute();
 const framework = computed(() => String(route.params.framework) as Framework);
 const meta = computed(() => FRAMEWORK_META[framework.value]);
 
-useHead(() => ({
-  title: `${meta.value.label} rules`,
-  meta: [
-    {
-      name: "description",
-      content: `Browse ${meta.value.label} Doctor rules and installation guidance.`,
-    },
-  ],
-}));
+useSeoMeta({
+  title: () => `${meta.value.label} rules`,
+  description: () => `Browse ${meta.value.label} Doctor rules and installation guidance.`,
+});
 </script>
 
 <template>
