@@ -474,3 +474,115 @@ function add(t: string) { todos.value.push(t) }
 <template><p>{{ todos.length }}</p></template>`),
   ).toEqual([]);
 });
+
+test("reports the onNuxtReady write in Rule-34/App app/pages/premium/sign-in.vue:51", async () => {
+  const signIn = component(
+    `const formData = shallowRef({ password: '' })
+onNuxtReady(() => {
+  const route = useRoute()
+  const license = Array.isArray(route.query.license) ? route.query.license[0] : route.query.license
+  if (typeof license === 'string' && license) {
+    formData.value.password = license
+    onSubmit()
+  }
+})`,
+    '<input v-model.trim="formData.password" />',
+  );
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: noShallowRefDeepMutation,
+    files: {
+      "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['@nuxt/image'], $test: {} })",
+      "app/pages/premium/sign-in.vue": signIn,
+      "app/pages/imported.vue": signIn
+        .replace("const formData", "import { onNuxtReady as ready } from '#app'\nconst formData")
+        .replace("onNuxtReady(()", "ready(()"),
+      "app/pages/shadowed.vue": signIn.replace(
+        "const formData",
+        "const onNuxtReady = (fn: () => void) => fn()\nconst formData",
+      ),
+      "app/pages/replaced.vue": signIn.replace(
+        "formData.value.password = license",
+        "formData.value = { password: license }",
+      ),
+    },
+  });
+
+  expect(
+    result.diagnostics.map(({ file, why }) => [
+      file.split("/").at(-1),
+      why?.includes("This changes formData.value.password in place after setup"),
+    ]),
+  ).toEqual([
+    ["imported.vue", true],
+    ["sign-in.vue", true],
+  ]);
+});
+
+const readyScript = `const todos = shallowRef([])
+onNuxtReady(() => { todos.value.push('seed') })`;
+
+test.each([
+  ["a replacement", "name: 'onNuxtReady'", ["explicit.vue"]],
+  ["an aliased replacement", "name: 'ready', as: 'onNuxtReady'", ["explicit.vue"]],
+  ["an unrelated import", "name: 'ready'", ["auto.vue", "explicit.vue", "registry.vue"]],
+])("checks manifest-free onNuxtReady with %s in Nuxt imports", async (_, binding, expected) => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: noShallowRefDeepMutation,
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({
+        imports: { imports: [{ ${binding}, from: '~/lib/ready', priority: 10 }] },
+      })`,
+      "app/lib/ready.ts": `export function onNuxtReady(fn: () => void) { fn() }
+export { onNuxtReady as ready }`,
+      "app/pages/auto.vue": component(readyScript),
+      "app/pages/registry.vue": component(`import { onNuxtReady } from '#imports'\n${readyScript}`),
+      "app/pages/explicit.vue": component(`import { onNuxtReady } from '#app'\n${readyScript}`),
+    },
+  });
+
+  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(expected);
+});
+
+test("recognizes onNuxtReady from Nuxt's runtime auto-import registry", async () => {
+  const entry = { name: "onNuxtReady", from: "#app/composables/ready", kind: "nuxt" };
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: noShallowRefDeepMutation,
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date().toISOString(),
+        appDir: "app",
+        autoImportEnabled: true,
+        autoImports: [entry],
+        runtimeAutoImports: [entry],
+      }),
+      "app/pages/auto.vue": component(readyScript),
+      "app/pages/registry.vue": component(`import { onNuxtReady } from '#imports'\n${readyScript}`),
+    },
+  });
+
+  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual([
+    "auto.vue",
+    "registry.vue",
+  ]);
+});
+
+test("trusts explicit Nuxt imports but not auto-imports a resolver can redirect", async () => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: noShallowRefDeepMutation,
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({
+        imports: { resolveId: id => id === '#app/composables/ready' ? '~/lib/ready' : id },
+      })`,
+      "app/lib/ready.ts": "export const onNuxtReady = (fn: () => void) => fn()",
+      "app/pages/auto.vue": component(readyScript),
+      "app/pages/registry.vue": component(`import { onNuxtReady } from '#imports'\n${readyScript}`),
+      "app/pages/explicit.vue": component(`import { onNuxtReady } from '#app'\n${readyScript}`),
+    },
+  });
+
+  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(["explicit.vue"]);
+});
