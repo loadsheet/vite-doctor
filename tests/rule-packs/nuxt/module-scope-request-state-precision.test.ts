@@ -295,6 +295,32 @@ test.each([
 );
 
 test.each([
+  "readCatalog()",
+  "readCatalog().then(catalog => { if (GUARD) return useCookie('catalog').value; return catalog })",
+  "readCatalog().finally(() => { if (GUARD) return Promise.reject(useCookie('catalog').value) })",
+  "new Promise(resolve => { if (GUARD) resolve(useCookie('catalog').value); else resolve(readCatalog()) })",
+  "new Promise(resolve => { if (GUARD) throw useCookie('catalog').value; resolve(readCatalog()) })",
+  "(async function () { if (GUARD) this.catalog = 'public'; return readCatalog() })()",
+])("traces only SSR-reachable operations in %s", async (expression) => {
+  for (const runtime of ["client", "server"]) {
+    const guard = `import.meta.${runtime}`;
+    expect(
+      await reported({
+        "app/plugins/cache.server.ts": `let cached: unknown
+async function readCatalog() {
+  ${expression === "readCatalog()" ? `if (${guard}) return useCookie('catalog').value` : ""}
+  return $fetch('https://example.com/public/catalog')
+}
+export default defineNuxtPlugin(() => {
+  cached ??= ${expression.replace("GUARD", guard)}
+})`,
+      }),
+      runtime,
+    ).toEqual(runtime === "server" ? ["app/plugins/cache.server.ts:1"] : []);
+  }
+});
+
+test.each([
   "getCatalog().finally(() => console.log(path))",
   "getCatalog().then(catalog => { console.log(path); return catalog })",
   "new Promise(resolve => { console.log(path); resolve('catalog') })",

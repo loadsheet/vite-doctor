@@ -250,6 +250,71 @@ test("another useState with the same key can set the flag", async () => {
   expect(lines).toContain("app/components/onboarding/OnboardingDemoWidget.vue:62");
 });
 
+test.each([
+  "useState(`gate`, () => true)",
+  "import { useState as state } from '#app'; state('gate', () => true)",
+  "import * as app from '#app'; app.useState('gate', () => true)",
+  "const key = 'gate'; useState(key, () => true)",
+  "useState(getKey(), () => true)",
+])("another potentially shared Nuxt state call keeps the watcher diagnostic: %s", async (other) => {
+  expect(
+    await reported(noBrowserGlobalInUniversalCode, {
+      "app/pages/index.vue": gatePage("const flag = useState('gate', () => false)"),
+      "app/plugins/gate.ts": other,
+    }),
+  ).toContain("app/pages/index.vue:3");
+});
+
+const gatePage = (setup: string) => `<script setup>
+${setup}
+watch(() => flag.value, () => { if (!flag.value) return; document.title = 'open' }, { immediate: true })
+</script>
+<template><article /></template>`;
+
+test("an immediate watcher behind an unshared false state stays quiet", async () => {
+  expect(
+    await reported(noBrowserGlobalInUniversalCode, {
+      "app/pages/index.vue": gatePage("const flag = useState('gate', () => false)"),
+    }),
+  ).toEqual([]);
+});
+
+test.each([
+  "[flag.value] = [true]",
+  "({ open: flag.value } = { open: true })",
+  "for (flag.value of [true]) {}",
+])("a nested or loop assignment keeps the watcher diagnostic: %s", async (write) => {
+  expect(
+    await reported(noBrowserGlobalInUniversalCode, {
+      "app/pages/index.vue": gatePage(`const flag = useState('gate', () => false); ${write}`),
+    }),
+  ).toContain("app/pages/index.vue:3");
+});
+
+test.each([
+  ["if (import.meta.server) return { flag: ref(true) }; return { flag }", "", ""],
+  ["return { flag, open, activate: open }", ", open", "; open()"],
+  ["return { flag }", "", ""],
+])(
+  "an alternate return or another SSR consumer keeps the watcher diagnostic: %s",
+  async (body, alias, call) => {
+    expect(
+      await reported(noBrowserGlobalInUniversalCode, {
+        "app/pages/index.vue": gatePage(`const { flag${alias} } = useGate()${call}`),
+        "app/composables/useGate.ts": `export function useGate() {
+      const flag = useState('gate', () => false)
+      function open() { flag.value = true }
+      ${body}
+    }`,
+        ...(body === "return { flag }" && {
+          "app/plugins/gate.ts": `import * as gates from '../composables/useGate'
+        export default defineNuxtPlugin(() => { const { flag } = gates.useGate(); flag.value = true })`,
+        }),
+      }),
+    ).toContain("app/pages/index.vue:3");
+  },
+);
+
 test("an immediate watcher that reaches window without a server-false gate still reports", async () => {
   expect(
     await reported(noBrowserGlobalInUniversalCode, {
@@ -281,12 +346,23 @@ watch(() => props.slug, async () => {
 `;
   const files = {
     "nuxt.config.ts": "export default { routeRules: { '/widget/embed': { ssr: false } } }",
-    "app/pages/widget/embed.vue":
-      '<template><WidgetEmbedChat /><SharedArticle slug="a" /></template>',
-    "app/pages/index.vue": '<template><SharedArticle slug="a" /></template>',
+    "app/pages/widget/embed.vue": `<script setup>
+import MetaWidget from '../../components/MetaWidget.vue'
+definePageMeta({ embedWidget: MetaWidget })
+</script>
+<template><WidgetEmbedChat /><SharedArticle slug="a" /><BarrelArticle slug="a" /></template>`,
+    "app/pages/index.vue": `<script setup>
+import { Article } from '../ui'
+</script>
+<template><SharedArticle slug="a" /><Article slug="a" /></template>`,
+    "app/ui.ts": "export { default as Article } from './components/BarrelArticle.vue'",
+    "app/components/BarrelArticle.vue": article,
+    "app/components/MetaWidget.vue": `<script>document.title = 'embed'</script>
+<template><article /></template>`,
     "app/components/WidgetEmbed/WidgetEmbedChat.vue":
       '<template><WidgetEmbedArticle slug="a" /></template>',
-    "app/components/WidgetEmbed/WidgetEmbedArticle.vue": article,
+    "app/components/WidgetEmbed/WidgetEmbedArticle.vue":
+      article + `<script lang="ts">document.title = 'module'</script>`,
     "app/components/SharedArticle.vue": article,
   };
   let nuxt: Awaited<ReturnType<typeof loadNuxt>> | undefined;
@@ -333,8 +409,14 @@ watch(() => props.slug, async () => {
     expect(
       result.diagnostics
         .filter(({ code }) => code === "NUXT0029")
-        .map(({ file, range }) => `${file?.split("/").pop()}:${range?.line}`),
-    ).toEqual(["SharedArticle.vue:4"]);
+        .map(({ file, range }) => `${file?.split("/").pop()}:${range?.line}`)
+        .sort(),
+    ).toEqual([
+      "BarrelArticle.vue:4",
+      "MetaWidget.vue:1",
+      "SharedArticle.vue:4",
+      "WidgetEmbedArticle.vue:8",
+    ]);
   } finally {
     await nuxt?.close();
     process.chdir(cwd);

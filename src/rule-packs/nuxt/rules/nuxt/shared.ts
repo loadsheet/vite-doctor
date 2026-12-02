@@ -8,6 +8,7 @@ import {
   type TemplateElementNode,
 } from "../../../../core/index.js";
 import { doctorInternalDiagnostics } from "../../../../core/internal-diagnostic-handles.js";
+import { staticMemberName, unwrapExpression } from "../../../../core/internal/request-values.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
 import {
   namePattern,
@@ -202,26 +203,75 @@ export function isVueUseBrowserGlobalTarget(node: AnyNode) {
   );
 }
 
-/** A read outside any function in a plain module runs on import, before any component exists. */
-export function isModuleScopeRead(ctx: RuleContext, node: AnyNode) {
-  return (
-    !ctx.file.relativePath.endsWith(".vue") && nearestFunctionOrProgram(node)?.type === "Program"
-  );
+const REQUEST_URL_PROPERTIES = new Set([
+  "hostname",
+  "host",
+  "origin",
+  "port",
+  "protocol",
+  "pathname",
+  "search",
+]);
+
+function outerExpression(node: AnyNode) {
+  while (
+    node.__doctorParent?.expression === node &&
+    (node.__doctorParent.type === "ChainExpression" ||
+      unwrapExpression(node.__doctorParent) !== node.__doctorParent)
+  ) {
+    node = node.__doctorParent;
+  }
+  return node;
+}
+
+function memberAccess(object: AnyNode) {
+  object = outerExpression(object);
+  const member = object.__doctorParent;
+  return member?.type === "MemberExpression" && member.object === object ? member : undefined;
+}
+
+function isRequestUrlRead(node: AnyNode) {
+  let location = node;
+  if (node.name === "window" || node.name === "document") {
+    location = memberAccess(node);
+    if (staticMemberName(location) !== "location") return false;
+  } else if (node.name !== "location") return false;
+
+  const access = memberAccess(location);
+  const property = staticMemberName(access);
+  if (!property || !REQUEST_URL_PROPERTIES.has(property)) return false;
+  let target = outerExpression(access);
+  for (let parent = target.__doctorParent; parent; parent = target.__doctorParent) {
+    if (
+      parent.type === "AssignmentExpression" ||
+      parent.type === "AssignmentPattern" ||
+      parent.type === "ForInStatement" ||
+      parent.type === "ForOfStatement"
+    )
+      return parent.left !== target;
+    if (parent.type === "UpdateExpression" || parent.operator === "delete") return false;
+    if (
+      parent.type !== "ArrayPattern" &&
+      parent.type !== "ObjectPattern" &&
+      !(parent.type === "RestElement" && parent.argument === target) &&
+      !(
+        parent.type === "Property" &&
+        parent.value === target &&
+        parent.__doctorParent?.type === "ObjectPattern"
+      )
+    )
+      break;
+    target = parent;
+  }
+  return true;
 }
 
 export function replacementForBrowserGlobal(node: AnyNode, moduleScope = false) {
   const name: string = node.name;
   if (moduleScope) {
-    const parent = node.__doctorParent;
-    const readsLocation =
-      name === "location" ||
-      (parent?.type === "MemberExpression" &&
-        parent.object === node &&
-        !parent.computed &&
-        parent.property?.name === "location");
-    return readsLocation
+    return isRequestUrlRead(node)
       ? "This read runs when the module is imported, which <ClientOnly> and onMounted() can't defer. Turn the value into a function that reads useRequestURL(), which works on the server and the client, and call it from setup, a plugin or middleware."
-      : `This read runs when the module is imported, which <ClientOnly> and onMounted() can't defer. Turn the value into a function that reads ${name} at call time behind import.meta.client, or move the module to a .client plugin.`;
+      : "This browser access runs when the module is imported, which <ClientOnly> and onMounted() can't defer. Move the operation into a function and call it from client-only code or behind import.meta.client. If the value drives SSR markup, use the same initial value on the server and client and invoke it in onMounted() to update that value, or use CSS for viewport-dependent layout.";
   }
   if (name === "localStorage" || name === "sessionStorage")
     return "Use useCookie() for SSR-visible preference state, or read browser storage inside onMounted().";

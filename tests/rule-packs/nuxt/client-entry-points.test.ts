@@ -2,7 +2,10 @@ import { writeFileSync } from "node:fs";
 import { join, relative } from "pathe";
 import { expect, test } from "vite-plus/test";
 import { runViteDoctor } from "../../../src/doctor.ts";
-import { noBrowserGlobalInUniversalCode } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
+import {
+  navigateToExternal,
+  noBrowserGlobalInUniversalCode,
+} from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
 import { createProjectFixture, runRuleFixture } from "../../../src/core/testkit.ts";
 
 async function reported(files: Record<string, string>) {
@@ -283,6 +286,46 @@ export default component({ mounted() { window.scrollTo(0, 0) } })
         "app/pages/unbound.vue": `<script>export default defineNuxtComponent({ mounted() { window.scrollTo(0, 0) } })</script>`,
       }),
     ).toEqual(["app/pages/unbound.vue:1"]);
+  },
+);
+
+test.each([
+  { autoImport: "process.env.NODE_ENV !== 'test'", fallback: true },
+  { autoImport: "false", fallback: false },
+])(
+  "preserves source-only diagnostic fallback for autoImport: $autoImport",
+  async ({ autoImport, fallback }) => {
+    const fixture = createProjectFixture({
+      framework: "nuxt",
+      files: {
+        "nuxt.config.ts": `export default defineNuxtConfig({ imports: { autoImport: ${autoImport} } })`,
+        "app/utils/read-width.ts": "export const readWidth = () => window.innerWidth",
+        "app/pages/index.vue": `<script setup>
+readWidth()
+await navigateTo('https://example.test')
+</script>`,
+        "app/pages/options.vue": `<script>export default defineNuxtComponent({ mounted() { window.scrollTo(0, 0) } })</script>`,
+      },
+    });
+    try {
+      const { diagnostics, project } = await fixture.run({
+        rules: [noBrowserGlobalInUniversalCode, navigateToExternal],
+        run: {
+          analyses: "graph",
+          rules: `${noBrowserGlobalInUniversalCode.meta.id},${navigateToExternal.meta.id}`,
+        },
+      });
+      expect(diagnostics.map(({ code }) => code).sort()).toEqual(
+        fallback ? ["NUXT0029", "NUXT0029", "NUXT0101"] : ["NUXT0029"],
+      );
+      expect(
+        project.evidenceGaps?.some(({ message }) =>
+          message.includes("which names Nuxt auto-imports"),
+        ) ?? false,
+      ).toBe(fallback);
+    } finally {
+      await fixture.dispose();
+    }
   },
 );
 

@@ -1,15 +1,32 @@
 import { relative } from "pathe";
 import {
-  AnyNode,
   BROWSER_GLOBALS,
   createRule,
-  isModuleScopeRead,
+  nearestFunctionOrProgram,
   rendersOnServer,
   replacementForBrowserGlobal,
   report,
+  type AnyNode,
 } from "./shared.js";
 import { rendersOnlyInClientOnlyPages } from "./browser-global-callers.js";
+import type { RuleContext } from "../../../../core/index.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
+import { blockRange, inRange, moduleScriptRange } from "./module-scope-state.js";
+
+function isModuleScopeRead(ctx: RuleContext, node: AnyNode) {
+  if (nearestFunctionOrProgram(node)?.type !== "Program" || !inRange(node, moduleScriptRange(ctx)))
+    return false;
+  for (let child = node; child.__doctorParent; child = child.__doctorParent) {
+    const parent = child.__doctorParent;
+    if (
+      (parent.type === "PropertyDefinition" || parent.type === "AccessorProperty") &&
+      !parent.static &&
+      parent.value === child
+    )
+      return false;
+  }
+  return true;
+}
 
 export const noBrowserGlobalInUniversalCode = createRule({
   meta: {
@@ -22,14 +39,18 @@ export const noBrowserGlobalInUniversalCode = createRule({
     docsUrl:
       "https://nuxt.com/docs/4.x/guide/best-practices/hydration#browser-only-apis-in-server-context",
     reportScope: "project",
-    requires: { script: true, nuxt: true },
+    cacheScope: "none",
+    requires: { script: true, nuxt: true, crossFile: true },
   },
-  create(ctx) {
-    if (!rendersOnServer(ctx) || rendersOnlyInClientOnlyPages(ctx)) return;
+  async create(ctx) {
+    if (!rendersOnServer(ctx)) return;
+    const setup = blockRange(ctx, "scriptSetup");
+    const clientOnlySetup = setup && (await rendersOnlyInClientOnlyPages(ctx)) ? setup : null;
     const evidence = createNuxtRuntimeEvidence(ctx);
     return {
       Identifier(node: AnyNode) {
         if (!BROWSER_GLOBALS.has(node.name)) return;
+        if (inRange(node, clientOnlySetup)) return;
         if (!evidence.isActionableUniversalBrowserGlobal(node)) return;
         const caller = evidence.universalBrowserGlobalCaller(node);
         report(

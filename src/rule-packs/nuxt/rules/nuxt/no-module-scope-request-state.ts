@@ -27,6 +27,7 @@ import {
   type SourceRange as Range,
 } from "./module-scope-state.js";
 import { hasOnlyClientCallers } from "./browser-global-callers.js";
+import { isSkippedBySsrFlag } from "./execution-evidence.js";
 import { owningAppRendersOnServer } from "./file-classification.js";
 
 const RULE_ID = "nuxt/ssr/no-module-scope-request-state";
@@ -175,6 +176,7 @@ function isRequestScopedValue(
       node.type === "ThisExpression" ||
       (node.type === "CallExpression" && isRequestScopedCall(node, bindingOf, key)),
     asyncCallBinding: bindingOf,
+    isSkippedOperation: isSkippedBySsrFlag,
     isRequestEffect: (node) => {
       let target = unwrap(node.left ?? node.argument);
       while (target?.type === "MemberExpression") target = unwrap(target.object);

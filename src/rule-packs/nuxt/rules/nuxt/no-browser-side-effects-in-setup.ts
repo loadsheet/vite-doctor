@@ -38,11 +38,14 @@ export const noBrowserSideEffectsInSetup = createRule({
           hasNoSsrCaller(ctx, node)
         )
           return;
+        const runsDuringSsr =
+          evidence.universalBrowserGlobalCaller(node) ||
+          evidence.executionFor(node) === "setup-time";
         report(
           ctx,
           node,
           "nuxt/hydration/no-browser-side-effects-in-setup",
-          evidence.universalBrowserGlobalSeverity(node),
+          runsDuringSsr ? "error" : "warn",
           "hydration",
           `${name} is a browser-only side effect in universal code. Move it to onMounted() or a client-only plugin.`,
           `Move ${name} into onMounted(), a client-only plugin, or a client-only execution branch.`,
