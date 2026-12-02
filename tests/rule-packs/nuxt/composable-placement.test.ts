@@ -524,6 +524,20 @@ export const useMessage = () => show()`,
   },
 );
 
+test.each([
+  { srcDir: "", expected: [] },
+  { srcDir: ".", expected: ["NUXT0078"] },
+])("NUXT0078 resolves source aliases with srcDir=$srcDir", async ({ srcDir, expected }) => {
+  const result = await runNuxt(noStatelessComposable, {
+    "nuxt.config.ts": `export default defineNuxtConfig({ srcDir: ${JSON.stringify(srcDir)} })`,
+    "app/composables/useMessage.ts": `import { notify } from '~/lib/notify'
+export const useMessage = () => notify()`,
+    "app/lib/notify.ts": `export const notify = () => useNuxtApp()`,
+    "lib/notify.ts": `export const notify = () => 'plain'`,
+  });
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(expected);
+});
+
 test("NUXT0078 does not assume root aliases when the layer setting is unknown", async () => {
   const result = await runNuxt(noStatelessComposable, {
     "nuxt.config.ts": `export default defineNuxtConfig({

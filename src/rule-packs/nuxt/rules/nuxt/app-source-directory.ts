@@ -24,8 +24,9 @@ export function readNuxtAppSourceDirectory(
   config = readNuxtConfigFile(ctx, root),
 ): string | undefined {
   const srcDir = config && readExportedNuxtOption(config.file, config.text, "srcDir");
+  if (srcDir === undefined || srcDir?.value === "") return inferNuxtAppSourceDirectory(ctx, root);
   if (typeof srcDir?.value === "string") return resolve(root, srcDir.value);
-  return srcDir === undefined ? inferNuxtAppSourceDirectory(ctx, root) : undefined;
+  return undefined;
 }
 
 export function inferNuxtAppSourceDirectory(ctx: RuleContext, root: string): string | undefined {
@@ -75,9 +76,9 @@ function resolveNuxtAliasBase(
     const srcDir =
       layer.srcDir !== undefined
         ? resolve(root, layer.srcDir)
-        : typeof src?.value === "string"
+        : typeof src?.value === "string" && src.value !== ""
           ? resolve(root, src.value)
-          : src !== undefined
+          : src !== undefined && src?.value !== ""
             ? undefined
             : current && layer.priority === 0 && nuxt.appDir
               ? resolve(ctx.project.root, nuxt.appDir)
