@@ -281,6 +281,7 @@ export interface AutoImportEntry {
 export interface NuxtProjectInfo {
   version: string;
   appDir: string;
+  resolvedAppDir?: string;
   appRoots: string[];
   autoImportEnabled: boolean;
   autoImportHasResolver?: boolean;
@@ -289,6 +290,7 @@ export interface NuxtProjectInfo {
   /** All resolved auto-import entries, including names shadowed in the lookup map. */
   autoImportEntries?: AutoImportEntry[];
   runtimeAutoImportEntries?: AutoImportEntry[];
+  runtimeAutoImportHasResolver?: boolean;
   /**
    * Nitro's runtime auto-imports for server files, as Nitro resolved them. `entries` is unset when
    * the manifest does not record them, and `authoritative` is false when the manifest is stale.
@@ -318,6 +320,10 @@ export interface NuxtProjectInfo {
   >;
   /** Resolved Nuxt component loader exclusions from a current manifest. */
   componentTransformExclude?: RegExp[];
+  /** Whether Nuxt enables component lazy hydration. Null means unreadable, undefined means omitted. */
+  lazyHydration?: boolean | null;
+  /** Whether Nuxt uses the compiler component resolver. Null means unreadable, undefined means omitted. */
+  compilerComponentResolution?: boolean | null;
   layers: Array<{
     name?: string;
     root: string;
@@ -570,6 +576,8 @@ export interface NuxtDoctorManifest {
   >;
   componentIslands?: boolean | "auto";
   componentTransformExclude?: Array<{ source: string; flags: string }>;
+  lazyHydration?: boolean;
+  compilerComponentResolution?: boolean;
   layers: Array<{
     root: string;
     nuxtConfigMtimeMs?: number | null;
@@ -896,6 +904,8 @@ export interface ComponentUsageFact {
    */
   bindings: Array<{
     name: string;
+    /** Original directive name for static `v-bind` arguments, including shorthand and modifiers. */
+    rawName?: string;
     /** The static key Vue compiles into the component VNode. */
     vnodeKey: string;
     expression: string;
@@ -986,6 +996,8 @@ export interface ComponentSlotOutletFact {
 
 export interface ComponentPropFact {
   name: string;
+  /** What Vue supplies when no caller passes the prop, if the declaration establishes it. */
+  omittedValue?: "default" | "false" | "undefined";
   /** Whether the declaration gives the prop a default value. */
   default: boolean;
   /** The default value when the declaration writes it as a string literal. */
@@ -1041,6 +1053,8 @@ export interface ComponentFacts {
   models: Array<{ name: string; binding?: string; default: boolean; range?: SourceRange }>;
   /** Value imports in `<script setup>`, which its template can render as tags. */
   imports: Array<{ local: string; imported: string; source: string }>;
+  /** Imported components exposed under their local registration names. */
+  registeredComponentImports: ComponentFacts["imports"];
   /** Other top-level value bindings declared in `<script setup>`. */
   setupBindings: string[];
   /** Names explicitly registered in the Options API `components` object. */
@@ -1109,6 +1123,8 @@ export interface ComponentUsageEdge {
   resolvedBy?: "import" | "nuxt-components";
   /** Mode applied by Nuxt to this auto-import or `#components` binding, not to direct imports. */
   nuxtMode?: "client" | "server" | "all";
+  /** The strategy prop declared by Nuxt's generated lazy hydration wrapper. */
+  nuxtLazyHydration?: { prop: string };
   /** Nuxt supplies an import or a global binding, rather than only a possible registry match. */
   nuxtRuntimeBinding?: true;
   /** This usage is inside a recognized client-only default slot. */
@@ -1143,7 +1159,7 @@ export interface ComponentNode {
    * binding in code. Usages through them are invisible to `callers`.
    */
   indirectImporters: string[];
-  /** Local `<script setup>` imports, including unused imports and unresolved targets. */
+  /** Local registrations backed by imports and `<script setup>` imports, including unresolved targets. */
   importedComponents: ReadonlyMap<string, string | undefined>;
 }
 

@@ -53,6 +53,147 @@ test("a plain <button> in a Nuxt UI app reports DS0007 naming UButton", async ()
   expect(result.diagnostics[0]?.suggestion).toContain("color, variant, size, and icon");
 });
 
+test("hslr-s/sun-panel src/components/common/JsonImportExport/index.vue:34", async () => {
+  const { diagnostics } = await diagnose({
+    "src/components/common/HoverButton/Button.vue": `<template>
+  <button class="flex items-center justify-center w-10 h-10 transition rounded-full" @click="handleClick">
+    <slot />
+  </button>
+</template>`,
+    "src/components/common/HoverButton/index.vue": `<script setup lang="ts">
+import Button from './Button.vue'
+</script>
+<template><Button /></template>`,
+    "src/components/common/index.ts": `export { default as HoverButton } from './HoverButton/index.vue'`,
+    "src/components/common/JsonImportExport/index.vue": `<script setup lang="ts">
+import { ref } from 'vue'
+</script>
+<template>
+  <div>
+    <input type="file" @change="handleFileChange">
+    <button @click="exportJson">导出JSON</button>
+  </div>
+</template>`,
+  });
+  expect(diagnostics).toEqual([]);
+});
+
+test("wolfstar-project/wolfstar.rocks app/components/dashboard/DirectMessages.vue:6", async () => {
+  const { diagnostics } = await diagnose(
+    {
+      "app/components/dashboard/DirectMessages.vue": `<template>
+  <div class="dm-sidebar">
+    <label class="dm-search">
+      <UIcon name="ic:round-search" class="size-4 shrink-0" aria-hidden="true" />
+      <input v-model="query" type="search" class="dm-search-input" :placeholder="ts('dashboard.dm.search')" />
+    </label>
+    <input v-model="other" type="search" class="w-full" />
+  </div>
+</template>
+<style scoped>
+.dm-search-input {
+  @apply min-w-0 grow border-0 bg-transparent p-0 text-[0.8125rem] outline-none;
+  color: var(--ui-text-highlighted);
+}
+.dm-search-input::placeholder { color: var(--ui-text-muted); }
+</style>`,
+    },
+    { framework: "nuxt", dependencies: NUXT_UI },
+  );
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([7]);
+  expect(diagnostics[0]?.suggestion).toContain("ui.base");
+});
+
+test("bpolaszek/meiliweb app/components/layout/TopNavigation.vue:71", async () => {
+  const { diagnostics } = await diagnose(
+    {
+      "app/components/layout/TopNavigation.vue": `<template>
+  <div class="invisible w-full">
+    <label for="search" class="sr-only">Search</label>
+    <div class="relative">
+      <input id="search" name="search" placeholder="Search" type="search" />
+    </div>
+    <input class="visible" type="search" />
+  </div>
+</template>`,
+    },
+    { framework: "nuxt", dependencies: NUXT_UI },
+  );
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([7]);
+});
+
+test("an Options API registration makes the imported SFC available under its alias", async () => {
+  const { diagnostics } = await diagnose({
+    "src/components/ui/Button.vue": `<template><button><slot /></button></template>`,
+    "src/private/Button.vue": `<template><button><slot /></button></template>`,
+    "src/App.vue": `<script>
+import Button from './components/ui/Button.vue'
+import PrivateButton from './private/Button.vue'
+export default { components: { AppButton: Button } }
+</script>
+<template><main><AppButton>Cancel</AppButton><button>Save</button></main></template>`,
+    "src/Other.vue": `<template><main><button>Save</button></main></template>`,
+  });
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]?.file).toMatch(/\/App\.vue$/);
+  expect(diagnostics[0]?.suggestion).toContain("<AppButton>");
+});
+
+test.for(["AppButton", "app-button"])(
+  "an Options API alias %s is unavailable when shadowed by a setup binding",
+  async (alias) => {
+    const { diagnostics } = await diagnose({
+      "src/components/ui/Button.vue": `<template><button><slot /></button></template>`,
+      "src/App.vue": `<script>
+import Button from './components/ui/Button.vue'
+export default { components: { '${alias}': Button } }
+</script>
+<script setup>
+const AppButton = 'span'
+</script>
+<template><main><button>Save</button></main></template>`,
+    });
+    expect(diagnostics).toHaveLength(0);
+  },
+);
+
+test("visibility does not carry across a component boundary or a possible visibility override", async () => {
+  const { diagnostics } = await diagnose(
+    {
+      "app/components/Shell.vue": `<script setup>defineOptions({ inheritAttrs: false })</script>
+<template><div><slot /></div></template>`,
+      "app/pages/index.vue": `<template>
+  <Shell class="invisible"><button>Save</button></Shell>
+  <div class="invisible">
+    <div v-bind="{ style: { visibility: 'visible' } }"><button>Save</button></div>
+    <div :[attr]="value"><button>Save</button></div>
+    <div><button>Hidden</button></div>
+  </div>
+</template>`,
+    },
+    { framework: "nuxt", dependencies: NUXT_UI },
+  );
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([2, 4, 5]);
+});
+
+test("Nuxt UI preserves scoped placeholder styles even when the class is state-qualified", async () => {
+  const { diagnostics } = await diagnose(
+    {
+      "app/pages/index.vue": `<template>
+  <input class="field" />
+  <textarea class="notes" />
+  <div class="field"><input class="other" /></div>
+</template>
+<style scoped>
+.field:focus::placeholder, textarea.notes[data-mode="large value"]:hover::placeholder { opacity: 0 }
+.other + input::placeholder { opacity: 0 }
+</style>`,
+    },
+    { framework: "nuxt", dependencies: NUXT_UI },
+  );
+  expect(diagnostics.map(({ range }) => range?.line)).toEqual([4]);
+});
+
 test("Nuxt UI form controls map to UInput, UTextarea and USelect", async () => {
   const result = await diagnose(
     {
@@ -301,7 +442,8 @@ import { Button } from "./components/ui/button";
 test("a Button.vue outside components/ui is inferred only when its single root is a <button>", async () => {
   const wrapper = await diagnose({
     "src/components/Button.vue": `<template>\n  <button class="btn"><slot /></button>\n</template>`,
-    "src/App.vue": `<template><button>Save</button></template>`,
+    "src/App.vue": `<script setup>import Button from './components/Button.vue'</script>
+<template><button>Save</button></template>`,
   });
   expect(wrapper.diagnostics.map((item) => item.suggestion)).toEqual([
     expect.stringContaining("<Button>"),
@@ -309,7 +451,8 @@ test("a Button.vue outside components/ui is inferred only when its single root i
 
   const conditional = await diagnose({
     "src/components/Button.vue": `<template>\n  <button v-if="ok" class="btn"><slot /></button>\n</template>`,
-    "src/App.vue": `<template><button>Save</button></template>`,
+    "src/App.vue": `<script setup>import Button from './components/Button.vue'</script>
+<template><button>Save</button></template>`,
   });
   expect(conditional.diagnostics).toEqual([]);
 });

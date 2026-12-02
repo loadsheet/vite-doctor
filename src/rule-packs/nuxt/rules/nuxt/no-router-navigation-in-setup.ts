@@ -1,5 +1,15 @@
-import { AnyNode, createRule, isClientOnlyPath, report } from "./shared.js";
+import {
+  AnyNode,
+  classifyExecutionEvidence,
+  createRule,
+  isClientOnlyPath,
+  report,
+} from "./shared.js";
+import { isFunctionNode } from "./async-data.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
+import { unwrapExpression } from "../../../../core/internal/request-values.js";
+import { routingCalleeName } from "./routing-bindings.js";
+import type { RuleContext } from "../../../../core/index.js";
 
 export const noRouterNavigationInSetup = createRule({
   meta: {
@@ -18,9 +28,17 @@ export const noRouterNavigationInSetup = createRule({
     const visit = (node: AnyNode) => {
       if (!["router.push", "router.replace"].includes(ctx.helpers.getCalleeName(node) ?? ""))
         return;
-      if (ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt)) return;
-      if (evidence.isClientCallable(node)) return;
-      if (ctx.file.isVueSfc && !ctx.helpers.isLikelyEventHandler(ctx.file.text, node.start)) {
+      if (ctx.file.isVueSfc) {
+        const execution = classifyExecutionEvidence(ctx, node, undefined, {
+          nearbyEventHint: false,
+        });
+        if (
+          execution === "client-only" ||
+          execution === "event-handler" ||
+          execution === "returned-command"
+        )
+          return;
+        if (isInsideLaterCallback(ctx, node)) return;
         report(
           ctx,
           node,
@@ -35,3 +53,67 @@ export const noRouterNavigationInSetup = createRule({
     return { CallExpression: visit, NewExpression: visit };
   },
 });
+
+// VueUse watchers call back on a change unless `immediate: true` is set.
+const LATER_WATCH_CALLEES = new Set([
+  "watchDebounced",
+  "watchThrottled",
+  "watchPausable",
+  "watchIgnorable",
+  "watchAtMost",
+  "watchOnce",
+  "watchDeep",
+  "whenever",
+]);
+const TIMER_CALLEES = new Set(["useIntervalFn", "useTimeoutFn"]);
+const VUEUSE_IMPORT_SOURCES =
+  /^(?:.*\/node_modules\/)?@vueuse\/(?:core|shared)(?:\/dist\/index\.[cm]?[jt]s)?$/;
+
+function isInsideLaterCallback(ctx: RuleContext, node: AnyNode): boolean {
+  for (let child = node, parent = node.__doctorParent; parent;) {
+    if (parent.type === "CallExpression" && isFunctionNode(unwrapExpression(child))) {
+      const { arguments: args } = parent;
+      if (args[0] === child || args[1] === child) {
+        const name = routingCalleeName(ctx, parent.callee, VUEUSE_IMPORT_SOURCES);
+        if (name && !args.slice(0, 3).some((arg: AnyNode) => arg.type === "SpreadElement")) {
+          if (
+            args[0] === child &&
+            TIMER_CALLEES.has(name) &&
+            optionIsDisabled(args[2], "immediateCallback")
+          )
+            return true;
+          if (
+            args[1] === child &&
+            LATER_WATCH_CALLEES.has(name) &&
+            optionIsDisabled(args[2], "immediate")
+          )
+            return true;
+        }
+      }
+    }
+    child = parent;
+    parent = parent.__doctorParent;
+  }
+  return false;
+}
+
+function optionIsDisabled(argument: AnyNode, option: string): boolean {
+  const options = unwrapExpression(argument);
+  if (!options) return true;
+  if (options.type !== "ObjectExpression") return false;
+  for (const property of [...options.properties].reverse()) {
+    if (property.type !== "Property") return false;
+    const key =
+      property.key.type === "Literal"
+        ? property.key.value
+        : !property.computed && property.key.type === "Identifier"
+          ? property.key.name
+          : undefined;
+    if (key === undefined || key === "__proto__") return false;
+    if (key === option) {
+      const value = unwrapExpression(property.value);
+      return property.kind === "init" && value?.type === "Literal" && value.value === false;
+    }
+  }
+  return true;
+}

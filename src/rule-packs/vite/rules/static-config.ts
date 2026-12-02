@@ -93,7 +93,7 @@ export function simpleReturn(body: AnyNode): AnyNode {
 
 export function staticConfig(
   scope: ScriptScope,
-  kind: "vite" | "vitest" = "vite",
+  kind: "vite" | "vitest" | "nuxt" = "vite",
 ): Map<string, AnyNode> | null {
   let exported: AnyNode;
   for (const statement of scope.ast.body) {
@@ -131,6 +131,18 @@ export function staticConfig(
       scope,
       callee.type === "MemberExpression" ? callee.object : callee,
     );
+    if (kind === "nuxt") {
+      const implicit =
+        callee.type === "Identifier" &&
+        callee.name === "defineNuxtConfig" &&
+        !scope.references.get(callee)?.resolved;
+      const imported =
+        binding &&
+        !binding.typeOnly &&
+        binding.imported === "defineNuxtConfig" &&
+        (binding.source === "nuxt/config" || binding.source === "@nuxt/kit");
+      return implicit || imported ? objectProperties(scope, node.arguments[0]) : null;
+    }
     if (!binding || binding.typeOnly || !VITE_MODULES.has(binding.source)) return null;
     const wrapper =
       callee.type === "MemberExpression"
