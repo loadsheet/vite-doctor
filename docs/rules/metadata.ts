@@ -1346,6 +1346,12 @@ export const ruleDocumentationMetadata = {
         valid:
           '<script setup lang="ts">\nconst width = ref<number>()\nonMounted(() => { width.value = window.innerWidth })\n</script>\n\n<template>{{ width }}</template>',
       },
+      {
+        title: "Read the URL at call time, not on import",
+        language: "ts",
+        invalid: "export const isProduction = window.location.hostname === 'example.com'",
+        valid: "export const isProduction = () => useRequestURL().hostname === 'example.com'",
+      },
     ],
   },
   "nuxt/hydration/no-browser-side-effects-in-setup": {
@@ -2618,7 +2624,7 @@ export const ruleDocumentationMetadata = {
   "vite/plugin/no-fragment-in-virtual-id": {
     description:
       "Reports when a registered Vite resolveId hook resolves a browser import to a virtual module id containing #.",
-    why: "Vite dev serves virtual modules at /@id/ followed by the resolved id, with \\0 written as __x00__. Vite does not encode #, so a browser given /@id/__x00__#app/config requests only /@id/__x00__, and the import fails. Doctor reads supported Vite configs without executing them and checks registered hooks in resolution order under client conditions. It reports the return value or module-level const only when it can determine which resolver handles the import. Dynamic configs, unknown plugin registrations, or unsupported filters and branches can prevent a result. Browser entry evidence includes Vue SFCs, .client modules, modules importing Vue runtime APIs, and HTML module scripts and their local dependencies. Type-only imports and external URLs do not trigger this rule.",
+    why: "Vite dev serves virtual modules at /@id/ followed by the resolved id, with \\0 written as __x00__. Vite does not encode #, so a browser given /@id/__x00__#app/config requests only /@id/__x00__, and the import fails. Doctor reads supported Vite configs without executing them and checks registered hooks in resolution order under client conditions. It reports the return value or module-level const only when it can determine which resolver handles the import. Dynamic configs, unknown plugin registrations, or unsupported filters and branches can prevent a result. Browser entry evidence includes Vue SFCs, .client modules, modules importing Vue runtime APIs, and HTML module scripts and their local dependencies. For Vite-based Storybook projects, Doctor also follows selected stories and their dependencies and reads plugins added directly in viteFinal. Type-only imports and external URLs do not trigger this rule.",
     recommendedReplacement:
       "Resolve the specifier to an id without #, such as \\0virtual:app/config, and update the load hook and its filter. The import specifier users write can keep its #.",
     examples: [
