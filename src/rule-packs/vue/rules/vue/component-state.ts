@@ -60,6 +60,7 @@ const STATEFUL_NAME_WORDS = new Set([
   "Tabs",
   "Form",
 ]);
+const LAYOUT_NAME_SUFFIXES = new Set(["Label", "Wrapper"]);
 const MAX_DEPTH = 4;
 
 /** Whether a native element is a form control that keeps typed text, a choice, or focus. */
@@ -81,8 +82,11 @@ function nativeElementState(element: AnyNode): string | undefined {
 
 /** Whether a component name promises state, for components whose source Doctor cannot read. */
 export function nameSuggestsState(tag: string): boolean {
-  const pascal = pascalCase(tag);
-  return (pascal.match(/[A-Z][a-z0-9]*/g) ?? []).some((word) => STATEFUL_NAME_WORDS.has(word));
+  const words = pascalCase(tag).match(/[A-Z][a-z0-9]*/g) ?? [];
+  const suffix = words.at(-1);
+  if (!suffix || LAYOUT_NAME_SUFFIXES.has(suffix)) return false;
+  if (suffix === "Group" && words.at(-2) === "Input") return false;
+  return words.some((word) => STATEFUL_NAME_WORDS.has(word));
 }
 
 /**
