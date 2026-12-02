@@ -13,7 +13,6 @@ import {
   noComposableAfterAwait,
   forwardAuthHeadersSsr,
   noPlainEnvInAppCode,
-  preferCreateUseFetch,
   createUseFetchMustBeExportedInScannedDir,
   keyedComposableRegistrationRequired,
   preferSeoComposables,
@@ -236,12 +235,6 @@ const cases = [
 })`,
   },
   {
-    rule: preferCreateUseFetch,
-    id: "nuxt/fetch/prefer-create-use-fetch",
-    file: "app/composables/useUser.ts",
-    source: `export function useUser() { return useFetch('/api/user') }`,
-  },
-  {
     rule: createUseFetchMustBeExportedInScannedDir,
     id: "nuxt/fetch/create-usefetch-must-be-exported-in-scanned-dir",
     file: "app/composables/nested/useUser.ts",
@@ -269,7 +262,7 @@ const cases = [
     rule: preferUseHeadSafeForUntrustedValues,
     id: "nuxt/security/prefer-useheadsafe-for-untrusted-values",
     file: "app/pages/index.vue",
-    source: `<script setup lang="ts">const route = useRoute(); useHead({ title: route.query.title })</script>`,
+    source: `<script setup lang="ts">const route = useRoute(); useHead({ script: [{ innerHTML: route.query.snippet }] })</script>`,
   },
 ];
 
@@ -635,6 +628,136 @@ useLazyFetch('/api/b', { method: HttpMethod.DELETE })
 
   expect(result.diagnostics.map((item) => item.severity)).toEqual(["error", "error"]);
 });
+
+test.each([
+  [`import { useFetch } from "@vueuse/core";`, 0],
+  [`import { useFetch } from "@vueuse/core";\nconst request = useFetch;`, 0],
+  [`import { useFetch as vueUseFetch } from "@vueuse/core";\nconst useFetch = vueUseFetch;`, 0],
+  [`import { useFetch } from "#imports";`, 1],
+  [`import { useFetch } from "nuxt/app";`, 1],
+  [`import type { UseFetchOptions } from "@vueuse/core";`, 1],
+])("NUXT0018 reports a DELETE useFetch after %s: %i", async (imports, count) => {
+  const call = imports.includes("const request") ? "request" : "useFetch";
+  const result = await runRuleFixture({
+    rule: asyncDataNoMutationMethods,
+    framework: "nuxt",
+    files: {
+      "app/pages/settings.vue": `<script setup lang="ts">
+${imports}
+${call}('/api/a', { method: 'DELETE' })
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics).toHaveLength(count);
+});
+
+const NUXT_DATA_REEXPORT = "export { useFetch, useAsyncData } from '#imports'";
+
+test("NUXT0018 keeps module and setup bindings separate in a Vue SFC", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataNoMutationMethods,
+    framework: "nuxt",
+    files: {
+      "app/pages/settings.vue": `<script lang="ts">
+import { useFetch } from '@vueuse/core'
+export function packageRequest() { return useFetch('/api/package', { method: 'DELETE' }) }
+</script>
+<script setup lang="ts">
+import { useLazyFetch } from '#imports'
+const useFetch = useLazyFetch
+useFetch('/api/nuxt', { method: 'DELETE' })
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ code, range }) => [code, range?.line])).toEqual([
+    ["NUXT0018", 8],
+  ]);
+});
+
+test("NUXT0018 distinguishes a package import from a shadowing Nuxt alias", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataNoMutationMethods,
+    framework: "nuxt",
+    files: {
+      "app/composables/fetch.ts": `
+import { useFetch } from '@vueuse/core'
+import { useLazyFetch } from '#imports'
+
+const packageRequest = useFetch
+packageRequest('/api/package', { method: 'DELETE' })
+
+export function useAccount() {
+  const useFetch = useLazyFetch
+  const request = useFetch
+  useFetch('/api/account', { method: 'DELETE' })
+  request('/api/account', { method: 'DELETE' })
+}
+`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["NUXT0018", "NUXT0018"]);
+});
+
+test.each([
+  ["a relative path", "../utils/nuxt-data"],
+  ["the ~ alias", "~/utils/nuxt-data"],
+  ["the @ alias", "@/utils/nuxt-data"],
+])(
+  "NUXT0018 reports a DELETE useFetch imported from a local re-export of Nuxt's through %s",
+  async (_, source) => {
+    const result = await runRuleFixture({
+      rule: asyncDataNoMutationMethods,
+      framework: "nuxt",
+      files: {
+        "app/utils/nuxt-data.ts": NUXT_DATA_REEXPORT,
+        "app/pages/local-fetch.vue": `<script setup>
+import { useFetch } from '${source}'
+useFetch('/api/account', { method: 'DELETE' })
+</script>`,
+      },
+    });
+
+    expect(result.diagnostics.map((item) => item.code)).toEqual(["NUXT0018"]);
+  },
+);
+
+test("NUXT0017 reports a DELETE request in useAsyncData imported from a local re-export of Nuxt's", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/utils/nuxt-data.ts": NUXT_DATA_REEXPORT,
+      "app/pages/local-async-data.vue": `<script setup>
+import { useAsyncData } from '../utils/nuxt-data'
+useAsyncData('account', () => $fetch('/api/account', { method: 'DELETE' }))
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.code)).toEqual(["NUXT0017"]);
+});
+
+test.each(["@vueuse/core", "ofetch-hooks"])(
+  "NUXT0017 and NUXT0018 skip useAsyncData and useFetch imported from the package %s",
+  async (source) => {
+    const result = await runProjectFixture({
+      rules: [asyncDataNoMutationMethods, asyncDataHandlerPure],
+      framework: "nuxt",
+      files: {
+        "app/pages/package.vue": `<script setup>
+import { useAsyncData, useFetch } from '${source}'
+useFetch('/api/account', { method: 'DELETE' })
+useAsyncData('account', () => $fetch('/api/account', { method: 'DELETE' }))
+</script>`,
+      },
+    });
+
+    expect(result.diagnostics).toEqual([]);
+  },
+);
 
 test("POST async data reports write-like paths but ignores read-like POST queries", async () => {
   const result = await runRuleFixture({
