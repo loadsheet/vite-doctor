@@ -1,4 +1,5 @@
 import { expect, test } from "vite-plus/test";
+import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { runNuxtAppRuleFixture } from "../../rule-fixtures.ts";
 import { noRawFetchInSetup } from "../../../src/rule-packs/nuxt/rules/nuxt/no-raw-fetch-in-setup.ts";
 
@@ -84,4 +85,156 @@ test.each([
 ])("ignores raw fetches inside nested functions: %s", async (_, source) => {
   const result = await runNuxtAppRuleFixture(noRawFetchInSetup, source);
   expect(result.diagnostics).toEqual([]);
+});
+
+const ogImageTemplate = `<script lang="ts" setup>
+import type { NuxterProfile } from '#shared/types'
+
+const props = defineProps<{
+  username: string
+  period?: string
+}>()
+
+const profile = await $fetch<NuxterProfile>(\`/api/nuxters/\${props.username}\`)
+</script>
+
+<template>
+  <div>{{ profile.name }}</div>
+</template>
+`;
+
+test("nuxt/nuxt.com app/components/OgImage/Nuxter.takumi.vue:13 renders once to an image with nuxt-og-image", async () => {
+  const result = await runRuleFixture({
+    rule: noRawFetchInSetup,
+    framework: "nuxt",
+    dependencies: { "nuxt-og-image": "^6.0.0" },
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({ modules: ["nuxt-og-image"] })\n`,
+      "app/components/OgImage/Nuxter.takumi.vue": ogImageTemplate,
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("reports an OgImage directory when nuxt-og-image is not installed", async () => {
+  const result = await runRuleFixture({
+    rule: noRawFetchInSetup,
+    framework: "nuxt",
+    files: { "app/components/OgImage/Nuxter.takumi.vue": ogImageTemplate },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.ruleId)).toEqual([rule]);
+});
+
+test.each([
+  ["OgImageTemplate", "nuxt-og-image"],
+  ["OgImageCommunity", "nuxt-og-image"],
+  ["og-image", "nuxt-og-image"],
+  ["OgImage", "@nuxtjs/seo"],
+])("skips a template in %s with %s registered", async (directory, module) => {
+  const result = await runRuleFixture({
+    rule: noRawFetchInSetup,
+    framework: "nuxt",
+    dependencies: { [module]: "*" },
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({ modules: ['${module}'] })`,
+      [`app/components/${directory}/Example.vue`]: ogImageTemplate,
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
+const importingPage = `<script setup lang="ts">
+import Example from '../components/OgImage/Example.vue'
+</script>
+<template><Example username="example" /></template>`;
+
+test.each<[string, string[]]>([
+  ["satori", []],
+  ["browser", []],
+  ["takumi", []],
+  ["chromium", [rule]],
+])("checks the .%s.vue renderer suffix without a manifest", async (suffix, expected) => {
+  const result = await runRuleFixture({
+    rule: noRawFetchInSetup,
+    framework: "nuxt",
+    dependencies: { "nuxt-og-image": "6.0.0" },
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({
+        modules: ['nuxt-og-image'], experimental: { componentIslands: false }
+      })`,
+      [`app/components/OgImage/Example.${suffix}.vue`]: ogImageTemplate,
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.ruleId)).toEqual(expected);
+});
+
+test.each<[string, Record<string, string>, string[]]>([
+  [
+    "with islands disabled in the resolved manifest",
+    {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date(Date.now() + 10_000).toISOString(),
+        appDir: "app",
+        componentIslands: false,
+        resolvedComponents: [
+          {
+            name: "OgImageExample",
+            file: "app/components/OgImage/Example.takumi.vue",
+            mode: "server",
+          },
+        ],
+      }),
+    },
+    [rule],
+  ],
+  [
+    "with a direct client import",
+    { "app/pages/index.vue": importingPage.replace("Example.vue", "Example.takumi.vue") },
+    [rule],
+  ],
+])("uses effective OG Image island registration %s", async (_, files, expected) => {
+  const result = await runRuleFixture({
+    rule: noRawFetchInSetup,
+    framework: "nuxt",
+    dependencies: { "nuxt-og-image": "6.0.0" },
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({
+        modules: ['nuxt-og-image'], experimental: { componentIslands: false }
+      })`,
+      "app/components/OgImage/Example.takumi.vue": ogImageTemplate,
+      ...files,
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.ruleId)).toEqual(expected);
+});
+
+test.each([
+  ["disabled", `{ modules: ['nuxt-og-image'], ogImage: { enabled: false } }`, importingPage],
+  [
+    "disabled without an explicit import",
+    `{ modules: ['nuxt-og-image'], ogImage: { enabled: false } }`,
+  ],
+  ["not registered", `{}`],
+  ["registered but directly imported", `{ modules: ['nuxt-og-image'] }`, importingPage],
+  [
+    "with replaced default directories",
+    `{ modules: ['nuxt-og-image'], ogImage: { componentDirs: ['Other'] } }`,
+  ],
+  [
+    "with islands disabled",
+    `{ modules: ['nuxt-og-image'], experimental: { componentIslands: false } }`,
+  ],
+  ["with SSR disabled", `{ modules: ['nuxt-og-image'], ssr: false }`],
+])("reports an ordinary component with OG Image %s", async (_, config, page = "") => {
+  const result = await runRuleFixture({
+    rule: noRawFetchInSetup,
+    framework: "nuxt",
+    dependencies: { "nuxt-og-image": "^6.0.0" },
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig(${config})`,
+      "app/components/OgImage/Example.vue": ogImageTemplate,
+      ...(page ? { "app/pages/index.vue": page } : {}),
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.ruleId)).toEqual([rule]);
 });
