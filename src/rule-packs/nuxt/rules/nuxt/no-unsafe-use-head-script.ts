@@ -74,6 +74,7 @@ interface ValueReader {
   elements: (node: AnyNode) => AnyNode[];
 }
 const MISSING_VALUE = { type: "MissingValue" };
+const FALSY_VALUE = { type: "FalsyValue" };
 const UNKNOWN_VALUE = { type: "UnknownValue" };
 const REF_WRAPPERS = new Set(["ref", "shallowRef"]);
 const NUXT_READY_SOURCES = /^(?:nuxt\/app|#app(?:\/composables(?:\/ready(?:\.js)?)?)?)$/;
@@ -879,7 +880,8 @@ function expressionResults(
   if (
     !node ||
     node === MISSING_VALUE ||
-    (node.type === "UnaryExpression" && node.operator === "void")
+    (node.type === "UnaryExpression" && node.operator === "void") ||
+    (node.type === "Identifier" && node.name === "undefined" && !resolveLexicalBinding(node))
   )
     return visit(MISSING_VALUE, NULLISH);
   if (node.type === "ConditionalExpression") {
@@ -896,11 +898,7 @@ function expressionResults(
       canFallBack ||= (kind & fallback) !== 0;
       const kept = kind & ~fallback;
       return (
-        kept !== 0 &&
-        visit(
-          node.operator === "&&" && staticTruthiness(value) === null ? MISSING_VALUE : value,
-          kept,
-        )
+        kept !== 0 && visit(node.operator === "&&" && kept !== kind ? FALSY_VALUE : value, kept)
       );
     });
     return found || (canFallBack && expressionResults(node.right, visit));
@@ -1102,13 +1100,7 @@ function hasDynamicScriptEntry(reader: ValueReader, node: AnyNode): boolean {
       let fallsThrough = false;
       if (
         resolve(value, (node) => {
-          if (
-            node.type === "MissingValue" ||
-            (node.type === "UnaryExpression" && node.operator === "void") ||
-            (node.type === "Identifier" &&
-              node.name === "undefined" &&
-              !resolveLexicalBinding(node))
-          ) {
+          if (node === MISSING_VALUE) {
             fallsThrough = true;
             return false;
           }
@@ -1148,6 +1140,7 @@ function isRuntimeSource(resolve: ResolveValue, node: AnyNode): boolean {
   const inspect = (value: AnyNode) => resolve(value, (part) => isRuntimeSource(resolve, part));
   switch (node.type) {
     case "MissingValue":
+    case "FalsyValue":
     case "Literal":
       return false;
     case "Identifier": {

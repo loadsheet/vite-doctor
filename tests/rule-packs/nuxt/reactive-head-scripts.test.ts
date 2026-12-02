@@ -258,6 +258,19 @@ test.each([
   [false, `useHead({ script: [{ src: config.public.widgetUrl, SRC: null }] })`],
   [
     false,
+    `const enabled = Boolean(config.public.enabled); useHead({ script: [{ src: config.public.widgetUrl, SRC: enabled && '/fixed.js' }] })`,
+  ],
+  [
+    true,
+    `const enabled = Boolean(config.public.enabled); useHead({ script: [{ type: 'application/json', TYPE: enabled && 'application/ld+json', innerHTML: config.public.widgetSnippet }] })`,
+  ],
+  [
+    true,
+    `const enabled = Boolean(config.public.enabled); useHead({ script: [{ src: config.public.widgetUrl, SRC: enabled ? undefined : '/fixed.js' }] })`,
+  ],
+  [true, `useHead({ script: [{ src: config.public.widgetUrl, SRC: undefined && '/fixed.js' }] })`],
+  [
+    false,
     `useHead({ script: [{ type: 'application/json', TYPE: undefined, innerHTML: config.public.widgetSnippet }] })`,
   ],
   [
