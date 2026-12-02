@@ -1,7 +1,8 @@
-import { TemplateNodeType, walkTemplate } from "../../../../core/rule-authoring.js";
+import { templateExpressionReferences } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { AnyNode, createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { visitTemplateExpressions } from "./template-reads.js";
 
 interface Options {
   allowWithDefaults?: boolean;
@@ -57,44 +58,48 @@ function forwardsPropsObject(ctx: RuleContext, call: AnyNode): boolean {
 
   const templateNames = new Set(binding ? [binding, "$props"] : ["$props"]);
   let forwarded = false;
-  if (ctx.file.templateAst)
-    walkTemplate(ctx.file.templateAst, (node) => {
-      if (forwarded || node.type !== TemplateNodeType.ELEMENT) return;
-      for (const prop of node.props) {
-        if (prop.type !== TemplateNodeType.DIRECTIVE || !prop.exp) continue;
-        const expression = ctx.helpers.parseTemplateExpression(prop.exp);
-        if (expression && usesWhole(expression, templateNames)) forwarded = true;
-      }
+  visitTemplateExpressions(ctx, (expression, locals) => {
+    if (forwarded) return;
+    forwarded = templateExpressionReferences(expression).some(({ id }) => {
+      if (!templateNames.has(id.name) || locals.has(id.name)) return false;
+      return !isPartialUse(id, (id as AnyNode).__doctorParent);
     });
+  });
   return forwarded;
 }
 
 function usesWhole(root: unknown, names: Set<string>, declaration?: AnyNode): boolean {
   let found = false;
-  const visit = (node: AnyNode, parent: AnyNode, key: string) => {
+  const visit = (node: AnyNode, parent: AnyNode) => {
     if (found || !node || typeof node !== "object") return;
     if (Array.isArray(node)) {
-      for (const child of node) visit(child, parent, key);
+      for (const child of node) visit(child, parent);
       return;
     }
     if (node.type === "Identifier" && names.has(node.name) && node !== declaration) {
-      if (!isPartialUse(parent, key)) found = true;
+      if (!isPartialUse(node, parent)) found = true;
       return;
     }
     for (const [childKey, child] of Object.entries(node)) {
       if (childKey === "__doctorParent" || !child || typeof child !== "object") continue;
-      visit(child, node, childKey);
+      visit(child, node);
     }
   };
-  visit(root as AnyNode, undefined, "");
+  visit(root, undefined);
   return found;
 }
 
-function isPartialUse(parent: AnyNode, key: string): boolean {
+function isPartialUse(node: AnyNode, parent: AnyNode): boolean {
   if (!parent) return false;
-  if (parent.type === "MemberExpression") return key === "object" || !parent.computed;
-  if (parent.type === "Property") return key === "key" && !parent.shorthand && !parent.computed;
-  if (parent.type === "CallExpression" && key === "arguments")
-    return parent.callee?.type === "Identifier" && parent.callee.name === "toRef";
+  if (parent.type === "MemberExpression") return parent.object === node || !parent.computed;
+  if (parent.type === "Property")
+    return parent.key === node && !parent.shorthand && !parent.computed;
+  if (parent.type === "CallExpression")
+    return (
+      parent.callee?.type === "Identifier" &&
+      parent.callee.name === "toRef" &&
+      parent.arguments.length >= 2 &&
+      parent.arguments[0] === node
+    );
   return parent.type === "TSTypeQuery" || parent.type === "TSQualifiedName";
 }

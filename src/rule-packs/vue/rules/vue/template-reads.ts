@@ -1,4 +1,4 @@
-import type { RuleContext, TemplateExpressionNode } from "../../../../core/index.js";
+import type { RuleContext, ScriptAstNode, TemplateExpressionNode } from "../../../../core/index.js";
 import { perFile } from "../../../../core/internal/script-scope.js";
 import { parseTemplateHandler } from "../../../../core/internal/template.js";
 import {
@@ -53,24 +53,7 @@ function templateNames(ctx: RuleContext): TemplateNames {
 function collectTemplateNames(ctx: RuleContext): TemplateNames {
   const reads = new Set<string>();
   const writes = new Map<string, TemplateWrite[]>();
-  const root = ctx.file.templateAst;
-  if (!root) return { reads, writes };
-  const empty = new Set<string>();
-  const scopes = new WeakMap<
-    object,
-    { outer: Set<string>; loop: Set<string>; body: Set<string> }
-  >();
-  function collect(
-    expression: TemplateExpressionNode | undefined,
-    locals: Set<string>,
-    mode: "render" | "handler" | "model" = "render",
-  ) {
-    const ast =
-      expression &&
-      (mode === "handler"
-        ? parseTemplateHandler(expression)
-        : ctx.helpers.parseTemplateExpression(expression));
-    if (!ast) return;
+  visitTemplateExpressions(ctx, (ast, locals, mode) => {
     for (const { id, mode: access } of templateExpressionReferences(ast)) {
       if (locals.has(id.name)) continue;
       if (mode !== "handler" && access !== "w") reads.add(id.name);
@@ -82,6 +65,34 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
       if (!bindingWrites) writes.set(id.name, (bindingWrites = []));
       bindingWrites.push(write);
     }
+  });
+  return { reads, writes };
+}
+
+type TemplateExpressionMode = "render" | "handler" | "model";
+
+export function visitTemplateExpressions(
+  ctx: RuleContext,
+  visit: (ast: ScriptAstNode, locals: ReadonlySet<string>, mode: TemplateExpressionMode) => void,
+) {
+  const root = ctx.file.templateAst;
+  if (!root) return;
+  const empty = new Set<string>();
+  const scopes = new WeakMap<
+    object,
+    { outer: Set<string>; loop: Set<string>; body: Set<string> }
+  >();
+  function collect(
+    expression: TemplateExpressionNode | undefined,
+    locals: Set<string>,
+    mode: TemplateExpressionMode = "render",
+  ) {
+    if (!expression) return;
+    const ast =
+      mode === "handler"
+        ? parseTemplateHandler(expression)
+        : ctx.helpers.parseTemplateExpression(expression);
+    if (ast) visit(ast, locals, mode);
   }
   walkTemplate(root, (node, parent) => {
     const scope = parent && scopes.get(parent);
@@ -108,7 +119,6 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
     else if (node.name === "model") collect(node.exp, loop, "model");
     else if (node.name !== "slot") collect(node.exp, loop);
   });
-  return { reads, writes };
 }
 
 function templateWrite(id: AnyNode, model: AnyNode): TemplateWrite | undefined {

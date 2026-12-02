@@ -14,6 +14,17 @@ interface ModelProp {
   options?: string;
 }
 
+const propConstructors = new Set([
+  "Array",
+  "Boolean",
+  "Date",
+  "Function",
+  "Number",
+  "Object",
+  "String",
+  "Symbol",
+]);
+
 export const preferDefineModel = createRule({
   meta: {
     id: "vue/style/prefer-define-model",
@@ -45,10 +56,14 @@ export const preferDefineModel = createRule({
       CallExpression(node: AnyNode) {
         if (ctx.helpers.isCall(node, "defineModel")) hasDefineModel = true;
         if (ctx.helpers.isCall(node, "defineProps"))
-          props.push(...modelProps(node, types ?? new Map(), text));
+          props.push(
+            ...modelProps(node, types ?? new Map(), text, (id) => ctx.helpers.hasLocalBinding(id)),
+          );
         if (ctx.helpers.isCall(node, "defineEmits"))
           for (const event of emitNames(node, types ?? new Map())) emits.add(event);
-        const seededProp = vModelDefaultValueProp(node, ctx.helpers.isCall);
+        const seededProp = vModelDefaultValueProp(node, (call, name) =>
+          ctx.helpers.isCall(call, name),
+        );
         if (seededProp !== null) seeded.add(seededProp);
       },
       "Program:exit"() {
@@ -110,6 +125,18 @@ function modelProps(
   call: AnyNode,
   types: Map<string, AnyNode[]>,
   text: (node: AnyNode) => string,
+  hasLocalBinding: (node: AnyNode) => boolean,
+): ModelProp[] {
+  return declaredModelProps(call, types, text, hasLocalBinding).filter(
+    (prop) => !hasDestructureDefault(call, prop.name),
+  );
+}
+
+function declaredModelProps(
+  call: AnyNode,
+  types: Map<string, AnyNode[]>,
+  text: (node: AnyNode) => string,
+  hasLocalBinding: (node: AnyNode) => boolean,
 ): ModelProp[] {
   const typeArgument = (call.typeArguments ?? call.typeParameters)?.params?.[0];
   if (typeArgument) return typeModelProps(call, typeArgument, types, text);
@@ -118,24 +145,60 @@ function modelProps(
     return (arg.elements ?? [])
       .filter((element: AnyNode) => typeof element?.value === "string")
       .map((element: AnyNode) => ({ name: element.value, node: element, hasDefault: false }));
-  if (arg?.type !== "ObjectExpression") return [];
-  return (arg.properties ?? []).flatMap((property: AnyNode): ModelProp[] => {
+  const properties = staticProperties(arg);
+  if (!properties) return [];
+  const isConstructor = (node: AnyNode) =>
+    node?.type === "Identifier" && propConstructors.has(node.name) && !hasLocalBinding(node);
+  return properties.flatMap((property): ModelProp[] => {
     const name = propertyKey(property);
-    if (!name) return [];
+    if (!name || property.kind !== "init" || property.method) return [];
     const value = property.value;
-    if (value?.type === "ObjectExpression")
+    const options = staticProperties(value);
+    if (options) {
+      if (options.some((option) => ["get", "set"].includes(propertyKey(option)!))) return [];
       return [
         {
           name,
           node: property,
-          hasDefault: (value.properties ?? []).some(
-            (option: AnyNode) => propertyKey(option) === "default",
-          ),
-          options: objectText(text(value)),
+          hasDefault: options.some((option) => propertyKey(option) === "default"),
+          options: text(value),
         },
       ];
+    }
+    if (value?.type === "Literal" && value.value === null)
+      return [{ name, node: property, hasDefault: false }];
+    if (
+      !isConstructor(value) &&
+      !(value?.type === "ArrayExpression" && value.elements.every(isConstructor))
+    )
+      return [];
     return [{ name, node: property, hasDefault: false, options: `{ type: ${text(value)} }` }];
   });
+}
+
+function staticProperties(object: AnyNode): AnyNode[] | undefined {
+  if (object?.type !== "ObjectExpression") return undefined;
+  const properties: AnyNode[] = object.properties ?? [];
+  const names = new Set<string>();
+  for (const property of properties) {
+    const name = propertyKey(property);
+    if (name === undefined || names.has(name)) return undefined;
+    names.add(name);
+  }
+  return properties;
+}
+
+function hasDestructureDefault(call: AnyNode, name: string): boolean {
+  const binding = call.__doctorParent;
+  return (
+    binding?.type === "VariableDeclarator" &&
+    binding.id?.type === "ObjectPattern" &&
+    binding.id.properties.some(
+      (property: AnyNode) =>
+        property.value?.type === "AssignmentPattern" &&
+        (propertyKey(property) === name || property.computed),
+    )
+  );
 }
 
 function typeModelProps(
@@ -145,38 +208,34 @@ function typeModelProps(
   text: (node: AnyNode) => string,
 ): ModelProp[] {
   const parent = call.__doctorParent;
-  const defaults =
+  const hasDefaults =
     parent?.type === "CallExpression" &&
     parent.callee?.name === "withDefaults" &&
-    parent.arguments?.[0] === call
-      ? parent.arguments?.[1]
-      : undefined;
-  const defaultValues = new Map<string, string>();
-  if (defaults?.type === "ObjectExpression")
-    for (const property of defaults.properties ?? []) {
-      const name = propertyKey(property);
-      if (!name || !property.value) continue;
-      const value = text(property.value);
-      defaultValues.set(name, objectText(property.method ? `function ${value}` : value));
-    }
+    parent.arguments?.[0] === call;
+  const defaults = hasDefaults ? staticProperties(parent.arguments?.[1]) : [];
+  if (!defaults) return [];
+  const defaultProperties = new Map(defaults.map((property) => [propertyKey(property), property]));
   return (typeMembers(type, types, new Set()) ?? []).flatMap((member: AnyNode): ModelProp[] => {
     if (member.type !== "TSPropertySignature") return [];
     const name = propertyKey(member);
     const valueType = member.typeAnnotation?.typeAnnotation;
     if (!name || !valueType) return [];
-    const defaultValue = defaultValues.get(name);
+    const defaultProperty = defaultProperties.get(name);
+    if (defaultProperty && (defaultProperty.kind !== "init" || defaultProperty.method)) return [];
+    const options = member.optional ? [] : ["required: true"];
+    if (defaultProperty) {
+      const value = text(defaultProperty.value);
+      options.push(
+        `default: ${defaultProperty.value.type === "SequenceExpression" ? `(${value})` : value}`,
+      );
+    }
     return [
       {
         name,
         node: member,
-        hasDefault: defaultValue !== undefined,
+        hasDefault: defaultProperty !== undefined,
         typeArgument: text(valueType),
-        options:
-          defaultValue !== undefined
-            ? `{ default: ${defaultValue} }`
-            : member.optional
-              ? undefined
-              : "{ required: true }",
+        options: options.length ? `{ ${options.join(", ")} }` : undefined,
       },
     ];
   });
@@ -199,15 +258,10 @@ function emitNames(call: AnyNode, types: Map<string, AnyNode[]>): string[] {
     return (arg.elements ?? [])
       .map((element: AnyNode) => element?.value)
       .filter((value: unknown): value is string => typeof value === "string");
-  if (arg?.type === "ObjectExpression")
-    return (arg.properties ?? []).map(propertyKey).filter(Boolean) as string[];
-  return [];
-}
-
-function objectText(source: string): string {
-  return source
-    .replace(/\s*\n\s*/g, " ")
-    .replace(/,\s*}$/, " }")
-    .replace(/^{(?=\S)/, "{ ")
-    .replace(/(?<=\S)}$/, " }");
+  return (staticProperties(arg) ?? []).flatMap((property) => {
+    const name = propertyKey(property);
+    return name && property.value?.type === "Literal" && property.value.value === null
+      ? [name]
+      : [];
+  });
 }

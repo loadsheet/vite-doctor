@@ -26,8 +26,84 @@ defineEmits(['update:modelValue'])
   );
 
   expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
-    "Use defineModel({ type: Boolean, required: true }).",
+    `Use defineModel({
+    type: Boolean,
+    required: true,
+  }).`,
   ]);
+});
+
+test("VUE0014 preserves comments and multiline defaults in runtime options", async () => {
+  const options =
+    "{\n  type: String, // keep the required flag below\n  required: true,\n  default: `two\n  lines`,\n}";
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup>
+defineProps({ title: ${options} })
+defineEmits(['update:title'])
+</script>`,
+  );
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    `Use defineModel('title', ${options}).`,
+  ]);
+});
+
+test("VUE0014 skips unknown runtime options but keeps constructor arrays", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup>
+import { titleOptions, Boolean } from './props'
+defineProps({ title: titleOptions, modelValue: Boolean, count: [Number, String] })
+defineEmits(['update:title', 'update:modelValue', 'update:count'])
+</script>`,
+  );
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineModel('count', { type: [Number, String] }).",
+  ]);
+});
+
+test("VUE0014 skips validated events but still reports explicitly unvalidated events", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup>
+defineProps({ title: String, count: Number })
+defineEmits({ 'update:title': v => v.length > 0, 'update:count': null })
+</script>`,
+  );
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineModel('count', { type: Number }).",
+  ]);
+});
+
+test("VUE0014 preserves requiredness and multiline withDefaults values together", async () => {
+  const defaultValue = "`two\n  lines`";
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+withDefaults(defineProps<{ title: string }>(), { title: ${defaultValue} })
+defineEmits<{ 'update:title': [value: string] }>()
+</script>`,
+  );
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    `Use defineModel<string>('title', { required: true, default: ${defaultValue} }).`,
+  ]);
+});
+
+test.each([
+  "const { modelValue: value = [] } = defineProps<{ modelValue?: string[] }>()",
+  "withDefaults(defineProps<{ modelValue?: string[] }>(), defaults)",
+  "withDefaults(defineProps<{ modelValue?: string[] }>(), { ...defaults })",
+  "withDefaults(defineProps<{ modelValue?: string[] }>(), { ['modelValue']: () => [] })",
+])("VUE0014 skips defaults it cannot safely migrate: %s", async (declaration) => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+import { defaults } from './props'
+${declaration}
+defineEmits<{ 'update:modelValue': [value: string[]] }>()
+</script>`,
+  );
+  expect(result.diagnostics).toEqual([]);
 });
 
 test("VUE0014 keeps constructor shorthand and names the model in its fix", async () => {
@@ -225,6 +301,34 @@ const label = toRef(props, 'label')
   ]);
 });
 
+test.each([
+  '<p v-for="(value, key) in props" :key="key">{{ value }}</p>',
+  "<button @click=\"send(props); send('done')\" />",
+  "<p>{{ JSON.stringify(props) }}</p>",
+  "<p>{{ JSON.stringify($props) }}</p>",
+  '<p :[keyFor(props)]="label" />',
+])("VUE0015 keeps props when the template uses the whole object: %s", async (template) => {
+  const result = await runVueSfcRuleFixture(
+    preferPropsDestructureDefaults,
+    `<template>${template}</template>
+<script setup lang="ts">
+const props = withDefaults(defineProps<{ label?: string }>(), { label: 'Name' })
+</script>`,
+  );
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("VUE0015 reports when a template loop alias shadows the props binding", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferPropsDestructureDefaults,
+    `<template><p v-for="props in props.labels">{{ JSON.stringify(props) }}</p></template>
+<script setup lang="ts">
+const props = withDefaults(defineProps<{ labels?: string[] }>(), { labels: () => [] })
+</script>`,
+  );
+  expect(result.diagnostics).toHaveLength(1);
+});
+
 test("nuxt-themes/typography components/global/ProseImg.vue:5 keeps runtime defaults in the VUE0016 fix", async () => {
   const result = await runVueSfcRuleFixture(
     preferTypeProps,
@@ -243,7 +347,23 @@ const props = defineProps({
   );
 
   expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
-    "Use defineProps<Props>() and keep the defaults for src and alt with withDefaults() or props destructure defaults.",
+    "Use defineProps<Props>() and keep the defaults for src and alt with withDefaults().",
+  ]);
+});
+
+test("VUE0016 recommends withDefaults on Vue 3.4", async () => {
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: { vue: "3.4.38" },
+    rules: [preferTypeProps],
+    files: {
+      "app.vue": `<script setup lang="ts">
+defineProps({ title: { type: String, default: 'Untitled' } })
+</script>`,
+    },
+  });
+  expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineProps<Props>() and keep the defaults for title with withDefaults().",
   ]);
 });
 

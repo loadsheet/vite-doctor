@@ -13,7 +13,7 @@ export const preferTypeProps = createRule({
     description: "Use type-only defineProps declarations in TypeScript <script setup> components.",
     why: "Runtime prop declarations duplicate information TypeScript can already express, and they make prop contracts harder to reuse across components, composables, and tests.",
     recommendedReplacement:
-      "Use defineProps<Props>() or defineProps<{ foo: string }>() instead of runtime props objects when the component already uses TypeScript. Keep runtime defaults with withDefaults() or props destructure defaults.",
+      "Use defineProps<Props>() or defineProps<{ foo: string }>() instead of runtime props objects when the component already uses TypeScript. Keep runtime defaults with withDefaults().",
     examples: [
       {
         title: "Declare props with TypeScript",
@@ -95,5 +95,5 @@ function typePropsFix(declaration: AnyNode): string {
     defaulted.length === 1
       ? defaulted[0]
       : `${defaulted.slice(0, -1).join(", ")} and ${defaulted.at(-1)}`;
-  return `Use defineProps<Props>() and keep the defaults for ${names} with withDefaults() or props destructure defaults.`;
+  return `Use defineProps<Props>() and keep the defaults for ${names} with withDefaults().`;
 }
