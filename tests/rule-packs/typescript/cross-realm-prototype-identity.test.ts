@@ -6,7 +6,18 @@ import {
 } from "../../../src/rule-packs/typescript/index.js";
 import { getDiagnosticDocuments, getRuleDocuments } from "../../../docs/rules/source.js";
 
-const project = createProjectFixture({ framework: "vite", files: { "tsconfig.json": "{}" } });
+// A published library's shipped source, which consumers may call from another realm.
+const project = createProjectFixture({
+  framework: "vite",
+  files: {
+    "tsconfig.json": "{}",
+    "package.json": JSON.stringify({
+      name: "library",
+      type: "module",
+      exports: "./dist/index.mjs",
+    }),
+  },
+});
 afterAll(() => project.dispose());
 
 async function run(source: string) {
