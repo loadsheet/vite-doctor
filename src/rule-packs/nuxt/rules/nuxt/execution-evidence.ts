@@ -127,7 +127,6 @@ export function isLikelyRenderedTimeExpression(
   const declarator = nearestVariableDeclarator(node);
   const name = declarator?.id?.type === "Identifier" ? declarator.id.name : "";
   if (name && references.some((reference) => reference.name === name)) return true;
-  if (name && new RegExp(`{{[^}]*\\b${escapeRegExp(name)}\\b[^}]*}}`).test(template)) return true;
   if (isHydratingStateValue(node)) return true;
   const owner = nearestFunctionOrProgram(node);
   if (owner && renderedSetupWrite(ctx, node, owner, references)) return true;
