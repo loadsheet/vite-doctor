@@ -10,7 +10,7 @@ import { noVueOrNitroContextInShared } from "../../../src/rule-packs/nuxt/rules/
 async function run(files: Record<string, string>) {
   const result = await runProjectFixture({
     framework: "nuxt",
-    files: { "app/utils/format.ts": "export const format = (n: number) => String(n)", ...files },
+    files: { "app/utils/format.ts": "export const format = () => useRoute().path", ...files },
     rules: [noVueOrNitroContextInShared],
   });
   return result.diagnostics.map((diagnostic) => ({
@@ -152,4 +152,340 @@ test("ignores the same code outside shared/ and in shared tests", async () => {
       "shared/utils/slug.test.ts": source,
     }),
   ).toEqual([]);
+});
+
+test("incubrain/foundry layer/shared/utils/meta.ts:1 warns once without an app caller", async () => {
+  const files = {
+    "shared/utils/meta.ts": `import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+
+export function inferSiteURL() {
+  return process.env.NUXT_PUBLIC_SITE_URL || process.env.URL
+}
+
+export function getPackageJsonMetadata(dir: string) {
+  return readFile(resolve(dir, 'package.json'), 'utf-8')
+}`,
+    "modules/config.ts": "import { getPackageJsonMetadata } from '../shared/utils/meta'",
+    "server/mcp/tools/get-page.ts": "import { inferSiteURL } from '../../../shared/utils/meta'",
+  };
+  const diagnose = async (sources: Record<string, string>) =>
+    (
+      await runProjectFixture({
+        framework: "nuxt",
+        files: sources,
+        rules: [noVueOrNitroContextInShared],
+      })
+    ).diagnostics;
+
+  const server = await diagnose(files);
+  expect(server.map(({ severity, why }) => [severity, why])).toEqual([
+    ["warn", expect.stringContaining("no app importer")],
+  ]);
+  const browser = await diagnose({
+    ...files,
+    "shared/public.ts": "export { inferSiteURL } from './utils/meta'",
+    "app/app.vue": `<script setup>
+import { inferSiteURL } from '../shared/public'
+const url = inferSiteURL()
+</script><template>{{ url }}</template>`,
+  });
+  expect(browser.map(({ severity }) => severity)).toEqual(["error", "error", "error", "error"]);
+  const autoImports = [{ name: "inferSiteURL", from: "~~/shared/utils/meta" }];
+  const autoImported = await diagnose({
+    ...files,
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: "2999-01-01T00:00:00.000Z",
+      nuxtVersion: "4.6.2",
+      rootDir: "/fixture",
+      srcDir: "app",
+      appDir: "app",
+      buildDir: ".nuxt",
+      autoImportEnabled: true,
+      autoImports,
+      runtimeAutoImports: autoImports,
+      components: [],
+      modules: [],
+      aliases: {},
+      routeRules: {},
+      serverHandlers: [],
+    }),
+    "app/app.vue": `<script setup>
+const url = inferSiteURL()
+</script><template>{{ url }}</template>`,
+  });
+  expect(autoImported.map(({ severity }) => severity)).toEqual([
+    "error",
+    "error",
+    "error",
+    "error",
+  ]);
+});
+
+test("harlan-zw/requestindexing.com layers/pro-gsc/shared/public.ts:31 allows the SDK period re-export", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    files: {
+      "layers/pro-gsc/shared/public.ts": `export type { CalendarPeriod } from '../app/composables/useGscPeriod'
+export { compareRange, periodToDays } from '../app/composables/useGscPeriod'
+export { COMPARE_OPTIONS } from '../app/composables/useProGscFilters'`,
+      "layers/pro-gsc/app/composables/useGscPeriod.ts": `export type { CalendarPeriod } from '@gscdump/sdk/period'
+export { compareRange, periodToDays } from '@gscdump/sdk/period'`,
+      "layers/pro-gsc/app/composables/useProGscFilters.ts": `import { navigateTo, useRoute, useState } from 'nuxt/app'
+import { computed, ref, watch } from 'vue'
+export { COMPARE_OPTIONS } from '@gscdump/sdk/period-presets'`,
+    },
+    rules: [noVueOrNitroContextInShared],
+  });
+  expect(result.diagnostics.map(({ range, why }) => [range?.line, why])).toEqual([
+    [3, expect.stringContaining("useProGscFilters")],
+  ]);
+});
+
+test.each([
+  ["#shared alias", { "app/app.vue": `<script setup>import '#shared/label'</script>` }, "error"],
+  ["unreferenced app utility", { "app/utils/read.ts": `import '../../shared/label'` }, "warn"],
+  [
+    "universal plugin chain",
+    {
+      "app/plugins/read.ts": `import '../utils/read'`,
+      "app/utils/read.ts": `import '../../shared/label'`,
+    },
+    "error",
+  ],
+  [
+    "server plugin chain",
+    {
+      "app/plugins/read.server.ts": `import '../utils/read'`,
+      "app/utils/read.ts": `import '../../shared/label'`,
+    },
+    "warn",
+  ],
+  [
+    "guarded dynamic import",
+    {
+      "app/app.vue": `<script setup>if (import.meta.server) await import('../shared/label')</script>`,
+    },
+    "warn",
+  ],
+  [
+    "unguarded dynamic import",
+    {
+      "app/app.vue": `<script setup>await import('../shared/label')</script>`,
+    },
+    "error",
+  ],
+] as const)("uses browser entry evidence: %s", async (_name, files, severity) => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    files: { "shared/label.ts": `import 'node:path'`, ...files },
+    rules: [noVueOrNitroContextInShared],
+  });
+  expect(result.diagnostics.map((item) => item.severity)).toEqual([severity]);
+});
+
+test.each([
+  ["auto-imported", "", "<BrowserLabel />", "all", "error"],
+  [
+    "explicitly imported",
+    `<script setup>import BrowserLabel from './components/BrowserLabel.vue'</script>`,
+    "<BrowserLabel />",
+    "all",
+    "error",
+  ],
+  ["unused", "", "<div />", "all", "warn"],
+  ["server-only registration", "", "<BrowserLabel />", "server", "warn"],
+  ["excluded template", "", "<BrowserLabel />", "all", "warn", true],
+  [
+    "setup binding shadows a non-global component",
+    `<script setup>const BrowserLabel = () => 'local'</script>`,
+    "<browser-label />",
+    "all",
+    "warn",
+  ],
+  [
+    "setup binding shadows the tag but not global registration",
+    `<script setup>const BrowserLabel = () => 'local'</script>`,
+    "<browser-label />",
+    "all",
+    "error",
+    false,
+    true,
+  ],
+  [
+    "explicit #components import in an excluded template",
+    `<script setup>import { BrowserLabel as Label } from '#components'</script>`,
+    "<Label />",
+    "all",
+    "error",
+    true,
+  ],
+  ["global in an excluded template", "", "<BrowserLabel />", "all", "error", true, true],
+  ["unused global with client and server variants", "", "<div />", "client", "error", false, true],
+  ["unused server-only global", "", "<div />", "server", "warn", false, true],
+] as const)(
+  "uses component evidence: %s",
+  async (...[_name, script, template, mode, severity, excluded, global]) => {
+    const component = {
+      name: "BrowserLabel",
+      file: "app/components/BrowserLabel.vue",
+      mode,
+      global,
+    };
+    const pairedServerFile = "app/components/BrowserLabel.server.vue";
+    const result = await runProjectFixture({
+      framework: "nuxt",
+      files: {
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: "2999-01-01T00:00:00.000Z",
+          componentTransformExclude: excluded ? [{ source: "/app/app\\.vue$", flags: "" }] : [],
+          ...(mode === "client"
+            ? {
+                appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+                appRegistration: {
+                  components: { directories: [], files: [component.file, pairedServerFile] },
+                },
+                resolvedComponents: [
+                  { ...component, global: undefined },
+                  { ...component, file: pairedServerFile, mode: "server" },
+                ],
+              }
+            : { components: [component] }),
+        }),
+        ...(mode === "client" && { [pairedServerFile]: "<template><div /></template>" }),
+        "app/app.vue": `${script}<template>${template}</template>`,
+        "app/components/BrowserLabel.vue": `<script setup>
+import { label } from '#shared/label'
+</script><template>{{ label }}</template>`,
+        "shared/label.ts": `export const label = process.env.LABEL`,
+      },
+      rules: [noVueOrNitroContextInShared],
+    });
+    expect(result.diagnostics.map((item) => item.severity)).toEqual([severity]);
+  },
+);
+
+test.each(["<div />", "<BrowserLabel />"])(
+  "rejects stale global component evidence with template %s",
+  async (template) => {
+    const root = mkdtempSync(join(tmpdir(), "doctor-shared-component-"));
+    const primaryDir = join(root, "app/components/primary");
+    const fallbackDir = join(root, "app/components/fallback");
+    const globalFile = join(fallbackDir, "BrowserLabel.global.vue");
+    const options = { root, rules: noVueOrNitroContextInShared.meta.id, cache: false };
+    const severities = async () =>
+      (await runViteDoctor(options)).diagnostics
+        .filter((item) => item.code === "NUXT0059")
+        .map((item) => item.severity);
+
+    try {
+      for (const dir of [primaryDir, fallbackDir, join(root, "shared"), join(root, ".nuxt")])
+        mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(root, "package.json"),
+        JSON.stringify({ dependencies: { nuxt: "4.6.4" } }),
+      );
+      writeFileSync(
+        join(root, "nuxt.config.ts"),
+        `export default defineNuxtConfig({ components: [
+          { path: '~/components/primary', priority: 1 },
+          { path: '~/components/fallback' },
+        ] })`,
+      );
+      writeFileSync(join(root, "app/app.vue"), `<template>${template}</template>`);
+      writeFileSync(join(root, "shared/label.ts"), `export const label = process.env.LABEL`);
+      writeFileSync(
+        globalFile,
+        `<script setup>import { label } from '#shared/label'</script><template>{{ label }}</template>`,
+      );
+      writeFileSync(
+        join(root, ".nuxt/doctor.manifest.json"),
+        JSON.stringify({
+          generatedAt: "2999-01-01T00:00:00.000Z",
+          appRegistrationIgnore: { patterns: [], layerRoots: [root], fileHash: null },
+          appRegistration: {
+            components: {
+              files: [globalFile],
+              directories: [
+                { path: primaryDir, patterns: ["**/*.vue"], entries: [] },
+                { path: fallbackDir, patterns: ["**/*.vue"], entries: ["BrowserLabel.global.vue"] },
+              ],
+            },
+          },
+          resolvedComponents: [
+            { name: "BrowserLabel", file: globalFile, mode: "all", global: true },
+          ],
+        }),
+      );
+      expect(await severities()).toEqual(["error"]);
+
+      writeFileSync(join(primaryDir, "BrowserLabel.vue"), "<template><div /></template>");
+      expect(await severities()).toEqual(["warn"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("follows a manifest alias through app code", async () => {
+  expect(
+    await run({
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        nuxtVersion: "4.6.4",
+        appDir: "app",
+        aliases: { "#utils": "app/utils" },
+      }),
+      "shared/public.ts": `export { label } from '#utils/label'`,
+      "app/utils/label.ts": `import { useNuxtApp } from 'nuxt/app'; export const label = useNuxtApp`,
+    }),
+  ).toEqual([{ code: "NUXT0059", file: "shared/public.ts" }]);
+});
+
+test.each([
+  ["Vue preset", "", "", true],
+  ["local binding", "const ref = (n: number) => n;", "", false],
+  [
+    "disabled transform",
+    "",
+    "export default defineNuxtConfig({ imports: { autoImport: false } })",
+    false,
+  ],
+] as const)(
+  "detects implicit runtime dependencies: %s",
+  async (_name, prelude, config, reports) => {
+    expect(
+      await run({
+        "nuxt.config.ts": config,
+        "shared/public.ts": `export { label } from '../app/utils/label'`,
+        "app/utils/label.ts": `${prelude} export const label = () => ref(0)`,
+        "server/api/label.ts": `import { label } from '../../shared/public'; export default () => label()`,
+      }),
+    ).toEqual(reports ? [{ code: "NUXT0059", file: "shared/public.ts" }] : []);
+  },
+);
+
+test.each([
+  ["resolved Vue alias", "vue", false, true],
+  ["resolved SDK alias", "pure-sdk", false, false],
+  ["excluded resolved Vue alias", "vue", true, false],
+] as const)("honors the app auto-import registry: %s", async (_name, from, excluded, reports) => {
+  const entries = [{ name: "ref", as: "makeLabel", from }];
+  expect(
+    await run({
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2999-01-01T00:00:00.000Z",
+        nuxtVersion: "4.6.4",
+        appDir: "app",
+        autoImportEnabled: true,
+        autoImports: entries,
+        runtimeAutoImports: entries,
+        autoImportTransform: {
+          include: [],
+          exclude: excluded ? [{ source: "/app/utils/label\\.ts$", flags: "" }] : [],
+        },
+      }),
+      "shared/public.ts": `export { label } from '../app/utils/label'`,
+      "app/utils/label.ts": `export const label = () => makeLabel(0)`,
+    }),
+  ).toEqual(reports ? [{ code: "NUXT0059", file: "shared/public.ts" }] : []);
 });
