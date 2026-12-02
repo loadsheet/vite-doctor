@@ -7,10 +7,10 @@ import { expect, test } from "vite-plus/test";
 import { defineDoctorExtension, defineRulePack, runDoctor } from "../../../src/core/index.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import nuxtDoctorModule from "../../../src/rule-packs/nuxt/module.ts";
+import { nuxtRulePacks } from "../../../src/rule-packs/nuxt/rules/index.ts";
 import {
   noBrowserGlobalInUniversalCode,
   noBrowserSideEffectsInSetup,
-  noClientConditionalInTemplate,
   noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
   preferUseCookieForInitialClientState,
 } from "../../../src/rule-packs/nuxt/rules/nuxt.ts";
@@ -18,7 +18,6 @@ import {
 const rules = [
   noBrowserGlobalInUniversalCode,
   noBrowserSideEffectsInSetup,
-  noClientConditionalInTemplate,
   noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
   preferUseCookieForInitialClientState,
 ];
@@ -30,9 +29,8 @@ const hydrationFindings = {
 const width = window.innerWidth
 localStorage.setItem('opened', '1')
 const date = new Date().toDateString()
-const isClient = import.meta.client
 </script>
-<template><div v-if="isClient">{{ width }} {{ date }}</div></template>`,
+<template><div>{{ width }} {{ date }}</div></template>`,
 };
 
 async function codes(files: Record<string, string>) {
@@ -56,13 +54,7 @@ function manifest(
 }
 
 test("hydration rules report in an SSR app", async () => {
-  expect(await codes(hydrationFindings)).toEqual([
-    "NUXT0029",
-    "NUXT0030",
-    "NUXT0031",
-    "NUXT0032",
-    "NUXT0033",
-  ]);
+  expect(await codes(hydrationFindings)).toEqual(["NUXT0029", "NUXT0030", "NUXT0032", "NUXT0033"]);
 });
 
 test("hydration rules skip an app with ssr: false", async () => {
@@ -82,7 +74,7 @@ test("hydration rules stay enabled when an environment can turn SSR back on", as
       "nuxt.config.ts":
         "export default defineNuxtConfig({ ssr: false, $production: { ssr: true } })",
     }),
-  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0031", "NUXT0032", "NUXT0033"]);
+  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0032", "NUXT0033"]);
 });
 
 test.each(
@@ -453,4 +445,27 @@ test.each([
       [file]: "const style = document.createElement('style')\ndocument.head.append(style)",
     }),
   ).toEqual([]);
+});
+
+// Vue compiles template globals to `_ctx.window` and so on, and rejects `import.meta` in a template,
+// so a template condition cannot branch on the server or client.
+test("Nuxt rule packs report nothing for names in a template that only look like client checks", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    extensions: [defineDoctorExtension({ name: "fixture/nuxt", rulePacks: nuxtRulePacks() })],
+    files: {
+      "app/components/Tabs.vue": `<script setup lang="ts">
+const tab = ref('window')
+const form = reactive({ window: 'weekly', document: '' })
+</script>
+<template>
+  <section>
+    <div v-if="tab === 'document'">Document</div>
+    <div v-if="form.window">{{ form.window }}</div>
+    <div v-show="form.document">{{ form.document }}</div>
+  </section>
+</template>`,
+    },
+  });
+  expect(result.diagnostics.filter(({ code }) => code === "NUXT0031")).toEqual([]);
 });

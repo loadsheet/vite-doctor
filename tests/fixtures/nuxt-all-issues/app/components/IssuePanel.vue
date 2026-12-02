@@ -1,6 +1,6 @@
 <template>
   <section>
-    <p v-if="isClient">client-only branch</p>
+    <p v-if="process.client">client-only branch</p>
     <p>{{ $route.fullPath }}</p>
   </section>
 </template>
@@ -11,7 +11,6 @@ import { useFetch } from "@vueuse/core";
 import { useRoute } from "vue-router";
 
 const route = useRoute();
-const isClient = import.meta.client;
 const width = window.innerWidth;
 const theme = localStorage.getItem("theme");
 const now = Date.now();

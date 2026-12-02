@@ -1,7 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import {
   noBrowserGlobalInUniversalCode,
-  noClientConditionalInTemplate,
   noHashSensitiveRouteFullpathInSsrMarkup,
   noLegacyProcessClientServer,
   noNestedAutoimportAssumption,
@@ -99,12 +98,6 @@ const cases = [
     id: "nuxt/hydration/no-browser-global-in-universal-code",
     file: "app/pages/index.vue",
     source: `<script setup lang="ts">const width = window.innerWidth</script>`,
-  },
-  {
-    rule: noClientConditionalInTemplate,
-    id: "nuxt/hydration/no-client-conditional-in-template",
-    file: "app/pages/index.vue",
-    source: `<script setup lang="ts">const isClient = import.meta.client</script><template><div v-if="isClient">client</div></template>`,
   },
   {
     rule: preferUseCookieForInitialClientState,
@@ -1720,26 +1713,6 @@ useHead({ htmlAttrs: { lang: 'en' } })
   expect(result.diagnostics).toHaveLength(0);
 });
 
-test("client-only string props are ignored by template conditional rule", async () => {
-  const result = await runRuleFixture({
-    rule: noClientConditionalInTemplate,
-    framework: "nuxt",
-    files: {
-      "app/pages/index.vue": `<template>
-<section>
-  <CodeBlock :code="\`if (import.meta.client) console.log('client')\`" />
-  <div v-if="show">Visible</div>
-</section>
-</template>
-<script setup lang="ts">
-const show = true
-</script>`,
-    },
-  });
-
-  expect(result.diagnostics).toHaveLength(0);
-});
-
 test("top-level script setup composables after awaited data are compiler-preserved", async () => {
   const result = await runRuleFixture({
     rule: noComposableAfterAwait,
@@ -2158,82 +2131,4 @@ test("page-local missing async data key is suppressed while reusable composable 
 
   expect(page.diagnostics).toHaveLength(0);
   expect(composable.diagnostics[0]?.ruleId).toBe("nuxt/fetch/require-stable-asyncdata-key");
-});
-
-async function clientConditionals(
-  template: string,
-  setup = "const isClient = import.meta.client;",
-) {
-  const result = await runRuleFixture({
-    rule: noClientConditionalInTemplate,
-    framework: "nuxt",
-    files: {
-      "app/pages/index.vue": `<script setup lang="ts">\n${setup}\n</script>\n<template>${template}</template>`,
-    },
-  });
-  return result.diagnostics.map((diagnostic) => diagnostic.range?.start);
-}
-
-test.each([
-  ["a string literal", `<div v-if="activeTab === 'document'">Document</div>`],
-  ["a member named window", `<div v-if="form.window">Dates</div>`],
-  [
-    "typeof window, which Vue reads from the component",
-    `<div v-if="typeof window !== 'undefined'">Width</div>`,
-  ],
-  ["navigator, which Vue reads from the component", `<div v-show="navigator">Share</div>`],
-  ["process.client, which Vue reads from the component", `<div v-if="process.client">Width</div>`],
-  ["a member that shares the binding name", `<div v-if="form.isClient">Dates</div>`],
-  [
-    "a client binding inside ClientOnly",
-    `<ClientOnly><div v-if="isClient">Chart</div></ClientOnly>`,
-  ],
-  [
-    "a client binding in a ClientOnly default slot",
-    `<ClientOnly><template #default><div v-if="isClient">Chart</div></template></ClientOnly>`,
-  ],
-])("NUXT0031 skips %s", async (_, template) => {
-  expect(await clientConditionals(template)).toEqual([]);
-});
-
-test.each([
-  [
-    "const mounted = ref(false); onMounted(() => { mounted.value = true; });",
-    `<div v-if="mounted">Chart</div>`,
-  ],
-  ["const isClient = ref(false);", `<div v-if="isClient">Chart</div>`],
-  [
-    "const nuxtApp = useNuxtApp(); const applies = ref(import.meta.client && !nuxtApp.isHydrating);",
-    `<div v-if="applies">Filters</div>`,
-  ],
-])("NUXT0031 skips SSR-safe state: %s", async (setup, template) => {
-  expect(await clientConditionals(template, setup)).toEqual([]);
-});
-
-test.each([
-  ["const isClient = import.meta.client;", `<div v-if="isClient">Chart</div>`],
-  [
-    "const isServer = import.meta.server;",
-    `<div v-if="loading">Loading</div><div v-else-if="ready && isServer">Server</div>`,
-  ],
-  [
-    "const canShare = typeof navigator !== 'undefined' && 'share' in navigator;",
-    `<button v-show="canShare">Share</button>`,
-  ],
-  [
-    "const wide = computed(() => process.client && window.innerWidth > 768);",
-    `<aside v-if="wide">Menu</aside>`,
-  ],
-  [
-    "const isClient = import.meta.client;",
-    `<ClientOnly><template #fallback><p v-if="isClient">Loading</p></template><Chart /></ClientOnly>`,
-  ],
-  ["const isClient = import.meta.client;", `<div><span v-show="!isClient">x</span></div>`],
-  [
-    "const isClient = import.meta.client;",
-    `<UCard><template #default><p v-if="isClient">x</p></template></UCard>`,
-  ],
-  ["const isClient = import.meta.client;", `<UPopover><UButton v-if="isClient" /></UPopover>`],
-])("NUXT0031 reports a template condition on %s", async (setup, template) => {
-  expect(await clientConditionals(template, setup)).toHaveLength(1);
 });

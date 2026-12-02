@@ -257,7 +257,6 @@ export const allDoctorDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "NUXT0028", ruleId: "nuxt/fetch/require-stable-asyncdata-key" },
   { code: "NUXT0029", ruleId: "nuxt/hydration/no-browser-global-in-universal-code" },
   { code: "NUXT0030", ruleId: "nuxt/hydration/no-browser-side-effects-in-setup" },
-  { code: "NUXT0031", ruleId: "nuxt/hydration/no-client-conditional-in-template" },
   {
     code: "NUXT0032",
     ruleId: "nuxt/hydration/no-time-dependent-render-without-nuxttime-or-clientonly",
