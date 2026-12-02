@@ -62,7 +62,7 @@ export const noPrivateRuntimeConfigInClient = createRule({
           call.callee.type === "Identifier" &&
           isInlineCallback(call, child) &&
           isVueLifecycleExport(scope.references.get(call.callee), nuxt, SERVER_LIFECYCLE),
-        (test) => isRequestEvent(test, scope, nuxt),
+        { knownFalse: (test) => isRequestEvent(test, scope, nuxt) },
       );
     const reads = clientReads(scope, runsOnlyOnServer, (reference) =>
       isNuxtAppExport(reference, nuxt, "useRuntimeConfig", "nuxt"),

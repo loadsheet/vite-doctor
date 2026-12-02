@@ -439,6 +439,216 @@ test.each([
   expect(diagnostics).toMatchObject([{ code: "NUXT0075", file }]);
 });
 
+test.each([
+  ["app/plugins/audit.server.ts", `import { formatPrice } from '#server/utils/pricing'`],
+  ["app/plugins/audit.server.ts", `import type { Price } from '#server/utils/pricing'`],
+  [
+    "layers/base/app/plugins/audit.server.ts",
+    `import { formatPrice } from '~~/server/utils/pricing'`,
+  ],
+])(
+  "leaves server-only app files alone, which Nuxt builds only for the server: %s",
+  async (file, source) => {
+    expect(await run({ [file]: source })).toEqual([]);
+  },
+);
+
+test("reports server imports in .server.vue components imported by path", async () => {
+  const file = "app/components/Report.server.vue";
+  const diagnostics = await run({
+    "app/app.vue": `<script setup>
+import Report from './components/Report.server.vue'
+</script>
+<template><Report /></template>`,
+    [file]: `<script setup>
+import { formatPrice } from '../../server/utils/pricing'
+</script>
+<template>{{ formatPrice(123) }}</template>`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0075", file, line: 2 }]);
+});
+
+test("leaves a .server.vue component resolved by Nuxt alone", async () => {
+  expect(
+    await run({
+      "app/app.vue": `<template><AdminReport /></template>`,
+      "app/components/admin/Report.server.vue": `<script setup>
+import { formatPrice } from '#server/utils/pricing'
+</script>
+<template>{{ formatPrice(123) }}</template>`,
+    }),
+  ).toEqual([]);
+});
+
+test("reports server imports in server plugins also imported by path", async () => {
+  const file = "app/plugins/audit.server.ts";
+  const diagnostics = await run({
+    "app/app.vue": `<script setup>
+import { price } from './plugins/audit.server'
+</script>
+<template>{{ price }}</template>`,
+    [file]: `import { formatPrice } from '#server/utils/pricing'
+export const price = formatPrice(123)
+export default defineNuxtPlugin(() => {})`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0075", file, line: 1 }]);
+});
+
+test.each([
+  ["no client importer", {}],
+  [
+    "a type-only client importer",
+    {
+      "app/app.vue": `<script setup lang="ts">
+import type { Audit } from './plugins/audit.server'
+</script>`,
+    },
+  ],
+  [
+    "a direct client importer",
+    {
+      "app/app.vue": `<script setup>
+import { audit } from './plugins/audit.server'
+audit()
+</script>`,
+    },
+  ],
+  [
+    "a transitive client importer",
+    {
+      "app/app.vue": `<script setup>
+import { consume } from './plugins/consumer.server'
+consume()
+</script>`,
+    },
+  ],
+] as const)("checks a server plugin chain with %s", async (scenario, clientFiles) => {
+  const file = "app/plugins/audit.server.ts";
+  const diagnostics = await run({
+    "server/utils/pricing.ts": `${serverUtils["server/utils/pricing.ts"]}\nexport type Price = number`,
+    [file]: `import { formatPrice } from '#server/utils/pricing'
+import type { Price } from '#server/utils/pricing'
+export type Audit = Price
+export const audit = () => formatPrice(100)
+export default defineNuxtPlugin(() => { audit() })`,
+    "app/plugins/consumer.server.ts": `import { audit } from './audit.server'
+export const consume = () => audit()
+export default defineNuxtPlugin(consume)`,
+    ...clientFiles,
+  });
+  expect(diagnostics).toEqual(
+    scenario === "a direct client importer" || scenario === "a transitive client importer"
+      ? [
+          { code: "NUXT0075", file, line: 1 },
+          { code: "NUXT0076", file, line: 2 },
+        ]
+      : [],
+  );
+});
+
+test("terminates a cycle of server-only app entries", async () => {
+  const diagnostics = await run({
+    "app/plugins/audit.server.ts": `import { consume } from './consumer.server'
+import { formatPrice } from '#server/utils/pricing'
+export const audit = () => formatPrice(100)
+export default defineNuxtPlugin(consume)`,
+    "app/plugins/consumer.server.ts": `import { audit } from './audit.server'
+export const consume = () => audit()
+export default defineNuxtPlugin(() => {})`,
+  });
+  expect(diagnostics).toEqual([]);
+});
+
+test.each([
+  ["explicit client mode", "config", "client", true],
+  ["explicit all mode", "config", "all", true],
+  ["explicit server mode", "config", "server", false],
+  ["duplicate modes with server first", "duplicates", "server", false],
+  ["duplicate modes with client first", "duplicates", "client", true],
+  ["a dynamic mode", "config", "dynamic", true],
+  ["an auto-registered layer's client mode", "layer", "client", true],
+  ["a resolved client mode", "manifest", "client", true],
+  ["a resolved server mode", "manifest", "server", false],
+] as const)("checks a server plugin chain with %s", async (_scenario, source, mode, reports) => {
+  const root = source === "layer" ? "layers/audit/" : "";
+  const audit = `${root}app/plugins/audit.server.ts`;
+  const consumer = `${root}app/plugins/consumer.server.ts`;
+  const configMode = source === "manifest" ? (mode === "server" ? "client" : "server") : mode;
+  const config = `export default defineNuxtConfig({
+    plugins: [{ src: '~/plugins/consumer.server.ts', mode: ${
+      configMode === "dynamic" ? "process.env.PLUGIN_MODE" : JSON.stringify(configMode)
+    } }${
+      source === "duplicates"
+        ? `, { src: '~~/app/plugins/consumer.server.ts', mode: '${mode === "server" ? "client" : "server"}' }`
+        : ""
+    }]
+  })`;
+  const manifest = {
+    generatedAt: new Date(Date.now() + 10_000).toISOString(),
+    appDir: "app",
+    appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+    appRegistration: { plugins: { directories: [], files: [audit, consumer] } },
+    resolvedPlugins: [
+      { file: audit, mode: "server" },
+      { file: consumer, mode },
+    ],
+  };
+  const diagnostics = await run({
+    [`${root}nuxt.config.ts`]: config,
+    ...(source === "manifest" ? { ".nuxt/doctor.manifest.json": JSON.stringify(manifest) } : {}),
+    [`${root}server/utils/pricing.ts`]: serverUtils["server/utils/pricing.ts"],
+    [audit]: `import { formatPrice } from '#server/utils/pricing'
+export const audit = () => formatPrice(100)
+export default defineNuxtPlugin(() => { audit() })`,
+    [consumer]: `import { audit } from './audit.server'
+import { formatPrice } from '#server/utils/pricing'
+export default defineNuxtPlugin(() => { audit(); formatPrice(200) })`,
+  });
+  expect(diagnostics).toEqual(
+    reports
+      ? [
+          { code: "NUXT0075", file: audit, line: 1 },
+          { code: "NUXT0075", file: consumer, line: 2 },
+        ]
+      : [],
+  );
+});
+
+test.each([
+  "app/plugins/audit.client.ts",
+  "app/plugins/nested/index.server.ts",
+  "app/utils/audit.server.ts",
+])("still reports %s, which the client build can include", async (file) => {
+  const source = `import { formatPrice } from '#server/utils/pricing'`;
+  expect(await run({ [file]: source })).toMatchObject([{ code: "NUXT0075", file }]);
+});
+
+test.each([
+  `if (import.meta.server) {\n  const { formatPrice } = await import('#server/utils/pricing')\n}`,
+  `if (!import.meta.client) {\n  await import('#server/utils/pricing')\n}`,
+  `if (process.server) {\n  await import('#server/utils/pricing')\n}`,
+  `if (import.meta.client) {\n  console.log('client')\n} else {\n  await import('#server/utils/pricing')\n}`,
+  `const m = import.meta.server ? await import('#server/utils/pricing') : undefined`,
+  `async function load() {\n  if (import.meta.client) return\n  await import('#server/utils/pricing')\n}`,
+])("leaves import() behind build-time server guards alone: %s", async (code) => {
+  const diagnostics = await run({
+    "app/pages/index.vue": `<script setup lang="ts">\n${code}\n</script>`,
+  });
+  expect(diagnostics).toEqual([]);
+});
+
+test.each([
+  `if (import.meta.client) {\n  await import('#server/utils/pricing')\n}`,
+  `if (typeof window === 'undefined') {\n  await import('../../server/utils/pricing')\n}`,
+  `if (typeof document !== 'undefined') {\n  console.log('client')\n} else {\n  await import('#server/utils/pricing')\n}`,
+  `import { formatPrice } from '#server/utils/pricing'\nif (import.meta.server) formatPrice(1)`,
+])("still reports server imports the client build can reach: %s", async (code) => {
+  const diagnostics = await run({
+    "app/pages/index.vue": `<script setup lang="ts">\n${code}\n</script>`,
+  });
+  expect(diagnostics).toMatchObject([{ code: "NUXT0075", file: "app/pages/index.vue" }]);
+});
+
 test("reports type-only #server imports separately", async () => {
   const diagnostics = await run({
     "app/utils/price.ts": `import type { Price } from '#server/utils/pricing'`,
