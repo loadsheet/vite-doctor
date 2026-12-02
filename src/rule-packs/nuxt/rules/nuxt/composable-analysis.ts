@@ -2,6 +2,7 @@ import { dirname, relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
 import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-paths.js";
 import { parseScriptResult } from "../../../../core/internal/script.js";
+import { nuxtAliasBase } from "./app-source-directory.js";
 import type { AnyNode } from "./shared.js";
 
 export interface ExportedFunction {
@@ -678,10 +679,16 @@ export function createModuleScope(
   const projectImports = new Map<string, string | undefined>();
   const aliases = ctx.project.nuxt ? appAliases(ctx.project.nuxt) : [];
   for (const [local, source] of imports) {
-    const base = /^\.\.?\//.test(source)
-      ? resolve(dirname(file), source)
-      : sourcePath(source, aliases, ctx.project.root);
-    if (base || PROJECT_SOURCES.test(source)) projectImports.set(local, base);
+    const builtin = /^(~~?|@@?)\/(.*)$/.exec(source);
+    if (builtin) {
+      const base = nuxtAliasBase(ctx, file, builtin[1]!, ctx.project.nuxt);
+      projectImports.set(local, base === undefined ? undefined : resolve(base, builtin[2]!));
+    } else {
+      const base = /^\.\.?\//.test(source)
+        ? resolve(dirname(file), source)
+        : sourcePath(source, aliases, ctx.project.root);
+      if (base || PROJECT_SOURCES.test(source)) projectImports.set(local, base);
+    }
   }
   const importedNames = new Map<string, string>();
   const namespaceImports = new Set<string>();
@@ -702,7 +709,7 @@ export function createModuleScope(
     const scope =
       modules.get(module.path) ?? createModuleScope(ctx, module.program, module.path, modules);
     const exported = scope.exports.get(name);
-    return exported === undefined || mayUseFrameworkApi(exported, scope, visited);
+    return exported === undefined || mayUseFrameworkApi(exported, scope, visited, true);
   };
   const exports = new Map(
     exportedFunctions(program)
@@ -731,6 +738,7 @@ export function mayUseFrameworkApi(
   node: AnyNode,
   scope: ModuleScope,
   visited = new Set<AnyNode>(),
+  fromImport = false,
 ): boolean {
   if (!node || visited.has(node)) return false;
   visited.add(node);
@@ -745,7 +753,7 @@ export function mayUseFrameworkApi(
     if (scope.bindings.has(name)) {
       const binding = scope.bindings.get(name);
       if (binding?.type === "ClassDeclaration") return;
-      if (mayUseFrameworkApi(binding, scope, visited)) found = true;
+      if (mayUseFrameworkApi(binding, scope, visited, fromImport)) found = true;
       return;
     }
     const source = scope.imports.get(name);
@@ -764,7 +772,7 @@ export function mayUseFrameworkApi(
     }
     if (!called) return;
     if (/^use[A-Z0-9]/.test(name)) found = true;
-    else if (!PLAIN_GLOBALS.has(name) && !scope.appAutoImports.has(name)) found = true;
+    else if (scope.appAutoImports.has(name) ? fromImport : !PLAIN_GLOBALS.has(name)) found = true;
   });
   return found;
 }

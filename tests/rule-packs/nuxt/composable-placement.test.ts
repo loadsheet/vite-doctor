@@ -492,6 +492,68 @@ export function useProGscdump() {
   expect(result.diagnostics).toHaveLength(0);
 });
 
+test.each(
+  ["~", "@", "~~", "@@"].flatMap((alias) => [true, false].map((enabled) => ({ alias, enabled }))),
+)(
+  "NUXT0078 resolves $alias from each importing file with localLayerAliases=$enabled",
+  async ({ alias, enabled }) => {
+    const layer = "layers/catalog";
+    const target = `${alias.length === 2 ? "app/" : ""}utils/notify`;
+    const result = await runNuxt(noStatelessComposable, {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: "2100-01-01T00:00:00.000Z",
+        appDir: "app",
+        localLayerAliases: enabled,
+        layers: [
+          { root: ".", srcDir: "app", priority: 0 },
+          { root: layer, srcDir: "app", priority: 1 },
+        ],
+      }),
+      "app/utils/notify.ts": `export const notify = () => 'plain'`,
+      [`${layer}/app/utils/notify.ts`]: `export const notify = () => useNuxtApp()`,
+      [`${layer}/app/utils/show.ts`]: `import { notify } from '${alias}/${target}'
+export const show = () => notify()`,
+      [`${layer}/app/composables/useMessage.ts`]: `import { notify } from '${alias}/${target}'
+export const useMessage = () => notify()`,
+      "app/composables/useMessage.ts": `import { show } from '../../${layer}/app/utils/show'
+export const useMessage = () => show()`,
+    });
+    expect(result.diagnostics.map(({ code }) => code)).toEqual(
+      enabled ? [] : ["NUXT0078", "NUXT0078"],
+    );
+  },
+);
+
+test("NUXT0078 does not assume root aliases when the layer setting is unknown", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "nuxt.config.ts": `export default defineNuxtConfig({
+      experimental: { localLayerAliases: process.env.LOCAL_LAYER_ALIASES === 'true' },
+    })`,
+    "layers/catalog/nuxt.config.ts": `export default defineNuxtConfig({})`,
+    "layers/catalog/app/composables/useMessage.ts": `import { notify } from '~/utils/notify'
+export const useMessage = () => notify()`,
+    "layers/catalog/app/utils/notify.ts": `export const notify = () => useNuxtApp()`,
+    "app/utils/notify.ts": `export const notify = () => 'plain'`,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
+test("NUXT0078 does not assume an imported helper's auto-import is plain", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    ".nuxt/doctor.manifest.json": JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      appDir: "app",
+      autoImportEnabled: true,
+      autoImports: [{ name: "notify", from: "./app/utils/notify.ts", kind: "app" }],
+    }),
+    "app/composables/useMessage.ts": `import { show } from '../utils/show'
+export const useMessage = () => show()`,
+    "app/utils/show.ts": `export const show = () => notify()`,
+    "app/utils/notify.ts": `export const notify = () => useNuxtApp()`,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
 test("NUXT0078 reports composables whose imported project helpers are plain", async () => {
   const result = await runNuxt(noStatelessComposable, {
     "app/composables/useSlug.ts": `import { slugify } from '../utils/slugify'
