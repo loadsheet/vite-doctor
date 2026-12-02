@@ -823,7 +823,23 @@ test.each([
       nuxt: "4.7.0",
       config: {
         "nuxt.config.ts":
-          "export default defineNuxtConfig({ vite: { $client: { vue: { features: { propsDestructure: false } } }, $server: { vue: { features: { propsDestructure: false } } } } })",
+          "export default defineNuxtConfig({ experimental: { viteEnvironmentApi: false }, vite: { $client: { vue: { features: { propsDestructure: false } } }, $server: { vue: { features: { propsDestructure: false } } } } })",
+      },
+    },
+  ],
+  [
+    "per-build Vite overrides when .nuxtrc could select the Environment API",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        ".nuxtrc": "experimental.viteEnvironmentApi=true",
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: true }, vite: { $client: { vue: { features: { propsDestructure: false } } }, $server: { vue: { features: { propsDestructure: false } } } } })",
       },
     },
   ],

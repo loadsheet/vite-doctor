@@ -437,7 +437,7 @@ function nuxtPropsDestructure(
     return extensible ? undefined : nuxtDefault;
   };
   const shared = effective();
-  const environmentApi = nuxtEnvironmentApi([...app, ...layers], extensible);
+  const environmentApi = extensible ? undefined : nuxtEnvironmentApi(app);
   if (environmentApi) return shared;
   const client = effective(0);
   const server = effective(1);
@@ -446,22 +446,18 @@ function nuxtPropsDestructure(
 }
 
 /**
- * With `experimental.viteEnvironmentApi`, which defaults on for `future.compatibilityVersion` 5,
- * Nuxt builds one Vue plugin from the shared options; without it, each build gets its own
- * `$client` or `$server` options. `undefined` means Doctor cannot tell which.
+ * With `experimental.viteEnvironmentApi`, Nuxt builds one Vue plugin from the shared options;
+ * without it, each build gets its own `$client` or `$server` options. Only an explicit app setting
+ * is conclusive: `.nuxtrc` overrides layers and the `compatibilityVersion` default, and Doctor does
+ * not read it. `undefined` means Doctor cannot tell which.
  */
 function nuxtEnvironmentApi(
   configs: (NuxtPropsDestructureConfig | undefined)[],
-  extensible: boolean | undefined,
 ): boolean | undefined {
-  const first = (key: "environmentApi" | "compatibilityVersion") =>
-    configs.map((config) => config?.[key]).find((value) => value !== undefined);
-  if (extensible) return undefined;
-  const explicit = first("environmentApi");
-  if (explicit !== undefined) return typeof explicit === "boolean" ? explicit : undefined;
-  const version = first("compatibilityVersion");
-  if (version === undefined) return false;
-  return typeof version === "number" ? version >= 5 : undefined;
+  const explicit = configs
+    .map((config) => config?.environmentApi)
+    .find((value) => value !== undefined);
+  return typeof explicit === "boolean" ? explicit : undefined;
 }
 
 type NuxtPropsDestructureConfig = {
@@ -469,7 +465,6 @@ type NuxtPropsDestructureConfig = {
   extensible: boolean;
   builder: boolean;
   environmentApi: boolean | null | undefined;
-  compatibilityVersion: number | null | undefined;
 };
 
 /**
@@ -513,7 +508,6 @@ function nuxtConfigPropsDestructure(
     extensible,
     builder: builder !== undefined && !viteBuilder,
     environmentApi: literal(option("experimental", "viteEnvironmentApi"), "boolean"),
-    compatibilityVersion: literal(option("future", "compatibilityVersion"), "number"),
   };
 }
 
