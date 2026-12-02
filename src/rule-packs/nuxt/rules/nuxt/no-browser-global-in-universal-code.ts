@@ -10,9 +10,9 @@ import {
 } from "./shared.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
-import { requiresNuxtSsrProof } from "./browser-global-callers.js";
+import { rendersOnlyInClientOnlyPages, requiresNuxtSsrProof } from "./browser-global-callers.js";
 import { hasClientPluginRegistrations } from "./client-only-files.js";
-import { inRange, moduleScriptRange } from "./module-scope-state.js";
+import { blockRange, inRange, moduleScriptRange } from "./module-scope-state.js";
 
 function isModuleScopeRead(ctx: RuleContext, node: AnyNode) {
   if (nearestFunctionOrProgram(node)?.type !== "Program" || !inRange(node, moduleScriptRange(ctx)))
@@ -45,12 +45,15 @@ export const noBrowserGlobalInUniversalCode = createRule({
   },
   async create(ctx) {
     if (!rendersOnServer(ctx)) return;
+    const setup = blockRange(ctx, "scriptSetup");
+    const clientOnlySetup = setup && (await rendersOnlyInClientOnlyPages(ctx)) ? setup : null;
     const needsGraph = requiresNuxtSsrProof(ctx) || hasClientPluginRegistrations(ctx);
     const graph = needsGraph ? await ctx.inventory.importGraph() : undefined;
     const evidence = createNuxtRuntimeEvidence(ctx, graph);
     return {
       Identifier(node: AnyNode) {
         if (!BROWSER_GLOBALS.has(node.name)) return;
+        if (inRange(node, clientOnlySetup)) return;
         const proof = evidence.universalBrowserGlobalEvidence(node);
         if (!proof) return;
         const { caller, imports } = proof;
