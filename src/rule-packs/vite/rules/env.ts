@@ -35,14 +35,15 @@ export const noUntypedEnv = createRule({
     return {
       MemberExpression(node: AnyNode) {
         const name = importMetaEnvKey(node);
-        if (!name || builtInEnvKeys.has(name) || hasTypeDeclaration(ctx, name, true)) return;
+        if (!name || builtInEnvKeys.has(name)) return;
         // Declaring a key Vite never exposes would type a value that is always undefined.
         const contract = clientEnvContract(ctx);
         if (contract && !contract.exposes(name)) return;
+        if (hasTypeDeclaration(ctx, name, true)) return;
         ctx.report(
           diagnostics.VITE0011({
             why: `import.meta.env.${name} is used but not declared on ImportMetaEnv.`,
-            fix: `Declare ${name} in vite-env.d.ts or env.d.ts.`,
+            fix: `Add ${name} to the global ImportMetaEnv interface in a .d.ts file included in this file's TypeScript project.`,
           }),
           {
             ruleId: "vite/env/no-untyped-env",

@@ -2,6 +2,8 @@ import type { RuleContext } from "../../../../core/index.js";
 import { loadTypeScript, loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { createRule, type AnyNode } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { camelize } from "./component-usage.js";
+import { unwrapTs } from "./vue-api.js";
 
 const RULE_ID = "vue/component/max-props";
 const DEFAULT_MAX_PROPS = 12;
@@ -97,69 +99,59 @@ function scriptSetupPropSurface(ctx: RuleContext, descriptor: AnyNode): PropSurf
   }
   for (const dep of compiled.deps ?? []) sfc.invalidateTypeCache(dep);
 
-  const count =
-    Object.values(compiled.bindings ?? {}).filter((type) => type === "props").length +
-    countDefineModelModifiers(compiled.scriptSetupAst);
-  const macro = findMacroCall(compiled.scriptSetupAst);
+  const models = topLevelMacroCalls(compiled.scriptSetupAst, "defineModel");
+  const macro = topLevelMacroCalls(compiled.scriptSetupAst, "defineProps")[0] ?? models[0];
   if (!macro || runtimeDeclarationIsPartial(macro)) return null;
-  const offset = descriptor.scriptSetup.loc.start.offset;
-  return { count, start: offset + macro.start, end: offset + macro.end };
-}
 
-function countDefineModelModifiers(body: AnyNode[] | undefined): number {
-  return topLevelMacroCalls(body, "defineModel").length;
-}
-
-function findMacroCall(body: AnyNode[] | undefined): AnyNode {
-  return (
-    topLevelMacroCalls(body, "defineProps")[0] ?? topLevelMacroCalls(body, "defineModel")[0] ?? null
+  const props = new Set(
+    Object.entries(compiled.bindings ?? {})
+      .filter(([, type]) => type === "props")
+      .map(([name]) => camelize(name)),
   );
+  // A local model ref can replace the prop's entry in compileScript's bindings.
+  for (const model of models) {
+    const name = modelPropName(model);
+    props.add(camelize(name));
+    props.add(camelize(name === "modelValue" ? "modelModifiers" : `${name}Modifiers`));
+  }
+  const offset = descriptor.scriptSetup.loc.start.offset;
+  return { count: props.size, start: offset + macro.start, end: offset + macro.end };
+}
+
+function modelPropName(call: AnyNode): string {
+  const name = unwrapTs(call.arguments[0]);
+  if (name?.type === "StringLiteral") return name.value;
+  if (name?.type === "TemplateLiteral" && name.expressions.length === 0)
+    return name.quasis[0].value.cooked;
+  return "modelValue";
 }
 
 /** Return compiler-macro calls in the top-level declaration/expression forms Vue recognizes. */
 function topLevelMacroCalls(body: AnyNode[] | undefined, name: string): AnyNode[] {
   const calls: AnyNode[] = [];
   for (const statement of body ?? []) {
-    if (statement.type === "VariableDeclaration") {
-      for (const declaration of statement.declarations ?? []) {
-        const call = declaration.init;
-        if (call?.type === "CallExpression" && call.callee?.type === "Identifier") {
-          if (call.callee.name === name) calls.push(call);
-          else if (name === "defineProps" && call.callee.name === "withDefaults") {
-            const inner = call.arguments?.[0];
-            if (
-              inner?.type === "CallExpression" &&
-              inner.callee?.type === "Identifier" &&
-              inner.callee.name === name
-            )
-              calls.push(inner);
-          }
-        }
-      }
-    } else if (
-      statement.type === "ExpressionStatement" &&
-      statement.expression?.type === "CallExpression" &&
-      statement.expression.callee?.type === "Identifier" &&
-      statement.expression.callee.name === name
-    ) {
-      calls.push(statement.expression);
-    } else if (
-      statement.type === "ExpressionStatement" &&
-      name === "defineProps" &&
-      statement.expression?.type === "CallExpression" &&
-      statement.expression.callee?.type === "Identifier" &&
-      statement.expression.callee.name === "withDefaults"
-    ) {
-      const inner = statement.expression.arguments?.[0];
-      if (
-        inner?.type === "CallExpression" &&
-        inner.callee?.type === "Identifier" &&
-        inner.callee.name === name
-      )
-        calls.push(inner);
+    if (statement.type === "VariableDeclaration" && !statement.declare) {
+      for (const declaration of statement.declarations ?? []) addCall(declaration.init);
+    } else if (statement.type === "ExpressionStatement") {
+      addCall(statement.expression);
     }
   }
   return calls;
+
+  function addCall(expression: AnyNode) {
+    let call = unwrapTs(expression);
+    if (call?.type !== "CallExpression" || call.callee?.type !== "Identifier") return;
+    if (name === "defineProps" && call.callee.name === "withDefaults") {
+      call = call.arguments?.[0];
+    }
+    if (
+      call?.type === "CallExpression" &&
+      call.callee?.type === "Identifier" &&
+      call.callee.name === name
+    ) {
+      calls.push(call);
+    }
+  }
 }
 
 // compileScript links resolved type nodes back to their scopes through `_` keys, which form cycles.

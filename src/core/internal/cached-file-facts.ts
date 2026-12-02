@@ -54,6 +54,10 @@ function componentFacts(value: unknown): boolean {
         (item) =>
           named(item) &&
           typeof item.default === "boolean" &&
+          (item.omittedValue === undefined ||
+            item.omittedValue === "default" ||
+            item.omittedValue === "false" ||
+            item.omittedValue === "undefined") &&
           optionalString(item.defaultValue) &&
           (item.localFallback === undefined || typeof item.localFallback === "boolean"),
       )) &&
@@ -100,7 +104,10 @@ function componentFacts(value: unknown): boolean {
         Array.isArray(item.attributes) &&
         facts(
           item.bindings,
-          (binding) => typeof binding.vnodeKey === "string" && optionalString(binding.modifiersKey),
+          (binding) =>
+            typeof binding.vnodeKey === "string" &&
+            (binding.model === true || typeof binding.rawName === "string") &&
+            optionalString(binding.modifiersKey),
         ) &&
         Array.isArray(item.spreads) &&
         facts(
