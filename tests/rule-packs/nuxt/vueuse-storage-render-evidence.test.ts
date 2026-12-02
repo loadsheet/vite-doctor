@@ -276,6 +276,19 @@ const prefs = ref('compact')
   ).toHaveLength(1);
 });
 
+test("resolves a tag to the setup binding Vue picks, not the first case-insensitive match", async () => {
+  expect(
+    await diagnose({
+      "app/components/Prefs.vue": prefs,
+      "app/pages/index.vue": "<template><ClientOnly><Prefs /></ClientOnly></template>",
+      "app/pages/other.vue": `<script setup>
+const prefs = 'compact'
+import Prefs from '~/components/Prefs.vue'
+</script><template><Prefs /></template>`,
+    }),
+  ).toHaveLength(1);
+});
+
 test("keeps storage diagnostics when another page renders the component in script", async () => {
   expect(
     await diagnose({

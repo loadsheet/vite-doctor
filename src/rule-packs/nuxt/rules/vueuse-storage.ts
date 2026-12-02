@@ -388,7 +388,7 @@ async function storeKeysReachRender(
   }
   for (const [file, sources] of importers) {
     const text = ctx.fs.readText(file);
-    if (!text) continue;
+    if (!text || !storageRendersOnServer(ctx, file)) continue;
     const sfc = await parseSfcFile(file, text);
     const setup = sfc.descriptor.scriptSetup;
     const templateAst = sfc.getTemplateAst();

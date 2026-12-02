@@ -1737,10 +1737,7 @@ function isDefinePropsCall(node: AnyNode): boolean {
 
 /** Use only explicit imports and current Nuxt registrations to prove a prop is unused. */
 function resolveComponent(ctx: RuleContext, source: Source, tag: string): Source | null {
-  const wanted = normalizeTag(tag);
-  const local = topLevelDeclarations(source.program).find(
-    (node: AnyNode) => node?.name && normalizeTag(node.name) === wanted,
-  );
+  const local = declarationForTag(source.program, tag);
   const specifier = local?.__doctorParent;
   const statement = specifier?.__doctorParent;
   if (local && (statement?.type !== "ImportDeclaration" || statement.importKind === "type"))
@@ -1803,14 +1800,21 @@ function registeredComponentFiles(ctx: RuleContext, tag: string): string[] {
   ];
 }
 
+/** The declaration Vue's compiler binds to `tag`, tried in its resolution order. */
+function declarationForTag(program: AnyNode, tag: string): AnyNode {
+  const declarations = topLevelDeclarations(program);
+  for (const name of tagCandidates(tag)) {
+    const found = declarations.find((node: AnyNode) => node?.name === name);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, file: string) {
   if (element.tagType !== COMPONENT) return false;
   const child = resolveComponent(ctx, consumer, element.tag);
   if (child) return sameSource(ctx, child.file, file);
-  const wanted = normalizeTag(element.tag);
-  const local = topLevelDeclarations(consumer.program).find(
-    (node: AnyNode) => node?.name && normalizeTag(node.name) === wanted,
-  );
+  const local = declarationForTag(consumer.program, element.tag);
   const specifier = local?.__doctorParent;
   if (local && specifier?.__doctorParent?.source?.value !== "#components") return false;
   const name = local ? propertyName(specifier.imported) : element.tag;
