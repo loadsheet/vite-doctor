@@ -199,8 +199,8 @@ export function isExplicitPlugin(ctx: RuleContext, path = ctx.file.path) {
 }
 
 /** The file's path inside its Nuxt app's `pages/` directory, or null outside one. */
-export function nuxtPagePath(ctx: RuleContext, path = ctx.file.path): string | null {
-  const file = toPosixPath(resolve(ctx.project.root, path));
+export function nuxtPagePath(ctx: RuleContext): string | null {
+  const file = toPosixPath(resolve(ctx.project.root, ctx.file.path));
   const source = owningNuxtAppSource(ctx, file);
   if (!source) return null;
   const pagesDir = `${source.srcDir}/pages`;

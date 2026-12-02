@@ -94,6 +94,7 @@ const middlewareRegistrations = [
   "definePageMeta({ middleware: ['other', check] })",
   "addRouteMiddleware(check)",
   "addRouteMiddleware('check', check)",
+  "const name = 'check'; addRouteMiddleware(name, check)",
   "register('check', check)",
 ];
 
@@ -102,19 +103,18 @@ test.each([
     [registration, []] as const,
     [`${registration}; const pending = check(route, route); await pending`, ["error"]] as const,
   ]),
-  ["consume(check)", ["error"]] as const,
-  ["const addRouteMiddleware = consume; addRouteMiddleware(check)", ["error"]] as const,
-  ["const definePageMeta = consume; definePageMeta({ middleware: check })", ["error"]] as const,
-  ["definePageMeta({ other: check })", ["error"]] as const,
-  ["addRouteMiddleware('check', other, check)", ["error"]] as const,
-])("distinguishes middleware registration from other reads: %s", async (setup, severities) => {
+  ["consume(check)", []] as const,
+  ["consume(check); const pending = check?.(route, route); await pending", ["error"]] as const,
+  ["await check?.(route, route)", []] as const,
+  ["const pending = (check as typeof check)(route, route); await pending", ["error"]] as const,
+])("requires an actual call to invalidate middleware context: %s", async (setup, severities) => {
   const result = await run({
     "nuxt.config.ts": nativeConfig,
     "app/middleware/check.ts": `export default defineNuxtRouteMiddleware(async () => {
       await Promise.resolve()
       useNuxtApp()
     })`,
-    "app/pages/index.vue": `<script setup>
+    "app/pages/index.vue": `<script setup lang="ts">
       import check from '../middleware/check'
       import { addRouteMiddleware as register } from '#app'
       const route = useRoute()
@@ -123,6 +123,32 @@ test.each([
   });
   expect(result.diagnostics.map((item) => item.severity)).toEqual(severities);
 });
+
+test.each([
+  ["", []],
+  ["const pending = check(route, route); await pending", ["error"]],
+])(
+  "checks direct middleware calls from a custom pages directory: %s",
+  async (setup, severities) => {
+    const result = await run({
+      "nuxt.config.ts": `export default defineNuxtConfig({
+      experimental: { asyncContext: true },
+      dir: { pages: 'views' },
+    })`,
+      "app/middleware/check.ts": `export default defineNuxtRouteMiddleware(async () => {
+      await Promise.resolve()
+      useNuxtApp()
+    })`,
+      "app/views/index.vue": `<script setup>
+      import check from '../middleware/check'
+      definePageMeta({ middleware: check })
+      const route = useRoute()
+      ${setup}
+    </script>`,
+    });
+    expect(result.diagnostics.map((item) => item.severity)).toEqual(severities);
+  },
+);
 
 test("ventic/ventic app/stores/profiles.ts:125 keeps the Nuxt app on the client", async () => {
   const files = {

@@ -119,10 +119,6 @@ function collectScriptNodes(
   if (subtreeEnds) subtreeEnds[index] = nodes.length;
 }
 
-export function linkScriptParents(root: unknown) {
-  collectScriptNodes(root, undefined, [], undefined);
-}
-
 function setDoctorParent(node: AstNode, parent: AstNode) {
   if ((node as { __doctorParent?: unknown }).__doctorParent === parent) return;
   try {
