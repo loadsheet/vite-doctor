@@ -365,6 +365,26 @@ console.log(Parent)
   expect(diagnostics[0]!.fix).toContain("Remove the import");
 });
 
+test("recursive render advice in Nuxt avoids adding an auto-import back into the cycle", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [noCircularImportAtHmrBoundary],
+    files: {
+      "app/components/Parent.vue": `<template><Child /></template>
+<script setup>import Child from './Child.vue'</script>`,
+      "app/components/Child.vue": `<template><Parent v-if="nested" /></template>
+<script setup>
+import Parent from './Parent.vue'
+defineProps(['nested'])
+</script>`,
+    },
+  });
+
+  const diagnostics = result.diagnostics.filter((item) => item.ruleId === ruleId);
+  expect(diagnostics).toHaveLength(1);
+  expect(diagnostics[0]!.diagnostic.fix).toContain("a name Nuxt does not auto-import");
+});
+
 test("a statically imported component rendered via :is can close the recursive render", async () => {
   const diagnostics = await run({
     "src/Parent.vue": `<template><Child /></template>
