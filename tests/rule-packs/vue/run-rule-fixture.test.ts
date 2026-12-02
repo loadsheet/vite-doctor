@@ -794,8 +794,8 @@ defineEmits(['update:modelValue', 'update:title'])
   });
 
   expect(result.diagnostics.map((item) => item.suggestion)).toEqual([
-    "Use defineModel().",
-    "Use defineModel('title').",
+    "Use defineModel({ type: String }).",
+    "Use defineModel('title', { type: String }).",
   ]);
 });
 
