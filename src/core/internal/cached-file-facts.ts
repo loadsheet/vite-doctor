@@ -45,6 +45,16 @@ export function isCachedFileFacts(value: unknown): value is FileFacts {
   );
 }
 
+function componentImports(value: unknown): boolean {
+  return facts(
+    value,
+    (item) =>
+      typeof item.local === "string" &&
+      typeof item.imported === "string" &&
+      typeof item.source === "string",
+  );
+}
+
 function componentFacts(value: unknown): boolean {
   return (
     record(value) &&
@@ -66,14 +76,8 @@ function componentFacts(value: unknown): boolean {
     (value.emits === undefined || strings(value.emits)) &&
     optionalString(value.emitBinding) &&
     facts(value.models, (item) => named(item) && typeof item.default === "boolean") &&
-    Array.isArray(value.imports) &&
-    value.imports.every(
-      (item) =>
-        record(item) &&
-        typeof item.local === "string" &&
-        typeof item.imported === "string" &&
-        typeof item.source === "string",
-    ) &&
+    componentImports(value.imports) &&
+    componentImports(value.registeredComponentImports) &&
     strings(value.registeredComponentNames) &&
     strings(value.setupBindings) &&
     typeof value.ownLogic === "boolean" &&

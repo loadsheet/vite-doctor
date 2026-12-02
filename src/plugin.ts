@@ -39,6 +39,7 @@ type BuildTarget = Pick<BuildEnvironment, "name" | "config">;
 type CachedResolution = { id: string; external: boolean | "absolute" | "relative" };
 type BuildImports = Map<string, Map<string, string | CachedResolution | undefined>>;
 type BuildContext = ThisParameterType<Extract<Plugin["buildEnd"], (...args: never[]) => unknown>>;
+const nuxtAppSources = new WeakMap<ResolvedConfig, { root: string; appDir: string }>();
 
 function buildImportResolver(context: BuildContext, observed: BuildImports): HostImportResolver {
   const modules = new Map<string, Map<string, string | undefined>>();
@@ -248,8 +249,9 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
   const plugin: Plugin = {
     name: "vite-doctor",
     sharedDuringBuild: options.maxWarnings !== undefined,
-    configResolved(resolved) {
+    async configResolved(resolved) {
       config = resolved;
+      await captureNuxtAppSource(resolved);
       ran = false;
       buildReports = newBuildReports();
       privateMaps = new WeakSet();
@@ -863,6 +865,22 @@ function viteInventory(config: ResolvedConfig) {
   };
 }
 
+async function captureNuxtAppSource(config: ResolvedConfig) {
+  if (!config.plugins?.some(({ name }) => name === "nuxt:environments")) return;
+  try {
+    const { tryUseNuxt } = await import("nuxt/kit");
+    const options = tryUseNuxt()?.options;
+    if (options && isAbsolute(options.rootDir) && isAbsolute(options.srcDir)) {
+      nuxtAppSources.set(config, {
+        root: resolve(options.rootDir),
+        appDir: resolve(options.srcDir),
+      });
+    }
+  } catch {
+    return;
+  }
+}
+
 function viteRuntimeEvidence(config: ResolvedConfig, targets?: BuildTarget[]) {
   const prefixes = config.envPrefix ?? "VITE_";
   const namedEnvironments = Object.entries(config.environments ?? {});
@@ -898,6 +916,11 @@ function viteRuntimeEvidence(config: ResolvedConfig, targets?: BuildTarget[]) {
   }
   return {
     buildSsr: Boolean(config.build?.ssr),
+    nuxtAppSource: nuxtAppSources.get(config),
+    clientEnvAvailable:
+      !config.build?.ssr ||
+      (config.environments?.client?.consumer === "client" &&
+        config.environments.client.build?.ssr === false),
     clientHmr:
       config.command === "serve" && config.server
         ? { root: config.root, enabled: config.server.hmr !== false }
