@@ -163,6 +163,35 @@ async function logout() { clearNuxtData(['/api/settings', 'user']) }
   ).toEqual(["pages/settings.vue:3"]);
 });
 
+test("distinguishes clearing a useNuxtData cache entry from refreshing it", async () => {
+  expect(
+    await findings({
+      "app/app.vue": `<script setup lang="ts">
+const { data: drafts } = useNuxtData<string[]>('/api/projects')
+drafts.value = []
+const { data: projects } = await useFetch('/api/projects')
+clearNuxtData('/api/projects')
+await refreshNuxtData('/api/projects')
+</script>`,
+    }),
+  ).toEqual(["app.vue:6"]);
+});
+
+test.each([
+  "useNuxtData(projectKey)",
+  "import { useNuxtData as cache } from '#imports'; cache('/api/projects')",
+])("does not report a clear when %s may access its cache entry", async (cache) => {
+  expect(
+    await findings({
+      "app/app.vue": `<script setup lang="ts">
+const { data: projects } = await useFetch('/api/projects')
+clearNuxtData('/api/projects')
+</script>`,
+      "app/composables/projects.ts": cache,
+    }),
+  ).toEqual([]);
+});
+
 // Probe: aliased-key. A plugin declares the key through an aliased useAsyncData.
 test("does not report when an aliased useAsyncData may declare the key", async () => {
   expect(

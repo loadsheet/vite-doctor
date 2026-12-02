@@ -11,6 +11,7 @@ const FETCH_CALLS = new Set(["useFetch", "useLazyFetch"]);
 const ASYNC_DATA_CALLS = new Set(["useAsyncData", "useLazyAsyncData"]);
 const FACTORY_CALLS = new Set(["createUseFetch", "createUseAsyncData"]);
 const PRODUCERS = new Set([...FETCH_CALLS, ...ASYNC_DATA_CALLS, ...FACTORY_CALLS]);
+const CACHE_ACCESSOR = "useNuxtData";
 // Options that feed useFetch's generated key or change what it fetches or caches. A candidate with
 // one of these is not the same request as the consumer's URL key.
 const NOT_CANDIDATE_OPTIONS = [
@@ -24,7 +25,7 @@ const NOT_CANDIDATE_OPTIONS = [
 ];
 const CONSUMER_TEXT_RE = /\b(?:refreshNuxtData|clearNuxtData)\b/;
 const DATA_KEY_TEXT_RE =
-  /\b(?:refreshNuxtData|clearNuxtData|use(?:Lazy)?(?:Fetch|AsyncData)|createUse(?:Fetch|AsyncData))\b/;
+  /\b(?:refreshNuxtData|clearNuxtData|useNuxtData|use(?:Lazy)?(?:Fetch|AsyncData)|createUse(?:Fetch|AsyncData))\b/;
 const SCRIPT_RE = /\.(?:vue|[cm]?[jt]sx?)$/;
 const NUXT_CONFIG_RE = /(?:^|\/)nuxt\.config\.[cm]?[jt]s$/;
 const NUXT_CONFIG_FILES = [
@@ -39,16 +40,16 @@ interface Candidate {
   line: number;
 }
 
-interface DataKeyIndex {
+interface KeyEvidence {
   declared: Set<string>;
   patterns: RegExp[];
+  incomplete: boolean;
+}
+
+interface DataKeyIndex extends KeyEvidence {
+  cache: KeyEvidence;
   /** Unkeyed useFetch calls by their static URL. */
   candidates: Map<string, Candidate[]>;
-  /**
-   * A key may come from somewhere the index cannot read: a layer, an aliased or member-call
-   * producer, a factory, or a key or options object Doctor cannot evaluate.
-   */
-  incomplete: boolean;
 }
 
 export const asyncDataExplicitKeyForRefreshable = createRule({
@@ -70,15 +71,17 @@ export const asyncDataExplicitKeyForRefreshable = createRule({
     return {
       CallExpression(node: AnyNode) {
         if (node.callee?.type !== "Identifier" || !KEYED_CONSUMERS.has(node.callee.name)) return;
+        const callee: string = node.callee.name;
+        const clearing = callee === "clearNuxtData";
         const unreached = consumerKeys(node).filter(
           (key) =>
-            !index.declared.has(key) &&
-            !index.patterns.some((re) => re.test(key)) &&
+            !mayHaveKey(index, key) &&
+            !(clearing && mayHaveKey(index.cache, key)) &&
             index.candidates.has(key),
         );
         if (!unreached.length) return;
-        const callee: string = node.callee.name;
-        const keys = unreached.map((key) => `'${key}'`).join(", ");
+        const keys = unreached.map((key) => JSON.stringify(key)).join(", ");
+        const multiple = unreached.length > 1;
         const candidates = unreached
           .flatMap((key) => index.candidates.get(key) ?? [])
           .map((candidate) => `${relative(ctx.project.root, candidate.file)}:${candidate.line}`);
@@ -88,8 +91,10 @@ export const asyncDataExplicitKeyForRefreshable = createRule({
           RULE_ID,
           "warn",
           "fetching",
-          `${callee}() names ${keys}, but no useFetch() or useAsyncData() call declares ${unreached.length > 1 ? "these keys" : "that key"}, so it reaches no data. Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. Unkeyed useFetch() calls for the same URL, any of which this call may have meant: ${candidates.join(", ")}.`,
-          `Find the call this ${callee}() is meant for. Set key: ${keys} on that call, or call the refresh() it returns instead.`,
+          `${callee}() names ${keys}, but no useFetch() or useAsyncData() call declares ${multiple ? "these keys" : "that key"}${clearing ? ", and no useNuxtData() call can account for them" : ""}. ${multiple ? "These keys reach" : "This key reaches"} no data. Without a key option, Nuxt keys useFetch() by a hash of its call site and request, not by its URL. Unkeyed useFetch() calls for the same URL, any of which this call may have meant: ${candidates.join(", ")}.`,
+          multiple
+            ? `For each unreached key, find the intended fetch and set its key option to that key.`
+            : `Find the intended fetch and set key: ${keys} on that call, or call the ${clearing ? "clear" : "refresh"}() it returns instead.`,
         );
       },
     };
@@ -120,6 +125,7 @@ async function buildDataKeyIndex(ctx: RuleContext): Promise<DataKeyIndex> {
   const index: DataKeyIndex = {
     declared: new Set(),
     patterns: [],
+    cache: { declared: new Set(), patterns: [], incomplete: false },
     candidates: new Map(),
     incomplete: hasExternalLayers(ctx),
   };
@@ -178,7 +184,7 @@ function visitProducer(
 ) {
   if (node.type === "ImportSpecifier") {
     const imported = node.imported?.name ?? node.imported?.value;
-    if (PRODUCERS.has(imported) && node.local?.name !== imported) index.incomplete = true;
+    if (node.local?.name !== imported) markOpaqueKeySource(index, imported);
     return;
   }
   if (
@@ -187,16 +193,21 @@ function visitProducer(
     node.type === "Property"
   ) {
     const value = unwrapExpression(node.init ?? node.right ?? node.value);
-    if (value?.type === "Identifier" && PRODUCERS.has(value.name)) index.incomplete = true;
+    if (value?.type === "Identifier") markOpaqueKeySource(index, value.name);
     return;
   }
   if (node.type !== "CallExpression") return;
   const callee = unwrapExpression(node.callee);
   if (callee?.type === "MemberExpression" || callee?.type === "StaticMemberExpression") {
-    if (PRODUCERS.has(memberName(callee) ?? "")) index.incomplete = true;
+    markOpaqueKeySource(index, memberName(callee));
     return;
   }
-  if (callee?.type !== "Identifier" || !PRODUCERS.has(callee.name)) return;
+  if (callee?.type !== "Identifier") return;
+  if (callee.name === CACHE_ACCESSOR) {
+    collectKey(index.cache, node.arguments?.[0]);
+    return;
+  }
+  if (!PRODUCERS.has(callee.name)) return;
   if (FACTORY_CALLS.has(callee.name)) {
     index.incomplete = true;
     return;
@@ -240,7 +251,20 @@ function memberName(node: AnyNode): string | null {
   return literalString(property);
 }
 
-function collectKey(index: DataKeyIndex, value: AnyNode) {
+function markOpaqueKeySource(index: DataKeyIndex, name: string | null) {
+  if (name === CACHE_ACCESSOR) index.cache.incomplete = true;
+  else if (name && PRODUCERS.has(name)) index.incomplete = true;
+}
+
+function mayHaveKey(evidence: KeyEvidence, key: string): boolean {
+  return (
+    evidence.incomplete ||
+    evidence.declared.has(key) ||
+    evidence.patterns.some((re) => re.test(key))
+  );
+}
+
+function collectKey(index: KeyEvidence, value: AnyNode) {
   const key = literalString(value);
   if (key !== null) {
     index.declared.add(key);
