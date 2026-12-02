@@ -571,7 +571,7 @@ function isNuxtReady(
   if (identifier?.type !== "Identifier") return false;
 
   const registered = (name: string) => {
-    if (!nuxt) return false;
+    if (!nuxt || nuxt.autoImportHasConfiguredResolver) return false;
     const runtime = nuxt.runtimeAutoImportEntries;
     const entry = runtime
       ? runtime.find((item) => (item.as ?? item.name) === name)

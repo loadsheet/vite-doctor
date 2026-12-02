@@ -518,3 +518,48 @@ onNuxtReady(() => {
     ["sign-in.vue", true],
   ]);
 });
+
+const readyScript = `const todos = shallowRef([])
+onNuxtReady(() => { todos.value.push('seed') })`;
+
+test("recognizes onNuxtReady from Nuxt's runtime auto-import registry", async () => {
+  const entry = { name: "onNuxtReady", from: "#app/composables/ready", kind: "nuxt" };
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: noShallowRefDeepMutation,
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date().toISOString(),
+        appDir: "app",
+        autoImportEnabled: true,
+        autoImports: [entry],
+        runtimeAutoImports: [entry],
+      }),
+      "app/pages/auto.vue": component(readyScript),
+      "app/pages/registry.vue": component(`import { onNuxtReady } from '#imports'\n${readyScript}`),
+    },
+  });
+
+  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual([
+    "auto.vue",
+    "registry.vue",
+  ]);
+});
+
+test("trusts explicit Nuxt imports but not auto-imports a resolver can redirect", async () => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: noShallowRefDeepMutation,
+    files: {
+      "nuxt.config.ts": `export default defineNuxtConfig({
+        imports: { resolveId: id => id === '#app/composables/ready' ? '~/lib/ready' : id },
+      })`,
+      "app/lib/ready.ts": "export const onNuxtReady = (fn: () => void) => fn()",
+      "app/pages/auto.vue": component(readyScript),
+      "app/pages/registry.vue": component(`import { onNuxtReady } from '#imports'\n${readyScript}`),
+      "app/pages/explicit.vue": component(`import { onNuxtReady } from '#app'\n${readyScript}`),
+    },
+  });
+
+  expect(result.diagnostics.map(({ file }) => file.split("/").at(-1))).toEqual(["explicit.vue"]);
+});

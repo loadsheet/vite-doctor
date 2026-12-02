@@ -868,25 +868,31 @@ export function readNuxtConfigGranularCachedData(
   return config ? readExportedGranularCachedData(config.file, config.text) : undefined;
 }
 
-export function readNuxtConfigImportResolver(root: string, configs: NuxtConfigCache): boolean {
-  if (autoRegisteredNuxtLayers(root).length) return true;
+export function readNuxtConfigImportResolver(
+  root: string,
+  configs: NuxtConfigCache,
+): "configured" | "possible" | undefined {
+  const config = readNuxtConfig(root, configs);
+  const option = (name: string, nested?: string) =>
+    config && readExportedNuxtOption(config.file, config.text, name, nested);
+  const resolver = config ? option("imports", "resolveId") : undefined;
+  if (resolver && resolver.type !== "Literal") return "configured";
+  if (autoRegisteredNuxtLayers(root).length) return "possible";
   const modules = new RuleInputs(root).frame().fs.readDir(join(root, "modules"));
   if (modules?.some((entry) => entry.isDirectory() || /\.[cm]?[jt]s$/.test(entry.name)))
-    return true;
-  const config = readNuxtConfig(root, configs);
-  if (!config) return false;
-  const option = (name: string, nested?: string) =>
-    readExportedNuxtOption(config.file, config.text, name, nested);
+    return "possible";
+  if (!config) return undefined;
   const mayLoadEntries = (value: AnyRuntimeNode | null | undefined) =>
     value !== undefined && !(value?.type === "ArrayExpression" && !value.elements.length);
   const hooks = option("hooks");
-  return (
+  if (
     mayLoadEntries(option("extends")) ||
     mayLoadEntries(option("modules")) ||
     mayLoadEntries(option("_modules")) ||
     (hooks !== undefined && !(hooks?.type === "ObjectExpression" && !hooks.properties.length)) ||
-    option("imports", "resolveId") !== undefined
-  );
+    resolver !== undefined
+  )
+    return "possible";
 }
 
 const NUXT_ENVIRONMENT_OVERRIDES = ["$development", "$production", "$test", "$env"];
