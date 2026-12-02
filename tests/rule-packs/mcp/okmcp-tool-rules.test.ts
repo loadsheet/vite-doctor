@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import {
+  noHttpErrorInTool,
   noRawStandardSchema,
   objectOutputSchema,
   outputSchemaNeedsStructuredContent,
@@ -18,6 +19,7 @@ const rules = [
   outputSchemaNeedsStructuredContent,
   noRawStandardSchema,
   objectOutputSchema,
+  noHttpErrorInTool,
 ];
 
 async function run(files: Record<string, string>, dependencies: Record<string, string>) {
@@ -273,6 +275,35 @@ describe("MCP0014 object output schema", () => {
         okmcp,
       ),
     ).toEqual(["MCP0014 packages/legacy/server/routes/mcp.ts"]);
+  });
+});
+
+describe("MCP0015 HTTP errors in h3-mcp tools", () => {
+  test("reports createError and HTTPError thrown from the handler", async () => {
+    const files = {
+      "server/routes/tools.ts":
+        "import { defineTool } from 'h3-mcp'\nimport { HTTPError, createError } from 'h3'\nexport const a = defineTool({ name: 'a', handler: async () => {\n  if (Math.random()) throw createError({ status: 404, message: 'gone' })\n  throw new HTTPError('nope')\n} })\n",
+    };
+    const diagnostics = (await run(files, okmcp)).filter((d) => d.code === "MCP0015");
+    expect(diagnostics.map((d) => d.range?.line)).toEqual([4, 5]);
+    expect(diagnostics[0]?.message).toContain("-32603");
+  });
+
+  test("ignores caught throws, nested functions, local createError, plain errors, and toolkits", async () => {
+    expect(
+      await found(
+        "MCP0015",
+        {
+          "server/routes/tools.ts":
+            "import { defineTool } from 'h3-mcp'\nimport { createError } from 'h3'\nconst fail = (message: string) => new Error(message)\nexport const a = defineTool({ name: 'a', handler: async () => {\n  try { throw createError({ status: 400 }) } catch { return { content: [], isError: true } }\n  const later = () => { throw createError({ status: 500 }) }\n  throw fail('plain')\n} })\n",
+          "server/routes/local.ts":
+            "import { defineTool } from 'h3-mcp'\nfunction createError(message: string) { return new Error(message) }\nexport const b = defineTool({ name: 'b', handler: () => { throw createError('x') } })\n",
+          "server/mcp/tools/order.ts":
+            "import { defineMcpTool } from 'nitro-mcp-toolkit'\nimport { createError } from 'h3'\nexport default defineMcpTool({ handler: () => { throw createError({ status: 404 }) } })\n",
+        },
+        { ...okmcp, ...nitroToolkit },
+      ),
+    ).toEqual([]);
   });
 });
 

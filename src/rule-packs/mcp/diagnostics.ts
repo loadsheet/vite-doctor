@@ -9,6 +9,7 @@ export const mcpDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "MCP0012", ruleId: "mcp/tools/output-schema-needs-structured-content" },
   { code: "MCP0013", ruleId: "mcp/tools/no-raw-standard-schema" },
   { code: "MCP0014", ruleId: "mcp/tools/object-output-schema" },
+  { code: "MCP0015", ruleId: "mcp/tools/no-http-error-in-tool" },
 ]);
 
 export const diagnostics = mcpDiagnosticRegistry.diagnostics;
