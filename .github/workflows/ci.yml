@@ -53,6 +53,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm --dir docs check
+      # Vite Doctor fails on any error or warning in the repository, docs app included, with the VueUse
+      # rules on. Exceptions are documented in doctor.config.json or at the affected lines.
+      - run: pnpm --dir docs exec nuxi prepare
+      - run: node dist/cli.mjs . --no-cache --max-warnings 0 --format text
       - run: pnpm --dir docs test -- --run
       - run: pnpm docs:build
 
