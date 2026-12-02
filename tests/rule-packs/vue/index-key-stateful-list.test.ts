@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "vite-plus/test";
-import { createProjectFixture } from "../../../src/core/testkit.ts";
+import { createProjectFixture, runNuxtManifestRuleFixture } from "../../../src/core/testkit.ts";
 import vueRulePack from "../../../src/rule-packs/vue/rules/vue/index.ts";
 import { noIndexKeyOnStatefulList } from "../../../src/rule-packs/vue/rules/vue/no-index-key-on-stateful-list.ts";
 
@@ -49,6 +49,7 @@ test.each([
   ],
   ["a native input", '<input v-for="(item, i) in items" :key="i" :value="item.name">'],
   ["a textarea", '<textarea v-for="(item, i) in items" :key="i" />'],
+  ["a radio group", '<NRadioGroup v-for="(item, i) in items" :key="i" />'],
   ["a select with v-model", '<select v-for="(item, i) in items" :key="i" v-model="item.choice" />'],
   [
     "a TransitionGroup child",
@@ -349,4 +350,152 @@ test.each([12, 20])("bounds stateless slot lookups at depth %i", async (depth) =
   });
   expect(result.diagnostics).toHaveLength(0);
   expect(lookups).toBe(depth + 1);
+});
+
+test.each([
+  ["PremiumLandingOriginal.vue:525", "computed(() => ["],
+  ["PremiumOfferLanding.vue:487", "computed(() => { return ["],
+])(
+  "Rule-34/App app/components/pages/premium/%s keeps the FAQ order across locale changes",
+  async (_file, getter) => {
+    const close = getter.endsWith("return [") ? "] })" : "])";
+    const result = await diagnose(
+      '<Disclosure v-for="(faq, index) in faqs" :key="index" v-slot="{ open }">{{ faq.question }}</Disclosure>',
+      `import { computed } from 'vue'
+    const { t } = useI18n()
+    const faqs = ${getter}
+      { question: t('pages.premium.landingPage.faq1Question'), answer: t('pages.premium.landingPage.faq1Answer') },
+      { question: t('pages.premium.landingPage.faq2Question'), answer: t('pages.premium.landingPage.faq2Answer') }
+    ${close}`,
+    );
+    expect(result.diagnostics).toEqual([]);
+  },
+);
+
+test.each([
+  ["vue-i18n", "useI18n", ["vue-i18n"], false],
+  ["#imports", "useI18n", ["vue-i18n"], false],
+  [
+    "#imports",
+    "useI18n as createComposer",
+    ["/app/node_modules/vue-i18n/dist/vue-i18n.mjs"],
+    false,
+  ],
+  ["#imports", "useI18n", ["~/composables/custom-i18n"], true],
+  ["#imports", "useI18n", [], true],
+  ["#imports", "useI18n", ["vue-i18n", "~/composables/custom-i18n"], true],
+] as const)(
+  "checks fixed FAQ identity for %s binding %s from %j",
+  async (source, binding, origins, warns) => {
+    const factory = binding.split(" as ").at(-1);
+    const result = await runNuxtManifestRuleFixture(noIndexKeyOnStatefulList, {
+      "nuxt.config.ts": "export default defineNuxtConfig({ imports: { autoImport: false } })",
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date(Date.now() + 10_000).toISOString(),
+        nuxtVersion: "4.5.2",
+        appDir: "app",
+        autoImportEnabled: false,
+        runtimeAutoImports: origins.map((from) => ({ name: "useI18n", from, kind: "module" })),
+      }),
+      "app/app.vue": `<script setup>
+import { computed } from 'vue'
+import { ${binding} } from '${source}'
+const { t } = ${factory}()
+const faqs = computed(() => [{ question: t('faq1') }, { question: t('faq2') }])
+</script>
+<template><input v-for="(faq, index) in faqs" :key="index" :value="faq.question"></template>`,
+    });
+    expect(result.diagnostics.map(({ ruleId }) => ruleId)).toEqual(warns ? [RULE_ID] : []);
+  },
+);
+
+test("CorentinTh/it-tools src/tools/keycode-info/keycode-info.vue:66 uses Naive UI's layout group", async () => {
+  const result = await diagnose(
+    `<n-input-group v-for="({ label, value, placeholder }, i) of fields" :key="i">
+      <n-input-group-label>{{ label }}</n-input-group-label>
+      <InputCopyable :value="value" readonly :placeholder="placeholder" />
+    </n-input-group>`,
+    `const event = ref<KeyboardEvent>()
+    const fields = computed(() => {
+      if (!event.value) return []
+      return [
+        { label: 'Key :', value: event.value.key, placeholder: 'Key name...' },
+        { label: 'Code :', value: event.value.code, placeholder: 'Code...' },
+      ]
+    })`,
+  );
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("srcdev/nuxt-components app/components/05.forms/input-otp/InputOtp.vue:11 keys controlled digit slots by position", async () => {
+  const result = await diagnose(
+    `<template v-for="(digit, index) in digits" :key="index">
+      <label :for="boxId(index)">{{ boxLabel(index) }}</label>
+      <input :id="boxId(index)" :ref="(el) => setInputRef(el, index)"
+        inputmode="numeric" :value="digit" @input="onInput(index, $event)">
+    </template>`,
+    `const props = withDefaults(defineProps<{ id: string; length?: number }>(), { length: 6 })
+    const modelValue = defineModel<string>({ required: true })
+    const boxCount = computed(() => Math.min(12, Math.max(1, Math.floor(Number(props.length) || 1))))
+    const slotsFromModel = () => (modelValue.value ?? "").padEnd(boxCount.value, " ").slice(0, boxCount.value).split("")
+    const digits = computed(() => slotsFromModel().map((char) => (char === " " ? "" : char)))
+    const boxId = (index: number) => \`\${props.id}-\${index}\`
+    const inputRefs = ref<(HTMLInputElement | null)[]>([])
+    const setInputRef = (el: unknown, index: number) => { inputRefs.value[index] = el as HTMLInputElement | null }`,
+  );
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("still reports when the computed array spreads a changing list", async () => {
+  const result = await diagnose(
+    '<Disclosure v-for="(faq, index) in faqs" :key="index">{{ faq.question }}</Disclosure>',
+    `import { computed } from 'vue'
+    const props = defineProps<{ extras: { question: string }[] }>()
+    const faqs = computed(() => [{ question: 'FAQ' }, ...props.extras])`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0035"]);
+});
+
+test("still reports when a computed array selects records from a reorderable list", async () => {
+  const result = await diagnose(
+    '<Row v-for="(row, index) in rows" :key="index" :row="row" />',
+    `import { computed, ref } from 'vue'
+    const items = ref([{ id: 'alpha' }, { id: 'beta' }])
+    const rows = computed(() => [items.value[0], items.value[1]])
+    function reverse() { items.value.reverse() }`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0035"]);
+});
+
+test("still reports reorderable inputs even when their ID, ref and handler use the index", async () => {
+  const result = await diagnose(
+    `<input v-for="(tag, index) in tags" :key="index" :id="'tag-' + index"
+      :ref="el => inputs[index] = el" :value="tag" @input="updateTag(index, $event)">`,
+    `const tags = ref(['alpha', 'beta'])
+    const inputs = []
+    function reverse() { tags.value.reverse() }
+    function updateTag(index, event) { tags.value[index] = event.target.value }`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0035"]);
+});
+
+test("still reports when character slots are mapped to changing items", async () => {
+  const result = await diagnose(
+    `<input v-for="(tag, index) in tags" :key="index" :id="'tag-' + index"
+      :ref="el => inputs[index] = el" :value="tag" @input="updateTag(index, $event)">`,
+    `const model = ref('01')
+    const items = ref(['alpha', 'beta'])
+    const tags = computed(() => model.value.padEnd(2, '0').slice(0, 2).split('').map(char => items.value[Number(char)]))`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0035"]);
+});
+
+test("still reports when a slot prop shadows a fixed computed list", async () => {
+  const result = await diagnose(
+    `<Provider v-slot="{ rows }">
+      <Row v-for="(row, index) in rows" :key="index" :row="row" />
+    </Provider>`,
+    `const rows = computed(() => [{ id: 'alpha' }, { id: 'beta' }])`,
+  );
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0035"]);
 });
