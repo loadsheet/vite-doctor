@@ -9,11 +9,19 @@ import type {
 } from "../../../../core/index.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { collectLocaleInventory, findKeyOffset, hasLocaleFiles } from "./i18n-locales.js";
+import {
+  collectLocaleInventory,
+  findKeyOffset,
+  hasLocaleFiles,
+  hasNuxtI18nModule,
+  NUXT_I18N_MODULE,
+} from "./i18n-locales.js";
 import type { LocaleMessage } from "./i18n-locales.js";
 import { collectTranslationUsage, isKeyUsed, type TranslationUsage } from "./i18n-usage.js";
+import { analyzeScript, scopeDialect } from "../../../../core/internal/script-scope.js";
+import { indexScriptScope } from "./vue-api.js";
 
-const I18N_PACKAGE_NAMES = new Set(["vue-i18n", "@nuxtjs/i18n"]);
+const CODE_ELEMENTS = new Set(["code", "kbd", "pre", "samp"]);
 const STATIC_TEXT_ATTRIBUTES = new Set(["alt", "aria-label", "label", "placeholder", "title"]);
 
 export const noUnusedTranslations = createRule({
@@ -137,11 +145,12 @@ export const noUntranslatedText = createRule({
     const cacheKey = `vue-i18n:project-has-i18n:${ctx.project.root}`;
     let hasI18n = ctx.cache.get<boolean>(cacheKey);
     if (hasI18n === undefined) {
-      hasI18n = projectHasI18n(ctx.fs, ctx.project.root);
+      hasI18n = projectHasI18n(ctx);
       ctx.cache.set(cacheKey, hasI18n);
     }
     if (!hasI18n) return;
     let translationDepth = 0;
+    let codeDepth = 0;
     const reportText = (node: TemplateTextNode | TemplateAttributeNode, why: string, fix: string) =>
       ctx.helpers.report(ctx, node, diagnostics.VUE0001({ why, fix }), {
         ruleId: "vue/i18n/no-untranslated-text",
@@ -152,12 +161,14 @@ export const noUntranslatedText = createRule({
       template: {
         element(node) {
           if (isI18nTranslation(node)) translationDepth++;
+          if (CODE_ELEMENTS.has(node.tag)) codeDepth++;
         },
         "element:exit"(node) {
           if (isI18nTranslation(node)) translationDepth--;
+          if (CODE_ELEMENTS.has(node.tag)) codeDepth--;
         },
         text(node) {
-          if (translationDepth > 0) return;
+          if (translationDepth > 0 || codeDepth > 0) return;
           const value = normalizeVisibleText(node.content);
           if (!isUserFacingText(value)) return;
           reportText(
@@ -181,14 +192,56 @@ export const noUntranslatedText = createRule({
   },
 });
 
-function projectHasI18n(fs: RuleFileSystem, root: string): boolean {
-  return hasLocaleFiles(fs, root) || projectHasI18nPackage(fs, root);
+function projectHasI18n({ fs, project }: RuleContext): boolean {
+  const { root } = project;
+  const installedModules = project.nuxt?.installedModules;
+  return (
+    hasLocaleFiles(fs, root) ||
+    projectHasVueI18nPackage(fs, root) ||
+    (installedModules?.includes(NUXT_I18N_MODULE) ?? hasNuxtI18nModule(fs, root)) ||
+    hasVueI18nEntry(fs)
+  );
 }
 
-function projectHasI18nPackage(fs: RuleFileSystem, root: string): boolean {
-  const pkg: any = fs.readJson(resolve(root, "package.json"));
-  const deps = { ...pkg?.dependencies, ...pkg?.devDependencies, ...pkg?.peerDependencies };
-  return Object.keys(deps).some((name) => I18N_PACKAGE_NAMES.has(name));
+function projectHasVueI18nPackage(fs: RuleFileSystem, root: string): boolean {
+  const pkg = fs.readJson(resolve(root, "package.json"));
+  const dependencies = field(pkg, "dependencies");
+  const peers = field(pkg, "peerDependencies");
+  const peerMeta = field(pkg, "peerDependenciesMeta");
+  return (
+    typeof field(dependencies, "vue-i18n") === "string" ||
+    (typeof field(peers, "vue-i18n") === "string" &&
+      field(field(peerMeta, "vue-i18n"), "optional") !== true)
+  );
+}
+
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null && Object.hasOwn(value, key)
+    ? Reflect.get(value, key)
+    : undefined;
+}
+
+function hasVueI18nEntry(fs: RuleFileSystem): boolean {
+  for (const file of fs.glob("{main,src/main}.{js,ts,jsx,tsx,mjs,mts}")) {
+    const text = fs.readText(file);
+    if (!text?.includes("vue-i18n")) continue;
+    const scope = analyzeScript(text, scopeDialect(file));
+    if (!scope) continue;
+    const indexed = indexScriptScope(scope);
+    for (const call of indexed.nodes("CallExpression")) {
+      const binding = scope.references.get(call.callee)?.resolved?.defs[0];
+      if (
+        binding?.type === "ImportBinding" &&
+        binding.parent.type === "ImportDeclaration" &&
+        binding.parent.source.value === "vue-i18n" &&
+        binding.node.type === "ImportSpecifier" &&
+        binding.node.imported.type === "Identifier" &&
+        binding.node.imported.name === "createI18n"
+      )
+        return true;
+    }
+  }
+  return false;
 }
 
 function normalizeVisibleText(value: string): string {

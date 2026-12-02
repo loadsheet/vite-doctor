@@ -7,6 +7,35 @@ const tailwind = { tailwindcss: "^4.0.0" };
 const theme =
   '@import "tailwindcss";\n@theme { --color-primary: #3b82f6; --color-muted: #f4f4f5; }\n';
 
+test.each([
+  ["^3.4.0", "@tailwind base;", false],
+  ["^3.4.0", '@import "tailwindcss";', false],
+  ["^4.0.0", '@import "tailwindcss";', true],
+  ["^4.0.0", '@import "tailwindcss"; @theme { --color-*: initial; }', false],
+  ["^4.0.0", '@import "tailwindcss"; @theme { --color-white: #fdfdff; }', false],
+])("requires an exact and available paint token (%s, %s)", async (version, css, hasWhite) => {
+  const result = await runProjectFixture({
+    framework: "vue",
+    dependencies: { tailwindcss: version },
+    rules: [noRawColors],
+    files: {
+      "src/styles.css": `${css}\n:root { --color-exact: #b3d4fc; }`,
+      "src/App.vue": `<template><div /></template>
+<style>
+.example { color: #fff; background: #fdfeff; border: 1px solid #b2d4fc; outline: 1px solid #b3d4fc; }
+</style>`,
+    },
+  });
+  const [white, nearWhite, nearToken, exact] = result.diagnostics.map((item) => item.suggestion);
+  expect(white).toContain(hasWhite ? "var(--color-white)" : "var(--color-<name>)");
+  for (const suggestion of [nearWhite, nearToken]) {
+    expect(suggestion).toContain("var(--color-<name>)");
+    expect(suggestion).not.toContain("Use the same variable");
+  }
+  expect(exact).toContain("var(--color-exact)");
+  expect(exact).not.toContain("Use the same variable");
+});
+
 // harlan-zw/requestindexing.com layers/pro-gsc/app/components/pro/ProGscControlBar.vue:468
 const controlBar = [
   "<template>",

@@ -1,5 +1,7 @@
 import { resolve } from "pathe";
+import { subset, validRange } from "semver";
 import type { RuleContext } from "../../../core/index.js";
+import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { ownerRoot } from "./inventory.js";
 
 /** An sRGB color with 0–255 channels and a 0–1 alpha. */
@@ -69,7 +71,7 @@ function number(text: string, percentScale: number): number | undefined {
 }
 
 function fromHsl(h: number, s: number, l: number): [number, number, number] {
-  const k = (n: number) => (n + h / 30) % 12;
+  const k = (n: number) => (n + (((h % 360) + 360) % 360) / 30) % 12;
   const a = s * Math.min(l, 1 - l);
   const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
   return [f(0) * 255, f(8) * 255, f(4) * 255];
@@ -79,8 +81,7 @@ function fromOklab(L: number, a: number, b: number): [number, number, number] {
   const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
-  const gamma = (c: number) =>
-    255 * Math.min(1, Math.max(0, c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055));
+  const gamma = (c: number) => 255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
   return [
     gamma(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
     gamma(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
@@ -88,15 +89,13 @@ function fromOklab(L: number, a: number, b: number): [number, number, number] {
   ];
 }
 
-/** Whether two colors paint the same, ignoring alpha, within 8-bit rounding. */
+/** Whether two colors paint the same, ignoring alpha and allowing only conversion error. */
 export function samePaint(a: Rgb, b: Rgb): boolean {
-  return [0, 1, 2].every((i) => Math.abs(a[i]! - b[i]!) <= 2);
+  return [0, 1, 2].every((index) => Math.abs(a[index]! - b[index]!) <= 0.0001);
 }
 
 /** Any other token would repaint the element, so callers name none when this is undefined. */
 export function samePaintToken(ctx: RuleContext, color: Rgb): string | undefined {
-  if (samePaint(color, named.black!)) return "--color-black";
-  if (samePaint(color, named.white!)) return "--color-white";
   for (const [name, values] of declaredColorTokens(ctx))
     if (values.every((value) => value[3] === 1 && samePaint(value, color)))
       return `--color-${name}`;
@@ -104,7 +103,8 @@ export function samePaintToken(ctx: RuleContext, color: Rgb): string | undefined
 }
 
 function declaredColorTokens(ctx: RuleContext): Map<string, Rgb[]> {
-  const root = resolve(ctx.project.root, ownerRoot(ctx));
+  const owner = ownerRoot(ctx);
+  const root = resolve(ctx.project.root, owner);
   const key = `design-system:color-tokens:${root}`;
   const cached = ctx.cache.get<Map<string, Rgb[]>>(key);
   if (cached) return cached;
@@ -113,14 +113,31 @@ function declaredColorTokens(ctx: RuleContext): Map<string, Rgb[]> {
     cwd: root,
     exclude: ["**/node_modules/**", "**/.nuxt/**", "**/.output/**", "**/dist/**"],
   });
-  for (const file of files)
-    for (const [, name, value] of (ctx.fs.readText(file) ?? "").matchAll(
-      /(?<![\w-])--([\w-]+)\s*:\s*([^;{}]+)/g,
-    )) {
+  let importsDefaultTheme = false;
+  let resetsDefaultColors = false;
+  const tailwindVersion = projectWorkspacePackages(ctx.project).find((item) => item.root === owner)
+    ?.packages.tailwindcss;
+  const importsV4 = tailwindVersion && validRange(tailwindVersion) && subset(tailwindVersion, "^4");
+  for (const file of files) {
+    const css = (ctx.fs.readText(file) ?? "").replace(/\/\*[\s\S]*?\*\//g, "");
+    importsDefaultTheme ||=
+      /@import\s+["']tailwindcss\/theme\.css["']/.test(css) ||
+      Boolean(importsV4 && /@import\s+["']tailwindcss["']/.test(css));
+    resetsDefaultColors ||= /--(?:color-)?\*\s*:\s*initial\b/i.test(css);
+    for (const [, name, value] of css.matchAll(/(?<![\w-])--([\w-]+)\s*:\s*([^;{}]+)/g)) {
       const values = declared.get(name!) ?? [];
       values.push(value!.replace(/!important\s*$/, "").trim());
       declared.set(name!, values);
     }
+  }
+  if (importsDefaultTheme && !resetsDefaultColors) {
+    for (const [name, value] of [
+      ["color-black", "#000"],
+      ["color-white", "#fff"],
+    ] as const) {
+      declared.set(name, [...(declared.get(name) ?? []), value]);
+    }
+  }
   const resolveValue = (value: string, depth: number): Rgb[] | undefined => {
     const reference = /^var\(\s*--([\w-]+)\s*\)$/.exec(value)?.[1];
     if (!reference) {
