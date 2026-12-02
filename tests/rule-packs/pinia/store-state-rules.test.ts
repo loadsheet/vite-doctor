@@ -799,3 +799,90 @@ export const useCounterStore = defineStore('counter', () => {
     expect.stringContaining('writes "state"'),
   ]);
 });
+
+test("allows the callable getter in chaotic-art/app app/components/explore/filter/ExploreFilters.vue:30", async () => {
+  const result = await run(pinia.noStoreDestructure, {
+    "app/stores/fiat.ts": `import { defineStore } from 'pinia'
+export const useFiatStore = defineStore('fiat', {
+  state: () => ({ fiatPrice: { kusama: { usd: 0 } } }),
+  getters: {
+    getCurrentTokenValue: state => (token: string) => {
+      if (token === 'KSM') return state.fiatPrice.kusama.usd
+      return 0
+    },
+    snapshotTokenValue: state => {
+      const usd = state.fiatPrice.kusama.usd
+      return () => usd
+    },
+  },
+})`,
+    "app/components/ExploreFilters.vue": `<script setup lang="ts">
+import { useFiatStore } from '../stores/fiat'
+const { getCurrentTokenValue, snapshotTokenValue } = useFiatStore()
+const tokenPrice = computed(() => Number(getCurrentTokenValue(chainSymbol.value)) || 0)
+</script>
+<template><p>{{ tokenPrice }} {{ snapshotTokenValue() }}</p></template>`,
+    "app/stores/version.ts": `import { asyncComputed } from '@vueuse/core'
+import { defineStore } from 'pinia'
+export const useVersion = defineStore('version', {
+  getters: {
+    version: () => {
+      const { meili } = useMeiliClient()
+      return asyncComputed(() => meili.getVersion())
+    },
+  },
+})`,
+    "app/components/TopNavigation.vue": `<script setup lang="ts">
+import { useVersion } from '../stores/version'
+const { version } = useVersion()
+</script>
+<template><p>{{ version?.pkgVersion }}</p></template>`,
+  });
+  expect(result.diagnostics.map(({ suggestion }) => suggestion)).toEqual([
+    expect.stringContaining("Destructure snapshotTokenValue from storeToRefs"),
+    expect.stringContaining("Destructure version from storeToRefs"),
+  ]);
+});
+
+test("keeps live object reads in chaotic-art/app WalletAccountListItem.vue:19 and swingmx/webclient Progress.vue:29", async () => {
+  const result = await run(pinia.noStoreDestructure, {
+    "app/stores/wallet/index.ts": `import { defineStore } from 'pinia'
+import { ref } from 'vue'
+export const useWalletStore = defineStore('wallet', () => {
+  const selectedAccounts = ref<Record<string, string>>({ SUB: '', EVM: '' })
+  const wallets = ref([])
+  function setSelectedAccount(vm: string, accountId: string) {
+    selectedAccounts.value[vm] = accountId
+  }
+  function clearSelectedWallets() {
+    wallets.value = wallets.value.map(wallet => ({ ...wallet, isSelected: false }))
+  }
+  return { selectedAccounts, wallets, setSelectedAccount, clearSelectedWallets }
+})`,
+    "app/components/WalletAccountListItem.vue": `<script setup lang="ts">
+import { useWalletStore } from '../stores/wallet'
+const { selectedAccounts, wallets } = useWalletStore()
+</script>
+<template><p>{{ selectedAccounts.SUB }} {{ wallets.length }}</p></template>`,
+    "src/stores/queue.ts": `import { defineStore } from 'pinia'
+export default defineStore('Queue', {
+  state: () => ({ duration: { current: 0, full: 0 }, resettable: { value: 0 } }),
+  actions: {
+    setCurrentDuration(duration: number) { this.duration.current = duration },
+  },
+})`,
+    "src/components/Progress.vue": `<script setup lang="ts">
+import useQStore from '../stores/queue'
+const q = useQStore()
+const { duration: time, resettable } = q
+</script>
+<template><p>{{ time.current }} {{ resettable.value }}</p></template>`,
+    "src/replace.ts": `import useQStore from './stores/queue'
+const q = useQStore()
+q.resettable = { value: 1 }`,
+  });
+  expect(result.diagnostics.map(({ suggestion }) => suggestion)).toEqual([
+    expect.stringContaining("Destructure wallets from storeToRefs"),
+    expect.stringContaining("Destructure resettable from storeToRefs"),
+  ]);
+});
