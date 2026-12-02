@@ -11,6 +11,29 @@ const optionalImport = <T>(specifier: string) => import(/* @vite-ignore */ speci
 export const NUXT_CLIENT_ONLY_TAG = /^(?:Lazy|lazy-)?(?:ClientOnly|client-only)$/;
 const NUXT_CLIENT_ONLY_SSR_NAME = /^_component_(?:Lazy|lazy_)?(?:ClientOnly|client_only)$/;
 
+/** Use Vue's import retention check without compiling the author's script or resolving its types. */
+export function templateUsedImports(sfc: SfcHandle | undefined, names: readonly string[]) {
+  const used = new Set<string>();
+  if (!sfc || !names.length) return used;
+  const descriptor = sfc.descriptor as SFCDescriptor;
+  const template = descriptor?.template;
+  if (!descriptor?.scriptSetup || !template || template.src || template.lang) return used;
+  const imports = names.map((name) => `binding as ${name}`).join(", ");
+  const { parse, compileScript } = loadVueCompilerSfc();
+  try {
+    const probe = parse(
+      `<script setup lang="ts">import { ${imports} } from '#imports'</script>\n<template>${template.content}</template>`,
+      { sourceMap: false },
+    );
+    if (probe.errors.length) return used;
+    const { imports: bindings } = compileScript(probe.descriptor, { id: sfc.file });
+    for (const name of names) if (bindings?.[name]?.isUsedInTemplate) used.add(name);
+  } catch {
+    return used;
+  }
+  return used;
+}
+
 /** Classify emitted slot paths; missing offsets are unknown, not evidence that a slot survives. */
 export function nuxtDefaultSlotSsr(
   file: string,
