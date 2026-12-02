@@ -132,23 +132,64 @@ test.each([
   },
 );
 
-test("treats an unresolved Vue dependency as incomplete only in its TypeScript project", async () => {
+test.each([
+  [
+    "src",
+    "import { fileURLToPath, URL } from 'node:url';",
+    "fileURLToPath(new URL('./src', import.meta.url))",
+  ],
+  ["shared", "import { resolve } from 'node:path';", "resolve(__dirname, 'shared')"],
+])("follows a Vite alias to a Vue component in %s", async (target, imports, replacement) => {
   const { diagnostics, root } = await runProjectFixture({
     framework: "vite",
     rules: [noUntypedEnv],
     files: {
-      "app/tsconfig.json": '{ "include": ["*.vue"] }',
-      "app/App.vue": `<script setup lang="ts">
-import "./Unresolved.vue";
-console.log(import.meta.env.VITE_API_URL);
-</script>`,
-      "tools/tsconfig.json": '{ "include": ["*.ts"] }',
-      "tools/main.ts": "console.log(import.meta.env.VITE_API_URL)",
+      "vite.config.ts": `${imports}
+export default { resolve: { alias: { '@': ${replacement} } } };`,
+      "tsconfig.json": '{ "include": ["src", "shared"] }',
+      "src/vue.d.ts":
+        "declare module '*.vue' { const component: unknown; export default component }",
+      "src/main.ts": `import App from '@/App.vue';
+console.log(App, import.meta.env.VITE_TYPED, import.meta.env.VITE_APP);`,
+      "src/other.ts": "console.log(import.meta.env.VITE_OTHER)",
+      [`${target}/App.vue`]: '<script setup lang="ts">import "../types/env"</script>',
+      "types/env.d.ts": "interface ImportMetaEnv { VITE_TYPED: string }",
     },
   });
 
-  expect(diagnostics.map(({ file }) => relative(root, file))).toEqual(["tools/main.ts"]);
+  expect(
+    diagnostics
+      .map(({ file, why }) => [relative(root, file), why])
+      .sort(([left], [right]) => left!.localeCompare(right!)),
+  ).toEqual([
+    ["src/main.ts", "import.meta.env.VITE_APP is used but not declared on ImportMetaEnv."],
+    ["src/other.ts", "import.meta.env.VITE_OTHER is used but not declared on ImportMetaEnv."],
+  ]);
 });
+
+test.each(["./Unresolved.vue", "@/Unresolved.vue", "@/Excluded.vue"])(
+  "treats an unknown or out-of-project dependency (%s) as incomplete only in its TypeScript project",
+  async (specifier) => {
+    const { diagnostics, root } = await runProjectFixture({
+      framework: "vite",
+      rules: [noUntypedEnv],
+      files: {
+        "vite.config.ts": `import { resolve } from 'node:path';
+export default { resolve: { alias: { '@': resolve(__dirname, 'app') } } };`,
+        "app/tsconfig.json": '{ "include": ["*.vue"], "exclude": ["Excluded.vue"] }',
+        "app/Excluded.vue": "<template><p>Excluded</p></template>",
+        "app/App.vue": `<script setup lang="ts">
+import "${specifier}";
+console.log(import.meta.env.VITE_API_URL);
+</script>`,
+        "tools/tsconfig.json": '{ "include": ["*.ts"] }',
+        "tools/main.ts": "console.log(import.meta.env.VITE_API_URL)",
+      },
+    });
+
+    expect(diagnostics.map(({ file }) => relative(root, file))).toEqual(["tools/main.ts"]);
+  },
+);
 
 test.each([
   "declare global { const __BUILD__: string; interface ImportMetaEnv { VITE_API_URL: string } }\nexport = function legacy(): T;",

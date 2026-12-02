@@ -2,6 +2,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "pathe";
 import type ts from "typescript";
 import type { RuleContext } from "../../../core/index.js";
 import { loadTypeScript, loadVueCompilerSfc } from "../../../core/internal/lazy-parsers.js";
+import { matchViteAlias, readStaticViteAliases, type StaticViteAlias } from "./static-aliases.js";
 
 interface TypeProject {
   config: string;
@@ -107,6 +108,7 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
   const options = { ...parsed.options, noEmit: true, noLib: true, allowNonTsExtensions: true };
   const vueFiles = new Map<string, string>();
   const scriptSources = new Map<string, string>();
+  const vueAliasTargets = new Set<string>();
   let incomplete = false;
   const resolutionHost: ts.ModuleResolutionHost = {
     readFile,
@@ -122,6 +124,16 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
     },
   };
   const resolutionCache = ts.createModuleResolutionCache(directory, (file) => file, options);
+  const aliasCacheKey = `vite:env-type-project:aliases:${ctx.project.root}`;
+  const resolveViteVueAlias = (specifier: string) => {
+    let aliases = ctx.cache.get<StaticViteAlias[]>(aliasCacheKey);
+    if (!aliases) {
+      aliases = readStaticViteAliases(ctx.fs, ctx.project.root);
+      ctx.cache.set(aliasCacheKey, aliases);
+    }
+    const path = matchViteAlias(aliases, specifier)?.path;
+    if (path?.endsWith(".vue")) return resolve(path);
+  };
   const host: ts.CompilerHost = {
     readFile,
     fileExists,
@@ -147,8 +159,13 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
         );
         const resolved = result.resolvedModule;
         if (!resolved) {
-          if (literal.text.endsWith(".vue") || scriptSources.get(containingFile) === literal.text)
+          if (literal.text.endsWith(".vue")) {
+            const vueFile = resolveViteVueAlias(literal.text);
+            if (vueFile) vueAliasTargets.add(vueFile);
+            else incomplete = true;
+          } else if (scriptSources.get(containingFile) === literal.text) {
             incomplete = true;
+          }
           return result;
         }
         const vueFile = vueFiles.get(resolved.resolvedFileName);
@@ -187,12 +204,16 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
   };
   const program = ts.createProgram(parsed.fileNames, options, host);
   const sources = program.getSourceFiles();
+  const files = new Set(sources.map(({ fileName }) => resolve(fileName)));
+  for (const target of vueAliasTargets) {
+    if (!files.has(target)) incomplete = true;
+  }
   return {
     config,
     references: (parsed.projectReferences ?? []).map((reference) =>
       ts.resolveProjectReferencePath(reference),
     ),
-    files: new Set(sources.map(({ fileName }) => resolve(fileName))),
+    files,
     incomplete,
     declarations: sources
       .filter(({ isDeclarationFile }) => isDeclarationFile)
