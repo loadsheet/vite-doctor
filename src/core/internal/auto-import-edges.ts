@@ -21,7 +21,7 @@ import {
   type ScopeReference,
   type ScriptScope,
 } from "./script-scope.js";
-import { createVueScriptForParsing } from "./sfc.js";
+import { createVueScriptForParsing, templateUsedImports } from "./sfc.js";
 
 /** A file reading a binding that Nuxt or Nitro auto-imports from another source file of the run. */
 export interface AutoImportEdge {
@@ -30,8 +30,9 @@ export interface AutoImportEdge {
   autoImportBundle: NonNullable<ImportGraphEdge["autoImportBundle"]>;
   /** The auto-imported identifier, such as `useCart`. */
   name: string;
-  /** The file's first unshadowed reference to `name`. */
+  /** The imported name in `#imports`, or the file's first unshadowed read of `name`. */
   range: SourceRange;
+  requiresVerbatimModuleSyntax?: boolean;
 }
 
 const edgesBySession = new WeakMap<ScanSession, Promise<readonly AutoImportEdge[]>>();
@@ -43,12 +44,13 @@ export function sessionAutoImportEdges(session: ScanSession): readonly AutoImpor
 }
 
 /**
- * Collects edges for unshadowed runtime reads of auto-imports whose source is a file of the run.
+ * Collects edges for unshadowed runtime reads and explicit `#imports` bindings whose source is a
+ * file of the run.
  * Files reachable from both entry graphs resolve independently against both registries.
  * Auto-imports from packages (`ref`, `useFetch`) never become edges.
- * Template references are left out: rendered components are Component Usage, and template
- * expressions are not scope-analyzed. Only a current Nuxt manifest proves which names are
- * auto-imported, so a registry that is missing, or that lists an export its file no longer has,
+ * Templates can retain written imports but do not contribute implicit edges here. Only a
+ * current Nuxt manifest proves which names are auto-imported, so a registry that is missing,
+ * or that lists an export its file no longer has,
  * gives no auto-import edges and an evidence gap instead. Concurrent callers share one collection.
  */
 export function collectAutoImportEdges(
@@ -128,7 +130,8 @@ async function collect(
     const nuxt = handle?.project.nuxt;
     if (!handle || !nuxt) return;
     const nitro = nuxt.nitroAutoImports;
-    if (server ? nitro?.enabled === false : !nuxt.autoImportEnabled) return;
+    const written = !server && fact.imports.some((item) => item.source === "#imports");
+    if (server ? nitro?.enabled === false : !nuxt.autoImportEnabled && !written) return;
     const key = `${ids.get(nuxt)}:${server ? "nitro" : "nuxt"}`;
     if (gaps.has(key)) return;
     const entries = server ? nitro?.entries : nuxt.runtimeAutoImportEntries;
@@ -145,12 +148,10 @@ async function collect(
     }
     if (!entries) return;
     const text = handle.text;
-    if (
-      server
-        ? !isTransformedNitroFile(fact.path, text, nitro?.transform)
-        : !isTransformedAppFile(fact, nuxt)
-    )
-      return;
+    const implicit = server
+      ? isTransformedNitroFile(fact.path, text, nitro?.transform)
+      : nuxt.autoImportEnabled && isTransformedAppFile(fact.path, nuxt);
+    if (!implicit && !written) return;
     let registry = registries.get(key);
     if (!registry) {
       const scan = server ? nitro?.scan : undefined;
@@ -186,21 +187,75 @@ async function collect(
     const script = await scriptSource(fact, handle);
     const scope = script && analyzeScript(script.text, script.dialect);
     if (!scope) return;
-    const seen = new Set<string>();
-    for (const reference of runtimeReads(scope, script.setup)) {
-      const name = reference.identifier.name;
+    const seen = new Map<string, AutoImportEdge>();
+    const addEdge = (
+      name: string,
+      start: number,
+      end: number,
+      requiresVerbatimModuleSyntax = false,
+    ) => {
       const to = owned.get(name);
-      if (to === undefined || to === fact.fileId || seen.has(name)) continue;
-      seen.add(name);
+      if (to === undefined || to === fact.fileId) return;
+      const previous = seen.get(name);
+      if (previous) {
+        if (!requiresVerbatimModuleSyntax) delete previous.requiresVerbatimModuleSyntax;
+        return;
+      }
       if (followDependencies) enqueue(to, nuxt, server);
-      const [start, end] = reference.identifier.range;
-      edges.push({
+      const edge: AutoImportEdge = {
         from: fact.fileId,
         to,
         autoImportBundle: server ? "nitro" : "nuxt",
         name,
         range: session.helpers.rangeFromOffsets(fact.path, text, start, end),
-      });
+        ...(requiresVerbatimModuleSyntax && { requiresVerbatimModuleSyntax }),
+      };
+      seen.set(name, edge);
+      edges.push(edge);
+    };
+    if (written) {
+      const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
+      const typeQueries = typeQueryRanges(scope);
+      const imports: {
+        name: string;
+        local: string;
+        start: number;
+        end: number;
+        elidable: boolean;
+      }[] = [];
+      for (const node of scope.ast.body) {
+        if (
+          node.type !== "ImportDeclaration" ||
+          node.source.value !== "#imports" ||
+          node.importKind === "type"
+        )
+          continue;
+        for (const specifier of node.specifiers) {
+          if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
+          const imported = specifier.imported;
+          const name = imported.name ?? imported.value;
+          if (!owned.has(name)) continue;
+          const [start, end] = imported.range as [number, number];
+          const local = specifier.local.name;
+          const binding = moduleScope?.set.get(local);
+          const elidable =
+            script.typescript &&
+            !binding?.references.some((reference) => isRuntimeRead(reference, typeQueries));
+          imports.push({ name, local, start, end, elidable });
+        }
+      }
+      const used = templateUsedImports(
+        handle.sfc,
+        imports.filter(({ elidable }) => elidable).map(({ local }) => local),
+      );
+      for (const { name, local, start, end, elidable } of imports)
+        addEdge(name, start, end, elidable && !used.has(local));
+    }
+    if (implicit) {
+      for (const reference of runtimeReads(scope, script.setup)) {
+        const [start, end] = reference.identifier.range;
+        addEdge(reference.identifier.name, start, end);
+      }
     }
   }
 
@@ -262,7 +317,7 @@ async function collect(
  * SFC, a `<script setup>` local lives inside `setup()`, so it cannot shadow a reference in the
  * normal `<script>`; imports from either block are hoisted and still shadow.
  */
-function runtimeReads(scope: ScriptScope, setup: [number, number] | undefined): ScopeReference[] {
+export function runtimeReads(scope: ScriptScope, setup?: [number, number]): ScopeReference[] {
   const references = [...(scope.scopeManager.globalScope?.through ?? [])];
   const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
   if (setup && moduleScope)
@@ -276,19 +331,27 @@ function runtimeReads(scope: ScriptScope, setup: [number, number] | undefined): 
       for (const reference of variable.references)
         if (!within(reference.identifier.range[0], setup)) references.push(reference);
     }
-  const typeQueries: Array<[number, number]> = [];
+  const typeQueries = typeQueryRanges(scope);
+  return references
+    .filter((reference) => isRuntimeRead(reference, typeQueries))
+    .sort((left, right) => left.identifier.range[0] - right.identifier.range[0]);
+}
+
+function typeQueryRanges(scope: ScriptScope): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
   walkAstFacts(scope.ast, (node) => {
     const typed = node as { type: string; range?: [number, number] };
-    if (typed.type === "TSTypeQuery" && typed.range) typeQueries.push(typed.range);
+    if (typed.type === "TSTypeQuery" && typed.range) ranges.push(typed.range);
   });
-  return references
-    .filter(
-      (reference) =>
-        reference.isValueReference &&
-        reference.isRead() &&
-        !typeQueries.some((range) => within(reference.identifier.range[0], range)),
-    )
-    .sort((left, right) => left.identifier.range[0] - right.identifier.range[0]);
+  return ranges;
+}
+
+function isRuntimeRead(reference: ScopeReference, typeQueries: Array<[number, number]>) {
+  return (
+    reference.isValueReference &&
+    reference.isRead() &&
+    !typeQueries.some((range) => within(reference.identifier.range[0], range))
+  );
 }
 
 function within(offset: number, [start, end]: readonly [number, number]): boolean {
@@ -341,7 +404,9 @@ interface SfcBlock {
 async function scriptSource(
   fact: FileFacts,
   handle: SourceFileHandle,
-): Promise<{ text: string; dialect: ScopeDialect; setup?: [number, number] } | undefined> {
+): Promise<
+  { text: string; dialect: ScopeDialect; typescript: boolean; setup?: [number, number] } | undefined
+> {
   if (fact.lang === "vue") {
     await loadSourceFile(handle);
     const descriptor = handle.sfc?.descriptor as
@@ -353,6 +418,7 @@ async function scriptSource(
     return {
       text: script.text,
       dialect: script.lang === "jsx" || script.lang === "tsx" ? "tsx" : "ts",
+      typescript: script.lang === "ts" || script.lang === "tsx",
       ...(descriptor.script &&
       typeof setup?.start?.offset === "number" &&
       typeof setup.end?.offset === "number"
@@ -361,7 +427,11 @@ async function scriptSource(
     };
   }
   if (!["ts", "tsx", "js", "jsx"].includes(fact.lang)) return undefined;
-  return { text: handle.text, dialect: scopeDialect(fact.path) };
+  return {
+    text: handle.text,
+    dialect: scopeDialect(fact.path),
+    typescript: fact.lang === "ts" || fact.lang === "tsx",
+  };
 }
 
 function isServerFile(fact: FileFacts, nuxt: NuxtProjectInfo): boolean {
@@ -409,11 +479,11 @@ export function isTransformedNitroFile(
   );
 }
 
-function isTransformedAppFile(fact: FileFacts, nuxt: NuxtProjectInfo): boolean {
+export function isTransformedAppFile(file: string, nuxt: NuxtProjectInfo): boolean {
   const transform = nuxt.manifest?.autoImportTransform;
   if (!transform) return true;
-  if (transform.include.some((pattern) => matchesPattern(fact.path, pattern))) return true;
-  return !transform.exclude.some((pattern) => matchesPattern(fact.path, pattern));
+  if (transform.include.some((pattern) => matchesPattern(file, pattern))) return true;
+  return !transform.exclude.some((pattern) => matchesPattern(file, pattern));
 }
 
 function matchesPattern(file: string, pattern: { source: string; flags: string }): boolean {

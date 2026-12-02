@@ -290,9 +290,42 @@ export const ruleDocumentationMetadata = {
       },
     ],
   },
+  "h3/request/prefer-validated-body": {
+    description:
+      "Suggests readValidatedBody when code already reads and validates the request body.",
+    why: "The helper combines two operations. Its body parsing and error handling can differ from a separate read and validator.",
+    recommendedReplacement:
+      "Use readValidatedBody when its parsing and validation behavior matches the handler. Keep custom parsing or error handling where the helper would change it.",
+    examples: [
+      {
+        title: "Combine a strict body read and validation in H3 v1",
+        language: "ts",
+        invalid:
+          "export default defineEventHandler(async event => UserSchema.parse(await readBody(event, { strict: true })))",
+        valid:
+          "export default defineEventHandler(event => readValidatedBody(event, input => UserSchema.parse(input)))",
+      },
+    ],
+  },
+  "h3/request/prefer-validated-query": {
+    description:
+      "Suggests getValidatedQuery in H3 handlers and async functions that read and validate the query.",
+    why: "getValidatedQuery returns a promise. H3 can await a handler, while a synchronous helper's callers may rely on getting a value immediately.",
+    recommendedReplacement:
+      "Use getValidatedQuery when the callback preserves validation behavior and the caller can await the result.",
+    examples: [
+      {
+        title: "Combine a query read and validation in a handler",
+        language: "ts",
+        invalid: "export default defineEventHandler(event => SearchSchema.parse(getQuery(event)))",
+        valid:
+          "export default defineEventHandler(event => getValidatedQuery(event, input => SearchSchema.parse(input)))",
+      },
+    ],
+  },
   "h3/request/prefer-get-request-ip": {
     description:
-      "Finds request-sensitive H3 code, such as rate limiting, that reads a forwarded client IP header directly.",
+      "Finds forwarded client IP header reads passed to request-sensitive operations such as rate limiting, including values returned by a local helper.",
     why: "Reading x-forwarded-for directly trusts raw proxy input and may return a spoofed or comma-separated value instead of the client address. On H3 v2, srvx's trustProxy option decides which proxies may set the client address, and getRequestIP(event) and event.req.ip read the result.",
     recommendedReplacement:
       "Use getRequestIP(event) and configure trusted proxies centrally: srvx's trustProxy option on H3 v2.",
@@ -308,8 +341,9 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nitro/runtime/no-process-env-in-server": {
-    description: "Flags process.env reads in Nitro server files.",
-    why: "Nitro maps NITRO_ and NUXT_ environment variables onto runtimeConfig when the server starts, so settings have one declared place with defaults and types. process.env is empty on Cloudflare Workers and other runtimes without a Node process, and a key read straight from it skips that contract. Doctor skips process.env.NODE_ENV.",
+    description:
+      "Flags direct reads of application settings from process.env in Nitro server files. Doctor skips NODE_ENV, VERCEL_ENV and reads with evidence of a separate environment contract. Examples include dev-only and non-workerd branches, runtime config fallbacks and aliases, helpers called by standalone package scripts, and guards that seed the same environment key.",
+    why: "Runtime config gives application settings declared defaults and a runtime override convention. Direct process.env reads rely on the deployment providing that exact key through a Node-compatible process.",
     recommendedReplacement:
       "Declare the setting in runtimeConfig and read it with useRuntimeConfig(). Override it at runtime with NUXT_<KEY> (Nuxt) or NITRO_<KEY> (Nitro).",
     examples: [
@@ -374,8 +408,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nitro/runtime/require-event-runtime-config-in-server": {
-    description: "Checks that Nitro 2 server code passes the request event to useRuntimeConfig().",
-    why: "Nitro 2 resolves event-scoped runtime configuration through the handler event, so omitting it can lose request-specific overrides.",
+    description: "Checks that Nitro 2 request handlers pass the event to useRuntimeConfig().",
+    why: "Nitro 2 resolves event-scoped runtime configuration through the handler event. Module initializers and utilities without a request event can read shared configuration with useRuntimeConfig().",
     recommendedReplacement: "Pass the event to useRuntimeConfig(event) in Nitro server handlers.",
     examples: [
       {
@@ -1159,16 +1193,17 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/fetch/create-usefetch-must-be-exported-in-scanned-dir": {
     description:
-      "Finds Nuxt fetch code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
+      "Reports a Nuxt data factory in app code when its composable is not exported and registered for key injection.",
+    why: "Nuxt's compiler scans the composables tree of each layer with compiler scanning enabled. An export outside that tree needs explicit registration.",
     recommendedReplacement:
-      "Use the Nuxt-supported create useFetch must be exported in scanned dir pattern instead.",
+      "Export the factory from a scanned composables file or register the export in optimization.keyedComposables.",
     examples: [
       {
-        title: "Use create useFetch must be exported in scanned dir",
+        title: "Export an app composable factory",
         language: "ts",
-        invalid: "const useUser = createUseFetch('/api/user')",
-        valid: "export const useUser = createUseFetch('/api/user')",
+        invalid: "// app/composables/useAPI.ts\nconst useAPI = createUseFetch({ baseURL: '/api' })",
+        valid:
+          "// app/composables/useAPI.ts\nexport const useAPI = createUseFetch({ baseURL: '/api' })",
       },
     ],
   },
@@ -1202,19 +1237,18 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/fetch/keyed-composable-registration-required": {
-    description:
-      "Finds Nuxt fetch code that can be written with a clearer framework-supported pattern.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
+    description: "Reports data factories that lack Nuxt compiler registration for automatic keys.",
+    why: "Nuxt normally registers exported factories in its composables scan. A source-only Doctor Run can infer that registration for built-in factories on supported Nuxt versions.",
     recommendedReplacement:
-      "Use the Nuxt-supported keyed composable registration required pattern instead.",
+      "Use an exported factory in a scanned composables file, or add its name and source to optimization.keyedComposables.",
     examples: [
       {
-        title: "Use keyed composable registration required",
+        title: "Place an exported factory in the composables scan",
         language: "ts",
         invalid:
-          "// app/utils/user.ts is outside the composables/ tree Nuxt scans for factories\nexport const useUser = createUseFetch('/api/user')\n\nexport default defineNuxtConfig({})",
+          "// app/utils/useAPI.ts\nexport const useAPI = createUseFetch({ baseURL: '/api' })",
         valid:
-          "// app/utils/user.ts\nexport const useUser = createUseFetch('/api/user')\n\nexport default defineNuxtConfig({\n  optimization: {\n    keyedComposables: [\n      { name: 'useUser', source: '~/utils/user', argumentLength: 2 },\n    ],\n  },\n})",
+          "// app/composables/useAPI.ts\nexport const useAPI = createUseFetch({ baseURL: '/api' })",
       },
     ],
   },
@@ -1268,15 +1302,17 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/fetch/prefer-create-use-fetch": {
     description:
-      "Finds Nuxt fetch code that should use the supported create use fetch pattern instead.",
-    why: "Nuxt data fetching relies on stable keys, payload serialization, and request context. Bypassing those contracts can duplicate requests or lose SSR data.",
-    recommendedReplacement: "Use the Nuxt-supported create use fetch pattern instead.",
+      "Suggests Nuxt data factories for exported data composables in the compiler scan on Nuxt 4.4 and later.",
+    why: "The compiler injects per-call keys for exported factories in the composables scan. Wrappers that use a key internally and return derived state already own their fetching contract.",
+    recommendedReplacement:
+      "Use createUseFetch or createUseAsyncData when the exported composable can expose the factory's result directly.",
     examples: [
       {
-        title: "Use create use fetch",
+        title: "Set reusable fetch defaults",
         language: "ts",
-        invalid: "export function useOrders() {\n  return useFetch('/api/orders')\n}",
-        valid: "export const useOrders = createUseFetch('/api/orders')",
+        invalid:
+          "export function useAPI(path: string) {\n  return useFetch(path, { baseURL: '/api' })\n}",
+        valid: "export const useAPI = createUseFetch({ baseURL: '/api' })",
       },
     ],
   },
@@ -1310,6 +1346,12 @@ export const ruleDocumentationMetadata = {
           '<script setup lang="ts">\nconst width = window.innerWidth\n</script>\n\n<template>{{ width }}</template>',
         valid:
           '<script setup lang="ts">\nconst width = ref<number>()\nonMounted(() => { width.value = window.innerWidth })\n</script>\n\n<template>{{ width }}</template>',
+      },
+      {
+        title: "Read the URL at call time, not on import",
+        language: "ts",
+        invalid: "export const isProduction = window.location.hostname === 'example.com'",
+        valid: "export const isProduction = () => useRequestURL().hostname === 'example.com'",
       },
     ],
   },
@@ -1556,7 +1598,7 @@ export const ruleDocumentationMetadata = {
   "nuxt/no-global-refresh-without-justification": {
     description:
       "Flags global refresh without justification in Nuxt project code before it leaks into runtime behavior.",
-    why: "Refreshing every async-data key refetches unrelated state and hides which data a mutation actually invalidates.",
+    why: "Refreshing every async-data key refetches unrelated state and hides which data a mutation actually invalidates. It is an error at the top level of a registered plugin or middleware file, or when the call runs directly in registered plugin setup, route middleware (including middleware registered with addRouteMiddleware), or a router navigation hook. Deferred callbacks such as event handlers normally warn instead.",
     recommendedReplacement:
       "Remove global refresh without justification, or move it to the Nuxt runtime/API that owns that behavior.",
     examples: [
@@ -1637,10 +1679,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/plugins/no-subdir-auto-registration-assumption": {
     description:
-      "Flags subdir auto registration assumption in Nuxt plugins code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+      "Finds plugin files nested under app/plugins/ that Nuxt does not register on its own.",
+    why: "Nuxt auto-registers top-level plugin files and subdirectory index files. Doctor checks other nested files for a default export that could be a plugin, including re-exports. It skips modules with only named exports, type-only defaults, and defaults that are clearly non-callable data. Helpers can stay nested and be imported normally.",
     recommendedReplacement:
-      "Remove subdir auto registration assumption, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Move the plugin to app/plugins/, rename it to an index file, or register it in nuxt.config plugins.",
     examples: [
       {
         title: "Register nested plugins explicitly",
@@ -1683,15 +1725,15 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/project/prefer-app-directory-placement": {
     description:
-      "Finds Nuxt project code that should use the supported app directory placement pattern instead.",
-    why: "Nuxt 4 scans app code under app/. Keeping legacy top-level directories can make ownership unclear and diverge from the current directory contract.",
-    recommendedReplacement: "Use the Nuxt-supported app directory placement pattern instead.",
+      "Reports root-level app files when Nuxt 4 uses app/ as its source directory. It skips files that prepared Nuxt registered, directories that config, a local layer or a local module registers, files that server or module code imports, and projects where an unreadable config or remote layer could set srcDir. A plain modules list does not silence it.",
+    why: "Nuxt looks under its source directory for app files. When the source directory is the project root, moving one file can take it out of registration or make Nuxt switch the whole app to app/.",
+    recommendedReplacement: "Move the file under app/ if Nuxt should discover it there.",
     examples: [
       {
         title: "Place app files in app directory",
         language: "text",
-        invalid: "pages/index.vue\ncomponents/AppHeader.vue",
-        valid: "app/pages/index.vue\napp/components/AppHeader.vue",
+        invalid: "app/app.vue\npages/index.vue\ncomponents/AppHeader.vue",
+        valid: "app/app.vue\napp/pages/index.vue\napp/components/AppHeader.vue",
       },
     ],
   },
@@ -1746,10 +1788,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/routing/no-hash-sensitive-route-fullpath-in-ssr-markup": {
     description:
-      "Flags hash sensitive route fullpath in SSR markup in Nuxt routing code before it leaks into runtime behavior.",
-    why: "Server-rendered markup must match the first client render. Browser-only state, time, randomness, or hash-sensitive URLs can create hydration mismatches.",
+      "Finds rendered Nuxt template expressions and page keys that read route.fullPath directly or through a computed value.",
+    why: "The browser can include a URL fragment in route.fullPath. The server never receives that fragment, so markup or page keys derived from it can differ during hydration. Event handlers can read it after hydration.",
     recommendedReplacement:
-      "Remove hash sensitive route fullpath in SSR markup, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Build the rendered value from route.path, route.params, or route.query.",
     examples: [
       {
         title: "Avoid fullPath in SSR markup",
@@ -1920,7 +1962,7 @@ export const ruleDocumentationMetadata = {
   "nuxt/runtime/no-secret-in-public-config": {
     description:
       "Flags secret in public config in Nuxt runtime code before it leaks into runtime behavior.",
-    why: "Secrets that reach public runtime config or client bundles can be exposed to every visitor and crawler. Keys that are public by design, such as publishable, site, widget, project, or bare `key` values, are not reported; generic `apiKey` names are reported as a low-confidence warning because browser keys like Firebase or Algolia search keys belong in public config.",
+    why: "Secrets that reach public runtime config or client bundles can be exposed to every visitor and crawler. Keys that are public by design, such as publishable, site, widget, project, or bare `key` values, are not reported; generic `apiKey` names are reported as a low-confidence warning because some API keys are meant for browsers. The Firebase web config's `apiKey` is exempt when its object also defines `authDomain` and `projectId`. A browser-facing qualifier immediately before `Token` (as in `cloudflareAnalyticsToken`) exempts the token only if the name has no server credential qualifier such as `api` or `access`.",
     recommendedReplacement:
       "Move secrets to private runtimeConfig and read them only on the server.",
     examples: [
@@ -1951,16 +1993,16 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/security/prefer-useheadsafe-for-untrusted-values": {
     description:
-      "Reports route parameters, query values, or other runtime input that reaches head metadata.",
-    why: "Runtime input can supply unsafe head attributes or URLs. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
+      "Reports runtime input that reaches sensitive head fields such as scripts, styles, link URLs, html or body attributes, and http-equiv meta directives. Display-only titles and ordinary descriptive meta entries with static controls are exempt. The rule still checks runtime titles substituted into links or opted-in inline scripts and styles in the same call, and meta entries that explicitly merge or can merge with a visible keyed directive.",
+    why: "Unhead escapes title text and quoted meta content, but not inline scripts and styles, event handler attributes, link URLs, or http-equiv directives. Unhead strips links such as canonical, preload, and preconnect from useHeadSafe().",
     recommendedReplacement:
       "Validate values in useHead(), or use useHeadSafe() for fields it supports. Validate canonical URLs against the site's origin.",
     examples: [
       {
         title: "Use useHeadSafe for untrusted values",
         language: "ts",
-        invalid: "const route = useRoute()\nuseHead({\n  title: route.query.title as string,\n})",
-        valid: "const route = useRoute()\nuseHeadSafe({\n  title: route.query.title as string,\n})",
+        invalid: "const route = useRoute()\nuseHead({\n  bodyAttrs: { ...route.query },\n})",
+        valid: "const route = useRoute()\nuseHeadSafe({\n  bodyAttrs: { ...route.query },\n})",
       },
     ],
   },
@@ -1998,8 +2040,8 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/shared/no-vue-or-nitro-context-in-shared": {
     description:
-      "Report shared/ code, in the root project and in layers, that imports or calls something only the Vue app or the Nitro server has: vue, nuxt/app, #app, #imports, #ui, h3, nitropack, nitro, Node built-ins, app code through ~/ or relative paths, process.env, and Nuxt or Nitro context helpers. Type-only imports are allowed.",
-    why: "Nuxt bundles shared/ into both the app and the server, and its docs say shared code cannot import Vue or Nitro code. Only #app fails the build: vue builds without a warning, node:fs gives only a Vite warning, and app code imported through ~/ ends up in the server bundle. process.env holds the server's environment on the server and is empty or replaced at build time in the browser.",
+      "Finds shared/ code that depends on Vue or Nitro context, uses Node APIs, or reads process.env. Doctor follows app imports to check for framework dependencies and allows type-only imports.",
+    why: "Nuxt makes shared/ code available to the app and the server. Node APIs and runtime process.env reads report as errors when Doctor finds an import path from a browser-capable Nuxt app entry. When no such path appears in the Doctor Run, the rule warns once about the server dependency.",
     recommendedReplacement:
       "Keep shared/ code pure: pass context and configuration in as parameters. Move Vue composables to app/composables/, Nitro and Node code to server/utils/, and read configuration with useRuntimeConfig() on the side that needs it.",
     examples: [
@@ -2192,7 +2234,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/structure/no-app-types-in-server": {
-    description: "Report type-only imports of app code in Nuxt server code.",
+    description:
+      "Report type imports of app code in Nuxt server code, including inline `type` specifiers next to values that need no app API.",
     why: "Type-only imports are erased from the server bundle, but they couple server code to app internals. A refactor that adds a runtime import next to the type pulls app code into the server. Types used by both sides belong in shared/types/, which Nuxt auto-imports in both the app and the server.",
     recommendedReplacement:
       "Move types used by both the server and the app to shared/types/ and import them from there on both sides.",
@@ -2242,7 +2285,7 @@ export const ruleDocumentationMetadata = {
   "vite/imports/no-barrel-files": {
     description:
       "Reports imports that load a local barrel file when the imported bindings come from only some of the modules it re-exports.",
-    why: "A barrel file only re-exports other modules. When code imports one binding from it, Vite cannot tell which re-exported module provides that binding or whether any of them has initialization side effects, so in dev it fetches and transforms every module the barrel re-exports. The page loads more files than it needs. Doctor reports the import site only when every imported binding traces to a defining module and some re-exported modules are unused. It ignores type-only imports, namespace imports, module IDs with query or hash suffixes, modules with side-effect or unre-exported value imports, barrels with fewer than three re-exported modules, package entry points declared by package.json exports (including subpath patterns), main, or module, and files under node_modules or generated directories.",
+    why: "A barrel file only re-exports other modules. When code imports one binding from it, Vite cannot tell which re-exported module provides that binding or whether any of them has initialization side effects, so in dev it fetches and transforms every module the barrel re-exports. The page loads more files than it needs. Doctor reports the import site only when every imported binding traces to a defining module and some re-exported modules beyond the importing file are unused. It excludes dependencies confined to Nuxt modules, server entries, and build configs. It ignores type-only imports, namespace imports, module IDs with query or hash suffixes, modules with side-effect or unre-exported value imports, barrels with fewer than three re-exported modules, package entry points declared by package.json exports (including subpath patterns), main, or module, and files under node_modules or generated directories.",
     recommendedReplacement:
       "Import each binding from the module that defines it. The diagnostic lists the direct imports to use. Keep the barrel if it is a public package entry point or other code still needs it.",
     examples: [
@@ -2407,8 +2450,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vite/define/no-untyped-define": {
-    description: "Flags untyped define in Vite define code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+    description: "Reports custom Vite define globals that have no project type declaration.",
+    why: "Application references need a global declaration for TypeScript. Vue and Vue I18n consume their own compile-time flags inside the dependency.",
     recommendedReplacement:
       "Remove untyped define, or move it to the Vite runtime/API that owns that behavior.",
     examples: [
@@ -2423,8 +2466,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vite/define/no-unused-define": {
-    description: "Flags unused define in Vite define code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+    description: "Reports Vite define entries that have no runtime reference in project code.",
+    why: "Unused replacements make Vite config harder to maintain. Known Vue and Vue I18n flags may be referenced inside dependency bundles.",
     recommendedReplacement:
       "Remove unused define, or move it to the Vite runtime/API that owns that behavior.",
     examples: [
@@ -2582,7 +2625,7 @@ export const ruleDocumentationMetadata = {
   "vite/plugin/no-fragment-in-virtual-id": {
     description:
       "Reports when a registered Vite resolveId hook resolves a browser import to a virtual module id containing #.",
-    why: "Vite dev serves virtual modules at /@id/ followed by the resolved id, with \\0 written as __x00__. Vite does not encode #, so a browser given /@id/__x00__#app/config requests only /@id/__x00__, and the import fails. Doctor reads supported Vite configs without executing them and checks registered hooks in resolution order under client conditions. It reports the return value or module-level const only when it can determine which resolver handles the import. Dynamic configs, unknown plugin registrations, or unsupported filters and branches can prevent a result. Browser entry evidence includes Vue SFCs, .client modules, modules importing Vue runtime APIs, and HTML module scripts and their local dependencies. Type-only imports and external URLs do not trigger this rule.",
+    why: "Vite dev serves virtual modules at /@id/ followed by the resolved id, with \\0 written as __x00__. Vite does not encode #, so a browser given /@id/__x00__#app/config requests only /@id/__x00__, and the import fails. Doctor reads supported Vite configs without executing them and checks registered hooks in resolution order under client conditions. It reports the return value or module-level const only when it can determine which resolver handles the import. Dynamic configs, unknown plugin registrations, or unsupported filters and branches can prevent a result. Browser entry evidence includes Vue SFCs, .client modules, modules importing Vue runtime APIs, and HTML module scripts and their local dependencies. For Vite-based Storybook projects, Doctor also follows selected stories and their dependencies and reads plugins added directly in viteFinal. Type-only imports and external URLs do not trigger this rule.",
     recommendedReplacement:
       "Resolve the specifier to an id without #, such as \\0virtual:app/config, and update the load hook and its filter. The import specifier users write can keep its #.",
     examples: [
@@ -2891,10 +2934,11 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vue/i18n/no-untranslated-text": {
-    description: "Flags untranslated text in Vue i18n code before it leaks into runtime behavior.",
-    why: "Vue gives this pattern a specific contract. Staying inside that contract makes the code easier to test, refactor, and run across server and client runtimes.",
+    description:
+      "Flags hardcoded template copy in localized Vue projects. Locale files, an enabled Nuxt i18n module, createI18n in a Vue main entry, or a required vue-i18n dependency can activate the rule. Doctor uses a current Nuxt module inventory when available and checks static registration otherwise. Text inside code, kbd, pre, and samp is exempt. User-facing attributes are still checked.",
+    why: "Hardcoded copy stays the same when the user changes languages.",
     recommendedReplacement:
-      "Remove untranslated text, or move it to the Vue runtime/API that owns that behavior.",
+      "Move copy into a locale file and render it with t(), $t(), or <i18n-t>.",
     examples: [
       {
         title: "Use translation keys",
@@ -2906,7 +2950,7 @@ export const ruleDocumentationMetadata = {
   },
   "vue/i18n/no-unused-translations": {
     description:
-      "Flags keys in the base locale file that no source file references. A key counts as used when a t(), $t(), tc(), te() or tm() call, an <i18n-t> keypath, a v-t value, or a linked message (@:key) names it, when a template literal or concatenation with a static prefix can build it, or when a source string literal equals the full key. The base locale is the Nuxt i18n defaultLocale, or English when none is set.",
+      "Flags keys in the base locale file that project source outside hidden directories does not reference. A key counts as used when a translation call, an <i18n-t> keypath, a v-t value, a linked message (@:key), or a source literal names it. Doctor follows local constant keys and prefixes in script. When a translation call takes the first field of a split string that Doctor cannot resolve, it checks the first field of source literals with that separator. The base locale is the Nuxt i18n defaultLocale, or English when none is set.",
     why: "Every unused key is copy that translators keep paying for and that drifts out of date, and a large locale file hides which messages the UI still shows. Keys built entirely at runtime, such as t(key), can reach any message, so when Doctor finds such calls it still reports the key but lowers the confidence to heuristic-medium and names the first dynamic call in the evidence.",
     recommendedReplacement:
       "Delete the key from every locale file. If the report has heuristic-medium confidence, first check that no runtime-built key resolves to it. If the key is still needed, reference it with a literal such as t('home.title') so Doctor and readers can see the use.",
@@ -3029,10 +3073,11 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vue/props/no-mutating-props": {
-    description: "Flags writes to props, including deep writes to objects the parent passed in.",
-    why: "Props belong to the parent. Vue rejects a direct write such as `props.count++` in development, and in production the parent's next render overwrites it. A deep write such as `props.user.name = 'x'` silently changes the parent's object.",
+    description:
+      "Flags writes to props, including deep writes to objects the parent passed in. Writes through `.value` are heuristic warnings because the prop may carry an intentionally shared writable ref.",
+    why: "Props belong to the parent. Vue rejects direct writes to the props proxy in development. A deep write such as `props.user.name = 'x'` mutates the object the parent passed.",
     recommendedReplacement:
-      "Emit an event or use `defineModel()` so the parent applies the change, or copy the prop into local state when the child needs its own editable value.",
+      "Emit an event or use `defineModel()` so the parent applies the change. For an independent local draft, copy primitive values directly and clone objects or arrays, including any nested values the child edits. A ref of the original object still shares it with the parent.",
     examples: [
       {
         title: "Let the parent own prop updates",
@@ -3208,7 +3253,7 @@ export const ruleDocumentationMetadata = {
   "vue/security/restrict-v-html": {
     description:
       "Traces the HTML bound to v-html and flags it when it comes from the route, a request, storage, or a v-model input.",
-    why: "v-html sets innerHTML without escaping, so markup in a value a visitor can shape runs as script in the page. Doctor follows the value through refs, computed values, props, and the local modules and Nuxt auto-imports its functions come from. It reports route, request, cookie, storage, fetched, and v-model values as errors, and HTML whose source it cannot trace, such as a prop, as a low-confidence warning. Shiki and uqr output, DOMPurify, sanitize-html and xss output, and string literals pass. Markdown rendered by marked or HTML-enabled markdown-it is as trusted as its input. Ordinary markdown-it instances with raw HTML disabled pass; customized or unresolved renderers produce a warning.",
+    why: "v-html sets innerHTML without escaping, so markup in a value a visitor can shape runs as script in the page. Doctor follows the value through refs, computed values, props, local imports, and Nuxt auto-imports. It reports route, request, cookie, storage, fetched, and v-model values as errors. It reports a low-confidence warning when it cannot trace the HTML source, such as a prop or the response of a fixed same-app endpoint like useFetch('/api/banner') with no dynamic request inputs or response overrides. Shiki and uqr output, known HTML escapers and sanitizers, string literals, and local raw assets pass. A literal key in configured Nuxt JSON locales passes when its interpolation is static and the configured messages are not overridden. Markdown rendered by marked or HTML-enabled markdown-it is as trusted as its input. Ordinary markdown-it instances with raw HTML disabled pass; customized or unresolved renderers produce a warning.",
     recommendedReplacement:
       "Render untrusted values as text, or sanitize them with DOMPurify.sanitize() or sanitize-html before binding them to v-html.",
     examples: [
@@ -3585,7 +3630,7 @@ export const ruleDocumentationMetadata = {
   "vue/watch/require-post-flush-for-dom-read": {
     description:
       "Report watcher callbacks that read DOM state before Vue has flushed the component update.",
-    why: "Default watchers run before their owner's DOM update. Layout measurements can therefore reflect the previous render.",
+    why: "Default watchers run before their owner's DOM update. Layout measurements can therefore reflect the previous render, and a template ref under a v-if the watched state toggles is still unset.",
     recommendedReplacement:
       "Use { flush: 'post' }, watchPostEffect(), or await nextTick() before reading DOM state.",
     examples: [

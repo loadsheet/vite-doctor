@@ -1,4 +1,11 @@
+import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
+import {
+  analyzeScriptProgram,
+  fileScriptScope,
+  perFile,
+  type ScopeReference,
+} from "../../../../core/internal/script-scope.js";
 import {
   findAncestor,
   namePattern,
@@ -93,6 +100,7 @@ export function getAsyncDataCall(ctx: RuleContext, node: AnyNode): AsyncDataCall
   if (!ctx.helpers.isCall(node)) return null;
   const name = resolveLocalCalleeName(ctx, node);
   if (!name || !ASYNC_DATA_COMPOSABLES.has(name)) return null;
+  if (isOtherPackageCall(ctx, node)) return null;
   const options = getAsyncDataOptions(name, node);
   return {
     node,
@@ -107,6 +115,92 @@ export function getAsyncDataCall(ctx: RuleContext, node: AnyNode): AsyncDataCall
   };
 }
 
+function importReferences(ctx: RuleContext): Map<number, ScopeReference> {
+  return perFile(ctx, "nuxt:async-data-import-references", () => {
+    const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
+    const program = ctx.file.scriptAst as AnyNode;
+    if (!descriptor?.script || !descriptor.scriptSetup) {
+      const references = fileScriptScope(ctx)?.references.values() ?? [];
+      return new Map(Array.from(references, (ref) => [ref.identifier.range[0], ref]));
+    }
+
+    const { start, end } = descriptor.scriptSetup.loc;
+    const moduleBody = [];
+    const setupBody = [];
+    for (const statement of program.body) {
+      if (
+        statement.start >= start.offset &&
+        statement.start < end.offset &&
+        statement.type !== "ImportDeclaration"
+      ) {
+        setupBody.push(statement);
+      } else {
+        moduleBody.push(statement);
+      }
+    }
+    const range = [start.offset, end.offset];
+    const setup = {
+      type: "FunctionDeclaration",
+      id: null,
+      params: [],
+      range,
+      body: { type: "BlockStatement", body: setupBody, range },
+    };
+    const manager = analyzeScriptProgram({ ...program, body: [...moduleBody, setup] }, "module");
+    return new Map(
+      manager.scopes.flatMap((scope) =>
+        scope.references.map((ref) => [ref.identifier.range[0], ref] as const),
+      ),
+    );
+  });
+}
+
+function isOtherPackageCall(ctx: RuleContext, call: AnyNode): boolean {
+  if (call.callee?.type !== "Identifier" || !hasOtherPackageImports(ctx)) return false;
+
+  const references = importReferences(ctx);
+  const seen = new Set<AnyNode>();
+  let identifier = call.callee;
+  while (identifier?.type === "Identifier" && !seen.has(identifier)) {
+    seen.add(identifier);
+    const definition = references.get(identifier.start ?? identifier.range?.[0])?.resolved?.defs[0];
+    if (definition?.type === "ImportBinding") {
+      const { node, parent } = definition as { node: AnyNode; parent: AnyNode };
+      return (
+        parent.importKind !== "type" &&
+        node.importKind !== "type" &&
+        isOtherPackageSource(parent.source.value)
+      );
+    }
+    if (definition?.type !== "Variable" || definition.node.id.type !== "Identifier") break;
+    identifier = definition.node.init;
+  }
+  return false;
+}
+
+function hasOtherPackageImports(ctx: RuleContext): boolean {
+  const key = `nuxt:other-package-imports:${ctx.file.hash}`;
+  const cached = ctx.cache.get<boolean>(key);
+  if (cached !== undefined) return cached;
+  const hasImports = ((ctx.file.scriptAst as AnyNode)?.body ?? []).some(
+    (statement: AnyNode) =>
+      statement.type === "ImportDeclaration" &&
+      statement.importKind !== "type" &&
+      isOtherPackageSource(statement.source.value) &&
+      statement.specifiers?.some((specifier: AnyNode) => specifier.importKind !== "type"),
+  );
+  ctx.cache.set(key, hasImports);
+  return hasImports;
+}
+
+// `vue`, `@vueuse/core`, `ofetch/node`; not `./x`, `/x`, `~/x`, `@/x`, `#x` or `node:x`.
+const PACKAGE_SPECIFIER = /^(?:@[\w.-]+\/)?[\w][\w.-]*(?:\/.*)?$/;
+const NUXT_PACKAGE = /^nuxt(?:\/|$)/;
+
+function isOtherPackageSource(source: string): boolean {
+  return PACKAGE_SPECIFIER.test(source) && !NUXT_PACKAGE.test(source);
+}
+
 export function getFetchOptions(call: AnyNode): AnyNode {
   return objectExpression(call?.arguments?.[1]);
 }
@@ -118,6 +212,13 @@ export function resolveHttpMethod(node: AnyNode): string | null {
 
 export function getStaticString(node: AnyNode): string | null {
   const unwrapped = unwrapExpression(node);
+  return unwrapped && isMemberExpression(unwrapped)
+    ? staticMemberPropertyName(unwrapped)
+    : getStaticStringValue(unwrapped);
+}
+
+function getStaticStringValue(node: AnyNode): string | null {
+  const unwrapped = unwrapExpression(node);
   if (!unwrapped) return null;
   if (
     (unwrapped.type === "Literal" || unwrapped.type === "StringLiteral") &&
@@ -128,17 +229,23 @@ export function getStaticString(node: AnyNode): string | null {
     const quasi = unwrapped.quasis?.[0];
     return quasi?.value?.cooked ?? quasi?.value?.raw ?? null;
   }
-  if (isMemberExpression(unwrapped)) return staticMemberPropertyName(unwrapped);
   return null;
 }
 
 export function getStaticRequestPath(node: AnyNode): string | null {
+  return resolveRequestPath(node);
+}
+
+function resolveRequestPath(node: AnyNode, requireValueEvidence = false): string | null {
   const unwrapped = unwrapExpression(node);
   if (!unwrapped) return null;
-  if (isFunctionNode(unwrapped)) return getReturnedStaticRequestPath(unwrapped);
+  if (isFunctionNode(unwrapped))
+    return getReturnedStaticRequestPath(unwrapped, requireValueEvidence);
   if (unwrapped.type === "TemplateLiteral" && (unwrapped.expressions?.length ?? 0) > 0)
     return templateLiteralPattern(unwrapped);
-  return getStaticString(unwrapped);
+  return requireValueEvidence
+    ? getStaticStringValue(unwrapped) || null
+    : getStaticString(unwrapped);
 }
 
 export function getObjectPropertyValue(objectNode: AnyNode, key: string): AnyNode {
@@ -204,36 +311,48 @@ export function hasReadonlyEvidence(
   options: AsyncDataRuleOptions,
 ): boolean {
   const requests = FETCH_ASYNC_DATA_COMPOSABLES.has(call.name)
-    ? [readonlyRequest(call.path, call.node.arguments?.[1])]
+    ? [readonlyRequest(call.node)]
     : handlerFetchRequests(ctx, call.handler);
   if (requests.some(({ method }) => method && MUTATING_METHODS.has(method))) return false;
   if (call.readonlyMarked) return true;
   return (
     requests.length > 0 &&
-    requests.every(({ path, method }) => method && isReadonlyRequestPath(path, options))
+    requests.every(
+      ({ path, method }) =>
+        method &&
+        (isReadonlyPath(path, options) ||
+          (hasKnownPathname(path) &&
+            (method === "GET" || isQueryLikePath(path)) &&
+            !isWriteLikePath(path, options))),
+    )
   );
+}
+
+function hasKnownPathname(path: string | null): boolean {
+  const pathname = path?.split(/[?#]/, 1)[0] ?? "";
+  return pathname === "/" || /[^*/]/.test(pathname);
 }
 
 function handlerFetchRequests(ctx: RuleContext, handler: AnyNode) {
   const requests: Array<ReturnType<typeof readonlyRequest>> = [];
   walkScriptLocal(handler, (node) => {
     if (ctx.helpers.isCall(node) && ctx.helpers.getCalleeName(node) === "$fetch")
-      requests.push(
-        readonlyRequest(getStaticRequestPath(node.arguments?.[0]), node.arguments?.[1]),
-      );
+      requests.push(readonlyRequest(node));
   });
   return requests;
 }
 
 // The method is the last static `method` after any spread or computed key; otherwise unknown (null).
-function readonlyRequest(path: string | null, optionsArgument: AnyNode) {
+function readonlyRequest(call: AnyNode) {
+  const path = resolveRequestPath(call.arguments?.[0], true);
+  const optionsArgument = call.arguments?.[1];
   if (!optionsArgument) return { path, method: "GET" };
   const options = objectExpression(optionsArgument);
   if (!options) return { path, method: null };
   let method: string | null = "GET";
   for (const property of options.properties ?? []) {
     const name = propertyKeyName(property);
-    if (name === "method") method = resolveHttpMethod(property.value);
+    if (name === "method") method = getStaticStringValue(property.value)?.toUpperCase() || null;
     else if (!name) method = null;
   }
   return { path, method };
@@ -428,13 +547,27 @@ export function isFunctionNode(node: AnyNode): boolean {
   );
 }
 
-function getReturnedStaticRequestPath(node: AnyNode): string | null {
+function getReturnedStaticRequestPath(node: AnyNode, requireValueEvidence: boolean): string | null {
   const body = unwrapExpression(node.body);
   if (!body) return null;
-  if (body.type !== "BlockStatement") return getStaticRequestPath(body);
+  if (body.type !== "BlockStatement") return resolveRequestPath(body, requireValueEvidence);
   const returns = (body.body ?? []).filter((item: AnyNode) => item.type === "ReturnStatement");
   if (returns.length !== 1) return null;
-  return getStaticRequestPath(returns[0]?.argument);
+  const directReturn = returns[0];
+  if (requireValueEvidence) {
+    let hasOtherReturn = false;
+    walkScriptLocal(body, (item) => {
+      if (
+        item.type === "ReturnStatement" &&
+        item !== directReturn &&
+        findAncestor(item, isFunctionNode) === node
+      ) {
+        hasOtherReturn = true;
+      }
+    });
+    if (hasOtherReturn) return null;
+  }
+  return resolveRequestPath(directReturn?.argument, requireValueEvidence);
 }
 
 function templateLiteralPattern(node: AnyNode): string | null {

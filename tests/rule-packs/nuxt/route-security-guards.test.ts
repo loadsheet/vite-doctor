@@ -4,6 +4,7 @@ import { noRouteMiddlewareApiSecurity } from "../../../src/rule-packs/nuxt/rules
 
 const RULE_ID = "nuxt/middleware/no-route-middleware-api-security";
 const H3_V2 = { h3: "2.0.0", nitro: "3.0.0", nuxt: "5.0.0" };
+const NUXT_SERVER_WITH_H3_V1 = { h3: "1.15.11", nitro: "3.0.0", nuxt: "4.7.0" };
 const middleware = {
   "app/middleware/auth.ts": "export default defineNuxtRouteMiddleware(() => navigateTo('/login'))",
 };
@@ -46,6 +47,7 @@ describe("H3 v2 and Nitro 3 handler factories", () => {
     "export default defineHandler(async (event) => { await requireUserSession(event); return {} })",
     "import { defineHandler } from 'h3'; export default defineHandler(async (event) => { const { user } = await requireUserSession(event); return user })",
     "import { defineHandler as handle } from 'h3'; export default handle(async (event) => { await requireUserSession(event); return {} })",
+    "import { defineHandler as handle } from '#imports'; export default handle(async (event) => { await requireUserSession(event); return {} })",
     "export default defineHandler({ handler: async (event) => { await requireUserSession(event); return {} } })",
     "export default defineValidatedHandler({ validate: { body: Schema }, async handler(event) { await requireUserSession(event); return {} } })",
     "export default defineValidatedHandler({ validate: { body: Schema }, handler: async (event) => { await requireUserSession(event); return {} } })",
@@ -62,6 +64,47 @@ describe("H3 v2 and Nitro 3 handler factories", () => {
             "export default defineHandler(async (event) => { await requireUserSession(event); return {} })",
         },
         { dependencies: { h3: "1.15.0", nitropack: "2.12.0", nuxt: "4.0.0" } },
+      ),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+
+  test("trusts nuxt/server defineHandler even when the resolved H3 is v1", async () => {
+    expect(
+      await reported(
+        {
+          "server/api/auth/discord/linked.get.ts": `import { defineHandler, sendRedirect } from 'nuxt/server'
+export default defineHandler(async (event) => {
+  const { user } = await requireUserSession(event)
+  return sendRedirect(event, '/nuxters?discord=linked')
+})`,
+        },
+        { dependencies: NUXT_SERVER_WITH_H3_V1 },
+      ),
+    ).toEqual([]);
+  });
+
+  test("does not trust a project defineHandler imported from #imports on H3 v1", async () => {
+    expect(
+      await reported(
+        {
+          "server/api/admin/index.get.ts": `import { defineHandler as handle } from '#imports'
+export default handle(async (event) => { await requireUserSession(event); return {} })`,
+          "server/utils/define-handler.ts":
+            "export function defineHandler(_callback) { return () => ({}) }",
+        },
+        { dependencies: { h3: "1.15.11", nitropack: "2.14.0", nuxt: "4.0.0" } },
+      ),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+
+  test("still reports an unguarded defineHandler imported from nuxt/server", async () => {
+    expect(
+      await reported(
+        {
+          "server/api/admin/index.get.ts":
+            "import { defineHandler } from 'nuxt/server'; export default defineHandler(async () => ({}))",
+        },
+        { dependencies: NUXT_SERVER_WITH_H3_V1 },
       ),
     ).toEqual(["server/api/admin/index.get.ts"]);
   });
@@ -784,4 +827,168 @@ export default defineEventHandler(async event => {
       ).toEqual(sensitive ? [jsFile, tsFile] : []);
     },
   );
+});
+
+describe("inline session checks in the handler", () => {
+  test("nuxt/nuxt.com server/api/auth/discord/index.get.ts:13 accepts a redirect when the session has no user", async () => {
+    expect(
+      await reported(
+        {
+          "server/api/auth/discord/index.get.ts": `import { createError, defineHandler, sendRedirect } from 'nuxt/server'
+export default defineHandler(async (event) => {
+  if (!nuxtersDiscord.config().enabled) {
+    throw createError({ status: 404, message: 'Discord is not configured' })
+  }
+
+  const { user } = await getUserSession(event)
+  if (!user) {
+    return sendRedirect(event, '/api/auth/github?redirect=/nuxters')
+  }
+
+  const auth = await useAuth()
+  return linkDiscord(auth, user)
+})`,
+        },
+        { dependencies: NUXT_SERVER_WITH_H3_V1 },
+      ),
+    ).toEqual([]);
+  });
+
+  test.each([
+    "const session = await getUserSession(event); if (!session.user) throw createError({ statusCode: 401 }); return listInvoices(session.user.id)",
+    "const { user, locale = 'en' } = await getUserSession(event, { refresh: false }); if (!user) return sendRedirect(event, '/login'); return {}",
+    "const { user } = await getUserSession(event); if (!user) { const login = '/login'; return await sendRedirect(event, login) } return {}",
+    "const { user } = await getUserSession(event); if (!user || user.role !== 'admin') return sendRedirect(event, '/login'); return {}",
+    "const { user } = await getUserSession(event); if (user?.banned) throw createError({ statusCode: 403 }); if (!user) return sendRedirect(event, '/login'); return {}",
+  ])("accepts an exit when the session read finds no user: %s", async (body) => {
+    expect(
+      await reported({
+        "server/api/admin/index.get.ts": `export default defineEventHandler(async (event) => { ${body} })`,
+      }),
+    ).toEqual([]);
+  });
+
+  test.each([
+    [
+      "the check runs before the session read",
+      "if (!user) return sendRedirect(event, '/login'); const { user } = await getUserSession(event); return user",
+    ],
+    [
+      "the session check does not exit",
+      "const { user } = await getUserSession(event); if (!user) console.warn('anonymous'); return listInvoices()",
+    ],
+    [
+      "the check tests another value",
+      "const { user } = await getUserSession(event); const body = await readBody(event); if (!body.user) return null; return listInvoices()",
+    ],
+    [
+      "the value does not come from a session read",
+      "const { user } = await readBody(event); if (!user) return sendRedirect(event, '/login'); return listInvoices()",
+    ],
+    [
+      "an earlier branch returns",
+      "if (getQuery(event).preview) return listInvoices(); const { user } = await getUserSession(event); if (!user) throw createError({ statusCode: 401 }); return {}",
+    ],
+    [
+      "the exit returns nothing",
+      "const { user } = await getUserSession(event); if (!user) return; return listInvoices()",
+    ],
+    [
+      "the session check has an else branch",
+      "const { user } = await getUserSession(event); if (!user) { return sendRedirect(event, '/login') } else { console.log(user) } return listInvoices()",
+    ],
+    [
+      "a write runs before the session check",
+      "await persistAdminChanges(event); const { user } = await getUserSession(event); if (!user) throw createError({ statusCode: 401 }); return { ok: true }",
+    ],
+    [
+      "a declaration with a side effect runs before the session check",
+      "const saved = await persistAdminChanges(event); const { user } = await getUserSession(event); if (!user) throw createError({ statusCode: 401 }); return saved",
+    ],
+    [
+      "a session reader argument writes before the session check",
+      "const { user } = await getUserSession(event, await persistAdminChanges(event)); if (!user) return sendRedirect(event, '/login'); return {}",
+    ],
+    [
+      "a session binding default writes before the session check",
+      "const { user, locale = await persistAdminChanges(event) } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return {}",
+    ],
+    [
+      "a computed destructuring key writes before the session check",
+      "const { [await persistAdminChanges(event)]: saved } = event.context; const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return saved",
+    ],
+    [
+      "the check tests a session field other than the user",
+      "const session = await getUserSession(event); if (!session.locale) throw createError({ statusCode: 400 }); return await listAdminRecords()",
+    ],
+    [
+      "the check tests a destructured session field other than the user",
+      "const { locale } = await getUserSession(event); if (!locale) throw createError({ statusCode: 400 }); return await listAdminRecords()",
+    ],
+    [
+      "the missing user comes from the query and the session is another operand",
+      "const session = await getUserSession(event); const { user } = getQuery(event); if (!user || session.locale === 'unsupported') throw createError({ statusCode: 401 }); return await listAdminRecords()",
+    ],
+    [
+      "the check compares the user strictly to null, which misses an absent user",
+      "const { user } = await getUserSession(event); if (user === null) return sendRedirect(event, '/login'); return await listAdminRecords()",
+    ],
+    [
+      "an earlier branch writes before it throws",
+      "if (event.context.preview) { await persistAdminChanges(event); throw createError({ statusCode: 400 }) } const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return await listAdminRecords()",
+    ],
+    [
+      "the condition of an earlier throw calls a write",
+      "if (await persistAdminChanges(event)) throw createError({ statusCode: 400 }); const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return {}",
+    ],
+    [
+      "the condition of an earlier throw mutates the event",
+      "if ((event.context.preview = true)) throw createError({ statusCode: 400 }); const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return {}",
+    ],
+    [
+      "the rejection block writes before redirecting",
+      "const { user } = await getUserSession(event); if (!user) { await persistAdminChanges(event); return sendRedirect(event, '/login') } return {}",
+    ],
+    [
+      "the rejection block writes before throwing",
+      "const { user } = await getUserSession(event); if (!user) { const result = await persistAdminChanges(event); throw createError({ statusCode: 401, data: result }) } return {}",
+    ],
+    [
+      "the rejection expression calls an unrelated helper",
+      "const { user } = await getUserSession(event); if (!user) return await persistAdminChanges(event); return {}",
+    ],
+    [
+      "a redirect argument writes",
+      "const { user } = await getUserSession(event); if (!user) return sendRedirect(event, await persistAdminChanges(event)); return {}",
+    ],
+    [
+      "an earlier throw constructs its error using a write",
+      "if (event.context.preview) throw createError({ data: await persistAdminChanges(event) }); const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return {}",
+    ],
+    [
+      "the session user check is mixed with an unrelated operand",
+      "const { user } = await getUserSession(event); const query = getQuery(event); if (!user || query.preview) return sendRedirect(event, '/login'); return await listAdminRecords()",
+    ],
+    [
+      "the session user check calls a method before testing for a missing user",
+      "const { user } = await getUserSession(event); if (user?.recordActivity() || !user) return sendRedirect(event, '/login'); return {}",
+    ],
+  ])("still reports when %s", async (_, body) => {
+    expect(
+      await reported({
+        "server/api/admin/index.get.ts": `export default defineEventHandler(async (event) => { ${body} })`,
+      }),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+
+  test("does not treat an app helper that redirects a missing user as a guard", async () => {
+    expect(
+      await reported({
+        "server/api/admin/index.get.ts":
+          "export default defineEventHandler(async (event) => { await loginOrRedirect(event); return listInvoices() })",
+        "server/utils/login.ts":
+          "export async function loginOrRedirect(event) { const { user } = await getUserSession(event); if (!user) return sendRedirect(event, '/login'); return user }",
+      }),
+    ).toEqual(["server/api/admin/index.get.ts"]);
+  });
 });

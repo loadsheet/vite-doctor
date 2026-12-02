@@ -13,7 +13,6 @@ import {
   noComposableAfterAwait,
   forwardAuthHeadersSsr,
   noPlainEnvInAppCode,
-  preferCreateUseFetch,
   createUseFetchMustBeExportedInScannedDir,
   keyedComposableRegistrationRequired,
   preferSeoComposables,
@@ -143,12 +142,6 @@ const cases = [
     source: `<template><p>{{ route.fullPath }}</p></template>`,
   },
   {
-    rule: preferAppDirectoryPlacement,
-    id: "nuxt/project/prefer-app-directory-placement",
-    file: "pages/index.vue",
-    source: `<template><div /></template>`,
-  },
-  {
     rule: noNestedAutoimportAssumption,
     id: "nuxt/composables/no-nested-autoimport-assumption",
     file: "app/composables/nested/useThing.ts",
@@ -242,12 +235,6 @@ const cases = [
 })`,
   },
   {
-    rule: preferCreateUseFetch,
-    id: "nuxt/fetch/prefer-create-use-fetch",
-    file: "app/composables/useUser.ts",
-    source: `export function useUser() { return useFetch('/api/user') }`,
-  },
-  {
     rule: createUseFetchMustBeExportedInScannedDir,
     id: "nuxt/fetch/create-usefetch-must-be-exported-in-scanned-dir",
     file: "app/composables/nested/useUser.ts",
@@ -275,7 +262,7 @@ const cases = [
     rule: preferUseHeadSafeForUntrustedValues,
     id: "nuxt/security/prefer-useheadsafe-for-untrusted-values",
     file: "app/pages/index.vue",
-    source: `<script setup lang="ts">const route = useRoute(); useHead({ title: route.query.title })</script>`,
+    source: `<script setup lang="ts">const route = useRoute(); useHead({ script: [{ innerHTML: route.query.snippet }] })</script>`,
   },
 ];
 
@@ -388,6 +375,65 @@ test("nuxt/hydration/no-browser-global-in-universal-code ignores browser-global 
   });
 
   expect(result.diagnostics).toEqual([]);
+});
+
+test("srcdev/nuxt-components CarouselFlip.stories.ts:724 runs setup in Storybook", async () => {
+  const story = "app/components/carousel-flip/stories/CarouselFlip.stories.ts";
+  const page = "app/pages/index.vue";
+  const result = await runRuleFixture({
+    rule: noBrowserGlobalInUniversalCode,
+    framework: "nuxt",
+    files: {
+      ".storybook/main.ts": 'export default { stories: ["../**/*.mdx", "../**/*.stories.ts"] }',
+      [story]: `export const AnimationShowcase = () => ({
+        setup() {
+          const animationStyleId = "gradient-animation-styles";
+          if (!document.getElementById(animationStyleId)) {
+            const style = document.createElement("style");
+            document.head.appendChild(style);
+          }
+        },
+      });`,
+      [page]: '<script setup lang="ts">const style = document.createElement("style")</script>',
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.file.split("/").at(-1))).toEqual(["index.vue"]);
+});
+
+test.each(["mjs", "cjs"])(
+  "browser globals in a .stories.%s Nuxt plugin are reported",
+  async (extension) => {
+    const result = await runRuleFixture({
+      rule: noBrowserGlobalInUniversalCode,
+      framework: "nuxt",
+      files: {
+        [`app/plugins/counter.stories.${extension}`]:
+          "export default defineNuxtPlugin(() => { console.log(document.title) })",
+      },
+    });
+    expect(result.diagnostics).toHaveLength(1);
+  },
+);
+
+test("browser globals in a registered .stories.ts Nuxt plugin are reported", async () => {
+  const plugin = "app/plugins/counter.stories.ts";
+  const result = await runRuleFixture({
+    rule: noBrowserGlobalInUniversalCode,
+    framework: "nuxt",
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        nuxtVersion: "4.7.0",
+        pluginFiles: [plugin],
+      }),
+      [plugin]: "export default defineNuxtPlugin(() => { console.log(document.title) })",
+      "app/plugins/unregistered.stories.ts":
+        "export default defineNuxtPlugin(() => { console.log(document.title) })",
+    },
+  });
+  expect(result.diagnostics.map((item) => item.file.split("/").at(-1))).toEqual([
+    "counter.stories.ts",
+  ]);
 });
 
 test("nuxt/context/no-legacy-process-client-server activates for compatibility 5", async () => {
@@ -582,6 +628,136 @@ useLazyFetch('/api/b', { method: HttpMethod.DELETE })
 
   expect(result.diagnostics.map((item) => item.severity)).toEqual(["error", "error"]);
 });
+
+test.each([
+  [`import { useFetch } from "@vueuse/core";`, 0],
+  [`import { useFetch } from "@vueuse/core";\nconst request = useFetch;`, 0],
+  [`import { useFetch as vueUseFetch } from "@vueuse/core";\nconst useFetch = vueUseFetch;`, 0],
+  [`import { useFetch } from "#imports";`, 1],
+  [`import { useFetch } from "nuxt/app";`, 1],
+  [`import type { UseFetchOptions } from "@vueuse/core";`, 1],
+])("NUXT0018 reports a DELETE useFetch after %s: %i", async (imports, count) => {
+  const call = imports.includes("const request") ? "request" : "useFetch";
+  const result = await runRuleFixture({
+    rule: asyncDataNoMutationMethods,
+    framework: "nuxt",
+    files: {
+      "app/pages/settings.vue": `<script setup lang="ts">
+${imports}
+${call}('/api/a', { method: 'DELETE' })
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics).toHaveLength(count);
+});
+
+const NUXT_DATA_REEXPORT = "export { useFetch, useAsyncData } from '#imports'";
+
+test("NUXT0018 keeps module and setup bindings separate in a Vue SFC", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataNoMutationMethods,
+    framework: "nuxt",
+    files: {
+      "app/pages/settings.vue": `<script lang="ts">
+import { useFetch } from '@vueuse/core'
+export function packageRequest() { return useFetch('/api/package', { method: 'DELETE' }) }
+</script>
+<script setup lang="ts">
+import { useLazyFetch } from '#imports'
+const useFetch = useLazyFetch
+useFetch('/api/nuxt', { method: 'DELETE' })
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ code, range }) => [code, range?.line])).toEqual([
+    ["NUXT0018", 8],
+  ]);
+});
+
+test("NUXT0018 distinguishes a package import from a shadowing Nuxt alias", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataNoMutationMethods,
+    framework: "nuxt",
+    files: {
+      "app/composables/fetch.ts": `
+import { useFetch } from '@vueuse/core'
+import { useLazyFetch } from '#imports'
+
+const packageRequest = useFetch
+packageRequest('/api/package', { method: 'DELETE' })
+
+export function useAccount() {
+  const useFetch = useLazyFetch
+  const request = useFetch
+  useFetch('/api/account', { method: 'DELETE' })
+  request('/api/account', { method: 'DELETE' })
+}
+`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ code }) => code)).toEqual(["NUXT0018", "NUXT0018"]);
+});
+
+test.each([
+  ["a relative path", "../utils/nuxt-data"],
+  ["the ~ alias", "~/utils/nuxt-data"],
+  ["the @ alias", "@/utils/nuxt-data"],
+])(
+  "NUXT0018 reports a DELETE useFetch imported from a local re-export of Nuxt's through %s",
+  async (_, source) => {
+    const result = await runRuleFixture({
+      rule: asyncDataNoMutationMethods,
+      framework: "nuxt",
+      files: {
+        "app/utils/nuxt-data.ts": NUXT_DATA_REEXPORT,
+        "app/pages/local-fetch.vue": `<script setup>
+import { useFetch } from '${source}'
+useFetch('/api/account', { method: 'DELETE' })
+</script>`,
+      },
+    });
+
+    expect(result.diagnostics.map((item) => item.code)).toEqual(["NUXT0018"]);
+  },
+);
+
+test("NUXT0017 reports a DELETE request in useAsyncData imported from a local re-export of Nuxt's", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataHandlerPure,
+    framework: "nuxt",
+    files: {
+      "app/utils/nuxt-data.ts": NUXT_DATA_REEXPORT,
+      "app/pages/local-async-data.vue": `<script setup>
+import { useAsyncData } from '../utils/nuxt-data'
+useAsyncData('account', () => $fetch('/api/account', { method: 'DELETE' }))
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.code)).toEqual(["NUXT0017"]);
+});
+
+test.each(["@vueuse/core", "ofetch-hooks"])(
+  "NUXT0017 and NUXT0018 skip useAsyncData and useFetch imported from the package %s",
+  async (source) => {
+    const result = await runProjectFixture({
+      rules: [asyncDataNoMutationMethods, asyncDataHandlerPure],
+      framework: "nuxt",
+      files: {
+        "app/pages/package.vue": `<script setup>
+import { useAsyncData, useFetch } from '${source}'
+useFetch('/api/account', { method: 'DELETE' })
+useAsyncData('account', () => $fetch('/api/account', { method: 'DELETE' }))
+</script>`,
+      },
+    });
+
+    expect(result.diagnostics).toEqual([]);
+  },
+);
 
 test("POST async data reports write-like paths but ignores read-like POST queries", async () => {
   const result = await runRuleFixture({
@@ -1089,7 +1265,10 @@ test("app directory placement is only reported for Nuxt 4 projects", async () =>
     rule: preferAppDirectoryPlacement,
     framework: "nuxt",
     dependencies: { nuxt: "3.16.2" },
-    files: { "pages/index.vue": `<template><div /></template>` },
+    files: {
+      "app/app.vue": `<template><NuxtPage /></template>`,
+      "pages/index.vue": `<template><div /></template>`,
+    },
   });
 
   expect(result.diagnostics).toHaveLength(0);
@@ -1101,6 +1280,7 @@ test("app directory placement ignores shadcn component registry roots", async ()
     framework: "nuxt",
     dependencies: { nuxt: "^4.4.5", "shadcn-nuxt": "^2.4.0" },
     files: {
+      "app/app.vue": `<template><NuxtPage /></template>`,
       "components/ui/button/index.ts": `export { default as Button } from './Button.vue'`,
       "components/AppHeader.vue": `<template><header /></template>`,
     },
@@ -1151,24 +1331,17 @@ test("prefer NuxtLink ignores non-app-navigation anchors", async () => {
   expect(result.diagnostics).toHaveLength(0);
 });
 
-test("prefer NuxtLink provides a safe fix for static internal anchors", async () => {
+test("prefer NuxtLink reports static internal anchors without a resolved route", async () => {
   const result = await runRuleFixture({
     rule: preferNuxtLink,
     framework: "nuxt",
     files: {
       "app/pages/index.vue": `<template><a class="nav" href="/about">About</a></template>`,
+      "app/pages/about.vue": `<template><main>About</main></template>`,
     },
   });
 
-  expect(result.diagnostics[0]?.fix).toEqual({
-    kind: "safe",
-    edits: [
-      {
-        range: expect.any(Object),
-        text: `<NuxtLink class="nav" to="/about">About</NuxtLink>`,
-      },
-    ],
-  });
+  expect(result.diagnostics.map(({ code, fix }) => [code, fix])).toEqual([["NUXT0050", null]]);
 });
 
 test("Nitro and H3 packs are exported and consumed by Nuxt rule packs", () => {

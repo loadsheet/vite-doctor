@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import {
   noArbitraryValues,
   noInlineStyles,
+  noRawColors,
   designSystemRulePack,
   designSystemRules,
 } from "../../../src/rule-packs/design-system/index.ts";
@@ -267,14 +268,14 @@ test("splits upstream findings into problem and consequence, then the remedy", a
   });
   const [diagnostic] = result.diagnostics;
   expect(diagnostic?.why).toBe(
-    "Inline style sets color. Inline styles skip the theme, so this element keeps the same look when the theme, dark mode, or a hover or breakpoint state changes.",
+    "Inline style sets color. An inline declaration overrides the element's classes, so hover, breakpoint, and dark-mode classes may not be able to change this property.",
   );
   expect(diagnostic?.suggestion).toBe(
     "Style through classes; use CSS custom properties for dynamic values.",
   );
 });
 
-test("carries the upstream suggestion as a structured suggestion edit", async () => {
+test("keeps numeric scale matches as advice, not a structured edit", async () => {
   const source = 'export const Box = () => <div className="p-[13px]" />';
   const result = await runProjectFixture({
     framework: "vite",
@@ -283,18 +284,33 @@ test("carries the upstream suggestion as a structured suggestion edit", async ()
     files: { "src/Box.tsx": source },
   });
   const [diagnostic] = result.diagnostics;
-  const start = source.indexOf('"p-[13px]"');
-  expect(diagnostic?.fix).toEqual({
-    kind: "suggestion",
-    message: 'Replace with "p-3.25" (same value, on the scale).',
-    edits: [{ range: { start, end: start + '"p-[13px]"'.length }, text: '"p-3.25"' }],
-  });
+  expect(diagnostic?.fix).toBeNull();
   expect(diagnostic?.why).toBe(
-    '"p-[13px]" hardcodes an off-token value. One-off values sit off the spacing and sizing scale, so this element lines up differently from the rest of the interface.',
+    '"p-[13px]" hardcodes an off-token value. A named utility is a candidate for this value, but it can use different units or set additional properties.',
   );
   expect(diagnostic?.suggestion).toBe(
-    'Replace "p-[13px]" with "p-3.25" (same value, on the scale).',
+    'Consider "p-3.25"; check the generated styles before replacing "p-[13px]".',
   );
+});
+
+test("DS0003 preserves an explicit inline ESLint deny", async () => {
+  const source = 'export const Note = () => <p className="text-[var(--color-muted)]" />';
+  const result = await runProjectFixture({
+    framework: "vite",
+    dependencies: { tailwindcss: "^4.0.0" },
+    rules: [noArbitraryValues],
+    files: {
+      "src/Default.tsx": source,
+      "src/Denied.tsx": [
+        '/* eslint shadcn/no-arbitrary-values: ["error", {"deny": ["text-*"], "message": "Project text utility ban"}] */',
+        source,
+      ].join("\n"),
+    },
+  });
+  expect(result.diagnostics.map((diagnostic) => [diagnostic.code, diagnostic.why])).toEqual([
+    ["DS0003", "Project text utility ban"],
+  ]);
+  expect(result.diagnostics[0]!.file).toMatch(/Denied\.tsx$/);
 });
 
 test("a custom upstream message keeps its text as the why and points the fix at the Rule docs", async () => {
@@ -334,7 +350,7 @@ test.each([
     config: { rules: { "design-system/no-arbitrary-values": ["warn", { message }] } },
     files: { "src/Box.tsx": 'export const Box = () => <div className="p-[13px]" />' },
   });
-  expect(result.diagnostics).toMatchObject([{ why, fix: { kind: "suggestion" } }]);
+  expect(result.diagnostics).toMatchObject([{ why, fix: null }]);
   expect(result.diagnostics[0]?.suggestion).not.toBe(why);
 });
 
@@ -380,25 +396,29 @@ test("uses the imported Tailwind theme in a project outside the working director
       expect.objectContaining({ why: expect.stringContaining('"p-[13px]"'), fix: null }),
       expect.objectContaining({
         why: expect.stringContaining('"m-[15px]"'),
-        fix: expect.objectContaining({ message: expect.stringContaining('"m-3"') }),
+        fix: null,
+        suggestion: expect.stringContaining('"m-3"'),
       }),
     ]),
   );
 });
 
 test("a structured suggestion applies cleanly to BOM-prefixed JSX", async () => {
-  const source = '\uFEFFexport const Box = () => <div className="p-[13px]" />';
+  const source = '\uFEFFexport const Box = () => <div className="bg-blue-500" />';
   const result = await runProjectFixture({
     framework: "vite",
     dependencies: { tailwindcss: "^4.0.0" },
-    rules: [noArbitraryValues],
-    files: { "src/Box.tsx": source },
+    rules: [noRawColors],
+    files: {
+      "src/styles.css": '@import "tailwindcss";\n@theme { --color-primary: #3b82f6; }',
+      "src/Box.tsx": source,
+    },
   });
   const edit = result.diagnostics[0]?.fix?.edits?.[0];
   expect(edit).toBeDefined();
   const { range, text } = edit!;
   expect(source.slice(0, range.start) + text + source.slice(range.end)).toBe(
-    '\uFEFFexport const Box = () => <div className="p-3.25" />',
+    '\uFEFFexport const Box = () => <div className="bg-primary" />',
   );
 });
 

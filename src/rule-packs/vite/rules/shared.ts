@@ -19,7 +19,23 @@ export function globalReferenceStarts(
   );
 }
 
-export const SECRET_NAME_RE = /(SECRET|TOKEN|PASSWORD|PRIVATE|API_?KEY|ACCESS_?KEY)/i;
+const SECRET_NAME_RE = /(SECRET|TOKEN|PASSWORD|PRIVATE|ACCESS_?KEY)/i;
+const API_KEY_NAME_RE = /API_?KEY/i;
+const BROWSER_API_KEY_NAME_RE =
+  /^(?:VITE_)?(?:FIREBASE|FIREBASE_WEB|ALGOLIA_SEARCH|RECAPTCHA_SITE|STRIPE_PUBLISHABLE|PUBLIC)_API_?KEY$/;
+
+export function looksLikeSecretName(text: string): boolean {
+  return (text.match(/[\w$]+/g) ?? []).some((name) => {
+    if (SECRET_NAME_RE.test(name)) return true;
+    if (!API_KEY_NAME_RE.test(name)) return false;
+    const normalized = name
+      .replace(/^_+|_+$/g, "")
+      .replace(/([a-z\d])([A-Z])/g, "$1_$2")
+      .toUpperCase();
+    return !BROWSER_API_KEY_NAME_RE.test(normalized);
+  });
+}
+
 export const VITE_CONFIG_RE = /(?:^|\/)(?:vite|vitest)\.config\.[cm]?[jt]s$/;
 export const SOURCE_GLOB = "**/*.{vue,ts,tsx,js,jsx,mjs,cjs,mts,cts}";
 export const SOURCE_EXCLUDE = [
@@ -109,7 +125,7 @@ export function memberPath(node: AnyNode): string | null {
   return object && property ? `${object}.${property}` : null;
 }
 
-function unwrapTypeExpression(node: AnyNode): AnyNode {
+export function unwrapTypeExpression(node: AnyNode): AnyNode {
   while (
     node &&
     [

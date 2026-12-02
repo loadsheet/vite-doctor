@@ -283,6 +283,7 @@ export interface NuxtProjectInfo {
   appDir: string;
   appRoots: string[];
   autoImportEnabled: boolean;
+  autoImportHasResolver?: boolean;
   autoImportsAuthoritative: boolean;
   autoImports: Map<string, AutoImportEntry>;
   /** All resolved auto-import entries, including names shadowed in the lookup map. */
@@ -354,8 +355,11 @@ export interface NuxtProjectInfo {
   doctorConfig?: DoctorSerializableConfig;
   manifestPath?: string;
   modules?: Array<{ name: string; version?: string; doctorPlugin?: string }>;
+  installedModules?: string[];
   moduleSources?: NuxtModuleSource[];
   manifest?: {
+    compilerScan?: boolean;
+    appRegistrationIgnore?: NuxtAppRegistrationIgnore;
     scannedComposableFiles?: string[];
     importsDirs: string[];
     pluginFiles: string[];
@@ -363,6 +367,7 @@ export interface NuxtProjectInfo {
     resolvedPlugins?: NuxtDoctorManifest["resolvedPlugins"];
     resolvedMiddleware?: NuxtDoctorManifest["resolvedMiddleware"];
     resolvedComponents?: NuxtDoctorManifest["resolvedComponents"];
+    componentRegistrationStatus?: "current" | "stale";
     hasServerPageIslands?: boolean;
     componentIslands?: NuxtDoctorManifest["componentIslands"];
     keyedComposables: NuxtKeyedComposable[];
@@ -390,8 +395,10 @@ export interface NuxtProjectInfo {
     middleware?: NuxtResolvedMiddleware[];
     /** Page routes Nuxt resolved, with absolute files. Absent unless `scanPageMeta` is on. */
     routes?: NuxtResolvedRoute[];
+    rootPageRouter?: boolean;
     /** Absolute router.options files Nuxt merges into the router. */
     routerOptionsFiles?: string[];
+    routeDiscoveryCurrent?: boolean;
     clientOnlyRoutePages?: string[];
     prerenderRoutes?: string[];
     buildManifest?: {
@@ -511,7 +518,9 @@ export interface NuxtDoctorManifest {
   srcDir: string;
   appDir: string;
   buildDir: string;
+  compilerScan?: boolean;
   autoImportEnabled?: boolean;
+  autoImportHasResolver?: boolean;
   autoImportTransform?: {
     include: Array<{ source: string; flags: string }>;
     exclude: Array<{ source: string; flags: string }>;
@@ -551,9 +560,8 @@ export interface NuxtDoctorManifest {
   }>;
   hasServerPageIslands?: boolean;
   appRegistrationIgnore?: NuxtAppRegistrationIgnore;
-  appRegistration?: Record<
-    "components" | "pages" | "plugins",
-    NuxtAppRegistrationSnapshot | undefined
+  appRegistration?: Partial<
+    Record<"components" | "pages" | "plugins" | "middleware", NuxtAppRegistrationSnapshot>
   >;
   componentIslands?: boolean | "auto";
   componentTransformExclude?: Array<{ source: string; flags: string }>;
@@ -608,7 +616,9 @@ export interface NuxtDoctorManifest {
   };
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
+  rootPageRouter?: boolean;
   routerOptionsFiles?: string[];
+  routeDiscoveryInputs?: NuxtAppInventoryInputs;
   /** Pages Nuxt stubs out of the server route table because of route rules. */
   clientOnlyRoutePages?: string[];
   clientOnlyRouteInputs?: { configHash: string; modulesDir: string; extensions: string[] };
@@ -618,6 +628,7 @@ export interface NuxtDoctorManifest {
     chunks: Array<{ file?: string; src?: string; isEntry?: boolean; isDynamicEntry?: boolean }>;
   };
   modules: Array<{ name: string; version?: string; doctorPlugin?: string }>;
+  installedModules?: string[];
   moduleSources?: NuxtModuleSource[];
   /** Absolute Doctor Extension entry modules registered through `doctor:extendExtensions`. */
   extensions?: string[];
@@ -1093,6 +1104,8 @@ export interface ComponentUsageEdge {
   resolvedBy?: "import" | "nuxt-components";
   /** Mode applied by Nuxt to this auto-import or `#components` binding, not to direct imports. */
   nuxtMode?: "client" | "server" | "all";
+  /** Nuxt supplies an import or a global binding, rather than only a possible registry match. */
+  nuxtRuntimeBinding?: true;
   /** This usage is inside a recognized client-only default slot. */
   clientOnlySlot?: true;
   /** The server render of this Nuxt slot could not be established. */
@@ -1116,6 +1129,7 @@ export interface ComponentNode {
   >;
   /** A dynamic component outside a recognized client-only default slot may render other SFCs. */
   hasUnresolvedDynamicRender?: true;
+  unresolvedDynamicNames?: string[];
   /** An import can render this SFC outside the tracked static and dynamic usages. */
   hasUntrackedImporter?: true;
   /**
@@ -1152,18 +1166,20 @@ export interface ImportGraphEdge {
   specifier: string;
   /**
    * `import` declarations, `export ... from` re-exports, `import()` with a string literal, or a
-   * script reference to a Nuxt auto-import whose source is a file of the run.
+   * script reference to a project-owned auto-import (including a named runtime import from `#imports`).
    */
   kind: "import" | "re-export" | "dynamic-import" | "auto-import";
-  /** The transform that injects an auto-import. Written dependencies have no transform tag. */
+  /** The runtime registry that resolves an auto-import or a named `#imports` binding. */
   autoImportBundle?: "nuxt" | "nitro";
   /** Nuxt client participation; absent when unknown or not applicable. */
   clientReachable?: boolean;
+  /** A written TypeScript auto-import with no value read in the script. */
+  requiresVerbatimModuleSyntax?: boolean;
   /** Whether TypeScript erases the dependency: `import type` or `export type ... from`. */
   typeOnly: boolean;
   /**
    * The import or re-export declaration, the `import()` call, or the file's first
-   * unshadowed reference to the auto-imported identifier.
+   * unshadowed reference to the auto-imported identifier (or its imported name in `#imports`).
    */
   range?: SourceRange;
 }
@@ -1205,11 +1221,11 @@ export interface ImportGraph {
 
 /** Project Inventory derived from the Doctor Run's source files. */
 export interface RuleInventory {
-  /** Available to `workspace` and `manifest` Rules, which see the whole project. */
+  /** Available to workspace and manifest Rules, and to uncached file Rules with cross-file context. */
   componentUsage(): Promise<ComponentUsageGraph>;
   /** Also available to uncached file Rules that require cross-file context. */
   importGraph(): Promise<ImportGraph>;
-  /** Authored files selected by the run, including HTML when requested separately. */
+  /** Authored files selected by the run. Uncached cross-file Rules may request HTML paths. */
   sourcePaths(kind?: "html"): Promise<readonly string[]>;
 }
 
@@ -1303,7 +1319,14 @@ export interface DoctorHelpers {
   isClientOnlyExecutionContext(
     node: unknown,
     source: string,
-    runsImmediately?: (callback: unknown) => boolean,
+    options?:
+      | NuxtProjectInfo
+      | {
+          nuxt?: NuxtProjectInfo;
+          vueSfc?: boolean;
+          initialRender?: boolean;
+          emptyOnServer?: (node: unknown, initialRender?: boolean) => boolean;
+        },
   ): boolean;
   isTypeOnlyContext(node: unknown): boolean;
   /**

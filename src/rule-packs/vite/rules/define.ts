@@ -5,9 +5,9 @@ import { diagnostics } from "../../../diagnostics.js";
 import {
   isLiteralPrimitive,
   isViteConfigFile,
+  looksLikeSecretName,
   readProjectSources,
   readViteConfigFacts,
-  SECRET_NAME_RE,
   hasTypeDeclaration,
   propertyName,
   memberPath,
@@ -17,6 +17,17 @@ import { wholeEnvDefineLeaks } from "./loadenv-define.js";
 
 // Modules whose `defineConfig` and `mergeConfig` wrap a Vite config; Vite+ re-exports Vite's.
 const VITE_CONFIG_MODULES = ["vite", "vite-plus", "vitest/config"];
+
+const DEPENDENCY_DEFINES = new Set([
+  "__VUE_OPTIONS_API__",
+  "__VUE_PROD_DEVTOOLS__",
+  "__VUE_PROD_HYDRATION_MISMATCH_DETAILS__",
+  "__VUE_I18N_FULL_INSTALL__",
+  "__VUE_I18N_LEGACY_API__",
+  "__INTLIFY_JIT_COMPILATION__",
+  "__INTLIFY_DROP_MESSAGE_COMPILER__",
+  "__INTLIFY_PROD_DEVTOOLS__",
+]);
 
 export const noUnusedDefine = createRule({
   meta: {
@@ -40,6 +51,7 @@ export const noUnusedDefine = createRule({
         }));
         for (const config of configs) {
           for (const entry of config.define) {
+            if (DEPENDENCY_DEFINES.has(entry.key)) continue;
             const used = sources.some(
               (source) =>
                 source.file !== config.file &&
@@ -154,7 +166,12 @@ export const noUntypedDefine = createRule({
       async onWorkspaceEnd() {
         for (const config of await readViteConfigFacts(ctx)) {
           for (const entry of config.define) {
-            if (entry.key.includes(".") || hasTypeDeclaration(ctx, entry.key)) continue;
+            if (
+              DEPENDENCY_DEFINES.has(entry.key) ||
+              entry.key.includes(".") ||
+              hasTypeDeclaration(ctx, entry.key)
+            )
+              continue;
             ctx.report(
               diagnostics.VITE0006({
                 why: `Vite define global "${entry.key}" is not declared in a project .d.ts file.`,
@@ -252,7 +269,7 @@ export const noSecretDefine = createRule({
         } = readAliasInitializers(ctx.file.text);
         for (const entry of readDefineEntriesFromCurrentFile(ctx, node)) {
           if (
-            !SECRET_NAME_RE.test(entry.key) &&
+            !looksLikeSecretName(entry.key) &&
             !(entry.traceValues ?? [entry]).some((value) =>
               resolvesSecretAlias(
                 value.rawValue,
@@ -1348,7 +1365,7 @@ function resolvesSecretAlias(
     try {
       parsed = parseScriptScope(`(${current.value})`);
     } catch {
-      if (SECRET_NAME_RE.test(current.value)) return true;
+      if (looksLikeSecretName(current.value)) return true;
       continue;
     }
     const serializedNodes = new Set<unknown>();
@@ -1946,13 +1963,13 @@ function resolvesSecretAlias(
         continue;
       }
       if (
-        (node.type === "Identifier" && SECRET_NAME_RE.test(node.name as string)) ||
+        (node.type === "Identifier" && looksLikeSecretName(node.name as string)) ||
         (node.type === "TemplateLiteral" &&
           (node.expressions as unknown[]).length === 0 &&
-          SECRET_NAME_RE.test((node.quasis as AnyNode[])[0]?.value.cooked ?? "")) ||
+          looksLikeSecretName((node.quasis as AnyNode[])[0]?.value.cooked ?? "")) ||
         (node.type === "Literal" &&
           typeof node.value === "string" &&
-          SECRET_NAME_RE.test(node.value))
+          looksLikeSecretName(node.value))
       )
         return true;
       if (node.type === "LogicalExpression") {

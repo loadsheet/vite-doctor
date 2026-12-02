@@ -1,12 +1,14 @@
 import type { Linter } from "eslint";
+import { baseUtility } from "./tailwind.js";
 
 type MessageData = Record<string, string>;
 
 interface FindingCopy {
+  problem?: (data: MessageData) => string;
   /** What people using the app see or lose because of the finding. */
   consequence: string;
   /** The remedy, when the upstream message has none or only hints at it. Defaults to the upstream remedy. */
-  fix?: (data: MessageData) => string;
+  fix?: (data: MessageData) => string | undefined;
 }
 
 /** Marks a messageId upstream uses only to describe a suggested edit. */
@@ -20,7 +22,12 @@ const fixedColor: FindingCopy = { consequence: fixedColorConsequence };
 const missingColor =
   "Tailwind generates no CSS for an undeclared color, so the element renders without it.";
 const offScale =
-  "One-off values sit off the spacing and sizing scale, so this element lines up differently from the rest of the interface.";
+  "The value differs from the compared scale steps, so adopting one of them can change the appearance.";
+// No scale step was compared, so the value may well match one.
+const bypassesTheme =
+  "An arbitrary value bypasses the theme, so this element keeps it when the theme's tokens or scale change.";
+const onScale =
+  "A named utility is a candidate for this value, but it can use different units or set additional properties.";
 const restyled =
   "The class overrides the component's own styles, so this instance looks different from the same component elsewhere in the app.";
 const respaced =
@@ -28,6 +35,49 @@ const respaced =
 const relaidOut =
   "Layout classes on the component can fight the layout it sets itself, so this instance can render differently from the same component elsewhere in the app.";
 const noCss = "The element renders without the style that class was meant to add.";
+
+// A size or padding class changes the component's own box, which nothing outside it can change.
+function boxFix(d: MessageData): string | undefined {
+  const base = baseUtility(d.className ?? "").replace(/^!|!$/g, "");
+  const box =
+    /^-?(?:size|(?:min-|max-)?(?:[wh]|inline|block))-/.test(base) ||
+    /^\[(?:min-|max-)?(?:width|height|inline-size|block-size):/i.test(base)
+      ? "size"
+      : /^-?p(?:[xytrblse]|bs|be)?-/.test(base) ||
+          /^\[padding(?:-(?:top|right|bottom|left|(?:inline|block)(?:-start|-end)?))?:/i.test(base)
+        ? "padding"
+        : undefined;
+  if (!box) return undefined;
+  const use = d.sizes ? `Use a size (${d.sizes}), or add one ${d.where}` : `Add a size ${d.where}`;
+  const outside =
+    box === "size"
+      ? `a parent element cannot set the size of <${d.component}> itself`
+      : `spacing outside <${d.component}> cannot change the padding inside it`;
+  return `${use} if the design calls for this ${box}: ${outside}.`;
+}
+
+function baselineClosedLayout(policy: "default" | "configured"): FindingCopy {
+  const reason =
+    policy === "default"
+      ? "no contract lists classes for it, and by default no-restyle allows none"
+      : "the Rule's `allow` option allows no classes";
+  return {
+    problem: (d) => `"${d.className}" is not allowed on <${d.component}>: ${reason}.`,
+    consequence: relaidOut,
+    fix: (d) =>
+      `${boxFix(d) ?? "Put layout classes on a parent element instead."} If callers are meant to set this on <${d.component}>, allow it in the Rule's \`allow\` option or a contract for <${d.component}>.`,
+  };
+}
+
+// The value is a `var(--…)` reference, so it follows the theme and only the inline placement is left to report.
+const inlineOverride =
+  "An inline declaration overrides the element's classes, so hover, breakpoint, and dark-mode classes may not be able to change this property.";
+
+const themeVariableStyle: FindingCopy = {
+  consequence: `The value already comes from a theme variable. ${inlineOverride}`,
+  fix: (d) =>
+    `Move ${d.property} into a class that reads the same variable, so the element's classes and variants can still change it.`,
+};
 
 /**
  * Doctor's copy for every @shadcn/lint messageId, keyed by upstream Rule name. A Diagnostic's `why`
@@ -44,17 +94,17 @@ export const designSystemMessageCopy: Record<string, Record<string, MessageCopy>
       fix: (d) =>
         `Remove "${d.className}" from <${d.component}>, and use one of its variants for a different look.`,
     },
-    layoutClass: { consequence: relaidOut },
-    layoutClassClosed: { consequence: relaidOut },
+    layoutClass: { consequence: relaidOut, fix: boxFix },
+    layoutClassClosed: { consequence: relaidOut, fix: boxFix },
     unclassifiedClass: {
       consequence:
         "If the class is misspelled, Tailwind generates no CSS for it and the intended style never appears.",
     },
     declaredClass: { consequence: restyled },
-    spacingClassWithSizes: { consequence: respaced },
-    spacingClassNoSizes: { consequence: respaced },
-    spacingClassViaWrapperWithSizes: { consequence: respaced },
-    spacingClassViaWrapperNoSizes: { consequence: respaced },
+    spacingClassWithSizes: { consequence: respaced, fix: boxFix },
+    spacingClassNoSizes: { consequence: respaced, fix: boxFix },
+    spacingClassViaWrapperWithSizes: { consequence: respaced, fix: boxFix },
+    spacingClassViaWrapperNoSizes: { consequence: respaced, fix: boxFix },
   },
   "no-raw-colors": {
     paletteClass: fixedColor,
@@ -75,14 +125,16 @@ export const designSystemMessageCopy: Record<string, Record<string, MessageCopy>
     useToken: suggestion,
   },
   "no-arbitrary-values": {
-    arbitraryValue: { consequence: offScale },
+    arbitraryValue: { consequence: bypassesTheme },
     arbitraryValueWithScale: {
-      consequence: offScale,
-      fix: (d) => `Replace "${d.className}" with "${d.replacement}" (same value, on the scale).`,
+      consequence: onScale,
+      fix: (d) =>
+        `Consider "${d.replacement}"${d.scaleBasis ?? ""}; check the generated styles before replacing "${d.className}".`,
     },
     arbitraryValueNearScale: {
       consequence: offScale,
-      fix: (d) => `Replace "${d.className}" with ${nearest(d.suggestions, "scale value")}.`,
+      fix: (d) =>
+        `Replace "${d.className}" with ${nearest(d.suggestions, "scale value")}${d.scaleBasis ?? ""}.`,
     },
     arbitraryColorNear: {
       ...fixedColor,
@@ -95,8 +147,7 @@ export const designSystemMessageCopy: Record<string, Record<string, MessageCopy>
   },
   "no-inline-styles": {
     inlineStyle: {
-      consequence:
-        "Inline styles skip the theme, so this element keeps the same look when the theme, dark mode, or a hover or breakpoint state changes.",
+      consequence: inlineOverride,
     },
     dynamicStyle: {
       consequence:
@@ -183,15 +234,30 @@ export function designSystemCopy(
   message: Linter.LintMessage,
   templates: Record<string, string>,
   docsUrl: string,
+  report?: {
+    data: Record<string, unknown>;
+    themeVariableStyle: boolean;
+    baselineRestylePolicy?: "default" | "configured";
+  },
 ): { why: string; fix: string } {
   const id = message.messageId;
-  const copy = id ? designSystemMessageCopy[rule]?.[id] : undefined;
   const parsed = findingData(message, templates);
+  const copy =
+    rule === "no-inline-styles" && id === "inlineStyle" && report?.themeVariableStyle
+      ? themeVariableStyle
+      : rule === "no-restyle" && id === "layoutClassClosed" && report?.baselineRestylePolicy
+        ? baselineClosedLayout(report.baselineRestylePolicy)
+        : id
+          ? designSystemMessageCopy[rule]?.[id]
+          : undefined;
   // A custom `message` option or settings note drops the messageId, so the rendered text is opaque.
   if (!copy || copy === suggestion || !parsed) return customCopy(message, docsUrl);
-  const { template, data } = parsed;
+  const { template } = parsed;
+  // The report also carries data its message template leaves out, such as a component's sizes.
+  const data: MessageData = { ...stringData(report?.data), ...parsed.data };
+  const problem = copy.problem?.(data) ?? interpolate(template.problem, data);
   return {
-    why: `${interpolate(template.problem, data)} ${copy.consequence}`,
+    why: `${problem} ${copy.consequence}`,
     fix: copy.fix?.(data) ?? interpolate(template.remedy, data),
   };
 }
@@ -213,6 +279,12 @@ export function findingData(
   const suggested = message.suggestions?.[0] as { data?: Record<string, unknown> } | undefined;
   for (const [key, value] of Object.entries(suggested?.data ?? {})) data[key] ??= String(value);
   return { template, data };
+}
+
+function stringData(data: Record<string, unknown> = {}): MessageData {
+  return Object.fromEntries(
+    Object.entries(data).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
 }
 
 function customCopy(message: Linter.LintMessage, docsUrl: string): { why: string; fix: string } {

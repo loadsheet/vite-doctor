@@ -18,6 +18,8 @@ import type {
 } from "../primitives.js";
 
 export interface NuxtProjectInventory {
+  compilerScan?: boolean;
+  appRegistrationIgnore?: NuxtAppRegistrationIgnore;
   scannedComposableFiles?: string[];
   importsDirs: string[];
   pluginFiles: string[];
@@ -25,6 +27,7 @@ export interface NuxtProjectInventory {
   resolvedPlugins?: NuxtDoctorManifest["resolvedPlugins"];
   resolvedMiddleware?: NuxtDoctorManifest["resolvedMiddleware"];
   resolvedComponents?: NuxtDoctorManifest["resolvedComponents"];
+  componentRegistrationStatus?: "current" | "stale";
   hasServerPageIslands?: boolean;
   componentIslands?: NuxtDoctorManifest["componentIslands"];
   keyedComposables: NuxtKeyedComposable[];
@@ -47,7 +50,9 @@ export interface NuxtProjectInventory {
   pages: NonNullable<NuxtDoctorManifest["pages"]>;
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
+  rootPageRouter?: boolean;
   routerOptionsFiles?: string[];
+  routeDiscoveryCurrent: boolean;
   clientOnlyRoutePages?: string[];
   resolvedApp?: NuxtDoctorManifest["resolvedApp"];
   resolvedAppCurrent: Record<NuxtAppInventoryKind, boolean>;
@@ -78,9 +83,15 @@ export function createNuxtProjectInventory(
       isCurrent && input?.signature && input.signature === nuxtAppInputSignature(root, input),
     );
   };
-  const discovery = isCurrent && registrationFilter(root, manifest?.appRegistrationIgnore);
-  const current = (kind: "components" | "pages" | "plugins") =>
+  const ignoreEvidence = isCurrent ? manifest?.appRegistrationIgnore : undefined;
+  const discovery = registrationFilter(root, ignoreEvidence);
+  const current = (kind: keyof NonNullable<NuxtDoctorManifest["appRegistration"]>) =>
     discovery && registrationIsCurrent(root, discovery, manifest?.appRegistration?.[kind]);
+  const componentRegistrationStatus = manifest?.appRegistration?.components
+    ? current("components")
+      ? "current"
+      : "stale"
+    : undefined;
   return {
     scannedComposableFiles: manifest?.scannedComposableFiles?.map((file) => resolve(root, file)),
     importsDirs: (manifest?.importsDirs ?? fallbackImportsDirs).map((dir) => resolve(root, dir)),
@@ -94,11 +105,17 @@ export function createNuxtProjectInventory(
           file: resolve(root, plugin.file),
         }))
       : undefined,
-    resolvedComponents: current("components") ? manifest?.resolvedComponents : undefined,
-    resolvedMiddleware: isCurrent ? manifest?.resolvedMiddleware : undefined,
+    resolvedComponents:
+      componentRegistrationStatus === "current" ? manifest?.resolvedComponents : undefined,
+    componentRegistrationStatus,
+    resolvedMiddleware: current("middleware")
+      ? manifest?.resolvedMiddleware?.map((file) => resolve(root, file))
+      : undefined,
     hasServerPageIslands: current("pages") ? manifest?.hasServerPageIslands : undefined,
     componentIslands: isCurrent ? manifest?.componentIslands : undefined,
     keyedComposables: keyedComposables(root, manifest?.keyedComposables),
+    compilerScan: isCurrent ? manifest?.compilerScan : undefined,
+    appRegistrationIgnore: discovery ? ignoreEvidence : undefined,
     aliases: manifest?.aliases ?? {},
     autoImportTransform: manifest?.autoImportTransform,
     appScanRoots: (manifest?.appScanRoots ?? [manifest?.appDir ?? "app"]).map((dir) =>
@@ -139,7 +156,14 @@ export function createNuxtProjectInventory(
     routes: manifest?.routes?.map((route) =>
       route.file ? { ...route, file: resolve(root, route.file) } : route,
     ),
+    rootPageRouter: isCurrent && manifest?.rootPageRouter === true,
     routerOptionsFiles: manifest?.routerOptionsFiles?.map((file) => resolve(root, file)),
+    routeDiscoveryCurrent: Boolean(
+      isCurrent &&
+      manifest?.routeDiscoveryInputs?.signature &&
+      manifest.routeDiscoveryInputs.signature ===
+        nuxtAppInputSignature(root, manifest.routeDiscoveryInputs),
+    ),
     clientOnlyRoutePages:
       isCurrent && clientOnlyRouteInputsCurrent(root, manifest?.clientOnlyRouteInputs)
         ? manifest?.clientOnlyRoutePages?.map((file) => resolve(root, file))
@@ -180,16 +204,23 @@ export function nuxtIgnoreFileHash(root: string): string | null {
 function registrationFilter(root: string, evidence?: NuxtAppRegistrationIgnore) {
   try {
     if (!evidence || evidence.fileHash !== nuxtIgnoreFileHash(root)) return;
-    const matcher = ignore(evidence.options).add(evidence.patterns);
-    const layerRoots = evidence.layerRoots.map((path) => `${resolve(root, path)}/`);
-    return (file: string) => {
-      const layer = layerRoots.find((path) => file.startsWith(path));
-      const path = layer ? file.slice(layer.length) : relative(root, file);
-      return !path || (!layer && path.startsWith("..")) || !matcher.ignores(path);
-    };
+    return nuxtRegistrationFilter(root, evidence);
   } catch {
     return undefined;
   }
+}
+
+export function nuxtRegistrationFilter(
+  root: string,
+  evidence: Omit<NuxtAppRegistrationIgnore, "fileHash">,
+) {
+  const matcher = ignore(evidence.options).add(evidence.patterns);
+  const layerRoots = evidence.layerRoots.map((path) => `${resolve(root, path)}/`);
+  return (file: string) => {
+    const layer = layerRoots.find((path) => file.startsWith(path));
+    const path = layer ? file.slice(layer.length) : relative(root, file);
+    return !path || (!layer && path.startsWith("..")) || !matcher.ignores(path);
+  };
 }
 
 function registrationIsCurrent(
