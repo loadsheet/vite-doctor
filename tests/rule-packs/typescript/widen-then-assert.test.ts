@@ -57,6 +57,11 @@ const cases: [string, string, number][] = [
     0,
   ],
   [
+    "record changed through a projected alias before assertion",
+    "const value: Record<string, Record<string, unknown>> = { props: { id: 1 } }; const props = value.props; delete props?.id; const claimed = value as { props: { id?: number } }",
+    0,
+  ],
+  [
     "record changed through a member delete",
     "const erased: Record<string, unknown> = { id: 1 }; delete erased.id; const claimed = erased as User",
     0,

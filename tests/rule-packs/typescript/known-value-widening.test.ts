@@ -135,6 +135,11 @@ const cases: [string, string, number][] = [
     "const env: Record<string, string> = { HOME: '/' }; delete env.HOME",
     0,
   ],
+  [
+    "nested record written through a projected alias",
+    "const chart: Record<string, Record<string, number>> = { axes: { x: 1 } }; const axes = chart.axes; axes.y = 2",
+    0,
+  ],
   ["exported table", "export const presets: Record<string, string> = { daily: '0 0 * * *' }", 0],
   ["reassigned let", "let hidden: Record<string, unknown> = { id: 1 }; hidden = {}", 0],
   ["let table", "let table: Record<string, number> = { a: 1 }", 0],

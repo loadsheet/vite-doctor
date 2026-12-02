@@ -250,6 +250,11 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
   }
   const writtenTargets = new Set<AnyNode>();
   const memberWrites = new Set<Binding>();
+  function memberRootBinding(node: AnyNode): Binding | null {
+    node = expression(node, true);
+    while (isMemberExpression(node)) node = expression(node.object, true);
+    return binding(node);
+  }
   function markWrite(node: AnyNode) {
     node = expression(node);
     if (!node) return;
@@ -258,11 +263,9 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
       const target = binding(node);
       if (target && target.owner === scopes.get(node)?.owner) target.written = true;
     } else if (isMemberExpression(node)) {
-      let receiver = expression(node.object, true);
-      while (isMemberExpression(receiver)) receiver = expression(receiver.object, true);
-      for (let target = binding(receiver); target && !memberWrites.has(target);) {
+      for (let target = memberRootBinding(node.object); target && !memberWrites.has(target);) {
         memberWrites.add(target);
-        target = target.kind === "const" ? binding(expression(target.init, true)) : null;
+        target = target.kind === "const" ? memberRootBinding(target.init) : null;
       }
     } else if (node.type === "AssignmentPattern") markWrite(node.left);
     else if (node.type === "RestElement") markWrite(node.argument);
