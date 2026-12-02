@@ -6,9 +6,12 @@ import {
   type ScriptScope,
 } from "../../../../core/internal/script-scope.js";
 import {
+  assignmentOf,
   findLocalStateWrites,
   findSharedStateWrites,
+  memberName,
   ownPropertyName,
+  parentIndex,
   stateCollections,
   type LocalStateWrite,
   type SharedStateWrite,
@@ -227,34 +230,118 @@ function restoresInitialValue(
   write: LocalStateWrite,
   text: string,
 ): boolean {
-  if (write.node.type !== "AssignmentExpression" || write.node.operator !== "=") return false;
-  for (const key of write.path) {
+  const matches = (initial: AnyNode, value: AnyNode) => {
     initial = unwrap(initial);
-    if (key === null || initial?.type !== "ObjectExpression") return false;
-    const property = initial.properties.findLast(
-      (entry: AnyNode) =>
-        entry.type !== "Property" ||
-        ownPropertyName(entry) === null ||
-        ownPropertyName(entry) === key,
+    value = unwrap(value);
+    return (
+      !!initial &&
+      !!value &&
+      text.slice(...(initial.range as [number, number])) ===
+        text.slice(...(value.range as [number, number])) &&
+      hasMatchingResetNodes(scope, initial, value)
     );
-    if (!property || property.kind !== "init" || ownPropertyName(property) !== key) return false;
-    initial = property.value;
+  };
+  for (const key of write.path) {
+    if (key === null) return false;
+    initial = literalValueAt(initial, key);
   }
-  const value = unwrap(write.node.right);
-  initial = unwrap(initial);
+  const { assignment, targetNode, node } = write;
+  if (assignment) {
+    return (
+      assignment.type === "AssignmentExpression" &&
+      assignment.operator === "=" &&
+      matches(
+        initial,
+        assignedValue(assignment.left, assignment.right, targetNode, parentIndex(scope)),
+      )
+    );
+  }
   return (
-    !!initial &&
-    text.slice(...(initial.range as [number, number])) ===
-      text.slice(...(value.range as [number, number])) &&
-    hasMatchingResetNodes(scope, initial, value)
+    node.type === "CallExpression" &&
+    node.arguments[0] === targetNode &&
+    node.arguments.slice(1).every((argument: AnyNode) => {
+      const source = unwrap(argument);
+      return (
+        source?.type === "ObjectExpression" &&
+        source.properties.every((property: AnyNode) => {
+          const key = ownPropertyName(property);
+          return (
+            key !== null &&
+            key !== "__proto__" &&
+            property.kind === "init" &&
+            matches(literalValueAt(initial, key), property.value)
+          );
+        })
+      );
+    })
   );
+}
+
+function literalValueAt(node: AnyNode, key: string): AnyNode {
+  node = unwrap(node);
+  if (node?.type === "ArrayExpression" && /^(?:0|[1-9]\d*)$/.test(key)) {
+    const index = Number(key);
+    if (index >= node.elements.length) return undefined;
+    if (node.elements.slice(0, index + 1).some((item: AnyNode) => item?.type === "SpreadElement"))
+      return undefined;
+    return node.elements[index];
+  }
+  if (node?.type !== "ObjectExpression") return undefined;
+  const property = node.properties.findLast((entry: AnyNode) => {
+    const name = ownPropertyName(entry);
+    return name === null || name === key;
+  });
+  if (property?.kind === "init" && ownPropertyName(property) === key) return property.value;
+}
+
+function assignedValue(
+  pattern: AnyNode,
+  source: AnyNode,
+  target: AnyNode,
+  parentOf: ReturnType<typeof parentIndex>,
+): AnyNode {
+  const path: Array<{ key: string; array?: true }> = [];
+  for (let child = target; child !== pattern;) {
+    const parent = parentOf(child);
+    if (parent?.type === "ArrayPattern") {
+      path.push({ key: String(parent.elements.indexOf(child)), array: true });
+      child = parent;
+    } else if (parent?.type === "Property" && parentOf(parent)?.type === "ObjectPattern") {
+      const key = ownPropertyName(parent);
+      if (key === null) return undefined;
+      path.push({ key });
+      child = parentOf(parent);
+    } else return undefined;
+  }
+  for (const { key, array } of path.reverse()) {
+    if (array && unwrap(source)?.type !== "ArrayExpression") return undefined;
+    source = literalValueAt(source, key);
+  }
+  return source;
 }
 
 function hasMatchingResetNodes(scope: ScriptScope, initial: AnyNode, value: AnyNode): boolean {
   if (!initial || !value) return initial === value;
   if (initial.type !== value.type || NON_REPLAYABLE_RESET_NODES.has(initial.type)) return false;
-  if (initial.type === "Identifier")
-    return scope.references.get(initial)?.resolved === scope.references.get(value)?.resolved;
+  if (initial.type === "MemberExpression") {
+    const binding = matchingBinding(scope, memberRoot(initial), memberRoot(value));
+    return !!binding && hasOnlyLiteralMemberReads(scope, binding);
+  }
+  if (initial.type === "Identifier") {
+    const reference = scope.references.get(initial);
+    const other = scope.references.get(value);
+    if (!reference?.isValueReference && !other?.isValueReference) return true;
+    if (
+      initial.name === "undefined" &&
+      reference &&
+      other &&
+      !reference.resolved &&
+      !other.resolved
+    )
+      return true;
+    const binding = matchingBinding(scope, initial, value);
+    return !!binding && isPrimitiveLiteral(constInitializer(binding));
+  }
   return (scope.visitorKeys[initial.type] ?? []).every((key) => {
     const child = initial[key];
     return Array.isArray(child)
@@ -262,6 +349,60 @@ function hasMatchingResetNodes(scope: ScriptScope, initial: AnyNode, value: AnyN
           child.length === value[key].length &&
           child.every((entry, index) => hasMatchingResetNodes(scope, entry, value[key][index]))
       : hasMatchingResetNodes(scope, child, value[key]);
+  });
+}
+
+function memberRoot(node: AnyNode): AnyNode {
+  while (node?.type === "MemberExpression") node = unwrap(node.object);
+  return node;
+}
+
+function matchingBinding(scope: ScriptScope, initial: AnyNode, value: AnyNode) {
+  const variable = scope.references.get(initial)?.resolved;
+  if (variable && variable === scope.references.get(value)?.resolved) return variable;
+}
+
+function constInitializer(variable: ScopeVariable): AnyNode {
+  const definition = variable.defs.length === 1 ? variable.defs[0] : undefined;
+  if (
+    definition?.type === "Variable" &&
+    definition.parent.kind === "const" &&
+    definition.node.id.type === "Identifier" &&
+    !variable.references.some((reference) => reference.isWrite() && !reference.init)
+  )
+    return unwrap(definition.node.init);
+}
+
+function isPrimitiveLiteral(node: AnyNode): boolean {
+  return node?.type === "Literal" && !node.regex;
+}
+
+function hasOnlyLiteralMemberReads(scope: ScriptScope, variable: ScopeVariable): boolean {
+  const initial = constInitializer(variable);
+  if (!initial) return false;
+  const parentOf = parentIndex(scope);
+  const declaration = variable.defs[0]!.parent;
+  if (parentOf(declaration)?.type === "ExportNamedDeclaration") return false;
+  return variable.references.every((reference) => {
+    if (reference.init || !reference.isValueReference) return true;
+    let node: AnyNode = reference.identifier;
+    let value = initial;
+    let parent = parentOf(node);
+    while (parent) {
+      if (parent.type === "MemberExpression" && parent.object === node) {
+        const key = memberName(parent);
+        if (key === null) return false;
+        value = literalValueAt(value, key);
+      } else if (unwrap(parent) === parent) break;
+      node = parent;
+      parent = parentOf(node);
+    }
+    return (
+      isPrimitiveLiteral(unwrap(value)) &&
+      !assignmentOf(node, parentOf) &&
+      parent?.type !== "UpdateExpression" &&
+      !(parent?.type === "UnaryExpression" && parent.operator === "delete")
+    );
   });
 }
 

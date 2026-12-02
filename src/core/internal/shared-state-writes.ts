@@ -52,6 +52,8 @@ export interface SharedStateWrite {
 
 export interface LocalStateWrite extends SharedStateWrite {
   node: Node;
+  targetNode: Node;
+  assignment?: Node;
   enclosingFunction?: Node;
 }
 
@@ -270,6 +272,8 @@ export function findLocalStateWrites(
     writes.push({
       ...toWrite(ctx, file, text, text, 0, write, "script"),
       node: write.node,
+      targetNode: write.target,
+      assignment: write.assignment,
       enclosingFunction: enclosing,
     });
   };
@@ -736,6 +740,7 @@ interface ClassifiedWrite {
   node: Node;
   target: Node;
   path: PropertyPath;
+  assignment?: Node;
   assignedKeys?: readonly string[];
 }
 
@@ -782,6 +787,7 @@ function classifyWrite(
       node: parent === assignment ? assignment : node,
       target: node,
       path,
+      assignment,
     };
   if (parent?.type === "UpdateExpression" && parent.argument === node && writable)
     return { kind: "update", node: parent, target: node, path };
@@ -828,7 +834,7 @@ function classifyWrite(
   return undefined;
 }
 
-function assignmentOf(node: Node, parentOf: ParentOf): Node {
+export function assignmentOf(node: Node, parentOf: ParentOf): Node {
   let target = node;
   for (let parent = parentOf(target); parent; parent = parentOf(target)) {
     if (
@@ -922,7 +928,7 @@ function toWrite(
 
 const parentIndexes = new WeakMap<ScriptScope, ParentOf>();
 
-function parentIndex(scope: ScriptScope): ParentOf {
+export function parentIndex(scope: ScriptScope): ParentOf {
   let index = parentIndexes.get(scope);
   if (index) return index;
   const parents = new WeakMap<object, Node>();
@@ -954,7 +960,7 @@ function isObjectAssign(callee: Node, isGlobal: IsGlobal): boolean {
   );
 }
 
-function memberName(node: Node): string | null {
+export function memberName(node: Node): string | null {
   return propertyName(node.property, node.computed);
 }
 

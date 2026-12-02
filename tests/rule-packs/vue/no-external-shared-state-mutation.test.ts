@@ -422,6 +422,64 @@ export function resetCount(defaults: { count: number }) {
   ]);
 });
 
+test.each([
+  ["let defaultCount = 0", "defaultCount", "defaultCount = 5"],
+  ["const defaults = { count: 0 }", "defaults.count", "defaults.count = 5"],
+  ["const defaults = { count: 0 }", "defaults.count", "mutate(defaults)"],
+  ["export const defaults = { count: 0 }", "defaults.count", ""],
+  ["const defaults = { count: 0 }", "defaults.count", "export { defaults }"],
+])("keeps reset actions that read live defaults: %s / %s / %s", async (setup, value, change) => {
+  const result = await run({
+    "src/store.ts": `${setup}
+export const store = reactive({ count: ${value} })
+export function resetCount() { store.count = ${value} }
+${change}`,
+    "src/a.ts": writer,
+    "src/b.ts": writer,
+  });
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("which also exports resetCount() to change it"),
+  ]);
+});
+
+test.each([
+  ["count: 0", "Object.assign(store, { count: 0 })", "store.count++"],
+  ["count: 0", "[store.count] = [0]", "store.count++"],
+  ["count: 0", "({ count: store.count } = { count: 0 })", "store.count++"],
+  ["count: [0]", "store.count[0] = 0", "store.count[0]++"],
+  ["count: zero", "store.count = zero", "store.count++"],
+])("skips reset-only actions for %s written as %s", async (initial, write, external) => {
+  const result = await run({
+    "src/store.ts": `const zero = 0
+export const store = reactive({ ${initial} })
+export function resetCount() { ${write} }`,
+    "src/a.ts": `import { store } from './store'; ${external}`,
+    "src/b.ts": `import { store } from './store'; ${external}`,
+  });
+
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
+  "Object.assign(store, { count: 0 }, unknown)",
+  "Object.assign(store, { count: 0, other: 1 })",
+  "[store.count] = [1]",
+  "[store.count] = [...values]",
+  "[store.count] = { [Symbol.iterator]: getIterator, 0: 0 }",
+])("keeps actions with a nonmatching or unknown reset write: %s", async (write) => {
+  const result = await run({
+    "src/store.ts": `export const store = reactive({ count: 0, other: 0 })
+export function resetCount() { ${write} }`,
+    "src/a.ts": writer,
+    "src/b.ts": writer,
+  });
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining("which also exports resetCount() to change it"),
+  ]);
+});
+
 test.each(["Math.random()", "new Date()", "++sequence"])(
   "keeps reset actions that compute a fresh value with %s",
   async (expression) => {
