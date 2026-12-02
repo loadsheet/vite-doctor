@@ -141,3 +141,55 @@ export function useOther() { onScopeDispose(() => window.removeEventListener("re
   expect(result.diagnostics).toHaveLength(1);
   expect(result.diagnostics[0]?.code).toBe("VUE0004");
 });
+
+const helperCleanup = ({
+  start = "stopWatching()",
+  stop = "clearInterval(poller)\n  poller = undefined",
+  caller = "watch(open, (value) => { if (value) startWatching(); else stopWatching() })",
+} = {}) => `<script setup lang="ts">
+import { onBeforeUnmount, ref, watch } from "vue"
+const open = ref(false)
+let poller: ReturnType<typeof setInterval> | undefined
+function checkLanded() {}
+function startWatching() {
+  ${start}
+  poller = setInterval(checkLanded, 3000)
+}
+function stopWatching() {
+  ${stop}
+}
+${caller}
+onBeforeUnmount(() => {
+  stopWatching()
+})
+</script>`;
+
+test.each(["vue", "nuxt"] as const)(
+  "cleanup follows a local helper that onBeforeUnmount calls to clear an interval (%s)",
+  async (framework) => {
+    const result = await runRuleFixture({
+      rule: requireLifecycleCleanup,
+      framework,
+      files: { "app/components/OnboardingDemoWidget.vue": helperCleanup() },
+    });
+    expect(result.diagnostics).toHaveLength(0);
+  },
+);
+
+test.each([
+  ["vue", "the helper onBeforeUnmount calls does not clear it", { stop: "poller = undefined" }],
+  ["vue", "the helper starts again without clearing the previous one", { start: "" }],
+  [
+    "nuxt",
+    "setup starts it during SSR, where onBeforeUnmount never runs",
+    { caller: "startWatching()" },
+  ],
+] as const)("cleanup reports an interval in %s when %s", async (framework, _, options) => {
+  const result = await runRuleFixture({
+    rule: requireLifecycleCleanup,
+    framework,
+    files: { "app/components/OnboardingDemoWidget.vue": helperCleanup(options) },
+  });
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]?.code).toBe("VUE0004");
+});

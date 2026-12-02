@@ -724,16 +724,19 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     const receiver = unwrap(callee.object);
     if (callee.type === "Identifier" && browserApi(callee) === "addEventListener") return true;
     if (browserApi(callee) && ["window", "document", "self"].includes(receiver?.name)) return true;
-    const scope = owner(acquisition, false);
+    return runsOnlyOnClient(acquisition);
+  }
+
+  function runsOnlyOnClient(node: AnyNode, seen = new Set<AnyNode>()): boolean {
+    const scope = owner(node, false);
     if (isMountCallback(scope)) return true;
     const option = componentOption(scope);
     if (option?.factory === "createApp" || ["beforeMount", "mounted"].includes(option?.name ?? ""))
       return true;
-    if (insideClientGuard(acquisition)) return true;
+    if (insideClientGuard(node)) return true;
     const calls = watcherCalls.get(scope);
-    return (
-      !!calls?.length &&
-      calls.every((call) => {
+    if (calls?.length)
+      return calls.every((call) => {
         const callOwner = owner(call, false);
         return (
           insideClientGuard(call) ||
@@ -741,7 +744,27 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
           isMountCallback(callOwner) ||
           (clientComponent && (setupPrograms.has(callOwner) || isComponentSetup(callOwner)))
         );
-      })
+      });
+    // A local helper runs only on the client when every caller does, e.g. a lazy watcher.
+    if (!isFunction(scope) || seen.has(scope) || exported(scope)) return false;
+    if (isScopeHook(parents.get(scope), scope)) return false;
+    const sites = callSites(scope);
+    const next = new Set(seen).add(scope);
+    return (
+      !!sites?.length &&
+      sites.every(
+        (site) => MOUNT_HOOKS.has(vueApi(site.callee) ?? "") || runsOnlyOnClient(site, next),
+      )
+    );
+  }
+
+  function exported(fn: AnyNode): boolean {
+    let declaration = parents.get(fn);
+    if (declaration?.type === "VariableDeclarator")
+      declaration = parents.get(parents.get(declaration));
+    return (
+      declaration?.type === "ExportNamedDeclaration" ||
+      declaration?.type === "ExportDefaultDeclaration"
     );
   }
 
@@ -926,6 +949,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (isFunction(resource.owner) && optionsCleanup(resource)) return true;
     if (!insideWatcher(resource.node) && lifecycleCleanup(resource.owner, resource, resource.node))
       return true;
+    if (helperCleanup(resource)) return true;
     if (!resource.event || insideWatcher(resource.node)) return false;
     for (
       let scope = owner(resource.owner, false);
@@ -935,6 +959,21 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       if (lifecycleCleanup(scope, resource, entryInScope(resource.node, scope))) return true;
     }
     return sharedListenerCleanup(resource);
+  }
+
+  // `function start() { stop(); timer = setInterval(...) }` with `onBeforeUnmount(stop)`: a local
+  // helper that reuses one outer handle releases it before every reassignment, and teardown
+  // releases the last one, so no run's resource is lost.
+  function helperCleanup(resource: Resource): boolean {
+    return (
+      !resource.event &&
+      isFunction(resource.owner) &&
+      !watchers.has(resource.owner) &&
+      !insideWatcher(resource.node) &&
+      owner(resource.node, false) === resource.owner &&
+      releasesBeforeReuse(resource) &&
+      releasedOnTeardown(resource)
+    );
   }
 
   function bodyOf(scope: AnyNode): AnyNode {
