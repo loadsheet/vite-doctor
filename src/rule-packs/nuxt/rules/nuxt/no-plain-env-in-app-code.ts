@@ -1,4 +1,5 @@
 import { AnyNode, createRule, report } from "./shared.js";
+import { topLevelFunctionHasCaller } from "./browser-global-callers.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 
 export const noPlainEnvInAppCode = createRule({
@@ -10,13 +11,15 @@ export const noPlainEnvInAppCode = createRule({
     confidence: "heuristic-high",
     fixable: "suggestion",
     docsUrl: "https://nuxt.com/docs/4.x/guide/going-further/runtime-config#environment-variables",
-    requires: { script: true, nuxt: true },
+    cacheScope: "none",
+    requires: { script: true, nuxt: true, crossFile: true },
   },
   create(ctx) {
     const evidence = createNuxtRuntimeEvidence(ctx);
     if (!evidence.isRuntimeAppFile()) return;
     const visit = (node: AnyNode) => {
       if (ctx.helpers.getNodeName(node) !== "process.env") return;
+      if (topLevelFunctionHasCaller(ctx, node) === false) return;
       report(
         ctx,
         node,
