@@ -207,6 +207,59 @@ export default ${options}
   ).toHaveLength(1);
 });
 
+test.each(['is="Panel"', `:is="'Panel'"`])(
+  "traces registered dynamic components with %s",
+  async (attribute) => {
+    const script = `<script>
+import Prefs from '~/components/Prefs.vue'
+export default { components: { Panel: Prefs } }
+</script>`;
+    const tag = `<component ${attribute} />`;
+    expect(
+      await diagnose({
+        "app/components/Prefs.vue": prefs,
+        "app/pages/index.vue": `${script}<template><ClientOnly>${tag}</ClientOnly></template>`,
+      }),
+    ).toEqual([]);
+    expect(
+      await diagnose({
+        "app/components/Prefs.vue": prefs,
+        "app/pages/index.vue": "<template><ClientOnly><Prefs /></ClientOnly></template>",
+        "app/pages/other.vue": `${script}<template>${tag}</template>`,
+      }),
+    ).toHaveLength(1);
+  },
+);
+
+test("keeps storage diagnostics for an unresolved dynamic registration lookup", async () => {
+  expect(
+    await diagnose({
+      "app/components/Prefs.vue": prefs,
+      "app/pages/index.vue": "<template><ClientOnly><Prefs /></ClientOnly></template>",
+      "app/pages/other.vue": `<script>
+import Prefs from '~/components/Prefs.vue'
+export default { components: { Panel: Prefs }, props: ['selected'] }
+</script><template><component :is="selected" /></template>`,
+    }),
+  ).toHaveLength(1);
+});
+
+test("gives setup imports precedence over Options API registrations for direct tags", async () => {
+  expect(
+    await diagnose({
+      "app/components/Prefs.vue": prefs,
+      "app/components/Other.vue": "<template><p>Other</p></template>",
+      "app/pages/index.vue": "<template><ClientOnly><Prefs /></ClientOnly></template>",
+      "app/pages/other.vue": `<script>
+import Other from '~/components/Other.vue'
+export default { components: { Prefs: Other } }
+</script><script setup>
+import Prefs from '~/components/Prefs.vue'
+</script><template><Prefs /></template>`,
+    }),
+  ).toHaveLength(1);
+});
+
 test("keeps storage diagnostics when another page renders the component in script", async () => {
   expect(
     await diagnose({

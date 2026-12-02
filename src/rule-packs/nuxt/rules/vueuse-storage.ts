@@ -1,7 +1,7 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { walkScriptLocal, type AnyNode } from "../../../core/rule-authoring.js";
 import { diagnostics } from "../diagnostics.js";
-import { composableCalls, localEvidence } from "./nuxt/browser-global-callers.js";
+import { localEvidence, storageComposableCallSites } from "./nuxt/browser-global-callers.js";
 import { getRenderedReferences } from "./nuxt/execution-evidence.js";
 import { storageRendersOnServer } from "./nuxt/storage-render-context.js";
 import { isClientOnlyPath, isRenderedTemplateName, isRuntimeAppFile } from "./nuxt/shared.js";
@@ -251,7 +251,7 @@ function storageRenderEvidence(
   }
   const localSetupRead =
     setupRead || referencesToStorage.some((node) => readsStorageInSetup(node, owner, calls));
-  const consumers = paths.size ? composableCalls(ctx, owner) : undefined;
+  const consumers = paths.size ? storageComposableCallSites(ctx, owner) : undefined;
   if (!consumers?.sites.length)
     return {
       render: reachesRender(ctx, call, identifiers) ? "partial" : "none",

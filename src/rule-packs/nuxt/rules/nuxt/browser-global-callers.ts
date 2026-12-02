@@ -70,6 +70,7 @@ interface Source {
   program: AnyNode;
   template: TemplateRootNode | null;
   isModule: boolean;
+  setupRange?: readonly [number, number];
 }
 
 /** Where a function runs or escapes: a call, an argument, a template render call, or a binding. */
@@ -601,7 +602,7 @@ function* exportedFunctionConsumers(
   }
 }
 
-export function composableCalls(ctx: RuleContext, fn: AnyNode) {
+export function storageComposableCallSites(ctx: RuleContext, fn: AnyNode) {
   const owner =
     functionOwner(fn) ??
     (fn.__doctorParent?.type === "ExportDefaultDeclaration"
@@ -673,16 +674,12 @@ export function componentOnlyRendersOnClient(
           consumer,
           callerNuxt(ctx, consumer.file),
         );
-        const renders = (node: AnyNode) => {
-          if (node.tagType !== COMPONENT) return false;
-          const registered = registrations.get(normalizeTag(node.tag));
-          return rendersComponent(
-            ctx,
-            consumer,
-            registered ? { tag: registered.name, tagType: COMPONENT } : node,
-            component.file,
-          );
-        };
+        const renders = (tag: string) =>
+          rendersComponent(ctx, consumer, { tag, tagType: COMPONENT }, component.file);
+        const registeredTags = new Set(
+          [...registrations].filter(([, binding]) => renders(binding.name)).map(([tag]) => tag),
+        );
+        const setupBindings = componentSetupBindings(consumer);
         let serverUse = scriptUsesComponent(
           ctx,
           consumer,
@@ -690,25 +687,48 @@ export function componentOnlyRendersOnClient(
           new Set(registrations.values()),
         );
         walkTemplate(consumer.template?.children ?? [], false, (node, skipped) => {
-          if (node.type !== TemplateNodeType.ELEMENT) return;
-          if (
-            node.tag === "component" &&
-            node.props.some(
-              (prop) =>
-                prop.type === TemplateNodeType.DIRECTIVE &&
-                prop.name === "bind" &&
-                prop.arg?.content === "is" &&
-                prop.exp?.content
-                  .split(/[^\w-]/)
-                  .some(
-                    (name) =>
-                      nuxtComponentNames(ctx, component.file).has(normalizeTag(name)) ||
-                      renders({ tag: name, tagType: COMPONENT }),
-                  ),
-            )
-          )
-            serverUse ||= !skipped;
-          if (!renders(node)) return;
+          if (node.type !== TemplateNodeType.ELEMENT || node.tagType !== COMPONENT) return;
+          if (node.tag === "component" || node.tag === "Component") {
+            const target = node.props.find((prop) =>
+              prop.type === TemplateNodeType.ATTRIBUTE
+                ? prop.name === "is"
+                : prop.name === "bind" && prop.arg?.isStatic && prop.arg.content === "is",
+            );
+            const bound = target?.type === TemplateNodeType.DIRECTIVE ? target.exp : undefined;
+            const value = bound && parseTemplateExpression(bound);
+            const name =
+              target?.type === TemplateNodeType.ATTRIBUTE
+                ? (target.value?.content ?? null)
+                : value?.type === "Literal" && typeof value.value === "string"
+                  ? value.value
+                  : null;
+            if (name === null) {
+              if (
+                bound &&
+                (registeredTags.size ||
+                  bound.content
+                    .split(/[^\w-]/)
+                    .some(
+                      (token) =>
+                        nuxtComponentNames(ctx, component.file).has(normalizeTag(token)) ||
+                        renders(token),
+                    ))
+              )
+                serverUse ||= !skipped;
+              return;
+            }
+            const tag = normalizeTag(name);
+            if (!registeredTags.has(tag)) {
+              if (!registrations.has(tag) && nuxtComponentNames(ctx, component.file).has(tag))
+                serverUse ||= !skipped;
+              return;
+            }
+          } else {
+            const tag = normalizeTag(node.tag);
+            if (registrations.has(tag) && !setupBindings.has(tag)) {
+              if (!registeredTags.has(tag)) return;
+            } else if (!renders(node.tag)) return;
+          }
           found = true;
           serverUse ||= !skipped;
         });
@@ -721,6 +741,23 @@ export function componentOnlyRendersOnClient(
   }
   const source = readSource(ctx, file);
   return source !== null && visit(source, 0);
+}
+
+function componentSetupBindings(source: Source): Set<string> {
+  const range = source.setupRange;
+  if (!range) return new Set();
+  return new Set(
+    topLevelDeclarations(source.program).flatMap((node) => {
+      if (node?.type !== "Identifier") return [];
+      const specifier = node.__doctorParent;
+      const statement = specifier?.__doctorParent;
+      if (statement?.type === "ImportDeclaration")
+        return statement.importKind !== "type" && specifier.importKind !== "type"
+          ? [normalizeTag(node.name)]
+          : [];
+      return node.start >= range[0] && node.end <= range[1] ? [normalizeTag(node.name)] : [];
+    }),
+  );
 }
 
 function optionsComponentRegistrations(
@@ -2030,6 +2067,9 @@ function parsedSfc(file: string, text: string): Source | null {
     program: withParents(program ?? { type: "Program", body: [], start: 0, end: 0 }),
     template,
     isModule: false,
+    setupRange: descriptor.scriptSetup
+      ? [descriptor.scriptSetup.loc.start.offset, descriptor.scriptSetup.loc.end.offset]
+      : undefined,
   };
 }
 
