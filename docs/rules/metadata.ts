@@ -2234,7 +2234,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt/structure/no-app-types-in-server": {
-    description: "Report type-only imports of app code in Nuxt server code.",
+    description:
+      "Report type imports of app code in Nuxt server code, including inline `type` specifiers next to values that need no app API.",
     why: "Type-only imports are erased from the server bundle, but they couple server code to app internals. A refactor that adds a runtime import next to the type pulls app code into the server. Types used by both sides belong in shared/types/, which Nuxt auto-imports in both the app and the server.",
     recommendedReplacement:
       "Move types used by both the server and the app to shared/types/ and import them from there on both sides.",
@@ -3627,7 +3628,7 @@ export const ruleDocumentationMetadata = {
   "vue/watch/require-post-flush-for-dom-read": {
     description:
       "Report watcher callbacks that read DOM state before Vue has flushed the component update.",
-    why: "Default watchers run before their owner's DOM update. Layout measurements can therefore reflect the previous render.",
+    why: "Default watchers run before their owner's DOM update. Layout measurements can therefore reflect the previous render, and a template ref under a v-if the watched state toggles is still unset.",
     recommendedReplacement:
       "Use { flush: 'post' }, watchPostEffect(), or await nextTick() before reading DOM state.",
     examples: [

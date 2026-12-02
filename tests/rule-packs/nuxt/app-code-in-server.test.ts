@@ -1,4 +1,8 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
+import { defineDoctorExtension, runDoctor } from "../../../src/core/index.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import {
   noAppCodeInServer,
@@ -19,11 +23,16 @@ async function run(files: Record<string, string>, dependencies?: Record<string, 
     dependencies,
     files: { ...appCode, ...files },
     rules: [noAppCodeInServer, noAppTypesInServer],
+    run: dependencies?.nuxt?.startsWith("3.")
+      ? { runtimeTarget: { nuxt: dependencies.nuxt, nitro: "2.0.0", h3: "1.0.0", vue: "3.5.0" } }
+      : undefined,
   });
-  return result.diagnostics.map((diagnostic) => ({
-    code: diagnostic.code,
-    file: fixturePath(diagnostic.file),
-  }));
+  return result.diagnostics
+    .filter(({ code }) => code === "NUXT0108" || code === "NUXT0109")
+    .map((diagnostic) => ({
+      code: diagnostic.code,
+      file: fixturePath(diagnostic.file),
+    }));
 }
 
 function fixturePath(file: string | undefined) {
@@ -63,9 +72,196 @@ test("resolves ~/ against a Nuxt 3 root srcDir", async () => {
       "server/api/tax.get.ts": `import { tax } from '~/server/utils/tax'`,
       "server/utils/tax.ts": "export const tax = 0.2",
     },
-    { nuxt: "^3.17.0" },
+    { nuxt: "3.17.7" },
   );
   expect(diagnostics).toEqual([{ code: "NUXT0108", file: "server/api/cart.get.ts" }]);
+});
+
+test("resolves ~/ into app/ with Nuxt 3 compatibility version 4", async () => {
+  const diagnostics = await run(
+    {
+      "nuxt.config.ts": "export default defineNuxtConfig({ future: { compatibilityVersion: 4 } })",
+      "app/lib/price.ts": "export type Price = number",
+      "server/api/price.get.ts": "import type { Price } from '~/lib/price'",
+    },
+    { nuxt: "3.17.7" },
+  );
+  expect(diagnostics).toEqual([{ code: "NUXT0109", file: "server/api/price.get.ts" }]);
+});
+
+test("follows app runtime re-exports through a root utility outside app/", async () => {
+  const diagnostics = await run({
+    "server/api/price.get.ts":
+      "import { price } from '~~/app/utils/price'\nexport default defineEventHandler(() => price())",
+    "app/utils/price.ts": "export { price } from '~~/utils/helper'",
+    "utils/helper.ts": "export { price } from '~~/app/composables/usePrice'",
+    "app/composables/usePrice.ts": "export const price = () => window.innerWidth",
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0108", file: "server/api/price.get.ts" }]);
+});
+
+test.each([
+  ["typeof window === 'undefined' ? 0 : window.innerWidth", false],
+  ["'undefined' !== typeof window && window.innerWidth", false],
+  ["typeof window === 'undefined' || window.innerWidth", false],
+  ["{ if (typeof window !== 'undefined') return window.innerWidth; return 0 }", false],
+  ["typeof window === 'undefined' ? window.innerWidth : 0", true],
+  ["typeof document === 'undefined' ? 0 : window.innerWidth", true],
+  ["typeof navigator === 'undefined' ? '' : navigator.userAgent", false],
+  ["typeof navigator !== 'undefined' && navigator['userAgent']", false],
+  ["typeof navigator === 'undefined' ? navigator.userAgent : ''", true],
+  [
+    "typeof navigator !== 'undefined' ? navigator.geolocation.getCurrentPosition(() => {}) : null",
+    true,
+  ],
+  ["typeof localStorage !== 'undefined' && localStorage.getItem('theme')", true],
+  ["{ const window = {}; return typeof window === 'undefined' ? 0 : document.title }", true],
+])("checks browser guards in re-exported helpers: %s", async (body, reports) => {
+  const file = "server/api/width.get.ts";
+  const diagnostics = await run({
+    [file]:
+      "import { width } from '~~/app/utils/width'\nexport default defineEventHandler(() => width())",
+    "app/utils/width.ts": "export { width } from '~~/lib/width'",
+    "lib/width.ts": `export const width = () => ${body}`,
+  });
+  expect(diagnostics).toEqual(reports ? [{ code: "NUXT0108", file }] : []);
+});
+
+const workers = "preset: 'cloudflare_module', compatibilityDate: '2024-09-19'";
+
+test.each([
+  [workers, "navigator.languages.join(',')", true],
+  [workers, "navigator.language.toLowerCase()", true],
+  [workers, "navigator.userAgent", false],
+  [workers, "navigator.hardwareConcurrency", false],
+  [
+    `${workers}, cloudflare: { wrangler: { compatibility_flags: ['enable_navigator_language'] } }`,
+    "navigator.languages.join(',')",
+    false,
+  ],
+  [
+    `${workers}, cloudflare: { wrangler: { compatibility_date: '2025-05-19' } }`,
+    "navigator.languages.join(',')",
+    false,
+  ],
+  [
+    "preset: 'cloudflare_module', compatibilityDate: '2025-05-19', cloudflare: { wrangler: { compatibility_flags: ['disable_navigator_language'] } }",
+    "navigator.languages.join(',')",
+    true,
+  ],
+  [
+    `${workers}, cloudflare: { wrangler: { compatibility_flags: ['no_global_navigator'] } }`,
+    "navigator.languages.join(',')",
+    false,
+  ],
+  [
+    `${workers}, cloudflare: { wrangler: { compatibility_flags: flags } }`,
+    "navigator.languages.join(',')",
+    false,
+  ],
+  ["preset: 'node-server'", "navigator.languages.join(',')", false],
+  ["preset: 'node-server'", "navigator.language.toLowerCase()", false],
+  ["preset: 'node-server'", "navigator.platform", false],
+  ["preset: 'node-server'", "navigator.hardwareConcurrency", false],
+  ["preset: 'node-server'", "navigator.geolocation.getCurrentPosition(() => {})", true],
+  ["preset: process.env.DEPLOY_PRESET", "navigator.languages.join(',')", false],
+])("checks guarded navigator members (%s): %s", async (nitro, access, reports) => {
+  const file = "server/api/locale.get.ts";
+  const diagnostics = await run({
+    "nuxt.config.ts": `export default defineNuxtConfig({ nitro: { ${nitro} } })`,
+    [file]:
+      "import { locale } from '~~/app/utils/locale'\nexport default defineEventHandler(() => locale())",
+    "app/utils/locale.ts": "export { locale } from '~~/lib/locale'",
+    "lib/locale.ts": `export const locale = () => typeof navigator === 'undefined' ? '' : ${access}`,
+  });
+  expect(diagnostics).toEqual(reports ? [{ code: "NUXT0108", file }] : []);
+});
+
+const localeHandler = "server/api/locale.get.ts";
+const guardedLocale = {
+  [localeHandler]:
+    "import { locale } from '~~/app/utils/locale'\nexport default defineEventHandler(() => locale())",
+  "app/utils/locale.ts": "export { locale } from '~~/lib/locale'",
+  "lib/locale.ts": `export const locale = () => typeof navigator === 'undefined' ? '' : navigator.languages.join(',')`,
+};
+
+test.each([
+  [
+    `nitro: { ${workers}, cloudflare: { deployConfig: true } }`,
+    {
+      "nitro.config.ts": `export default defineNitroConfig({ cloudflare: { wrangler: { compatibility_flags: ['enable_navigator_language'] } } })`,
+    },
+    false,
+  ],
+  [
+    `compatibilityDate: { default: '2025-07-15', cloudflare: '2024-09-19' }, nitro: { preset: 'cloudflare_module', cloudflare: { deployConfig: true } }`,
+    {},
+    true,
+  ],
+  [
+    `nitro: { preset: 'cloudflare_module', compatibilityDate: { default: '2025-07-15', cloudflare: '2024-09-19' } }`,
+    {},
+    true,
+  ],
+  [
+    `nitro: { preset: 'cloudflare_module', compatibilityDate: { default: '2024-09-19', cloudflare: '2025-07-15' } }`,
+    {},
+    false,
+  ],
+  [
+    `nitro: { preset: 'cloudflare_module', compatibilityDate: { default: '2025-07-15' } }`,
+    { "nitro.config.ts": `export default { compatibilityDate: { cloudflare: '2024-09-19' } }` },
+    true,
+  ],
+  [
+    `nitro: { ${workers} }`,
+    { "nitro.config.ts": `export default defineNitroConfig({ cloudflare: deploymentSettings })` },
+    false,
+  ],
+] satisfies [string, Record<string, string>, boolean][])(
+  "checks effective Workers compatibility settings: %s",
+  async (config, extraFiles, reports) => {
+    const diagnostics = await run({
+      ...extraFiles,
+      ...guardedLocale,
+      "nuxt.config.ts": `export default defineNuxtConfig({ ${config} })`,
+    });
+    expect(diagnostics).toEqual(reports ? [{ code: "NUXT0108", file: localeHandler }] : []);
+  },
+);
+
+test("keeps availability unknown when Wrangler configuration is in a parent directory", async () => {
+  const parent = await mkdtemp(join(tmpdir(), "doctor-wrangler-"));
+  const root = join(parent, "app");
+  try {
+    const files = {
+      ...guardedLocale,
+      "package.json": JSON.stringify({ dependencies: { nuxt: "^4.0.0", vue: "^3.5.0" } }),
+      "nuxt.config.ts": `export default defineNuxtConfig({ nitro: { ${workers} } })`,
+    };
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), text);
+    }
+    const diagnose = async () => {
+      const result = await runDoctor({
+        root,
+        framework: "nuxt",
+        runtimeTarget: { nuxt: "4.0.0", nitro: "2.14.0", h3: "1.0.0", vue: "3.5.0" },
+        cache: false,
+        extensions: [defineDoctorExtension({ name: "fixture", rulePacks: [nuxtRulePack] })],
+      });
+      return result.diagnostics.filter(({ code }) => code === "NUXT0108");
+    };
+    expect(await diagnose()).toHaveLength(1);
+    await writeFile(
+      join(parent, "wrangler.toml"),
+      `compatibility_flags = ["enable_navigator_language"]`,
+    );
+    expect(await diagnose()).toEqual([]);
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
 });
 
 test("reports app code imported into a layer's server directory", async () => {
@@ -95,9 +291,11 @@ test("uses literal srcDir and serverDir without a manifest", async () => {
     files: {
       "nuxt.config.ts": `export default defineNuxtConfig({ srcDir: 'frontend', serverDir: 'backend' })`,
       "frontend/lib/format.ts": `import '#server/utils/price'\nexport const locale = navigator.language`,
+      "app/utils/task.ts": `import '#server/utils/price'\nexport type Task = string`,
       "backend/utils/price.ts": `import '~/lib/format'`,
+      "backend/utils/task.ts": `import type { Task } from '~~/app/utils/task'`,
     },
-    rules: [noAppCodeInServer, noServerUtilsInApp],
+    rules: [noAppCodeInServer, noAppTypesInServer, noServerUtilsInApp],
   });
   expect(result.diagnostics.map(({ code }) => code).sort()).toEqual(["NUXT0075", "NUXT0108"]);
 });
@@ -270,4 +468,42 @@ test("names the app module that uses an app-only API through pure-looking import
       "~~/app/utils/tune-signals resolves to app/utils/tune-signals.ts, which imports app/utils/math.ts -> app/composables/prefs.ts, which calls useState().",
     ),
   ]);
+});
+
+test("Ojansen/co-driver server/api/tune-data.get.ts:5 imports an app type next to a pure app value", async () => {
+  const diagnostics = await run({
+    "app/utils/tune-signals.ts": `export interface FrameAggregates { laps: number }\nexport function summarizeFrames(frames: unknown[]): FrameAggregates { return { laps: frames.length } }\n`,
+    "app/utils/histogram-core.ts": `export type BinnedValues = number[]\n`,
+    "server/api/tune-data.get.ts": `import { summarizeFrames, type FrameAggregates } from '~~/app/utils/tune-signals'\nimport type { BinnedValues } from '~~/app/utils/histogram-core'\nexport default defineEventHandler(() => ({ signals: summarizeFrames([]) as FrameAggregates, bins: [] as BinnedValues }))\n`,
+  });
+  expect(diagnostics).toEqual([
+    { code: "NUXT0109", file: "server/api/tune-data.get.ts" },
+    { code: "NUXT0109", file: "server/api/tune-data.get.ts" },
+  ]);
+});
+
+test("nuxt/hackernews server/api/hn/feeds.get.ts:2 imports a root utils/ module when app/ is the source directory", async () => {
+  const diagnostics = await run(
+    {
+      "app/app.vue": "<template><NuxtPage /></template>",
+      "utils/api.ts": `// Shared between app & server\nexport const feedsInfo = { news: { title: 'News', pages: 10 } }\nexport const validFeeds = Object.keys(feedsInfo)\n`,
+      "server/api/hn/feeds.get.ts": `import type { feedsInfo } from '~~/utils/api'\nimport { validFeeds } from '~~/utils/api'\nexport default defineEventHandler(() => validFeeds as Array<keyof typeof feedsInfo>)\n`,
+      "server/api/cart.get.ts": `import type { Cents } from '~/utils/format'\n`,
+    },
+    { nuxt: "^4.7.0" },
+  );
+  expect(diagnostics).toEqual([{ code: "NUXT0109", file: "server/api/cart.get.ts" }]);
+});
+
+test("keeps root utils/ as app code in a Nuxt 3 app with an app/ directory", async () => {
+  const diagnostics = await run(
+    {
+      "app/router.options.ts": "export default {}",
+      "utils/format.ts":
+        "export const formatPrice = (cents: number) => `${useNuxtApp().$currency}${cents}`",
+      "server/api/cart.get.ts": `import type { Cents } from '~~/utils/format'\n`,
+    },
+    { nuxt: "3.17.7" },
+  );
+  expect(diagnostics).toEqual([{ code: "NUXT0109", file: "server/api/cart.get.ts" }]);
 });
