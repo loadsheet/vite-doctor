@@ -527,9 +527,76 @@ test.each([
     true,
     {
       props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "disabled prop destructuring in Nuxt's Vite options",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
       config: {
         "nuxt.config.ts":
-          "export default defineNuxtConfig({ vite: { vue: { script: { propsDestructure: false } } } })",
+          "export default defineNuxtConfig({ vite: { vue: { features: { propsDestructure: false } } } })",
+      },
+    },
+  ],
+  [
+    "disabled prop destructuring in an auto-registered Nuxt layer",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({})",
+        "layers/shared/nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "Nuxt before reactive destructuring was enabled by default",
+    "",
+    "() => label",
+    "",
+    true,
+    { props: DESTRUCTURED_PROPS, nuxt: "3.13.1" },
+  ],
+  [
+    "live destructured prop in Nuxt with default options",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: { "nuxt.config.ts": "export default defineNuxtConfig({})" },
+    },
+  ],
+  [
+    "unresolved Nuxt Vue compiler options",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "import config from './compiler-options'; export default defineNuxtConfig(config)",
+        "compiler-options.ts": "export default { vue: { ['props' + 'Destructure']: false } }",
       },
     },
   ],
@@ -544,11 +611,13 @@ test.each([
     {
       props = "const props = defineProps<{ value: string }>()",
       vue,
+      nuxt,
       config,
-    }: { props?: string; vue?: string; config?: Record<string, string> } = {},
+    }: { props?: string; vue?: string; nuxt?: string; config?: Record<string, string> } = {},
   ) => {
     const result = await runProjectFixture({
-      dependencies: vue ? { vue } : undefined,
+      framework: nuxt ? "nuxt" : "vue",
+      dependencies: { ...(vue && { vue }), ...(nuxt && { nuxt }) },
       rules: [requireVForKey, noIndexKeyOnStatefulList],
       files: {
         ...config,
