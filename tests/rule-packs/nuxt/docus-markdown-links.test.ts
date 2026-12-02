@@ -33,7 +33,14 @@ async function brokenLinks(markdown: string) {
 test("KalaayPT/Profit-Taker-Guide content/guide/pogris.md:22 reports a markdown link to a page served without .html", async () => {
   const markdown =
     "Kuva Ogris cannot deal enough damage to Profit-Taker’s shields with a Pogris build, however, this isn’t a major problem when using the On Call strats mentioned **[later](/guide/speedrun-strats.html#on-call-strats)**, as they can cover all of Zenith’s elements.\n";
-  expect(await brokenLinks(markdown)).toEqual(["/guide/speedrun-strats.html#on-call-strats"]);
+  const result = await project.run({
+    rule: noBrokenInternalToLink,
+    files: { "content/guide/pogris.md": markdown },
+  });
+  expect(result.diagnostics.map((diagnostic) => diagnostic.message)).toEqual([
+    'Internal content link "/guide/speedrun-strats.html#on-call-strats" does not resolve to a content route.',
+  ]);
+  expect(result.diagnostics[0]?.suggestion).toContain('"/guide/speedrun-strats#on-call-strats"');
 });
 
 test("reports a markdown link to a missing content page", async () => {
