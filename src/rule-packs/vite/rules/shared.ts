@@ -125,7 +125,7 @@ export function memberPath(node: AnyNode): string | null {
   return object && property ? `${object}.${property}` : null;
 }
 
-function unwrapTypeExpression(node: AnyNode): AnyNode {
+export function unwrapTypeExpression(node: AnyNode): AnyNode {
   while (
     node &&
     [
