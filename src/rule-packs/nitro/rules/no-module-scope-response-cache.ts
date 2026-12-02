@@ -52,7 +52,7 @@ interface CacheBinding {
 export const noModuleScopeResponseCache = createRule({
   meta: {
     id: RULE_ID,
-    title: "Cache upstream responses with defineCachedFunction",
+    title: "Review module-scope response caches",
     category: "cache",
     severity: "warn",
     confidence: "heuristic-high",
@@ -101,8 +101,8 @@ export const noModuleScopeResponseCache = createRule({
             RULE_ID,
             "warn",
             "cache",
-            `${binding.name} is a hand-rolled TTL cache at module scope. It lives in one server instance or isolate, grows with every new key, cannot be invalidated through Nitro's cache storage, and hands the stored value to every later caller with the same key, including values that a request-scoped (user-authorized) client fetched.`,
-            "Wrap the upstream call in defineCachedFunction() with a maxAge and a getKey that covers every input that changes the response, including the user or tenant when the upstream client is authorized per request. If the cached value cannot be serialized to cache storage, such as compiled validators, keep it in memory and suppress this diagnostic with the reason.",
+            `${binding.name} is a hand-rolled TTL cache at module scope. Each server instance or isolate keeps its own copy outside Nitro's cache storage and invalidation controls.`,
+            "Keep credentials and other sensitive values in memory. Consider defineCachedFunction() only when the value is safe to serialize to Nitro cache storage and a fixed maxAge fits its lifetime. Preserve per-value expiry and explicit invalidation where the code relies on them. If you migrate, include every input that varies the response in getKey, including user or tenant when applicable.",
           );
         }
       },
