@@ -768,11 +768,41 @@ test.each([
     },
   ],
   [
-    "per-build Vite overrides the Environment API can ignore",
+    "per-build Vite overrides that the Environment API ignores",
     "",
     "() => label",
     "",
     false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ experimental: { viteEnvironmentApi: true }, vite: { $client: { vue: { features: { propsDestructure: false } } }, $server: { vue: { features: { propsDestructure: false } } } } })",
+      },
+    },
+  ],
+  [
+    "a shared Nuxt setting that an Environment API build keeps over a client override",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ experimental: { viteEnvironmentApi: true }, vue: { propsDestructure: false }, vite: { $client: { vue: { features: { propsDestructure: true } } } } })",
+      },
+    },
+  ],
+  [
+    "per-build Vite overrides in Nuxt's serial build",
+    "",
+    "() => label",
+    "",
+    true,
     {
       props: DESTRUCTURED_PROPS,
       nuxt: "4.7.0",

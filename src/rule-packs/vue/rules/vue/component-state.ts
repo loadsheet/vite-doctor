@@ -396,8 +396,7 @@ function vitePropsDestructure(
  * Nuxt deep-merges the app config over its auto-registered layers (a later layer name wins), then
  * resolves Vite's `features.propsDestructure` from `vue.script.propsDestructure ??
  * vue.propsDestructure` unless the feature flag is set. `vite.$client` and `vite.$server` override
- * it per build only without the Environment API, so they count only when they agree with the
- * shared value. Modules, hooks, and extended layers can still change the result, so with any of
+ * it per build only without the Environment API. Modules, hooks, and extended layers can still change the result, so with any of
  * them present only an explicit setting is conclusive.
  */
 const NUXT_PROPS_DESTRUCTURE_PATHS = [
@@ -438,8 +437,40 @@ function nuxtPropsDestructure(
     return extensible ? undefined : nuxtDefault;
   };
   const shared = effective();
-  return effective(0) === shared && effective(1) === shared ? shared : undefined;
+  const environmentApi = nuxtEnvironmentApi([...app, ...layers], extensible);
+  if (environmentApi) return shared;
+  const client = effective(0);
+  const server = effective(1);
+  if (environmentApi === false) return client === server ? client : undefined;
+  return client === shared && server === shared ? shared : undefined;
 }
+
+/**
+ * With `experimental.viteEnvironmentApi`, which defaults on for `future.compatibilityVersion` 5,
+ * Nuxt builds one Vue plugin from the shared options; without it, each build gets its own
+ * `$client` or `$server` options. `undefined` means Doctor cannot tell which.
+ */
+function nuxtEnvironmentApi(
+  configs: (NuxtPropsDestructureConfig | undefined)[],
+  extensible: boolean | undefined,
+): boolean | undefined {
+  const first = (key: "environmentApi" | "compatibilityVersion") =>
+    configs.map((config) => config?.[key]).find((value) => value !== undefined);
+  const explicit = first("environmentApi");
+  if (explicit !== undefined) return typeof explicit === "boolean" ? explicit : undefined;
+  if (extensible) return undefined;
+  const version = first("compatibilityVersion");
+  if (version === undefined) return false;
+  return typeof version === "number" ? version >= 5 : undefined;
+}
+
+type NuxtPropsDestructureConfig = {
+  values: (boolean | null | undefined)[];
+  extensible: boolean;
+  builder: boolean;
+  environmentApi: boolean | null | undefined;
+  compatibilityVersion: number | null | undefined;
+};
 
 /**
  * Reads each path in `NUXT_PROPS_DESTRUCTURE_PATHS`: a boolean literal, `null` when the value is
@@ -449,7 +480,7 @@ function nuxtConfigPropsDestructure(
   ctx: RuleContext,
   file: string,
   isLayer: boolean,
-): { values: (boolean | null | undefined)[]; extensible: boolean; builder: boolean } | undefined {
+): NuxtPropsDestructureConfig | undefined {
   const source = ctx.fs.readText(file);
   if (source === undefined) return undefined;
   const option = (name: string, ...path: string[]) =>
@@ -472,7 +503,18 @@ function nuxtConfigPropsDestructure(
   const viteBuilder =
     builderName?.type === "Literal" &&
     (builderName.value === "vite" || builderName.value === "@nuxt/vite-builder");
-  return { values, extensible, builder: builder !== undefined && !viteBuilder };
+  const literal = (value: AnyNode, type: "boolean" | "number") => {
+    if (value === undefined) return undefined;
+    const node = value && unwrapTs(value);
+    return node?.type === "Literal" && typeof node.value === type ? node.value : null;
+  };
+  return {
+    values,
+    extensible,
+    builder: builder !== undefined && !viteBuilder,
+    environmentApi: literal(option("experimental", "viteEnvironmentApi"), "boolean"),
+    compatibilityVersion: literal(option("future", "compatibilityVersion"), "number"),
+  };
 }
 
 function isDerivedGetter(
