@@ -1,5 +1,7 @@
 import { dirname, join, relative, resolve } from "pathe";
 import type {
+  ImportGraph,
+  ImportGraphEdge,
   SourceRange,
   RuleContext,
   TemplateAstNode,
@@ -10,8 +12,9 @@ import { DEFAULT_EXCLUDE } from "../../../../core/internal/source-inventory.js";
 import {
   isClientOnlyNuxtHookCallback,
   isDeferredVueWatcherCallback,
+  isFrameworkApiReference,
 } from "../../../../core/internal/doctor-helpers.js";
-import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
+import { createLocalEvidence, expression } from "../../../typescript/rules/local-evidence.js";
 import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { parseVueScripts } from "../../../../core/internal/sfc.js";
 import {
@@ -28,9 +31,11 @@ import {
   templateExpressionReferences,
   type AnyNode,
 } from "../../../../core/rule-authoring.js";
-import { isClientOnlyPath } from "./execution-evidence.js";
+import { isClientOnlyPath, isClientPluginRegistration } from "./client-only-files.js";
+import { isExplicitPlugin, isNuxtSsrEntryPath, isNuxtStoryPath } from "./file-classification.js";
+import { isVueUseClientCallbackRegistration } from "./vueuse-callback-evidence.js";
 
-const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,js,jsx,mjs}";
+const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 const SOURCE_EXCLUDE = [...DEFAULT_EXCLUDE, "**/*.config.*", "**/{scripts,build}/**"];
 const NUXT_CONFIGS = ["nuxt.config.ts", "nuxt.config.js", "nuxt.config.mjs", "nuxt.config.mts"];
 // Nuxt runs these callbacks while it renders a request on the server.
@@ -65,6 +70,7 @@ interface Trace {
   ctx: RuleContext;
   seen: Set<string>;
   hops: number;
+  registrationReferences?: Set<AnyNode>;
 }
 
 interface Owner {
@@ -72,6 +78,8 @@ interface Owner {
   target?: AnyNode;
   /** Names other modules import it by, `default` included. */
   exports: string[];
+  exportPaths?: { name: string; paths: string[][] };
+  registrationReferences?: Set<AnyNode>;
 }
 
 /** A call that runs the function holding a browser global while Nuxt renders on the server. */
@@ -81,6 +89,7 @@ export interface SsrCaller {
   callee: string;
   range: SourceRange;
   via?: SsrCaller[];
+  imports?: readonly ImportGraphEdge[];
 }
 
 /**
@@ -92,13 +101,11 @@ export interface SsrCaller {
 export function browserGlobalSsrCaller(
   ctx: RuleContext,
   node: AnyNode,
+  graph?: ImportGraph,
 ): SsrCaller | null | undefined {
   if (!ctx.file.scriptAst) return undefined;
   const fn = outermostFunction(node);
   if (!fn) return undefined;
-  const owner = functionOwner(fn);
-  if (!owner || isComposableName(owner.name) || (ctx.file.isVueSfc && owner.exports.length))
-    return undefined;
   const source: Source = {
     file: ctx.file.path,
     text: ctx.file.text,
@@ -106,7 +113,169 @@ export function browserGlobalSsrCaller(
     template: ctx.file.templateAst ?? null,
     isModule: !ctx.file.isVueSfc,
   };
-  return findSsrCaller(ctx, source, owner, new Set(), 0);
+  const entry = clientPluginEntryOwner(ctx, source, fn);
+  const owner = entry ?? functionOwner(fn);
+  if (
+    !owner ||
+    (!entry && isComposableName(owner.name) && !requiresNuxtSsrProof(ctx)) ||
+    (!source.isModule && owner.exports.length)
+  )
+    return undefined;
+  const caller = findSsrCaller(ctx, source, owner, new Set(), 0, graph);
+  return entry ? (caller ?? null) : caller;
+}
+
+export function requiresNuxtSsrProof(ctx: RuleContext) {
+  return (
+    isClientPluginRegistration(ctx, ctx.file.path) ||
+    (isNuxtStoryPath(ctx.file.relativePath) && !isExplicitPlugin(ctx))
+  );
+}
+
+export function ssrImportPath(
+  ctx: RuleContext,
+  file: string,
+  graph?: ImportGraph,
+): ImportGraphEdge[] | undefined {
+  const pending = [file];
+  const nextEdge = new Map<string, ImportGraphEdge | undefined>([[file, undefined]]);
+  for (const path of pending) {
+    if (isClientOnlyPath(path)) continue;
+    if (isNuxtSsrEntryPath(ctx, path)) {
+      const imports = [];
+      for (let edge = nextEdge.get(path); edge; edge = nextEdge.get(edge.to!)) imports.push(edge);
+      return imports;
+    }
+    for (const edge of graph?.importersOf(path) ?? []) {
+      if (
+        edge.typeOnly ||
+        edge.kind === "dynamic-import" ||
+        edge.autoImportBundle === "nitro" ||
+        nextEdge.has(edge.from)
+      )
+        continue;
+      nextEdge.set(edge.from, edge);
+      pending.push(edge.from);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Whether anything can call the top-level plain function of a script module that holds `node`.
+ * It is `false` only when nothing else in the module names the function and no source file of its
+ * app or package imports or auto-imports it. Tests, scripts and config files are not source files
+ * here, so a helper only they call has no caller. `undefined` means `node` is not directly inside
+ * such a function, so the caller decides from the file alone.
+ */
+export function topLevelFunctionHasCaller(ctx: RuleContext, node: AnyNode): boolean | undefined {
+  if (ctx.file.isVueSfc || !ctx.file.scriptAst) return undefined;
+  const fn = nearestFunctionOrProgram(node);
+  if (!fn || fn.type === "Program") return undefined;
+  const declaration = fn.type === "FunctionDeclaration" ? fn : fn.__doctorParent?.__doctorParent;
+  const parent = declaration?.__doctorParent;
+  if (
+    parent?.type !== "Program" &&
+    !(parent?.type === "ExportNamedDeclaration" && parent.__doctorParent?.type === "Program")
+  )
+    return undefined;
+  const owner = functionOwner(fn);
+  if (!owner) return undefined;
+  if (namedOutsideDeclaration(ctx.file.scriptAst, owner.name)) return true;
+  if (!owner.exports.length) return false;
+  const target = ctx.file.path;
+  const root = sourceRoot(ctx, target);
+  const publicNames = owner.exports.flatMap((name) => autoImportNames(ctx, target, root, name));
+  const names = new Set([
+    owner.name,
+    ...owner.exports.filter((name) => name !== "default"),
+    ...publicNames,
+  ]);
+  const mentions = new RegExp(
+    `(?<![\\w$])(?:${[...names].map(escapeRegExp).join("|")})(?![\\w$])`,
+    "g",
+  );
+  const moduleStem = moduleName(target);
+  for (const file of sourceFiles(ctx, root)) {
+    if (file === target) continue;
+    const text = ctx.fs.readText(file);
+    if (!text) continue;
+    const mentionedNames = new Set(Array.from(text.matchAll(mentions), ([name]) => name));
+    if (!mentionedNames.size && !/\b(?:import|export)\b/.test(text)) continue;
+    const caller = parsedSource(ctx, file, text);
+    if (!caller) {
+      if (mentionedNames.size || text.includes(moduleStem)) return true;
+      continue;
+    }
+    if (
+      owner.exports.some((name) => importedNames(caller.program, name, file, target).length) ||
+      publicNames.some((name) => importedNames(caller.program, name, file, "#imports").length) ||
+      moduleExposesFunction(caller.program, owner.exports, file, target) ||
+      [...mentionedNames].some((name) => !declares(caller.program, name))
+    )
+      return true;
+  }
+  return false;
+}
+
+function namedOutsideDeclaration(program: AnyNode, name: string): boolean {
+  let found = false;
+  const visit = (node: AnyNode, parent: AnyNode) => {
+    if (found || !node || typeof node.type !== "string") return;
+    if (node.type === "Identifier" && node.name === name && !isBindingName(node, parent)) {
+      found = true;
+      return;
+    }
+    for (const key of getNodeVisitorKeys(node)) {
+      const value = node[key];
+      for (const child of Array.isArray(value) ? value : [value]) visit(child, node);
+    }
+  };
+  visit(program, null);
+  return found;
+}
+
+function isBindingName(node: AnyNode, parent: AnyNode): boolean {
+  switch (parent?.type) {
+    case "FunctionDeclaration":
+    case "VariableDeclarator":
+      return parent.id === node;
+    case "ExportSpecifier":
+      return true;
+    case "MemberExpression":
+      return parent.property === node && !parent.computed;
+    case "Property":
+      return parent.key === node && !parent.computed && !parent.shorthand;
+    default:
+      return false;
+  }
+}
+
+function moduleExposesFunction(
+  program: AnyNode,
+  names: string[],
+  from: string,
+  target: string,
+): boolean {
+  return (program.body ?? []).some((statement: AnyNode) => {
+    if (statement.importKind === "type" || statement.exportKind === "type") return false;
+    if (!resolvesTo(String(statement.source?.value ?? ""), from, target)) return false;
+    switch (statement.type) {
+      case "ImportDeclaration":
+        return statement.specifiers?.some(
+          (item: AnyNode) => item.type === "ImportNamespaceSpecifier",
+        );
+      case "ExportAllDeclaration":
+        return statement.exported || names.some((name) => name !== "default");
+      case "ExportNamedDeclaration":
+        return statement.specifiers?.some(
+          (item: AnyNode) =>
+            item.exportKind !== "type" && names.includes(item.local?.name ?? item.local?.value),
+        );
+      default:
+        return false;
+    }
+  });
 }
 
 function outermostFunction(node: AnyNode): AnyNode {
@@ -121,21 +290,99 @@ function outermostFunction(node: AnyNode): AnyNode {
   return fn;
 }
 
+function clientPluginEntryOwner(ctx: RuleContext, source: Source, fn: AnyNode): Owner | null {
+  if (!source.isModule) return null;
+  const exported = source.program.body.find(
+    (node: AnyNode) => node.type === "ExportDefaultDeclaration",
+  );
+  const entry = expression(exported?.declaration, true);
+  const wrapped =
+    entry?.type === "CallExpression" &&
+    isFrameworkApiReference(
+      entry.callee,
+      "defineNuxtPlugin",
+      /^(?:#app(?:\/nuxt)?|nuxt\/app)$/,
+      ctx.project.nuxt,
+    );
+  const plugin = wrapped ? expression(entry.arguments[0], true) : entry;
+  const setup =
+    plugin?.type === "ObjectExpression" && wrapped ? pluginProperty(plugin, "setup") : plugin;
+  const owner = functionOwner(fn);
+  const matches = (value: AnyNode) => {
+    const callback = expression(value, true);
+    if (callback === fn) return true;
+    if (callback?.type !== "Identifier" || !owner?.target) return false;
+    const binding = localEvidence(source.program).binding(callback);
+    return binding !== null && binding.node === owner.target && !binding.written;
+  };
+  const paths: string[][] = [];
+  const registrationReferences = new Set<AnyNode>();
+  const register = (callback: AnyNode, ...exportPaths: string[][]) => {
+    if (!matches(callback)) return;
+    paths.push(...exportPaths);
+    const reference = expression(callback, true);
+    if (reference?.type === "Identifier") registrationReferences.add(reference);
+  };
+  const objectPlugin = wrapped && plugin?.type === "ObjectExpression";
+  if (objectPlugin) {
+    register(setup, [], ["setup"]);
+    const hooks = pluginProperty(plugin, "hooks");
+    if (hooks?.type === "ObjectExpression") {
+      for (const property of hooks.properties) {
+        const name = pluginPropertyName(property);
+        if (name !== null && pluginProperty(hooks, name) === property.value)
+          register(property.value, ["hooks", name]);
+      }
+    }
+  } else {
+    register(setup, []);
+  }
+  if (!paths.length || !isClientPluginRegistration(ctx, source.file)) return null;
+  return {
+    name: owner?.name ?? fn.id?.name ?? "default",
+    target: owner?.target ?? fn.id ?? fn,
+    exports: [...new Set([...(owner?.exports ?? []), "default"])],
+    exportPaths: { name: "default", paths },
+    registrationReferences,
+  };
+}
+
+function pluginPropertyName(property: AnyNode): string | null {
+  return property.type === "Property" && (!property.computed || property.key?.type === "Literal")
+    ? propertyName(property.key)
+    : null;
+}
+
+function pluginProperty(object: AnyNode, name: string): AnyNode {
+  for (const property of [...object.properties].reverse()) {
+    const key = pluginPropertyName(property);
+    if (key === null) return null;
+    if (key === name) return property.kind === "init" ? property.value : null;
+  }
+  return null;
+}
+
 function findSsrCaller(
   ctx: RuleContext,
   source: Source,
   owner: Owner,
   visited: Set<string>,
   depth: number,
+  graph?: ImportGraph,
 ): SsrCaller | null | undefined {
   const key = `${source.file}#${owner.target?.start ?? owner.name}`;
   if (depth > MAX_DEPTH) return undefined;
   if (visited.has(key)) return null;
   visited.add(key);
-  const trace: Trace = { ctx, seen: new Set(), hops: 0 };
+  const trace: Trace = {
+    ctx,
+    seen: new Set(),
+    hops: 0,
+    registrationReferences: owner.registrationReferences,
+  };
   let unresolved = false;
   for (const use of usesOf(trace, source, owner.name, owner.target)) {
-    const found = ssrCallSite(ctx, use, visited, depth);
+    const found = ssrCallSite(ctx, use, visited, depth, graph);
     if (found) return found;
     unresolved ||= found === undefined;
   }
@@ -155,14 +402,20 @@ function findSsrCaller(
     const caller = parsedSource(ctx, file, text);
     if (!caller) continue;
     for (const name of owner.exports) {
+      const paths = owner.exportPaths?.name === name ? owner.exportPaths.paths : [[]];
       const reexported = reexportedName(caller.program, name, file, source.file);
       if (reexported && caller.isModule) {
         const found = findSsrCaller(
           ctx,
           caller,
-          { name: `${reexported}#${name}`, exports: [reexported] },
+          {
+            name: `${reexported}#${name}`,
+            exports: [reexported],
+            exportPaths: { name: reexported, paths },
+          },
           visited,
           depth + 1,
+          graph,
         );
         if (found) return found;
         unresolved ||= found === undefined;
@@ -174,10 +427,12 @@ function findSsrCaller(
           locals.push(publicName);
       }
       for (const local of locals) {
-        for (const use of usesOf(trace, caller, local)) {
-          const found = ssrCallSite(ctx, use, visited, depth);
-          if (found) return found;
-          unresolved ||= found === undefined;
+        for (const path of paths) {
+          for (const use of usesOf(trace, caller, local, undefined, path)) {
+            const found = ssrCallSite(ctx, use, visited, depth, graph);
+            if (found) return found;
+            unresolved ||= found === undefined;
+          }
         }
       }
     }
@@ -195,6 +450,7 @@ function autoImportNames(ctx: RuleContext, file: string, root: string, exported:
         : [],
     );
   }
+  if (isNuxtStoryPath(file) && !isExplicitPlugin(ctx, file)) return [];
   return AUTO_IMPORTED_PATH.test(relative(root, file))
     ? [exported === "default" ? camelize(moduleName(file)) : exported]
     : [];
@@ -221,6 +477,7 @@ function ssrCallSite(
   use: Use,
   visited: Set<string>,
   depth: number,
+  graph?: ImportGraph,
 ): SsrCaller | null | undefined {
   const { source, node } = use;
   if (
@@ -239,11 +496,24 @@ function ssrCallSite(
       column: node.start - source.text.lastIndexOf("\n", node.start - 1),
     },
   });
-  if (use.rendered) return site();
+  const clientPlugin = isClientPluginRegistration(ctx, source.file);
+  const requiresProof = graph !== undefined && (requiresNuxtSsrProof(ctx) || clientPlugin);
+  const reachableSite = () => {
+    if (!requiresProof) return site();
+    const imports = ssrImportPath(ctx, source.file, graph);
+    return imports ? { ...site(), imports } : null;
+  };
+  if (use.rendered) return reachableSite();
   if (ctx.helpers.isClientOnlyExecutionContext(node, source.text, ctx.project.nuxt)) return null;
   let fn = nearestFunctionOrProgram(node.__doctorParent);
   while (fn && fn.type !== "Program") {
     if (isRouterScrollBehavior(source, fn)) return null;
+    if (isVueUseClientCallbackRegistration(ctx, source, fn)) return null;
+    const pluginEntry = clientPluginEntryOwner(ctx, source, fn);
+    if (pluginEntry) {
+      const caller = findSsrCaller(ctx, source, pluginEntry, visited, depth + 1, graph);
+      return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : null;
+    }
     const holder = objectHolding(fn);
     const parent = holder.__doctorParent;
     if (
@@ -251,21 +521,23 @@ function ssrCallSite(
       (parent.arguments?.includes(holder) || parent.callee === fn)
     ) {
       if (parent.callee?.type === "Identifier" && SSR_CALLBACK_CALLEES.has(parent.callee.name))
-        return site();
+        return !clientPlugin && (!requiresProof || isNuxtSsrEntryPath(ctx, source.file))
+          ? site()
+          : null;
       fn = nearestFunctionOrProgram(parent);
       continue;
     }
     // An Options API component's `setup()` or `data()`.
     if (holder !== fn && parent?.type === "ExportDefaultDeclaration" && !source.isModule)
-      return site();
+      return reachableSite();
     break;
   }
   if (!fn) return undefined;
-  if (fn.type === "Program") return site();
+  if (fn.type === "Program") return reachableSite();
   const owner = functionOwner(fn);
   if (!owner) return undefined;
-  if (isComposableName(owner.name)) return site();
-  const caller = findSsrCaller(ctx, source, owner, visited, depth + 1);
+  if (isComposableName(owner.name) && !requiresProof) return site();
+  const caller = findSsrCaller(ctx, source, owner, visited, depth + 1, graph);
   return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : caller;
 }
 
@@ -347,12 +619,18 @@ function isComposableName(name: string) {
   return /^use[A-Z0-9]/.test(name);
 }
 
-function usesOf(trace: Trace, source: Source, name: string, declaration?: AnyNode): Use[] {
+function usesOf(
+  trace: Trace,
+  source: Source,
+  name: string,
+  declaration?: AnyNode,
+  path: string[] = [],
+): Use[] {
   const target =
     declaration ??
     topLevelDeclarations(source.program).find((declaration: AnyNode) => declaration?.name === name);
   const uses: Use[] = [];
-  bindingUses(trace, source, { name, path: [] }, target ?? null, uses);
+  bindingUses(trace, source, { name, path }, target ?? null, uses);
   return uses;
 }
 
@@ -381,7 +659,7 @@ function bindingUses(trace: Trace, source: Source, root: Root, target: AnyNode, 
   const evidence = localEvidence(program);
   walk(program, (node) => {
     if (node.type !== "Identifier" || node.name !== root.name || node === target) return;
-    if (!isReference(node)) return;
+    if (trace.registrationReferences?.has(node) || !isReference(node)) return;
     const binding = evidence.binding(node);
     if (target ? binding && binding.node === target && !binding.written : !binding)
       valueUses(trace, source, node, root, uses);
@@ -435,12 +713,13 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
       continue;
     }
     if (parent?.type !== "MemberExpression" || parent.object !== value) break;
-    if (!path.length || parent.computed || propertyName(parent.property) !== path[0]) return;
+    if (!path.length || staticMemberName(parent) !== path[0]) return;
     value = parent;
     path = path.slice(1);
   }
   const parent = value.__doctorParent;
   if (!path.length && isClientOnlyNuxtHookCallback(value, trace.ctx.project.nuxt)) return;
+  if (!path.length && isVueUseClientCallbackRegistration(trace.ctx, source, value)) return;
   if ((parent?.type === "CallExpression" || parent?.type === "NewExpression") && parent) {
     if (parent.callee === value) {
       if (!path.length)
@@ -498,6 +777,10 @@ function propertyName(node: AnyNode): string | null {
   if (node?.type === "Identifier") return node.name;
   if (node?.type === "Literal" && typeof node.value === "string") return node.value;
   return null;
+}
+
+function staticMemberName(node: AnyNode): string | null {
+  return !node.computed || node.property?.type === "Literal" ? propertyName(node.property) : null;
 }
 
 /** The local a `{ key }` or `{ key: local }` pattern binds, or `null`. */
@@ -664,7 +947,7 @@ function expressionUses(
         continue;
       }
       if (parent?.type !== "MemberExpression" || parent.object !== value) break;
-      if (!path.length || parent.computed || propertyName(parent.property) !== path[0]) {
+      if (!path.length || staticMemberName(parent) !== path[0]) {
         value = null;
         break;
       }
