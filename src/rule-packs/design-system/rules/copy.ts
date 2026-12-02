@@ -22,7 +22,12 @@ const fixedColor: FindingCopy = { consequence: fixedColorConsequence };
 const missingColor =
   "Tailwind generates no CSS for an undeclared color, so the element renders without it.";
 const offScale =
-  "One-off values sit off the spacing and sizing scale, so this element lines up differently from the rest of the interface.";
+  "The value differs from the compared scale steps, so adopting one of them can change the appearance.";
+// No scale step was compared, so the value may well match one.
+const bypassesTheme =
+  "An arbitrary value bypasses the theme, so this element keeps it when the theme's tokens or scale change.";
+const onScale =
+  "A named utility is a candidate for this value, but it can use different units or set additional properties.";
 const restyled =
   "The class overrides the component's own styles, so this instance looks different from the same component elsewhere in the app.";
 const respaced =
@@ -120,14 +125,16 @@ export const designSystemMessageCopy: Record<string, Record<string, MessageCopy>
     useToken: suggestion,
   },
   "no-arbitrary-values": {
-    arbitraryValue: { consequence: offScale },
+    arbitraryValue: { consequence: bypassesTheme },
     arbitraryValueWithScale: {
-      consequence: offScale,
-      fix: (d) => `Replace "${d.className}" with "${d.replacement}" (same value, on the scale).`,
+      consequence: onScale,
+      fix: (d) =>
+        `Consider "${d.replacement}"${d.scaleBasis ?? ""}; check the generated styles before replacing "${d.className}".`,
     },
     arbitraryValueNearScale: {
       consequence: offScale,
-      fix: (d) => `Replace "${d.className}" with ${nearest(d.suggestions, "scale value")}.`,
+      fix: (d) =>
+        `Replace "${d.className}" with ${nearest(d.suggestions, "scale value")}${d.scaleBasis ?? ""}.`,
     },
     arbitraryColorNear: {
       ...fixedColor,
