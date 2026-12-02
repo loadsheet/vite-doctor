@@ -1,7 +1,7 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName, type ScopeVariable } from "../../../../core/internal/script-scope.js";
-import { AnyNode, bindingNames, createRule, namePattern, report } from "./shared.js";
+import { AnyNode, createRule, namePattern, report } from "./shared.js";
 import {
   constBinding,
   indexedScript,
@@ -16,12 +16,16 @@ import {
 const RULE_ID = "vue/reactivity/prefer-computed-over-watch-assign";
 const WATCHERS = new Set(["watch", "watchEffect"]);
 const REFS = new Set(["ref", "shallowRef"]);
+const REF_SOURCES = new Set([...REFS, "computed", "customRef", "toRef"]);
 const FUNCTION_TYPES = new Set(["ArrowFunctionExpression", "FunctionExpression"]);
 const SIDE_EFFECT_TYPES = new Set([
   "AssignmentExpression",
   "UpdateExpression",
   "AwaitExpression",
   "YieldExpression",
+  "CallExpression",
+  "NewExpression",
+  "TaggedTemplateExpression",
 ]);
 
 interface DerivedWatch {
@@ -53,17 +57,21 @@ export const preferComputedOverWatchAssign = createRule({
         const { target, expression } = watch;
         const timing = watch.lazy
           ? `Without immediate, Vue does not run the callback until a source changes, and never during SSR, so ${target} keeps its initial value until then.`
-          : `The watcher writes ${target} in a later flush, so code that reads ${target}.value right after changing a source still sees the old value.`;
+          : `After the first run, the watcher writes ${target} in a later flush, so code that reads ${target}.value right after changing a source still sees the old value.`;
+        const replacement = watch.fromCallbackValue
+          ? `const ${target} = computed(() => ...), computing ${expression} from the watched source instead of the callback argument.`
+          : `const ${target} = computed(() => ${expression}).`;
+        const fix = watch.lazy
+          ? `Keep the watcher if the ref should keep its initial value until the source changes. If the value should be derived on the first read, replace the ref and the watcher with ${replacement}`
+          : `Replace the ref and the watcher with ${replacement}`;
         report(
           ctx,
           node,
           RULE_ID,
           "warn",
           "reactivity",
-          `This watcher only assigns ${target}.value = ${expression}, a value derived from reactive sources. ${timing} computed() derives the value on read and is never out of date.`,
-          watch.fromCallbackValue
-            ? `Replace the ref and the watcher with const ${target} = computed(() => ...), computing ${expression} from the watched source instead of the callback argument.`
-            : `Replace the ref and the watcher with const ${target} = computed(() => ${expression}).`,
+          `This watcher only assigns ${target}.value = ${expression}, a value derived from reactive sources. ${timing} computed() derives the value on read.`,
+          fix,
         );
       },
     };
@@ -87,16 +95,27 @@ function derivedWatches(ctx: RuleContext): Map<number, DerivedWatch> {
       if (!assignment) continue;
       const target = derivedRef(script, assignment.left, call);
       if (!target || writtenByTemplate(template, target.name)) continue;
-      const read = readVariables(script, assignment.right);
-      if (!read || read.has(target)) continue;
-      if (effect ? !read.size : !derivesFromSources(script, call, callback, read)) continue;
+      const reads = readReferences(script, assignment.right);
+      if (!reads) continue;
+      const variables = new Set(reads.values());
+      if (variables.has(target)) continue;
+      const currentValue =
+        !effect && callback.params[0]?.type === "Identifier"
+          ? script.scopeManager.acquire(callback, true)?.set.get(callback.params[0].name)
+          : undefined;
+      if (
+        effect
+          ? ![...variables].some(Boolean)
+          : !derivesFromSources(script, call, currentValue, reads)
+      )
+        continue;
       const isImmediate = effect ? false : immediate(call.arguments[2]);
       if (isImmediate === undefined) continue;
       result.set(call.range[0], {
         target: target.name,
         expression: ctx.file.text.slice(assignment.right.range[0], assignment.right.range[1]),
         lazy: !effect && !isImmediate,
-        fromCallbackValue: !effect && readsParameter(script, callback, read, 0),
+        fromCallbackValue: currentValue !== undefined && variables.has(currentValue),
       });
     }
   } catch {
@@ -210,19 +229,20 @@ function writtenByTemplate(template: string, name: string): boolean {
   return false;
 }
 
-/** Variables the expression reads, or `undefined` when evaluating it has side effects. */
-function readVariables(script: IndexedScript, expression: AnyNode): Set<ScopeVariable> | undefined {
-  const read = new Set<ScopeVariable>();
+/** References the expression reads, or `undefined` when evaluating it has side effects. */
+function readReferences(script: IndexedScript, expression: AnyNode) {
+  const reads = new Map<AnyNode, ScopeVariable | null>();
   let pure = true;
   const visit = (node: AnyNode) => {
+    node = unwrapTs(node);
     if (!pure || !node?.type) return;
     if (SIDE_EFFECT_TYPES.has(node.type)) {
       pure = false;
       return;
     }
     if (node.type === "Identifier") {
-      const variable = script.references.get(node)?.resolved;
-      if (variable) read.add(variable);
+      const reference = script.references.get(node);
+      if (reference) reads.set(node, reference.resolved);
     }
     for (const key of script.visitorKeys[node.type] ?? []) {
       const value = node[key];
@@ -231,35 +251,94 @@ function readVariables(script: IndexedScript, expression: AnyNode): Set<ScopeVar
     }
   };
   visit(expression);
-  return pure ? read : undefined;
+  return pure ? reads : undefined;
 }
 
 /**
- * Whether the assigned value comes from the watched value: the callback's first parameter or a
- * variable the source reads. Old values and onCleanup have no computed() equivalent.
+ * The assignment can read the watched value and constants. Reading other state takes a snapshot
+ * that a computed() would track independently.
  */
 function derivesFromSources(
   script: IndexedScript,
   call: AnyNode,
-  callback: AnyNode,
-  read: Set<ScopeVariable>,
+  currentValue: ScopeVariable | undefined,
+  reads: Map<AnyNode, ScopeVariable | null>,
 ): boolean {
-  if (readsParameter(script, callback, read, 1) || readsParameter(script, callback, read, 2))
-    return false;
-  if (readsParameter(script, callback, read, 0)) return true;
-  const sources = readVariables(script, call.arguments[0]);
-  return [...(sources ?? [])].some((variable) => read.has(variable));
+  const source = unwrapTs(call.arguments[0]);
+  const sources: AnyNode[] = source?.type === "ArrayExpression" ? source.elements : [source];
+  const watched = sources.flatMap((source) => watchedAccess(script, source) ?? []);
+  if (currentValue) watched.push({ variable: currentValue, path: [] });
+  let usesWatchedValue = false;
+  for (const [identifier, variable] of reads) {
+    if (!variable) return false;
+    const path = readPath(script, identifier);
+    if (!path) return false;
+    if (
+      watched.some(
+        (access) =>
+          access.variable === variable &&
+          access.path.length === path.length &&
+          access.path.every((key, index) => key === path[index]),
+      )
+    ) {
+      usesWatchedValue = true;
+      continue;
+    }
+    const definition = variable.defs[0];
+    if (path.length || definition?.type !== "Variable") return false;
+    const node: AnyNode = definition.node;
+    const init = unwrapTs(node.init);
+    if (constBinding(script, node) !== variable || init?.type !== "Literal" || init.regex)
+      return false;
+  }
+  return usesWatchedValue;
 }
 
-function readsParameter(
-  script: IndexedScript,
-  callback: AnyNode,
-  read: Set<ScopeVariable>,
-  index: number,
-): boolean {
-  const names = new Set(bindingNames(callback.params[index]));
-  if (!names.size) return false;
-  return (script.scopeManager.acquire(callback)?.variables ?? []).some(
-    (variable) => names.has(variable.name) && read.has(variable),
-  );
+interface WatchedAccess {
+  variable: ScopeVariable;
+  path: string[];
+}
+
+function watchedAccess(script: IndexedScript, source: AnyNode): WatchedAccess | undefined {
+  source = unwrapTs(source);
+  if (source?.type === "Identifier") {
+    const variable = script.references.get(source)?.resolved;
+    const definition = variable?.defs[0];
+    if (!variable || definition?.type !== "Variable") return;
+    const declarator: AnyNode = definition.node;
+    const init = unwrapTs(declarator.init);
+    return constBinding(script, declarator) === variable &&
+      init?.type === "CallExpression" &&
+      vueApiCall(script, init.callee, REF_SOURCES)
+      ? { variable, path: ["value"] }
+      : undefined;
+  }
+  if (!FUNCTION_TYPES.has(source?.type) || source.async || source.generator) return;
+  let value = source.body;
+  if (value.type === "BlockStatement") {
+    if (value.body.length !== 1 || value.body[0].type !== "ReturnStatement") return;
+    value = value.body[0].argument;
+  }
+  const path: string[] = [];
+  value = unwrapTs(value);
+  while (value?.type === "MemberExpression") {
+    const key = memberName(value);
+    if (value.optional || key === undefined) return;
+    path.unshift(key);
+    value = unwrapTs(value.object);
+  }
+  const variable = value?.type === "Identifier" && script.references.get(value)?.resolved;
+  return variable ? { variable, path } : undefined;
+}
+
+function readPath(script: IndexedScript, identifier: AnyNode): string[] | undefined {
+  const path: string[] = [];
+  let [parent, child] = valueParent(script, identifier);
+  while (parent?.type === "MemberExpression" && parent.object === child) {
+    const key = memberName(parent);
+    if (parent.optional || key === undefined) return;
+    path.push(key);
+    [parent, child] = valueParent(script, parent);
+  }
+  return path;
 }

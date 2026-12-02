@@ -1085,17 +1085,17 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/composables/no-nested-autoimport-assumption": {
     description:
-      "Flags nested autoimport assumption in Nuxt composables code before it leaks into runtime behavior.",
-    why: "Auto-imports are global within a project. Explicit names and imports prevent local code from shadowing framework composables.",
+      "Reports a nested composable when a script references its name without an import and the app's auto-import evidence shows the name is unavailable. Without a resolved registry, the rule only checks source configurations it can interpret.",
+    why: "Nuxt scans top-level composable files and follows their re-exports. A nested export outside that scan needs an explicit import.",
     recommendedReplacement:
-      "Remove nested autoimport assumption, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Import the composable explicitly, re-export it from a top-level composables file, or configure imports.dirs.",
     examples: [
       {
-        title: "Export nested composables explicitly",
+        title: "Re-export a nested composable",
         language: "ts",
         invalid:
-          "// app/composables/nested/useThing.ts\nexport function useThing() {\n  return useState('thing')\n}",
-        valid: "// app/composables/useThing.ts\nexport { useThing } from './nested/useThing'",
+          "// app/composables/nested/useThing.ts\nexport function useThing() { return useState('thing') }\n// app/pages/index.vue (script setup)\nuseThing()",
+        valid: "// app/composables/index.ts\nexport { useThing } from './nested/useThing'",
       },
     ],
   },
@@ -2029,17 +2029,18 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/shared/no-nested-shared-autoimport-assumption": {
     description:
-      "Flags nested shared autoimport assumption in Nuxt shared code before it leaks into runtime behavior.",
-    why: "Auto-imports are global within a project. Explicit names and imports prevent local code from shadowing framework composables.",
+      "Reports a nested shared utility or type when a script references its name without an import and the name is unavailable in that consumer's app or Nitro auto-import registry. Without a resolved registry, the rule only checks source configurations it can interpret.",
+    why: "Nuxt scans the top level of shared/utils and shared/types. A nested export outside that scan needs an explicit import.",
     recommendedReplacement:
-      "Remove nested shared autoimport assumption, or move it to the Nuxt runtime/API that owns that behavior.",
+      "Import the export explicitly or re-export it from a top-level shared/utils or shared/types file.",
     examples: [
       {
-        title: "Export nested shared utilities explicitly",
+        title: "Import a nested shared utility",
         language: "ts",
         invalid:
-          "// shared/utils/nested/math.ts\nexport const add = (a: number, b: number) => a + b",
-        valid: "// shared/utils/math.ts\nexport { add } from './nested/math'",
+          "// shared/utils/nested/math.ts\nexport const add = (a: number, b: number) => a + b\n// app/composables/useTotal.ts\nexport const useTotal = () => add(1, 2)",
+        valid:
+          "// app/composables/useTotal.ts\nimport { add } from '#shared/utils/nested/math'\nexport const useTotal = () => add(1, 2)",
       },
     ],
   },
@@ -3226,10 +3227,10 @@ export const ruleDocumentationMetadata = {
   },
   "vue/reactivity/prefer-computed-over-watch-assign": {
     description:
-      "Finds watchers whose only effect is assigning a value derived from their sources to a local ref.",
-    why: "A ref fed by a watcher is a second copy of derived state. A watch() without immediate does not run until a source changes, and Vue skips it entirely during server rendering, so the ref keeps its initial value until then. Other watchers write the ref in a later flush, so code that reads it right after changing a source sees the old value. computed() derives the value on read, caches it, and cannot drift from its sources.",
+      "Finds watchers that assign a value derived from their sources to a local ref. The rule skips assignments that call functions or take snapshots of other state.",
+    why: "A ref fed by a watcher is a second copy of derived state. A watch() without immediate keeps the ref's initial value until a source changes. Other watchers write the ref in a later flush, so code that reads it right after changing a source sees the old value. computed() derives the value on read and caches it.",
     recommendedReplacement:
-      "Replace the ref and the watcher with a computed(). This Rule is in the strict preset: a non-immediate watcher also skips its first run on the client, so server and client render the same initial value and the pattern is a design choice, not a hydration defect.",
+      "Use computed() when the value should be derived on the first read. Keep a non-immediate watcher if the ref should keep its initial value until the source changes.",
     examples: [
       {
         title: "Derive state with computed()",
@@ -3813,10 +3814,10 @@ export const ruleDocumentationMetadata = {
   },
   "vue/state/no-external-shared-state-mutation": {
     description:
-      "Finds shared state that a module exports with Vue's `reactive()` or `ref()` and changes directly in a public function or state method, but that two or more other files still write directly. Doctor detects assignments (including destructuring), `++`/`--`, `delete`, builtin `Object.assign`, and mutating methods on arrays, Maps, or Sets identified from the initializer. It also detects these writes and `v-model` in `<script setup>` templates. It follows static imports and named, default, namespace, and single-star forwarding, but does not guess which export wins in a barrel with multiple star exports. It reports at the declaration and links each detected external write. Reads, writes inside the owning module, writes through an alias such as `const s = store`, Pinia stores, props, and `defineModel` are not reported. Strict Preset only.",
+      "Finds shared state that a module exports with Vue's `reactive()` or `ref()` and changes directly in a public function or state method, but that two or more other files still write directly. Doctor detects assignments (including destructuring), `++`/`--`, `delete`, builtin `Object.assign`, and mutating methods on arrays, Maps, or Sets identified from the initializer. It also detects these writes and `v-model` in `<script setup>` templates. It follows static imports and named, default, namespace, and single-star forwarding, but does not guess which export wins in a barrel with multiple star exports. It reports at the declaration and links each detected external write. Named reset functions that only restore the initial values do not establish an action API. Reads, writes inside the owning module, writes through an alias such as `const s = store`, Pinia stores, props, and `defineModel` are not reported. Strict Preset only.",
     why: "Vue's state management guide shows a module that exports reactive state and recommends defining the actions that mutate it in the same module, so every change can be found and traced from one place. When the module already provides those actions and components still write the state directly, the changes are scattered across files and skip whatever the actions enforce, such as validation or derived bookkeeping.",
     recommendedReplacement:
-      "Call the module's existing actions from the components, or add an action for a change the module does not cover yet, such as a reset. Keep the state in the module; do not copy it into each component or move ownership into one component.",
+      "Call the module's existing actions from the components, or add an action for a change the module does not cover yet. Keep the state in the module; do not copy it into each component or move ownership into one component.",
     examples: [
       {
         title: "Change shared state through the store's actions",

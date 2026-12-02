@@ -366,6 +366,7 @@ export interface NuxtProjectInfo {
   installedModules?: string[];
   moduleSources?: NuxtModuleSource[];
   manifest?: {
+    generatedAt?: string;
     compilerScan?: boolean;
     appRegistrationIgnore?: NuxtAppRegistrationIgnore;
     scannedComposableFiles?: string[];
@@ -380,6 +381,7 @@ export interface NuxtProjectInfo {
     componentIslands?: NuxtDoctorManifest["componentIslands"];
     keyedComposables: NuxtKeyedComposable[];
     aliases: Record<string, string>;
+    autoImportCommentsDisable?: string[];
     autoImportTransform?: {
       include: Array<{ source: string; flags: string }>;
       exclude: Array<{ source: string; flags: string }>;
@@ -390,6 +392,7 @@ export interface NuxtProjectInfo {
     isCurrent: boolean;
     serverHandlers?: NuxtDoctorManifest["serverHandlers"];
     resolvedServerHandlers?: NuxtDoctorManifest["serverHandlers"];
+    nitroRegistrationResolutionIncomplete?: boolean;
     resolvedRouteRules?: Record<string, unknown>;
     inlineRouteRules?: boolean;
     routeRulePagesCurrent?: boolean;
@@ -528,6 +531,7 @@ export interface NuxtDoctorManifest {
   buildDir: string;
   compilerScan?: boolean;
   autoImportEnabled?: boolean;
+  autoImportCommentsDisable?: string[];
   autoImportHasResolver?: boolean;
   autoImportTransform?: {
     include: Array<{ source: string; flags: string }>;
@@ -543,6 +547,7 @@ export interface NuxtDoctorManifest {
   /** Resolved Nitro scan roots, separate from the server handler freshness inventory. */
   nitroScanDirs?: string[];
   nitroPlugins?: string[];
+  nitroRegistrationResolutionIncomplete?: boolean;
   /** Storage assessments for virtual registrations, keyed by exact Nitro plugin ID. */
   nitroVirtualPluginMounts?: Record<string, "no-mounts" | "unknown">;
   nitroAliases?: Record<string, string>;
@@ -1303,6 +1308,7 @@ export interface RuleFileStat {
   isFile(): boolean;
   isDirectory(): boolean;
   readonly size: number;
+  readonly mtimeMs: number;
 }
 
 export interface RuleDirEntry {
