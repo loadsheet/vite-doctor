@@ -1225,7 +1225,8 @@ function guardStatement(
     const verdict = guardVerdict(resolver, module, expression.callee.name);
     return verdict !== null && (!mustSettle || awaited || verdict.sync);
   };
-  const sessionBindings = (declarator: AnyNode): string[] => {
+  // The user bindings (`const { user } = ...`) and whole-session bindings (`const session = ...`) a session read declares.
+  const sessionRead = (declarator: AnyNode) => {
     let read = declarator.init;
     if (read?.type === "AwaitExpression") read = read.argument;
     if (
@@ -1236,14 +1237,18 @@ function guardStatement(
       read.arguments[0].name !== event ||
       [fn, ...enclosing].some((scope) => hasFunctionBinding(scope, read.callee.name))
     )
-      return [];
-    if (declarator.id.type === "Identifier") return [declarator.id.name];
-    if (declarator.id.type !== "ObjectPattern") return [];
-    return declarator.id.properties.flatMap((property: AnyNode) =>
-      property.type === "Property" && property.value.type === "Identifier"
+      return null;
+    if (declarator.id.type === "Identifier") return { users: [], sessions: [declarator.id.name] };
+    if (declarator.id.type !== "ObjectPattern") return { users: [], sessions: [] };
+    const users = declarator.id.properties.flatMap((property: AnyNode) =>
+      property.type === "Property" &&
+      !property.computed &&
+      SESSION_USER_FIELD.test(property.key.name ?? property.key.value) &&
+      property.value.type === "Identifier"
         ? [property.value.name]
         : [],
     );
+    return { users, sessions: [] };
   };
   const exits = (node: AnyNode, throwOnly: boolean): boolean => {
     const last = node.type === "BlockStatement" ? node.body.at(-1) : node;
@@ -1253,22 +1258,30 @@ function guardStatement(
       (!throwOnly && last?.type === "ReturnStatement" && !returnsEmpty(last))
     );
   };
-  const session: string[] = [];
+  const identity: SessionIdentity = { users: new Set(), sessions: new Set() };
+  // A request can already have written something by the time an inline check rejects it.
+  let effects = false;
   if (fn.body.type !== "BlockStatement") return isGuard(fn.body, false) ? 0 : -1;
   for (const [index, statement] of fn.body.body.entries()) {
     if (statement.type === "ReturnStatement")
       return isGuard(statement.argument, false) ? index : -1;
     if (statement.type === "ExpressionStatement") {
       if (isGuard(statement.expression, true)) return index;
+      effects = true;
     } else if (statement.type === "VariableDeclaration") {
       if (statement.declarations.some((item: AnyNode) => isGuard(item.init, true))) return index;
-      if (inlineSession) session.push(...statement.declarations.flatMap(sessionBindings));
+      for (const declarator of statement.declarations) {
+        const read = sessionRead(declarator);
+        for (const name of read?.users ?? []) identity.users.add(name);
+        for (const name of read?.sessions ?? []) identity.sessions.add(name);
+        if (!read && !isPure(declarator.init)) effects = true;
+      }
     } else if (statement.type === "IfStatement" && !statement.alternate) {
       if (
-        session.length &&
+        inlineSession &&
+        !effects &&
         exits(statement.consequent, false) &&
-        isMissingIdentityCondition(statement.test) &&
-        references(statement.test, session)
+        isMissingSessionUser(statement.test, identity)
       )
         return index;
       // A branch that can only throw ends the request, so it cannot skip a later guard.
@@ -1432,6 +1445,117 @@ function containsIdentityReturn(node: AnyNode): boolean {
     ([key, value]) =>
       key !== "parent" && value && typeof value === "object" && containsIdentityReturn(value),
   );
+}
+
+const SESSION_USER_FIELD = /^(?:user|userId|identity)$/;
+
+interface SessionIdentity {
+  /** Bindings that hold the session's user, such as `user` in `const { user } = await getUserSession(event)`. */
+  users: Set<string>;
+  /** Bindings that hold the whole session, such as `session` in `const session = await getUserSession(event)`. */
+  sessions: Set<string>;
+}
+
+// `!user`, `user == null`, or a disjunction whose operands all read only the session's user, such
+// as `!user || user.role !== "admin"`. Each form is true whenever the session has no user.
+function isMissingSessionUser(node: AnyNode, identity: SessionIdentity): boolean {
+  if (node?.type === "LogicalExpression" && node.operator === "||") {
+    const operands = disjuncts(node);
+    return (
+      operands.some((operand) => isMissingSessionUser(operand, identity)) &&
+      operands.every((operand) => readsOnlySessionUser(operand, identity))
+    );
+  }
+  if (node?.type === "UnaryExpression" && node.operator === "!")
+    return isSessionUser(node.argument, identity);
+  if (node?.type !== "BinaryExpression" || !["===", "=="].includes(node.operator)) return false;
+  const isNullish = (value: AnyNode) =>
+    (value?.type === "Literal" && value.value === null) ||
+    (value?.type === "Identifier" && value.name === "undefined");
+  return (
+    (isNullish(node.right) && isSessionUser(node.left, identity)) ||
+    (isNullish(node.left) && isSessionUser(node.right, identity))
+  );
+}
+
+function disjuncts(node: AnyNode): AnyNode[] {
+  return node?.type === "LogicalExpression" && node.operator === "||"
+    ? [...disjuncts(node.left), ...disjuncts(node.right)]
+    : [node];
+}
+
+function isSessionUser(node: AnyNode, identity: SessionIdentity): boolean {
+  if (node?.type === "ChainExpression") return isSessionUser(node.expression, identity);
+  if (node?.type === "Identifier") return identity.users.has(node.name);
+  return (
+    node?.type === "MemberExpression" &&
+    node.object.type === "Identifier" &&
+    identity.sessions.has(node.object.name) &&
+    SESSION_USER_FIELD.test(staticPropertyName(node) ?? "")
+  );
+}
+
+function readsOnlySessionUser(node: AnyNode, identity: SessionIdentity): boolean {
+  if (isSessionUser(node, identity)) return true;
+  switch (node?.type) {
+    case "Literal":
+      return true;
+    case "ChainExpression":
+      return readsOnlySessionUser(node.expression, identity);
+    case "MemberExpression":
+      return (
+        readsOnlySessionUser(node.object, identity) &&
+        (!node.computed || readsOnlySessionUser(node.property, identity))
+      );
+    case "CallExpression":
+      return (
+        node.callee.type !== "Identifier" &&
+        [node.callee, ...node.arguments].every((part) => readsOnlySessionUser(part, identity))
+      );
+    case "UnaryExpression":
+      return node.operator !== "delete" && readsOnlySessionUser(node.argument, identity);
+    case "BinaryExpression":
+    case "LogicalExpression":
+      return [node.left, node.right].every((part) => readsOnlySessionUser(part, identity));
+    default:
+      return false;
+  }
+}
+
+// Values whose evaluation cannot write anything, so a declaration of one is not an earlier effect.
+function isPure(node: AnyNode): boolean {
+  switch (node?.type) {
+    case undefined:
+    case "Literal":
+    case "Identifier":
+    case "ArrowFunctionExpression":
+    case "FunctionExpression":
+      return true;
+    case "TemplateLiteral":
+      return node.expressions.every(isPure);
+    case "ArrayExpression":
+      return node.elements.every(isPure);
+    case "ObjectExpression":
+      return node.properties.every(
+        (property: AnyNode) =>
+          property.type === "Property" &&
+          (!property.computed || isPure(property.key)) &&
+          isPure(property.value),
+      );
+    case "MemberExpression":
+      return isPure(node.object) && (!node.computed || isPure(node.property));
+    case "ChainExpression":
+      return isPure(node.expression);
+    case "UnaryExpression":
+      return node.operator !== "delete" && isPure(node.argument);
+    case "BinaryExpression":
+    case "LogicalExpression":
+      return isPure(node.left) && isPure(node.right);
+    case "ConditionalExpression":
+      return isPure(node.test) && isPure(node.consequent) && isPure(node.alternate);
+    default:
+      return false;
+  }
 }
 
 function isMissingIdentityCondition(node: AnyNode): boolean {

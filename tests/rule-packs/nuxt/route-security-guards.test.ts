@@ -895,6 +895,30 @@ export default defineHandler(async (event) => {
       "the session check has an else branch",
       "const { user } = await getUserSession(event); if (!user) { return sendRedirect(event, '/login') } else { console.log(user) } return listInvoices()",
     ],
+    [
+      "a write runs before the session check",
+      "await persistAdminChanges(event); const { user } = await getUserSession(event); if (!user) throw createError({ statusCode: 401 }); return { ok: true }",
+    ],
+    [
+      "a declaration with a side effect runs before the session check",
+      "const saved = await persistAdminChanges(event); const { user } = await getUserSession(event); if (!user) throw createError({ statusCode: 401 }); return saved",
+    ],
+    [
+      "the check tests a session field other than the user",
+      "const session = await getUserSession(event); if (!session.locale) throw createError({ statusCode: 400 }); return await listAdminRecords()",
+    ],
+    [
+      "the check tests a destructured session field other than the user",
+      "const { locale } = await getUserSession(event); if (!locale) throw createError({ statusCode: 400 }); return await listAdminRecords()",
+    ],
+    [
+      "the missing user comes from the query and the session is another operand",
+      "const session = await getUserSession(event); const { user } = getQuery(event); if (!user || session.locale === 'unsupported') throw createError({ statusCode: 401 }); return await listAdminRecords()",
+    ],
+    [
+      "the session user check is mixed with an unrelated operand",
+      "const { user } = await getUserSession(event); const query = getQuery(event); if (!user || query.preview) return sendRedirect(event, '/login'); return await listAdminRecords()",
+    ],
   ])("still reports when %s", async (_, body) => {
     expect(
       await reported({
