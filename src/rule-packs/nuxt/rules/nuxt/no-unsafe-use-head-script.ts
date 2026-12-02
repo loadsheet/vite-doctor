@@ -1084,25 +1084,52 @@ function hasDynamicScriptEntry(reader: ValueReader, node: AnyNode): boolean {
       isRuntimeSource(resolve, value)
     );
   }
-  const properties = new Map<string, AnyNode>();
+  const properties = new Map<string, AnyNode[]>();
   for (const [key, value] of reader.properties(node, true)) {
     if (key === "innerHTML" || key === "textContent" || key === "children") {
-      properties.set(key, value);
+      properties.set(key, [value]);
     } else {
       const name = key.toLowerCase();
-      if (name === "src" || name === "type") properties.set(name, value);
+      if (name === "src" || name === "type") {
+        const values = properties.get(name);
+        if (values) values.push(value);
+        else properties.set(name, [value]);
+      }
     }
   }
-  if (isDataScriptType(resolve, properties.get("type"))) return false;
+  const resolveAttribute = (name: string, matches: ValuePredicate): boolean => {
+    for (const value of (properties.get(name) ?? []).toReversed()) {
+      let fallsThrough = false;
+      if (
+        resolve(value, (node) => {
+          if (
+            node.type === "MissingValue" ||
+            (node.type === "UnaryExpression" && node.operator === "void") ||
+            (node.type === "Identifier" &&
+              node.name === "undefined" &&
+              !resolveLexicalBinding(node))
+          ) {
+            fallsThrough = true;
+            return false;
+          }
+          return matches(node);
+        })
+      )
+        return true;
+      if (!fallsThrough) return false;
+    }
+    return matches(MISSING_VALUE);
+  };
+  if (isDataScriptType((matches) => resolveAttribute("type", matches))) return false;
   for (const name of SCRIPT_SOURCE_FIELDS) {
-    if (resolve(properties.get(name), (value) => isRuntimeSource(resolve, value))) return true;
+    if (resolveAttribute(name, (value) => isRuntimeSource(resolve, value))) return true;
   }
   return false;
 }
 
-function isDataScriptType(resolve: ResolveValue, input: AnyNode): boolean {
+function isDataScriptType(someType: (matches: ValuePredicate) => boolean): boolean {
   let hasDataType = false;
-  const hasOtherType = resolve(input, (node) => {
+  const hasOtherType = someType((node) => {
     const value =
       node.type === "Literal"
         ? node.value

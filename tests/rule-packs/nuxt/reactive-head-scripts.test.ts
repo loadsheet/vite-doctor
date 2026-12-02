@@ -254,6 +254,20 @@ test.each([
   ],
   [true, `useHead({ script: [{ SRC: config.public.widgetUrl }] })`],
   [false, `useHead({ script: [{ src: config.public.widgetUrl, SRC: '/widget.js' }] })`],
+  [true, `useHead({ script: [{ src: config.public.widgetUrl, SRC: undefined }] })`],
+  [false, `useHead({ script: [{ src: config.public.widgetUrl, SRC: null }] })`],
+  [
+    false,
+    `useHead({ script: [{ type: 'application/json', TYPE: undefined, innerHTML: config.public.widgetSnippet }] })`,
+  ],
+  [
+    true,
+    `useHead({ script: [{ type: 'module', TYPE: computed(() => enabled ? undefined : 'application/json'), innerHTML: config.public.widgetSnippet }] })`,
+  ],
+  [
+    false,
+    `useHead({ script: [{ type: 'application/ld+json', TYPE: computed(() => enabled ? undefined : 'application/json'), innerHTML: config.public.widgetSnippet }] })`,
+  ],
   [
     false,
     `useHead({ script: [{ src: '/first.js', SRC: '/last.js', ...{ src: config.public.widgetUrl } }] })`,
