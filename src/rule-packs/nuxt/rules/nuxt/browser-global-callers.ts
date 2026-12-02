@@ -12,6 +12,7 @@ import type {
 // oxlint-disable-next-line no-restricted-imports -- callers must respect the authored source exclusions.
 import { DEFAULT_EXCLUDE } from "../../../../core/internal/source-inventory.js";
 import {
+  isClientGuardedExecution,
   isClientOnlyNuxtHookCallback,
   isDeferredVueWatcherCallback,
   isDeferredVueUseWatcherCallback,
@@ -48,6 +49,7 @@ import {
   nuxtSourcePath,
 } from "./file-classification.js";
 import { isVueUseClientCallbackRegistration } from "./vueuse-callback-evidence.js";
+import { initiallyInactiveTemplateBranches, isRenderedTemplateName } from "./execution-evidence.js";
 
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 const SOURCE_EXCLUDE = [...DEFAULT_EXCLUDE, "**/*.config.*", "**/{scripts,build}/**"];
@@ -70,6 +72,7 @@ interface Use {
   node: AnyNode;
   callee: string;
   rendered?: boolean;
+  passed?: boolean;
 }
 
 /** A name in scope whose value holds the traced function at `path`: `[]` is the function itself. */
@@ -84,6 +87,7 @@ interface Trace {
   seen: Set<string>;
   hops: number;
   registrationReferences?: Set<AnyNode>;
+  positive?: boolean;
 }
 
 interface Owner {
@@ -137,6 +141,18 @@ export function browserGlobalSsrCaller(
     return undefined;
   const caller = findSsrCaller(ctx, source, owner, new Set(), 0, initialRender, graph);
   return entry ? (caller ?? null) : caller;
+}
+
+export function provenBrowserGlobalSsrCaller(ctx: RuleContext, node: AnyNode) {
+  if (!ctx.file.scriptAst) return undefined;
+  const source: Source = {
+    file: ctx.file.path,
+    text: ctx.file.text,
+    program: ctx.file.scriptAst,
+    template: ctx.file.templateAst ?? null,
+    isModule: !ctx.file.isVueSfc,
+  };
+  return ssrCallSite(ctx, { source, node, callee: "" }, new Set(), 0, false, undefined, true);
 }
 
 export function requiresNuxtSsrProof(ctx: RuleContext) {
@@ -493,6 +509,7 @@ function findSsrCaller(
   depth: number,
   initialRender: boolean,
   graph?: ImportGraph,
+  positive = false,
 ): SsrCaller | null | undefined {
   const key = `${source.file}#${owner.target?.start ?? owner.name}`;
   if (depth > MAX_DEPTH) return undefined;
@@ -503,10 +520,11 @@ function findSsrCaller(
     seen: new Set(),
     hops: 0,
     registrationReferences: owner.registrationReferences,
+    positive,
   };
   let unresolved = false;
   for (const use of usesOf(trace, source, owner.name, owner.target)) {
-    const found = ssrCallSite(ctx, use, visited, depth, initialRender, graph);
+    const found = ssrCallSite(ctx, use, visited, depth, initialRender, graph, positive);
     if (found) return found;
     unresolved ||= found === undefined;
   }
@@ -546,6 +564,7 @@ function findSsrCaller(
           depth + 1,
           initialRender,
           graph,
+          positive,
         );
         if (found) return found;
         unresolved ||= found === undefined;
@@ -561,7 +580,7 @@ function findSsrCaller(
       for (const local of locals) {
         for (const path of paths) {
           for (const use of usesOf(trace, caller, local, undefined, path)) {
-            const found = ssrCallSite(ctx, use, visited, depth, initialRender, graph);
+            const found = ssrCallSite(ctx, use, visited, depth, initialRender, graph, positive);
             if (found) return found;
             unresolved ||= found === undefined;
           }
@@ -611,8 +630,10 @@ function ssrCallSite(
   depth: number,
   initialRender: boolean,
   graph?: ImportGraph,
+  positive = false,
 ): SsrCaller | null | undefined {
   const { source, node } = use;
+  if (positive && use.passed) return undefined;
   if (
     isClientOnlyPath(source.file) ||
     ctx.helpers.isNuxtServerFile(relative(ctx.project.root, source.file))
@@ -639,6 +660,15 @@ function ssrCallSite(
   if (use.rendered) return reachableSite();
   const nuxt = callerNuxt(ctx, source.file);
   if (
+    positive &&
+    isClientGuardedExecution(
+      node,
+      { source: source.text, nuxt, vueSfc: !source.isModule },
+      (test) => isFrameworkApiReference(test, "isClient", /^@vueuse\/(?:core|shared)$/, nuxt),
+    )
+  )
+    return null;
+  if (
     !initialRender &&
     !source.isModule &&
     node.type === "Identifier" &&
@@ -646,6 +676,7 @@ function ssrCallSite(
   )
     return null;
   if (
+    !positive &&
     ctx.helpers.isClientOnlyExecutionContext(node, source.text, {
       initialRender,
       vueSfc: !source.isModule,
@@ -656,8 +687,10 @@ function ssrCallSite(
     return null;
   let fn = nearestFunctionOrProgram(node.__doctorParent);
   while (fn && fn.type !== "Program") {
+    if (positive && fn.generator) return undefined;
     if (isRouterScrollBehavior(source, fn)) return null;
     if (isVueUseClientCallbackRegistration(ctx, source, fn)) return null;
+    if (positive && isClientOnlyNuxtHookCallback(fn, nuxt)) return null;
     const pluginEntry = clientPluginEntryOwner(ctx, source, fn);
     if (pluginEntry) {
       const caller = findSsrCaller(
@@ -668,11 +701,28 @@ function ssrCallSite(
         depth + 1,
         initialRender,
         graph,
+        positive,
       );
       return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : null;
     }
     const holder = objectHolding(fn);
     const parent = holder.__doctorParent;
+    if (positive) {
+      let callee = fn;
+      while (expression(callee.__doctorParent, true) === fn) callee = callee.__doctorParent;
+      const invocation = callee.__doctorParent;
+      const directCall =
+        (invocation?.type === "CallExpression" || invocation?.type === "NewExpression") &&
+        invocation.callee === callee;
+      if (directCall) {
+        fn = nearestFunctionOrProgram(invocation);
+        continue;
+      }
+      if (!clientPlugin && isSsrPluginSetup(ctx, source, fn, holder, nuxt)) return reachableSite();
+      if (!source.isModule && isSsrComponentSetup(fn, holder, nuxt)) return reachableSite();
+      if (hasRenderedComputedGetter(ctx, source, fn, nuxt)) return reachableSite();
+      break;
+    }
     if (
       (parent?.type === "CallExpression" || parent?.type === "NewExpression") &&
       (parent.arguments?.includes(holder) || parent.callee === fn)
@@ -693,9 +743,107 @@ function ssrCallSite(
   if (fn.type === "Program") return reachableSite();
   const owner = functionOwner(fn);
   if (!owner) return undefined;
-  if (isComposableName(owner.name) && !requiresProof) return site();
-  const caller = findSsrCaller(ctx, source, owner, visited, depth + 1, initialRender, graph);
+  if (!positive && isComposableName(owner.name) && !requiresProof) return site();
+  const caller = findSsrCaller(
+    ctx,
+    source,
+    owner,
+    visited,
+    depth + 1,
+    initialRender,
+    graph,
+    positive,
+  );
   return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : caller;
+}
+
+function isSsrPluginSetup(
+  ctx: RuleContext,
+  source: Source,
+  fn: AnyNode,
+  holder: AnyNode,
+  nuxt?: NuxtProjectInfo,
+) {
+  if (!source.isModule || !isNuxtSsrEntryPath(ctx, source.file)) return false;
+  const call = holder.__doctorParent;
+  if (call?.type !== "CallExpression" || call.__doctorParent?.type !== "ExportDefaultDeclaration")
+    return false;
+  if (call.arguments[0] !== holder || (fn !== holder && pluginProperty(holder, "setup") !== fn))
+    return false;
+  return (
+    isFrameworkApiReference(
+      call.callee,
+      "defineNuxtPlugin",
+      /^(?:#app(?:\/nuxt)?|nuxt\/app)$/,
+      nuxt,
+    ) ||
+    (call.callee?.name === "defineNuxtPlugin" &&
+      !!nuxt?.autoImportEnabled &&
+      !nuxt.autoImportsAuthoritative &&
+      !nuxt.autoImports.has("defineNuxtPlugin") &&
+      !localEvidence(source.program).binding(call.callee))
+  );
+}
+
+function isSsrComponentSetup(fn: AnyNode, holder: AnyNode, nuxt?: NuxtProjectInfo) {
+  if (fn === holder || !["setup", "data"].some((name) => pluginProperty(holder, name) === fn))
+    return false;
+  const parent = holder.__doctorParent;
+  if (parent?.type === "ExportDefaultDeclaration") return true;
+  return (
+    parent?.type === "CallExpression" &&
+    parent.arguments[0] === holder &&
+    parent.__doctorParent?.type === "ExportDefaultDeclaration" &&
+    (isFrameworkApiReference(
+      parent.callee,
+      "defineComponent",
+      /^(?:vue|@vue\/(?:runtime-core|runtime-dom))$/,
+      nuxt,
+    ) ||
+      isFrameworkApiReference(
+        parent.callee,
+        "defineNuxtComponent",
+        /^(?:#app(?:\/composables\/component)?|nuxt\/app)$/,
+        nuxt,
+      ))
+  );
+}
+
+function hasRenderedComputedGetter(
+  ctx: RuleContext,
+  source: Source,
+  fn: AnyNode,
+  nuxt?: NuxtProjectInfo,
+) {
+  if (source.file !== ctx.file.path || source.isModule) return false;
+  const call = fn.__doctorParent;
+  const declaration = call?.__doctorParent;
+  return (
+    call?.type === "CallExpression" &&
+    call.arguments[0] === fn &&
+    (isFrameworkApiReference(
+      call.callee,
+      "computed",
+      /^(?:vue|@vue\/(?:runtime-core|runtime-dom))$/,
+      nuxt,
+    ) ||
+      (call.callee?.name === "computed" &&
+        !!nuxt?.autoImportEnabled &&
+        !nuxt.autoImportsAuthoritative &&
+        !nuxt.autoImports.has("computed") &&
+        !localEvidence(source.program).binding(call.callee))) &&
+    declaration?.type === "VariableDeclarator" &&
+    declaration.init === call &&
+    declaration.id?.type === "Identifier" &&
+    declaration.__doctorParent?.kind === "const" &&
+    declaration.__doctorParent.__doctorParent?.type === "Program" &&
+    isRenderedTemplateName(
+      ctx,
+      declaration.id.name,
+      undefined,
+      initiallyInactiveTemplateBranches(ctx),
+    )
+  );
 }
 
 function isRouterScrollBehavior(source: Source, fn: AnyNode): boolean {
@@ -893,7 +1041,7 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
     if (callee === "defineExpose") return;
     if (callee === "provide" && parent.arguments[1] === value) {
       if (!injectUses(trace, source, parent.arguments[0], path, uses))
-        uses.push({ source, node: value, callee });
+        uses.push({ source, node: value, callee, passed: true });
       return;
     }
     // The wrapper only calls the function when its own result is called.
@@ -901,7 +1049,7 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
       valueUses(trace, source, parent, { name: root.name, path }, uses);
       return;
     }
-    uses.push({ source, node: value, callee: callee ?? root.name });
+    uses.push({ source, node: value, callee: callee ?? root.name, passed: true });
     return;
   }
   if (parent?.type === "VariableDeclarator" && parent.init === value) {
@@ -1123,6 +1271,7 @@ function expressionUses(
       (parent.callee === value || parent.arguments?.includes(value))
     ) {
       if (parent.callee === value && path.length) continue;
+      if (trace.positive && parent.callee !== value) continue;
       // A call inside an inline function runs only when something calls that function.
       const fn = outermostTemplateFunction(value, parents);
       if (!fn) {
@@ -1132,7 +1281,7 @@ function expressionUses(
       const fnParent = parents.get(fn);
       if (
         fnParent?.type === "CallExpression" &&
-        (fnParent.callee === fn || fnParent.arguments?.includes(fn))
+        (fnParent.callee === fn || (!trace.positive && fnParent.arguments?.includes(fn)))
       )
         rendered(fn);
       else if (binding && fn === parsed) boundUses(fn, [], rendered);
