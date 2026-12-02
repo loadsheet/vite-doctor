@@ -169,6 +169,7 @@ function isClientOnlyExecutionContext(
     if (isClientOnlyCallback(functionAncestor, source)) return true;
     if (isClientOnlyComponentOption(functionAncestor, source, context.nuxt)) return true;
     if (isDeferredCallback(functionAncestor, context)) return true;
+    if (isComputedSetterUnreachableOnServer(functionAncestor, context)) return true;
     const propertyName = getObjectPropertyKeyName(functionAncestor);
     if (propertyName && /^on[A-Z]/.test(propertyName) && !FETCH_INTERCEPTORS.has(propertyName))
       return true;
@@ -392,21 +393,7 @@ function isRefFilledOnlyOnClient(identifier: any, init: any, context: GuardConte
   )
     return false;
   const program = getDoctorParents(identifier).at(-1);
-  if (context.vueSfc) {
-    const facts = guardSfc(program, context);
-    if (!facts || facts.errors.length) return false;
-    const { script, scriptSetup, template, cssVars } = facts.descriptor;
-    const name = new RegExp(`(?<![\\w$])${identifier.name.replace(/\$/g, "\\$")}(?![\\w$])`, "u");
-    const mayReferenceRef = (text: string) => name.test(text) || /\\u|&(?:#|\w+;)/.test(text);
-    if (
-      (script && scriptSetup) ||
-      template?.src ||
-      (template?.lang && template.lang !== "html") ||
-      mayReferenceRef(template?.content ?? "") ||
-      cssVars.some(mayReferenceRef)
-    )
-      return false;
-  }
+  if (mayReferenceFromSfc(identifier.name, program, context)) return false;
   let filledOnServer = false;
   let filledOnClient = mounted;
   walkAst(program, (node) => {
@@ -437,6 +424,86 @@ function isRefFilledOnlyOnClient(identifier: any, init: any, context: GuardConte
     else filledOnServer = true;
   });
   return filledOnClient && !filledOnServer;
+}
+
+function mayReferenceFromSfc(
+  name: string,
+  program: DoctorParent | undefined,
+  context: GuardContext,
+) {
+  if (!context.vueSfc) return false;
+  const facts = guardSfc(program, context);
+  if (!facts || facts.errors.length) return true;
+  const { script, scriptSetup, template, cssVars } = facts.descriptor;
+  const boundary = "[$\\p{ID_Continue}\\u200c\\u200d]";
+  const identifier = new RegExp(
+    `(?<!${boundary})${name.replace(/\$/g, "\\$")}(?!${boundary})`,
+    "u",
+  );
+  const mayReference = (text: string) => identifier.test(text) || /\\u|&(?:#|\w+;)/.test(text);
+  return (
+    Boolean(
+      (script && scriptSetup) || template?.src || (template?.lang && template.lang !== "html"),
+    ) ||
+    mayReference(template?.content ?? "") ||
+    cssVars.some(mayReference)
+  );
+}
+
+function isComputedSetterUnreachableOnServer(functionNode: any, context: GuardContext): boolean {
+  const property = functionNode.__doctorParent;
+  if (
+    property?.type !== "Property" ||
+    property.kind !== "init" ||
+    property.value !== functionNode ||
+    (property.computed ? property.key?.value : (property.key?.name ?? property.key?.value)) !==
+      "set"
+  )
+    return false;
+  const options = property.__doctorParent;
+  const call = options?.__doctorParent;
+  if (
+    options?.type !== "ObjectExpression" ||
+    call?.type !== "CallExpression" ||
+    call.arguments[0] !== options ||
+    !isVueCompositionCall(call, "computed", context.nuxt)
+  )
+    return false;
+  const binding = call.__doctorParent;
+  const declaration = binding?.__doctorParent;
+  if (
+    binding?.type !== "VariableDeclarator" ||
+    binding.init !== call ||
+    binding.id.type !== "Identifier" ||
+    declaration?.kind !== "const" ||
+    declaration.__doctorParent?.type === "ExportNamedDeclaration" ||
+    constDeclarator(binding.id) !== binding
+  )
+    return false;
+  const program = getDoctorParents(binding).at(-1);
+  const name = binding.id.name;
+  if (program?.type !== "Program" || mayReferenceFromSfc(name, program, context)) return false;
+
+  let unreachable = true;
+  walkAst(program, (node) => {
+    const ref = node as any;
+    if (!unreachable || ref.type !== "Identifier" || ref.name !== name || ref === binding.id)
+      return;
+    const parent = ref.__doctorParent;
+    if (!isValueReference(ref) && !(parent?.type === "ExportSpecifier" && parent.local === ref))
+      return;
+    if (constDeclarator(ref) !== binding) return;
+    if (
+      parent?.type !== "MemberExpression" ||
+      parent.object !== ref ||
+      (parent.computed ? parent.property?.value : parent.property?.name) !== "value"
+    ) {
+      unreachable = false;
+    } else if (isWriteTarget(parent) && !isProvenClientWrite(parent, context)) {
+      unreachable = false;
+    }
+  });
+  return unreachable;
 }
 
 function isWriteTarget(node: any): boolean {
@@ -1278,7 +1345,7 @@ export function isDeferredVueWatcherCallback(
   if (call?.type !== "CallExpression") return false;
   const index = call.arguments?.indexOf(argument);
   if (index !== 0 && index !== 1) return false;
-  const callee = WATCH_CALLEES.find((api) => isVueWatcherCall(call, api, nuxt));
+  const callee = WATCH_CALLEES.find((api) => isVueCompositionCall(call, api, nuxt));
   if (!callee || (callee !== "watch" && index !== 0)) return false;
   if (call.arguments.slice(0, index).some((item: any) => item?.type === "SpreadElement"))
     return false;
@@ -1303,7 +1370,7 @@ function hasLazyWatchOptions(node: unknown, watch: boolean): boolean {
   return watch ? flush === "pre" || flush === "post" : flush === "post";
 }
 
-function isVueWatcherCall(call: any, api: string, nuxt?: NuxtProjectInfo): boolean {
+function isVueCompositionCall(call: any, api: string, nuxt?: NuxtProjectInfo): boolean {
   const callee = unwrapTsExpression(call.callee);
   const namespace = callee?.type === "MemberExpression" && !callee.computed;
   const reference = namespace ? callee.object : callee;

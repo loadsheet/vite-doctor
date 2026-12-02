@@ -314,6 +314,33 @@ export function sendWhenHidden() {
   expect(time.diagnostics).toHaveLength(0);
 });
 
+test.each([
+  ["reading the value", "console.log(theme.value)", false],
+  ["assigning in setup", "theme.value = 'light'", true],
+  ["assigning in a mount hook", "onMounted(() => { theme.value = 'light' })", false],
+  ["assigning in a hook argument", "onMounted(theme.value = 'light')", true],
+  ["passing the ref to unknown code", "applyTheme(theme)", true],
+] as const)(
+  "writable computed setter SSR reachability: %s",
+  async (_label, setup, runsOnServer) => {
+    const result = await runRuleFixture({
+      rule: noBrowserGlobalInUniversalCode,
+      framework: "nuxt",
+      files: {
+        "app/components/ThemePicker.vue": `<script setup lang="ts">
+import { computed, onMounted } from 'vue'
+const theme = computed({
+  get: () => 'dark',
+  set: (value) => { window.localStorage.setItem('theme', value) },
+})
+${setup}
+</script>`,
+      },
+    });
+    expect(result.diagnostics).toHaveLength(runsOnServer ? 1 : 0);
+  },
+);
+
 test("Nuxt runtime rules skip content, config, generated, client-only, and external package noise", async () => {
   const markdownMiddleware = await runRuleFixture({
     rule: noRouteMiddlewareApiSecurity,
