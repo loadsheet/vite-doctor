@@ -932,9 +932,11 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt-image/require-alt": {
-    description: "Checks that Nuxt project code includes the alt needed for predictable behavior.",
-    why: "Images affect accessibility, layout stability, and performance. Nuxt Image gives the framework enough information to optimize them.",
-    recommendedReplacement: "Add meaningful alt text, or an empty alt for decorative images.",
+    description:
+      "Checks for missing alt on image elements. Missing alt is a warning when static template evidence shows that the rendered image is hidden from assistive technology or has a presentational role that is not overridden.",
+    why: "An alt attribute gives an image a text alternative or explicitly marks it as decorative.",
+    recommendedReplacement:
+      'Describe meaningful images in alt. Add alt="" when an image is decorative or repeats a visible label.',
     examples: [
       {
         title: "Add alt",
