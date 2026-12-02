@@ -1,4 +1,5 @@
 import type { AnyNode, Declaration, Root } from "postcss";
+import { alphaOf } from "./paint.js";
 
 export interface StyleColor {
   /** SFC offsets of the color literal. */
@@ -6,6 +7,10 @@ export interface StyleColor {
   end: number;
   text: string;
   property: string;
+  /** Opacity from 0 to 1 when the literal sets one, such as `rgba(0, 0, 0, 0.3)` or `#0000004d`. */
+  alpha?: number;
+  /** Identifies the rule the declaration belongs to, so colors of one rule can be matched. */
+  rule: number;
 }
 
 interface StyleBlock {
@@ -69,7 +74,7 @@ const relativeColor = /^\s*from\s+/i;
  * Hardcoded color literals in an SFC's `<style>` blocks: hex colors and color functions with
  * literal arguments in plain declarations. Custom property definitions, `@theme` and `@property`
  * blocks, rules scoped to a color scheme or theme, `light-dark()`, `v-bind()`, `var()` fallbacks,
- * strings, and URLs are not colors the block hardcodes.
+ * strings, URLs, and fully transparent colors, which paint nothing, are not colors the block hardcodes.
  * Blocks with `src`, Sass indented syntax, or Stylus are skipped; blocks PostCSS cannot parse are
  * counted in `unparsed`.
  */
@@ -83,6 +88,7 @@ export async function styleBlockColors(
   let unparsed = 0;
   if (!blocks.length) return { colors, unparsed };
   const parse = await loadPostcss();
+  const ruleIds = new Map<object, number>();
   for (const block of blocks) {
     const mode = block.scoped ? "scoped" : block.module ? "module" : "plain";
     const css = withoutLineComments(block.content, block.lang);
@@ -99,13 +105,19 @@ export async function styleBlockColors(
       const start = valueOffset(decl);
       if (start === undefined) return;
       const value = decl.raws.value?.raw ?? decl.value;
-      for (const literal of colorLiterals(value, css.slice(start, start + value.length)))
+      for (const literal of colorLiterals(value, css.slice(start, start + value.length))) {
+        const text = block.content.slice(start + literal.start, start + literal.end);
+        const alpha = alphaOf(text);
+        if (alpha === 0) continue;
         colors.push({
           start: block.loc.start.offset + start + literal.start,
           end: block.loc.start.offset + start + literal.end,
-          text: block.content.slice(start + literal.start, start + literal.end),
+          text,
           property: decl.prop,
+          rule: ruleIds.get(decl.parent!) ?? ruleIds.set(decl.parent!, ruleIds.size).size - 1,
+          alpha,
         });
+      }
     });
   }
   return { colors, unparsed };
