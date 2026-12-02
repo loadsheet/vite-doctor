@@ -13,6 +13,7 @@ import {
 } from "../../../src/rule-packs/design-system/rules/copy.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import type { DoctorRule, RuleContext } from "../../../src/core/index.ts";
+import { RuleInputs } from "../../../src/core/internal/rule-inputs.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -111,6 +112,7 @@ test("design-system Rules share one ESLint verify per file when they run file by
   }));
   const lint = async (order: Array<[DoctorRule, (typeof files)[number]]>) => {
     const project = { root: "/project" };
+    const { fs } = new RuleInputs(project.root).frame();
     const reports: unknown[] = [];
     const report: RuleContext["report"] = (diagnostic, metadata) =>
       reports.push({ diagnostic, ...metadata });
@@ -121,6 +123,7 @@ test("design-system Rules share one ESLint verify per file when they run file by
         options: undefined,
         severity: "warn",
         cache: new Map(),
+        fs,
         report,
       } as unknown as RuleContext);
     return reports;

@@ -83,10 +83,10 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "design-system/no-unknown-classes": {
-    description: "Avoid classes that are not declared by the project's Tailwind theme.",
-    why: "Misspelled or unsupported class names generate no CSS. Without a resolvable Tailwind theme, the Rule uses a reduced fallback that includes bundled utility names plus discovered @utility names and CSS class selectors, as in the example below. That fallback cannot validate theme tokens or provide spelling suggestions.",
+    description: "Flag class names that Doctor cannot resolve as utilities or known selectors.",
+    why: "Misspelled utilities have no styling effect. Doctor checks the Tailwind theme, class selectors in statically referenced global stylesheets, literal DOM selectors, and exact class selectors documented in Markdown. When the Tailwind theme cannot be built, Doctor uses the bundled utility grammar, which cannot validate theme tokens or suggest spellings.",
     recommendedReplacement:
-      "Correct the class name or declare the intended utility in the theme. Allow external stylesheet classes by exact name only when the application loads their CSS.",
+      "Keep intentional hooks. For styling, verify the intended utility against the theme and correct its spelling or declare a new utility.",
     examples: [
       {
         title: "Correct a utility name using the fallback grammar",
@@ -99,9 +99,9 @@ export const ruleDocumentationMetadata = {
   "design-system/prefer-project-component": {
     description:
       "Finds raw elements such as <button> where the project has a component that replaces them.",
-    why: 'A raw element skips the component the project built or installed for it, so it can look and behave differently from every other instance: focus rings, sizes, disabled and loading states, and form field wiring drift. The Rule learns which component replaces which element from Component Contracts, the Nuxt UI component table, or a project SFC named after the element, and reports nothing when two components claim the same element. It replaces nuxt-ui/prefer-u-button (NUXT0013) and nuxt-ui/prefer-u-form-controls (NUXT0014). Choose one config setting for the combined Rule: "off" disables both checks. Update suppression IDs and narrow their scope where needed. Regenerate the baseline instead of editing Rule IDs, since the fingerprints have changed.',
+    why: 'A raw element skips the component the project built or installed for it, so it can look and behave differently from every other instance: focus rings, sizes, disabled and loading states, and form field wiring drift. The Rule learns which component replaces which element from Component Contracts, the Nuxt UI component table, or a project SFC named after the element and available through a local import or registration. The Rule skips statically invisible elements, native placeholders styled in local CSS when Nuxt UI is the replacement, and ambiguous replacements. It replaces nuxt-ui/prefer-u-button (NUXT0013) and nuxt-ui/prefer-u-form-controls (NUXT0014). Choose one config setting for the combined Rule: "off" disables both checks. Update suppression IDs and narrow their scope where needed. Regenerate the baseline instead of editing Rule IDs, since the fingerprints have changed.',
     recommendedReplacement:
-      "Render the replacing component instead of the raw element, keep its attributes, v-model, listeners, and content, and move styling classes to the component's props.",
+      "Render the replacing component, keep its attributes, v-model, listeners, and content, and move styling classes to the component's props. For Nuxt UI text inputs and textareas, use ui.base for classes that style the native element.",
     examples: [
       {
         title: "Use UButton in a Nuxt UI app",
@@ -932,9 +932,11 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nuxt-image/require-alt": {
-    description: "Checks that Nuxt project code includes the alt needed for predictable behavior.",
-    why: "Images affect accessibility, layout stability, and performance. Nuxt Image gives the framework enough information to optimize them.",
-    recommendedReplacement: "Add meaningful alt text, or an empty alt for decorative images.",
+    description:
+      "Checks for missing alt on image elements. Missing alt is a warning when static template evidence shows that the rendered image is hidden from assistive technology or has a presentational role that is not overridden.",
+    why: "An alt attribute gives an image a text alternative or explicitly marks it as decorative.",
+    recommendedReplacement:
+      'Describe meaningful images in alt. Add alt="" when an image is decorative or repeats a visible label.',
     examples: [
       {
         title: "Add alt",
@@ -1144,8 +1146,8 @@ export const ruleDocumentationMetadata = {
   },
   "nuxt/config/no-runtime-env-in-build-options": {
     description:
-      "Finds nuxt.config options outside runtimeConfig whose value comes from a NUXT_ or NITRO_ environment variable that also overrides a declared runtimeConfig key.",
-    why: "nuxt.config runs once, when the app is built, so every option outside runtimeConfig keeps the value the variable had at build time. Nuxt applies NUXT_ variables to runtimeConfig again when the server starts, which is why they are the usual way to configure one build per environment or tenant. An option that reads the same variable gets the build-time value instead, often empty in a Docker build that sets the variable only on the running container. Doctor only reports values whose environment reads are all NUXT_ or NITRO_ variables and at least one of them matches a key declared in runtimeConfig. A fallback to a variable without a NUXT_ or NITRO_ prefix, or passing process.env as a whole, is treated as an intentional build-time source.",
+      "Finds deployment build options in nuxt.config whose value comes from a NUXT_ or NITRO_ environment variable that also overrides a declared runtimeConfig key.",
+    why: "Nuxt evaluates deployment build options when the app is built. Development server options are evaluated at dev startup. Wrangler vars, including those in named environments, supply the deployed Worker's runtime bindings: Doctor ignores reads into a binding of the same name but still checks copies into a different binding. Nuxt applies NUXT_ variables to runtimeConfig again when the server starts, which is why they are the usual way to configure one build per environment or tenant. An option that reads the same variable gets the build-time value instead, often empty in a Docker build that sets the variable only on the running container. Doctor only reports values whose environment reads are all NUXT_ or NITRO_ variables and at least one of them matches a key declared in runtimeConfig. A fallback to a variable without a NUXT_ or NITRO_ prefix, or passing process.env as a whole, is treated as an intentional build-time source.",
     recommendedReplacement:
       "Read the value from useRuntimeConfig() where it is used, or set the variable in the build environment when the option has to be fixed at build time.",
     examples: [
@@ -2272,9 +2274,10 @@ export const ruleDocumentationMetadata = {
   },
   "nuxthub/prefer-cached-event-handler": {
     description:
-      "Finds Nuxthub project code that should use the supported cached event handler pattern instead.",
-    why: "Cached server responses are shared beyond one request. Personalized data in a shared cache can leak state or serve stale content.",
-    recommendedReplacement: "Use the Nuxthub-supported cached event handler pattern instead.",
+      "Suggests response caching for NuxtHub routes that fetch upstream data or query content, database, or KV storage.",
+    why: "Caching can avoid repeating expensive work for public responses. Doctor looks for work in the exported event handler and local functions it calls. It skips handlers that read request bodies, cookies, headers, or session data, or set a Cache-Control header on the response. It also checks for prerendering and route rules that cover the route, including wildcard rules. Without resolved Nitro route rules, Doctor skips this suggestion if it cannot read the configured route-rule map statically.",
+    recommendedReplacement:
+      "Consider cachedEventHandler() or a Nitro cache route rule when the response is public.",
     examples: [
       {
         title: "Cache public expensive handlers",
@@ -2531,7 +2534,7 @@ export const ruleDocumentationMetadata = {
   "vite/env/no-unprefixed-client-env": {
     description:
       "Reports import.meta.env reads in client code of keys that miss every envPrefix and that no define entry sets, so Vite leaves them undefined.",
-    why: "Vite exposes env variables matching envPrefix (VITE_ by default), built-in keys, and import.meta.env.* client defines. Doctor uses resolved Vite evidence when available. Otherwise it reads the owning project's default vite.config file in Vite's lookup order and skips configurations it cannot resolve, including composed configs and known plugins or frameworks that manage env. Test, config, server and SSR entry files are skipped. Doctor also skips TEST, VITEST and the VITEST_* keys set for test-only branches when the owning package declares Vitest, has its own vitest.config file, configures tests through Vite+, or is selected by a static test.projects entry in the workspace root config. Secret-looking names are left to vite/env/no-client-secret-pattern unless the host config proves they are not exposed.",
+    why: "Vite exposes env variables matching envPrefix (VITE_ by default), built-in keys, and import.meta.env.* client defines. Doctor uses resolved Vite evidence when available. Otherwise it reads the owning project's default vite.config file in Vite's lookup order. In Nuxt app code, Doctor skips server-only branches and does not use a serial SSR build as evidence of client exposure. Without client build evidence, Doctor reads unambiguous vite options from nuxt.config and defers when layers, modules, or overrides can change those options. Doctor skips configurations it cannot resolve, including composed configs and known plugins or frameworks that manage env. Test, config, server and SSR entry files are skipped. Doctor also skips TEST, VITEST and the VITEST_* keys set for test-only branches when the owning package declares Vitest, has its own vitest.config file, configures tests through Vite+, or is selected by a static test.projects entry in the workspace root config. Secret-looking names are left to vite/env/no-client-secret-pattern unless the host config proves they are not exposed.",
     recommendedReplacement:
       "If the value is public and a prefix is configured, rename it with that prefix in both the .env file and the code. Keep secret values in server-only code.",
     examples: [
@@ -3207,7 +3210,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vue/reactivity/no-constant-computed": {
-    description: "Flags computed() getters that return a literal.",
+    description:
+      "Flags computed() getters that return a literal. It skips assignment defaults, inject() defaults (including direct factory returns), and conditional or logical operands that can supply the result. It still reports computed refs used only as guards, such as the left operand of &&.",
     why: "A synchronous computed() getter that returns a literal reads no reactive source and never recomputes. Its readonly ComputedRef wrapper can still be required by exported composables, explicit types, or callers using .value.",
     recommendedReplacement:
       "Keep computed() when consumers require a readonly ComputedRef or .value access. Use a plain const only when no ref contract is required.",
@@ -3761,9 +3765,9 @@ export const ruleDocumentationMetadata = {
   "vueuse/prefer-useclipboard": {
     description:
       "Finds navigator.clipboard.writeText() and write() calls in projects that depend on @vueuse/core or @vueuse/nuxt. Files that already call useClipboard() are skipped, since a direct write there is usually a deliberate fallback.",
-    why: "useClipboard() checks isSupported for insecure contexts and browsers without the Clipboard API, keeps a copied ref that resets after copiedDuring, and can fall back to execCommand with legacy: true. A direct call leaves each component to rebuild the copied flag and its timer.",
+    why: "VueUse exposes isSupported and a copied ref that resets after copiedDuring. useClipboard() can fall back to a legacy copy and set copied without confirming a successful write.",
     recommendedReplacement:
-      "Use VueUse useClipboard() for text and useClipboardItems() for ClipboardItem writes.",
+      "Use VueUse useClipboard() for best-effort text copies and useClipboardItems() for ClipboardItem writes. Keep the direct text write if rejection controls success or error handling.",
     examples: [
       {
         title: "Use VueUse clipboard",
@@ -3826,7 +3830,7 @@ export const ruleDocumentationMetadata = {
   },
   "vue/reactivity/no-shallow-ref-deep-mutation": {
     description:
-      "Finds in-place changes to a plain object, array, `Map`, or `Set` inside a `const` `shallowRef()`, such as `list.value.push(item)`. Doctor looks for a template, `computed()`, or watcher in the same file that reads the ref, and for a change that can run after setup, such as one in a mounted hook, a post-flush watcher, a timer, or a template event handler. It leaves synchronous setup writes, accessors, and receivers that may have been replaced with reactive values alone. A `triggerRef()` call for the ref, a `.value` assignment in the same function, a template that replaces the ref's value, or passing the ref to code Doctor cannot follow keeps it quiet. Refs imported from another file are not followed.",
+      "Finds in-place changes to a plain object, array, `Map`, or `Set` inside a `const` `shallowRef()`, such as `list.value.push(item)`. Doctor looks for a template, `computed()`, or watcher in the same file that reads the ref, and for a change that can run after setup, such as one in a mounted hook, Nuxt’s `onNuxtReady()`, a post-flush watcher, a timer, or a template event handler. It leaves synchronous setup writes, accessors, and receivers that may have been replaced with reactive values alone. A `triggerRef()` call for the ref, a `.value` assignment in the same function, a template that replaces the ref's value, or passing the ref to code Doctor cannot follow keeps it quiet. Refs imported from another file are not followed.",
     why: "A `shallowRef()` tracks only its `.value` property: the getter tracks `value` and only the `.value` setter or `triggerRef()` triggers. The object inside stays a plain object, so pushing to an array or setting a property in it notifies nothing. The template, `computed()` values, and watchers that read the ref keep showing the old contents until something unrelated re-runs them, and a `computed()` keeps returning its cached result.",
     recommendedReplacement:
       "Call `triggerRef(ref)` after changing the value in place, or assign a new object or array to `.value`, such as `list.value = [...list.value, item]`. Use `ref()` when the value should track nested changes.",

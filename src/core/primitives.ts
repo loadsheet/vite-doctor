@@ -281,9 +281,12 @@ export interface AutoImportEntry {
 export interface NuxtProjectInfo {
   version: string;
   appDir: string;
+  resolvedAppDir?: string;
   appRoots: string[];
   autoImportEnabled: boolean;
   autoImportHasResolver?: boolean;
+  autoImportHasConfiguredResolver?: boolean;
+  autoImportMayOverrideNuxtReady?: boolean;
   autoImportsAuthoritative: boolean;
   autoImports: Map<string, AutoImportEntry>;
   /** All resolved auto-import entries, including names shadowed in the lookup map. */
@@ -1049,6 +1052,8 @@ export interface ComponentFacts {
   models: Array<{ name: string; binding?: string; default: boolean; range?: SourceRange }>;
   /** Value imports in `<script setup>`, which its template can render as tags. */
   imports: Array<{ local: string; imported: string; source: string }>;
+  /** Imported components exposed under their local registration names. */
+  registeredComponentImports: ComponentFacts["imports"];
   /** Other top-level value bindings declared in `<script setup>`. */
   setupBindings: string[];
   /** Names explicitly registered in the Options API `components` object. */
@@ -1153,7 +1158,7 @@ export interface ComponentNode {
    * binding in code. Usages through them are invisible to `callers`.
    */
   indirectImporters: string[];
-  /** Local `<script setup>` imports, including unused imports and unresolved targets. */
+  /** Local registrations backed by imports and `<script setup>` imports, including unresolved targets. */
   importedComponents: ReadonlyMap<string, string | undefined>;
 }
 

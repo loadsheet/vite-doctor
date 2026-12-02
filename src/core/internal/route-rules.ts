@@ -110,9 +110,13 @@ export function handlerRouteRules(project: RouteRulesProject, file: string): Rou
     state: "resolved",
     routes: [...new Set(routes)].map((route) => ({
       route,
-      ...match(matcher, route.replace(/:\w+|\*\*/g, "_")),
+      ...match(matcher, nitroHandlerRulePath(route)),
     })),
   };
+}
+
+function nitroHandlerRulePath(route: string) {
+  return route.replace(/\*\*(?::\w+)?|:\w+/g, "_");
 }
 
 /**
@@ -161,17 +165,94 @@ export function pageIsrState(route: RouteRulesForRoute, project: RouteRulesProje
   return "unknown";
 }
 
-function match(matcher: Matcher, path: string): Omit<RouteRulesForRoute, "route"> {
-  const patterns = (matcher.matcher.matchAll(path) as Array<{ key: string }>).map(
-    (entry) => entry.key,
-  );
+function match(
+  matcher: Matcher,
+  path: string,
+  include: (key: string) => boolean = () => true,
+): Omit<RouteRulesForRoute, "route"> {
+  const patterns = (matcher.matcher.matchAll(path) as Array<{ key: string }>)
+    .map((entry) => entry.key)
+    .filter(include);
   const mostSpecificFirst = patterns.toReversed().map((key) => matcher.rules.get(key)!);
   return { patterns, rules: defu({}, ...mostSpecificFirst) as NitroRouteRules };
 }
 
 function routeRulesMatcher(project: RouteRulesProject): Matcher | null {
   const source = project.nuxt?.manifest?.resolvedRouteRules;
-  if (!source) return null;
+  return source ? matcherFor(source) : null;
+}
+
+/** Coverage for cache advice needs more than Nitro's sample match for a registered handler. */
+export function hasNitroRouteCoverage(
+  source: Record<string, unknown>,
+  route: string,
+  prerenderSeeds: readonly string[] = [],
+) {
+  const matcher = matcherFor(source);
+  if (!/[:*\\]/.test(route)) {
+    const path = route.replace(/\/$/, "") || "/";
+    const { rules } = match(matcher, path);
+    return (
+      Boolean(rules.cache) ||
+      isrEnabled(rules) ||
+      (rules.prerender !== false &&
+        (prerenderSeeds.includes(path) ||
+          (path !== "/" && prerenderSeeds.includes(`${path}/`)) ||
+          matcher.rules.get(path)?.prerender === true ||
+          (path !== "/" && matcher.rules.get(`${path}/`)?.prerender === true)))
+    );
+  }
+
+  const segments = routeSegments(route);
+  const foldedSegments = routeSegments(route.toLowerCase());
+  const covering = new Set<string>();
+  const possibleOptOuts: NitroRouteRules[] = [];
+  for (const [pattern, rules] of matcher.rules) {
+    const coverage = routeRuleCoverage(routeSegments(pattern), segments);
+    if (coverage === "full") covering.add(pattern);
+    else if (
+      (rules.cache === false || rules.isr === false) &&
+      (coverage === "partial" ||
+        routeRuleCoverage(routeSegments(pattern.toLowerCase()), foldedSegments) !== "disjoint")
+    )
+      possibleOptOuts.push(rules);
+  }
+  const { rules } = match(matcher, nitroHandlerRulePath(route), (pattern) => covering.has(pattern));
+  return (
+    (Boolean(rules.cache) && !possibleOptOuts.some((rule) => rule.cache === false)) ||
+    (isrEnabled(rules) && !possibleOptOuts.some((rule) => rule.isr === false))
+  );
+}
+
+function isrEnabled(rules: NitroRouteRules) {
+  return rules.isr !== undefined && rules.isr !== false;
+}
+
+function routeSegments(path: string) {
+  return path
+    .replace(/^\/|\/$/g, "")
+    .split("/")
+    .filter(Boolean);
+}
+
+function routeRuleCoverage(pattern: string[], route: string[]): "full" | "partial" | "disjoint" {
+  let coverage: "full" | "partial" = "full";
+  for (const [index, ruleSegment] of pattern.entries()) {
+    const routeSegment = route[index];
+    if (ruleSegment.startsWith("**")) return coverage;
+    if (routeSegment?.startsWith("**")) return "partial";
+    if (!routeSegment) return "disjoint";
+    if (ruleSegment === "*" || ruleSegment.startsWith(":")) continue;
+    if (routeSegment === "*" || routeSegment.startsWith(":")) coverage = "partial";
+    else if (ruleSegment !== routeSegment) return "disjoint";
+  }
+  if (pattern.length === route.length) return coverage;
+  return route.length === pattern.length + 1 && route.at(-1)?.startsWith("**")
+    ? "partial"
+    : "disjoint";
+}
+
+function matcherFor(source: Record<string, unknown>): Matcher {
   let cached = matchers.get(source);
   if (cached) return cached;
   const rules = new Map<string, NitroRouteRules>();
@@ -196,7 +277,7 @@ function normalizeRouteRules(input: NitroRouteRules): NitroRouteRules {
     rules.cache = { ...rules.cache, swr: true };
     if (typeof input.swr === "number") rules.cache.maxAge = input.swr;
   }
-  if (input.cache === false) rules.cache = false;
+  if (input.cache === false || (input.swr === false && !input.cache)) rules.cache = false;
   return rules;
 }
 

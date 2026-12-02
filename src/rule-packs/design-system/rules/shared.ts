@@ -13,7 +13,13 @@ import { TemplateNodeType, walkTemplate } from "../../../core/internal/template.
 import type { AnyNode } from "../../../core/rule-authoring.js";
 import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
-import { designSystemCopy, findingData, fixedColorConsequence } from "./copy.js";
+import {
+  designSystemCopy,
+  findingData,
+  fixedColorConsequence,
+  suggestsZeroLineHeight,
+} from "./copy.js";
+import { projectClassEvidence } from "./class-evidence.js";
 import { ownerUses } from "./inventory.js";
 import { readScale, tailwindVersion } from "./scale.js";
 import { isUiKitFile } from "../contracts.js";
@@ -79,6 +85,10 @@ export function createDesignSystemRule(options: {
       // Linting in create() instead of node visitors avoids a full Doctor AST walk per file.
       const linted = await lintShadcnRule(ctx, ruleName(options.id));
       if (!linted.length && !styleColors.length) return;
+      const classEvidence =
+        options.rule === "no-unknown-classes" && linted.length
+          ? await projectClassEvidence(ctx)
+          : undefined;
       const code = codeForRuleId(diagnosticCodesByRuleId, options.id);
       const diagnostic = diagnosticForCode(diagnostics, code);
       if (!code || !diagnostic) throw doctorInternalDiagnostics.DOC0013({ ruleId: options.id });
@@ -106,6 +116,7 @@ export function createDesignSystemRule(options: {
         if (report?.styleCall && isNuxtUiStyle(ctx, report.styleCall)) return false;
         const className = (report?.data ?? findingData(message, templates)?.data)?.className;
         if (typeof className !== "string" || !className) return true;
+        if (classEvidence?.has(className)) return false;
         if (layers && undeclaredIds.has(message.messageId ?? "") && layers.declares(className))
           return false;
         if (
@@ -147,7 +158,11 @@ export function createDesignSystemRule(options: {
           layers?.unread.length && undeclaredIds.has(message.messageId ?? "")
             ? layers.unread
             : undefined;
-        const suggested = message.suggestions?.[0];
+        const suggested =
+          options.rule === "no-unknown-classes" &&
+          suggestsZeroLineHeight(report?.data.className, report?.data.suggestion)
+            ? undefined
+            : message.suggestions?.[0];
         const editable =
           !partial &&
           suggested &&
