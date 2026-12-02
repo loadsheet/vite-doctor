@@ -1,6 +1,12 @@
 import type { RuleContext } from "../../../core/index.js";
+import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
 import { parentOf, report, type AnyNode } from "./shared.js";
 import { createLocalEvidence, expression } from "./local-evidence.js";
+import {
+  isLibrary,
+  isPackageRuntimeSource,
+  owningPackage,
+} from "../../nitro/rules/nitro-package.js";
 
 export type LocalEvidence = ReturnType<typeof createLocalEvidence>;
 export type Origin = "unknown parameter" | "callback result" | "loaded module";
@@ -15,6 +21,10 @@ const brand = (name: string) =>
 const view = (name: string) =>
   `that returns ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === '[object ${name}]'`;
 const errorName = (name: string) => `that checks isError(value) and value.name === '${name}'`;
+// Object.prototype.toString reads Symbol.toStringTag, so a tag proves no internal slot. A method
+// that needs the slot throws for anything but a real instance, from any realm.
+const slot = (name: string, call: string) =>
+  `that returns true when ${call} does not throw. Unlike an Object.prototype.toString brand, which any object can fake with Symbol.toStringTag, only a real ${name} from any realm passes`;
 
 const TYPED_ARRAYS = [
   "Int8Array",
@@ -73,12 +83,16 @@ export const WEB_PLATFORM_CLASSES: Record<string, RealmSafeCheck> = {
 
 // JavaScript built-ins only differ across a real realm boundary, such as node:vm or an iframe.
 export const BUILTIN_CLASSES: Record<string, RealmSafeCheck> = {
-  Date: { guard: "isDate", check: brand("Date") },
-  Map: { guard: "isMap", check: brand("Map") },
-  Set: { guard: "isSet", check: brand("Set") },
-  WeakMap: { guard: "isWeakMap", check: brand("WeakMap") },
-  WeakSet: { guard: "isWeakSet", check: brand("WeakSet") },
-  RegExp: { guard: "isRegExp", check: brand("RegExp") },
+  Date: { guard: "isDate", check: slot("Date", "Date.prototype.getTime.call(value)") },
+  Map: { guard: "isMap", check: slot("Map", "Map.prototype.has.call(value, undefined)") },
+  Set: { guard: "isSet", check: slot("Set", "Set.prototype.has.call(value, undefined)") },
+  WeakMap: { guard: "isWeakMap", check: slot("WeakMap", "WeakMap.prototype.has.call(value, {})") },
+  WeakSet: { guard: "isWeakSet", check: slot("WeakSet", "WeakSet.prototype.has.call(value, {})") },
+  RegExp: {
+    guard: "isRegExp",
+    check:
+      "that returns typeof Object.getOwnPropertyDescriptor(RegExp.prototype, 'global')!.get!.call(value) === 'boolean' and returns false if the getter throws. The getter returns undefined for RegExp.prototype itself",
+  },
   Promise: { guard: "isPromiseLike", check: "that checks typeof value.then === 'function'" },
   Error: {
     guard: "isError",
@@ -118,11 +132,15 @@ export function crossRealmInstanceofVisitor(
   sources: string,
 ) {
   let evidence: LocalEvidence;
+  let reachable = false;
   return {
     Program(node: AnyNode) {
       evidence = createLocalEvidence(node);
+      const reach = foreignRealmReach(ctx, node, evidence);
+      reachable = reach === "realm" || (reach === "web-copy" && classes === WEB_PLATFORM_CLASSES);
     },
     BinaryExpression(node: AnyNode) {
+      if (!reachable) return;
       if (node.operator !== "instanceof" || node.right?.type !== "Identifier") return;
       const name = node.right.name;
       if (!Object.hasOwn(classes, name) || evidence.binding(node.right)) return;
@@ -200,6 +218,128 @@ function hasStringFallback(node: AnyNode, subject: AnyNode): boolean {
     subject?.type === "Identifier" &&
     argument?.type === "Identifier" &&
     argument.name === subject.name
+  );
+}
+
+const REALM_MODULES = new Set(["vm", "node:vm"]);
+// A second fetch implementation brings its own Response, Request, Headers and Blob.
+const WEB_COPY_MODULES = new Set(["miniflare", "wrangler", "undici"]);
+type RealmReach = "realm" | "web-copy" | undefined;
+
+// App code runs in one realm, so its unknown parameters hold that realm's values. A foreign value
+// arrives only through code another realm can call, the shipped source of a published library, or
+// through a file that opens another realm itself: node:vm, another window, a ShadowRealm, or for
+// web classes, a second fetch implementation.
+export function foreignRealmReach(
+  ctx: RuleContext,
+  program: AnyNode,
+  evidence: LocalEvidence,
+): RealmReach {
+  const owner = owningPackage(ctx);
+  if (
+    owner &&
+    !owner.manifest.private &&
+    isLibrary(owner.manifest) &&
+    isPackageRuntimeSource(owner)
+  )
+    return "realm";
+  const global = (node: AnyNode, ...names: string[]) =>
+    node?.type === "Identifier" && names.includes(node.name) && !evidence.binding(node);
+  const hasType = (annotation: AnyNode, names: string[]): boolean => {
+    if (annotation?.type === "TSUnionType")
+      return annotation.types.some((item: AnyNode) => hasType(item, names));
+    return names.some((name) => evidence.globalType(annotation, name));
+  };
+  function isBrowserReceiver(receiver: AnyNode, kind: "window" | "frame"): boolean {
+    const value = expression(receiver);
+    const names =
+      kind === "window" ? ["Window", "WindowProxy"] : ["HTMLIFrameElement", "HTMLFrameElement"];
+    if (kind === "window" && global(value, "window", "self", "globalThis")) return true;
+    if (value?.type === "TSAsExpression" || value?.type === "TSTypeAssertion")
+      return hasType(value.typeAnnotation, names);
+    const binding = evidence.binding(value);
+    if (hasType(binding?.annotation, names)) return true;
+    if (binding?.kind === "const" && !binding.written && binding.node.start < value.start)
+      return isBrowserReceiver(binding.init, kind);
+    if (kind !== "frame" || value?.type !== "CallExpression") return false;
+    const callee = expression(value.callee);
+    return (
+      callee?.type === "MemberExpression" &&
+      !callee.computed &&
+      global(callee.object, "document") &&
+      ((callee.property?.name === "createElement" &&
+        ["iframe", "frame"].includes(value.arguments?.[0]?.value)) ||
+        (["querySelector", "getElementById"].includes(callee.property?.name) &&
+          hasType(value.typeArguments?.params?.[0], names)))
+    );
+  }
+  function runtimeModule(node: AnyNode): unknown {
+    if (node.type === "ImportDeclaration") {
+      if (node.importKind === "type") return;
+      if (
+        !node.specifiers.length ||
+        node.specifiers.some((item: AnyNode) => item.importKind !== "type")
+      )
+        return node.source?.value;
+    }
+    if (node.type === "ImportExpression") return node.source?.value;
+    if (node.type === "CallExpression" && global(expression(node.callee), "require"))
+      return node.arguments?.[0]?.value;
+    if (
+      node.type === "TSImportEqualsDeclaration" &&
+      node.importKind !== "type" &&
+      node.moduleReference?.type === "TSExternalModuleReference"
+    )
+      return node.moduleReference.expression?.value;
+  }
+  let webCopy = false;
+  const opens = (node: AnyNode): boolean => {
+    if (!node?.type) return false;
+    const source = runtimeModule(node);
+    if (typeof source === "string") {
+      if (REALM_MODULES.has(source)) return true;
+      if (WEB_COPY_MODULES.has(source)) webCopy = true;
+    }
+    if (node.type === "NewExpression" && global(expression(node.callee), "ShadowRealm"))
+      return true;
+    if (node.type === "MemberExpression" && !node.computed) {
+      const name = node.property?.name;
+      if (
+        ["contentWindow", "contentDocument"].includes(name) &&
+        isBrowserReceiver(node.object, "frame") &&
+        !onlyMessagesWindow(node)
+      )
+        return true;
+      if (["opener", "frames", "open"].includes(name) && isBrowserReceiver(node.object, "window")) {
+        if (name !== "open" && !onlyMessagesWindow(node)) return true;
+        const parent = parentOf(node);
+        if (name === "open" && parent?.type === "CallExpression" && parent.callee === node)
+          return true;
+      }
+    }
+    return getNodeVisitorKeys(node).some((key) => {
+      const child = node[key];
+      return Array.isArray(child) ? child.some(opens) : opens(child);
+    });
+  };
+  return opens(program) ? "realm" : webCopy ? "web-copy" : undefined;
+}
+
+// postMessage() clones its data into the receiving realm, and comparing a window with
+// event.source reads nothing from it, so neither hands this file a value from that window.
+function onlyMessagesWindow(member: AnyNode): boolean {
+  let current = member;
+  while (parentOf(current)?.type === "ChainExpression") current = parentOf(current);
+  const parent = parentOf(current);
+  if (parent?.type === "BinaryExpression")
+    return ["===", "!==", "==", "!="].includes(parent.operator);
+  return (
+    parent?.type === "MemberExpression" &&
+    parent.object === current &&
+    !parent.computed &&
+    parent.property?.name === "postMessage" &&
+    parentOf(parent)?.type === "CallExpression" &&
+    parentOf(parent).callee === parent
   );
 }
 
