@@ -2,8 +2,12 @@ import { expect, test } from "vite-plus/test";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { restrictVHtml } from "../../../src/rule-packs/vue/rules/vue/restrict-v-html.ts";
 
-async function vHtml(files: Record<string, string>, framework: "vue" | "nuxt" = "vue") {
-  const result = await runRuleFixture({ rule: restrictVHtml, framework, files });
+async function vHtml(
+  files: Record<string, string>,
+  framework: "vue" | "nuxt" = "vue",
+  dependencies?: Record<string, string>,
+) {
+  const result = await runRuleFixture({ rule: restrictVHtml, framework, files, dependencies });
   return result.diagnostics.map((diagnostic) => ({
     line: diagnostic.range?.line,
     severity: diagnostic.severity,
@@ -368,6 +372,329 @@ cache[label] = String(route.query.html)
   });
   expect(diagnostics.map(({ severity }) => severity)).toEqual(["error"]);
   expect(diagnostics[0]!.why).toContain("`useRoute()`");
+});
+
+test("L33Z22L11/blog-v3 app/components/content/ProsePre.vue:93 trusts the es-toolkit escaped initial HTML", async () => {
+  const diagnostics = await vHtml({
+    "app/components/content/ProsePre.vue": `<script setup lang="ts">
+import { escape } from 'es-toolkit/string'
+import { escape as escapeCompat } from 'es-toolkit/compat'
+import { escape as escapeLodash } from 'lodash-es'
+import escapeDefault from 'lodash/escape'
+import lodash from 'lodash'
+import { escape as customEscape } from './custom'
+const props = defineProps<{ code: string }>()
+const rawHtml = ref(escape(props.code))
+</script>
+<template>
+  <code v-html="rawHtml" />
+  <code v-html="escapeCompat(props.code)" />
+  <code v-html="escapeLodash(props.code)" />
+  <code v-html="escapeDefault(props.code)" />
+  <code v-html="lodash.escape(props.code)" />
+  <code v-html="customEscape($route.query.code)" />
+</template>`,
+    "app/components/content/custom.ts": "export const escape = (value: string) => value",
+  });
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual([[17, "error"]]);
+});
+
+test("L33Z22L11/blog-v3 app/components/popover/SearchItem.vue:23 follows a shared Nuxt utility", async () => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": "export default defineNuxtConfig({})",
+      "app/components/popover/SearchItem.vue": `<script setup lang="ts">
+defineProps<{ content: string; queryTerms: string[] }>()
+</script>
+<template>
+  <p v-html="highlightHtml(content, queryTerms)" />
+  <p v-html="highlightHtml(content, queryTerms, $route.query.style)" />
+</template>`,
+      "shared/utils/str.ts": `import { escape, escapeRegExp } from 'es-toolkit/string'
+export function highlightHtml(text: string, words: string[], className?: string) {
+  const validTerms = words.filter(t => !!t?.trim()).map(t => t.toLowerCase())
+  const highlightRegex = new RegExp(\`(\${Array.from(validTerms, escapeRegExp).join('|')})\`, 'gi')
+  return text
+    .split(highlightRegex)
+    .map(part => part && validTerms.includes(part.toLowerCase())
+      ? \`<mark\${className ? \` class="\${className}"\` : ''}>\${escape(part)}</mark>\`
+      : escape(part))
+    .join('')
+    .replace(/\\n+/g, '<br>')
+}`,
+    },
+    "nuxt",
+  );
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual([[6, "error"]]);
+  expect(diagnostics[0]?.why).toContain("$route");
+});
+
+test("taovc/pr-cockpit app/components/ProjectConfig.vue:605 traces local locale messages and checks interpolation", async () => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": `export default defineNuxtConfig({
+  modules: ['@nuxtjs/i18n'],
+  i18n: { langDir: 'locales', locales: [{ code: 'en', file: 'en.json' }] },
+})`,
+      "i18n/locales/en.json": JSON.stringify({
+        config: {
+          warnModal: {
+            body: "“{name}” contains terms that <b>look like an “operations flow”</b>.",
+            note: "Most are “descriptive mentions” with no impact.<br />This is a warning.",
+          },
+          genModal: {
+            intro: "The result is saved as a <b>new candidate</b>. {mode}",
+            modeOptimize: "Optimizing from the active skill.",
+            modeGenerate: "Generating from scratch.",
+          },
+        },
+      }),
+      "app/components/ProjectConfig.vue": `<script setup lang="ts">
+const { t } = useI18n()
+const warnModal = reactive({ name: '' })
+Object.assign(warnModal, { name: useRoute().query.name })
+</script>
+<template>
+  <p v-html="$t('config.warnModal.body', { name: warnModal.name })" />
+  <p v-html="$t('config.warnModal.note')" />
+  <p v-html="$t('config.genModal.intro', { mode: genBaseId ? $t('config.genModal.modeOptimize') : $t('config.genModal.modeGenerate') })" />
+  <p v-html="$t('config.warnModal.body', { name: $route.query.name })" />
+  <p v-html="$t('remote.html')" />
+  <p v-html="t('config.warnModal.note')" />
+</template>`,
+    },
+    "nuxt",
+    { "@nuxtjs/i18n": "^10.0.0" },
+  );
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual([
+    [7, "warn"],
+    [10, "error"],
+    [11, "warn"],
+  ]);
+});
+
+test("swingmx/webclient src/components/Contextmenu/ContextItem.vue:12 follows the Vite alias to a raw SVG re-export", async () => {
+  const diagnostics = await vHtml({
+    "vite.config.ts": `import { defineConfig } from "vite"
+const path = require("path")
+export default defineConfig({ resolve: { alias: { "@": path.resolve(__dirname, "src") } } })`,
+    "src/icons.ts": `export { default as ExpandIcon } from "@/assets/icons/expand.svg?raw";
+export { default as MissingIcon } from "@/assets/icons/missing.svg?raw";`,
+    "src/assets/icons/expand.svg": "<svg><path d='M0 0' /></svg>",
+    "src/components/Contextmenu/ContextItem.vue": `<script setup>
+import { ExpandIcon, MissingIcon } from '@/icons'
+</script>
+<template>
+  <div v-if="hasChildren && !option.singleChild" class="more" v-html="ExpandIcon"></div>
+  <div v-html="MissingIcon" />
+  <div v-html="option.icon" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual([
+    [6, "warn"],
+    [7, "warn"],
+  ]);
+});
+
+test("keeps an unresolved first alias and traces aliased escapers as local code", async () => {
+  const diagnostics = await vHtml({
+    "vite.config.ts": `import { resolve } from 'node:path'
+export default { resolve: { alias: {
+  '@/content': process.env.CONTENT,
+  '@': resolve(__dirname, 'src'),
+  'es-toolkit/string': resolve(__dirname, 'src/local-escape.ts'),
+} } }`,
+    "src/content.ts": "export const html = '<p>Static</p>'",
+    "src/local-escape.ts": "export const escape = (value: string) => value",
+    "src/Page.vue": `<script setup>
+import { html } from '@/content'
+import { escape } from 'es-toolkit/string'
+import * as toolkit from 'es-toolkit/string'
+</script>
+<template>
+  <div v-html="html" />
+  <div v-html="escape($route.query.text)" />
+  <div v-html="toolkit.escape($route.query.text)" />
+</template>`,
+  });
+  expect(diagnostics.map(({ line }) => line)).toEqual([7, 8, 9]);
+  expect(diagnostics[0]?.severity).toBe("warn");
+  expect(diagnostics[1]?.severity).toBe("error");
+});
+
+test.each([
+  ["heading.ts", "export const renderHeading = (value: string) => value"],
+  ["render-heading.ts", "export default (value: string) => value"],
+])("does not guess between Nuxt auto-import candidates (%s)", async (file, source) => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": "export default defineNuxtConfig({})",
+      "app/utils/heading.ts": "export const renderHeading = () => '<h1>Static</h1>'",
+      [`shared/utils/${file}`]: source,
+      "app/components/Page.vue": `<template><h1 v-html="renderHeading($route.query.heading)" /></template>`,
+    },
+    "nuxt",
+  );
+  expect(diagnostics.map(({ severity }) => severity)).toEqual(["warn"]);
+});
+
+test.each([
+  "const { t, mergeLocaleMessage: update } = useI18n()\nupdate('en', messages)",
+  "const { t } = useI18n()\nuseI18n().setLocaleMessage('en', messages)",
+  "const { t } = useI18n()\nconst global = useI18n({ useScope: 'global' })\nconst update = global.setLocaleMessage\nupdate('en', messages)",
+  "const { t } = useI18n()\nconst composer = useI18n({ useScope: scope })\ncomposer.setLocaleMessage('en', messages)",
+  "import { useI18n } from 'vue-i18n'\nconst { t, messages: globalMessages } = useI18n()\nconst local = useI18n({ useScope: 'local', messages: globalMessages.value })\nlocal.setLocaleMessage('en', messages)",
+  "import { useI18n } from 'vue-i18n'\nconst { t, messages: globalMessages } = useI18n()\nconst { mergeLocaleMessage: update } = useI18n({ useScope: 'local', messages: { en: globalMessages.value.en } })\nupdate('en', messages)",
+  "import { useI18n } from 'vue-i18n'\nconst { t, messages: globalMessages } = useI18n()\nuseI18n({ useScope: 'local', messages: globalMessages.value })\nconst local = useI18n({ useScope: 'local' })\nlocal.setLocaleMessage('en', messages)",
+  "const { t } = useI18n()\nconst local = useI18n({ useScope: 'local' })\nlocal.setLocaleMessage('en', messages)",
+  "import { useI18n as createComposer } from '#imports'\nconst { t } = useI18n()\nconst local = createComposer({ useScope: 'local' })\nconst update = local.setLocaleMessage\nupdate('en', messages)",
+])("keeps translation warnings with runtime locale writes (%s)", async (update) => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": `export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'],
+      i18n: { restructureDir: 'i18n', langDir: 'locales', locales: [{ code: 'en', file: 'en.json' }] } })`,
+      "i18n/locales/en.json": JSON.stringify({ notice: "<p>Static</p>" }),
+      "app/components/Page.vue": `<script setup>
+const messages = { notice: String(useRoute().query.notice ?? '') }
+${update}
+</script>
+<template>
+  <div v-html="t('notice')" />
+  <div v-html="$t('notice')" />
+</template>`,
+    },
+    "nuxt",
+    { "@nuxtjs/i18n": "^10.0.0" },
+  );
+  expect(diagnostics.map(({ severity }) => severity)).toEqual(["warn", "warn"]);
+});
+
+test.each([
+  "import { useI18n } from 'vue-i18n'\nconst local = useI18n({ useScope: 'local' })\nlocal.setLocaleMessage('en', messages)",
+  "import { useI18n as createComposer } from 'vue-i18n'\nconst { setLocaleMessage: update } = createComposer({ useScope: 'local', messages: { en: { notice: 'Local' } } })\nupdate('en', messages)",
+  "import { useI18n } from 'vue-i18n'\nconst local = useI18n({ useScope: 'local' })\nconst alias = local\nconst setLocaleMessage = alias.setLocaleMessage\nsetLocaleMessage('en', messages)",
+  "function setLocaleMessage(locale, payload) {}\nsetLocaleMessage('en', messages)",
+])("keeps static global translations when a call cannot change them (%s)", async (update) => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": `export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'],
+      i18n: { langDir: 'locales', locales: [{ code: 'en', file: 'en.json' }] } })`,
+      "i18n/locales/en.json": JSON.stringify({ notice: "<p>Static</p>" }),
+      "app/components/Page.vue": `<script setup>
+const messages = { localLabel: 'Updated' }
+${update}
+</script>
+<template><div v-html="$t('notice')" /></template>`,
+    },
+    "nuxt",
+    { "@nuxtjs/i18n": "^10.0.0" },
+  );
+  expect(diagnostics).toEqual([]);
+});
+
+test.each([
+  ["", "useI18n", "vue-i18n", []],
+  ["", "useI18n", "/workspace/node_modules/vue-i18n/dist/vue-i18n.mjs", []],
+  ["", "useI18n", "~/composables/i18n-wrapper", ["warn", "warn"]],
+  ["import { useI18n as createComposer } from '#imports'", "createComposer", "vue-i18n", []],
+  [
+    "import { useI18n as createComposer } from '#imports'",
+    "createComposer",
+    "C:\\workspace\\node_modules\\vue-i18n\\dist\\vue-i18n.runtime.mjs",
+    [],
+  ],
+  [
+    "import { useI18n as createComposer } from '#imports'",
+    "createComposer",
+    "/workspace/app/vendor/vue-i18n/dist/vue-i18n.mjs",
+    ["warn", "warn"],
+  ],
+  [
+    "import { useI18n as createComposer } from '#imports'",
+    "createComposer",
+    "~/composables/i18n-wrapper",
+    ["warn", "warn"],
+  ],
+])("uses the resolved Nuxt factory for %s %s from %s", async (binding, factory, from, expected) => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": `export default defineNuxtConfig({ modules: ['@nuxtjs/i18n'],
+      i18n: { langDir: 'locales', locales: [{ code: 'en', file: 'en.json' }] } })`,
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        generatedAt: new Date(Date.now() + 10_000).toISOString(),
+        nuxtVersion: "4.5.2",
+        appDir: "app",
+        autoImportEnabled: true,
+        autoImports: [{ name: "useI18n", from: "vue-i18n", kind: "module" }],
+        runtimeAutoImports: [{ name: "useI18n", from, kind: "module" }],
+      }),
+      "i18n/locales/en.json": JSON.stringify({ notice: "<p>Static</p>" }),
+      "app/composables/i18n-wrapper.ts": `import { useI18n as createComposer } from 'vue-i18n'
+export const useI18n = () => createComposer({ useScope: 'global' })`,
+      "app/components/Page.vue": `<script setup>
+${binding}
+const { t } = useI18n()
+const local = ${factory}({ useScope: 'local' })
+local.setLocaleMessage('en', { notice: 'Updated' })
+</script>
+<template>
+  <div v-html="t('notice')" />
+  <div v-html="$t('notice')" />
+</template>`,
+    },
+    "nuxt",
+    { "@nuxtjs/i18n": "^10.0.0" },
+  );
+  expect(diagnostics.map(({ severity }) => severity)).toEqual(expected);
+});
+
+test.each<{ configOverride: string; layers: Record<string, string>; expected: string[] }>([
+  { configOverride: "", layers: {}, expected: [] },
+  { configOverride: ",$production: { i18n: false }", layers: {}, expected: ["warn"] },
+  {
+    configOverride: "",
+    layers: { "layers/ui/nuxt.config.ts": "export default defineNuxtConfig({ i18n: false })" },
+    expected: ["warn"],
+  },
+])(
+  "traces JSON loaded by an imported Nuxt I18n module only without config overrides",
+  async ({ configOverride, layers, expected }) => {
+    const diagnostics = await vHtml(
+      {
+        ...layers,
+        "nuxt.config.ts": `import i18n from '@nuxtjs/i18n'
+export default defineNuxtConfig({
+  modules: [[i18n, { locales: [{ code: 'en', file: 'en.json' }] }]]${configOverride}
+})`,
+        "i18n/locales/en.json": JSON.stringify({ notice: "<p>Static</p>" }),
+        "app/components/Page.vue": `<template><div v-html="$t('notice')" /></template>`,
+      },
+      "nuxt",
+      { "@nuxtjs/i18n": "^10.0.0" },
+    );
+    expect(diagnostics.map(({ severity }) => severity)).toEqual(expected);
+  },
+);
+
+test("uses the v8 locale directory rather than a leftover v9 locale file", async () => {
+  const diagnostics = await vHtml(
+    {
+      "nuxt.config.ts": `export default defineNuxtConfig({ srcDir: 'app', modules: ['@nuxtjs/i18n'],
+      i18n: { langDir: 'locales', locales: [{ code: 'en', file: 'en.json' }] } })`,
+      "i18n/locales/en.json": JSON.stringify({ stale: "<p>Stale</p>" }),
+      "app/locales/en.json": JSON.stringify({ notice: "<p>Static</p>" }),
+      "app/components/Page.vue": `<template>
+  <div v-html="$t('notice')" />
+  <div v-html="$t('stale')" />
+</template>`,
+    },
+    "nuxt",
+    { "@nuxtjs/i18n": "^8.5.6" },
+  );
+  expect(diagnostics.map(({ line }) => line)).toEqual([3]);
 });
 
 test("trusts text that a hand-written escape replaced every < in", async () => {
