@@ -37,6 +37,7 @@ import {
   templateExpressionReferences,
   type AnyNode,
 } from "../../../../core/rule-authoring.js";
+import { staticRequestString } from "../../../../core/internal/request-values.js";
 import { isClientOnlyPath, isClientPluginRegistration } from "./client-only-files.js";
 import {
   NUXT_CONFIG_FILES,
@@ -44,6 +45,7 @@ import {
   readNuxtConfigFile,
 } from "./app-source-directory.js";
 import { isExplicitPlugin, isNuxtSsrEntryPath, isNuxtStoryPath } from "./file-classification.js";
+import { nuxtSourcePath } from "./file-classification.js";
 import { isVueUseClientCallbackRegistration } from "./vueuse-callback-evidence.js";
 
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
@@ -291,6 +293,111 @@ function moduleExposesFunction(
         return false;
     }
   });
+}
+
+export function hasOnlyClientCallers(ctx: RuleContext, node: AnyNode): boolean {
+  if (ctx.file.isVueSfc || !ctx.file.scriptAst) return false;
+  const fn = outermostFunction(node);
+  const owner = fn ? functionOwner(fn) : null;
+  if (!owner?.exports.length) return false;
+  const source: Source = {
+    file: ctx.file.path,
+    text: ctx.file.text,
+    program: ctx.file.scriptAst,
+    template: null,
+    isModule: true,
+  };
+  const trace: Trace = { ctx, seen: new Set(), hops: 0 };
+  const declaration = topLevelDeclarations(source.program).find(
+    (item) => item?.name === owner.name,
+  );
+  let localUse = false;
+  walk(source.program, (reference) => {
+    if (reference.type !== "Identifier" || reference.name !== owner.name) return;
+    const parent = reference.__doctorParent;
+    if (
+      reference !== declaration &&
+      parent?.type !== "ExportSpecifier" &&
+      parent?.type !== "ExportDefaultDeclaration"
+    )
+      localUse = true;
+  });
+  if (localUse) return false;
+  const root = resolve(ctx.project.root);
+  const autoImported = AUTO_IMPORTED_PATH.test(relative(sourceRoot(ctx, source.file), source.file));
+  const names = [owner.name, ...owner.exports.filter((name) => name !== "default")];
+  const mentions = new RegExp(
+    `(?<![\\w$])(?:${[...names, moduleName(source.file)].map(escapeRegExp).join("|")})(?![\\w$])`,
+  );
+  let clientUse = false;
+  for (const file of sourceFiles(ctx, root)) {
+    if (file === source.file) continue;
+    const text = ctx.fs.readText(file);
+    if (!text || !mentions.test(text)) continue;
+    if (!isIsolatedClientPlugin(ctx, file, root)) return false;
+    const caller = parsedSource(ctx, file, text);
+    if (!caller) continue;
+    const callerInventory = callerNuxt(ctx, file);
+    const matchesImport = (specifier: string) =>
+      resolvesTo(ctx, specifier, file, source.file, callerInventory);
+    for (const name of owner.exports) {
+      const locals = importedNames(caller.program, name, matchesImport);
+      if (!locals.length && autoImported && name === owner.name && !declares(caller.program, name))
+        locals.push(name);
+      if (locals.some((local) => usesOf(trace, caller, local).length)) clientUse = true;
+    }
+  }
+  return clientUse;
+}
+
+function isIsolatedClientPlugin(ctx: RuleContext, file: string, root: string): boolean {
+  const key = `nuxt:browser-global-callers:isolated-client-plugin:${file}`;
+  const cached = ctx.cache.get<boolean>(key);
+  if (cached !== undefined) return cached;
+  const registered =
+    isClientPluginRegistration(ctx, file) ||
+    (!ctx.project.nuxt?.manifest?.resolvedPlugins &&
+      /^plugins\/(?:[^/]+|[^/]+\/index)\.client\.[cm]?[jt]sx?$/.test(
+        nuxtSourcePath(ctx, file) ?? "",
+      ));
+  const isolated = registered && !hasDirectModuleReference(ctx, file, root);
+  ctx.cache.set(key, isolated);
+  return isolated;
+}
+
+function hasDirectModuleReference(ctx: RuleContext, target: string, root: string): boolean {
+  const names = [moduleName(target), dirname(target).split("/").at(-1) ?? ""];
+  for (const file of sourceFiles(ctx, root)) {
+    if (file === target) continue;
+    const text = ctx.fs.readText(file);
+    if (!text || (!names.some((name) => text.includes(name)) && !text.includes("\\"))) continue;
+    const source = parsedSource(ctx, file, text);
+    if (!source) return true;
+    const callerInventory = callerNuxt(ctx, file);
+    let referencesPlugin = false;
+    walk(source.program, (node) => {
+      if (
+        (node.type === "ImportDeclaration" && node.importKind === "type") ||
+        ((node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") &&
+          node.exportKind === "type")
+      )
+        return;
+      const request =
+        node.type === "ImportDeclaration" ||
+        node.type === "ExportNamedDeclaration" ||
+        node.type === "ExportAllDeclaration" ||
+        node.type === "ImportExpression"
+          ? node.source
+          : node.type === "CallExpression" && node.callee?.name === "require"
+            ? node.arguments[0]
+            : null;
+      const specifier = staticRequestString(request);
+      if (specifier && resolvesTo(ctx, specifier, file, target, callerInventory))
+        referencesPlugin = true;
+    });
+    if (referencesPlugin) return true;
+  }
+  return false;
 }
 
 function outermostFunction(node: AnyNode): AnyNode {

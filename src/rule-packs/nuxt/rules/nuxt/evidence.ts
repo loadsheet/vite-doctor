@@ -197,7 +197,7 @@ export function hasNoSsrCaller(ctx: RuleContext, node: AnyNode, initialRender = 
 }
 
 // Only an empty, resolved trace proves there is no SSR caller.
-function ssrCallerOf(ctx: RuleContext, node: AnyNode): SsrCaller | null | undefined {
+export function ssrCallerOf(ctx: RuleContext, node: AnyNode): SsrCaller | null | undefined {
   if (ssrCallers.has(node)) return ssrCallers.get(node);
   const caller = browserGlobalSsrCaller(ctx, node);
   ssrCallers.set(node, caller);

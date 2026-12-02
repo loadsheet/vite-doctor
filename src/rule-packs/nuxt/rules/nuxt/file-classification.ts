@@ -162,6 +162,11 @@ export function isNuxtSsrEntryPath(ctx: RuleContext, file: string) {
   );
 }
 
+export function owningAppRendersOnServer(ctx: RuleContext) {
+  const owner = owningNuxtAppSource(ctx, ctx.file.path);
+  return owner?.root !== nuxtInventoryRoot(ctx) || rendersOnServer(ctx);
+}
+
 export function isExplicitlyScannedByNuxt(ctx: RuleContext, kind: "imports" | "shared") {
   if (isGeneratedFile(ctx)) return true;
   const manifest = ctx.project.nuxt?.manifest;
@@ -203,8 +208,8 @@ export function nuxtPagePath(ctx: RuleContext): string | null {
 }
 
 /** The file's path inside its Nuxt app's source directory, or null outside one. */
-export function nuxtSourcePath(ctx: RuleContext): string | null {
-  const file = toPosixPath(resolve(ctx.project.root, ctx.file.path));
+export function nuxtSourcePath(ctx: RuleContext, path = ctx.file.path): string | null {
+  const file = toPosixPath(resolve(ctx.project.root, path));
   const source = owningNuxtAppSource(ctx, file);
   if (!source || file === source.srcDir || !isInside(file, source.srcDir)) return null;
   return relative(source.srcDir, file);
