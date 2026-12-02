@@ -499,6 +499,27 @@ import { ExpandIcon, MissingIcon } from '@/icons'
   ]);
 });
 
+test("resolves an exact Vite file URL directory alias past a sibling file", async () => {
+  const diagnostics = await vHtml({
+    "vite.config.ts": `import { fileURLToPath } from 'node:url'
+export default { resolve: { alias: { '@content': fileURLToPath(new URL('./content/', import.meta.url)) } } }`,
+    "content.ts": "export const html = '<p>Static</p>'",
+    "content/index.ts": "export const html = localStorage.getItem('html')",
+    "src/Page.vue": `<script setup>
+import { html as aliased } from '@content'
+import { html as direct } from '../content/index.ts'
+</script>
+<template>
+  <div v-html="aliased" />
+  <div v-html="direct" />
+</template>`,
+  });
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual([
+    [6, "error"],
+    [7, "error"],
+  ]);
+});
+
 test("keeps an unresolved first alias and traces aliased escapers as local code", async () => {
   const diagnostics = await vHtml({
     "vite.config.ts": `import { resolve } from 'node:path'

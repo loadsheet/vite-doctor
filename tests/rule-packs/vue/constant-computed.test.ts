@@ -74,3 +74,63 @@ const asyncIterator = computed(async function* () { return 12 })`,
   });
   expect(result.diagnostics).toHaveLength(0);
 });
+
+test("allows ref fallbacks in bpolaszek/meiliweb app/composables/useFields.ts:18 and useSearchHighlight.ts:25, and chaotic-art/app app/composables/useTrades.ts:48", async () => {
+  const result = await runRuleFixture({
+    framework: "nuxt",
+    rule: noConstantComputed,
+    files: {
+      "app/composables/useFields.ts": `export const useFields = (indexUid?: string) => {
+  const nameAttribute = indexUid ? useIndexLocalSettings(indexUid).nameAttribute : computed(() => null)
+  return nameAttribute.value
+}`,
+      "app/composables/useSearchHighlight.ts": `const HIGHLIGHT_TAGS = Symbol()
+export const useHighlightTags = () => inject(HIGHLIGHT_TAGS, computed(() => null))`,
+      "app/composables/useTrades.ts": `export default function ({ disabled = computed(() => false) }) {
+  return disabled.value
+}
+export const heading = computed(() => 'Trades')`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    "This computed() always returns 'Trades'. It reads no reactive source, so it never recomputes.",
+  ]);
+});
+
+test("reports logical guards but allows logical results to preserve refs", async () => {
+  const result = await runRuleFixture({
+    framework: "vue",
+    rule: noConstantComputed,
+    files: {
+      "src/fallbacks.ts": `import { computed } from 'vue'
+export const canEdit = (computed(() => false) as object) && allowed.value
+export const withGuard = allowed.value && computed(() => 'and result')
+export const withFalsy = provided || computed(() => 'or fallback')
+export const withNullish = provided ?? computed(() => 'nullish fallback')
+export const orResult = computed(() => 'or result') || provided
+export const nullishResult = computed(() => 'nullish result') ?? provided`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    "This computed() always returns false. It reads no reactive source, so it never recomputes.",
+  ]);
+});
+
+test("allows computed refs returned directly from inject default factories", async () => {
+  const result = await runRuleFixture({
+    framework: "vue",
+    rule: noConstantComputed,
+    files: {
+      "src/injections.ts": `import { computed, inject as useInjection } from 'vue'
+export const fromArrow = useInjection(key, () => computed(() => false), true).value
+export const fromFunction = useInjection(key, function () { return computed(() => null) }, true).value
+export const plainDefault = useInjection(key, () => computed(() => 'plain function'), false)`,
+    },
+  });
+
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    "This computed() always returns 'plain function'. It reads no reactive source, so it never recomputes.",
+  ]);
+});

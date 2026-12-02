@@ -1,4 +1,5 @@
 import { isAbsolute, resolve } from "pathe";
+import { coerce, gte } from "semver";
 import type {
   ComponentNode,
   ComponentFacts,
@@ -9,13 +10,22 @@ import type {
   ImportFact,
   NuxtProjectInfo,
 } from "../primitives.js";
-import { pascalCase, tagCandidates } from "./component-facts.js";
+import { camelize, pascalCase, tagCandidates } from "./component-facts.js";
 import { sourceFacts } from "./facts.js";
 import type { ScanSession } from "./scan-session.js";
 import { NUXT_CLIENT_ONLY_TAG, nuxtDefaultSlotSsr } from "./sfc.js";
 import { createGraphIndex, type GraphIndex } from "./workspace-graph.js";
 
 const graphs = new WeakMap<ScanSession, Promise<ComponentUsageGraph>>();
+const LAZY_HYDRATION_PROPS = new Set([
+  "hydrateOnIdle",
+  "hydrateOnVisible",
+  "hydrateOnInteraction",
+  "hydrateOnMediaQuery",
+  "hydrateAfter",
+  "hydrateWhen",
+  "hydrateNever",
+]);
 
 /** The run's component usage graph, built once from File Facts. */
 export function componentUsageGraph(session: ScanSession): Promise<ComponentUsageGraph> {
@@ -39,6 +49,13 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
   for (const fact of facts) {
     if (!fact.component) continue;
     const nuxt = session.handlesByPath.get(fact.path)?.project.nuxt;
+    const setupNames = new Set([
+      ...fact.component.setupBindings,
+      ...fact.component.imports.map(({ local }) => local),
+    ]);
+    const registeredImports = fact.component.registeredComponentImports.filter(
+      ({ local }) => !tagCandidates(local).some((name) => setupNames.has(name)),
+    );
     components.set(fact.path, {
       file: fact.path,
       relativePath: fact.relativePath,
@@ -50,7 +67,7 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
       callers: [],
       indirectImporters: [],
       importedComponents: new Map(
-        fact.component.imports.map(({ local, source, imported }) => [
+        [...registeredImports, ...fact.component.imports].map(({ local, source, imported }) => [
           local,
           resolveSfc(fact, source, imported),
         ]),
@@ -64,11 +81,20 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
     const handle = session.handlesByPath.get(fact.path);
     const nuxt = handle?.project.nuxt;
     const registry = nuxt?.components;
+    const nuxtVersion = coerce(nuxt?.version);
     const transformExclude = nuxt?.componentTransformExclude;
     const excludedFromComponentTransform = transformExclude?.some((pattern) => {
       pattern.lastIndex = 0;
       return pattern.test(fact.path);
     });
+    const usesLazyHydration =
+      !excludedFromComponentTransform &&
+      (nuxt?.lazyHydration === true || nuxt?.lazyHydration === undefined) &&
+      nuxtVersion !== null &&
+      gte(nuxtVersion, "3.16.0");
+    const { compilerComponentResolution = true } = nuxt ?? {};
+    const compilerResolution =
+      nuxtVersion !== null && gte(nuxtVersion, "4.7.0") ? compilerComponentResolution : false;
     const findBinding = (tag: string) => {
       const candidates = tagCandidates(tag);
       return node.facts.imports.find((item) => candidates.includes(item.local));
@@ -176,6 +202,19 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
           const target = isAbsolute(entry.file) ? entry.file : resolve(session.root, entry.file);
           Object.assign(edge, { target, resolvedBy: "nuxt-components", nuxtMode: entry.mode });
           if (runtimeEntry) edge.nuxtRuntimeBinding = true;
+          if (
+            usesLazyHydration &&
+            runtimeEntry &&
+            !binding &&
+            entry.mode !== "server" &&
+            /^(?:lazy-|Lazy(?=[A-Z]))/.test(usage.tag) &&
+            !candidates.some(
+              (tag) => usage.scope.includes(tag) || node.facts.localComponents?.includes(tag),
+            )
+          ) {
+            const prop = lazyHydrationProp(usage, compilerResolution);
+            if (prop) edge.nuxtLazyHydration = { prop };
+          }
         } else if (
           nuxt &&
           candidates.length > 0 &&
@@ -193,6 +232,7 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
         delete edge.target;
         delete edge.resolvedBy;
         delete edge.nuxtMode;
+        delete edge.nuxtLazyHydration;
         delete edge.nuxtRuntimeBinding;
         unresolved.push(edge);
       }
@@ -207,6 +247,29 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
     }
   }
   return { components, unresolved };
+}
+
+function lazyHydrationProp(
+  usage: ComponentUsageFact,
+  compilerResolution: boolean | null,
+): string | undefined {
+  const props = [
+    ...usage.attributes.map(({ name, range }) => ({ name, rawName: name, range })),
+    ...usage.bindings.filter(({ model }) => !model),
+  ].sort((a, b) => a.range.start - b.range.start);
+  const select = (compiler: boolean) =>
+    props
+      .map(({ name, rawName }) =>
+        compiler
+          ? camelize(name)
+          : camelize((rawName ?? "").replace(/^:/, "").replace(/[._/]/g, "-")).replace(
+              /^[A-Z]/,
+              (initial) => initial.toLowerCase(),
+            ),
+      )
+      .find((name) => LAZY_HYDRATION_PROPS.has(name));
+  const prop = select(compilerResolution === true);
+  return compilerResolution === null && prop !== select(true) ? undefined : prop;
 }
 
 function readsNuxtAttrs(facts: ComponentFacts, nuxt: NuxtProjectInfo | undefined): boolean {
