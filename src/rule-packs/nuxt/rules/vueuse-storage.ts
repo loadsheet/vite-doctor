@@ -20,7 +20,7 @@ import {
   resolvedCalleeImport,
 } from "../../pinia/rules/shared.js";
 import { diagnostics } from "../diagnostics.js";
-import { browserGlobalSsrCaller } from "./nuxt/browser-global-callers.js";
+import { provenBrowserGlobalSsrCaller } from "./nuxt/browser-global-callers.js";
 import { isClientOnlyPath, isRenderedTemplateName, isRuntimeAppFile } from "./nuxt/shared.js";
 
 const RULE_ID = "vueuse/ssr/require-init-on-mounted-storage";
@@ -168,7 +168,7 @@ function storageVisitor(
         const inPiniaSetup = store?.arguments?.[1] === setup && isPiniaCall(store, "defineStore");
         const storage = explicitBrowserStorage(ctx, call, composable);
         if (storage && !isClientGuardedExecution(call, guardContext, isVueUseClientFlag)) {
-          if (setup?.type === "Program" || inPiniaSetup || browserGlobalSsrCaller(ctx, call))
+          if (inPiniaSetup || provenBrowserGlobalSsrCaller(ctx, call))
             reportStorage(ctx, call, {
               why: `${composable}() receives ${storage}, which does not exist on the server, so server rendering throws before initOnMounted can defer the read.`,
               fix: `Use ${storage.endsWith("sessionStorage") ? "useSessionStorage" : "useLocalStorage"}(key, value, { initOnMounted: true }), which only touches browser storage on the client, or use useCookie() for state the server must render.`,

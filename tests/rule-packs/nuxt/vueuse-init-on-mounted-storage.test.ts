@@ -289,6 +289,51 @@ useStorage('draft', '', localStorage)`,
   ).toEqual(["EventAndSetup.vue:3", "SetupOnly.vue:3"]);
 });
 
+test("traces explicit storage through SSR entries, eager calls, and rendered getters", async () => {
+  const storage = "useStorage('theme', 'light', localStorage)";
+  const vueUse = "import { useStorage } from '@vueuse/core'";
+  const result = await ssrProject.run({
+    rule: requireInitOnMountedStorage,
+    files: {
+      "app/components/Options.vue": `<script>
+${vueUse}
+import { defineComponent } from 'vue'
+export default defineComponent({ setup() { ${storage}; return {} }, mounted() { ${storage} } })
+</script><template><div /></template>`,
+      "app/plugins/theme.ts": `${vueUse}\nexport default defineNuxtPlugin(() => { ${storage} })`,
+      "app/plugins/other.client.ts": `${vueUse}\nexport default defineNuxtPlugin(() => { ${storage} })`,
+      "app/pages/index.vue": component(`useTheme()`),
+      "app/composables/useTheme.ts": `${vueUse}\nexport function useTheme() { return ${storage} }`,
+      "app/components/Eager.vue": component(`${vueUse}\n(() => { ${storage} })()`),
+      "app/components/Computed.vue": component(
+        `${vueUse}\nconst theme = computed(() => { ${storage}; return 'light' })`,
+        "{{ theme }}",
+      ),
+      "app/components/Deferred.vue": component(
+        `
+import { isClient, useStorage } from '@vueuse/core'
+const theme = computed(() => ${storage})
+const useOnlyOnClient = () => ${storage}
+if (isClient) useOnlyOnClient()
+function save() { ${storage} }
+function register(fn: () => void) { onMounted(fn) }
+register(save)`,
+        `<ClientOnly>{{ theme }}</ClientOnly><div>{{ register(save) }}</div>`,
+      ),
+    },
+  });
+  expect(result.diagnostics.map(({ file }) => file.split("/").pop())).toEqual([
+    "Computed.vue",
+    "Eager.vue",
+    "Options.vue",
+    "useTheme.ts",
+    "theme.ts",
+  ]);
+  expect(result.diagnostics.every(({ why }) => why?.includes("server rendering throws"))).toBe(
+    true,
+  );
+});
+
 test("keeps render mismatch guidance for a client-guarded storage read", async () => {
   const result = await ssrProject.run({
     rule: requireInitOnMountedStorage,

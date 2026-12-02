@@ -121,6 +121,8 @@ type GuardContext = {
   initialRender?: boolean;
   availabilityGlobal?: string;
   provenClientFlag?: (test: any) => boolean;
+  /** Project evidence that a `.value` read is falsy during SSR, such as an unset `useState()`. */
+  emptyOnServer?: (node: unknown, initialRender?: boolean) => boolean;
 };
 
 const sfcGuardFacts = new WeakMap<
@@ -296,6 +298,7 @@ function isEmptyOnServer(node: unknown, context: GuardContext, seen = new Set<un
         name === "process.client"
       )
         return true;
+      if (context.emptyOnServer?.(value, context.initialRender)) return true;
       if (value.computed || getNodeName(value.property) !== "value") return false;
       const object = unwrapTsExpression(value.object);
       if (object?.type !== "Identifier") return false;
