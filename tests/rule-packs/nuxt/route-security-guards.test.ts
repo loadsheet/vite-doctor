@@ -191,6 +191,7 @@ describe("guards in route middleware", () => {
     "export default defineValidatedHandler({ middleware: [requireAdmin], validate: { query: Query }, handler: async (event) => ({}) })",
     "export default defineValidatedHandler({ middleware: [onRequest(requireUserSession)], validate: { params: Params }, handler: async () => ({}) })",
     "export default defineHandler({ middleware: [async (event) => { await requireUserSession(event) }], handler: async () => ({}) })",
+    "export default defineHandler({ middleware: [onRequest(async (event) => { await requireUserSession(event); return; })], handler: async () => ({}) })",
     "import { onRequest } from 'h3'; const adminsOnly = onRequest(requireAdmin); export default defineHandler({ middleware: [adminsOnly], handler: async () => ({}) })",
     "import { authMiddleware } from '@vite-hub/auth/server'; export default defineValidatedHandler({ middleware: [authMiddleware()], validate: { query: Query }, handler: async () => ({}) })",
     "export default defineValidatedHandler({ middleware: [authMiddleware(({ user }) => user.role === 'admin')], validate: { query: Query }, handler: async () => ({}) })",
@@ -211,6 +212,7 @@ describe("guards in route middleware", () => {
   test.each([
     "export default defineValidatedHandler({ middleware: [logRequest], validate: { query: Query }, handler: async () => ({}) })",
     "export default defineHandler({ middleware: [onRequest(() => {})], handler: async () => ({}) })",
+    "export default defineHandler({ middleware: [onRequest(async (event) => { if (event.method === 'HEAD') return; await requireUserSession(event); })], handler: async () => ({}) })",
     "function authMiddleware() { return () => {} }; export default defineHandler({ middleware: [authMiddleware()], handler: async () => ({}) })",
     "import { authMiddleware } from '~~/server/lib/log'; export default defineHandler({ middleware: [authMiddleware()], handler: async () => ({}) })",
     "export default defineEndpoint({ get: { middleware: [signedIn], handler: () => ({}) }, delete: { handler: () => ({}) } })",
@@ -455,6 +457,33 @@ export default defineHandler(async (event) => {
     ).toEqual([]);
   });
 
+  test.each<[string, Record<string, string>, string]>([
+    [
+      "local helper",
+      {},
+      "async function requireAdmin(event) { return policy.requireAdmin(event) }",
+    ],
+    [
+      "imported project helper",
+      {
+        "server/utils/identity.ts":
+          "export const requireAdmin = (event) => policy.requireAdmin(event)",
+      },
+      'import { requireAdmin } from "../../utils/identity"',
+    ],
+  ])("accepts an opaque %s only when configured and awaited", async (_, utils, declaration) => {
+    const file = "server/api/admin/index.get.ts";
+    const files = (call: string) => ({
+      ...utils,
+      [file]: `${declaration}\nexport default defineHandler(async (event) => { ${call}; return [] })`,
+    });
+    const options = { guards: ["requireAdmin"] };
+    expect(await reported(files("await requireAdmin(event)"))).toEqual([file]);
+    expect(await reported(files("await requireAdmin(event)"), options)).toEqual([]);
+    expect(await reported(files("requireAdmin(event)"), options)).toEqual([file]);
+    expect(await reported(files("await requireAdmin(other)"), options)).toEqual([file]);
+  });
+
   test("still requires the configured guard to run first with the event", async () => {
     expect(
       await reported(
@@ -468,6 +497,23 @@ export default defineHandler(async (event) => {
         { guards: ["requireAdmin"] },
       ),
     ).toEqual(["server/api/admin/index.get.ts"]);
+  });
+});
+
+describe("published guard imports", () => {
+  test.each([
+    ['import { requireAuth } from "@vite-hub/auth/server"', "requireAuth", true],
+    ['import { requireAuth as signedIn } from "@vite-hub/auth/server"', "signedIn", true],
+    ['import { log as requireAuth } from "@vite-hub/auth/server"', "requireAuth", false],
+    ['import { requireAuth } from "@acme/log"', "requireAuth", false],
+    ['import type { requireAuth } from "@vite-hub/auth/server"', "requireAuth", false],
+  ])("checks the source and export of %s", async (declaration, name, guarded) => {
+    const file = "server/api/admin/index.get.ts";
+    expect(
+      await reported({
+        [file]: `${declaration}\nexport default defineHandler(async (event) => { await ${name}(event); return [] })`,
+      }),
+    ).toEqual(guarded ? [] : [file]);
   });
 });
 

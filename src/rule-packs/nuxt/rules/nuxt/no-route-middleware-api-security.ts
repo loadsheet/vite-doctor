@@ -1465,33 +1465,40 @@ function guardVerdict(
   if (resolver.verdicts.has(key)) return resolver.verdicts.get(key)!;
   resolver.verdicts.set(key, null);
   const guard = findGuardFunction(resolver, module, name);
-  const verdict = guard
-    ? guardFunctionVerdict(resolver, guard, allowReturn)
-    : isKnownGuard(resolver, module, name)
-      ? { sync: false }
-      : null;
+  const proven = guard ? guardFunctionVerdict(resolver, guard, allowReturn) : null;
+  const verdict = proven ?? (isKnownGuard(resolver, module, name) ? { sync: false } : null);
   resolver.verdicts.set(key, verdict);
   return verdict;
 }
 
 function isKnownGuard(resolver: GuardResolver, module: ParsedModule, name: string): boolean {
-  if (!BUILT_IN_GUARDS.has(name) && !resolver.configured.has(name)) return false;
-  if (localFunction(module, name) !== undefined) return false;
+  const configured = resolver.configured.has(name);
   for (const statement of module.program.body) {
     if (statement.type !== "ImportDeclaration") continue;
     const specifier = statement.specifiers.find((item: AnyNode) => item.local.name === name);
     if (!specifier) continue;
-    if (resolveProjectModule(resolver.ctx, module.file, statement.source.value)) return false;
-    if (statement.importKind === "type" || specifier.importKind === "type") return false;
-    if (resolver.configured.has(name)) return true;
+    if (
+      statement.importKind === "type" ||
+      specifier.importKind === "type" ||
+      specifier.type === "ImportNamespaceSpecifier"
+    )
+      return false;
+    if (configured) return true;
+    if (specifier.type !== "ImportSpecifier") return false;
+    const imported = specifier.imported.name ?? specifier.imported.value;
+    if (statement.source.value === "@vite-hub/auth/server") return imported === "requireAuth";
     return (
       statement.source.value === "#imports" &&
-      specifier.type === "ImportSpecifier" &&
-      (specifier.imported.name ?? specifier.imported.value) === name &&
-      !serverUtilExports(resolver).has(name)
+      BUILT_IN_GUARDS.has(imported) &&
+      !serverUtilExports(resolver).has(imported)
     );
   }
-  return !serverUtilExports(resolver).has(name);
+  return (
+    configured ||
+    (BUILT_IN_GUARDS.has(name) &&
+      localFunction(module, name) === undefined &&
+      !serverUtilExports(resolver).has(name))
+  );
 }
 
 // Evidence that an app function is a guard: it takes the event, throws a 401 or 403 HTTP error on
@@ -1507,7 +1514,8 @@ function guardFunctionVerdict(
   if (fn.generator || fn.params[0]?.type !== "Identifier") return null;
   if (fn.body.type !== "BlockStatement")
     return isGuardedFunction(resolver, module, fn, { allowReturn }) ? { sync: false } : null;
-  if (returnsEmpty(fn.body)) return null;
+  if (returnsEmpty(fn.body))
+    return isGuardedFunction(resolver, module, fn, { allowReturn }) ? { sync: false } : null;
   if (throwsAuthError(fn.body.body) || rejectsWrongRuntimeCredential(guard))
     return { sync: !fn.async };
   return isGuardedFunction(resolver, module, fn, { inlineSession: true, allowReturn })
