@@ -130,6 +130,16 @@ test.each([
     "",
     "import { defaults } from './defaults'; withDefaults(defineProps<{ flag?: boolean }>(), { ...defaults })",
   ],
+  [
+    "an interface narrows an inherited prop",
+    "",
+    "interface Base { flag?: boolean | string }; interface Props extends Base { flag?: string }; defineProps<Props>()",
+  ],
+  [
+    "an intersection combines overlapping props",
+    "",
+    "type Props = { flag?: boolean | string } & { flag?: string }; defineProps<Props>()",
+  ],
 ])("keeps omission advice conditional when %s", async (_label, script, setup) => {
   const { diagnostics } = await runRuleFixture({
     rule: noUnpassedProps,

@@ -693,7 +693,7 @@ function propsFromType(
 ): ComponentPropFact[] | undefined {
   const members = typeMembers(type, types, new Set<string>());
   if (!members) return undefined;
-  const props: ComponentPropFact[] = [];
+  const props = new Map<string, ComponentPropFact>();
   for (const member of members) {
     if (member.type !== "TSPropertySignature" && member.type !== "TSMethodSignature")
       return undefined;
@@ -711,9 +711,11 @@ function propsFromType(
         isGlobal,
         new Set(),
       );
-    props.push(prop);
+    const previous = props.get(prop.name);
+    if (!previous) props.set(prop.name, prop);
+    else if (previous.omittedValue !== prop.omittedValue) delete previous.omittedValue;
   }
-  return props;
+  return [...props.values()];
 }
 
 function readPropDefault(prop: ComponentPropFact, options: AnyNode, key: string): boolean {
