@@ -1,6 +1,8 @@
 import { parseSync, rawTransferSupported, type ParseResult, type ParserOptions } from "oxc-parser";
 
 export type ScriptParseLang = "js" | "jsx" | "ts" | "tsx";
+export type ParsedScriptAst = ParseResult["program"] &
+  Record<string, unknown> & { comments: ParseResult["comments"] };
 
 let rawTransfer = rawTransferSupported();
 
@@ -38,7 +40,7 @@ export function parseScriptResult(
   source: string,
   lang = langFromFile(file),
   options: Pick<ParserOptions, "astType" | "range"> = {},
-): { ast: Record<string, unknown> | null; errors: string[]; incomplete: boolean } {
+): { ast: ParsedScriptAst | null; errors: string[]; incomplete: boolean } {
   try {
     const result = parseScriptSync(file, source, { sourceType: "module", lang, ...options });
     const errors = result.errors
@@ -52,10 +54,7 @@ export function parseScriptResult(
         ...(result.program.hashbang ? [result.program.hashbang] : []),
       ]);
     return {
-      ast: Object.assign(result.program, { comments: result.comments }) as unknown as Record<
-        string,
-        unknown
-      >,
+      ast: { ...result.program, comments: result.comments },
       errors,
       incomplete,
     };
