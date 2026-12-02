@@ -142,34 +142,38 @@ try {
   rmSync(temporary, { recursive: true, force: true });
 }
 
-// daisyUI prints a banner when Tailwind loads it inside @shadcn/lint's worker thread. The worker's
-// output reaches the parent after the report is written, so only the real binary shows it.
+// Start a worker after the report to exercise late stdout without racing an unref'ed worker's exit.
 function verifyStdoutOwnership() {
   const project = join(temporary, "stdout-ownership");
-  const files = {
-    "package.json": JSON.stringify({ private: true, devDependencies: { tailwindcss: "^4.0.0" } }),
-    "node_modules/tailwindcss/package.json": JSON.stringify({
-      name: "tailwindcss",
-      version: "4.1.0",
-      type: "module",
-      exports: { ".": "./index.js", "./package.json": "./package.json" },
-    }),
-    "node_modules/tailwindcss/index.js":
-      'export async function __unstable__loadDesignSystem() {\n  process.stdout.write("/*! 🌼 daisyUI 5.8.3 */\\n");\n  throw new Error("fixture Tailwind");\n}\n',
-    "src/style.css": '@import "tailwindcss";\n',
-    "src/App.tsx": 'export const App = () => <div className="flex" />;\n',
-  };
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(project, path)), { recursive: true });
-    writeFileSync(join(project, path), text);
-  }
+  mkdirSync(project);
+  writeFileSync(join(project, "package.json"), JSON.stringify({ private: true }));
+  const preload = join(temporary, "late-worker.mjs");
+  writeFileSync(
+    preload,
+    `import { Worker } from "node:worker_threads";
+process.once("beforeExit", () => {
+  new Worker('console.log("fixture worker banner")', { eval: true, execArgv: [] });
+});
+`,
+  );
   const result = spawnSync(
-    pnpmCommand,
-    pnpmArgs(["exec", "vite-doctor", project, "--format", "json", "--no-cache", "--strict"]),
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preload).href,
+      join(temporary, "node_modules/vite-doctor/dist/bin.mjs"),
+      project,
+      "--framework",
+      "vite",
+      "--format",
+      "json",
+      "--no-cache",
+    ],
     { cwd: temporary, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   );
   if (result.error) throw result.error;
-  assert.match(result.stderr, /daisyUI 5\.8\.3/, "the fixture Tailwind worker did not run");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stderr, /fixture worker banner/, "late worker output did not reach stderr");
   assert.doesNotThrow(
     () => JSON.parse(result.stdout),
     `stdout is not the report: ${result.stdout}`,
