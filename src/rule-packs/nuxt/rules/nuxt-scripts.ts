@@ -99,6 +99,7 @@ function hasThirdPartyScriptEntry(argument: AnyNode, text: string): boolean {
 
 function hasScriptEntry(node: AnyNode, matches: (entry: AnyNode) => boolean): boolean {
   return someValue(node, (value) => {
+    if (!value) return false;
     if (value.type === "ArrayExpression") {
       return value.elements.some((element: AnyNode) =>
         element?.type === "SpreadElement"
@@ -118,14 +119,14 @@ function hasScriptEntry(node: AnyNode, matches: (entry: AnyNode) => boolean): bo
 
 function someValue(node: AnyNode, matches: (value: AnyNode) => boolean): boolean {
   const value = unwrapExpression(node);
-  if (!value) return false;
+  if (!value) return matches(undefined);
   if (FUNCTION_TYPES.has(value.type)) {
     if (value.body.type !== "BlockStatement") return someValue(value.body, matches);
     let matched = false;
     walkWhileLoading(value.body, (statement) => {
       if (statement.type === "ReturnStatement") matched ||= someValue(statement.argument, matches);
     });
-    return matched;
+    return matched || (value.body.body.at(-1)?.type !== "ReturnStatement" && matches(undefined));
   }
   if (value.type === "ConditionalExpression") {
     if (value.test.type === "Literal") {
@@ -146,7 +147,11 @@ function someValue(node: AnyNode, matches: (value: AnyNode) => boolean): boolean
 function isThirdPartyScriptEntry(entry: AnyNode, text: string): boolean {
   const type = entryProperty(entry, "type");
   if (type === UNKNOWN_PROPERTY) return false;
-  if (NON_EXECUTABLE_SCRIPT_TYPES.has(staticString(type)?.toLowerCase() ?? "")) return false;
+  const mayBeExecutable = someValue(
+    type,
+    (value) => !NON_EXECUTABLE_SCRIPT_TYPES.has(staticString(value)?.toLowerCase() ?? ""),
+  );
+  if (!mayBeExecutable) return false;
   const src = entryProperty(entry, "src");
   if (src === UNKNOWN_PROPERTY) return false;
   if (src) return someValue(src, (value) => REMOTE_URL.test(staticString(value, true) ?? ""));
@@ -159,7 +164,7 @@ function isThirdPartyScriptEntry(entry: AnyNode, text: string): boolean {
 }
 
 function entryProperty(entry: AnyNode, name: string): AnyNode {
-  if (entry.type !== "ObjectExpression") return undefined;
+  if (entry?.type !== "ObjectExpression") return undefined;
   for (let index = entry.properties.length - 1; index >= 0; index--) {
     const property = entry.properties[index];
     if (property.type === "SpreadElement") {

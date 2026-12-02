@@ -48,6 +48,18 @@ test.each([
   ],
   ["ref src", `useHead({ script: [{ src: ref("https://widget.example.com/embed.js") }] })`],
   [
+    "reactive type that can be executable",
+    `useHead({ script: [{ type: computed(() => isData.value ? 'application/ld+json' : 'module'), innerHTML: 'load("https://cdn.example.com/widget.js")' }] })`,
+  ],
+  [
+    "computed type that can return undefined explicitly",
+    `useHead({ script: [{ type: computed(() => { if (!isData.value) return; return 'application/ld+json' }), innerHTML: 'load("https://cdn.example.com/widget.js")' }] })`,
+  ],
+  [
+    "computed type that can fall through",
+    `useHead({ script: [{ type: computed(() => { if (isData.value) return 'application/ld+json' }), innerHTML: 'load("https://cdn.example.com/widget.js")' }] })`,
+  ],
+  [
     "asserted src",
     `useHead({ script: [{ src: "https://widget.example.com/embed.js" as const }] })`,
   ],
@@ -96,6 +108,18 @@ test.each([
   [
     "concatenated JSON-LD type",
     `useHead({ script: [{ type: 'application/' + 'ld+json', innerHTML: '{"@context":"https://schema.org/"}' }] })`,
+  ],
+  [
+    "computed JSON-LD type",
+    `useHead({ script: [{ type: computed(() => { return 'application/ld+json' }), innerHTML: '{"@context":"https://schema.org/"}' }] })`,
+  ],
+  [
+    "ref-wrapped JSON-LD type",
+    `useHead({ script: [{ type: ref('application/ld+json'), innerHTML: '{"@context":"https://schema.org/"}' }] })`,
+  ],
+  [
+    "conditional type with only data alternatives",
+    `useHead({ script: [{ type: useJsonLd ? 'application/ld+json' : 'application/json', innerHTML: '{"@context":"https://schema.org/"}' }] })`,
   ],
   [
     "JSON script with a URL",
