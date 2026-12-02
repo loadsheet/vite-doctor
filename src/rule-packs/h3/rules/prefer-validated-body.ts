@@ -6,6 +6,8 @@ export const preferValidatedBody = createValidatedInputRule({
   description:
     "Consider reading and validating the request body through the H3 utility when it preserves behavior.",
   rawUtilities: ["readBody"],
+  why: "readValidatedBody combines parsing and validation. Check body parsing options and error handling before switching an existing validator.",
+  severity: "info",
   confidence: "heuristic-medium",
   validatedUtility: "readValidatedBody",
   docsUrl: "https://h3.dev/utils/request#readvalidatedbodyevent-validate",
