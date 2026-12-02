@@ -687,3 +687,19 @@ console.log(import.meta.env.APP_NAME, import.meta.env.VERCEL, import.meta.env.VI
     ),
   ).toEqual([expect.stringMatching(/^VITE0030: import\.meta\.env\.VITE_API_URL is undefined/)]);
 });
+
+test.each([
+  "$production: { vite: { define: { 'import.meta.env.RELEASE': '\"stable\"' } } }",
+  "$env: { staging: { vite: { envPrefix: ['RELEASE'] } } }",
+])("leaves Nuxt env reads to VITE0011 when the config has %s", async (override) => {
+  expect(
+    await run(
+      [noUnprefixedClientEnv, noUntypedEnv],
+      {
+        "nuxt.config.ts": `export default defineNuxtConfig({ ${override} })`,
+        "app/app.vue": '<script setup lang="ts">console.log(import.meta.env.RELEASE)</script>',
+      },
+      "nuxt",
+    ),
+  ).toEqual(["VITE0011: import.meta.env.RELEASE is used but not declared on ImportMetaEnv."]);
+});

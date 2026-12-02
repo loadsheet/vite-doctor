@@ -341,6 +341,7 @@ const PLUGIN_ENV_KEYS = new Set(["LEGACY"]);
 const NUXT_CONFIG_FILES = ["ts", "mts", "js", "mjs", "cjs", "cts"].map(
   (extension) => `nuxt.config.${extension}`,
 );
+const NUXT_ENVIRONMENT_OVERRIDES = ["$development", "$production", "$test", "$env"];
 const NON_CLIENT_PATH_RE =
   /(?:^|\/)(?:server|api|scripts|\.storybook)\/|\.stories\.[cm]?[jt]sx?$|\.server\.[cm]?[jt]sx?$/;
 
@@ -351,7 +352,9 @@ const NON_CLIENT_PATH_RE =
 function clientEnvContract(ctx: RuleContext): ClientEnvContract | null {
   const path = ctx.file.relativePath;
   if (isViteConfigFile(path) || isLikelySsrFile(path) || NON_CLIENT_PATH_RE.test(path)) return null;
+  if (ctx.project.framework === "nitro") return null;
   const nuxt = ctx.project.nuxt;
+  if (ctx.project.framework === "nuxt" && !nuxt) return null;
   if (nuxt && !isNuxtClientSource(ctx, nuxt.appDir)) return null;
   const exposure = envExposureEvidence(ctx.project.runtimeEvidence?.vite, ctx.project.root);
   if (exposure) {
@@ -364,7 +367,6 @@ function clientEnvContract(ctx: RuleContext): ClientEnvContract | null {
         exposure.prefixes.some((prefix) => name.startsWith(prefix)),
     };
   }
-  if (ctx.project.framework === "nitro") return null;
   const configFile = nuxt
     ? findConfig(
         ctx,
@@ -584,7 +586,12 @@ function readStaticEnvFacts(
   const exported = staticConfig(scope, nuxt ? "nuxt" : "vite");
   if (!exported) return null;
   if (nuxt) {
-    if (exported.has("extends") || exported.has("hooks")) return null;
+    if (
+      exported.has("extends") ||
+      exported.has("hooks") ||
+      NUXT_ENVIRONMENT_OVERRIDES.some((key) => exported.has(key))
+    )
+      return null;
     if (exported.has("builder")) {
       const builder = staticString(resolveConst(scope, exported.get("builder")));
       if (builder !== "vite" && builder !== "@nuxt/vite-builder") return null;
