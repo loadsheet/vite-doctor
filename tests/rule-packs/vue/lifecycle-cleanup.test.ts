@@ -146,6 +146,8 @@ const helperCleanup = ({
   start = "stopWatching()",
   stop = "clearInterval(poller)\n  poller = undefined",
   caller = "watch(open, (value) => { if (value) startWatching(); else stopWatching() })",
+  stopKeyword = "function",
+  teardown = "onBeforeUnmount(() => {\n  stopWatching()\n})",
 } = {}) => `<script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from "vue"
 const open = ref(false)
@@ -155,13 +157,11 @@ function startWatching() {
   ${start}
   poller = setInterval(checkLanded, 3000)
 }
-function stopWatching() {
+${stopKeyword} stopWatching() {
   ${stop}
 }
 ${caller}
-onBeforeUnmount(() => {
-  stopWatching()
-})
+${teardown}
 </script>`;
 
 test.each(["vue", "nuxt"] as const)(
@@ -183,6 +183,27 @@ test.each([
     "nuxt",
     "setup starts it during SSR, where onBeforeUnmount never runs",
     { caller: "startWatching()" },
+  ],
+  [
+    "vue",
+    "the teardown hook registers in a function nothing calls",
+    { teardown: "function registerCleanup() { onBeforeUnmount(stopWatching) }" },
+  ],
+  [
+    "vue",
+    "the helper that clears it before a restart is async",
+    {
+      stopKeyword: "async function",
+      stop: "await Promise.resolve()\n  clearInterval(poller)\n  poller = undefined",
+    },
+  ],
+  [
+    "nuxt",
+    "setup calls the watcher callback directly during SSR",
+    {
+      caller:
+        "const onChange = (value: boolean) => { if (value) startWatching(); else stopWatching() }\nwatch(open, onChange)\nonChange(true)",
+    },
   ],
 ] as const)("cleanup reports an interval in %s when %s", async (framework, _, options) => {
   const result = await runRuleFixture({

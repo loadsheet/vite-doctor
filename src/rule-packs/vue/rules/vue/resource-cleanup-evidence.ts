@@ -735,16 +735,29 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       return true;
     if (insideClientGuard(node)) return true;
     const calls = watcherCalls.get(scope);
-    if (calls?.length)
-      return calls.every((call) => {
-        const callOwner = owner(call, false);
-        return (
-          insideClientGuard(call) ||
-          skipsDuringSsr(call) ||
-          isMountCallback(callOwner) ||
-          (clientComponent && (setupPrograms.has(callOwner) || isComponentSetup(callOwner)))
-        );
+    if (calls?.length) {
+      if (seen.has(scope)) return false;
+      const next = new Set(seen).add(scope);
+      // `watch(open, onChange)` is lazy, but a direct `onChange(true)` from setup runs during SSR.
+      const direct = (functionBinding(scope)?.references ?? []).flatMap((reference) => {
+        const call = parents.get(reference.identifier);
+        return call?.type === "CallExpression" && call.callee === reference.identifier
+          ? [call]
+          : [];
       });
+      return (
+        direct.every((site) => runsOnlyOnClient(site, next)) &&
+        calls.every((call) => {
+          const callOwner = owner(call, false);
+          return (
+            insideClientGuard(call) ||
+            skipsDuringSsr(call) ||
+            isMountCallback(callOwner) ||
+            (clientComponent && (setupPrograms.has(callOwner) || isComponentSetup(callOwner)))
+          );
+        })
+      );
+    }
     // A local helper runs only on the client when every caller does, e.g. a lazy watcher.
     if (!isFunction(scope) || seen.has(scope) || exported(scope)) return false;
     if (isScopeHook(parents.get(scope), scope)) return false;
@@ -1388,7 +1401,8 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (node.type !== "CallExpression") return false;
     if (releases(node, resource)) return !emptiedBefore(node, resource);
     const helper = callback(node.callee, deferred);
-    if (!helper || seen.has(helper)) return false;
+    // An async helper can clear the handle after the caller has already reassigned it.
+    if (!helper || seen.has(helper) || (!deferred && helper.async)) return false;
     seen.add(helper);
     return executes(
       helper.body,
@@ -1668,6 +1682,13 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       const registeredIn = owner(node);
       const calls = watcherCalls.get(resource.owner) ?? [];
       if (!calls.every((call) => owner(call) === registeredIn)) return false;
+      if (!watchers.has(resource.owner)) {
+        // A helper's teardown counts only when it registers in the live setup or composable that
+        // declares the helper, not in an uncalled function, a watcher, or another composable.
+        const scope = activeVueScope(node);
+        if (!scope || resource.owner.start < scope.start || resource.owner.end > scope.end)
+          return false;
+      }
       if (
         !executes(bodyOf(registeredIn), (n) => n === node, registrationEvidence) &&
         !registeredWithWatcher(node, calls, registrationEvidence)
