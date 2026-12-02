@@ -423,7 +423,27 @@ export function resetCount(defaults: { count: number }) {
 });
 
 test.each([
+  ["const defaultCount = -1", "defaultCount"],
+  ["const defaults = { count: -1 }", "defaults.count"],
+  ["const defaultCount = +1", "defaultCount"],
+  ["const defaultCount = -1n", "defaultCount"],
+  ["const defaultCount = `none`", "defaultCount"],
+  ["const defaults = { count: `none` }", "defaults.count"],
+])("skips reset-only actions that read stable defaults: %s", async (setup, value) => {
+  const result = await run({
+    "src/store.ts": `${setup}
+export const store = reactive({ count: ${value} })
+export function resetCount() { store.count = ${value} }`,
+    "src/a.ts": "import { store } from './store'; store.count = 1",
+    "src/b.ts": "import { store } from './store'; store.count = 2",
+  });
+
+  expect(result.diagnostics).toEqual([]);
+});
+
+test.each([
   ["let defaultCount = 0", "defaultCount", "defaultCount = 5"],
+  ["const defaults = { count: -1 }", "defaults.count", "defaults.count = 5"],
   ["const defaults = { count: 0 }", "defaults.count", "defaults.count = 5"],
   ["const defaults = { count: 0 }", "defaults.count", "mutate(defaults)"],
   ["export const defaults = { count: 0 }", "defaults.count", ""],

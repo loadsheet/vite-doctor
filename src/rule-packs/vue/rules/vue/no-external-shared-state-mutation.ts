@@ -340,7 +340,7 @@ function hasMatchingResetNodes(scope: ScriptScope, initial: AnyNode, value: AnyN
     )
       return true;
     const binding = matchingBinding(scope, initial, value);
-    return !!binding && isPrimitiveLiteral(constInitializer(binding));
+    return !!binding && isStaticPrimitive(constInitializer(binding));
   }
   return (scope.visitorKeys[initial.type] ?? []).every((key) => {
     const child = initial[key];
@@ -373,8 +373,18 @@ function constInitializer(variable: ScopeVariable): AnyNode {
     return unwrap(definition.node.init);
 }
 
-function isPrimitiveLiteral(node: AnyNode): boolean {
-  return node?.type === "Literal" && !node.regex;
+function isStaticPrimitive(node: AnyNode): boolean {
+  node = unwrap(node);
+  if (node?.type === "Literal") return !node.regex;
+  if (node?.type === "TemplateLiteral") return node.expressions.length === 0;
+  if (node?.type !== "UnaryExpression" || (node.operator !== "+" && node.operator !== "-"))
+    return false;
+  const argument = unwrap(node.argument);
+  return (
+    argument?.type === "Literal" &&
+    (typeof argument.value === "number" ||
+      (node.operator === "-" && typeof argument.value === "bigint"))
+  );
 }
 
 function hasOnlyLiteralMemberReads(scope: ScriptScope, variable: ScopeVariable): boolean {
@@ -398,7 +408,7 @@ function hasOnlyLiteralMemberReads(scope: ScriptScope, variable: ScopeVariable):
       parent = parentOf(node);
     }
     return (
-      isPrimitiveLiteral(unwrap(value)) &&
+      isStaticPrimitive(value) &&
       !assignmentOf(node, parentOf) &&
       parent?.type !== "UpdateExpression" &&
       !(parent?.type === "UnaryExpression" && parent.operator === "delete")
