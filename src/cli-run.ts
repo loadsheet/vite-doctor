@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { CliSurfaceOptions } from "./cli-main.js";
+import { writeStdout } from "./cli-stdout.js";
 import { viteDoctorVersion } from "./version.js";
 
 export async function main(
@@ -9,7 +10,7 @@ export async function main(
   surface: CliSurfaceOptions = {},
 ): Promise<number> {
   if (args.includes("--version") || args.includes("-v")) {
-    process.stdout.write(`${viteDoctorVersion}\n`);
+    writeStdout(`${viteDoctorVersion}\n`);
     return 0;
   }
   const cli = await import("./cli-main.js");
