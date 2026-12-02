@@ -554,6 +554,7 @@ function* exportedFunctionConsumers(
     owner.exports.map((name) => [name, autoImportNames(ctx, source.file, root, name)]),
   );
   const names = owner.exports.filter((name) => name !== "default");
+  const hasPublicNames = [...publicNames.values()].some((names) => names.length > 0);
   const mentions = new RegExp(
     `(?<![\\w$])(?:${[...names, ...[...publicNames.values()].flat(), moduleName(source.file)].map(escapeRegExp).join("|")})(?![\\w$])`,
   );
@@ -561,7 +562,11 @@ function* exportedFunctionConsumers(
   for (const file of new Set([...roots].flatMap((dir) => sourceFiles(ctx, dir)))) {
     if (file === source.file) continue;
     const text = ctx.fs.readText(file);
-    if (!text || !mentions.test(text)) continue;
+    if (
+      !text ||
+      !(mentions.test(text) || (includeUntraced && hasPublicNames && text.includes("#imports")))
+    )
+      continue;
     const caller = parsedSource(ctx, file, text);
     if (!caller) continue;
     const callerInventory = callerNuxt(ctx, file);
@@ -570,14 +575,15 @@ function* exportedFunctionConsumers(
     for (const name of owner.exports) {
       const reexported = caller.isModule && reexportedName(caller.program, name, matchesImport);
       const locals = importedNames(caller.program, name, matchesImport);
-      let untraced = includeUntraced && hasNamespaceReference(caller.program, matchesImport);
+      let untraced = includeUntraced && hasNamespaceReference(caller, name, matchesImport);
       if (nuxt ? callerInventory === nuxt : sourceRoot(ctx, file) === root) {
         const matchesAutoImports = (id: string) => id === "#imports";
         for (const publicName of publicNames.get(name) ?? []) {
           locals.push(...importedNames(caller.program, publicName, matchesAutoImports));
           if (callerInventory?.autoImportEnabled && !declares(caller.program, publicName))
             locals.push(publicName);
-          untraced ||= includeUntraced && hasNamespaceReference(caller.program, matchesAutoImports);
+          untraced ||=
+            includeUntraced && hasNamespaceReference(caller, publicName, matchesAutoImports);
         }
       }
       if (reexported || locals.length || untraced)
@@ -654,7 +660,26 @@ export function componentOnlyRendersOnClient(
     try {
       let found = false;
       for (const consumer of componentConsumers(ctx, component, true)) {
-        let serverUse = scriptUsesComponent(ctx, consumer, component.file);
+        const registrations = optionsComponentRegistrations(
+          consumer,
+          callerNuxt(ctx, consumer.file),
+        );
+        const renders = (node: AnyNode) => {
+          if (node.tagType !== COMPONENT) return false;
+          const registered = registrations.get(normalizeTag(node.tag));
+          return rendersComponent(
+            ctx,
+            consumer,
+            registered ? { tag: registered.name, tagType: COMPONENT } : node,
+            component.file,
+          );
+        };
+        let serverUse = scriptUsesComponent(
+          ctx,
+          consumer,
+          component.file,
+          new Set(registrations.values()),
+        );
         walkTemplate(consumer.template?.children ?? [], false, (node, skipped) => {
           if (node.type !== TemplateNodeType.ELEMENT) return;
           if (
@@ -669,17 +694,12 @@ export function componentOnlyRendersOnClient(
                   .some(
                     (name) =>
                       nuxtComponentNames(ctx, component.file).has(normalizeTag(name)) ||
-                      rendersComponent(
-                        ctx,
-                        consumer,
-                        { tag: name, tagType: COMPONENT },
-                        component.file,
-                      ),
+                      renders({ tag: name, tagType: COMPONENT }),
                   ),
             )
           )
             serverUse ||= !skipped;
-          if (!rendersComponent(ctx, consumer, node, component.file)) return;
+          if (!renders(node)) return;
           found = true;
           serverUse ||= !skipped;
         });
@@ -694,7 +714,48 @@ export function componentOnlyRendersOnClient(
   return source !== null && visit(source, 0);
 }
 
-function scriptUsesComponent(ctx: RuleContext, consumer: Source, file: string) {
+function optionsComponentRegistrations(
+  source: Source,
+  nuxt?: NuxtProjectInfo,
+): Map<string, AnyNode> {
+  const registrations = new Map<string, AnyNode>();
+  if (!source.template) return registrations;
+  const exported = source.program.body.find(
+    (node: AnyNode) => node.type === "ExportDefaultDeclaration",
+  );
+  let options = expression(exported?.declaration, true);
+  if (
+    options?.type === "CallExpression" &&
+    isFrameworkApiReference(options.callee, "defineComponent", /^vue$/, nuxt)
+  )
+    options = expression(options.arguments[0], true);
+  if (options?.type !== "ObjectExpression") return registrations;
+  if (
+    options.properties.some((property: AnyNode) => {
+      const name = pluginPropertyName(property);
+      return name === null || name === "render";
+    })
+  )
+    return registrations;
+  const components = pluginProperty(options, "components");
+  if (components?.type !== "ObjectExpression") return registrations;
+  for (const property of components.properties) {
+    const name = pluginPropertyName(property);
+    if (name === null) return new Map();
+    const tag = normalizeTag(name);
+    if (registrations.has(tag) || property.kind !== "init" || property.value?.type !== "Identifier")
+      return new Map();
+    registrations.set(tag, property.value);
+  }
+  return registrations;
+}
+
+function scriptUsesComponent(
+  ctx: RuleContext,
+  consumer: Source,
+  file: string,
+  registrations: Set<AnyNode>,
+) {
   const evidence = localEvidence(consumer.program);
   const nuxt = callerNuxt(ctx, consumer.file);
   return (consumer.program.body as AnyNode[]).some((statement) => {
@@ -711,7 +772,9 @@ function scriptUsesComponent(ctx: RuleContext, consumer: Source, file: string) {
         )
       )
         return false;
-      return evidence.references(specifier.local).some(isReference);
+      return evidence
+        .references(specifier.local)
+        .some((node) => !registrations.has(node) && isReference(node));
     });
   });
 }
@@ -1650,10 +1713,11 @@ function importedNames(
 }
 
 function hasNamespaceReference(
-  program: AnyNode,
+  source: Source,
+  name: string,
   matchesImport: (specifier: string) => boolean,
 ): boolean {
-  return (program.body as AnyNode[]).some((statement) => {
+  return (source.program.body as AnyNode[]).some((statement) => {
     const path = statement.source?.value;
     if (typeof path !== "string" || !matchesImport(path)) return false;
     return (
@@ -1662,11 +1726,41 @@ function hasNamespaceReference(
         Boolean(statement.exported)) ||
       (statement.type === "ImportDeclaration" &&
         statement.importKind !== "type" &&
-        statement.specifiers.some(
-          (specifier: AnyNode) => specifier.type === "ImportNamespaceSpecifier",
-        ))
+        statement.specifiers.some((specifier: AnyNode) => {
+          if (specifier.type !== "ImportNamespaceSpecifier") return false;
+          if (templateMentionsNamespace(source.template, specifier.local.name)) return true;
+          return localEvidence(source.program)
+            .references(specifier.local)
+            .some((node) => {
+              const parent = node.__doctorParent;
+              if (parent?.type !== "MemberExpression" || parent.object !== node) return true;
+              const member = staticMemberName(parent);
+              return member === null || member === name;
+            });
+        }))
     );
   });
+}
+
+function templateMentionsNamespace(template: TemplateRootNode | null, name: string): boolean {
+  if (!template) return false;
+  const mentions = new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`);
+  let found = false;
+  walkTemplate(template.children, false, (node) => {
+    if (found) return false;
+    if (node.type === TemplateNodeType.INTERPOLATION)
+      found = mentions.test(node.content.loc.source);
+    if (node.type === TemplateNodeType.ELEMENT)
+      found =
+        node.tag.startsWith(`${name}.`) ||
+        node.props.some(
+          (prop) =>
+            prop.type === TemplateNodeType.DIRECTIVE &&
+            (mentions.test(prop.exp?.loc.source ?? "") ||
+              (prop.arg && !prop.arg.isStatic && mentions.test(prop.arg.loc.source))),
+        );
+  });
+  return found;
 }
 
 /** The name a barrel re-exports `name` from `target` under, such as `export { x as y } from`. */

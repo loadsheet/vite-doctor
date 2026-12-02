@@ -188,6 +188,25 @@ test.each([
   ).toHaveLength(1);
 });
 
+test.each([
+  ["{ components: { Prefs } }", "Prefs"],
+  ["defineComponent({ components: { Panel: Prefs } })", "Panel"],
+])("traces Options API registration %s through its template tag", async (options, tag) => {
+  const page = `<script>
+import { defineComponent } from 'vue'
+import Prefs from '~/components/Prefs.vue'
+export default ${options}
+</script>`;
+  const files = {
+    "app/components/Prefs.vue": prefs,
+    "app/pages/index.vue": `${page}<template><ClientOnly><${tag} /></ClientOnly></template>`,
+  };
+  expect(await diagnose(files)).toEqual([]);
+  expect(
+    await diagnose({ ...files, "app/pages/other.vue": `${page}<template><${tag} /></template>` }),
+  ).toHaveLength(1);
+});
+
 test("keeps storage diagnostics when another page renders the component in script", async () => {
   expect(
     await diagnose({
@@ -202,21 +221,55 @@ export default { render: () => h(Panel) }
   ).toHaveLength(1);
 });
 
-test("a namespace import keeps composable caller evidence partial", async () => {
+test.each([
+  [
+    "direct module",
+    "import * as p from '~/composables/usePrefs'; const { prefs } = p.usePrefs()",
+    "<p>{{ prefs }}</p>",
+  ],
+  [
+    "matching member",
+    "import * as p from '#imports'; const { prefs } = p['usePrefs']()",
+    "<p>{{ prefs }}</p>",
+  ],
+  [
+    "dynamic member",
+    "import * as p from '#imports'; const { prefs } = p[key]()",
+    "<p>{{ prefs }}</p>",
+  ],
+  [
+    "escaping namespace",
+    "import * as p from '#imports'; const { prefs } = call(p)",
+    "<p>{{ prefs }}</p>",
+  ],
+  ["template use", "import * as p from '#imports'", "<p>{{ p.usePrefs().prefs }}</p>"],
+])("keeps namespace caller evidence partial for %s", async (_name, script, template) => {
   const diagnostics = await diagnose({
     "app/composables/usePrefs.ts": usePrefs,
     "app/pages/index.vue": component(
       "const { prefs } = usePrefs(); onMounted(() => console.log(prefs.value))",
       "<p>Home</p>",
     ),
-    "app/pages/other.vue": component(
-      "import * as p from '~/composables/usePrefs'; const { prefs } = p.usePrefs()",
-      "<p>{{ prefs }}</p>",
-    ),
+    "app/pages/other.vue": component(script, template),
   });
   expect(diagnostics).toHaveLength(1);
   expect(diagnostics[0]?.confidence).toBe("heuristic-low");
   expect(diagnostics[0]?.suggestion).toContain("check for one-time setup reads");
+});
+
+test("ignores unrelated static members of the Nuxt auto-import namespace", async () => {
+  expect(
+    await diagnose({
+      "app/composables/usePrefs.ts": usePrefs,
+      "app/pages/index.vue": component(
+        `import * as nuxt from '#imports'
+const state = nuxt.useState()
+const { prefs } = usePrefs()
+onMounted(() => console.log(prefs.value))`,
+        "<p>{{ state }}</p>",
+      ),
+    }),
+  ).toEqual([]);
 });
 
 test("warns about a one-time setup seed that unwraps the storage ref", async () => {
