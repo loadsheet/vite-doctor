@@ -1,4 +1,8 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
+import { runViteDoctor } from "../../../src/doctor.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import { vueUseRulePack } from "../../../src/rule-packs/nuxt/rules/vueuse.ts";
 
@@ -76,4 +80,48 @@ async function copyDoc(text: string) {
       { "@vueuse/nuxt": "^14.0.0" },
     ),
   ).toEqual([]);
+});
+
+test("checks a Nuxt app that lives in a docs/ or packages/ workspace package", async () => {
+  const root = mkdtempSync(join(tmpdir(), "doctor-vueuse-workspace-"));
+  const files: Record<string, string> = {
+    "package.json": JSON.stringify({ name: "tool", private: true, type: "module" }),
+    "pnpm-workspace.yaml": 'packages:\n  - "docs"\n  - "packages/*"\n',
+    "docs/package.json": JSON.stringify({
+      name: "docs",
+      dependencies: { nuxt: "^4.0.0", "@vueuse/core": "^14.0.0" },
+    }),
+    "docs/nuxt.config.ts": "export default defineNuxtConfig({})\n",
+    "docs/app/components/CopyButton.vue": copyButton,
+    "packages/site/package.json": JSON.stringify({
+      name: "site",
+      dependencies: { nuxt: "^4.0.0", "@vueuse/nuxt": "^14.0.0" },
+    }),
+    "packages/site/nuxt.config.ts": "export default defineNuxtConfig({})\n",
+    "packages/site/app/components/CopyButton.vue": copyButton,
+    "packages/site/docs/CopyButton.vue": copyButton,
+  };
+  for (const app of ["docs", "packages/site"])
+    for (const [name, version] of [
+      ["nuxt", "4.2.0"],
+      ["@vueuse/core", "14.0.0"],
+      ["@vueuse/nuxt", "14.0.0"],
+    ])
+      files[`${app}/node_modules/${name}/package.json`] = JSON.stringify({ name, version });
+  try {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), text);
+    }
+    const result = await runViteDoctor({ root, cache: false });
+    const reported = result.diagnostics
+      .filter((diagnostic) => diagnostic.code === "NUXT0070")
+      .map((diagnostic) => diagnostic.file.slice(root.length + 1));
+    expect([...new Set(reported)]).toEqual([
+      "docs/app/components/CopyButton.vue",
+      "packages/site/app/components/CopyButton.vue",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
