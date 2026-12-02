@@ -1,5 +1,5 @@
 import { basename, dirname, isAbsolute, resolve } from "pathe";
-import type { RuleContext, TemplateAstNode } from "../../../../core/index.js";
+import type { RuleContext, TemplateAstNode, TemplateRootNode } from "../../../../core/index.js";
 import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { createVueScriptForParsing, parseVueScriptsResult } from "../../../../core/internal/sfc.js";
 import {
@@ -17,6 +17,7 @@ import {
 } from "../../../../core/internal/shared-state-writes.js";
 import { unwrapTs, vueApiCall } from "./vue-api.js";
 import { camelize } from "./component-usage.js";
+import { collectTemplateNames } from "./template-reads.js";
 import type { AnyNode } from "./shared.js";
 
 /** What Doctor read about the local state one component instance keeps. */
@@ -173,7 +174,7 @@ function readComponentState(ctx: RuleContext, file: string, seen: Set<string>): 
     sourceType: "module",
     dialect: script.lang === "tsx" || script.lang === "jsx" ? script.lang : "ts",
   });
-  const scriptEvidence = scriptState(ctx, file, text, scope, descriptor, templateRefs);
+  const scriptEvidence = scriptState(ctx, file, text, scope, descriptor, templateRefs, template);
   if (scriptEvidence) return { kind: "stateful", file, evidence: scriptEvidence };
 
   let unknown: string | undefined;
@@ -218,10 +219,14 @@ function scriptState(
   scope: ScriptScope,
   descriptor: AnyNode,
   templateRefs: Set<string>,
+  template: TemplateRootNode | null,
 ): string | undefined {
   const setup = descriptor.scriptSetup?.loc;
   const inSetupBlock = (node: AnyNode) =>
     !!setup && node.start >= setup.start.offset && node.end <= setup.end.offset;
+  let templateWrites: ReturnType<typeof collectTemplateNames>["writes"] | undefined;
+  const hasTemplateWrite = (name: string) =>
+    (templateWrites ??= collectTemplateNames(template).writes).has(name);
   let evidence: string | undefined;
   const visit = (node: AnyNode, parent: AnyNode, perInstance: boolean) => {
     if (evidence || !node || typeof node.type !== "string") return;
@@ -243,7 +248,11 @@ function scriptState(
       api &&
       (perInstance || inSetupBlock(node)) &&
       !isTemplateRef(node, parent, templateRefs, api) &&
-      !(api === "reactive" && isDerivedContainer(ctx, file, text, scope, node, parent))
+      !(
+        api === "reactive" &&
+        inSetupBlock(node) &&
+        isDerivedContainer(ctx, file, text, scope, node, parent, inSetupBlock, hasTemplateWrite)
+      )
     ) {
       evidence = `${api}()`;
       return;
@@ -259,6 +268,57 @@ function scriptState(
 }
 
 const DERIVED_REFS = new Set(["computed", "useTemplateRef"]);
+const PROPS_MACROS = new Set(["defineProps", "withDefaults"]);
+
+function isDerivedGetter(
+  scope: ScriptScope,
+  getter: AnyNode,
+  inSetupBlock: (node: AnyNode) => boolean,
+  seen = new Set<AnyNode>(),
+): boolean {
+  if (!isFunction(getter) || seen.has(getter)) return false;
+  const functionScope = scope.scopeManager.acquire(getter, true);
+  if (!functionScope) return false;
+  if (
+    getter.params.some((param: AnyNode) => param.type !== "Identifier") ||
+    functionScope.set.get("arguments")?.references.some((reference) => reference.isRead()) ||
+    scope.scopeManager
+      .getDeclaredVariables(getter)
+      .some(
+        (variable) =>
+          variable.defs.some((def) => def.type === "Parameter") &&
+          variable.references.some((reference) => reference.isRead()),
+      )
+  )
+    return false;
+  seen.add(getter);
+  const derived = functionScope.through.every((reference) => {
+    const binding = reference.resolved;
+    if (!reference.isValueReference || !binding) return true;
+    const def = binding.defs.find((def) => def.type !== "ImportBinding" && inSetupBlock(def.node));
+    if (!def) return true;
+    if (def.type !== "Variable" || def.parent.kind !== "const" || def.node.id.type !== "Identifier")
+      return false;
+    const initial = unwrapTs(def.node.init);
+    if (initial?.type === "Literal") return true;
+    if (initial?.type !== "CallExpression") return false;
+    const macro = vueApiCall(scope, initial.callee, PROPS_MACROS);
+    if (macro === "defineProps") return true;
+    if (macro === "withDefaults") {
+      const props = unwrapTs(initial.arguments[0]);
+      return (
+        props?.type === "CallExpression" &&
+        vueApiCall(scope, props.callee, PROPS_MACROS) === "defineProps"
+      );
+    }
+    return (
+      vueApiCall(scope, initial.callee, DERIVED_REFS) === "computed" &&
+      isDerivedGetter(scope, unwrapTs(initial.arguments[0]), inSetupBlock, seen)
+    );
+  });
+  seen.delete(getter);
+  return derived;
+}
 
 function isDerivedContainer(
   ctx: RuleContext,
@@ -267,6 +327,8 @@ function isDerivedContainer(
   scope: ScriptScope,
   call: AnyNode,
   parent: AnyNode,
+  inSetupBlock: (node: AnyNode) => boolean,
+  hasTemplateWrite: (name: string) => boolean,
 ): boolean {
   const initial = unwrapTs(call.arguments[0]);
   if (
@@ -277,7 +339,10 @@ function isDerivedContainer(
   )
     return false;
   const [binding] = scope.scopeManager.getDeclaredVariables(parent);
-  if (!binding || binding.references.some((reference) => reference.isWrite() && !reference.init))
+  if (
+    binding?.scope.type !== "module" ||
+    binding.references.some((reference) => reference.isWrite() && !reference.init)
+  )
     return false;
   if (
     !initial.properties.every((prop: AnyNode) => {
@@ -285,7 +350,8 @@ function isDerivedContainer(
       const value = unwrapTs(prop.value);
       if (value?.type !== "CallExpression") return false;
       const api = vueApiCall(scope, value.callee, DERIVED_REFS);
-      if (api === "computed") return isFunction(unwrapTs(value.arguments[0]));
+      if (api === "computed")
+        return isDerivedGetter(scope, unwrapTs(value.arguments[0]), inSetupBlock);
       if (api === "useTemplateRef") return true;
       const imported = scope.references.get(value.callee)?.resolved?.defs[0];
       return (
@@ -297,15 +363,18 @@ function isDerivedContainer(
     })
   )
     return false;
-  return !findLocalStateWrites(
-    ctx,
-    file,
-    text,
-    scope,
-    binding,
-    "reactive",
-    stateCollections(scope, initial),
-  ).length;
+  return (
+    !hasTemplateWrite(binding.name) &&
+    !findLocalStateWrites(
+      ctx,
+      file,
+      text,
+      scope,
+      binding,
+      "reactive",
+      stateCollections(scope, initial),
+    ).length
+  );
 }
 
 // `const root = ref<HTMLElement>()` with `<div ref="root">` holds the element, not item state.

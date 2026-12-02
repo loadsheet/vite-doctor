@@ -1,6 +1,13 @@
-import type { RuleContext, TemplateExpressionNode } from "../../../../core/index.js";
+import type {
+  RuleContext,
+  TemplateExpressionNode,
+  TemplateRootNode,
+} from "../../../../core/index.js";
 import { perFile } from "../../../../core/internal/script-scope.js";
-import { parseTemplateHandler } from "../../../../core/internal/template.js";
+import {
+  parseTemplateExpression,
+  parseTemplateHandler,
+} from "../../../../core/internal/template.js";
 import {
   templateDirectiveBindings,
   templateExpressionReferences,
@@ -47,13 +54,12 @@ export function templateWrites(ctx: RuleContext, name: string): readonly Templat
 }
 
 function templateNames(ctx: RuleContext): TemplateNames {
-  return perFile(ctx, "vue-template-names", () => collectTemplateNames(ctx));
+  return perFile(ctx, "vue-template-names", () => collectTemplateNames(ctx.file.templateAst));
 }
 
-function collectTemplateNames(ctx: RuleContext): TemplateNames {
+export function collectTemplateNames(root: TemplateRootNode | null | undefined): TemplateNames {
   const reads = new Set<string>();
   const writes = new Map<string, TemplateWrite[]>();
-  const root = ctx.file.templateAst;
   if (!root) return { reads, writes };
   const empty = new Set<string>();
   const scopes = new WeakMap<
@@ -67,9 +73,7 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
   ) {
     const ast =
       expression &&
-      (mode === "handler"
-        ? parseTemplateHandler(expression)
-        : ctx.helpers.parseTemplateExpression(expression));
+      (mode === "handler" ? parseTemplateHandler(expression) : parseTemplateExpression(expression));
     if (!ast) return;
     for (const { id, mode: access } of templateExpressionReferences(ast)) {
       if (locals.has(id.name)) continue;

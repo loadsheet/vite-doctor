@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "vite-plus/test";
 import { createProjectFixture } from "../../../src/core/testkit.ts";
 import vueRulePack from "../../../src/rule-packs/vue/rules/vue/index.ts";
+import { noIndexKeyOnStatefulList } from "../../../src/rule-packs/vue/rules/vue/no-index-key-on-stateful-list.ts";
 import { requireVForKey } from "../../../src/rule-packs/vue/rules/vue/require-v-for-key.ts";
 
 const RULE_ID = "vue/template/require-v-for-key";
@@ -451,3 +452,65 @@ const state = reactive({
   });
   expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0045"]);
 });
+
+test.each([
+  [
+    "template write",
+    "",
+    "() => props.value",
+    '<button @click="state.expanded = !state.expanded" />',
+    true,
+  ],
+  ["previous computed result", "", "previous => props.value || previous", "", true],
+  [
+    "implicit previous computed result",
+    "",
+    "function () { return props.value || arguments[0] }",
+    "",
+    true,
+  ],
+  ["captured prop snapshot", "const initial = props.value", "() => initial", "", true],
+  [
+    "indirect prop snapshot",
+    "const { value: initial } = props\nconst label = computed(() => initial)",
+    "() => label.value",
+    "",
+    true,
+  ],
+  [
+    "shadowed template writes",
+    "",
+    "() => props.value",
+    `<button v-for="state in []" @click="state.expanded = true" />
+    <Panel v-slot="{ state }"><button @click="state.expanded = true" /></Panel>`,
+    false,
+  ],
+  ["unused previous result", "", "(_previous) => props.value", "", false],
+])(
+  "classifies a derived wrapper with %s in both list-key rules",
+  async (_name, setup, getter, template, reports) => {
+    const result = await project.run({
+      rules: [requireVForKey, noIndexKeyOnStatefulList],
+      files: {
+        "app.vue": `<script setup lang="ts">
+import Probe from './Probe.vue'
+const { items } = defineProps<{ items: string[] }>()
+</script>
+<template>
+  <Probe v-for="item in items" :value="item" />
+  <Probe v-for="(item, index) in items" :key="index" :value="item" />
+</template>`,
+        "Probe.vue": `<script setup lang="ts">
+import { computed, reactive } from 'vue'
+const props = defineProps<{ value: string }>()
+${setup}
+const state = reactive({ label: computed(${getter}) } as { label: ReturnType<typeof computed>; expanded?: boolean })
+</script>
+<template>{{ state.label }}${template}</template>`,
+      },
+    });
+    expect(result.diagnostics.map(({ code }) => code).sort()).toEqual(
+      reports ? ["VUE0035", "VUE0045"] : [],
+    );
+  },
+);
