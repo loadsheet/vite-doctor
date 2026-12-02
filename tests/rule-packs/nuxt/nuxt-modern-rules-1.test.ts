@@ -62,7 +62,7 @@ const asyncDataCases = [
   {
     rule: asyncDataExplicitKeyForRefreshable,
     id: "nuxt/async-data-explicit-key-for-refreshable",
-    source: `<script setup lang="ts">const { refresh } = useFetch('/api/settings')</script>`,
+    source: `<script setup lang="ts">const { data } = useFetch('/api/settings')\nrefreshNuxtData('/api/settings')</script>`,
   },
   {
     rule: asyncDataNoMutationMethods,
@@ -986,13 +986,13 @@ const { refresh: refreshB } = useFetch('/api/settings', { key: 'settings' })
   expect(result.diagnostics).toHaveLength(0);
 });
 
-test("refreshable async data key rule reports only locally refreshable unkeyed entries", async () => {
+test("refreshable async data key rule reports only the unkeyed call a keyed refresh names", async () => {
   const result = await runRuleFixture({
     rule: asyncDataExplicitKeyForRefreshable,
     framework: "nuxt",
     files: {
       "app/pages/settings.vue": `<script setup lang="ts">
-refreshNuxtData('settings')
+refreshNuxtData('/api/settings')
 useFetch('/api/passive')
 const { refresh } = useFetch('/api/settings')
 </script>`,
@@ -1002,7 +1002,7 @@ const { refresh } = useFetch('/api/settings')
   expect(result.diagnostics).toHaveLength(1);
 });
 
-test("refreshable async data key rule warns for a single unkeyed entry with keyed refresh", async () => {
+test("refreshable async data key rule ignores a keyed refresh that names no call's URL", async () => {
   const result = await runRuleFixture({
     rule: asyncDataExplicitKeyForRefreshable,
     framework: "nuxt",
@@ -1014,49 +1014,62 @@ refreshNuxtData('settings')
     },
   });
 
-  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics).toHaveLength(0);
 });
 
-test("refreshable async data key rule follows aliased and escaped async data calls", async () => {
+test("refreshable async data key rule reads escaped async data calls", async () => {
   const result = await runRuleFixture({
     rule: asyncDataExplicitKeyForRefreshable,
     framework: "nuxt",
     files: {
-      "app/pages/aliased.vue": `<script setup lang="ts">
-const load = useFetch
-const { refresh } = load('/api/settings')
-</script>`,
       "app/pages/escaped.vue": `<script setup lang="ts">
-const { refresh } = \\u0075seFetch('/api/settings')
+const { data } = \\u0075seFetch('/api/settings')
+refreshNuxtData('/api/settings')
 </script>`,
     },
   });
 
-  expect(new Set(result.diagnostics.map((item) => item.file.split("/").pop()))).toEqual(
-    new Set(["aliased.vue", "escaped.vue"]),
-  );
-  expect(result.diagnostics).toHaveLength(2);
+  expect(result.diagnostics).toHaveLength(1);
 });
 
 test.each(["\n", "\r", "\r\n", "\u2028", "\u2029", ""])(
-  "refreshable async data preserves escaped computed calls and aliases (%j)",
+  "refreshable async data key rule reports nothing when a producer is aliased or called through a member (%j)",
   async (continuation) => {
     const result = await runRuleFixture({
       rule: asyncDataExplicitKeyForRefreshable,
       framework: "nuxt",
       files: {
-        "app/pages/direct.vue": `<script setup lang="ts">
-const { refresh } = getApi()["useF\\${continuation}etch"]('/api/settings')
+        "app/pages/settings.vue": `<script setup lang="ts">
+const { data } = useFetch('/api/settings')
+refreshNuxtData('/api/settings')
 </script>`,
-        "app/pages/alias.vue": `<script setup lang="ts">
-const load = getApi()["useF\\${continuation}etch"]
-const { refresh } = load('/api/settings')
+        "app/pages/direct.vue": `<script setup lang="ts">
+getApi()["useA\\${continuation}syncData"]('/api/settings', () => $fetch('/remote'))
 </script>`,
       },
     });
-    expect(result.diagnostics).toHaveLength(2);
+    expect(result.diagnostics).toHaveLength(0);
   },
 );
+
+test("refreshable async data key rule reports nothing when a producer is assigned to another name", async () => {
+  const result = await runRuleFixture({
+    rule: asyncDataExplicitKeyForRefreshable,
+    framework: "nuxt",
+    files: {
+      "app/pages/settings.vue": `<script setup lang="ts">
+const { data } = useFetch('/api/settings')
+refreshNuxtData('/api/settings')
+</script>`,
+      "app/pages/aliased.vue": `<script setup lang="ts">
+const load = useAsyncData
+load('/api/settings', () => $fetch('/remote'))
+</script>`,
+    },
+  });
+
+  expect(result.diagnostics).toHaveLength(0);
+});
 
 test("async data handler purity reports replayable side effects conservatively", async () => {
   const result = await runRuleFixture({
