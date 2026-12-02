@@ -155,10 +155,14 @@ export function pageIsrState(route: RouteRulesForRoute, project: RouteRulesProje
   return "unknown";
 }
 
-function match(matcher: Matcher, path: string): Omit<RouteRulesForRoute, "route"> {
-  const patterns = (matcher.matcher.matchAll(path) as Array<{ key: string }>).map(
-    (entry) => entry.key,
-  );
+function match(
+  matcher: Matcher,
+  path: string,
+  include: (key: string) => boolean = () => true,
+): Omit<RouteRulesForRoute, "route"> {
+  const patterns = (matcher.matcher.matchAll(path) as Array<{ key: string }>)
+    .map((entry) => entry.key)
+    .filter(include);
   const mostSpecificFirst = patterns.toReversed().map((key) => matcher.rules.get(key)!);
   return { patterns, rules: defu({}, ...mostSpecificFirst) as NitroRouteRules };
 }
@@ -189,21 +193,15 @@ export function hasNitroRouteCoverage(
     );
   }
 
-  const prefix = literalRoutePrefix(route);
-  const covering: Array<[string, NitroRouteRules]> = [];
+  const segments = routeSegments(route);
+  const covering = new Set<string>();
   const partial: NitroRouteRules[] = [];
   for (const [pattern, rules] of matcher.rules) {
-    const rulePrefix = literalRoutePrefix(pattern);
-    if (pattern === `${rulePrefix}/**` && isRoutePrefix(rulePrefix, prefix)) {
-      covering.push([rulePrefix, rules]);
-    } else if (isRoutePrefix(prefix, rulePrefix) || isRoutePrefix(rulePrefix, prefix)) {
-      partial.push(rules);
-    }
+    const coverage = routeRuleCoverage(routeSegments(pattern), segments);
+    if (coverage === "full") covering.add(pattern);
+    if (coverage === "partial") partial.push(rules);
   }
-  const rules = defu(
-    {},
-    ...covering.sort(([left], [right]) => right.length - left.length).map(([, rule]) => rule),
-  ) as NitroRouteRules;
+  const { rules } = match(matcher, nitroHandlerRulePath(route), (pattern) => covering.has(pattern));
   return (
     (Boolean(rules.cache) && !partial.some((rule) => rule.cache === false)) ||
     (isrEnabled(rules) && !partial.some((rule) => rule.isr === false))
@@ -214,14 +212,28 @@ function isrEnabled(rules: NitroRouteRules) {
   return rules.isr !== undefined && rules.isr !== false;
 }
 
-function literalRoutePrefix(pattern: string) {
-  const segments = pattern.replace(/\/$/, "").split("/");
-  const dynamic = segments.findIndex((segment) => /[:*\\]/.test(segment));
-  return segments.slice(0, dynamic < 0 ? segments.length : dynamic).join("/");
+function routeSegments(path: string) {
+  return path
+    .replace(/^\/|\/$/g, "")
+    .split("/")
+    .filter(Boolean);
 }
 
-function isRoutePrefix(prefix: string, path: string) {
-  return path === prefix || path.startsWith(`${prefix}/`);
+function routeRuleCoverage(pattern: string[], route: string[]): "full" | "partial" | "disjoint" {
+  let coverage: "full" | "partial" = "full";
+  for (const [index, ruleSegment] of pattern.entries()) {
+    const routeSegment = route[index];
+    if (ruleSegment.startsWith("**")) return coverage;
+    if (routeSegment?.startsWith("**")) return "partial";
+    if (!routeSegment) return "disjoint";
+    if (ruleSegment === "*" || ruleSegment.startsWith(":")) continue;
+    if (routeSegment.startsWith(":")) coverage = "partial";
+    else if (ruleSegment !== routeSegment) return "disjoint";
+  }
+  if (pattern.length === route.length) return coverage;
+  return route.length === pattern.length + 1 && route.at(-1)?.startsWith("**")
+    ? "partial"
+    : "disjoint";
 }
 
 function matcherFor(source: Record<string, unknown>): Matcher {

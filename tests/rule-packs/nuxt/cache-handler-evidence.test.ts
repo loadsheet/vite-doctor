@@ -55,6 +55,47 @@ export default defineEventHandler(async (event) => {
 
 const publicHandler = `export default defineEventHandler(() => $fetch('/catalog'))`;
 
+const nuxterCardPath = "server/routes/nuxters/[username]/card.png.get.ts";
+const nuxterCardHandler = (header = "") => `export default defineEventHandler(async (event) => {
+  const username = getRouterParam(event, 'username')
+  const html = await $fetch<string>(\`/nuxters/\${username}\`, { responseType: 'text' })
+  const image = ogImageFromHtml(html)
+  ${header}
+  return sendRedirect(event, image, 302)
+})`;
+
+test.each(["/nuxters/**", "/nuxters/*/card.png"])(
+  "nuxt/nuxt.com server/routes/nuxters/[username]/card.png.get.ts:9 honors ISR under %s",
+  async (pattern) => {
+    expect(
+      await findings({
+        "nuxt.config.ts": `const CONTENT_ISR = 3600
+const L10N_LOCALE_CODES = ['fr']
+export default defineNuxtConfig({
+  routeRules: {
+    '/docs/**': { isr: CONTENT_ISR },
+    ...Object.fromEntries(L10N_LOCALE_CODES.map(locale => [\`/\${locale}/docs/**\`, { isr: CONTENT_ISR }])),
+    '${pattern}': { isr: { expiration: 60 * 60, allowQuery: ['period'], passQuery: true } },
+    '/api/v1/teams': { isr: 60 * 60 },
+  },
+})`,
+        [nuxterCardPath]: nuxterCardHandler(),
+      }),
+    ).toEqual([]);
+  },
+);
+
+test.each([
+  ["setResponseHeader(event, 'cache-control', 'public, max-age=3600, s-maxage=3600')", []],
+  ["setHeader(event, 'Cache-Control', 'no-store')", []],
+  ["setResponseHeader(event, 'content-type', 'text/html')", ["NUXT0063"]],
+])(
+  "nuxt/nuxt.com server/routes/nuxters/[username]/card.png.get.ts:31 with %s",
+  async (header, expected) => {
+    expect(await findings({ [nuxterCardPath]: nuxterCardHandler(header) })).toEqual(expected);
+  },
+);
+
 test.each([
   ["'/api/catalog/**': { cache: { maxAge: 60 } }", []],
   ["'/api/catalog/**': { swr: 60 }", []],

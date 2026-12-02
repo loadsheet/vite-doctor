@@ -506,9 +506,17 @@ function publicHandlerCalls(roots: AnyNode[]): AnyNode[] | undefined {
   }
   if (members.some((node) => personalRead(node, event))) return;
   if (
-    calls.some(
-      (node) => personalRead(node, event) || BODY_READERS.has(h3Name(unwrap(node.callee)) ?? ""),
-    )
+    calls.some((node) => {
+      const name = h3Name(unwrap(node.callee));
+      return (
+        personalRead(node, event) ||
+        BODY_READERS.has(name ?? "") ||
+        ((name === "setResponseHeader" || name === "setHeader") &&
+          node.arguments.length >= 3 &&
+          staticRequestString(node.arguments[1])?.toLowerCase() === "cache-control" &&
+          holdsRequestValue(node.arguments[0], event))
+      );
+    })
   )
     return;
   return calls;

@@ -627,24 +627,32 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
 function staticRouteRules(node: unknown): Record<string, unknown> | undefined {
   const config = unwrapConfig(node);
   if (!config) return undefined;
+  const unknown = { cache: false, swr: false, isr: false, prerender: false };
   const rules = new Map<string, Record<string, unknown>>();
   for (const property of config.properties) {
     const path = property.type === "Property" && !property.computed && propertyKey(property.key);
-    const options = path && unwrapConfig(property.value);
-    if (!path || !options) return undefined;
+    if (!path) {
+      // An unknown key can replace any earlier entry.
+      rules.clear();
+      continue;
+    }
+    const options = unwrapConfig(property.value);
     const known: Record<string, unknown> = {};
-    for (const item of options.properties) {
+    for (const item of options?.properties ?? []) {
       const name = item.type === "Property" && !item.computed && propertyKey(item.key);
-      if (!name) return undefined;
-      if (!["cache", "swr", "isr", "prerender"].includes(name)) continue;
+      if (!name) {
+        Object.assign(known, unknown);
+        continue;
+      }
+      if (!Object.hasOwn(unknown, name)) continue;
       const literal = literalValue(item.value);
       if (typeof literal === "boolean") known[name] = name === "cache" && literal ? {} : literal;
       else if (item.value.type === "Literal" && typeof item.value.value === "number")
         known[name] = item.value.value;
       else if (item.value.type === "ObjectExpression") known[name] = {};
-      else return undefined;
+      else known[name] = false;
     }
-    rules.set(path, known);
+    rules.set(path, options ? known : unknown);
   }
   return Object.fromEntries(rules);
 }
