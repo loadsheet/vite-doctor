@@ -130,15 +130,8 @@ export function createComponentFactsCollector(
         walkComponentTemplate(facts, template, references, lookups, rangeOf, visitAttribute);
       if (lookups.size) {
         const dynamicBindings = new Set(facts.dynamicRenders.map(({ binding }) => binding));
-        const staticBindings = new Set(
-          facts.usages.flatMap(({ tag }) => tagCandidates(tag.split(".")[0]!)),
-        );
         for (const [binding, { offset }] of lookups) {
-          if (
-            dynamicBindings.has(binding) &&
-            !staticBindings.has(binding) &&
-            !references.has(binding)
-          )
+          if (dynamicBindings.has(binding) && !references.has(binding))
             (facts.templateOnlyDynamicLookups ??= []).push({ binding, offset });
         }
       }
@@ -1171,6 +1164,7 @@ function walkElement(walk: TemplateWalk, element: TemplateElementNode, place: Wa
       });
       continue;
     }
+    if (prop.name === "for" || prop.name === "slot") readLookupReferences(walk, prop.exp?.content);
     if (
       prop.exp &&
       prop.name !== "for" &&
@@ -1215,6 +1209,10 @@ function walkElement(walk: TemplateWalk, element: TemplateElementNode, place: Wa
         ? isProp.value?.content
         : undefined;
     const renderTag = staticOverride?.startsWith("vue:") ? staticOverride.slice(4) : element.tag;
+    if (walk.lookups.size && isComponent && !explicitDynamic) {
+      for (const name of tagCandidates(renderTag.split(".")[0]!))
+        if (walk.lookups.has(name)) walk.references.add(name);
+    }
     childWrappers = [
       ...wrappers,
       {
@@ -1503,6 +1501,7 @@ function readExpression(
   trackedImport?: string,
 ): void {
   if (!content) return;
+  if (!trackedImport) readLookupReferences(walk, content);
   for (const name of content.match(IDENTIFIER) ?? []) {
     if (name === "$attrs") walk.facts.readsAttrs = true;
     if (name !== trackedImport) walk.references.add(name);
@@ -1514,6 +1513,14 @@ function readExpression(
       right: match[2]!.replaceAll("?.", "."),
       in: "template",
     });
+}
+
+function readLookupReferences(walk: TemplateWalk, content: string | undefined): void {
+  if (!content || !walk.lookups.size) return;
+  const names = content.includes("\\u")
+    ? walk.lookups.keys()
+    : (content.match(/[$_\p{ID_Start}][$\p{ID_Continue}\u200C\u200D]*/gu) ?? []);
+  for (const name of names) if (walk.lookups.has(name)) walk.references.add(name);
 }
 
 function identifiers(content: string | undefined): string[] {

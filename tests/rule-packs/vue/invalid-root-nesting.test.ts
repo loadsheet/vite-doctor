@@ -394,6 +394,32 @@ test.each([
   { prepared: true, usage: '<ClientOnly><component :is="Panel" /></ClientOnly>', reports: false },
   {
     prepared: true,
+    usage: '<div><ClientOnly><component :is="Panel" /></ClientOnly><div is="vue:Panel" /></div>',
+    reports: true,
+  },
+  {
+    prepared: true,
+    usage:
+      '<div><ClientOnly><component :is="Panel" /></ClientOnly><SlotHost v-slot="{ target = Panel }"><RenderTarget :target="target" /></SlotHost></div>',
+    script:
+      "import { h } from 'vue'; const SlotHost = (_, { slots }) => slots.default({}); const RenderTarget = ({ target }) => h(target)",
+    reports: true,
+  },
+  {
+    prepared: true,
+    usage:
+      '<div><ClientOnly><component :is="Panel" /></ClientOnly><RenderTarget v-for="(target = Panel) in [undefined]" :target="target" /></div>',
+    script: "import { h } from 'vue'; const RenderTarget = ({ target }) => h(target)",
+    reports: true,
+  },
+  {
+    prepared: true,
+    usage: String.raw`<div><ClientOnly><component :is="Panel" /></ClientOnly><RenderTarget :target="\u0050anel" /></div>`,
+    script: "import { h } from 'vue'; const RenderTarget = ({ target }) => h(target)",
+    reports: true,
+  },
+  {
+    prepared: true,
     usage: '<div><ClientOnly><component :is="Panel" /></ClientOnly><RenderPanel /></div>',
     script: "import { h } from 'vue'; const RenderPanel = () => h(Panel)",
     reports: true,
