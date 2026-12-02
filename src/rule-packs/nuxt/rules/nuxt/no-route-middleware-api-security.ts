@@ -901,6 +901,20 @@ const H3_V1_HANDLER_FACTORIES = ["defineEventHandler", "eventHandler"];
 const H3_V2_HANDLER_FACTORIES = ["defineHandler", "defineValidatedHandler"];
 const NITRO_2_CACHED_HANDLER_FACTORIES = ["cachedEventHandler", "defineCachedEventHandler"];
 const NITRO_3_CACHED_HANDLER_FACTORIES = ["defineCachedHandler"];
+const ALL_HANDLER_FACTORIES = new Set([
+  ...H3_V1_HANDLER_FACTORIES,
+  ...H3_V2_HANDLER_FACTORIES,
+  ...NITRO_2_CACHED_HANDLER_FACTORIES,
+  ...NITRO_3_CACHED_HANDLER_FACTORIES,
+]);
+const HANDLER_FACTORY_SOURCES = [
+  "h3",
+  "nitro/h3",
+  "nitro",
+  "nitro/runtime",
+  "nitropack/runtime",
+  "nuxt/server",
+];
 
 interface RouteSecurityOptions {
   guards?: unknown;
@@ -973,14 +987,17 @@ function handlerFromFactory(ctx: RuleContext, program: AnyNode, factory: AnyNode
       node.specifiers.map((specifier: AnyNode) => ({ source: node.source.value, specifier })),
     )
     .find(({ specifier }: AnyNode) => specifier.local.name === factory.callee.name);
-  const name =
+  const directFrameworkImport =
     imported?.specifier.type === "ImportSpecifier" &&
-    ["h3", "nitro/h3", "nitro", "nitro/runtime", "nitropack/runtime", "#imports"].includes(
-      imported.source,
-    )
+    HANDLER_FACTORY_SOURCES.includes(imported.source);
+  const generatedImport =
+    imported?.specifier.type === "ImportSpecifier" && imported.source === "#imports";
+  const name =
+    directFrameworkImport || generatedImport
       ? (imported.specifier.imported.name ?? imported.specifier.imported.value)
       : factory.callee.name;
-  if (!handlerFactories(ctx).has(name)) return undefined;
+  if (!(directFrameworkImport ? ALL_HANDLER_FACTORIES : handlerFactories(ctx)).has(name))
+    return undefined;
   const argument = factory.arguments[0];
   if (argument?.type !== "ObjectExpression") return argument;
   // Object form: defineHandler({ handler }), defineValidatedHandler({ validate, handler }).
