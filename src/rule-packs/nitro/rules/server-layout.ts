@@ -9,6 +9,7 @@ export interface StaticConfigOption {
   strings?: string[];
   routes?: { handler: string; method: string }[];
   routeRules?: Record<string, unknown>;
+  prerenderRoutes?: { paths?: string[] };
 }
 
 export interface NitroServerFile {
@@ -606,14 +607,19 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
       if (routes) option.routes = routes;
     }
     if (key === "routeRules") option.routeRules = staticRouteRules(property.value);
-    if (key === "prerender" && path.join(".") === "nitro") {
+    if (key === "prerender" && (path.length === 0 || path.join(".") === "nitro")) {
       const prerender = unwrapConfig(property.value);
       const routes = prerender?.properties.findLast(
         (entry: any) =>
           entry.computed || entry.type !== "Property" || propertyKey(entry.key) === "routes",
       );
-      if (routes?.type === "Property" && !routes.computed)
-        option.strings = literalStringArray(routes.value);
+      if (!prerender || routes)
+        option.prerenderRoutes = {
+          paths:
+            routes?.type === "Property" && !routes.computed
+              ? literalStringArray(routes.value)
+              : undefined,
+        };
     }
     options.push(option);
     if (key === "nitro") {

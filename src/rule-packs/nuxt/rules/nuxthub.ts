@@ -554,12 +554,14 @@ function isUncoveredRoute(ctx: RuleContext) {
   if (!file) return false;
   const options = readStaticConfigOptions(ctx, "nuxt");
   const route = nitroFileRoutePath(ctx, file);
-  const prerender = options.findLast(({ path }) => path.join(".") === "nitro.prerender");
+  const prerender =
+    options.findLast(({ path }) => path.join(".") === "nitro.prerender")?.prerenderRoutes ??
+    options.findLast(({ path }) => path.join(".") === "prerender")?.prerenderRoutes;
   const rootRules = options.findLast(({ path }) => path.join(".") === "routeRules");
   const nitroRules = options.findLast(({ path }) => path.join(".") === "nitro.routeRules");
   if ([rootRules, nitroRules].some((option) => option && !option.routeRules)) return true;
   const rules = { ...rootRules?.routeRules, ...nitroRules?.routeRules };
-  return !hasNitroRouteCoverage(rules, route, prerender?.strings);
+  return !hasNitroRouteCoverage(rules, route, prerender?.paths);
 }
 
 export const rules: DoctorRule[] = [noPersonalizedCachedHandler, preferCachedEventHandler];

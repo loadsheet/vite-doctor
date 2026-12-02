@@ -151,6 +151,20 @@ test.each([
 });
 
 test.each([
+  ["prerender: { routes: ['/api/catalog'] }", []],
+  ["prerender: { routes: ['/api/catalog'] }, nitro: { prerender: { crawlLinks: true } }", []],
+  ["nitro: { prerender: { routes: [] } }, prerender: { routes: ['/api/catalog'] }", ["NUXT0063"]],
+  ["prerender: { routes: ['/api/catalog'] }, nitro: { prerender: { ...options } }", ["NUXT0063"]],
+])("honors Nuxt prerender seed precedence with %s", async (options, expected) => {
+  expect(
+    await findings({
+      "nuxt.config.ts": `export default defineNuxtConfig({ ${options} })`,
+      "server/api/catalog.get.ts": publicHandler,
+    }),
+  ).toEqual(expected);
+});
+
+test.each([
   [{ "/api/catalog/_": { cache: {} } }, ["NUXT0063"]],
   [{ "/api/catalog/**": { cache: {} } }, []],
   [{ "/api/catalog/**": { cache: {} }, "/api/catalog/fresh": { cache: false } }, ["NUXT0063"]],
@@ -168,6 +182,27 @@ test.each([
     }),
   ).toEqual(expected);
 });
+
+test.each([
+  [{ "/api/catalog/**": { cache: {} } }, []],
+  [{ "/api/catalog/**": { cache: {} }, "/api/catalog/fresh": { cache: false } }, ["NUXT0063"]],
+])(
+  "checks coverage of registered single-segment wildcards with %j",
+  async (resolvedRouteRules, expected) => {
+    const file = "server/utils/catalog.ts";
+    expect(
+      await findings({
+        [file]: publicHandler,
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: "2100-01-01T00:00:00.000Z",
+          resolvedServerHandlers: [{ file, route: "/api/catalog/*", method: "get" }],
+          resolvedRouteRules,
+          routeRulePageMtimes: {},
+        }),
+      }),
+    ).toEqual(expected);
+  },
+);
 
 test.each([
   `function loadCatalog(name, request) {

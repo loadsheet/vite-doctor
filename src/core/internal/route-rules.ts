@@ -227,7 +227,7 @@ function routeRuleCoverage(pattern: string[], route: string[]): "full" | "partia
     if (routeSegment?.startsWith("**")) return "partial";
     if (!routeSegment) return "disjoint";
     if (ruleSegment === "*" || ruleSegment.startsWith(":")) continue;
-    if (routeSegment.startsWith(":")) coverage = "partial";
+    if (routeSegment === "*" || routeSegment.startsWith(":")) coverage = "partial";
     else if (ruleSegment !== routeSegment) return "disjoint";
   }
   if (pattern.length === route.length) return coverage;
