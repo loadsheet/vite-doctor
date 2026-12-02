@@ -143,12 +143,6 @@ const cases = [
     source: `<template><p>{{ route.fullPath }}</p></template>`,
   },
   {
-    rule: preferAppDirectoryPlacement,
-    id: "nuxt/project/prefer-app-directory-placement",
-    file: "pages/index.vue",
-    source: `<template><div /></template>`,
-  },
-  {
     rule: noNestedAutoimportAssumption,
     id: "nuxt/composables/no-nested-autoimport-assumption",
     file: "app/composables/nested/useThing.ts",
@@ -1148,7 +1142,10 @@ test("app directory placement is only reported for Nuxt 4 projects", async () =>
     rule: preferAppDirectoryPlacement,
     framework: "nuxt",
     dependencies: { nuxt: "3.16.2" },
-    files: { "pages/index.vue": `<template><div /></template>` },
+    files: {
+      "app/app.vue": `<template><NuxtPage /></template>`,
+      "pages/index.vue": `<template><div /></template>`,
+    },
   });
 
   expect(result.diagnostics).toHaveLength(0);
@@ -1160,6 +1157,7 @@ test("app directory placement ignores shadcn component registry roots", async ()
     framework: "nuxt",
     dependencies: { nuxt: "^4.4.5", "shadcn-nuxt": "^2.4.0" },
     files: {
+      "app/app.vue": `<template><NuxtPage /></template>`,
       "components/ui/button/index.ts": `export { default as Button } from './Button.vue'`,
       "components/AppHeader.vue": `<template><header /></template>`,
     },

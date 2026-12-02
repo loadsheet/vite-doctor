@@ -198,6 +198,12 @@ export function parseVueScripts(
   return parseVueScriptsResult(file, descriptor, source).ast;
 }
 
+const vueModuleScopes = new WeakMap<object, { type: "Program"; body: unknown[] }>();
+
+export function vueModuleScopeForStatement(statement: object) {
+  return vueModuleScopes.get(statement);
+}
+
 export function parseVueScriptsResult(
   file: string,
   descriptor: any,
@@ -208,6 +214,8 @@ export function parseVueScriptsResult(
     .sort((left, right) => (left.loc?.start?.offset ?? 0) - (right.loc?.start?.offset ?? 0));
   const lang = vueScriptLang(blocks);
   let program: Record<string, unknown> | null = null;
+  let moduleStatements: Record<string, unknown>[] | undefined;
+  let setupImports: Record<string, unknown>[] | undefined;
   const errors: string[] = [];
   let incomplete = false;
   for (const block of blocks) {
@@ -221,11 +229,20 @@ export function parseVueScriptsResult(
     incomplete ||= parsed.incomplete;
     const ast = parsed.ast;
     if (!ast) continue;
+    const body = ast.body as Record<string, unknown>[];
+    if (blocks.length === 2) {
+      if (block === descriptor.script) moduleStatements = body.slice();
+      else setupImports = body.filter((statement) => statement.type === "ImportDeclaration");
+    }
     if (!program) program = ast;
     else {
-      (program.body as unknown[]).push(...(ast.body as unknown[]));
+      (program.body as unknown[]).push(...body);
       (program.comments as unknown[]).push(...(ast.comments as unknown[]));
     }
+  }
+  if (moduleStatements && setupImports) {
+    const moduleScope = { type: "Program" as const, body: [...moduleStatements, ...setupImports] };
+    for (const statement of moduleStatements) vueModuleScopes.set(statement, moduleScope);
   }
   if (program) program.end = source.length;
   return { ast: program, errors, incomplete };

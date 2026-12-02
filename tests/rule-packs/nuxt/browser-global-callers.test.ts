@@ -145,7 +145,8 @@ test.each([false, true])("client plugin with an independent SSR import: %s", asy
         pluginFiles: [plugin],
         resolvedPlugins: [{ file: plugin, mode: "client" }],
       }),
-      [plugin]: `import { storyWidth } from '../utils/size.stories'
+      [plugin]: `import { defineNuxtPlugin } from '#app'
+import { storyWidth } from '../utils/size.stories'
 export const initialWidth = window.innerWidth
 export const sharedWidth = storyWidth()
 export function readWidth() { return window.innerWidth }
@@ -158,72 +159,88 @@ readWidth()
 </script>`
         : "<template><p>Home</p></template>",
     }),
-  ).toEqual(ssr ? [`${plugin}:2`, `${plugin}:4`, "app/utils/size.stories.ts:1"] : []);
+  ).toEqual(ssr ? [`${plugin}:3`, `${plugin}:5`, "app/utils/size.stories.ts:1"] : []);
 });
 
-test("scoped Plugin Surface tracks the import path to a story helper", async () => {
-  const root = mkdtempSync(join(tmpdir(), "doctor-browser-callers-"));
-  try {
-    const write = (file: string, text: string) => {
-      const path = join(root, file);
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, text);
-    };
-    write("package.json", JSON.stringify({ dependencies: { nuxt: "4.0.0" } }));
-    write("app/utils/size.stories.ts", "export const readWidth = () => window.innerWidth");
-    write(
-      "app/story-support/viewport.ts",
-      "import { readWidth } from '../utils/size.stories'; export const width = readWidth()",
-    );
-    const barrel = "app/story-support/index.ts";
-    const page = "app/pages/index.vue";
-    const pageImport = `<script setup lang="ts">import { width } from '~/story-support'</script>`;
-    const barrelExport = "export { width } from './viewport'";
-    write(barrel, barrelExport);
-    write(page, "<template><p>Home</p></template>");
-    const run = (affectedFiles?: string[]) =>
-      runSurfaceDoctor(
-        {
-          options: {
-            root,
-            framework: "nuxt",
-            runtimeTarget: {
-              nuxt: "4.0.0",
-              nitro: "2.0.0",
-              h3: "1.0.0",
-              vue: "3.5.0",
-              nuxtCompatibility: 4,
-            },
-            rules: noBrowserGlobalInUniversalCode.meta.id,
-            affectedFiles,
-          },
-          vite: { inventory: {}, evidence: {} },
-          presentation: { format: "text", reader: "terminal" },
-        },
-        [],
+test.each([false, true])(
+  "scoped Plugin Surface tracks the import path to a story helper (client barrel: %s)",
+  async (clientBarrel) => {
+    const root = mkdtempSync(join(tmpdir(), "doctor-browser-callers-"));
+    try {
+      const write = (file: string, text: string) => {
+        const path = join(root, file);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, text);
+      };
+      write("package.json", JSON.stringify({ dependencies: { nuxt: "4.0.0" } }));
+      write("app/utils/size.stories.ts", "export const readWidth = () => window.innerWidth");
+      write(
+        "app/story-support/viewport.ts",
+        "import { readWidth } from '../utils/size.stories'; export const width = readWidth()",
       );
-    let state = stateFromRun(await run());
-    expect(state.diagnostics.size).toBe(0);
-    for (const [file, text, count] of [
-      [page, pageImport, 1],
-      [page, "<template><p>Home</p></template>", 0],
-      [page, pageImport, 1],
-      [barrel, "export const width = 0", 0],
-      [barrel, barrelExport, 1],
-    ] as const) {
-      write(file, text);
-      const changed = join(root, file);
-      const scoped = await run([changed]);
-      const full = await run();
-      expect(full.diagnostics).toHaveLength(count);
-      expect(scoped.diagnostics).toEqual(full.diagnostics);
-      state = mergeAffectedRun(state, new Set([changed]), scoped);
-      expect(state.diagnostics).toEqual(stateFromRun(full).diagnostics);
+      const barrel = "app/story-support/index.ts";
+      if (clientBarrel) {
+        write(
+          ".nuxt/doctor.manifest.json",
+          JSON.stringify({
+            generatedAt: "2100-01-01T00:00:00.000Z",
+            appDir: "app",
+            appRegistrationIgnore: { patterns: [], layerRoots: ["."], fileHash: null },
+            appRegistration: { plugins: { directories: [], files: [barrel] } },
+            pluginFiles: [barrel],
+            resolvedPlugins: [{ file: barrel, mode: "client" }],
+          }),
+        );
+      }
+      const page = "app/pages/index.vue";
+      const pageImport = `<script setup lang="ts">import { width } from '~/story-support'</script>`;
+      const barrelExport = "export { width } from './viewport'";
+      write(barrel, barrelExport);
+      write(page, "<template><p>Home</p></template>");
+      const run = (affectedFiles?: string[]) =>
+        runSurfaceDoctor(
+          {
+            options: {
+              root,
+              framework: "nuxt",
+              runtimeTarget: {
+                nuxt: "4.0.0",
+                nitro: "2.0.0",
+                h3: "1.0.0",
+                vue: "3.5.0",
+                nuxtCompatibility: 4,
+              },
+              rules: noBrowserGlobalInUniversalCode.meta.id,
+              affectedFiles,
+            },
+            vite: { inventory: {}, evidence: {} },
+            presentation: { format: "text", reader: "terminal" },
+          },
+          [],
+        );
+      let state = stateFromRun(await run());
+      expect(state.diagnostics.size).toBe(0);
+      for (const [file, text, count] of [
+        [page, pageImport, 1],
+        [page, "<template><p>Home</p></template>", 0],
+        [page, pageImport, 1],
+        [barrel, "export const width = 0", 0],
+        [barrel, barrelExport, 1],
+      ] as const) {
+        write(file, text);
+        const changed = join(root, file);
+        const scoped = await run([changed]);
+        const full = await run();
+        expect(full.diagnostics).toHaveLength(count);
+        expect(scoped.diagnostics).toEqual(full.diagnostics);
+        state = mergeAffectedRun(state, new Set([changed]), scoped);
+        expect(state.diagnostics).toEqual(stateFromRun(full).diagnostics);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+  },
+);
 
 test("an auto-imported helper called through another helper during setup is reported", async () => {
   expect(

@@ -4,7 +4,6 @@ import {
   classifyExecutionEvidence,
   classifyNuxtFile,
   isClientCallableEvidence,
-  isClientOnlyPath,
   isConfigBuildFile,
   isContentDocsFile,
   isKnownGuardedBrowserGlobal,
@@ -22,6 +21,7 @@ import {
   type NuxtExecutionEvidence,
   type NuxtFileClass,
 } from "./shared.js";
+import { isClientOnlyPath, isClientPluginRegistration } from "./client-only-files.js";
 import {
   browserGlobalSsrCaller,
   requiresNuxtSsrProof,
@@ -114,18 +114,19 @@ function universalBrowserGlobalEvidence(
     hasPriorServerReturnGuard(ctx.file.text, node.start) ||
     isVueUseBrowserGlobalTarget(node) ||
     isNuxtUiShortcutCallback(ctx, node) ||
-    isClientCallableEvidence(ctx, node) ||
-    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text)
+    ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt)
   )
     return;
-  const execution = classifyExecutionEvidence(ctx, node);
-  const caller = execution === "unknown" ? browserGlobalSsrCaller(ctx, node, graph) : undefined;
+  const caller = graph ? browserGlobalSsrCaller(ctx, node, graph) : ssrCallerOf(ctx, node);
   if (caller) return { caller, imports: caller.imports };
-  if (caller === null) return;
+  if (caller === null || isClientCallableEvidence(ctx, node)) return;
   if (!requiresNuxtSsrProof(ctx)) return {};
-  if (execution !== "setup-time") return;
+  const isModuleScope = classifyExecutionEvidence(ctx, node) === "setup-time";
+  const clientPlugin = isClientPluginRegistration(ctx, ctx.file.path);
+  if (!isModuleScope && !clientPlugin) return;
   const imports = ssrImportPath(ctx, ctx.file.path, graph);
   if (imports) return { imports };
+  if (!isModuleScope && !isNuxtStoryPath(ctx.file.relativePath)) return {};
 }
 
 export function isNuxtUiShortcutCallback(ctx: RuleContext, node: AnyNode): boolean {
@@ -179,6 +180,21 @@ function isNuxtUiShortcutSource(source: string) {
   return /^@nuxt\/ui\/(?:composables|(?:runtime\/)?composables\/defineShortcuts(?:\.[cm]?[jt]s)?)$|(?:^|\/)node_modules\/@nuxt\/ui\/dist\/runtime\/composables\/defineShortcuts(?:\.[cm]?[jt]s)?$/.test(
     source.replace(/\\/g, "/"),
   );
+}
+
+const ssrCallers = new WeakMap<AnyNode, SsrCaller | null | undefined>();
+
+/** The code holding this node runs only through calls, and none of them runs during SSR. */
+export function hasNoSsrCaller(ctx: RuleContext, node: AnyNode): boolean {
+  return ssrCallerOf(ctx, node) === null;
+}
+
+// Only an empty, resolved trace proves there is no SSR caller.
+function ssrCallerOf(ctx: RuleContext, node: AnyNode): SsrCaller | null | undefined {
+  if (ssrCallers.has(node)) return ssrCallers.get(node);
+  const caller = browserGlobalSsrCaller(ctx, node);
+  ssrCallers.set(node, caller);
+  return caller;
 }
 
 export {

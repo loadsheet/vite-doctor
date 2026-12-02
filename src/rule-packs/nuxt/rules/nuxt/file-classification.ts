@@ -1,4 +1,5 @@
 import { parseScript } from "../../../../core/internal/script.js";
+import { isClientPluginRegistration } from "./client-only-files.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";
 // oxlint-disable-next-line no-restricted-imports -- uses the authored source boundary; routing Rules disable caching.
 import { selectScanFiles } from "../../../../core/internal/source-inventory.js";
@@ -137,7 +138,7 @@ export function rendersOnServer(ctx: RuleContext, file = ctx.file.path) {
 export function isNuxtSsrEntryPath(ctx: RuleContext, file: string) {
   if (
     /(^|\/)\.storybook\//.test(toPosixPath(file)) ||
-    isClientOnlyNuxtPlugin(ctx, file) ||
+    isClientPluginRegistration(ctx, file) ||
     classifyNuxtPath(ctx, file) !== "runtime-app" ||
     !rendersOnServer(ctx, file)
   )
@@ -188,14 +189,6 @@ export function isExplicitPlugin(ctx: RuleContext, path = ctx.file.path) {
   return (
     manifest.resolvedPlugins?.some((plugin) => resolveSameFile(plugin.file, path)) ||
     manifest.pluginFiles.some((file) => resolveSameFile(file, path))
-  );
-}
-
-export function isClientOnlyNuxtPlugin(ctx: RuleContext, path = ctx.file.path) {
-  const plugins = ctx.project.nuxt?.manifest?.resolvedPlugins;
-  return (
-    plugins?.some((plugin) => plugin.mode === "client" && resolveSameFile(plugin.file, path)) &&
-    !plugins.some((plugin) => plugin.mode !== "client" && resolveSameFile(plugin.file, path))
   );
 }
 

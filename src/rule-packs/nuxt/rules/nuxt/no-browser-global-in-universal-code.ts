@@ -9,6 +9,7 @@ import {
 } from "./shared.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 import { requiresNuxtSsrProof } from "./browser-global-callers.js";
+import { hasClientPluginRegistrations } from "./client-only-files.js";
 
 export const noBrowserGlobalInUniversalCode = createRule({
   meta: {
@@ -26,9 +27,7 @@ export const noBrowserGlobalInUniversalCode = createRule({
   },
   async create(ctx) {
     if (!rendersOnServer(ctx)) return;
-    const needsGraph =
-      requiresNuxtSsrProof(ctx) ||
-      ctx.project.nuxt?.manifest?.resolvedPlugins?.some(({ mode }) => mode === "client");
+    const needsGraph = requiresNuxtSsrProof(ctx) || hasClientPluginRegistrations(ctx);
     const graph = needsGraph ? await ctx.inventory.importGraph() : undefined;
     const evidence = createNuxtRuntimeEvidence(ctx, graph);
     return {
