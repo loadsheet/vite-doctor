@@ -863,6 +863,20 @@ function viteInventory(config: ResolvedConfig) {
   };
 }
 
+function resolvedNuxtAppSource(config: ResolvedConfig) {
+  if (!config.plugins?.some(({ name }) => name === "nuxt:environments")) return;
+  const directoryAlias = (name: string) => {
+    const alias = config.resolve?.alias?.find(({ find }) => find === name);
+    if (alias && !alias.customResolver && isAbsolute(alias.replacement))
+      return resolve(alias.replacement);
+  };
+  const root = directoryAlias("~~");
+  const appDir = directoryAlias("~");
+  if (root && appDir && root === directoryAlias("@@") && appDir === directoryAlias("@")) {
+    return { root, appDir };
+  }
+}
+
 function viteRuntimeEvidence(config: ResolvedConfig, targets?: BuildTarget[]) {
   const prefixes = config.envPrefix ?? "VITE_";
   const namedEnvironments = Object.entries(config.environments ?? {});
@@ -898,6 +912,7 @@ function viteRuntimeEvidence(config: ResolvedConfig, targets?: BuildTarget[]) {
   }
   return {
     buildSsr: Boolean(config.build?.ssr),
+    nuxtAppSource: resolvedNuxtAppSource(config),
     clientEnvAvailable:
       !config.build?.ssr ||
       (config.environments?.client?.consumer === "client" &&

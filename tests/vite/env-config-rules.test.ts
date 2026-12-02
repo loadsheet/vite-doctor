@@ -714,6 +714,19 @@ test.each([
 const releaseRead = '<script setup lang="ts">console.log(import.meta.env.RELEASE)</script>';
 const releaseDefine = `vite: { define: { 'import.meta.env.RELEASE': '"stable"' } }`;
 
+test("defers Nuxt exposure for an indirect config without runtime evidence", async () => {
+  expect(
+    await run(
+      [noUnprefixedClientEnv, noUntypedEnv],
+      {
+        "nuxt.config.ts": "const config = {}; export default defineNuxtConfig(config)",
+        "app/app.vue": releaseRead,
+      },
+      "nuxt",
+    ),
+  ).toEqual(["VITE0011: import.meta.env.RELEASE is used but not declared on ImportMetaEnv."]);
+});
+
 test.each([
   [
     "an auto-scanned layer",

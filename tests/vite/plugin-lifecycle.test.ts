@@ -27,9 +27,14 @@ async function withProject(run: (root: string) => Promise<void>) {
   }
 }
 
-test.each([false, true])(
-  "uses Nuxt client env evidence with viteEnvironmentApi=%s",
-  async (viteEnvironmentApi) => {
+test.each([
+  { viteEnvironmentApi: false, indirect: false, srcDir: "app" },
+  { viteEnvironmentApi: true, indirect: false, srcDir: "app" },
+  { viteEnvironmentApi: false, indirect: true, srcDir: "app" },
+  { viteEnvironmentApi: true, indirect: true, srcDir: "web" },
+])(
+  "uses Nuxt client env evidence with viteEnvironmentApi=$viteEnvironmentApi indirect=$indirect srcDir=$srcDir",
+  async ({ viteEnvironmentApi, indirect, srcDir }) => {
     await withProject(async (root) => {
       await symlink(
         fileURLToPath(new URL("../../node_modules", import.meta.url)),
@@ -41,14 +46,25 @@ test.each([false, true])(
         JSON.stringify({ type: "module", dependencies: { nuxt: "^4.0.0" } }),
       );
       await mkdir(join(root, "app"));
+      const config = `{
+  srcDir: '${srcDir}/',
+  vite: { $client: { define: { 'import.meta.env.RELEASE': '"stable"' } } },
+}`;
       await writeFile(
         join(root, "nuxt.config.ts"),
-        `export default defineNuxtConfig({
-  vite: { $client: { define: { 'import.meta.env.RELEASE': '"stable"' } } },
-})`,
+        indirect
+          ? `const config = ${config}; export default defineNuxtConfig(config)`
+          : `export default defineNuxtConfig(${config})`,
       );
+      if (srcDir !== "app") {
+        await mkdir(join(root, srcDir));
+        await writeFile(
+          join(root, "app/app.vue"),
+          "<script setup>console.log(import.meta.env.UNUSED_LABEL)</script><template><p>Unused</p></template>",
+        );
+      }
       await writeFile(
-        join(root, "app/app.vue"),
+        join(root, srcDir, "app.vue"),
         `<script setup lang="ts">
 console.log(import.meta.env.RELEASE, import.meta.env.BROWSER_LABEL)
 </script>
@@ -108,6 +124,7 @@ console.log(import.meta.env.RELEASE, import.meta.env.BROWSER_LABEL)
       for (const message of reports) {
         expect(message).toContain("import.meta.env.BROWSER_LABEL is undefined");
         expect(message).not.toContain("import.meta.env.RELEASE is undefined");
+        expect(message).not.toContain("import.meta.env.UNUSED_LABEL is undefined");
       }
     });
   },

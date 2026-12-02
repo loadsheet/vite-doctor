@@ -1,5 +1,5 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import { basename, dirname, relative, resolve } from "pathe";
+import { basename, dirname, isAbsolute, relative, resolve } from "pathe";
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { autoRegisteredNuxtLayers } from "../../../core/internal/runtime-graph.js";
 import {
@@ -377,15 +377,23 @@ function fileClientEnvContract(ctx: RuleContext): ClientEnvContract | null {
   if (ctx.project.framework === "nitro") return null;
   const nuxt = ctx.project.nuxt;
   if (ctx.project.framework === "nuxt" && !nuxt) return null;
-  const runtime = ctx.project.runtimeEvidence?.vite;
-  if ((runtime as { clientEnvAvailable?: unknown } | undefined)?.clientEnvAvailable === false)
-    return null;
+  const runtime = ctx.project.runtimeEvidence?.vite as
+    | { clientEnvAvailable?: unknown; nuxtAppSource?: { root?: unknown; appDir?: unknown } }
+    | undefined;
+  if (runtime?.clientEnvAvailable === false) return null;
   const nuxtRoot = nuxt && resolve(ctx.project.root, owningWorkspacePackage(ctx)?.root ?? ".");
-  const nuxtConfig = nuxtRoot ? staticNuxtEntry(ctx, nuxtRoot) : undefined;
   let appDir: string | undefined;
   if (nuxtRoot) {
     appDir = nuxtRoot === ctx.project.root ? nuxt?.resolvedAppDir : undefined;
-    appDir ??= nuxtConfig?.appDir;
+    const source = runtime?.nuxtAppSource;
+    if (
+      source?.root === nuxtRoot &&
+      typeof source.appDir === "string" &&
+      isAbsolute(source.appDir)
+    ) {
+      appDir ??= source.appDir;
+    }
+    appDir ??= staticNuxtEntry(ctx, nuxtRoot)?.appDir;
     if (!appDir || !isNuxtClientSource(ctx, appDir, nuxtRoot)) return null;
   }
   const exposure =
@@ -401,7 +409,7 @@ function fileClientEnvContract(ctx: RuleContext): ClientEnvContract | null {
         exposure.prefixes.some((prefix) => name.startsWith(prefix)),
     };
   }
-  const configFile = nuxt ? nuxtConfig?.file : projectViteConfig(ctx);
+  const configFile = nuxtRoot ? staticNuxtEntry(ctx, nuxtRoot)?.file : projectViteConfig(ctx);
   if (!configFile) return null;
   const key = `vite:client-env-contract:${configFile}`;
   let facts = ctx.cache.get<StaticEnvFacts | null>(key);
