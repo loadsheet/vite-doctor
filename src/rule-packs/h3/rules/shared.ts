@@ -7,7 +7,11 @@ import {
   type ScopeReference,
   type ScopeVariable,
 } from "../../../core/internal/script-scope.js";
-import { isNitroRouteFile, isNitroServerFile } from "../../../core/internal/server-files.js";
+import {
+  isNitroMiddlewareFile,
+  isNitroRouteFile,
+  isNitroServerFile,
+} from "../../../core/internal/server-files.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
 
 export { createRule } from "../../../core/index.js";
@@ -341,6 +345,7 @@ export interface H3Handler {
   event?: string;
   bodyless?: boolean;
   native: boolean;
+  awaitsResult: boolean;
 }
 
 const handlerDefiners = new Set([
@@ -365,6 +370,7 @@ export function handlerFunctions(ctx: RuleContext): ReadonlyMap<number, H3Handle
       candidate: AnyNode,
       bodyless = false,
       native = canUseNativeH3Source(ctx, undefined),
+      awaitsResult = true,
     ) => {
       const fn = handlerFunctionNode(ctx, candidate);
       const start = offset(fn);
@@ -373,6 +379,7 @@ export function handlerFunctions(ctx: RuleContext): ReadonlyMap<number, H3Handle
       if (existing) {
         existing.bodyless &&= bodyless;
         existing.native &&= native;
+        existing.awaitsResult ||= awaitsResult;
         return;
       }
       const param = fn.params?.[0];
@@ -380,15 +387,18 @@ export function handlerFunctions(ctx: RuleContext): ReadonlyMap<number, H3Handle
         node: fn,
         bodyless,
         native,
+        awaitsResult,
         event: param?.type === "Identifier" ? param.name : undefined,
       });
     };
     const nitroServerFile = autoImportsH3(ctx);
+    const fileHandler = isNitroRouteFile(ctx) || isNitroMiddlewareFile(ctx);
     try {
       const visit = (node: AnyNode) => {
         if (!node?.type) return;
         if (node.type === "CallExpression") collectHandlers(ctx, node, add);
-        else if (node.type === "ExportDefaultDeclaration" && nitroServerFile) add(node.declaration);
+        else if (node.type === "ExportDefaultDeclaration" && nitroServerFile)
+          add(node.declaration, false, undefined, fileHandler);
         for (const key of scope.visitorKeys[node.type] ?? []) {
           const child = node[key];
           if (Array.isArray(child)) child.forEach(visit);

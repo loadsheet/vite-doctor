@@ -1,11 +1,13 @@
 import { relative } from "pathe";
 import { createRule, type RuleContext } from "../../../core/index.js";
+import type { ScopeVariable } from "../../../core/internal/script-scope.js";
 import {
   findLocalStateWrites,
   stateCollections,
   type LocalStateWrite,
 } from "../../../core/internal/shared-state-writes.js";
 import { diagnostics } from "../diagnostics.js";
+import { nuxtForFile } from "./shared.js";
 import {
   collectStores,
   enclosing,
@@ -31,7 +33,7 @@ export const noUnreturnedSetupState = createRule({
       "Report ref() and reactive() state that a setup store's functions write but its setup function does not return.",
     why: "Pinia builds a setup store's state from the refs and reactive objects the setup function returns, and its docs say you must return all state properties. State left out is missing from store.$state, $patch(), $reset() in plugins, Devtools, and the payload that hydrates the store after server-side rendering, so the client starts from the initial value and anything computed from it can differ from the server.",
     recommendedReplacement:
-      "Add the ref or reactive object to the object the setup function returns. If it should not be state, use a plain variable instead of ref() or reactive().",
+      "Return the ref or reactive object from the setup function so Pinia can manage it.",
     examples: [
       {
         title: "Return the state the actions write",
@@ -78,13 +80,21 @@ export const noUnreturnedSetupState = createRule({
             continue;
           }
           const exposedValues = returnedRefValues(store.scope, returned.properties.values());
+          const exposedBindings = new Set<ScopeVariable>();
+          for (const property of returned.properties.values()) {
+            const value = unwrap(property.value);
+            if (property.kind !== "init" || value?.type !== "Identifier") continue;
+            const binding = store.scope.references.get(value)?.resolved;
+            if (binding) exposedBindings.add(binding);
+          }
           for (const candidate of candidates) {
-            const writes =
-              candidate.shape === "ref" &&
-              !candidate.rawRefValue &&
-              exposedValues.has(candidate.declaration)
-                ? candidate.writes.filter(replacesRefValue)
-                : candidate.writes;
+            const writes = candidate.writes.filter((write) => {
+              if (candidate.exposesObjectValue && exposedValues.has(candidate.declaration))
+                return replacesRefValue(write);
+              const key = write.path[0];
+              const binding = typeof key === "string" ? candidate.wrappedRefs.get(key) : undefined;
+              return !binding || !exposedBindings.has(binding);
+            });
             if (writes.length) report(ctx, store, { ...candidate, writes });
           }
         }
@@ -96,13 +106,60 @@ export const noUnreturnedSetupState = createRule({
 interface Candidate {
   name: string;
   declaration: AnyNode;
-  shape: "ref" | "reactive";
-  rawRefValue: boolean;
+  exposesObjectValue: boolean;
+  wrappedRefs: Map<string, ScopeVariable>;
   writes: LocalStateWrite[];
 }
 
 function replacesRefValue(write: LocalStateWrite): boolean {
   return !write.path.length && write.kind !== "mutating-call";
+}
+
+function wrappedRefBindings(
+  ctx: RuleContext,
+  store: CollectedStore,
+  value: AnyNode,
+  writes: LocalStateWrite[],
+  assignments: Map<number, AnyNode>,
+): Map<string, ScopeVariable> {
+  const bindings = new Map<string, ScopeVariable>();
+  const { properties, complete } = readProperties(value);
+  if (!complete) return bindings;
+  for (const [name, property] of properties) {
+    const value = unwrap(property.value);
+    if (property.kind !== "init" || value?.type !== "Identifier") continue;
+    const binding = store.scope.references.get(value)?.resolved;
+    const definition = binding?.defs.length === 1 ? binding.defs[0] : undefined;
+    if (
+      binding &&
+      definition?.type === "Variable" &&
+      definition.parent.kind === "const" &&
+      definition.node.id.type === "Identifier" &&
+      stateFactory(ctx, store.located.module.file, store.scope, unwrap(definition.node.init)) ===
+        "ref"
+    )
+      bindings.set(name, binding);
+  }
+  for (const write of writes) {
+    const key = write.path[0];
+    if (typeof key !== "string") {
+      bindings.clear();
+      break;
+    }
+    if (write.path.length > 1 || write.kind === "update") continue;
+    const assignment = assignments.get(write.range.start);
+    const right = unwrap(assignment?.right);
+    // Vue forwards non-ref assignments to the wrapped ref, but a new ref replaces the slot.
+    if (
+      write.kind !== "assignment" ||
+      assignment?.operator !== "=" ||
+      (right?.type !== "Literal" &&
+        right?.type !== "ObjectExpression" &&
+        right?.type !== "ArrayExpression")
+    )
+      bindings.delete(key);
+  }
+  return bindings;
 }
 
 function returnedRefValues(scope: CollectedStore["scope"], properties: Iterable<AnyNode>) {
@@ -136,8 +193,10 @@ function unreturnedCandidates(
   const { scope } = store;
   const { file, text } = store.located.module;
   const parents = new WeakMap<AnyNode, AnyNode>();
+  const assignments = new Map<number, AnyNode>();
   walk(scope, setup, (node, ancestors) => {
     if (ancestors.length) parents.set(node, ancestors.at(-1));
+    if (node.type === "AssignmentExpression") assignments.set(node.range[0], node);
   });
   const candidates: Candidate[] = [];
   for (const statement of setup.body.body) {
@@ -154,12 +213,13 @@ function unreturnedCandidates(
         .map((reference) => reference.identifier);
       if (!references.every((node) => containedUse(ctx, store, node, parents))) continue;
       const value = unwrap(init.arguments[0]);
+      const api = vueApiCall(ctx, file, scope, init);
       const markedRaw = shape === "ref" && vueApiCall(ctx, file, scope, value) === "markRaw";
       const payload = markedRaw ? unwrap(value.arguments[0]) : value;
       const collectionAt = stateCollections(scope, payload);
       const rawInitializer =
         shape === "ref" &&
-        (markedRaw || vueApiCall(ctx, file, scope, init) === "shallowRef") &&
+        (markedRaw || api === "shallowRef") &&
         (payload?.type === "ObjectExpression" || collectionAt([]) !== undefined);
       const allWrites = findLocalStateWrites(ctx, file, text, scope, variable, shape, collectionAt);
       const writes = allWrites.filter(
@@ -169,8 +229,12 @@ function unreturnedCandidates(
       candidates.push({
         name: declarator.id.name,
         declaration: declarator.id,
-        shape,
-        rawRefValue: rawInitializer && !allWrites.some(replacesRefValue),
+        exposesObjectValue:
+          shape === "ref" && (!rawInitializer || allWrites.some(replacesRefValue)),
+        wrappedRefs:
+          api === "reactive"
+            ? wrappedRefBindings(ctx, store, value, allWrites, assignments)
+            : new Map(),
         writes,
       });
     }
@@ -202,10 +266,13 @@ function report(ctx: RuleContext, store: CollectedStore, candidate: Candidate) {
   const shown = lines.slice(0, MAX_LISTED_WRITES).join(", ");
   const more =
     lines.length > MAX_LISTED_WRITES ? `, and ${lines.length - MAX_LISTED_WRITES} more` : "";
+  const missing = nuxtForFile(ctx, file)?.ssrDisabled
+    ? "store.$state, $patch(), and Devtools"
+    : "store.$state, $patch(), Devtools, and the state that hydrates the store after server-side rendering";
   ctx.report(
     diagnostics.PINIA0007({
-      why: `Setup store "${id}" writes "${candidate.name}" from a function (line${lines.length === 1 ? "" : "s"} ${shown}${more}) but does not return it, so Pinia does not treat it as state: it is missing from store.$state, $patch(), Devtools, and the state that hydrates the store after server-side rendering.`,
-      fix: `Add ${candidate.name} to the object the setup function of store "${id}" returns. If it is not meant to be state, make it a plain variable instead of ${candidate.shape}().`,
+      why: `Setup store "${id}" writes "${candidate.name}" from a function (line${lines.length === 1 ? "" : "s"} ${shown}${more}) but does not return it. It stays private reactive state and is missing from ${missing}.`,
+      fix: `Add ${candidate.name} to the object the setup function of store "${id}" returns so Pinia can manage it.`,
     }),
     {
       ruleId: RULE_ID,

@@ -413,12 +413,22 @@ async function detectNuxt(
     manifestSsr === undefined ? readNuxtConfigHydrationSsr(root, configs) : undefined;
   const builtinImports = manifestPath ? null : readNuxtConfigBuiltinImports(root, configs);
   const autoImportEntries = (manifest?.autoImports ??
-    coreAutoImports(Boolean(builtinImports))) as AutoImportEntry[];
+    coreAutoImports(builtinImports?.includeWrappers ?? false)) as AutoImportEntry[];
   const detectedAppRoots = await detectNuxtAppRoots(root);
   const appRoots = [
     ...(manifest?.layers ?? []).map((layer) => resolve(root, layer.root)),
     ...detectedAppRoots,
   ];
+  const inventory = createNuxtProjectInventory(
+    root,
+    manifest,
+    manifestPath,
+    readNuxtImportsDirs(config.primary),
+    manifestCurrent,
+  );
+  const registrations = inventory.componentRegistrationStatus
+    ? inventory.resolvedComponents
+    : manifest?.resolvedComponents;
   return {
     version: cleanVersion(manifest?.nuxtVersion ?? version),
     appDir: resolve(root, manifest?.appDir ?? (existsSync(join(root, "app")) ? "app" : ".")),
@@ -448,15 +458,15 @@ async function detectNuxt(
         }
       : undefined,
     components: nuxtComponents(
-      manifest?.resolvedComponents?.filter(({ name, file }) => {
-        const path = relative(root, file);
+      registrations?.filter(({ name, file }) => {
+        const path = relative(root, resolve(root, file));
         return (
           name === "ClientOnly" ||
           (!isAbsolute(path) &&
             !path.startsWith("../") &&
             !path.split("/").includes("node_modules"))
         );
-      }) ?? manifest?.components,
+      }) ?? (inventory.componentRegistrationStatus ? undefined : manifest?.components),
       manifestCurrent,
     ),
     componentTransformExclude: manifestCurrent
@@ -484,14 +494,9 @@ async function detectNuxt(
     doctorConfig: manifest?.doctorConfig,
     manifestPath,
     modules: mergeDetectedModules(manifest?.modules ?? [], deps, config.anyFormat),
+    installedModules: manifestCurrent ? manifest?.installedModules : undefined,
     moduleSources: normalizeNuxtModuleSources(manifest?.moduleSources ?? []),
-    manifest: createNuxtProjectInventory(
-      root,
-      manifest,
-      manifestPath,
-      readNuxtImportsDirs(config.primary),
-      manifestCurrent,
-    ),
+    manifest: inventory,
   };
 }
 
@@ -820,7 +825,15 @@ async function globFiles(root: string, patterns: string[]): Promise<string[]> {
 function coreAutoImports(includeWrappers: boolean): AutoImportEntry[] {
   const composables = [
     "useFetch",
+    "useLazyFetch",
     "useAsyncData",
+    "useLazyAsyncData",
+    "useHead",
+    "useHeadSafe",
+    "useSeoMeta",
+    "useServerHead",
+    "useServerHeadSafe",
+    "useServerSeoMeta",
     "useRoute",
     "useRouter",
     "useRuntimeConfig",

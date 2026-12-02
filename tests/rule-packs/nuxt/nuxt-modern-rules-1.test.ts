@@ -143,12 +143,6 @@ const cases = [
     source: `<template><p>{{ route.fullPath }}</p></template>`,
   },
   {
-    rule: preferAppDirectoryPlacement,
-    id: "nuxt/project/prefer-app-directory-placement",
-    file: "pages/index.vue",
-    source: `<template><div /></template>`,
-  },
-  {
     rule: noNestedAutoimportAssumption,
     id: "nuxt/composables/no-nested-autoimport-assumption",
     file: "app/composables/nested/useThing.ts",
@@ -388,6 +382,65 @@ test("nuxt/hydration/no-browser-global-in-universal-code ignores browser-global 
   });
 
   expect(result.diagnostics).toEqual([]);
+});
+
+test("srcdev/nuxt-components CarouselFlip.stories.ts:724 runs setup in Storybook", async () => {
+  const story = "app/components/carousel-flip/stories/CarouselFlip.stories.ts";
+  const page = "app/pages/index.vue";
+  const result = await runRuleFixture({
+    rule: noBrowserGlobalInUniversalCode,
+    framework: "nuxt",
+    files: {
+      ".storybook/main.ts": 'export default { stories: ["../**/*.mdx", "../**/*.stories.ts"] }',
+      [story]: `export const AnimationShowcase = () => ({
+        setup() {
+          const animationStyleId = "gradient-animation-styles";
+          if (!document.getElementById(animationStyleId)) {
+            const style = document.createElement("style");
+            document.head.appendChild(style);
+          }
+        },
+      });`,
+      [page]: '<script setup lang="ts">const style = document.createElement("style")</script>',
+    },
+  });
+
+  expect(result.diagnostics.map((item) => item.file.split("/").at(-1))).toEqual(["index.vue"]);
+});
+
+test.each(["mjs", "cjs"])(
+  "browser globals in a .stories.%s Nuxt plugin are reported",
+  async (extension) => {
+    const result = await runRuleFixture({
+      rule: noBrowserGlobalInUniversalCode,
+      framework: "nuxt",
+      files: {
+        [`app/plugins/counter.stories.${extension}`]:
+          "export default defineNuxtPlugin(() => { console.log(document.title) })",
+      },
+    });
+    expect(result.diagnostics).toHaveLength(1);
+  },
+);
+
+test("browser globals in a registered .stories.ts Nuxt plugin are reported", async () => {
+  const plugin = "app/plugins/counter.stories.ts";
+  const result = await runRuleFixture({
+    rule: noBrowserGlobalInUniversalCode,
+    framework: "nuxt",
+    files: {
+      ".nuxt/doctor.manifest.json": JSON.stringify({
+        nuxtVersion: "4.7.0",
+        pluginFiles: [plugin],
+      }),
+      [plugin]: "export default defineNuxtPlugin(() => { console.log(document.title) })",
+      "app/plugins/unregistered.stories.ts":
+        "export default defineNuxtPlugin(() => { console.log(document.title) })",
+    },
+  });
+  expect(result.diagnostics.map((item) => item.file.split("/").at(-1))).toEqual([
+    "counter.stories.ts",
+  ]);
 });
 
 test("nuxt/context/no-legacy-process-client-server activates for compatibility 5", async () => {
@@ -1089,7 +1142,10 @@ test("app directory placement is only reported for Nuxt 4 projects", async () =>
     rule: preferAppDirectoryPlacement,
     framework: "nuxt",
     dependencies: { nuxt: "3.16.2" },
-    files: { "pages/index.vue": `<template><div /></template>` },
+    files: {
+      "app/app.vue": `<template><NuxtPage /></template>`,
+      "pages/index.vue": `<template><div /></template>`,
+    },
   });
 
   expect(result.diagnostics).toHaveLength(0);
@@ -1101,6 +1157,7 @@ test("app directory placement ignores shadcn component registry roots", async ()
     framework: "nuxt",
     dependencies: { nuxt: "^4.4.5", "shadcn-nuxt": "^2.4.0" },
     files: {
+      "app/app.vue": `<template><NuxtPage /></template>`,
       "components/ui/button/index.ts": `export { default as Button } from './Button.vue'`,
       "components/AppHeader.vue": `<template><header /></template>`,
     },
@@ -1151,24 +1208,17 @@ test("prefer NuxtLink ignores non-app-navigation anchors", async () => {
   expect(result.diagnostics).toHaveLength(0);
 });
 
-test("prefer NuxtLink provides a safe fix for static internal anchors", async () => {
+test("prefer NuxtLink reports static internal anchors without a resolved route", async () => {
   const result = await runRuleFixture({
     rule: preferNuxtLink,
     framework: "nuxt",
     files: {
       "app/pages/index.vue": `<template><a class="nav" href="/about">About</a></template>`,
+      "app/pages/about.vue": `<template><main>About</main></template>`,
     },
   });
 
-  expect(result.diagnostics[0]?.fix).toEqual({
-    kind: "safe",
-    edits: [
-      {
-        range: expect.any(Object),
-        text: `<NuxtLink class="nav" to="/about">About</NuxtLink>`,
-      },
-    ],
-  });
+  expect(result.diagnostics.map(({ code, fix }) => [code, fix])).toEqual([["NUXT0050", null]]);
 });
 
 test("Nitro and H3 packs are exported and consumed by Nuxt rule packs", () => {

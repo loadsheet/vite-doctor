@@ -169,7 +169,7 @@ test.each([{}, { cacheScope: "none" }, { requires: { crossFile: true } }] as con
     });
     await expect(
       runRuleFixture({ rule, files: { "src/App.vue": "<template><div /></template>" } }),
-    ).rejects.toThrow(/must use workspace execution or declare uncached cross-file execution/);
+    ).rejects.toThrow(/meta\.requires\.crossFile.*meta\.cacheScope.*meta\.execution/);
   },
 );
 

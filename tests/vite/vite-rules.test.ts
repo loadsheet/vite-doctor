@@ -126,6 +126,43 @@ console.log('/src/assets/logo.svg', logo, asset, worker, other, VITE_API_URL)`,
     ]);
   });
 
+  test("chaotic-art/app app/plugins/wagmi.client.ts:21, CorentinTh/it-tools src/plugins/plausible.plugin.ts:33, and wolfstar-project/wolfstar.rocks server/plugins/evlog-drain.ts:92 do not define Vite plugins", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [requirePluginName],
+      files: {
+        "app/plugins/wagmi.client.ts": `export default defineNuxtPlugin((nuxtApp) => {
+  const config = createConfig({})
+  nuxtApp.vueApp.use(WagmiPlugin, { config })
+  return { provide: { wagmi: { config } } }
+})`,
+        "src/plugins/plausible.plugin.ts": `export const plausible = {
+  install: (app: App) => {
+    const plausible = createPlausibleInstance({ config: config.plausible })
+    app.provide('plausible', plausible)
+  },
+}`,
+        "server/plugins/evlog-drain.ts": `export default defineNitroPlugin((nitroApp) => {
+  const signedFsDrain = signed(createFsDrain({ dir: AUDIT_DIR }), {
+    strategy: "hash-chain",
+    state: {
+      load: () => fsp.readFile(AUDIT_HEAD_FILE, "utf8").catch(() => null),
+    },
+  })
+  nitroApp.hooks.hook("evlog:drain", signedFsDrain)
+})`,
+        "vite.config.ts": "export default { plugins: [{ load(id) { return id } }] }",
+        "plugins/local.ts": `import type { Plugin } from 'vite'
+export const local: Plugin = { load(id) { return id } }`,
+      },
+    });
+
+    expect(result.diagnostics.map(({ file }) => file.split("/").pop()).sort()).toEqual([
+      "local.ts",
+      "vite.config.ts",
+    ]);
+  });
+
   test("treats modules that import Vite as plugin sources", async () => {
     const result = await runProjectFixture({
       framework: "vite",
@@ -165,6 +202,33 @@ export function shared(config: UserConfig, transform?: (code: string) => string)
     expect(
       result.diagnostics.map((item) => `${item.ruleId} ${item.file.split("/").pop()}`).sort(),
     ).toEqual(["vite/plugin/prefer-transform-filter vite.ts", "vite/plugin/require-name vite.ts"]);
+  });
+
+  test("recognizes inline Vite plugin types without a top-level Vite import", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [preferTransformFilter, requirePluginName],
+      files: {
+        "vite.config.ts": `import { local, named } from './plugins/local'
+export default { plugins: [local(), named()] }`,
+        "plugins/local.ts": `export function local(): import('vite').Plugin {
+  return { load() { return null } }
+}
+export function named(): import('vite').Plugin {
+  return { name: 'named', transform(code) { return code } }
+}
+export const helper = { name: 'helper', transform(code: string) { return code } }`,
+      },
+    });
+
+    expect(
+      result.diagnostics
+        .map(({ ruleId, file, range }) => `${ruleId} ${file.split("/").pop()}:${range?.line}`)
+        .sort(),
+    ).toEqual([
+      "vite/plugin/prefer-transform-filter local.ts:5",
+      "vite/plugin/require-name local.ts:2",
+    ]);
   });
 
   test("needs plugin evidence for hook-shaped objects in modules that import Vite", async () => {
@@ -351,6 +415,58 @@ console.log(logo)`,
       'vite/server/no-broad-fs-allow: Vite server.fs.allow entry "/" is broader than a project path.',
       'vite/server/no-broad-fs-allow: Vite server.fs.allow entry "/Users/maxi" is broader than a project path.',
       "vite/server/no-disabled-fs-strict: Vite dev server filesystem strict mode is disabled.",
+    ]);
+  });
+
+  test("does not report API keys that ship to the browser by design as secrets", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noClientSecretPattern, noSecretDefine],
+      files: {
+        "vite.config.ts": `export default {
+  define: {
+    'import.meta.env.FIREBASE_API_KEY': JSON.stringify(process.env.FIREBASE_API_KEY),
+    'import.meta.env.OPENAI_API_KEY': JSON.stringify(process.env.OPENAI_API_KEY),
+    'import.meta.env.FIREBASE_GEMINI_API_KEY': '"fixture"',
+    __BRAVE_CONFIG__: JSON.stringify(process.env.BRAVE_SEARCH_API_KEY),
+    __FIREBASE_WEB_CONFIG__: JSON.stringify(process.env.FIREBASE_API_KEY),
+  },
+}`,
+        // AhoyLemon/kinda.fun firebaseConfig.public.js:5, the Firebase web config.
+        "src/firebase.ts": `export const firebaseConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+}`,
+        "src/keys.ts": `console.log(
+  import.meta.env.VITE_ALGOLIA_SEARCH_API_KEY,
+  import.meta.env.VITE_RECAPTCHA_SITE_API_KEY,
+  import.meta.env.VITE_STRIPE_PUBLISHABLE_API_KEY,
+  import.meta.env.VITE_PUBLIC_API_KEY,
+  import.meta.env.VITE_PUBLIC_BRAVE_SEARCH_API_KEY,
+  import.meta.env.VITE_BRAVE_SEARCH_API_KEY,
+  import.meta.env.VITE_SITE_BACKEND_API_KEY,
+  import.meta.env.VITE_OPENAI_API_KEY,
+  import.meta.env.VITE_FIREBASE_ADMIN_API_KEY,
+  import.meta.env.VITE_FIREBASE_GEMINI_API_KEY,
+  import.meta.env.VITE_ALGOLIA_WRITE_API_KEY,
+  import.meta.env.VITE_PUBLIC_API_SECRET,
+)`,
+      },
+    });
+
+    expect(result.diagnostics.map(({ ruleId, why }) => `${ruleId}: ${why}`).sort()).toEqual([
+      'vite/define/no-secret-define: Vite define "__BRAVE_CONFIG__" looks like a secret and will be bundled into client code.',
+      'vite/define/no-secret-define: Vite define "import.meta.env.FIREBASE_GEMINI_API_KEY" looks like a secret and will be bundled into client code.',
+      'vite/define/no-secret-define: Vite define "import.meta.env.OPENAI_API_KEY" looks like a secret and will be bundled into client code.',
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_ALGOLIA_WRITE_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_BRAVE_SEARCH_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_FIREBASE_ADMIN_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_FIREBASE_GEMINI_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_OPENAI_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_PUBLIC_API_SECRET looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_PUBLIC_BRAVE_SEARCH_API_KEY looks like a secret and may be exposed to the browser.",
+      "vite/env/no-client-secret-pattern: import.meta.env.VITE_SITE_BACKEND_API_KEY looks like a secret and may be exposed to the browser.",
     ]);
   });
 });

@@ -8,9 +8,10 @@ import {
   report,
   type AnyNode,
 } from "./shared.js";
-import { rendersOnlyInClientOnlyPages } from "./browser-global-callers.js";
+import { rendersOnlyInClientOnlyPages, requiresNuxtSsrProof } from "./browser-global-callers.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
+import { hasClientPluginRegistrations } from "./client-only-files.js";
 import { blockRange, inRange, moduleScriptRange } from "./module-scope-state.js";
 
 function isModuleScopeRead(ctx: RuleContext, node: AnyNode) {
@@ -46,13 +47,28 @@ export const noBrowserGlobalInUniversalCode = createRule({
     if (!rendersOnServer(ctx)) return;
     const setup = blockRange(ctx, "scriptSetup");
     const clientOnlySetup = setup && (await rendersOnlyInClientOnlyPages(ctx)) ? setup : null;
-    const evidence = createNuxtRuntimeEvidence(ctx);
+    const needsGraph = requiresNuxtSsrProof(ctx) || hasClientPluginRegistrations(ctx);
+    const graph = needsGraph ? await ctx.inventory.importGraph() : undefined;
+    const evidence = createNuxtRuntimeEvidence(ctx, graph);
     return {
       Identifier(node: AnyNode) {
         if (!BROWSER_GLOBALS.has(node.name)) return;
         if (inRange(node, clientOnlySetup)) return;
-        if (!evidence.isActionableUniversalBrowserGlobal(node)) return;
-        const caller = evidence.universalBrowserGlobalCaller(node);
+        const proof = evidence.universalBrowserGlobalEvidence(node);
+        if (!proof) return;
+        const { caller, imports } = proof;
+        const related = [
+          ...(caller ? [caller, ...(caller.via ?? [])] : []).map((site) => ({
+            file: site.file,
+            range: site.range,
+            message: `SSR call to ${site.callee}()`,
+          })),
+          ...(imports ?? []).map((edge) => ({
+            file: edge.from,
+            range: edge.range,
+            message: `SSR dependency on ${edge.specifier}`,
+          })),
+        ];
         report(
           ctx,
           node,
@@ -64,13 +80,7 @@ export const noBrowserGlobalInUniversalCode = createRule({
             : `${node.name} is browser-only and this file can run during SSR.`,
           replacementForBrowserGlobal(node, isModuleScopeRead(ctx, node)),
           undefined,
-          caller
-            ? [caller, ...(caller.via ?? [])].map((site) => ({
-                file: site.file,
-                range: site.range,
-                message: `SSR call to ${site.callee}()`,
-              }))
-            : undefined,
+          related.length ? related : undefined,
         );
       },
     };

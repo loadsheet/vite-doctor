@@ -954,6 +954,9 @@ test.each([
     true,
   ],
   ["app.hooks.deprecateHook('app:mounted', 'app:created')", true],
+  ["app.hooks.deprecateHook('legacy:ready', 'current:ready')", false],
+  ["const event = 'legacy:ready'; app.hooks.deprecateHook(event, 'app:mounted')", false],
+  ["app.hooks.deprecateHook(event, 'page:finish')", true],
   [
     "if (import.meta.client) app.hooks.deprecateHook('app:mounted', 'page:finish'); await app.callHook('page:finish')",
     false,
@@ -1007,19 +1010,23 @@ test("dispatch evidence also applies to object-form hook registrations", async (
   ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
 });
 
-test("bulk hook remapping makes an object-form registration potentially SSR-reachable", async () => {
+test.each([
+  ["{ 'app:mounted': 'page:finish' }", true],
+  ["{ 'legacy:ready': 'page:finish' }", false],
+  ["{ ...renames, 'legacy:ready': 'page:finish' }", true],
+])("classifies object-form hook registration with remap %s", async (renames, reports) => {
   expect(
     await codes(
       fromPlugin(`export default defineNuxtPlugin({
         hooks: { 'app:mounted': read },
         async setup(app) {
           const { hooks } = app
-          hooks.deprecateHooks({ 'app:mounted': 'page:finish' })
+          hooks.deprecateHooks(${renames})
           await app.callHook('page:finish')
         }
       })`),
     ),
-  ).toEqual(["NUXT0029", "NUXT0030", "NUXT0033"]);
+  ).toEqual(reports ? ["NUXT0029", "NUXT0030", "NUXT0033"] : []);
 });
 
 test("passing the app to a mutator invalidates the hook bus without an explicit dispatch", async () => {

@@ -6,7 +6,7 @@ import {
   rendersOnServer,
   report,
 } from "./shared.js";
-import { createNuxtRuntimeEvidence, hasNoSsrCaller, isNuxtUiShortcutCallback } from "./evidence.js";
+import { createNuxtRuntimeEvidence, isNuxtUiShortcutCallback, ssrCallerOf } from "./evidence.js";
 
 export const noBrowserSideEffectsInSetup = createRule({
   meta: {
@@ -34,13 +34,12 @@ export const noBrowserSideEffectsInSetup = createRule({
         if (ctx.helpers.isTypeOnlyContext(node)) return;
         if (
           isNuxtUiShortcutCallback(ctx, node) ||
-          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt) ||
-          hasNoSsrCaller(ctx, node)
+          ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text, ctx.project.nuxt)
         )
           return;
-        const runsDuringSsr =
-          evidence.universalBrowserGlobalCaller(node) ||
-          evidence.executionFor(node) === "setup-time";
+        const caller = ssrCallerOf(ctx, node);
+        if (caller === null) return;
+        const runsDuringSsr = caller || evidence.executionFor(node) === "setup-time";
         report(
           ctx,
           node,
