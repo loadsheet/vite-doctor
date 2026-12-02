@@ -1,6 +1,10 @@
 import { relative } from "pathe";
 import type { NuxtProjectInfo, RuleContext, SourceRange } from "../../../core/index.js";
-import { analyzeScript, type ScriptScope } from "../../../core/internal/script-scope.js";
+import {
+  analyzeScript,
+  type ScopeVariable,
+  type ScriptScope,
+} from "../../../core/internal/script-scope.js";
 import { ownPropertyName } from "../../../core/internal/shared-state-writes.js";
 import { createVueScriptForParsing, parseSfcFile } from "../../../core/internal/sfc.js";
 import {
@@ -24,9 +28,16 @@ export type StoreKeyKind = "state" | "getter" | "action";
 export interface StoreInventory {
   kind: "option" | "setup";
   /** Keys whose kind Doctor established, with the node that declares each one. */
-  keys: Map<string, { kind: StoreKeyKind; node: AnyNode }>;
+  keys: Map<string, StoreKey>;
   /** Why the listing may be incomplete, such as a spread Doctor cannot read. */
   gap?: string;
+}
+
+export interface StoreKey {
+  kind: StoreKeyKind;
+  node: AnyNode;
+  value?: AnyNode;
+  binding?: ScopeVariable;
 }
 
 export interface CollectedStore {
@@ -299,7 +310,7 @@ function readInventory(
       inventory.keys.clear();
     }
     for (const [name, property] of properties.properties)
-      inventory.keys.set(name, { kind, node: property.key });
+      inventory.keys.set(name, { kind, node: property.key, value: unwrap(property.value) });
   }
   if (gaps.length) inventory.gap = gaps.join("; ");
   return inventory;
@@ -328,6 +339,7 @@ function setupInventory(
     if (property.kind !== "init") continue;
     let value = unwrap(property.value);
     let node = property.key;
+    let binding: ScopeVariable | undefined;
     if (value?.type === "Identifier") {
       const variable = scope.references.get(value)?.resolved;
       const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
@@ -338,9 +350,10 @@ function setupInventory(
       if (definition?.type !== "Variable" || definition.parent?.kind !== "const") continue;
       value = unwrap(definition.node.init);
       node = definition.name;
+      binding = variable ?? undefined;
     }
     const kind = FUNCTIONS.has(value?.type) ? "action" : valueKind(ctx, file, scope, value);
-    if (kind) inventory.keys.set(name, { kind, node });
+    if (kind) inventory.keys.set(name, { kind, node, value, binding });
   }
   return inventory;
 }
