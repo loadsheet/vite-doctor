@@ -2444,8 +2444,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vite/define/no-untyped-define": {
-    description: "Flags untyped define in Vite define code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+    description: "Reports custom Vite define globals that have no project type declaration.",
+    why: "Application references need a global declaration for TypeScript. Vue and Vue I18n consume their own compile-time flags inside the dependency.",
     recommendedReplacement:
       "Remove untyped define, or move it to the Vite runtime/API that owns that behavior.",
     examples: [
@@ -2460,8 +2460,8 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vite/define/no-unused-define": {
-    description: "Flags unused define in Vite define code before it leaks into runtime behavior.",
-    why: "Vite configuration runs in both dev and build pipelines. Narrow, explicit settings reduce surprises across SSR, workers, and local file access.",
+    description: "Reports Vite define entries that have no runtime reference in project code.",
+    why: "Unused replacements make Vite config harder to maintain. Known Vue and Vue I18n flags may be referenced inside dependency bundles.",
     recommendedReplacement:
       "Remove unused define, or move it to the Vite runtime/API that owns that behavior.",
     examples: [
