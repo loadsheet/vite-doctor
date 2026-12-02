@@ -494,6 +494,7 @@ async function detectNuxt(
     doctorConfig: manifest?.doctorConfig,
     manifestPath,
     modules: mergeDetectedModules(manifest?.modules ?? [], deps, config.anyFormat),
+    installedModules: manifestCurrent ? manifest?.installedModules : undefined,
     moduleSources: normalizeNuxtModuleSources(manifest?.moduleSources ?? []),
     manifest: inventory,
   };
