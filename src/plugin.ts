@@ -898,6 +898,10 @@ function viteRuntimeEvidence(config: ResolvedConfig, targets?: BuildTarget[]) {
   }
   return {
     buildSsr: Boolean(config.build?.ssr),
+    clientEnvAvailable:
+      !config.build?.ssr ||
+      (config.environments?.client?.consumer === "client" &&
+        config.environments.client.build?.ssr === false),
     clientHmr:
       config.command === "serve" && config.server
         ? { root: config.root, enabled: config.server.hmr !== false }

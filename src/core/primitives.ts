@@ -281,6 +281,7 @@ export interface AutoImportEntry {
 export interface NuxtProjectInfo {
   version: string;
   appDir: string;
+  resolvedAppDir?: string;
   appRoots: string[];
   autoImportEnabled: boolean;
   autoImportHasResolver?: boolean;
