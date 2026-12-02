@@ -871,7 +871,7 @@ class HandlerWrites {
       case "LogicalExpression":
         return combine(this.origin(node.left), this.origin(node.right));
       case "ConditionalExpression":
-        return combine(this.origin(node.consequent), this.origin(node.alternate));
+        return combine(this.origin(node.consequent), this.origin(node.alternate), "conditional");
       case "SequenceExpression":
         return this.origin(node.expressions.at(-1));
       case "CallExpression":
@@ -1069,14 +1069,15 @@ class HandlerWrites {
   }
 }
 
-function combine(first: Origin, second: Origin): Origin {
+function combine(first: Origin, second: Origin, selection?: "conditional"): Origin {
   if (first.kind !== second.kind) return UNKNOWN_ORIGIN;
   if (first.kind === "statement") {
     const statement =
-      first.statement === "write" || second.statement === "write"
-        ? "write"
-        : first.statement === "read" && second.statement === "read"
-          ? "read"
+      first.statement === second.statement
+        ? first.statement
+        : selection === "conditional" &&
+            (first.statement === "write" || second.statement === "write")
+          ? "write"
           : "unknown";
     return { ...first, statement };
   }

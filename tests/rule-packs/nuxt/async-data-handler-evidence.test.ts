@@ -154,6 +154,23 @@ test.each([
   },
 );
 
+test.each([
+  ["INSERT INTO renders VALUES (1)", "warn"],
+  ["SELECT 2", undefined],
+])("does not assume a prepared assignment reaches execution (%s)", async (sql, severity) => {
+  const source = `import { useDatabase } from 'nitropack/runtime'; ${handler(`
+    const db = useDatabase()
+    let stmt = db.prepare('SELECT 1')
+    if (getQuery(event).preview) {
+      stmt = db.prepare('${sql}')
+      return 'preview'
+    }
+    return stmt.run()
+  `)}`;
+  const diagnostics = await findings({ ...preview, "server/api/render.post.ts": source });
+  expect(diagnostics.map((diagnostic) => diagnostic.severity)).toEqual(severity ? [severity] : []);
+});
+
 test("captures dispatch after a Nuxt production build", async () => {
   const root = mkdtempSync(join(tmpdir(), "doctor-post-dispatch-"));
   const cwd = process.cwd();
