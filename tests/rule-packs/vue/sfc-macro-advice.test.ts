@@ -283,3 +283,87 @@ const inputRef = ref()
     "vue/template/prefer-use-template-ref",
   ]);
 });
+
+test("Nagell/portfolio-nuxt app/components/ui/input/Input.vue:15 skips a useVModel that starts from a sibling defaultValue prop", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+import { useVModel } from '@vueuse/core'
+import type { HTMLAttributes } from 'vue'
+
+const props = defineProps<{
+  defaultValue?: string | number
+  modelValue?: string | number
+  class?: HTMLAttributes['class']
+}>()
+
+const emits = defineEmits<{
+  (e: 'update:modelValue', payload: string | number): void
+}>()
+
+const modelValue = useVModel(props, 'modelValue', emits, {
+  passive: true,
+  defaultValue: props.defaultValue,
+})
+</script>`,
+  );
+
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("Nagell/portfolio-nuxt app/components/ui/sidebar/SidebarProvider.vue:24 skips a useVModel that falls back to defaultOpen", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+import { useVModel } from '@vueuse/core'
+import { type HTMLAttributes, type Ref } from 'vue'
+
+const props = withDefaults(defineProps<{
+  defaultOpen?: boolean
+  open?: boolean
+  class?: HTMLAttributes['class']
+}>(), {
+  defaultOpen: true,
+  open: undefined,
+})
+
+const emits = defineEmits<{
+  'update:open': [open: boolean]
+}>()
+
+const open = useVModel(props, 'open', emits, {
+  defaultValue: props.defaultOpen ?? false,
+  passive: (props.open === undefined) as false,
+}) as Ref<boolean>
+</script>`,
+  );
+
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("VUE0014 skips every model a useVModels defaultValue covers and still reports a plain useVModel", async () => {
+  const skipped = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+import { useVModels } from '@vueuse/core'
+const props = defineProps<{ modelValue?: string; seed?: string }>()
+const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
+const { modelValue } = useVModels(props, emit, { passive: true, defaultValue: props.seed })
+</script>`,
+  );
+  expect(skipped.diagnostics).toEqual([]);
+
+  const reported = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script setup lang="ts">
+import { useVModel } from '@vueuse/core'
+const props = defineProps<{ modelValue?: string; title?: string; defaultTitle?: string }>()
+const emit = defineEmits<{ 'update:modelValue': [value: string]; 'update:title': [value: string] }>()
+const value = useVModel(props, undefined, emit, { passive: true })
+const title = useVModel(props, 'title', emit, { passive: true, defaultValue: props.defaultTitle })
+</script>`,
+  );
+  expect(reported.diagnostics.map((item) => item.suggestion)).toEqual([
+    "Use defineModel<string>().",
+  ]);
+});

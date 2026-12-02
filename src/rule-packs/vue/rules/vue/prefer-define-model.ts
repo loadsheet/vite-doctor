@@ -35,6 +35,7 @@ export const preferDefineModel = createRule({
     let types: Map<string, AnyNode[]> | undefined;
     const props: ModelProp[] = [];
     const emits = new Set<string>();
+    const seeded = new Set<string | undefined>();
     let hasDefineModel = false;
 
     return {
@@ -47,12 +48,16 @@ export const preferDefineModel = createRule({
           props.push(...modelProps(node, types ?? new Map(), text));
         if (ctx.helpers.isCall(node, "defineEmits"))
           for (const event of emitNames(node, types ?? new Map())) emits.add(event);
+        const seededProp = vModelDefaultValueProp(node, ctx.helpers.isCall);
+        if (seededProp !== null) seeded.add(seededProp);
       },
       "Program:exit"() {
         if (hasDefineModel) return;
         const reported = new Set<string>();
         for (const prop of props) {
           if (!emits.has(`update:${prop.name}`) || reported.has(prop.name)) continue;
+          // useVModel's defaultValue can read sibling props; hoisted defineModel() options cannot.
+          if (seeded.has(prop.name) || seeded.has(undefined)) continue;
           if (!options.allowDefaultModelValue && prop.name === "modelValue" && prop.hasDefault)
             continue;
           reported.add(prop.name);
@@ -74,6 +79,24 @@ export const preferDefineModel = createRule({
     };
   },
 });
+
+function vModelDefaultValueProp(
+  node: AnyNode,
+  isCall: (node: AnyNode, name: string) => boolean,
+): string | undefined | null {
+  const many = isCall(node, "useVModels");
+  if (!many && !isCall(node, "useVModel")) return null;
+  const options = node.arguments?.[many ? 2 : 3];
+  if (
+    options?.type !== "ObjectExpression" ||
+    !(options.properties ?? []).some((option: AnyNode) => propertyKey(option) === "defaultValue")
+  )
+    return null;
+  if (many) return undefined;
+  const key = node.arguments?.[1];
+  if (!key || (key.type === "Identifier" && key.name === "undefined")) return "modelValue";
+  return typeof key.value === "string" ? key.value : undefined;
+}
 
 function defineModelCall(prop: ModelProp): string {
   const args = [
