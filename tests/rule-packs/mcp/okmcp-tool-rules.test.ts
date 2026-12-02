@@ -1,12 +1,16 @@
 import { describe, expect, test } from "vite-plus/test";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
-import { uniqueName, validName } from "../../../src/rule-packs/mcp/index.ts";
+import {
+  outputSchemaNeedsStructuredContent,
+  uniqueName,
+  validName,
+} from "../../../src/rule-packs/mcp/index.ts";
 
 const nitroToolkit = { "nitro-mcp-toolkit": "^0.4.0", h3: "^2.0.0" };
 const nuxtToolkit = { "@nuxtjs/mcp-toolkit": "^0.24.0", nuxt: "^4.0.0" };
 const okmcp = { "h3-mcp": "^0.2.0", h3: "^2.0.0" };
 const sdk = { "@modelcontextprotocol/sdk": "^1.32.0" };
-const rules = [validName, uniqueName];
+const rules = [validName, uniqueName, outputSchemaNeedsStructuredContent];
 
 async function run(files: Record<string, string>, dependencies: Record<string, string>) {
   const result = await runProjectFixture({ dependencies, rules, files });
@@ -111,6 +115,46 @@ describe("MCP0011 unique tool names", () => {
             "export default defineMcpTool({ handler: () => 'b' })\n",
         },
         nuxtToolkit,
+      ),
+    ).toEqual([]);
+  });
+});
+
+const outputSchema = "{ type: 'object', properties: { id: { type: 'string' } } }";
+
+describe("MCP0012 outputSchema needs structuredContent", () => {
+  test("reports object results without structuredContent, including from a helper", async () => {
+    const files = {
+      "server/routes/tools.ts": `import { defineTool } from 'h3-mcp'\nimport { textResult } from './results'\nexport const direct = defineTool({ name: 'direct', outputSchema: ${outputSchema}, handler: () => ({ content: [{ type: 'text', text: 'x' }] }) })\nexport const helped = defineTool({ name: 'helped', outputSchema: ${outputSchema}, handler: async () => textResult('x') })\n`,
+      "server/routes/results.ts":
+        "export function textResult(text: string) {\n  return { content: [{ type: 'text', text }] }\n}\n",
+      "server/mcp/tools/order.ts": nitroTool(
+        `{ outputSchema: ${outputSchema}, handler: () => toolResult({ content: [] }) }`,
+      ).replace("import { defineMcpTool }", "import { defineMcpTool, toolResult }"),
+    };
+    const dependencies = { ...okmcp, ...nitroToolkit };
+    expect(await found("MCP0012", files, dependencies)).toEqual([
+      "MCP0012 server/mcp/tools/order.ts",
+      "MCP0012 server/routes/tools.ts",
+      "MCP0012 server/routes/tools.ts",
+    ]);
+    const message = (await run(files, dependencies)).find(
+      (diagnostic) => diagnostic.code === "MCP0012" && diagnostic.message.includes("results.ts"),
+    )?.message;
+    expect(message).toContain("-32602");
+  });
+
+  test("ignores results that carry structuredContent, errors, plain nitro values, and unknown keys", async () => {
+    expect(
+      await found(
+        "MCP0012",
+        {
+          "server/routes/tools.ts": `import { defineTool } from 'h3-mcp'\nconst extra = { structuredContent: { id: 'x' } }\nexport const ok = defineTool({ name: 'ok', outputSchema: ${outputSchema}, handler: () => ({ content: [], structuredContent: { id: 'x' } }) })\nexport const failed = defineTool({ name: 'failed', outputSchema: ${outputSchema}, handler: () => ({ content: [{ type: 'text', text: 'no' }], isError: true }) })\nexport const spread = defineTool({ name: 'spread', outputSchema: ${outputSchema}, handler: () => ({ content: [], ...extra }) })\nexport const noSchema = defineTool({ name: 'plain', handler: () => ({ content: [] }) })\n`,
+          "server/mcp/tools/order.ts": nitroTool(
+            `{ outputSchema: ${outputSchema}, handler: () => ({ id: 'ord_1' }) }`,
+          ),
+        },
+        { ...okmcp, ...nitroToolkit },
       ),
     ).toEqual([]);
   });

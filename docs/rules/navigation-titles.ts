@@ -164,6 +164,7 @@ export const ruleNavigationTitles: Record<string, string> = {
   "mcp/tools/valid-name": "Tool names",
   "mcp/tools/no-indented-json-output": "Compact JSON output",
   "mcp/tools/unique-name": "Unique tool names",
+  "mcp/tools/output-schema-needs-structured-content": "Structured content",
   "pinia/state/no-action-bypass": "Action bypass",
   "pinia/state/no-store-destructure": "Store destructuring",
   "pinia/stores/no-module-scope-store": "Module-scope stores",
