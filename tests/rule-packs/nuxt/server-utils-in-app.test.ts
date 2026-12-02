@@ -443,10 +443,6 @@ test.each([
   ["app/plugins/audit.server.ts", `import { formatPrice } from '#server/utils/pricing'`],
   ["app/plugins/audit.server.ts", `import type { Price } from '#server/utils/pricing'`],
   [
-    "app/components/admin/Report.server.vue",
-    `<script setup lang="ts">\nimport { formatPrice } from '#server/utils/pricing'\n</script>`,
-  ],
-  [
     "layers/base/app/plugins/audit.server.ts",
     `import { formatPrice } from '~~/server/utils/pricing'`,
   ],
@@ -457,20 +453,64 @@ test.each([
   },
 );
 
-test.each(["app/plugins/audit.client.ts", "app/utils/audit.server.ts"])(
-  "still reports %s, which the client build can include",
-  async (file) => {
-    const source = `import { formatPrice } from '#server/utils/pricing'`;
-    expect(await run({ [file]: source })).toMatchObject([{ code: "NUXT0075", file }]);
-  },
-);
+test("reports server imports in .server.vue components imported by path", async () => {
+  const file = "app/components/Report.server.vue";
+  const diagnostics = await run({
+    "app/app.vue": `<script setup>
+import Report from './components/Report.server.vue'
+</script>
+<template><Report /></template>`,
+    [file]: `<script setup>
+import { formatPrice } from '../../server/utils/pricing'
+</script>
+<template>{{ formatPrice(123) }}</template>`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0075", file, line: 2 }]);
+});
+
+test("leaves a .server.vue component resolved by Nuxt alone", async () => {
+  expect(
+    await run({
+      "app/app.vue": `<template><AdminReport /></template>`,
+      "app/components/admin/Report.server.vue": `<script setup>
+import { formatPrice } from '#server/utils/pricing'
+</script>
+<template>{{ formatPrice(123) }}</template>`,
+    }),
+  ).toEqual([]);
+});
+
+test("reports server imports in server plugins also imported by path", async () => {
+  const file = "app/plugins/audit.server.ts";
+  const diagnostics = await run({
+    "app/app.vue": `<script setup>
+import { price } from './plugins/audit.server'
+</script>
+<template>{{ price }}</template>`,
+    [file]: `import { formatPrice } from '#server/utils/pricing'
+export const price = formatPrice(123)
+export default defineNuxtPlugin(() => {})`,
+  });
+  expect(diagnostics).toEqual([{ code: "NUXT0075", file, line: 1 }]);
+});
+
+test.each([
+  "app/plugins/audit.client.ts",
+  "app/plugins/nested/index.server.ts",
+  "app/utils/audit.server.ts",
+])("still reports %s, which the client build can include", async (file) => {
+  const source = `import { formatPrice } from '#server/utils/pricing'`;
+  expect(await run({ [file]: source })).toMatchObject([{ code: "NUXT0075", file }]);
+});
 
 test.each([
   `if (import.meta.server) {\n  const { formatPrice } = await import('#server/utils/pricing')\n}`,
   `if (!import.meta.client) {\n  await import('#server/utils/pricing')\n}`,
+  `if (process.server) {\n  await import('#server/utils/pricing')\n}`,
   `if (import.meta.client) {\n  console.log('client')\n} else {\n  await import('#server/utils/pricing')\n}`,
   `const m = import.meta.server ? await import('#server/utils/pricing') : undefined`,
-])("leaves import() that only runs on the server alone: %s", async (code) => {
+  `async function load() {\n  if (import.meta.client) return\n  await import('#server/utils/pricing')\n}`,
+])("leaves import() behind build-time server guards alone: %s", async (code) => {
   const diagnostics = await run({
     "app/pages/index.vue": `<script setup lang="ts">\n${code}\n</script>`,
   });
@@ -479,6 +519,8 @@ test.each([
 
 test.each([
   `if (import.meta.client) {\n  await import('#server/utils/pricing')\n}`,
+  `if (typeof window === 'undefined') {\n  await import('../../server/utils/pricing')\n}`,
+  `if (typeof document !== 'undefined') {\n  console.log('client')\n} else {\n  await import('#server/utils/pricing')\n}`,
   `import { formatPrice } from '#server/utils/pricing'\nif (import.meta.server) formatPrice(1)`,
 ])("still reports server imports the client build can reach: %s", async (code) => {
   const diagnostics = await run({

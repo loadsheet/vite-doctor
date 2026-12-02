@@ -11,6 +11,7 @@ import {
   isInside,
   isTypeOnly,
   layerFor,
+  layerSrcDir,
   resolveSpecifier,
   rootLayer,
   staticString,
@@ -23,7 +24,7 @@ import { excludesRuntime, scriptParents } from "./runtime-branches.js";
 const VALUE_RULE_ID = "nuxt/structure/no-server-utils-in-app";
 const TYPE_RULE_ID = "nuxt/structure/no-server-types-in-app";
 const NUXT_PROTECTED_SERVER_SUBDIR = /^(api|routes|middleware|plugins)(\/|$)/;
-const SERVER_ONLY_APP_FILE = /(?:^|\/)(?:plugins|components)\/(?:.+\/)?[^/]+\.server\.[^/]+$/;
+const SERVER_ONLY_APP_ENTRY = /^(?:plugins\/[^/]+\.server\.[^/]+|components\/.+\.server\.vue)$/;
 
 interface ServerImport {
   node: AnyNode;
@@ -46,7 +47,8 @@ export const noServerUtilsInApp = createRule({
     confidence: "heuristic-high",
     fixable: "suggestion",
     docsUrl: "https://nuxt.com/docs/4.x/directory-structure/shared",
-    requires: { script: true, nuxt: true },
+    cacheScope: "none",
+    requires: { script: true, nuxt: true, crossFile: true },
   },
   create(ctx) {
     return serverImportVisitor(ctx, false, (found, side) => {
@@ -76,7 +78,8 @@ export const noServerTypesInApp = createRule({
     confidence: "heuristic-high",
     fixable: "suggestion",
     docsUrl: "https://nuxt.com/docs/4.x/directory-structure/shared",
-    requires: { script: true, nuxt: true },
+    cacheScope: "none",
+    requires: { script: true, nuxt: true, crossFile: true },
   },
   create(ctx) {
     return serverImportVisitor(ctx, true, (found, side) => {
@@ -100,21 +103,29 @@ export const noServerTypesInApp = createRule({
   },
 });
 
-function serverImportVisitor(
+async function serverImportVisitor(
   ctx: RuleContext,
   typeOnly: boolean,
   onImport: (found: ServerImport, side: ClientSide) => void,
 ) {
   const importer = boundaryFile(ctx);
   if (!importer || importer.side === "server") return;
-  if (SERVER_ONLY_APP_FILE.test(toPosixPath(ctx.file.relativePath))) return;
   const side = importer.side;
+  if (
+    side === "app" &&
+    SERVER_ONLY_APP_ENTRY.test(
+      relative(layerSrcDir(importer.file, importer.layer), importer.file),
+    ) &&
+    !(await ctx.inventory.importGraph()).importersOf(ctx.file.path).some((edge) => !edge.typeOnly)
+  )
+    return;
   let serverOnly: Set<number> | undefined;
   return importVisitor((node) => {
+    const found = serverImport(ctx, node, importer);
+    if (!found || found.typeOnly !== typeOnly) return;
     if (node.type === "ImportExpression" && (serverOnly ??= serverOnlyImports(ctx)).has(node.start))
       return;
-    const found = serverImport(ctx, node, importer);
-    if (found && found.typeOnly === typeOnly) onImport(found, side);
+    onImport(found, side);
   });
 }
 
@@ -124,7 +135,9 @@ function serverOnlyImports(ctx: RuleContext): Set<number> {
   const parents = scriptParents(scope);
   return new Set(
     scriptNodesOfType(scope.ast, "ImportExpression")
-      .filter((node) => excludesRuntime(parents, node, scope, "client", () => false))
+      .filter((node) =>
+        excludesRuntime(parents, node, scope, "client", undefined, { buildTime: true }),
+      )
       .map((node) => node.start),
   );
 }

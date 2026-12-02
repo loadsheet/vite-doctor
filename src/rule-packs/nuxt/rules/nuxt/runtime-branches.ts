@@ -37,11 +37,11 @@ export function excludesRuntime(
   node: AnyNode,
   scope: ScriptScope,
   runtime: "client" | "server",
-  callbackExcluded: (call: AnyNode, child: AnyNode) => boolean,
-  knownFalse?: (test: AnyNode) => boolean,
+  callbackExcluded?: (call: AnyNode, child: AnyNode) => boolean,
+  options?: { knownFalse?: (test: AnyNode) => boolean; buildTime?: boolean },
 ): boolean {
   const truth = (test: AnyNode): boolean | undefined => {
-    if (knownFalse?.(test)) return false;
+    if (options?.knownFalse?.(test)) return false;
     if (test.type === "Literal") return Boolean(test.value);
     if (test.type === "UnaryExpression" && test.operator === "!") {
       const argument = truth(test.argument);
@@ -59,7 +59,11 @@ export function excludesRuntime(
         if (left === false) return right;
       }
     }
-    if (test.type === "BinaryExpression" && /^[!=]==?$/.test(test.operator)) {
+    if (
+      !options?.buildTime &&
+      test.type === "BinaryExpression" &&
+      /^[!=]==?$/.test(test.operator)
+    ) {
       const [typeOf, literal] =
         test.left.type === "UnaryExpression" ? [test.left, test.right] : [test.right, test.left];
       const global = typeOf.argument;
@@ -96,7 +100,7 @@ export function excludesRuntime(
     } else if (parent.type === "BlockStatement" || parent.type === "Program") {
       const index = parent.body.indexOf(child);
       if (index > 0 && parent.body.slice(0, index).some(exits)) return true;
-    } else if (parent.type === "CallExpression" && callbackExcluded(parent, child)) {
+    } else if (parent.type === "CallExpression" && callbackExcluded?.(parent, child)) {
       return true;
     }
   }

@@ -142,7 +142,7 @@ function resolveLayerAlias(base: string, rest: string, file: string) {
   return toPosixPath(resolve(dirname(file), base, rest));
 }
 
-function layerSrcDir(file: string, layer: LayerDirs) {
+export function layerSrcDir(file: string, layer: LayerDirs) {
   if (layer.srcDir) return layer.srcDir;
   const appDir = `${layer.root}/app`;
   if (isInside(file, appDir)) return appDir;
