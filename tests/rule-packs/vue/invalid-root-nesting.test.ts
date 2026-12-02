@@ -392,10 +392,42 @@ test.each([
     reports: true,
   },
   { prepared: true, usage: '<ClientOnly><component :is="Panel" /></ClientOnly>', reports: false },
+  {
+    prepared: true,
+    usage: '<div><ClientOnly><component :is="Panel" /></ClientOnly><div is="vue:Panel" /></div>',
+    reports: true,
+  },
+  {
+    prepared: true,
+    usage:
+      '<div><ClientOnly><component :is="Panel" /></ClientOnly><SlotHost v-slot="{ target = Panel }"><RenderTarget :target="target" /></SlotHost></div>',
+    script:
+      "import { h } from 'vue'; const SlotHost = (_, { slots }) => slots.default({}); const RenderTarget = ({ target }) => h(target)",
+    reports: true,
+  },
+  {
+    prepared: true,
+    usage:
+      '<div><ClientOnly><component :is="Panel" /></ClientOnly><RenderTarget v-for="(target = Panel) in [undefined]" :target="target" /></div>',
+    script: "import { h } from 'vue'; const RenderTarget = ({ target }) => h(target)",
+    reports: true,
+  },
+  {
+    prepared: true,
+    usage: String.raw`<div><ClientOnly><component :is="Panel" /></ClientOnly><RenderTarget :target="\u0050anel" /></div>`,
+    script: "import { h } from 'vue'; const RenderTarget = ({ target }) => h(target)",
+    reports: true,
+  },
+  {
+    prepared: true,
+    usage: '<div><ClientOnly><component :is="Panel" /></ClientOnly><RenderPanel /></div>',
+    script: "import { h } from 'vue'; const RenderPanel = () => h(Panel)",
+    reports: true,
+  },
   { prepared: false, usage: "<Unrelated />", reports: false },
 ])(
   "VUE0052 keeps possible SSR callers (prepared: $prepared, usage: $usage)",
-  async ({ prepared, usage, reports }) => {
+  async ({ prepared, usage, script, reports }) => {
     const result = await runRuleFixture({
       rule: noInvalidRootNesting,
       framework: "nuxt",
@@ -413,7 +445,10 @@ test.each([
           "<ClientOnly><Panel /></ClientOnly>",
           "../components/dashboard",
         ),
-        "app/pages/about.vue": `<script setup>const Panel = resolveComponent('Panel')</script>${component(usage)}`,
+        "app/pages/about.vue": `<script setup>
+const Panel = resolveComponent('Panel')
+${script ?? ""}
+</script>${component(usage)}`,
       },
     });
     expect(located(result)).toEqual(

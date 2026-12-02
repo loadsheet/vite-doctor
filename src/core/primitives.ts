@@ -378,6 +378,7 @@ export interface NuxtProjectInfo {
     resolvedMiddleware?: NuxtDoctorManifest["resolvedMiddleware"];
     resolvedComponents?: NuxtDoctorManifest["resolvedComponents"];
     componentRegistrationStatus?: "current" | "stale";
+    componentRegistrationModuleInputsCurrent?: boolean;
     hasServerPageIslands?: boolean;
     componentIslands?: NuxtDoctorManifest["componentIslands"];
     keyedComposables: NuxtKeyedComposable[];
@@ -502,6 +503,7 @@ export interface NuxtAppRegistrationDirectory {
 export interface NuxtAppRegistrationSnapshot {
   directories: Array<NuxtAppRegistrationDirectory & { entries: string[] }>;
   files: string[];
+  moduleInputs?: NuxtAppInventoryInputs;
 }
 
 export interface NuxtAppRegistrationIgnore {
@@ -1047,6 +1049,8 @@ export interface ComponentFacts {
     binding?: string;
     name?: string;
   }>;
+  /** Script lookup calls whose result is only used as a dynamic template component. */
+  templateOnlyDynamicLookups?: Array<{ binding: string; offset: number }>;
   /** Names declared in a static Options API or defineOptions components registry. */
   localComponents?: string[];
   /** Whether Doctor knows the local runtime lookup keys. */
@@ -1165,12 +1169,10 @@ export interface ComponentNode {
   /** A dynamic component outside a recognized client-only default slot may render other SFCs. */
   hasUnresolvedDynamicRender?: true;
   unresolvedDynamicNames?: string[];
-  /** An import can render this SFC outside the tracked static and dynamic usages. */
+  /** A reference can render this SFC on the server outside the tracked static and dynamic usages. */
   hasUntrackedImporter?: true;
   /**
-   * Files that import this SFC other than as a `<script setup>` tag binding: script modules,
-   * re-exports, dynamic imports, Options API `<script>` imports, or SFCs that also reference the
-   * binding in code. Usages through them are invisible to `callers`.
+   * Files that can use this SFC outside the static template `callers`, in any runtime.
    */
   indirectImporters: string[];
   /** Local registrations backed by imports and `<script setup>` imports, including unresolved targets. */

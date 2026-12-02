@@ -9,6 +9,7 @@ import { parseSfcFile, sfcSetupBindings } from "../../../../core/internal/sfc.js
 import { TemplateNodeType, walkTemplate } from "../../../../core/rule-authoring.js";
 import { diagnostics } from "../../diagnostics.js";
 import { componentLayoutTargets } from "./component-layout-targets.js";
+import { componentMounts } from "./component-mounts.js";
 import { createRule, isClientOnlyPath, isNuxtRuntimeFile, rendersOnServer } from "./shared.js";
 
 const RULE_ID = "nuxt/hydration/require-clientonly-fallback";
@@ -46,6 +47,13 @@ export const requireClientOnlyFallback = createRule({
     )
       return;
     const graph = await ctx.inventory.componentUsage();
+    const manifest = ctx.project.nuxt?.manifest;
+    if (
+      manifest?.componentRegistrationStatus === "current" &&
+      manifest.componentRegistrationModuleInputsCurrent &&
+      componentMounts(ctx, graph).clientOnly(ctx.file.path)
+    )
+      return;
     const targets = componentLayoutTargets(ctx, graph);
     const candidates: Array<{ node: TemplateElementNode; parent?: TemplateParentNode }> = [];
     walkTemplate(root, (node, parent) => {

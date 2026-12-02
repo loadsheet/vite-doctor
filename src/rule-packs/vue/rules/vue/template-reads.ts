@@ -1,6 +1,14 @@
-import type { RuleContext, ScriptAstNode, TemplateExpressionNode } from "../../../../core/index.js";
+import type {
+  RuleContext,
+  ScriptAstNode,
+  TemplateExpressionNode,
+  TemplateRootNode,
+} from "../../../../core/index.js";
 import { perFile } from "../../../../core/internal/script-scope.js";
-import { parseTemplateHandler } from "../../../../core/internal/template.js";
+import {
+  parseTemplateExpression,
+  parseTemplateHandler,
+} from "../../../../core/internal/template.js";
 import {
   templateDirectiveBindings,
   templateExpressionReferences,
@@ -61,15 +69,15 @@ export function templateBindingUseEvents(
 }
 
 function templateNames(ctx: RuleContext): TemplateNames {
-  return perFile(ctx, "vue-template-names", () => collectTemplateNames(ctx));
+  return perFile(ctx, "vue-template-names", () => collectTemplateNames(ctx.file.templateAst));
 }
 
-function collectTemplateNames(ctx: RuleContext): TemplateNames {
+export function collectTemplateNames(root: TemplateRootNode | null | undefined): TemplateNames {
   const reads = new Set<string>();
   const handlerReads = new Set<string>();
   const writes = new Map<string, TemplateWrite[]>();
   const useEvents = new Map<string, Set<string | undefined>>();
-  visitTemplateExpressions(ctx, (ast, locals, mode, event, statementBody) => {
+  walkTemplateExpressions(root, (ast, locals, mode, event, statementBody) => {
     const eventExpression = mode === "handler" && !statementBody ? unwrapTs(ast) : undefined;
     const eventBody = statementBody ?? eventExpression;
     for (const { id, mode: access } of templateExpressionReferences(ast)) {
@@ -95,18 +103,25 @@ function collectTemplateNames(ctx: RuleContext): TemplateNames {
 }
 
 type TemplateExpressionMode = "render" | "handler" | "model";
+type TemplateExpressionVisitor = (
+  ast: ScriptAstNode,
+  locals: ReadonlySet<string>,
+  mode: TemplateExpressionMode,
+  event?: string,
+  statementBody?: ScriptAstNode,
+) => void;
 
-export function visitTemplateExpressions(
-  ctx: RuleContext,
-  visit: (
-    ast: ScriptAstNode,
-    locals: ReadonlySet<string>,
-    mode: TemplateExpressionMode,
-    event?: string,
-    statementBody?: ScriptAstNode,
-  ) => void,
+export function visitTemplateExpressions(ctx: RuleContext, visit: TemplateExpressionVisitor) {
+  walkTemplateExpressions(ctx.file.templateAst, visit, (expression) =>
+    ctx.helpers.parseTemplateExpression(expression),
+  );
+}
+
+function walkTemplateExpressions(
+  root: TemplateRootNode | null | undefined,
+  visit: TemplateExpressionVisitor,
+  parseExpression = parseTemplateExpression,
 ) {
-  const root = ctx.file.templateAst;
   if (!root) return;
   const empty = new Set<string>();
   const scopes = new WeakMap<
@@ -121,7 +136,7 @@ export function visitTemplateExpressions(
   ) {
     if (!expression) return;
     const handler = mode === "handler" ? parseTemplateHandler(expression) : undefined;
-    const ast = mode === "handler" ? handler?.ast : ctx.helpers.parseTemplateExpression(expression);
+    const ast = mode === "handler" ? handler?.ast : parseExpression(expression);
     if (ast) visit(ast, locals, mode, event, handler?.statementBody);
   }
   walkTemplate(root, (node, parent) => {

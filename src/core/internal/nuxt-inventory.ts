@@ -29,6 +29,7 @@ export interface NuxtProjectInventory {
   resolvedMiddleware?: NuxtDoctorManifest["resolvedMiddleware"];
   resolvedComponents?: NuxtDoctorManifest["resolvedComponents"];
   componentRegistrationStatus?: "current" | "stale";
+  componentRegistrationModuleInputsCurrent?: boolean;
   hasServerPageIslands?: boolean;
   componentIslands?: NuxtDoctorManifest["componentIslands"];
   keyedComposables: NuxtKeyedComposable[];
@@ -91,8 +92,15 @@ export function createNuxtProjectInventory(
   const discovery = registrationFilter(root, ignoreEvidence);
   const current = (kind: keyof NonNullable<NuxtDoctorManifest["appRegistration"]>) =>
     discovery && registrationIsCurrent(root, discovery, manifest?.appRegistration?.[kind]);
-  const componentRegistrationStatus = manifest?.appRegistration?.components
-    ? current("components")
+  const componentRegistration = manifest?.appRegistration?.components;
+  const moduleInputs = componentRegistration?.moduleInputs;
+  const componentRegistrationModuleInputsCurrent = Boolean(
+    isCurrent &&
+    moduleInputs?.signature &&
+    moduleInputs.signature === nuxtAppInputSignature(root, moduleInputs),
+  );
+  const componentRegistrationStatus = componentRegistration
+    ? current("components") && (!moduleInputs || componentRegistrationModuleInputsCurrent)
       ? "current"
       : "stale"
     : undefined;
@@ -114,6 +122,7 @@ export function createNuxtProjectInventory(
     resolvedComponents:
       componentRegistrationStatus === "current" ? manifest?.resolvedComponents : undefined,
     componentRegistrationStatus,
+    componentRegistrationModuleInputsCurrent,
     resolvedMiddleware: current("middleware")
       ? manifest?.resolvedMiddleware?.map((file) => resolve(root, file))
       : undefined,
