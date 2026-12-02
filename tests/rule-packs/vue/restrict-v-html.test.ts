@@ -25,7 +25,7 @@ onMounted(() => {
 })
 const remote = ref("")
 async function load() {
-  remote.value = await $fetch<string>("/api/note")
+  remote.value = await $fetch<string>("/api/note/" + route.query.id)
 }
 const draft = ref("")
 const comments = ref<Array<{ body: string }>>([])
@@ -78,6 +78,77 @@ const props = defineProps<{ html: string; body: string }>()
   expect(diagnostics[0]!.why).toContain("the prop `html`");
   expect(diagnostics[0]!.why).toContain("could not trace");
   expect(diagnostics[1]!.why).toContain("the prop `body`");
+}, 30_000);
+
+test("warns instead of erroring for a fetch of a fixed app endpoint", async () => {
+  const diagnostics = await vHtml(
+    {
+      "app/components/DocsBanner.vue": `<script setup lang="ts">
+const { data: banner } = useFetch('/api/banner')
+const { data: note } = useFetch('/api/note', { query: { lang: 'en' } })
+const route = useRoute()
+const { data: page } = useFetch('/api/page', { query: { slug: route.params.slug } })
+const { data: dynamic } = useFetch('/api/page/' + route.params.slug)
+const { data: remote } = useFetch('https://example.com/banner')
+</script>
+<template>
+  <span v-html="banner.content" />
+  <span v-html="note.content" />
+  <span v-html="page.content" />
+  <span v-html="dynamic.content" />
+  <span v-html="remote.content" />
+</template>`,
+    },
+    "nuxt",
+  );
+
+  expect(diagnostics.map(({ line, severity, confidence }) => [line, severity, confidence])).toEqual(
+    [
+      [10, "warn", "heuristic-low"],
+      [11, "warn", "heuristic-low"],
+      [12, "error", "heuristic-high"],
+      [13, "error", "heuristic-high"],
+      [14, "error", "heuristic-high"],
+    ],
+  );
+  expect(diagnostics[0]!.why).toContain("could not trace");
+  expect(diagnostics[0]!.why).toContain('useFetch("/api/banner")');
+}, 30_000);
+
+test("requires a fixed destination, request inputs, and response source", async () => {
+  const cases = [
+    ["useFetch('/api/banner', { baseURL: '/internal', headers: { accept: 'text/html' } })", "warn"],
+    ["$fetch(`/api/banner`, { method: 'POST', body: { tags: ['news', 'docs'] } })", "warn"],
+    ["useLazyFetch('/api/banner', { baseURL: 'https://example.com' })", "error"],
+    ["useFetch('/api/banner', { baseURL: '//example.com' })", "error"],
+    ["useFetch('/api/banner', { transform: () => route.query.html })", "error"],
+    ["useFetch('/api/banner', { getCachedData: () => route.query.html })", "error"],
+    ["$fetch('/api/banner', { onResponse: () => {} })", "error"],
+    ["useFetch('/api/banner', { $fetch: customFetch })", "error"],
+    [
+      "useFetch('/api/banner', { query: { lang: route.query.lang === 'en' ? 'en' : 'fr' } })",
+      "error",
+    ],
+    ["useFetch('/api/banner', { method: route.query.method ? 'GET' : 'POST' })", "error"],
+    ["useFetch('/api/banner', { ...options })", "error"],
+    ["fetch('/api/banner')", "error"],
+  ];
+  const diagnostics = await vHtml(
+    {
+      "app/components/BannerOptions.vue": `<script setup lang="ts">
+const route = useRoute()
+${cases.map(([call], index) => `const result${index} = ${call}`).join("\n")}
+</script>
+<template>
+${cases.map((_, index) => `<span v-html="result${index}" />`).join("\n")}
+</template>`,
+    },
+    "nuxt",
+  );
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    cases.map(([, severity], index) => [cases.length + 5 + index, severity]),
+  );
 }, 30_000);
 
 test("skips Shiki, uqr, sanitizer output and literals", async () => {

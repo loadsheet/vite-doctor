@@ -365,6 +365,7 @@ export interface NuxtProjectInfo {
     resolvedPlugins?: NuxtDoctorManifest["resolvedPlugins"];
     resolvedMiddleware?: NuxtDoctorManifest["resolvedMiddleware"];
     resolvedComponents?: NuxtDoctorManifest["resolvedComponents"];
+    componentRegistrationStatus?: "current" | "stale";
     hasServerPageIslands?: boolean;
     componentIslands?: NuxtDoctorManifest["componentIslands"];
     keyedComposables: NuxtKeyedComposable[];
@@ -392,6 +393,7 @@ export interface NuxtProjectInfo {
     middleware?: NuxtResolvedMiddleware[];
     /** Page routes Nuxt resolved, with absolute files. Absent unless `scanPageMeta` is on. */
     routes?: NuxtResolvedRoute[];
+    rootPageRouter?: boolean;
     /** Absolute router.options files Nuxt merges into the router. */
     routerOptionsFiles?: string[];
     clientOnlyRoutePages?: string[];
@@ -611,6 +613,7 @@ export interface NuxtDoctorManifest {
   };
   middleware?: NuxtResolvedMiddleware[];
   routes?: NuxtResolvedRoute[];
+  rootPageRouter?: boolean;
   routerOptionsFiles?: string[];
   /** Pages Nuxt stubs out of the server route table because of route rules. */
   clientOnlyRoutePages?: string[];
@@ -1097,6 +1100,8 @@ export interface ComponentUsageEdge {
   resolvedBy?: "import" | "nuxt-components";
   /** Mode applied by Nuxt to this auto-import or `#components` binding, not to direct imports. */
   nuxtMode?: "client" | "server" | "all";
+  /** Nuxt supplies an import or a global binding, rather than only a possible registry match. */
+  nuxtRuntimeBinding?: true;
   /** This usage is inside a recognized client-only default slot. */
   clientOnlySlot?: true;
   /** The server render of this Nuxt slot could not be established. */
