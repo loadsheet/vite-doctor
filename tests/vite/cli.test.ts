@@ -96,6 +96,27 @@ test("CLI rejects removed run command", async () => {
   await expect(main(["run", "--dry-run", "--format", "text"], repoRoot)).resolves.toBe(2);
 });
 
+test("CLI keeps stdout for the report when project code writes to it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vite-doctor-"));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(
+    join(root, "doctor.config.ts"),
+    'process.stdout.write("/*! 🌼 daisyUI 5.8.3 */\\n");\nexport default {};\n',
+  );
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    const result = await runCli(
+      [".", "--no-cache", "--config", "doctor.config.ts", "--format", "json"],
+      root,
+    );
+    expect(JSON.parse(result.output)).toMatchObject({ status: "clean" });
+    expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join("")).toContain("daisyUI 5.8.3");
+  } finally {
+    stderr.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("CLI rejects an unknown flag as an invocation error", async () => {
   const result = await runCli([".", "--not-a-doctor-flag", "--format", "agent"], findRepoRoot());
 
@@ -123,18 +144,21 @@ test("CLI prints the public package version", async () => {
   expect(writes.join("")).toBe(`${publicPackageVersion}\n`);
 });
 
-test("CLI help states that the analysis cache is on by default", async () => {
-  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+test("CLI help writes the cache defaults to stdout", async () => {
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   try {
-    await expect(main(["--help"], findRepoRoot())).resolves.toBe(0);
-    const help = info.mock.calls.flat().join("\n");
+    const { code, output: help } = await runWithCapturedStdout(() =>
+      main(["--help"], findRepoRoot()),
+    );
+    expect(code).toBe(0);
     expect(help).toMatch(/^ {2}--cache +Use the persistent analysis cache \(default: on\)\.\s*$/m);
     expect(help).toMatch(
       /^ {2}--no-cache +Disable the persistent analysis cache for this run\.\s*$/m,
     );
     expect(help).not.toContain("(default: true)");
+    expect(stderr).not.toHaveBeenCalled();
   } finally {
-    info.mockRestore();
+    stderr.mockRestore();
   }
 });
 
@@ -1029,6 +1053,43 @@ test("CLI explains workspace Diagnostic Codes by code and rule ID", async () => 
       });
     }
   });
+});
+
+test("CLI explains strict TypeScript codes emitted for local evidence (kinda.fun schoolData.ts:8)", async () => {
+  const rules = {
+    TS0009: "typescript/evidence/no-widen-then-assert",
+    TS0010: "typescript/performance/no-reduce-accumulator-copy",
+    TS0011: "typescript/evidence/no-known-value-widening",
+  };
+  await withFixture(
+    {
+      "package.json": "{}",
+      "scripts/scrapers/schoolData.ts": `const STATE_CODES: Record<string, string> = {
+  "District of Columbia": "DC",
+  Alabama: "AL",
+}
+for (const [state, stateCode] of Object.entries(STATE_CODES)) console.log(state, stateCode)`,
+    },
+    async (root) => {
+      const run = await runCli([".", "--strict", "--no-cache", "--format", "json"], root);
+      expect(JSON.parse(run.output).diagnostics).toContainEqual(
+        expect.objectContaining({ code: "TS0011", rule: rules.TS0011 }),
+      );
+      for (const [code, id] of Object.entries(rules)) {
+        for (const key of [code, id]) {
+          const result = await runCli(["explain", key, "--format", "json"], root);
+          expect(result.code, key).toBe(0);
+          expect(JSON.parse(result.output)).toMatchObject({
+            id,
+            diagnosticCodes: [code],
+            diagnostics: [
+              { code, docs: expect.stringMatching(new RegExp(`/diagnostics/${code}$`)) },
+            ],
+          });
+        }
+      }
+    },
+  );
 });
 
 test.each(["DOC0039", "doctor/baseline/resolved-entries"])(
