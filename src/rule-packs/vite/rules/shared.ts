@@ -152,8 +152,9 @@ export function hasTypeDeclaration(ctx: RuleContext, name: string, env = false):
   if (env) {
     const projects = envTypeProjects(ctx);
     if (projects.length)
-      return projects.every(({ config, declarations }) =>
-        hasDeclaration(ctx, name, true, config, declarations),
+      return projects.every(
+        ({ config, declarations, incomplete }) =>
+          incomplete || hasDeclaration(ctx, name, true, config, declarations),
       );
   }
   return hasDeclaration(ctx, name, env);

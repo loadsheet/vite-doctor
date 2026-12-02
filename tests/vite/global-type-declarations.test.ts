@@ -97,6 +97,60 @@ test("keeps declaration evidence separate for referenced TypeScript projects", a
 });
 
 test.each([
+  ["Vue import", '<script setup lang="ts">import "@shared/EnvLoader.vue";'],
+  ["script src", '<script setup lang="ts">'],
+  [
+    "script setup generic",
+    '<script setup lang="ts" generic="T extends import(\'../shared/env\').Model">',
+  ],
+])(
+  "follows a %s to a declaration outside the TypeScript config's include",
+  async (edge, script) => {
+    const { diagnostics } = await runProjectFixture({
+      framework: "vite",
+      rules: [noUntypedEnv],
+      files: {
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: { moduleResolution: "bundler", paths: { "@shared/*": ["./shared/*"] } },
+          include: ["src/**/*.vue"],
+        }),
+        "src/App.vue": `${script}\nconsole.log(import.meta.env.VITE_TYPED, import.meta.env.VITE_MISSING)\n</script>`,
+        ...(edge === "script src" && {
+          "src/Loader.vue": '<script lang="ts" src="../shared/loader.ts"></script>',
+        }),
+        "shared/EnvLoader.vue": '<script setup lang="ts">import "./env"</script>',
+        "shared/loader.ts": 'import "./env"; export default {}',
+        "shared/env.d.ts":
+          "export interface Model {} declare global { interface ImportMetaEnv { VITE_TYPED: string } }",
+        "shared/unrelated.d.ts": "interface ImportMetaEnv { VITE_MISSING: string }",
+      },
+    });
+
+    expect(diagnostics.map(({ why }) => why)).toEqual([
+      "import.meta.env.VITE_MISSING is used but not declared on ImportMetaEnv.",
+    ]);
+  },
+);
+
+test("treats an unresolved Vue dependency as incomplete only in its TypeScript project", async () => {
+  const { diagnostics, root } = await runProjectFixture({
+    framework: "vite",
+    rules: [noUntypedEnv],
+    files: {
+      "app/tsconfig.json": '{ "include": ["*.vue"] }',
+      "app/App.vue": `<script setup lang="ts">
+import "./Unresolved.vue";
+console.log(import.meta.env.VITE_API_URL);
+</script>`,
+      "tools/tsconfig.json": '{ "include": ["*.ts"] }',
+      "tools/main.ts": "console.log(import.meta.env.VITE_API_URL)",
+    },
+  });
+
+  expect(diagnostics.map(({ file }) => relative(root, file))).toEqual(["tools/main.ts"]);
+});
+
+test.each([
   "declare global { const __BUILD__: string; interface ImportMetaEnv { VITE_API_URL: string } }\nexport = function legacy(): T;",
   "declare global { const __BUILD__: string }\nexport = function legacy(): T;\ndeclare global { interface ImportMetaEnv { VITE_API_URL: string } }",
   "declare global { const __BUILD__: string; interface ImportMetaEnv { VITE_API_URL: string } }\nexport = function legacy(): T;\nexport = function other(): T;",

@@ -8,6 +8,7 @@ interface TypeProject {
   references: string[];
   files: Set<string>;
   declarations: string[];
+  incomplete: boolean;
 }
 
 export function envTypeProjects(ctx: RuleContext): TypeProject[] {
@@ -104,6 +105,23 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
     [{ extension: ".vue", isMixedContent: true, scriptKind: ts.ScriptKind.Deferred }],
   );
   const options = { ...parsed.options, noEmit: true, noLib: true, allowNonTsExtensions: true };
+  const vueFiles = new Map<string, string>();
+  const scriptSources = new Map<string, string>();
+  let incomplete = false;
+  const resolutionHost: ts.ModuleResolutionHost = {
+    readFile,
+    directoryExists,
+    realpath,
+    fileExists(file) {
+      if (fileExists(file)) return true;
+      if (!file.endsWith(".d.vue.ts")) return false;
+      const vueFile = `${file.slice(0, -".d.vue.ts".length)}.vue`;
+      if (!fileExists(vueFile)) return false;
+      vueFiles.set(file, vueFile);
+      return true;
+    },
+  };
+  const resolutionCache = ts.createModuleResolutionCache(directory, (file) => file, options);
   const host: ts.CompilerHost = {
     readFile,
     fileExists,
@@ -116,17 +134,51 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
     getCurrentDirectory: () => directory,
     getDefaultLibFileName: ts.getDefaultLibFilePath,
     writeFile: () => {},
+    resolveModuleNameLiterals(literals, containingFile, redirectedReference, options, source) {
+      return literals.map((literal) => {
+        const result = ts.resolveModuleName(
+          literal.text,
+          containingFile,
+          options,
+          resolutionHost,
+          resolutionCache,
+          redirectedReference,
+          ts.getModeForUsageLocation(source, literal, options),
+        );
+        const resolved = result.resolvedModule;
+        if (!resolved) {
+          if (literal.text.endsWith(".vue") || scriptSources.get(containingFile) === literal.text)
+            incomplete = true;
+          return result;
+        }
+        const vueFile = vueFiles.get(resolved.resolvedFileName);
+        if (!vueFile) return result;
+        return {
+          ...result,
+          resolvedModule: { ...resolved, resolvedFileName: vueFile, extension: ts.Extension.Ts },
+        };
+      });
+    },
     getSourceFile(file, target) {
       const text = readFile(file);
       if (text === undefined) return undefined;
       if (!file.endsWith(".vue")) return ts.createSourceFile(file, text, target);
       const { descriptor } = loadVueCompilerSfc().parse(text, { filename: file });
       const blocks = [descriptor.script, descriptor.scriptSetup];
-      const script = blocks.map((block) => block?.content).join("\n");
+      const script = blocks.flatMap((block) => (block ? [block.content] : []));
+      const src = descriptor.script?.src;
+      if (src) {
+        const specifier = src.replace(/(?<!\.d)\.ts$/, ".js").replace(/\.tsx$/, ".jsx");
+        scriptSources.set(file, specifier);
+        script.push(`import ${JSON.stringify(specifier)};`);
+      }
+      const generic = descriptor.scriptSetup?.attrs.generic;
+      if (typeof generic === "string" && generic)
+        script.push(`type __DoctorSfcGeneric<${generic}> = never;`);
       const jsx = blocks.some((block) => block?.lang === "tsx" || block?.lang === "jsx");
       return ts.createSourceFile(
         file,
-        script,
+        script.join("\n"),
         target,
         false,
         jsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
@@ -141,6 +193,7 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
       ts.resolveProjectReferencePath(reference),
     ),
     files: new Set(sources.map(({ fileName }) => resolve(fileName))),
+    incomplete,
     declarations: sources
       .filter(({ isDeclarationFile }) => isDeclarationFile)
       .map(({ fileName }) => fileName),
