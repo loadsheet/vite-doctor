@@ -18,4 +18,5 @@ export const h3RecommendedRuleIds: string[] = [
   "h3/security/session-password-too-short",
   "h3/migration/no-ignored-hooks",
   "h3/migration/no-removed-router-api",
+  "h3/security/no-guard-after-validation",
 ];
