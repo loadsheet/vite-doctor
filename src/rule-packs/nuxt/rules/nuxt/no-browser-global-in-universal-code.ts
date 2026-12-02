@@ -8,9 +8,9 @@ import {
   report,
   type AnyNode,
 } from "./shared.js";
-import { rendersOnlyInClientOnlyPages, requiresNuxtSsrProof } from "./browser-global-callers.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
+import { rendersOnlyInClientOnlyPages, requiresNuxtSsrProof } from "./browser-global-callers.js";
 import { hasClientPluginRegistrations } from "./client-only-files.js";
 import { blockRange, inRange, moduleScriptRange } from "./module-scope-state.js";
 

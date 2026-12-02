@@ -1221,7 +1221,7 @@ export interface ImportGraph {
 
 /** Project Inventory derived from the Doctor Run's source files. */
 export interface RuleInventory {
-  /** Available to project Rules (`workspace` and `manifest`) and uncached file Rules that require cross-file context. */
+  /** Available to workspace and manifest Rules, and to uncached file Rules with cross-file context. */
   componentUsage(): Promise<ComponentUsageGraph>;
   /** Also available to uncached file Rules that require cross-file context. */
   importGraph(): Promise<ImportGraph>;
