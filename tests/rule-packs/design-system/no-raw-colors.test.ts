@@ -350,6 +350,23 @@ const illustration = [
   "",
 ].join("\n");
 
+test("keeps distinct colors in SVG attributes written as JSX expressions", async () => {
+  const result = await runProjectFixture({
+    dependencies: tailwind,
+    rules: [noRawColors],
+    files: {
+      "src/styles.css": theme,
+      "src/Icon.tsx": `export const Icon = () => (
+        <svg><path fill={"#ebebeb"} /><path fill={'#455a64'} /></svg>
+      );`,
+    },
+  });
+  expect(result.diagnostics).toHaveLength(2);
+  for (const diagnostic of result.diagnostics) {
+    expect(diagnostic.suggestion).toContain("The <svg> paints several colors");
+  }
+});
+
 test("names a variable for an SVG color only when it has the same color", async () => {
   const files = {
     "src/styles.css":

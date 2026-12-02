@@ -155,7 +155,9 @@ export function createDesignSystemRule(options: {
                     ? attributeFix(
                         ctx,
                         findingData(message, templates)?.data,
-                        lintRange(ctx.file.text, message, bomOffset).start,
+                        recordedReports.get(message)?.svgPaints ?? [],
+                        lintRange(ctx.file.text, message, bomOffset).start - bomOffset,
+                        bomOffset,
                       )
                     : undefined,
               },
@@ -253,6 +255,7 @@ type RecordedReport = {
   themeVariableStyle: boolean;
   /** The whole class string a raw palette class was found in. */
   classList?: string;
+  svgPaints?: SvgPaint[];
   styleCall?: StyleCall;
 };
 const recordedReports = new WeakMap<Linter.LintMessage, RecordedReport>();
@@ -328,6 +331,14 @@ function recordingReportData(plugin: ShadcnLint["plugin"]): ShadcnLint["plugin"]
                       classList:
                         name === "no-raw-colors" && descriptor.messageId?.startsWith("paletteClass")
                           ? stringValue(descriptor.node)
+                          : undefined,
+                      svgPaints:
+                        name === "no-raw-colors" &&
+                        descriptor.messageId?.startsWith("rawColorAttribute")
+                          ? svgPaintsOf(
+                              descriptor.node,
+                              (context.sourceCode as SourceCode).visitorKeys,
+                            )
                           : undefined,
                       styleCall:
                         name === "no-inline-styles" && descriptor.messageId === "dynamicStyle"
@@ -663,15 +674,16 @@ function darkModeOf(report: RecordedReport | undefined): "pair" | "dark-only" | 
   return flagged.dark ? "dark-only" : undefined;
 }
 
-const svgPaint =
-  /(?<=\s)(?:fill|stroke|color|stop-color|flood-color|lighting-color)\s*=\s*(["'])(.*?)\1/gi;
+const svgPaint = /^(?:fill|stroke|color|stop-?color|flood-?color|lighting-?color)$/i;
 const noPaint = /^(?:none|transparent|inherit|unset|initial|url\(.*\))$/i;
 
 /** currentColor fits only an `<svg>` that paints one color outside its masks. */
 function attributeFix(
   ctx: RuleContext,
   data: Record<string, string> | undefined,
+  paints: readonly SvgPaint[],
   offset: number,
+  bomOffset: number,
 ): string | undefined {
   if (!data?.attribute || !data.value) return undefined;
   const { attribute, value } = data;
@@ -686,7 +698,6 @@ function attributeFix(
     : percent
       ? `${mix("var(--color-<name>)")}, where --color-<name> is an opaque theme variable with the same color`
       : "a theme variable with the same color, declaring --color-<name> in the theme stylesheet if none exists";
-  const paints = svgPaints(ctx.file.text, offset);
   const twins = rgb
     ? paints.filter((paint) => {
         if (offset >= paint.start && offset < paint.end) return false;
@@ -694,7 +705,7 @@ function attributeFix(
         return other && samePaint(rgb, other);
       })
     : [];
-  const lines = [...new Set(twins.map((paint) => lineAt(ctx.file.text, paint.start)))];
+  const lines = [...new Set(twins.map((paint) => lineAt(ctx.file.text, paint.start + bomOffset)))];
   const shared = lines.length
     ? ` Use the same variable for the other paint attributes set to ${value} on line${lines.length === 1 ? "" : "s"} ${lines.join(", ")}, so they stay matched.`
     : "";
@@ -722,42 +733,61 @@ function lineAt(text: string, offset: number): number {
   return line;
 }
 
-/** The paint attributes of the `<svg>` around `offset`, outside its masks. */
-function svgPaints(text: string, offset: number): Array<SourceSpan & { value: string }> {
-  const svg = enclosingElement(text, "svg", offset);
-  if (!svg) return [];
-  const masks: SourceSpan[] = [];
-  const body = text.slice(svg.start, svg.end);
-  for (let from = 0, mask = enclosingElement(body, "mask"); mask;) {
-    masks.push({ start: svg.start + from + mask.start, end: svg.start + from + mask.end });
-    from += mask.end;
-    mask = enclosingElement(body.slice(from), "mask");
-  }
-  const paints: Array<SourceSpan & { value: string }> = [];
-  for (const match of body.matchAll(svgPaint)) {
-    const start = svg.start + match.index;
-    if (masks.some((mask) => start >= mask.start && start < mask.end)) continue;
-    const value = match[2]!.trim();
-    if (value && !noPaint.test(value)) paints.push({ start, end: start + match[0].length, value });
-  }
-  return paints;
-}
+type SvgPaint = SourceSpan & { value: string };
+const svgPaintCache = new WeakMap<object, SvgPaint[]>();
 
-/** The outermost `<tag>` element containing `offset`, or the first one when `offset` is omitted. */
-function enclosingElement(text: string, tag: string, offset?: number): SourceSpan | undefined {
-  const open = new RegExp(`<${tag}(?=[\\s/>])|</${tag}\\s*>`, "g");
-  let depth = 0;
-  let start = 0;
-  for (const match of text.matchAll(open)) {
-    if (!match[0].startsWith("</")) {
-      if (depth++ === 0) start = match.index;
-      continue;
-    }
-    if (depth === 0 || --depth > 0) continue;
-    const end = match.index + match[0].length;
-    if (offset === undefined || (offset >= start && offset < end)) return { start, end };
+function svgPaintsOf(
+  node: AnyNode,
+  visitorKeys: SourceCode["visitorKeys"],
+): SvgPaint[] | undefined {
+  const tag = (element: AnyNode): string | undefined => {
+    if (element.type === "VElement") return element.name;
+    if (element.type === "JSXElement" && element.openingElement?.name?.type === "JSXIdentifier")
+      return element.openingElement.name.name;
+    return undefined;
+  };
+  let svg: AnyNode;
+  for (let parent = node?.parent; parent; parent = parent.parent) {
+    if (tag(parent) === "svg") svg = parent;
   }
-  return undefined;
+  if (!svg) return undefined;
+  const cached = svgPaintCache.get(svg);
+  if (cached) return cached;
+  const paints: SvgPaint[] = [];
+  const visit = (child: AnyNode): void => {
+    if (!child || tag(child) === "mask") return;
+    if (child.type === "JSXAttribute" || child.type === "VAttribute") {
+      const name = child.directive
+        ? child.key.name.name === "bind" && child.key.argument?.type === "VIdentifier"
+          ? child.key.argument.name
+          : undefined
+        : (child.name?.name ?? child.key?.name);
+      if (typeof name !== "string" || !svgPaint.test(name)) return;
+      const literal = child.value?.expression ?? child.value;
+      const staticValue =
+        literal?.type === "TemplateLiteral" && !literal.expressions.length
+          ? literal.quasis[0].value.cooked
+          : literal?.value;
+      const value = typeof staticValue === "string" ? staticValue.trim() : undefined;
+      if (value && !noPaint.test(value))
+        paints.push({ start: child.range[0], end: child.range[1], value });
+      return;
+    }
+    const keys =
+      child.type === "VElement"
+        ? ["startTag", "children"]
+        : child.type === "VStartTag"
+          ? ["attributes"]
+          : (visitorKeys[child.type] ?? []);
+    for (const key of keys) {
+      const children = child[key];
+      if (Array.isArray(children)) children.forEach(visit);
+      else visit(children);
+    }
+  };
+  visit(svg);
+  svgPaintCache.set(svg, paints);
+  return paints;
 }
 
 interface SourceSpan {
