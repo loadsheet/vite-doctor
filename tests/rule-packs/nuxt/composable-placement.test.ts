@@ -535,6 +535,15 @@ export function useSlug(input: string) { return slugify(input) }`,
   expect(result.diagnostics).toHaveLength(0);
 });
 
+test("NUXT0078 does not treat an uppercase project namespace as a plain constant", async () => {
+  const result = await runNuxt(noStatelessComposable, {
+    "app/composables/useMessage.ts": `import * as HELPERS from '../utils/message'
+export function useMessage() { return HELPERS.notify() }`,
+    "app/utils/message.ts": `export const notify = () => useNuxtApp()`,
+  });
+  expect(result.diagnostics).toHaveLength(0);
+});
+
 test("NUXT0078 follows named export aliases rather than private bindings with the same name", async () => {
   const result = await runNuxt(noStatelessComposable, {
     "app/composables/useToastMessage.ts": `import { notify as showMessage, format } from '../utils/notify'

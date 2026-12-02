@@ -641,6 +641,7 @@ function alwaysExits(node: AnyNode): boolean {
 interface ModuleScope {
   imports: Map<string, string>;
   projectImports: Map<string, string | undefined>;
+  namespaceImports: Set<string>;
   bindings: Map<string, AnyNode>;
   appAutoImports: Set<string>;
   exports: Map<string, AnyNode>;
@@ -683,14 +684,17 @@ export function createModuleScope(
     if (base || PROJECT_SOURCES.test(source)) projectImports.set(local, base);
   }
   const importedNames = new Map<string, string>();
-  for (const statement of program.body ?? [])
-    if (statement.type === "ImportDeclaration")
-      for (const specifier of statement.specifiers ?? [])
-        if (specifier.type === "ImportSpecifier" && specifier.local?.name)
-          importedNames.set(
-            specifier.local.name,
-            specifier.imported?.name ?? specifier.imported?.value ?? specifier.local.name,
-          );
+  const namespaceImports = new Set<string>();
+  for (const statement of program.body ?? []) {
+    if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
+    for (const specifier of statement.specifiers ?? []) {
+      const local = specifier.local?.name;
+      if (!local || specifier.importKind === "type") continue;
+      if (specifier.type === "ImportNamespaceSpecifier") namespaceImports.add(local);
+      else if (specifier.type === "ImportSpecifier")
+        importedNames.set(local, specifier.imported?.name ?? specifier.imported?.value ?? local);
+    }
+  }
   const importMayUseFrameworkApi = (local: string, visited: Set<AnyNode>) => {
     const module = readProjectModule(ctx, projectImports.get(local));
     const name = importedNames.get(local);
@@ -708,6 +712,7 @@ export function createModuleScope(
   const scope = {
     imports,
     projectImports,
+    namespaceImports,
     bindings,
     appAutoImports,
     exports,
@@ -747,7 +752,9 @@ export function mayUseFrameworkApi(
     if (source !== undefined) {
       if (/^use[A-Z0-9]/.test(name) || VUE_API_SOURCES.test(source)) found = true;
       else if (scope.projectImports.has(name))
-        found = called ? scope.importMayUseFrameworkApi(name, visited) : !/^[A-Z0-9_]+$/.test(name);
+        found = called
+          ? scope.importMayUseFrameworkApi(name, visited)
+          : scope.namespaceImports.has(name) || !/^[A-Z0-9_]+$/.test(name);
       else if (FRAMEWORK_SOURCES.test(source)) found = true;
       return;
     }
