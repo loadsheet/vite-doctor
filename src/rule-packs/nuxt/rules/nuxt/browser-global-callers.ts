@@ -697,9 +697,20 @@ export function componentOnlyRendersOnClient(
         const match = (tag: string) =>
           componentRenderMatch(ctx, consumer, { tag, tagType: COMPONENT }, component.file);
         const renders = (tag: string) => match(tag) !== undefined;
+        const declarations = topLevelDeclarations(consumer.program);
         const registeredTags = new Set(
           [...registrations]
-            .filter(([, binding]) => match(binding.name) === "definite")
+            .filter(([, binding]) =>
+              rendersDeclaration(
+                ctx,
+                consumer,
+                binding.name,
+                declarations.find(
+                  (node: AnyNode) => node?.name === binding.name && !isTypeImport(node),
+                ),
+                component.file,
+              ),
+            )
             .map(([tag]) => tag),
         );
         const setupBindings = componentSetupBindings(consumer);

@@ -207,6 +207,21 @@ export default ${options}
   ).toHaveLength(1);
 });
 
+test("traces an Options API registration to the declaration it names", async () => {
+  expect(
+    await diagnose({
+      "app/components/Prefs.vue": prefs,
+      "app/components/Other.vue": "<template><div /></template>",
+      "app/pages/index.vue": "<template><ClientOnly><Prefs /></ClientOnly></template>",
+      "app/pages/other.vue": `<script>
+import prefsPanel from '~/components/Prefs.vue'
+import PrefsPanel from '~/components/Other.vue'
+export default { components: { Panel: prefsPanel } }
+</script><template><Panel /></template>`,
+    }),
+  ).toHaveLength(1);
+});
+
 test.each(['is="Panel"', `:is="'Panel'"`])(
   "traces registered dynamic components with %s",
   async (attribute) => {
