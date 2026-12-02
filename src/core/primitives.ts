@@ -655,6 +655,7 @@ export interface NuxtDoctorManifest {
   /** Nuxt-resolved app entries eligible for server-side rendering, relative to rootDir. */
   serverAppEntryFiles?: string[];
   resolvedPlugins?: Array<{ file: string; mode: "client" | "server" | "all" }>;
+  pluginRegistrationInputs?: NuxtAppInventoryInputs;
   resolvedMiddleware?: string[];
   appScanRoots?: string[];
   sharedScanRoots?: string[];
