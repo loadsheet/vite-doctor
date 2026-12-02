@@ -1,5 +1,6 @@
 import { AnyNode, createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { propertyKey } from "./macro-types.js";
 
 interface Options {
   allowRuntimeValidators?: boolean;
@@ -12,7 +13,7 @@ export const preferTypeProps = createRule({
     description: "Use type-only defineProps declarations in TypeScript <script setup> components.",
     why: "Runtime prop declarations duplicate information TypeScript can already express, and they make prop contracts harder to reuse across components, composables, and tests.",
     recommendedReplacement:
-      "Use defineProps<Props>() or defineProps<{ foo: string }>() instead of runtime props objects when the component already uses TypeScript.",
+      "Use defineProps<Props>() or defineProps<{ foo: string }>() instead of runtime props objects when the component already uses TypeScript. Keep runtime defaults with withDefaults().",
     examples: [
       {
         title: "Declare props with TypeScript",
@@ -52,7 +53,7 @@ const props = defineProps<Props>()
         ctx.report(
           diagnostics.VUE0016({
             why: "TypeScript <script setup> components should declare props with a type argument.",
-            fix: "Use defineProps<Props>() instead of a runtime props declaration.",
+            fix: typePropsFix(node.arguments[0]),
           }),
           {
             ruleId: "vue/style/prefer-type-props",
@@ -73,4 +74,26 @@ function isTypeScriptScriptSetup(source: string): boolean {
 
 function hasTypeParameters(node: AnyNode): boolean {
   return Boolean(node.typeParameters ?? node.typeArguments);
+}
+
+function typePropsFix(declaration: AnyNode): string {
+  const defaulted =
+    declaration?.type === "ObjectExpression"
+      ? (declaration.properties ?? []).flatMap((property: AnyNode) => {
+          const name = propertyKey(property);
+          const options = property.value;
+          return name &&
+            options?.type === "ObjectExpression" &&
+            (options.properties ?? []).some((option: AnyNode) => propertyKey(option) === "default")
+            ? [name]
+            : [];
+        })
+      : [];
+  if (defaulted.length === 0)
+    return "Use defineProps<Props>() instead of a runtime props declaration.";
+  const names =
+    defaulted.length === 1
+      ? defaulted[0]
+      : `${defaulted.slice(0, -1).join(", ")} and ${defaulted.at(-1)}`;
+  return `Use defineProps<Props>() and keep the defaults for ${names} with withDefaults().`;
 }
