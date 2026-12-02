@@ -512,3 +512,79 @@ export default function plugin(): Plugin {
     expect(result.diagnostics).toEqual([]);
   });
 });
+
+function storybookFixture(afterPlugin = "") {
+  return {
+    ".storybook/main.ts": `const config = {
+  framework: "@storybook-vue/nuxt",
+  stories: ["../app/**/*.stories.ts"],
+  async viteFinal(newConfig) {
+    newConfig.define = { STORYBOOK: true };
+    newConfig.plugins ??= [];
+    newConfig.plugins.unshift({
+      name: "storybook-nuxt-components",
+      enforce: "pre",
+      resolveId(id) {
+        if (id === "#components") return "\\0virtual:#components";
+        return null;
+      },
+    });
+    ${afterPlugin}
+    return newConfig;
+  },
+} satisfies StorybookConfig;
+export default config;`,
+    "app/components/mana/Button.vue": `<script setup lang="ts">
+import { NuxtLink } from "#components";
+</script>
+<template><NuxtLink to="/" /></template>`,
+    "app/components/mana/Button.stories.ts": `import Button from "./Button.vue";
+export default { component: Button };`,
+    "server/status.ts": 'import "#components";',
+  };
+}
+
+test("wolfstar-project/wolfstar.rocks .storybook/main.ts:143 resolves #components in viteFinal", async () => {
+  const result = await run(storybookFixture());
+  expect(result.diagnostics).toMatchObject([
+    {
+      code: "VITE0028",
+      file: expect.stringMatching(/\.storybook\/main\.ts$/),
+      related: [{ file: expect.stringMatching(/Button\.vue$/) }],
+    },
+  ]);
+});
+
+test("finds the Storybook config in a workspace package", async () => {
+  const result = await run({
+    "package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+    "packages/ui/package.json": JSON.stringify({ dependencies: { vite: "^8.0.0" } }),
+    ...Object.fromEntries(
+      Object.entries(storybookFixture()).map(([file, source]) => [`packages/ui/${file}`, source]),
+    ),
+  });
+  expect(result.diagnostics).toMatchObject([
+    {
+      code: "VITE0028",
+      file: expect.stringMatching(/\/packages\/ui\/\.storybook\/main\.ts$/),
+      related: [
+        { file: expect.stringMatching(/\/packages\/ui\/app\/components\/mana\/Button\.vue$/) },
+      ],
+    },
+  ]);
+});
+
+test.each([
+  "newConfig.plugins = [];",
+  "newConfig.plugins.shift();",
+  "const plugins = newConfig.plugins; plugins.shift();",
+  "if (process.env.STORYBOOK) return { ...newConfig, plugins: [] };",
+])("does not report a Storybook resolver when viteFinal can discard it: %s", async (statement) => {
+  expect((await run(storybookFixture(statement))).diagnostics).toEqual([]);
+});
+
+test("honors a Doctor exclusion for .storybook/main.ts", async () => {
+  expect((await run(storybookFixture(), { exclude: [".storybook/main.ts"] })).diagnostics).toEqual(
+    [],
+  );
+});
