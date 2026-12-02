@@ -77,6 +77,7 @@ type EvidenceBuildManifest = {
 type NuxtAutoImportContext = {
   getImports?: () => Promise<unknown[]> | unknown[];
   getImportMap?: () => Promise<Map<string, unknown>> | Map<string, unknown>;
+  getInternalContext?: () => { options?: { resolveId?: unknown } };
 };
 
 type NitroAutoImportEvidence = Pick<
@@ -477,6 +478,7 @@ export async function writeManifest(
   const resolvedAutoImports = evidence?.autoImportContext?.getImports
     ? await evidence.autoImportContext.getImports()
     : toArray(nuxt.options.imports?.imports);
+  const importOptions = evidence?.autoImportContext?.getInternalContext?.().options;
   const autoImports = mergeAutoImportEntries(
     normalizeAutoImports(resolvedAutoImports),
     normalizeAutoImports(evidence?.autoImportEntries ?? []),
@@ -521,6 +523,9 @@ export async function writeManifest(
       "@unimport-disable",
       "@imports-disable",
     ],
+    autoImportHasResolver:
+      typeof nuxt.options.imports?.resolveId === "function" ||
+      (importOptions ? typeof importOptions.resolveId === "function" : undefined),
     autoImportTransform: serializeImportTransform(nuxt.options.imports?.transform),
     ...evidence?.nitroAutoImports,
     componentTransformExclude: serializeImportTransform(nuxt.options.components?.transform).exclude,

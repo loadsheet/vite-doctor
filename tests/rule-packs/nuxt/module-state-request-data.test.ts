@@ -363,6 +363,21 @@ watchEffect(() => { post.value = route.fullPath }, { flush: 'post' })
   ]);
 });
 
+test("watcher timing follows the Vue import rather than its local alias", async () => {
+  const file = "app/pages/index.vue";
+  expect(
+    await run({
+      [file]: `<script>
+const latest = ref('')
+</script>
+<script setup>
+import { watchSyncEffect as watchPostEffect } from 'vue'
+watchPostEffect(() => { latest.value = useRoute().fullPath })
+</script>`,
+    }),
+  ).toEqual([{ code: "NUXT0105", file, line: 2 }]);
+});
+
 const registry = [
   { name: "ref", as: "ref", from: "vue" },
   { name: "useRoute", as: "pageRoute", from: "#app/composables/router" },
