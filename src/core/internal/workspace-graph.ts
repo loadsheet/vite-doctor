@@ -158,6 +158,7 @@ export function createGraphIndex(session: ScanSession, fs: RuleFileSystem): Grap
   const byRelativePath = new Map(session.facts.map((fact) => [fact.relativePath, fact.fileId]));
   const resolved = new Map<string, number | undefined>();
   const directories = new Map<string, string>();
+  const aliasKeys = new WeakMap<Record<string, string>, string[]>();
   let packageDeps: PackageDependencyFacts | undefined;
 
   const firstMatch = (bases: string[]): number | undefined => {
@@ -168,6 +169,12 @@ export function createGraphIndex(session: ScanSession, fs: RuleFileSystem): Grap
       }
     }
     return undefined;
+  };
+
+  const resolveFile = (path: string): number | undefined => {
+    const file = relative(session.root, path);
+    if (file.startsWith("../") || isAbsolute(file)) return undefined;
+    return firstMatch([file]);
   };
 
   const sourceDirectory = (from: FileFacts): string => {
@@ -194,12 +201,33 @@ export function createGraphIndex(session: ScanSession, fs: RuleFileSystem): Grap
   };
 
   return {
-    resolveFile(path) {
-      const file = relative(session.root, path);
-      if (file.startsWith("../") || isAbsolute(file)) return undefined;
-      return firstMatch([file]);
-    },
+    resolveFile,
     resolveImport(from, specifier) {
+      const project = session.handlesByPath.get(from.path)?.project;
+      const nuxt = project?.nuxt;
+      if (project && nuxt && !specifier.startsWith(".")) {
+        const aliases = nuxt.manifest?.aliases;
+        if (aliases) {
+          let keys = aliasKeys.get(aliases);
+          if (!keys) {
+            keys = Object.keys(aliases).sort((left, right) => right.length - left.length);
+            aliasKeys.set(aliases, keys);
+          }
+          const alias = keys.find((key) => specifier === key || specifier.startsWith(`${key}/`));
+          if (alias && !["~", "@", "~~", "@@"].includes(alias))
+            return resolveFile(
+              resolve(project.root, aliases[alias]!, specifier.slice(alias.length + 1)),
+            );
+        }
+        if (specifier.startsWith("#shared/")) {
+          const layer = nuxt.layers.find(
+            (entry) => resolve(project.root, entry.root) === project.root,
+          );
+          return resolveFile(
+            resolve(project.root, layer?.sharedDir ?? "shared", specifier.slice(8)),
+          );
+        }
+      }
       if (!isLocalSpecifier(specifier)) return undefined;
       // Alias imports are scoped to the importing Nuxt package; relative ones are per directory.
       const key = specifier.startsWith(".")

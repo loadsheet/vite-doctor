@@ -282,7 +282,7 @@ async function collect(
  * SFC, a `<script setup>` local lives inside `setup()`, so it cannot shadow a reference in the
  * normal `<script>`; imports from either block are hoisted and still shadow.
  */
-function runtimeReads(scope: ScriptScope, setup: [number, number] | undefined): ScopeReference[] {
+export function runtimeReads(scope: ScriptScope, setup?: [number, number]): ScopeReference[] {
   const references = unresolvedScriptReferences(scope, setup);
   const typeQueries: Array<[number, number]> = [];
   walkAstFacts(scope.ast, (node) => {
@@ -453,10 +453,7 @@ function matchesAppScript(
 ): boolean | undefined {
   const block = descriptor?.scriptSetup ?? descriptor?.script;
   if (block?.src) return undefined;
-  if (!transform) return true;
-  const eligible = (id: string) =>
-    transform.include.some((pattern) => matchesPattern(id, pattern)) ||
-    !transform.exclude.some((pattern) => matchesPattern(id, pattern));
+  const eligible = (id: string) => matchesAppTransform(id, transform);
   const lang = descriptor?.script?.lang || descriptor?.scriptSetup?.lang;
   if (!block || !lang || lang === "js") return eligible(file);
   const attrs = Object.entries(block.attrs ?? {})
@@ -472,6 +469,19 @@ function matchesAppScript(
   const scriptEligible = eligible(`${file}?vue&type=script${attrs}&lang.${lang}`);
   if (lang === "ts" && eligible(file) !== scriptEligible) return undefined;
   return scriptEligible;
+}
+
+export function isTransformedAppFile(file: string, nuxt: NuxtProjectInfo): boolean {
+  return matchesAppTransform(file, nuxt.manifest?.autoImportTransform);
+}
+
+function matchesAppTransform(
+  file: string,
+  transform: NonNullable<NuxtProjectInfo["manifest"]>["autoImportTransform"],
+): boolean {
+  if (!transform) return true;
+  if (transform.include.some((pattern) => matchesPattern(file, pattern))) return true;
+  return !transform.exclude.some((pattern) => matchesPattern(file, pattern));
 }
 
 function matchesPattern(file: string, pattern: { source: string; flags: string }): boolean {
