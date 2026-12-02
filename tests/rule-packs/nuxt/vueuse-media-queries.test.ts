@@ -17,6 +17,11 @@ const mixed = window.matchMedia('(min-width: 500px) and (hover: hover)').matches
 const dynamic = window.matchMedia(query).matches
 const mock = { matchMedia: () => true }
 mock.matchMedia()
+const apiNames = ['matchMedia']
+{
+  const matchMedia = 'alert'
+  window[matchMedia]('message')
+}
 </script>`,
     },
   });
