@@ -585,11 +585,183 @@ test.each([
     },
   ],
   [
-    "unresolved Nuxt Vue compiler options",
+    "a Nuxt module that leaves prop destructuring unchanged",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: { "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['@nuxt/image'] })" },
+    },
+  ],
+  [
+    "a Nuxt module next to an explicit opt-out",
     "",
     "() => label",
     "",
     true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ modules: ['@nuxt/image'], vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "an app setting that overrides a layer opt-out",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({ vue: { propsDestructure: true } })",
+        "layers/shared/nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "a Vite feature flag that overrides Nuxt's Vue option",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false }, vite: { vue: { features: { propsDestructure: true } } } })",
+      },
+    },
+  ],
+  [
+    "a Vite script option that Nuxt overrides",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vite: { vue: { script: { propsDestructure: false } } } })",
+      },
+    },
+  ],
+  [
+    "a Vue script option that overrides Nuxt's Vue option",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ vue: { propsDestructure: false, script: { propsDestructure: true } } })",
+      },
+    },
+  ],
+  [
+    "a layer's Vite feature flag over the app's Vue option",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+        "layers/shared/nuxt.config.ts":
+          "export default defineNuxtConfig({ vite: { vue: { features: { propsDestructure: true } } } })",
+      },
+    },
+  ],
+  [
+    "a Vue 3.4 prop destructuring opt-in",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      vue: "3.4.38",
+      config: {
+        "vite.config.ts":
+          "import vue from '@vitejs/plugin-vue'; export default { plugins: [vue({ script: { propsDestructure: true } })] }",
+      },
+    },
+  ],
+  [
+    "a standalone Vite config that Nuxt ignores",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({})",
+        "vite.config.ts":
+          "import vue from '@vitejs/plugin-vue'; export default { plugins: [vue({ features: { propsDestructure: false } })] }",
+      },
+    },
+  ],
+  [
+    "a Nuxt builder other than Vite",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ builder: 'webpack', vue: { propsDestructure: false }, webpack: { vue: { propsDestructure: true } } })",
+      },
+    },
+  ],
+  [
+    "an explicit Nuxt opt-out with an unknown Nuxt version",
+    "",
+    "() => label",
+    "",
+    true,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "github:nuxt/nuxt",
+      config: {
+        "nuxt.config.ts": "export default defineNuxtConfig({ vue: { propsDestructure: false } })",
+      },
+    },
+  ],
+  [
+    "an unknown Vue version",
+    "",
+    "() => label",
+    "",
+    false,
+    { props: DESTRUCTURED_PROPS, vue: "github:vuejs/core" },
+  ],
+  [
+    "unresolved Nuxt Vue compiler options",
+    "",
+    "() => label",
+    "",
+    false,
     {
       props: DESTRUCTURED_PROPS,
       nuxt: "4.7.0",

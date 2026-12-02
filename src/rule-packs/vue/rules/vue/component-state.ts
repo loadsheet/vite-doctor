@@ -237,9 +237,10 @@ function scriptState(
   let templateWrites: ReturnType<typeof collectTemplateNames>["writes"] | undefined;
   const hasTemplateWrite = (name: string) =>
     (templateWrites ??= collectTemplateNames(template).writes).has(name);
-  let propsDestructure: boolean | undefined;
+  let propsDestructure: { value: boolean | undefined } | undefined;
+  // An unknown compiler setting cannot prove that a destructured prop read is a snapshot.
   const hasReactivePropsDestructure = () =>
-    (propsDestructure ??= reactivePropsDestructureEnabled(ctx, file));
+    (propsDestructure ??= { value: reactivePropsDestructure(ctx, file) }).value !== false;
   let evidence: string | undefined;
   const visit = (node: AnyNode, parent: AnyNode, perInstance: boolean) => {
     if (evidence || !node || typeof node.type !== "string") return;
@@ -293,7 +294,11 @@ function scriptState(
 const DERIVED_REFS = new Set(["computed", "useTemplateRef"]);
 const PROPS_MACROS = new Set(["defineProps", "withDefaults"]);
 
-function reactivePropsDestructureEnabled(ctx: RuleContext, file: string): boolean {
+/**
+ * `true` when destructured props compile to live reads, `false` when the project provably compiles
+ * them to setup-time snapshots, and `undefined` when the effective compiler setting is unknown.
+ */
+function reactivePropsDestructure(ctx: RuleContext, file: string): boolean | undefined {
   const { project } = ctx;
   const packages = project.workspacePackages ?? [];
   const owner = owningWorkspacePackage(packages, relative(project.root, file));
@@ -306,82 +311,153 @@ function reactivePropsDestructureEnabled(ctx: RuleContext, file: string): boolea
     (ownsProjectRuntime ? project.runtimeGraph : undefined);
   const vue = graph?.packages.vue;
   const version = vue?.version ?? ownerPackage?.packages.vue ?? vue?.declaration;
-  if (!version || !validRange(version) || !subset(version, ">=3.5.0 <4")) return false;
+  const vueDefault =
+    !version || !validRange(version)
+      ? undefined
+      : subset(version, ">=3.5.0 <4")
+        ? true
+        : subset(version, "<3.5.0")
+          ? false
+          : undefined;
 
   const key = `vue/reactive-props-destructure:${owner}`;
-  const cached = ctx.cache.get<boolean>(key);
-  if (cached !== undefined) return cached;
-  const enabled = [".", ...(owner === "." ? [] : [owner])].every((root) => {
-    const cwd = resolve(project.root, root);
-    const nuxtConfigs = ctx.fs.glob("nuxt.config.{js,mjs,ts,cjs,mts,cts}", { cwd });
-    const nuxt = graph?.packages.nuxt;
-    const nuxtVersion = nuxt?.version ?? ownerPackage?.packages.nuxt ?? nuxt?.declaration;
-    if (
-      nuxtConfigs.length ||
-      (root === owner &&
-        (nuxt || nuxtVersion || workspaceNuxt || (ownsProjectRuntime && project.nuxt)))
-    ) {
+  const cached = ctx.cache.get<{ value: boolean | undefined }>(key);
+  if (cached) return cached.value;
+  const value = combineSettings(
+    [".", ...(owner === "." ? [] : [owner])].map((root) => {
+      const cwd = resolve(project.root, root);
+      const nuxtConfigs = ctx.fs.glob("nuxt.config.{js,mjs,ts,cjs,mts,cts}", { cwd });
+      const nuxt = graph?.packages.nuxt;
+      const nuxtVersion = nuxt?.version ?? ownerPackage?.packages.nuxt ?? nuxt?.declaration;
       if (
-        !nuxtVersion ||
-        !validRange(nuxtVersion) ||
-        !subset(nuxtVersion, ">=3.13.2 <5") ||
-        !nuxtPropsDestructureDefaultIsUnchanged(ctx, cwd, nuxtConfigs)
-      )
-        return false;
-    }
-    return ctx.fs.glob("vite.config.{js,mjs,ts,cjs,mts,cts}", { cwd }).every((path) => {
-      const source = ctx.fs.readText(path);
-      if (source === undefined) return false;
-      try {
-        let enabled = true;
-        walkScriptLocal(parseScriptScope(source, { sourceType: "module" }).ast, (node) => {
-          if (node.type !== "Property" || propertyName(node.key) !== "propsDestructure") return;
-          const value = unwrapTs(node.value);
-          enabled &&= value?.type === "Literal" && value.value === true;
-        });
-        return enabled;
-      } catch {
-        return false;
+        nuxtConfigs.length ||
+        (root === owner &&
+          (nuxt || nuxtVersion || workspaceNuxt || (ownsProjectRuntime && project.nuxt)))
+      ) {
+        const nuxtDefault =
+          !nuxtVersion || !validRange(nuxtVersion)
+            ? undefined
+            : subset(nuxtVersion, "<3.13.2")
+              ? false
+              : subset(nuxtVersion, ">=3.13.2 <5")
+                ? true
+                : undefined;
+        // Nuxt passes its own Vue options to Vite and ignores a standalone Vite config.
+        return nuxtPropsDestructure(ctx, cwd, nuxtConfigs, nuxtDefault);
       }
-    });
-  });
-  ctx.cache.set(key, enabled);
-  return enabled;
+      const viteConfigs = ctx.fs.glob("vite.config.{js,mjs,ts,cjs,mts,cts}", { cwd });
+      if (!viteConfigs.length) return vueDefault;
+      return combineSettings(
+        viteConfigs.map((path) => vitePropsDestructure(ctx.fs.readText(path), vueDefault)),
+      );
+    }),
+  );
+  ctx.cache.set(key, { value });
+  return value;
 }
 
-function nuxtPropsDestructureDefaultIsUnchanged(
+/** A proven opt-out anywhere wins; otherwise any unknown setting leaves the result unknown. */
+function combineSettings(settings: (boolean | undefined)[]): boolean | undefined {
+  if (settings.includes(false)) return false;
+  return settings.includes(undefined) ? undefined : true;
+}
+
+function literalSetting(value: AnyNode): boolean | undefined {
+  const node = unwrapTs(value);
+  return node?.type === "Literal" && typeof node.value === "boolean" ? node.value : undefined;
+}
+
+function vitePropsDestructure(
+  source: string | undefined,
+  vueDefault: boolean | undefined,
+): boolean | undefined {
+  if (source === undefined) return undefined;
+  try {
+    const settings: (boolean | undefined)[] = [];
+    walkScriptLocal(parseScriptScope(source, { sourceType: "module" }).ast, (node) => {
+      if (node.type === "Property" && propertyName(node.key) === "propsDestructure")
+        settings.push(literalSetting(node.value));
+    });
+    return settings.length ? combineSettings(settings) : vueDefault;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Nuxt deep-merges the app config over its auto-registered layers, then resolves Vite's
+ * `features.propsDestructure` from `vue.script.propsDestructure ?? vue.propsDestructure` unless the
+ * feature flag is set. Modules, hooks, and extended layers can still change the result, so with any
+ * of them present only an explicit setting is conclusive.
+ */
+const NUXT_PROPS_DESTRUCTURE_PATHS = [
+  ["vite", "vue", "features", "propsDestructure"],
+  ["vue", "script", "propsDestructure"],
+  ["vue", "propsDestructure"],
+] as const;
+
+function nuxtPropsDestructure(
   ctx: RuleContext,
   root: string,
   configs: string[],
-): boolean {
-  if (autoRegisteredNuxtLayers(root, ctx.fs).length) return false;
+  nuxtDefault: boolean | undefined,
+): boolean | undefined {
+  const app = configs.map((file) => nuxtConfigPropsDestructure(ctx, file, false));
+  const layers = autoRegisteredNuxtLayers(root, ctx.fs).flatMap((layer) =>
+    ctx.fs
+      .glob("nuxt.config.{js,mjs,ts,cjs,mts,cts}", { cwd: resolve(root, "layers", layer) })
+      .map((file) => nuxtConfigPropsDestructure(ctx, file, true)),
+  );
   const modules = ctx.fs.readDir(resolve(root, "modules"));
-  if (modules?.some((entry) => entry.isDirectory() || /\.[cm]?[jt]s$/.test(entry.name)))
-    return false;
-  return configs.every((file) => {
-    const source = ctx.fs.readText(file);
-    if (source === undefined) return false;
-    const option = (name: string, ...path: string[]) =>
-      readExportedNuxtOption(file, source, name, path, true);
-    if (
-      ["extends", "modules", "_modules"].some((name) => {
-        const value = option(name);
-        return (
-          value !== undefined && !(value?.type === "ArrayExpression" && !value.elements.length)
-        );
-      }) ||
-      option("hooks") !== undefined ||
-      option("dir", "modules") !== undefined
-    )
-      return false;
-    return [
-      option("vue", "propsDestructure"),
-      option("vue", "script", "propsDestructure"),
-      option("vite", "vue", "features", "propsDestructure"),
-      option("vite", "vue", "script", "propsDestructure"),
-      option("webpack", "vue", "propsDestructure"),
-    ].every((value) => value === undefined || (value?.type === "Literal" && value.value === true));
+  const extensible =
+    [...app, ...layers].some((config) => !config || config.extensible) ||
+    modules?.some((entry) => entry.isDirectory() || /\.[cm]?[jt]s$/.test(entry.name));
+  // Other builders resolve these options in a different order.
+  if ([...app, ...layers].some((config) => !config || config.builder)) return undefined;
+  for (let index = 0; index < NUXT_PROPS_DESTRUCTURE_PATHS.length; index++) {
+    const appValues = app.map((config) => config?.values[index]);
+    const layerValues = layers.map((config) => config?.values[index]);
+    const appValue = appValues.find((value) => value !== undefined);
+    const layerValue = new Set(layerValues.filter((value) => value !== undefined));
+    const value =
+      appValue !== undefined
+        ? appValue
+        : layerValue.size > 1
+          ? null
+          : (layerValue.values().next().value as boolean | null | undefined);
+    if (value === null) return undefined;
+    if (value !== undefined) return value;
+  }
+  return extensible ? undefined : nuxtDefault;
+}
+
+/**
+ * Reads each path in `NUXT_PROPS_DESTRUCTURE_PATHS`: a boolean literal, `null` when the value is
+ * not a literal, or `undefined` when it is absent. Returns `undefined` when the config is unreadable.
+ */
+function nuxtConfigPropsDestructure(
+  ctx: RuleContext,
+  file: string,
+  isLayer: boolean,
+): { values: (boolean | null | undefined)[]; extensible: boolean; builder: boolean } | undefined {
+  const source = ctx.fs.readText(file);
+  if (source === undefined) return undefined;
+  const option = (name: string, ...path: string[]) =>
+    readExportedNuxtOption(file, source, name, path, true);
+  const values = NUXT_PROPS_DESTRUCTURE_PATHS.map(([name, ...path]) => {
+    const value = option(name, ...path);
+    if (value === undefined) return undefined;
+    const node = value && unwrapTs(value);
+    return node?.type === "Literal" && typeof node.value === "boolean" ? node.value : null;
   });
+  const extensible =
+    ["extends", "modules", "_modules"].some((name) => {
+      const value = option(name);
+      return value !== undefined && !(value?.type === "ArrayExpression" && !value.elements.length);
+    }) ||
+    option("hooks") !== undefined ||
+    (!isLayer && option("dir", "modules") !== undefined);
+  return { values, extensible, builder: option("builder") !== undefined };
 }
 
 function isDerivedGetter(
