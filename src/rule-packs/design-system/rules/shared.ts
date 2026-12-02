@@ -21,6 +21,7 @@ import {
 } from "./copy.js";
 import { projectClassEvidence } from "./class-evidence.js";
 import { ownerUses } from "./inventory.js";
+import { readScale, tailwindVersion } from "./scale.js";
 import { isUiKitFile } from "../contracts.js";
 import { isNuxtUiColorClass, isNuxtUiStyle, nuxtUiColors, type StyleCall } from "./nuxt-ui.js";
 import { styleBlockColors } from "./style-blocks.js";
@@ -87,7 +88,12 @@ export function createDesignSystemRule(options: {
       const bomOffset = ctx.file.text.startsWith("\uFEFF") ? 1 : 0;
       // A mask's colors set its luminance, which is never painted.
       const masks = options.rule === "no-raw-colors" ? svgMasks(ctx) : [];
-      const messages = linted.filter((message) => {
+      const version = options.rule === "no-arbitrary-values" ? tailwindVersion(ctx) : undefined;
+      const read =
+        options.rule === "no-arbitrary-values"
+          ? linted.map((message) => rescaled(ctx, version, message, templates))
+          : linted;
+      const messages = read.filter((message) => {
         if (masks.length) {
           const { start } = lintRange(ctx.file.text, message, bomOffset);
           if (masks.some((mask) => start >= mask.start && start < mask.end)) return false;
@@ -99,7 +105,7 @@ export function createDesignSystemRule(options: {
         if (classEvidence?.has(className)) return false;
         if (
           report?.defaultArbitraryPolicy &&
-          (isCustomArbitraryUtility(className) || isThemeVariableUtility(className))
+          (isCustomArbitraryUtility(className, version?.major) || isThemeVariableUtility(className))
         )
           return false;
         // Nuxt UI generates its color tokens at build time, where @shadcn/lint cannot read them.
@@ -133,10 +139,10 @@ export function createDesignSystemRule(options: {
           },
         );
       for (const message of messages) {
-        const data = recordedReports.get(message)?.data;
+        const report = recordedReports.get(message);
         const suggested =
           options.rule === "no-unknown-classes" &&
-          suggestsZeroLineHeight(data?.className, data?.suggestion)
+          suggestsZeroLineHeight(report?.data.className, report?.data.suggestion)
             ? undefined
             : message.suggestions?.[0];
         const editable =
@@ -147,15 +153,7 @@ export function createDesignSystemRule(options: {
             suggested.fix.range[1] + bomOffset,
           );
         ctx.report(
-          diagnostic(
-            designSystemCopy(
-              options.rule,
-              message,
-              templates,
-              options.docsUrl,
-              recordedReports.get(message),
-            ),
-          ),
+          diagnostic(designSystemCopy(options.rule, message, templates, options.docsUrl, report)),
           {
             ruleId: options.id,
             severity: ctx.severity,
@@ -568,6 +566,39 @@ function addEvidenceGap(ctx: RuleContext, message: string): void {
   ];
 }
 
+/** The finding as Doctor reads the project's scale, which can differ from @shadcn/lint's reading. */
+function rescaled(
+  ctx: RuleContext,
+  version: ReturnType<typeof tailwindVersion>,
+  message: Linter.LintMessage,
+  templates: Record<string, string>,
+): Linter.LintMessage {
+  const report = recordedReports.get(message);
+  const proseOnly = () => {
+    if (!message.suggestions?.some(({ messageId }) => messageId === "useScale")) return message;
+    const read = { ...message, suggestions: undefined };
+    if (report) recordedReports.set(read, report);
+    return read;
+  };
+  // A custom message replaces the upstream text, so the project's own wording stays.
+  if (!report || !findingData(message, templates)) return proseOnly();
+  const reading = readScale(ctx, version, message.messageId, report.data);
+  const template = reading && templates[reading.messageId];
+  if (!reading || !template) return proseOnly();
+  const { messageId, ...found } = reading;
+  const data: Record<string, unknown> = { ...report.data, ...found };
+  const read: Linter.LintMessage = {
+    ...message,
+    messageId,
+    message: template.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, name: string) =>
+      name in data ? String(data[name]) : match,
+    ),
+    suggestions: undefined,
+  };
+  recordedReports.set(read, { ...report, data });
+  return read;
+}
+
 // vue-eslint-parser decodes template entities, so an edit over `&quot;` would write a raw quote
 // into the attribute. Such findings keep their prose fix without an edit.
 function preservesSource(ctx: RuleContext, start: number, end: number): boolean {
@@ -741,7 +772,7 @@ function boundId(expression: string | undefined): string | undefined {
   return /^[\w$.]+$/.test(source) ? `\${${source}}` : undefined;
 }
 
-function isCustomArbitraryUtility(token: string): boolean {
+function isCustomArbitraryUtility(token: string, tailwindMajor: number | undefined): boolean {
   const match = /(?:^|:)!?(content|grid-cols|grid-rows|transition)-\[(.*)\]!?$/.exec(token);
   if (!match) return false;
   const [, utility, value = ""] = match;
@@ -751,13 +782,13 @@ function isCustomArbitraryUtility(token: string): boolean {
       .split(",")
       .map((property) => property.replace(/^_+|_+$/g, ""))
       .map((property) => (property.startsWith("--") ? property : property.toLowerCase()));
-    if (
-      properties.length < 2 ||
-      !properties.every((property) => /^(?:--[\w-]+|-?[a-z][\w-]*)$/i.test(property))
-    )
+    if (!properties.every((property) => /^(?:--[\w-]+|-?[a-z][\w-]*)$/i.test(property)))
       return false;
     // `transition-duration` and the other transition lists pair with these entries by index.
-    return !namedTransitionLists.includes(properties.join(" "));
+    const list = properties.join(" ");
+    if (list === "transform") return tailwindMajor === 4;
+    if (list === "none") return tailwindMajor !== 3;
+    return !namedTransitionLists.includes(list);
   }
   let tracks = value;
   while (/\([^()]*\)/.test(tracks)) tracks = tracks.replace(/\([^()]*\)/g, "");
@@ -810,6 +841,9 @@ const colorTransition =
 const transformTransition = "transform translate scale rotate";
 // The property lists Tailwind's named `transition-*` utilities emit, in their order.
 const namedTransitionLists = [
+  "all",
+  "opacity",
+  "box-shadow",
   `${colorTransition} opacity box-shadow ${transformTransition} filter -webkit-backdrop-filter ` +
     "backdrop-filter display content-visibility overlay pointer-events",
   colorTransition,
