@@ -169,7 +169,6 @@ function isClientOnlyExecutionContext(
     if (isClientOnlyCallback(functionAncestor, source)) return true;
     if (isClientOnlyComponentOption(functionAncestor, source, context.nuxt)) return true;
     if (isDeferredCallback(functionAncestor, context)) return true;
-    if (isComputedSetter(functionAncestor)) return true;
     const propertyName = getObjectPropertyKeyName(functionAncestor);
     if (propertyName && /^on[A-Z]/.test(propertyName) && !FETCH_INTERCEPTORS.has(propertyName))
       return true;
@@ -1206,15 +1205,6 @@ export function isFrameworkApiReference(
       return true;
   }
   return false;
-}
-
-function isComputedSetter(functionNode: unknown): boolean {
-  const property = (functionNode as any)?.__doctorParent;
-  if (property?.type !== "Property") return false;
-  if ((property.key?.name ?? property.key?.value) !== "set") return false;
-  const objectExpression = property.__doctorParent;
-  const call = objectExpression?.__doctorParent;
-  return objectExpression?.type === "ObjectExpression" && getCalleeName(call) === "computed";
 }
 
 function isDeferredCallback(functionNode: unknown, context: GuardContext): boolean {

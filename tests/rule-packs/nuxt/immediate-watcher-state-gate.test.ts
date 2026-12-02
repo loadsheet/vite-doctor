@@ -205,6 +205,26 @@ test.each([
   },
 );
 
+test("VUE0004 reports an immediate watcher enabled by a writable computed assignment in setup", async () => {
+  const file = "app/components/Poller.vue";
+  const lines = await reported(requireLifecycleCleanup, {
+    [file]: `<script setup lang="ts">
+import { computed, onBeforeUnmount, watch } from "vue"
+const ready = useState('polling-ready', () => false)
+const enabled = computed({ get: () => ready.value, set: value => { ready.value = value } })
+let timer: ReturnType<typeof setInterval> | undefined
+enabled.value = true
+watch(() => ready.value, (value) => {
+  if (!value) return
+  clearInterval(timer)
+  timer = setInterval(() => {}, 1000)
+}, { immediate: true })
+onBeforeUnmount(() => clearInterval(timer))
+</script>`,
+  });
+  expect(lines).toEqual([`${file}:10`]);
+});
+
 test("immediate watchers behind a useState flag only client actions set do not run browser code on the server (linkcraftstudio/feedlog app/components/onboarding/OnboardingDemoWidget.vue:32)", async () => {
   expect(await reported(noBrowserGlobalInUniversalCode, feedlog())).toEqual([]);
   expect(await reported(preferUseCookieForInitialClientState, feedlog())).toEqual([]);
