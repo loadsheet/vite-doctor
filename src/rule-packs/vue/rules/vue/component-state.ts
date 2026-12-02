@@ -456,9 +456,9 @@ function nuxtEnvironmentApi(
 ): boolean | undefined {
   const first = (key: "environmentApi" | "compatibilityVersion") =>
     configs.map((config) => config?.[key]).find((value) => value !== undefined);
+  if (extensible) return undefined;
   const explicit = first("environmentApi");
   if (explicit !== undefined) return typeof explicit === "boolean" ? explicit : undefined;
-  if (extensible) return undefined;
   const version = first("compatibilityVersion");
   if (version === undefined) return false;
   return typeof version === "number" ? version >= 5 : undefined;

@@ -798,6 +798,21 @@ test.each([
     },
   ],
   [
+    "an explicit serial build that a Nuxt module could switch",
+    "",
+    "() => label",
+    "",
+    false,
+    {
+      props: DESTRUCTURED_PROPS,
+      nuxt: "4.7.0",
+      config: {
+        "nuxt.config.ts":
+          "export default defineNuxtConfig({ modules: [function () { this.options.experimental.viteEnvironmentApi = true }], experimental: { viteEnvironmentApi: false }, vue: { propsDestructure: true }, vite: { $client: { vue: { features: { propsDestructure: false } } }, $server: { vue: { features: { propsDestructure: false } } } } })",
+      },
+    },
+  ],
+  [
     "per-build Vite overrides in Nuxt's serial build",
     "",
     "() => label",
