@@ -1075,7 +1075,11 @@ async function appRegistration(
   const pageOptions = typeof pages === "object" ? pages : undefined;
   const files = (paths: Array<string | undefined>, base = rootDir) =>
     paths.flatMap((path) => (path ? [resolve(base, path)] : []));
-  const snapshot = async (directories: NuxtAppRegistrationDirectory[], paths: string[]) => {
+  const snapshot = async (
+    directories: NuxtAppRegistrationDirectory[],
+    paths: string[],
+    moduleInputs?: NuxtAppInventoryInputs,
+  ) => {
     try {
       return {
         directories: await Promise.all(
@@ -1087,6 +1091,7 @@ async function appRegistration(
           })),
         ),
         files: [...new Set(paths.filter((file) => existsSync(file)))].sort(),
+        ...(moduleInputs && { moduleInputs }),
       };
     } catch {
       return undefined;
@@ -1128,6 +1133,7 @@ async function appRegistration(
             app.components.map(({ filePath }) => filePath),
             srcDir,
           ),
+          await componentRegistrationModuleInputs(nuxt, layers),
         )
       : undefined,
     pages: await snapshot(
@@ -1157,6 +1163,28 @@ async function appRegistration(
       : undefined,
   };
   return { appRegistration, appRegistrationIgnore };
+}
+
+async function componentRegistrationModuleInputs(
+  nuxt: Nuxt,
+  layers: ReturnType<typeof getLayerDirectories>,
+): Promise<NuxtAppInventoryInputs | undefined> {
+  const { rootDir, _installedModules } = nuxt.options;
+  if (!_installedModules) return;
+  const files = [];
+  for (const { entryPath } of _installedModules) {
+    if (!entryPath || (!isAbsolute(entryPath) && !entryPath.startsWith("."))) continue;
+    const file = await resolvePath(entryPath, { cwd: rootDir }).catch(() => undefined);
+    if (!file || !existsSync(file)) return;
+    files.push(file);
+  }
+  const inputs = {
+    directories: layers.map(({ modules }) => ({ directory: modules, patterns: ["**/*"] })),
+    files: [...new Set(files)].sort(),
+    ignore: { patterns: [], roots: [] },
+  };
+  const signature = nuxtAppInputSignature(rootDir, inputs);
+  if (signature) return { ...inputs, signature };
 }
 
 function flattenPages(pages: any[]): any[] {

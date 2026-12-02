@@ -47,10 +47,10 @@ export const requireClientOnlyFallback = createRule({
     )
       return;
     const graph = await ctx.inventory.componentUsage();
-    // Without Nuxt's current component registry, a prefixed, renamed, or module-registered tag
-    // can mount this file outside ClientOnly where the mount graph cannot see it.
+    const manifest = ctx.project.nuxt?.manifest;
     if (
-      ctx.project.nuxt?.manifest?.componentRegistrationStatus === "current" &&
+      manifest?.componentRegistrationStatus === "current" &&
+      manifest.componentRegistrationModuleInputsCurrent &&
       componentMounts(ctx, graph).clientOnly(ctx.file.path)
     )
       return;

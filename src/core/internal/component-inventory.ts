@@ -1,3 +1,4 @@
+import type { CallExpression, Node } from "oxc-parser";
 import { isAbsolute, resolve } from "pathe";
 import { coerce, gte } from "semver";
 import type {
@@ -11,7 +12,7 @@ import type {
   NuxtProjectInfo,
 } from "../primitives.js";
 import { camelize, pascalCase, tagCandidates } from "./component-facts.js";
-import { sourceFacts } from "./facts.js";
+import { sourceFacts, walkAstFacts } from "./facts.js";
 import type { ScanSession } from "./scan-session.js";
 import { NUXT_CLIENT_ONLY_TAG, nuxtDefaultSlotSsr } from "./sfc.js";
 import { createGraphIndex, type GraphIndex } from "./workspace-graph.js";
@@ -239,7 +240,17 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
     }
   }
   for (const fact of facts) {
-    for (const target of indirectSfcImports(fact, resolveSfc)) {
+    const handle = session.handlesByPath.get(fact.path);
+    const registry = handle?.project.nuxt?.components;
+    const targets = indirectSfcImports(fact, resolveSfc);
+    if (
+      handle &&
+      registry?.size &&
+      (handle.text.includes("#components") || handle.text.includes("resolveComponent"))
+    ) {
+      targets.push(...untrackedRegistryReferences(fact, handle.scriptAst, registry, session.root));
+    }
+    for (const target of targets) {
       const node = components.get(target);
       if (!node) continue;
       node.hasUntrackedImporter = true;
@@ -363,6 +374,80 @@ function indirectSfcImports(
   }
   for (const item of fact.dynamicImports)
     if (item.source !== null) add(resolveSfc(fact, item.source, "default"));
+  return targets;
+}
+
+function untrackedRegistryReferences(
+  fact: FileFacts,
+  ast: unknown,
+  registry: NuxtProjectInfo["components"],
+  root: string,
+): Set<string> {
+  const targets = new Set<string>();
+  const resolverNames = new Set(["resolveComponent"]);
+  const calls: CallExpression[] = [];
+  const add = (name?: string, globalOnly = false) => {
+    if (!name) {
+      for (const entry of registry.values())
+        if (entry.file && (!globalOnly || entry.global)) targets.add(resolve(root, entry.file));
+      return;
+    }
+    const normalized = pascalCase(name);
+    for (const candidate of new Set([normalized, normalized.replace(/^Lazy(?=[A-Z])/, "")])) {
+      const entry = registry.get(candidate);
+      if (entry?.file && (!globalOnly || entry.global)) targets.add(resolve(root, entry.file));
+    }
+  };
+  const component = fact.component;
+  walkAstFacts(ast, (value) => {
+    const node = value as Node;
+    if (node.type === "ImportDeclaration" && node.importKind !== "type") {
+      for (const specifier of node.specifiers) {
+        if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") continue;
+        const name =
+          specifier.type === "ImportSpecifier"
+            ? specifier.imported.type === "Identifier"
+              ? specifier.imported.name
+              : specifier.imported.value
+            : undefined;
+        const local = specifier.local.name;
+        if (name === "resolveComponent" && ["vue", "#imports"].includes(node.source.value))
+          resolverNames.add(local);
+        if (node.source.value !== "#components") continue;
+        const templateBinding = component?.imports.some(
+          (binding) => binding.source === "#components" && binding.local === local,
+        );
+        if (!name || !templateBinding || component?.bindingReferences.includes(local)) add(name);
+      }
+    } else if (node.type === "CallExpression") {
+      calls.push(node);
+    } else if (
+      node.type === "ImportExpression" &&
+      node.source.type === "Literal" &&
+      node.source.value === "#components"
+    ) {
+      add();
+    } else if (
+      (node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") &&
+      node.exportKind !== "type" &&
+      node.source?.value === "#components"
+    ) {
+      add();
+    }
+  });
+  for (const { callee, arguments: args } of calls) {
+    if (
+      !(callee.type === "Identifier" && resolverNames.has(callee.name)) &&
+      !(
+        callee.type === "MemberExpression" &&
+        !callee.computed &&
+        callee.property.name === "resolveComponent"
+      )
+    )
+      continue;
+    const name = args[0];
+    add(name?.type === "Literal" && typeof name.value === "string" ? name.value : undefined, true);
+  }
   return targets;
 }
 

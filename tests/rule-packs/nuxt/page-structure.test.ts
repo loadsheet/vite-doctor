@@ -598,6 +598,7 @@ test("uses prepared routes across layers and Nuxt's effective layout registratio
         { name: "Panel", file: join(root, "app/components/Panel.client.vue"), mode: "client" },
       ]),
     );
+    expect(manifest.appRegistration?.components?.moduleInputs?.signature).toBeTruthy();
     expect(manifest.pages).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ file: join(root, "app/pages/users/[id].vue"), parentFile: null }),

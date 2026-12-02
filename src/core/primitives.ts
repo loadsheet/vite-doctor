@@ -377,6 +377,7 @@ export interface NuxtProjectInfo {
     resolvedMiddleware?: NuxtDoctorManifest["resolvedMiddleware"];
     resolvedComponents?: NuxtDoctorManifest["resolvedComponents"];
     componentRegistrationStatus?: "current" | "stale";
+    componentRegistrationModuleInputsCurrent?: boolean;
     hasServerPageIslands?: boolean;
     componentIslands?: NuxtDoctorManifest["componentIslands"];
     keyedComposables: NuxtKeyedComposable[];
@@ -500,6 +501,7 @@ export interface NuxtAppRegistrationDirectory {
 export interface NuxtAppRegistrationSnapshot {
   directories: Array<NuxtAppRegistrationDirectory & { entries: string[] }>;
   files: string[];
+  moduleInputs?: NuxtAppInventoryInputs;
 }
 
 export interface NuxtAppRegistrationIgnore {
