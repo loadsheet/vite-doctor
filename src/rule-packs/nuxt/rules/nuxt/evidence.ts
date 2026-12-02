@@ -4,7 +4,6 @@ import {
   classifyExecutionEvidence,
   classifyNuxtFile,
   isClientCallableEvidence,
-  isClientOnlyPath,
   isConfigBuildFile,
   isContentDocsFile,
   isKnownGuardedBrowserGlobal,
@@ -22,6 +21,7 @@ import {
   type NuxtExecutionEvidence,
   type NuxtFileClass,
 } from "./shared.js";
+import { isClientOnlyPath } from "./client-only-files.js";
 import { browserGlobalSsrCaller, type SsrCaller } from "./browser-global-callers.js";
 
 export interface NuxtRuntimeEvidence {

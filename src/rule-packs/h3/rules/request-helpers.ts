@@ -1,12 +1,15 @@
 import { isBuiltin } from "node:module";
-import { fileTextScope } from "../../../core/internal/script-scope.js";
+import { fileTextScope, fileScriptScope, perFile } from "../../../core/internal/script-scope.js";
 import { constantValue, memberName, propertyKey, unwrap } from "./_migration-helpers.js";
 import {
   type AnyNode,
   createRule,
+  handlerEventParam,
+  handlerFor,
   h3ExportName,
   isH3Call,
   isH3HandlerFile,
+  isH3Source,
   nearestFunctionOrProgram,
   report,
   resolveVariable,
@@ -14,7 +17,7 @@ import {
   walkScriptLocal,
 } from "./shared.js";
 
-import type { Confidence, RuleContext } from "../../../core/index.js";
+import type { Confidence, RuleContext, DoctorSeverity } from "../../../core/index.js";
 
 export interface RawInputMatch {
   node: AnyNode;
@@ -31,6 +34,9 @@ export interface ValidatedInputRuleOptions {
   validatedUtility: string;
   message: string;
   confidence: Confidence;
+  severity?: DoctorSeverity;
+  why?: string;
+  requiresAsyncContext?: boolean;
   docsUrl?: string;
 }
 
@@ -46,14 +52,16 @@ export function validatedInputSuggestion(utility: string) {
 
 export function createValidatedInputRule(opts: ValidatedInputRuleOptions) {
   const suggestion = validatedInputSuggestion(opts.validatedUtility);
+  const severity = opts.severity ?? "warn";
   return createRule({
     meta: {
       id: opts.id,
       title: opts.title,
       description: opts.description,
+      why: opts.why,
       recommendedReplacement: suggestion,
       category: "request",
-      severity: "warn",
+      severity,
       confidence: opts.confidence,
       fixable: "suggestion",
       docsUrl: opts.docsUrl,
@@ -62,14 +70,19 @@ export function createValidatedInputRule(opts: ValidatedInputRuleOptions) {
     create(ctx) {
       if (!isH3HandlerFile(ctx)) return;
       let bindings: Map<number, Set<number>> | undefined;
+      const canAwait = (node: AnyNode) => !opts.requiresAsyncContext || canAwaitInBody(ctx, node);
       return {
         CallExpression(node: AnyNode) {
-          if (!isReplaceableRawRead(ctx, node, opts.rawUtilities) || !validatedInline(ctx, node))
+          if (
+            !isReplaceableRawRead(ctx, node, opts.rawUtilities) ||
+            !canAwait(node) ||
+            !validatedInline(ctx, node)
+          )
             return;
-          report(ctx, node, opts.id, "warn", "request", opts.message, suggestion);
+          report(ctx, node, opts.id, severity, "request", opts.message, suggestion);
         },
         VariableDeclarator(node: AnyNode) {
-          if (!rawInputVariable(ctx, node, opts.rawUtilities)) return;
+          if (!rawInputVariable(ctx, node, opts.rawUtilities) || !canAwait(node)) return;
           const match = rawInputValidatedNearby(
             ctx,
             node,
@@ -78,11 +91,28 @@ export function createValidatedInputRule(opts: ValidatedInputRuleOptions) {
             (bindings ??= variableReferences(ctx)),
           );
           if (!match) return;
-          report(ctx, match.node, opts.id, "warn", "request", opts.message, suggestion);
+          report(ctx, match.node, opts.id, severity, "request", opts.message, suggestion);
         },
       };
     },
   });
+}
+
+function canAwaitInBody(ctx: RuleContext, node: AnyNode) {
+  const fn = nearestFunctionOrProgram(node);
+  if (!fn || fn.type === "Program" || fn.generator) return false;
+  let child = node;
+  for (let parent = child.__doctorParent; parent; parent = child.__doctorParent) {
+    if (parent === fn)
+      return child === fn.body && (fn.async || handlerFor(ctx, fn)?.awaitsResult === true);
+    if (
+      parent.type === "StaticBlock" ||
+      (parent.type === "PropertyDefinition" && parent.value === child)
+    )
+      return false;
+    child = parent;
+  }
+  return false;
 }
 
 export function rawInputValidatedNearby(
@@ -116,37 +146,135 @@ const ipHeaders = new Set([
 
 /**
  * A read of a client IP header: `getHeader(event, name)` or `getRequestHeader(event, name)` from
- * h3, or `event.req.headers.get(name)` on the H3 v2 request.
+ * h3, or a read through `event.req.headers` or `event.headers`.
  */
 export function isIpHeaderRead(ctx: RuleContext, node: AnyNode) {
   if (node.type !== "CallExpression") return false;
   const argument = isH3Call(ctx, node, ["getHeader", "getRequestHeader"])
     ? node.arguments?.[1]
-    : isRequestHeadersGet(node.callee)
+    : isRequestHeadersGet(ctx, node.callee)
       ? node.arguments?.[0]
       : undefined;
   const header = argument && staticString(argument, ctx.file.text)?.toLowerCase();
   return Boolean(header && ipHeaders.has(header));
 }
 
-function isRequestHeadersGet(callee: AnyNode) {
-  const headers = callee?.type === "MemberExpression" && !callee.computed ? callee.object : null;
-  const request = headers?.type === "MemberExpression" && !headers.computed ? headers.object : null;
-  return (
-    callee?.property?.name === "get" &&
-    headers?.property?.name === "headers" &&
-    request?.type === "MemberExpression" &&
-    !request.computed &&
-    request.property?.name === "req"
+function isRequestHeadersGet(ctx: RuleContext, callee: AnyNode) {
+  if (memberName(callee) !== "get" || memberName(callee.object) !== "headers") return false;
+  const receiver = unwrap(callee.object.object);
+  const event = memberName(receiver) === "req" ? unwrap(receiver.object) : receiver;
+  if (event?.type !== "Identifier") return false;
+
+  const variable = resolveVariable(ctx, event);
+  const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
+  if (definition?.type !== "Parameter" || definition.name.type !== "Identifier") return false;
+  if (
+    handlerFor(ctx, definition.node)?.awaitsResult &&
+    handlerEventParam(ctx, definition.node) === variable
+  )
+    return true;
+  const annotation = definition.name.typeAnnotation?.typeAnnotation;
+  const typeName = annotation?.type === "TSTypeReference" ? annotation.typeName : null;
+  const binding = importBinding(ctx, typeName);
+  return Boolean(
+    binding &&
+    binding.parent.type === "ImportDeclaration" &&
+    isH3Source(binding.parent.source.value) &&
+    importedName(binding.node) === "H3Event",
   );
 }
 
+const requestSensitivePattern =
+  /^(?:rateLimit|checkRateLimit|applyRateLimit|rateLimiter|reserveFixed|reserveSliding|ipLimit|throttle|ban|blockIp|allowIp|denyIp|ipAllow|ipDeny|ipBlock|ipBan|blacklist|whitelist)$/i;
+
 export function isRequestSensitiveUse(ctx: RuleContext, node: AnyNode) {
-  const scope = nearestFunctionOrProgram(node) ?? node;
-  const text = sourceForNode(scope, ctx.file.text);
-  return /\b(?:rateLimit|rateLimiter|ipLimit|throttle|ban|blockIp|allowIp|denyIp|ipAllow|ipDeny|ipBlock|ipBan|blacklist|whitelist)\b/i.test(
-    text,
-  );
+  return requestSensitiveReads(ctx).has(node.start);
+}
+
+function requestSensitiveCall(callee: AnyNode): boolean {
+  const name = callee?.type === "Identifier" ? callee.name : memberName(callee);
+  if (name && requestSensitivePattern.test(name)) return true;
+  if (!name || !/^(?:limit|consume|check)$/.test(name)) return false;
+  const receiver = unwrap(callee.object);
+  const receiverName = receiver?.type === "Identifier" ? receiver.name : memberName(receiver);
+  return /^(?:rateLimit(?:er)?|ipLimit(?:er)?)$/i.test(receiverName ?? "");
+}
+
+function requestSensitiveReads(ctx: RuleContext): ReadonlySet<number> {
+  return perFile(ctx, "h3:request-sensitive-reads", () => {
+    const reads = new Set<number>();
+    const scope = fileScriptScope(ctx);
+    if (!scope) return reads;
+    const returns = new Map<number, AnyNode[]>();
+    const argumentsToTrace: AnyNode[] = [];
+    const visit = (node: AnyNode, returned?: AnyNode[]) => {
+      if (!node?.type) return;
+      if (node.type === "FunctionDeclaration") {
+        returned = [];
+        returns.set(node.range[0], returned);
+      } else if (
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression" ||
+        node.type === "StaticBlock"
+      ) {
+        returned = undefined;
+      } else if (node.type === "ReturnStatement" && node.argument) {
+        returned?.push(node.argument);
+      } else if (node.type === "CallExpression" && requestSensitiveCall(unwrap(node.callee))) {
+        argumentsToTrace.push(...node.arguments);
+      }
+      for (const key of scope.visitorKeys[node.type] ?? []) {
+        const child = node[key];
+        if (Array.isArray(child)) for (const item of child) visit(item, returned);
+        else visit(child, returned);
+      }
+    };
+    visit(scope.ast);
+
+    const unmodifiedDefinition = (identifier: AnyNode) => {
+      const variable = scope.references.get(identifier)?.resolved;
+      if (
+        variable?.defs.length !== 1 ||
+        variable.references.some((ref) => ref.isWrite() && !ref.init)
+      )
+        return;
+      return variable.defs[0];
+    };
+    const seen = new Set<AnyNode>();
+    while (argumentsToTrace.length) {
+      const value = unwrap(argumentsToTrace.pop());
+      if (!value || seen.has(value)) continue;
+      seen.add(value);
+      if (value.type === "Identifier") {
+        const def = unmodifiedDefinition(value);
+        if (def?.type === "Variable" && def.node.id.type === "Identifier")
+          argumentsToTrace.push(def.node.init);
+      } else if (value.type === "LogicalExpression") {
+        if (value.operator !== "&&") argumentsToTrace.push(value.left);
+        argumentsToTrace.push(value.right);
+      } else if (value.type === "ConditionalExpression") {
+        argumentsToTrace.push(value.consequent, value.alternate);
+      } else if (value.type === "TemplateLiteral") {
+        argumentsToTrace.push(...value.expressions);
+      } else if (value.type === "AwaitExpression") {
+        argumentsToTrace.push(value.argument);
+      } else if (value.type === "CallExpression") {
+        if (isIpHeaderRead(ctx, value)) {
+          reads.add(value.range[0]);
+        } else if (value.callee.type === "Identifier") {
+          const def = unmodifiedDefinition(value.callee);
+          if (
+            def?.type === "FunctionName" &&
+            def.node.type === "FunctionDeclaration" &&
+            !def.node.async &&
+            !def.node.generator
+          )
+            argumentsToTrace.push(...(returns.get(def.node.range[0]) ?? []));
+        }
+      }
+    }
+    return reads;
+  });
 }
 
 export function singleMethodCheck(

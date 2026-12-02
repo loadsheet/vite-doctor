@@ -153,6 +153,10 @@ async function buildComponentUsageGraph(session: ScanSession): Promise<Component
           callee.indirectImporters.push(fact.path);
       } else if (!slot.clientOnlySlot && !slot.unknownSsrSlot && render.name === undefined) {
         node.hasUnresolvedDynamicRender = true;
+      } else if (!slot.clientOnlySlot && !slot.unknownSsrSlot && render.name !== undefined) {
+        (node.unresolvedDynamicNames ??= []).push(
+          pascalCase(render.name).replace(/^Lazy(?=[A-Z])/, ""),
+        );
       }
     }
     for (const usage of node.facts.usages) {
