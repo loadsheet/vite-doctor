@@ -3,6 +3,39 @@ import { runRuleFixture } from "../../../src/core/testkit.ts";
 import { returnNavigateToInMiddleware } from "../../../src/rule-packs/nuxt/rules/nuxt/return-navigate-to-in-middleware.ts";
 
 test.each([
+  [false, true, true],
+  [true, true, false],
+  [undefined, true, false],
+  [false, false, false],
+])(
+  "requires current resolver evidence for an implicit helper with modules (%#)",
+  async (resolver, current, safe) => {
+    const runtimeAutoImports = [
+      { name: "defineNuxtRouteMiddleware", from: "#app/composables/router" },
+    ];
+    const result = await runRuleFixture({
+      framework: "nuxt",
+      rule: returnNavigateToInMiddleware,
+      files: {
+        "nuxt.config.ts": "export default defineNuxtConfig({ modules: [() => {}] })",
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: new Date(current ? Date.now() + 60_000 : 0).toISOString(),
+          autoImportEnabled: true,
+          autoImportHasResolver: resolver,
+          runtimeAutoImports,
+          autoImports: runtimeAutoImports,
+        }),
+        "app/middleware/auth.ts":
+          "export default defineNuxtRouteMiddleware(() => { navigateTo('/login') })",
+      },
+    });
+    expect(result.project.nuxt?.autoImportsAuthoritative).toBe(current);
+    expect(result.diagnostics).toHaveLength(1);
+    expect(result.diagnostics[0]?.fix?.kind).toBe(safe ? "safe" : undefined);
+  },
+);
+
+test.each([
   ["", "export default defineNuxtRouteMiddleware(guard)", false],
   [
     "import { defineNuxtRouteMiddleware as wrap } from '#imports'",

@@ -40,6 +40,29 @@ test.each([
   },
 );
 
+test.each([
+  ["watchDebounced", "@vueuse/shared", false, []],
+  ["watchDebounced", "@vueuse/shared", true, [2]],
+  ["runNow", "./app/utils/run-now", false, [2]],
+])(
+  "checks the runtime winner for an implicit watcher with modules (%#)",
+  async (name, from, resolver, lines) => {
+    const runtimeAutoImports = [{ name, as: "watchDebounced", from }];
+    expect(
+      await reportedLines("watchDebounced(query, () => router.replace('/login'))", {
+        "nuxt.config.ts": "export default defineNuxtConfig({ modules: ['@vueuse/nuxt'] })",
+        ".nuxt/doctor.manifest.json": JSON.stringify({
+          generatedAt: new Date(Date.now() + 60_000).toISOString(),
+          autoImportEnabled: true,
+          autoImportHasResolver: resolver,
+          runtimeAutoImports,
+          autoImports: runtimeAutoImports,
+        }),
+      }),
+    ).toEqual(lines);
+  },
+);
+
 test("recognizes the original VueUse export behind a generated alias", async () => {
   const runtimeAutoImports = [{ name: "useTimeoutFn", as: "later", from: "@vueuse/core" }];
   expect(

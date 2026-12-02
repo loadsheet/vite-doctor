@@ -289,6 +289,7 @@ export interface NuxtProjectInfo {
   /** All resolved auto-import entries, including names shadowed in the lookup map. */
   autoImportEntries?: AutoImportEntry[];
   runtimeAutoImportEntries?: AutoImportEntry[];
+  runtimeAutoImportHasResolver?: boolean;
   /**
    * Nitro's runtime auto-imports for server files, as Nitro resolved them. `entries` is unset when
    * the manifest does not record them, and `authoritative` is false when the manifest is stale.

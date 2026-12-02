@@ -67,10 +67,14 @@ function autoImportedName(
   implicit: boolean,
 ): string | undefined {
   const nuxt = ctx.project.nuxt;
-  if (!nuxt || (implicit && (!nuxt.autoImportEnabled || nuxt.autoImportHasResolver))) return;
+  if (!nuxt) return;
+  const runtimeEntries = nuxt.autoImportsAuthoritative ? nuxt.runtimeAutoImportEntries : undefined;
+  const hasResolver =
+    (runtimeEntries ? nuxt.runtimeAutoImportHasResolver : undefined) ?? nuxt.autoImportHasResolver;
+  if (implicit && (!nuxt.autoImportEnabled || hasResolver)) return;
   if (!nuxt.autoImportsAuthoritative) return name;
-  const entry = nuxt.runtimeAutoImportEntries
-    ? nuxt.runtimeAutoImportEntries.find((entry) => (entry.as ?? entry.name) === name)
+  const entry = runtimeEntries
+    ? runtimeEntries.find((entry) => (entry.as ?? entry.name) === name)
     : nuxt.autoImports.get(name);
   return entry && !entry.type && sources.test(entry.from) ? entry.name : undefined;
 }

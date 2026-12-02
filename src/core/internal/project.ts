@@ -443,6 +443,7 @@ async function detectNuxt(
     autoImports: new Map(autoImportEntries.map((entry) => [entry.as ?? entry.name, entry])),
     autoImportEntries,
     runtimeAutoImportEntries: manifest?.runtimeAutoImports as AutoImportEntry[] | undefined,
+    runtimeAutoImportHasResolver: manifestCurrent ? manifest?.autoImportHasResolver : undefined,
     nitroAutoImports: manifest
       ? {
           enabled: manifest.nitroAutoImportEnabled !== false,
