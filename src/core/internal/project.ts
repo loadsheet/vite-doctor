@@ -420,7 +420,7 @@ async function detectNuxt(
     manifestSsr === undefined ? readNuxtConfigHydrationSsr(root, configs) : undefined;
   const builtinImports = manifestPath ? null : readNuxtConfigBuiltinImports(root, configs);
   const autoImportEntries = (manifest?.autoImports ??
-    coreAutoImports(Boolean(builtinImports))) as AutoImportEntry[];
+    coreAutoImports(builtinImports?.includeWrappers ?? false)) as AutoImportEntry[];
   const detectedAppRoots = await detectNuxtAppRoots(root);
   const appRoots = [
     ...(manifest?.layers ?? []).map((layer) => resolve(root, layer.root)),
