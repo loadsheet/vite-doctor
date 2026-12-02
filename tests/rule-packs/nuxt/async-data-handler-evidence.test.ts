@@ -221,6 +221,16 @@ test.each([
     handler(`function save() { return ${storageWrite} } return 'preview'`),
   ],
   [
+    "a skipped default when a template literal is supplied",
+    handler(`function render(value = ${storageWrite}) { return value } return render(\`preview\`)`),
+  ],
+  [
+    "a skipped default containing a helper call",
+    handler(
+      `function save() { return ${storageWrite} } function render(value = save()) { return value } return render('preview')`,
+    ),
+  ],
+  [
     "SQL text in a string method",
     handler("return String('preview').replace('UPDATE users SET', 'redacted')"),
   ],
@@ -241,6 +251,13 @@ test.each([
   [
     "a called helper's default parameter",
     `function save(value = ${storageWrite}) { return value }\n${handler("return save()")}`,
+    "useStorage().setItem()",
+  ],
+  [
+    "a helper default reached by explicit undefined after a supplied call",
+    handler(
+      `function save(value = ${storageWrite}) { return value } save('preview'); return save(undefined)`,
+    ),
     "useStorage().setItem()",
   ],
   [
@@ -284,6 +301,22 @@ test.each([
   [
     "a callback whose invocation is unknown",
     { "server/api/render.post.ts": handler(`return [1].map(() => ${storageWrite})`) },
+  ],
+  [
+    "a default calling a writer when the argument may be undefined",
+    {
+      "server/api/render.post.ts": handler(
+        `function save() { return ${storageWrite} } function render(value = save()) { return value } return render(getQuery(event).value)`,
+      ),
+    },
+  ],
+  [
+    "a destructured property default when the property may be undefined",
+    {
+      "server/api/render.post.ts": handler(
+        `function render({ value = ${storageWrite} }) { return value } return render(getQuery(event))`,
+      ),
+    },
   ],
   [
     "a project-defined server auto-import",

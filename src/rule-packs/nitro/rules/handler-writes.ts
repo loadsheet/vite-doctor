@@ -228,6 +228,7 @@ interface Effect {
   effect: "read" | "write" | "unknown";
   origin: Origin;
   label?: string;
+  callee?: AnyNode;
 }
 
 const DATA: Origin = { kind: "data" };
@@ -534,6 +535,7 @@ class HandlerWrites {
   private readonly functions: AnyNode[] = [];
   private readonly followed = new Set<AnyNode>();
   private readonly pending = new Set<AnyNode>();
+  private readonly conditional = new Set<AnyNode>();
   private readonly effects = new WeakMap<AnyNode, Effect>();
   private readonly variableOrigins = new Map<ScopeVariable, Origin>();
   private write: string | undefined;
@@ -549,12 +551,10 @@ class HandlerWrites {
     if (!roots) return { kind: "unknown" };
     for (const root of roots) {
       this.roots.add(root);
-      this.functions.push(root);
-      for (const [position, param] of root.params.entries())
-        this.pending.add(position === 0 && param.type === "AssignmentPattern" ? param.left : param);
-      this.pending.add(root.body);
+      this.follow(root, false);
     }
-    for (const node of this.pending) this.walk(node);
+    for (const node of this.pending) this.walk(node, false);
+    for (const node of this.conditional) if (!this.pending.has(node)) this.walk(node, true);
     if (this.write) return { kind: "writes", label: this.write };
     return this.unknown ? { kind: "unknown" } : { kind: "reads" };
   }
@@ -587,28 +587,36 @@ class HandlerWrites {
     return roots.length ? roots : undefined;
   }
 
-  private walk(node: AnyNode) {
+  private walk(node: AnyNode, conditional: boolean) {
     if (!node || typeof node.type !== "string" || this.write || FUNCTION_TYPES.has(node.type))
       return;
-    this.visit(node);
+    if (node.type === "AssignmentPattern") {
+      this.walk(node.left, conditional);
+      this.conditional.add(node.right);
+      return;
+    }
+    this.visit(node, conditional);
     for (const key of this.scope.visitorKeys[node.type] ?? []) {
       const child = node[key];
-      if (Array.isArray(child)) for (const item of child) this.walk(item);
-      else this.walk(child);
+      if (Array.isArray(child)) for (const item of child) this.walk(item, conditional);
+      else this.walk(child, conditional);
     }
   }
 
-  private visit(node: AnyNode) {
+  private visit(node: AnyNode, conditional: boolean) {
     switch (node.type) {
       case "CallExpression":
       case "NewExpression":
       case "TaggedTemplateExpression":
-        this.record(this.effect(node));
+        const { effect, label, callee } = this.effect(node);
+        if (effect === "write" && !conditional) this.write ??= label;
+        else if (effect !== "read") this.unknown = true;
+        if (callee) this.follow(callee, conditional, node.arguments);
         for (const [index, arg] of (node.arguments ?? []).entries()) {
           const fn = this.constValue(arg);
           if (!FUNCTION_TYPES.has(fn?.type)) continue;
           if (index === 1 && BODY_VALIDATORS.has(this.runtimeName(node.callee) ?? ""))
-            this.follow(fn);
+            this.follow(fn, conditional);
           else this.unknown = true;
         }
         return;
@@ -624,11 +632,6 @@ class HandlerWrites {
       case "ImportExpression":
         this.unknown = true;
     }
-  }
-
-  private record({ effect, label }: Effect) {
-    if (effect === "write") this.write ??= label;
-    else if (effect === "unknown") this.unknown = true;
   }
 
   /** Assigning to request data or the event is local to the request; anything else is shared. */
@@ -679,7 +682,7 @@ class HandlerWrites {
       return UNKNOWN_EFFECT;
     }
     const callee = unwrap(node.callee);
-    if (FUNCTION_TYPES.has(callee?.type)) return this.follow(callee, node.arguments);
+    if (FUNCTION_TYPES.has(callee?.type)) return this.localCall(callee);
     if (callee?.type === "Identifier") return this.identifierCall(node, callee);
     if (callee?.type === "MemberExpression") return this.memberCall(node, callee);
     return UNKNOWN_EFFECT;
@@ -706,28 +709,59 @@ class HandlerWrites {
       return UNKNOWN_EFFECT;
     }
     const fn = this.functionValue(variable);
-    return fn ? this.follow(fn, node.arguments) : UNKNOWN_EFFECT;
+    return fn ? this.localCall(fn) : UNKNOWN_EFFECT;
   }
 
-  private follow(fn: AnyNode, args?: AnyNode[]): Effect {
-    if (fn.generator) return UNKNOWN_EFFECT;
-    if (!this.roots.has(fn) && !this.followed.has(fn)) {
+  private localCall(callee: AnyNode): Effect {
+    // What a same-file helper returns is not traced, so its result is not request data.
+    return { effect: "read", origin: UNKNOWN_ORIGIN, callee };
+  }
+
+  private follow(fn: AnyNode, conditional: boolean, args?: AnyNode[]) {
+    if (fn.generator) {
+      this.unknown = true;
+      return;
+    }
+    if (!this.followed.has(fn)) {
       this.followed.add(fn);
       this.functions.push(fn);
     }
+    const queue = conditional ? this.conditional : this.pending;
     const spread = args?.findIndex((arg) => arg.type === "SpreadElement") ?? -1;
     for (const [position, param] of fn.params.entries()) {
-      const arg = unwrap(args?.[position]);
-      const supplied =
-        (spread === -1 || position < spread) &&
-        (arg?.type === "Literal" ||
-          arg?.type === "ObjectExpression" ||
-          arg?.type === "ArrayExpression");
-      this.pending.add(param.type === "AssignmentPattern" && supplied ? param.left : param);
+      if (param.type !== "AssignmentPattern") {
+        queue.add(param);
+        continue;
+      }
+      queue.add(param.left);
+      if (this.roots.has(fn) && !args && position === 0) continue;
+      const state =
+        args && (spread === -1 || position < spread)
+          ? this.argumentState(args[position])
+          : "unknown";
+      if (state === "undefined") queue.add(param.right);
+      else if (state === "unknown") this.conditional.add(param.right);
     }
-    this.pending.add(fn.body);
-    // What a same-file helper returns is not traced, so its result is not request data.
-    return { effect: "read", origin: UNKNOWN_ORIGIN };
+    queue.add(fn.body);
+  }
+
+  private argumentState(arg: AnyNode): "undefined" | "supplied" | "unknown" {
+    if (!arg) return "undefined";
+    while (WRAPPERS.has(arg.type) && arg.type !== "AwaitExpression") arg = arg.expression;
+    if (
+      (arg.type === "Identifier" && arg.name === "undefined" && !this.variable(arg)) ||
+      (arg.type === "UnaryExpression" && arg.operator === "void")
+    )
+      return "undefined";
+    if (
+      FUNCTION_TYPES.has(arg.type) ||
+      arg.type === "Literal" ||
+      arg.type === "ObjectExpression" ||
+      arg.type === "ArrayExpression" ||
+      arg.type === "TemplateLiteral"
+    )
+      return "supplied";
+    return "unknown";
   }
 
   private runtimeCall(name: string, node: AnyNode): Effect {
