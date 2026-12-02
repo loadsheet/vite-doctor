@@ -191,10 +191,10 @@ function staticPublicDir(ctx: RuleContext, root: string): string | false {
   const config = staticConfig(scope);
   if (!config) return false;
   const rootOption = config.has("root")
-    ? staticString(resolveConst(scope, config.get("root")))
+    ? staticString(resolveConst(scope, config.get("root"), true))
     : ".";
   const publicDir = config.has("publicDir")
-    ? staticString(resolveConst(scope, config.get("publicDir")))
+    ? staticString(resolveConst(scope, config.get("publicDir"), true))
     : "public";
   return rootOption !== null && publicDir ? resolve(root, rootOption, publicDir) : false;
 }

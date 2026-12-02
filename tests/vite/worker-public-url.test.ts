@@ -41,6 +41,21 @@ test.each([
   },
 );
 
+test("resolves static Vite path constants used in other options", async () => {
+  const result = await runRuleFixture({
+    rule: requireWorkerUrlPattern,
+    framework: "vite",
+    files: {
+      "vite.config.ts": `const appDir = 'app'
+const assetsDir = 'standalone'
+export default { root: appDir, envDir: appDir, publicDir: assetsDir, build: { assetsDir } }`,
+      "app/main.ts": "new Worker('/worker.js');\nnew Worker('/missing.js')",
+      "app/standalone/worker.js": "self.onmessage = () => {}",
+    },
+  });
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([2]);
+});
+
 test.each([true, false])(
   "uses Vite's resolved publicDir with a narrower Doctor root (enabled: %s)",
   async (enabled) => {
