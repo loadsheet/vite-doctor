@@ -1032,6 +1032,8 @@ function ruleInputValue(
       return inputs.entry(target)?.kind ?? "-";
     case "z":
       return String(inputs.entry(target)?.size ?? "-");
+    case "m":
+      return String(inputs.entry(target)?.mtimeMs ?? "-");
     case "d": {
       const entries = inputs.dir(target);
       if (!entries) return "-";

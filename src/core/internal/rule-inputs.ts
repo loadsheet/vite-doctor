@@ -7,6 +7,7 @@ type EntryKind = "file" | "directory" | "symlink" | "other";
 interface Entry {
   kind: Exclude<EntryKind, "symlink">;
   size: number;
+  mtimeMs: number;
 }
 
 /**
@@ -83,6 +84,7 @@ export class RuleInputs {
         entry = {
           kind: stats.isFile() ? "file" : stats.isDirectory() ? "directory" : "other",
           size: stats.size,
+          mtimeMs: stats.mtimeMs,
         };
     } catch {
       entry = undefined;
@@ -237,6 +239,10 @@ function createRuleFileSystem(inputs: RuleInputs, log: string[]): RuleFileSystem
         get size() {
           log.push(`z:${target}`);
           return found.size;
+        },
+        get mtimeMs() {
+          log.push(`m:${target}`);
+          return found.mtimeMs;
         },
       };
       return stat;

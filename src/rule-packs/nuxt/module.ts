@@ -1,5 +1,6 @@
 import { getCallSites } from "node:util";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Expression } from "oxc-parser";
@@ -97,6 +98,7 @@ type NuxtDoctorEvidence = {
     dev?: boolean;
     preset?: string;
     scanDirs?: string[];
+    alias?: Record<string, string>;
     plugins?: string[];
     virtual?: Record<string, unknown>;
     storage?: Record<string, unknown>;
@@ -109,6 +111,8 @@ type NuxtDoctorEvidence = {
   appRegistration?: NuxtDoctorManifest["appRegistration"];
   appRegistrationIgnore?: NuxtDoctorManifest["appRegistrationIgnore"];
   resolvedServerHandlers?: NuxtDoctorManifest["serverHandlers"];
+  nitroHandlerResolutionIncomplete?: boolean;
+  resolveNitroRegistration?: (path: string) => string | undefined;
   serverInventory?: Record<string, string[]>;
   serverHandlerMtimes?: Record<string, number>;
   pages?: NuxtDoctorManifest["pages"];
@@ -135,6 +139,8 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
   nuxt.options.doctor = options;
 
   const evidence = {
+    nitroHandlerResolutionIncomplete: false,
+    resolveNitroRegistration: undefined as NuxtDoctorEvidence["resolveNitroRegistration"],
     nitroOptions: undefined as NuxtDoctorEvidence["nitroOptions"],
     routeRulePageMtimes: undefined as NuxtDoctorEvidence["routeRulePageMtimes"],
     routeRulePageInventory: undefined as NuxtDoctorEvidence["routeRulePageInventory"],
@@ -170,9 +176,11 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
 
   nuxt.hook?.("nitro:init", async (nitro: any) => {
     evidence.nitroOptions = nitro.options;
+    evidence.resolveNitroRegistration = createNitroRegistrationResolver(nuxt.options.rootDir);
     if (!evidence.routeRulePageMtimes) capturePageInputs(nuxt, evidence);
     evidence.nitroAutoImports = await captureNitroAutoImports(nitro, nuxt);
     const captureHandlers = async () => {
+      evidence.nitroHandlerResolutionIncomplete = false;
       const environments = new Set([
         nitro.options.dev ? "dev" : "prod",
         nitro.options.preset,
@@ -186,12 +194,17 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
             environmentsForHandler.some((env: string) => environments.has(env))
           );
         })
-        .map((handler: any) => ({
-          file: relative(nuxt.options.rootDir, handler.handler),
-          route: handler.route,
-          method: handler.method,
-          middleware: handler.middleware,
-        }));
+        .map((handler: any) => {
+          const path = resolveNitroAlias(handler.handler, nitro.options.alias ?? {});
+          const file = evidence.resolveNitroRegistration?.(path);
+          if (!file && isAbsolute(path)) evidence.nitroHandlerResolutionIncomplete = true;
+          return {
+            file: relative(nuxt.options.rootDir, file ?? handler.handler),
+            route: handler.route,
+            method: handler.method,
+            middleware: handler.middleware,
+          };
+        });
       // Nitro expands wildcard handlers for cached route rules in its virtual handlers module.
       const rules = Object.entries(nitro.options.routeRules ?? {}) as Array<
         [string, { cache?: unknown }]
@@ -530,6 +543,10 @@ export async function writeManifest(
     buildDir,
     compilerScan: nuxt.options.compiler?.scan !== false,
     autoImportEnabled: nuxt.options.imports?.autoImport !== false,
+    autoImportCommentsDisable: nuxt.options.imports?.commentsDisable ?? [
+      "@unimport-disable",
+      "@imports-disable",
+    ],
     autoImportHasResolver:
       typeof nuxt.options.imports?.resolveId === "function" ||
       (importOptions ? typeof importOptions.resolveId === "function" : undefined),
@@ -633,7 +650,7 @@ export async function writeManifest(
     nitroScanDirs: evidence?.nitroOptions
       ? toArray<string>(evidence.nitroOptions.scanDirs).map((dir) => resolve(dir))
       : undefined,
-    ...(evidence?.nitroOptions && nitroPluginEvidence(evidence.nitroOptions, rootDir)),
+    ...(evidence?.nitroOptions && nitroPluginEvidence(evidence, rootDir)),
     // A dev build mounts dev-only storage and skips production mounts, like `nitroPreset`.
     nitroStorage:
       evidence?.nitroOptions && !evidence.nitroOptions.dev
@@ -1356,10 +1373,45 @@ function serializeImportTransform(transform: any) {
   };
 }
 
+function createNitroRegistrationResolver(rootDir: string) {
+  const nitro = resolveRuntimeGraph(rootDir, "nuxt").packages.nitro;
+  let resolveLocal:
+    | ((path: string, options: { extensions: string[]; preserveSymlinks: boolean }) => string)
+    | undefined;
+  if (nitro?.version?.startsWith("2.") && nitro.packageJsonPath) {
+    try {
+      const require = createRequire(nitro.packageJsonPath);
+      const requireFromNodeResolve = createRequire(require.resolve("@rollup/plugin-node-resolve"));
+      resolveLocal = requireFromNodeResolve("resolve").sync;
+    } catch {}
+  }
+  return (path: string): string | undefined => {
+    if (!isAbsolute(path)) return;
+    try {
+      if (resolveLocal) {
+        return normalize(
+          resolveLocal(path, {
+            extensions: [".ts", ".mjs", ".js", ".json", ".node", ".tsx", ".jsx"],
+            preserveSymlinks: false,
+          }),
+        );
+      }
+      if (statSync(path, { throwIfNoEntry: false })?.isFile()) return path;
+    } catch {
+      return;
+    }
+  };
+}
+
 function nitroPluginEvidence(
-  options: NonNullable<NuxtDoctorEvidence["nitroOptions"]>,
+  evidence: NuxtDoctorEvidence,
   rootDir: string,
-): Pick<NuxtDoctorManifest, "nitroPlugins" | "nitroVirtualPluginMounts"> {
+): Pick<
+  NuxtDoctorManifest,
+  "nitroPlugins" | "nitroVirtualPluginMounts" | "nitroRegistrationResolutionIncomplete"
+> {
+  const options = evidence.nitroOptions!;
+  let incomplete = evidence.nitroHandlerResolutionIncomplete;
   const files: string[] = [];
   const assessments: NonNullable<NuxtDoctorManifest["nitroVirtualPluginMounts"]> =
     Object.create(null);
@@ -1384,11 +1436,15 @@ function nitroPluginEvidence(
     if (key !== undefined && (nitro2 ? resolved.has(key) : Object.hasOwn(virtual, key))) {
       assessments[id] = assessVirtualPlugin(id, nitro2 ? resolved.get(key) : virtual[key]);
     } else {
-      files.push(resolve(rootDir, id));
+      const path = resolveNitroAlias(id, options.alias ?? {});
+      const file = evidence.resolveNitroRegistration?.(path);
+      if (!file && isAbsolute(path)) incomplete = true;
+      files.push(file ?? resolve(rootDir, id));
     }
   }
   return {
     nitroPlugins: files,
+    nitroRegistrationResolutionIncomplete: incomplete || undefined,
     nitroVirtualPluginMounts: Object.keys(assessments).length ? assessments : undefined,
   };
 }
