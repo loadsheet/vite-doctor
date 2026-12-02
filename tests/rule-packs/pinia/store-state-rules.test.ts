@@ -733,6 +733,73 @@ export default defineComponent({ setup() { const { count } = useCounterStore(); 
   });
 });
 
+test("keeps reactive watch input in ventic/ventic app/stores/downloads.ts:668 without SSR advice", async () => {
+  const result = await runNuxt(pinia.noUnreturnedSetupState, {
+    "nuxt.config.ts": "export default defineNuxtConfig({ ssr: false })",
+    "app/stores/downloads.ts": `export const useDownloadsStore = defineStore('downloads', () => {
+  const probing = ref(true)
+  useTimeoutFn(() => (probing.value = false), 5 * 60_000)
+  watch(
+    () => [uploadLimit(peakUp.value, focused.value != null, probing.value, settings.upLimit * MB)] as const,
+    ([up]) => setLimits(up),
+    { immediate: true },
+  )
+  return {}
+})`,
+  });
+  expect(result.diagnostics).toHaveLength(1);
+  expect(result.diagnostics[0]).toMatchObject({
+    code: "PINIA0007",
+    suggestion: expect.stringContaining("Add probing"),
+    why: expect.stringContaining("Devtools"),
+  });
+  expect(result.diagnostics[0]?.suggestion).not.toContain("plain variable");
+  expect(result.diagnostics[0]?.why).not.toContain("server-side rendering");
+});
+
+test("recognizes returned ref writes in bpolaszek/meiliweb app/stores/confirmation-dialog.ts:27", async () => {
+  const result = await run(pinia.noUnreturnedSetupState, {
+    "app/stores/confirmation-dialog.ts": `import { defineStore } from 'pinia'
+import { reactive, ref } from 'vue'
+export const useConfirmationDialog = defineStore('confirmation-dialog', () => {
+  const confirmationDialog = ref<ConfirmationDialog | null>(null)
+  const self = reactive({ confirmationDialog })
+  const confirm = (options: ConfirmationDialogOptions) =>
+    new Promise((resolve) => {
+      self.confirmationDialog = { ...options, resolve }
+    })
+  const clear = () => (self.confirmationDialog = null)
+  return { confirmationDialog, confirm, clear }
+})`,
+    "app/stores/alias.ts": `export const useAliasStore = defineStore('alias', () => {
+  const dialog = ref(null)
+  const publicAlias = reactive({ dialog })
+  const privateState = reactive({ dialog, pending: false })
+  const clear = () => { publicAlias.dialog = null; privateState.pending = true }
+  return { confirmation: dialog, clear }
+})`,
+  });
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining('writes "privateState"'),
+  ]);
+});
+
+test("does not mistake a returned ref snapshot for returned wrapper state", async () => {
+  const result = await run(pinia.noUnreturnedSetupState, {
+    "app/stores/counter.ts": `import { defineStore } from 'pinia'
+import { reactive, ref } from 'vue'
+export const useCounterStore = defineStore('counter', () => {
+  const { value: count } = ref(0)
+  const state = reactive({ count })
+  function reset() { state.count = 0 }
+  return { count, reset }
+})`,
+  });
+  expect(result.diagnostics.map(({ why }) => why)).toEqual([
+    expect.stringContaining('writes "state"'),
+  ]);
+});
+
 test("allows the callable getter in chaotic-art/app app/components/explore/filter/ExploreFilters.vue:30", async () => {
   const result = await run(pinia.noStoreDestructure, {
     "app/stores/fiat.ts": `import { defineStore } from 'pinia'
