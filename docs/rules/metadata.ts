@@ -341,8 +341,9 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "nitro/runtime/no-process-env-in-server": {
-    description: "Flags process.env reads in Nitro server files.",
-    why: "Nitro maps NITRO_ and NUXT_ environment variables onto runtimeConfig when the server starts, so settings have one declared place with defaults and types. process.env is empty on Cloudflare Workers and other runtimes without a Node process, and a key read straight from it skips that contract. Doctor skips process.env.NODE_ENV.",
+    description:
+      "Flags direct reads of application settings from process.env in Nitro server files. Doctor skips NODE_ENV, VERCEL_ENV and reads with evidence of a separate environment contract. Examples include dev-only and non-workerd branches, runtime config fallbacks and aliases, helpers called by standalone package scripts, and guards that seed the same environment key.",
+    why: "Runtime config gives application settings declared defaults and a runtime override convention. Direct process.env reads rely on the deployment providing that exact key through a Node-compatible process.",
     recommendedReplacement:
       "Declare the setting in runtimeConfig and read it with useRuntimeConfig(). Override it at runtime with NUXT_<KEY> (Nuxt) or NITRO_<KEY> (Nitro).",
     examples: [
@@ -3073,10 +3074,11 @@ export const ruleDocumentationMetadata = {
     ],
   },
   "vue/props/no-mutating-props": {
-    description: "Flags writes to props, including deep writes to objects the parent passed in.",
-    why: "Props belong to the parent. Vue rejects a direct write such as `props.count++` in development, and in production the parent's next render overwrites it. A deep write such as `props.user.name = 'x'` silently changes the parent's object.",
+    description:
+      "Flags writes to props, including deep writes to objects the parent passed in. Writes through `.value` are heuristic warnings because the prop may carry an intentionally shared writable ref.",
+    why: "Props belong to the parent. Vue rejects direct writes to the props proxy in development. A deep write such as `props.user.name = 'x'` mutates the object the parent passed.",
     recommendedReplacement:
-      "Emit an event or use `defineModel()` so the parent applies the change, or copy the prop into local state when the child needs its own editable value.",
+      "Emit an event or use `defineModel()` so the parent applies the change. For an independent local draft, copy primitive values directly and clone objects or arrays, including any nested values the child edits. A ref of the original object still shares it with the parent.",
     examples: [
       {
         title: "Let the parent own prop updates",
