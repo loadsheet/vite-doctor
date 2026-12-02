@@ -126,6 +126,43 @@ console.log('/src/assets/logo.svg', logo, asset, worker, other, VITE_API_URL)`,
     ]);
   });
 
+  test("chaotic-art/app app/plugins/wagmi.client.ts:21, CorentinTh/it-tools src/plugins/plausible.plugin.ts:33, and wolfstar-project/wolfstar.rocks server/plugins/evlog-drain.ts:92 do not define Vite plugins", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [requirePluginName],
+      files: {
+        "app/plugins/wagmi.client.ts": `export default defineNuxtPlugin((nuxtApp) => {
+  const config = createConfig({})
+  nuxtApp.vueApp.use(WagmiPlugin, { config })
+  return { provide: { wagmi: { config } } }
+})`,
+        "src/plugins/plausible.plugin.ts": `export const plausible = {
+  install: (app: App) => {
+    const plausible = createPlausibleInstance({ config: config.plausible })
+    app.provide('plausible', plausible)
+  },
+}`,
+        "server/plugins/evlog-drain.ts": `export default defineNitroPlugin((nitroApp) => {
+  const signedFsDrain = signed(createFsDrain({ dir: AUDIT_DIR }), {
+    strategy: "hash-chain",
+    state: {
+      load: () => fsp.readFile(AUDIT_HEAD_FILE, "utf8").catch(() => null),
+    },
+  })
+  nitroApp.hooks.hook("evlog:drain", signedFsDrain)
+})`,
+        "vite.config.ts": "export default { plugins: [{ load(id) { return id } }] }",
+        "plugins/local.ts": `import type { Plugin } from 'vite'
+export const local: Plugin = { load(id) { return id } }`,
+      },
+    });
+
+    expect(result.diagnostics.map(({ file }) => file.split("/").pop()).sort()).toEqual([
+      "local.ts",
+      "vite.config.ts",
+    ]);
+  });
+
   test("treats modules that import Vite as plugin sources", async () => {
     const result = await runProjectFixture({
       framework: "vite",
@@ -165,6 +202,33 @@ export function shared(config: UserConfig, transform?: (code: string) => string)
     expect(
       result.diagnostics.map((item) => `${item.ruleId} ${item.file.split("/").pop()}`).sort(),
     ).toEqual(["vite/plugin/prefer-transform-filter vite.ts", "vite/plugin/require-name vite.ts"]);
+  });
+
+  test("recognizes inline Vite plugin types without a top-level Vite import", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [preferTransformFilter, requirePluginName],
+      files: {
+        "vite.config.ts": `import { local, named } from './plugins/local'
+export default { plugins: [local(), named()] }`,
+        "plugins/local.ts": `export function local(): import('vite').Plugin {
+  return { load() { return null } }
+}
+export function named(): import('vite').Plugin {
+  return { name: 'named', transform(code) { return code } }
+}
+export const helper = { name: 'helper', transform(code: string) { return code } }`,
+      },
+    });
+
+    expect(
+      result.diagnostics
+        .map(({ ruleId, file, range }) => `${ruleId} ${file.split("/").pop()}:${range?.line}`)
+        .sort(),
+    ).toEqual([
+      "vite/plugin/prefer-transform-filter local.ts:5",
+      "vite/plugin/require-name local.ts:2",
+    ]);
   });
 
   test("needs plugin evidence for hook-shaped objects in modules that import Vite", async () => {
