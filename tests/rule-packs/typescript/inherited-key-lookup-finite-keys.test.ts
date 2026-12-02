@@ -165,6 +165,42 @@ test.each([
     "const ENTITIES: Record<string, string> = { '&amp;': '&' }\nexport const decode = (text: string) => text.replace(/&[a-z]+;|[a-z]+/g, (match) => ENTITIES[match] ?? match)",
   ],
   [
+    "a regex alternative inside a group containing a literal closing parenthesis",
+    "const table: Record<string, string> = { a: 'a' }\nexport const read = (text: string) => text.replace(/(?:[)]|toString)/g, (match) => table[match] ?? match)",
+  ],
+  [
+    "a full regex match whose only delimiter is trimmed",
+    "const table: Record<string, string> = { a: 'a' }\nexport const read = (text: string) => text.replace(/ toString/g, (match) => table[match.trim()] ?? match)",
+  ],
+  [
+    "a date-named method on an unrelated object",
+    "const table: Record<string, number> = { a: 1 }\nexport const read = (input: { toISOString(): string }) => table[input.toISOString()]",
+  ],
+  [
+    "a parameter after a spread argument",
+    "const table: Record<string, number> = { a: 1 }\nfunction read(first: string, key: string, ...rest: string[]) { return table[key] }\nexport const result = (input: [string, string]) => read(...input, 'a')",
+  ],
+  [
+    "rest arguments mutated before iteration",
+    `const table: Record<string, number> = { a: 1 }
+export function read(input: string) {
+  function collect(...keys: string[]) {
+    keys.push(input)
+    for (const key of keys) console.log(table[key])
+  }
+  collect('a')
+}`,
+  ],
+  [
+    "a computed key from a different enum with the same name",
+    `enum Keys { A = 'a' }
+const table: Record<string, number> = { [Keys.A]: 1 }
+export function read() {
+  enum Keys { A = 'toString' }
+  return table[Keys.A]
+}`,
+  ],
+  [
     "an enum member the table does not define",
     "import { Keys } from './keys'\nconst table: Record<string, number> = { [Keys.A]: 1 }\nexport const b = table[Keys.B]",
   ],

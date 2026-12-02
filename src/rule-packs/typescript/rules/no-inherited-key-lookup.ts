@@ -402,11 +402,18 @@ export const noInheritedKeyLookup = createRule({
           return iteratedKeys(binding.init, record, depth + 1);
         if (binding?.kind === "parameter") {
           const passed = callerArguments(binding);
-          if (!passed) return "unknown";
+          if (
+            !passed ||
+            !evidence.references(binding.node).every((reference) => {
+              const parent = evidence.parent(reference);
+              return parent?.type === "ForOfStatement" && parent.right === reference;
+            })
+          )
+            return "unknown";
           return passed.arguments.every((argument) =>
             passed.rest
               ? keyKind(argument, undefined, depth + 1) === "safe"
-              : iteratedKeys(argument, undefined, depth + 1) === "safe",
+              : expression(argument, true)?.type === "ArrayExpression" && literalList(argument),
           )
             ? "safe"
             : "unknown";
@@ -736,15 +743,17 @@ export const noInheritedKeyLookup = createRule({
       }
     }
 
-    function safeWords(regex: AnyNode, group: number): boolean {
-      if (group === 0) return delimitedMatch(regex.pattern ?? "");
+    function safeWords(regex: AnyNode, group: number, transformed: boolean): boolean {
+      if (group === 0)
+        return !transformed && !regex.flags?.includes("v") && delimitedMatch(regex.pattern ?? "");
       const words = groupWords(regex, group);
       return !!words?.every((word) => !PROTOTYPE_KEYS.includes(word.toLowerCase()));
     }
 
     // A key captured by a regex group that only matches listed words cannot name an inherited key.
     function regexGroupKey(node: AnyNode): boolean {
-      let value = expression(node, true);
+      const original = expression(node, true);
+      let value = original;
       while (
         value?.type === "CallExpression" &&
         !value.arguments?.length &&
@@ -769,7 +778,7 @@ export const noInheritedKeyLookup = createRule({
         const binding = array?.type === "Identifier" ? evidence.binding(array) : undefined;
         if (binding?.kind !== "const" || binding.written) return false;
         const regex = matchedRegex(binding.init);
-        return !!regex && safeWords(regex, value.property.value);
+        return !!regex && safeWords(regex, value.property.value, value !== original);
       }
       if (value?.type !== "Identifier") return false;
       const binding = evidence.binding(value);
@@ -779,7 +788,9 @@ export const noInheritedKeyLookup = createRule({
         const declarator = evidence.parent(pattern);
         if (declarator?.type !== "VariableDeclarator" || declarator.id !== pattern) return false;
         const regex = matchedRegex(declarator.init);
-        return !!regex && safeWords(regex, pattern.elements.indexOf(binding.node));
+        return (
+          !!regex && safeWords(regex, pattern.elements.indexOf(binding.node), value !== original)
+        );
       }
       if (binding.kind !== "parameter") return false;
       // `text.replace(/(a|b)/g, (match, group) => ...)` passes the groups after the match.
@@ -796,7 +807,7 @@ export const noInheritedKeyLookup = createRule({
       )
         return false;
       const regex = regexLiteral(call.arguments[0]);
-      return !!regex && safeWords(regex, index);
+      return !!regex && safeWords(regex, index, value !== original);
     }
 
     function calleeText(node: AnyNode): string {
@@ -964,9 +975,14 @@ export const noInheritedKeyLookup = createRule({
       const passed: AnyNode[] = [];
       for (const reference of references) {
         const call = evidence.parent(reference);
-        if (call?.type !== "CallExpression" || call.callee !== reference) return;
+        if (
+          call?.type !== "CallExpression" ||
+          call.callee !== reference ||
+          call.arguments.some((argument: AnyNode) => argument.type === "SpreadElement")
+        )
+          return;
         const values = rest ? call.arguments.slice(index) : [call.arguments[index]];
-        if (values.some((item: AnyNode) => !item || item.type === "SpreadElement")) return;
+        if (values.some((item: AnyNode) => !item)) return;
         passed.push(...values);
       }
       return { rest, arguments: passed };
@@ -1038,8 +1054,17 @@ export const noInheritedKeyLookup = createRule({
       return (
         callee?.type === "MemberExpression" &&
         !callee.computed &&
-        DATE_TEXT_METHODS.has(callee.property?.name)
+        DATE_TEXT_METHODS.has(callee.property?.name) &&
+        dateInstance(callee.object)
       );
+    }
+
+    function dateInstance(node: AnyNode, depth = 0): boolean {
+      const value = expression(node, true);
+      if (value?.type === "NewExpression") return globalPath(value.callee, "Date");
+      if (depth >= 4) return false;
+      const binding = stableBinding(value);
+      return binding?.kind === "const" && dateInstance(binding.init, depth + 1);
     }
 
     // `Mode.Dark` where `enum Mode` in this file gives every member a literal value.
@@ -1070,12 +1095,11 @@ export const noInheritedKeyLookup = createRule({
       if (owner?.type !== "Identifier" || evidence.binding(owner)?.kind !== "other") return false;
       const binding = stableBinding(aliasOf(record));
       const init = binding?.kind === "const" ? expression(binding.init, true) : undefined;
-      const text = describe(key);
       return (
         init?.type === "ObjectExpression" &&
         init.properties.some(
           (property: AnyNode) =>
-            property.type === "Property" && property.computed && describe(property.key) === text,
+            property.type === "Property" && property.computed && sameStableValue(property.key, key),
         )
       );
     }
@@ -1214,6 +1238,7 @@ export const noInheritedKeyLookup = createRule({
         let delimiter = false;
         if (char === "\\") {
           const next = alternative[index + 1] ?? "";
+          if (!/^[dDsSwWbnrtfvB]$/.test(next) && !/^[^\w\u0080-\uFFFF]$/.test(next)) return false;
           delimiter = /[dsWnrt]/.test(next) || !/[\w$]/.test(next);
           end = index + 2;
         } else if (char === "[") {
@@ -1221,17 +1246,10 @@ export const noInheritedKeyLookup = createRule({
           while (end < alternative.length && alternative[end] !== "]")
             end += alternative[end] === "\\" ? 2 : 1;
           const body = alternative.slice(index + 1, end);
-          delimiter = /^(?:\\[dsW]|\\[^\w$]|[^A-Za-z_\\^-])+$/.test(body);
+          delimiter = /^(?:\\[dsW]|\\[^\w$\u0080-\uFFFF]|[^A-Za-z_\\^\u0080-\uFFFF-])+$/.test(body);
           end++;
-        } else if (char === "(") {
-          let depth = 1;
-          while (end < alternative.length && depth > 0) {
-            if (alternative[end] === "\\") end++;
-            else if (alternative[end] === "(") depth++;
-            else if (alternative[end] === ")") depth--;
-            end++;
-          }
-        } else if (!"^$.".includes(char)) delimiter = !/[A-Za-z_]/.test(char);
+        } else if (char === "(") return false;
+        else delimiter = /^[^A-Za-z_^$.\u0080-\uFFFF]$/.test(char);
         const quantifier = /^(?:[?*+]|\{\d*,?\d*\})\??/.exec(alternative.slice(end))?.[0] ?? "";
         if (delimiter && !/^(?:[?*]|\{0)/.test(quantifier)) return true;
         index = end + quantifier.length;
