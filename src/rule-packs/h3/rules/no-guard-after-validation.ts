@@ -8,6 +8,7 @@ import {
   isNitroServerFile,
   report,
   resolveVariable,
+  sourceForNode,
 } from "./shared.js";
 
 const ruleId = "h3/security/no-guard-after-validation";
@@ -47,9 +48,9 @@ export const noGuardAfterValidation = createRule({
     title: "Check access before H3 validates the request",
     description:
       "Flags a defineValidatedHandler or h3-route-tools defineEndpoint route that validates query, headers, or params and awaits an auth guard as the first statement of its handler, with no route middleware.",
-    why: "H3 validates query and headers, and h3-route-tools also validates params, before it calls the handler. A guest who sends an invalid request gets a 400 that can show the schema, such as the allowed values of a field, instead of a 401, and the guard never runs.",
+    why: "H3 validates query and headers, and h3-route-tools also validates params, before it calls the handler. Validation can reject a guest's request (400 by default) and disclose schema details before the guard runs.",
     recommendedReplacement:
-      "Move the guard into the route's middleware, which runs before validation, such as middleware: [onRequest(requireUserSession)]. Wrap a guard that returns the session with onRequest(): H3 sends any value a middleware returns as the response.",
+      "Run the guard in middleware before validation. For method-key endpoints, use the method's own middleware. Preserve the guard's arguments and await it in a block-bodied onRequest callback without returning the session: middleware: [onRequest(async (event) => { await requireUserSession(event); })]. If the guard needs validated data, split out the access check that can run before validation.",
     category: "security",
     severity: "warn",
     confidence: "proven",
@@ -96,26 +97,63 @@ export const noGuardAfterValidation = createRule({
     const validatedParts = (options: AnyNode, eager: Set<string>): string[] => {
       const validate = unwrap(property(options, "validate"));
       if (validate?.type !== "ObjectExpression") return [];
-      return validate.properties.flatMap((item: AnyNode) => {
-        const key = propertyKey(item);
-        return key && eager.has(key) ? [key] : [];
+      return [...eager].filter((key) => {
+        const value = property(validate, key);
+        return value !== undefined && !nullish(value);
       });
     };
 
-    const check = (options: AnyNode, parts: string[]) => {
+    const nullish = (expression: AnyNode): boolean => {
+      const value = unwrap(expression);
+      return (
+        (value?.type === "Literal" && value.value === null) ||
+        (value?.type === "Identifier" &&
+          value.name === "undefined" &&
+          !resolveVariable(ctx, value)) ||
+        (value?.type === "UnaryExpression" && value.operator === "void")
+      );
+    };
+
+    const mayHaveMiddleware = (options: AnyNode): boolean => {
+      const middleware = unwrap(property(options, "middleware"));
+      return (
+        options.properties.some(unknownProperty) ||
+        (middleware !== undefined &&
+          !nullish(middleware) &&
+          !(middleware.type === "ArrayExpression" && middleware.elements.length === 0))
+      );
+    };
+
+    const check = (options: AnyNode, parts: string[], method?: string) => {
       if (!parts.length || mayHaveMiddleware(options)) return;
-      const guard = leadingGuard(property(options, "handler"));
+      const handler = unwrap(property(options, "handler"));
+      const guard = leadingGuard(handler);
       if (!guard) return;
       const name = guard.callee.name;
       const validated = parts.map((part) => `validate.${part}`).join(" and ");
+      const target = method ? `the ${method} operation's middleware` : "the route's middleware";
+      const canShowCall =
+        [guard.callee, ...guard.arguments.slice(1)].every(
+          (node: AnyNode) =>
+            node.type === "Identifier" &&
+            !resolveVariable(ctx, node)?.defs.some(
+              ({ node: definition }) =>
+                definition.range &&
+                definition.range[0] >= handler.range[0] &&
+                definition.range[1] <= handler.range[1],
+            ),
+        ) && handler.params[0].name !== "onRequest";
+      const example = canShowCall
+        ? ` For example: middleware: [onRequest(async (${handler.params[0].name}) => { await ${sourceForNode(guard, ctx.file.text)}; })].`
+        : "";
       report(
         ctx,
         guard,
         ruleId,
         "warn",
         "security",
-        `${name}() runs after ${validated}, so a guest with an invalid request gets a 400 instead of a 401.`,
-        `Move the guard into the route's middleware, which runs before validation: middleware: [onRequest(${name})]. Keep the handler call when it needs the session. Do not pass a guard that returns the session to middleware without onRequest(): H3 sends any value a middleware returns as the response.`,
+        `${name}() runs after ${validated}, so validation can reject a guest's request (400 by default) before the guard runs.`,
+        `Run the guard in ${target} before validation. If all arguments are available there, await the original call inside a block-bodied onRequest callback without returning its result.${example} If the guard depends on validated data or handler-local values, split out the access check that can run earlier. Keep the handler call if it needs the session.`,
       );
     };
 
@@ -134,13 +172,14 @@ export const noGuardAfterValidation = createRule({
           return;
         }
         if (mayHaveMiddleware(options)) return;
-        for (const item of options.properties) {
-          const key = propertyKey(item);
-          const operation = unwrap(item.value);
-          if (!key || !endpointMethods.has(key) || operation?.type !== "ObjectExpression") continue;
-          check(operation, [
-            ...new Set([...shared, ...validatedParts(operation, endpointEagerParts)]),
-          ]);
+        for (const key of endpointMethods) {
+          const operation = unwrap(property(options, key));
+          if (operation?.type !== "ObjectExpression") continue;
+          check(
+            operation,
+            [...new Set([...shared, ...validatedParts(operation, endpointEagerParts)])],
+            key,
+          );
         }
       },
     };
@@ -148,14 +187,15 @@ export const noGuardAfterValidation = createRule({
 });
 
 function property(object: AnyNode, name: string): AnyNode {
-  return object.properties.find((item: AnyNode) => propertyKey(item) === name)?.value;
+  for (let index = object.properties.length - 1; index >= 0; index--) {
+    const item = object.properties[index];
+    if (unknownProperty(item)) return undefined;
+    if (propertyKey(item) === name) return item.kind === "init" ? item.value : undefined;
+  }
 }
 
-function mayHaveMiddleware(options: AnyNode): boolean {
-  return (
-    property(options, "middleware") !== undefined ||
-    options.properties.some((item: AnyNode) => item.type === "SpreadElement")
-  );
+function unknownProperty(property: AnyNode): boolean {
+  return property.type === "SpreadElement" || (property.computed && propertyKey(property) === null);
 }
 
 // h3-route-tools' Nuxt module auto-imports defineEndpoint into server files.

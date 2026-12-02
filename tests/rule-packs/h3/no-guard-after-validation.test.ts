@@ -65,6 +65,29 @@ test("reports a configured app guard", async () => {
   expect(await diagnose(source, { guards: ["requireAdmin"] })).toHaveLength(1);
 });
 
+test("keeps the guard's policy argument and targets the individual method", async () => {
+  const [diagnostic] = await diagnose(`import { defineEndpoint } from 'h3-route-tools';
+    export default defineEndpoint({
+      get: { validate: { params: Params }, async handler(request) { await requireAuthorization(request, isAdmin); return {} } },
+      post: { handler: () => ({}) }
+    })`);
+  expect(diagnostic?.diagnostic.why).toContain("400 by default");
+  const fix = diagnostic?.suggestion ?? diagnostic?.diagnostic.fix;
+  expect(fix).toContain("get operation");
+  expect(fix).toContain(
+    "onRequest(async (request) => { await requireAuthorization(request, isAdmin); })",
+  );
+});
+
+test("treats explicitly empty middleware and schemas as absent", async () => {
+  const source = (query: string) => `import { defineValidatedHandler } from 'h3';
+    export default defineValidatedHandler({ middleware: [], validate: { query: ${query} },
+      async handler(event) { await requireAuth(event); return {} }
+    })`;
+  expect(await diagnose(source("Query"))).toHaveLength(1);
+  expect(await diagnose(source("undefined"))).toHaveLength(0);
+});
+
 test("reports auto-imported definers in a Nitro route", async () => {
   expect(
     await diagnoseNitroRoute(

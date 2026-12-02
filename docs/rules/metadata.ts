@@ -812,9 +812,9 @@ export const ruleDocumentationMetadata = {
   "h3/security/no-guard-after-validation": {
     description:
       "Flags a defineValidatedHandler or h3-route-tools defineEndpoint route that validates query, headers, or params and awaits an auth guard as the first statement of its handler, with no route middleware.",
-    why: "H3 validates query and headers, and h3-route-tools also validates params, before it calls the handler. A guest who sends an invalid request gets a 400 that can show the schema, such as the allowed values of a field, instead of a 401, and the guard never runs.",
+    why: "H3 validates query and headers, and h3-route-tools also validates params, before it calls the handler. Validation can reject a guest's request (400 by default) and disclose schema details before the guard runs.",
     recommendedReplacement:
-      "Move the guard into the route's middleware, which runs before validation, such as middleware: [onRequest(requireUserSession)]. Wrap a guard that returns the session with onRequest(): H3 sends any value a middleware returns as the response.",
+      "Run the guard in middleware before validation. For method-key endpoints, use the method's own middleware. Preserve the guard's arguments and await it in a block-bodied onRequest callback without returning the session: middleware: [onRequest(async (event) => { await requireUserSession(event); })]. If the guard needs validated data, split out the access check that can run before validation.",
     examples: [
       {
         title: "Check access in route middleware",
@@ -822,7 +822,7 @@ export const ruleDocumentationMetadata = {
         invalid:
           "export default defineValidatedHandler({\n  validate: { query: InboxQuery },\n  handler: async (event) => {\n    const { user } = await requireUserSession(event)\n    return listInbox(user.id)\n  },\n})",
         valid:
-          "export default defineValidatedHandler({\n  middleware: [onRequest(requireUserSession)],\n  validate: { query: InboxQuery },\n  handler: async (event) => {\n    const { user } = await requireUserSession(event)\n    return listInbox(user.id)\n  },\n})",
+          "export default defineValidatedHandler({\n  middleware: [onRequest(async (event) => { await requireUserSession(event) })],\n  validate: { query: InboxQuery },\n  handler: async (event) => {\n    const { user } = await requireUserSession(event)\n    return listInbox(user.id)\n  },\n})",
       },
     ],
   },
