@@ -146,12 +146,21 @@ export const noNodeApiInWorker = createRule({
   },
 });
 
+type PublicWorkerLocation = { publicDir: string; base: string };
+
+const workerUrlOrigin = "http://vite.dev";
+
 function isPublicWorker(ctx: RuleContext, url: string): boolean {
   if (!url.startsWith("/") || url.startsWith("//")) return false;
-  const path = url.split(/[?#]/, 1)[0]!;
-  if (path.includes("\\")) return false;
-  const publicDir = workerPublicDir(ctx);
-  if (!publicDir) return false;
+  if (url.split(/[?#]/, 1)[0]!.includes("\\")) return false;
+  const location = workerPublicLocation(ctx);
+  if (!location) return false;
+  const { publicDir, base } = location;
+  const parsed = URL.parse(url, workerUrlOrigin);
+  if (!parsed || parsed.origin !== workerUrlOrigin || !parsed.pathname.startsWith(base))
+    return false;
+  const path = decodeWorkerPath(parsed.pathname.slice(base.length - 1));
+  if (path.includes("\\") || path.endsWith("/")) return false;
   const target = resolve(publicDir, `.${path}`);
   const subpath = relative(publicDir, target);
   return (
@@ -163,29 +172,46 @@ function isPublicWorker(ctx: RuleContext, url: string): boolean {
   );
 }
 
-function workerPublicDir(ctx: RuleContext): string | false {
+function decodeWorkerPath(path: string): string {
+  try {
+    return decodeURI(path);
+  } catch {
+    return path;
+  }
+}
+
+function workerPublicLocation(ctx: RuleContext): PublicWorkerLocation | false {
   const { root, inventory, workspacePackages } = ctx.project;
-  const vite = inventory?.vite as { root?: string; publicDir?: string | false } | undefined;
+  const vite = inventory?.vite as
+    | { root?: string; publicDir?: string | false; base?: string }
+    | undefined;
   if (vite?.publicDir !== undefined) {
-    return vite.publicDir ? resolve(root, vite.root ?? ".", vite.publicDir) : false;
+    return vite.publicDir
+      ? publicWorkerLocation(resolve(root, vite.root ?? ".", vite.publicDir), vite.base ?? "/")
+      : false;
   }
   const projectRoot = resolve(
     root,
     owningWorkspacePackage(workspacePackages ?? [], ctx.file.relativePath),
   );
-  const key = `vite:worker-public-dir:${projectRoot}`;
-  const cached = ctx.cache.get<string | false>(key);
+  const key = `vite:worker-public-location:${projectRoot}`;
+  const cached = ctx.cache.get<PublicWorkerLocation | false>(key);
   if (cached !== undefined) return cached;
-  const publicDir = staticPublicDir(ctx, projectRoot);
-  ctx.cache.set(key, publicDir);
-  return publicDir;
+  const location = staticPublicWorkerLocation(ctx, projectRoot);
+  ctx.cache.set(key, location);
+  return location;
 }
 
-function staticPublicDir(ctx: RuleContext, root: string): string | false {
+function publicWorkerLocation(publicDir: string, base: string): PublicWorkerLocation | false {
+  const pathname = base.startsWith(".") ? "/" : URL.parse(base, workerUrlOrigin)?.pathname;
+  return pathname ? { publicDir, base: pathname.endsWith("/") ? pathname : `${pathname}/` } : false;
+}
+
+function staticPublicWorkerLocation(ctx: RuleContext, root: string): PublicWorkerLocation | false {
   const file = VITE_CONFIG_FILES.map((name) => resolve(root, name)).find((candidate) =>
     ctx.fs.stat(candidate)?.isFile(),
   );
-  if (!file) return resolve(root, "public");
+  if (!file) return { publicDir: resolve(root, "public"), base: "/" };
   const scope = analyzeScript(ctx.fs.readText(file) ?? "", "ts");
   if (!scope) return false;
   const config = staticConfig(scope);
@@ -196,7 +222,12 @@ function staticPublicDir(ctx: RuleContext, root: string): string | false {
   const publicDir = config.has("publicDir")
     ? staticString(resolveConst(scope, config.get("publicDir"), true))
     : "public";
-  return rootOption !== null && publicDir ? resolve(root, rootOption, publicDir) : false;
+  const base = config.has("base")
+    ? staticString(resolveConst(scope, config.get("base"), true))
+    : "/";
+  return rootOption !== null && publicDir && base !== null
+    ? publicWorkerLocation(resolve(root, rootOption, publicDir), base)
+    : false;
 }
 
 function isWorkerConstructor(node: AnyNode): boolean {

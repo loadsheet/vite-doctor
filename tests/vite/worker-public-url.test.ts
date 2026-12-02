@@ -56,14 +56,56 @@ export default { root: appDir, envDir: appDir, publicDir: assetsDir, build: { as
   expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([2]);
 });
 
+test.each(["/app", "/app/", "https://example.test/app/"])(
+  "matches public worker URLs under static base %s",
+  async (base) => {
+    const result = await runRuleFixture({
+      rule: requireWorkerUrlPattern,
+      framework: "vite",
+      files: {
+        "vite.config.ts": `const base = ${JSON.stringify(base)}; export default { base }`,
+        "src/main.ts": [
+          "new Worker('/app/worker.js?version=1#worker')",
+          "new Worker('/worker.js')",
+          "new Worker('/application/worker.js')",
+        ].join("\n"),
+        "public/worker.js": "self.onmessage = () => {}",
+        "public/application/worker.js": "self.onmessage = () => {}",
+      },
+    });
+    expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([2, 3]);
+  },
+);
+
+test("decodes public worker pathnames once before looking up files", async () => {
+  const result = await runRuleFixture({
+    rule: requireWorkerUrlPattern,
+    framework: "vite",
+    files: {
+      "src/main.ts": [
+        "new Worker('/audio%20worker.js')",
+        "new Worker('/literal%2520worker.js')",
+        "new Worker('/literal%20worker.js')",
+      ].join("\n"),
+      "public/audio worker.js": "self.onmessage = () => {}",
+      "public/literal%20worker.js": "self.onmessage = () => {}",
+    },
+  });
+  expect(result.diagnostics.map(({ range }) => range?.line)).toEqual([3]);
+});
+
 test.each([true, false])(
-  "uses Vite's resolved publicDir with a narrower Doctor root (enabled: %s)",
+  "uses Vite's resolved base and publicDir with a narrower Doctor root (enabled: %s)",
   async (enabled) => {
     const result = await runProjectFixture({
       framework: "vite",
       rules: [requireWorkerUrlPattern],
       files: {
-        "main.ts": "new Worker('/worker.js');\nnew Worker('/local-only.js')",
+        "main.ts": [
+          "new Worker('/app/worker.js')",
+          "new Worker('/worker.js')",
+          "new Worker('/app/local-only.js')",
+        ].join("\n"),
         "standalone/worker.js": "self.onmessage = () => {}",
         "public/local-only.js": "self.onmessage = () => {}",
       },
@@ -75,6 +117,7 @@ test.each([true, false])(
               name: "vite",
               contribute: ({ root }) => ({
                 root: dirname(root),
+                base: "/app/",
                 publicDir: enabled ? resolve(root, "standalone") : "",
               }),
             });
@@ -82,6 +125,8 @@ test.each([true, false])(
         },
       ],
     });
-    expect(result.diagnostics.map(({ range }) => range?.line)).toEqual(enabled ? [2] : [1, 2]);
+    expect(result.diagnostics.map(({ range }) => range?.line)).toEqual(
+      enabled ? [2, 3] : [1, 2, 3],
+    );
   },
 );
