@@ -3693,9 +3693,10 @@ export const ruleDocumentationMetadata = {
   },
   "vueuse/prefer-use-scroll-and-element": {
     description:
-      "Finds VueUse project code that should use the supported use scroll and element pattern instead.",
-    why: "VueUse scroll helpers provide reactive coordinates and manage listeners across mounting, target changes, and disposal.",
-    recommendedReplacement: "Use the VueUse-supported use scroll and element pattern instead.",
+      "Finds scroll coordinate and element bounds reads that can use reactive VueUse state. Skips scroll commands and layout snapshots in template gesture handlers, in a Vue nextTick() callback or after a confirmed await, and in watchers with explicit pre or post flush timing. Named callbacks used outside these handlers or schedulers do not get the callback exemption.",
+    why: "VueUse scroll and bounds helpers keep values reactive and manage their listeners and observers.",
+    recommendedReplacement:
+      "Use useWindowScroll() or useElementBounding() when the value needs to stay reactive. Keep native APIs for one-time measurements and scroll commands.",
     examples: [
       {
         title: "Use VueUse scroll helpers",
