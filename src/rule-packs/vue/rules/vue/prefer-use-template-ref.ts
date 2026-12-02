@@ -12,6 +12,7 @@ export const preferUseTemplateRef = createRule({
     docsUrl: "https://vuejs.org/guide/essentials/template-refs.html#accessing-the-refs",
     requires: { sfc: true, template: true, script: true, vue: true },
     prefilter: { calls: ["ref"] },
+    frameworkVersions: { vue: ">=3.5" },
   },
   create(ctx) {
     const refs = new Set<string>();
