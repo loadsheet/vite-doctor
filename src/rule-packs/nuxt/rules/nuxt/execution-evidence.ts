@@ -1725,8 +1725,22 @@ function templateParent(node: AnyNode): AnyNode {
 }
 
 /** Whether a rendered template expression reads the script binding `name`. */
-export function isRenderedTemplateName(ctx: RuleContext, name: string) {
-  return getRenderedReferences(ctx).some((reference) => reference.name === name);
+export function isRenderedTemplateName(
+  ctx: RuleContext,
+  name: string,
+  member?: string,
+  inactive?: ReadonlySet<TemplateElementNode>,
+) {
+  return getRenderedReferences(ctx, inactive).some((reference) => {
+    if (reference.name !== name) return false;
+    if (member === undefined) return true;
+    const parent = templateParent(reference);
+    return (
+      parent?.type === "MemberExpression" &&
+      parent.object === reference &&
+      (parent.computed ? parent.property?.value : parent.property?.name) === member
+    );
+  });
 }
 
 /** Identifiers that rendered template expressions read from script, skipping template locals. */
@@ -2713,7 +2727,7 @@ const EMPTY_BRANCHES: ReadonlySet<TemplateElementNode> = new Set();
 
 export function initiallyInactiveTemplateBranches(
   ctx: RuleContext,
-  portalSlots: ReadonlySet<TemplateElementNode>,
+  portalSlots: ReadonlySet<TemplateElementNode> = EMPTY_BRANCHES,
 ): ReadonlySet<TemplateElementNode> {
   const root = ctx.file.templateAst;
   if (!root || !/\bv-(?:if|else-if|for)\s*=/.test(getTemplateSource(ctx))) return portalSlots;

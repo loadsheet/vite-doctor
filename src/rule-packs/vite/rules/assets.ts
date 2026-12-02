@@ -22,6 +22,8 @@ export const noPublicSrcImport = createRule({
     return {
       ImportDeclaration(node: AnyNode) {
         const source = String(node.source?.value ?? "");
+        const query = source.split("#", 1)[0]?.split("?")[1];
+        if (query?.split("&").some((part) => part === "raw" || part === "inline")) return;
         if (!isPublicImport(ctx, source)) return;
         ctx.report(
           diagnostics.VITE0002({
