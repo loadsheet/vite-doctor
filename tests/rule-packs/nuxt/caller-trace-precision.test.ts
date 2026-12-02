@@ -619,6 +619,29 @@ bus.hook('app:created', read)`),
     },
   ],
   [
+    "an object component that wins over an SFC import for its tag",
+    {
+      ...fromPage(
+        "import ActionPanel from '~/components/ActionPanel.vue'\nconst actionPanel = { props: ['action'], setup(props) { props.action() } }",
+        '<action-panel :action="read" />',
+      ),
+      "app/components/ActionPanel.vue": sfc("defineProps<{ action: () => unknown }>()"),
+    },
+  ],
+  [
+    "a named default import that wins over a default import for its tag",
+    {
+      ...fromPage(
+        "import { default as actionPanel } from '~/components/SsrPanel.vue'\nimport ActionPanel from '~/components/ActionPanel.vue'",
+        '<action-panel :action="read" />',
+      ),
+      "app/components/SsrPanel.vue": sfc(
+        "const props = defineProps<{ action: () => unknown }>(); props.action()",
+      ),
+      "app/components/ActionPanel.vue": sfc("defineProps<{ action: () => unknown }>()"),
+    },
+  ],
+  [
     "a global component with an unregistered namesake",
     {
       ...fromPage("", '<ActionPanel :action="read" />'),
@@ -755,6 +778,17 @@ bus.hook('app:created', read)`),
         '<Child v-slot="{ read }">{{ read() }}</Child>',
       ),
       "app/components/Child.vue": sfc(inline, '<div><slot :read="read" /></div>'),
+    },
+  ],
+  [
+    "a slot prop called through a tag that could bind either of two imports",
+    {
+      [pagePath]: sfc(
+        "import childPanel from '~/components/ChildPanel.vue'\nimport ChildPanel from '~/components/Other.vue'",
+        '<child-panel v-slot="{ read }">{{ read() }}</child-panel>',
+      ),
+      "app/components/ChildPanel.vue": sfc(inline, '<div><slot :read="read" /></div>'),
+      "app/components/Other.vue": "<template><div /></template>",
     },
   ],
   [
