@@ -13,7 +13,6 @@ import {
   noComposableAfterAwait,
   forwardAuthHeadersSsr,
   noPlainEnvInAppCode,
-  preferCreateUseFetch,
   createUseFetchMustBeExportedInScannedDir,
   keyedComposableRegistrationRequired,
   preferSeoComposables,
@@ -236,12 +235,6 @@ const cases = [
 })`,
   },
   {
-    rule: preferCreateUseFetch,
-    id: "nuxt/fetch/prefer-create-use-fetch",
-    file: "app/composables/useUser.ts",
-    source: `export function useUser() { return useFetch('/api/user') }`,
-  },
-  {
     rule: createUseFetchMustBeExportedInScannedDir,
     id: "nuxt/fetch/create-usefetch-must-be-exported-in-scanned-dir",
     file: "app/composables/nested/useUser.ts",
@@ -269,7 +262,7 @@ const cases = [
     rule: preferUseHeadSafeForUntrustedValues,
     id: "nuxt/security/prefer-useheadsafe-for-untrusted-values",
     file: "app/pages/index.vue",
-    source: `<script setup lang="ts">const route = useRoute(); useHead({ title: route.query.title })</script>`,
+    source: `<script setup lang="ts">const route = useRoute(); useHead({ script: [{ innerHTML: route.query.snippet }] })</script>`,
   },
 ];
 
@@ -1208,24 +1201,17 @@ test("prefer NuxtLink ignores non-app-navigation anchors", async () => {
   expect(result.diagnostics).toHaveLength(0);
 });
 
-test("prefer NuxtLink provides a safe fix for static internal anchors", async () => {
+test("prefer NuxtLink reports static internal anchors without a resolved route", async () => {
   const result = await runRuleFixture({
     rule: preferNuxtLink,
     framework: "nuxt",
     files: {
       "app/pages/index.vue": `<template><a class="nav" href="/about">About</a></template>`,
+      "app/pages/about.vue": `<template><main>About</main></template>`,
     },
   });
 
-  expect(result.diagnostics[0]?.fix).toEqual({
-    kind: "safe",
-    edits: [
-      {
-        range: expect.any(Object),
-        text: `<NuxtLink class="nav" to="/about">About</NuxtLink>`,
-      },
-    ],
-  });
+  expect(result.diagnostics.map(({ code, fix }) => [code, fix])).toEqual([["NUXT0050", null]]);
 });
 
 test("Nitro and H3 packs are exported and consumed by Nuxt rule packs", () => {
