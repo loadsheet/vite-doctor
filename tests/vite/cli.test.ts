@@ -177,7 +177,7 @@ test("CLI lists Vite rule metadata with the public package version by default", 
           version: publicPackageVersion,
         }),
       );
-      expect(result.output).not.toContain("nuxt/hydration/no-client-conditional-in-template");
+      expect(result.output).not.toContain("nuxt/hydration/no-browser-global-in-universal-code");
     },
   );
 });

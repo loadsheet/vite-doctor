@@ -1390,21 +1390,6 @@ export const ruleDocumentationMetadata = {
       },
     ],
   },
-  "nuxt/hydration/no-client-conditional-in-template": {
-    description:
-      "Flags client conditional in template in Nuxt hydration code before it leaks into runtime behavior.",
-    why: "Server-rendered markup must match the first client render. Browser-only state, time, randomness, or hash-sensitive URLs can create hydration mismatches.",
-    recommendedReplacement:
-      "Remove client conditional in template, or move it to the Nuxt runtime/API that owns that behavior.",
-    examples: [
-      {
-        title: "Use ClientOnly for client conditions",
-        language: "vue",
-        invalid: '<template>\n  <p v-if="import.meta.client">Client only</p>\n</template>',
-        valid: "<template>\n  <ClientOnly>\n    <p>Client only</p>\n  </ClientOnly>\n</template>",
-      },
-    ],
-  },
   "nuxt/hydration/no-time-dependent-render-without-nuxttime-or-clientonly": {
     description:
       "Flags time-dependent values rendered during SSR before they become hydration mismatches in the browser.",

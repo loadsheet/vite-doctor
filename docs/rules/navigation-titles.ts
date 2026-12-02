@@ -85,7 +85,6 @@ export const ruleNavigationTitles: Record<string, string> = {
   "nuxt/fetch/require-stable-asyncdata-key": "Stable data keys",
   "nuxt/hydration/no-browser-global-in-universal-code": "Browser globals",
   "nuxt/hydration/no-browser-side-effects-in-setup": "Setup side effects",
-  "nuxt/hydration/no-client-conditional-in-template": "Client conditionals",
   "nuxt/hydration/no-time-dependent-render-without-nuxttime-or-clientonly": "Time-based render",
   "nuxt/hydration/prefer-usecookie-for-initial-client-state": "useCookie state",
   "nuxt/hydration/require-clientonly-fallback": "ClientOnly fallback",
