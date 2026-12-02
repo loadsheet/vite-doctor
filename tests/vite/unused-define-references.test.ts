@@ -1,7 +1,7 @@
 import { expect, test } from "vite-plus/test";
 import { transformWithOxc } from "vite";
 import { runProjectFixture } from "../../src/core/testkit.ts";
-import { noUnusedDefine } from "../../src/rules.ts";
+import { noUntypedDefine, noUnusedDefine } from "../../src/rules.ts";
 
 async function diagnose(source: string, key = "__BUILD__", file = "src/main.ts") {
   return runProjectFixture({
@@ -105,4 +105,31 @@ test.each([
       (await diagnose(source, key, `src/main.${extension}`)).diagnostics.map(({ code }) => code),
     ).toEqual(replaced ? [] : ["VITE0007"]);
   }
+});
+
+test("swingmx/webclient vite.config.ts:14 defines a Vue compile-time flag", async () => {
+  const result = await runProjectFixture({
+    framework: "vite",
+    rules: [noUntypedDefine, noUnusedDefine],
+    files: {
+      "package.json": JSON.stringify({ dependencies: { vue: "^3.5.0" } }),
+      "vite.config.ts": `import { defineConfig } from "vite";
+import vue from "@vitejs/plugin-vue";
+export default defineConfig({
+  define: {
+    __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
+    __BUILD__: '1',
+  },
+  plugins: [vue()],
+});`,
+      "src/main.ts": "export const app = true",
+    },
+  });
+
+  expect(
+    result.diagnostics.map(({ code, why }) => `${code}: ${why}`).sort((a, b) => a.localeCompare(b)),
+  ).toEqual([
+    'VITE0006: Vite define global "__BUILD__" is not declared in a project .d.ts file.',
+    'VITE0007: Vite define constant "__BUILD__" is configured but never referenced.',
+  ]);
 });
