@@ -43,7 +43,7 @@ export function isNuxtAppExport(
   }
 }
 
-function isNuxtAppSource(source: string, module: string): boolean {
+export function isNuxtAppSource(source: string, module: string): boolean {
   if (/^(?:#app|nuxt\/app|nuxt)$/.test(source)) return true;
   const path = source.replace(/\.[cm]?[jt]s$/, "");
   return path === `#app/${module}` || path.endsWith(`/nuxt/dist/app/${module}`);
