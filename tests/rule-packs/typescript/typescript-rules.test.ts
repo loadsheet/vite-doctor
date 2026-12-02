@@ -242,6 +242,22 @@ console.log(pair)`,
     expect(result.diagnostics.map((item) => item.range?.line)).toEqual([3, 3, 7]);
   });
 
+  test("reports result evidence that passes through omitted type arguments", async () => {
+    const result = await runProjectFixture({
+      framework: "vite",
+      rules: [noCallerChosenResultType],
+      files: {
+        "src/index.ts": `type Box<T, U = T, V = U> = { value: V }
+type Client<T, U = T> = (input: U) => U
+export declare function box<T>(): Box<T>
+export declare function explicit<T>(): Box<T, string>
+export declare function client<T>(): Client<T>`,
+      },
+    });
+
+    expect(result.diagnostics.map((item) => item.range?.line)).toEqual([3]);
+  });
+
   test("accepts a route map used by a returned client's URL constraint alone", async () => {
     const result = await runProjectFixture({
       framework: "vite",

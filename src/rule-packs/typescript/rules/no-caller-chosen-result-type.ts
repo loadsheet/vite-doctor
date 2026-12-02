@@ -85,7 +85,7 @@ export const noCallerChosenResultType = createRule({
 
 type LocalTypes = {
   resolve: (identifier: AnyNode) => AnyNode;
-  // The type parameters of each local type that reach a result without being an input there.
+  // Result evidence for local declarations and type parameter defaults.
   results: Map<AnyNode, Set<string>>;
 };
 
@@ -126,21 +126,26 @@ function unprovenResultTypes(node: AnyNode, resolve: LocalTypes["resolve"]): Set
   do {
     changed = false;
     result = collectUnprovenResultTypeIdentifiers(node, new Set(), local);
-    for (const [declaration, known] of local.results) {
+    for (const [type, known] of local.results) {
       const body =
-        declaration.type === "TSInterfaceDeclaration"
-          ? [declaration.body, declaration.extends]
-          : declaration.typeAnnotation;
+        type.type === "TSInterfaceDeclaration"
+          ? [type.body, type.extends]
+          : type.type === "TSTypeAliasDeclaration"
+            ? type.typeAnnotation
+            : type;
       const size = known.size;
       const discovered = collectUnprovenResultTypeIdentifiers(body, new Set(), local);
-      for (const parameter of declaration.typeParameters.params) {
-        const name = parameter.name?.name ?? parameter.name;
-        if (discovered.has(name)) known.add(name);
-      }
+      for (const name of discovered) known.add(name);
       changed ||= known.size !== size;
     }
   } while (changed);
   return result;
+}
+
+function localResultEvidence(local: LocalTypes, type: AnyNode): Set<string> {
+  let evidence = local.results.get(type);
+  if (!evidence) local.results.set(type, (evidence = new Set()));
+  return evidence;
 }
 
 function collectUnprovenResultTypeIdentifiers(
@@ -183,8 +188,13 @@ function collectUnprovenResultTypeIdentifiers(
     const declaration = typeArguments.length && local.resolve(typeName);
     const parameters = declaration && declaration.typeParameters?.params;
     if (parameters?.length) {
-      let unproven = local.results.get(declaration);
-      if (!unproven) local.results.set(declaration, (unproven = new Set()));
+      const unproven = new Set(localResultEvidence(local, declaration));
+      for (let index = parameters.length - 1; index >= typeArguments.length; index--) {
+        const parameter = parameters[index];
+        if (parameter.default && unproven.has(parameter.name?.name ?? parameter.name)) {
+          for (const name of localResultEvidence(local, parameter.default)) unproven.add(name);
+        }
+      }
       typeArguments.forEach((argument: AnyNode, index: number) => {
         const parameter = parameters[index]?.name?.name ?? parameters[index]?.name;
         if (typeof parameter !== "string" || unproven.has(parameter))
