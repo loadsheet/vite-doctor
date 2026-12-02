@@ -423,17 +423,6 @@ export function collectReplayableSideEffects(ctx: RuleContext, root: AnyNode): S
   return dedupeSideEffects(matches);
 }
 
-export function hasKeyedRefreshNuxtDataCall(ctx: RuleContext): boolean {
-  let hasKeyedRefresh = false;
-  walkScriptLocal(ctx.file.scriptAst, (node) => {
-    if (hasKeyedRefresh || !ctx.helpers.isCall(node, "refreshNuxtData")) return;
-    const first = node.arguments?.[0];
-    if (!first) return;
-    if (getStaticString(first) || first.type === "ArrayExpression") hasKeyedRefresh = true;
-  });
-  return hasKeyedRefresh;
-}
-
 export function isInsideRouteHook(ctx: RuleContext, node: AnyNode): boolean {
   return (
     findAncestor(node, (parent) => {
