@@ -112,6 +112,7 @@ type NuxtDoctorEvidence = {
   appRegistrationIgnore?: NuxtDoctorManifest["appRegistrationIgnore"];
   pluginRegistrationInputs?: NuxtDoctorManifest["pluginRegistrationInputs"];
   resolvedServerHandlers?: NuxtDoctorManifest["serverHandlers"];
+  serverDispatchCaptured?: boolean;
   nitroHandlerResolutionIncomplete?: boolean;
   resolveNitroRegistration?: (path: string) => string | undefined;
   serverInventory?: Record<string, string[]>;
@@ -149,6 +150,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
     appRegistration: undefined as NuxtDoctorManifest["appRegistration"],
     pluginRegistrationInputs: undefined as NuxtDoctorManifest["pluginRegistrationInputs"],
     resolvedServerHandlers: undefined as NuxtDoctorManifest["serverHandlers"] | undefined,
+    serverDispatchCaptured: undefined as boolean | undefined,
     serverInventory: undefined as Record<string, string[]> | undefined,
     serverHandlerMtimes: undefined as Record<string, number> | undefined,
     pages: undefined as NuxtDoctorManifest["pages"],
@@ -188,6 +190,11 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
         nitro.options.preset,
         ...(nitro.options.preset === "nitro-prerender" ? ["prerender"] : []),
       ]);
+      evidence.serverDispatchCaptured =
+        (nitro.meta?.majorVersion ?? 2) < 3 &&
+        (!nitro.options.baseURL || nitro.options.baseURL === "/") &&
+        !Object.keys(nitro.options.routes ?? {}).length &&
+        (!nitro.options.dev || !toArray(nitro.options.devHandlers).length);
       evidence.resolvedServerHandlers = [...nitro.scannedHandlers, ...nitro.options.handlers]
         .filter((handler: any) => {
           const environmentsForHandler = [handler.env].flat().filter(Boolean);
@@ -242,6 +249,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: any) {
           evidence.resolvedServerHandlers!.splice(matching.index, 0, {
             ...matching.handler,
             route: path,
+            synthetic: true,
           });
       }
       const directories = new Set<string>([
@@ -689,6 +697,7 @@ export async function writeManifest(
       middleware: handler.middleware,
     })),
     resolvedServerHandlers: evidence?.resolvedServerHandlers,
+    serverDispatchCaptured: evidence?.serverDispatchCaptured,
     serverInventory: evidence?.serverInventory,
     serverHandlerMtimes: evidence?.serverHandlerMtimes,
     pages: evidence?.resolvedApp?.pagesResolved

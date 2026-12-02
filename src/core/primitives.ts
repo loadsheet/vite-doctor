@@ -394,6 +394,7 @@ export interface NuxtProjectInfo {
     isCurrent: boolean;
     serverHandlers?: NuxtDoctorManifest["serverHandlers"];
     resolvedServerHandlers?: NuxtDoctorManifest["serverHandlers"];
+    serverDispatchCaptured?: boolean;
     nitroRegistrationResolutionIncomplete?: boolean;
     resolvedRouteRules?: Record<string, unknown>;
     inlineRouteRules?: boolean;
@@ -615,8 +616,16 @@ export interface NuxtDoctorManifest {
    */
   nitroStorage?: NuxtNitroStorage;
   ssr?: boolean;
-  serverHandlers: Array<{ route?: string; file: string; method?: string; middleware?: boolean }>;
+  serverHandlers: Array<{
+    route?: string;
+    file: string;
+    method?: string;
+    middleware?: boolean;
+    synthetic?: boolean;
+  }>;
   resolvedServerHandlers?: NuxtDoctorManifest["serverHandlers"];
+  /** Resolved handlers cover the active router, apart from rows marked synthetic. */
+  serverDispatchCaptured?: boolean;
   serverInventory?: Record<string, string[]>;
   serverHandlerMtimes?: Record<string, number>;
   pages?: Array<{

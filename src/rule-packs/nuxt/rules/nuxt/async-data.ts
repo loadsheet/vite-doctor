@@ -359,6 +359,105 @@ function readonlyRequest(call: AnyNode) {
   return { path, method };
 }
 
+/**
+ * The pathname a `$fetch()` call requests from this app's own server: a root-relative URL, or one
+ * built on `useRequestURL().origin`. `null` when the request may leave the app or is not static.
+ */
+export function getSameOriginRequestPathname(ctx: RuleContext, call: AnyNode): string | null {
+  if (!isNuxtRequestBinding(ctx, call.callee, "$fetch")) return null;
+  const options = unwrapExpression(call.arguments?.[1]);
+  if (
+    options &&
+    (options.type !== "ObjectExpression" ||
+      options.properties.some(
+        (property: AnyNode) =>
+          property.type !== "Property" ||
+          property.kind !== "init" ||
+          property.computed ||
+          ["baseURL", "baseUrl", "onRequest", "__proto__"].includes(
+            propertyKeyName(property) ?? "",
+          ),
+      ))
+  )
+    return null;
+  const request = unwrapExpression(call.arguments?.[0]);
+  let path: string | null = null;
+  if (request?.type === "TemplateLiteral" && request.expressions.length) {
+    const [head, tail] = request.quasis.map((quasi: AnyNode) => quasi.value.cooked ?? "");
+    if (
+      request.expressions.length === 1 &&
+      head === "" &&
+      isRequestOrigin(ctx, request.expressions[0])
+    )
+      path = tail;
+  } else if (request && !isMemberExpression(request)) {
+    path = getStaticStringValue(request);
+  }
+  if (!path?.startsWith("/") || path.startsWith("//") || path.includes("\\")) return null;
+  const url = URL.parse(path, REQUEST_URL_BASE);
+  return url?.origin === new URL(REQUEST_URL_BASE).origin ? url.pathname : null;
+}
+
+function isRequestOrigin(ctx: RuleContext, node: AnyNode): boolean {
+  const member = unwrapExpression(node);
+  if (!member || !isMemberExpression(member) || staticMemberPropertyName(member) !== "origin")
+    return false;
+  let value = unwrapExpression(member.object);
+  if (value?.type === "Identifier") {
+    const variable = importReferences(ctx).get(value.start ?? value.range?.[0])?.resolved;
+    const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
+    if (
+      definition?.type !== "Variable" ||
+      (definition.parent as AnyNode)?.kind !== "const" ||
+      (definition.node as AnyNode).id !== definition.name
+    )
+      return false;
+    value = unwrapExpression((definition.node as AnyNode).init);
+  }
+  return (
+    value?.type === "CallExpression" &&
+    !value.arguments.length &&
+    isNuxtRequestBinding(ctx, value.callee, "useRequestURL")
+  );
+}
+
+function isNuxtRequestBinding(ctx: RuleContext, callee: AnyNode, name: string): boolean {
+  if (callee?.type !== "Identifier") return false;
+  const reference = importReferences(ctx).get(callee.start ?? callee.range?.[0]);
+  if (!reference) return false;
+  let exposed = callee.name;
+  if (reference.resolved) {
+    const definition = reference.resolved.defs[0];
+    if (reference.resolved.defs.length !== 1 || definition?.type !== "ImportBinding") return false;
+    const specifier = definition.node as AnyNode;
+    if (specifier.type !== "ImportSpecifier") return false;
+    exposed = specifier.imported.name ?? specifier.imported.value;
+    const source = (definition.parent as AnyNode).source.value;
+    if (source !== "#imports")
+      return name === "useRequestURL" && exposed === name && /^(?:#app|nuxt\/app)$/.test(source);
+  }
+  if (exposed !== name) return false;
+  const nuxt = ctx.project.nuxt;
+  if (nuxt?.runtimeAutoImportHasResolver) return false;
+  const entries = nuxt?.runtimeAutoImportEntries?.filter(
+    (entry) => !entry.type && (entry.as ?? entry.name) === name,
+  );
+  if (entries?.length) {
+    const [entry] = entries;
+    const from = entry!.from.split("/node_modules/").at(-1)!;
+    return (
+      name === "useRequestURL" &&
+      entries.length === 1 &&
+      entry!.name === name &&
+      /^(?:#app(?:\/composables\/url)?|nuxt\/(?:app|dist\/app\/composables\/url(?:\.js)?))$/.test(
+        from,
+      )
+    );
+  }
+  if (name === "useRequestURL" && nuxt?.autoImportEnabled === false) return false;
+  return !reference.resolved;
+}
+
 export function isWriteLikePath(path: string | null, options: AsyncDataRuleOptions): boolean {
   if (!path) return false;
   const segments = options.writeLikePathSegments ?? DEFAULT_WRITE_LIKE_PATH_SEGMENTS;
