@@ -676,11 +676,16 @@ test("uses Nuxt's configured Vite client prefixes and defines", async () => {
       [noUnprefixedClientEnv],
       {
         "nuxt.config.ts": `export default defineNuxtConfig({
+  experimental: { componentIslands: true },
   vite: { envPrefix: ['APP_'], define: { 'import.meta.env.VERCEL': '"1"' } },
 })`,
         "app/app.vue": `<script setup lang="ts">
 console.log(import.meta.env.APP_NAME, import.meta.env.VERCEL, import.meta.env.VITE_API_URL)
 </script>`,
+        "app/components/Status.server.vue": `<script setup lang="ts">
+console.log(import.meta.env.SERVER_ONLY)
+</script>
+<template><p>Status</p></template>`,
         "server/api/status.ts": "console.log(import.meta.env.SERVER_ONLY)",
       },
       "nuxt",

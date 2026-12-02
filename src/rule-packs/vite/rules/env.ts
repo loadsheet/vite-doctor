@@ -396,7 +396,8 @@ function clientEnvContract(ctx: RuleContext): ClientEnvContract | null {
 function isNuxtClientSource(ctx: RuleContext, appDir: string): boolean {
   if (ctx.file.sourceKind !== "app") return false;
   const path = relative(appDir, ctx.file.path);
-  if (!path || path === ".." || path.startsWith("../")) return false;
+  if (!path || path === ".." || path.startsWith("../") || path.endsWith(".server.vue"))
+    return false;
   if (appDir !== ctx.project.root) return true;
   return (
     path.endsWith(".vue") ||
