@@ -87,6 +87,23 @@ const today = formatDate(new Date())
     expect(result.diagnostics).toEqual([]);
   });
 
+  test.each([
+    '<script type="module" src="/src/renderer.ts"></script>',
+    '<script type="module">import { render } from "./src/renderer.ts"; render()</script>',
+  ])("reports an HTML renderer also reached from an SSR entry: %s", async (html) => {
+    const result = await run({
+      ...utils,
+      "index.html": html,
+      "src/entry-server.ts": "export { render } from './renderer'",
+      "src/renderer.ts":
+        "import { formatDate } from './utils'\nexport const render = () => formatDate(new Date())",
+    });
+
+    expect(result.diagnostics).toMatchObject([
+      { code: "VITE0023", file: expect.stringMatching(/src\/renderer\.ts$/) },
+    ]);
+  });
+
   test("reports a Vite HTML entry named renderer without an SSR entry", async () => {
     const result = await run({
       ...utils,

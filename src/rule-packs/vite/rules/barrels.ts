@@ -3,7 +3,9 @@ import type ts from "typescript";
 import { createRule, type ImportGraph, type RuleContext } from "../../../core/index.js";
 import { loadTypeScript } from "../../../core/internal/lazy-parsers.js";
 import { parseScript } from "../../../core/internal/script.js";
+import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../../../diagnostics.js";
+import { htmlModuleScripts, importSites } from "./html-module-scripts.js";
 import type { AnyNode } from "./shared.js";
 
 const MIN_BARREL_MODULES = 3;
@@ -154,8 +156,37 @@ async function buildOnlyFiles(ctx: RuleContext): Promise<Set<string>> {
         /(?:\.client|\/entry-client)\.[cm]?[jt]sx?$/.test(file) ||
         runtimeDirs.some((dir) => within(dir, file))),
   );
+  maybeClient.push(...(await htmlClientEntries(ctx, fromBuild)));
   for (const file of reachableFiles(graph, maybeClient, buildOnlyEntries)) fromBuild.delete(file);
   return fromBuild;
+}
+
+async function htmlClientEntries(ctx: RuleContext, fromBuild: ReadonlySet<string>) {
+  const { root, workspacePackages = [] } = ctx.project;
+  const entries = new Set<string>();
+  for (const page of await ctx.inventory.sourcePaths("html")) {
+    const text = ctx.fs.readText(page);
+    if (!text) continue;
+    const appRoot = resolve(root, owningWorkspacePackage(workspacePackages, relative(root, page)));
+    const add = (specifier: string) => {
+      if (specifier.startsWith("//") || /^[\w+.-]+:/.test(specifier) || /[?#]/.test(specifier))
+        return;
+      const file = specifier.startsWith("/")
+        ? resolveFile(ctx, resolve(appRoot, `.${specifier}`))
+        : resolveSpecifier(ctx, page, specifier);
+      if (file && fromBuild.has(file)) entries.add(file);
+    };
+    for (const script of await htmlModuleScripts(page, text)) {
+      if ("src" in script) {
+        if (!/^[\w+.-]+:/.test(script.src))
+          add(/^[./]/.test(script.src) ? script.src : `./${script.src}`);
+        continue;
+      }
+      const program = parseScript(`${page}.inline.js`, script.text, "js");
+      if (program) for (const site of importSites(program)) add(site.specifier);
+    }
+  }
+  return entries;
 }
 
 function reachableFiles(
