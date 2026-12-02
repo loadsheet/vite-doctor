@@ -21,7 +21,7 @@ import {
  * parser, that keeps raw HTML from its input.
  */
 export type HtmlSource =
-  | { trust: "trusted" }
+  | { trust: "trusted"; text?: true }
   | { trust: "untrusted"; source: string; via?: string; escaped?: "text" | "fragment" }
   | { trust: "unknown"; source: string; via?: string; escaped?: "text" | "fragment" };
 
@@ -47,11 +47,15 @@ interface Where {
 type Effect = "trusted" | "untrusted" | "markdown";
 
 const TRUSTED: HtmlSource = { trust: "trusted" };
+const TEXT: HtmlSource = { trust: "trusted", text: true };
 const untrusted = (source: string): HtmlSource => ({ trust: "untrusted", source });
 const unknown = (source: string): HtmlSource => ({ trust: "unknown", source });
 
 const RANK = { trusted: 0, unknown: 1, untrusted: 2 } as const;
 function worst(left: HtmlSource, right: HtmlSource): HtmlSource {
+  if (left.trust === "trusted" && right.trust === "trusted") {
+    return left.text && right.text ? TEXT : TRUSTED;
+  }
   const leftEscaped = left.trust !== "trusted" && !!left.escaped;
   const rightEscaped = right.trust !== "trusted" && !!right.escaped;
   if (leftEscaped !== rightEscaped && left.trust !== "trusted" && right.trust !== "trusted") {
@@ -60,11 +64,27 @@ function worst(left: HtmlSource, right: HtmlSource): HtmlSource {
   if (leftEscaped && rightEscaped && left.escaped !== right.escaped) {
     return { ...(RANK[right.trust] > RANK[left.trust] ? right : left), escaped: "fragment" };
   }
-  return RANK[right.trust] > RANK[left.trust] ? right : left;
+  const result = RANK[right.trust] > RANK[left.trust] ? right : left;
+  if (result.trust !== "trusted" && result.escaped === "text") {
+    const other = result === left ? right : left;
+    if (other.trust === "trusted" && !other.text) return { ...result, escaped: "fragment" };
+  }
+  return result;
 }
 
 function withoutEscape<T extends HtmlSource>(source: T): T {
-  return source.trust !== "trusted" && source.escaped ? { ...source, escaped: undefined } : source;
+  if (source.trust === "trusted") return source.text ? { ...source, text: undefined } : source;
+  return source.escaped ? { ...source, escaped: undefined } : source;
+}
+
+function isText(source: HtmlSource): boolean {
+  return source.trust === "trusted" ? !!source.text : source.escaped === "text";
+}
+
+function compose(left: HtmlSource, right: HtmlSource): HtmlSource {
+  return isText(left) && isText(right)
+    ? worst(left, right)
+    : worst(withoutEscape(left), withoutEscape(right));
 }
 
 /** Calls whose result a visitor, a request, or the browser's storage controls. */
@@ -135,7 +155,7 @@ const STRING_METHODS = new Set([
   "valueOf",
 ]);
 /** String and array methods whose result can hold their arguments, not only the receiver. */
-const ARGUMENT_METHODS = new Set(["concat", "join", "padEnd", "padStart", "replace", "replaceAll"]);
+const ARGUMENT_METHODS = new Set(["padEnd", "padStart", "replace", "replaceAll"]);
 const TEXT_PRESERVING_METHODS = new Set([
   "at",
   "charAt",
@@ -240,17 +260,17 @@ export class HtmlSourceTracer {
   private classify(node: AnyNode, path: string[], where: Where): HtmlSource {
     if (++this.steps > MAX_STEPS) return unknown("a value Doctor stopped tracing after many steps");
     node = unwrap(node);
-    if (!node) return TRUSTED;
+    if (!node) return TEXT;
     switch (node.type) {
       case "Literal":
+        return !node.regex && !String(node.value).includes("<") ? TEXT : TRUSTED;
       case "UnaryExpression":
       case "UpdateExpression":
         return TRUSTED;
       case "TemplateLiteral":
         return this.all(node.expressions, [], where, {
-          composed:
-            node.expressions.length > 1 ||
-            node.quasis.some((part: AnyNode) => part.value.cooked?.includes("<")),
+          composed: node.expressions.length > 1,
+          markup: node.quasis.some((part: AnyNode) => part.value.cooked?.includes("<")),
         });
       case "Identifier":
         return this.identifier(node, path, where);
@@ -286,6 +306,7 @@ export class HtmlSourceTracer {
           ),
           collectionElementPath(path),
           where,
+          { composed: true },
         );
       case "ThisExpression":
         return unknown("`this`");
@@ -298,15 +319,15 @@ export class HtmlSourceTracer {
     nodes: AnyNode[],
     path: string[],
     where: Where,
-    { composed = false } = {},
+    { composed = false, markup = false } = {},
   ): HtmlSource {
-    let result = TRUSTED;
+    let result = TEXT;
     for (const node of nodes) {
       const source = this.classify(node, path, where);
-      result = worst(result, composed ? withoutEscape(source) : source);
+      result = composed ? compose(result, source) : worst(result, source);
       if (result.trust === "untrusted" && !result.escaped) break;
     }
-    return result;
+    return markup ? withoutEscape(result) : result;
   }
 
   private object(node: AnyNode, path: string[], where: Where): HtmlSource {
@@ -583,9 +604,12 @@ export class HtmlSourceTracer {
     if (STRING_METHODS.has(method)) {
       const receiver = this.classify(object, [], where);
       if ((method === "replace" || method === "replaceAll") && escapesMarkup(args)) {
-        return receiver.trust === "trusted" ? receiver : { ...receiver, escaped: "text" };
+        return receiver.trust === "trusted" ? TEXT : { ...receiver, escaped: "text" };
       }
-      if (receiver.trust !== "trusted" && receiver.escaped === "text") {
+      if (method === "concat" || method === "join") {
+        return compose(receiver, this.all(args, [], where, { composed: true }));
+      }
+      if (isText(receiver)) {
         if (TEXT_PRESERVING_METHODS.has(method)) return receiver;
         if (method === "replace" || method === "replaceAll") {
           const search = unwrap(args[0]);
@@ -596,7 +620,10 @@ export class HtmlSourceTracer {
             typeof replacement.value === "string"
           ) {
             if (!replacement.value.includes("<")) return receiver;
-            if (/^<(code|strong|em|b|i|span)>\$[1-9]<\/\1>$/.test(replacement.value)) {
+            if (
+              receiver.trust !== "trusted" &&
+              /^<(code|strong|em|b|i|span)>\$[1-9]<\/\1>$/.test(replacement.value)
+            ) {
               return { ...receiver, escaped: "fragment" };
             }
           }
@@ -739,7 +766,7 @@ export class HtmlSourceTracer {
   private rendered(input: AnyNode, renderer: string, where: Where): HtmlSource {
     const result = input ? this.classify(input, [], where) : TRUSTED;
     return result.trust === "trusted"
-      ? result
+      ? withoutEscape(result)
       : { ...withoutEscape(result), via: result.via ?? renderer };
   }
 

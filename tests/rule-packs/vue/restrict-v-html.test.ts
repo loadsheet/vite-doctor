@@ -354,3 +354,37 @@ const intersection = raw.replace(/[a&&<]/gv, '&lt;')
     [16, 17, 18, 19, 20, 21].map((line) => [line, "error"]),
   );
 });
+
+test("preserves text escaping through composition only when every part is text", async () => {
+  const diagnostics = await vHtml({
+    "src/Note.vue": `<script setup>
+import { useRoute } from "vue-router"
+const raw = String(useRoute().query.note)
+const escaped = raw.replace(/</g, "&lt;")
+const prefix = 'Note: '
+const added = prefix + escaped
+const concatenated = prefix.concat(escaped)
+const joined = [prefix, escaped].join('')
+const templated = \`Note: \${escaped} / \${escaped}\`
+const mixed = ['<p title="', escaped, '">Note</p>'].join('')
+const withMarkup = ['title="', escaped].join('<p ')
+const choice = raw.length ? prefix : '<p title="'
+const withChoice = choice + escaped
+const withRaw = \`\${escaped} / \${raw}\`
+</script>
+<template>
+  <p v-html="added" />
+  <p v-html="concatenated" />
+  <p v-html="joined" />
+  <p v-html="templated" />
+  <p v-html="mixed" />
+  <p v-html="withMarkup" />
+  <p v-html="withChoice" />
+  <p v-html="withRaw" />
+</template>`,
+  });
+
+  expect(diagnostics.map(({ line, severity }) => [line, severity])).toEqual(
+    [21, 22, 23, 24].map((line) => [line, "error"]),
+  );
+});

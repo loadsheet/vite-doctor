@@ -25,16 +25,51 @@ export function isVueUseClientCallbackExecution(
     !ctx.file.text.includes("#imports")
   )
     return false;
-  const key = `nuxt:vueuse-callbacks:${ctx.file.hash}:${ctx.file.relativePath}`;
-  let analyze = ctx.cache.get<ReturnType<typeof callbackEvidence>>(key);
-  if (!analyze) {
-    analyze = callbackEvidence(ctx, program, template);
-    ctx.cache.set(key, analyze);
-  }
-  return analyze(owner);
+  return getCallbackEvidence(ctx, program, ctx.file.text, template)?.execution(owner) ?? false;
 }
 
-function callbackEvidence(ctx: RuleContext, program: AnyNode, template: () => string) {
+export function isVueUseClientCallbackRegistration(
+  ctx: RuleContext,
+  source: { program: AnyNode; text: string; template: { source: string } | null },
+  node: AnyNode,
+): boolean {
+  return (
+    getCallbackEvidence(
+      ctx,
+      source.program,
+      source.text,
+      () => source.template?.source ?? "",
+    )?.registration(node) ?? false
+  );
+}
+
+function getCallbackEvidence(
+  ctx: RuleContext,
+  program: AnyNode,
+  text: string,
+  template: () => string,
+) {
+  if (!text.includes("@vueuse/") && !ctx.project.nuxt?.autoImportsAuthoritative) return;
+  const key = "nuxt:vueuse-callbacks";
+  let cache = ctx.cache.get<WeakMap<AnyNode, ReturnType<typeof callbackEvidence>>>(key);
+  if (!cache) {
+    cache = new WeakMap();
+    ctx.cache.set(key, cache);
+  }
+  let analyze = cache.get(program);
+  if (!analyze) {
+    analyze = callbackEvidence(ctx, program, text, template);
+    cache.set(program, analyze);
+  }
+  return analyze;
+}
+
+function callbackEvidence(
+  ctx: RuleContext,
+  program: AnyNode,
+  text: string,
+  template: () => string,
+) {
   const local = createLocalEvidence(program);
   const parent = (node: AnyNode): AnyNode => node?.__doctorParent;
   const isDirectCall = (node: AnyNode) => {
@@ -42,12 +77,14 @@ function callbackEvidence(ctx: RuleContext, program: AnyNode, template: () => st
     return call?.type === "CallExpression" && call.callee === node;
   };
   const guardedCall = (node: AnyNode) =>
-    isDirectCall(node) && ctx.helpers.isClientOnlyExecutionContext(node, ctx.file.text);
+    isDirectCall(node) && ctx.helpers.isClientOnlyExecutionContext(node, text, ctx.project.nuxt);
   const callCache = new WeakMap<object, number>();
   const results = new WeakMap<object, boolean>();
 
   function autoImport(name: string) {
-    const entry = ctx.project.nuxt?.autoImports.get(name);
+    const nuxt = ctx.project.nuxt;
+    if (!nuxt?.autoImportsAuthoritative) return;
+    const entry = nuxt.autoImports.get(name);
     if (entry && !entry.type && vueUseSource(entry.from)) return entry.name;
   }
 
@@ -55,6 +92,7 @@ function callbackEvidence(ctx: RuleContext, program: AnyNode, template: () => st
     if (callee?.type !== "Identifier") return;
     const binding = local.binding(callee);
     if (!binding) return ctx.project.nuxt?.autoImportEnabled ? autoImport(callee.name) : undefined;
+    if (binding.written) return;
     const specifier = parent(binding.node);
     const declaration = parent(specifier);
     if (
@@ -178,13 +216,14 @@ function callbackEvidence(ctx: RuleContext, program: AnyNode, template: () => st
     );
   }
 
-  return (owner: AnyNode) => {
+  function execution(owner: AnyNode) {
     const cached = results.get(owner);
     if (cached !== undefined) return cached;
     const result = prove(owner, new Set());
     results.set(owner, result);
     return result;
-  };
+  }
+  return { execution, registration };
 }
 
 function vueUseSource(source: unknown): boolean {

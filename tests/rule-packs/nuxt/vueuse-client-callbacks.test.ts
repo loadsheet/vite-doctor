@@ -79,6 +79,37 @@ callback()
   expect(result.diagnostics.map((item) => item.range?.line)).toEqual([4, 5]);
 });
 
+test.each([false, true])(
+  "NUXT0029 requires current VueUse auto-imports (explicit: %s)",
+  async (explicit) => {
+    for (const current of [false, true]) {
+      const result = await runRuleFixture({
+        rule: noBrowserGlobalInUniversalCode,
+        framework: "nuxt",
+        files: {
+          ".nuxt/doctor.manifest.json": JSON.stringify({
+            generatedAt: current ? "2100-01-01T00:00:00.000Z" : "2000-01-01T00:00:00.000Z",
+            autoImportEnabled: !explicit,
+            autoImports: [{ name: "useRafFn", from: "@vueuse/core" }],
+          }),
+          "nuxt.config.ts": current
+            ? "export default defineNuxtConfig({})"
+            : "export default defineNuxtConfig({ imports: { imports: [{ name: 'useRafFn', from: '~/utils/frame' }] } })",
+          "app/utils/frame.ts": "export const useRafFn = callback => callback()",
+          "app/components/Callbacks.vue": `<script setup>
+${explicit ? "import { useRafFn } from '#imports'" : ""}
+import { useRafFn as direct } from '@vueuse/core'
+useRafFn(() => document.title)
+direct(() => document.title)
+</script>`,
+        },
+      });
+
+      expect(result.diagnostics.map((item) => item.range?.line)).toEqual(current ? [] : [4]);
+    }
+  },
+);
+
 test("NUXT0029 treats the right side of `import.meta.server ||` as client-only", async () => {
   const result = await runRuleFixture({
     rule: noBrowserGlobalInUniversalCode,
