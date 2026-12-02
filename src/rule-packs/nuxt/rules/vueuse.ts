@@ -1,3 +1,4 @@
+import type { SFCDescriptor } from "@vue/compiler-sfc";
 import {
   createRule,
   defineRulePack,
@@ -9,6 +10,16 @@ import { projectWorkspacePackages } from "../../../core/internal/applicability.j
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
+import { nearestFunctionOrProgram } from "../../../core/rule-authoring.js";
+import { templateBindingUseEvents } from "../../vue/rules/vue/template-reads.js";
+import {
+  constBinding,
+  indexedScript,
+  unwrapTs,
+  valueParent,
+  vueApiCall,
+  type IndexedScript,
+} from "../../vue/rules/vue/vue-api.js";
 import { isNonReference } from "./nuxt/nuxt-config-ast.js";
 import { isVueUseRuntimeFile } from "./vueuse-runtime.js";
 
@@ -426,14 +437,7 @@ export const preferUseScrollAndElement = createRule({
       const callee = ctx.helpers.getCalleeName(node);
       let replacement: string | null = null;
 
-      if (name === "window.scrollX" || name === "window.scrollY") replacement = "useScroll";
-      if (
-        callee === "window.scrollTo" ||
-        callee === "window.scrollBy" ||
-        callee === "scrollTo" ||
-        callee === "scrollBy"
-      )
-        replacement = "useScroll";
+      if (name === "window.scrollX" || name === "window.scrollY") replacement = "useWindowScroll";
       if (
         callee === "getBoundingClientRect" ||
         callee === "Element.getBoundingClientRect" ||
@@ -441,13 +445,14 @@ export const preferUseScrollAndElement = createRule({
       )
         replacement = "useElementBounding";
       if (!replacement) return;
+      if (isLayoutSnapshot(ctx, node)) return;
 
       ctx.helpers.report(
         ctx,
         node,
         diagnostics.NUXT0066({
           why: `${callee || name} is browser-only and imperative.`,
-          fix: `Use VueUse ${replacement}() for reactive browser state.`,
+          fix: `Use VueUse ${replacement}() if the value needs to stay reactive. Keep native reads for one-time measurements.`,
         }),
         {
           ruleId: "vueuse/prefer-use-scroll-and-element",
@@ -464,6 +469,136 @@ export const preferUseScrollAndElement = createRule({
     };
   },
 });
+
+const SCHEDULERS = new Set(["watch", "nextTick"]);
+const GESTURE_EVENTS = new Set([
+  "click",
+  "dblclick",
+  "contextmenu",
+  "submit",
+  "focus",
+  "blur",
+  "change",
+  "pointerup",
+  "pointerdown",
+]);
+
+function isLayoutSnapshot(ctx: RuleContext, node: AnyNode): boolean {
+  const owner = nearestFunctionOrProgram(node);
+  if (!owner || owner.type === "Program") return false;
+  const script = indexedScript(ctx);
+  const callback = script?.nodeAt(owner.type, owner.start);
+  if (!script || !callback) return false;
+  const [parent, value] = valueParent(script, callback);
+  if (isScheduledSnapshot(script, parent, value)) return true;
+
+  const declaration = callback.type === "FunctionDeclaration" ? callback : parent;
+  const binding =
+    callback.type === "FunctionDeclaration"
+      ? script.scopeManager
+          .getDeclaredVariables(callback)
+          .find((variable) => variable.identifiers.includes(callback.id))
+      : parent?.type === "VariableDeclarator" && parent.init === value
+        ? constBinding(script, parent)
+        : undefined;
+  if (binding) {
+    const setup = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup;
+    const outer = script.parent(declaration);
+    const statement = declaration.type === "VariableDeclarator" ? outer : declaration;
+    const container = script.parent(statement)?.type;
+    const templateEvents =
+      setup &&
+      container === "Program" &&
+      statement.range[0] >= setup.loc.start.offset &&
+      statement.range[1] <= setup.loc.end.offset
+        ? templateBindingUseEvents(ctx, binding.name)
+        : undefined;
+    const reads = binding.references.filter((reference) => reference.isRead());
+    if (
+      container !== "ExportNamedDeclaration" &&
+      container !== "ExportDefaultDeclaration" &&
+      (!templateEvents ||
+        [...templateEvents].every((event) => event !== undefined && GESTURE_EVENTS.has(event))) &&
+      !binding.references.some((reference) => reference.isWrite() && !reference.init) &&
+      (reads.length > 0 || templateEvents?.size) &&
+      reads.every(({ identifier }) =>
+        isScheduledSnapshot(script, ...valueParent(script, identifier)),
+      )
+    )
+      return true;
+  }
+
+  if (!callback.async) return false;
+  let read = script.nodeAt(node.type, node.start);
+  if (read && read.range[1] !== node.end) {
+    read = script
+      .nodes(node.type)
+      .find((candidate) => candidate.range[0] === node.start && candidate.range[1] === node.end);
+  }
+  for (let child = read; child && child !== callback;) {
+    const ancestor = script.parent(child);
+    if (ancestor?.type === "BlockStatement") {
+      const index = ancestor.body.indexOf(child);
+      if (
+        index > 0 &&
+        ancestor.body
+          .slice(0, index)
+          .some((statement: AnyNode) => waitsForRender(script, statement))
+      )
+        return true;
+    }
+    child = ancestor;
+  }
+  return false;
+}
+
+function waitsForRender(script: IndexedScript, node: AnyNode): boolean {
+  node = unwrapTs(node);
+  switch (node?.type) {
+    case "AwaitExpression": {
+      const call = unwrapTs(node.argument);
+      return (
+        call?.type === "CallExpression" &&
+        !call.optional &&
+        vueApiCall(script, call.callee, SCHEDULERS) === "nextTick"
+      );
+    }
+    case "ExpressionStatement":
+      return waitsForRender(script, node.expression);
+    case "VariableDeclaration":
+      return node.declarations.some((declaration: AnyNode) =>
+        waitsForRender(script, declaration.init),
+      );
+    case "BlockStatement":
+      return node.body.some((statement: AnyNode) => waitsForRender(script, statement));
+    case "IfStatement":
+      return (
+        waitsForRender(script, node.test) ||
+        (waitsForRender(script, node.consequent) && waitsForRender(script, node.alternate))
+      );
+    default:
+      return false;
+  }
+}
+
+function isScheduledSnapshot(script: IndexedScript, call: AnyNode, callback: AnyNode): boolean {
+  if (call?.type !== "CallExpression") return false;
+  const api = vueApiCall(script, call.callee, SCHEDULERS);
+  if (api === "nextTick") return call.arguments[0] === callback;
+  if (api !== "watch" || call.arguments[1] !== callback) return false;
+  const options = unwrapTs(call.arguments[2]);
+  if (options?.type !== "ObjectExpression") return false;
+  for (let index = options.properties.length - 1; index >= 0; index--) {
+    const property = options.properties[index];
+    if (property.type === "SpreadElement") return false;
+    const key = property.key;
+    if (property.computed && key.type !== "Literal") return false;
+    if ((property.computed ? key.value : (key.name ?? key.value)) !== "flush") continue;
+    const flush = unwrapTs(property.value);
+    return flush?.type === "Literal" && (flush.value === "pre" || flush.value === "post");
+  }
+  return false;
+}
 
 export const rules: DoctorRule[] = [
   preferUseWindowSize,
