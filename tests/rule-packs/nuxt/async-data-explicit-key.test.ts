@@ -283,6 +283,11 @@ async function reload() { await refreshNuxtData('/api/projects') }
 
 test.each([
   ["computed key", "useAsyncData(projectsKey, () => $fetch('/remote'))"],
+  ["getter key", "useAsyncData(() => '/api/projects', () => $fetch('/remote'))"],
+  [
+    "getter key with a referenced handler",
+    "const load = () => $fetch('/remote'); useLazyAsyncData(() => '/api/projects', load)",
+  ],
   ["computed key option", "useFetch('/remote', { key: computed(() => projectsKey) })"],
   ["computed option name", "useFetch('/remote', { [keyName]: '/api/other' })"],
   ["spread arguments", "useFetch(...(['/remote', { key: '/api/projects' }] as const))"],
@@ -297,6 +302,18 @@ async function reload() { await refreshNuxtData('/api/projects') }
       "app/composables/remote.ts": producer,
     }),
   ).toEqual([]);
+});
+
+test("still reports when useAsyncData takes an inline handler and options, not a key", async () => {
+  expect(
+    await findings({
+      "app/app.vue": `<script setup lang="ts">
+const { data } = await useFetch('/api/projects')
+useAsyncData(() => $fetch('/remote'), { lazy: true })
+async function reload() { await refreshNuxtData('/api/projects') }
+</script>`,
+    }),
+  ).toEqual(["app.vue:4"]);
 });
 
 test.each(["refreshNuxtData", "clearNuxtData"])(

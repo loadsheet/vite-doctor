@@ -238,7 +238,9 @@ function visitProducer(
   }
   if (ASYNC_DATA_CALLS.has(callee.name)) {
     const first = unwrapExpression(node.arguments?.[0]);
-    if (first && !isFunctionNode(first)) collectKey(index, first);
+    const second = unwrapExpression(node.arguments?.[1]);
+    const hasPossibleHandler = second && second.type !== "ObjectExpression";
+    if (first && (!isFunctionNode(first) || hasPossibleHandler)) collectKey(index, first);
     return;
   }
   const options = unwrapExpression(node.arguments?.[1]);
