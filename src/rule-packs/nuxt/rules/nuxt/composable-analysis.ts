@@ -1,7 +1,8 @@
-import { relative, resolve } from "pathe";
+import { dirname, relative, resolve } from "pathe";
 import type { AutoImportEntry, RuleContext } from "../../../../core/index.js";
 import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-paths.js";
 import { parseScriptResult } from "../../../../core/internal/script.js";
+import { nuxtAliasBase } from "./app-source-directory.js";
 import type { AnyNode } from "./shared.js";
 
 export interface ExportedFunction {
@@ -228,6 +229,42 @@ export function importSources(program: AnyNode): Map<string, string> {
   return sources;
 }
 
+/** The parsed program of a project script at `base`, which may omit its extension or name a directory. */
+function readProjectModule(
+  ctx: RuleContext,
+  base: string | undefined,
+): { path: string; program: AnyNode } | null {
+  if (!base || base.split("/").includes("node_modules")) return null;
+  const resolutionKey = `nuxt/setup-context-path:${base}`;
+  let path = ctx.cache.get<string | null>(resolutionKey);
+  if (path === undefined) {
+    if (ctx.fs.stat(base)?.isFile()) {
+      path = SCRIPT_EXTENSIONS.some((ext) => base.endsWith(ext)) ? base : null;
+    } else {
+      const candidates = [...SCRIPT_EXTENSIONS, ".json", ".vue"].flatMap((ext) => [
+        `${base}${ext}`,
+        `${base}/index${ext}`,
+      ]);
+      const matches = candidates.filter((candidate) => ctx.fs.stat(candidate)?.isFile());
+      path =
+        matches.length === 1 && SCRIPT_EXTENSIONS.some((ext) => matches[0]!.endsWith(ext))
+          ? matches[0]!
+          : null;
+    }
+    ctx.cache.set(resolutionKey, path);
+  }
+  if (!path) return null;
+  const key = `nuxt/setup-context-ast:${path}`;
+  let program = ctx.cache.get<Record<string, unknown> | null>(key);
+  if (program === undefined) {
+    const text = ctx.fs.readText(path);
+    const parsed = text === undefined ? null : parseScriptResult(path, text);
+    program = parsed && !parsed.errors.length ? parsed.ast : null;
+    ctx.cache.set(key, program);
+  }
+  return program ? { path, program } : null;
+}
+
 /**
  * Returns the API that binds the function to a Vue or Nuxt context, considering only calls in
  * the function's own body; nested callbacks run later and are not part of the contract.
@@ -253,35 +290,7 @@ export function createSetupContextAnalyzer(ctx: RuleContext) {
 
   function localExportRequiresContext(source: string, name: string) {
     if (active.size >= 8) return false;
-    const base = sourcePath(source, aliases, ctx.project.root);
-    if (!base || base.split("/").includes("node_modules")) return false;
-    const resolutionKey = `nuxt/setup-context-path:${base}`;
-    let path = ctx.cache.get<string | null>(resolutionKey);
-    if (path === undefined) {
-      if (ctx.fs.stat(base)?.isFile()) {
-        path = SCRIPT_EXTENSIONS.some((ext) => base.endsWith(ext)) ? base : null;
-      } else {
-        const candidates = [...SCRIPT_EXTENSIONS, ".json", ".vue"].flatMap((ext) => [
-          `${base}${ext}`,
-          `${base}/index${ext}`,
-        ]);
-        const matches = candidates.filter((candidate) => ctx.fs.stat(candidate)?.isFile());
-        path =
-          matches.length === 1 && SCRIPT_EXTENSIONS.some((ext) => matches[0]!.endsWith(ext))
-            ? matches[0]!
-            : null;
-      }
-      ctx.cache.set(resolutionKey, path);
-    }
-    if (!path) return false;
-    const key = `nuxt/setup-context-ast:${path}`;
-    let program = ctx.cache.get<Record<string, unknown> | null>(key);
-    if (program === undefined) {
-      const text = ctx.fs.readText(path);
-      const parsed = text === undefined ? null : parseScriptResult(path, text);
-      program = parsed && !parsed.errors.length ? parsed.ast : null;
-      ctx.cache.set(key, program);
-    }
+    const program = readProjectModule(ctx, sourcePath(source, aliases, ctx.project.root))?.program;
     if (!program) return false;
     const scope = moduleScope(program);
     const exported = scope.exports.get(name);
@@ -632,12 +641,21 @@ function alwaysExits(node: AnyNode): boolean {
 
 interface ModuleScope {
   imports: Map<string, string>;
+  projectImports: Map<string, string | undefined>;
+  namespaceImports: Set<string>;
   bindings: Map<string, AnyNode>;
   appAutoImports: Set<string>;
-  results: Map<AnyNode, boolean>;
+  exports: Map<string, AnyNode>;
+  /** Whether a project module's export may use Vue or Nuxt APIs, true when Doctor cannot read it. */
+  importMayUseFrameworkApi(local: string, visited: Set<AnyNode>): boolean;
 }
 
-export function createModuleScope(ctx: RuleContext, program: AnyNode): ModuleScope {
+export function createModuleScope(
+  ctx: RuleContext,
+  program: AnyNode,
+  file = ctx.file.path,
+  modules = new Map<string, ModuleScope>(),
+): ModuleScope {
   const bindings = new Map<string, AnyNode>();
   for (const statement of program.body ?? []) {
     const declaration =
@@ -657,7 +675,58 @@ export function createModuleScope(ctx: RuleContext, program: AnyNode): ModuleSco
   const appAutoImports = new Set<string>();
   for (const entry of ctx.project.nuxt?.autoImportEntries ?? [])
     if (entry.kind === "app" || entry.kind === "layer") appAutoImports.add(entry.as ?? entry.name);
-  return { imports: importSources(program), bindings, appAutoImports, results: new Map() };
+  const imports = importSources(program);
+  const projectImports = new Map<string, string | undefined>();
+  const aliases = ctx.project.nuxt ? appAliases(ctx.project.nuxt) : [];
+  for (const [local, source] of imports) {
+    const builtin = /^(~~?|@@?)\/(.*)$/.exec(source);
+    if (builtin) {
+      const base = nuxtAliasBase(ctx, file, builtin[1]!, ctx.project.nuxt);
+      projectImports.set(local, base === undefined ? undefined : resolve(base, builtin[2]!));
+    } else {
+      const base = /^\.\.?\//.test(source)
+        ? resolve(dirname(file), source)
+        : sourcePath(source, aliases, ctx.project.root);
+      if (base || PROJECT_SOURCES.test(source)) projectImports.set(local, base);
+    }
+  }
+  const importedNames = new Map<string, string>();
+  const namespaceImports = new Set<string>();
+  for (const statement of program.body ?? []) {
+    if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
+    for (const specifier of statement.specifiers ?? []) {
+      const local = specifier.local?.name;
+      if (!local || specifier.importKind === "type") continue;
+      if (specifier.type === "ImportNamespaceSpecifier") namespaceImports.add(local);
+      else if (specifier.type === "ImportSpecifier")
+        importedNames.set(local, specifier.imported?.name ?? specifier.imported?.value ?? local);
+    }
+  }
+  const importMayUseFrameworkApi = (local: string, visited: Set<AnyNode>) => {
+    const module = readProjectModule(ctx, projectImports.get(local));
+    const name = importedNames.get(local);
+    if (!module || !name) return true;
+    const scope =
+      modules.get(module.path) ?? createModuleScope(ctx, module.program, module.path, modules);
+    const exported = scope.exports.get(name);
+    return exported === undefined || mayUseFrameworkApi(exported, scope, visited, true);
+  };
+  const exports = new Map(
+    exportedFunctions(program)
+      .filter((entry) => !entry.isDefault)
+      .map((entry) => [entry.name, entry.fn]),
+  );
+  const scope = {
+    imports,
+    projectImports,
+    namespaceImports,
+    bindings,
+    appAutoImports,
+    exports,
+    importMayUseFrameworkApi,
+  };
+  modules.set(file, scope);
+  return scope;
 }
 
 /**
@@ -665,17 +734,14 @@ export function createModuleScope(ctx: RuleContext, program: AnyNode): ModuleSco
  * may touch Vue or Nuxt APIs. Unknown globals count as API usage so only provably plain
  * helpers are reported.
  */
-export function mayUseFrameworkApi(node: AnyNode, scope: ModuleScope): boolean {
-  if (!node) return false;
-  const known = scope.results.get(node);
-  if (known !== undefined) return known;
-  scope.results.set(node, false);
-  const found = scanFrameworkApi(node, scope);
-  scope.results.set(node, found);
-  return found;
-}
-
-function scanFrameworkApi(node: AnyNode, scope: ModuleScope): boolean {
+export function mayUseFrameworkApi(
+  node: AnyNode,
+  scope: ModuleScope,
+  visited = new Set<AnyNode>(),
+  fromImport = false,
+): boolean {
+  if (!node || visited.has(node)) return false;
+  visited.add(node);
   const locals = lexicalBindings(node);
   let found = false;
   walk(node, { nested: true }, (current, parent, key) => {
@@ -687,18 +753,26 @@ function scanFrameworkApi(node: AnyNode, scope: ModuleScope): boolean {
     if (scope.bindings.has(name)) {
       const binding = scope.bindings.get(name);
       if (binding?.type === "ClassDeclaration") return;
-      if (mayUseFrameworkApi(binding, scope)) found = true;
+      if (mayUseFrameworkApi(binding, scope, visited, fromImport)) found = true;
       return;
     }
     const source = scope.imports.get(name);
     if (source !== undefined) {
-      if (/^use[A-Z0-9]/.test(name) || FRAMEWORK_SOURCES.test(source)) found = true;
-      else if (!called && PROJECT_SOURCES.test(source) && !/^[A-Z0-9_]+$/.test(name)) found = true;
+      if (/^use[A-Z0-9]/.test(name) || VUE_API_SOURCES.test(source)) found = true;
+      else if (scope.projectImports.has(name))
+        found = called
+          ? scope.importMayUseFrameworkApi(name, visited)
+          : scope.namespaceImports.has(name) || !/^[A-Z0-9_]+$/.test(name);
+      else if (FRAMEWORK_SOURCES.test(source)) found = true;
+      return;
+    }
+    if (name === "$fetch") {
+      found = true;
       return;
     }
     if (!called) return;
     if (/^use[A-Z0-9]/.test(name)) found = true;
-    else if (!PLAIN_GLOBALS.has(name) && !scope.appAutoImports.has(name)) found = true;
+    else if (scope.appAutoImports.has(name) ? fromImport : !PLAIN_GLOBALS.has(name)) found = true;
   });
   return found;
 }

@@ -255,3 +255,25 @@ export function scriptMayName(ctx: RuleContext, pattern: RegExp): boolean {
     (block) => !!block?.content && pattern.test(block.content),
   );
 }
+
+/** In Vue, setup locals cannot bind references in the normal script, but setup imports can. */
+export function unresolvedScriptReferences(
+  scope: ScriptScope,
+  setup?: readonly [number, number],
+): ScopeReference[] {
+  const withinSetup = (offset: number) => setup && offset >= setup[0] && offset < setup[1];
+  const references = [...(scope.scopeManager.globalScope?.through ?? [])];
+  const moduleScope = scope.scopeManager.scopes.find((item) => item.type === "module");
+  if (setup && moduleScope)
+    for (const variable of moduleScope.variables) {
+      const setupLocal =
+        variable.defs.length > 0 &&
+        variable.defs.every(
+          (def) => def.type !== "ImportBinding" && withinSetup(def.name.range[0]),
+        );
+      if (!setupLocal) continue;
+      for (const reference of variable.references)
+        if (!withinSetup(reference.identifier.range[0])) references.push(reference);
+    }
+  return references;
+}

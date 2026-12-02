@@ -24,6 +24,7 @@ interface RunOptions {
   rawCandidates?: boolean;
   layers?: (root: string) => unknown[];
   concurrent?: boolean;
+  excludeVueQuery?: boolean;
 }
 
 function manifestFor(root: string, options: RunOptions) {
@@ -44,6 +45,12 @@ function manifestFor(root: string, options: RunOptions) {
     buildDir: join(root, ".nuxt"),
     generatedAt: new Date(Date.now() + 1000).toISOString(),
     autoImportEnabled: true,
+    ...(options.excludeVueQuery && {
+      autoImportTransform: {
+        include: [],
+        exclude: [{ source: String.raw`\?vue&type=script\b`, flags: "" }],
+      },
+    }),
     autoImports: entries,
     runtimeAutoImports: entries.filter((entry) => !("type" in entry && entry.type)),
     components: [],
@@ -263,6 +270,50 @@ test("an export used only through an auto-import is not reported unused", async 
   });
   expect(autoImportEdges).toEqual(["app/pages/index.vue -formatPrice-> app/utils/format.ts"]);
   expect(deadCode).toEqual([]);
+});
+
+test.each(["script query filter", "erased marker"])(
+  "%s leaves a possible use, not a proven edge",
+  async (mode) => {
+    const { deadCode, autoImportEdges, gaps } = await run(
+      {
+        "app/features/live.ts": "export const useLive = (value: number) => value",
+        "app/pages/index.vue": `<script setup lang="ts">${mode === "erased marker" ? 'type Banner = "@imports-disable"; ' : ""}[1].map(useLive)</script>`,
+      },
+      {
+        excludeVueQuery: mode === "script query filter",
+        autoImports: (root) => [{ name: "useLive", from: join(root, "app/features/live.ts") }],
+      },
+    );
+    expect(deadCode).toEqual([]);
+    expect(autoImportEdges).toEqual([]);
+    expect(gaps).toEqual(
+      expect.arrayContaining([expect.stringContaining("transform eligibility")]),
+    );
+  },
+);
+
+test("a written #imports binding remains proven when the implicit transform is uncertain", async () => {
+  const { deadCode, autoImportEdges, gaps } = await run(
+    {
+      "app/features/written.ts": "export const useWritten = () => 1",
+      "app/features/implicit.ts": "export const useImplicit = () => 2",
+      "app/pages/index.vue": `<script setup lang="ts">
+import { useWritten as load } from '#imports'
+const total = load() + useImplicit()
+</script>`,
+    },
+    {
+      excludeVueQuery: true,
+      autoImports: (root) => [
+        { name: "useWritten", from: join(root, "app/features/written.ts") },
+        { name: "useImplicit", from: join(root, "app/features/implicit.ts") },
+      ],
+    },
+  );
+  expect(deadCode).toEqual([]);
+  expect(autoImportEdges).toEqual(["app/pages/index.vue -useWritten-> app/features/written.ts"]);
+  expect(gaps).toEqual(expect.arrayContaining([expect.stringContaining("transform eligibility")]));
 });
 
 test("without a current Nuxt manifest there are no auto-import edges and the gap is reported", async () => {

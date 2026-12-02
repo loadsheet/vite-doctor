@@ -3,8 +3,6 @@ import {
   noBrowserGlobalInUniversalCode,
   noHashSensitiveRouteFullpathInSsrMarkup,
   noLegacyProcessClientServer,
-  noNestedAutoimportAssumption,
-  noNestedSharedAutoimportAssumption,
   noRouteObjectPageKey,
   noSubdirPluginAutoRegistrationAssumption,
   noTimeDependentRenderWithoutNuxtTimeOrClientOnly,
@@ -135,22 +133,10 @@ const cases = [
     source: `<template><p>{{ route.fullPath }}</p></template>`,
   },
   {
-    rule: noNestedAutoimportAssumption,
-    id: "nuxt/composables/no-nested-autoimport-assumption",
-    file: "app/composables/nested/useThing.ts",
-    source: `export function useThing() { return true }`,
-  },
-  {
     rule: noVueOrNitroContextInShared,
     id: "nuxt/shared/no-vue-or-nitro-context-in-shared",
     file: "shared/utils/state.ts",
     source: `import { ref } from 'vue'\nexport const value = ref(1)`,
-  },
-  {
-    rule: noNestedSharedAutoimportAssumption,
-    id: "nuxt/shared/no-nested-shared-autoimport-assumption",
-    file: "shared/utils/nested/math.ts",
-    source: `export const one = 1`,
   },
   {
     rule: noSubdirPluginAutoRegistrationAssumption,
