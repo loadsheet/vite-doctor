@@ -87,6 +87,19 @@ const today = formatDate(new Date())
     expect(result.diagnostics).toEqual([]);
   });
 
+  test("reports a Vite HTML entry named renderer without an SSR entry", async () => {
+    const result = await run({
+      ...utils,
+      "index.html": '<script type="module" src="/src/renderer.ts"></script>',
+      "src/renderer.ts":
+        "import { formatDate } from './utils'\nconsole.log(formatDate(new Date()))",
+    });
+
+    expect(result.diagnostics).toMatchObject([
+      { code: "VITE0023", file: expect.stringMatching(/src\/renderer\.ts$/) },
+    ]);
+  });
+
   test("groups relative imports by defining module and keeps local aliases", async () => {
     const result = await run({
       ...utils,
