@@ -1,4 +1,5 @@
 import { parseScript } from "../../../../core/internal/script.js";
+import { isClientPluginRegistration } from "./client-only-files.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";
 // oxlint-disable-next-line no-restricted-imports -- uses the authored source boundary; routing Rules disable caching.
 import { selectScanFiles } from "../../../../core/internal/source-inventory.js";
@@ -35,20 +36,33 @@ export interface NuxtAppSource {
   serverDir: string;
 }
 
-export function classifyNuxtFile(ctx: RuleContext): NuxtFileClass {
-  const relativePath = toPosixPath(ctx.file.relativePath);
+export function classifyNuxtFile(ctx: RuleContext, includeStories = false): NuxtFileClass {
   if (isGeneratedFile(ctx)) return "generated";
-  if (isContentDocsPath(relativePath, ctx.file.sourceKind)) return "content-docs";
-  const file = toPosixPath(resolve(ctx.project.root, ctx.file.path));
+  return classifyNuxtPath(ctx, ctx.file.path, ctx.file.sourceKind, includeStories);
+}
+
+function classifyNuxtPath(
+  ctx: RuleContext,
+  path: string,
+  sourceKind?: RuleContext["file"]["sourceKind"],
+  includeStories = false,
+): NuxtFileClass {
+  const file = toPosixPath(resolve(ctx.project.root, path));
+  const relativePath = relative(ctx.project.root, file);
+  if (isContentDocsPath(relativePath, sourceKind)) return "content-docs";
   const source = owningNuxtAppSource(ctx, file);
   const appPath = source ? relative(source.root, file) : relativePath;
   if (isConfigBuildPath(relativePath) || isConfigBuildPath(appPath)) return "config-build";
+  if (isNuxtStoryPath(file)) {
+    if (isExplicitPlugin(ctx, file)) return "runtime-app";
+    if (!includeStories) return "config-build";
+  }
   if (
     ctx.helpers.isNuxtServerFile(relativePath) ||
     (source && isNuxtServerPath(ctx, source, file, appPath))
   )
     return "server-runtime";
-  if (source && ctx.file.sourceKind !== "module" && isRuntimeAppPath(source, file, appPath))
+  if (source && sourceKind !== "module" && isRuntimeAppPath(source, file, appPath))
     return "runtime-app";
   if (isExternalPackagePath(relativePath)) return "external-package";
   return "unknown";
@@ -92,7 +106,8 @@ export function isServerRuntimePath(ctx: RuleContext, file: string) {
   const relativePath = toPosixPath(relative(ctx.project.root, path));
   const source = owningNuxtAppSource(ctx, path);
   const appPath = source ? relative(source.root, path) : relativePath;
-  if (isConfigBuildPath(relativePath) || isConfigBuildPath(appPath)) return false;
+  if (isConfigBuildPath(relativePath) || isConfigBuildPath(appPath) || isNuxtStoryPath(path))
+    return false;
   return (
     ctx.helpers.isNuxtServerFile(relativePath) ||
     (!!source && isNuxtServerPath(ctx, source, path, appPath))
@@ -116,8 +131,34 @@ export function isNuxtRuntimeFile(ctx: RuleContext) {
  * do not turn it off for every route of the page. A component can render on any route, so only
  * pages Doctor maps to routes use route rules.
  */
-export function rendersOnServer(ctx: RuleContext) {
-  return !ctx.project.nuxt?.ssrDisabled && !pageNeverRendersOnServer(ctx.project, ctx.file.path);
+export function rendersOnServer(ctx: RuleContext, file = ctx.file.path) {
+  return !ctx.project.nuxt?.ssrDisabled && !pageNeverRendersOnServer(ctx.project, file);
+}
+
+export function isNuxtSsrEntryPath(ctx: RuleContext, file: string) {
+  if (
+    /(^|\/)\.storybook\//.test(toPosixPath(file)) ||
+    isClientPluginRegistration(ctx, file) ||
+    classifyNuxtPath(ctx, file) !== "runtime-app" ||
+    !rendersOnServer(ctx, file)
+  )
+    return false;
+  const manifest = ctx.project.nuxt?.manifest;
+  const plugins = manifest?.resolvedPlugins;
+  if (plugins?.some((plugin) => resolveSameFile(plugin.file, file) && plugin.mode !== "client"))
+    return true;
+  if (manifest?.serverAppEntryFiles?.some((entry) => resolveSameFile(entry, file))) return true;
+  if (!plugins && isExplicitPlugin(ctx, file)) return true;
+  const source = owningNuxtAppSource(ctx, file);
+  if (!source) return false;
+  const path = relative(source.srcDir, file);
+  return (
+    /^(?:(?:app|error)\.vue|pages\/.+\.vue)$/.test(path) ||
+    (!plugins && /^plugins\/(?:[^/]+|[^/]+\/index)\.[cm]?[jt]sx?$/.test(path)) ||
+    (manifest?.resolvedMiddleware
+      ? manifest.resolvedMiddleware.some((entry) => resolveSameFile(entry, file))
+      : /^middleware\/[^/]+\.global\.[cm]?[jt]sx?$/.test(path))
+  );
 }
 
 export function isExplicitlyScannedByNuxt(ctx: RuleContext, kind: "imports" | "shared") {
@@ -142,10 +183,13 @@ export function isExplicitlyScannedByNuxt(ctx: RuleContext, kind: "imports" | "s
     .some((root) => matchesScanRoot(relativePath, root));
 }
 
-export function isExplicitPlugin(ctx: RuleContext) {
+export function isExplicitPlugin(ctx: RuleContext, path = ctx.file.path) {
   const manifest = ctx.project.nuxt?.manifest;
   if (!manifest?.hasManifest) return false;
-  return manifest.pluginFiles.some((file) => resolveSameFile(file, ctx.file.path));
+  return (
+    manifest.resolvedPlugins?.some((plugin) => resolveSameFile(plugin.file, path)) ||
+    manifest.pluginFiles.some((file) => resolveSameFile(file, path))
+  );
 }
 
 /** The file's path inside its Nuxt app's `pages/` directory, or null outside one. */
@@ -321,6 +365,10 @@ function isConfigBuildPath(relativePath: string) {
     /^(config|scripts|tools|test|tests|\.github)\//.test(relativePath) ||
     isTestSupportPath(relativePath)
   );
+}
+
+export function isNuxtStoryPath(path: string) {
+  return /\.stories\.(?:[cm]ts|[jt]sx?)$/.test(path);
 }
 
 // Test runners load these; Nuxt bundles them only if app code imports them.
