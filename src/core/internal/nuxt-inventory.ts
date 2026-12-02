@@ -44,6 +44,7 @@ export interface NuxtProjectInventory {
   isCurrent: boolean;
   serverHandlers: NuxtDoctorManifest["serverHandlers"];
   resolvedServerHandlers?: NuxtDoctorManifest["serverHandlers"];
+  serverDispatchCaptured?: boolean;
   nitroRegistrationResolutionIncomplete?: boolean;
   resolvedRouteRules?: Record<string, unknown>;
   inlineRouteRules?: boolean;
@@ -132,6 +133,7 @@ export function createNuxtProjectInventory(
     hasManifest: Boolean(manifestPath),
     isCurrent,
     nitroRegistrationResolutionIncomplete: manifest?.nitroRegistrationResolutionIncomplete,
+    serverDispatchCaptured: manifest?.serverDispatchCaptured,
     serverHandlers: (manifest?.serverHandlers ?? []).map((handler) => ({
       ...handler,
       file: resolve(root, handler.file),

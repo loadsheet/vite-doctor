@@ -1,6 +1,7 @@
 import { join, relative, resolve } from "pathe";
 import { createRouter } from "radix3";
 import type { RuleContext } from "../../../core/index.js";
+import { resolvedRouteRulesForPath } from "../../../core/internal/route-rules.js";
 import {
   analyzeScript,
   scopeDialect,
@@ -14,6 +15,7 @@ import {
   nitroRouteFile,
   nitroServerDirs,
   readStaticConfigOptions,
+  runtimeMajor,
 } from "./server-layout.js";
 
 type AnyNode = any;
@@ -31,6 +33,7 @@ interface RouteHandler {
   file: string;
   method?: string;
   env?: string;
+  catchAll?: boolean;
 }
 
 const UNKNOWN: RequestHandlerWrites = { kind: "unknown" };
@@ -69,12 +72,19 @@ function handlersForRequest(
   method: string,
 ): RouteHandler[] | undefined {
   const router = routeHandlerRouter(ctx);
-  const handlers = router?.lookup(pathname)?.handlers as RouteHandler[] | undefined;
-  if (!handlers) return undefined;
+  if (!router) return undefined;
+  if (router.resolved) {
+    const rules = resolvedRouteRulesForPath(ctx.project, pathname);
+    if (!rules || rules.proxy || rules.redirect) return undefined;
+  }
+  const match = router.routes.lookup(pathname);
+  if (!match) return undefined;
+  const { handlers } = match;
   // h3 prefers a handler registered for the method over one that serves every method.
   const exact = handlers.filter((handler) => handler.method === method);
   const selected = exact.length ? exact : handlers.filter((handler) => !handler.method);
-  if (!selected.length || selected.some((handler) => handler.env)) return undefined;
+  if (selected.length !== 1 || handlers.some((handler) => handler.env || handler.catchAll))
+    return undefined;
   return selected;
 }
 
@@ -91,30 +101,59 @@ function routeHandlerRouter(ctx: RuleContext) {
 function buildRouter(ctx: RuleContext) {
   const routes = new Map<string, RouteHandler[]>();
   const add = (route: string, handler: RouteHandler) => {
+    route = route.replace(/:[^/]+/g, ":param").replace(/\/$/, "") || "/";
     const list = routes.get(route);
     if (list) list.push(handler);
     else routes.set(route, [handler]);
   };
   const manifest = ctx.project.nuxt?.manifest;
-  if (manifest?.isCurrent && manifest.resolvedServerHandlers) {
-    for (const handler of manifest.resolvedServerHandlers) {
-      if (handler.middleware || !handler.route) continue;
+  const resolved = !!manifest?.resolvedServerHandlers;
+  if (resolved) {
+    if (!manifest?.isCurrent || !manifest.serverDispatchCaptured) return undefined;
+    for (const handler of manifest.resolvedServerHandlers!) {
+      if (handler.synthetic) continue;
+      if (handler.middleware || !handler.route) return undefined;
+      if (
+        handler.method &&
+        (typeof handler.method !== "string" || handler.method !== handler.method.toLowerCase())
+      )
+        return undefined;
       add(handler.route, {
         file: resolve(ctx.project.root, handler.file),
-        method: handler.method?.toUpperCase(),
+        method: handler.method?.toLowerCase() === "all" ? undefined : handler.method?.toUpperCase(),
       });
     }
   } else {
     // Without Nitro's resolved handlers, only the file routes of a plain Nuxt server directory
     // are known. Modules and config can register more handlers, so those projects stay unknown.
-    if (ctx.project.framework !== "nuxt" || hasCustomScanIgnore(ctx)) return undefined;
-    const options = readStaticConfigOptions(ctx, "nuxt");
+    if (
+      ctx.project.framework !== "nuxt" ||
+      runtimeMajor(ctx.project, "nitro") === 3 ||
+      hasCustomScanIgnore(ctx)
+    )
+      return undefined;
+    const options = staticServerOptions(ctx);
     if (
       hasUnresolvedNitroConfig(ctx, options) ||
-      options.some(({ path }) => EXTRA_HANDLER_OPTIONS.has(path.at(-1)!))
+      hasServerFiles(ctx, join(ctx.project.root, "modules")) ||
+      options.some(
+        ({ path, routeRules }) =>
+          EXTRA_HANDLER_OPTIONS.has(path.at(-1)!) ||
+          [
+            "modules",
+            "baseURL",
+            "scanDirs",
+            "scanSuffixes",
+            "middlewareDir",
+            "apiDir",
+            "routesDir",
+          ].includes(path.at(-1)!) ||
+          (path.at(-1) === "routeRules" && (!routeRules || Object.keys(routeRules).length > 0)),
+      )
     )
       return undefined;
     for (const serverDir of nitroServerDirs(ctx)) {
+      if (hasServerFiles(ctx, join(serverDir, "middleware"))) return undefined;
       for (const dir of ["api", "routes"]) {
         const root = join(serverDir, dir);
         for (const entry of ctx.fs.readDirRecursive(root) ?? []) {
@@ -123,20 +162,32 @@ function buildRouter(ctx: RuleContext) {
           if (!routeFile || !ctx.fs.stat(file)?.isFile()) continue;
           const suffix = entry.match(ROUTE_SUFFIX);
           const route = nitroFileRoutePath(ctx, routeFile);
-          // Handlers that modules register can outrank a catch-all route file.
-          if (route.includes("**")) continue;
           add(route, {
             file,
             method: suffix?.[1]?.toUpperCase(),
             env: suffix?.[2],
+            catchAll: route.includes("**"),
           });
         }
       }
     }
   }
-  return createRouter<{ handlers: RouteHandler[] }>({
-    routes: Object.fromEntries([...routes].map(([route, handlers]) => [route, { handlers }])),
-  });
+  return {
+    routes: createRouter<{ handlers: RouteHandler[] }>({
+      routes: Object.fromEntries([...routes].map(([route, handlers]) => [route, { handlers }])),
+    }),
+    resolved,
+  };
+}
+
+function staticServerOptions(ctx: RuleContext) {
+  return [...readStaticConfigOptions(ctx, "nuxt"), ...readStaticConfigOptions(ctx, "nitro-file")];
+}
+
+function hasServerFiles(ctx: RuleContext, dir: string): boolean {
+  return (ctx.fs.readDirRecursive(dir) ?? []).some(
+    (file) => !file.endsWith(".d.ts") && ctx.fs.stat(join(dir, file))?.isFile(),
+  );
 }
 
 type FileWrites = { kind: "reads" } | { kind: "writes"; label: string } | { kind: "unknown" };
@@ -147,7 +198,7 @@ function handlerFileWrites(ctx: RuleContext, file: string): FileWrites {
   if (cached) return cached;
   const text = ctx.fs.readText(file);
   const scope = text === undefined ? null : analyzeScript(text, scopeDialect(file));
-  const result: FileWrites = scope ? new HandlerWrites(scope).run() : { kind: "unknown" };
+  const result: FileWrites = scope ? new HandlerWrites(scope, ctx).run() : { kind: "unknown" };
   ctx.cache.set(key, result);
   return result;
 }
@@ -155,10 +206,22 @@ function handlerFileWrites(ctx: RuleContext, file: string): FileWrites {
 // What a value is, as far as the handler's effects go. `data` is request input or a value the
 // handler built; methods on it change nothing outside the request. Storage, database and file
 // system handles are where writes happen. `pure` is a schema or helper library without effects.
-type OriginKind = "data" | "event" | "global" | "pure" | "storage" | "db" | "db-query" | "fs";
+type OriginKind =
+  | "data"
+  | "event"
+  | "global"
+  | "pure"
+  | "record"
+  | "storage"
+  | "db"
+  | "db-query"
+  | "statement"
+  | "fs";
 interface Origin {
   kind: OriginKind | "unknown";
   label?: string;
+  properties?: Map<string, Origin>;
+  statement?: "read" | "write" | "unknown";
 }
 
 interface Effect {
@@ -196,7 +259,13 @@ const HANDLER_FACTORIES = new Set([
 ]);
 const HANDLER_HOOKS = new Set(["onRequest", "onBeforeResponse"]);
 const RUNTIME_SOURCES =
-  /^(?:h3|#imports|#nitro|nitropack(?:\/runtime)?|nitro(?:\/runtime)?|nitropack\/runtime\/.*|#internal\/nitro.*|@nuxthub\/core.*)$/;
+  /^(?:h3|#nitro|(?:nitropack|nitro)\/(?:dist\/)?runtime(?:\/.*)?|#internal\/nitro(?:\/.*)?|@nuxthub\/core(?:\/.*)?)$/;
+const HEADER_SETTERS = /^(?:set|append)(?:Response)?Headers?$/;
+const BODY_VALIDATORS = new Set([
+  "readValidatedBody",
+  "getValidatedQuery",
+  "getValidatedRouterParams",
+]);
 const PURE_SOURCES =
   /^(?:zod(?:\/.*)?|valibot|@valibot\/.*|arktype|yup|superstruct|@sinclair\/typebox(?:\/.*)?|pathe|(?:node:)?path|ufo|defu|destr|scule|drizzle-orm)$/;
 const FS_SOURCES = /^(?:(?:node:)?fs(?:\/promises)?|fs-extra)$/;
@@ -329,6 +398,35 @@ const GLOBAL_NAMESPACES = new Set([
 ]);
 const GLOBAL_VALUES = new Set(["undefined", "NaN", "Infinity"]);
 const OBJECT_MUTATORS = new Set(["assign", "defineProperty", "defineProperties", "setPrototypeOf"]);
+const DATA_METHODS = new Set([
+  "at",
+  "charAt",
+  "concat",
+  "endsWith",
+  "includes",
+  "indexOf",
+  "join",
+  "lastIndexOf",
+  "match",
+  "matchAll",
+  "normalize",
+  "padEnd",
+  "padStart",
+  "repeat",
+  "replace",
+  "replaceAll",
+  "search",
+  "slice",
+  "split",
+  "startsWith",
+  "substring",
+  "toLowerCase",
+  "toString",
+  "toUpperCase",
+  "trim",
+  "trimEnd",
+  "trimStart",
+]);
 const STORAGE_READS = new Set([
   "getItem",
   "getItems",
@@ -373,7 +471,7 @@ const DB_READS = new Set([
   "count",
 ]);
 const DB_WRITES = new Set(["insert", "update", "delete", "upsert", "replace"]);
-const DB_STATEMENTS = new Set(["prepare", "exec", "run", "execute", "all", "first", "raw", "sql"]);
+const SQL_EXECUTORS = new Set(["exec", "run", "execute", "all", "get", "first", "raw", "values"]);
 const FS_READS = new Set([
   "readFile",
   "readFileSync",
@@ -435,12 +533,16 @@ class HandlerWrites {
   private readonly roots = new Set<AnyNode>();
   private readonly functions: AnyNode[] = [];
   private readonly followed = new Set<AnyNode>();
+  private readonly pending = new Set<AnyNode>();
   private readonly effects = new WeakMap<AnyNode, Effect>();
   private readonly variableOrigins = new Map<ScopeVariable, Origin>();
   private write: string | undefined;
   private unknown = false;
 
-  constructor(private readonly scope: ScriptScope) {}
+  constructor(
+    private readonly scope: ScriptScope,
+    private readonly ctx: RuleContext,
+  ) {}
 
   run(): FileWrites {
     const roots = this.handlerRoots();
@@ -448,9 +550,11 @@ class HandlerWrites {
     for (const root of roots) {
       this.roots.add(root);
       this.functions.push(root);
+      for (const [position, param] of root.params.entries())
+        this.pending.add(position === 0 && param.type === "AssignmentPattern" ? param.left : param);
+      this.pending.add(root.body);
     }
-    for (let index = 0; index < this.functions.length && !this.write; index++)
-      this.walk(this.functions[index].body);
+    for (const node of this.pending) this.walk(node);
     if (this.write) return { kind: "writes", label: this.write };
     return this.unknown ? { kind: "unknown" } : { kind: "reads" };
   }
@@ -484,7 +588,8 @@ class HandlerWrites {
   }
 
   private walk(node: AnyNode) {
-    if (!node || typeof node.type !== "string" || this.write) return;
+    if (!node || typeof node.type !== "string" || this.write || FUNCTION_TYPES.has(node.type))
+      return;
     this.visit(node);
     for (const key of this.scope.visitorKeys[node.type] ?? []) {
       const child = node[key];
@@ -499,6 +604,13 @@ class HandlerWrites {
       case "NewExpression":
       case "TaggedTemplateExpression":
         this.record(this.effect(node));
+        for (const [index, arg] of (node.arguments ?? []).entries()) {
+          const fn = this.constValue(arg);
+          if (!FUNCTION_TYPES.has(fn?.type)) continue;
+          if (index === 1 && BODY_VALIDATORS.has(this.runtimeName(node.callee) ?? ""))
+            this.follow(fn);
+          else this.unknown = true;
+        }
         return;
       case "AssignmentExpression":
         this.mutate(node.left);
@@ -529,7 +641,7 @@ class HandlerWrites {
     }
     if (target?.type === "MemberExpression") {
       const { kind } = this.origin(target.object);
-      if (kind !== "data" && kind !== "event") this.unknown = true;
+      if (kind !== "data") this.unknown = true;
       return;
     }
     if (target?.type === "ObjectPattern")
@@ -562,16 +674,12 @@ class HandlerWrites {
         : UNKNOWN_EFFECT;
     }
     if (node.type === "TaggedTemplateExpression") {
-      const text = node.quasi.quasis.map((quasi: AnyNode) => quasi.value.cooked ?? "").join("?");
-      if (WRITE_SQL.test(text)) return { effect: "write", origin: DATA, label: "a SQL write" };
       const tag = this.origin(node.tag);
       if (tag.kind === "pure") return { effect: "read", origin: tag };
-      return tag.kind === "db" && READ_SQL.test(text)
-        ? { effect: "read", origin: { kind: "db-query" } }
-        : UNKNOWN_EFFECT;
+      return UNKNOWN_EFFECT;
     }
     const callee = unwrap(node.callee);
-    if (FUNCTION_TYPES.has(callee?.type)) return READ;
+    if (FUNCTION_TYPES.has(callee?.type)) return this.follow(callee, node.arguments);
     if (callee?.type === "Identifier") return this.identifierCall(node, callee);
     if (callee?.type === "MemberExpression") return this.memberCall(node, callee);
     return UNKNOWN_EFFECT;
@@ -579,12 +687,13 @@ class HandlerWrites {
 
   private identifierCall(node: AnyNode, callee: AnyNode): Effect {
     const variable = this.variable(callee);
-    if (!variable) return this.runtimeCall(callee.name, node);
+    const runtime = this.runtimeName(callee);
+    if (runtime) return this.runtimeCall(runtime, node);
+    if (!variable) return UNKNOWN_EFFECT;
     const def = variable.defs[0];
     if (def?.type === "ImportBinding") {
       const source = importSource(def.parent);
       const imported = importedName(def.node);
-      if (RUNTIME_SOURCES.test(source) && imported) return this.runtimeCall(imported, node);
       if (source === "ofetch" && imported && FETCHERS.has(imported)) return this.fetchCall(node);
       if (PURE_SOURCES.test(source)) return { effect: "read", origin: { kind: "pure" } };
       if (FS_SOURCES.test(source) && imported) {
@@ -597,17 +706,32 @@ class HandlerWrites {
       return UNKNOWN_EFFECT;
     }
     const fn = this.functionValue(variable);
-    if (!fn) return UNKNOWN_EFFECT;
-    if (this.isLocal(variable)) return READ;
-    if (!this.followed.has(fn)) {
+    return fn ? this.follow(fn, node.arguments) : UNKNOWN_EFFECT;
+  }
+
+  private follow(fn: AnyNode, args?: AnyNode[]): Effect {
+    if (fn.generator) return UNKNOWN_EFFECT;
+    if (!this.roots.has(fn) && !this.followed.has(fn)) {
       this.followed.add(fn);
       this.functions.push(fn);
     }
+    const spread = args?.findIndex((arg) => arg.type === "SpreadElement") ?? -1;
+    for (const [position, param] of fn.params.entries()) {
+      const arg = unwrap(args?.[position]);
+      const supplied =
+        (spread === -1 || position < spread) &&
+        (arg?.type === "Literal" ||
+          arg?.type === "ObjectExpression" ||
+          arg?.type === "ArrayExpression");
+      this.pending.add(param.type === "AssignmentPattern" && supplied ? param.left : param);
+    }
+    this.pending.add(fn.body);
     // What a same-file helper returns is not traced, so its result is not request data.
     return { effect: "read", origin: UNKNOWN_ORIGIN };
   }
 
   private runtimeCall(name: string, node: AnyNode): Effect {
+    if (HEADER_SETTERS.test(name)) return this.headerEffect(name, node.arguments[1]);
     if (RUNTIME_READERS.has(name) || BUILTIN_FUNCTIONS.has(name)) return READ;
     if (RUNTIME_WRITERS.has(name)) return { effect: "write", origin: DATA, label: `${name}()` };
     if (STORAGE_FACTORIES.has(name))
@@ -618,17 +742,41 @@ class HandlerWrites {
     return UNKNOWN_EFFECT;
   }
 
+  private headerEffect(name: string, value: AnyNode): Effect {
+    const options = this.constValue(value);
+    const headers: Array<string | undefined> = [];
+    if (name.endsWith("Headers")) {
+      if (options?.type !== "ObjectExpression") return UNKNOWN_EFFECT;
+      for (const property of options.properties)
+        headers.push(
+          property.type !== "Property"
+            ? undefined
+            : property.computed
+              ? staticString(property.key)
+              : keyName(property.key),
+        );
+    } else headers.push(staticString(options));
+    if (headers.some((header) => header?.toLowerCase() === "set-cookie"))
+      return { effect: "write", origin: DATA, label: `${name}()` };
+    return headers.includes(undefined) ? UNKNOWN_EFFECT : READ;
+  }
+
   private fetchCall(node: AnyNode, name = "$fetch"): Effect {
     const options = unwrap(node.arguments[1]);
-    if (!options) return READ;
-    if (options.type !== "ObjectExpression") return UNKNOWN_EFFECT;
-    let method = "GET";
-    for (const property of options.properties) {
+    if (options && options.type !== "ObjectExpression") return UNKNOWN_EFFECT;
+    let method: string | undefined;
+    for (const property of options?.properties ?? []) {
       if (property.type !== "Property" || property.computed) return UNKNOWN_EFFECT;
       if (keyName(property.key) !== "method") continue;
       const value = staticString(property.value);
       if (value === undefined) return UNKNOWN_EFFECT;
       method = value.toUpperCase();
+    }
+    if (!method) {
+      const request = unwrap(node.arguments[0]);
+      return staticString(request) !== undefined || request?.type === "TemplateLiteral"
+        ? READ
+        : UNKNOWN_EFFECT;
     }
     if (SAFE_METHODS.has(method)) return READ;
     if (MUTATING_METHODS.has(method))
@@ -642,19 +790,19 @@ class HandlerWrites {
     const object = unwrap(callee.object);
     if (
       object?.type === "Identifier" &&
-      FETCHERS.has(object.name) &&
-      !this.variable(object) &&
+      FETCHERS.has(this.runtimeName(object) ?? "") &&
       (property === "raw" || property === "native")
     )
       return this.fetchCall(node, `${object.name}.${property}`);
     const origin = this.origin(object);
     const label = `${origin.label ?? describe(object)}.${property}()`;
-    if (origin.kind !== "global" && node.arguments.some((arg: AnyNode) => isWriteSql(arg)))
-      return { effect: "write", origin: { kind: "db-query" }, label };
     switch (origin.kind) {
       case "data":
+        return DATA_METHODS.has(property) ? READ : UNKNOWN_EFFECT;
       case "event":
-        return READ;
+        return property === "$fetch" || property === "fetch"
+          ? this.fetchCall(node, `event.${property}`)
+          : UNKNOWN_EFFECT;
       case "pure":
         return { effect: "read", origin };
       case "global":
@@ -668,9 +816,18 @@ class HandlerWrites {
         if (DB_WRITES.has(property))
           return { effect: "write", origin: { kind: "db-query" }, label };
         if (DB_READS.has(property)) return { effect: "read", origin: { kind: "db-query" } };
-        if (DB_STATEMENTS.has(property) && isReadSql(node.arguments[0]))
-          return { effect: "read", origin: { kind: "db-query" } };
+        if (property === "prepare")
+          return {
+            effect: "read",
+            origin: { kind: "statement", statement: sqlKind(node.arguments[0]), label },
+          };
+        if (SQL_EXECUTORS.has(property)) return this.sqlEffect(sqlKind(node.arguments[0]), label);
         return UNKNOWN_EFFECT;
+      case "statement":
+        if (property === "bind") return { effect: "read", origin };
+        return SQL_EXECUTORS.has(property)
+          ? this.sqlEffect(origin.statement, label)
+          : UNKNOWN_EFFECT;
       case "db-query":
         return { effect: "read", origin };
       case "fs":
@@ -681,6 +838,11 @@ class HandlerWrites {
     }
   }
 
+  private sqlEffect(kind: Origin["statement"], label: string): Effect {
+    if (kind === "write") return { effect: "write", origin: DATA, label };
+    return kind === "read" ? READ : UNKNOWN_EFFECT;
+  }
+
   private origin(node: AnyNode): Origin {
     node = unwrap(node);
     switch (node?.type) {
@@ -688,14 +850,24 @@ class HandlerWrites {
         return UNKNOWN_ORIGIN;
       case "Literal":
       case "TemplateLiteral":
-      case "ObjectExpression":
-      case "ArrayExpression":
       case "BinaryExpression":
       case "UnaryExpression":
       case "UpdateExpression":
       case "FunctionExpression":
       case "ArrowFunctionExpression":
         return DATA;
+      case "ObjectExpression": {
+        const properties = new Map<string, Origin>();
+        for (const property of node.properties) {
+          if (property.type !== "Property" || property.kind !== "init") return UNKNOWN_ORIGIN;
+          const name = property.computed ? staticString(property.key) : keyName(property.key);
+          if (name === undefined) return UNKNOWN_ORIGIN;
+          properties.set(name, property.method ? UNKNOWN_ORIGIN : this.origin(property.value));
+        }
+        return { kind: "record", properties };
+      }
+      case "ArrayExpression":
+        return UNKNOWN_ORIGIN;
       case "LogicalExpression":
         return combine(this.origin(node.left), this.origin(node.right));
       case "ConditionalExpression":
@@ -708,8 +880,16 @@ class HandlerWrites {
         return this.effect(node).origin;
       case "MemberExpression": {
         const object = this.origin(node.object);
-        if (object.kind === "event")
-          return memberName(node) === "context" ? UNKNOWN_ORIGIN : object;
+        if (object.kind === "record")
+          return object.properties?.get(memberName(node) ?? "") ?? UNKNOWN_ORIGIN;
+        if (
+          object.kind === "event" ||
+          object.kind === "storage" ||
+          object.kind === "fs" ||
+          object.kind === "db" ||
+          object.kind === "statement"
+        )
+          return UNKNOWN_ORIGIN;
         if (object.kind === "global" && node.object.type !== "Identifier") return DATA;
         return object;
       }
@@ -758,7 +938,7 @@ class HandlerWrites {
             : UNKNOWN_ORIGIN;
         }
         // Parameters of a followed helper come from its callers, which are not traced.
-        return this.followed.has(def.node) ? UNKNOWN_ORIGIN : DATA;
+        return UNKNOWN_ORIGIN;
       }
       case "CatchClause":
         return DATA;
@@ -829,16 +1009,63 @@ class HandlerWrites {
       : null;
   }
 
-  /** The h3 or Nitro name a callee spells: an auto-import, or an import from a runtime package. */
   private runtimeName(callee: AnyNode): string | undefined {
     callee = unwrap(callee);
     if (callee?.type !== "Identifier") return undefined;
     const variable = this.variable(callee);
-    if (!variable) return callee.name;
+    if (!variable) return this.autoImportName(callee.name, false);
     const def = variable.defs[0];
-    return def?.type === "ImportBinding" && RUNTIME_SOURCES.test(importSource(def.parent))
-      ? importedName(def.node)
+    if (variable.defs.length !== 1 || def?.type !== "ImportBinding") return undefined;
+    const name = importedName(def.node);
+    if (!name) return undefined;
+    const source = importSource(def.parent);
+    if (source === "#imports") return this.autoImportName(name, true);
+    return RUNTIME_SOURCES.test(source) ? name : undefined;
+  }
+
+  private autoImportName(name: string, explicit: boolean): string | undefined {
+    const nitro = this.ctx.project.nuxt?.nitroAutoImports;
+    if (nitro?.authoritative && nitro.enabled && !nitro.customResolver && nitro.entries) {
+      const entries = nitro.entries.filter(
+        (entry) => !entry.type && (entry.as ?? entry.name) === name,
+      );
+      if (entries.length) {
+        const source = entries[0]!.from.split("/node_modules/").at(-1)!;
+        return entries.length === 1 && RUNTIME_SOURCES.test(source) ? entries[0]!.name : undefined;
+      }
+    }
+    if (explicit) return undefined;
+    if (BUILTIN_FUNCTIONS.has(name) || name === "fetch" || name === "$fetch") {
+      if (!nitro?.enabled || (nitro.authoritative && nitro.entries && !nitro.customResolver))
+        return nitro || this.usesDefaultAutoImports() ? name : undefined;
+    }
+    if (nitro?.entries || !this.usesDefaultAutoImports()) return undefined;
+    return HANDLER_FACTORIES.has(name) ||
+      ((RUNTIME_READERS.has(name) || RUNTIME_WRITERS.has(name)) &&
+        !/UserSession$|^queryCollection$/.test(name)) ||
+      name === "useStorage"
+      ? name
       : undefined;
+  }
+
+  private usesDefaultAutoImports(): boolean {
+    const key = "nitro:default-handler-auto-imports";
+    const cached = this.ctx.cache.get<boolean>(key);
+    if (cached !== undefined) return cached;
+    const ctx = this.ctx;
+    const options = staticServerOptions(ctx);
+    const plain =
+      !ctx.project.nuxt?.manifest?.resolvedServerHandlers &&
+      !hasUnresolvedNitroConfig(ctx, options) &&
+      !options.some(({ path }) =>
+        path.some((part) =>
+          ["modules", "imports", "nitroAutoImports", "scanDirs", "shared"].includes(part),
+        ),
+      ) &&
+      !hasServerFiles(ctx, join(ctx.project.root, "shared", "utils")) &&
+      !nitroServerDirs(ctx).some((dir) => hasServerFiles(ctx, join(dir, "utils")));
+    ctx.cache.set(key, plain);
+    return plain;
   }
 }
 
@@ -876,14 +1103,13 @@ function sqlText(node: AnyNode): string | undefined {
   return staticString(node);
 }
 
-function isWriteSql(node: AnyNode): boolean {
+function sqlKind(node: AnyNode): Origin["statement"] {
   const text = sqlText(node);
-  return text !== undefined && WRITE_SQL.test(text);
-}
-
-function isReadSql(node: AnyNode): boolean {
-  const text = sqlText(node);
-  return text !== undefined && READ_SQL.test(text);
+  if (text !== undefined) {
+    if (WRITE_SQL.test(text)) return "write";
+    if (READ_SQL.test(text) && !text.trim().replace(/;$/, "").includes(";")) return "read";
+  }
+  return "unknown";
 }
 
 function importSource(declaration: AnyNode): string {

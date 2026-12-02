@@ -654,6 +654,8 @@ function collectOptions(node: any, path: string[], options: StaticConfigOption[]
         "serverHandlers",
         "devServerHandlers",
         "middlewareDir",
+        "modules",
+        "baseURL",
         "scanSuffixes",
         "nitro",
         "imports",

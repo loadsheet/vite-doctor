@@ -76,8 +76,9 @@ test.each([
 })`,
   ],
   [
-    "hubDatabase().prepare()",
-    `export default defineEventHandler(async (event) => {
+    "hubDatabase().prepare().run()",
+    `import { hubDatabase } from '@nuxthub/core/runtime/database'
+export default defineEventHandler(async (event) => {
   const { name } = await readBody(event)
   await hubDatabase().prepare('INSERT INTO renders (name) VALUES (?1)').bind(name).run()
   return { html: '' }
@@ -85,7 +86,8 @@ test.each([
   ],
   [
     "useDrizzle().insert()",
-    `export default defineEventHandler(async (event) => {
+    `import { useDrizzle } from '@nuxthub/core/runtime/database'
+export default defineEventHandler(async (event) => {
   const { name } = await readBody(event)
   await useDrizzle().insert(tables.renders).values({ name })
   return { html: '' }
@@ -120,6 +122,109 @@ const possibleWrite = {
   confidence: "heuristic-medium",
   message: "This async-data handler sends a POST $fetch() request that may write and can replay.",
 };
+
+const preview = { "app/components/Preview.vue": page("'/api/render'") };
+const handler = (body: string) => `export default defineEventHandler(async (event) => { ${body} })`;
+const storageWrite = "useStorage('data').setItem('key', 'value')";
+
+test.each([
+  [
+    "an uncalled nested helper",
+    handler(`function save() { return ${storageWrite} } return 'preview'`),
+  ],
+  [
+    "SQL text in a string method",
+    handler("return String('preview').replace('UPDATE users SET', 'redacted')"),
+  ],
+  [
+    "a statement that is only prepared",
+    `import { useDatabase } from 'nitropack/runtime'; ${handler("useDatabase().prepare('INSERT INTO renders VALUES (1)'); return 'preview'")}`,
+  ],
+])("does not mistake %s for a write", async (_, source) => {
+  expect(await findings({ ...preview, "server/api/render.post.ts": source })).toEqual([]);
+});
+
+test.each([
+  [
+    "a called nested helper",
+    handler(`function save() { return ${storageWrite} } return save()`),
+    "useStorage().setItem()",
+  ],
+  [
+    "a called helper's default parameter",
+    `function save(value = ${storageWrite}) { return value }\n${handler("return save()")}`,
+    "useStorage().setItem()",
+  ],
+  [
+    "event fetch",
+    handler("return event.$fetch('/api/draft', { method: 'PATCH' })"),
+    "a PATCH event.$fetch()",
+  ],
+  [
+    "a cookie header",
+    handler("setResponseHeader(event, 'sEt-CoOkIe', 'session=value')"),
+    "setResponseHeader()",
+  ],
+  [
+    "a storage handle in an object",
+    handler(
+      `const services = { storage: useStorage('data') }; return services.storage.setItem('key', 'value')`,
+    ),
+    "useStorage().setItem()",
+  ],
+])("recognizes %s as a write", async (_, source, label) => {
+  expect(await findings({ ...preview, "server/api/render.post.ts": source })).toEqual([
+    expect.objectContaining({ severity: "error", message: expect.stringContaining(label) }),
+  ]);
+});
+
+test.each([
+  [
+    "static proxy rules",
+    {
+      "nuxt.config.ts":
+        "export default defineNuxtConfig({ routeRules: { '/api/**': { proxy: '/api/draft' } } })",
+    },
+  ],
+  ["server middleware", { "server/middleware/intercept.ts": handler("return 'intercepted'") }],
+  [
+    "an unknown tag receiving SQL text",
+    {
+      "server/api/render.post.ts": `import { tag } from '../util'; ${handler("return tag`UPDATE users SET name = 'preview'`")}`,
+    },
+  ],
+  [
+    "a callback whose invocation is unknown",
+    { "server/api/render.post.ts": handler(`return [1].map(() => ${storageWrite})`) },
+  ],
+  [
+    "a project-defined server auto-import",
+    { "server/utils/readBody.ts": `export const readBody = () => ${storageWrite}` },
+  ],
+  [
+    "a local fetch binding",
+    {
+      "app/components/Preview.vue": preview["app/components/Preview.vue"].replace(
+        "const props",
+        "const $fetch = async () => ({ html: 'fixture' })\nconst props",
+      ),
+      "server/api/render.post.ts": handler(`return ${storageWrite}`),
+    },
+  ],
+  [
+    "an import of a different request URL helper",
+    {
+      "app/components/Preview.vue": page("`${useRequestURL().origin}/api/render`").replace(
+        "const props",
+        "import { useRuntimeConfig as useRequestURL } from '#app'\nconst props",
+      ),
+    },
+  ],
+])("keeps the warning with %s", async (_, files) => {
+  expect(
+    await findings({ ...preview, "server/api/render.post.ts": readOnlyRender, ...files }),
+  ).toEqual([possibleWrite]);
+});
 
 test.each([
   ["no route file", {}],
@@ -190,6 +295,8 @@ test("Mokkapps/nuxt-email-renderer client/app/components/EmailTemplateViewer.vue
       "app/components/EmailTemplateViewer.vue": page("'/__nuxt-email-renderer/api/render'"),
       ".nuxt/doctor.manifest.json": JSON.stringify({
         generatedAt: "2100-01-01T00:00:00.000Z",
+        serverDispatchCaptured: true,
+        resolvedRouteRules: {},
         resolvedServerHandlers: [
           {
             file: "node_modules/nuxt-email-renderer/dist/runtime/server/api/emails/render.post.js",
@@ -217,6 +324,8 @@ test("follows a manifest route to a module handler that only reads", async () =>
       "app/components/EmailTemplateViewer.vue": page("'/__emails/api/render'"),
       ".nuxt/doctor.manifest.json": JSON.stringify({
         generatedAt: "2100-01-01T00:00:00.000Z",
+        serverDispatchCaptured: true,
+        resolvedRouteRules: {},
         resolvedServerHandlers: [
           {
             file: "node_modules/emails/dist/runtime/render.post.js",
@@ -246,3 +355,95 @@ test("keeps the POST warning when baseURL sends the request elsewhere", async ()
     }),
   ).toEqual([possibleWrite]);
 });
+
+const renderRegistration = {
+  route: "/api/render",
+  method: "post",
+  file: "server/api/render.post.ts",
+};
+function manifest(overrides: Record<string, unknown> = {}) {
+  return JSON.stringify({
+    generatedAt: "2100-01-01T00:00:00.000Z",
+    serverDispatchCaptured: true,
+    resolvedServerHandlers: [renderRegistration],
+    resolvedRouteRules: {},
+    routeRulePageMtimes: {},
+    ...overrides,
+  });
+}
+
+test.each([
+  ["resolved proxy", { resolvedRouteRules: { "/api/**": { proxy: { to: "/api/draft" } } } }],
+  [
+    "resolved redirect",
+    { resolvedRouteRules: { "/api/render": { redirect: { to: "/api/draft" } } } },
+  ],
+  ["unrecorded runtime routes", { serverDispatchCaptured: false }],
+  [
+    "middleware",
+    {
+      resolvedServerHandlers: [
+        renderRegistration,
+        { file: "server/middleware/intercept.ts", middleware: true },
+      ],
+    },
+  ],
+  [
+    "a duplicate registration",
+    {
+      resolvedServerHandlers: [
+        renderRegistration,
+        { ...renderRegistration, file: "server/replacement.ts" },
+      ],
+    },
+  ],
+])("keeps the warning with manifest evidence of %s", async (_, overrides) => {
+  expect(
+    await findings({
+      ...preview,
+      ".nuxt/doctor.manifest.json": manifest(overrides),
+      "server/api/render.post.ts": "export default () => 'preview'",
+      "server/replacement.ts": `import { useStorage } from 'nitropack/runtime'; export default () => ${storageWrite}`,
+    }),
+  ).toEqual([possibleWrite]);
+});
+
+test("ignores a synthetic cache route and follows the dispatched parameter route", async () => {
+  expect(
+    await findings({
+      ...preview,
+      ".nuxt/doctor.manifest.json": manifest({
+        resolvedServerHandlers: [
+          { ...renderRegistration, synthetic: true },
+          { ...renderRegistration, route: "/api/**:path" },
+          { ...renderRegistration, route: "/api/:name", file: "server/api/[name].post.ts" },
+        ],
+      }),
+      "server/api/render.post.ts": "export default () => 'preview'",
+      "server/api/[name].post.ts": `import { useStorage } from 'nitropack/runtime'; export default () => ${storageWrite}`,
+    }),
+  ).toEqual([
+    expect.objectContaining({
+      severity: "error",
+      message: expect.stringContaining("server/api/[name].post.ts"),
+    }),
+  ]);
+});
+
+test.each(["h3", "server/utils/readBody.ts"])(
+  "checks a #imports reader's registry provider: %s",
+  async (from) => {
+    expect(
+      await findings({
+        ...preview,
+        ".nuxt/doctor.manifest.json": manifest({
+          nitroAutoImportEnabled: true,
+          nitroAutoImports: [{ name: "readBody", from }],
+        }),
+        "server/api/render.post.ts":
+          "import { readBody as read } from '#imports'; export default event => read(event)",
+        "server/utils/readBody.ts": `export const readBody = () => ${storageWrite}`,
+      }),
+    ).toEqual(from === "h3" ? [] : [possibleWrite]);
+  },
+);

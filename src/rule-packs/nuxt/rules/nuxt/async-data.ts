@@ -364,6 +364,7 @@ function readonlyRequest(call: AnyNode) {
  * built on `useRequestURL().origin`. `null` when the request may leave the app or is not static.
  */
 export function getSameOriginRequestPathname(ctx: RuleContext, call: AnyNode): string | null {
+  if (!isNuxtRequestBinding(ctx, call.callee, "$fetch")) return null;
   const options = unwrapExpression(call.arguments?.[1]);
   if (
     options &&
@@ -371,8 +372,11 @@ export function getSameOriginRequestPathname(ctx: RuleContext, call: AnyNode): s
       options.properties.some(
         (property: AnyNode) =>
           property.type !== "Property" ||
+          property.kind !== "init" ||
           property.computed ||
-          ["baseURL", "baseUrl"].includes(propertyKeyName(property) ?? ""),
+          ["baseURL", "baseUrl", "onRequest", "__proto__"].includes(
+            propertyKeyName(property) ?? "",
+          ),
       ))
   )
     return null;
@@ -410,15 +414,48 @@ function isRequestOrigin(ctx: RuleContext, node: AnyNode): boolean {
       return false;
     value = unwrapExpression((definition.node as AnyNode).init);
   }
-  if (value?.type !== "CallExpression" || value.callee?.type !== "Identifier") return false;
-  if (value.callee.name !== "useRequestURL") return false;
-  const callee = importReferences(ctx).get(value.callee.start ?? value.callee.range?.[0]);
-  const definition = callee?.resolved?.defs[0];
   return (
-    !callee?.resolved ||
-    (definition?.type === "ImportBinding" &&
-      /^(?:#imports|#app|nuxt\/app)$/.test((definition.parent as AnyNode).source.value))
+    value?.type === "CallExpression" &&
+    !value.arguments.length &&
+    isNuxtRequestBinding(ctx, value.callee, "useRequestURL")
   );
+}
+
+function isNuxtRequestBinding(ctx: RuleContext, callee: AnyNode, name: string): boolean {
+  if (callee?.type !== "Identifier") return false;
+  const reference = importReferences(ctx).get(callee.start ?? callee.range?.[0]);
+  if (!reference) return false;
+  let exposed = callee.name;
+  if (reference.resolved) {
+    const definition = reference.resolved.defs[0];
+    if (reference.resolved.defs.length !== 1 || definition?.type !== "ImportBinding") return false;
+    const specifier = definition.node as AnyNode;
+    if (specifier.type !== "ImportSpecifier") return false;
+    exposed = specifier.imported.name ?? specifier.imported.value;
+    const source = (definition.parent as AnyNode).source.value;
+    if (source !== "#imports")
+      return name === "useRequestURL" && exposed === name && /^(?:#app|nuxt\/app)$/.test(source);
+  }
+  if (exposed !== name) return false;
+  const nuxt = ctx.project.nuxt;
+  if (nuxt?.runtimeAutoImportHasResolver) return false;
+  const entries = nuxt?.runtimeAutoImportEntries?.filter(
+    (entry) => !entry.type && (entry.as ?? entry.name) === name,
+  );
+  if (entries?.length) {
+    const [entry] = entries;
+    const from = entry!.from.split("/node_modules/").at(-1)!;
+    return (
+      name === "useRequestURL" &&
+      entries.length === 1 &&
+      entry!.name === name &&
+      /^(?:#app(?:\/composables\/url)?|nuxt\/(?:app|dist\/app\/composables\/url(?:\.js)?))$/.test(
+        from,
+      )
+    );
+  }
+  if (name === "useRequestURL" && nuxt?.autoImportEnabled === false) return false;
+  return !reference.resolved;
 }
 
 export function isWriteLikePath(path: string | null, options: AsyncDataRuleOptions): boolean {
