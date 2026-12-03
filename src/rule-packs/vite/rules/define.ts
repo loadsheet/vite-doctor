@@ -2530,6 +2530,740 @@ type EntriesState = {
   seen: Set<AnyNode>;
 };
 
+type ConfigAlternative = { entries: DefineEntry[]; predicates: Map<string, boolean> };
+
+type EntriesRebinding = Map<number, [number, number][] | undefined>;
+
+function entriesEmpty(): ConfigAlternative[] {
+  return [{ entries: [], predicates: new Map<string, boolean>() }];
+}
+
+function entriesNullish(state: EntriesState, node: AnyNode) {
+  return (
+    (node?.type === "Literal" && node.value === null) ||
+    (node?.type === "Identifier" &&
+      node.name === "undefined" &&
+      state.bindingKeys.get(node.start) === "global:undefined") ||
+    (node?.type === "UnaryExpression" && node.operator === "void")
+  );
+}
+
+function entriesBindThis(
+  state: EntriesState,
+  node: AnyNode,
+  receiver: AnyNode,
+  previous: EntriesRebinding,
+  keepFirst: boolean,
+) {
+  if (
+    !node ||
+    typeof node !== "object" ||
+    ["FunctionDeclaration", "FunctionExpression"].includes(node.type)
+  )
+    return;
+  if (node.type === "ThisExpression" && receiver) {
+    if (!keepFirst || !previous.has(node.start))
+      previous.set(node.start, state.initializers.get(node.start));
+    state.initializers.set(node.start, [[receiver.start, receiver.end]]);
+  }
+  for (const child of Object.values(node)) {
+    if (Array.isArray(child))
+      child.forEach((item) => entriesBindThis(state, item, receiver, previous, keepFirst));
+    else if (child && typeof child === "object")
+      entriesBindThis(state, child, receiver, previous, keepFirst);
+  }
+}
+
+function entriesRestoreBindings(state: EntriesState, previous: EntriesRebinding) {
+  for (const [position, ranges] of previous) {
+    if (ranges) state.initializers.set(position, ranges);
+    else state.initializers.delete(position);
+  }
+}
+
+function entriesRegisterNode(state: EntriesState, node: AnyNode): AnyNode {
+  const start = -state.nodesByRange.size - 1;
+  node.start = start;
+  node.end = start;
+  state.nodesByRange.set(`${start}:${start}`, node);
+  return node;
+}
+
+function entriesPropertyValues(
+  state: EntriesState,
+  property: AnyNode,
+  receiver?: AnyNode,
+): AnyNode[] {
+  if (property.kind !== "get") return [property.value];
+  const previous: EntriesRebinding = new Map();
+  if (receiver) entriesBindThis(state, property.value.body, receiver, previous, false);
+  const values: AnyNode[] = [];
+  visitReturnValues(property.value.body, (value) => values.push(entriesResolve(state, value)));
+  entriesRestoreBindings(state, previous);
+  return values;
+}
+
+function entriesEffectiveProperty(state: EntriesState, property: AnyNode): AnyNode {
+  if (property.kind !== "get") return property;
+  const values: AnyNode[] = [];
+  const undefinedValue = {
+    type: "UnaryExpression",
+    operator: "void",
+    argument: { type: "Literal", value: 0 },
+  };
+  state.mergedNodes.add(undefinedValue);
+  const onUndefined = () => values.push(undefinedValue);
+  if (
+    !visitReturnValues(
+      property.value.body,
+      (value) => values.push(entriesResolve(state, value)),
+      onUndefined,
+    )
+  )
+    onUndefined();
+  if (!values.length) return property;
+  const value = values.reduce((consequent, alternate) => {
+    const alternative = { type: "ConditionalExpression", consequent, alternate };
+    state.mergedNodes.add(alternative);
+    return alternative;
+  });
+  return { ...property, kind: "init", value };
+}
+
+function entriesMergeObjects(state: EntriesState, base: AnyNode, override: AnyNode): AnyNode {
+  const properties = new Map<unknown, AnyNode>();
+  for (const property of entriesReadOptions(state, base))
+    properties.set(
+      entriesKeyOf(state, property) ?? property,
+      entriesEffectiveProperty(state, property),
+    );
+  const overrides = new Map<unknown, AnyNode>();
+  for (const property of entriesReadOptions(state, override))
+    overrides.set(
+      entriesKeyOf(state, property) ?? property,
+      entriesEffectiveProperty(state, property),
+    );
+  for (const [key, property] of overrides) {
+    if (property.kind === "init" && entriesNullish(state, entriesResolve(state, property.value)))
+      continue;
+    const previous = properties.get(key);
+    properties.set(
+      key,
+      previous?.kind === "init" && property.kind === "init"
+        ? {
+            ...property,
+            value: entriesMergeValue(state, previous.value, property.value),
+          }
+        : property,
+    );
+  }
+  return { type: "ObjectExpression", properties: [...properties.values()] };
+}
+
+function entriesMergeValue(state: EntriesState, base: AnyNode, override: AnyNode): AnyNode {
+  base = entriesResolve(state, base);
+  override = entriesResolve(state, override);
+  if (entriesNullish(state, override)) return base;
+  if (entriesNullish(state, base)) return override;
+  let result: AnyNode;
+  if (base?.type === "ConditionalExpression" && state.mergedNodes.has(base)) {
+    result = {
+      ...base,
+      consequent: entriesMergeValue(state, base.consequent, override),
+      alternate: entriesMergeValue(state, base.alternate, override),
+    };
+  } else if (override?.type === "ConditionalExpression" && state.mergedNodes.has(override)) {
+    result = {
+      ...override,
+      consequent: entriesMergeValue(state, base, override.consequent),
+      alternate: entriesMergeValue(state, base, override.alternate),
+    };
+  } else if (
+    ![
+      "Literal",
+      "ObjectExpression",
+      "ArrayExpression",
+      "FunctionExpression",
+      "ArrowFunctionExpression",
+      "TemplateLiteral",
+      "BinaryExpression",
+      "UnaryExpression",
+    ].includes(override?.type)
+  ) {
+    result = { type: "ConditionalExpression", consequent: base, alternate: override };
+  } else if (base?.type === "ArrayExpression" || override?.type === "ArrayExpression") {
+    result = {
+      type: "ArrayExpression",
+      elements: [
+        ...(base?.type === "ArrayExpression" ? base.elements : [base]),
+        ...(override?.type === "ArrayExpression" ? override.elements : [override]),
+      ],
+    };
+  } else if (base?.type === "ObjectExpression" && override?.type === "ObjectExpression") {
+    result = entriesMergeObjects(state, base, override);
+  } else return override;
+  state.mergedNodes.add(result);
+  return result;
+}
+
+function entriesTraceValues(
+  state: EntriesState,
+  node: AnyNode,
+): Array<{ rawValue: string; valueStart: number }> {
+  if (!node) return [];
+  if (!state.mergedNodes.has(node))
+    return [{ rawValue: state.text.slice(node.start, node.end), valueStart: node.start }];
+  if (node.type === "UnaryExpression" && node.operator === "void") return [];
+  if (node.type === "ConditionalExpression")
+    return [
+      ...entriesTraceValues(state, node.consequent),
+      ...entriesTraceValues(state, node.alternate),
+    ];
+  return node.type === "ArrayExpression"
+    ? node.elements.flatMap((element: AnyNode) => entriesTraceValues(state, element))
+    : node.properties.flatMap((property: AnyNode) =>
+        property.type === "Property"
+          ? [
+              ...entriesTraceValues(state, property.key),
+              ...entriesTraceValues(state, property.value),
+            ]
+          : entriesTraceValues(state, property.argument),
+      );
+}
+
+function entriesMergeEntries(
+  state: EntriesState,
+  base: DefineEntry[],
+  override: DefineEntry[],
+): DefineEntry[] {
+  const result = new Map(base.map((entry) => [entry.key, entry]));
+  for (const entry of override) {
+    if (entriesNullish(state, entriesResolve(state, entry.valueNode))) continue;
+    const previous = result.get(entry.key);
+    if (!previous) result.set(entry.key, entry);
+    else {
+      const valueNode = entriesMergeValue(state, previous.valueNode, entry.valueNode);
+      result.set(entry.key, {
+        ...entry,
+        valueNode,
+        traceValues: entriesTraceValues(state, valueNode),
+        rawValue: state.mergedNodes.has(valueNode)
+          ? valueNode.type === "ArrayExpression"
+            ? "[]"
+            : "{}"
+          : state.text.slice(valueNode.start, valueNode.end),
+        valueStart: valueNode.start,
+      });
+    }
+  }
+  return [...result.values()];
+}
+
+function entriesResolve(state: EntriesState, node: AnyNode, visited = new Set<AnyNode>()): AnyNode {
+  while (node && !visited.has(node)) {
+    visited.add(node);
+    if ((node.type.startsWith("TS") || node.type === "ParenthesizedExpression") && node.expression)
+      node = node.expression;
+    else if (node.type === "SequenceExpression") node = node.expressions.at(-1);
+    else if (node.type === "Identifier" || node.type === "ThisExpression") {
+      const ranges = state.initializers.get(node.start);
+      if (ranges?.length !== 1) break;
+      node = state.nodesByRange.get(ranges[0]!.join(":"));
+    } else if (
+      node.type === "CallExpression" &&
+      memberPath(node.callee) === "Object.assign" &&
+      state.bindingKeys.get(node.callee.object.start) === "global:Object" &&
+      node.arguments.length > 0 &&
+      node.arguments.every(
+        (argument: AnyNode) =>
+          entriesResolve(state, argument, new Set(visited))?.type === "ObjectExpression",
+      )
+    ) {
+      node = {
+        type: "ObjectExpression",
+        properties: node.arguments.map((argument: AnyNode) => ({
+          type: "SpreadElement",
+          argument,
+        })),
+      };
+    } else if (node.type === "MemberExpression") {
+      const object = entriesResolve(state, node.object, new Set(visited));
+      const property = node.computed
+        ? entriesResolve(state, node.property, new Set(visited))
+        : node.property;
+      const key = node.computed
+        ? property?.type === "Literal"
+          ? String(property.value)
+          : property?.type === "TemplateLiteral" && property.expressions.length === 0
+            ? property.quasis[0].value.cooked
+            : null
+        : propertyName(property);
+      if (key == null) break;
+      if (object?.type === "ObjectExpression") {
+        const match = entriesReadOptions(state, object).findLast(
+          (item) =>
+            item.type === "SpreadElement" ||
+            (item.type === "Property" && entriesKeyOf(state, item) === key),
+        );
+        if (match?.kind !== "init") break;
+        node = match.value;
+      } else if (
+        object?.type === "ArrayExpression" &&
+        !object.elements.some((item: AnyNode) => item?.type === "SpreadElement")
+      ) {
+        const index = Number(key);
+        if (!Number.isInteger(index) || index < 0 || index >= 2 ** 32 - 1 || String(index) !== key)
+          break;
+        node = object.elements[index];
+      } else break;
+    } else break;
+  }
+  return node;
+}
+
+function entriesKeyOf(state: EntriesState, property: AnyNode): string | null {
+  if (!property.computed) return propertyName(property.key);
+  const key = entriesResolve(state, property.key);
+  if (key?.type === "TemplateLiteral" && key.expressions.length === 0)
+    return key.quasis[0].value.cooked;
+  return key?.type === "Literal" ? propertyName(key) : null;
+}
+
+function entriesReadOptions(
+  state: EntriesState,
+  input: AnyNode,
+  visited = new Set<AnyNode>(),
+): AnyNode[] {
+  const node = entriesResolve(state, input);
+  if (node?.type !== "ObjectExpression" || visited.has(node)) return [];
+  visited.add(node);
+  const options = node.properties.flatMap((option: AnyNode) =>
+    option.type === "SpreadElement"
+      ? entriesResolve(state, option.argument)?.type === "ObjectExpression"
+        ? entriesReadOptions(state, option.argument, visited)
+        : [option]
+      : [option],
+  );
+  visited.delete(node);
+  return options;
+}
+
+function entriesConditional(state: EntriesState, node: AnyNode): AnyNode {
+  node = entriesResolve(state, node);
+  if (node?.type === "ConditionalExpression") return node;
+  if (node?.type !== "LogicalExpression") return;
+  const left = entriesResolve(state, node.left);
+  if (node.operator === "??") {
+    if (entriesNullish(state, left))
+      return {
+        type: "ConditionalExpression",
+        test: { type: "Literal", value: true },
+        consequent: node.right,
+        alternate: node.left,
+      };
+    if (left?.type === "Literal")
+      return {
+        type: "ConditionalExpression",
+        test: { type: "Literal", value: true },
+        consequent: node.left,
+        alternate: node.right,
+      };
+  }
+  return {
+    type: "ConditionalExpression",
+    test:
+      node.operator === "??"
+        ? {
+            type: "BinaryExpression",
+            operator: "==",
+            left: node.left,
+            right: { type: "Literal", value: null },
+          }
+        : node.left,
+    consequent: node.operator === "||" ? node.left : node.right,
+    alternate: node.operator === "||" ? node.right : node.left,
+  };
+}
+
+function entriesExpandSpread(state: EntriesState, node: AnyNode): AnyNode {
+  if (node?.type !== "ObjectExpression") return;
+  const properties = entriesReadOptions(state, node);
+  for (const [index, property] of properties.entries()) {
+    if (property.type !== "SpreadElement") continue;
+    const branch = entriesConditional(state, property.argument);
+    if (!branch) continue;
+    const replace = (argument: AnyNode) => ({
+      ...node,
+      properties: properties.map((item, offset) =>
+        offset === index ? { ...property, argument } : item,
+      ),
+    });
+    return {
+      ...branch,
+      consequent: replace(branch.consequent),
+      alternate: replace(branch.alternate),
+    };
+  }
+}
+
+function entriesReadConfig(state: EntriesState, input: AnyNode): ConfigAlternative[] {
+  const node = entriesResolve(state, input);
+  if (!node || state.seen.has(node)) return entriesEmpty();
+  state.seen.add(node);
+  try {
+    return entriesReadNode(state, node);
+  } finally {
+    state.seen.delete(node);
+  }
+}
+
+function entriesReadNode(state: EntriesState, node: AnyNode): ConfigAlternative[] {
+  if (node.type === "MemberExpression") return entriesReadMember(state, node);
+  if (
+    node.type === "CallExpression" &&
+    state.mergeHelpers.has(entriesResolve(state, node.callee)?.start)
+  )
+    return entriesReadMergeCall(state, node);
+  if (node.type === "CallExpression" && state.localCalls.has(node.start))
+    return entriesReadLocalCall(state, node);
+  if (node.type === "AwaitExpression") return entriesReadConfig(state, node.argument);
+  if (
+    node.type === "CallExpression" &&
+    (state.configHelpers.has(entriesResolve(state, node.callee)?.start) ||
+      (memberPath(node.callee) === "Promise.resolve" &&
+        !state.shadowedPromises.has(node.callee.object.start)))
+  )
+    return entriesReadConfig(state, node.arguments[0]);
+  if (
+    ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(node.type)
+  ) {
+    if (node.body.type !== "BlockStatement") return entriesReadConfig(state, node.body);
+    const alternatives: ConfigAlternative[] = [];
+    visitReturnValues(node.body, (value) => alternatives.push(...entriesReadConfig(state, value)));
+    return alternatives.length ? alternatives : entriesEmpty();
+  }
+  if (node.type === "LogicalExpression")
+    return entriesReadConfig(state, entriesConditional(state, node));
+  if (node.type === "ConditionalExpression") return entriesReadConditional(state, node);
+  if (node.type === "ObjectExpression") return entriesReadObject(state, node);
+  return entriesEmpty();
+}
+
+function entriesReadMember(state: EntriesState, node: AnyNode): ConfigAlternative[] {
+  const property = node.computed ? entriesResolve(state, node.property) : node.property;
+  const key = node.computed
+    ? property?.type === "TemplateLiteral" && property.expressions.length === 0
+      ? property.quasis[0].value.cooked
+      : property?.type === "Literal"
+        ? String(property.value)
+        : null
+    : propertyName(property);
+  if (key === null) return entriesEmpty();
+  return entriesProjectMember(state, node, key, node.object);
+}
+
+function entriesProjectMember(
+  state: EntriesState,
+  node: AnyNode,
+  key: string,
+  object: AnyNode,
+): ConfigAlternative[] {
+  const value = entriesResolve(state, object);
+  if (!value || state.seen.has(value)) return entriesEmpty();
+  state.seen.add(value);
+  try {
+    if (value?.type === "ConditionalExpression")
+      return entriesReadConfig(state, {
+        ...value,
+        consequent: { ...node, object: value.consequent },
+        alternate: { ...node, object: value.alternate },
+      });
+    if (value?.type !== "ObjectExpression") return entriesEmpty();
+    const alternatives: ConfigAlternative[] = [];
+    for (const option of entriesReadOptions(state, value).toReversed()) {
+      if (option.type === "SpreadElement") {
+        alternatives.push(...entriesReadConfig(state, { ...node, object: option.argument }));
+      } else if (entriesKeyOf(state, option) === key) {
+        if (option.kind === "get") {
+          const previous: EntriesRebinding = new Map();
+          entriesBindThis(state, option.value.body, value, previous, false);
+          try {
+            alternatives.push(...entriesReadConfig(state, option.value));
+          } finally {
+            entriesRestoreBindings(state, previous);
+          }
+        } else if (option.kind === "init")
+          alternatives.push(...entriesReadConfig(state, option.value));
+        break;
+      }
+    }
+    return alternatives.length ? alternatives : entriesEmpty();
+  } finally {
+    state.seen.delete(value);
+  }
+}
+
+function entriesReadMergeCall(state: EntriesState, node: AnyNode): ConfigAlternative[] {
+  const left = entriesReadConfig(state, node.arguments[0]);
+  const right = entriesReadConfig(state, node.arguments[1]);
+  return left.flatMap((base) =>
+    right.flatMap((override) => {
+      if (
+        [...base.predicates].some(
+          ([key, value]) => override.predicates.has(key) && override.predicates.get(key) !== value,
+        )
+      )
+        return [];
+      return [
+        {
+          entries: entriesMergeEntries(state, base.entries, override.entries),
+          predicates: new Map([...base.predicates, ...override.predicates]),
+        },
+      ];
+    }),
+  );
+}
+
+function entriesExpandArguments(
+  state: EntriesState,
+  args: AnyNode[],
+  seen = new Set<AnyNode>(),
+): AnyNode[] {
+  return args.flatMap((argument) => {
+    if (argument?.type !== "SpreadElement") return [argument];
+    const value = entriesResolve(state, argument.argument);
+    if (value?.type !== "ArrayExpression" || seen.has(value)) return [argument];
+    return entriesExpandArguments(state, value.elements, new Set([...seen, value]));
+  });
+}
+
+function entriesBindPattern(
+  state: EntriesState,
+  previous: EntriesRebinding,
+  pattern: AnyNode,
+  input: AnyNode,
+) {
+  let value = entriesResolve(state, input);
+  if (pattern.type === "AssignmentPattern") {
+    if (
+      !value ||
+      (value.type === "Identifier" &&
+        value.name === "undefined" &&
+        state.bindingKeys.get(value.start) === "global:undefined") ||
+      (value.type === "UnaryExpression" && value.operator === "void")
+    )
+      value = pattern.right;
+    entriesBindPattern(state, previous, pattern.left, value);
+  } else if (pattern.type === "Identifier") {
+    for (const [position, key] of state.bindingKeys) {
+      if (key !== `binding:${pattern.start}`) continue;
+      if (!previous.has(position)) previous.set(position, state.initializers.get(position));
+      state.initializers.set(position, value ? [[value.start, value.end]] : []);
+    }
+  } else if (pattern.type === "ObjectPattern") {
+    entriesBindObjectPattern(state, previous, pattern, value);
+  } else if (pattern.type === "ArrayPattern") {
+    entriesBindArrayPattern(state, previous, pattern, value);
+  }
+}
+
+function entriesBindObjectPattern(
+  state: EntriesState,
+  previous: EntriesRebinding,
+  pattern: AnyNode,
+  value: AnyNode,
+) {
+  const consumed = new Set<string>();
+  let unknownConsumed = false;
+  for (const property of pattern.properties) {
+    if (property.type === "RestElement") {
+      if (value?.type !== "ObjectExpression" || unknownConsumed) continue;
+      const rest = entriesRegisterNode(state, {
+        type: "ObjectExpression",
+        properties: entriesReadOptions(state, value).filter(
+          (item) => item.type !== "Property" || !consumed.has(entriesKeyOf(state, item) ?? ""),
+        ),
+      });
+      entriesBindPattern(state, previous, property.argument, rest);
+      continue;
+    }
+    if (property.type !== "Property") continue;
+    const key = entriesKeyOf(state, property);
+    if (key !== null) consumed.add(key);
+    else unknownConsumed = true;
+    const match =
+      value?.type === "ObjectExpression"
+        ? entriesReadOptions(state, value).findLast(
+            (item) => item.type === "Property" && entriesKeyOf(state, item) === key,
+          )
+        : undefined;
+    if (match?.kind === "get") entriesBindThis(state, match.value.body, value, previous, true);
+    const projected = match ? entriesEffectiveProperty(state, match).value : undefined;
+    if (projected && state.mergedNodes.has(projected)) entriesRegisterNode(state, projected);
+    entriesBindPattern(state, previous, property.value, projected);
+  }
+}
+
+function entriesBindArrayPattern(
+  state: EntriesState,
+  previous: EntriesRebinding,
+  pattern: AnyNode,
+  value: AnyNode,
+) {
+  pattern.elements.forEach((element: AnyNode, index: number) => {
+    if (element?.type === "RestElement" && value?.type === "ArrayExpression") {
+      const rest = entriesRegisterNode(state, {
+        type: "ArrayExpression",
+        elements: entriesExpandArguments(state, value.elements).slice(index),
+      });
+      entriesBindPattern(state, previous, element.argument, rest);
+    } else if (element)
+      entriesBindPattern(
+        state,
+        previous,
+        element,
+        value?.type === "ArrayExpression"
+          ? entriesExpandArguments(state, value.elements)[index]
+          : undefined,
+      );
+  });
+}
+
+function entriesReadLocalCall(state: EntriesState, node: AnyNode): ConfigAlternative[] {
+  const callee = entriesResolve(state, node.callee);
+  if (!callee?.params) return entriesEmpty();
+  const previous: EntriesRebinding = new Map();
+  const args = entriesExpandArguments(state, node.arguments);
+  callee.params.forEach((parameter: AnyNode, index: number) => {
+    if (parameter.type === "RestElement") {
+      const value = entriesRegisterNode(state, {
+        type: "ArrayExpression",
+        elements: args.slice(index),
+      });
+      entriesBindPattern(state, previous, parameter.argument, value);
+    } else entriesBindPattern(state, previous, parameter, args[index]);
+  });
+  if (callee.type !== "ArrowFunctionExpression" && node.callee.type === "MemberExpression") {
+    const receiver = entriesResolve(state, node.callee.object);
+    callee.params.forEach((parameter: AnyNode) =>
+      entriesBindThis(state, parameter, receiver, previous, false),
+    );
+    entriesBindThis(state, callee.body, receiver, previous, false);
+  }
+  try {
+    return entriesReadConfig(state, callee);
+  } finally {
+    entriesRestoreBindings(state, previous);
+  }
+}
+
+function entriesReadConditional(state: EntriesState, node: AnyNode): ConfigAlternative[] {
+  const test = entriesResolve(state, node.test);
+  if (test?.type === "Literal")
+    return entriesReadConfig(state, test.value ? node.consequent : node.alternate);
+  let predicate = node.test;
+  let inverted = false;
+  const isNullish =
+    predicate?.type === "BinaryExpression" &&
+    predicate.operator === "==" &&
+    predicate.right?.value === null;
+  if (isNullish) predicate = predicate.left;
+  const visited = new Set<AnyNode>();
+  while (predicate && !visited.has(predicate)) {
+    visited.add(predicate);
+    if (predicate.type === "UnaryExpression" && predicate.operator === "!") {
+      inverted = !inverted;
+      predicate = predicate.argument;
+    } else if (predicate.type.startsWith("TS") && predicate.expression) {
+      predicate = predicate.expression;
+    } else if (predicate.type === "Identifier") {
+      const ranges = state.initializers.get(predicate.start);
+      const next = ranges?.length === 1 ? state.nodesByRange.get(ranges[0]!.join(":")) : undefined;
+      if (
+        next?.type !== "Identifier" &&
+        !(next?.type === "UnaryExpression" && next.operator === "!")
+      )
+        break;
+      predicate = next;
+    } else break;
+  }
+  const binding =
+    predicate?.type === "Identifier" ? state.bindingKeys.get(predicate.start) : undefined;
+  const key = binding && isNullish ? `nullish:${binding}` : binding;
+  return [true, false].flatMap((truth) =>
+    entriesReadConfig(state, truth ? node.consequent : node.alternate).flatMap((alternative) => {
+      if (!key) return [alternative];
+      if (
+        alternative.predicates.has(key) &&
+        alternative.predicates.get(key) !== (truth !== inverted)
+      )
+        return [];
+      return [
+        {
+          entries: alternative.entries,
+          predicates: new Map([...alternative.predicates, [key, truth !== inverted]]),
+        },
+      ];
+    }),
+  );
+}
+
+function entriesReadObject(state: EntriesState, node: AnyNode): ConfigAlternative[] {
+  const expanded = entriesExpandSpread(state, node);
+  if (expanded) return entriesReadConfig(state, expanded);
+  const option = entriesReadOptions(state, node).findLast(
+    (option) => option.type === "Property" && entriesKeyOf(state, option) === "define",
+  );
+  if (!option) return [{ entries: [], predicates: new Map() }];
+  if (option.kind === "get")
+    return entriesPropertyValues(state, option, node).flatMap((value) =>
+      entriesReadConfig(state, {
+        ...node,
+        properties: [{ ...option, kind: "init", value }],
+      }),
+    );
+  const values = entriesResolve(state, option.value);
+  if (values?.type !== "ObjectExpression") return entriesEmpty();
+  const expandedValues = entriesExpandSpread(state, values);
+  if (expandedValues) {
+    const replace = (value: AnyNode) => ({ ...node, properties: [{ ...option, value }] });
+    return entriesReadConfig(state, {
+      ...expandedValues,
+      consequent: replace(expandedValues.consequent),
+      alternate: replace(expandedValues.alternate),
+    });
+  }
+  return [{ entries: entriesReadDefineProperties(state, values), predicates: new Map() }];
+}
+
+function entriesReadDefineProperties(state: EntriesState, values: AnyNode): DefineEntry[] {
+  const result: DefineEntry[] = [];
+  const properties = new Map<string, AnyNode>();
+  for (const property of entriesReadOptions(state, values)) {
+    if (property.type !== "Property") continue;
+    const key = entriesKeyOf(state, property);
+    if (key !== null) properties.set(key, property);
+  }
+  for (const [key, property] of properties) {
+    for (const value of entriesPropertyValues(state, property, values)) {
+      const valueStart = value.start;
+      result.push({
+        key,
+        valueNode: value,
+        rawValue: state.text.slice(valueStart, value.end),
+        valueStart,
+        range: state.ctx.helpers.rangeFromOffsets(
+          state.ctx.file.path,
+          state.text,
+          property.key.start,
+          property.key.end,
+        ),
+      });
+    }
+  }
+  return result;
+}
+
 function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
   const text = ctx.file.text;
   const state: EntriesState = {
@@ -2544,689 +3278,26 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
   walkScriptLocal(program, (node) => {
     if (node.type !== "TemplateElement") state.nodesByRange.set(`${node.start}:${node.end}`, node);
   });
-  function nullish(node: AnyNode) {
-    return (
-      (node?.type === "Literal" && node.value === null) ||
-      (node?.type === "Identifier" &&
-        node.name === "undefined" &&
-        state.bindingKeys.get(node.start) === "global:undefined") ||
-      (node?.type === "UnaryExpression" && node.operator === "void")
-    );
-  }
-  function propertyValues(property: AnyNode, receiver?: AnyNode): AnyNode[] {
-    if (property.kind !== "get") return [property.value];
-    const previous = new Map<number, [number, number][] | undefined>();
-    if (receiver) {
-      const bindThis = (node: AnyNode) => {
-        if (
-          !node ||
-          typeof node !== "object" ||
-          ["FunctionDeclaration", "FunctionExpression"].includes(node.type)
-        )
-          return;
-        if (node.type === "ThisExpression") {
-          previous.set(node.start, state.initializers.get(node.start));
-          state.initializers.set(node.start, [[receiver.start, receiver.end]]);
-        }
-        for (const child of Object.values(node)) {
-          if (Array.isArray(child)) child.forEach(bindThis);
-          else if (child && typeof child === "object") bindThis(child);
-        }
-      };
-      bindThis(property.value.body);
-    }
-    const values: AnyNode[] = [];
-    visitReturnValues(property.value.body, (value) => values.push(resolve(value)));
-    for (const [position, ranges] of previous) {
-      if (ranges) state.initializers.set(position, ranges);
-      else state.initializers.delete(position);
-    }
-    return values;
-  }
-  function effectiveProperty(property: AnyNode): AnyNode {
-    if (property.kind !== "get") return property;
-    const values: AnyNode[] = [];
-    const undefinedValue = {
-      type: "UnaryExpression",
-      operator: "void",
-      argument: { type: "Literal", value: 0 },
-    };
-    state.mergedNodes.add(undefinedValue);
-    const onUndefined = () => values.push(undefinedValue);
-    if (
-      !visitReturnValues(property.value.body, (value) => values.push(resolve(value)), onUndefined)
-    )
-      onUndefined();
-    if (!values.length) return property;
-    const value = values.reduce((consequent, alternate) => {
-      const alternative = { type: "ConditionalExpression", consequent, alternate };
-      state.mergedNodes.add(alternative);
-      return alternative;
-    });
-    return { ...property, kind: "init", value };
-  }
-  function mergeValue(base: AnyNode, override: AnyNode): AnyNode {
-    base = resolve(base);
-    override = resolve(override);
-    if (nullish(override)) return base;
-    if (nullish(base)) return override;
-    let result: AnyNode;
-    if (base?.type === "ConditionalExpression" && state.mergedNodes.has(base)) {
-      result = {
-        ...base,
-        consequent: mergeValue(base.consequent, override),
-        alternate: mergeValue(base.alternate, override),
-      };
-    } else if (override?.type === "ConditionalExpression" && state.mergedNodes.has(override)) {
-      result = {
-        ...override,
-        consequent: mergeValue(base, override.consequent),
-        alternate: mergeValue(base, override.alternate),
-      };
-    } else if (
-      ![
-        "Literal",
-        "ObjectExpression",
-        "ArrayExpression",
-        "FunctionExpression",
-        "ArrowFunctionExpression",
-        "TemplateLiteral",
-        "BinaryExpression",
-        "UnaryExpression",
-      ].includes(override?.type)
-    ) {
-      result = { type: "ConditionalExpression", consequent: base, alternate: override };
-    } else if (base?.type === "ArrayExpression" || override?.type === "ArrayExpression") {
-      result = {
-        type: "ArrayExpression",
-        elements: [
-          ...(base?.type === "ArrayExpression" ? base.elements : [base]),
-          ...(override?.type === "ArrayExpression" ? override.elements : [override]),
-        ],
-      };
-    } else if (base?.type === "ObjectExpression" && override?.type === "ObjectExpression") {
-      const properties = new Map<unknown, AnyNode>();
-      for (const property of readOptions(base))
-        properties.set(keyOf(property) ?? property, effectiveProperty(property));
-      const overrides = new Map<unknown, AnyNode>();
-      for (const property of readOptions(override))
-        overrides.set(keyOf(property) ?? property, effectiveProperty(property));
-      for (const [key, property] of overrides) {
-        if (property.kind === "init" && nullish(resolve(property.value))) continue;
-        const previous = properties.get(key);
-        properties.set(
-          key,
-          previous?.kind === "init" && property.kind === "init"
-            ? {
-                ...property,
-                value: mergeValue(previous.value, property.value),
-              }
-            : property,
-        );
-      }
-      result = { type: "ObjectExpression", properties: [...properties.values()] };
-    } else return override;
-    state.mergedNodes.add(result);
-    return result;
-  }
-  function traceValues(node: AnyNode): Array<{ rawValue: string; valueStart: number }> {
-    if (!node) return [];
-    if (!state.mergedNodes.has(node))
-      return [{ rawValue: state.text.slice(node.start, node.end), valueStart: node.start }];
-    if (node.type === "UnaryExpression" && node.operator === "void") return [];
-    if (node.type === "ConditionalExpression")
-      return [...traceValues(node.consequent), ...traceValues(node.alternate)];
-    return node.type === "ArrayExpression"
-      ? node.elements.flatMap(traceValues)
-      : node.properties.flatMap((property: AnyNode) =>
-          property.type === "Property"
-            ? [...traceValues(property.key), ...traceValues(property.value)]
-            : traceValues(property.argument),
-        );
-  }
-  function mergeEntries(base: DefineEntry[], override: DefineEntry[]): DefineEntry[] {
-    const result = new Map(base.map((entry) => [entry.key, entry]));
-    for (const entry of override) {
-      if (nullish(resolve(entry.valueNode))) continue;
-      const previous = result.get(entry.key);
-      if (!previous) result.set(entry.key, entry);
-      else {
-        const valueNode = mergeValue(previous.valueNode, entry.valueNode);
-        result.set(entry.key, {
-          ...entry,
-          valueNode,
-          traceValues: traceValues(valueNode),
-          rawValue: state.mergedNodes.has(valueNode)
-            ? valueNode.type === "ArrayExpression"
-              ? "[]"
-              : "{}"
-            : state.text.slice(valueNode.start, valueNode.end),
-          valueStart: valueNode.start,
-        });
-      }
-    }
-    return [...result.values()];
-  }
-  function resolve(node: AnyNode, visited = new Set<AnyNode>()): AnyNode {
-    while (node && !visited.has(node)) {
-      visited.add(node);
-      if (
-        (node.type.startsWith("TS") || node.type === "ParenthesizedExpression") &&
-        node.expression
-      )
-        node = node.expression;
-      else if (node.type === "SequenceExpression") node = node.expressions.at(-1);
-      else if (node.type === "Identifier" || node.type === "ThisExpression") {
-        const ranges = state.initializers.get(node.start);
-        if (ranges?.length !== 1) break;
-        node = state.nodesByRange.get(ranges[0]!.join(":"));
-      } else if (
-        node.type === "CallExpression" &&
-        memberPath(node.callee) === "Object.assign" &&
-        state.bindingKeys.get(node.callee.object.start) === "global:Object" &&
-        node.arguments.length > 0 &&
-        node.arguments.every(
-          (argument: AnyNode) => resolve(argument, new Set(visited))?.type === "ObjectExpression",
-        )
-      ) {
-        node = {
-          type: "ObjectExpression",
-          properties: node.arguments.map((argument: AnyNode) => ({
-            type: "SpreadElement",
-            argument,
-          })),
-        };
-      } else if (node.type === "MemberExpression") {
-        const object = resolve(node.object, new Set(visited));
-        const property = node.computed ? resolve(node.property, new Set(visited)) : node.property;
-        const key = node.computed
-          ? property?.type === "Literal"
-            ? String(property.value)
-            : property?.type === "TemplateLiteral" && property.expressions.length === 0
-              ? property.quasis[0].value.cooked
-              : null
-          : propertyName(property);
-        if (key == null) break;
-        if (object?.type === "ObjectExpression") {
-          const match = readOptions(object).findLast(
-            (item) =>
-              item.type === "SpreadElement" || (item.type === "Property" && keyOf(item) === key),
-          );
-          if (match?.kind !== "init") break;
-          node = match.value;
-        } else if (
-          object?.type === "ArrayExpression" &&
-          !object.elements.some((item: AnyNode) => item?.type === "SpreadElement")
-        ) {
-          const index = Number(key);
-          if (
-            !Number.isInteger(index) ||
-            index < 0 ||
-            index >= 2 ** 32 - 1 ||
-            String(index) !== key
-          )
-            break;
-          node = object.elements[index];
-        } else break;
-      } else break;
-    }
-    return node;
-  }
-  function keyOf(property: AnyNode): string | null {
-    if (!property.computed) return propertyName(property.key);
-    const key = resolve(property.key);
-    if (key?.type === "TemplateLiteral" && key.expressions.length === 0)
-      return key.quasis[0].value.cooked;
-    return key?.type === "Literal" ? propertyName(key) : null;
-  }
-  function readOptions(input: AnyNode, visited = new Set<AnyNode>()): AnyNode[] {
-    const node = resolve(input);
-    if (node?.type !== "ObjectExpression" || visited.has(node)) return [];
-    visited.add(node);
-    const options = node.properties.flatMap((option: AnyNode) =>
-      option.type === "SpreadElement"
-        ? resolve(option.argument)?.type === "ObjectExpression"
-          ? readOptions(option.argument, visited)
-          : [option]
-        : [option],
-    );
-    visited.delete(node);
-    return options;
-  }
-  function conditional(node: AnyNode): AnyNode {
-    node = resolve(node);
-    if (node?.type === "ConditionalExpression") return node;
-    if (node?.type !== "LogicalExpression") return;
-    const left = resolve(node.left);
-    if (node.operator === "??") {
-      if (nullish(left))
-        return {
-          type: "ConditionalExpression",
-          test: { type: "Literal", value: true },
-          consequent: node.right,
-          alternate: node.left,
-        };
-      if (left?.type === "Literal")
-        return {
-          type: "ConditionalExpression",
-          test: { type: "Literal", value: true },
-          consequent: node.left,
-          alternate: node.right,
-        };
-    }
-    return {
-      type: "ConditionalExpression",
-      test:
-        node.operator === "??"
-          ? {
-              type: "BinaryExpression",
-              operator: "==",
-              left: node.left,
-              right: { type: "Literal", value: null },
-            }
-          : node.left,
-      consequent: node.operator === "||" ? node.left : node.right,
-      alternate: node.operator === "||" ? node.right : node.left,
-    };
-  }
-  function expandSpread(node: AnyNode): AnyNode {
-    if (node?.type !== "ObjectExpression") return;
-    const properties = readOptions(node);
-    for (const [index, property] of properties.entries()) {
-      if (property.type !== "SpreadElement") continue;
-      const branch = conditional(property.argument);
-      if (!branch) continue;
-      const replace = (argument: AnyNode) => ({
-        ...node,
-        properties: properties.map((item, offset) =>
-          offset === index ? { ...property, argument } : item,
-        ),
-      });
-      return {
-        ...branch,
-        consequent: replace(branch.consequent),
-        alternate: replace(branch.alternate),
-      };
-    }
-  }
-  type Alternative = { entries: DefineEntry[]; predicates: Map<string, boolean> };
-  function readConfig(input: AnyNode): Alternative[] {
-    const empty = () => [{ entries: [], predicates: new Map<string, boolean>() }];
-    const node = resolve(input);
-    if (!node || state.seen.has(node)) return empty();
-    state.seen.add(node);
-    try {
-      if (node.type === "MemberExpression") {
-        const property = node.computed ? resolve(node.property) : node.property;
-        const key = node.computed
-          ? property?.type === "TemplateLiteral" && property.expressions.length === 0
-            ? property.quasis[0].value.cooked
-            : property?.type === "Literal"
-              ? String(property.value)
-              : null
-          : propertyName(property);
-        if (key === null) return empty();
-        const project = (object: AnyNode): Alternative[] => {
-          const value = resolve(object);
-          if (!value || state.seen.has(value)) return empty();
-          state.seen.add(value);
-          try {
-            if (value?.type === "ConditionalExpression")
-              return readConfig({
-                ...value,
-                consequent: { ...node, object: value.consequent },
-                alternate: { ...node, object: value.alternate },
-              });
-            if (value?.type !== "ObjectExpression") return empty();
-            const alternatives: Alternative[] = [];
-            for (const option of readOptions(value).toReversed()) {
-              if (option.type === "SpreadElement") {
-                alternatives.push(...readConfig({ ...node, object: option.argument }));
-              } else if (keyOf(option) === key) {
-                if (option.kind === "get") {
-                  const previous = new Map<number, [number, number][] | undefined>();
-                  const bindReceiver = (child: AnyNode) => {
-                    if (
-                      !child ||
-                      ["FunctionExpression", "FunctionDeclaration"].includes(child.type)
-                    )
-                      return;
-                    if (child.type === "ThisExpression") {
-                      previous.set(child.start, state.initializers.get(child.start));
-                      state.initializers.set(child.start, [[value.start, value.end]]);
-                    }
-                    for (const part of Object.values(child)) {
-                      if (Array.isArray(part)) part.forEach(bindReceiver);
-                      else if (part && typeof part === "object") bindReceiver(part);
-                    }
-                  };
-                  bindReceiver(option.value.body);
-                  try {
-                    alternatives.push(...readConfig(option.value));
-                  } finally {
-                    for (const [position, ranges] of previous) {
-                      if (ranges) state.initializers.set(position, ranges);
-                      else state.initializers.delete(position);
-                    }
-                  }
-                } else if (option.kind === "init") alternatives.push(...readConfig(option.value));
-                break;
-              }
-            }
-            return alternatives.length ? alternatives : empty();
-          } finally {
-            state.seen.delete(value);
-          }
-        };
-        return project(node.object);
-      }
-      if (node.type === "CallExpression" && state.mergeHelpers.has(resolve(node.callee)?.start)) {
-        const left = readConfig(node.arguments[0]);
-        const right = readConfig(node.arguments[1]);
-        return left.flatMap((base) =>
-          right.flatMap((override) => {
-            if (
-              [...base.predicates].some(
-                ([key, value]) =>
-                  override.predicates.has(key) && override.predicates.get(key) !== value,
-              )
-            )
-              return [];
-            return [
-              {
-                entries: mergeEntries(base.entries, override.entries),
-                predicates: new Map([...base.predicates, ...override.predicates]),
-              },
-            ];
-          }),
-        );
-      } else if (node.type === "CallExpression" && state.localCalls.has(node.start)) {
-        const callee = resolve(node.callee);
-        if (!callee?.params) return empty();
-        const previous = new Map<number, [number, number][] | undefined>();
-        function bind(pattern: AnyNode, input: AnyNode) {
-          let value = resolve(input);
-          if (pattern.type === "AssignmentPattern") {
-            if (
-              !value ||
-              (value.type === "Identifier" &&
-                value.name === "undefined" &&
-                state.bindingKeys.get(value.start) === "global:undefined") ||
-              (value.type === "UnaryExpression" && value.operator === "void")
-            )
-              value = pattern.right;
-            bind(pattern.left, value);
-          } else if (pattern.type === "Identifier") {
-            for (const [position, key] of state.bindingKeys) {
-              if (key !== `binding:${pattern.start}`) continue;
-              if (!previous.has(position)) previous.set(position, state.initializers.get(position));
-              state.initializers.set(position, value ? [[value.start, value.end]] : []);
-            }
-          } else if (pattern.type === "ObjectPattern") {
-            const consumed = new Set<string>();
-            let unknownConsumed = false;
-            for (const property of pattern.properties) {
-              if (property.type === "RestElement") {
-                if (value?.type !== "ObjectExpression" || unknownConsumed) continue;
-                const start = -state.nodesByRange.size - 1;
-                const rest = {
-                  type: "ObjectExpression",
-                  properties: readOptions(value).filter(
-                    (item) => item.type !== "Property" || !consumed.has(keyOf(item) ?? ""),
-                  ),
-                  start,
-                  end: start,
-                };
-                state.nodesByRange.set(`${start}:${start}`, rest);
-                bind(property.argument, rest);
-                continue;
-              }
-              if (property.type !== "Property") continue;
-              const key = keyOf(property);
-              if (key !== null) consumed.add(key);
-              else unknownConsumed = true;
-              const match =
-                value?.type === "ObjectExpression"
-                  ? readOptions(value).findLast(
-                      (item) => item.type === "Property" && keyOf(item) === key,
-                    )
-                  : undefined;
-              if (match?.kind === "get") {
-                const bindGetterThis = (child: AnyNode) => {
-                  if (!child || ["FunctionExpression", "FunctionDeclaration"].includes(child.type))
-                    return;
-                  if (child.type === "ThisExpression") {
-                    if (!previous.has(child.start))
-                      previous.set(child.start, state.initializers.get(child.start));
-                    state.initializers.set(child.start, [[value.start, value.end]]);
-                  }
-                  for (const part of Object.values(child)) {
-                    if (Array.isArray(part)) part.forEach(bindGetterThis);
-                    else if (part && typeof part === "object") bindGetterThis(part);
-                  }
-                };
-                bindGetterThis(match.value.body);
-              }
-              const projected = match ? effectiveProperty(match).value : undefined;
-              if (projected && state.mergedNodes.has(projected)) {
-                const start = -state.nodesByRange.size - 1;
-                projected.start = start;
-                projected.end = start;
-                state.nodesByRange.set(`${start}:${start}`, projected);
-              }
-              bind(property.value, projected);
-            }
-          } else if (pattern.type === "ArrayPattern") {
-            pattern.elements.forEach((element: AnyNode, index: number) => {
-              if (element?.type === "RestElement" && value?.type === "ArrayExpression") {
-                const start = -state.nodesByRange.size - 1;
-                const rest = {
-                  type: "ArrayExpression",
-                  elements: expandArguments(value.elements).slice(index),
-                  start,
-                  end: start,
-                };
-                state.nodesByRange.set(`${start}:${start}`, rest);
-                bind(element.argument, rest);
-              } else if (element)
-                bind(
-                  element,
-                  value?.type === "ArrayExpression"
-                    ? expandArguments(value.elements)[index]
-                    : undefined,
-                );
-            });
-          }
-        }
-        function expandArguments(args: AnyNode[], seen = new Set<AnyNode>()): AnyNode[] {
-          return args.flatMap((argument) => {
-            if (argument?.type !== "SpreadElement") return [argument];
-            const value = resolve(argument.argument);
-            if (value?.type !== "ArrayExpression" || seen.has(value)) return [argument];
-            return expandArguments(value.elements, new Set([...seen, value]));
-          });
-        }
-        const args = expandArguments(node.arguments);
-        callee.params.forEach((parameter: AnyNode, index: number) => {
-          if (parameter.type === "RestElement") {
-            const start = -state.nodesByRange.size - 1;
-            const value = {
-              type: "ArrayExpression",
-              elements: args.slice(index),
-              start,
-              end: start,
-            };
-            state.nodesByRange.set(`${start}:${start}`, value);
-            bind(parameter.argument, value);
-          } else bind(parameter, args[index]);
-        });
-        if (callee.type !== "ArrowFunctionExpression" && node.callee.type === "MemberExpression") {
-          const receiver = resolve(node.callee.object);
-          const bindThis = (child: AnyNode) => {
-            if (!child || ["FunctionExpression", "FunctionDeclaration"].includes(child.type))
-              return;
-            if (child.type === "ThisExpression" && receiver) {
-              previous.set(child.start, state.initializers.get(child.start));
-              state.initializers.set(child.start, [[receiver.start, receiver.end]]);
-            }
-            for (const value of Object.values(child)) {
-              if (Array.isArray(value))
-                value.forEach((item) => {
-                  if (item && typeof item === "object") bindThis(item);
-                });
-              else if (value && typeof value === "object") bindThis(value);
-            }
-          };
-          callee.params.forEach(bindThis);
-          bindThis(callee.body);
-        }
-        try {
-          return readConfig(callee);
-        } finally {
-          for (const [position, ranges] of previous) {
-            if (ranges) state.initializers.set(position, ranges);
-            else state.initializers.delete(position);
-          }
-        }
-      } else if (node.type === "AwaitExpression") {
-        return readConfig(node.argument);
-      } else if (
-        node.type === "CallExpression" &&
-        (state.configHelpers.has(resolve(node.callee)?.start) ||
-          (memberPath(node.callee) === "Promise.resolve" &&
-            !state.shadowedPromises.has(node.callee.object.start)))
-      ) {
-        return readConfig(node.arguments[0]);
-      } else if (
-        ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(node.type)
-      ) {
-        if (node.body.type !== "BlockStatement") return readConfig(node.body);
-        const alternatives: Alternative[] = [];
-        visitReturnValues(node.body, (value) => alternatives.push(...readConfig(value)));
-        return alternatives.length ? alternatives : empty();
-      } else if (node.type === "LogicalExpression") {
-        return readConfig(conditional(node));
-      } else if (node.type === "ConditionalExpression") {
-        const test = resolve(node.test);
-        if (test?.type === "Literal")
-          return readConfig(test.value ? node.consequent : node.alternate);
-        let predicate = node.test;
-        let inverted = false;
-        const isNullish =
-          predicate?.type === "BinaryExpression" &&
-          predicate.operator === "==" &&
-          predicate.right?.value === null;
-        if (isNullish) predicate = predicate.left;
-        const visited = new Set<AnyNode>();
-        while (predicate && !visited.has(predicate)) {
-          visited.add(predicate);
-          if (predicate.type === "UnaryExpression" && predicate.operator === "!") {
-            inverted = !inverted;
-            predicate = predicate.argument;
-          } else if (predicate.type.startsWith("TS") && predicate.expression) {
-            predicate = predicate.expression;
-          } else if (predicate.type === "Identifier") {
-            const ranges = state.initializers.get(predicate.start);
-            const next =
-              ranges?.length === 1 ? state.nodesByRange.get(ranges[0]!.join(":")) : undefined;
-            if (
-              next?.type !== "Identifier" &&
-              !(next?.type === "UnaryExpression" && next.operator === "!")
-            )
-              break;
-            predicate = next;
-          } else break;
-        }
-        const binding =
-          predicate?.type === "Identifier" ? state.bindingKeys.get(predicate.start) : undefined;
-        const key = binding && isNullish ? `nullish:${binding}` : binding;
-        return [true, false].flatMap((truth) =>
-          readConfig(truth ? node.consequent : node.alternate).flatMap((alternative) => {
-            if (!key) return [alternative];
-            if (
-              alternative.predicates.has(key) &&
-              alternative.predicates.get(key) !== (truth !== inverted)
-            )
-              return [];
-            return [
-              {
-                entries: alternative.entries,
-                predicates: new Map([...alternative.predicates, [key, truth !== inverted]]),
-              },
-            ];
-          }),
-        );
-      } else if (node.type === "ObjectExpression") {
-        const expanded = expandSpread(node);
-        if (expanded) return readConfig(expanded);
-        const result: DefineEntry[] = [];
-        const option = readOptions(node).findLast(
-          (option) => option.type === "Property" && keyOf(option) === "define",
-        );
-        if (option) {
-          if (option.kind === "get")
-            return propertyValues(option, node).flatMap((value) =>
-              readConfig({
-                ...node,
-                properties: [{ ...option, kind: "init", value }],
-              }),
-            );
-          const values = resolve(option.value);
-          if (values?.type !== "ObjectExpression") return empty();
-          const expandedValues = expandSpread(values);
-          if (expandedValues) {
-            const replace = (value: AnyNode) => ({ ...node, properties: [{ ...option, value }] });
-            return readConfig({
-              ...expandedValues,
-              consequent: replace(expandedValues.consequent),
-              alternate: replace(expandedValues.alternate),
-            });
-          }
-          const properties = new Map<string, AnyNode>();
-          for (const property of readOptions(values)) {
-            if (property.type !== "Property") continue;
-            const key = keyOf(property);
-            if (key !== null) properties.set(key, property);
-          }
-          for (const [key, property] of properties) {
-            for (const value of propertyValues(property, values)) {
-              const valueStart = value.start;
-              result.push({
-                key,
-                valueNode: value,
-                rawValue: state.text.slice(valueStart, value.end),
-                valueStart,
-                range: state.ctx.helpers.rangeFromOffsets(
-                  state.ctx.file.path,
-                  state.text,
-                  property.key.start,
-                  property.key.end,
-                ),
-              });
-            }
-          }
-        }
-        return [{ entries: result, predicates: new Map() }];
-      }
-      return empty();
-    } finally {
-      state.seen.delete(node);
-    }
-  }
   for (const statement of (program as AnyNode).body) {
     if (statement.type === "ExportDefaultDeclaration")
       state.entries.push(
-        ...readConfig(statement.declaration).flatMap((alternative) => alternative.entries),
+        ...entriesReadConfig(state, statement.declaration).flatMap(
+          (alternative) => alternative.entries,
+        ),
       );
     else if (statement.type === "TSExportAssignment")
       state.entries.push(
-        ...readConfig(statement.expression).flatMap((alternative) => alternative.entries),
+        ...entriesReadConfig(state, statement.expression).flatMap(
+          (alternative) => alternative.entries,
+        ),
       );
     else if (statement.type === "ExportNamedDeclaration" && !statement.source) {
       for (const specifier of statement.specifiers) {
         if (propertyName(specifier.exported) === "default")
           state.entries.push(
-            ...readConfig(specifier.local).flatMap((alternative) => alternative.entries),
+            ...entriesReadConfig(state, specifier.local).flatMap(
+              (alternative) => alternative.entries,
+            ),
           );
       }
     } else if (
@@ -3236,7 +3307,9 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
       memberPath(statement.expression.left) === "module.exports"
     )
       state.entries.push(
-        ...readConfig(statement.expression.right).flatMap((alternative) => alternative.entries),
+        ...entriesReadConfig(state, statement.expression.right).flatMap(
+          (alternative) => alternative.entries,
+        ),
       );
   }
   return state.entries;
