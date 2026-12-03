@@ -41,6 +41,7 @@ import {
 import type { AvailableGitChangeInventory } from "./git-change-ranges.js";
 import { createHelpers } from "./doctor-helpers.js";
 import { RuleInputs } from "./rule-inputs.js";
+import type { FileRuleWorkers } from "./file-rule-shards.js";
 import {
   cleanCacheDirectory,
   DoctorCache,
@@ -127,6 +128,8 @@ export interface ScanSession {
   ruleTimings: Map<string, RuleTiming>;
   /** File Rules that ran on each file holding a `doctor-disable` directive, so a directive can be proven unused. */
   fileRuleRuns: Map<string, Set<string>>;
+  /** Worker threads running cacheable file Rules for this run, when it starts any. */
+  fileRuleWorkers?: FileRuleWorkers;
 }
 
 export interface RuleTiming {
@@ -974,7 +977,11 @@ function isSeverity(value: unknown): value is DoctorSeverity {
  * Rule results depend on the whole Project Inventory and Rule config, overrides included, so any
  * change to them invalidates every result.
  */
-function contextKey(project: ProjectInfo, config: DoctorConfig, options: DoctorRunOptions): string {
+export function contextKey(
+  project: ProjectInfo,
+  config: DoctorConfig,
+  options: DoctorRunOptions,
+): string {
   try {
     return sha256(
       JSON.stringify(
@@ -994,7 +1001,7 @@ function contextKey(project: ProjectInfo, config: DoctorConfig, options: DoctorR
   }
 }
 
-function ruleKeys(
+export function ruleKeys(
   registry: RuleRegistry,
   rules: readonly DoctorRule[],
   context: string,

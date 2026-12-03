@@ -14,6 +14,7 @@ export default defineConfig({
     "src/extension.ts",
     "src/plugin.ts",
     "src/plugin-worker.ts",
+    "src/file-rules-worker.ts",
     "src/doctor-process.ts",
     "src/nuxt.ts",
     "src/rules.ts",
@@ -35,7 +36,7 @@ export default defineConfig({
     "src/rule-packs/mcp/index.ts",
   ],
   exports: {
-    exclude: ["bin", "nuxt-cli", "plugin-worker", "doctor-process"],
+    exclude: ["bin", "nuxt-cli", "plugin-worker", "file-rules-worker", "doctor-process"],
     bin: {
       "nuxt-doctor": "src/nuxt-cli.ts",
       "vite-doctor": "src/bin.ts",
