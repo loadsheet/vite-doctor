@@ -1,4 +1,10 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import {
+  type FunctionNode,
+  isFunctionNode,
+  type Node,
+  type NodeOf,
+  scopeNode,
+} from "../../../../../core/ast.js";
 import { type ScopeVariable as Variable } from "../../../../../core/internal/script-scope.js";
 import { disposes, disposesThrough, releasesThrough } from "./cleanup.js";
 import {
@@ -15,10 +21,12 @@ import {
   bodyOf,
   callback,
   type ConditionEvidence,
+  type FunctionOwned,
   importedApi,
-  isFunction,
+  isFunctionOwned,
   LIFECYCLE_CLEANUP,
   owner,
+  parentNode,
   type Resource,
   type ResourceState,
   unwrap,
@@ -29,7 +37,11 @@ import {
 import { acquiresBeforeTeardown, activeVueScope } from "./vue-owner.js";
 
 export function cleansWatcher(state: ResourceState, resource: Resource): boolean {
-  if (!state.watchers.has(resource.owner) || owner(state, resource.node, false) !== resource.owner)
+  if (
+    !isFunctionOwned(resource) ||
+    !state.watchers.has(resource.owner) ||
+    owner(state, resource.node, false) !== resource.owner
+  )
     return false;
   if (releasesBeforeReuse(state, resource) && releasedOnTeardown(state, resource)) return true;
   if (
@@ -54,27 +66,27 @@ export function cleansWatcher(state: ResourceState, resource: Resource): boolean
   );
 }
 
-function stableWatcherListener(state: ResourceState, resource: Resource): boolean {
+function stableWatcherListener(state: ResourceState, resource: FunctionOwned): boolean {
   if (resource.event?.capture === undefined) return false;
-  const stable = (expression: AnyNode) => {
+  const stable = (expression: Node | undefined) => {
     const node = unwrap(expression);
     if (node?.type === "Literal") return true;
     if (node?.type !== "Identifier") return false;
     const binding = state.bindings.get(node);
     return (
       !!binding &&
-      binding.identifiers.every((identifier) => !within(identifier, resource.owner)) &&
+      binding.identifiers.every((identifier) => !within(scopeNode(identifier), resource.owner)) &&
       binding.references.every((reference) => !reference.isWrite() || reference.init)
     );
   };
   return (
     resource.event.browser &&
-    stable(resource.node.arguments[0]) &&
-    stable(resource.node.arguments[1])
+    stable(resource.node.arguments.at(0)) &&
+    stable(resource.node.arguments.at(1))
   );
 }
 
-export function watcherCleanup(state: ResourceState, resource: Resource): boolean {
+export function watcherCleanup(state: ResourceState, resource: FunctionOwned): boolean {
   const parameter = state.watchers.get(resource.owner);
   const registrar = parameter?.type === "Identifier" ? state.bindings.get(parameter) : undefined;
   return executes(
@@ -88,14 +100,13 @@ export function watcherCleanup(state: ResourceState, resource: Resource): boolea
         registrar &&
         state.bindings.get(callee) === registrar &&
         !registrar.references.some(
-          (reference) =>
-            reference.isWrite() && (reference.identifier as AnyNode).start < node.start,
+          (reference) => reference.isWrite() && scopeNode(reference.identifier).start < node.start,
         );
       const watcherCleanup =
         vueApi(state, callee) === "onWatcherCleanup" &&
         !suspendsBefore(state, resource.owner.body, node, resource);
       if (!boundCleanup && !watcherCleanup) return false;
-      const cleanup = callback(state, node.arguments[0]);
+      const cleanup = callback(state, node.arguments.at(0));
       return (
         !!cleanup &&
         executes(
@@ -115,7 +126,7 @@ export function watcherCleanup(state: ResourceState, resource: Resource): boolea
   );
 }
 
-export function releasedOnTeardown(state: ResourceState, resource: Resource): boolean {
+export function releasedOnTeardown(state: ResourceState, resource: FunctionOwned): boolean {
   if (!acquiresBeforeTeardown(state, resource.node)) return false;
   if (
     state.ctx.project.framework === "nuxt" &&
@@ -124,7 +135,7 @@ export function releasedOnTeardown(state: ResourceState, resource: Resource): bo
   )
     return false;
   const registrationEvidence = { node: resource.node };
-  const walk = (body: AnyNode, predicate: (node: AnyNode) => boolean) =>
+  const walk = (body: Node | null | undefined, predicate: (node: Node) => boolean) =>
     executes(state, body, predicate, resource);
   return state.nodes.some((node) => {
     if (
@@ -148,7 +159,7 @@ export function releasedOnTeardown(state: ResourceState, resource: Resource): bo
       !registeredWithWatcher(state, node, calls, registrationEvidence)
     )
       return false;
-    const teardown = callback(state, node.arguments[0]);
+    const teardown = callback(state, node.arguments.at(0));
     if (!teardown) return false;
     return walk(withoutRunOnceGuard(state, teardown, resource), (call) =>
       resource.event
@@ -161,17 +172,17 @@ export function releasedOnTeardown(state: ResourceState, resource: Resource): bo
 // `if (live) { watch(...); onBeforeUnmount(...) }`: the teardown registers whenever the watcher does.
 function registeredWithWatcher(
   state: ResourceState,
-  registration: AnyNode,
-  calls: AnyNode[],
+  registration: Node,
+  calls: NodeOf<"CallExpression">[],
   evidence: ConditionEvidence,
 ): boolean {
   return (
     calls.length > 0 &&
     calls.every((call) => {
       for (
-        let current = state.parents.get(call);
-        current && !isFunction(current);
-        current = state.parents.get(current)
+        let current = parentNode(state, call);
+        current && !isFunctionNode(current);
+        current = parentNode(state, current)
       ) {
         if (
           (current.type === "BlockStatement" || current.type === "Program") &&
@@ -185,13 +196,16 @@ function registeredWithWatcher(
 }
 
 // Watcher callbacks run outside setup, where lifecycle hooks do not register.
-export function insideWatcher(state: ResourceState, node: AnyNode): boolean {
-  for (let current = state.parents.get(node); current; current = state.parents.get(current))
+export function insideWatcher(state: ResourceState, node: Node): boolean {
+  for (let current = parentNode(state, node); current; current = parentNode(state, current))
     if (state.watchers.has(current)) return true;
   return false;
 }
 
-export function isCleanupRegistration(state: ResourceState, node: AnyNode): boolean {
+export function isCleanupRegistration(
+  state: ResourceState,
+  node: Node | null | undefined,
+): node is NodeOf<"CallExpression"> {
   return (
     node?.type === "CallExpression" &&
     (LIFECYCLE_CLEANUP.has(vueApi(state, node.callee) ?? "") ||
@@ -201,27 +215,28 @@ export function isCleanupRegistration(state: ResourceState, node: AnyNode): bool
 
 // `if (stopped) return; stopped = true; ...` only exits early when this teardown already ran
 // past the guard, so the rest of the body is what every first run executes.
-function withoutRunOnceGuard(state: ResourceState, teardown: AnyNode, resource: Resource): AnyNode {
+function withoutRunOnceGuard(
+  state: ResourceState,
+  teardown: FunctionNode,
+  resource: FunctionOwned,
+): Node | null {
   const body = teardown.body;
-  const [guard, ...rest] = body?.type === "BlockStatement" ? body.body : [];
-  const exit =
-    guard?.consequent?.type === "BlockStatement" ? guard.consequent.body : [guard?.consequent];
-  if (
-    guard?.type !== "IfStatement" ||
-    guard.alternate ||
-    guard.test?.type !== "Identifier" ||
-    exit.length !== 1 ||
-    exit[0]?.type !== "ReturnStatement"
-  )
+  if (body?.type !== "BlockStatement") return body;
+  const guard = body.body.at(0);
+  const rest = body.body.slice(1);
+  if (guard?.type !== "IfStatement" || guard.alternate || guard.test.type !== "Identifier")
     return body;
+  const exit =
+    guard.consequent.type === "BlockStatement" ? guard.consequent.body : [guard.consequent];
+  if (exit.length !== 1 || exit.at(0)?.type !== "ReturnStatement") return body;
   const flag = state.bindings.get(guard.test);
   if (!flag || !(onlyRunsOnTeardown(state, teardown) || acquisitionStopsOn(state, flag, resource)))
     return body;
-  const onlySetHere = flag?.references.every((reference) => {
+  const onlySetHere = flag.references.every((reference) => {
     if (!reference.isWrite()) return true;
-    const value = unwrap(reference.writeExpr);
+    const value = unwrap(scopeNode(reference.writeExpr));
     if (reference.init) return value?.type === "Literal" && !value.value;
-    const at = (reference.identifier as AnyNode).start;
+    const at = scopeNode(reference.identifier).start;
     return (
       value?.type === "Literal" && value.value === true && at > teardown.start && at < teardown.end
     );
@@ -231,15 +246,19 @@ function withoutRunOnceGuard(state: ResourceState, teardown: AnyNode, resource: 
 
 // `if (stopped || active) return; timer = setTimeout(...)`: once the flag is set, nothing
 // acquires the handle again, so an earlier run of the teardown leaves nothing to release.
-function acquisitionStopsOn(state: ResourceState, flag: Variable, resource: Resource): boolean {
-  const mentions = (test: AnyNode): boolean =>
+function acquisitionStopsOn(
+  state: ResourceState,
+  flag: Variable,
+  resource: FunctionOwned,
+): boolean {
+  const mentions = (test: Node | null | undefined): boolean =>
     (test?.type === "Identifier" && state.bindings.get(test) === flag) ||
     (test?.type === "LogicalExpression" &&
       test.operator === "||" &&
       (mentions(test.left) || mentions(test.right)));
   const statements = resource.owner.body?.type === "BlockStatement" ? resource.owner.body.body : [];
   return statements.some(
-    (statement: AnyNode) =>
+    (statement) =>
       statement.end <= resource.node.start &&
       statement.type === "IfStatement" &&
       mentions(statement.test) &&
@@ -249,8 +268,8 @@ function acquisitionStopsOn(state: ResourceState, flag: Variable, resource: Reso
 
 // A teardown that also runs earlier, e.g. a `stop()` called before teardown, may find its
 // run-once flag already set.
-function onlyRunsOnTeardown(state: ResourceState, teardown: AnyNode): boolean {
-  const declarator = state.parents.get(teardown);
+function onlyRunsOnTeardown(state: ResourceState, teardown: FunctionNode): boolean {
+  const declarator = parentNode(state, teardown);
   const id = teardown.id ?? (declarator?.type === "VariableDeclarator" ? declarator.id : undefined);
   if (!id) return isCleanupRegistration(state, declarator);
   const variable = state.bindings.get(id);
@@ -258,8 +277,9 @@ function onlyRunsOnTeardown(state: ResourceState, teardown: AnyNode): boolean {
     !!variable &&
     variable.references.every((reference) => {
       if (reference.init) return true;
-      const call = state.parents.get(reference.identifier);
-      return isCleanupRegistration(state, call) && call.arguments[0] === reference.identifier;
+      const identifier = scopeNode(reference.identifier);
+      const call = parentNode(state, identifier);
+      return isCleanupRegistration(state, call) && call.arguments.at(0) === identifier;
     })
   );
 }

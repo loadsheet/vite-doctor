@@ -1,5 +1,5 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
+import { isNode, type Node, scopeNode, scopeProgram } from "../../../../../core/ast.js";
 import type { RuleContext } from "../../../../../core/index.js";
 import {
   analyzeScript,
@@ -86,7 +86,10 @@ function fileMayAcquireResource(ctx: RuleContext): boolean {
   return perFile(
     ctx,
     "mayAcquireResource",
-    () => scriptMayName(ctx, RESOURCE_NAMES) && mayAcquireResource(ctx.file.scriptAst),
+    () =>
+      scriptMayName(ctx, RESOURCE_NAMES) &&
+      isNode(ctx.file.scriptAst) &&
+      mayAcquireResource(ctx.file.scriptAst),
   );
 }
 
@@ -98,29 +101,31 @@ function resourceEvidence(ctx: RuleContext, clientComponent = false) {
   );
 }
 
-function mayAcquireResource(node: AnyNode): boolean {
-  if (!node) return false;
-  const callee = unwrap(node.callee);
-  const name =
-    callee?.type === "Identifier"
-      ? callee.name
-      : callee?.type === "MemberExpression"
-        ? memberName(callee)
-        : undefined;
-  if (
-    node.type === "CallExpression" &&
-    ["setInterval", "setTimeout", "addEventListener"].includes(name)
-  )
-    return true;
-  if (
-    node.type === "NewExpression" &&
-    ["ResizeObserver", "IntersectionObserver", "WebSocket"].includes(name)
-  )
-    return true;
+function mayAcquireResource(node: Node): boolean {
+  if (node.type === "CallExpression" || node.type === "NewExpression") {
+    const callee = unwrap(node.callee);
+    const name =
+      callee.type === "Identifier"
+        ? callee.name
+        : callee.type === "MemberExpression"
+          ? memberName(callee)
+          : undefined;
+    if (
+      node.type === "CallExpression" &&
+      ["setInterval", "setTimeout", "addEventListener"].includes(name ?? "")
+    )
+      return true;
+    if (
+      node.type === "NewExpression" &&
+      ["ResizeObserver", "IntersectionObserver", "WebSocket"].includes(name ?? "")
+    )
+      return true;
+  }
   return children(node).some(mayAcquireResource);
 }
 
 function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
+  // Boundary: the SFC handle types its descriptor `unknown`; it is the compiler-sfc descriptor.
   const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
   const state: ResourceState = {
     ctx,
@@ -164,19 +169,21 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       : scriptScope(ctx, block.text, block.dialect);
     if (!analysis) continue;
     try {
-      const { ast, scopeManager } = analysis;
+      const ast = scopeProgram(analysis);
+      const { scopeManager } = analysis;
       index(state, ast, undefined, block.offset);
       if (block.setup) state.setupPrograms.add(ast);
       for (const scope of scopeManager.scopes) {
         for (const variable of scope.variables) {
           state.variableIds.set(variable, state.variableIds.size);
-          for (const identifier of variable.identifiers) state.bindings.set(identifier, variable);
+          for (const identifier of variable.identifiers)
+            state.bindings.set(scopeNode(identifier), variable);
           if (!block.setup && scope.type === "module" && variable.isValueVariable)
             state.moduleBindings.set(variable.name, variable);
         }
         for (const reference of scope.references) {
           state.bindings.set(
-            reference.identifier,
+            scopeNode(reference.identifier),
             reference.resolved ??
               (block.setup ? state.moduleBindings.get(reference.identifier.name) : null) ??
               null,
@@ -184,6 +191,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
         }
       }
     } catch {
+      // A block that cannot be indexed adds no evidence.
       continue;
     }
   }
@@ -204,7 +212,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (
       node.type === "CallExpression" &&
       (api === "addEventListener" ||
-        (callee?.type === "MemberExpression" && memberName(callee) === "addEventListener"))
+        (callee.type === "MemberExpression" && memberName(callee) === "addEventListener"))
     )
       kind = "listener";
     if (!kind) continue;
@@ -218,9 +226,9 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
           ? {
               browser: api === "addEventListener",
               target: listenerTarget(state, callee),
-              type: identity(state, node.arguments[0]),
-              listener: identity(state, node.arguments[1]),
-              capture: captureValue(node.arguments[2]),
+              type: identity(state, node.arguments.at(0)),
+              listener: identity(state, node.arguments.at(1)),
+              capture: captureValue(node.arguments.at(2)),
             }
           : undefined,
     });
@@ -230,9 +238,9 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (node.type !== "CallExpression") continue;
     const api = vueApi(state, node.callee);
     if (!WATCHERS.has(api ?? "")) continue;
-    const effect = callback(state, node.arguments[api === "watch" ? 1 : 0]);
+    const effect = callback(state, node.arguments.at(api === "watch" ? 1 : 0));
     if (!effect) continue;
-    const parameter = effect.params[api === "watch" ? 2 : 0];
+    const parameter = effect.params.at(api === "watch" ? 2 : 0);
     state.watchers.set(
       effect,
       parameter?.type === "AssignmentPattern" ? parameter.left : parameter,

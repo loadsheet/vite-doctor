@@ -1,7 +1,9 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import { isFunctionNode, type Node, type NodeOf, scopeNode } from "../../../../../core/ast.js";
 import { isClientGuardedExecution } from "../../../../../core/internal/doctor-helpers.js";
 import {
+  type Acquisition,
   bodyOf,
+  bindingOf,
   browserApi,
   callback,
   children,
@@ -11,11 +13,11 @@ import {
   functionBinding,
   identity,
   isComponentSetup,
-  isFunction,
   isImportMeta,
   memberName,
   MOUNT_HOOKS,
   owner,
+  parentNode,
   propertyName,
   type ResourceState,
   unwrap,
@@ -23,12 +25,19 @@ import {
 } from "./state.js";
 import { callSites, isScopeHook } from "./vue-owner.js";
 
+type ExitCheck = (
+  state: ResourceState,
+  node: Node | null | undefined,
+  resource?: ConditionEvidence,
+  reached?: Node,
+) => boolean;
+
 function conditionValue(
   state: ResourceState,
-  node: AnyNode,
+  expression: Node | null | undefined,
   resource?: ConditionEvidence,
 ): boolean | undefined {
-  node = unwrap(node);
+  const node = unwrap(expression);
   if (node?.type === "Literal") return Boolean(node.value);
   const clientValue = clientFlagValue(state, node);
   if (resource && clientValue !== undefined && acquiresOnlyOnClient(state, resource.node))
@@ -51,8 +60,11 @@ function conditionValue(
   return undefined;
 }
 
-function clientFlagValue(state: ResourceState, node: AnyNode): boolean | undefined {
-  node = unwrap(node);
+function clientFlagValue(
+  state: ResourceState,
+  expression: Node | null | undefined,
+): boolean | undefined {
+  const node = unwrap(expression);
   if (state.ctx.project.framework !== "nuxt" || !node) return undefined;
   if (node.type === "UnaryExpression" && node.operator === "!") {
     const value = clientFlagValue(state, node.argument);
@@ -60,26 +72,26 @@ function clientFlagValue(state: ResourceState, node: AnyNode): boolean | undefin
   }
   if (node.type !== "MemberExpression") return undefined;
   const object = unwrap(node.object);
-  if (
-    isImportMeta(object) ? node.computed : object?.name !== "process" || state.bindings.get(object)
-  )
-    return undefined;
+  const unboundProcess =
+    object.type === "Identifier" && object.name === "process" && !state.bindings.get(object);
+  if (isImportMeta(object) ? node.computed : !unboundProcess) return undefined;
   const name = memberName(node);
   return name === "client" ? true : name === "server" ? false : undefined;
 }
 
-function insideClientGuard(state: ResourceState, node: AnyNode): boolean {
+function insideClientGuard(state: ResourceState, node: Node): boolean {
+  let child = node;
   for (
-    let parent = state.parents.get(node);
+    let parent = parentNode(state, child);
     parent;
-    node = parent, parent = state.parents.get(node)
+    child = parent, parent = parentNode(state, child)
   ) {
     if (
-      (["IfStatement", "ConditionalExpression"].includes(parent.type) &&
-        ((parent.consequent === node && clientFlagValue(state, parent.test) === true) ||
-          (parent.alternate === node && clientFlagValue(state, parent.test) === false))) ||
+      ((parent.type === "IfStatement" || parent.type === "ConditionalExpression") &&
+        ((parent.consequent === child && clientFlagValue(state, parent.test) === true) ||
+          (parent.alternate === child && clientFlagValue(state, parent.test) === false))) ||
       (parent.type === "LogicalExpression" &&
-        parent.right === node &&
+        parent.right === child &&
         ((parent.operator === "&&" && clientFlagValue(state, parent.left) === true) ||
           (parent.operator === "||" && clientFlagValue(state, parent.left) === false)))
     )
@@ -88,16 +100,18 @@ function insideClientGuard(state: ResourceState, node: AnyNode): boolean {
   return false;
 }
 
-export function acquiresOnlyOnClient(state: ResourceState, acquisition: AnyNode): boolean {
+export function acquiresOnlyOnClient(state: ResourceState, acquisition: Acquisition): boolean {
   const callee = unwrap(acquisition.callee);
-  const receiver = unwrap(callee.object);
   if (callee.type === "Identifier" && browserApi(state, callee) === "addEventListener") return true;
-  if (browserApi(state, callee) && ["window", "document", "self"].includes(receiver?.name))
-    return true;
+  if (callee.type === "MemberExpression" && browserApi(state, callee)) {
+    const receiver = unwrap(callee.object);
+    if (receiver.type === "Identifier" && ["window", "document", "self"].includes(receiver.name))
+      return true;
+  }
   return runsOnlyOnClient(state, acquisition);
 }
 
-function runsOnlyOnClient(state: ResourceState, node: AnyNode, seen = new Set<AnyNode>()): boolean {
+function runsOnlyOnClient(state: ResourceState, node: Node, seen = new Set<Node>()): boolean {
   const scope = owner(state, node, false);
   if (isMountCallback(state, scope)) return true;
   const option = componentOption(state, scope);
@@ -110,8 +124,9 @@ function runsOnlyOnClient(state: ResourceState, node: AnyNode, seen = new Set<An
     const next = new Set(seen).add(scope);
     // `watch(open, onChange)` is lazy, but a direct `onChange(true)` from setup runs during SSR.
     const direct = (functionBinding(state, scope)?.references ?? []).flatMap((reference) => {
-      const call = state.parents.get(reference.identifier);
-      return call?.type === "CallExpression" && call.callee === reference.identifier ? [call] : [];
+      const identifier = scopeNode(reference.identifier);
+      const call = parentNode(state, identifier);
+      return call?.type === "CallExpression" && call.callee === identifier ? [call] : [];
     });
     return (
       direct.every((site) => runsOnlyOnClient(state, site, next)) &&
@@ -125,7 +140,7 @@ function runsOnlyOnClient(state: ResourceState, node: AnyNode, seen = new Set<An
             (state.setupPrograms.has(callOwner) || isComponentSetup(state, callOwner))) ||
           (state.emptyOnServer &&
             vueApi(state, call.callee) === "watch" &&
-            call.arguments[1] === scope &&
+            call.arguments.at(1) === scope &&
             isClientGuardedExecution(
               node,
               {
@@ -141,8 +156,8 @@ function runsOnlyOnClient(state: ResourceState, node: AnyNode, seen = new Set<An
     );
   }
   // A local helper runs only on the client when every caller does, e.g. a lazy watcher.
-  if (!isFunction(scope) || seen.has(scope) || exported(state, scope)) return false;
-  if (isScopeHook(state, state.parents.get(scope), scope)) return false;
+  if (!isFunctionNode(scope) || seen.has(scope) || exported(state, scope)) return false;
+  if (isScopeHook(state, parentNode(state, scope), scope)) return false;
   const sites = callSites(state, scope);
   const next = new Set(seen).add(scope);
   return (
@@ -154,25 +169,25 @@ function runsOnlyOnClient(state: ResourceState, node: AnyNode, seen = new Set<An
   );
 }
 
-function isMountCallback(state: ResourceState, scope: AnyNode): boolean {
-  const hook = state.parents.get(scope);
+function isMountCallback(state: ResourceState, scope: Node): boolean {
+  const hook = parentNode(state, scope);
   return isScopeHook(state, hook, scope) && MOUNT_HOOKS.has(vueApi(state, hook.callee) ?? "");
 }
 
-function skipsDuringSsr(state: ResourceState, call: AnyNode): boolean {
+function skipsDuringSsr(state: ResourceState, call: NodeOf<"CallExpression">): boolean {
   const api = vueApi(state, call.callee);
   if (api === "watchPostEffect") return true;
   if (api !== "watch") return false;
-  const options = unwrap(call.arguments[2]);
+  const options = unwrap(call.arguments.at(2));
   if (!options) return true;
   return (
     options.type === "ObjectExpression" &&
-    options.properties.every((property: AnyNode) => {
+    options.properties.every((property) => {
       const name = propertyName(property);
       if (property.type !== "Property" || property.computed || name === undefined) return false;
       const value = unwrap(property.value);
-      if (name === "immediate") return value?.type === "Literal" && !value.value;
-      if (name === "flush") return value?.type === "Literal" && value.value !== "sync";
+      if (name === "immediate") return value.type === "Literal" && !value.value;
+      if (name === "flush") return value.type === "Literal" && value.value !== "sync";
       return true;
     })
   );
@@ -180,11 +195,11 @@ function skipsDuringSsr(state: ResourceState, call: AnyNode): boolean {
 
 export function mayExit(
   state: ResourceState,
-  node: AnyNode,
+  node: Node | null | undefined,
   resource?: ConditionEvidence,
-  reached?: AnyNode,
+  reached?: Node,
 ): boolean {
-  if (!node || isFunction(node)) return false;
+  if (!node || isFunctionNode(node)) return false;
   if (reached && node.end <= reached.start) return false;
   if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
   if (node.type === "IfStatement") {
@@ -201,24 +216,20 @@ export function mayExit(
 
 export function executes(
   state: ResourceState,
-  node: AnyNode,
-  predicate: (node: AnyNode) => boolean,
+  node: Node | null | undefined,
+  predicate: (node: Node) => boolean,
   resource?: ConditionEvidence,
-  exits: (
-    state: ResourceState,
-    node: AnyNode,
-    resource?: ConditionEvidence,
-    reached?: AnyNode,
-  ) => boolean = mayExit,
-  reached?: AnyNode,
+  exits: ExitCheck = mayExit,
+  reached?: Node,
 ): boolean {
-  if (!node || isFunction(node)) return false;
+  if (!node || isFunctionNode(node)) return false;
   if (predicate(node)) return true;
-  const run = (child: AnyNode) => executes(state, child, predicate, resource, exits, reached);
+  const run = (child: Node | null | undefined) =>
+    executes(state, child, predicate, resource, exits, reached);
   if (node.type === "BlockStatement" || node.type === "Program") {
     for (const statement of node.body) {
       if (run(statement)) return true;
-      const canExit = reached && statement.end <= reached.start ? alwaysExits : exits;
+      const canExit: ExitCheck = reached && statement.end <= reached.start ? alwaysExits : exits;
       if (canExit(state, statement, resource, reached)) break;
     }
     return false;
@@ -231,7 +242,7 @@ export function executes(
     if (reached && within(reached, node.alternate)) return run(node.alternate);
     // When only paths that always exit stop the search, a branch that always exits never
     // reaches what follows, so it holds vacuously.
-    const holds = (branch: AnyNode) =>
+    const holds = (branch: Node | null) =>
       run(branch) || (exits === alwaysExits && !!branch && alwaysExits(state, branch, resource));
     return holds(node.consequent) && holds(node.alternate);
   }
@@ -260,7 +271,7 @@ export function executes(
   )
     return false;
   if (node.type === "CallExpression" && MOUNT_HOOKS.has(vueApi(state, node.callee) ?? "")) {
-    const mounted = callback(state, node.arguments[0]);
+    const mounted = callback(state, node.arguments.at(0));
     if (mounted && run(mounted.body)) return true;
   }
   return children(node).some(run);
@@ -268,7 +279,7 @@ export function executes(
 
 export function runsSynchronously(
   state: ResourceState,
-  node: AnyNode,
+  node: Node,
   resource?: ConditionEvidence,
 ): boolean {
   const scope = owner(state, node, false);
@@ -277,13 +288,13 @@ export function runsSynchronously(
 
 export function suspendsBefore(
   state: ResourceState,
-  node: AnyNode,
-  registration: AnyNode,
+  node: Node | null | undefined,
+  registration: Node,
   resource?: ConditionEvidence,
 ): boolean {
-  if (!node || isFunction(node) || node.start >= registration.end) return false;
-  const containsRegistration = (candidate: AnyNode) =>
-    candidate && candidate.start <= registration.start && candidate.end >= registration.end;
+  if (!node || isFunctionNode(node) || node.start >= registration.end) return false;
+  const containsRegistration = (candidate: Node | null) =>
+    !!candidate && candidate.start <= registration.start && candidate.end >= registration.end;
   if (node.type === "AwaitExpression" && !containsRegistration(node)) return true;
   if (node.type === "ForOfStatement" && node.await && !containsRegistration(node.right))
     return true;
@@ -327,34 +338,34 @@ export function suspendsBefore(
   return children(node).some((child) => suspendsBefore(state, child, registration, resource));
 }
 
-export function within(node: AnyNode, container: AnyNode): boolean {
+export function within(node: Node, container: Node | null | undefined): boolean {
   return !!container && node.start >= container.start && node.end <= container.end;
 }
 
-export function isNullish(state: ResourceState, node: AnyNode): boolean {
+export function isNullish(state: ResourceState, node: Node | null | undefined): boolean {
   const value = unwrap(node);
   return (
     (value?.type === "Literal" && value.value === null) ||
-    (value?.type === "Identifier" && value.name === "undefined" && !state.bindings.get(value)) ||
+    (value?.type === "Identifier" && value.name === "undefined" && !bindingOf(state, value)) ||
     (value?.type === "UnaryExpression" && value.operator === "void")
   );
 }
 
-export function exclusiveBranches(state: ResourceState, first: AnyNode, second: AnyNode): boolean {
-  const pathFromFirst = new Map<AnyNode, AnyNode>();
+export function exclusiveBranches(state: ResourceState, first: Node, second: Node): boolean {
+  const pathFromFirst = new Map<Node, Node>();
   for (
-    let child = first, current = state.parents.get(first);
+    let child = first, current = parentNode(state, first);
     current;
-    current = state.parents.get(current)
+    current = parentNode(state, current)
   ) {
     pathFromFirst.set(current, child);
     child = current;
   }
   let child = second;
-  let common = state.parents.get(second);
+  let common = parentNode(state, second);
   while (common && !pathFromFirst.has(common)) {
     child = common;
-    common = state.parents.get(common);
+    common = parentNode(state, common);
   }
   if (common?.type !== "IfStatement" && common?.type !== "ConditionalExpression") return false;
   const branch = pathFromFirst.get(common);
@@ -363,10 +374,10 @@ export function exclusiveBranches(state: ResourceState, first: AnyNode, second: 
 
 export function alwaysExits(
   state: ResourceState,
-  node: AnyNode,
+  node: Node | null | undefined,
   resource?: ConditionEvidence,
 ): boolean {
-  if (!node || isFunction(node)) return false;
+  if (!node || isFunctionNode(node)) return false;
   if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
   if (node.type === "IfStatement") {
     const value = conditionValue(state, node.test, resource);
@@ -376,7 +387,6 @@ export function alwaysExits(
       alwaysExits(state, node.consequent, resource) && alwaysExits(state, node.alternate, resource)
     );
   }
-  if (node.type === "BlockStatement")
-    return node.body.length > 0 && alwaysExits(state, node.body[node.body.length - 1], resource);
+  if (node.type === "BlockStatement") return alwaysExits(state, node.body.at(-1), resource);
   return false;
 }

@@ -1,4 +1,4 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import { type Node, propertyIdentifier } from "../../../../../core/ast.js";
 import { dirname, isAbsolute, resolve } from "pathe";
 import picomatch from "picomatch";
 import type { ImportGraph, NuxtProjectInfo, RuleContext } from "../../../../../core/index.js";
@@ -73,7 +73,7 @@ function globPathResolver(root: string, nuxt: NuxtProjectInfo, file: string) {
       ? undefined
       : nuxt.layers
           .filter((entry) => entry.srcDir && file.startsWith(`${resolve(root, entry.srcDir)}/`))
-          .sort((left, right) => right.srcDir!.length - left.srcDir!.length)[0];
+          .sort((left, right) => (right.srcDir?.length ?? 0) - (left.srcDir?.length ?? 0))[0];
   if (layer && layer !== nuxt.layers[0]) {
     for (const [alias, dir] of [
       ["~", layer.srcDir],
@@ -115,29 +115,32 @@ function resolvedGlobMatcher(base: string, pattern: string) {
 }
 
 function collectGlobImports(
-  node: AnyNode,
+  node: Node,
   resolveGlob: ReturnType<typeof globPathResolver>,
   matchers: Array<(path: string) => boolean>,
 ) {
   const callee = node.type === "CallExpression" ? unwrap(node.callee) : undefined;
   if (
+    node.type === "CallExpression" &&
     callee?.type === "MemberExpression" &&
     !callee.computed &&
-    callee.property?.name === "glob" &&
+    propertyIdentifier(callee) === "glob" &&
     isImportMeta(callee.object)
   ) {
-    const [arg, options] = node.arguments;
-    const patterns = arg?.type === "ArrayExpression" ? arg.elements : [arg];
+    const arg = node.arguments.at(0);
+    const options = node.arguments.at(1);
+    const patterns: Array<Node | null | undefined> =
+      arg?.type === "ArrayExpression" ? arg.elements : [arg];
     const unknownResolution =
-      options &&
+      !!options &&
       (options.type !== "ObjectExpression" ||
         options.properties.some(
-          (prop: AnyNode) =>
+          (prop) =>
+            prop.type === "SpreadElement" ||
             propertyName(prop) === "base" ||
             (propertyName(prop) === "caseSensitive" &&
-              (prop.value?.type !== "Literal" || prop.value.value !== true)) ||
-            prop.computed ||
-            prop.type === "SpreadElement",
+              (prop.value.type !== "Literal" || prop.value.value !== true)) ||
+            prop.computed,
         ));
     const includes: Array<(path: string) => boolean> = [];
     const excludes: Array<(path: string) => boolean> = [];
@@ -145,7 +148,7 @@ function collectGlobImports(
     for (const patternNode of patterns) {
       const pattern =
         patternNode?.type === "TemplateLiteral" && !patternNode.expressions.length
-          ? patternNode.quasis[0].value.raw
+          ? patternNode.quasis.at(0)?.value.raw
           : patternNode?.type === "Literal"
             ? patternNode.value
             : undefined;

@@ -1,4 +1,4 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import { isFunctionNode, type Node, type NodeOf } from "../../../../../core/ast.js";
 import { releasesThrough } from "./cleanup.js";
 import {
   alwaysExits,
@@ -9,9 +9,11 @@ import {
   within,
 } from "./control-flow.js";
 import {
+  bindingOf,
+  type FunctionOwned,
   identity,
-  isFunction,
   owner,
+  parentNode,
   type Resource,
   type ResourceKind,
   type ResourceState,
@@ -19,12 +21,14 @@ import {
   vueApi,
 } from "./state.js";
 
+type Search = (body: Node | null | undefined, predicate: (node: Node) => boolean) => boolean;
+
 // `timer = undefined; clearInterval(timer)` releases nothing.
-export function emptiedBefore(state: ResourceState, release: AnyNode, resource: Resource): boolean {
+export function emptiedBefore(state: ResourceState, release: Node, resource: Resource): boolean {
   const scope = owner(state, release, false);
   const previous = state.nodes
     .filter(
-      (node) =>
+      (node): node is NodeOf<"AssignmentExpression"> =>
         node.type === "AssignmentExpression" &&
         node.end <= release.start &&
         node.start > scope.start &&
@@ -37,29 +41,29 @@ export function emptiedBefore(state: ResourceState, release: AnyNode, resource: 
 
 // A watcher that reuses one outer handle owns the previous run's resource through that handle:
 // releasing it before every reassignment plus on teardown is the cleanup onWatcherCleanup would do.
-export function releasesBeforeReuse(state: ResourceState, resource: Resource): boolean {
-  if (!resource.handle || resource.kind === "listener") return false;
+export function releasesBeforeReuse(state: ResourceState, resource: FunctionOwned): boolean {
+  const { handle } = resource;
+  if (!handle || resource.kind === "listener") return false;
   // A path that returns early never reaches the acquisition, so only paths that always exit
   // stop the search.
-  const walk = (body: AnyNode, predicate: (node: AnyNode) => boolean) =>
+  const search: Search = (body, predicate) =>
     executes(state, body, predicate, resource, alwaysExits);
   return (
-    !overwrittenInRun(state, resource, walk) &&
-    (walk(
+    !overwrittenInRun(state, resource, search) &&
+    (search(
       resource.owner.body,
       (node) => node.start < resource.node.start && releasesThrough(state, node, resource),
     ) ||
-      acquiredOnlyWhenEmpty(state, resource) ||
+      acquiredOnlyWhenEmpty(state, resource, handle) ||
       releasedOnEnteringPreviousValue(state, resource))
   );
 }
 
 // `if (!timer) timer = setInterval(...)`: the handle is empty at the acquisition, so nothing is
 // lost, as long as every write that empties the handle releases it first.
-function acquiredOnlyWhenEmpty(state: ResourceState, resource: Resource): boolean {
+function acquiredOnlyWhenEmpty(state: ResourceState, resource: FunctionOwned, handle: string) {
   if (suspendsBefore(state, resource.owner.body, resource.node, resource)) return false;
-  if (!guardedBy(state, resource, (test) => impliesEmpty(state, test, resource.handle!)))
-    return false;
+  if (!guardedBy(state, resource, (test) => impliesEmpty(state, test, handle))) return false;
   return state.nodes.every((node) => {
     if (node.type === "UpdateExpression" && identity(state, node.argument) === resource.handle)
       return false;
@@ -68,7 +72,7 @@ function acquiredOnlyWhenEmpty(state: ResourceState, resource: Resource): boolea
     if (node.operator !== "=") return false;
     if (acquisitionKind(state, node.right) === resource.kind) return true;
     if (!empties(state, node.right)) return false;
-    if (resource.kind === "timeout" && within(node, resource.node.arguments[0])) return true;
+    if (resource.kind === "timeout" && within(node, resource.node.arguments.at(0))) return true;
     return releasedOnPathTo(state, node, owner(state, node, false), resource, () => true);
   });
 }
@@ -76,11 +80,12 @@ function acquiredOnlyWhenEmpty(state: ResourceState, resource: Resource): boolea
 // `watch(status, (value, previous) => { if (value === "on") clear(); else if (previous === "on") acquire() })`:
 // the run before an acquisition saw the value "on" and released the handle, and only this
 // watcher writes it.
-function releasedOnEnteringPreviousValue(state: ResourceState, resource: Resource): boolean {
+function releasedOnEnteringPreviousValue(state: ResourceState, resource: FunctionOwned): boolean {
   const calls = state.watcherCalls.get(resource.owner) ?? [];
-  if (calls.length !== 1 || vueApi(state, calls[0].callee) !== "watch") return false;
+  if (calls.length !== 1 || vueApi(state, calls.at(0)?.callee) !== "watch") return false;
   if (suspendsBefore(state, resource.owner.body, resource.node, resource)) return false;
-  const [current, previous] = resource.owner.params;
+  const current = resource.owner.params.at(0);
+  const previous = resource.owner.params.at(1);
   if (current?.type !== "Identifier" || previous?.type !== "Identifier") return false;
   let entered: unknown;
   const found = guardedBy(state, resource, (test) => {
@@ -112,12 +117,12 @@ function releasedOnEnteringPreviousValue(state: ResourceState, resource: Resourc
 function guardedBy(
   state: ResourceState,
   resource: Resource,
-  matches: (test: AnyNode) => boolean,
+  matches: (test: Node) => boolean,
 ): boolean {
   for (
-    let child = resource.node, current = state.parents.get(child);
+    let child: Node = resource.node, current = parentNode(state, child);
     current && current !== resource.owner;
-    child = current, current = state.parents.get(current)
+    child = current, current = parentNode(state, current)
   ) {
     if (
       (current.type === "IfStatement" || current.type === "ConditionalExpression") &&
@@ -129,13 +134,13 @@ function guardedBy(
   return false;
 }
 
-function impliesEmpty(state: ResourceState, test: AnyNode, handle: string): boolean {
+function impliesEmpty(state: ResourceState, test: Node, handle: string): boolean {
   const node = unwrap(test);
-  if (node?.type === "UnaryExpression" && node.operator === "!")
+  if (node.type === "UnaryExpression" && node.operator === "!")
     return identity(state, node.argument) === handle;
-  if (node?.type === "LogicalExpression" && node.operator === "&&")
+  if (node.type === "LogicalExpression" && node.operator === "&&")
     return impliesEmpty(state, node.left, handle) || impliesEmpty(state, node.right, handle);
-  if (node?.type === "BinaryExpression" && (node.operator === "===" || node.operator === "==")) {
+  if (node.type === "BinaryExpression" && (node.operator === "===" || node.operator === "==")) {
     const sides = [node.left, node.right];
     return (
       sides.some((side) => isNullish(state, side)) &&
@@ -147,23 +152,24 @@ function impliesEmpty(state: ResourceState, test: AnyNode, handle: string): bool
 
 function comparedLiteral(
   state: ResourceState,
-  test: AnyNode,
-  parameter: AnyNode,
+  test: Node,
+  parameter: Node,
 ): { literal: unknown } | undefined {
   const node = unwrap(test);
-  if (node?.type !== "BinaryExpression" || (node.operator !== "===" && node.operator !== "=="))
+  if (node.type !== "BinaryExpression" || (node.operator !== "===" && node.operator !== "=="))
     return undefined;
-  const variable = state.bindings.get(parameter);
+  const variable = bindingOf(state, parameter);
   for (const [side, other] of [
     [node.left, node.right],
     [node.right, node.left],
   ]) {
     const value = unwrap(other);
+    const sideNode = unwrap(side);
     if (
-      unwrap(side)?.type === "Identifier" &&
+      sideNode.type === "Identifier" &&
       variable &&
-      state.bindings.get(unwrap(side)) === variable &&
-      value?.type === "Literal" &&
+      state.bindings.get(sideNode) === variable &&
+      value.type === "Literal" &&
       value.value !== null
     )
       return { literal: value.value };
@@ -171,28 +177,28 @@ function comparedLiteral(
   return undefined;
 }
 
-function acquisitionKind(state: ResourceState, expression: AnyNode): ResourceKind | undefined {
+function acquisitionKind(state: ResourceState, expression: Node): ResourceKind | undefined {
   const node = unwrap(expression);
   return state.resources.find((resource) => resource.node === node)?.kind;
 }
 
-function empties(state: ResourceState, expression: AnyNode): boolean {
+function empties(state: ResourceState, expression: Node): boolean {
   const value = unwrap(expression);
-  return isNullish(state, value) || (value?.type === "Literal" && !value.value);
+  return isNullish(state, value) || (value.type === "Literal" && !value.value);
 }
 
 // Whether every path from the start of `region` to `target` releases the resource first.
 function releasedOnPathTo(
   state: ResourceState,
-  target: AnyNode,
-  region: AnyNode,
+  target: Node,
+  region: Node | undefined,
   resource: Resource,
-  after: (node: AnyNode) => boolean,
+  after: (node: Node) => boolean,
 ): boolean {
   for (
-    let child = target, current = state.parents.get(target);
+    let child = target, current = parentNode(state, target);
     current;
-    child = current, current = state.parents.get(current)
+    child = current, current = parentNode(state, current)
   ) {
     if (current.type === "BlockStatement" || current.type === "Program") {
       for (const statement of current.body) {
@@ -209,20 +215,16 @@ function releasedOnPathTo(
           return true;
       }
     }
-    if (current === region || isFunction(current)) break;
+    if (current === region || isFunctionNode(current)) break;
   }
   return false;
 }
 
 // Writing the handle again later in the same run, without releasing it first, loses this
 // acquisition: neither the next run nor teardown can release it any more.
-function overwrittenInRun(
-  state: ResourceState,
-  resource: Resource,
-  walk: (body: AnyNode, predicate: (node: AnyNode) => boolean) => boolean,
-): boolean {
+function overwrittenInRun(state: ResourceState, resource: FunctionOwned, search: Search): boolean {
   const overwrite = state.nodes.find(
-    (node) =>
+    (node): node is NodeOf<"AssignmentExpression"> =>
       node.type === "AssignmentExpression" &&
       node.start > resource.node.end &&
       owner(state, node, false) === resource.owner &&
@@ -230,13 +232,13 @@ function overwrittenInRun(
       !exclusiveBranches(state, node, resource.node),
   );
   if (!overwrite) return false;
-  let region = state.parents.get(resource.node);
+  let region = parentNode(state, resource.node);
   while (region && !(region.start <= overwrite.start && region.end >= overwrite.end))
-    region = state.parents.get(region);
-  const releasedAfterAcquisition = (node: AnyNode) =>
+    region = parentNode(state, region);
+  const releasedAfterAcquisition = (node: Node) =>
     node.start > resource.node.end && node.end < overwrite.start;
   return (
-    !walk(
+    !search(
       region,
       (node) => releasedAfterAcquisition(node) && releasesThrough(state, node, resource),
     ) && !releasedOnPathTo(state, overwrite, region, resource, releasedAfterAcquisition)

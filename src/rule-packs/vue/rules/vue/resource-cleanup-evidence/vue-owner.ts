@@ -1,4 +1,4 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import { isFunctionNode, type Node, type NodeOf, scopeNode } from "../../../../../core/ast.js";
 import { renderTemplateReads, templateHandlerReads } from "../template-reads.js";
 import { disposes, lifecycleCleanup } from "./cleanup.js";
 import { executes, mayExit, runsSynchronously, within } from "./control-flow.js";
@@ -8,9 +8,10 @@ import {
   componentOption,
   functionBinding,
   isComponentSetup,
-  isFunction,
+  isFunctionOwned,
   MOUNT_HOOKS,
   owner,
+  parentNode,
   type Resource,
   type ResourceState,
   unwrap,
@@ -18,12 +19,18 @@ import {
 } from "./state.js";
 import { isCleanupRegistration, watcherCleanup } from "./watchers.js";
 
-export function isComposable(state: ResourceState, fn: AnyNode): boolean {
+type CallNode = NodeOf<"CallExpression">;
+
+export function isComposable(state: ResourceState, fn: Node): boolean {
   return /^use[A-Z0-9]/.test(functionBinding(state, fn)?.name ?? "");
 }
 
-export function isScopeHook(state: ResourceState, call: AnyNode, fn: AnyNode): boolean {
-  if (call?.type !== "CallExpression" || call.arguments[0] !== fn) return false;
+export function isScopeHook(
+  state: ResourceState,
+  call: Node | undefined,
+  fn: Node,
+): call is CallNode {
+  if (call?.type !== "CallExpression" || call.arguments.at(0) !== fn) return false;
   const api = vueApi(state, call.callee);
   return (
     MOUNT_HOOKS.has(api ?? "") ||
@@ -35,10 +42,10 @@ export function hasVueOwner(state: ResourceState, resource: Resource): boolean {
   return !!state.descriptor || reachesVueOwner(state, resource.node, new Set());
 }
 
-function reachesVueOwner(state: ResourceState, node: AnyNode, seen: Set<AnyNode>): boolean {
+function reachesVueOwner(state: ResourceState, node: Node, seen: Set<Node>): boolean {
   for (
     let scope = owner(state, node, false);
-    isFunction(scope);
+    isFunctionNode(scope);
     scope = owner(state, scope, false)
   ) {
     if (seen.has(scope)) return false;
@@ -48,12 +55,12 @@ function reachesVueOwner(state: ResourceState, node: AnyNode, seen: Set<AnyNode>
       componentOption(state, scope) ||
       isComponentSetup(state, scope) ||
       isComposable(state, scope) ||
-      isScopeHook(state, state.parents.get(scope), scope)
+      isScopeHook(state, parentNode(state, scope), scope)
     )
       return true;
     if (
       functionBinding(state, scope)?.references.some((reference) => {
-        const call = callSite(state, reference.identifier);
+        const call = callSite(state, scopeNode(reference.identifier));
         return call && reachesVueOwner(state, call, seen);
       })
     )
@@ -62,16 +69,17 @@ function reachesVueOwner(state: ResourceState, node: AnyNode, seen: Set<AnyNode>
   return false;
 }
 
-function callSite(state: ResourceState, identifier: AnyNode): AnyNode {
-  const call = state.parents.get(identifier);
+function callSite(state: ResourceState, identifier: Node): CallNode | undefined {
+  const call = parentNode(state, identifier);
   if (
     call?.type === "CallExpression" &&
     (call.callee === identifier || isScopeHook(state, call, identifier))
   )
     return call;
+  return undefined;
 }
 
-export function callSites(state: ResourceState, fn: AnyNode): AnyNode[] | undefined {
+export function callSites(state: ResourceState, fn: Node): CallNode[] | undefined {
   const variable = functionBinding(state, fn);
   if (
     !variable ||
@@ -80,10 +88,10 @@ export function callSites(state: ResourceState, fn: AnyNode): AnyNode[] | undefi
         templateHandlerReads(state.ctx).has(variable.name)))
   )
     return undefined;
-  const calls: AnyNode[] = [];
+  const calls: CallNode[] = [];
   for (const reference of variable.references) {
     if (reference.init) continue;
-    const call = callSite(state, reference.identifier);
+    const call = callSite(state, scopeNode(reference.identifier));
     if (!call) return undefined;
     calls.push(call);
   }
@@ -92,29 +100,30 @@ export function callSites(state: ResourceState, fn: AnyNode): AnyNode[] | undefi
 
 export function entryInScope(
   state: ResourceState,
-  node: AnyNode,
-  scope: AnyNode,
-  seen = new Set<AnyNode>(),
-): AnyNode {
+  node: Node,
+  scope: Node,
+  seen = new Set<Node>(),
+): Node | undefined {
   if (owner(state, node) === scope) return node;
   const fn = owner(state, node, false);
-  if (!isFunction(fn) || seen.has(fn)) return undefined;
+  if (!isFunctionNode(fn) || seen.has(fn)) return undefined;
   seen.add(fn);
   const calls = callSites(state, fn);
-  return calls?.length === 1 ? entryInScope(state, calls[0], scope, seen) : undefined;
+  const only = calls?.length === 1 ? calls.at(0) : undefined;
+  return only ? entryInScope(state, only, scope, seen) : undefined;
 }
 
 export function activeVueScope(
   state: ResourceState,
-  node: AnyNode,
-  seen = new Set<AnyNode>(),
-): AnyNode {
+  node: Node,
+  seen = new Set<Node>(),
+): Node | undefined {
   const fn = owner(state, node, false);
   if (!runsSynchronously(state, node)) return undefined;
   if (state.setupPrograms.has(fn)) return fn;
-  if (!isFunction(fn) || seen.has(fn) || state.watchers.has(fn)) return undefined;
+  if (!isFunctionNode(fn) || seen.has(fn) || state.watchers.has(fn)) return undefined;
   if (isComposable(state, fn) || isComponentSetup(state, fn)) return fn;
-  const call = state.parents.get(fn);
+  const call = parentNode(state, fn);
   if (isScopeHook(state, call, fn)) {
     if (vueApi(state, call.callee) === "defineNuxtPlugin") return fn;
     return activeVueScope(state, call, seen);
@@ -128,24 +137,28 @@ export function activeVueScope(
 
 export function acquiresBeforeTeardown(
   state: ResourceState,
-  node: AnyNode,
-  seen = new Set<AnyNode>(),
+  node: Node,
+  seen = new Set<Node>(),
 ): boolean {
   if (!runsSynchronously(state, node)) return false;
   const scope = owner(state, node, false);
   if (seen.has(scope)) return false;
-  if (!isFunction(scope)) return true;
+  if (!isFunctionNode(scope)) return true;
   const next = new Set(seen).add(scope);
   const registrations = state.watcherCalls.get(scope);
   if (registrations)
     return registrations.every((site) => acquiresBeforeTeardown(state, site, next));
-  const hook = state.parents.get(scope);
+  const hook = parentNode(state, scope);
   if (isScopeHook(state, hook, scope)) return acquiresBeforeTeardown(state, hook, next);
   return (callSites(state, scope) ?? []).every((call) => acquiresBeforeTeardown(state, call, next));
 }
 
 export function canUseEventListener(state: ResourceState, resource: Resource): boolean {
-  if (state.watchers.has(resource.owner) && owner(state, resource.node, false) === resource.owner)
+  if (
+    isFunctionOwned(resource) &&
+    state.watchers.has(resource.owner) &&
+    owner(state, resource.node, false) === resource.owner
+  )
     return watcherCleanup(state, resource);
   const scope = activeVueScope(state, resource.node);
   return (
@@ -155,22 +168,24 @@ export function canUseEventListener(state: ResourceState, resource: Resource): b
 
 export function sharedListenerCleanup(state: ResourceState, resource: Resource): boolean {
   const mounted = owner(state, resource.node, false);
-  if (!isScopeHook(state, state.parents.get(mounted), mounted) || resource.owner === mounted)
+  if (!isScopeHook(state, parentNode(state, mounted), mounted) || resource.owner === mounted)
     return false;
   if (!acquiresBeforeTeardown(state, resource.node)) return false;
   const callee = unwrap(resource.node.callee);
   const implicitWindow = callee.type === "Identifier" && resource.event?.browser;
   if (
-    (!implicitWindow && !stableAcrossInstances(state, callee.object)) ||
-    !resource.node.arguments
-      .slice(0, 2)
-      .every((argument: AnyNode) => stableAcrossInstances(state, argument))
+    (!implicitWindow &&
+      !stableAcrossInstances(
+        state,
+        callee.type === "MemberExpression" ? callee.object : undefined,
+      )) ||
+    !resource.node.arguments.slice(0, 2).every((argument) => stableAcrossInstances(state, argument))
   )
     return false;
   for (
-    let guard = state.parents.get(resource.node);
+    let guard = parentNode(state, resource.node);
     guard && guard !== mounted;
-    guard = state.parents.get(guard)
+    guard = parentNode(state, guard)
   ) {
     if (guard.type !== "IfStatement" || !within(resource.node, guard.consequent)) continue;
     const increment = counterGuard(state, guard, 1, "+=");
@@ -187,12 +202,13 @@ export function sharedListenerCleanup(state: ResourceState, resource: Resource):
           !runsSynchronously(state, node, resource)
         )
           return false;
-        const cleanup = callback(state, node.arguments[0]);
-        if (!cleanup || cleanup.body.type !== "BlockStatement") return false;
+        const cleanup = callback(state, node.arguments.at(0));
+        if (cleanup?.body?.type !== "BlockStatement") return false;
         return executes(
           state,
           cleanup.body,
           (statement) => {
+            if (statement.type !== "IfStatement") return false;
             const decrement = counterGuard(state, statement, 0, "-=");
             if (decrement?.binding !== binding) return false;
             const writes = binding.references.filter((reference) => reference.isWrite());
@@ -207,8 +223,8 @@ export function sharedListenerCleanup(state: ResourceState, resource: Resource):
               writes.every(
                 (reference) =>
                   reference.init ||
-                  reference.identifier === write ||
-                  reference.identifier === decrement.write,
+                  scopeNode(reference.identifier) === write ||
+                  scopeNode(reference.identifier) === decrement.write,
               );
             return (
               balanced &&
@@ -231,7 +247,7 @@ export function sharedListenerCleanup(state: ResourceState, resource: Resource):
   return false;
 }
 
-function stableAcrossInstances(state: ResourceState, expression: AnyNode): boolean {
+function stableAcrossInstances(state: ResourceState, expression: Node | null | undefined): boolean {
   const node = unwrap(expression);
   if (node?.type === "Literal") return true;
   if (node?.type !== "Identifier") return false;
@@ -243,9 +259,14 @@ function stableAcrossInstances(state: ResourceState, expression: AnyNode): boole
   );
 }
 
-function counterGuard(state: ResourceState, guard: AnyNode, count: number, operator: "+=" | "-=") {
-  const test = guard.type === "IfStatement" ? unwrap(guard.test) : undefined;
-  if (test?.type !== "BinaryExpression" || test.operator !== "===") return undefined;
+function counterGuard(
+  state: ResourceState,
+  guard: NodeOf<"IfStatement">,
+  count: number,
+  operator: "+=" | "-=",
+) {
+  const test = unwrap(guard.test);
+  if (test.type !== "BinaryExpression" || test.operator !== "===") return undefined;
   if (
     test.left.type !== "Identifier" ||
     test.right.type !== "Literal" ||
@@ -253,9 +274,10 @@ function counterGuard(state: ResourceState, guard: AnyNode, count: number, opera
   )
     return undefined;
   const binding = state.bindings.get(test.left);
-  const block = state.parents.get(guard);
+  const block = parentNode(state, guard);
   if (!binding || block?.type !== "BlockStatement") return undefined;
-  const previous = block.body[block.body.indexOf(guard) - 1];
+  const position = block.body.indexOf(guard);
+  const previous = position > 0 ? block.body.at(position - 1) : undefined;
   const change = previous?.type === "ExpressionStatement" ? previous.expression : undefined;
   if (
     change?.type === "AssignmentExpression" &&
@@ -265,4 +287,5 @@ function counterGuard(state: ResourceState, guard: AnyNode, count: number, opera
     change.right.value === 1
   )
     return { binding, write: change.left };
+  return undefined;
 }

@@ -1,4 +1,4 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import { type FunctionNode, isFunctionNode, type Node } from "../../../../../core/ast.js";
 import {
   acquiresOnlyOnClient,
   executes,
@@ -13,8 +13,9 @@ import {
   callback,
   captureValue,
   componentOption,
+  type FunctionOwned,
   identity,
-  isFunction,
+  isFunctionOwned,
   listenerTarget,
   memberName,
   MOUNT_HOOKS,
@@ -36,22 +37,22 @@ import {
 } from "./vue-owner.js";
 import { insideWatcher, isCleanupRegistration, releasedOnTeardown } from "./watchers.js";
 
-export function disposes(state: ResourceState, node: AnyNode, resource: Resource): boolean {
+export function disposes(state: ResourceState, node: Node, resource: Resource): boolean {
   if (node.type !== "CallExpression") return false;
   if (resource.event) {
     const { event } = resource;
     const callee = unwrap(node.callee);
     return (
       (browserApi(state, callee) === "removeEventListener" ||
-        (callee?.type === "MemberExpression" && memberName(callee) === "removeEventListener")) &&
+        (callee.type === "MemberExpression" && memberName(callee) === "removeEventListener")) &&
       event.target !== undefined &&
       listenerTarget(state, callee) === event.target &&
       event.type !== undefined &&
-      identity(state, node.arguments[0]) === event.type &&
+      identity(state, node.arguments.at(0)) === event.type &&
       event.listener !== undefined &&
-      identity(state, node.arguments[1]) === event.listener &&
+      identity(state, node.arguments.at(1)) === event.listener &&
       event.capture !== undefined &&
-      captureValue(node.arguments[2]) === event.capture &&
+      captureValue(node.arguments.at(2)) === event.capture &&
       !changedAfterAcquisition(state, event.target, resource, node) &&
       !changedAfterAcquisition(state, event.type, resource, node) &&
       !changedAfterAcquisition(state, event.listener, resource, node)
@@ -63,17 +64,17 @@ export function disposes(state: ResourceState, node: AnyNode, resource: Resource
   );
 }
 
-function releases(state: ResourceState, node: AnyNode, resource: Resource): boolean {
+function releases(state: ResourceState, node: Node, resource: Resource): boolean {
   if (node.type !== "CallExpression" || !resource.handle) return false;
   if (resource.kind === "interval" || resource.kind === "timeout") {
     return (
       ["clearInterval", "clearTimeout"].includes(browserApi(state, node.callee) ?? "") &&
-      identity(state, node.arguments[0]) === resource.handle
+      identity(state, node.arguments.at(0)) === resource.handle
     );
   }
   const callee = unwrap(node.callee);
   return (
-    callee?.type === "MemberExpression" &&
+    callee.type === "MemberExpression" &&
     memberName(callee) === (resource.kind === "observer" ? "disconnect" : "close") &&
     identity(state, callee.object) === resource.handle
   );
@@ -83,7 +84,7 @@ function changedAfterAcquisition(
   state: ResourceState,
   key: string | undefined,
   resource: Resource,
-  disposal: AnyNode,
+  disposal: Node,
 ): boolean {
   if (!key) return false;
   for (const node of state.nodes) {
@@ -109,7 +110,7 @@ function replaces(written: string | undefined, captured: string): boolean {
 }
 
 export function transfers(state: ResourceState, resource: Resource): boolean {
-  if (resource.owner.type === "Program") return false;
+  if (!isFunctionOwned(resource)) return false;
   if (discardedCallbackReturn(state, resource.owner)) return false;
   if (
     resource.handle &&
@@ -125,16 +126,17 @@ export function transfers(state: ResourceState, resource: Resource): boolean {
   )
     return true;
 
-  for (let fn = resource.owner; isFunction(fn); fn = owner(state, fn, false)) {
+  let fn: Node = resource.owner;
+  for (; isFunctionNode(fn); fn = owner(state, fn, false)) {
     if (!isComposable(state, fn)) continue;
-    const returnsDisposer = (value: AnyNode) => {
-      const functions =
+    const returnsDisposer = (value: Node | null | undefined) => {
+      const functions: (Node | null | undefined)[] =
         value?.type === "ObjectExpression"
           ? value.properties
-              .filter((property: AnyNode) => property.type === "Property")
-              .map((property: AnyNode) => property.value)
+              .filter((property) => property.type === "Property")
+              .map((property) => property.value)
           : [value];
-      return functions.some((expression: AnyNode) => {
+      return functions.some((expression) => {
         const disposer = callback(state, expression);
         return (
           !!disposer &&
@@ -142,7 +144,7 @@ export function transfers(state: ResourceState, resource: Resource): boolean {
         );
       });
     };
-    return fn.body.type === "BlockStatement"
+    return fn.body?.type === "BlockStatement"
       ? executes(
           state,
           fn.body,
@@ -154,11 +156,11 @@ export function transfers(state: ResourceState, resource: Resource): boolean {
   return false;
 }
 
-function discardedCallbackReturn(state: ResourceState, functionNode: AnyNode): boolean {
+function discardedCallbackReturn(state: ResourceState, functionNode: FunctionNode): boolean {
   return state.nodes.some((node) => {
     if (node.type !== "CallExpression") return false;
     const api = vueApi(state, node.callee);
-    const callbackArgument = api === "watch" ? node.arguments[1] : node.arguments[0];
+    const callbackArgument = api === "watch" ? node.arguments.at(1) : node.arguments.at(0);
     if (
       api &&
       (WATCHERS.has(api) || MOUNT_HOOKS.has(api)) &&
@@ -167,9 +169,9 @@ function discardedCallbackReturn(state: ResourceState, functionNode: AnyNode): b
       return true;
     const callee = unwrap(node.callee);
     return (
-      callee?.type === "MemberExpression" &&
+      callee.type === "MemberExpression" &&
       memberName(callee) === "forEach" &&
-      callback(state, node.arguments[0]) === functionNode
+      callback(state, node.arguments.at(0)) === functionNode
     );
   });
 }
@@ -189,7 +191,7 @@ export function cleans(state: ResourceState, resource: Resource): boolean {
     )
   )
     return true;
-  if (isFunction(resource.owner) && optionsCleanup(state, resource)) return true;
+  if (isFunctionOwned(resource) && optionsCleanup(state, resource)) return true;
   if (
     !insideWatcher(state, resource.node) &&
     lifecycleCleanup(state, resource.owner, resource, resource.node)
@@ -198,9 +200,9 @@ export function cleans(state: ResourceState, resource: Resource): boolean {
   if (helperCleanup(state, resource)) return true;
   if (!resource.event || insideWatcher(state, resource.node)) return false;
   for (
-    let scope = owner(state, resource.owner, false);
+    let scope: Node | undefined = owner(state, resource.owner, false);
     scope !== resource.owner && scope;
-    scope = isFunction(scope) ? owner(state, scope, false) : undefined
+    scope = isFunctionNode(scope) ? owner(state, scope, false) : undefined
   ) {
     if (lifecycleCleanup(state, scope, resource, entryInScope(state, resource.node, scope)))
       return true;
@@ -214,7 +216,7 @@ export function cleans(state: ResourceState, resource: Resource): boolean {
 function helperCleanup(state: ResourceState, resource: Resource): boolean {
   return (
     !resource.event &&
-    isFunction(resource.owner) &&
+    isFunctionOwned(resource) &&
     !state.watchers.has(resource.owner) &&
     !insideWatcher(state, resource.node) &&
     owner(state, resource.node, false) === resource.owner &&
@@ -223,13 +225,17 @@ function helperCleanup(state: ResourceState, resource: Resource): boolean {
   );
 }
 
-function optionsCleanup(state: ResourceState, resource: Resource): boolean {
+function optionsCleanup(state: ResourceState, resource: FunctionOwned): boolean {
   const option = componentOption(state, resource.owner);
   if (!option || !OPTIONS_ACQUIRE.has(option.name)) return false;
   if (!acquiresOnlyOnClient(state, resource.node) || !runsSynchronously(state, resource.node))
     return false;
-  return option.options.properties.some((property: AnyNode) => {
-    if (!OPTIONS_CLEANUP.has(propertyName(property) ?? "") || !isFunction(property.value))
+  return option.options.properties.some((property) => {
+    if (
+      property.type !== "Property" ||
+      !OPTIONS_CLEANUP.has(propertyName(property) ?? "") ||
+      !isFunctionNode(property.value)
+    )
       return false;
     return executes(
       state,
@@ -242,9 +248,9 @@ function optionsCleanup(state: ResourceState, resource: Resource): boolean {
 
 export function lifecycleCleanup(
   state: ResourceState,
-  scope: AnyNode,
+  scope: Node,
   resource: Resource,
-  reached?: AnyNode,
+  reached?: Node,
 ): boolean {
   if (!acquiresBeforeTeardown(state, resource.node)) return false;
   return executes(
@@ -253,7 +259,7 @@ export function lifecycleCleanup(
     (node) => {
       if (!isCleanupRegistration(state, node) || owner(state, node) !== scope) return false;
       if (!runsSynchronously(state, node, resource)) return false;
-      const cleanup = callback(state, node.arguments[0]);
+      const cleanup = callback(state, node.arguments.at(0));
       return (
         !!cleanup &&
         executes(
@@ -275,9 +281,9 @@ export function lifecycleCleanup(
 
 export function disposesThrough(
   state: ResourceState,
-  node: AnyNode,
+  node: Node,
   resource: Resource,
-  seen = new Set<AnyNode>(),
+  seen = new Set<Node>(),
 ): boolean {
   if (node.type !== "CallExpression") return false;
   if (disposes(state, node, resource)) return true;
@@ -296,15 +302,20 @@ export function disposesThrough(
 // returns to the caller, which still goes on to reuse the handle.
 export function releasesThrough(
   state: ResourceState,
-  node: AnyNode,
+  node: Node,
   resource: Resource,
   deferred = false,
-  seen = new Set<AnyNode>(),
+  seen = new Set<Node>(),
 ): boolean {
   if (node.type !== "CallExpression") return false;
   if (releases(state, node, resource)) return !emptiedBefore(state, node, resource);
   const helper = callback(state, node.callee, deferred);
-  if (!helper || helper.generator || seen.has(helper)) return false;
+  if (
+    !helper ||
+    (helper.type !== "ArrowFunctionExpression" && helper.generator) ||
+    seen.has(helper)
+  )
+    return false;
   const next = new Set(seen).add(helper);
   return executes(
     state,
