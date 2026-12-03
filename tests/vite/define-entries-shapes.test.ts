@@ -41,6 +41,27 @@ test("reads define values through a type-wrapped Object.assign callee", async ()
   expect(result.diagnostics.map((item) => item.ruleId)).toContain(noSecretDefine.meta.id);
 });
 
+test.each([false, true])(
+  "reads both returns of a destructured config getter (secret first: %s)",
+  async (secretFirst) => {
+    const secret = `{ define: { PRIVATE_TOKEN: '"dummy"' } }`;
+    const safe = `{ define: { LABEL: '"ok"' } }`;
+    const result = await viteProject.run({
+      rule: noSecretDefine,
+      files: {
+        "vite.config.ts": `const config = ({ options }) => options;
+export default config({
+  get options() {
+    if (process.env.CI) return ${secretFirst ? secret : safe};
+    return ${secretFirst ? safe : secret};
+  },
+});`,
+      },
+    });
+    expect(result.diagnostics.map((item) => item.ruleId)).toEqual([noSecretDefine.meta.id]);
+  },
+);
+
 test("reads a define value through a spread of a conditional", async () => {
   const result = await viteProject.run({
     rule: noSecretDefine,

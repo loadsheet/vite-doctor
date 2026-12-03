@@ -435,8 +435,8 @@ export function entriesConditional(
   if (node?.type !== "LogicalExpression") return undefined;
   const left = entriesResolve(state, node.left);
   if (node.operator === "??") {
-    if (left && entriesNullish(state, left)) return conditionalNode(node.right, node.left);
-    if (left?.type === "Literal") return conditionalNode(node.left, node.right);
+    if (left && entriesNullish(state, left)) return conditionalNode(node.right, node.left, true);
+    if (left?.type === "Literal") return conditionalNode(node.left, node.right, true);
   }
   return conditionalNode(
     node.operator === "||" ? node.left : node.right,

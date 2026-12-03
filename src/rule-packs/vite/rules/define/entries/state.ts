@@ -59,10 +59,6 @@ const NO_POSITION = { start: Number.NaN, end: Number.NaN };
 // declaration used as a value. The AST types have no name for that union, so the constructors below
 // take `Node` and assert the oxc shape once.
 
-function booleanLiteral(value: boolean): Expression {
-  return { type: "Literal", value, raw: null, ...NO_POSITION };
-}
-
 export function voidNode(): UnaryExpression {
   return {
     type: "UnaryExpression",
@@ -87,11 +83,14 @@ export function nullComparison(left: Expression): BinaryExpression {
 export function conditionalNode(
   consequent: Node,
   alternate: Node,
-  test: Expression = booleanLiteral(true),
+  test: Expression | boolean = { type: "Identifier", name: "unknown", ...NO_POSITION },
 ): ConditionalExpression {
   return {
     type: "ConditionalExpression",
-    test,
+    test:
+      typeof test === "boolean"
+        ? { type: "Literal", value: test, raw: null, ...NO_POSITION }
+        : test,
     consequent,
     alternate,
     ...NO_POSITION,
