@@ -1,8 +1,12 @@
-import { looksLikeSecretName, type AnyNode } from "../../shared.js";
+import type { Node } from "oxc-parser";
+import { isNode, scopeNode, type FunctionNode } from "../../../../../core/ast.js";
+import { looksLikeSecretName } from "../../shared.js";
 import {
   type SecretRange,
   type SecretAlias,
   type SecretWalk,
+  secretIdentity,
+  secretNodeTrace,
   secretSerialize,
   secretStartWalk,
 } from "./state.js";
@@ -20,32 +24,42 @@ import {
   secretPushChildren,
 } from "./visit.js";
 
+/** A TypeScript wrapper node, such as `x as T` or `x!`, that evaluates to its `expression`. */
+function hasWrappedExpression(node: Node): node is Node & { expression: Node } {
+  return node.type.startsWith("TS") && "expression" in node && isNode(node.expression);
+}
+
+function isFunctionNode(node: Node): node is FunctionNode {
+  return (
+    node.type === "ArrowFunctionExpression" ||
+    node.type === "FunctionExpression" ||
+    node.type === "FunctionDeclaration"
+  );
+}
+
 // Returns true when the node names a secret.
-function secretVisitNode(alias: SecretAlias, walk: SecretWalk, node: AnyNode): boolean {
+function secretVisitNode(alias: SecretAlias, walk: SecretWalk, node: Node): boolean {
   if (node.type.startsWith("TS")) {
-    if (node.expression) {
-      secretSerialize(walk, node, node.expression);
-      if (walk.invokedNodes.has(node)) walk.invokedNodes.add(node.expression);
-      walk.callArguments.set(node.expression, walk.callArguments.get(node) ?? []);
-      walk.followingCalls.set(node.expression, walk.followingCalls.get(node) ?? []);
-      if (walk.awaitedNodes.has(node)) walk.awaitedNodes.add(node.expression);
-      walk.nodes.push(node.expression);
+    if (hasWrappedExpression(node)) {
+      const { expression } = node;
+      secretSerialize(walk, node, expression);
+      if (walk.invokedNodes.has(node)) walk.invokedNodes.add(expression);
+      walk.callArguments.set(expression, walk.callArguments.get(node) ?? []);
+      walk.followingCalls.set(expression, walk.followingCalls.get(node) ?? []);
+      if (walk.awaitedNodes.has(node)) walk.awaitedNodes.add(expression);
+      walk.nodes.push(expression);
     }
     return false;
   }
   if (
     (node.type === "UnaryExpression" &&
-      ["typeof", "void", "!", "delete"].includes(node.operator as string)) ||
+      ["typeof", "void", "!", "delete"].includes(node.operator)) ||
     (node.type === "BinaryExpression" &&
-      ["==", "!=", "===", "!==", "<", ">", "<=", ">=", "in", "instanceof"].includes(
-        node.operator as string,
-      ))
+      ["==", "!=", "===", "!==", "<", ">", "<=", ">=", "in", "instanceof"].includes(node.operator))
   )
     return false;
   if (secretApplyReplacer(alias, walk, node)) return false;
-  if (
-    ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(node.type)
-  ) {
+  if (isFunctionNode(node)) {
     if (
       walk.invokedNodes.has(node) &&
       !node.generator &&
@@ -81,9 +95,9 @@ function secretVisitNode(alias: SecretAlias, walk: SecretWalk, node: AnyNode): b
     return false;
   }
   if (node.type === "Identifier") {
-    walk.identifiers.add(node.range[0]);
-    if (walk.invokedNodes.has(node)) walk.invokedReferences.add(node.range[0]);
-    if (walk.awaitedNodes.has(node)) walk.awaitedReferences.add(node.range[0]);
+    walk.identifiers.add(node.start);
+    if (walk.invokedNodes.has(node)) walk.invokedReferences.add(node.start);
+    if (walk.awaitedNodes.has(node)) walk.awaitedReferences.add(node.start);
   }
   secretPushChildren(walk, node);
   return false;
@@ -93,30 +107,30 @@ function secretFollowReferences(alias: SecretAlias, walk: SecretWalk) {
   const { current } = walk;
   for (const scope of walk.parsed.scopeManager.scopes) {
     for (const reference of scope.references) {
-      if (!reference.isValueReference || !walk.identifiers.has(reference.identifier.range[0]))
-        continue;
-      const offset = current.start + reference.identifier.range[0] - 1;
+      const position = reference.identifier.range[0];
+      if (!reference.isValueReference || !walk.identifiers.has(position)) continue;
+      const identifier = scopeNode(reference.identifier);
+      const offset = current.start + position - 1;
       const ranges = current.bindings.get(offset) ?? alias.initializers.get(offset);
       for (const range of ranges ?? []) {
-        const serialized = walk.serializedNodes.has(reference.identifier);
-        const invoked = walk.invokedReferences.has(reference.identifier.range[0]);
-        const awaited = walk.awaitedReferences.has(reference.identifier.range[0]);
-        const identity = `${JSON.stringify([current.replacer, current.replacerApplied, walk.serializationKeys.get(reference.identifier), walk.propertyLists.get(reference.identifier)])}:${range[0]}:${invoked}:${awaited}:${serialized}:${JSON.stringify(walk.callArguments.get(reference.identifier))}:${JSON.stringify([...current.bindings])}:${JSON.stringify(walk.followingCalls.get(reference.identifier))}`;
+        const trace = {
+          ...secretNodeTrace(walk, identifier),
+          invoked: walk.invokedReferences.has(position),
+          awaited: walk.awaitedReferences.has(position),
+        };
+        const identity = secretIdentity(
+          walk,
+          identifier,
+          `${range[0]}:${trace.invoked}`,
+          trace.awaited,
+          trace.serialized,
+        );
         if (alias.seen.has(identity)) continue;
         alias.seen.add(identity);
-        const initializer = alias.source.slice(...range);
         alias.pending.push({
-          value: initializer,
+          ...trace,
+          value: alias.source.slice(...range),
           start: range[0],
-          invoked,
-          serialized,
-          serializationKey: walk.serializationKeys.get(reference.identifier),
-          propertyList: walk.propertyLists.get(reference.identifier),
-          replacer: walk.replacers.get(reference.identifier),
-          replacerApplied: walk.replaced.has(reference.identifier),
-          awaited,
-          args: walk.callArguments.get(reference.identifier) ?? [],
-          following: walk.followingCalls.get(reference.identifier),
           bindings: new Map(current.bindings),
         });
       }
@@ -128,11 +142,11 @@ export function resolvesSecretAlias(
   value: string,
   start: number,
   source: string,
-  initializers: Map<number, [number, number][]>,
-  memberReturns: Map<number, { range: [number, number]; getter: boolean; prefix: string }>,
+  initializers: SecretAlias["initializers"],
+  memberReturns: SecretAlias["memberReturns"],
   localCalls: Set<number>,
   shadowedPromises: Set<number>,
-  serializationHooks: Map<number, { range: [number, number]; prefix: string; getter?: boolean }>,
+  serializationHooks: SecretAlias["serializationHooks"],
   bindingKeys: Map<number, string>,
 ): boolean {
   const alias: SecretAlias = {
@@ -150,15 +164,14 @@ export function resolvesSecretAlias(
     literals: new Map<string, SecretRange>(),
     copiedRanges: false,
   };
-  while (alias.pending.length) {
-    const current = alias.pending.pop()!;
+  for (let current = alias.pending.pop(); current; current = alias.pending.pop()) {
     const walk = secretStartWalk(current);
     if (!walk) {
       if (looksLikeSecretName(current.value)) return true;
       continue;
     }
-    while (walk.nodes.length) {
-      if (secretVisitNode(alias, walk, walk.nodes.pop() as AnyNode)) return true;
+    for (let node = walk.nodes.pop(); node; node = walk.nodes.pop()) {
+      if (secretVisitNode(alias, walk, node)) return true;
     }
     secretFollowReferences(alias, walk);
   }
