@@ -68,7 +68,7 @@ function childrenOf(node: Node): Node[] {
       for (const child of value) if (isNode(child)) children.push(child);
     } else if (isNode(value)) children.push(value);
   }
-  return children;
+  return children.sort((left, right) => left.start - right.start);
 }
 
 type Wrapper = NodeOf<
@@ -108,11 +108,11 @@ export function unwrapExpression<T extends Node | null | undefined>(
   node: T,
   wrappers: WrapperSet,
 ): T | Expression {
-  if (!node || !isWrapper(node, wrappers)) return node;
-  return unwrapExpression(
-    node.type === "AwaitExpression" ? node.argument : node.expression,
-    wrappers,
-  );
+  let current: T | Expression = node;
+  while (current && isWrapper(current, wrappers)) {
+    current = current.type === "AwaitExpression" ? current.argument : current.expression;
+  }
+  return current;
 }
 
 /** The value of a string literal or of a template literal without expressions. */
