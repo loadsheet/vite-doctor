@@ -20,126 +20,20 @@ export function walk(state: InterpreterState, frame: EvaluationFrame, node: AnyN
   return continues;
 }
 
+type WalkHandler = (
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+) => boolean | typeof UNHANDLED;
+
 function walkNode(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
   if (!node || typeof node !== "object") return true;
   if (Array.isArray(node)) return node.every((child: AnyNode) => walk(state, frame, child));
   if (typeof node.type !== "string") return true;
-  if (node.type === "Program" || node.type === "BlockStatement") {
-    return walkBlock(state, frame, node);
-  }
-  if (
-    ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(node.type)
-  ) {
-    if (node.type !== "FunctionDeclaration" || frame.environment !== state.values) {
-      const closure = {};
-      state.lexicalEnvironments.set(closure, frame.environment);
-      if (node.type === "ArrowFunctionExpression")
-        state.lexicalReceivers.set(closure, frame.environment.get(state.thisBinding));
-      state.callbacks.set(closure, node);
-      if (node.type === "FunctionDeclaration") state.callbacks.set(node.id, closure);
-      else state.returned.set(node, closure);
-    }
-    visit(state, frame, node);
-    return true;
-  }
-  if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
-    return walkClass(state, frame, node);
-  }
-  if (node.type === "ObjectExpression") {
-    return walkObject(state, frame, node);
-  }
-  if (node.type === "NewExpression") {
-    const result = walkNew(state, frame, node);
+  const handler = WALK_HANDLERS.get(node.type);
+  if (handler) {
+    const result = handler(state, frame, node);
     if (result !== UNHANDLED) return result;
-  }
-  if (node.type === "PropertyDefinition" && !node.static)
-    return !node.computed || walk(state, frame, node.key);
-  if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
-    return walkConditional(state, frame, node);
-  }
-  if (node.type === "LabeledStatement") {
-    const breaks: { exit: Set<AnyNode>; state: Snapshot }[] = [];
-    frame.labels.set(node.label.name, breaks);
-    const continues = walk(state, frame, node.body);
-    frame.labels.delete(node.label.name);
-    if (!continues && breaks.length) restore(state, frame, breaks[0].state);
-    for (const item of breaks) {
-      merge(state, frame, snapshot(state, frame), item.state);
-      frame.exits.splice(frame.exits.indexOf(item.exit), 1);
-    }
-    return continues || breaks.length > 0;
-  }
-  if (node.type === "AssignmentExpression" && ["||=", "&&=", "??="].includes(node.operator)) {
-    if (!walk(state, frame, node.left)) return false;
-    const left = identity(state, node.left, frame.environment);
-    const resource = knownTruthyResource(state, left);
-    const known = resource || left?.type === "Literal" || left == null || left === "undefined";
-    const assignment = { ...node, operator: "=" };
-    if (!known) return branch(state, frame, assignment, null);
-    const value = resource ? true : left?.value;
-    const useRight =
-      node.operator === "&&=" ? Boolean(value) : node.operator === "||=" ? !value : value == null;
-    if (useRight && !walk(state, frame, assignment)) return false;
-    state.returned.set(node, useRight ? identity(state, node.right, frame.environment) : left);
-    return true;
-  }
-  if (node.type === "LogicalExpression") {
-    return walkLogical(state, frame, node);
-  }
-  if (node.type === "TryStatement") {
-    return walkTry(state, frame, node);
-  }
-  if (node.type === "ForOfStatement") {
-    const result = walkForOf(state, frame, node);
-    if (result !== UNHANDLED) return result;
-  }
-  if (
-    [
-      "ForStatement",
-      "ForInStatement",
-      "ForOfStatement",
-      "WhileStatement",
-      "DoWhileStatement",
-      "SwitchStatement",
-    ].includes(node.type)
-  ) {
-    return walkLoop(state, frame, node);
-  }
-  if (node.type === "BreakStatement" || node.type === "ContinueStatement") {
-    return walkJump(state, frame, node);
-  }
-  if (
-    node.type === "ChainExpression" ||
-    node.type === "CallExpression" ||
-    node.type === "MemberExpression"
-  ) {
-    return walkMemberChain(state, frame, node);
-  }
-  if (node.type === "AwaitExpression") {
-    return walkAwait(state, frame, node);
-  }
-  if (node.type === "TaggedTemplateExpression") {
-    if (!walk(state, frame, node.tag) || !walk(state, frame, node.quasi)) return false;
-    const completion = inspect(
-      state,
-      node.tag,
-      [{ type: "ArrayExpression", elements: [] }, ...node.quasi.expressions],
-      frame.environment,
-      frame.module,
-    );
-    if (completion.value) state.returned.set(node, completion.value);
-    return completion.normal;
-  }
-  if (
-    node.type === "AssignmentExpression" &&
-    node.operator === "=" &&
-    node.left.type === "MemberExpression"
-  ) {
-    if (!walk(state, frame, node.left.object)) return false;
-    if (node.left.computed && !walk(state, frame, node.left.property)) return false;
-    if (!walk(state, frame, node.right) || visit(state, frame, node) === false) return false;
-    state.returned.set(node, identity(state, node.right, frame.environment));
-    return true;
   }
   const bindsValue =
     node.type === "VariableDeclarator" ||
@@ -176,6 +70,126 @@ function walkNode(state: InterpreterState, frame: EvaluationFrame, node: AnyNode
   }
   return true;
 }
+
+function walkFunction(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  if (node.type !== "FunctionDeclaration" || frame.environment !== state.values) {
+    const closure = {};
+    state.lexicalEnvironments.set(closure, frame.environment);
+    if (node.type === "ArrowFunctionExpression")
+      state.lexicalReceivers.set(closure, frame.environment.get(state.thisBinding));
+    state.callbacks.set(closure, node);
+    if (node.type === "FunctionDeclaration") state.callbacks.set(node.id, closure);
+    else state.returned.set(node, closure);
+  }
+  visit(state, frame, node);
+  return true;
+}
+
+function walkPropertyDefinition(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+): boolean | typeof UNHANDLED {
+  if (node.static) return UNHANDLED;
+  return !node.computed || walk(state, frame, node.key);
+}
+
+function walkLabeled(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  const breaks: { exit: Set<AnyNode>; state: Snapshot }[] = [];
+  frame.labels.set(node.label.name, breaks);
+  const continues = walk(state, frame, node.body);
+  frame.labels.delete(node.label.name);
+  if (!continues && breaks.length) restore(state, frame, breaks[0].state);
+  for (const item of breaks) {
+    merge(state, frame, snapshot(state, frame), item.state);
+    frame.exits.splice(frame.exits.indexOf(item.exit), 1);
+  }
+  return continues || breaks.length > 0;
+}
+
+function walkAssignment(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+): boolean | typeof UNHANDLED {
+  if (["||=", "&&=", "??="].includes(node.operator)) {
+    if (!walk(state, frame, node.left)) return false;
+    const left = identity(state, node.left, frame.environment);
+    const resource = knownTruthyResource(state, left);
+    const known = resource || left?.type === "Literal" || left == null || left === "undefined";
+    const assignment = { ...node, operator: "=" };
+    if (!known) return branch(state, frame, assignment, null);
+    const value = resource ? true : left?.value;
+    const useRight =
+      node.operator === "&&=" ? Boolean(value) : node.operator === "||=" ? !value : value == null;
+    if (useRight && !walk(state, frame, assignment)) return false;
+    state.returned.set(node, useRight ? identity(state, node.right, frame.environment) : left);
+    return true;
+  }
+  if (node.operator === "=" && node.left.type === "MemberExpression") {
+    if (!walk(state, frame, node.left.object)) return false;
+    if (node.left.computed && !walk(state, frame, node.left.property)) return false;
+    if (!walk(state, frame, node.right) || visit(state, frame, node) === false) return false;
+    state.returned.set(node, identity(state, node.right, frame.environment));
+    return true;
+  }
+  return UNHANDLED;
+}
+
+function walkTaggedTemplate(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+): boolean {
+  if (!walk(state, frame, node.tag) || !walk(state, frame, node.quasi)) return false;
+  const completion = inspect(
+    state,
+    node.tag,
+    [{ type: "ArrayExpression", elements: [] }, ...node.quasi.expressions],
+    frame.environment,
+    frame.module,
+  );
+  if (completion.value) state.returned.set(node, completion.value);
+  return completion.normal;
+}
+
+function walkForOfOrLoop(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  const result = walkForOf(state, frame, node);
+  return result !== UNHANDLED ? result : walkLoop(state, frame, node);
+}
+
+/** The node types whose evaluation differs from walking their children; a handler may return UNHANDLED to fall back to that. */
+const WALK_HANDLERS = new Map<string, WalkHandler>([
+  ["Program", walkBlock],
+  ["BlockStatement", walkBlock],
+  ["ArrowFunctionExpression", walkFunction],
+  ["FunctionExpression", walkFunction],
+  ["FunctionDeclaration", walkFunction],
+  ["ClassDeclaration", walkClass],
+  ["ClassExpression", walkClass],
+  ["ObjectExpression", walkObject],
+  ["NewExpression", walkNew],
+  ["PropertyDefinition", walkPropertyDefinition],
+  ["IfStatement", walkConditional],
+  ["ConditionalExpression", walkConditional],
+  ["LabeledStatement", walkLabeled],
+  ["AssignmentExpression", walkAssignment],
+  ["LogicalExpression", walkLogical],
+  ["TryStatement", walkTry],
+  ["ForOfStatement", walkForOfOrLoop],
+  ["ForStatement", walkLoop],
+  ["ForInStatement", walkLoop],
+  ["WhileStatement", walkLoop],
+  ["DoWhileStatement", walkLoop],
+  ["SwitchStatement", walkLoop],
+  ["BreakStatement", walkJump],
+  ["ContinueStatement", walkJump],
+  ["ChainExpression", walkMemberChain],
+  ["CallExpression", walkMemberChain],
+  ["MemberExpression", walkMemberChain],
+  ["AwaitExpression", walkAwait],
+  ["TaggedTemplateExpression", walkTaggedTemplate],
+]);
 
 function walkBlock(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
   for (const [index, statement] of node.body.entries()) {
