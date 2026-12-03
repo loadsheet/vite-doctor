@@ -1,7 +1,8 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { scriptScope } from "../../../../core/internal/script-scope.js";
 import { type RuleContext } from "../../../../core/index.js";
-import { AnyNode, createRule } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
 export const definePropsWatchGetter = createRule({

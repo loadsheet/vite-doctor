@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { basename, dirname, isAbsolute, relative, resolve } from "pathe";
 import { subset, validRange } from "semver";
 import type { RuleContext, TemplateAstNode, TemplateRootNode } from "../../../../core/index.js";
@@ -22,9 +23,10 @@ import {
   stateCollections,
 } from "../../../../core/internal/shared-state-writes.js";
 import { propertyName, unwrapTs, vueApiCall } from "./vue-api.js";
-import { camelize } from "./component-usage.js";
+import { isNode, scopeNode } from "../../../../core/ast.js";
+import { camelize } from "../../../../core/internal/component-facts.js";
 import { collectTemplateNames } from "./template-reads.js";
-import { walkScriptLocal, type AnyNode } from "./shared.js";
+import { walkScriptLocal } from "./shared.js";
 
 /** What Doctor read about the local state one component instance keeps. */
 export type ComponentState =
@@ -483,7 +485,7 @@ function nuxtConfigPropsDestructure(
   const values = NUXT_PROPS_DESTRUCTURE_PATHS.map(([name, ...path]) => {
     const value = option(name, ...path);
     if (value === undefined) return undefined;
-    const node = value && unwrapTs(value);
+    const node = isNode(value) ? unwrapTs(value) : undefined;
     return node?.type === "Literal" && typeof node.value === "boolean" ? node.value : null;
   });
   const extensible =
@@ -494,7 +496,7 @@ function nuxtConfigPropsDestructure(
     option("hooks") !== undefined ||
     (!isLayer && option("dir", "modules") !== undefined);
   const builder = option("builder");
-  const builderName = builder && unwrapTs(builder);
+  const builderName = isNode(builder) ? unwrapTs(builder) : undefined;
   const viteBuilder =
     builderName?.type === "Literal" &&
     (builderName.value === "vite" || builderName.value === "@nuxt/vite-builder");
@@ -540,7 +542,7 @@ function isDerivedGetter(
     const def = binding.defs.find((def) => def.type !== "ImportBinding" && inSetupBlock(def.node));
     if (!def) return true;
     if (def.type !== "Variable" || def.parent.kind !== "const") return false;
-    const initial = unwrapTs(def.node.init);
+    const initial = unwrapTs(scopeNode(def.node.init));
     if (def.node.id.type === "ObjectPattern") {
       return (
         binding.scope.type === "module" &&

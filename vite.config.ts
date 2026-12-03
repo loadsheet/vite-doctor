@@ -74,6 +74,8 @@ export default defineConfig({
           "src/rule-packs/package/**/*.ts",
           "src/rule-packs/pinia/**/*.ts",
           "src/rule-packs/typescript/**/*.ts",
+          "src/rule-packs/vue/*.ts",
+          "src/rule-packs/vue/rules/vue/{require-watcher-cleanup,script,shared,ssr-evidence,template-reads,vue-api}.ts",
           "src/rule-packs/vite/rules/plugin-hmr.ts",
           "src/rule-packs/vite/rules/plugin-hmr/**/*.ts",
           "src/rule-packs/vite/rules/define/**/*.ts",

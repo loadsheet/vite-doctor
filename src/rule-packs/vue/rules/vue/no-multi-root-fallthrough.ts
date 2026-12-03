@@ -1,6 +1,7 @@
 import type { ComponentFacts, ComponentUsageEdge, SourceRange } from "../../../../core/index.js";
 import { diagnostics } from "../../diagnostics.js";
-import { camelize, displayName } from "./component-usage.js";
+import { camelize } from "../../../../core/internal/component-facts.js";
+import { displayName } from "./component-usage.js";
 import { createRule } from "./shared.js";
 
 const RULE_ID = "vue/attrs/no-multi-root-fallthrough";

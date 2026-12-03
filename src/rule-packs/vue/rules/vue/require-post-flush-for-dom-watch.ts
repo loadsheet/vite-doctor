@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type {
   RuleContext,
@@ -14,9 +15,9 @@ import {
   templateExpressionReferences,
   TemplateNodeType,
 } from "../../../../core/rule-authoring.js";
-import { AnyNode, createRule, namePattern, report } from "./shared.js";
+import { createRule, isNuxtVueRuntimePath, namePattern, report } from "./shared.js";
 import { unwrapTs } from "./vue-api.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, scopeNode } from "../../../../core/ast.js";
 
 const WATCH_NAMES = namePattern(["watch"]);
 
@@ -54,16 +55,6 @@ export const requirePostFlushForDomWatch = createRule({
     };
   },
 });
-
-function isNuxtVueRuntimePath(path: string) {
-  if (
-    path.includes(".client.") ||
-    /\.(md|mdc|markdown)$/.test(path) ||
-    /^(content|server|app\/server|shared\/types|generated|app\/generated)\//.test(path)
-  )
-    return false;
-  return /^(app\/)?(components|composables|layouts|middleware|pages|plugins|utils)\//.test(path);
-}
 
 interface EarlyRead {
   templateRef?: string;
@@ -434,7 +425,9 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
         if (reference?.isRead() && binding && setupBindings.has(binding)) {
           const declaration = binding.defs[0]?.node;
           const init =
-            declaration?.type === "VariableDeclarator" ? unwrapTs(declaration.init) : undefined;
+            declaration?.type === "VariableDeclarator"
+              ? unwrapTs(scopeNode(declaration.init))
+              : undefined;
           const unwrapped =
             getter &&
             path.parts[0] === "value" &&

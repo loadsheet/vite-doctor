@@ -1,7 +1,9 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { acquireScope } from "../../../../core/ast.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName, type ScopeVariable } from "../../../../core/internal/script-scope.js";
-import { AnyNode, createRule, namePattern, report } from "./shared.js";
+import { createRule, namePattern, report } from "./shared.js";
 import {
   constBinding,
   indexedScript,
@@ -89,7 +91,12 @@ function derivedWatches(ctx: RuleContext): Map<number, DerivedWatch> {
       if (!kind) continue;
       const effect = kind !== "watch";
       const callback = unwrapTs(call.arguments[effect ? 0 : 1]);
-      if (!FUNCTION_TYPES.has(callback?.type) || callback.async || callback.generator) continue;
+      if (
+        (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression") ||
+        callback.async ||
+        callback.generator
+      )
+        continue;
       if (!plainOptions(call.arguments[effect ? 1 : 2], effect)) continue;
       const assignment = onlyAssignment(callback);
       if (!assignment) continue;
@@ -101,7 +108,7 @@ function derivedWatches(ctx: RuleContext): Map<number, DerivedWatch> {
       if (variables.has(target)) continue;
       const currentValue =
         !effect && callback.params[0]?.type === "Identifier"
-          ? script.scopeManager.acquire(callback, true)?.set.get(callback.params[0].name)
+          ? acquireScope(script, callback, true)?.set.get(callback.params[0].name)
           : undefined;
       if (
         effect

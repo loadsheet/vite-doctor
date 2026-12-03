@@ -24,7 +24,14 @@ import {
 } from "../../vue/rules/vue/vue-api.js";
 import { isNonReference } from "./nuxt/nuxt-config-ast.js";
 import { isVueUseRuntimeFile } from "./vueuse-runtime.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import {
+  declaredVariables,
+  isFunctionNode,
+  parentOf,
+  scopeNode,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+} from "../../../core/ast.js";
 
 export { requireInitOnMountedStorage };
 
@@ -576,26 +583,27 @@ function isLayoutSnapshot(ctx: RuleContext, node: AnyNode): boolean {
   if (!owner || owner.type === "Program") return false;
   const script = indexedScript(ctx);
   const callback = script?.nodeAt(owner.type, owner.start);
-  if (!script || !callback) return false;
+  if (!script || !isFunctionNode(callback)) return false;
   const [parent, value] = valueParent(script, callback);
   if (isScheduledSnapshot(script, parent, value)) return true;
 
   const declaration = callback.type === "FunctionDeclaration" ? callback : parent;
   const binding =
     callback.type === "FunctionDeclaration"
-      ? script.scopeManager
-          .getDeclaredVariables(callback)
-          .find((variable) => variable.identifiers.includes(callback.id))
+      ? declaredVariables(script, callback).find((variable) =>
+          variable.identifiers.some((identifier) => scopeNode(identifier) === callback.id),
+        )
       : parent?.type === "VariableDeclarator" && parent.init === value
         ? constBinding(script, parent)
         : undefined;
-  if (binding) {
+  if (binding && declaration) {
     const setup = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup;
     const outer = script.parent(declaration);
     const statement = declaration.type === "VariableDeclarator" ? outer : declaration;
     const container = script.parent(statement)?.type;
     const templateEvents =
       setup &&
+      statement &&
       container === "Program" &&
       statement.range[0] >= setup.loc.start.offset &&
       statement.range[1] <= setup.loc.end.offset
@@ -626,7 +634,7 @@ function isLayoutSnapshot(ctx: RuleContext, node: AnyNode): boolean {
   for (let child = read; child && child !== callback;) {
     const ancestor = script.parent(child);
     if (ancestor?.type === "BlockStatement") {
-      const index = ancestor.body.indexOf(child);
+      const index = ancestor.body.findIndex((statement) => statement === child);
       if (
         index > 0 &&
         ancestor.body

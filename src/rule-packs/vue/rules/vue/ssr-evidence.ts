@@ -20,7 +20,9 @@ export function vueSsrEvidence(
   const owner = owningPackage(ctx, relativePath);
   if (owner?.framework === "nuxt" || nuxtAppOf(ctx, relativePath, owner?.root ?? "."))
     return undefined;
-  const option = (ctx.options as { ssr?: unknown } | undefined)?.ssr;
+  const options = ctx.options;
+  const option =
+    typeof options === "object" && options !== null && "ssr" in options ? options.ssr : undefined;
   if (option === false) return undefined;
   if (option === true) return "the Rule option ssr is true";
   if (owner?.ssr) return owner.ssr;
@@ -82,8 +84,7 @@ function routeRulesKeepSsr(rules: Record<string, unknown> | undefined): boolean 
   // Without the build manifest Doctor only knows that nuxt.config mentions `routeRules`.
   if (rules.__staticDetection) return false;
   return Object.values(rules).every(
-    (rule) =>
-      typeof rule !== "object" || rule === null || (rule as { ssr?: unknown }).ssr !== false,
+    (rule) => typeof rule !== "object" || rule === null || !("ssr" in rule) || rule.ssr !== false,
   );
 }
 

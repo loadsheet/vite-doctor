@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { dirname, isAbsolute, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-paths.js";
@@ -7,7 +8,7 @@ import {
   type ScopeVariable,
   type ScriptScope,
 } from "../../../../core/internal/script-scope.js";
-import { AnyNode, createRule, namePattern, walkScriptLocal } from "./shared.js";
+import { createRule, namePattern, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
   parentOf,

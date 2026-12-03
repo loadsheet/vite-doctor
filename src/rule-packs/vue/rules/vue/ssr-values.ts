@@ -1,7 +1,7 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { dirname, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { parseScript } from "../../../../core/internal/script.js";
-import type { AnyNode } from "./shared.js";
 import { parentOf } from "../../../../core/ast.js";
 
 type PropertyPath = readonly (string | null)[];

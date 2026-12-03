@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { dirname, isAbsolute, resolve } from "pathe";
 import picomatch from "picomatch";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
@@ -17,7 +18,7 @@ import { parseVueScriptsResult } from "../../../../core/internal/sfc.js";
 import { SFC_TEMPLATE_PARSE_OPTIONS } from "../../../../core/internal/template.js";
 import { stateEmptyOnServer } from "../../../nuxt/rules/nuxt/browser-global-callers.js";
 import { renderTemplateReads, templateHandlerReads } from "./template-reads.js";
-import { type AnyNode, namePattern } from "./shared.js";
+import { namePattern } from "./shared.js";
 import { setParent } from "../../../../core/ast.js";
 
 type ResourceKind = "interval" | "timeout" | "observer" | "socket" | "listener";

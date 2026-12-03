@@ -1,4 +1,5 @@
-import { AnyNode, createRule, walkScriptLocal } from "./shared.js";
+import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { createRule, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { parentOf } from "../../../../core/ast.js";
 
@@ -88,7 +89,7 @@ function functionName(fn: AnyNode): string | null {
 
 function reactiveStateBindings(fn: AnyNode): Set<string> {
   const bindings = new Set<string>();
-  walkScriptLocal(fn.body, (node) => {
+  walkScriptLocal(fn.body, (node: AnyNode) => {
     if (nearestFunction(node) !== fn) return;
     if (node.type !== "VariableDeclarator" || node.id?.type !== "Identifier") return;
     if (node.init?.type !== "CallExpression") return;

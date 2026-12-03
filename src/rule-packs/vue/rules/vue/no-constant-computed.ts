@@ -1,6 +1,7 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName } from "../../../../core/internal/script-scope.js";
-import { AnyNode, createRule, namePattern, report } from "./shared.js";
+import { createRule, namePattern, report } from "./shared.js";
 import { type IndexedScript, indexedScript, unwrapTs, valueParent, vueApiCall } from "./vue-api.js";
 
 const RULE_ID = "vue/reactivity/no-constant-computed";
@@ -61,7 +62,7 @@ function constantComputeds(ctx: RuleContext): Map<number, string> {
       continue;
     const getter = unwrapTs(call.arguments[0]);
     if (
-      !FUNCTION_TYPES.has(getter?.type) ||
+      (getter?.type !== "ArrowFunctionExpression" && getter?.type !== "FunctionExpression") ||
       getter.params.length ||
       getter.generator ||
       getter.async

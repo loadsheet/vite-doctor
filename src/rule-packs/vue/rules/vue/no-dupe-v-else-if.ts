@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type {
   RuleContext,
   TemplateDirectiveNode,
@@ -8,7 +9,7 @@ import { loadTypeScript, loadVueCompilerSfc } from "../../../../core/internal/la
 import { scriptScope } from "../../../../core/internal/script-scope.js";
 import { templateExpressionText } from "../../../../core/internal/template.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import { createRule, type AnyNode } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { unwrapExpression, TYPE_PARENS_CHAIN, patternNames } from "../../../../core/ast.js";
 

@@ -3,18 +3,25 @@ import {
   createRule,
   diagnosticForCode,
   type DoctorRule,
+  type DoctorSeverity,
   type RuleContext,
   type RuleReportMetadata,
+  type TemplateAstNode,
 } from "../../../../core/index.js";
 import { doctorInternalDiagnostics } from "../../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
-import type { AnyNode } from "../../../../core/rule-authoring.js";
-import { parentOf } from "../../../../core/ast.js";
+import { walkScriptLocal as walkEveryKey } from "../../../../core/rule-authoring.js";
+import {
+  calleeName,
+  isFunctionNode,
+  parentOf,
+  type FunctionNode,
+  type Node,
+} from "../../../../core/ast.js";
 
 export { createRule };
 
-export type { AnyNode };
-
+// Boundary: a dynamic import of a computed specifier is untyped; callers name the module's type.
 const optionalImport = <T>(specifier: string) => import(/* @vite-ignore */ specifier) as Promise<T>;
 
 export const BROWSER_GLOBALS = new Set([
@@ -79,9 +86,10 @@ function delegatedText(
 
 export function report(
   ctx: RuleContext,
-  node: AnyNode,
+  /** A script node, a template node, or another source span. */
+  node: TemplateAstNode | { start: number; end: number },
   ruleId: string,
-  severity: any,
+  severity: DoctorSeverity,
   category: string,
   message: string,
   suggestion: string,
@@ -99,21 +107,7 @@ export function report(
 
 export { namePattern } from "../../../../core/rule-authoring.js";
 
-export function bindingNames(pattern: AnyNode): string[] {
-  if (!pattern) return [];
-  if (pattern.type === "Identifier") return [pattern.name];
-  if (pattern.type === "AssignmentPattern") return bindingNames(pattern.left);
-  if (pattern.type === "RestElement") return bindingNames(pattern.argument);
-  if (pattern.type === "ObjectPattern")
-    return (pattern.properties ?? []).flatMap((property: AnyNode) =>
-      bindingNames(property.value ?? property.argument ?? property.key),
-    );
-  if (pattern.type === "ArrayPattern")
-    return (pattern.elements ?? []).flatMap((element: AnyNode) => bindingNames(element));
-  return [];
-}
-
-export function isAfterAwaitInWatcherCallback(node: AnyNode): boolean {
+export function isAfterAwaitInWatcherCallback(node: Node): boolean {
   const callback = nearestFunctionAncestor(node);
   if (!callback || !isWatcherCallback(callback)) return false;
   let foundCleanup = false;
@@ -133,42 +127,35 @@ export function isAfterAwaitInWatcherCallback(node: AnyNode): boolean {
   return seenAwait;
 }
 
-function isWatcherCallback(functionNode: AnyNode): boolean {
+const WATCHERS = new Set(["watch", "watchEffect", "watchPostEffect", "watchSyncEffect"]);
+
+function isWatcherCallback(functionNode: FunctionNode): boolean {
   const call = parentOf(functionNode);
   if (call?.type !== "CallExpression") return false;
-  const name = call.callee?.name ?? call.callee?.property?.name;
-  return ["watch", "watchEffect", "watchPostEffect", "watchSyncEffect"].includes(name);
+  const name = calleeName(call);
+  return name !== undefined && WATCHERS.has(name);
 }
 
-function nearestFunctionAncestor(node: AnyNode): AnyNode {
-  let current = parentOf(node);
-  while (current) {
-    if (
-      ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
-        current.type,
-      )
-    )
-      return current;
-    current = parentOf(current);
-  }
-  return null;
+function nearestFunctionAncestor(node: Node): FunctionNode | undefined {
+  for (let current = parentOf(node); current; current = parentOf(current))
+    if (isFunctionNode(current)) return current;
+  return undefined;
 }
 
-export function walkScriptLocal(node: AnyNode, visit: (node: AnyNode) => void) {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const child of node) walkScriptLocal(child, visit);
-    return;
-  }
-  if (typeof node.type === "string") visit(node);
-  for (const [key, value] of Object.entries(node)) {
-    if (key === "__doctorParent") continue;
-    if (Array.isArray(value)) {
-      for (const child of value) walkScriptLocal(child, visit);
-    } else if (value && typeof value === "object") {
-      walkScriptLocal(value, visit);
-    }
-  }
+/** Visits `node` and every node below it, following every own property rather than visitor keys. */
+export function walkScriptLocal(node: Node, visit: (node: Node) => void): void {
+  walkEveryKey(node, visit);
+}
+
+/** Whether Nuxt runs the file at `path` as Vue app code in the browser and on the server. */
+export function isNuxtVueRuntimePath(path: string) {
+  if (
+    path.includes(".client.") ||
+    /\.(md|mdc|markdown)$/.test(path) ||
+    /^(content|server|app\/server|shared\/types|generated|app\/generated)\//.test(path)
+  )
+    return false;
+  return /^(app\/)?(components|composables|layouts|middleware|pages|plugins|utils)\//.test(path);
 }
 
 export function createEslintVueRule(options: {
@@ -266,7 +253,7 @@ function joinEslintBatch(
     (candidate) =>
       candidate.templateReferences === templateReferences &&
       Object.entries(rules).every(
-        ([id, config]) => !(id in candidate.rules) || sameConfig(candidate.rules[id]!, config),
+        ([id, config]) => !(id in candidate.rules) || sameConfig(candidate.rules[id], config),
       ),
   );
   if (!batch) {
@@ -322,7 +309,7 @@ const eslintVueRuntimePromises = new Map<
   Promise<{
     linter: import("eslint").Linter;
     languageOptions: import("eslint").Linter.LanguageOptions;
-    plugin: any;
+    plugin: import("eslint").ESLint.Plugin;
     templateKeys: EslintSource["templateKeys"];
   }>
 >();
@@ -340,10 +327,10 @@ function eslintVueRuntime(templateReferences = false) {
     const tsParserRuntime = defaultExport(tsParser);
     return {
       linter: new Linter({ configType: "flat" }),
-      plugin: defaultExport(vuePlugin) as any,
+      plugin: defaultExport(vuePlugin),
       templateKeys: vueParser.AST.KEYS,
       languageOptions: {
-        parser: defaultExport(vueParser) as any,
+        parser: defaultExport(vueParser),
         ecmaVersion: "latest" as const,
         sourceType: "module" as const,
         parserOptions: {
@@ -382,7 +369,7 @@ function vueTemplateParser(
           let node: import("typescript").Node | undefined =
             result.services.esTreeNodeToTSNodeMap.get(reference.identifier);
           node;
-          child = node, node = node.parent
+          child = node, node = tsParent(node)
         ) {
           if (typescript.isExpressionWithTypeArguments(node) && node.expression === child) {
             const parent = node.parent;
@@ -402,6 +389,11 @@ function vueTemplateParser(
     return result;
   };
   return { meta: parser.meta, parseForESLint };
+}
+
+/** A SourceFile has no parent, though TypeScript types `parent` as always set. */
+function tsParent(node: import("typescript").Node): import("typescript").Node | undefined {
+  return node.parent;
 }
 
 function reportEslintMessage(
@@ -455,7 +447,8 @@ function eslintRemedy(message: EslintMessage): string {
 }
 
 function defaultExport<T>(mod: T): T {
-  return ((mod as { default?: T }).default ?? mod) as T;
+  // Boundary: a CommonJS module imported as ESM may put its exports under `default`.
+  return (mod as { default?: T }).default ?? mod;
 }
 
 function eslintRuleConfig(options: unknown): EslintRuleConfig {
@@ -463,7 +456,10 @@ function eslintRuleConfig(options: unknown): EslintRuleConfig {
   return options ? ["error", options] : "error";
 }
 
-export function rangeFromLintMessage(source: string, message: AnyNode) {
+export function rangeFromLintMessage(
+  source: string,
+  message: Pick<EslintMessage, "line" | "column" | "endLine" | "endColumn">,
+) {
   const start = offsetFromLineColumn(source, message.line, message.column);
   const end =
     message.endLine && message.endColumn

@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "pathe";
 import { minVersion, validRange } from "semver";
@@ -16,7 +17,6 @@ import {
 } from "../../../vite/rules/static-aliases.js";
 import { isNuxtI18nImport } from "./i18n-imports.js";
 import { readNuxtConfigObject, staticNuxtLocaleKeys } from "./i18n-locales.js";
-import type { AnyNode } from "./shared.js";
 import {
   indexedScript,
   indexScriptScope,
@@ -26,6 +26,7 @@ import {
   vueApiCall,
   type IndexedScript,
 } from "./vue-api.js";
+import { scopeNode } from "../../../../core/ast.js";
 
 /**
  * Where the HTML bound to a `v-html` comes from. `via` names a renderer, such as a Markdown
@@ -519,7 +520,7 @@ export class HtmlSourceTracer {
       const written: string[] = [];
       while (
         member?.type === "MemberExpression" &&
-        (written.length > 0 || member.object === reference.identifier)
+        (written.length > 0 || member.object === scopeNode(reference.identifier))
       ) {
         written.push(memberKey(member));
         const parent = script.parent(member);
@@ -1264,7 +1265,7 @@ function declaredProps(script: IndexedScript): Set<string> {
       continue;
     }
     if (callee.name !== "defineProps") continue;
-    const type = (call.typeArguments ?? call.typeParameters)?.params?.[0];
+    const type = call.typeArguments?.params?.[0];
     for (const member of type?.type === "TSTypeLiteral" ? type.members : [])
       if (member.type === "TSPropertySignature" && propertyName(member.key))
         names.add(propertyName(member.key)!);

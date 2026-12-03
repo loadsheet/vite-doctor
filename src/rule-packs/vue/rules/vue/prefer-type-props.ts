@@ -1,4 +1,5 @@
-import { AnyNode, createRule } from "./shared.js";
+import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { propertyKey } from "./macro-types.js";
 

@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { resolve } from "pathe";
 import type {
   RuleFileSystem,
@@ -19,7 +20,6 @@ import {
   walkTemplate,
 } from "../../../../core/internal/template.js";
 import type { LocaleMessage } from "./i18n-locales.js";
-import type { AnyNode } from "./shared.js";
 import { escapeRegExp } from "../../../../core/internal/utils.js";
 
 interface DynamicReference {

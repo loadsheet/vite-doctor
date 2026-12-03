@@ -1,4 +1,5 @@
-import { AnyNode, createRule, isAfterAwaitInWatcherCallback, report } from "./shared.js";
+import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { createRule, isAfterAwaitInWatcherCallback, report } from "./shared.js";
 
 export const noOnWatcherCleanupAfterAwait = createRule({
   meta: {

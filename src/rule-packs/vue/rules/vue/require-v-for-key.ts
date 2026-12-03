@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type {
   RuleContext,
   TemplateDirectiveNode,
@@ -15,7 +16,7 @@ import {
   verifiedKeyExpression,
   type Stateful,
 } from "./list-item-state.js";
-import { createRule, type AnyNode } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
 const RULE_ID = "vue/template/require-v-for-key";

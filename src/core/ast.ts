@@ -276,3 +276,9 @@ export function isFunctionNode(node: Node | null | undefined): node is FunctionN
     node?.type === "ArrowFunctionExpression"
   );
 }
+
+/** The scope `node` creates, or with `inner` the innermost one, as scope-manager's `acquire`. */
+export function acquireScope(scope: ScriptScope, node: Node, inner = false) {
+  // Boundary: scope-manager types its input as TS-ESTree; it analyzed these same oxc nodes.
+  return scope.scopeManager.acquire(node as never, inner);
+}

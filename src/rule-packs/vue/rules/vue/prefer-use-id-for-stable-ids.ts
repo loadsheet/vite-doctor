@@ -1,4 +1,5 @@
-import { AnyNode, createRule, report } from "./shared.js";
+import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { createRule, report } from "./shared.js";
 import { isVueSsrRun } from "./ssr-evidence.js";
 
 export const preferUseIdForStableIds = createRule({

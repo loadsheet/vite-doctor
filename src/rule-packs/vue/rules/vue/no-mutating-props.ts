@@ -1,7 +1,7 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import {
   createEslintVueRule,
   rangeFromLintMessage,
-  type AnyNode,
   type EslintMessage,
   type EslintSource,
 } from "./shared.js";

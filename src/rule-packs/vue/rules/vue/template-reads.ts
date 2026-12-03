@@ -5,15 +5,18 @@ import {
   walkTemplateExpressions,
 } from "../../../../core/internal/template.js";
 import { templateExpressionReferences } from "../../../../core/rule-authoring.js";
-import type { AnyNode } from "./shared.js";
 import { memberName, unwrapTs } from "./vue-api.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
+
+type TemplateWriteOperation = NodeOf<
+  "AssignmentExpression" | "UpdateExpression" | "UnaryExpression"
+>;
 
 export type PropertyPath = ReadonlyArray<string | undefined>;
 
 export interface TemplateWrite {
   path: PropertyPath;
-  operation?: AnyNode;
+  operation?: TemplateWriteOperation;
 }
 
 export function matchesPrefix(prefix: PropertyPath, path: PropertyPath): boolean {
@@ -100,11 +103,11 @@ export function visitTemplateExpressions(ctx: RuleContext, visit: TemplateExpres
   );
 }
 
-function isDirectHandlerCall(id: AnyNode, body: AnyNode): boolean {
+function isDirectHandlerCall(id: Node, body: Node | undefined): boolean {
   let call = parentOf(id);
   while (call && unwrapTs(call) === id) call = parentOf(call);
   if (call?.type !== "CallExpression" || unwrapTs(call.callee) !== id) return false;
-  for (let node = call; node; node = parentOf(node)) {
+  for (let node: Node | undefined = call; node; node = parentOf(node)) {
     if (
       node.type === "ArrowFunctionExpression" ||
       node.type === "FunctionExpression" ||
@@ -118,7 +121,7 @@ function isDirectHandlerCall(id: AnyNode, body: AnyNode): boolean {
   return false;
 }
 
-function templateWrite(id: AnyNode, model: AnyNode): TemplateWrite | undefined {
+function templateWrite(id: Node, model: Node | undefined): TemplateWrite | undefined {
   const path: (string | undefined)[] = [];
   let node = id;
   for (let parent = parentOf(node); parent; parent = parentOf(node)) {
@@ -145,7 +148,7 @@ function templateWrite(id: AnyNode, model: AnyNode): TemplateWrite | undefined {
   return undefined;
 }
 
-function isPatternWrite(node: AnyNode): boolean {
+function isPatternWrite(node: Node): boolean {
   let inPattern = false;
   for (let parent = parentOf(node); parent; parent = parentOf(node)) {
     if (
@@ -153,7 +156,7 @@ function isPatternWrite(node: AnyNode): boolean {
         parent.value === node &&
         parentOf(parent)?.type === "ObjectPattern") ||
       parent.type === "ObjectPattern" ||
-      (parent.type === "ArrayPattern" && parent.elements.includes(node)) ||
+      (parent.type === "ArrayPattern" && parent.elements.some((element) => element === node)) ||
       (parent.type === "AssignmentPattern" && parent.left === node) ||
       (parent.type === "RestElement" && parent.argument === node)
     ) {
@@ -162,10 +165,10 @@ function isPatternWrite(node: AnyNode): boolean {
       continue;
     }
     return (
-      parent.left === node &&
       ((inPattern && parent.type === "AssignmentExpression") ||
         parent.type === "ForInStatement" ||
-        parent.type === "ForOfStatement")
+        parent.type === "ForOfStatement") &&
+      parent.left === node
     );
   }
   return false;

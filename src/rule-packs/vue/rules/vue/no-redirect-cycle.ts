@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { resolve } from "pathe";
 import { preservesNuxtRoutes } from "../../../../core/internal/nuxt-route-evidence.js";
 import { sha256 } from "../../../../core/internal/utils.js";
@@ -7,7 +8,7 @@ import type {
   NuxtResolvedRoute,
   RuleContext,
 } from "../../../../core/index.js";
-import { createRule, walkScriptLocal, type AnyNode } from "./shared.js";
+import { createRule, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 

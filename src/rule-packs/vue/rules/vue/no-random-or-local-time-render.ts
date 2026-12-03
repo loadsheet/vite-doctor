@@ -1,5 +1,6 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { isPostMountBranch } from "./first-render.js";
-import { AnyNode, createRule, report } from "./shared.js";
+import { createRule, report } from "./shared.js";
 import { vueSsrEvidence } from "./ssr-evidence.js";
 import { createSsrValueTracer, unwrap, type SsrValue } from "./ssr-values.js";
 import { parentOf } from "../../../../core/ast.js";
