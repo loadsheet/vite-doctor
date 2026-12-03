@@ -47,11 +47,11 @@ export function loadShadcnLint(): Promise<ShadcnLint> {
     import("@shadcn/lint"),
   ]).then(([eslint, parser, shadcn]) => ({
     Linter: eslint.Linter,
-    parser: (parser.default ?? parser) as Linter.Parser,
-    plugin: recordingReportData(shadcn.plugin as ShadcnPlugin),
+    parser: parser.default,
+    plugin: recordingReportData(shadcn.plugin),
     colorTokensFor: shadcn.project.colorTokensFor,
     templates: Object.fromEntries(
-      Object.entries(shadcn.plugin.rules).map(([name, rule]) => [name, rule.meta?.messages ?? {}]),
+      Object.entries(shadcn.plugin.rules).map(([name, rule]) => [name, rule.meta.messages]),
     ),
   }));
   return shadcnLint;
@@ -61,16 +61,17 @@ let vueParser: Promise<Linter.Parser> | undefined;
 
 // Loaded on the first SFC, so projects without Vue never pay for it.
 function loadVueParser(): Promise<Linter.Parser> {
-  vueParser ??= import("vue-eslint-parser").then(
-    (parser) => (parser.default ?? parser) as Linter.Parser,
-  );
+  vueParser ??= import("vue-eslint-parser").then((parser) => parser.default);
   return vueParser;
 }
 
 // Project Inventory lives exactly as long as one Doctor Run, so it scopes the shared lint results.
 const runs = new WeakMap<ProjectInfo, RunLint>();
 
-export async function lintShadcnRule(ctx: RuleContext, name: string): Promise<Linter.LintMessage[]> {
+export async function lintShadcnRule(
+  ctx: RuleContext,
+  name: string,
+): Promise<Linter.LintMessage[]> {
   const lint = await loadShadcnLint();
   let run = runs.get(ctx.project);
   if (!run) {
@@ -110,12 +111,12 @@ export async function lintShadcnRule(ctx: RuleContext, name: string): Promise<Li
   const sfcParser = ctx.file.path.endsWith(".vue") ? await loadVueParser() : undefined;
   let messages: Linter.LintMessage[];
   try {
-    messages = verify(lint, run.linter, file, ctx, batch, sfcParser);
+    messages = verify(lint, run.linter, file, ctx, batch, config, sfcParser);
   } catch (error) {
     // Another Rule's invalid options must not fail this Rule.
     if (batch.length === 1) throw error;
     batch.length = 1;
-    messages = verify(lint, run.linter, file, ctx, batch, sfcParser);
+    messages = verify(lint, run.linter, file, ctx, batch, config, sfcParser);
   }
   const fatal = messages.find((message) => message.fatal);
   if (fatal)
@@ -124,19 +125,17 @@ export async function lintShadcnRule(ctx: RuleContext, name: string): Promise<Li
       `Design-system Rules could not parse ${ctx.file.relativePath}: ${fatal.message}`,
     );
   if (file.sourceCode === undefined) {
-    const sourceCode = run.linter.getSourceCode();
+    const sourceCode = lastSourceCode(run.linter);
     if (!sourceCode) file.sourceCode = null;
     else if (run.retainedSource + ctx.file.text.length <= retainedSourceBudget) {
       file.sourceCode = sourceCode;
       run.retainedSource += ctx.file.text.length;
     }
   }
-  for (const rule of batch)
-    file.messages.set(
-      rule.key,
-      messages.filter((message) => message.ruleId === rule.name && !message.fatal),
-    );
-  return file.messages.get(config.key)!;
+  const ruleMessages = (rule: ShadcnRuleConfig) =>
+    messages.filter((message) => message.ruleId === rule.name && !message.fatal);
+  for (const rule of batch) file.messages.set(rule.key, ruleMessages(rule));
+  return ruleMessages(config);
 }
 
 function verify(
@@ -145,15 +144,17 @@ function verify(
   file: FileLint,
   ctx: RuleContext,
   batch: ShadcnRuleConfig[],
+  config: ShadcnRuleConfig,
   sfcParser: Linter.Parser | undefined,
 ): Linter.LintMessage[] {
   const shared = {
     plugins: { shadcn: lint.plugin },
-    settings: { shadcn: batch[0]!.settings },
+    settings: { shadcn: config.settings },
     rules: Object.fromEntries(batch.map((rule) => [rule.name, rule.entry])),
   };
   const languageOptions = { ecmaVersion: "latest", sourceType: "module" } as const;
   const filenames = { filename: ctx.file.relativePath, physicalFilename: ctx.file.path };
+  // Boundary: the SFC handle types its descriptor as unknown; it is @vue/compiler-sfc's descriptor.
   const descriptor = ctx.file.sfc?.descriptor as
     | { script?: { lang?: string } | null; scriptSetup?: { lang?: string } | null }
     | undefined;
@@ -208,13 +209,16 @@ export function addEvidenceGap(ctx: RuleContext, message: string): void {
 
 function unwrapRuleOptions(options: unknown): { ruleOptions: unknown; settings: unknown } {
   // Doctor config may wrap the upstream options as `{ options, settings }`, or pass them directly.
-  const wrapped =
-    typeof options === "object" &&
-    options !== null &&
-    ("options" in options || "settings" in options);
-  const settings = wrapped ? (options as any).settings : undefined;
-  const ruleOptions = wrapped ? (options as any).options : options;
-  return { ruleOptions, settings };
+  if (
+    typeof options !== "object" ||
+    options === null ||
+    !("options" in options || "settings" in options)
+  )
+    return { ruleOptions: options, settings: undefined };
+  return {
+    ruleOptions: "options" in options ? options.options : undefined,
+    settings: "settings" in options ? options.settings : undefined,
+  };
 }
 
 function shadcnRuleConfig(name: string, options: unknown): ShadcnRuleConfig {
@@ -237,7 +241,8 @@ const defaultHelpers = ["cn", "cx", "clsx", "cva", "tv", "twMerge", "twJoin", "c
 
 function helperPattern(settings: unknown): RegExp {
   const configured = (key: string): string[] => {
-    const value = (settings as Record<string, unknown> | null | undefined)?.[key];
+    const value: unknown =
+      typeof settings === "object" && settings !== null ? Reflect.get(settings, key) : undefined;
     const list = Array.isArray(value) ? value : [value];
     return list.every((item) => typeof item === "string") ? list : [];
   };
@@ -272,28 +277,39 @@ let unserializableKeys = 0;
 
 function stableKey(value: unknown): string {
   try {
-    return JSON.stringify(value) ?? "undefined";
+    return json(value) ?? "undefined";
   } catch {
     return `unserializable:${++unserializableKeys}`;
   }
 }
 
+// ESLint returns null after a fatal parse error, which its types leave out.
+function lastSourceCode(linter: Linter): SourceCode | null {
+  return linter.getSourceCode();
+}
+
+// `JSON.stringify(undefined)` is undefined, which its types leave out.
+function json(value: unknown): string | undefined {
+  return JSON.stringify(value);
+}
+
 export function lintRange(source: string, message: Linter.LintMessage, bomOffset: number) {
-  let offset = bomOffset;
-  for (let line = 1; line < message.line; line++) offset = source.indexOf("\n", offset) + 1;
-  const start = Math.max(0, offset + message.column - 1);
-  const end = message.endLine
-    ? (() => {
-        let endOffset = bomOffset;
-        for (let line = 1; line < message.endLine; line++)
-          endOffset = source.indexOf("\n", endOffset) + 1;
-        return endOffset + message.endColumn! - 1;
-      })()
-    : start;
+  const start = Math.max(0, offsetAt(source, message.line, message.column, bomOffset));
+  const end =
+    message.endLine && message.endColumn
+      ? offsetAt(source, message.endLine, message.endColumn, bomOffset)
+      : start;
   return {
     start,
     end,
     line: message.line,
     column: message.column + (message.line === 1 ? bomOffset : 0),
   };
+}
+
+/** The offset of a 1-based line and column, counting from `bomOffset`. */
+function offsetAt(source: string, line: number, column: number, bomOffset: number): number {
+  let offset = bomOffset;
+  for (let current = 1; current < line; current++) offset = source.indexOf("\n", offset) + 1;
+  return offset + column - 1;
 }
