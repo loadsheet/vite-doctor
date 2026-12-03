@@ -91,6 +91,38 @@ export default defineConfig({
           ],
         },
       },
+      {
+        files: ["src/rule-packs/h3/**/*.ts"],
+        rules: {
+          "typescript/no-explicit-any": "error",
+          "typescript/no-unnecessary-type-assertion": "error",
+          "typescript/no-unnecessary-condition": "error",
+          "no-restricted-imports": [
+            "error",
+            {
+              paths: ["node:fs", "fs", "node:fs/promises", "fs/promises"].map((name) => ({
+                name,
+                message: "Rules read files through ctx.fs so Doctor can track their inputs.",
+              })),
+              patterns: [
+                {
+                  group: [
+                    "**/core/internal/runtime-graph.js",
+                    "**/core/internal/source-inventory.js",
+                  ],
+                  importNames: ["isNuxtManifestConfigurationCurrent", "selectScanFiles"],
+                  message: "This helper reads files Doctor cannot track as Rule inputs.",
+                },
+                {
+                  group: ["**"],
+                  importNames: ["AnyNode"],
+                  message: "Use the oxc node types from core/ast.ts.",
+                },
+              ],
+            },
+          ],
+        },
+      },
     ],
   },
   run: {

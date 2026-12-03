@@ -5,8 +5,22 @@ import { getNodeVisitorKeys } from "./internal/visitor-keys.js";
 
 export type { Node };
 export type NodeType = Node["type"];
-/** The node for one ESTree type, such as `NodeOf<"CallExpression">`. */
-export type NodeOf<T extends NodeType> = Extract<Node, { type: T }>;
+/**
+ * The node for one ESTree type, such as `NodeOf<"CallExpression">`. oxc gives some nodes a union
+ * `type` (`Function` is `"FunctionDeclaration" | "FunctionExpression" | ...`), so a plain
+ * `Extract<Node, { type: T }>` would be `never` for them.
+ */
+export type NodeOf<T extends NodeType> = Node extends infer N
+  ? N extends { type: infer U }
+    ? T extends U
+      ? N
+      : never
+    : never
+  : never;
+/** A function declaration, function expression or arrow function. */
+export type FunctionNode = NodeOf<
+  "ArrowFunctionExpression" | "FunctionExpression" | "FunctionDeclaration"
+>;
 
 export function isNode(value: unknown): value is Node {
   return (

@@ -1,17 +1,18 @@
+import { parentOf, type Node, type NodeOf } from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
+import { singleMethodCheck } from "./request-helpers.js";
 import {
-  type AnyNode,
   createRule,
   h3ExportName,
+  isFunctionNode,
   isH3HandlerFile,
   isHandlerFunction,
   isNitroRouteFile,
   isNitroServerFile,
   report,
   walkScriptLocal,
+  type FunctionNode,
 } from "./shared.js";
-import { singleMethodCheck } from "./request-helpers.js";
-import { parentOf } from "../../../core/ast.js";
 
 export const preferAssertMethod = createRule({
   meta: {
@@ -34,7 +35,7 @@ export const preferAssertMethod = createRule({
     if (isNitroRouteFile(ctx)) return;
     const autoImports = isNitroServerFile(ctx);
     return {
-      IfStatement(node: AnyNode) {
+      IfStatement(node) {
         if (!isUnconditionalGuard(node)) return;
         if (!autoImports && !isHandlerFunction(ctx, enclosingFunction(node))) return;
         const check = singleMethodCheck(node.test, ctx.file.text, node);
@@ -59,10 +60,9 @@ export const preferAssertMethod = createRule({
   },
 });
 
-function isUnconditionalGuard(node: AnyNode): boolean {
-  let current = node;
-  while (parentOf(current)) {
-    const parent = parentOf(current);
+function isUnconditionalGuard(node: NodeOf<"IfStatement">): boolean {
+  let current: Node = node;
+  for (let parent = parentOf(current); parent; parent = parentOf(current)) {
     if (parent.type === "BlockStatement" || parent.type === "Program") {
       for (const statement of parent.body) {
         if (statement === current) break;
@@ -81,39 +81,36 @@ function isUnconditionalGuard(node: AnyNode): boolean {
       current = parent;
       continue;
     }
-    return (
-      ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
-        parent.type,
-      ) && parent.body === current
-    );
+    return isFunctionNode(parent) && parent.body === current;
   }
   return false;
 }
 
-function enclosingFunction(node: AnyNode): AnyNode {
+function enclosingFunction(node: Node): FunctionNode | undefined {
   let current = parentOf(node);
-  while (
-    current &&
-    !/^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpression)$/.test(current.type)
-  )
-    current = parentOf(current);
+  while (current && !isFunctionNode(current)) current = parentOf(current);
   return current;
 }
 
-function usesNonH3GetMethod(ctx: RuleContext, node: AnyNode): boolean {
+function usesNonH3GetMethod(ctx: RuleContext, node: Node): boolean {
   let found = false;
-  walkScriptLocal(node, (child) => {
-    if (
-      child.type === "CallExpression" &&
-      (child.callee?.type === "Identifier" || child.callee?.type === "MemberExpression") &&
-      (child.callee.name ?? child.callee.property?.name) === "getMethod"
-    )
-      found ||= h3ExportName(ctx, child.callee) !== "getMethod";
+  // `walkScriptLocal` is untyped; it only visits objects with a string `type`.
+  walkScriptLocal(node, (child: Node) => {
+    if (child.type !== "CallExpression") return;
+    const { callee } = child;
+    const name =
+      callee.type === "Identifier"
+        ? callee.name
+        : callee.type === "MemberExpression" &&
+            (callee.property.type === "Identifier" || callee.property.type === "PrivateIdentifier")
+          ? callee.property.name
+          : undefined;
+    if (name === "getMethod") found ||= h3ExportName(ctx, callee) !== "getMethod";
   });
   return found;
 }
 
-function rejectsRequest(node: AnyNode): boolean {
+function rejectsRequest(node: Node): boolean {
   if (node.type === "ThrowStatement") return true;
   if (node.type !== "BlockStatement") return false;
   for (const statement of node.body) {

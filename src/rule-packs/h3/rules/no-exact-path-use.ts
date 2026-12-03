@@ -4,7 +4,7 @@ import {
   mayReferenceH3App,
   staticString,
 } from "./_migration-helpers.js";
-import { type AnyNode, createRule, report } from "./shared.js";
+import { createRule, report } from "./shared.js";
 
 const ruleId = "h3/middleware/no-exact-path-use";
 
@@ -35,11 +35,13 @@ export const noExactPathUse = createRule({
   create(ctx) {
     if (!mayReferenceH3App(ctx)) return;
     return {
-      CallExpression(node: AnyNode) {
-        const [pathArgument, middleware] = node.arguments ?? [];
+      CallExpression(node) {
+        const pathArgument = node.arguments.at(0);
+        const middleware = node.arguments.at(1);
+        if (!pathArgument || !middleware) return;
         const path = staticString(pathArgument);
         // An empty path registers global middleware, as app.use(fn) does.
-        if (!path || !middleware) return;
+        if (!path) return;
         const route = path.startsWith("/") ? path : `/${path}`;
         if (!literalRoute.test(route)) return;
         if (h3AppMethod(ctx, node) !== "use") return;

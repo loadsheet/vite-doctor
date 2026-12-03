@@ -1,6 +1,17 @@
+import type { Node, NodeOf } from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
-import { propertyKey, resolveVariable, staticValue, unwrapExpression } from "./_errors-helpers.js";
-import { type AnyNode, createRule, h3ExportName, isH3HandlerFile, report } from "./shared.js";
+import { staticValue } from "./_errors-helpers.js";
+import {
+  createRule,
+  h3ExportName,
+  isH3HandlerFile,
+  propertyKey,
+  report,
+  resolveVariable,
+  scopeNode,
+  soleDefinition,
+  unwrapAwaited,
+} from "./shared.js";
 
 const ruleId = "h3/security/session-password-too-short";
 // iron-webcrypto's default `minPasswordlength` for both encryption and integrity keys.
@@ -28,28 +39,29 @@ export const sessionPasswordTooShort = createRule({
   create(ctx) {
     if (!isH3HandlerFile(ctx)) return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const name = h3ExportName(ctx, node.callee);
         if (!name || !sessionUtils.has(name)) return;
-        const argument = unwrapExpression(node.arguments?.[1]);
-        const config = argument?.type === "Identifier" ? constObject(ctx, argument) : argument;
+        const argument = unwrapAwaited(node.arguments.at(1));
+        const alias = argument?.type === "Identifier" ? argument : undefined;
+        const config = alias ? constObject(ctx, alias) : argument;
         if (config?.type !== "ObjectExpression") return;
-        let password: AnyNode;
-        let cookie: AnyNode;
-        for (const property of config.properties ?? []) {
+        let password: Node | undefined;
+        let cookie: Node | undefined;
+        for (const property of config.properties) {
           const key = propertyKey(property);
           // A spread may carry its own password, and `seal` options can lower the minimum length.
-          if (!key || key === "seal") return;
+          if (property.type !== "Property" || !key || key === "seal") return;
           if (key === "password") password = property.value;
           if (key === "cookie") cookie = property.value;
         }
-        const cookieValue = cookie && staticValue(ctx, cookie);
+        const cookieValue = cookie ? staticValue(ctx, cookie) : undefined;
         if (name !== "sealSession" && cookieValue === false) return;
-        const value = password && staticValue(ctx, password);
-        if (typeof value !== "string" || value.length >= minPasswordLength) return;
+        const value = password ? staticValue(ctx, password) : undefined;
+        if (!password || typeof value !== "string" || value.length >= minPasswordLength) return;
         report(
           ctx,
-          config === argument ? password : argument,
+          alias ?? password,
           ruleId,
           "error",
           "security",
@@ -61,18 +73,21 @@ export const sessionPasswordTooShort = createRule({
   },
 });
 
-function constObject(ctx: RuleContext, identifier: AnyNode): AnyNode {
+function constObject(
+  ctx: RuleContext,
+  identifier: NodeOf<"Identifier">,
+): NodeOf<"ObjectExpression"> | null {
   const variable = resolveVariable(ctx, identifier);
-  const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
-  if (definition?.type !== "Variable" || definition.parent?.kind !== "const") return null;
-  if (definition.node.id?.type !== "Identifier") return null;
-  const start = identifier.start ?? identifier.range?.[0];
+  const definition = soleDefinition(variable);
+  if (definition?.type !== "Variable" || definition.parent.kind !== "const") return null;
+  if (definition.node.id.type !== "Identifier") return null;
   if (
     variable?.references.some(
-      (reference) => !reference.init && reference.identifier.range[0] !== start,
+      (reference) => !reference.init && reference.identifier.range[0] !== identifier.start,
     )
   )
     return null;
-  const init = unwrapExpression(definition.node.init);
-  return init?.type === "ObjectExpression" ? init : null;
+  const init = definition.node.init;
+  const value = init && unwrapAwaited(scopeNode<Node>(init));
+  return value?.type === "ObjectExpression" ? value : null;
 }
