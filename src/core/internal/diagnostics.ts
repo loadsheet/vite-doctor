@@ -40,7 +40,7 @@ import {
 } from "./scan-session.js";
 import { GitChangeUnavailableError, type ScanFileEntry } from "./source-inventory.js";
 import { scoreDiagnostics } from "./scoring.js";
-import { VERSION, sha256, shellArgument } from "./utils.js";
+import { VERSION, isRecord, sha256, shellArgument } from "./utils.js";
 import {
   allDiagnosticCodeListsByRuleId,
   allDiagnosticCodesByRuleId,
@@ -562,7 +562,7 @@ function shadowedHostSettings(session: ScanSession, config: DoctorConfig) {
 
 // `include: []` and `extends: []` select no files or no Rules, so only these values match the defaults.
 function selectsOnlyDefaults(value: unknown): boolean {
-  if (!isPlainObject(value)) return false;
+  if (!isRecord(value)) return false;
   return Object.entries(value).every(([key, entry]) => {
     switch (key) {
       case "$schema":
@@ -578,23 +578,19 @@ function selectsOnlyDefaults(value: unknown): boolean {
         return Array.isArray(entry) && entry.length === 0;
       case "rules":
       case "cache":
-        return isPlainObject(entry) && Object.keys(entry).length === 0;
+        return isRecord(entry) && Object.keys(entry).length === 0;
       case "score":
         return (
-          isPlainObject(entry) &&
+          isRecord(entry) &&
           Object.entries(entry).every(
             ([name, weights]) =>
-              name === "weights" && isPlainObject(weights) && Object.keys(weights).length === 0,
+              name === "weights" && isRecord(weights) && Object.keys(weights).length === 0,
           )
         );
       default:
         return false;
     }
   });
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isGlobPattern(pattern: string): boolean {
