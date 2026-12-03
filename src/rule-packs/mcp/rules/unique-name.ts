@@ -1,7 +1,18 @@
 import { relative } from "pathe";
 import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
-import { collectMcpTools, definedToolFingerprint, type McpToolDefinition } from "./shared.js";
+import {
+  collectMcpTools,
+  definedToolFingerprint,
+  type McpStaticValue,
+  type McpToolDefinition,
+} from "./shared.js";
+
+type NamedTool = McpToolDefinition & { name: McpStaticValue };
+
+function hasName(tool: McpToolDefinition): tool is NamedTool {
+  return tool.name !== undefined;
+}
 
 function consequence(tool: McpToolDefinition): string {
   switch (tool.library) {
@@ -62,9 +73,9 @@ export const uniqueName = createRule({
   create(ctx) {
     return {
       async onWorkspaceEnd() {
-        const servers = new Map<string, McpToolDefinition[]>();
+        const servers = new Map<string, NamedTool[]>();
         for (const tool of await collectMcpTools(ctx)) {
-          if (!tool.name) continue;
+          if (!hasName(tool)) continue;
           for (const server of tool.servers) {
             const key = `${server}\0${tool.name.value}`;
             const registrations = servers.get(key);
@@ -76,10 +87,10 @@ export const uniqueName = createRule({
           if (tools.length < 2) continue;
           const definitions = new Set(tools);
           for (const tool of definitions) {
-            const name = tool.name!;
+            const name = tool.name;
             const others = [...definitions]
               .filter((other) => other !== tool)
-              .map((other) => `${other.displayPath}:${other.name!.range.line}`);
+              .map((other) => `${other.displayPath}:${other.name.range.line}`);
             const repeated = tools.indexOf(tool) !== tools.lastIndexOf(tool);
             const collision = repeated
               ? `is listed more than once${others.length ? ` and is also used by ${others.join(", ")}` : ""}`
@@ -112,7 +123,7 @@ export const uniqueName = createRule({
                 evidence: [...definitions].map((other) => ({
                   kind: "ast" as const,
                   file: other.file,
-                  range: other.name!.range,
+                  range: other.name.range,
                   summary: `${relative(ctx.project.root, other.file)} registers ${JSON.stringify(name.value)}.`,
                 })),
               },

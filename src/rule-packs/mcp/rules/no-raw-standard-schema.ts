@@ -5,6 +5,10 @@ import { collectMcpTools, toolLabel, type McpSchema, type McpToolDefinition } fr
 
 type LibrarySchema = McpSchema & { library: NonNullable<McpSchema["library"]> };
 
+function isLibrarySchema(schema: McpSchema | undefined): schema is LibrarySchema {
+  return schema?.library !== undefined;
+}
+
 /** Why h3-mcp would pass this schema through unconverted, or undefined when it converts it. */
 function rawReason(tool: McpToolDefinition, schema: LibrarySchema): string | undefined {
   const { vendor, source, factory, installedVersion } = schema.library;
@@ -86,18 +90,17 @@ export const noRawStandardSchema = createRule({
             ["inputSchema", tool.inputSchema],
             ["outputSchema", tool.outputSchema],
           ] as const) {
-            if (!schema?.library) continue;
-            const librarySchema = schema as LibrarySchema;
-            const reason = rawReason(tool, librarySchema);
+            if (!isLibrarySchema(schema)) continue;
+            const reason = rawReason(tool, schema);
             if (!reason) continue;
-            const { vendor, factory, installedVersion, valibotObject } = librarySchema.library;
+            const { vendor, factory, installedVersion, valibotObject } = schema.library;
             const consequence = valibotObject
               ? 'It has `type: "object"` but keeps its fields in `entries` instead of `properties`, so clients see none of them'
               : 'It has no `type: "object"`, so MCP SDK clients reject the whole list';
             ctx.report(
               diagnostics.MCP0013({
                 why: `MCP tool ${toolLabel(tool)} passes a ${vendor === "zod" ? "Zod" : vendor === "arktype" ? "ArkType" : "Valibot"} schema as \`${option}\`. ${reason}, so h3-mcp sends the schema object itself in \`tools/list\`. ${consequence}.`,
-                fix: fix(tool, librarySchema),
+                fix: fix(tool, schema),
               }),
               {
                 ruleId: "mcp/tools/no-raw-standard-schema",
@@ -113,7 +116,7 @@ export const noRawStandardSchema = createRule({
                     kind: "ast",
                     file: schema.definition?.file ?? tool.file,
                     range: schema.definition?.range ?? schema.range,
-                    summary: `The schema is built with \`${factory}()\` from \`${librarySchema.library.source}\`.`,
+                    summary: `The schema is built with \`${factory}()\` from \`${schema.library.source}\`.`,
                   },
                   {
                     kind: "manifest",

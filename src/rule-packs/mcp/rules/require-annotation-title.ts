@@ -43,7 +43,7 @@ export const requireAnnotationTitle = createRule({
     return {
       async onWorkspaceEnd() {
         for (const tool of await collectMcpTools(ctx)) {
-          const advice = sourceAdvice(tool);
+          const advice = titleAdvice(tool);
           if (!advice) continue;
           ctx.report(diagnostics.MCP0001({ why: advice.why, fix: advice.fix }), {
             ruleId: "mcp/tools/require-annotation-title",
@@ -70,7 +70,7 @@ export const requireAnnotationTitle = createRule({
   },
 });
 
-function sourceAdvice(tool: McpToolDefinition) {
+function titleAdvice(tool: McpToolDefinition) {
   const missing = missingTitle(tool);
   if (missing !== true) return missing;
   const topLevel = tool.title
