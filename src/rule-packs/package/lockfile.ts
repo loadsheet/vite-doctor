@@ -17,8 +17,8 @@ interface LockEntry {
 }
 
 export interface PnpmLockfile {
-  importers: Record<string, LockEntry>;
-  snapshots: Record<string, LockEntry>;
+  importers: Map<string, LockEntry>;
+  snapshots: Map<string, LockEntry>;
 }
 
 /** One installed copy: the dependency name code imports and the version it resolves to. */
@@ -67,13 +67,13 @@ export function parsePnpmLockfile(text: string): PnpmLockfile | undefined {
 function normalize(
   entries: Node,
   document: { text: string; offset: number },
-): Record<string, LockEntry> {
-  const result: Record<string, LockEntry> = {};
+): Map<string, LockEntry> {
+  const result = new Map<string, LockEntry>();
   if (!isMap(entries)) return result;
   for (const item of entries.items) {
     if (!isScalar(item.key)) continue;
     const entry: LockEntry = { spans: {} };
-    result[String(item.key.value)] = entry;
+    result.set(String(item.key.value), entry);
     if (!isMap(item.value)) continue;
     for (const field of FIELDS) {
       const dependencies: unknown = item.value.get(field, true);
@@ -90,7 +90,7 @@ function normalize(
         const start = dependency.key.range?.[0];
         let end = isMap(node) || isScalar(node) ? node.range?.[1] : undefined;
         if (start === undefined || end === undefined) continue;
-        while (end > start && /\s/.test(document.text[end - 1]!)) end--;
+        while (end > start && /\s/.test(document.text[end - 1])) end--;
         spans[name] = [document.offset + start, document.offset + end];
       }
       entry[field] = versions;
@@ -101,7 +101,7 @@ function normalize(
 }
 
 function snapshotKey(name: string, version: string): string {
-  return /^\d/.test(version) || version.split("(")[0]!.includes(":")
+  return /^\d/.test(version) || version.split("(")[0].includes(":")
     ? `${name}@${version}`
     : version;
 }
@@ -121,7 +121,7 @@ export function resolvedCopies(
   const copies = new Map<string, ResolvedCopy>();
   const linked: string[] = [];
   const seen = new Set<string>([`importer:${importer}`]);
-  const entry = lockfile.importers[importer];
+  const entry = lockfile.importers.get(importer);
   if (!entry) return { copies: [], linked };
   const queue: Array<{
     from: string;
@@ -147,12 +147,12 @@ export function resolvedCopies(
         field,
       });
   for (let index = 0; index < queue.length; index++) {
-    const { from, name, version, path, spans, field } = queue[index]!;
+    const { from, name, version, path, spans, field } = queue[index];
     if (version.startsWith("link:")) {
       const target = posix.normalize(posix.join(from, version.slice("link:".length)));
       if (seen.has(`importer:${target}`)) continue;
       seen.add(`importer:${target}`);
-      const linkedEntry = lockfile.importers[target];
+      const linkedEntry = lockfile.importers.get(target);
       if (!linkedEntry) continue;
       linked.push(target);
       for (const childField of ["dependencies", "optionalDependencies"] as const)
@@ -175,7 +175,7 @@ export function resolvedCopies(
     }
     if (seen.has(key)) continue;
     seen.add(key);
-    const snapshot = lockfile.snapshots[key];
+    const snapshot = lockfile.snapshots.get(key);
     if (!snapshot) continue;
     for (const childField of ["dependencies", "optionalDependencies"] as const)
       for (const [child, childVersion] of Object.entries(snapshot[childField] ?? {}))

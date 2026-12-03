@@ -1,4 +1,4 @@
-import type { AnyNode, Declaration, Root } from "postcss";
+import type { AtRule, Declaration, Node, Root, Rule } from "postcss";
 import { alphaOf } from "./paint.js";
 
 export interface StyleColor {
@@ -81,6 +81,7 @@ const relativeColor = /^\s*from\s+/i;
 export async function styleBlockColors(
   descriptor: unknown,
 ): Promise<{ colors: StyleColor[]; unparsed: number }> {
+  // Boundary: the SFC handle types its descriptor as unknown; it is @vue/compiler-sfc's descriptor.
   const blocks = ((descriptor as { styles?: StyleBlock[] } | undefined)?.styles ?? []).filter(
     (block) => !block.src && readableLang(block.lang) && /#|\(/.test(block.content),
   );
@@ -88,7 +89,7 @@ export async function styleBlockColors(
   let unparsed = 0;
   if (!blocks.length) return { colors, unparsed };
   const parse = await loadPostcss();
-  const ruleIds = new Map<object, number>();
+  const ruleIds = new Map<Declaration["parent"], number>();
   for (const block of blocks) {
     const mode = block.scoped ? "scoped" : block.module ? "module" : "plain";
     const css = withoutLineComments(block.content, block.lang);
@@ -114,7 +115,7 @@ export async function styleBlockColors(
           end: block.loc.start.offset + start + literal.end,
           text,
           property: decl.prop,
-          rule: ruleIds.get(decl.parent!) ?? ruleIds.set(decl.parent!, ruleIds.size).size - 1,
+          rule: ruleIds.get(decl.parent) ?? ruleIds.set(decl.parent, ruleIds.size).size - 1,
           alpha,
         });
       }
@@ -148,21 +149,30 @@ function withoutInterpolation(content: string, lang: string | undefined): string
   );
 }
 
-function insideDefiningAtRule(node: AnyNode): boolean {
-  for (let parent = node.parent as AnyNode | undefined; parent; parent = parent.parent as AnyNode)
-    if (parent.type === "atrule" && definingAtRules.has(parent.name.toLowerCase())) return true;
+// PostCSS types every container's `type` as a plain string, so these guards narrow by it.
+function isAtRule(node: Node): node is AtRule {
+  return node.type === "atrule";
+}
+
+function isRule(node: Node): node is Rule {
+  return node.type === "rule";
+}
+
+function insideDefiningAtRule(node: Node): boolean {
+  for (let parent = node.parent; parent; parent = parent.parent)
+    if (isAtRule(parent) && definingAtRules.has(parent.name.toLowerCase())) return true;
   return false;
 }
 
-function insideThemeScope(node: AnyNode, mode: SelectorMode, lang: string | undefined): boolean {
+function insideThemeScope(node: Node, mode: SelectorMode, lang: string | undefined): boolean {
   const preprocessed = lang === "scss" || lang === "less";
   let checkedSelector = false;
-  for (let parent = node.parent as AnyNode | undefined; parent; parent = parent.parent as AnyNode) {
-    if (parent.type === "rule" && !checkedSelector) {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (isRule(parent) && !checkedSelector) {
       checkedSelector = true;
       if (isThemeSelector(parent.selector, mode)) return true;
     }
-    if (parent.type !== "atrule") continue;
+    if (!isAtRule(parent)) continue;
     const name = parent.name.toLowerCase();
     if (!groupingAtRules.has(name)) {
       checkedSelector = true;
@@ -227,7 +237,7 @@ function colorLiterals(value: string, source: string): Array<{ start: number; en
   const found: Array<{ start: number; end: number }> = [];
   let index = 0;
   while (index < value.length) {
-    const char = value[index]!;
+    const char = value[index];
     if (char === '"' || char === "'") {
       index = skipString(value, index);
       continue;
@@ -240,13 +250,13 @@ function colorLiterals(value: string, source: string): Array<{ start: number; en
     if (char === "#") {
       const hex = /^#([\da-f]+)(?![\w-])/i.exec(value.slice(index));
       const before = value[index - 1];
-      if (hex && [3, 4, 6, 8].includes(hex[1]!.length) && !(before && /[\w-]/.test(before)))
+      if (hex && [3, 4, 6, 8].includes(hex[1].length) && !(before && /[\w-]/.test(before)))
         found.push({ start: index, end: index + hex[0].length });
       index += hex ? hex[0].length : 1;
       continue;
     }
     const name = /^[a-z][\w-]*(?=\()/i.exec(value.slice(index));
-    if (name && !(index > 0 && /[\w-]/.test(value[index - 1]!))) {
+    if (name && !(index > 0 && /[\w-]/.test(value[index - 1]))) {
       const open = index + name[0].length;
       const close = matchingParen(value, open);
       const lower = name[0].toLowerCase();
@@ -286,7 +296,7 @@ function matchingParen(value: string, open: number): number {
   let depth = 0;
   let index = open;
   while (index < value.length) {
-    const char = value[index]!;
+    const char = value[index];
     if (char === '"' || char === "'") {
       index = skipString(value, index);
       continue;

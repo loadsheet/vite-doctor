@@ -1,5 +1,11 @@
 import { createRule } from "../../../core/index.js";
-import type { EntryReach, PackageReference } from "../artifacts.js";
+import type { EntryReach, PackageReference } from "../package-artifacts/index.js";
+import {
+  defaultEntry,
+  installedWith,
+  matchExportKey,
+  optionalPeer,
+} from "../package-artifacts/manifest.js";
 import { diagnostics } from "../diagnostics.js";
 
 export const noRequiredOptionalPeer = createRule({
@@ -34,16 +40,8 @@ export const noRequiredOptionalPeer = createRule({
   create(ctx) {
     return {
       async onProjectStart() {
-        const {
-          chainLabeler,
-          defaultEntry,
-          describeChain,
-          installedPackageArtifacts,
-          installedWith,
-          matchExportKey,
-          optionalPeer,
-          packageArtifacts,
-        } = await import("../artifacts.js");
+        const { chainLabeler, describeChain, installedPackageArtifacts, packageArtifacts } =
+          await import("../package-artifacts/index.js");
         for (const artifacts of packageArtifacts(ctx)) {
           const manifest = artifacts.manifest;
           const label = chainLabeler(ctx, artifacts);

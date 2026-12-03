@@ -65,7 +65,7 @@ async function collectProjectClasses(
     const alias = /^(~~?|@@?)\/(.*)$/.exec(source);
     const aliasRoot = alias?.[1]?.length === 1 ? appSource : isNuxt ? cwd : undefined;
     const local = alias
-      ? aliasRoot && resolve(aliasRoot, alias[2] ?? "")
+      ? aliasRoot && resolve(aliasRoot, alias[2])
       : source.startsWith("/")
         ? resolve(cwd, `.${source}`)
         : source.startsWith(".") || inCss
@@ -234,7 +234,7 @@ function collectScriptClasses(
       (kind === "document" && (property.name === "matches" || property.name === "closest"))
     )
       return;
-    const selector = node.arguments[0];
+    const selector = node.arguments.at(0);
     if (selector?.type === "Literal" && typeof selector.value === "string")
       collectSelectorClasses(parser, selector.value, classes);
   });
@@ -253,7 +253,10 @@ function resolvePackageCss(
   source: string,
   inCss: boolean,
 ): string | undefined {
-  const [, name, subpath] = /^((?:@[\w.-]+\/)?[\w-][\w.-]*)(?:\/([\w./-]+))?$/.exec(source) ?? [];
+  const match = /^((?:@[\w.-]+\/)?[\w-][\w.-]*)(?:\/([\w./-]+))?$/.exec(source);
+  const name = match?.[1];
+  // The subpath group is optional, so it is undefined for a bare package name.
+  const subpath = match?.[2];
   if (!name) return undefined;
   for (let dir = dirname(from); ; dir = dirname(dir)) {
     const root = resolve(dir, "node_modules", name);
@@ -285,10 +288,9 @@ function stableCssExport(exports: unknown, key: string, inCss: boolean): string 
     target = entries.find(([name]) => name === key)?.[1];
     if (target === undefined) {
       const patterns = entries.flatMap(([name, value]) => {
-        const [prefix, suffix, extra] = name.split("*");
-        return prefix !== undefined &&
-          suffix !== undefined &&
-          extra === undefined &&
+        const parts = name.split("*");
+        const [prefix, suffix] = parts;
+        return parts.length === 2 &&
           key.startsWith(prefix) &&
           key.endsWith(suffix) &&
           key.length > prefix.length + suffix.length
@@ -298,7 +300,7 @@ function stableCssExport(exports: unknown, key: string, inCss: boolean): string 
       patterns.sort(
         (a, b) => b.prefix.length - a.prefix.length || b.suffix.length - a.suffix.length,
       );
-      const pattern = patterns[0];
+      const pattern = patterns.at(0);
       if (!pattern) return;
       target = pattern.value;
       wildcard = key.slice(pattern.prefix.length, key.length - pattern.suffix.length);
@@ -354,8 +356,7 @@ function nuxtCssSources(program: Program): string[] {
     .find(
       (node) =>
         node.type === "SpreadElement" ||
-        (node.type === "Property" &&
-          !node.computed &&
+        (!node.computed &&
           ((node.key.type === "Identifier" && node.key.name === "css") ||
             (node.key.type === "Literal" && node.key.value === "css"))),
     );
@@ -369,7 +370,7 @@ function nuxtCssSources(program: Program): string[] {
     )
       return [];
     const [base, path] = item.arguments;
-    if (base?.type !== "Identifier" || path?.type !== "Literal" || typeof path.value !== "string")
+    if (base.type !== "Identifier" || path.type !== "Literal" || typeof path.value !== "string")
       return [];
     const name = base.name;
     const dirname = program.body
@@ -385,14 +386,14 @@ function nuxtCssSources(program: Program): string[] {
       return [];
     const [fileUrl] = dirname.arguments;
     if (
-      fileUrl?.type !== "CallExpression" ||
+      fileUrl.type !== "CallExpression" ||
       fileUrl.callee.type !== "Identifier" ||
       fileUrl.arguments.length !== 1
     )
       return [];
     const [url] = fileUrl.arguments;
     if (
-      url?.type !== "MemberExpression" ||
+      url.type !== "MemberExpression" ||
       url.computed ||
       url.object.type !== "MetaProperty" ||
       url.object.meta.name !== "import" ||

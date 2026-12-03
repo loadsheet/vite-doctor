@@ -6,9 +6,9 @@ import {
   type DiagnosticEvidence,
   type RuleContext,
 } from "../../../core/index.js";
-import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { camelize } from "../../../core/internal/component-facts.js";
-import { parseScript } from "../../../core/internal/script.js";
+import { staticString } from "../../../core/ast.js";
+import { parseScriptResult } from "../../../core/internal/script.js";
 import { unwrap } from "../../nuxt/rules/nuxt/nuxt-config-ast.js";
 import { pascalTag } from "../../nuxt/rules/nuxt/page-structure.js";
 import {
@@ -16,11 +16,12 @@ import {
   type ComponentLimit,
   componentNames,
   type DeclaredContract,
-  parseContractOptions,
   projectContracts,
+  readContractsOption,
 } from "../contracts.js";
 import { diagnostics } from "../diagnostics.js";
-import { projectViews, type RenderedUsage, type View, viewGraph, viewUsages } from "../views.js";
+import { projectViews } from "../view-routes.js";
+import { type RenderedUsage, type View, viewGraph, viewUsages } from "../views.js";
 
 const RULE_ID = "design-system/limit-per-view";
 
@@ -107,28 +108,16 @@ export const limitPerView = createRule({
 });
 
 function readOptions(options: unknown): Options {
-  if (options === undefined) return { contracts: {} };
-  const invalid = (reason: string) =>
-    doctorInternalDiagnostics.DOC0020({ ruleId: RULE_ID, reason });
-  if (!options || typeof options !== "object" || Array.isArray(options))
-    throw invalid(
-      "options must be an object such as { contracts: { UButton: { limits: [{ max: 1, why, fix }] } } }",
-    );
-  const { contracts, ...unknown } = options as Record<string, unknown>;
-  const extra = Object.keys(unknown);
-  if (extra.length) throw invalid(`unknown option ${extra.map((key) => `\`${key}\``).join(", ")}`);
-  try {
-    return {
-      contracts: Object.fromEntries(
-        Object.entries(parseContractOptions(contracts)).map(([name, contract]) => [
-          pascalTag(name),
-          contract,
-        ]),
-      ),
-    };
-  } catch (error) {
-    throw invalid((error as Error).message);
-  }
+  const contracts = readContractsOption(
+    RULE_ID,
+    options,
+    "{ contracts: { UButton: { limits: [{ max: 1, why, fix }] } } }",
+  );
+  return {
+    contracts: Object.fromEntries(
+      Object.entries(contracts).map(([name, contract]) => [pascalTag(name), contract]),
+    ),
+  };
 }
 
 function rendersContract(
@@ -170,25 +159,19 @@ function passedValue(usage: ComponentUsageFact, prop: string): string | null | u
   const bindings = usage.bindings.filter((item) => camelize(item.vnodeKey) === prop);
   const attributes = usage.attributes.filter((item) => camelize(item.name) === prop);
   if (bindings.length + attributes.length > 1) return null;
-  const binding = bindings[0];
+  const binding = bindings.at(0);
   if (binding) return binding.model ? null : (stringLiteral(binding.expression) ?? null);
-  const attribute = attributes[0];
+  const attribute = attributes.at(0);
   if (attribute) return attribute.value ?? "";
   return undefined;
 }
 
 function stringLiteral(expression: string): string | undefined {
-  const program = parseScript("expression.ts", `(${expression})`) as {
-    body?: Array<{ type: string; expression?: unknown }>;
-  } | null;
-  const statement = program?.body?.length === 1 ? program.body[0] : undefined;
-  const node = unwrap(statement?.type === "ExpressionStatement" ? statement.expression : null) as
-    | { type?: string; value?: unknown; expressions?: unknown[]; quasis?: any[] }
-    | undefined;
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node?.type === "TemplateLiteral" && !node.expressions?.length)
-    return node.quasis?.[0]?.value?.cooked ?? undefined;
-  return undefined;
+  const program = parseScriptResult("expression.ts", `(${expression})`).ast;
+  const statement = program?.body.length === 1 ? program.body[0] : undefined;
+  return staticString(
+    unwrap(statement?.type === "ExpressionStatement" ? statement.expression : null),
+  );
 }
 
 function usageKey(rendered: RenderedUsage): string {
@@ -200,7 +183,7 @@ function usageKey(rendered: RenderedUsage): string {
 function report(ctx: RuleContext, finding: Finding) {
   const { declared, limit, counted, views } = finding;
   const routes = views.map(({ route }) => route);
-  const excess = counted[limit.max]!;
+  const excess = counted[limit.max];
   const component = declared.component;
   const where = (rendered: RenderedUsage) =>
     `${relative(ctx.project.root, rendered.file)}:${rendered.usage.range.line}:${rendered.usage.range.column}`;

@@ -9,9 +9,18 @@ import {
   unreadableContract,
 } from "./rules/index.js";
 
-export * from "./rules/index.js";
-export * from "./contracts.js";
-export * from "./views.js";
+export {
+  designSystemRules,
+  limitPerView,
+  noArbitraryValues,
+  noInlineStyles,
+  noRawColors,
+  noRestyle,
+  noUnknownClasses,
+  preferProjectComponent,
+  requireStaticClasses,
+  unreadableContract,
+} from "./rules/index.js";
 export { diagnostics, designSystemDiagnosticRegistry } from "./diagnostics.js";
 
 const designSystemRulePack = defineRulePack({
