@@ -173,13 +173,13 @@ export function manifestPropertyRange(
     source = ts.parseJsonText(file, text);
     ctx.cache.set(key, source);
   }
-  const statement = source.statements[0];
+  const statement = source.statements.at(0);
   if (!statement || !ts.isExpressionStatement(statement)) return;
   let value: Expression = statement.expression;
   for (const [index, name] of path.entries()) {
     if (typeof name === "number") {
       if (!ts.isArrayLiteralExpression(value)) return;
-      const element = value.elements[name];
+      const element = value.elements.at(name);
       if (!element) return;
       if (index === path.length - 1)
         return ctx.helpers.rangeFromOffsets(file, text, element.getStart(source), element.end);

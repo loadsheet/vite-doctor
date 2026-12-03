@@ -134,7 +134,7 @@ function shadowedConditions(exports: unknown, root: string): ShadowedConditions[
   ): TargetResolution {
     if (typeof target === "string") {
       const [pathname] = target.split(/[?#]/, 1);
-      const valid = validExportTarget(pathname!, root);
+      const valid = validExportTarget(pathname, root);
       return { terminal: valid, canBlock: !valid };
     }
     if (target === null) return { terminal: true, canBlock: true };
