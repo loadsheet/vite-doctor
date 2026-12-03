@@ -305,48 +305,95 @@ export const noSecretDefine = createRule({
   },
 });
 
+type AliasState = {
+  source: string;
+  parsed: ScriptScope;
+  references: Map<number, ScriptScope["scopeManager"]["scopes"][number]["references"][number]>;
+  initializers: Map<number, [number, number][]>;
+  serializationHooks: Map<number, { range: [number, number]; prefix: string; getter?: boolean }>;
+  namespaces: Set<number>;
+  bindingKeys: Map<number, string>;
+  configHelpers: Set<number>;
+  mergeHelpers: Set<number>;
+  shadowedPromises: Set<number>;
+  localCalls: Set<number>;
+  memberReturns: Map<number, { range: [number, number]; getter: boolean; prefix: string }>;
+  arrayMutations: Map<
+    AnyNode,
+    Array<{
+      position: number;
+      member?: AnyNode;
+      mutation?: AnyNode;
+      argumentsByBinding?: Map<number, AnyNode>;
+    }>
+  >;
+  objectMutations: Map<AnyNode, Array<{ position: number; key: string; value: AnyNode }>>;
+  syntheticObjects: Array<[number, number]>;
+  executionRanges: Map<number, [number, number]>;
+  executedFunctions: Map<AnyNode, Set<string>>;
+  activeBindings: Map<number, AnyNode> | undefined;
+  nodesByRange: Map<string, AnyNode>;
+  members: AnyNode[];
+  calls: AnyNode[];
+  getters: Set<AnyNode>;
+};
+
 function readAliasInitializers(source: string) {
-  const initializers = new Map<number, [number, number][]>();
-  const serializationHooks = new Map<
-    number,
-    { range: [number, number]; prefix: string; getter?: boolean }
-  >();
-  const namespaces = new Set<number>();
-  const bindingKeys = new Map<number, string>();
-  const configHelpers = new Set<number>();
-  const mergeHelpers = new Set<number>();
-  const shadowedPromises = new Set<number>();
-  const localCalls = new Set<number>();
-  const memberReturns = new Map<
-    number,
-    { range: [number, number]; getter: boolean; prefix: string }
-  >();
   let parsed: ScriptScope;
   try {
     parsed = parseScriptScope(source, { sourceType: "module" });
   } catch {
     return {
-      initializers,
-      bindingKeys,
-      serializationHooks,
-      memberReturns,
-      configHelpers,
-      mergeHelpers,
-      shadowedPromises,
-      localCalls,
+      initializers: new Map<number, [number, number][]>(),
+      bindingKeys: new Map<number, string>(),
+      serializationHooks: new Map<
+        number,
+        { range: [number, number]; prefix: string; getter?: boolean }
+      >(),
+      memberReturns: new Map<
+        number,
+        { range: [number, number]; getter: boolean; prefix: string }
+      >(),
+      configHelpers: new Set<number>(),
+      mergeHelpers: new Set<number>(),
+      shadowedPromises: new Set<number>(),
+      localCalls: new Set<number>(),
       source,
     };
   }
   const { scopeManager } = parsed;
-  const references = new Map(
-    scopeManager.scopes.flatMap((scope) =>
-      scope.references.map((reference) => [reference.identifier.range[0], reference] as const),
+  const state: AliasState = {
+    source,
+    parsed,
+    references: new Map(
+      scopeManager.scopes.flatMap((scope) =>
+        scope.references.map((reference) => [reference.identifier.range[0], reference] as const),
+      ),
     ),
-  );
+    initializers: new Map(),
+    serializationHooks: new Map(),
+    namespaces: new Set(),
+    bindingKeys: new Map(),
+    configHelpers: new Set(),
+    mergeHelpers: new Set(),
+    shadowedPromises: new Set(),
+    localCalls: new Set(),
+    memberReturns: new Map(),
+    arrayMutations: new Map(),
+    objectMutations: new Map(),
+    syntheticObjects: [],
+    executionRanges: new Map(),
+    executedFunctions: new Map(),
+    activeBindings: undefined,
+    nodesByRange: new Map(),
+    members: [],
+    calls: [],
+    getters: new Set(),
+  };
   function resolveImmutable(node: AnyNode, seen = new Set<AnyNode>()): AnyNode {
     if (!node || node.type !== "Identifier" || seen.has(node)) return node;
     seen.add(node);
-    const reference = references.get(node.range[0]);
+    const reference = state.references.get(node.range[0]);
     const definition = reference?.resolved?.defs[0];
     if (
       reference?.resolved?.defs.length === 1 &&
@@ -395,21 +442,6 @@ function readAliasInitializers(source: string) {
     }
     return node;
   }
-  const arrayMutations = new Map<
-    AnyNode,
-    Array<{
-      position: number;
-      member?: AnyNode;
-      mutation?: AnyNode;
-      argumentsByBinding?: Map<number, AnyNode>;
-    }>
-  >();
-  const objectMutations = new Map<
-    AnyNode,
-    Array<{ position: number; key: string; value: AnyNode }>
-  >();
-  const syntheticObjects: Array<[number, number]> = [];
-  const executionRanges = new Map<number, [number, number]>();
   function recordArrayMutation(
     node: AnyNode,
     memberWrite = false,
@@ -422,9 +454,9 @@ function readAliasInitializers(source: string) {
     while (memberWrite && node.type === "MemberExpression") node = node.object;
     const value = resolveImmutable(node);
     if (value.type !== "ArrayExpression") return;
-    const events = arrayMutations.get(value) ?? [];
+    const events = state.arrayMutations.get(value) ?? [];
     const executionRange =
-      executionPosition === undefined ? undefined : executionRanges.get(executionPosition);
+      executionPosition === undefined ? undefined : state.executionRanges.get(executionPosition);
     const localArray =
       executionRange && value.range[0] >= executionRange[0] && value.range[1] <= executionRange[1];
     events.push({
@@ -435,10 +467,10 @@ function readAliasInitializers(source: string) {
       mutation,
       argumentsByBinding,
     });
-    arrayMutations.set(value, events);
+    state.arrayMutations.set(value, events);
   }
   function arrayElementsAt(value: AnyNode, position: number) {
-    const events = arrayMutations.get(value);
+    const events = state.arrayMutations.get(value);
     if (!events) return;
     const elements: Array<[number, number] | undefined> = value.elements.map(
       (element: AnyNode) => element?.range,
@@ -450,7 +482,7 @@ function readAliasInitializers(source: string) {
       const argumentValue = (argument: AnyNode) => {
         const binding =
           argument?.type === "Identifier"
-            ? references.get(argument.range[0])?.resolved?.identifiers[0]?.range[0]
+            ? state.references.get(argument.range[0])?.resolved?.identifiers[0]?.range[0]
             : undefined;
         return (binding !== undefined && argumentsByBinding?.get(binding)) || argument;
       };
@@ -565,9 +597,9 @@ function readAliasInitializers(source: string) {
             : undefined
           : node.left.property.name;
         if (object.type === "ObjectExpression" && key !== undefined) {
-          const writes = objectMutations.get(object) ?? [];
+          const writes = state.objectMutations.get(object) ?? [];
           writes.push({ position: executionPosition ?? node.range[1], key, value: node.right });
-          objectMutations.set(object, writes);
+          state.objectMutations.set(object, writes);
         }
       }
     } else if (
@@ -580,22 +612,20 @@ function readAliasInitializers(source: string) {
         recordArrayMutation(node.callee, true, node, executionPosition, argumentsByBinding);
       const serializesArray =
         memberPath(node.callee) === "JSON.stringify" &&
-        !references.get(node.callee.object.range[0])?.resolved;
+        !state.references.get(node.callee.object.range[0])?.resolved;
       if (!serializesArray)
         for (const argument of node.arguments)
           if (argument.type !== "SpreadElement")
             recordArrayMutation(argument, false, node, executionPosition, argumentsByBinding);
     }
   };
-  const executedFunctions = new Map<AnyNode, Set<string>>();
-  let activeBindings: Map<number, AnyNode> | undefined;
   function calledFunction(node: AnyNode): AnyNode {
     if (
       ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
     )
       return node;
     if (node.type !== "Identifier") return;
-    const definition = references.get(node.range[0])?.resolved?.defs[0];
+    const definition = state.references.get(node.range[0])?.resolved?.defs[0];
     if (definition?.type === "FunctionName") return definition.node;
     const value = resolveImmutable(node);
     if (["FunctionExpression", "ArrowFunctionExpression"].includes(value.type)) return value;
@@ -604,14 +634,14 @@ function readAliasInitializers(source: string) {
     node = resolveImmutable(node);
     const identifier = node.type === "MemberExpression" ? node.object : node;
     if (identifier.type !== "Identifier") return false;
-    const definition = references.get(identifier.range[0])?.resolved?.defs[0];
+    const definition = state.references.get(identifier.range[0])?.resolved?.defs[0];
     if (
       definition?.type === "Variable" &&
       definition.parent.kind === "const" &&
       definition.node.init?.type === "CallExpression" &&
       definition.node.init.callee.type === "Identifier" &&
       definition.node.init.callee.name === "require" &&
-      !references.get(definition.node.init.callee.range[0])?.resolved &&
+      !state.references.get(definition.node.init.callee.range[0])?.resolved &&
       definition.node.init.arguments[0]?.type === "Literal" &&
       VITE_CONFIG_MODULES.includes(definition.node.init.arguments[0].value as string)
     ) {
@@ -651,14 +681,14 @@ function readAliasInitializers(source: string) {
   ) {
     if (!node) return;
     const invocation = `${position}:${callSite}`;
-    if (executedFunctions.get(node)?.has(invocation)) return;
-    const invocations = executedFunctions.get(node) ?? new Set<string>();
+    if (state.executedFunctions.get(node)?.has(invocation)) return;
+    const invocations = state.executedFunctions.get(node) ?? new Set<string>();
     invocations.add(invocation);
-    executedFunctions.set(node, invocations);
-    if (position !== undefined && !executionRanges.has(position))
-      executionRanges.set(position, node.range);
-    const previous = activeBindings;
-    activeBindings = new Map(previous);
+    state.executedFunctions.set(node, invocations);
+    if (position !== undefined && !state.executionRanges.has(position))
+      state.executionRanges.set(position, node.range);
+    const previous = state.activeBindings;
+    state.activeBindings = new Map(previous);
     node.params?.forEach((parameter: AnyNode, index: number) => {
       const identifier = parameter.type === "AssignmentPattern" ? parameter.left : parameter;
       const argument = args[index];
@@ -666,11 +696,11 @@ function readAliasInitializers(source: string) {
         !argument ||
         (argument.type === "Identifier" &&
           argument.name === "undefined" &&
-          !references.get(argument.range[0])?.resolved) ||
+          !state.references.get(argument.range[0])?.resolved) ||
         (argument.type === "UnaryExpression" && argument.operator === "void");
       const value = parameter.type === "AssignmentPattern" && missing ? parameter.right : argument;
       if (identifier.type === "Identifier" && value)
-        activeBindings!.set(identifier.range[0], value);
+        state.activeBindings!.set(identifier.range[0], value);
     });
     collectMutations(
       node.body,
@@ -678,7 +708,7 @@ function readAliasInitializers(source: string) {
         ? position
         : undefined,
     );
-    activeBindings = previous;
+    state.activeBindings = previous;
   }
   function collectMutations(node: AnyNode, executionPosition?: number) {
     if (!node) return;
@@ -735,19 +765,19 @@ function readAliasInitializers(source: string) {
           node.range[0],
         );
     }
-    visitMutation(node, executionPosition, activeBindings);
-    for (const key of parsed.visitorKeys[node.type] ?? []) {
+    visitMutation(node, executionPosition, state.activeBindings);
+    for (const key of state.parsed.visitorKeys[node.type] ?? []) {
       const child = node[key];
       if (Array.isArray(child))
         child.forEach((item: AnyNode) => collectMutations(item, executionPosition));
       else if (child) collectMutations(child, executionPosition);
     }
   }
-  collectMutations(parsed.ast);
+  collectMutations(state.parsed.ast);
   for (const scope of scopeManager.scopes) {
     for (const reference of scope.references) {
       const definition = reference.resolved?.defs[0];
-      bindingKeys.set(
+      state.bindingKeys.set(
         reference.identifier.range[0],
         reference.resolved?.defs.length
           ? `binding:${reference.resolved.identifiers[0]?.range[0]}`
@@ -761,7 +791,7 @@ function readAliasInitializers(source: string) {
           (definition.node.type === "ImportSpecifier" &&
             propertyName(scopeNode(definition.node.imported)) === "default"))
       )
-        bindingKeys.set(reference.identifier.range[0], "global:process");
+        state.bindingKeys.set(reference.identifier.range[0], "global:process");
     }
   }
   for (const scope of scopeManager.scopes) {
@@ -773,9 +803,9 @@ function readAliasInitializers(source: string) {
         VITE_CONFIG_MODULES.includes(definition.parent.source.value as string) &&
         definition.node.type === "ImportNamespaceSpecifier"
       )
-        namespaces.add(reference.identifier.range[0]);
+        state.namespaces.add(reference.identifier.range[0]);
       if (reference.identifier.name === "Promise" && definition)
-        shadowedPromises.add(reference.identifier.range[0]);
+        state.shadowedPromises.add(reference.identifier.range[0]);
       if (
         definition?.type === "ImportBinding" &&
         definition.parent.type === "ImportDeclaration" &&
@@ -785,9 +815,9 @@ function readAliasInitializers(source: string) {
           propertyName(scopeNode(definition.node.imported)) ?? "",
         )
       )
-        (propertyName(scopeNode(definition.node.imported)) === "mergeConfig"
-          ? mergeHelpers
-          : configHelpers
+        (propertyName(definition.node.imported) === "mergeConfig"
+          ? state.mergeHelpers
+          : state.configHelpers
         ).add(reference.identifier.range[0]);
       if (
         reference.resolved?.defs.length === 1 &&
@@ -795,7 +825,7 @@ function readAliasInitializers(source: string) {
         definition.node.type === "FunctionDeclaration" &&
         !reference.resolved.references.some((item) => item.isWrite())
       ) {
-        initializers.set(reference.identifier.range[0], [definition.node.range]);
+        state.initializers.set(reference.identifier.range[0], [definition.node.range]);
         continue;
       }
       if (
@@ -812,12 +842,12 @@ function readAliasInitializers(source: string) {
         init.type === "CallExpression" &&
         init.callee.type === "Identifier" &&
         init.callee.name === "require" &&
-        !references.get(init.callee.range[0])?.resolved &&
+        !state.references.get(init.callee.range[0])?.resolved &&
         init.arguments.length === 1 &&
         init.arguments[0]?.type === "Literal" &&
         VITE_CONFIG_MODULES.includes(init.arguments[0].value as string)
       ) {
-        if (id.type === "Identifier") namespaces.add(reference.identifier.range[0]);
+        if (id.type === "Identifier") state.namespaces.add(reference.identifier.range[0]);
         if (id.type === "ObjectPattern") {
           const property = id.properties.find(
             (item) =>
@@ -825,9 +855,9 @@ function readAliasInitializers(source: string) {
               item.value.type === "Identifier" &&
               item.value.name === reference.identifier.name,
           );
-          const name = property?.type === "Property" ? propertyName(scopeNode(property.key)) : null;
-          if (name === "defineConfig") configHelpers.add(reference.identifier.range[0]);
-          if (name === "mergeConfig") mergeHelpers.add(reference.identifier.range[0]);
+          const name = property?.type === "Property" ? propertyName(property.key) : null;
+          if (name === "defineConfig") state.configHelpers.add(reference.identifier.range[0]);
+          if (name === "mergeConfig") state.mergeHelpers.add(reference.identifier.range[0]);
         }
       }
       const projectedArray =
@@ -837,12 +867,12 @@ function readAliasInitializers(source: string) {
       if (id.type === "Identifier") {
         const effective = arrayElementsAt(resolveImmutable(init), reference.identifier.range[0]);
         if (effective === undefined)
-          initializers.set(reference.identifier.range[0], [
+          state.initializers.set(reference.identifier.range[0], [
             objectValueAt(resolveImmutable(init), reference.identifier.range[0]) ?? init.range,
           ]);
-        else if (effective) initializers.set(reference.identifier.range[0], effective);
+        else if (effective) state.initializers.set(reference.identifier.range[0], effective);
       } else if (projectedArray) {
-        initializers.set(reference.identifier.range[0], projectedArray);
+        state.initializers.set(reference.identifier.range[0], projectedArray);
       } else if (
         id.type === "ObjectPattern" &&
         init.type === "MemberExpression" &&
@@ -850,7 +880,7 @@ function readAliasInitializers(source: string) {
         init.property.type === "Identifier" &&
         init.property.name === "env" &&
         ((init.object.type === "Identifier" &&
-          bindingKeys.get(init.object.range[0]) === "global:process") ||
+          state.bindingKeys.get(init.object.range[0]) === "global:process") ||
           (init.object.type === "MetaProperty" &&
             init.object.meta.name === "import" &&
             init.object.property.name === "meta"))
@@ -878,59 +908,62 @@ function readAliasInitializers(source: string) {
           if (property.value.type === "AssignmentPattern") {
             ranges.push(property.value.right.range);
           }
-          initializers.set(reference.identifier.range[0], ranges);
+          state.initializers.set(reference.identifier.range[0], ranges);
         }
       }
     }
   }
-  const nodesByRange = new Map<string, AnyNode>();
-  const members: AnyNode[] = [];
-  const calls: AnyNode[] = [];
   function collect(node: AnyNode) {
     if (!node) return;
-    if (node.type !== "TemplateElement") nodesByRange.set(node.range.join(":"), node);
-    if (node.type === "MemberExpression") members.push(node);
-    if (node.type === "CallExpression") calls.push(node);
-    for (const key of parsed.visitorKeys[node.type] ?? []) {
+    if (node.type !== "TemplateElement") state.nodesByRange.set(node.range.join(":"), node);
+    if (node.type === "MemberExpression") state.members.push(node);
+    if (node.type === "CallExpression") state.calls.push(node);
+    for (const key of state.parsed.visitorKeys[node.type] ?? []) {
       const child = node[key];
       if (Array.isArray(child)) child.forEach(collect);
       else if (child) collect(child);
     }
   }
-  collect(parsed.ast);
+  collect(state.parsed.ast);
   function objectValueAt(value: AnyNode, position: number): [number, number] | undefined {
-    const writes = objectMutations.get(value)?.filter((write) => write.position <= position);
+    const writes = state.objectMutations.get(value)?.filter((write) => write.position <= position);
     if (!writes?.length) return;
-    const start = source.length;
+    const start = state.source.length;
     const append = (range: [number, number]) => {
-      const offset = source.length - range[0];
-      const fragment = source.slice(...range);
-      for (const map of [bindingKeys, initializers, memberReturns, serializationHooks]) {
+      const offset = state.source.length - range[0];
+      const fragment = state.source.slice(...range);
+      for (const map of [
+        state.bindingKeys,
+        state.initializers,
+        state.memberReturns,
+        state.serializationHooks,
+      ]) {
         for (const [key, entry] of map)
           if (key >= range[0] && key < range[1])
             (map as Map<number, unknown>).set(key + offset, entry);
       }
-      source += fragment;
+      state.source += fragment;
     };
     append([value.range[0], value.range[1] - 1]);
-    if (!source.slice(start).trimEnd().endsWith("{") && !source.trimEnd().endsWith(","))
-      source += ",";
+    if (!state.source.slice(start).trimEnd().endsWith("{") && !state.source.trimEnd().endsWith(","))
+      state.source += ",";
     for (const [index, write] of writes.entries()) {
-      if (index) source += ",";
-      source += `${JSON.stringify(write.key)}:`;
+      if (index) state.source += ",";
+      state.source += `${JSON.stringify(write.key)}:`;
       append(write.value.range);
     }
-    source += "}";
-    syntheticObjects.push([start, source.length]);
-    return [start, source.length];
+    state.source += "}";
+    state.syntheticObjects.push([start, state.source.length]);
+    return [start, state.source.length];
   }
-  for (const [start, end] of syntheticObjects) {
-    const expression = parseScriptScope(`(${source.slice(start, end)})`).ast.body[0] as AnyNode;
+  for (const [start, end] of state.syntheticObjects) {
+    const expression = parseScriptScope(`(${state.source.slice(start, end)})`).ast
+      .body[0] as AnyNode;
     const move = (node: AnyNode) => {
       if (!node || typeof node !== "object") return;
       node.range = [node.range[0] + start - 1, node.range[1] + start - 1];
-      nodesByRange.set(node.range.join(":"), node);
-      for (const key of parsed.visitorKeys[node.type] ?? []) {
+      state.nodesByRange.set(node.range.join(":"), node);
+      for (const key of state.parsed.visitorKeys[node.type] ?? []) {
         const child = node[key];
         if (Array.isArray(child)) child.forEach(move);
         else if (child) move(child);
@@ -938,7 +971,6 @@ function readAliasInitializers(source: string) {
     };
     move(expression.expression);
   }
-  const getters = new Set<AnyNode>();
   function staticKey(property: AnyNode, seen = new Set<AnyNode>()): string | null {
     if (!property.computed) return propertyName(property.key);
     const key = resolve(property.key, new Set(seen));
@@ -968,7 +1000,7 @@ function readAliasInitializers(source: string) {
         !value ||
         (value.type === "Identifier" &&
           value.name === "undefined" &&
-          !references.get(value.range[0])?.resolved) ||
+          !state.references.get(value.range[0])?.resolved) ||
         (value.type === "UnaryExpression" && value.operator === "void");
       return projectBinding(pattern.left, missing ? pattern.right : value, name, seen);
     }
@@ -1007,21 +1039,26 @@ function readAliasInitializers(source: string) {
           if (!remainder.length) return [];
           const originalStart = remainder[0].range[0];
           const originalEnd = remainder.at(-1).range[1];
-          const arrayStart = source.length;
-          source += `[${source.slice(originalStart, originalEnd)}]`;
+          const arrayStart = state.source.length;
+          state.source += `[${state.source.slice(originalStart, originalEnd)}]`;
           const shift = arrayStart + 1 - originalStart;
-          for (const map of [initializers, bindingKeys, memberReturns, serializationHooks])
+          for (const map of [
+            state.initializers,
+            state.bindingKeys,
+            state.memberReturns,
+            state.serializationHooks,
+          ])
             for (const [position, entry] of map)
               if (position >= originalStart && position < originalEnd)
                 (map as Map<number, unknown>).set(position + shift, entry);
-          const expression = parseScriptScope(`(${source.slice(arrayStart)})`).ast
+          const expression = parseScriptScope(`(${state.source.slice(arrayStart)})`).ast
             .body[0] as AnyNode;
           const rest = expression.expression;
           function moveRanges(node: AnyNode) {
             if (!node) return;
             node.range = [node.range[0] + arrayStart - 1, node.range[1] + arrayStart - 1];
-            nodesByRange.set(node.range.join(":"), node);
-            for (const key of parsed.visitorKeys[node.type] ?? []) {
+            state.nodesByRange.set(node.range.join(":"), node);
+            for (const key of state.parsed.visitorKeys[node.type] ?? []) {
               const child = node[key];
               if (Array.isArray(child)) child.forEach(moveRanges);
               else if (child) moveRanges(child);
@@ -1050,9 +1087,9 @@ function readAliasInitializers(source: string) {
     if (!node || seen.has(node)) return;
     seen.add(node);
     if (node.type === "Identifier") {
-      const ranges = initializers.get(node.range[0]);
-      if (ranges?.length === 1) return resolve(nodesByRange.get(ranges[0]!.join(":")), seen);
-      const reference = references.get(node.range[0]);
+      const ranges = state.initializers.get(node.range[0]);
+      if (ranges?.length === 1) return resolve(state.nodesByRange.get(ranges[0]!.join(":")), seen);
+      const reference = state.references.get(node.range[0]);
       const definition = reference?.resolved?.defs[0];
       if (
         reference?.resolved?.defs.length === 1 &&
@@ -1062,7 +1099,7 @@ function readAliasInitializers(source: string) {
       ) {
         const values = projectBinding(definition.node.id, definition.node.init, node.name, seen);
         if (values.length) {
-          initializers.set(
+          state.initializers.set(
             node.range[0],
             values.map((value) => value.range),
           );
@@ -1079,7 +1116,7 @@ function readAliasInitializers(source: string) {
           (property: AnyNode) => property.type === "Property" && staticKey(property, seen) === name,
         );
         if (property) {
-          if (property.kind === "get") getters.add(property.value);
+          if (property.kind === "get") state.getters.add(property.value);
           return resolve(property.value, seen);
         }
       }
@@ -1094,8 +1131,8 @@ function readAliasInitializers(source: string) {
       return readProperties(spread, new Set([...seen, spread]));
     });
   }
-  for (const reference of references.values()) resolve(reference.identifier);
-  for (const object of nodesByRange.values()) {
+  for (const reference of state.references.values()) resolve(reference.identifier);
+  for (const object of state.nodesByRange.values()) {
     if (object.type !== "ObjectExpression") continue;
     const hook = readProperties(object, new Set([object])).findLast(
       (property) => property.type === "Property" && staticKey(property) === "toJSON",
@@ -1107,29 +1144,29 @@ function readAliasInitializers(source: string) {
     )
       continue;
     const prefix =
-      value.type === "FunctionExpression" && source[value.range[0]] === "("
+      value.type === "FunctionExpression" && state.source[value.range[0]] === "("
         ? `${value.async ? "async " : ""}function${value.generator ? "*" : ""}`
         : "";
-    serializationHooks.set(object.range[0], {
+    state.serializationHooks.set(object.range[0], {
       range: value.range,
       prefix,
       getter: hook.kind === "get",
     });
   }
-  for (const call of calls) {
+  for (const call of state.calls) {
     const callee = resolve(call.callee);
     if (
       ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
         callee?.type,
       )
     )
-      localCalls.add(call.range[0]);
+      state.localCalls.add(call.range[0]);
   }
-  for (const member of members) {
-    if (namespaces.has(member.object.range[0])) {
+  for (const member of state.members) {
+    if (state.namespaces.has(member.object.range[0])) {
       const name = member.computed ? member.property.value : member.property.name;
-      if (name === "defineConfig") configHelpers.add(member.range[0]);
-      if (name === "mergeConfig") mergeHelpers.add(member.range[0]);
+      if (name === "defineConfig") state.configHelpers.add(member.range[0]);
+      if (name === "mergeConfig") state.mergeHelpers.add(member.range[0]);
     }
     const value = resolve(member);
     if (
@@ -1140,21 +1177,25 @@ function readAliasInitializers(source: string) {
       continue;
     // Method ranges omit the function keyword; restore it for expression parsing.
     const prefix =
-      value.type === "FunctionExpression" && source[value.range[0]] === "("
+      value.type === "FunctionExpression" && state.source[value.range[0]] === "("
         ? `${value.async ? "async " : ""}function${value.generator ? "*" : ""}`
         : "";
-    memberReturns.set(member.range[0], { range: value.range, getter: getters.has(value), prefix });
+    state.memberReturns.set(member.range[0], {
+      range: value.range,
+      getter: state.getters.has(value),
+      prefix,
+    });
   }
   return {
-    initializers,
-    bindingKeys,
-    serializationHooks,
-    memberReturns,
-    configHelpers,
-    mergeHelpers,
-    shadowedPromises,
-    localCalls,
-    source,
+    initializers: state.initializers,
+    bindingKeys: state.bindingKeys,
+    serializationHooks: state.serializationHooks,
+    memberReturns: state.memberReturns,
+    configHelpers: state.configHelpers,
+    mergeHelpers: state.mergeHelpers,
+    shadowedPromises: state.shadowedPromises,
+    localCalls: state.localCalls,
+    source: state.source,
   };
 }
 
