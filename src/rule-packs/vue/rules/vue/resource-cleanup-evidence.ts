@@ -39,6 +39,23 @@ interface Resource {
 
 type ConditionEvidence = Pick<Resource, "node" | "handle" | "event">;
 
+/** What `createResourceEvidence` collects from a file, shared by the checks that read it. */
+interface ResourceState {
+  ctx: RuleContext;
+  clientComponent: boolean;
+  nodes: AnyNode[];
+  parents: Map<AnyNode, AnyNode>;
+  bindings: Map<AnyNode, Variable | null>;
+  moduleBindings: Map<string, Variable>;
+  variableIds: Map<Variable, number>;
+  setupPrograms: Set<AnyNode>;
+  descriptor: SFCDescriptor | undefined;
+  emptyOnServer: ReturnType<typeof stateEmptyOnServer> | undefined;
+  resources: Resource[];
+  watchers: Map<AnyNode, AnyNode>;
+  watcherCalls: Map<AnyNode, AnyNode[]>;
+}
+
 const GLOBAL_RECEIVERS = new Set(["window", "document", "globalThis", "self"]);
 const LIFECYCLE_CLEANUP = new Set(["onUnmounted", "onBeforeUnmount", "onScopeDispose"]);
 // VueUse's tryOn* helpers register the same Vue hook when a component or effect scope is active.
@@ -300,15 +317,23 @@ function mayAcquireResource(node: AnyNode): boolean {
 }
 
 function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
-  const nodes: AnyNode[] = [];
-  const parents = new Map<AnyNode, AnyNode>();
-  const bindings = new Map<AnyNode, Variable | null>();
-  const moduleBindings = new Map<string, Variable>();
-  const variableIds = new Map<Variable, number>();
-  const setupPrograms = new Set<AnyNode>();
   const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
-  const emptyOnServer =
-    descriptor && ctx.project.framework === "nuxt" ? stateEmptyOnServer(ctx) : undefined;
+  const state: ResourceState = {
+    ctx,
+    clientComponent,
+    nodes: [],
+    parents: new Map(),
+    bindings: new Map(),
+    moduleBindings: new Map(),
+    variableIds: new Map(),
+    setupPrograms: new Set(),
+    descriptor,
+    emptyOnServer:
+      descriptor && ctx.project.framework === "nuxt" ? stateEmptyOnServer(ctx) : undefined,
+    resources: [],
+    watchers: new Map(),
+    watcherCalls: new Map(),
+  };
   const blocks = descriptor
     ? [descriptor.script, descriptor.scriptSetup]
         .filter((block) => block !== null)
@@ -337,19 +362,19 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     try {
       const { ast, scopeManager } = analysis;
       index(ast, undefined, block.offset);
-      if (block.setup) setupPrograms.add(ast);
+      if (block.setup) state.setupPrograms.add(ast);
       for (const scope of scopeManager.scopes) {
         for (const variable of scope.variables) {
-          variableIds.set(variable, variableIds.size);
-          for (const identifier of variable.identifiers) bindings.set(identifier, variable);
+          state.variableIds.set(variable, state.variableIds.size);
+          for (const identifier of variable.identifiers) state.bindings.set(identifier, variable);
           if (!block.setup && scope.type === "module" && variable.isValueVariable)
-            moduleBindings.set(variable.name, variable);
+            state.moduleBindings.set(variable.name, variable);
         }
         for (const reference of scope.references) {
-          bindings.set(
+          state.bindings.set(
             reference.identifier,
             reference.resolved ??
-              (block.setup ? moduleBindings.get(reference.identifier.name) : null) ??
+              (block.setup ? state.moduleBindings.get(reference.identifier.name) : null) ??
               null,
           );
         }
@@ -362,26 +387,26 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   function index(node: AnyNode, parent: AnyNode, offset: number) {
     if (!node || typeof node !== "object" || typeof node.type !== "string") return;
     if (parent) {
-      parents.set(node, parent);
-      if (emptyOnServer) setParent(node, parent);
+      state.parents.set(node, parent);
+      if (state.emptyOnServer) setParent(node, parent);
     }
     if (node.range) {
       node.start = offset + node.range[0];
       node.end = offset + node.range[1];
     }
-    nodes.push(node);
+    state.nodes.push(node);
     for (const child of children(node)) index(child, node, offset);
   }
 
   function identity(expression: AnyNode): string | undefined {
     const node = unwrap(expression);
     if (node?.type === "Identifier") {
-      const variable = bindings.get(node);
-      return variable ? `binding:${variableIds.get(variable)}` : `global:${node.name}`;
+      const variable = state.bindings.get(node);
+      return variable ? `binding:${state.variableIds.get(variable)}` : `global:${node.name}`;
     }
     if (node?.type === "Literal") return `literal:${JSON.stringify(node.value)}`;
     if (node?.type === "ThisExpression") {
-      for (let current = parents.get(node); current; current = parents.get(current)) {
+      for (let current = state.parents.get(node); current; current = state.parents.get(current)) {
         if (!isFunction(current) || current.type === "ArrowFunctionExpression") continue;
         const option = componentOption(current);
         return option ? `component:${option.options.start}` : undefined;
@@ -397,13 +422,13 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
 
   function browserApi(expression: AnyNode): string | undefined {
     const node = unwrap(expression);
-    if (node?.type === "Identifier" && !bindings.get(node)) return node.name;
+    if (node?.type === "Identifier" && !state.bindings.get(node)) return node.name;
     if (node?.type !== "MemberExpression") return;
     const receiver = unwrap(node.object);
     if (
       receiver?.type === "Identifier" &&
       GLOBAL_RECEIVERS.has(receiver.name) &&
-      !bindings.get(receiver)
+      !state.bindings.get(receiver)
     )
       return memberName(node);
   }
@@ -415,7 +440,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   function importedApi(expression: AnyNode, sources: Set<string>): string | undefined {
     const node = unwrap(expression);
     if (node?.type === "Identifier") {
-      const variable = bindings.get(node);
+      const variable = state.bindings.get(node);
       if (!variable) return node.name;
       for (const definition of variable.defs) {
         if (
@@ -430,7 +455,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       }
     }
     if (node?.type === "MemberExpression") {
-      const variable = bindings.get(unwrap(node.object));
+      const variable = state.bindings.get(unwrap(node.object));
       if (
         variable?.defs.some(
           (definition) =>
@@ -445,39 +470,39 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   }
 
   function owner(node: AnyNode, includeMountHooks = true): AnyNode {
-    let current = parents.get(node);
+    let current = state.parents.get(node);
     while (current) {
       if (isFunction(current)) {
-        const call = parents.get(current);
+        const call = state.parents.get(current);
         if (
           includeMountHooks &&
           call?.type === "CallExpression" &&
           call.arguments[0] === current &&
           MOUNT_HOOKS.has(vueApi(call.callee) ?? "")
         ) {
-          current = parents.get(call);
+          current = state.parents.get(call);
           continue;
         }
         return current;
       }
       if (current.type === "Program") return current;
-      current = parents.get(current);
+      current = state.parents.get(current);
     }
     return node;
   }
 
   function componentOption(fn: AnyNode) {
-    const property = parents.get(fn);
+    const property = state.parents.get(fn);
     if (property?.type !== "Property" || property.value !== fn) return undefined;
     let name = propertyName(property);
-    let options = parents.get(property);
-    const group = parents.get(options);
+    let options = state.parents.get(property);
+    const group = state.parents.get(options);
     if (group?.type === "Property" && ["methods", "computed"].includes(propertyName(group) ?? "")) {
       name = propertyName(group);
-      options = parents.get(group);
+      options = state.parents.get(group);
     }
     if (!name || options?.type !== "ObjectExpression") return undefined;
-    const container = parents.get(options);
+    const container = state.parents.get(options);
     const factory =
       container?.type === "CallExpression" && container.arguments[0] === options
         ? vueApi(container.callee)
@@ -486,10 +511,11 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       container?.type === "ExportDefaultDeclaration" ||
       ["defineComponent", "createApp", "createSSRApp"].includes(factory ?? "") ||
       (container?.type === "VariableDeclarator" &&
-        bindings
+        state.bindings
           .get(container.id)
           ?.references.some(
-            (reference) => parents.get(reference.identifier)?.type === "ExportDefaultDeclaration",
+            (reference) =>
+              state.parents.get(reference.identifier)?.type === "ExportDefaultDeclaration",
           ))
     )
       return { options, name, factory };
@@ -499,10 +525,10 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (componentOption(fn)?.name === "setup") return true;
     const isSetupArgument = (node: AnyNode) => {
       let argument = node;
-      let call = parents.get(argument);
+      let call = state.parents.get(argument);
       while (call && unwrap(call) === node) {
         argument = call;
-        call = parents.get(argument);
+        call = state.parents.get(argument);
       }
       return (
         call?.type === "CallExpression" &&
@@ -518,8 +544,8 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   }
 
   function functionBinding(fn: AnyNode): Variable | null | undefined {
-    const declarator = parents.get(fn);
-    return bindings.get(
+    const declarator = state.parents.get(fn);
+    return state.bindings.get(
       fn.id ?? (declarator?.type === "VariableDeclarator" ? declarator.id : undefined),
     );
   }
@@ -532,10 +558,10 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
 
   function assignedHandle(node: AnyNode): string | undefined {
     let current = node;
-    let parent = parents.get(current);
+    let parent = state.parents.get(current);
     while (parent && unwrap(parent) === current) {
       current = parent;
-      parent = parents.get(current);
+      parent = state.parents.get(current);
     }
     if (parent?.type === "VariableDeclarator" && parent.init === current)
       return identity(parent.id);
@@ -544,8 +570,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     return undefined;
   }
 
-  const resources: Resource[] = [];
-  for (const node of nodes) {
+  for (const node of state.nodes) {
     if (node.type !== "CallExpression" && node.type !== "NewExpression") continue;
     const api = browserApi(node.callee);
     let kind: ResourceKind | undefined;
@@ -565,7 +590,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     )
       kind = "listener";
     if (!kind) continue;
-    resources.push({
+    state.resources.push({
       node,
       kind,
       handle: assignedHandle(node),
@@ -627,7 +652,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     const node = unwrap(expression);
     if (isFunction(node)) return node;
     if (node?.type !== "Identifier") return undefined;
-    const variable = bindings.get(node);
+    const variable = state.bindings.get(node);
     if (!variable || seen.has(variable)) return undefined;
     seen.add(variable);
     for (const definition of variable?.defs ?? []) {
@@ -652,7 +677,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     disposal: AnyNode,
   ): boolean {
     if (!key) return false;
-    for (const node of nodes) {
+    for (const node of state.nodes) {
       if (
         node.start <= resource.node.start ||
         (owner(node) === owner(disposal) && node.start > disposal.start)
@@ -699,21 +724,29 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
 
   function clientFlagValue(node: AnyNode): boolean | undefined {
     node = unwrap(node);
-    if (ctx.project.framework !== "nuxt" || !node) return undefined;
+    if (state.ctx.project.framework !== "nuxt" || !node) return undefined;
     if (node.type === "UnaryExpression" && node.operator === "!") {
       const value = clientFlagValue(node.argument);
       return value === undefined ? undefined : !value;
     }
     if (node.type !== "MemberExpression") return undefined;
     const object = unwrap(node.object);
-    if (isImportMeta(object) ? node.computed : object?.name !== "process" || bindings.get(object))
+    if (
+      isImportMeta(object)
+        ? node.computed
+        : object?.name !== "process" || state.bindings.get(object)
+    )
       return undefined;
     const name = memberName(node);
     return name === "client" ? true : name === "server" ? false : undefined;
   }
 
   function insideClientGuard(node: AnyNode): boolean {
-    for (let parent = parents.get(node); parent; node = parent, parent = parents.get(node)) {
+    for (
+      let parent = state.parents.get(node);
+      parent;
+      node = parent, parent = state.parents.get(node)
+    ) {
       if (
         (["IfStatement", "ConditionalExpression"].includes(parent.type) &&
           ((parent.consequent === node && clientFlagValue(parent.test) === true) ||
@@ -743,13 +776,13 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (option?.factory === "createApp" || ["beforeMount", "mounted"].includes(option?.name ?? ""))
       return true;
     if (insideClientGuard(node)) return true;
-    const calls = watcherCalls.get(scope);
+    const calls = state.watcherCalls.get(scope);
     if (calls?.length) {
       if (seen.has(scope)) return false;
       const next = new Set(seen).add(scope);
       // `watch(open, onChange)` is lazy, but a direct `onChange(true)` from setup runs during SSR.
       const direct = (functionBinding(scope)?.references ?? []).flatMap((reference) => {
-        const call = parents.get(reference.identifier);
+        const call = state.parents.get(reference.identifier);
         return call?.type === "CallExpression" && call.callee === reference.identifier
           ? [call]
           : [];
@@ -762,13 +795,19 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
             insideClientGuard(call) ||
             skipsDuringSsr(call) ||
             isMountCallback(callOwner) ||
-            (clientComponent && (setupPrograms.has(callOwner) || isComponentSetup(callOwner))) ||
-            (emptyOnServer &&
+            (state.clientComponent &&
+              (state.setupPrograms.has(callOwner) || isComponentSetup(callOwner))) ||
+            (state.emptyOnServer &&
               vueApi(call.callee) === "watch" &&
               call.arguments[1] === scope &&
               isClientGuardedExecution(
                 node,
-                { source: ctx.file.text, nuxt: ctx.project.nuxt, vueSfc: true, emptyOnServer },
+                {
+                  source: state.ctx.file.text,
+                  nuxt: state.ctx.project.nuxt,
+                  vueSfc: true,
+                  emptyOnServer: state.emptyOnServer,
+                },
                 () => false,
               ))
           );
@@ -777,7 +816,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     }
     // A local helper runs only on the client when every caller does, e.g. a lazy watcher.
     if (!isFunction(scope) || seen.has(scope) || exported(scope)) return false;
-    if (isScopeHook(parents.get(scope), scope)) return false;
+    if (isScopeHook(state.parents.get(scope), scope)) return false;
     const sites = callSites(scope);
     const next = new Set(seen).add(scope);
     return (
@@ -789,9 +828,9 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   }
 
   function exported(fn: AnyNode): boolean {
-    let declaration = parents.get(fn);
+    let declaration = state.parents.get(fn);
     if (declaration?.type === "VariableDeclarator")
-      declaration = parents.get(parents.get(declaration));
+      declaration = state.parents.get(state.parents.get(declaration));
     return (
       declaration?.type === "ExportNamedDeclaration" ||
       declaration?.type === "ExportDefaultDeclaration"
@@ -799,7 +838,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   }
 
   function isMountCallback(scope: AnyNode): boolean {
-    const hook = parents.get(scope);
+    const hook = state.parents.get(scope);
     return isScopeHook(hook, scope) && MOUNT_HOOKS.has(vueApi(hook.callee) ?? "");
   }
 
@@ -943,7 +982,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   }
 
   function discardedCallbackReturn(functionNode: AnyNode): boolean {
-    return nodes.some((node) => {
+    return state.nodes.some((node) => {
       if (node.type !== "CallExpression") return false;
       const api = vueApi(node.callee);
       const callbackArgument = api === "watch" ? node.arguments[1] : node.arguments[0];
@@ -998,7 +1037,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     return (
       !resource.event &&
       isFunction(resource.owner) &&
-      !watchers.has(resource.owner) &&
+      !state.watchers.has(resource.owner) &&
       !insideWatcher(resource.node) &&
       owner(resource.node, false) === resource.owner &&
       releasesBeforeReuse(resource) &&
@@ -1044,17 +1083,18 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     );
   }
 
-  const watchers = new Map<AnyNode, AnyNode>();
-  const watcherCalls = new Map<AnyNode, AnyNode[]>();
-  for (const node of nodes) {
+  for (const node of state.nodes) {
     if (node.type !== "CallExpression") continue;
     const api = vueApi(node.callee);
     if (!WATCHERS.has(api ?? "")) continue;
     const effect = callback(node.arguments[api === "watch" ? 1 : 0]);
     if (!effect) continue;
     const parameter = effect.params[api === "watch" ? 2 : 0];
-    watchers.set(effect, parameter?.type === "AssignmentPattern" ? parameter.left : parameter);
-    watcherCalls.set(effect, [...(watcherCalls.get(effect) ?? []), node]);
+    state.watchers.set(
+      effect,
+      parameter?.type === "AssignmentPattern" ? parameter.left : parameter,
+    );
+    state.watcherCalls.set(effect, [...(state.watcherCalls.get(effect) ?? []), node]);
   }
 
   function isComposable(fn: AnyNode): boolean {
@@ -1065,12 +1105,13 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (call?.type !== "CallExpression" || call.arguments[0] !== fn) return false;
     const api = vueApi(call.callee);
     return (
-      MOUNT_HOOKS.has(api ?? "") || (ctx.project.framework === "nuxt" && api === "defineNuxtPlugin")
+      MOUNT_HOOKS.has(api ?? "") ||
+      (state.ctx.project.framework === "nuxt" && api === "defineNuxtPlugin")
     );
   }
 
   function hasVueOwner(resource: Resource): boolean {
-    return !!descriptor || reachesVueOwner(resource.node, new Set());
+    return !!state.descriptor || reachesVueOwner(resource.node, new Set());
   }
 
   function reachesVueOwner(node: AnyNode, seen: Set<AnyNode>): boolean {
@@ -1078,11 +1119,11 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       if (seen.has(scope)) return false;
       seen.add(scope);
       if (
-        watchers.has(scope) ||
+        state.watchers.has(scope) ||
         componentOption(scope) ||
         isComponentSetup(scope) ||
         isComposable(scope) ||
-        isScopeHook(parents.get(scope), scope)
+        isScopeHook(state.parents.get(scope), scope)
       )
         return true;
       if (
@@ -1097,7 +1138,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   }
 
   function callSite(identifier: AnyNode): AnyNode {
-    const call = parents.get(identifier);
+    const call = state.parents.get(identifier);
     if (
       call?.type === "CallExpression" &&
       (call.callee === identifier || isScopeHook(call, identifier))
@@ -1109,9 +1150,9 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     const variable = functionBinding(fn);
     if (
       !variable ||
-      (descriptor &&
-        (renderTemplateReads(ctx).has(variable.name) ||
-          templateHandlerReads(ctx).has(variable.name)))
+      (state.descriptor &&
+        (renderTemplateReads(state.ctx).has(variable.name) ||
+          templateHandlerReads(state.ctx).has(variable.name)))
     )
       return undefined;
     const calls: AnyNode[] = [];
@@ -1136,10 +1177,10 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   function activeVueScope(node: AnyNode, seen = new Set<AnyNode>()): AnyNode {
     const fn = owner(node, false);
     if (!runsSynchronously(node)) return undefined;
-    if (setupPrograms.has(fn)) return fn;
-    if (!isFunction(fn) || seen.has(fn) || watchers.has(fn)) return undefined;
+    if (state.setupPrograms.has(fn)) return fn;
+    if (!isFunction(fn) || seen.has(fn) || state.watchers.has(fn)) return undefined;
     if (isComposable(fn) || isComponentSetup(fn)) return fn;
-    const call = parents.get(fn);
+    const call = state.parents.get(fn);
     if (isScopeHook(call, fn)) {
       if (vueApi(call.callee) === "defineNuxtPlugin") return fn;
       return activeVueScope(call, seen);
@@ -1153,7 +1194,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
 
   function runsSynchronously(node: AnyNode, resource?: ConditionEvidence): boolean {
     const scope = owner(node, false);
-    return setupPrograms.has(scope) || !suspendsBefore(bodyOf(scope), node, resource);
+    return state.setupPrograms.has(scope) || !suspendsBefore(bodyOf(scope), node, resource);
   }
 
   function acquiresBeforeTeardown(node: AnyNode, seen = new Set<AnyNode>()): boolean {
@@ -1162,15 +1203,15 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (seen.has(scope)) return false;
     if (!isFunction(scope)) return true;
     const next = new Set(seen).add(scope);
-    const registrations = watcherCalls.get(scope);
+    const registrations = state.watcherCalls.get(scope);
     if (registrations) return registrations.every((site) => acquiresBeforeTeardown(site, next));
-    const hook = parents.get(scope);
+    const hook = state.parents.get(scope);
     if (isScopeHook(hook, scope)) return acquiresBeforeTeardown(hook, next);
     return (callSites(scope) ?? []).every((call) => acquiresBeforeTeardown(call, next));
   }
 
   function canUseEventListener(resource: Resource): boolean {
-    if (watchers.has(resource.owner) && owner(resource.node, false) === resource.owner)
+    if (state.watchers.has(resource.owner) && owner(resource.node, false) === resource.owner)
       return watcherCleanup(resource);
     const scope = activeVueScope(resource.node);
     return !!scope && lifecycleCleanup(scope, resource, entryInScope(resource.node, scope));
@@ -1178,7 +1219,8 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
 
   function sharedListenerCleanup(resource: Resource): boolean {
     const mounted = owner(resource.node, false);
-    if (!isScopeHook(parents.get(mounted), mounted) || resource.owner === mounted) return false;
+    if (!isScopeHook(state.parents.get(mounted), mounted) || resource.owner === mounted)
+      return false;
     if (!acquiresBeforeTeardown(resource.node)) return false;
     const callee = unwrap(resource.node.callee);
     const implicitWindow = callee.type === "Identifier" && resource.event?.browser;
@@ -1188,13 +1230,14 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     )
       return false;
     for (
-      let guard = parents.get(resource.node);
+      let guard = state.parents.get(resource.node);
       guard && guard !== mounted;
-      guard = parents.get(guard)
+      guard = state.parents.get(guard)
     ) {
       if (guard.type !== "IfStatement" || !within(resource.node, guard.consequent)) continue;
       const increment = counterGuard(guard, 1, "+=");
-      if (!increment || moduleBindings.get(increment.binding.name) !== increment.binding) continue;
+      if (!increment || state.moduleBindings.get(increment.binding.name) !== increment.binding)
+        continue;
       const { binding, write } = increment;
       return executes(
         bodyOf(resource.owner),
@@ -1247,10 +1290,10 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     const node = unwrap(expression);
     if (node?.type === "Literal") return true;
     if (node?.type !== "Identifier") return false;
-    const binding = bindings.get(node);
+    const binding = state.bindings.get(node);
     return (
       !binding ||
-      (moduleBindings.get(binding.name) === binding &&
+      (state.moduleBindings.get(binding.name) === binding &&
         binding.references.every((reference) => !reference.isWrite() || reference.init))
     );
   }
@@ -1264,15 +1307,15 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       test.right.value !== count
     )
       return undefined;
-    const binding = bindings.get(test.left);
-    const block = parents.get(guard);
+    const binding = state.bindings.get(test.left);
+    const block = state.parents.get(guard);
     if (!binding || block?.type !== "BlockStatement") return undefined;
     const previous = block.body[block.body.indexOf(guard) - 1];
     const change = previous?.type === "ExpressionStatement" ? previous.expression : undefined;
     if (
       change?.type === "AssignmentExpression" &&
       change.operator === operator &&
-      bindings.get(change.left) === binding &&
+      state.bindings.get(change.left) === binding &&
       change.right.type === "Literal" &&
       change.right.value === 1
     )
@@ -1324,7 +1367,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   }
 
   function cleansWatcher(resource: Resource): boolean {
-    if (!watchers.has(resource.owner) || owner(resource.node, false) !== resource.owner)
+    if (!state.watchers.has(resource.owner) || owner(resource.node, false) !== resource.owner)
       return false;
     if (releasesBeforeReuse(resource) && releasedOnTeardown(resource)) return true;
     if (resource.event && stableWatcherListener(resource) && releasedOnTeardown(resource))
@@ -1350,7 +1393,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       const node = unwrap(expression);
       if (node?.type === "Literal") return true;
       if (node?.type !== "Identifier") return false;
-      const binding = bindings.get(node);
+      const binding = state.bindings.get(node);
       return (
         !!binding &&
         binding.identifiers.every((identifier) => !within(identifier, resource.owner)) &&
@@ -1365,8 +1408,8 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   }
 
   function watcherCleanup(resource: Resource): boolean {
-    const parameter = watchers.get(resource.owner);
-    const registrar = parameter?.type === "Identifier" ? bindings.get(parameter) : undefined;
+    const parameter = state.watchers.get(resource.owner);
+    const registrar = parameter?.type === "Identifier" ? state.bindings.get(parameter) : undefined;
     return executes(
       resource.owner.body,
       (node) => {
@@ -1375,7 +1418,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
         const callee = unwrap(node.callee);
         const boundCleanup =
           registrar &&
-          bindings.get(callee) === registrar &&
+          state.bindings.get(callee) === registrar &&
           !registrar.references.some(
             (reference) =>
               reference.isWrite() && (reference.identifier as AnyNode).start < node.start,
@@ -1436,7 +1479,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   // `timer = undefined; clearInterval(timer)` releases nothing.
   function emptiedBefore(release: AnyNode, resource: Resource): boolean {
     const scope = owner(release, false);
-    const previous = nodes
+    const previous = state.nodes
       .filter(
         (node) =>
           node.type === "AssignmentExpression" &&
@@ -1473,7 +1516,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   function acquiredOnlyWhenEmpty(resource: Resource): boolean {
     if (suspendsBefore(resource.owner.body, resource.node, resource)) return false;
     if (!guardedBy(resource, (test) => impliesEmpty(test, resource.handle!))) return false;
-    return nodes.every((node) => {
+    return state.nodes.every((node) => {
       if (node.type === "UpdateExpression" && identity(node.argument) === resource.handle)
         return false;
       if (node.type !== "AssignmentExpression" || identity(node.left) !== resource.handle)
@@ -1490,7 +1533,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   // the run before an acquisition saw the value "on" and released the handle, and only this
   // watcher writes it.
   function releasedOnEnteringPreviousValue(resource: Resource): boolean {
-    const calls = watcherCalls.get(resource.owner) ?? [];
+    const calls = state.watcherCalls.get(resource.owner) ?? [];
     if (calls.length !== 1 || vueApi(calls[0].callee) !== "watch") return false;
     if (suspendsBefore(resource.owner.body, resource.node, resource)) return false;
     const [current, previous] = resource.owner.params;
@@ -1503,7 +1546,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       return true;
     });
     if (!found) return false;
-    const writtenOnlyHere = nodes.every(
+    const writtenOnlyHere = state.nodes.every(
       (node) =>
         !(
           (node.type === "AssignmentExpression" && identity(node.left) === resource.handle) ||
@@ -1523,9 +1566,9 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
 
   function guardedBy(resource: Resource, matches: (test: AnyNode) => boolean): boolean {
     for (
-      let child = resource.node, current = parents.get(child);
+      let child = resource.node, current = state.parents.get(child);
       current && current !== resource.owner;
-      child = current, current = parents.get(current)
+      child = current, current = state.parents.get(current)
     ) {
       if (
         (current.type === "IfStatement" || current.type === "ConditionalExpression") &&
@@ -1554,7 +1597,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     const node = unwrap(test);
     if (node?.type !== "BinaryExpression" || (node.operator !== "===" && node.operator !== "=="))
       return undefined;
-    const variable = bindings.get(parameter);
+    const variable = state.bindings.get(parameter);
     for (const [side, other] of [
       [node.left, node.right],
       [node.right, node.left],
@@ -1563,7 +1606,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       if (
         unwrap(side)?.type === "Identifier" &&
         variable &&
-        bindings.get(unwrap(side)) === variable &&
+        state.bindings.get(unwrap(side)) === variable &&
         value?.type === "Literal" &&
         value.value !== null
       )
@@ -1574,7 +1617,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
 
   function acquisitionKind(expression: AnyNode): ResourceKind | undefined {
     const node = unwrap(expression);
-    return resources.find((resource) => resource.node === node)?.kind;
+    return state.resources.find((resource) => resource.node === node)?.kind;
   }
 
   function empties(expression: AnyNode): boolean {
@@ -1594,9 +1637,9 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     after: (node: AnyNode) => boolean,
   ): boolean {
     for (
-      let child = target, current = parents.get(target);
+      let child = target, current = state.parents.get(target);
       current;
-      child = current, current = parents.get(current)
+      child = current, current = state.parents.get(current)
     ) {
       if (current.type === "BlockStatement" || current.type === "Program") {
         for (const statement of current.body) {
@@ -1623,7 +1666,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     resource: Resource,
     walk: (body: AnyNode, predicate: (node: AnyNode) => boolean) => boolean,
   ): boolean {
-    const overwrite = nodes.find(
+    const overwrite = state.nodes.find(
       (node) =>
         node.type === "AssignmentExpression" &&
         node.start > resource.node.end &&
@@ -1632,9 +1675,9 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
         !exclusiveBranches(node, resource.node),
     );
     if (!overwrite) return false;
-    let region = parents.get(resource.node);
+    let region = state.parents.get(resource.node);
     while (region && !(region.start <= overwrite.start && region.end >= overwrite.end))
-      region = parents.get(region);
+      region = state.parents.get(region);
     const releasedAfterAcquisition = (node: AnyNode) =>
       node.start > resource.node.end && node.end < overwrite.start;
     return (
@@ -1647,22 +1690,26 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     const value = unwrap(node);
     return (
       (value?.type === "Literal" && value.value === null) ||
-      (value?.type === "Identifier" && value.name === "undefined" && !bindings.get(value)) ||
+      (value?.type === "Identifier" && value.name === "undefined" && !state.bindings.get(value)) ||
       (value?.type === "UnaryExpression" && value.operator === "void")
     );
   }
 
   function exclusiveBranches(first: AnyNode, second: AnyNode): boolean {
     const pathFromFirst = new Map<AnyNode, AnyNode>();
-    for (let child = first, current = parents.get(first); current; current = parents.get(current)) {
+    for (
+      let child = first, current = state.parents.get(first);
+      current;
+      current = state.parents.get(current)
+    ) {
       pathFromFirst.set(current, child);
       child = current;
     }
     let child = second;
-    let common = parents.get(second);
+    let common = state.parents.get(second);
     while (common && !pathFromFirst.has(common)) {
       child = common;
-      common = parents.get(common);
+      common = state.parents.get(common);
     }
     if (common?.type !== "IfStatement" && common?.type !== "ConditionalExpression") return false;
     const branch = pathFromFirst.get(common);
@@ -1686,15 +1733,15 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   function releasedOnTeardown(resource: Resource): boolean {
     if (!acquiresBeforeTeardown(resource.node)) return false;
     if (
-      ctx.project.framework === "nuxt" &&
-      ctx.project.nuxt?.ssr !== false &&
+      state.ctx.project.framework === "nuxt" &&
+      state.ctx.project.nuxt?.ssr !== false &&
       !acquiresOnlyOnClient(resource.node)
     )
       return false;
     const registrationEvidence = { node: resource.node };
     const walk = (body: AnyNode, predicate: (node: AnyNode) => boolean) =>
       executes(body, predicate, resource);
-    return nodes.some((node) => {
+    return state.nodes.some((node) => {
       if (
         !isCleanupRegistration(node) ||
         insideWatcher(node) ||
@@ -1702,9 +1749,9 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       )
         return false;
       const registeredIn = owner(node);
-      const calls = watcherCalls.get(resource.owner) ?? [];
+      const calls = state.watcherCalls.get(resource.owner) ?? [];
       if (!calls.every((call) => owner(call) === registeredIn)) return false;
-      if (!watchers.has(resource.owner)) {
+      if (!state.watchers.has(resource.owner)) {
         // A helper's teardown counts only when it registers in the live setup or composable that
         // declares the helper, not in an uncalled function, a watcher, or another composable.
         const scope = activeVueScope(node);
@@ -1734,9 +1781,9 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       calls.length > 0 &&
       calls.every((call) => {
         for (
-          let current = parents.get(call);
+          let current = state.parents.get(call);
           current && !isFunction(current);
-          current = parents.get(current)
+          current = state.parents.get(current)
         ) {
           if (
             (current.type === "BlockStatement" || current.type === "Program") &&
@@ -1751,8 +1798,8 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
 
   // Watcher callbacks run outside setup, where lifecycle hooks do not register.
   function insideWatcher(node: AnyNode): boolean {
-    for (let current = parents.get(node); current; current = parents.get(current))
-      if (watchers.has(current)) return true;
+    for (let current = state.parents.get(node); current; current = state.parents.get(current))
+      if (state.watchers.has(current)) return true;
     return false;
   }
 
@@ -1779,7 +1826,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       exit[0]?.type !== "ReturnStatement"
     )
       return body;
-    const flag = bindings.get(guard.test);
+    const flag = state.bindings.get(guard.test);
     if (!flag || !(onlyRunsOnTeardown(teardown) || acquisitionStopsOn(flag, resource))) return body;
     const onlySetHere = flag?.references.every((reference) => {
       if (!reference.isWrite()) return true;
@@ -1800,7 +1847,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   // acquires the handle again, so an earlier run of the teardown leaves nothing to release.
   function acquisitionStopsOn(flag: Variable, resource: Resource): boolean {
     const mentions = (test: AnyNode): boolean =>
-      (test?.type === "Identifier" && bindings.get(test) === flag) ||
+      (test?.type === "Identifier" && state.bindings.get(test) === flag) ||
       (test?.type === "LogicalExpression" &&
         test.operator === "||" &&
         (mentions(test.left) || mentions(test.right)));
@@ -1818,26 +1865,26 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
   // A teardown that also runs earlier, e.g. a `stop()` called before teardown, may find its
   // run-once flag already set.
   function onlyRunsOnTeardown(teardown: AnyNode): boolean {
-    const declarator = parents.get(teardown);
+    const declarator = state.parents.get(teardown);
     const id =
       teardown.id ?? (declarator?.type === "VariableDeclarator" ? declarator.id : undefined);
     if (!id) return isCleanupRegistration(declarator);
-    const variable = bindings.get(id);
+    const variable = state.bindings.get(id);
     return (
       !!variable &&
       variable.references.every((reference) => {
         if (reference.init) return true;
-        const call = parents.get(reference.identifier);
+        const call = state.parents.get(reference.identifier);
         return isCleanupRegistration(call) && call.arguments[0] === reference.identifier;
       })
     );
   }
 
   return {
-    resources,
-    watcherResources: resources
+    resources: state.resources,
+    watcherResources: state.resources
       .map((resource) => ({ ...resource, owner: owner(resource.node, false) }))
-      .filter((resource) => watchers.has(resource.owner)),
+      .filter((resource) => state.watchers.has(resource.owner)),
     cleans,
     cleansWatcher,
     transfers,
