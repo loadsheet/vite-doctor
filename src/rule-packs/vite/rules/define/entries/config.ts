@@ -27,7 +27,6 @@ import {
   entriesRegisterNode,
   entriesRestoreBindings,
   entriesUndefined,
-  nullComparison,
   objectNode,
   propertyWithValue,
   withBranches,
@@ -425,5 +424,3 @@ function entriesReadDefineProperties(state: EntriesState, values: ObjectExpressi
   }
   return result;
 }
-
-export { nullComparison };

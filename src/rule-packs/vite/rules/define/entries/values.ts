@@ -158,7 +158,7 @@ const MERGEABLE_OVERRIDES: ReadonlySet<string> = new Set([
  * keeps the base, objects merge by key, arrays concatenate, and an unknown override becomes a
  * conditional of both.
  */
-export function entriesMergeValue(
+function entriesMergeValue(
   state: EntriesState,
   baseInput: MaybeNode,
   overrideInput: MaybeNode,

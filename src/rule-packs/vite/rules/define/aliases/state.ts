@@ -2,20 +2,20 @@ import { isNode, type FunctionNode, type Node, type NodeOf } from "../../../../.
 import type { ScopeReference, ScriptScope } from "../../../../../core/internal/script-scope.js";
 
 // Modules whose `defineConfig` and `mergeConfig` wrap a Vite config; Vite+ re-exports Vite's.
-export const VITE_CONFIG_MODULES = ["vite", "vite-plus", "vitest/config"];
+const VITE_CONFIG_MODULES = ["vite", "vite-plus", "vitest/config"];
 
 export type Range = [number, number];
-export type SerializationHook = { range: Range; prefix: string; getter?: boolean };
-export type MemberReturn = { range: Range; getter: boolean; prefix: string };
+type SerializationHook = { range: Range; prefix: string; getter?: boolean };
+type MemberReturn = { range: Range; getter: boolean; prefix: string };
 /** Call arguments by the start of the parameter they bind, for the function being executed. */
 export type ArgumentBindings = Map<number, Node>;
-export type ArrayMutation = {
+type ArrayMutation = {
   position: number;
   member?: NodeOf<"MemberExpression">;
   mutation?: Node;
   argumentsByBinding?: ArgumentBindings;
 };
-export type ObjectMutation = { position: number; key: string; value: Node };
+type ObjectMutation = { position: number; key: string; value: Node };
 
 export type AliasState = {
   source: string;

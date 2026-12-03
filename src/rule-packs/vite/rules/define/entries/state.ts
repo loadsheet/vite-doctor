@@ -59,7 +59,7 @@ const NO_POSITION = { start: Number.NaN, end: Number.NaN };
 // declaration used as a value. The AST types have no name for that union, so the constructors below
 // take `Node` and assert the oxc shape once.
 
-export function booleanLiteral(value: boolean): Expression {
+function booleanLiteral(value: boolean): Expression {
   return { type: "Literal", value, raw: null, ...NO_POSITION };
 }
 
