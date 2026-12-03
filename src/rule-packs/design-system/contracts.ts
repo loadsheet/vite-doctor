@@ -1,6 +1,5 @@
 import { basename, dirname, extname, isAbsolute, relative, resolve } from "pathe";
 import type {
-  ComponentNode,
   ComponentUsageGraph,
   DoctorComponentOption,
   ProjectInfo,
@@ -294,7 +293,7 @@ export function projectContracts(
   for (const node of graph.components.values()) {
     const option: DoctorComponentOption | undefined = node.facts.doctorOption;
     if (!option) continue;
-    const component = componentTag(node, names);
+    const component = componentTag(node.file, names);
     if ("unreadable" in option) {
       unreadable.push({
         component,
@@ -389,10 +388,10 @@ export function componentFile(
 /**
  * The project's default tag for an SFC, independent of local import aliases.
  */
-export function componentTag(node: ComponentNode, names: ComponentNames): string {
-  for (const [name, file] of names.registered) if (file === node.file) return name;
-  for (const [name, file] of names.nuxtDefault) if (file === node.file) return name;
-  return fileTag(node.file);
+export function componentTag(file: string, names: ComponentNames): string {
+  for (const [name, registered] of names.registered) if (registered === file) return name;
+  for (const [name, registered] of names.nuxtDefault) if (registered === file) return name;
+  return fileTag(file);
 }
 
 /** The name Nuxt gives the component at `path`, relative to a `components/` directory. */

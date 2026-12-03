@@ -1,4 +1,4 @@
-import { dirname, join, relative, resolve } from "pathe";
+import { basename, dirname, join, relative, resolve } from "pathe";
 import {
   type ComponentNode,
   type ComponentUsageGraph,
@@ -114,8 +114,9 @@ export const preferProjectComponent = createRule({
         const scopes = componentScopes(ctx, graph);
         const templates = new Map<string, ParsedSfc | null>();
         const parsed = (file: string) => {
-          if (!templates.has(file)) templates.set(file, parseSfc(ctx, file));
-          return templates.get(file)!;
+          let sfc = templates.get(file);
+          if (sfc === undefined) templates.set(file, (sfc = parseSfc(ctx, file)));
+          return sfc;
         };
         const declared = declaredCandidates(graph, options.contracts);
         const inferred = inferredCandidates(graph, parsed);
@@ -164,7 +165,6 @@ export const preferProjectComponent = createRule({
                   node,
                   scope,
                   bindings,
-                  graph,
                 ),
               );
             const candidate = replacements.get(tag);
@@ -237,6 +237,7 @@ function parseSfc(ctx: RuleContext, file: string): ParsedSfc | null {
   const { descriptor } = loadVueCompilerSfc().parse(text, {
     templateParseOptions: SFC_TEMPLATE_PARSE_OPTIONS,
   });
+  // Boundary: compiler-sfc's RootNode is the tree core's TemplateRootNode describes.
   const ast = descriptor.template?.ast as TemplateRootNode | undefined;
   if (!ast) return null;
   const roots = ast.children.filter(
@@ -563,7 +564,6 @@ function selectCandidate(
   node: ComponentNode,
   scope: ComponentScope,
   bindings: ReadonlyMap<string, string | undefined>,
-  graph: ComponentUsageGraph,
 ): Candidate | undefined {
   for (const source of sources) {
     const choices = new Map<string, Candidate>();
@@ -581,15 +581,14 @@ function selectCandidate(
           scope.registrations.has(file) ||
           (original.source === "contract" && scope.files.has(file));
         if (!available) continue;
-        const target = graph.components.get(file)!;
-        component = importedName ?? componentTag(target, scope.names);
+        component = importedName ?? componentTag(file, scope.names);
       }
       const key = file ?? component;
       if (!choices.has(key)) choices.set(key, { ...original, component, file });
     }
     if (!choices.size) continue;
     if (choices.size !== 1) return undefined;
-    const candidate = choices.values().next().value!;
+    const [candidate] = choices.values();
     if (candidate.file === node.file) return undefined;
     const binding = localBindingName(candidate.component, bindings);
     if (binding) {
@@ -747,10 +746,7 @@ function inferredCandidates(
   const byTag = new Map<string, Candidate[]>();
   for (const node of graph.components.values()) {
     if (node.sourceKind === "module") continue;
-    const base = node.relativePath
-      .split("/")
-      .pop()!
-      .replace(/\.vue$/, "");
+    const base = basename(node.relativePath, ".vue");
     if (!INFERRED_NAMES.has(base)) continue;
     const tag = base.toLowerCase();
     if (!isUiKitFile(node.relativePath) && parsed(node.file)?.root?.tag.toLowerCase() !== tag)
@@ -806,8 +802,8 @@ function componentCopy(
   const { component } = candidate;
   const nuxtUi = candidate.source === "nuxt-ui";
   const prefix =
-    nuxtUi && component.endsWith(NUXT_UI[tag]!)
-      ? component.slice(0, -NUXT_UI[tag]!.length)
+    nuxtUi && component.endsWith(NUXT_UI[tag])
+      ? component.slice(0, -NUXT_UI[tag].length)
       : undefined;
   const formFieldName = prefix === undefined ? "the form field component" : `${prefix}FormField`;
   const source = {
