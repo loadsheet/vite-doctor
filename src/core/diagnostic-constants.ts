@@ -21,7 +21,7 @@ export const RESERVED_DIAGNOSTIC_CODE_PREFIXES: readonly string[] = [
 
 /**
  * Codes Doctor no longer reports, kept so no new Rule reuses them. Each maps to the Rule that
- * reported it and to where its check lives now: loadsheet reads a running MCP server, and Doctor
+ * reported it and to where its check lives now: is-mcp-ok reads a running MCP server, and Doctor
  * reads only source.
  */
 export const RETIRED_DIAGNOSTIC_CODES: Readonly<
@@ -38,7 +38,7 @@ export const RETIRED_DIAGNOSTIC_CODES: Readonly<
     ] as const
   ).map(([code, ruleId]) => [
     code,
-    { ruleId, movedTo: `https://loadsheet.dev/docs/reference/mcp#${code.toLowerCase()}` },
+    { ruleId, movedTo: `https://ismcpok.dev/docs/reference/mcp#${code.toLowerCase()}` },
   ]),
 );
 

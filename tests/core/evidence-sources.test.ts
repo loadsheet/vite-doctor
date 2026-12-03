@@ -527,6 +527,6 @@ test("the core and the CLI entry do not implement live MCP checks", () => {
   ];
   for (const file of files) {
     const code = readFileSync(file, "utf8");
-    expect(code, file).not.toMatch(/@loadsheet\/mcp|from "(\.\.?\/)+mcp\/|--mcp-/);
+    expect(code, file).not.toMatch(/from "is-mcp-ok"|from "(\.\.?\/)+mcp\/|--mcp-/);
   }
 });

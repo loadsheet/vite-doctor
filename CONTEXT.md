@@ -85,7 +85,7 @@ Everything one Nuxt route renders at once: the main app, the route's layout, its
 _Avoid_: Screen, page (a page is one file of a View)
 
 **Runtime Evidence**:
-Facts about which runtime your code runs in (client, server, build, or a framework runtime), collected from your own toolchain: the Vite or Nuxt process a Plugin Surface runs inside, a finished build, or a Doctor Extension. Doctor opens no connection to a server. Checking a running or deployed server by URL is loadsheet's job, not Doctor's.
+Facts about which runtime your code runs in (client, server, build, or a framework runtime), collected from your own toolchain: the Vite or Nuxt process a Plugin Surface runs inside, a finished build, or a Doctor Extension. Doctor opens no connection to a server. Checking a running or deployed server by URL is is-mcp-ok's job, not Doctor's.
 _Avoid_: Context, environment, live server checks
 
 **Evidence Source**:

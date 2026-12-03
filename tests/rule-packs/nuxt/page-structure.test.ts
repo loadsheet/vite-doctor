@@ -509,6 +509,50 @@ describe("nuxt/routing/navigate-to-external", () => {
     ]);
   });
 
+  test("reads template expressions with Vue's scopes, statements and raw offsets", async () => {
+    const body = `<button @click="navigateTo('https://ts.test', { replace: true as boolean })" />
+<button @click="ready = true; navigateTo('https://statement.test')" />
+<Comp v-slot="{ navigateTo }"><b @click="navigateTo('https://slot.test')" /></Comp>
+<div v-pre @click="navigateTo('https://pre.test')" />
+<p :title="ready &amp;&amp; navigateTo('https://entity.test')" />`;
+    const diagnostics = await run(id, {
+      "app/pages/index.vue": page("", body),
+      "app/pages/pug.vue": `<script setup></script>
+<template lang="pug">button(@click="navigateTo('https://pug.test')")</template>`,
+    });
+    expect(
+      diagnostics.map((item) => [item.why.match(/https:\/\/[\w.]+/)?.[0], item.range?.column]),
+    ).toEqual([
+      ["https://ts.test", 27],
+      ["https://statement.test", 31],
+      ["https://entity.test", 29],
+    ]);
+  });
+
+  test("finds free calls within template declarations and alias defaults", async () => {
+    const body = `<button @click="(() => { function update() { navigateTo('https://function.test') } update() })()" />
+<button @click="(() => { function update(navigateTo) { navigateTo('https://local.test') } update(local) })()" />
+<Comp v-slot="{ result = navigateTo('https://slot-default.test') }" />
+<Comp v-slot="{ navigateTo, result = navigateTo('https://slot-local.test') }" />
+<p v-for="(row = navigateTo('https://for-default.test')) of rows" />
+<p v-for="(navigateTo, row = navigateTo('https://for-local.test')) of rows" />
+<p v-for="(row = &quot;x&quot;, i = navigateTo('https://for-key.test')) of rows" />
+<button @click="(() => { class Update { run() { navigateTo('https://class.test') } } new Update().run() })()" />
+<button @click="(() => { try { throw {} } catch ({ url = navigateTo('https://catch.test') }) {} })()" />`;
+    const component = page("", body);
+    const diagnostics = await run(id, { "app/pages/index.vue": component });
+    expect(
+      diagnostics.map(({ range }) => range && component.slice(range.start, range.end)),
+    ).toEqual([
+      "navigateTo('https://function.test')",
+      "navigateTo('https://slot-default.test')",
+      "navigateTo('https://for-default.test')",
+      "navigateTo('https://for-key.test')",
+      "navigateTo('https://class.test')",
+      "navigateTo('https://catch.test')",
+    ]);
+  });
+
   test("checks the verified #imports registry instead of assuming the exported name", async () => {
     const files = {
       "app/pages/index.vue": page(

@@ -1,5 +1,7 @@
+import { DecodingMode, EntityDecoder, htmlDecodeTree } from "entities/decode";
 import type {
   ScriptAstNode,
+  ScriptAstNodeOf,
   TemplateAstNode,
   TemplateAttributeNode,
   TemplateCommentNode,
@@ -187,9 +189,8 @@ function parseExpression(expression: TemplateExpressionNode): ScriptAstNode | nu
     | undefined;
   if (babel === undefined || babel === false) return null;
   if (babel && (babel.type === "Program" || babel.start === 0)) return null;
-  const { content, loc } = expression;
-  const index = loc.source.indexOf(content);
-  const base = loc.start.offset + Math.max(index, 0) - 1;
+  const { content } = expression;
+  const fileOffset = contentFileOffsets(expression);
   try {
     const result = parseScriptSync("template-expression.ts", `(${content})`, {
       lang: "ts",
@@ -200,7 +201,9 @@ function parseExpression(expression: TemplateExpressionNode): ScriptAstNode | nu
     const statement = result.program.body[0];
     if (result.program.body.length !== 1 || statement?.type !== "ExpressionStatement") return null;
     const root = statement.expression as unknown as ScriptAstNode;
-    shiftAndLink(root as unknown as Record<string, unknown>, undefined, base);
+    shiftAndLink(root as unknown as Record<string, unknown>, undefined, (offset) =>
+      fileOffset(offset - 1),
+    );
     return root;
   } catch {
     return null;
@@ -209,6 +212,23 @@ function parseExpression(expression: TemplateExpressionNode): ScriptAstNode | nu
 
 /** The parameter pattern of a `v-slot` or `v-for` alias, which Vue leaves unparsed. */
 export function parseTemplateParameter(expression: TemplateExpressionNode): ScriptAstNode | null {
+  const arrow = templateParameterArrow(expression);
+  return arrow?.params.length === 1 ? arrow.params[0]! : null;
+}
+
+type ParameterArrow = ScriptAstNodeOf<"ArrowFunctionExpression">;
+
+const parameterArrows = new WeakMap<TemplateExpressionNode, ParameterArrow | null>();
+
+function templateParameterArrow(expression: TemplateExpressionNode): ParameterArrow | null {
+  const cached = parameterArrows.get(expression);
+  if (cached !== undefined) return cached;
+  const arrow = parseParameterArrow(expression);
+  parameterArrows.set(expression, arrow);
+  return arrow;
+}
+
+function parseParameterArrow(expression: TemplateExpressionNode): ParameterArrow | null {
   if (expression.isStatic || !expression.content.trim()) return null;
   try {
     const result = parseScriptSync("template-parameter.ts", `(${expression.content}) => 0`, {
@@ -218,8 +238,12 @@ export function parseTemplateParameter(expression: TemplateExpressionNode): Scri
     if (result.errors.some((error) => error.severity === "Error")) return null;
     const statement = result.program.body[0];
     const fn = statement?.type === "ExpressionStatement" ? statement.expression : null;
-    if (fn?.type !== "ArrowFunctionExpression" || fn.params.length !== 1) return null;
-    return fn.params[0] as unknown as ScriptAstNode;
+    if (fn?.type !== "ArrowFunctionExpression") return null;
+    const fileOffset = contentFileOffsets(expression);
+    shiftAndLink(fn as unknown as Record<string, unknown>, undefined, (offset) =>
+      fileOffset(offset - 1),
+    );
+    return fn;
   } catch {
     return null;
   }
@@ -234,7 +258,8 @@ export function parseTemplateHandler(
     return ast && { ast };
   }
   const prefix = "($event) => {\n";
-  const { content, loc } = expression;
+  const { content } = expression;
+  const fileOffset = contentFileOffsets(expression);
   try {
     const result = parseScriptSync("template-handler.ts", `${prefix}${content}\n}`, {
       lang: "ts",
@@ -245,10 +270,8 @@ export function parseTemplateHandler(
     const root = statement?.type === "ExpressionStatement" ? statement.expression : undefined;
     if (root?.type !== "ArrowFunctionExpression" || root.body.type !== "BlockStatement")
       return null;
-    shiftAndLink(
-      root as unknown as Record<string, unknown>,
-      undefined,
-      loc.start.offset - prefix.length,
+    shiftAndLink(root as unknown as Record<string, unknown>, undefined, (offset) =>
+      fileOffset(offset - prefix.length),
     );
     return {
       ast: root as unknown as ScriptAstNode,
@@ -259,9 +282,95 @@ export function parseTemplateHandler(
   }
 }
 
-function shiftAndLink(node: Record<string, unknown>, parent: unknown, base: number) {
-  if (typeof node.start === "number") node.start += base;
-  if (typeof node.end === "number") node.end += base;
+/**
+ * Maps an offset in `expression.content` to its offset in the file. Vue decodes HTML entities in
+ * attribute values, so `a &amp;&amp; b` arrives as `a && b` and offsets past an entity shift.
+ */
+function contentFileOffsets(expression: TemplateExpressionNode): (offset: number) => number {
+  const forOffset = forExpressionOffsets.get(expression);
+  if (forOffset) return forOffset;
+  const { content, loc } = expression;
+  const raw = loc.source;
+  if (raw === content) return (offset) => loc.start.offset + offset;
+  const decoded = raw.includes("&")
+    ? (decodedOffsets(raw, content, DecodingMode.Attribute) ??
+      decodedOffsets(raw, content, DecodingMode.Legacy))
+    : undefined;
+  if (!decoded) return (offset) => loc.start.offset + Math.max(raw.indexOf(content), 0) + offset;
+  return (offset) =>
+    offset < 0
+      ? loc.start.offset + decoded[0]! + offset
+      : offset > content.length
+        ? loc.start.offset + decoded[content.length]! + offset - content.length
+        : loc.start.offset + decoded[offset]!;
+}
+
+/** The decoded expression text between two file offsets of nodes parsed from `expression`. */
+export function templateExpressionText(
+  expression: TemplateExpressionNode,
+  start: number,
+  end: number,
+): string {
+  const fileOffset = contentFileOffsets(expression);
+  let from = 0;
+  while (from < expression.content.length && fileOffset(from) < start) from++;
+  let to = from;
+  while (to < expression.content.length && fileOffset(to) < end) to++;
+  return expression.content.slice(from, to);
+}
+
+/** For each offset in `content`, the offset in `raw` it was decoded from. */
+function decodedOffsets(raw: string, content: string, mode: DecodingMode): number[] | undefined {
+  const offsets: number[] = [];
+  let decoded = "";
+  const decoder = new EntityDecoder(htmlDecodeTree, (codePoint) => {
+    decoded += String.fromCodePoint(codePoint);
+  });
+  let start = 0;
+  for (let offset = 0; offset < raw.length;) {
+    let consumed = 0;
+    decoded = "";
+    if (raw[offset] === "&") {
+      decoder.startEntity(mode);
+      consumed = decoder.write(raw, offset + 1);
+      if (consumed === -1) consumed = decoder.end();
+    }
+    if (!consumed) {
+      consumed = 1;
+      decoded = raw[offset]!;
+    }
+    if (!content.startsWith(decoded, start)) return undefined;
+    for (let end = start + decoded.length; start < end; start++) offsets[start] = offset;
+    offset += consumed;
+  }
+  if (start !== content.length) return undefined;
+  offsets[start] = raw.length;
+  return offsets;
+}
+
+const forExpressionOffsets = new WeakMap<TemplateExpressionNode, (offset: number) => number>();
+const mappedForExpressions = new WeakMap<TemplateExpressionNode, TemplateExpressionNode>();
+
+/** Vue adds decoded child indices to the raw attribute start when constructing `v-for` locations. */
+function mapForExpression(expression: TemplateExpressionNode, whole: TemplateExpressionNode) {
+  if (whole.content === whole.loc.source) return expression;
+  const cached = mappedForExpressions.get(expression);
+  if (cached) return cached;
+  const start = expression.loc.start.offset - whole.loc.start.offset;
+  const fileOffset = contentFileOffsets(whole);
+  const mapped = { ...expression };
+  forExpressionOffsets.set(mapped, (offset) => fileOffset(start + offset));
+  mappedForExpressions.set(expression, mapped);
+  return mapped;
+}
+
+function shiftAndLink(
+  node: Record<string, unknown>,
+  parent: unknown,
+  fileOffset: (offset: number) => number,
+) {
+  if (typeof node.start === "number") node.start = fileOffset(node.start);
+  if (typeof node.end === "number") node.end = fileOffset(node.end);
   if (parent) {
     Object.defineProperty(node, "__doctorParent", {
       value: parent,
@@ -274,9 +383,9 @@ function shiftAndLink(node: Record<string, unknown>, parent: unknown, base: numb
     if (Array.isArray(value)) {
       for (const child of value)
         if (child && typeof child === "object" && typeof child.type === "string")
-          shiftAndLink(child, node, base);
+          shiftAndLink(child, node, fileOffset);
     } else if (value && typeof value === "object" && typeof (value as any).type === "string") {
-      shiftAndLink(value as Record<string, unknown>, node, base);
+      shiftAndLink(value as Record<string, unknown>, node, fileOffset);
     }
   }
 }
@@ -310,39 +419,33 @@ const directiveBindings = new WeakMap<TemplateDirectiveNode, string[]>();
 export function templateDirectiveBindings(directive: TemplateDirectiveNode): string[] {
   const cached = directiveBindings.get(directive);
   if (cached) return cached;
-  const params =
-    directive.name === "for"
-      ? [
-          directive.forParseResult?.value,
-          directive.forParseResult?.key,
-          directive.forParseResult?.index,
-        ]
-      : directive.name === "slot"
-        ? [directive.exp]
-        : [];
   const names = new Set<string>();
-  for (const param of params) {
-    if (!param?.content.trim()) continue;
-    try {
-      const result = parseScriptSync("template-params.ts", `(${param.content}) => 0`, {
-        lang: "ts",
-        sourceType: "module",
-      });
-      const arrow = (result.program.body[0] as any)?.expression;
-      for (const pattern of arrow?.params ?? []) collectPatternNames(pattern, names);
-    } catch {
-      // An invalid alias binds nothing.
-    }
-  }
+  for (const arrow of directiveParameterArrows(directive))
+    for (const pattern of arrow.params) collectPatternNames(pattern, names);
   const bindings = [...names];
   directiveBindings.set(directive, bindings);
   return bindings;
+}
+
+function* directiveParameterArrows(directive: TemplateDirectiveNode) {
+  const { exp, forParseResult } = directive;
+  if (!exp) return;
+  if (directive.name === "for" && forParseResult) {
+    for (const alias of [forParseResult.value, forParseResult.key, forParseResult.index]) {
+      const arrow = alias && templateParameterArrow(mapForExpression(alias, exp));
+      if (arrow) yield arrow;
+    }
+  } else if (directive.name === "slot") {
+    const arrow = templateParameterArrow(exp);
+    if (arrow) yield arrow;
+  }
 }
 
 export interface TemplateExpressionReference {
   id: ScriptAstNode & { type: "Identifier"; name: string };
   /** `w` for a plain assignment target, `rw` for compound assignments and updates. */
   mode: "r" | "w" | "rw";
+  inBindingDefault?: true;
 }
 
 /** Identifiers in a parsed template expression that refer to names declared outside it. */
@@ -393,17 +496,19 @@ function visitReferences(
       visitTarget(node.argument, scopes, references, "rw");
       return;
     case "ArrowFunctionExpression":
-    case "FunctionExpression": {
+    case "FunctionExpression":
+    case "FunctionDeclaration": {
       const scope = new Set<string>();
       if (node.id?.name) scope.add(node.id.name);
       for (const param of node.params ?? []) collectPatternNames(param, scope);
-      collectDeclaredNames(node.body, scope);
       const inner = [...scopes, scope];
-      for (const param of node.params ?? []) visitPatternDefaults(param, inner, references);
+      for (const param of node.params ?? []) visitPatternReferences(param, inner, references);
+      collectDeclaredNames(node.body, scope);
       visitReferences(node.body, inner, references);
       return;
     }
-    case "ClassExpression": {
+    case "ClassExpression":
+    case "ClassDeclaration": {
       const inner = node.id?.name ? [...scopes, new Set([node.id.name])] : scopes;
       visitReferences(node.superClass, inner, references);
       visitReferences(node.body, inner, references);
@@ -417,11 +522,16 @@ function visitReferences(
     case "CatchClause": {
       const scope = new Set<string>();
       if (node.param) collectPatternNames(node.param, scope);
-      visitReferences(node.body, [...scopes, scope], references);
+      const inner = [...scopes, scope];
+      visitPatternReferences(node.param, inner, references);
+      visitReferences(node.body, inner, references);
       return;
     }
+    case "StaticBlock":
     case "BlockStatement": {
       const scope = new Set<string>();
+      if (node.type === "StaticBlock")
+        for (const statement of node.body) collectDeclaredNames(statement, scope);
       for (const statement of node.body ?? []) collectLexicalNames(statement, scope);
       visitReferencesChildren(node, [...scopes, scope], references);
       return;
@@ -443,7 +553,7 @@ function visitReferences(
       return;
     }
     case "VariableDeclarator":
-      visitPatternDefaults(node.id, scopes, references);
+      visitPatternReferences(node.id, scopes, references);
       visitReferences(node.init, scopes, references);
       return;
     case "LabeledStatement":
@@ -452,8 +562,6 @@ function visitReferences(
     case "BreakStatement":
     case "ContinueStatement":
     case "MetaProperty":
-    case "FunctionDeclaration":
-    case "ClassDeclaration":
       return;
   }
   if (node.type.startsWith("TS") && !TS_VALUE_WRAPPERS.has(node.type)) return;
@@ -501,23 +609,29 @@ function visitTarget(
   }
 }
 
-function visitPatternDefaults(
+function visitPatternReferences(
   pattern: AnyEstree | null | undefined,
   scopes: Set<string>[],
   references: TemplateExpressionReference[],
 ) {
   if (!pattern) return;
   if (pattern.type === "AssignmentPattern") {
-    visitPatternDefaults(pattern.left, scopes, references);
+    visitPatternReferences(pattern.left, scopes, references);
+    const start = references.length;
     visitReferences(pattern.right, scopes, references);
+    for (let index = start; index < references.length; index++)
+      references[index]!.inBindingDefault = true;
   } else if (pattern.type === "ObjectPattern") {
     for (const property of pattern.properties ?? []) {
       if (property.type === "RestElement") continue;
       if (property.computed) visitReferences(property.key, scopes, references);
-      visitPatternDefaults(property.value, scopes, references);
+      visitPatternReferences(property.value, scopes, references);
     }
   } else if (pattern.type === "ArrayPattern") {
-    for (const element of pattern.elements ?? []) visitPatternDefaults(element, scopes, references);
+    for (const element of pattern.elements ?? [])
+      visitPatternReferences(element, scopes, references);
+  } else if (pattern.type === "RestElement") {
+    visitPatternReferences(pattern.argument, scopes, references);
   }
 }
 
@@ -566,6 +680,7 @@ function collectDeclaredNames(node: AnyEstree | null | undefined, scope: Set<str
       "ArrowFunctionExpression",
       "FunctionExpression",
       "ClassExpression",
+      "StaticBlock",
     ].includes(node.type)
   )
     return;
@@ -587,4 +702,72 @@ function visitReferencesChildren(
     if (Array.isArray(value)) for (const child of value) visitReferences(child, scopes, references);
     else visitReferences(value, scopes, references);
   }
+}
+
+export type TemplateExpressionMode = "render" | "handler" | "model" | "parameter";
+export type TemplateExpressionVisitor = (
+  ast: ScriptAstNode,
+  locals: ReadonlySet<string>,
+  mode: TemplateExpressionMode,
+  event?: string,
+  statementBody?: ScriptAstNode,
+) => void;
+
+/**
+ * Visits every parsed template expression with the `v-for` and `v-slot` locals in scope there and
+ * how it runs: while rendering, as an event handler, as a `v-model` target, or in a binding pattern.
+ */
+export function walkTemplateExpressions(
+  root: TemplateRootNode | null | undefined,
+  visit: TemplateExpressionVisitor,
+  parseExpression = parseTemplateExpression,
+) {
+  if (!root) return;
+  const empty = new Set<string>();
+  const scopes = new WeakMap<
+    object,
+    { outer: Set<string>; loop: Set<string>; body: Set<string> }
+  >();
+  function collect(
+    expression: TemplateExpressionNode | undefined,
+    locals: Set<string>,
+    mode: TemplateExpressionMode = "render",
+    event?: string,
+  ) {
+    if (!expression) return;
+    const handler = mode === "handler" ? parseTemplateHandler(expression) : undefined;
+    const ast = mode === "handler" ? handler?.ast : parseExpression(expression);
+    if (ast) visit(ast, locals, mode, event, handler?.statementBody);
+  }
+  walkTemplate(root, (node, parent) => {
+    const scope = parent && scopes.get(parent);
+    const inherited = scope?.body ?? empty;
+    if (node.type === TemplateNodeType.ELEMENT) {
+      let loop = inherited;
+      let slotBindings: string[] = [];
+      for (const prop of node.props) {
+        if (prop.type !== TemplateNodeType.DIRECTIVE) continue;
+        if (prop.name === "for") loop = new Set([...loop, ...templateDirectiveBindings(prop)]);
+        if (prop.name === "slot") slotBindings = templateDirectiveBindings(prop);
+      }
+      const body = slotBindings.length ? new Set([...loop, ...slotBindings]) : loop;
+      scopes.set(node, { outer: inherited, loop, body });
+    }
+    if (node.type === TemplateNodeType.INTERPOLATION) collect(node.content, inherited);
+    if (node.type !== TemplateNodeType.DIRECTIVE) return;
+    const outer = scope?.outer ?? empty;
+    const loop = scope?.loop ?? empty;
+    if (node.arg && !node.arg.isStatic) collect(node.arg, loop);
+    if (node.name === "for") {
+      if (node.exp && node.forParseResult)
+        collect(mapForExpression(node.forParseResult.source, node.exp), outer);
+      for (const arrow of directiveParameterArrows(node)) visit(arrow, loop, "parameter");
+    } else if (node.name === "slot") {
+      for (const arrow of directiveParameterArrows(node)) visit(arrow, loop, "parameter");
+    } else if (node.name === "if" || node.name === "else-if") collect(node.exp, outer);
+    else if (node.name === "on")
+      collect(node.exp, loop, "handler", node.arg?.isStatic ? node.arg.content : undefined);
+    else if (node.name === "model") collect(node.exp, loop, "model");
+    else collect(node.exp, loop);
+  });
 }

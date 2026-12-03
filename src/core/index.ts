@@ -1,6 +1,7 @@
 import type { DoctorRunOptions } from "./config.js";
 import type { DoctorRunResult } from "./primitives.js";
 import { parseSourceFiles } from "./internal/facts.js";
+import { startFileRuleWorkers } from "./internal/file-rule-shards.js";
 import {
   buildGraphPhase,
   runDuplicationPhase,
@@ -64,8 +65,14 @@ async function executeDoctorRun(input: DoctorRunOptions): Promise<DoctorRunResul
   const { options } = session;
   reportRuntimeInventoryUnknown(session);
   reportRuntimeFrameworkDiagnostics(session);
-  await runPhase(session, "parseFileFacts", () => parseSourceFiles(session));
-  await runPhase(session, "fileRules", () => runFileRules(session));
+  // Workers start before the main thread parses, so their startup overlaps it.
+  session.fileRuleWorkers = startFileRuleWorkers(session);
+  try {
+    await runPhase(session, "parseFileFacts", () => parseSourceFiles(session));
+    await runPhase(session, "fileRules", () => runFileRules(session));
+  } finally {
+    session.fileRuleWorkers?.terminate();
+  }
   await runPhase(session, "manifestRules", () => runManifestRules(session));
   await runPhase(session, "workspaceGraph", () => buildGraphPhase(session));
   await runPhase(session, "graphRules", () => runGraphRules(session));
