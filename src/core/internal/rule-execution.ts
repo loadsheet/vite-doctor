@@ -11,7 +11,8 @@ import type {
   SourceFileHandle,
   WorkspaceGraph,
 } from "../primitives.js";
-import type { GraphSummary } from "./cache-store.js";
+import { reviveDiagnostic, type GraphSummary } from "./cache-store.js";
+import type { FileRuleWorkerFile } from "./file-rule-shards.js";
 import { projectWorkspacePackages } from "./applicability.js";
 import { componentUsageGraph } from "./component-inventory.js";
 import {
@@ -110,24 +111,81 @@ interface RuleRun {
   readsInventory: boolean;
 }
 
+interface FileRulePlan {
+  rules: DoctorRule[];
+  keys: Array<string | undefined>;
+  /** Diagnostics per Rule; buffering per Rule keeps report order rule-major. */
+  reported: Diagnostic[][];
+  timings?: RuleTiming[];
+  reportedFiles?: Set<string>;
+  testRules: number[];
+}
+
 export async function runFileRules(session: ScanSession): Promise<void> {
   if (!runsFileRules(session.options)) return;
   const started = performance.now();
   const rules = session.enabledRules.filter((rule) => (rule.meta.execution ?? "file") === "file");
-  const keys = rules.map((rule) => cacheKeyFor(session, rule));
-  // Buffering per rule keeps report order rule-major, as it was when rules ran one at a time.
-  const reported = rules.map((): Diagnostic[] => []);
-  const timings = session.options.profile ? rules.map(() => ({ ms: 0, files: 0 })) : undefined;
-  const reportedFiles = session.scopedReport
-    ? new Set(
-        [...session.files, ...session.testFiles].flatMap((file) =>
-          file.reportEligibility ? [file.path] : [],
-        ),
-      )
-    : undefined;
-  const testRules = [...rules.keys()].filter((index) => analyzesTestFiles(rules[index]!));
+  const plan: FileRulePlan = {
+    rules,
+    keys: rules.map((rule) => cacheKeyFor(session, rule)),
+    reported: rules.map((): Diagnostic[] => []),
+    timings: session.options.profile ? rules.map(() => ({ ms: 0, files: 0 })) : undefined,
+    reportedFiles: session.scopedReport
+      ? new Set(
+          [...session.files, ...session.testFiles].flatMap((file) =>
+            file.reportEligibility ? [file.path] : [],
+          ),
+        )
+      : undefined,
+    testRules: [...rules.keys()].filter((index) => analyzesTestFiles(rules[index]!)),
+  };
+  const workers = session.fileRuleWorkers;
+  const offloaded = workers ? await workers.keys : new Set<string>();
+  const workerRule = (index: number) => offloaded.has(plan.keys[index] ?? "");
+  if (offloaded.size) {
+    // Rules the workers do not run go first, while the workers analyze their shards.
+    await runFileRulePass(session, plan, (index) => !workerRule(index));
+    const workersStarted = performance.now();
+    const results = await workers!.results;
+    if (session.options.profile)
+      session.timings.fileRuleWorkerWait = Math.round(performance.now() - workersStarted);
+    await runFileRulePass(session, plan, workerRule, results);
+    for (const [id, timing] of workers!.ruleTimings) {
+      const total = session.ruleTimings.get(id) ?? { ms: 0, files: 0 };
+      total.ms += timing.ms;
+      total.files += timing.files;
+      session.ruleTimings.set(id, total);
+    }
+  } else await runFileRulePass(session, plan, () => true);
+  for (const diagnostics of plan.reported) {
+    for (const diagnostic of diagnostics) session.diagnostics.push(diagnostic);
+  }
+  if (plan.timings) {
+    for (const [index, rule] of rules.entries()) {
+      const timing = plan.timings[index]!;
+      if (timing.files === 0) continue;
+      const total = session.ruleTimings.get(rule.meta.id) ?? { ms: 0, files: 0 };
+      total.ms += timing.ms;
+      total.files += timing.files;
+      session.ruleTimings.set(rule.meta.id, total);
+    }
+  }
+  markSession(session, "fileRules", started);
+}
+
+/**
+ * Runs the selected file Rules on every file. Results a worker computed for the file's current
+ * content are replayed like cache hits; the rest run here.
+ */
+async function runFileRulePass(
+  session: ScanSession,
+  { rules, keys, reported, timings, reportedFiles, testRules }: FileRulePlan,
+  selected: (index: number) => boolean,
+  workerResults?: Map<string, FileRuleWorkerFile>,
+): Promise<void> {
+  const allRules = [...rules.keys()];
   for (const file of [...session.handles, ...session.testHandles]) {
-    const fileRules = isTestFileHandle(file) ? testRules : [...rules.keys()];
+    const fileRules = (isTestFileHandle(file) ? testRules : allRules).filter(selected);
     // File-scoped Rules can only report into the file they analyze, so a scoped run needs them on
     // the reported files only; project-scoped Rules keep whole-project context.
     const candidates =
@@ -136,8 +194,13 @@ export async function runFileRules(session: ScanSession): Promise<void> {
         : fileRules;
     if (!candidates.length) continue;
     if (sourceShape(file) === undefined) await loadSourceFile(file);
-    const ran = file.text.includes("doctor-disable") ? new Set<string>() : undefined;
-    if (ran) session.fileRuleRuns.set(file.path, ran);
+    let ran = session.fileRuleRuns.get(file.path);
+    if (!ran && file.text.includes("doctor-disable")) {
+      ran = new Set<string>();
+      session.fileRuleRuns.set(file.path, ran);
+    }
+    const computed = workerResults?.get(file.path);
+    const fromWorker = computed?.hash === file.hash ? computed.results : undefined;
     const pending: Array<{ index: number; config: ResolvedRuleConfig }> = [];
     for (const index of candidates) {
       const rule = rules[index]!;
@@ -153,6 +216,13 @@ export async function runFileRules(session: ScanSession): Promise<void> {
       const cached = key ? session.cache.ruleResult(file.path, key) : undefined;
       if (cached) {
         reported[index]!.push(...cached);
+        continue;
+      }
+      const result = key ? fromWorker?.[key] : undefined;
+      if (result) {
+        const diagnostics = result.diagnostics.map(reviveDiagnostic);
+        reported[index]!.push(...diagnostics);
+        session.cache.recordRuleResult(file.path, key!, diagnostics, result.inputs);
         continue;
       }
       // The prefilter only reads this file's facts and text, so a skip caches as an empty result.
@@ -187,7 +257,7 @@ export async function runFileRules(session: ScanSession): Promise<void> {
     for (const { index, run, reportedBefore } of runs) {
       const key = keys[index];
       if (!key) continue;
-      if (mutated) session.cache.recordUncacheable();
+      if (mutated) session.cache.recordUncacheable(file.path, key);
       else
         session.cache.recordRuleResult(
           file.path,
@@ -197,20 +267,6 @@ export async function runFileRules(session: ScanSession): Promise<void> {
         );
     }
   }
-  for (const diagnostics of reported) {
-    for (const diagnostic of diagnostics) session.diagnostics.push(diagnostic);
-  }
-  if (timings) {
-    for (const [index, rule] of rules.entries()) {
-      const timing = timings[index]!;
-      if (timing.files === 0) continue;
-      const total = session.ruleTimings.get(rule.meta.id) ?? { ms: 0, files: 0 };
-      total.ms += timing.ms;
-      total.files += timing.files;
-      session.ruleTimings.set(rule.meta.id, total);
-    }
-  }
-  markSession(session, "fileRules", started);
 }
 
 function timeVisitor(visitor: RuleVisitor, timing: RuleTiming): RuleVisitor {

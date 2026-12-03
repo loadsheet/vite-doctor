@@ -48,7 +48,7 @@ export type EvidenceGap = NonNullable<ProjectInfo["evidenceGaps"]>[number];
 /** size, mtimeMs, ctimeMs, ino, recordedAt, content hash ("" when only the header was read) */
 type Signature = [number, number, number, number, number, string];
 
-type StoredDiagnostic = Omit<Diagnostic, "diagnostic"> & {
+export type StoredDiagnostic = Omit<Diagnostic, "diagnostic"> & {
   diagnostic: { code: string; why: string; fix?: string; docs?: string; sources?: string[] };
 };
 
@@ -366,8 +366,14 @@ export class DoctorCache implements SourceInventoryMemo {
     this.dirty = true;
   }
 
-  recordUncacheable(): void {
+  /** Counts a Rule result Doctor computed but cannot replay; `scope` and `ruleKey` name it. */
+  recordUncacheable(_scope?: string, _ruleKey?: string): void {
     this.stats.ruleResultsUncacheable++;
+  }
+
+  /** Whether the loaded store holds results of the Rule with this key from an earlier run. */
+  hasRuleResults(ruleKey: string): boolean {
+    return this.loadedRuleKeys.has(ruleKey);
   }
 
   graph(key: string): GraphSummary | undefined {
@@ -1061,7 +1067,9 @@ function ruleInputValue(
   }
 }
 
-function serializeDiagnostics(diagnostics: readonly Diagnostic[]): StoredDiagnostic[] | undefined {
+export function serializeDiagnostics(
+  diagnostics: readonly Diagnostic[],
+): StoredDiagnostic[] | undefined {
   const stored: StoredDiagnostic[] = [];
   for (const item of diagnostics) {
     const nostics = item.diagnostic;
@@ -1080,7 +1088,7 @@ function serializeDiagnostics(diagnostics: readonly Diagnostic[]): StoredDiagnos
   return stored;
 }
 
-function reviveDiagnostic(stored: StoredDiagnostic): Diagnostic {
+export function reviveDiagnostic(stored: StoredDiagnostic): Diagnostic {
   return { ...stored, diagnostic: new NosticsDiagnostic(stored.diagnostic) };
 }
 

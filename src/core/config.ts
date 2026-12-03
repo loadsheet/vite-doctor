@@ -50,6 +50,13 @@ export interface DoctorRunOptions {
   structuralReview?: boolean;
   profile?: boolean;
   cache?: boolean;
+  /**
+   * Worker threads for file Rules in a run of the whole project without cached results. A number
+   * sets the count; `"auto"` starts up to 4 when the project has 300 or more files; `false` or
+   * `0`, the default, keeps every Rule on the main thread. The `VITE_DOCTOR_WORKERS` environment
+   * variable applies when this is unset.
+   */
+  workers?: number | "auto" | false;
   fix?: boolean;
   unsafeFix?: boolean;
   maxWarnings?: number;
