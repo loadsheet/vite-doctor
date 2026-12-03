@@ -2,6 +2,8 @@
 // writing a local copy over `AnyNode`.
 import type { CallExpression, Expression, NewExpression, Node } from "oxc-parser";
 import { getNodeVisitorKeys } from "./internal/visitor-keys.js";
+import type { ExportDefaultDeclarationKind, Program } from "oxc-parser";
+import type { ScopeVariable, ScriptScope } from "./internal/script-scope.js";
 
 export type { Node };
 export type NodeType = Node["type"];
@@ -237,29 +239,22 @@ function addPatternNames(pattern: Node | null | undefined, names: string[]): str
 }
 
 /** What `export default` exports in `program`: a declaration or an expression. */
-export function defaultExportOf(
-  program: import("oxc-parser").Program,
-): import("oxc-parser").ExportDefaultDeclarationKind | undefined {
+export function defaultExportOf(program: Program): ExportDefaultDeclarationKind | undefined {
   for (const statement of program.body)
     if (statement.type === "ExportDefaultDeclaration") return statement.declaration;
   return undefined;
 }
 
 /** The variables that `node`, a declarator, function, parameter list owner or import, declares. */
-export function declaredVariables(
-  scope: import("./internal/script-scope.js").ScriptScope,
-  node: Node,
-): import("./internal/script-scope.js").ScopeVariable[] {
+export function declaredVariables(scope: ScriptScope, node: Node): ScopeVariable[] {
   // Boundary: scope-manager types its input as TS-ESTree; it analyzed these same oxc nodes.
   return scope.scopeManager.getDeclaredVariables(node as never);
 }
 
 /** A scope's program. oxc parsed it, so it has the oxc node types. */
-export function scopeProgram(
-  scope: import("./internal/script-scope.js").ScriptScope,
-): import("oxc-parser").Program {
+export function scopeProgram(scope: ScriptScope): Program {
   // Boundary: ScriptScope types `ast` as any.
-  const program: import("oxc-parser").Program = scope.ast;
+  const program: Program = scope.ast;
   return program;
 }
 
