@@ -1,5 +1,5 @@
-import { parseSync } from "oxc-parser";
-import { isNode, unwrapExpression, PARENS } from "../../../core/ast.js";
+import { parseSync, type Program } from "oxc-parser";
+import { isNode, unwrapExpression, PARENS, type Node, type NodeOf } from "../../../core/ast.js";
 import { shadowsName } from "./bindings.js";
 import {
   someNode,
@@ -9,7 +9,6 @@ import {
   isIdentifier,
   stringLiteralText,
   outerParens,
-  type Node,
 } from "./nodes.js";
 import { hasAncestor, isUnconditional } from "./unconditional.js";
 
@@ -28,7 +27,7 @@ export interface ImportEdge {
 }
 
 export interface ParsedModule {
-  program: Node;
+  program: Program;
   text: string;
   comments: Array<{ type: string; start: number; end: number }>;
   lineStarts?: number[];
@@ -40,7 +39,7 @@ interface FileReference {
   end: number;
 }
 
-const exportedDeclarationTypes = new Set([
+const exportedDeclarationTypes: ReadonlySet<string> = new Set([
   "FunctionDeclaration",
   "TSDeclareFunction",
   "ClassDeclaration",
@@ -65,7 +64,7 @@ export function parseModule(path: string, text: string): ParsedModule {
       astType: "ts",
       preserveParens: true,
     });
-    const offset = result.errors[0]?.labels[0]?.start;
+    const offset = result.errors.at(0)?.labels.at(0)?.start;
     // Unrecoverable errors discard the whole program, while TypeScript recovers around the
     // broken statement (for example malformed declaration emit), so blank the failing line
     // without shifting offsets and parse again.
@@ -87,25 +86,33 @@ function blankLine(source: string, offset: number): string {
 
 // The reachability checks below mirror TypeScript's AST, which has no node for optional chains
 // or for the export wrapper around declarations.
-function linkParents(program: Node): void {
-  const stack: Array<[Node, Node]> = [[program, undefined]];
-  while (stack.length) {
-    const [node, parent] = stack.pop()!;
-    node.parent = parent;
+function linkParents(program: Program): void {
+  const stack: Array<[Node, Node | undefined]> = [[program, undefined]];
+  for (let entry = stack.pop(); entry; entry = stack.pop()) {
+    const [node, parent] = entry;
+    // Reflect: oxc types Program's `parent` as null, and this walk writes every node's link.
+    Reflect.set(node, "parent", parent);
     for (const key in node) {
       if (key === "parent") continue;
-      const value = node[key];
+      const value: unknown = Reflect.get(node, key);
       const childParent =
         key === "declaration" &&
         (node.type === "ExportNamedDeclaration" ||
-          (node.type === "ExportDefaultDeclaration" && exportedDeclarationTypes.has(value?.type)))
+          (node.type === "ExportDefaultDeclaration" &&
+            exportedDeclarationTypes.has(node.declaration.type)))
           ? parent
           : node;
       if (Array.isArray(value)) {
-        for (let index = 0; index < value.length; index++)
-          if (isNode(value[index]))
-            stack.push([(value[index] = unchain(value[index])), childParent]);
-      } else if (isNode(value)) stack.push([(node[key] = unchain(value)), childParent]);
+        const items: unknown[] = value;
+        for (let index = 0; index < items.length; index++) {
+          const item = items[index];
+          if (isNode(item)) stack.push([(items[index] = unchain(item)), childParent]);
+        }
+      } else if (isNode(value)) {
+        const child = unchain(value);
+        Reflect.set(node, key, child);
+        stack.push([child, childParent]);
+      }
     }
   }
 }
@@ -114,7 +121,7 @@ function unchain(node: Node): Node {
   return node.type === "ChainExpression" ? node.expression : node;
 }
 
-export function hasRuntimeModuleSyntax(program: Node): boolean {
+export function hasRuntimeModuleSyntax(program: Program): boolean {
   if (
     someNode(
       program,
@@ -124,7 +131,7 @@ export function hasRuntimeModuleSyntax(program: Node): boolean {
     )
   )
     return true;
-  return program.body.some((statement: Node) => {
+  return program.body.some((statement) => {
     switch (statement.type) {
       case "ImportDeclaration":
         return (
@@ -132,27 +139,28 @@ export function hasRuntimeModuleSyntax(program: Node): boolean {
           !(
             statement.specifiers.length > 0 &&
             statement.specifiers.every(
-              (specifier: Node) =>
+              (specifier) =>
                 specifier.type === "ImportSpecifier" && specifier.importKind === "type",
             )
           )
         );
-      case "ExportNamedDeclaration":
-        if (statement.declaration)
+      case "ExportNamedDeclaration": {
+        const declaration = statement.declaration;
+        if (declaration)
           return (
-            ![
-              "TSTypeAliasDeclaration",
-              "TSInterfaceDeclaration",
-              "TSImportEqualsDeclaration",
-            ].includes(statement.declaration.type) && !statement.declaration.declare
+            declaration.type !== "TSTypeAliasDeclaration" &&
+            declaration.type !== "TSInterfaceDeclaration" &&
+            declaration.type !== "TSImportEqualsDeclaration" &&
+            !declaration.declare
           );
         return (
           statement.exportKind !== "type" &&
           !(
             statement.specifiers.length > 0 &&
-            statement.specifiers.every((specifier: Node) => specifier.exportKind === "type")
+            statement.specifiers.every((specifier) => specifier.exportKind === "type")
           )
         );
+      }
       case "ExportAllDeclaration":
         return statement.exportKind !== "type";
       case "ExportDefaultDeclaration":
@@ -165,7 +173,7 @@ export function hasRuntimeModuleSyntax(program: Node): boolean {
 
 // Mirrors esbuild, which keeps an unresolvable `import()` for run time instead of failing the
 // build only when directly awaited inside a `try` body of the same function or with a `.catch()` or two-argument `.then()`.
-function handlesAbsence(node: Node): boolean {
+function handlesAbsence(node: NodeOf<"ImportExpression">): boolean {
   for (let target = outerParens(node); ;) {
     const member = target.parent;
     if (member?.type !== "MemberExpression" || member.object !== target) break;
@@ -180,7 +188,7 @@ function handlesAbsence(node: Node): boolean {
   const awaited = outerParens(node);
   if (awaited.parent?.type !== "AwaitExpression") return false;
   for (
-    let child = awaited, parent = awaited.parent;
+    let child: Node = awaited, parent: Node | null | undefined = awaited.parent;
     parent;
     child = parent, parent = parent.parent
   ) {
@@ -200,15 +208,15 @@ export function importEdges(
   const edges: ImportEdge[] = [];
   const supportsStaticImports = !explicitCommonjs;
   function add(
-    literal: Node,
+    source: Node | null | undefined,
     typeOnly: boolean,
     required: boolean,
     probe: boolean | "commonjs" = false,
     resolutionOnly = false,
   ) {
-    literal = unwrapExpression(literal, PARENS);
+    const literal = unwrapExpression(source, PARENS);
     const specifier = stringLiteralText(literal);
-    if (specifier === undefined) return;
+    if (!literal || specifier === undefined) return;
     edges.push({
       specifier,
       start: literal.start,
@@ -225,8 +233,7 @@ export function importEdges(
         node.importKind === "type" ||
         (node.specifiers.length > 0 &&
           node.specifiers.every(
-            (specifier: Node) =>
-              specifier.type === "ImportSpecifier" && specifier.importKind === "type",
+            (specifier) => specifier.type === "ImportSpecifier" && specifier.importKind === "type",
           ));
       if (typeOnly || supportsStaticImports) add(node.source, typeOnly, true);
     } else if (node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") {
@@ -234,7 +241,7 @@ export function importEdges(
         node.exportKind === "type" ||
         (node.type === "ExportNamedDeclaration" &&
           node.specifiers.length > 0 &&
-          node.specifiers.every((specifier: Node) => specifier.exportKind === "type"));
+          node.specifiers.every((specifier) => specifier.exportKind === "type"));
       if (typeOnly || supportsStaticImports) add(node.source, typeOnly, true);
     } else if (
       node.type === "TSImportEqualsDeclaration" &&
@@ -245,8 +252,9 @@ export function importEdges(
       add(node.source, true, false);
     } else if (node.type === "ImportExpression") {
       add(node.source, false, isUnconditional(node, true));
-      if (edges.at(-1)?.start === unwrapExpression(node.source, PARENS).start)
-        edges.at(-1)!.dynamic = { handlesAbsence: handlesAbsence(node) };
+      const edge = edges.at(-1);
+      if (edge?.start === unwrapExpression(node.source, PARENS).start)
+        edge.dynamic = { handlesAbsence: handlesAbsence(node) };
     } else if (node.type === "CallExpression") {
       const member = node.callee;
       const memberName =
@@ -264,14 +272,14 @@ export function importEdges(
           commonjs &&
           !shadowsName(node, "module"))
       )
-        add(node.arguments[0], false, isUnconditional(node, false), "commonjs");
+        add(node.arguments.at(0), false, isUnconditional(node, false), "commonjs");
       else if (
         commonjs &&
         isIdentifier(receiver, "require") &&
         memberName === "resolve" &&
         !shadowsName(node, "require")
       )
-        add(node.arguments[0], false, isUnconditional(node, false), "commonjs", true);
+        add(node.arguments.at(0), false, isUnconditional(node, false), "commonjs", true);
       else if (
         !commonjs &&
         memberName === "resolve" &&
@@ -279,7 +287,7 @@ export function importEdges(
         receiver.meta.name === "import" &&
         receiver.property.name === "meta"
       )
-        add(node.arguments[0], false, isUnconditional(node, false), false, true);
+        add(node.arguments.at(0), false, isUnconditional(node, false), false, true);
     }
   });
   edges.sort((left, right) => left.start - right.start);
@@ -288,11 +296,11 @@ export function importEdges(
     if (comment.type !== "Block" || !text.startsWith("/**")) continue;
     const imports = /\bimport\(\s*["']([^"']+)["']\s*\)/g;
     for (let match; (match = imports.exec(text));) {
-      const start = comment.start + match.index + match[0].indexOf(match[1]!);
+      const start = comment.start + match.index + match[0].indexOf(match[1]);
       edges.push({
-        specifier: match[1]!,
+        specifier: match[1],
         start,
-        end: start + match[1]!.length,
+        end: start + match[1].length,
         kind: "types",
         required: false,
       });
@@ -344,7 +352,7 @@ function referenceDirectives(parsed: ParsedModule): {
       );
       const fileName = match && (match[2] || match[3]);
       if (!fileName) return undefined;
-      const pos = comment.start + match.index + match[1]!.length + 1;
+      const pos = comment.start + match.index + match[1].length + 1;
       return { fileName, pos, end: pos + fileName.length };
     };
     if (argument("no-default-lib")?.fileName === "true") continue;
@@ -367,10 +375,10 @@ export function positionOf(
   let high = lineStarts.length - 1;
   while (low < high) {
     const middle = (low + high + 1) >> 1;
-    if (lineStarts[middle]! <= offset) low = middle;
+    if (lineStarts[middle] <= offset) low = middle;
     else high = middle - 1;
   }
-  return { line: low, character: offset - lineStarts[low]! };
+  return { line: low, character: offset - lineStarts[low] };
 }
 
 function computeLineStarts(text: string): number[] {

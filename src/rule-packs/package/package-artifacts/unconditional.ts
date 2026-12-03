@@ -1,4 +1,11 @@
-import { unwrapExpression, PARENS, TYPE_AND_PARENS } from "../../../core/ast.js";
+import type { Argument } from "oxc-parser";
+import {
+  unwrapExpression,
+  PARENS,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 import {
   isImmediateInvocation,
   isUndefined,
@@ -12,6 +19,8 @@ import {
   isFunctionExpression,
   isClass,
   hasHeritage,
+  computedKey,
+  isDecorated,
   isPropertyDeclaration,
   isPropertyAssignment,
   isOptionalChain,
@@ -28,14 +37,15 @@ import {
   isPrefixUnary,
   isAssignmentTarget,
   outerParens,
-  type Node,
+  type PropertyDeclaration,
 } from "./nodes.js";
 
 // Widened to string so a lookup takes any node type.
 const wrapperTypes: ReadonlySet<string> = TYPE_AND_PARENS;
 
 export function hasAncestor(node: Node, predicate: (node: Node) => boolean): boolean {
-  for (let current = node; current; current = current.parent) if (predicate(current)) return true;
+  for (let current: Node | null | undefined = node; current; current = current.parent)
+    if (predicate(current)) return true;
   return false;
 }
 
@@ -44,12 +54,14 @@ function isDecoratorExpression(node: Node, ancestor: Node): boolean {
     if (current.type === "Decorator")
       return (
         current.parent === ancestor ||
-        (current.parent?.parent === ancestor && ancestor.params?.includes(current.parent))
+        (current.parent?.parent === ancestor &&
+          "params" in ancestor &&
+          ancestor.params.some((param) => param === current.parent))
       );
   return false;
 }
 
-export function isNonAbruptElement(node: Node): boolean {
+export function isNonAbruptElement(node: Node | null | undefined): boolean {
   // Array holes are TypeScript omitted expressions.
   if (!node) return true;
   switch (node.type) {
@@ -60,7 +72,7 @@ export function isNonAbruptElement(node: Node): boolean {
       if (["~", "-", "+"].includes(node.operator))
         return (
           node.argument.type === "Literal" &&
-          !node.argument.regex &&
+          !("regex" in node.argument) &&
           (["number", "string", "boolean"].includes(typeof node.argument.value) ||
             node.argument.value === null ||
             (node.operator !== "+" && typeof node.argument.value === "bigint"))
@@ -76,7 +88,8 @@ export function isNonAbruptElement(node: Node): boolean {
     case "ObjectExpression":
     case "ObjectPattern":
       return node.properties.every(
-        (property: Node) =>
+        (property) =>
+          property.type === "Property" &&
           isPropertyAssignment(property) &&
           literalPropertyName(property.key, property.computed) !== undefined &&
           isNonAbruptElement(property.value),
@@ -100,7 +113,7 @@ function isNonAbruptStatement(statement: Node): boolean {
       return isNonAbruptElement(statement.expression);
     case "VariableDeclaration":
       return statement.declarations.every(
-        (declaration: Node) =>
+        (declaration) =>
           declaration.id.type === "Identifier" &&
           (!declaration.init || isNonAbruptElement(declaration.init)),
       );
@@ -113,12 +126,15 @@ function isNonAbruptStatement(statement: Node): boolean {
   }
 }
 
-function isValidClassHeritage(node: Node): boolean {
-  node = unwrapExpression(node, PARENS);
+function isValidClassHeritage(heritage: Node): boolean {
+  const node = unwrapExpression(heritage, PARENS);
   return (
     isNullLiteral(node) ||
     (node.type === "ClassExpression" && !hasHeritage(node) && node.body.body.length === 0) ||
-    (isFunctionExpression(node) && !node.generator && !node.async)
+    (node.type === "FunctionExpression" &&
+      isFunctionExpression(node) &&
+      !node.generator &&
+      !node.async)
   );
 }
 
@@ -127,6 +143,7 @@ function isExportsTarget(left: Node, assignment: Node): boolean {
   if (left.type !== "MemberExpression") return false;
   const object = left.object;
   const moduleExports =
+    object.type === "MemberExpression" &&
     accessName(object) === "exports" &&
     isIdentifier(object.object, "module") &&
     !shadowsName(assignment, "module");
@@ -147,11 +164,11 @@ function isExportsTarget(left: Node, assignment: Node): boolean {
 function hasAbruptPredecessor(node: Node, parent: Node): boolean {
   switch (parent.type) {
     case "TemplateLiteral": {
-      const index = parent.expressions.findIndex((expression: Node) => isWithin(node, expression));
+      const index = parent.expressions.findIndex((expression) => isWithin(node, expression));
       return (
         index >= 0 &&
-        parent.expressions.slice(0, index).some((expression: Node) => {
-          expression = unwrapExpression(expression, PARENS);
+        parent.expressions.slice(0, index).some((item) => {
+          const expression = unwrapExpression(item, PARENS);
           return (
             !isNonAbruptElement(expression) ||
             !(
@@ -182,21 +199,23 @@ function hasAbruptPredecessor(node: Node, parent: Node): boolean {
         !isNonAbruptElement(parent.left)
       );
     case "SequenceExpression": {
-      const index = parent.expressions.findIndex((expression: Node) => isWithin(node, expression));
+      const index = parent.expressions.findIndex((expression) => isWithin(node, expression));
       return parent.expressions
         .slice(0, Math.max(index, 0))
-        .some((expression: Node) => !isNonAbruptElement(expression));
+        .some((expression) => !isNonAbruptElement(expression));
     }
     case "ArrayPattern":
       if (!isAssignmentTarget(parent)) return false;
     // falls through
-    case "ArrayExpression":
-      return parent.elements
+    case "ArrayExpression": {
+      const elements: ReadonlyArray<Node | null> = parent.elements;
+      return elements
         .slice(
           0,
-          parent.elements.findIndex((item: Node) => item && isWithin(node, item)),
+          elements.findIndex((item) => item && isWithin(node, item)),
         )
-        .some((item: Node) => !isNonAbruptElement(item));
+        .some((item) => !isNonAbruptElement(item));
+    }
     case "CallExpression":
     case "NewExpression":
     case "ImportExpression": {
@@ -213,37 +232,34 @@ function hasAbruptPredecessor(node: Node, parent: Node): boolean {
       );
     }
     case "VariableDeclaration": {
-      const index = parent.declarations.findIndex((declaration: Node) =>
-        isWithin(node, declaration),
-      );
+      const index = parent.declarations.findIndex((declaration) => isWithin(node, declaration));
       return (
         index >= 0 &&
         parent.declarations
           .slice(0, index)
-          .some(
-            (declaration: Node) =>
-              Boolean(declaration.init) && !isNonAbruptElement(declaration.init),
-          )
+          .some((declaration) => Boolean(declaration.init) && !isNonAbruptElement(declaration.init))
       );
     }
     case "ObjectPattern":
       if (!isAssignmentTarget(parent)) return false;
     // falls through
     case "ObjectExpression": {
-      const index = parent.properties.findIndex((property: Node) => isWithin(node, property));
-      const current = parent.properties[index];
+      const properties: readonly Node[] = parent.properties;
+      const index = properties.findIndex((property) => isWithin(node, property));
+      const current = properties[index];
       return (
         index >= 0 &&
-        (parent.properties
+        (properties
           .slice(0, index)
           .some(
-            (property: Node) =>
+            (property) =>
               property.type !== "Property" ||
               property.shorthand ||
               (property.computed && !isNonAbruptElement(property.key)) ||
               (isPropertyAssignment(property) && !isNonAbruptElement(property.value)),
           ) ||
-          (isPropertyAssignment(current) &&
+          (current.type === "Property" &&
+            isPropertyAssignment(current) &&
             current.computed &&
             isWithin(node, current.value) &&
             !isNonAbruptElement(current.key)))
@@ -265,9 +281,9 @@ function isNonCallable(node: Node): boolean {
   );
 }
 
-function isImmediateField(field: Node): boolean {
+function isImmediateField(field: PropertyDeclaration): boolean {
   const owner = field.parent?.parent;
-  if (owner?.type !== "ClassExpression" || hasHeritage(owner) || owner.decorators?.length)
+  if (owner?.type !== "ClassExpression" || hasHeritage(owner) || owner.decorators.length > 0)
     return false;
   const expression = outerParens(owner);
   const call = expression.parent;
@@ -278,7 +294,7 @@ function isImmediateField(field: Node): boolean {
   )
     return false;
   for (const member of owner.body.body) {
-    if (member.computed || member.type === "StaticBlock" || member.decorators?.length) return false;
+    if (computedKey(member) || member.type === "StaticBlock" || isDecorated(member)) return false;
     if (
       isPropertyDeclaration(member) &&
       member !== field &&
@@ -291,28 +307,30 @@ function isImmediateField(field: Node): boolean {
   return true;
 }
 
-function hasAbruptClassPrefix(member: Node, node: Node): boolean {
+function hasAbruptClassPrefix(
+  member: PropertyDeclaration | NodeOf<"StaticBlock">,
+  node: Node,
+): boolean {
   const owner = member.parent?.parent;
   if (!isClass(owner)) return false;
   const members = owner.body.body;
   return (
-    (owner.superClass && !isValidClassHeritage(owner.superClass)) ||
+    (owner.superClass !== null && !isValidClassHeritage(owner.superClass)) ||
     (isPropertyDeclaration(member) &&
       member.computed &&
-      member.value &&
+      member.value !== null &&
       isWithin(node, member.value) &&
       !isNonAbruptElement(member.key)) ||
-    members
-      .slice(0, members.indexOf(member))
-      .some(
-        (previous: Node) =>
-          (previous.computed && !isNonAbruptElement(previous.key)) ||
-          (previous.type === "StaticBlock" && !previous.body.every(isNonAbruptStatement)) ||
-          (isPropertyDeclaration(previous) &&
-            previous.static &&
-            previous.value &&
-            !isNonAbruptElement(previous.value)),
-      )
+    members.slice(0, members.indexOf(member)).some(
+      (previous) =>
+        // isNonAbruptElement(undefined) holds, so this only checks computed keys.
+        !isNonAbruptElement(computedKey(previous)) ||
+        (previous.type === "StaticBlock" && !previous.body.every(isNonAbruptStatement)) ||
+        (isPropertyDeclaration(previous) &&
+          previous.static &&
+          previous.value !== null &&
+          !isNonAbruptElement(previous.value)),
+    )
   );
 }
 
@@ -321,7 +339,7 @@ function hasAbruptClassPrefix(member: Node, node: Node): boolean {
  * `.then()` chain, or undefined when the call is not loaded on every path through them.
  */
 function awaitedChain(
-  node: Node,
+  node: NodeOf<"CallExpression" | "ImportExpression">,
   dynamic: boolean,
 ): { calls: Set<Node>; immediate: boolean } | undefined {
   if (
@@ -342,7 +360,7 @@ function awaitedChain(
     awaited.calls.add(invocation);
     awaited.immediate = true;
   }
-  for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
+  for (let ancestor: Node | null | undefined = node.parent; ancestor; ancestor = ancestor.parent) {
     if (ancestor.type !== "ArrowFunctionExpression" && !isFunctionExpression(ancestor)) continue;
     if (!isImmediateInvocation(ancestor, node, true)) break;
     const invocation = awaitedInvocation(ancestor);
@@ -362,18 +380,16 @@ function loadedExpression(node: Node): Node | undefined {
   let expression = node;
   for (;;) {
     const parent = expression.parent;
-    if (wrapperTypes.has(parent?.type)) {
+    if (parent && wrapperTypes.has(parent.type)) {
       expression = parent;
       continue;
     }
     // TypeScript nests comma expressions to the left, so only the last operand of a sequence
     // with non-abrupt predecessors climbs out of it.
     if (parent?.type !== "SequenceExpression") return expression;
-    const index = parent.expressions.indexOf(expression);
-    if (
-      index !== parent.expressions.length - 1 ||
-      !parent.expressions.slice(0, index).every(isNonAbruptElement)
-    )
+    const expressions: readonly Node[] = parent.expressions;
+    const index = expressions.indexOf(expression);
+    if (index !== expressions.length - 1 || !expressions.slice(0, index).every(isNonAbruptElement))
       return undefined;
     expression = parent;
   }
@@ -386,7 +402,7 @@ function loadedExpression(node: Node): Node | undefined {
  */
 function promiseChain(expression: Node, calls: Set<Node>): Node | undefined {
   if (expression.parent?.type === "ArrayExpression") {
-    const elements = expression.parent.elements;
+    const elements: ReadonlyArray<Node | null> = expression.parent.elements;
     if (!elements.slice(0, elements.indexOf(expression)).every(isNonAbruptElement))
       return undefined;
     const array = outerParens(expression.parent);
@@ -405,6 +421,7 @@ function promiseChain(expression: Node, calls: Set<Node>): Node | undefined {
   }
   for (;;) {
     const member = expression.parent;
+    if (member?.type !== "MemberExpression") return expression;
     const name = accessName(member);
     if (name === undefined) return expression;
     const call = member.parent;
@@ -424,17 +441,22 @@ function promiseChain(expression: Node, calls: Set<Node>): Node | undefined {
 }
 
 /** Whether a `.then()`, `.catch()` or `.finally()` call with `args` may turn a rejection into a value. */
-function mayRecover(name: string, args: Node[]): boolean {
-  if (name === "then") return args.length > 2 || (args[1] && !isNonCallable(args[1]));
+function mayRecover(name: string, args: Argument[]): boolean {
+  if (name === "then") {
+    const onRejected = args.at(1);
+    return args.length > 2 || (onRejected !== undefined && !isNonCallable(onRejected));
+  }
+  const handler = args.at(0);
   return (
     args.length > 1 ||
     (name === "catch" &&
-      args[0] &&
-      !isNonCallable(args[0]) &&
+      handler !== undefined &&
+      !isNonCallable(handler) &&
       !(
-        (args[0].type === "ArrowFunctionExpression" || isFunctionExpression(args[0])) &&
-        args[0].body.type === "BlockStatement" &&
-        isRethrowingCatch(args[0].body)
+        (handler.type === "ArrowFunctionExpression" ||
+          (handler.type === "FunctionExpression" && isFunctionExpression(handler))) &&
+        handler.body?.type === "BlockStatement" &&
+        isRethrowingCatch(handler.body)
       ))
   );
 }
@@ -446,7 +468,8 @@ function awaitedReturn(expression: Node, load: Node): Node | undefined {
   const body = returned.parent;
   const immediate = body?.type === "BlockStatement" ? body.parent : body;
   if (
-    !(isFunctionExpression(immediate) || immediate?.type === "ArrowFunctionExpression") ||
+    !immediate ||
+    !(isFunctionExpression(immediate) || immediate.type === "ArrowFunctionExpression") ||
     !isImmediateInvocation(immediate, load, true)
   )
     return undefined;
@@ -487,33 +510,37 @@ function leavesNodeConditional(node: Node, parent: Node, dynamic: boolean): bool
     ((parent.type === "ForInStatement" || parent.type === "ForOfStatement") &&
       !isWithin(node, parent.right)) ||
     (parent.type === "TryStatement" &&
-      ((parent.handler &&
+      ((parent.handler !== null &&
         (isWithin(node, parent.handler) ||
           (isWithin(node, parent.block) &&
             (!isRethrowingCatch(parent.handler.body) ||
               parent.block.body
                 .slice(
                   0,
-                  parent.block.body.findIndex((statement: Node) => isWithin(node, statement)),
+                  parent.block.body.findIndex((statement) => isWithin(node, statement)),
                 )
-                .some((statement: Node) => !isNonAbruptStatement(statement)))))) ||
-        (parent.finalizer &&
+                .some((statement) => !isNonAbruptStatement(statement)))))) ||
+        (parent.finalizer !== null &&
           !isWithin(node, parent.finalizer) &&
           hasAbruptCompletion(parent.finalizer, false)))) ||
     ((parent.type === "LogicalExpression" ||
       (parent.type === "AssignmentExpression" &&
         ["&&=", "||=", "??="].includes(parent.operator))) &&
       isWithin(node, parent.right)) ||
-    (isOptionalChain(parent) &&
+    ((parent.type === "CallExpression" || parent.type === "MemberExpression") &&
+      isOptionalChain(parent) &&
       (parent.type === "CallExpression" || parent.computed) &&
       !isWithin(node, parent.type === "CallExpression" ? parent.callee : parent.object))
   );
 }
 
-export function isUnconditional(node: Node, dynamic: boolean): boolean {
+export function isUnconditional(
+  node: NodeOf<"CallExpression" | "ImportExpression">,
+  dynamic: boolean,
+): boolean {
   const awaited = awaitedChain(node, dynamic);
   if (!awaited) return false;
-  for (let parent = node.parent; parent; parent = parent.parent) {
+  for (let parent: Node | null | undefined = node.parent; parent; parent = parent.parent) {
     if (hasAbruptPredecessor(node, parent)) return false;
     if (leavesNodeConditional(node, parent, dynamic)) return false;
     if (
@@ -521,21 +548,20 @@ export function isUnconditional(node: Node, dynamic: boolean): boolean {
       parent.type === "Program" ||
       parent.type === "StaticBlock"
     ) {
-      const statements = parent.body;
-      const index = statements.findIndex((statement: Node) => isWithin(node, statement));
+      const statements: readonly Node[] = parent.body;
+      const index = statements.findIndex((statement) => isWithin(node, statement));
       if (
         awaited.immediate &&
         parent.type === "BlockStatement" &&
         isFunctionLike(parent.parent) &&
-        statements.slice(0, index).some((statement: Node) => !isNonAbruptStatement(statement))
+        statements.slice(0, index).some((statement) => !isNonAbruptStatement(statement))
       )
         return false;
       if (
         statements
           .slice(0, index)
           .some(
-            (statement: Node) =>
-              isDefinitelyAbrupt(statement) || hasAbruptCompletion(statement, false),
+            (statement) => isDefinitelyAbrupt(statement) || hasAbruptCompletion(statement, false),
           )
       )
         return false;
@@ -575,12 +601,12 @@ function isDefinitelyAbrupt(statement: Node): boolean {
     case "ContinueStatement":
       return true;
     case "TryStatement":
-      return Boolean(statement.finalizer) && isDefinitelyAbrupt(statement.finalizer);
+      return statement.finalizer !== null && isDefinitelyAbrupt(statement.finalizer);
     case "BlockStatement":
       return statement.body.some(isDefinitelyAbrupt);
     case "IfStatement":
       return (
-        Boolean(statement.alternate) &&
+        statement.alternate !== null &&
         isDefinitelyAbrupt(statement.consequent) &&
         isDefinitelyAbrupt(statement.alternate)
       );
@@ -589,25 +615,24 @@ function isDefinitelyAbrupt(statement: Node): boolean {
   }
 }
 
-function isRethrowingCatch(block: Node): boolean {
-  const statements = block.body;
+function isRethrowingCatch(block: NodeOf<"BlockStatement">): boolean {
+  const statements: readonly Node[] = block.body;
   const last = statements.at(-1);
   return (
-    !!last &&
+    last !== undefined &&
     statements.slice(0, -1).every(isNonAbruptStatement) &&
     (last.type === "ThrowStatement" ||
       (last.type === "BlockStatement" && isRethrowingCatch(last)) ||
       (last.type === "IfStatement" &&
-        !!last.alternate &&
         last.consequent.type === "BlockStatement" &&
-        last.alternate.type === "BlockStatement" &&
+        last.alternate?.type === "BlockStatement" &&
         isRethrowingCatch(last.consequent) &&
         isRethrowingCatch(last.alternate)))
   );
 }
 
-function literalTruthiness(node: Node): boolean | undefined {
-  node = unwrapExpression(node, PARENS);
+function literalTruthiness(expression: Node): boolean | undefined {
+  const node = unwrapExpression(expression, PARENS);
   if (isBooleanLiteral(node, true)) return true;
   if (isBooleanLiteral(node, false) || isNullLiteral(node)) return false;
   const text = stringLiteralText(node);
@@ -620,7 +645,7 @@ function literalTruthiness(node: Node): boolean | undefined {
   return undefined;
 }
 
-const iterationTypes = new Set([
+const iterationTypes: ReadonlySet<string> = new Set([
   "ForStatement",
   "ForInStatement",
   "ForOfStatement",
@@ -629,46 +654,53 @@ const iterationTypes = new Set([
 ]);
 
 function hasAbruptCompletion(statement: Node, includeThrow = true): boolean {
-  let abrupt = false;
-  function visit(node: Node) {
-    if (abrupt || isFunctionLike(node)) return;
-    if (node.type === "IfStatement") {
-      visit(node.test);
-      const condition = literalTruthiness(node.test);
-      if (condition !== false) visit(node.consequent);
-      if (condition !== true && node.alternate) visit(node.alternate);
-      return;
-    }
-    if (
-      (node.type === "WhileStatement" && literalTruthiness(node.test) === false) ||
-      (node.type === "ForStatement" && node.test && literalTruthiness(node.test) === false)
-    )
-      return;
-    if (node.type === "TryStatement" && node.finalizer && isDefinitelyAbrupt(node.finalizer)) {
-      visit(node.finalizer);
-      return;
-    }
-    if (node.type === "ReturnStatement" || (includeThrow && node.type === "ThrowStatement"))
-      abrupt = true;
-    if (node.type === "BreakStatement" || node.type === "ContinueStatement") {
-      let target = node.parent;
-      while (target) {
-        if (
-          node.label
-            ? target.type === "LabeledStatement" && target.label.name === node.label.name
-            : iterationTypes.has(target.type) ||
-              (node.type === "BreakStatement" && target.type === "SwitchStatement")
-        )
-          break;
-        target = target.parent;
-      }
-      if (target && !isWithin(target, statement)) {
-        const loop = target.type === "LabeledStatement" ? target.body : target;
-        if (node.type === "BreakStatement" || loop !== statement.parent) abrupt = true;
-      }
-    }
-    for (const child of childNodes(node)) visit(child);
+  return completesAbruptly(statement, statement, includeThrow);
+}
+
+/** Whether `node`, inside `statement`, may return, throw or jump out of `statement`. */
+function completesAbruptly(node: Node, statement: Node, includeThrow: boolean): boolean {
+  if (isFunctionLike(node)) return false;
+  if (node.type === "IfStatement") {
+    const condition = literalTruthiness(node.test);
+    return (
+      completesAbruptly(node.test, statement, includeThrow) ||
+      (condition !== false && completesAbruptly(node.consequent, statement, includeThrow)) ||
+      (condition !== true &&
+        node.alternate !== null &&
+        completesAbruptly(node.alternate, statement, includeThrow))
+    );
   }
-  visit(statement);
-  return abrupt;
+  if (
+    (node.type === "WhileStatement" && literalTruthiness(node.test) === false) ||
+    (node.type === "ForStatement" && node.test && literalTruthiness(node.test) === false)
+  )
+    return false;
+  if (node.type === "TryStatement" && node.finalizer && isDefinitelyAbrupt(node.finalizer))
+    return completesAbruptly(node.finalizer, statement, includeThrow);
+  if (node.type === "ReturnStatement" || (includeThrow && node.type === "ThrowStatement"))
+    return true;
+  if (
+    (node.type === "BreakStatement" || node.type === "ContinueStatement") &&
+    jumpsOut(node, statement)
+  )
+    return true;
+  return childNodes(node).some((child) => completesAbruptly(child, statement, includeThrow));
+}
+
+/** Whether a `break` or `continue` leaves `statement`, or continues the loop around it. */
+function jumpsOut(jump: NodeOf<"BreakStatement" | "ContinueStatement">, statement: Node): boolean {
+  let target: Node | null | undefined = jump.parent;
+  while (target) {
+    if (
+      jump.label
+        ? target.type === "LabeledStatement" && target.label.name === jump.label.name
+        : iterationTypes.has(target.type) ||
+          (jump.type === "BreakStatement" && target.type === "SwitchStatement")
+    )
+      break;
+    target = target.parent;
+  }
+  if (!target || isWithin(target, statement)) return false;
+  const loop = target.type === "LabeledStatement" ? target.body : target;
+  return jump.type === "BreakStatement" || loop !== statement.parent;
 }
