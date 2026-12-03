@@ -21,6 +21,23 @@ type Scope = {
   types: Set<string>;
 };
 
+/** What createLocalEvidence learns about one program: its scopes, parents and writes. */
+type EvidenceState = {
+  /** The scope each node is in. */
+  scopes: WeakMap<object, Scope>;
+  parents: WeakMap<object, AnyNode>;
+  /** Every assignment, update and delete target, in source order. */
+  writes: AnyNode[];
+  identifiers: AnyNode[];
+  /** The exported members of each namespace scope. */
+  namespaces: WeakMap<Scope, Map<string, Scope>>;
+  root: Scope;
+  writtenTargets: Set<AnyNode>;
+  /** Bindings whose object a member write changes. */
+  memberWrites: Set<Binding>;
+  unwrapArrayAssertions: boolean;
+};
+
 export function expression(node: AnyNode, unwrapAssertions = false): AnyNode {
   while (
     node &&
@@ -49,12 +66,17 @@ export function arrayMethod(node: AnyNode): { object: AnyNode; name: string } | 
 }
 
 export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = true } = {}) {
-  const scopes = new WeakMap<object, Scope>();
-  const parents = new WeakMap<object, AnyNode>();
-  const writes: AnyNode[] = [];
-  const identifiers: AnyNode[] = [];
-  const namespaces = new WeakMap<Scope, Map<string, Scope>>();
-  const root: Scope = { owner: program, bindings: new Map(), types: new Set() };
+  const state: EvidenceState = {
+    scopes: new WeakMap(),
+    parents: new WeakMap(),
+    writes: [],
+    identifiers: [],
+    namespaces: new WeakMap(),
+    root: { owner: program, bindings: new Map(), types: new Set() },
+    writtenTargets: new Set(),
+    memberWrites: new Set(),
+    unwrapArrayAssertions,
+  };
   function bind(pattern: AnyNode, scope: Scope, info: Omit<Binding, "node" | "written" | "owner">) {
     if (!pattern) return;
     if (pattern.type === "Identifier") {
@@ -137,8 +159,8 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
       ["TSModuleBlock", "TSModuleDeclaration"].includes(node.body?.type)
     ) {
       const owner = exports ?? outer;
-      let members = namespaces.get(owner);
-      if (!members) namespaces.set(owner, (members = new Map()));
+      let members = state.namespaces.get(owner);
+      if (!members) state.namespaces.set(owner, (members = new Map()));
       let shared = members.get(node.id.name);
       if (!shared) {
         shared = { parent: owner, owner: outer.owner, bindings: new Map(), types: new Set() };
@@ -150,15 +172,15 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
         bindings: new Map(),
         types: new Set(),
       };
-      scopes.set(node, outer);
-      scopes.set(node.body, local);
+      state.scopes.set(node, outer);
+      state.scopes.set(node.body, local);
       if (node.body.type === "TSModuleDeclaration") {
         collect(node.body, local, shared);
         return;
       }
       for (const statement of node.body.body) {
         if (statement.type === "ExportNamedDeclaration" && statement.declaration) {
-          scopes.set(statement, local);
+          state.scopes.set(statement, local);
           collect(statement.declaration, local, shared);
         } else {
           collect(statement, local);
@@ -203,7 +225,7 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
     }
     if (node.type === "ClassExpression") bind(node.id, scope, { kind: "other" });
     if (node.type === "CatchClause") bind(node.param, scope, { kind: "other" });
-    scopes.set(node, scope);
+    state.scopes.set(node, scope);
     if (node.type === "VariableDeclaration") {
       let target = scope;
       if (node.kind === "var")
@@ -211,26 +233,27 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
       for (const declaration of node.declarations)
         bind(declaration.id, target, { kind: node.kind, init: declaration.init });
     }
-    if (node.type === "Identifier") identifiers.push(node);
-    if (node.type === "AssignmentExpression") writes.push(node.left);
-    if (node.type === "UpdateExpression") writes.push(node.argument);
-    if (node.type === "UnaryExpression" && node.operator === "delete") writes.push(node.argument);
+    if (node.type === "Identifier") state.identifiers.push(node);
+    if (node.type === "AssignmentExpression") state.writes.push(node.left);
+    if (node.type === "UpdateExpression") state.writes.push(node.argument);
+    if (node.type === "UnaryExpression" && node.operator === "delete")
+      state.writes.push(node.argument);
     if (
       ["ForOfStatement", "ForInStatement"].includes(node.type) &&
       node.left?.type !== "VariableDeclaration"
     )
-      writes.push(node.left);
+      state.writes.push(node.left);
     for (const key of getNodeVisitorKeys(node)) {
       const value = node[key];
       for (const child of Array.isArray(value) ? value : [value]) {
-        if (child?.type) parents.set(child, node);
+        if (child?.type) state.parents.set(child, node);
         collect(child, scope);
       }
     }
   }
-  collect(program, root);
+  collect(program, state.root);
   function propertyWritten(objectName: string, propertyName: string): boolean {
-    return writes.some((write) => {
+    return state.writes.some((write) => {
       if (write?.type !== "MemberExpression" && write?.type !== "StaticMemberExpression")
         return false;
       if (write.object?.type !== "Identifier" || write.object.name !== objectName) return false;
@@ -241,15 +264,13 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
   function binding(node: AnyNode): Binding | null {
     node = expression(node);
     if (node?.type !== "Identifier") return null;
-    for (let scope = scopes.get(node); scope; scope = scope.parent) {
+    for (let scope = state.scopes.get(node); scope; scope = scope.parent) {
       const found = scope.bindings.get(node.name);
       if (found)
         return found.length === 1 ? found[0]! : { ...found[0]!, kind: "ambiguous", written: true };
     }
     return null;
   }
-  const writtenTargets = new Set<AnyNode>();
-  const memberWrites = new Set<Binding>();
   function memberRootBinding(node: AnyNode): Binding | null {
     node = expression(node, true);
     while (isMemberExpression(node)) node = expression(node.object, true);
@@ -258,13 +279,16 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
   function markWrite(node: AnyNode) {
     node = expression(node);
     if (!node) return;
-    writtenTargets.add(node);
+    state.writtenTargets.add(node);
     if (node.type === "Identifier") {
       const target = binding(node);
-      if (target && target.owner === scopes.get(node)?.owner) target.written = true;
+      if (target && target.owner === state.scopes.get(node)?.owner) target.written = true;
     } else if (isMemberExpression(node)) {
-      for (let target = memberRootBinding(node.object); target && !memberWrites.has(target);) {
-        memberWrites.add(target);
+      for (
+        let target = memberRootBinding(node.object);
+        target && !state.memberWrites.has(target);
+      ) {
+        state.memberWrites.add(target);
         target = target.kind === "const" ? memberRootBinding(target.init) : null;
       }
     } else if (node.type === "AssignmentPattern") markWrite(node.left);
@@ -273,11 +297,11 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
     else if (node.type === "ObjectPattern")
       for (const item of node.properties) markWrite(item.value ?? item.argument);
   }
-  for (const write of writes) markWrite(write);
+  for (const write of state.writes) markWrite(write);
   function references(declaration: AnyNode): AnyNode[] {
-    return identifiers.filter((identifier) => {
+    return state.identifiers.filter((identifier) => {
       if (identifier === declaration) return false;
-      const parent = parents.get(identifier);
+      const parent = state.parents.get(identifier);
       if (
         (["MemberExpression", "StaticMemberExpression"].includes(parent?.type) &&
           parent.property === identifier &&
@@ -301,7 +325,7 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
       node.typeName.name !== name
     )
       return false;
-    for (let scope = scopes.get(node); scope; scope = scope.parent)
+    for (let scope = state.scopes.get(node); scope; scope = scope.parent)
       if (scope.types.has(name)) return false;
     return true;
   }
@@ -327,19 +351,19 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
     return globalType(node, "Array") || globalType(node, "ReadonlyArray");
   }
   function deferredParameterReference(node: AnyNode, owner: AnyNode): boolean {
-    for (let current = node; current && current !== owner; current = parents.get(current)) {
+    for (let current = node; current && current !== owner; current = state.parents.get(current)) {
       if (!["FunctionExpression", "ArrowFunctionExpression"].includes(current.type)) continue;
       let value = current;
-      let parent = parents.get(value);
+      let parent = state.parents.get(value);
       while (parent && expression(parent) === value) {
         value = parent;
-        parent = parents.get(value);
+        parent = state.parents.get(value);
       }
       // A function stored as a parameter default is not called by that initializer.
       if (
         parent?.type === "AssignmentPattern" &&
         parent.right === value &&
-        parents.get(parent) === owner
+        state.parents.get(parent) === owner
       )
         return true;
       // Unknown calls may invoke callbacks synchronously. Only known, unshadowed
@@ -358,7 +382,7 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
     return false;
   }
   function isArray(node: AnyNode, seen = new Set<Binding>()): boolean {
-    node = expression(node, unwrapArrayAssertions);
+    node = expression(node, state.unwrapArrayAssertions);
     if (!node) return false;
     if (node.type === "ArrayExpression") return true;
     if (node.type === "Identifier") {
@@ -459,7 +483,7 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
       !target ||
       (owner && target.owner !== owner) ||
       target.written ||
-      memberWrites.has(target) ||
+      state.memberWrites.has(target) ||
       seen.has(target)
     )
       return false;
@@ -488,16 +512,16 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
     binding,
     propertyWritten,
     references,
-    parent: (node: AnyNode) => parents.get(node),
-    written: (node: AnyNode) => writtenTargets.has(node),
+    parent: (node: AnyNode) => state.parents.get(node),
+    written: (node: AnyNode) => state.writtenTargets.has(node),
     memberWritten: (node: AnyNode) => {
       const target = binding(node);
-      return target !== null && memberWrites.has(target);
+      return target !== null && state.memberWrites.has(target);
     },
     broadType,
     globalType,
     isArray,
     known,
-    owner: (node: AnyNode) => scopes.get(node)?.owner,
+    owner: (node: AnyNode) => state.scopes.get(node)?.owner,
   };
 }
