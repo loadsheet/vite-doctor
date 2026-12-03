@@ -1,3 +1,4 @@
+import type { PropertyDefinition, TSType } from "oxc-parser";
 import { createRule, type RuleContext } from "../../../core/index.js";
 import {
   acceptsStorageItem,
@@ -7,13 +8,19 @@ import {
 } from "./json-type-claims.js";
 import { createLocalEvidence, expression } from "./local-evidence.js";
 import {
+  type FunctionNode,
+  isFunctionNode,
   isOutermostTypeAssertion,
   isTypeAssertion,
   report,
-  unwrapExpression,
-  type AnyNode,
 } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
+import {
+  parentOf,
+  TYPE_PARENS_CHAIN_AWAIT,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 
 const ruleId = "typescript/boundaries/no-unvalidated-deserialization";
 const globalObjectNames = new Set(["globalThis", "window"]);
@@ -50,7 +57,12 @@ export const noUnvalidatedDeserialization = createRule({
   create(ctx) {
     let evidence: LocalEvidence;
     let types: TypeScope;
-    const checkClaim = (value: AnyNode, claim: AnyNode, at: AnyNode = value, fn?: AnyNode) => {
+    const checkClaim = (
+      value: Node,
+      claim: TSType | null | undefined,
+      at: Node = value,
+      fn?: FunctionNode,
+    ) => {
       if (!claim) return;
       const source = untrustedSource(ctx, evidence, value);
       if (!source) return;
@@ -59,30 +71,31 @@ export const noUnvalidatedDeserialization = createRule({
       if ((fn && isAnyType(claim)) || isHonestClaim(ctx, types, source, claim)) return;
       reportBoundary(ctx, at, source, claim);
     };
-    const visitAssertion = (node: AnyNode) => {
+    const visitAssertion = (node: NodeOf<"TSAsExpression" | "TSTypeAssertion">) => {
       if (isOutermostTypeAssertion(node)) checkClaim(node.expression, node.typeAnnotation, node);
     };
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         evidence = createLocalEvidence(node);
         types = createTypeScope(ctx.file.path, node);
       },
       TSAsExpression: visitAssertion,
       TSTypeAssertion: visitAssertion,
-      ReturnStatement(node: AnyNode) {
+      ReturnStatement(node) {
         if (!node.argument || isTypeAssertion(node.argument)) return;
         const fn = containingFunction(node);
         checkClaim(node.argument, fn?.returnType?.typeAnnotation, node.argument, fn);
       },
-      ArrowFunctionExpression(node: AnyNode) {
-        if (node.body?.type === "BlockStatement" || isTypeAssertion(node.body)) return;
+      ArrowFunctionExpression(node) {
+        if (node.body.type === "BlockStatement" || isTypeAssertion(node.body)) return;
         checkClaim(node.body, node.returnType?.typeAnnotation, node.body, node);
       },
-      PropertyDefinition(node: AnyNode) {
+      // The visitor type for PropertyDefinition is never: its `type` is a union.
+      PropertyDefinition(node: PropertyDefinition) {
         const claim = node.typeAnnotation?.typeAnnotation;
         if (node.value && claim && !isAnyType(claim)) checkClaim(node.value, claim);
       },
-      VariableDeclarator(node: AnyNode) {
+      VariableDeclarator(node) {
         const claim = node.id.typeAnnotation?.typeAnnotation;
         if (node.init && claim && !isAnyType(claim)) checkClaim(node.init, claim);
       },
@@ -98,14 +111,14 @@ function isHonestClaim(
   ctx: RuleContext,
   types: TypeScope,
   source: UntrustedSource,
-  claim: AnyNode,
+  claim: TSType,
 ): boolean {
   return source.kind === "storage"
     ? acceptsStorageItem(ctx, types, claim)
     : isHonestJsonType(ctx, types, claim);
 }
 
-function reportBoundary(ctx: RuleContext, node: AnyNode, source: UntrustedSource, claim: AnyNode) {
+function reportBoundary(ctx: RuleContext, node: Node, source: UntrustedSource, claim: TSType) {
   const type = typeText(ctx, claim);
   if (source.kind === "storage") {
     report(
@@ -126,7 +139,7 @@ function reportBoundary(ctx: RuleContext, node: AnyNode, source: UntrustedSource
   );
 }
 
-function typeText(ctx: RuleContext, node: AnyNode): string {
+function typeText(ctx: RuleContext, node: Node): string {
   const text = ctx.file.text.slice(node.start, node.end).replace(/\s+/g, " ").trim();
   return text.length > 80 ? `${text.slice(0, 77)}...` : text;
 }
@@ -134,23 +147,21 @@ function typeText(ctx: RuleContext, node: AnyNode): string {
 function untrustedSource(
   ctx: RuleContext,
   evidence: LocalEvidence,
-  value: AnyNode,
+  value: Node,
 ): UntrustedSource | null {
-  const node = unwrapExpression(value);
-  if (node?.type !== "CallExpression") return null;
+  const node = unwrapExpression(value, TYPE_PARENS_CHAIN_AWAIT);
+  if (node.type !== "CallExpression") return null;
   const callee = node.callee;
-  if (callee?.type !== "MemberExpression" && callee?.type !== "StaticMemberExpression") {
-    return null;
-  }
+  if (callee.type !== "MemberExpression") return null;
   const propertyName = memberPropertyName(callee);
-  const promised = expression(value, true)?.type !== "AwaitExpression";
+  const promised = expression(value, true).type !== "AwaitExpression";
   if (propertyName === "catch" && !node.optional && !callee.optional) {
     const source = untrustedSource(ctx, evidence, callee.object);
     return source?.kind === "fetch-json" && source.promised ? { ...source, promised } : null;
   }
   const objectName = deserializerObjectName(ctx, callee.object);
   if (objectName === "JSON" && propertyName === "parse") {
-    return isJsonStringifyCall(ctx, node.arguments?.[0])
+    return isJsonStringifyCall(ctx, node.arguments[0])
       ? null
       : { label: "JSON.parse()", kind: "json" };
   }
@@ -164,13 +175,13 @@ function untrustedSource(
   if (
     propertyName !== "json" ||
     node.optional ||
-    node.arguments?.length ||
+    node.arguments.length ||
     fetchValue(evidence, callee.object) !== "body"
   ) {
     return null;
   }
-  const receiver = unwrapExpression(callee.object);
-  const label = receiver?.type === "Identifier" ? `${receiver.name}.json()` : "Response.json()";
+  const receiver = unwrapExpression(callee.object, TYPE_PARENS_CHAIN_AWAIT);
+  const label = receiver.type === "Identifier" ? `${receiver.name}.json()` : "Response.json()";
   return { label, kind: "fetch-json", promised };
 }
 
@@ -178,8 +189,8 @@ type FetchValue = "body" | "promise";
 
 function fetchValue(
   evidence: LocalEvidence,
-  value: AnyNode,
-  seen = new Set<AnyNode>(),
+  value: Node | null | undefined,
+  seen = new Set<Node>(),
 ): FetchValue | null {
   const node = expression(value, true);
   if (!node || seen.has(node)) return null;
@@ -210,9 +221,10 @@ function fetchValue(
   const annotated = fetchType(evidence, target.annotation);
   if (annotated) return annotated;
   if (target.kind === "const") return fetchValue(evidence, target.init, seen);
-  if (target.kind !== "parameter" || target.owner.params[0] !== target.node) return null;
+  if (target.kind !== "parameter" || !isFunctionNode(target.owner)) return null;
+  if (target.owner.params[0] !== target.node) return null;
 
-  let callback = target.owner;
+  let callback: Node = target.owner;
   let call = evidence.parent(callback);
   while (call && expression(call, true) === target.owner) {
     callback = call;
@@ -229,89 +241,89 @@ function fetchValue(
   return null;
 }
 
-function fetchType(evidence: LocalEvidence, annotation: AnyNode): FetchValue | null {
+function fetchType(
+  evidence: LocalEvidence,
+  annotation: TSType | null | undefined,
+): FetchValue | null {
   if (fetchBodyTypeNames.some((name) => evidence.globalType(annotation, name))) return "body";
   const payload = promiseValueType(evidence, annotation);
   return fetchBodyTypeNames.some((name) => evidence.globalType(payload, name)) ? "promise" : null;
 }
 
-function isMember(node: AnyNode, name: string): boolean {
-  return (
-    (node?.type === "MemberExpression" || node?.type === "StaticMemberExpression") &&
-    !node.optional &&
-    memberPropertyName(node) === name
-  );
+// Only the true branch is a valid narrowing: a member with another name is still a MemberExpression.
+function isMember(node: Node | null | undefined, name: string): node is NodeOf<"MemberExpression"> {
+  return node?.type === "MemberExpression" && !node.optional && memberPropertyName(node) === name;
 }
 
-function isGlobalFetchCall(evidence: LocalEvidence, node: AnyNode): boolean {
-  if (node?.type !== "CallExpression") return false;
-  const callee = unwrapExpression(node.callee);
-  if (callee?.type === "Identifier") return callee.name === "fetch" && !evidence.binding(callee);
+function isGlobalFetchCall(evidence: LocalEvidence, node: NodeOf<"CallExpression">): boolean {
+  const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT);
+  if (callee.type === "Identifier") return callee.name === "fetch" && !evidence.binding(callee);
   return (
-    (callee?.type === "MemberExpression" || callee?.type === "StaticMemberExpression") &&
+    callee.type === "MemberExpression" &&
     memberPropertyName(callee) === "fetch" &&
-    callee.object?.type === "Identifier" &&
+    callee.object.type === "Identifier" &&
     globalObjectNames.has(callee.object.name) &&
     !evidence.binding(callee.object) &&
     !evidence.propertyWritten(callee.object.name, "fetch")
   );
 }
 
-function isJsonStringifyCall(ctx: RuleContext, expression: AnyNode): boolean {
-  const node = unwrapExpression(expression);
+function isJsonStringifyCall(ctx: RuleContext, expression: Node | null | undefined): boolean {
+  const node = unwrapExpression(expression, TYPE_PARENS_CHAIN_AWAIT);
   if (node?.type !== "CallExpression") return false;
   const callee = node.callee;
-  if (callee?.type !== "MemberExpression" && callee?.type !== "StaticMemberExpression") {
-    return false;
-  }
+  if (callee.type !== "MemberExpression") return false;
   return (
     deserializerObjectName(ctx, callee.object) === "JSON" &&
     memberPropertyName(callee) === "stringify"
   );
 }
 
-function deserializerObjectName(ctx: RuleContext, node: AnyNode): string | null {
-  if (node?.type === "Identifier") {
+function deserializerObjectName(ctx: RuleContext, node: Node): string | null {
+  if (node.type === "Identifier") {
     if (!deserializerObjectNames.has(node.name)) return null;
     return ctx.helpers.hasLocalBinding(node) ? null : node.name;
   }
-  if (node?.type !== "MemberExpression" && node?.type !== "StaticMemberExpression") return null;
-  if (node.object?.type !== "Identifier" || !globalObjectNames.has(node.object.name)) return null;
+  if (node.type !== "MemberExpression") return null;
+  if (node.object.type !== "Identifier" || !globalObjectNames.has(node.object.name)) return null;
   if (ctx.helpers.hasLocalBinding(node.object)) return null;
   const propertyName = memberPropertyName(node);
   return propertyName && deserializerObjectNames.has(propertyName) ? propertyName : null;
 }
 
-function memberPropertyName(node: AnyNode): string | null {
-  const name = node.computed ? node.property?.value : node.property?.name;
+// Not memberName: this also reads `this.#name` and never a template-literal key.
+function memberPropertyName(node: NodeOf<"MemberExpression">): string | null {
+  const name = node.computed
+    ? node.property.type === "Literal"
+      ? node.property.value
+      : undefined
+    : node.property.name;
   return typeof name === "string" ? name : null;
 }
 
-function containingFunction(node: AnyNode): AnyNode {
-  let current = parentOf(node) ?? node?.parent;
+function containingFunction(node: Node): FunctionNode | undefined {
+  let current = parentOf(node) ?? node.parent;
   while (current) {
-    if (
-      current.type === "ArrowFunctionExpression" ||
-      current.type === "FunctionDeclaration" ||
-      current.type === "FunctionExpression"
-    ) {
-      return current;
-    }
+    if (isFunctionNode(current)) return current;
     current = parentOf(current) ?? current.parent;
   }
-  return null;
+  return undefined;
 }
 
-function promiseValueType(evidence: LocalEvidence, annotation: AnyNode): AnyNode {
+function promiseValueType(
+  evidence: LocalEvidence,
+  annotation: TSType | null | undefined,
+): TSType | null {
   if (
+    annotation?.type === "TSTypeReference" &&
     evidence.globalType(annotation, "Promise") &&
-    annotation.typeArguments?.params?.length === 1
+    annotation.typeArguments?.params.length === 1
   ) {
     return annotation.typeArguments.params[0];
   }
   return null;
 }
 
-function isAnyType(node: AnyNode): boolean {
-  return node?.type === "TSAnyKeyword";
+function isAnyType(node: TSType): boolean {
+  return node.type === "TSAnyKeyword";
 }

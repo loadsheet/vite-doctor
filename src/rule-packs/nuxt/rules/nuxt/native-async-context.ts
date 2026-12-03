@@ -39,7 +39,8 @@ export async function nativeSetupContext(ctx: RuleContext) {
       });
     }
   }
-  const local = createLocalEvidence(ctx.file.scriptAst);
+  // Boundary: core types the script AST as a record.
+  const local = createLocalEvidence(ctx.file.scriptAst as AnyNode);
   const localSetup = setupRange(ctx.sfc);
   const registry = new Map(
     (nuxt?.runtimeAutoImportEntries ?? [...(nuxt?.autoImports.values() ?? [])])
@@ -178,7 +179,8 @@ async function readSetupScript(ctx: RuleContext, file: string): Promise<SetupScr
     text !== undefined && file.endsWith(".vue") ? await parseSfcFile(file, text) : undefined;
   const program = sfc ? sfc.getScriptAst() : text === undefined ? null : parseScript(file, text);
   const result = program
-    ? { program, local: createLocalEvidence(program), setup: setupRange(sfc) }
+    ? // Boundary: core types the script AST as a record.
+      { program, local: createLocalEvidence(program as AnyNode), setup: setupRange(sfc) }
     : null;
   ctx.cache.set(key, result);
   return result;

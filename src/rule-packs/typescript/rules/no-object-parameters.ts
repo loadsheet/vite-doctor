@@ -1,13 +1,25 @@
+import type { ArrowFunctionExpression, Function as OxcFunction } from "oxc-parser";
 import { createRule } from "../../../core/index.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
-import { parameterType, report, type AnyNode } from "./shared.js";
+import { isTypeAssertion, parameterType, report } from "./shared.js";
 
 import { createLocalEvidence, expression } from "./local-evidence.js";
 import { createTypeAliasResolver } from "./type-aliases.js";
-import { parentOf } from "../../../core/ast.js";
+import { isNode, parentOf, type Node, type NodeOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/evidence/no-object-parameters";
 type LocalEvidence = ReturnType<typeof createLocalEvidence>;
+// OxcFunction: its `type` is a union, so NodeOf<"FunctionDeclaration"> is never.
+type FunctionLike =
+  | OxcFunction
+  | ArrowFunctionExpression
+  | NodeOf<
+      | "TSCallSignatureDeclaration"
+      | "TSConstructSignatureDeclaration"
+      | "TSConstructorType"
+      | "TSFunctionType"
+      | "TSMethodSignature"
+    >;
 
 export const noObjectParameters = createRule({
   meta: {
@@ -36,10 +48,10 @@ export const noObjectParameters = createRule({
   create(ctx) {
     let evidence: LocalEvidence;
     let resolver: ReturnType<typeof createTypeAliasResolver>;
-    const visitFunction = (node: AnyNode) => {
-      for (const parameter of node.params ?? []) {
+    const visitFunction = (node: FunctionLike) => {
+      for (const parameter of node.params) {
         const annotation = parameterType(parameter);
-        if (!resolver.resolvesToKeyword(annotation, "TSObjectKeyword")) continue;
+        if (!annotation || !resolver.resolvesToKeyword(annotation, "TSObjectKeyword")) continue;
         if (usedOnlyAsAnyObject(node, parameter, evidence)) continue;
         report(
           ctx,
@@ -51,7 +63,7 @@ export const noObjectParameters = createRule({
       }
     };
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         resolver = createTypeAliasResolver(node);
         evidence = createLocalEvidence(node);
       },
@@ -94,12 +106,12 @@ const OBJECT_REFLECTION = new Set([
 // Object reflection argument, the right side of `in`, a JSON.stringify argument, an `unknown`
 // binding, or the source of keys the function first probes with `in`: none of them reads a property
 // the caller has to promise.
-function usedOnlyAsAnyObject(fn: AnyNode, parameter: AnyNode, evidence: LocalEvidence): boolean {
+function usedOnlyAsAnyObject(fn: FunctionLike, parameter: Node, evidence: LocalEvidence): boolean {
   const binding = parameter.type === "AssignmentPattern" ? parameter.left : parameter;
-  if (binding?.type !== "Identifier" || !fn.body) return false;
-  const uses: AnyNode[] = [];
-  const visit = (node: AnyNode) => {
-    if (!node || typeof node.type !== "string") return;
+  if (binding.type !== "Identifier" || !("body" in fn) || !fn.body) return false;
+  const uses: NodeOf<"Identifier">[] = [];
+  const visit = (node: unknown) => {
+    if (!isNode(node)) return;
     if (
       node.type === "Identifier" &&
       node.name === binding.name &&
@@ -108,7 +120,7 @@ function usedOnlyAsAnyObject(fn: AnyNode, parameter: AnyNode, evidence: LocalEvi
     )
       uses.push(node);
     for (const key of getNodeVisitorKeys(node)) {
-      const value = node[key];
+      const value: unknown = Reflect.get(node, key);
       for (const child of Array.isArray(value) ? value : [value]) visit(child);
     }
   };
@@ -116,13 +128,16 @@ function usedOnlyAsAnyObject(fn: AnyNode, parameter: AnyNode, evidence: LocalEvi
   return uses.length > 0 && uses.every((use) => isAnyObjectUse(unwrap(use), binding, evidence));
 }
 
-function unwrap(node: AnyNode): AnyNode {
-  while (["TSNonNullExpression", "ParenthesizedExpression"].includes(parentOf(node)?.type))
-    node = parentOf(node);
+function unwrap(node: Node): Node {
+  let parent = parentOf(node);
+  while (parent?.type === "TSNonNullExpression" || parent?.type === "ParenthesizedExpression") {
+    node = parent;
+    parent = parentOf(node);
+  }
   return node;
 }
 
-function isValueReference(node: AnyNode): boolean {
+function isValueReference(node: Node): boolean {
   const parent = parentOf(node);
   if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed)
     return false;
@@ -132,8 +147,8 @@ function isValueReference(node: AnyNode): boolean {
 }
 
 function isAnyObjectUse(
-  current: AnyNode,
-  binding: AnyNode,
+  current: Node,
+  binding: NodeOf<"Identifier">,
   evidence: LocalEvidence,
   mutableAlias = false,
 ): boolean {
@@ -141,31 +156,32 @@ function isAnyObjectUse(
   if (parent?.type === "BinaryExpression")
     return parent.operator === "in" && parent.right === current;
   if (parent?.type === "MemberExpression" && parent.object === current) {
+    const outer = parentOf(unwrap(parent));
     return (
       !mutableAlias &&
       !evidence.written(parent) &&
-      parentOf(unwrap(parent))?.operator !== "delete" &&
+      !(outer?.type === "UnaryExpression" && outer.operator === "delete") &&
       keyIsGuarded(parent, memberKey(parent), binding, evidence)
     );
   }
-  if (["TSAsExpression", "TSTypeAssertion"].includes(parent?.type) && parent.expression === current)
+  if (isTypeAssertion(parent) && parent.expression === current)
     return !mutableAlias && readsOnlyGuardedUnknownKeys(parent, binding, evidence);
   if (parent?.type === "VariableDeclarator" && parent.init === current)
     return (
-      parent.id?.type === "Identifier" &&
-      parent.id.typeAnnotation?.typeAnnotation?.type === "TSUnknownKeyword" &&
+      parent.id.type === "Identifier" &&
+      parent.id.typeAnnotation?.typeAnnotation.type === "TSUnknownKeyword" &&
       isOpaqueAlias(parent.id, evidence)
     );
-  if (parent?.type !== "CallExpression" || parent.arguments?.[0] !== current) return false;
+  if (parent?.type !== "CallExpression" || parent.arguments[0] !== current) return false;
   const callee = parent.callee;
-  if (callee?.type !== "MemberExpression" || callee.computed) return false;
-  const method = callee.property?.name;
+  if (callee.type !== "MemberExpression" || callee.computed) return false;
+  const method = callee.property.name;
   const receiver = callee.object;
-  if (receiver?.type === "Identifier" && receiver.name === "Reflect" && !evidence.binding(receiver))
+  if (receiver.type === "Identifier" && receiver.name === "Reflect" && !evidence.binding(receiver))
     return true;
-  if (receiver?.type === "Identifier" && receiver.name === "Object" && !evidence.binding(receiver))
+  if (receiver.type === "Identifier" && receiver.name === "Object" && !evidence.binding(receiver))
     return OBJECT_REFLECTION.has(method);
-  if (receiver?.type === "Identifier" && receiver.name === "JSON" && !evidence.binding(receiver))
+  if (receiver.type === "Identifier" && receiver.name === "JSON" && !evidence.binding(receiver))
     return method === "stringify";
   if (!COLLECTION_KEY_METHODS.has(method)) return false;
   const collectionBinding = evidence.binding(receiver);
@@ -173,7 +189,7 @@ function isAnyObjectUse(
   const init = expression(collectionBinding.init, true);
   const constructed =
     init?.type === "NewExpression" &&
-    init.callee?.type === "Identifier" &&
+    init.callee.type === "Identifier" &&
     !evidence.binding(init.callee)
       ? init.callee.name
       : undefined;
@@ -185,12 +201,13 @@ function isAnyObjectUse(
     : ["Set", "WeakSet"].includes(collection ?? "") && ["has", "delete", "add"].includes(method);
 }
 
-function memberKey(node: AnyNode): string | undefined {
-  if (!node.computed && node.property?.type === "Identifier") return node.property.name;
+// Not memberName: a computed key goes through literalKey (sees through `!`, `satisfies`; numbers count).
+function memberKey(node: NodeOf<"MemberExpression">): string | undefined {
+  if (!node.computed && node.property.type === "Identifier") return node.property.name;
   return node.computed ? literalKey(node.property) : undefined;
 }
 
-function literalKey(node: AnyNode): string | undefined {
+function literalKey(node: Node | null | undefined): string | undefined {
   const literal = expression(node);
   if (literal?.type === "Literal" && ["string", "number"].includes(typeof literal.value))
     return String(literal.value);
@@ -198,9 +215,9 @@ function literalKey(node: AnyNode): string | undefined {
 }
 
 function keyIsGuarded(
-  use: AnyNode,
+  use: Node,
   key: string | undefined,
-  binding: AnyNode,
+  binding: NodeOf<"Identifier">,
   evidence: LocalEvidence,
 ): boolean {
   return (
@@ -218,29 +235,36 @@ function keyIsGuarded(
 }
 
 function readsOnlyGuardedUnknownKeys(
-  assertion: AnyNode,
-  binding: AnyNode,
+  assertion: NodeOf<"TSAsExpression" | "TSTypeAssertion">,
+  binding: NodeOf<"Identifier">,
   evidence: LocalEvidence,
 ) {
   const type = assertion.typeAnnotation;
   return (
-    type?.type === "TSTypeLiteral" &&
+    type.type === "TSTypeLiteral" &&
     type.members.length > 0 &&
     type.members.every(
-      (member: AnyNode) =>
+      (member) =>
         member.type === "TSPropertySignature" &&
         !member.computed &&
-        member.typeAnnotation?.typeAnnotation?.type === "TSUnknownKeyword" &&
-        keyIsGuarded(assertion, member.key?.name ?? literalKey(member.key), binding, evidence),
+        member.typeAnnotation?.typeAnnotation.type === "TSUnknownKeyword" &&
+        keyIsGuarded(
+          assertion,
+          member.key.type === "Identifier" || member.key.type === "PrivateIdentifier"
+            ? member.key.name
+            : literalKey(member.key),
+          binding,
+          evidence,
+        ),
     )
   );
 }
 
-function isOpaqueAlias(binding: AnyNode, evidence: LocalEvidence): boolean {
+function isOpaqueAlias(binding: NodeOf<"Identifier">, evidence: LocalEvidence): boolean {
   const references = evidence.references(binding).filter(isValueReference);
   const writes = references.filter(evidence.written);
   if (writes.length > 1) return false;
-  const write = writes[0];
+  const write = writes.at(0);
   const assignment = write && parentOf(write);
   if (
     write &&
@@ -250,6 +274,8 @@ function isOpaqueAlias(binding: AnyNode, evidence: LocalEvidence): boolean {
       !isGuardedProjection(assignment.right, binding, evidence))
   )
     return false;
+  const assigned =
+    assignment?.type === "AssignmentExpression" ? expression(assignment.right) : undefined;
 
   return references.every((reference) => {
     if (reference === write) return true;
@@ -270,58 +296,59 @@ function isOpaqueAlias(binding: AnyNode, evidence: LocalEvidence): boolean {
     if (isAnyObjectUse(use, binding, evidence, !!write)) return true;
     if (parent?.type !== "TSAsExpression") return false;
     const member = parentOf(unwrap(parent));
-    return (
-      (!write || member === expression(assignment.right)) &&
-      isGuardedProjection(member, binding, evidence)
-    );
+    return (!write || member === assigned) && isGuardedProjection(member, binding, evidence);
   });
 }
 
-function isGuardedProjection(node: AnyNode, binding: AnyNode, evidence: LocalEvidence): boolean {
+function isGuardedProjection(
+  node: Node | null | undefined,
+  binding: NodeOf<"Identifier">,
+  evidence: LocalEvidence,
+): boolean {
   const member = expression(node);
   if (member?.type !== "MemberExpression" || !member.computed) return false;
   const assertion = expression(member.object);
   if (
-    assertion?.type !== "TSAsExpression" ||
+    assertion.type !== "TSAsExpression" ||
     evidence.binding(assertion.expression)?.node !== binding
   )
     return false;
   const type = assertion.typeAnnotation;
-  const [key, value] = type?.typeArguments?.params ?? [];
-  if (
-    !evidence.globalType(type, "Record") ||
-    key?.type !== "TSStringKeyword" ||
-    value?.type !== "TSUnknownKeyword"
-  )
-    return false;
+  if (type.type !== "TSTypeReference" || !evidence.globalType(type, "Record")) return false;
+  // `Record` may have no arguments, which the array type does not show.
+  const params = type.typeArguments?.params ?? [];
+  const key = params.at(0);
+  const value = params.at(1);
+  if (key?.type !== "TSStringKeyword" || value?.type !== "TSUnknownKeyword") return false;
   return (
     hasGuard(member, (test, truthy) => nullComparison(test, binding, evidence) === !truthy) &&
     hasGuard(member, (test, truthy) => {
       if (test.type !== "BinaryExpression") return false;
       if (!(truthy ? ["===", "=="] : ["!==", "!="]).includes(test.operator)) return false;
       const [typeofNode, literal] =
-        test.right?.type === "Literal" ? [test.left, test.right] : [test.right, test.left];
+        test.right.type === "Literal" ? [test.left, test.right] : [test.right, test.left];
       return (
-        typeofNode?.type === "UnaryExpression" &&
+        typeofNode.type === "UnaryExpression" &&
         typeofNode.operator === "typeof" &&
         evidence.binding(typeofNode.argument)?.node === binding &&
-        literal?.value === "object"
+        literal.type === "Literal" &&
+        literal.value === "object"
       );
     })
   );
 }
 
 function nullComparison(
-  test: AnyNode,
-  binding: AnyNode,
+  test: Node | null | undefined,
+  binding: NodeOf<"Identifier">,
   evidence: LocalEvidence,
 ): boolean | undefined {
   if (test?.type !== "BinaryExpression" || !["==", "===", "!=", "!=="].includes(test.operator))
     return undefined;
   const [value, literal] =
-    test.right?.type === "Literal" ? [test.left, test.right] : [test.right, test.left];
+    test.right.type === "Literal" ? [test.left, test.right] : [test.right, test.left];
   if (
-    literal?.type !== "Literal" ||
+    literal.type !== "Literal" ||
     literal.value !== null ||
     evidence.binding(value)?.node !== binding
   )
@@ -329,8 +356,8 @@ function nullComparison(
   return test.operator.startsWith("=");
 }
 
-function hasGuard(use: AnyNode, proves: (test: AnyNode, truthy: boolean) => boolean): boolean {
-  function fromCondition(condition: AnyNode, truthy: boolean): boolean {
+function hasGuard(use: Node, proves: (test: Node, truthy: boolean) => boolean): boolean {
+  function fromCondition(condition: Node, truthy: boolean): boolean {
     const test = expression(condition);
     if (test.type === "UnaryExpression" && test.operator === "!")
       return fromCondition(test.argument, !truthy);
@@ -370,8 +397,8 @@ function hasGuard(use: AnyNode, proves: (test: AnyNode, truthy: boolean) => bool
   return false;
 }
 
-function exits(node: AnyNode): boolean {
+function exits(node: Node | null | undefined): boolean {
   return node?.type === "BlockStatement"
     ? exits(node.body.at(-1))
-    : ["ReturnStatement", "ThrowStatement", "ContinueStatement"].includes(node?.type);
+    : ["ReturnStatement", "ThrowStatement", "ContinueStatement"].includes(node?.type ?? "");
 }

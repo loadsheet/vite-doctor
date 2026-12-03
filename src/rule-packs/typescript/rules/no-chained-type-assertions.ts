@@ -1,13 +1,7 @@
 import { createRule } from "../../../core/index.js";
 import { hasSafetyComment } from "./safety-comment.js";
-import {
-  isConstAssertion,
-  isOutermostTypeAssertion,
-  isTypeAssertion,
-  report,
-  unwrapParentheses,
-  type AnyNode,
-} from "./shared.js";
+import { isConstAssertion, isOutermostTypeAssertion, isTypeAssertion, report } from "./shared.js";
+import { PARENS, unwrapExpression, type Node, type NodeOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/evidence/no-chained-type-assertions";
 
@@ -44,15 +38,15 @@ export const noChainedTypeAssertions = createRule({
     aiGeneratedCodeRisk: "high",
   },
   create(ctx) {
-    const visit = (node: AnyNode) => {
+    const visit = (node: NodeOf<"TSAsExpression" | "TSTypeAssertion">) => {
       if (!isOutermostTypeAssertion(node)) return;
-      let current = node;
+      let current: Node | null | undefined = node;
       let count = 0;
       let hasNonConst = false;
       while (isTypeAssertion(current)) {
         count += 1;
         hasNonConst ||= !isConstAssertion(current);
-        current = unwrapParentheses(current.expression);
+        current = unwrapExpression(current.expression, PARENS);
       }
       if (count < 2 || !hasNonConst || hasSafetyComment(ctx, node)) return;
       report(

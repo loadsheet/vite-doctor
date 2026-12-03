@@ -1,6 +1,11 @@
 import { createRule } from "../../../core/index.js";
-import { isTypeScriptSource, report, type AnyNode } from "./shared.js";
-import { arrayMethod, createLocalEvidence, expression } from "./local-evidence.js";
+import { isTypeScriptSource, report } from "./shared.js";
+import {
+  arrayMethod,
+  createLocalEvidence,
+  expression,
+  type LocalEvidence,
+} from "./local-evidence.js";
 
 const ruleId = "typescript/performance/no-array-filter-map";
 
@@ -32,17 +37,17 @@ export const noArrayFilterMap = createRule({
   },
   create(ctx) {
     if (!isTypeScriptSource(ctx)) return;
-    let evidence: ReturnType<typeof createLocalEvidence>;
+    let evidence: LocalEvidence;
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         evidence = createLocalEvidence(node, { unwrapArrayAssertions: false });
       },
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (node.optional) return;
         const outer = arrayMethod(node.callee);
         if (!outer || !["map", "filter"].includes(outer.name)) return;
         const innerCall = expression(outer.object);
-        if (innerCall?.type !== "CallExpression" || innerCall.optional) return;
+        if (innerCall.type !== "CallExpression" || innerCall.optional) return;
         const inner = arrayMethod(innerCall.callee);
         if (
           !inner ||

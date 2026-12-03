@@ -41,6 +41,10 @@ test.each([
     "export function useDatabase(databases: Record<string, { url: string }>, name: string) { const entry = databases[name]; if (!entry) throw new Error(name); return entry }",
   ],
   [
+    "a lookup inside an Array.isArray guard without arguments",
+    "function read(values: Record<string, unknown>, key: string) { if (Array.isArray()) return values[key]; }",
+  ],
+  [
     "a method called on the looked-up entry (vitehub kv redis-driver.ts)",
     "export function url(env: Record<string, string | undefined>, name: string) { return env[name]?.trim() }",
   ],

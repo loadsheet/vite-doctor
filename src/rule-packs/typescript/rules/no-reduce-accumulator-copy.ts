@@ -1,7 +1,12 @@
 import { createRule } from "../../../core/index.js";
-import { isTypeScriptSource, report, type AnyNode } from "./shared.js";
-import { arrayMethod, createLocalEvidence, expression } from "./local-evidence.js";
-import { parentOf } from "../../../core/ast.js";
+import { isTypeScriptSource, report } from "./shared.js";
+import {
+  arrayMethod,
+  createLocalEvidence,
+  expression,
+  type LocalEvidence,
+} from "./local-evidence.js";
+import { parentOf, type Node } from "../../../core/ast.js";
 
 const ruleId = "typescript/performance/no-reduce-accumulator-copy";
 
@@ -32,15 +37,15 @@ export const noReduceAccumulatorCopy = createRule({
   },
   create(ctx) {
     if (!isTypeScriptSource(ctx)) return;
-    let evidence: ReturnType<typeof createLocalEvidence>;
+    let evidence: LocalEvidence;
     function references(
-      node: AnyNode,
+      node: Node | null | undefined,
       accumulator: unknown,
-      owner: AnyNode,
+      owner: Node,
       seen = new Set<unknown>(),
     ): boolean {
       const target = evidence.binding(expression(node));
-      if (!target || target.written || seen.has(target)) return false;
+      if (!node || !target || target.written || seen.has(target)) return false;
       if (target === accumulator) return true;
       if (target.kind !== "const" || target.owner !== owner || target.node.start >= node.start)
         return false;
@@ -48,15 +53,16 @@ export const noReduceAccumulatorCopy = createRule({
       return references(target.init, accumulator, owner, seen);
     }
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         evidence = createLocalEvidence(node);
       },
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (node.optional) return;
         const method = arrayMethod(node.callee);
         if (!method) return;
         const callback = evidence.owner(node);
-        if (!["ArrowFunctionExpression", "FunctionExpression"].includes(callback?.type)) return;
+        if (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression")
+          return;
         const reducer = parentOf(callback);
         if (
           reducer?.type !== "CallExpression" ||
@@ -67,20 +73,21 @@ export const noReduceAccumulatorCopy = createRule({
           return;
         const reducerMethod = arrayMethod(reducer.callee);
         if (!reducerMethod || !["reduce", "reduceRight"].includes(reducerMethod.name)) return;
-        const firstParameter = callback.params[0];
+        const firstParameter = callback.params.at(0);
         const parameter =
           firstParameter?.type === "AssignmentPattern" ? firstParameter.left : firstParameter;
         if (parameter?.type !== "Identifier") return;
         const accumulator = evidence.binding(parameter);
-        const isAccumulator = (value: AnyNode) => references(value, accumulator, callback);
+        const isAccumulator = (value: Node | null | undefined) =>
+          references(value, accumulator, callback);
         const globalOwner = (name: string) =>
-          method.object?.type === "Identifier" &&
+          method.object.type === "Identifier" &&
           method.object.name === name &&
           !evidence.binding(method.object);
         let copies = false;
         if (method.name === "assign" && globalOwner("Object"))
           copies =
-            expression(node.arguments[0])?.type === "ObjectExpression" &&
+            expression(node.arguments.at(0))?.type === "ObjectExpression" &&
             node.arguments.slice(1).some(isAccumulator);
         else if (method.name === "from" && globalOwner("Array"))
           copies = isAccumulator(node.arguments[0]);

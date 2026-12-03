@@ -1,6 +1,7 @@
+import type { NodeOf } from "../../../core/ast.js";
 import { createRule } from "../../../core/index.js";
 import { hasSafetyComment, isVuePropTypeAssertion } from "./safety-comment.js";
-import { isConstAssertion, isTypeAssertion, report, type AnyNode } from "./shared.js";
+import { isConstAssertion, isTypeAssertion, report } from "./shared.js";
 
 const ruleId = "typescript/strict/require-safety-comment-for-type-assertion";
 
@@ -31,7 +32,7 @@ export const requireSafetyCommentForTypeAssertion = createRule({
     aiGeneratedCodeRisk: "high",
   },
   create(ctx) {
-    const visit = (node: AnyNode) => {
+    const visit = (node: NodeOf<"TSAsExpression" | "TSTypeAssertion">) => {
       if (
         !isTypeAssertion(node) ||
         isConstAssertion(node) ||
