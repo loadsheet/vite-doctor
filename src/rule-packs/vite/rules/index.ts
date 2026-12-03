@@ -3,7 +3,7 @@ export {
   noSecretDefine,
   noUntypedDefine,
   noUnusedDefine,
-} from "./define.js";
+} from "./define/index.js";
 export {
   noBroadEnvPrefix,
   noClientSecretPattern,
@@ -47,7 +47,7 @@ import {
   noSecretDefine,
   noUntypedDefine,
   noUnusedDefine,
-} from "./define.js";
+} from "./define/index.js";
 import {
   noBroadEnvPrefix,
   noClientSecretPattern,
