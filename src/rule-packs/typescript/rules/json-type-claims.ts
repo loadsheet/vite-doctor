@@ -1,12 +1,14 @@
 import { dirname, join, resolve } from "pathe";
 import { parseSync } from "oxc-parser";
+import type { ModuleExportName, Program, TSType } from "oxc-parser";
+import { isNode, isNodeOf, type Node, type NodeOf } from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
-import type { AnyNode } from "./shared.js";
+import { isRecord } from "../../../core/internal/utils.js";
 
 type JsonKind = "null" | "boolean" | "number" | "string" | "array" | "object";
 export type TypeScope = {
   file: string;
-  aliases: Map<string, AnyNode>;
+  aliases: Map<string, TSType>;
   exports: Map<string, string>;
   blocked: Array<{ name: string; start: number; end: number }>;
   imports: Map<string, { source: string; name: string }>;
@@ -14,14 +16,14 @@ export type TypeScope = {
 };
 
 const allKinds: JsonKind[] = ["null", "boolean", "number", "string", "array", "object"];
-const keywordKinds: Record<string, JsonKind> = {
+const keywordKinds: Partial<Record<string, JsonKind>> = {
   TSNullKeyword: "null",
   TSBooleanKeyword: "boolean",
   TSNumberKeyword: "number",
   TSStringKeyword: "string",
 };
 // type-fest builds these from mapped types and intersections, so they are trusted by name.
-const typeFestKinds: Record<string, JsonKind[]> = {
+const typeFestKinds: Partial<Record<string, JsonKind[]>> = {
   JsonValue: allKinds,
   JsonObject: ["object"],
   JsonArray: ["array"],
@@ -34,18 +36,18 @@ const maxImportDepth = 4;
  * container of those (`unknown[]`, `Record<string, unknown>`, an object whose properties are
  * `unknown`), optionally with `null` or `undefined`.
  */
-export function isHonestJsonType(ctx: RuleContext, scope: TypeScope, type: AnyNode): boolean {
+export function isHonestJsonType(ctx: RuleContext, scope: TypeScope, type: TSType): boolean {
   const resolver = new TypeResolver(ctx);
   return resolver.isHonest(type, scope);
 }
 
 /** Whether a type admits both results of `Storage.getItem()`. */
-export function acceptsStorageItem(ctx: RuleContext, scope: TypeScope, type: AnyNode): boolean {
+export function acceptsStorageItem(ctx: RuleContext, scope: TypeScope, type: TSType): boolean {
   const kinds = new TypeResolver(ctx).storageKinds(type, scope);
   return kinds.has("string") && kinds.has("null");
 }
 
-export function createTypeScope(file: string, program: AnyNode): TypeScope {
+export function createTypeScope(file: string, program: Program): TypeScope {
   const scope: TypeScope = {
     file,
     aliases: new Map(),
@@ -54,12 +56,14 @@ export function createTypeScope(file: string, program: AnyNode): TypeScope {
     imports: new Map(),
     reexports: [],
   };
-  const walk = (node: AnyNode, region: AnyNode = program) => {
-    if (!node || typeof node !== "object") return;
-    if (node.typeParameters?.params) {
-      for (const parameter of node.typeParameters.params) {
+  const walk = (node: unknown, region: Node = program) => {
+    if (!isNode(node)) return;
+    // Reflect: only some nodes have type parameters, so the node union has no such key.
+    const declaration: unknown = Reflect.get(node, "typeParameters");
+    if (isNodeOf(declaration, "TSTypeParameterDeclaration")) {
+      for (const parameter of declaration.params) {
         scope.blocked.push({
-          name: parameter.name?.name ?? parameter.name,
+          name: parameter.name.name,
           start: node.start,
           end: node.end,
         });
@@ -74,11 +78,15 @@ export function createTypeScope(file: string, program: AnyNode): TypeScope {
         "TSModuleDeclaration",
       ].includes(node.type)
     ) {
-      if (region !== program || node.type !== "TSTypeAliasDeclaration" || node.typeParameters) {
-        scope.blocked.push({ name: node.id?.name, start: region.start, end: region.end });
+      const name = declarationName(node);
+      if (
+        name &&
+        (region !== program || node.type !== "TSTypeAliasDeclaration" || node.typeParameters)
+      ) {
+        scope.blocked.push({ name, start: region.start, end: region.end });
       }
     }
-    const next = /Function|BlockStatement|TSModuleBlock/.test(node.type ?? "") ? node : region;
+    const next = /Function|BlockStatement|TSModuleBlock/.test(node.type) ? node : region;
     for (const [key, value] of Object.entries(node)) {
       if (key === "parent" || key.startsWith("__")) continue;
       if (Array.isArray(value)) value.forEach((child) => walk(child, next));
@@ -91,54 +99,74 @@ export function createTypeScope(file: string, program: AnyNode): TypeScope {
   // do not disable this TypeScript declaration-file behavior.
   const implicitExports =
     /\.d\.[cm]?ts$/.test(file) &&
-    !(program?.body ?? []).some(
-      (statement: AnyNode) =>
+    !program.body.some(
+      (statement) =>
         statement.type === "ExportAllDeclaration" ||
         statement.type === "TSExportAssignment" ||
         (statement.type === "ExportDefaultDeclaration" &&
           !["ClassDeclaration", "FunctionDeclaration", "TSDeclareFunction"].includes(
-            statement.declaration?.type,
+            statement.declaration.type,
           )) ||
         (statement.type === "ExportNamedDeclaration" && !statement.declaration),
     );
-  for (const statement of program?.body ?? []) {
+  for (const statement of program.body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-    if ((implicitExports || statement.type === "ExportNamedDeclaration") && declaration?.id?.name) {
-      scope.exports.set(declaration.id.name, declaration.id.name);
+    const name = declarationName(declaration);
+    if ((implicitExports || statement.type === "ExportNamedDeclaration") && name) {
+      scope.exports.set(name, name);
     }
     if (declaration?.type === "TSTypeAliasDeclaration" && !declaration.typeParameters) {
       scope.aliases.set(declaration.id.name, declaration.typeAnnotation);
     }
-    if (statement.type === "ImportDeclaration" && typeof statement.source?.value === "string") {
-      for (const specifier of statement.specifiers ?? []) {
+    if (statement.type === "ImportDeclaration") {
+      for (const specifier of statement.specifiers) {
         if (specifier.type !== "ImportSpecifier") continue;
         scope.imports.set(specifier.local.name, {
           source: statement.source.value,
-          name: specifier.imported?.name ?? specifier.imported?.value,
+          name: moduleExportName(specifier.imported),
         });
       }
     }
     if (statement.type === "ExportNamedDeclaration" && !statement.declaration) {
       const names = new Map<string, string>();
-      for (const specifier of statement.specifiers ?? []) {
-        const exported = specifier.exported?.name ?? specifier.exported?.value;
-        const local = specifier.local?.name ?? specifier.local?.value;
-        if (typeof exported === "string" && typeof local === "string") names.set(exported, local);
+      for (const specifier of statement.specifiers) {
+        names.set(moduleExportName(specifier.exported), moduleExportName(specifier.local));
       }
-      if (typeof statement.source?.value === "string") {
+      if (statement.source) {
         scope.reexports.push({ source: statement.source.value, names });
       } else {
         for (const [exported, local] of names) scope.exports.set(exported, local);
       }
     }
     if (statement.type === "ExportAllDeclaration" && !statement.exported) {
-      if (typeof statement.source?.value === "string") {
-        scope.reexports.push({ source: statement.source.value });
-      }
+      scope.reexports.push({ source: statement.source.value });
     }
   }
   return scope;
+}
+
+function moduleExportName(name: ModuleExportName): string {
+  return name.type === "Literal" ? name.value : name.name;
+}
+
+/** The name a declaration statement declares, if it has a static one. */
+function declarationName(node: Node | null): string | undefined {
+  switch (node?.type) {
+    case "FunctionDeclaration":
+    case "TSDeclareFunction":
+    case "ClassDeclaration":
+    case "TSEnumDeclaration":
+    case "TSTypeAliasDeclaration":
+    case "TSInterfaceDeclaration":
+    case "TSImportEqualsDeclaration":
+    case "TSNamespaceExportDeclaration":
+      return node.id?.name;
+    case "TSModuleDeclaration":
+      return node.id.type === "Identifier" ? node.id.name : undefined;
+    default:
+      return undefined;
+  }
 }
 
 class TypeResolver {
@@ -146,23 +174,22 @@ class TypeResolver {
   private readonly assumptions = new Map<string, Set<JsonKind>>();
   private evaluating = false;
 
-  isHonest(type: AnyNode, scope: TypeScope, seen = new Set<string>()): boolean {
+  isHonest(type: TSType, scope: TypeScope, seen = new Set<string>()): boolean {
     if (this.isFull(type, scope)) return true;
-    if (type?.type === "TSParenthesizedType")
-      return this.isHonest(type.typeAnnotation, scope, seen);
-    if (type?.type === "TSTypeOperator")
+    if (type.type === "TSParenthesizedType") return this.isHonest(type.typeAnnotation, scope, seen);
+    if (type.type === "TSTypeOperator")
       return type.operator === "readonly" && this.isHonest(type.typeAnnotation, scope, seen);
-    if (type?.type === "TSUnionType") {
+    if (type.type === "TSUnionType") {
       return (
-        type.types.some((member: AnyNode) => !isNullish(member)) &&
-        type.types.every(
-          (member: AnyNode) => isNullish(member) || this.isHonest(member, scope, seen),
-        )
+        type.types.some((member) => !isNullish(member)) &&
+        type.types.every((member) => isNullish(member) || this.isHonest(member, scope, seen))
       );
     }
-    if (type?.type === "TSTypeReference" && !type.typeArguments?.params?.length) {
-      const name = type.typeName?.name;
-      if (this.isBlocked(type, scope)) return false;
+    if (type.type === "TSTypeReference" && !type.typeArguments?.params.length) {
+      // A qualified name or `this` is never a known alias, so it is never honest.
+      if (type.typeName.type !== "Identifier") return false;
+      const name = type.typeName.name;
+      if (this.isBlocked(type, name, scope)) return false;
       const key = `${scope.file}#${name}`;
       if (seen.has(key)) return false;
       return this.honestNamed(name, scope, new Set([...seen, key]));
@@ -217,32 +244,29 @@ class TypeResolver {
     return undefined;
   }
 
-  private isBlocked(type: AnyNode, scope: TypeScope): boolean {
+  private isBlocked(type: NodeOf<"TSTypeReference">, name: string, scope: TypeScope): boolean {
     return scope.blocked.some(
-      (binding) =>
-        binding.name === type.typeName?.name &&
-        type.start >= binding.start &&
-        type.end <= binding.end,
+      (binding) => binding.name === name && type.start >= binding.start && type.end <= binding.end,
     );
   }
 
   constructor(private readonly ctx: RuleContext) {}
 
-  isFull(type: AnyNode, scope: TypeScope): boolean {
+  isFull(type: TSType | undefined, scope: TypeScope): boolean {
     const kinds = this.coverage(type, scope);
     return allKinds.every((kind) => kinds.has(kind));
   }
 
-  isHonestContainer(type: AnyNode, scope: TypeScope): boolean {
+  isHonestContainer(type: TSType, scope: TypeScope): boolean {
     const kinds = this.kinds(type, scope);
     return kinds.size > 0 && [...kinds].every((kind) => kind === "array" || kind === "object");
   }
 
-  storageKinds(type: AnyNode, scope: TypeScope): Set<JsonKind> {
+  storageKinds(type: TSType, scope: TypeScope): Set<JsonKind> {
     return this.coverage(type, scope);
   }
 
-  private coverage(type: AnyNode, scope: TypeScope): Set<JsonKind> {
+  private coverage(type: TSType | undefined, scope: TypeScope): Set<JsonKind> {
     if (this.evaluating) return this.kinds(type, scope);
     // A recursive back-edge is provisional until all reachable aliases stop losing kinds.
     this.evaluating = true;
@@ -262,7 +286,7 @@ class TypeResolver {
   }
 
   /** The JSON kinds a type accepts whole, where containers count only with honest contents. */
-  kinds(type: AnyNode, scope: TypeScope): Set<JsonKind> {
+  kinds(type: TSType | undefined, scope: TypeScope): Set<JsonKind> {
     if (!type) return new Set();
     switch (type.type) {
       case "TSUnknownKeyword":
@@ -270,7 +294,7 @@ class TypeResolver {
       case "TSParenthesizedType":
         return this.kinds(type.typeAnnotation, scope);
       case "TSUnionType":
-        return new Set(type.types.flatMap((member: AnyNode) => [...this.kinds(member, scope)]));
+        return new Set(type.types.flatMap((member) => [...this.kinds(member, scope)]));
       case "TSArrayType":
         return this.isFull(type.elementType, scope) ? new Set(["array"]) : new Set();
       case "TSTypeOperator":
@@ -286,17 +310,17 @@ class TypeResolver {
     }
   }
 
-  private isHonestShape(type: AnyNode, scope: TypeScope): boolean {
-    if (!type.members?.length) return false;
-    return type.members.every((member: AnyNode) => {
-      const value = member.typeAnnotation?.typeAnnotation;
+  private isHonestShape(type: NodeOf<"TSTypeLiteral">, scope: TypeScope): boolean {
+    if (!type.members.length) return false;
+    return type.members.every((member) => {
       if (member.type === "TSIndexSignature") {
         return (
-          member.parameters?.[0]?.typeAnnotation?.typeAnnotation?.type === "TSStringKeyword" &&
-          this.isFull(value, scope)
+          member.parameters.at(0)?.typeAnnotation.typeAnnotation.type === "TSStringKeyword" &&
+          this.isFull(member.typeAnnotation.typeAnnotation, scope)
         );
       }
       if (member.type !== "TSPropertySignature") return false;
+      const value = member.typeAnnotation?.typeAnnotation;
       if (this.isFull(value, scope)) return true;
       return (
         member.optional === true &&
@@ -306,10 +330,10 @@ class TypeResolver {
     });
   }
 
-  private referenceKinds(type: AnyNode, scope: TypeScope): Set<JsonKind> {
-    if (type.typeName?.type !== "Identifier") return new Set();
+  private referenceKinds(type: NodeOf<"TSTypeReference">, scope: TypeScope): Set<JsonKind> {
+    if (type.typeName.type !== "Identifier") return new Set();
     const name = type.typeName.name;
-    if (this.isBlocked(type, scope)) return new Set();
+    if (this.isBlocked(type, name, scope)) return new Set();
     const params = type.typeArguments?.params ?? [];
     if (!scope.aliases.has(name) && !scope.imports.has(name)) {
       if ((name === "Array" || name === "ReadonlyArray") && params.length === 1) {
@@ -369,8 +393,8 @@ class TypeResolver {
   }
 }
 
-function isNullish(type: AnyNode): boolean {
-  return type?.type === "TSNullKeyword" || type?.type === "TSUndefinedKeyword";
+function isNullish(type: TSType): boolean {
+  return type.type === "TSNullKeyword" || type.type === "TSUndefinedKeyword";
 }
 
 function readTypeScope(ctx: RuleContext, file: string): TypeScope | undefined {
@@ -396,11 +420,14 @@ function resolveModule(ctx: RuleContext, importer: string, source: string): stri
     return resolveSourceFile(ctx, resolve(dirname(importer), source));
   const match = /^((?:@[^/]+\/)?[^/]+)(\/.*)?$/.exec(source);
   if (!match) return undefined;
-  const [, packageName, rest] = match;
+  const packageName = match[1];
+  // The subpath group is optional, which the match array type does not show.
+  const rest = match.at(2);
   for (let dir = dirname(importer); ; dir = dirname(dir)) {
-    const packageDir = join(dir, "node_modules", packageName!);
+    const packageDir = join(dir, "node_modules", packageName);
     const manifest = ctx.fs.readJson(join(packageDir, "package.json"));
     if (manifest && typeof manifest === "object") {
+      // Boundary: parsed package.json is untyped JSON.
       return resolvePackageEntry(
         ctx,
         packageDir,
@@ -420,8 +447,8 @@ function resolvePackageEntry(
 ): string | undefined {
   const exports = manifest.exports;
   const entry =
-    exports && typeof exports === "object" && !Array.isArray(exports) && !subpath.startsWith("..")
-      ? ((exports as Record<string, unknown>)[subpath] ??
+    isRecord(exports) && !subpath.startsWith("..")
+      ? (exports[subpath] ??
         (subpath === "." && !Object.keys(exports).some((key) => key.startsWith("."))
           ? exports
           : undefined))
@@ -449,10 +476,9 @@ function resolvePackageEntry(
 
 function entryTargets(entry: unknown): unknown[] {
   if (typeof entry === "string") return [entry];
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
-  const conditions = entry as Record<string, unknown>;
+  if (!isRecord(entry)) return [];
   return ["types", "import", "default", "require", "node"].flatMap((key) =>
-    entryTargets(conditions[key]),
+    entryTargets(entry[key]),
   );
 }
 

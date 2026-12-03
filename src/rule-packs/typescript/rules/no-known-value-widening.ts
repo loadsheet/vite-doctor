@@ -1,6 +1,12 @@
 import { createRule } from "../../../core/index.js";
-import { isTypeScriptSource, report, type AnyNode } from "./shared.js";
-import { createLocalEvidence, expression, isMemberExpression } from "./local-evidence.js";
+import { isTypeScriptSource, report } from "./shared.js";
+import {
+  createLocalEvidence,
+  expression,
+  isMemberExpression,
+  type LocalEvidence,
+} from "./local-evidence.js";
+import type { Node, NodeOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/evidence/no-known-value-widening";
 
@@ -31,20 +37,21 @@ export const noKnownValueWidening = createRule({
   },
   create(ctx) {
     if (!isTypeScriptSource(ctx)) return;
-    let evidence: ReturnType<typeof createLocalEvidence>;
+    let evidence: LocalEvidence;
+    // Boundary: core types the SFC descriptor loosely.
     const template =
       ((ctx.sfc ?? ctx.file.sfc)?.descriptor as { template?: { content?: string } } | undefined)
         ?.template?.content ?? "";
     // A binding that is exported, written, or indexed by a runtime or undeclared key relies on
     // its declared type: `satisfies` would reject `table[key]` and `table.extra = …`. Template
     // expressions are outside the script AST, so a binding the template names is not checked.
-    function usedAsInferred(id: AnyNode, initial: AnyNode): boolean {
+    function usedAsInferred(id: NodeOf<"Identifier">, initial: Node): boolean {
       if (evidence.memberWritten(id)) return false;
       const name = id.name.replaceAll("$", "\\$");
       if (new RegExp(`(?<![\\w$])${name}(?![\\w$])`).test(template)) return false;
       const keys = declaredKeys(initial);
       return evidence.references(id).every((reference) => {
-        let value = reference;
+        let value: Node = reference;
         let parent = evidence.parent(value);
         while (parent && expression(parent) === reference) {
           value = parent;
@@ -60,42 +67,46 @@ export const noKnownValueWidening = createRule({
           (parent?.type === "AssignmentPattern" && parent.right === value)
         )
           return false;
-        if (["ExportSpecifier", "ExportDefaultDeclaration"].includes(parent?.type)) return false;
+        if (parent?.type === "ExportSpecifier" || parent?.type === "ExportDefaultDeclaration")
+          return false;
         if (!isMemberExpression(parent)) return true;
         if (parent.object !== value) return true;
         const key = parent.computed
-          ? parent.property?.type === "Literal" &&
+          ? parent.property.type === "Literal" &&
             ["string", "number"].includes(typeof parent.property.value)
             ? String(parent.property.value)
             : undefined
-          : parent.property?.name;
+          : parent.property.name;
         return key !== undefined && !!keys?.has(key);
       });
     }
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         evidence = createLocalEvidence(node);
       },
-      VariableDeclarator(node: AnyNode) {
-        if (node.id?.type !== "Identifier" || !node.init) return;
+      VariableDeclarator(node) {
+        if (node.id.type !== "Identifier" || !node.init) return;
         const annotation = node.id.typeAnnotation?.typeAnnotation;
         if (!annotation) return;
         const declaration = evidence.parent(node);
         if (
-          declaration?.kind !== "const" ||
+          declaration?.type !== "VariableDeclaration" ||
+          declaration.kind !== "const" ||
           evidence.parent(declaration)?.type === "ExportNamedDeclaration"
         )
           return;
         const initial = expression(node.init, true);
+        const keyType =
+          annotation.type === "TSTypeReference"
+            ? annotation.typeArguments?.params[0]?.type
+            : undefined;
         const losesKeys =
           evidence.globalType(annotation, "Record") &&
-          ["TSStringKeyword", "TSNumberKeyword", "TSSymbolKeyword"].includes(
-            annotation.typeArguments?.params?.[0]?.type,
-          ) &&
-          initial?.type === "ObjectExpression" &&
-          initial.properties.some(
-            (property: AnyNode) => property.type === "Property" && !property.computed,
-          );
+          (keyType === "TSStringKeyword" ||
+            keyType === "TSNumberKeyword" ||
+            keyType === "TSSymbolKeyword") &&
+          initial.type === "ObjectExpression" &&
+          initial.properties.some((property) => property.type === "Property" && !property.computed);
         if (!losesKeys && !(evidence.broadType(annotation) && evidence.known(initial))) return;
         if (!usedAsInferred(node.id, initial)) return;
         report(
@@ -110,13 +121,13 @@ export const noKnownValueWidening = createRule({
   },
 });
 
-function declaredKeys(initial: AnyNode): Set<string> | undefined {
-  if (initial?.type !== "ObjectExpression") return;
+function declaredKeys(initial: Node): Set<string> | undefined {
+  if (initial.type !== "ObjectExpression") return;
   const keys = new Set<string>();
   for (const property of initial.properties) {
     if (property.type !== "Property" || property.computed) return;
-    if (property.key?.type === "Identifier") keys.add(property.key.name);
-    else if (property.key?.type === "Literal") keys.add(String(property.key.value));
+    if (property.key.type === "Identifier") keys.add(property.key.name);
+    else if (property.key.type === "Literal") keys.add(String(property.key.value));
     else return;
   }
   return keys;

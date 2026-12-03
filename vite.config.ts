@@ -1,6 +1,16 @@
 import { configDefaults, defineConfig } from "vite-plus";
 import { fileURLToPath } from "node:url";
 
+const ruleFileImports = ["node:fs", "fs", "node:fs/promises", "fs/promises"].map((name) => ({
+  name,
+  message: "Rules read files through ctx.fs so Doctor can track their inputs.",
+}));
+const untrackedReadHelpers = {
+  group: ["**/core/internal/runtime-graph.js", "**/core/internal/source-inventory.js"],
+  importNames: ["isNuxtManifestConfigurationCurrent", "selectScanFiles"],
+  message: "This helper reads files Doctor cannot track as Rule inputs.",
+};
+
 export default defineConfig({
   pack: {
     deps: { neverBundle: ["eslint-plugin-vue", "oxc-parser", "typescript"] },
@@ -26,20 +36,8 @@ export default defineConfig({
           "no-restricted-imports": [
             "error",
             {
-              paths: ["node:fs", "fs", "node:fs/promises", "fs/promises"].map((name) => ({
-                name,
-                message: "Rules read files through ctx.fs so Doctor can track their inputs.",
-              })),
-              patterns: [
-                {
-                  group: [
-                    "**/core/internal/runtime-graph.js",
-                    "**/core/internal/source-inventory.js",
-                  ],
-                  importNames: ["isNuxtManifestConfigurationCurrent", "selectScanFiles"],
-                  message: "This helper reads files Doctor cannot track as Rule inputs.",
-                },
-              ],
+              paths: ruleFileImports,
+              patterns: [untrackedReadHelpers],
             },
           ],
           "no-restricted-properties": [
@@ -65,9 +63,9 @@ export default defineConfig({
       },
       {
         // Typed AST code. A directory joins this list once it no longer uses `AnyNode`.
-        // A later override replaces an earlier rule's options: a rule-pack directory listed here
-        // keeps the ctx.fs import restrictions only if this entry repeats them.
-        files: ["src/core/ast.ts"],
+        // A later override replaces an earlier rule's options, so this entry repeats the ctx.fs
+        // import restrictions for the rule-pack directories it lists.
+        files: ["src/core/ast.ts", "src/rule-packs/typescript/**/*.ts"],
         rules: {
           "typescript/no-explicit-any": "error",
           "typescript/no-unnecessary-type-assertion": "error",
@@ -75,7 +73,9 @@ export default defineConfig({
           "no-restricted-imports": [
             "error",
             {
+              paths: ruleFileImports,
               patterns: [
+                untrackedReadHelpers,
                 {
                   group: ["**"],
                   importNames: ["AnyNode"],

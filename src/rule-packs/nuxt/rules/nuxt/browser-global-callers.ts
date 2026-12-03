@@ -1430,7 +1430,12 @@ function injectionKey(ctx: RuleContext, source: Source, node: AnyNode, depth = 0
     return null;
   const imported =
     specifier.type === "ImportDefaultSpecifier" ? "default" : propertyName(specifier.imported);
-  const target = resolveSourceImport(ctx, source, parentOf(specifier)?.source?.value);
+  const declaration = parentOf(specifier);
+  const target = resolveSourceImport(
+    ctx,
+    source,
+    declaration?.type === "ImportDeclaration" ? declaration.source.value : undefined,
+  );
   if (!target || !imported) return null;
   for (const statement of target.program.body ?? []) {
     if (statement.type === "ExportDefaultDeclaration" && imported === "default")
@@ -2437,13 +2442,15 @@ function resolveSharedState(ctx: RuleContext, source: Source, ref: AnyNode): Sha
     const holder = ref.object;
     if (!key || holder?.type !== "Identifier") return null;
     const binding = localEvidence(source.program).binding(holder);
+    const declarator = binding && parentOf(binding.node);
     if (
       !binding ||
       binding.kind !== "const" ||
-      parentOf(binding.node)?.init?.type !== "CallExpression"
+      declarator?.type !== "VariableDeclarator" ||
+      declarator.init?.type !== "CallExpression"
     )
       return null;
-    return composableState(ctx, source, parentOf(binding.node).init, key);
+    return composableState(ctx, source, declarator.init, key);
   }
   if (ref?.type !== "Identifier") return null;
   const binding = localEvidence(source.program).binding(ref);
@@ -2550,7 +2557,12 @@ function composableDefinition(
     const specifier = parentOf(binding.node);
     if (specifier?.type === "ImportSpecifier") {
       name = propertyName(specifier.imported);
-      target = resolveSourceImport(ctx, source, parentOf(specifier)?.source?.value);
+      const declaration = parentOf(specifier);
+      target = resolveSourceImport(
+        ctx,
+        source,
+        declaration?.type === "ImportDeclaration" ? declaration.source.value : undefined,
+      );
     } else if (parentOf(binding.node)?.type === "FunctionDeclaration") target = source;
   } else {
     const nuxt = callerNuxt(ctx, source.file);
@@ -2607,15 +2619,14 @@ function stateKey(source: Source, call: AnyNode): string | null | undefined {
   const seen = new Set<AnyNode>();
   while (first?.type === "Identifier") {
     const binding = localEvidence(source.program).binding(first);
-    if (
-      !binding ||
-      binding.kind !== "const" ||
-      seen.has(binding.node) ||
-      parentOf(binding.node)?.id !== binding.node
-    )
-      return undefined;
+    if (!binding || binding.kind !== "const" || seen.has(binding.node)) return undefined;
+    const declaration = parentOf(binding.node);
+    if (!declaration || !("id" in declaration) || declaration.id !== binding.node) return undefined;
     seen.add(binding.node);
-    first = expression(parentOf(binding.node).init, true);
+    first = expression(
+      declaration.type === "VariableDeclarator" ? declaration.init : undefined,
+      true,
+    );
   }
   return staticRequestString(first);
 }
