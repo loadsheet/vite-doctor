@@ -25,7 +25,7 @@ export function envTypeProjects(ctx: RuleContext): TypeProject[] {
     const referenced = project.references.flatMap(containingProjects);
     return project.files.has(file) ? [project, ...referenced] : referenced;
   };
-  while (true) {
+  for (;;) {
     const projects = containingProjects(join(directory, "tsconfig.json"));
     if (projects.length) return projects;
     const appProjects = containingProjects(join(directory, "tsconfig.app.json"));
@@ -55,56 +55,9 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
   const fileExists = (file: string) => ctx.fs.stat(file)?.isFile() ?? false;
   const directoryExists = (dir: string) => ctx.fs.stat(dir)?.isDirectory() ?? false;
   const realpath = (file: string) => ctx.fs.realpath(file) ?? file;
-  const entries = (dir: string) => {
-    const files: string[] = [];
-    const directories: string[] = [];
-    for (const entry of ctx.fs.readDir(dir) ?? []) {
-      const stat = entry.isSymbolicLink() ? ctx.fs.stat(join(dir, entry.name)) : entry;
-      if (stat?.isFile()) files.push(entry.name);
-      else if (stat?.isDirectory()) directories.push(entry.name);
-    }
-    return { files, directories };
-  };
-  const typeScript = ts as typeof ts & {
-    matchFiles(
-      path: string,
-      extensions: readonly string[],
-      excludes: readonly string[] | undefined,
-      includes: readonly string[] | undefined,
-      caseSensitive: boolean,
-      currentDirectory: string,
-      depth: number | undefined,
-      getEntries: typeof entries,
-      realpath: (path: string) => string,
-    ): string[];
-  };
-  const raw = ts.readConfigFile(config, readFile);
-  if (raw.error) return null;
-  const parsed = ts.parseJsonConfigFileContent(
-    raw.config,
-    {
-      readDirectory: (path, extensions, excludes, includes, depth) =>
-        typeScript.matchFiles(
-          path,
-          extensions,
-          excludes,
-          includes,
-          true,
-          directory,
-          depth,
-          entries,
-          realpath,
-        ),
-      readFile,
-      fileExists,
-      useCaseSensitiveFileNames: true,
-    },
-    directory,
-    undefined,
-    config,
-    undefined,
-    [{ extension: ".vue", isMixedContent: true, scriptKind: ts.ScriptKind.Deferred }],
-  );
+  const entries = (dir: string) => directoryEntries(ctx, dir);
+  const parsed = parseTypeConfig(ctx, ts, config);
+  if (!parsed) return null;
   const options = { ...parsed.options, noEmit: true, noLib: true, allowNonTsExtensions: true };
   const vueFiles = new Map<string, string>();
   const scriptSources = new Map<string, string>();
@@ -180,26 +133,7 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
       const text = readFile(file);
       if (text === undefined) return undefined;
       if (!file.endsWith(".vue")) return ts.createSourceFile(file, text, target);
-      const { descriptor } = loadVueCompilerSfc().parse(text, { filename: file });
-      const blocks = [descriptor.script, descriptor.scriptSetup];
-      const script = blocks.flatMap((block) => (block ? [block.content] : []));
-      const src = descriptor.script?.src;
-      if (src) {
-        const specifier = src.replace(/(?<!\.d)\.ts$/, ".js").replace(/\.tsx$/, ".jsx");
-        scriptSources.set(file, specifier);
-        script.push(`import ${JSON.stringify(specifier)};`);
-      }
-      const generic = descriptor.scriptSetup?.attrs.generic;
-      if (typeof generic === "string" && generic)
-        script.push(`type __DoctorSfcGeneric<${generic}> = never;`);
-      const jsx = blocks.some((block) => block?.lang === "tsx" || block?.lang === "jsx");
-      return ts.createSourceFile(
-        file,
-        script.join("\n"),
-        target,
-        false,
-        jsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-      );
+      return vueSourceFile(ts, file, text, target, scriptSources);
     },
   };
   const program = ts.createProgram(parsed.fileNames, options, host);
@@ -219,4 +153,95 @@ function loadTypeProject(ctx: RuleContext, config: string): TypeProject | null {
       .filter(({ isDeclarationFile }) => isDeclarationFile)
       .map(({ fileName }) => fileName),
   };
+}
+
+function directoryEntries(ctx: RuleContext, dir: string) {
+  const files: string[] = [];
+  const directories: string[] = [];
+  for (const entry of ctx.fs.readDir(dir) ?? []) {
+    const stat = entry.isSymbolicLink() ? ctx.fs.stat(join(dir, entry.name)) : entry;
+    if (stat?.isFile()) files.push(entry.name);
+    else if (stat?.isDirectory()) directories.push(entry.name);
+  }
+  return { files, directories };
+}
+
+function parseTypeConfig(
+  ctx: RuleContext,
+  typescript: typeof ts,
+  config: string,
+): ts.ParsedCommandLine | null {
+  const directory = dirname(config);
+  const readFile = (file: string) => ctx.fs.readText(file);
+  // `matchFiles` is TypeScript's internal directory walker; the public API does not expose it.
+  const internal = typescript as typeof ts & {
+    matchFiles(
+      path: string,
+      extensions: readonly string[],
+      excludes: readonly string[] | undefined,
+      includes: readonly string[] | undefined,
+      caseSensitive: boolean,
+      currentDirectory: string,
+      depth: number | undefined,
+      getEntries: (dir: string) => { files: string[]; directories: string[] },
+      realpath: (path: string) => string,
+    ): string[];
+  };
+  const raw = typescript.readConfigFile(config, readFile);
+  if (raw.error) return null;
+  return typescript.parseJsonConfigFileContent(
+    raw.config,
+    {
+      readDirectory: (path, extensions, excludes, includes, depth) =>
+        internal.matchFiles(
+          path,
+          extensions,
+          excludes,
+          includes,
+          true,
+          directory,
+          depth,
+          (dir) => directoryEntries(ctx, dir),
+          (file) => ctx.fs.realpath(file) ?? file,
+        ),
+      readFile,
+      fileExists: (file) => ctx.fs.stat(file)?.isFile() ?? false,
+      useCaseSensitiveFileNames: true,
+    },
+    directory,
+    undefined,
+    config,
+    undefined,
+    [{ extension: ".vue", isMixedContent: true, scriptKind: typescript.ScriptKind.Deferred }],
+  );
+}
+
+/** The script blocks of a Vue SFC as one TypeScript source, so its imports and types resolve. */
+function vueSourceFile(
+  typescript: typeof ts,
+  file: string,
+  text: string,
+  target: ts.ScriptTarget | ts.CreateSourceFileOptions,
+  scriptSources: Map<string, string>,
+): ts.SourceFile {
+  const { descriptor } = loadVueCompilerSfc().parse(text, { filename: file });
+  const blocks = [descriptor.script, descriptor.scriptSetup];
+  const script = blocks.flatMap((block) => (block ? [block.content] : []));
+  const src = descriptor.script?.src;
+  if (src) {
+    const specifier = src.replace(/(?<!\.d)\.ts$/, ".js").replace(/\.tsx$/, ".jsx");
+    scriptSources.set(file, specifier);
+    script.push(`import ${JSON.stringify(specifier)};`);
+  }
+  const generic = descriptor.scriptSetup?.attrs.generic;
+  if (typeof generic === "string" && generic)
+    script.push(`type __DoctorSfcGeneric<${generic}> = never;`);
+  const jsx = blocks.some((block) => block?.lang === "tsx" || block?.lang === "jsx");
+  return typescript.createSourceFile(
+    file,
+    script.join("\n"),
+    target,
+    false,
+    jsx ? typescript.ScriptKind.TSX : typescript.ScriptKind.TS,
+  );
 }
