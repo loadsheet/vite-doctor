@@ -13,7 +13,6 @@ import {
   moduleNames,
   resolveLexicalBinding,
   staticRequestString,
-  unwrapExpression as unwrap,
 } from "../../../../core/internal/request-values.js";
 import { patternNames, scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import {
@@ -28,8 +27,8 @@ import {
 } from "./module-scope-state.js";
 import { hasOnlyClientCallers } from "./browser-global-callers.js";
 import { isSkippedBySsrFlag } from "./execution-evidence.js";
-import { parentOf } from "../../../../core/ast.js";
 import { owningAppRendersOnServer } from "./file-classification.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/ssr/no-module-scope-request-state";
 const REQUEST_CALLS = new Set([
@@ -140,7 +139,7 @@ function moduleBindings(ctx: RuleContext, program: AnyNode) {
 }
 
 function isCollectionConstruction(init: AnyNode) {
-  const node = unwrap(init);
+  const node = unwrapExpression(init, TYPE_AND_PARENS);
   return (
     node?.type === "NewExpression" &&
     node.callee?.type === "Identifier" &&
@@ -179,8 +178,9 @@ function isRequestScopedValue(
     asyncCallBinding: bindingOf,
     isSkippedOperation: isSkippedBySsrFlag,
     isRequestEffect: (node) => {
-      let target = unwrap(node.left ?? node.argument);
-      while (target?.type === "MemberExpression") target = unwrap(target.object);
+      let target = unwrapExpression(node.left ?? node.argument, TYPE_AND_PARENS);
+      while (target?.type === "MemberExpression")
+        target = unwrapExpression(target.object, TYPE_AND_PARENS);
       return target?.type === "ThisExpression";
     },
     programBinding: (program, name, reference) =>
@@ -189,7 +189,7 @@ function isRequestScopedValue(
 }
 
 function isRequestScopedCall(node: AnyNode, bindingOf: BindingLookup, key: AnyNode) {
-  const name = calleeName(unwrap(node.callee));
+  const name = calleeName(unwrapExpression(node.callee, TYPE_AND_PARENS));
   if (!name) return false;
   if (name === "fetch" || name === "$fetch") return !fetchesPublicUrl(node, bindingOf, key);
   if (REQUEST_CALLS.has(name)) return true;
@@ -207,7 +207,7 @@ function fetchesPublicUrl(node: AnyNode, bindingOf: BindingLookup, key: AnyNode)
   if (url?.type !== "TemplateLiteral" || !absolute(url.quasis[0]?.value?.cooked)) return false;
   if (!key) return false;
   const stableBinding = (expression: AnyNode) => {
-    const part = unwrap(expression);
+    const part = unwrapExpression(expression, TYPE_AND_PARENS);
     if (part?.type !== "Identifier") return null;
     const binding = bindingOf(part);
     if (isConstBinding(binding)) return binding;
@@ -221,7 +221,7 @@ function fetchesPublicUrl(node: AnyNode, bindingOf: BindingLookup, key: AnyNode)
       "ForInStatement",
       "ForOfStatement",
     )) {
-      const target = unwrap(write.left ?? write.argument);
+      const target = unwrapExpression(write.left ?? write.argument, TYPE_AND_PARENS);
       if (
         patternNames(target).includes(binding.name) &&
         bindingOf({ name: binding.name, __doctorParent: write }) === binding
@@ -235,8 +235,8 @@ function fetchesPublicUrl(node: AnyNode, bindingOf: BindingLookup, key: AnyNode)
   if (keyValue?.type === "TemplateLiteral")
     keyBindings.push(...keyValue.expressions.map(stableBinding));
   return url.expressions.every((expression: AnyNode) => {
-    const part = unwrap(expression);
-    const callee = unwrap(part?.callee);
+    const part = unwrapExpression(expression, TYPE_AND_PARENS);
+    const callee = unwrapExpression(part?.callee, TYPE_AND_PARENS);
     const input =
       part?.type === "CallExpression" &&
       callee?.type === "Identifier" &&
@@ -251,10 +251,10 @@ function fetchesPublicUrl(node: AnyNode, bindingOf: BindingLookup, key: AnyNode)
 }
 
 function constValue(expression: AnyNode, bindingOf: BindingLookup): AnyNode {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (node?.type !== "Identifier") return node;
   const binding = bindingOf(node);
-  return isConstBinding(binding) ? unwrap(binding.init) : node;
+  return isConstBinding(binding) ? unwrapExpression(binding.init, TYPE_AND_PARENS) : node;
 }
 
 function isConstBinding(binding: AnyNode) {

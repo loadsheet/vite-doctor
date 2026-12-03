@@ -7,13 +7,7 @@ import {
 } from "../../../core/internal/script-scope.js";
 import { diagnostics } from "../diagnostics.js";
 import { isDevRoute, isNitroRuntimeFile } from "./nitro-config.js";
-import {
-  constInitializer,
-  isStorageCall,
-  memberName,
-  unwrapExpression,
-  walk,
-} from "./nitro-handlers.js";
+import { constInitializer, isStorageCall, memberName, walk } from "./nitro-handlers.js";
 import { literalValue } from "./server-layout.js";
 import { createRule, type AnyNode } from "./shared.js";
 import {
@@ -22,6 +16,7 @@ import {
   storageCoverage,
   type NitroStorageInventory,
 } from "./storage-mounts.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/storage/no-undeclared-mount";
 const ITEM_METHODS = new Set([
@@ -94,11 +89,12 @@ function reportFile(
   const uncovered = new Map<AnyNode, string>();
   walk(scope, scope.ast, (node) => {
     if (node.type !== "CallExpression") return;
-    const callee = unwrapExpression(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     const method = memberName(callee);
     if (method && (ITEM_METHODS.has(method) || PREFIX_METHODS.has(method))) {
-      const receiver = unwrapExpression(callee.object);
-      const storage = unwrapExpression(constInitializer(scope, receiver)) ?? receiver;
+      const receiver = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
+      const storage =
+        unwrapExpression(constInitializer(scope, receiver), TYPE_PARENS_CHAIN) ?? receiver;
       const base = storageBase(scope, storage);
       const key = literalValue(node.arguments[0]);
       if (base && typeof key === "string" && normalizeBase(key)) {
@@ -114,7 +110,7 @@ function reportFile(
     if (!base || !normalizeBase(base)) return;
     const key = uncovered.get(node);
     if (key === undefined && storageCoverage(inventory, base) !== "unmounted") return;
-    const callee = unwrapExpression(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     const range = ctx.helpers.rangeFromOffsets(file, text, node.range[0], node.range[1]);
     const mount = normalizeBase(base).split(":")[0];
     const access = key === undefined ? "this base" : `the key '${key}' under this base`;

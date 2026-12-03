@@ -101,8 +101,8 @@ export function visitTemplateExpressions(ctx: RuleContext, visit: TemplateExpres
 }
 
 function isDirectHandlerCall(id: AnyNode, body: AnyNode): boolean {
-  let call = id.__doctorParent;
-  while (call && unwrapTs(call) === id) call = call.__doctorParent;
+  let call = parentOf(id);
+  while (call && unwrapTs(call) === id) call = parentOf(call);
   if (call?.type !== "CallExpression" || unwrapTs(call.callee) !== id) return false;
   for (let node = call; node; node = parentOf(node)) {
     if (

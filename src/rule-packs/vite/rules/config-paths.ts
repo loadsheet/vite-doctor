@@ -7,7 +7,7 @@ import {
   staticString,
   type AnyNode,
 } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
+import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 const nodeSideImports = new Set(["vite", "vite-plus", "vitest/config"]);
 const nodeUrlModules = new Set(["node:url", "url"]);
@@ -42,7 +42,7 @@ export const noUrlPathnameAsFsPath = createRule({
         if (!inScope) return;
         const property = node.computed ? staticString(node.property) : propertyName(node.property);
         if (property !== "pathname") return;
-        const object = unwrap(node.object);
+        const object = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
         if (!isModuleFileUrl(object) && !isModuleFileUrlConst(object)) return;
         ctx.report(
           diagnostics.VITE0027({
@@ -57,7 +57,7 @@ export const noUrlPathnameAsFsPath = createRule({
 });
 
 function isModuleFileUrl(input: AnyNode): boolean {
-  const node = unwrap(input);
+  const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
   if (node?.type !== "NewExpression" || node.callee.type !== "Identifier") return false;
   if (!isWhatwgUrl(node, node.callee.name)) return false;
   const base = node.arguments.length === 1 ? node.arguments[0] : node.arguments[1];
@@ -176,20 +176,4 @@ function bindsName(pattern: AnyNode, name: string): boolean {
   if (pattern?.type === "ObjectPattern")
     return pattern.properties.some((item: AnyNode) => bindsName(item.value ?? item.argument, name));
   return false;
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  while (
-    node &&
-    [
-      "TSAsExpression",
-      "TSTypeAssertion",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "ParenthesizedExpression",
-      "ChainExpression",
-    ].includes(node.type)
-  )
-    node = node.expression;
-  return node;
 }

@@ -1,6 +1,7 @@
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
 import { AnyNode, createRule, report } from "./shared.js";
 import type { RuleContext } from "../../../../core/index.js";
+import { unwrapExpression, TYPE_WRAPPERS } from "../../../../core/ast.js";
 
 const FACTORIES = new Map<string, ReactiveKind>([
   ["computed", "ref"],
@@ -140,7 +141,7 @@ function variableKind(
 ) {
   for (const definition of variable.defs ?? []) {
     if (definition.type !== "Variable") continue;
-    const init = unwrapExpression(definition.node?.init);
+    const init = unwrapExpression(definition.node?.init, TYPE_WRAPPERS);
     if (init?.type !== "CallExpression") continue;
     const pattern = definition.node.id;
     const callee = init.callee;
@@ -263,17 +264,6 @@ function isReactiveCollection(node: AnyNode, bindings: ReactiveBindings): boolea
   if (node.type === "Identifier") return kind === "reactive" || kind === "shallow-reactive";
   if (kind === "shallow-ref" || kind === "shallow-reactive") return false;
   return isReactiveExpression(node, bindings);
-}
-
-function unwrapExpression(node: AnyNode): AnyNode {
-  while (
-    ["TSAsExpression", "TSSatisfiesExpression", "TSNonNullExpression", "TSTypeAssertion"].includes(
-      node?.type,
-    )
-  ) {
-    node = node.expression;
-  }
-  return node;
 }
 
 function rootIdentifier(node: AnyNode): AnyNode {

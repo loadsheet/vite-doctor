@@ -5,6 +5,7 @@ import { loadTypeScript } from "./lazy-parsers.js";
 import { lineColumnAt } from "./line-index.js";
 import { parseScriptSync } from "./script.js";
 import { analyzeScriptProgram, type ScopeReference } from "./script-scope.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../ast.js";
 
 export class ViteConfigDoctorError extends Error {}
 
@@ -102,9 +103,9 @@ export function readViteConfigDoctor(
   if (property.kind !== "init" || property.method || property.shorthand) {
     throw notLiteral(source, property, "must be a plain property with a literal value");
   }
-  let value: Node = unwrap(property.value as Node);
+  let value: Node = unwrapExpression(property.value as Node, TYPE_AND_PARENS);
   const argument = helperArgument(value, doctorHelpers);
-  if (argument) value = unwrap(argument);
+  if (argument) value = unwrapExpression(argument, TYPE_AND_PARENS);
   const literal = toLiteral(value, source);
   if (typeof literal !== "object" || literal === null || Array.isArray(literal)) {
     throw notLiteral(source, value, "must be an object");
@@ -193,7 +194,7 @@ function commonJsExport(
   if (modules.size > 1) {
     const mutations = new Set<Node>();
     const markMutation = (target: Node) => {
-      target = unwrap(target);
+      target = unwrapExpression(target, TYPE_AND_PARENS);
       switch (target.type) {
         case "MemberExpression":
           mutations.add(target);
@@ -283,7 +284,7 @@ function topLevelConstValue(
   if (declaration?.type !== "VariableDeclaration") return undefined;
   const declarator = declaration.declarations.find((item) => item === (definition.node as unknown));
   if (declarator?.id.type !== "Identifier" || !declarator.init) return undefined;
-  return unwrap(declarator.init);
+  return unwrapExpression(declarator.init, TYPE_AND_PARENS);
 }
 
 function resolveConfigRoot(
@@ -294,8 +295,8 @@ function resolveConfigRoot(
 ): Node | undefined {
   const resolveConst = (node: Node) =>
     node.type === "Identifier" ? topLevelConstValue(node, body, references) : node;
-  const node = resolveConst(unwrap(exported));
-  return node && resolveConst(unwrap(helperArgument(node) ?? node));
+  const node = resolveConst(unwrapExpression(exported, TYPE_AND_PARENS));
+  return node && resolveConst(unwrapExpression(helperArgument(node) ?? node, TYPE_AND_PARENS));
 }
 
 function isConfigFunction(
@@ -327,29 +328,16 @@ function configObject(node: Node): ObjectExpression | undefined {
           )
       )
         return undefined;
-      node = unwrap(returned.argument);
+      node = unwrapExpression(returned.argument, TYPE_AND_PARENS);
     } else {
-      node = unwrap(node.body);
+      node = unwrapExpression(node.body, TYPE_AND_PARENS);
     }
   }
   return node.type === "ObjectExpression" ? node : undefined;
 }
 
-function unwrap(node: Node): Node {
-  while (
-    node.type === "ParenthesizedExpression" ||
-    node.type === "TSAsExpression" ||
-    node.type === "TSTypeAssertion" ||
-    node.type === "TSSatisfiesExpression" ||
-    node.type === "TSNonNullExpression"
-  ) {
-    node = node.expression as Node;
-  }
-  return node;
-}
-
 function propertyName(key: Node, computed = false): string | undefined {
-  if (computed) key = unwrap(key);
+  if (computed) key = unwrapExpression(key, TYPE_AND_PARENS);
   if (!computed && key.type === "Identifier") return key.name;
   if (key.type === "Literal" && (typeof key.value === "string" || typeof key.value === "number"))
     return String(key.value);
@@ -359,7 +347,7 @@ function propertyName(key: Node, computed = false): string | undefined {
 }
 
 function toLiteral(node: Node, source: string): unknown {
-  node = unwrap(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   switch (node.type) {
     case "Literal":
       if ("regex" in node || "bigint" in node) break;

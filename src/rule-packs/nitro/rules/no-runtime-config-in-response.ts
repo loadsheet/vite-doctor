@@ -6,11 +6,11 @@ import {
   reportNode,
   resolvedVariable,
   resolvesToImport,
-  unwrapExpression,
   walk,
   walkOwnBody,
 } from "./nitro-handlers.js";
 import { type AnyNode, createRule } from "./shared.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/runtime/no-runtime-config-in-response";
 const RUNTIME_CONFIG_MODULES = new Set([
@@ -67,7 +67,7 @@ function leakedConfigs(scope: ScriptScope): AnyNode[] {
     node?.type === "CallExpression" &&
     resolvesToImport(
       scope,
-      unwrapExpression(node.callee),
+      unwrapExpression(node.callee, TYPE_PARENS_CHAIN),
       "useRuntimeConfig",
       RUNTIME_CONFIG_MODULES,
     );
@@ -131,7 +131,7 @@ function leakedConfigs(scope: ScriptScope): AnyNode[] {
 }
 
 function staticKey(property: AnyNode): string | undefined {
-  const key = unwrapExpression(property.key);
+  const key = unwrapExpression(property.key, TYPE_PARENS_CHAIN);
   if (!property.computed && key.type === "Identifier") return key.name;
   if (key.type === "TemplateLiteral" && !key.expressions.length)
     return key.quasis[0]?.value.cooked ?? undefined;
@@ -149,7 +149,7 @@ function staticKey(property: AnyNode): string | undefined {
 }
 
 function isStringify(scope: ScriptScope, call: AnyNode) {
-  const replacer = unwrapExpression(call.arguments[1]);
+  const replacer = unwrapExpression(call.arguments[1], TYPE_PARENS_CHAIN);
   const unfiltered =
     !replacer ||
     (replacer.type === "Literal" && replacer.value === null) ||
@@ -158,7 +158,7 @@ function isStringify(scope: ScriptScope, call: AnyNode) {
 }
 
 function isGlobalMethod(scope: ScriptScope, call: AnyNode, object: string, method: string) {
-  const callee = unwrapExpression(call.callee);
+  const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
   return (
     callee?.type === "MemberExpression" &&
     !callee.computed &&
@@ -172,7 +172,8 @@ function isGlobal(scope: ScriptScope, node: AnyNode, name: string) {
 }
 
 function stripAwait(node: AnyNode): AnyNode {
-  let current = unwrapExpression(node);
-  while (current?.type === "AwaitExpression") current = unwrapExpression(current.argument);
+  let current = unwrapExpression(node, TYPE_PARENS_CHAIN);
+  while (current?.type === "AwaitExpression")
+    current = unwrapExpression(current.argument, TYPE_PARENS_CHAIN);
   return current;
 }

@@ -1,4 +1,4 @@
-import { nearestFunction, parentOf, propertyKey, unwrapExpression } from "./_errors-helpers.js";
+import { nearestFunction, propertyKey, unwrapExpression } from "./_errors-helpers.js";
 import { type AnyNode, createRule, handlerFor, isH3HandlerFile, report } from "./shared.js";
 import { parentOf } from "../../../core/ast.js";
 

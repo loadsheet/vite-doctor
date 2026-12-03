@@ -1,6 +1,7 @@
 import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { memberPath, staticString, type AnyNode } from "./shared.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 export const requireStaticGlobPattern = createRule({
   meta: {
@@ -22,7 +23,7 @@ export const requireStaticGlobPattern = createRule({
           memberPath(callee) !== "import.meta.glob"
         )
           return;
-        const pattern = unwrapTypeExpression(node.arguments[0]);
+        const pattern = unwrapExpression(node.arguments[0], TYPE_AND_PARENS);
         if (isLiteralPattern(pattern)) return;
         if (
           pattern?.type === "ArrayExpression" &&
@@ -48,20 +49,5 @@ export const requireStaticGlobPattern = createRule({
 });
 
 function isLiteralPattern(node: AnyNode): boolean {
-  return staticString(unwrapTypeExpression(node)) !== null;
-}
-
-function unwrapTypeExpression(node: AnyNode): AnyNode {
-  while (
-    node &&
-    [
-      "TSAsExpression",
-      "TSTypeAssertion",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "ParenthesizedExpression",
-    ].includes(node.type)
-  )
-    node = node.expression;
-  return node;
+  return staticString(unwrapExpression(node, TYPE_AND_PARENS)) !== null;
 }

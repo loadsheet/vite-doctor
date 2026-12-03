@@ -8,7 +8,7 @@ import {
   type TemplateElementNode,
 } from "../../../../core/index.js";
 import { doctorInternalDiagnostics } from "../../../../core/internal-diagnostic-handles.js";
-import { staticMemberName, unwrapExpression } from "../../../../core/internal/request-values.js";
+import { staticMemberName } from "../../../../core/internal/request-values.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
 import {
   namePattern,
@@ -17,7 +17,7 @@ import {
   walkScriptLocal,
   type AnyNode,
 } from "../../../../core/rule-authoring.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 export { createRule };
 export {
@@ -217,9 +217,9 @@ const REQUEST_URL_PROPERTIES = new Set([
 
 function outerExpression(node: AnyNode) {
   while (
-    node.__doctorParent?.expression === node &&
-    (node.__doctorParent.type === "ChainExpression" ||
-      unwrapExpression(node.__doctorParent) !== node.__doctorParent)
+    parentOf(node)?.expression === node &&
+    (parentOf(node).type === "ChainExpression" ||
+      unwrapExpression(parentOf(node), TYPE_AND_PARENS) !== parentOf(node))
   ) {
     node = parentOf(node);
   }

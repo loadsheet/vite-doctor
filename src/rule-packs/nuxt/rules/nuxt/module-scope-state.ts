@@ -2,11 +2,10 @@ import type { RuleContext } from "../../../../core/index.js";
 import {
   resolvesToModuleBinding,
   staticMemberName,
-  unwrapExpression,
 } from "../../../../core/internal/request-values.js";
 import { findStatementBinding } from "../../../../core/internal/script-index.js";
-import { parentOf } from "../../../../core/ast.js";
 import { nearestFunctionOrProgram, type AnyNode } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 export interface SourceRange {
   start: number;
@@ -85,14 +84,17 @@ function isServerReturnGuard(ctx: RuleContext, statement: AnyNode) {
     statement.consequent.type === "BlockStatement"
       ? statement.consequent.body[0]
       : statement.consequent;
-  return exit?.type === "ReturnStatement" && isServerTest(ctx, unwrapExpression(statement.test));
+  return (
+    exit?.type === "ReturnStatement" &&
+    isServerTest(ctx, unwrapExpression(statement.test, TYPE_AND_PARENS))
+  );
 }
 
 function isServerTest(ctx: RuleContext, test: AnyNode): boolean {
   if (test?.type === "LogicalExpression" && test.operator === "||")
     return (
-      isServerTest(ctx, unwrapExpression(test.left)) ||
-      isServerTest(ctx, unwrapExpression(test.right))
+      isServerTest(ctx, unwrapExpression(test.left, TYPE_AND_PARENS)) ||
+      isServerTest(ctx, unwrapExpression(test.right, TYPE_AND_PARENS))
     );
   const text = ctx.file.text.slice(test.start, test.end);
   return (
@@ -114,7 +116,7 @@ export function importedName(
   { fallbackOnStaleAutoImports = false } = {},
 ): string | null {
   const namespace = callee?.type === "MemberExpression";
-  const reference = namespace ? unwrapExpression(callee.object) : callee;
+  const reference = namespace ? unwrapExpression(callee.object, TYPE_AND_PARENS) : callee;
   if (reference?.type !== "Identifier") return null;
   if (!resolvesToModuleBinding(reference, reference.name)) return null;
   let program = reference;

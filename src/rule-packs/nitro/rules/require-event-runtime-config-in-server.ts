@@ -11,10 +11,10 @@ import {
   nitroHandlerFunctions,
   resolvesToImport,
   resolvedVariable,
-  unwrapExpression,
   walk,
 } from "./nitro-handlers.js";
 import { type AnyNode, createRule, isNitroRouteFile, isNitroServerFile, report } from "./shared.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 export const requireEventRuntimeConfigInServer = createRule({
   meta: {
@@ -81,7 +81,12 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
     const handler = nitroHandlerFunction(scope, node);
     if (handler) handlers.add(handler);
     if (
-      !resolvesToImport(scope, unwrapExpression(node.callee), "defineNitroPlugin", RUNTIME_MODULES)
+      !resolvesToImport(
+        scope,
+        unwrapExpression(node.callee, TYPE_PARENS_CHAIN),
+        "defineNitroPlugin",
+        RUNTIME_MODULES,
+      )
     )
       return;
     const plugin = nitroHandlerFunction(scope, node.arguments[0]);
@@ -89,9 +94,9 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
     if (app) pluginApps.add(app);
   });
   for (const call of calls) {
-    const hook = unwrapExpression(call.callee);
-    const hooks = unwrapExpression(hook?.object);
-    const app = resolvedVariable(scope, unwrapExpression(hooks?.object));
+    const hook = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
+    const hooks = unwrapExpression(hook?.object, TYPE_PARENS_CHAIN);
+    const app = resolvedVariable(scope, unwrapExpression(hooks?.object, TYPE_PARENS_CHAIN));
     if (
       app &&
       pluginApps.has(app) &&

@@ -1,4 +1,4 @@
-import { parentOf, unwrapExpression } from "./_errors-helpers.js";
+import { unwrapExpression } from "./_errors-helpers.js";
 import {
   canUseNativeH3,
   type AnyNode,

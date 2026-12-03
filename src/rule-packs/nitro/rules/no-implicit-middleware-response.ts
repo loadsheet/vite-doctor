@@ -2,6 +2,7 @@ import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope, type ScriptScope } from "../../../core/internal/script-scope.js";
 import { type AnyNode, createRule, report } from "./shared.js";
 import { hasCustomScanIgnore, nitroScannedFile } from "./server-layout.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/middleware/no-implicit-response";
 const MIDDLEWARE_DIRS = new Set(["middleware"]);
@@ -17,14 +18,6 @@ const FUNCTION_TYPES = new Set([
   "FunctionExpression",
   "FunctionDeclaration",
 ]);
-const WRAPPERS = new Set([
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-  "ParenthesizedExpression",
-]);
-
 export const noImplicitMiddlewareResponse = createRule({
   meta: {
     id: RULE_ID,
@@ -69,18 +62,18 @@ function middlewareHandler(scope: ScriptScope): AnyNode {
   const declaration = scope.ast.body?.find(
     (statement: AnyNode) => statement.type === "ExportDefaultDeclaration",
   )?.declaration;
-  const call = unwrap(declaration);
+  const call = unwrapExpression(declaration, TYPE_AND_PARENS);
   if (FUNCTION_TYPES.has(call?.type)) return call;
   if (call?.type !== "CallExpression" || call.callee?.type !== "Identifier") return undefined;
   if (!HANDLER_FACTORIES.has(call.callee.name) || !isHandlerFactory(scope, call.callee))
     return undefined;
-  const input = unwrap(call.arguments?.[0]);
+  const input = unwrapExpression(call.arguments?.[0], TYPE_AND_PARENS);
   if (FUNCTION_TYPES.has(input?.type)) return input;
   if (input?.type !== "ObjectExpression") return undefined;
   for (const property of [...input.properties].reverse()) {
     if (property.type !== "Property" || property.computed) return undefined;
     if (propertyName(property.key) !== "handler") continue;
-    const handler = unwrap(property.value);
+    const handler = unwrapExpression(property.value, TYPE_AND_PARENS);
     return property.kind === "init" && FUNCTION_TYPES.has(handler?.type) ? handler : undefined;
   }
   return undefined;
@@ -113,7 +106,7 @@ function implicitResponses(scope: ScriptScope, handler: AnyNode): AnyNode[] {
 }
 
 function returnsAssignedValue(scope: ScriptScope, node: AnyNode): boolean {
-  node = unwrap(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   if (node?.type === "SequenceExpression")
     return returnsAssignedValue(scope, node.expressions.at(-1));
   if (node?.type === "AssignmentExpression")
@@ -135,7 +128,7 @@ function isObjectAssign(scope: ScriptScope, node: AnyNode) {
 }
 
 function isUndefined(scope: ScriptScope, node: AnyNode) {
-  node = unwrap(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   if (node?.type === "UnaryExpression" && node.operator === "void") return true;
   return node?.type === "Identifier" && node.name === "undefined" && isGlobal(scope, node);
 }
@@ -163,9 +156,4 @@ function visitOwnStatements(scope: ScriptScope, node: AnyNode, callback: (node: 
 function propertyName(node: AnyNode): string | undefined {
   if (node?.type === "Identifier") return node.name;
   return node?.type === "Literal" && typeof node.value === "string" ? node.value : undefined;
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  while (node && WRAPPERS.has(node.type)) node = node.expression;
-  return node;
 }

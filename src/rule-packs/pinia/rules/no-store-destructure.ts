@@ -17,7 +17,6 @@ import {
   implicitImportsEnabled,
   readProperties,
   storeRange,
-  unwrap,
   vueApiCall,
   walk,
   type AnyNode,
@@ -26,6 +25,7 @@ import {
   type StoreCollection,
   type StoreKey,
 } from "./store-inventory.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 const RULE_ID = "pinia/state/no-store-destructure";
 
@@ -163,12 +163,13 @@ function returnsLiveFunction(store: CollectedStore, entry: StoreKey): boolean {
   )
     return false;
   const body = getter.body;
-  if (body.type !== "BlockStatement") return FUNCTIONS.has(unwrap(body)?.type);
+  if (body.type !== "BlockStatement")
+    return FUNCTIONS.has(unwrapExpression(body, TYPE_AND_PARENS)?.type);
   const statement = body.body[0];
   return (
     body.body.length === 1 &&
     statement?.type === "ReturnStatement" &&
-    FUNCTIONS.has(unwrap(statement.argument)?.type)
+    FUNCTIONS.has(unwrapExpression(statement.argument, TYPE_AND_PARENS)?.type)
   );
 }
 
@@ -192,7 +193,7 @@ async function stableObjectKeys(
     }
     const api = vueApiCall(ctx, file, scope, init);
     if (api !== "ref" && api !== "reactive") continue;
-    const initial = unwrap(init.arguments[0]);
+    const initial = unwrapExpression(init.arguments[0], TYPE_AND_PARENS);
     if (!isObjectLiteral(initial)) continue;
     if (api === "reactive") {
       keys.add(name);
@@ -286,7 +287,7 @@ function recordReplacement(
 ) {
   let receiver = use;
   let member = parentOf(receiver);
-  while (unwrap(member) === receiver) {
+  while (unwrapExpression(member, TYPE_AND_PARENS) === receiver) {
     receiver = member;
     member = parentOf(receiver);
   }
@@ -298,7 +299,7 @@ function recordReplacement(
   });
   let expression = member;
   let parent = parentOf(expression);
-  while (unwrap(parent) === expression) {
+  while (unwrapExpression(parent, TYPE_AND_PARENS) === expression) {
     expression = parent;
     parent = parentOf(expression);
   }
@@ -316,7 +317,8 @@ function recordReplacement(
       if (!complete) keys.add(null);
       else
         for (const [key, property] of properties) {
-          if (unwrap(property.value)?.type !== "ObjectExpression") keys.add(key);
+          if (unwrapExpression(property.value, TYPE_AND_PARENS)?.type !== "ObjectExpression")
+            keys.add(key);
         }
     }
   }

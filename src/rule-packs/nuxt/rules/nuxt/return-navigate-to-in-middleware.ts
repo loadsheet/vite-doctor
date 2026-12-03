@@ -1,11 +1,10 @@
 import { AnyNode, createRule, nearestFunctionOrProgram, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { unwrapExpression } from "../../../../core/internal/request-values.js";
 import { isFunctionNode } from "./async-data.js";
 import { routingCalleeName, routingReferences } from "./routing-bindings.js";
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
-import { parentOf } from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 const NUXT_IMPORT_SOURCES =
   /^(?:#app|nuxt\/app|(?:.*\/)?nuxt\/dist\/app)(?:\/(?:composables\/router|index)(?:\.[cm]?[jt]s)?)?$/;
@@ -90,7 +89,7 @@ function middlewareHandlers(ctx: RuleContext): Set<number> {
   const calleeName = (node: AnyNode) => routingCalleeName(ctx, node.callee, NUXT_IMPORT_SOURCES);
 
   function resolve(input: AnyNode, seen = new Set<AnyNode>()): AnyNode {
-    const node = unwrapExpression(input);
+    const node = unwrapExpression(input, TYPE_AND_PARENS);
     if (!node || seen.has(node)) return;
     seen.add(node);
     if (node.type === "Identifier") {

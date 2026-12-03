@@ -7,7 +7,6 @@ import type { Expression } from "oxc-parser";
 import { nuxtAppInputSignature } from "../../core/internal/nuxt-app-inputs.js";
 import { captureClientOnlyRouteInputs } from "../../core/internal/nuxt-route-inputs.js";
 import { walkAstFacts } from "../../core/internal/facts.js";
-import { unwrapExpression } from "../../core/internal/nuxt-module-inventory.js";
 import { langFromFile, parseScriptResult, parseScriptSync } from "../../core/internal/script.js";
 import { parseSfcFile, parseVueScriptsResult } from "../../core/internal/sfc.js";
 import type { NuxtAppInventoryInputs } from "../../core/primitives.js";
@@ -46,6 +45,8 @@ import type {
 import { doctorInternalDiagnostics } from "../../core/internal-diagnostic-handles.js";
 import { sha256 } from "../../core/internal/utils.js";
 import type { NuxtAppRegistrationDirectory } from "../../core/primitives.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../core/ast.js";
+import type { AnyNode } from "../../core/rule-authoring.js";
 export type { NuxtDoctorManifest, NuxtModuleSource } from "../../core/index.js";
 
 export type NuxtDoctorModuleOptions = DoctorConfig;
@@ -928,17 +929,17 @@ async function runtimePathOverride(file: string, nuxt: Nuxt): Promise<string | n
     const statements = (program.body ?? []) as Array<{ type: string; expression?: unknown }>;
     const calls = statements
       .filter((statement) => statement.type === "ExpressionStatement")
-      .map((statement) => unwrapExpression(statement.expression))
+      .map((statement) => unwrapExpression<AnyNode>(statement.expression, TYPE_AND_PARENS))
       .filter((call) => call?.type === "CallExpression" && call.callee?.name === "definePageMeta");
     if (calls.length !== 1) return null;
-    const meta = unwrapExpression(calls[0]?.arguments?.[0]);
+    const meta = unwrapExpression(calls[0]?.arguments?.[0], TYPE_AND_PARENS);
     if (meta?.type !== "ObjectExpression") return null;
     let override: string | null | undefined;
     for (const property of meta.properties) {
       if (property.type !== "Property" || property.computed) {
         override = null;
       } else if ((property.key.name ?? property.key.value) === "path") {
-        const value = unwrapExpression(property.value);
+        const value = unwrapExpression(property.value, TYPE_AND_PARENS);
         if (value?.type !== "Literal") override = null;
         else if (value.value === null) override = undefined;
         else if (typeof value.value !== "string") override = null;
@@ -976,7 +977,7 @@ async function dynamicRouteFields(file: string, source: string): Promise<string[
     const dynamic = new Set<string>();
     walkAstFacts(program, (node: any) => {
       if (node.type !== "CallExpression" || node.callee?.name !== "definePageMeta") return;
-      const meta = unwrapExpression(node.arguments[0]);
+      const meta = unwrapExpression(node.arguments[0], TYPE_AND_PARENS);
       if (meta?.type !== "ObjectExpression") {
         for (const key of routeFields) dynamic.add(key);
         return;
@@ -994,7 +995,7 @@ async function dynamicRouteFields(file: string, source: string): Promise<string[
 }
 
 function isSerializablePageMeta(expression: any): boolean {
-  const node = unwrapExpression(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   switch (node?.type) {
     case "Literal":
       return node.value === null || ["string", "number", "boolean"].includes(typeof node.value);

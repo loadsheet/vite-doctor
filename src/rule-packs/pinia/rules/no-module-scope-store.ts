@@ -8,10 +8,10 @@ import {
   findStoreCalls,
   implicitImportsEnabled,
   storeRange,
-  unwrap,
   type AnyNode,
   type StoreCall,
 } from "./store-inventory.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 const RULE_ID = "pinia/stores/no-module-scope-store";
 
@@ -71,7 +71,7 @@ export const noModuleScopeStore = createRule({
               "If this module runs during server-side rendering, every request shares the store it got.",
             );
           const id = call.store.located.store.id;
-          const callee = unwrap(call.call.callee);
+          const callee = unwrapExpression(call.call.callee, TYPE_AND_PARENS);
           const name = call.text.slice(callee.range[0], callee.range[1]);
           const byName = call.byName
             ? ` Doctor found no import of the store here, so it matched the call to the only store exported under that name, as an auto-import from @pinia/nuxt or unplugin-auto-import would resolve it.`
@@ -131,7 +131,7 @@ function nuxtServerReachability(ctx: RuleContext) {
 }
 
 function isMissingInstance(call: StoreCall, argument: AnyNode): boolean {
-  const node = unwrap(argument);
+  const node = unwrapExpression(argument, TYPE_AND_PARENS);
   return (
     (node.type === "Literal" && !node.value) ||
     (node.type === "UnaryExpression" && node.operator === "void") ||
@@ -147,11 +147,11 @@ function hasPriorActivation(ctx: RuleContext, call: StoreCall): boolean {
   const implicit = implicitImportsEnabled(ctx, call.file);
   function api(node: AnyNode) {
     return node?.type === "CallExpression"
-      ? calleeBinding(unwrap(node.callee), scope, nuxt, implicit)
+      ? calleeBinding(unwrapExpression(node.callee, TYPE_AND_PARENS), scope, nuxt, implicit)
       : undefined;
   }
   function initializer(value: AnyNode, before: number) {
-    const node = unwrap(value);
+    const node = unwrapExpression(value, TYPE_AND_PARENS);
     if (node?.type !== "Identifier") return node;
     const definitions = scope.references.get(node)?.resolved?.defs;
     const definition = definitions?.length === 1 ? definitions[0] : undefined;
@@ -159,7 +159,7 @@ function hasPriorActivation(ctx: RuleContext, call: StoreCall): boolean {
       definition.parent.kind === "const" &&
       definition.node.id === definition.name &&
       definition.node.range[1] < before
-      ? unwrap(definition.node.init)
+      ? unwrapExpression<AnyNode>(definition.node.init, TYPE_AND_PARENS)
       : undefined;
   }
   function testingPinia(node: AnyNode) {
@@ -178,19 +178,23 @@ function hasPriorActivation(ctx: RuleContext, call: StoreCall): boolean {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
     if (declaration?.type === "VariableDeclaration") {
-      if (declaration.declarations.some((item: AnyNode) => testingPinia(unwrap(item.init))))
+      if (
+        declaration.declarations.some((item: AnyNode) =>
+          testingPinia(unwrapExpression(item.init, TYPE_AND_PARENS)),
+        )
+      )
         active = true;
       continue;
     }
     if (statement.type !== "ExpressionStatement") continue;
-    const expression = unwrap(statement.expression);
+    const expression = unwrapExpression(statement.expression, TYPE_AND_PARENS);
     if (expression?.type !== "CallExpression" || expression.optional) continue;
     const binding = api(expression);
     if (testingPinia(expression)) active = true;
     else if (binding?.name === "setActivePinia" && isPiniaSource(binding.from))
       active = piniaInstance(expression.arguments[0], expression.range[0]);
     else {
-      const callee = unwrap(expression.callee);
+      const callee = unwrapExpression(expression.callee, TYPE_AND_PARENS);
       if (
         callee?.type !== "MemberExpression" ||
         callee.optional ||

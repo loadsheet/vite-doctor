@@ -12,7 +12,7 @@ import {
   report,
   walkScriptLocal,
 } from "./shared.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 export const forwardAuthHeadersSsr = createRule({
   meta: {
@@ -171,13 +171,13 @@ function asyncDataRunsOnServer(call: AnyNode, handler: AnyNode): boolean {
 }
 
 function resolveLocalObject(node: AnyNode): AnyNode {
-  const value = unwrapExpression(node);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   if (value?.type === "ObjectExpression") return value;
   if (value?.type !== "Identifier") return null;
   const binding = resolveBinding(value);
   if (binding?.type !== "VariableDeclarator" || parentOf(binding)?.kind !== "const") return null;
   if (binding.id?.type !== "Identifier") return null;
-  const init = unwrapExpression(binding.init);
+  const init = unwrapExpression(binding.init, TYPE_AND_PARENS);
   return init?.type === "ObjectExpression" ? init : null;
 }
 
@@ -247,7 +247,7 @@ function optionsCredentialHeaders(
   call: AnyNode,
   seen = new Set<AnyNode>(),
 ): Map<string, boolean> | false | undefined {
-  value = unwrapExpression(value);
+  value = unwrapExpression(value, TYPE_AND_PARENS);
   if (!value || seen.has(value)) return false;
   seen = new Set(seen).add(value);
   if (value.type === "Identifier")
@@ -265,28 +265,12 @@ function optionsCredentialHeaders(
   }
 }
 
-function unwrapExpression(value: AnyNode): AnyNode {
-  while (
-    value &&
-    [
-      "TSAsExpression",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "TSTypeAssertion",
-      "ParenthesizedExpression",
-    ].includes(value.type)
-  ) {
-    value = value.expression;
-  }
-  return value;
-}
-
 function credentialHeaders(
   value: AnyNode,
   call: AnyNode,
   seen = new Set<AnyNode>(),
 ): Map<string, boolean> | undefined {
-  value = unwrapExpression(value);
+  value = unwrapExpression(value, TYPE_AND_PARENS);
   if (!value || seen.has(value)) return;
   seen = new Set(seen).add(value);
   if (value.type === "Identifier") {
@@ -296,13 +280,13 @@ function credentialHeaders(
     return optionsCredentialHeaders(value.object, call, seen) || undefined;
   }
   if (value.type === "NewExpression" && value.callee?.name === "Headers") {
-    const input = unwrapExpression(value.arguments[0]);
+    const input = unwrapExpression(value.arguments[0], TYPE_AND_PARENS);
     return credentialHeaders(input, call, seen);
   }
   if (value.type === "ArrayExpression") {
     const headers = new Map<string, boolean>();
     for (const entry of value.elements) {
-      const tuple = unwrapExpression(entry);
+      const tuple = unwrapExpression(entry, TYPE_AND_PARENS);
       const name = tuple?.type === "ArrayExpression" && tuple.elements[0]?.value;
       if (typeof name !== "string") return;
       if (isCredentialHeader(name))
@@ -348,7 +332,7 @@ function credentialHeaders(
 }
 
 function hasHeaderValue(value: AnyNode, call: AnyNode, seen = new Set<AnyNode>()): boolean {
-  const header = unwrapExpression(value);
+  const header = unwrapExpression(value, TYPE_AND_PARENS);
   if (header?.type === "Identifier" && !seen.has(header)) {
     const initializer = localInitializer(header, call);
     if (initializer) return hasHeaderValue(initializer, call, new Set(seen).add(header));
@@ -363,11 +347,11 @@ function hasHeaderValue(value: AnyNode, call: AnyNode, seen = new Set<AnyNode>()
 
 function resolveInitializer(value: AnyNode, call: AnyNode): AnyNode {
   const seen = new Set<AnyNode>();
-  value = unwrapExpression(value);
+  value = unwrapExpression(value, TYPE_AND_PARENS);
   while (value?.type === "Identifier") {
     if (seen.has(value)) return;
     seen.add(value);
-    value = unwrapExpression(unmodifiedInitializer(value, call));
+    value = unwrapExpression(unmodifiedInitializer(value, call), TYPE_AND_PARENS);
   }
   return value;
 }
@@ -556,7 +540,7 @@ function isFetchArgument(node: AnyNode, ancestors: AnyNode[]): boolean {
         parent.arguments[1] === value
       );
     if (
-      unwrapExpression(parent) === value ||
+      unwrapExpression(parent, TYPE_AND_PARENS) === value ||
       (isHeadersAccess(parent) && parent.object === value) ||
       (parent.type === "SpreadElement" && parent.argument === value) ||
       (parent.type === "Property" &&

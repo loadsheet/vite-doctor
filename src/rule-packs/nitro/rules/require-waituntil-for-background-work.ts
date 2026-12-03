@@ -7,11 +7,11 @@ import {
   reportNode,
   resolvedVariable,
   resolvesToImport,
-  unwrapExpression,
   walk,
   walkOwnBody,
 } from "./nitro-handlers.js";
 import { type AnyNode, createRule } from "./shared.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/handler/require-waituntil-for-background-work";
 
@@ -135,24 +135,24 @@ function promiseCallee(
   storages: Set<unknown>,
   major: number | undefined,
 ): string | undefined {
-  let node = unwrapExpression(expression);
+  let node = unwrapExpression(expression, TYPE_PARENS_CHAIN);
   if (node?.type === "UnaryExpression" && node.operator === "void")
-    node = unwrapExpression(node.argument);
+    node = unwrapExpression(node.argument, TYPE_PARENS_CHAIN);
   while (node?.type === "CallExpression") {
-    const callee = unwrapExpression(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     if (
       callee?.type === "MemberExpression" &&
       !callee.computed &&
       PROMISE_CHAIN.has(callee.property?.name) &&
-      unwrapExpression(callee.object)?.type === "CallExpression"
+      unwrapExpression(callee.object, TYPE_PARENS_CHAIN)?.type === "CallExpression"
     ) {
-      node = unwrapExpression(callee.object);
+      node = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
       continue;
     }
     break;
   }
   if (node?.type !== "CallExpression") return undefined;
-  const callee = unwrapExpression(node.callee);
+  const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
   if (callee?.type === "Identifier") {
     if (
       resolvesToImport(scope, callee, "$fetch", FETCH_MODULES) ||
@@ -171,7 +171,7 @@ function promiseCallee(
   }
   if (callee?.type !== "MemberExpression" || callee.computed) return undefined;
   const method = callee.property?.name;
-  const object = unwrapExpression(callee.object);
+  const object = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
   // $fetch.raw() is the same request with the raw response.
   if (
     method === "raw" &&

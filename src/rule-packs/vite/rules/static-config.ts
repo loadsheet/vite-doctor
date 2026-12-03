@@ -1,23 +1,8 @@
 import type { ScriptScope } from "../../../core/internal/script-scope.js";
 import { memberPath, propertyName, staticString, type AnyNode } from "./shared.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 export const VITE_MODULES = new Set(["vite", "vite-plus", "vitest/config"]);
-
-export function unwrap(node: AnyNode): AnyNode {
-  while (
-    node &&
-    [
-      "TSAsExpression",
-      "TSTypeAssertion",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "ParenthesizedExpression",
-      "ChainExpression",
-    ].includes(node.type)
-  )
-    node = node.expression;
-  return node;
-}
 
 export function importBinding(scope: ScriptScope, node: AnyNode) {
   const definition = scope.references.get(node)?.resolved?.defs[0] as AnyNode;
@@ -38,7 +23,7 @@ export function resolveConst(
   allowAdditionalReads = false,
 ): AnyNode {
   const seen = new Set<AnyNode>();
-  let node = unwrap(input);
+  let node = unwrapExpression(input, TYPE_PARENS_CHAIN);
   while (node?.type === "Identifier") {
     if (seen.has(node)) return null;
     seen.add(node);
@@ -56,7 +41,7 @@ export function resolveConst(
       )
     )
       break;
-    node = unwrap(definition.node.init);
+    node = unwrapExpression(definition.node.init, TYPE_PARENS_CHAIN);
   }
   return node;
 }
@@ -126,7 +111,7 @@ export function staticConfig(
   }
   let node = resolveConst(scope, exported);
   if (node?.type === "CallExpression") {
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     const binding = importBinding(
       scope,
       callee.type === "MemberExpression" ? callee.object : callee,

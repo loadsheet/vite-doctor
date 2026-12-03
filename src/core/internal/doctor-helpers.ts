@@ -12,6 +12,8 @@ import {
   walkTemplate,
 } from "./template.js";
 import { getNodeVisitorKeys } from "./visitor-keys.js";
+import { isNode, parentOf, type Node, unwrapExpression, TYPE_AND_PARENS } from "../ast.js";
+import type { AnyNode } from "../rule-authoring.js";
 
 export function createHelpers(): DoctorHelpers {
   return {
@@ -256,7 +258,7 @@ function isShortCircuitedByClientGuard(
 
 // Only `const` and getter-only `computed()` bindings count, so no later write can fill them on the server.
 function isEmptyOnServer(node: unknown, context: GuardContext, seen = new Set<unknown>()): boolean {
-  const value = unwrapTsExpression(node);
+  const value = unwrapExpression<AnyNode>(node, TYPE_AND_PARENS);
   if (!value || typeof value !== "object" || seen.has(value)) return false;
   if (context.provenClientFlag?.(value)) return true;
   seen = new Set(seen);
@@ -297,9 +299,9 @@ function isEmptyOnServer(node: unknown, context: GuardContext, seen = new Set<un
         return true;
       if (context.emptyOnServer?.(value, context.initialRender)) return true;
       if (value.computed || getNodeName(value.property) !== "value") return false;
-      const object = unwrapTsExpression(value.object);
+      const object = unwrapExpression(value.object, TYPE_AND_PARENS);
       if (object?.type !== "Identifier") return false;
-      const init = unwrapTsExpression(constInitializer(object));
+      const init = unwrapExpression(constInitializer(object), TYPE_AND_PARENS);
       if (isVueCall(init, "useTemplateRef")) return true;
       if (!context.initialRender && isRefFilledOnlyOnClient(object, init, context)) return true;
       if (!isVueCall(init, "computed") || init.arguments?.length !== 1) return false;
@@ -318,8 +320,8 @@ function typeofBrowserGlobalCheck(
   availabilityGlobal?: string,
 ): "defined" | "undefined" | null {
   if (!["===", "!==", "==", "!="].includes(node.operator)) return null;
-  const left = unwrapTsExpression(node.left);
-  const right = unwrapTsExpression(node.right);
+  const left = unwrapExpression(node.left, TYPE_AND_PARENS);
+  const right = unwrapExpression(node.right, TYPE_AND_PARENS);
   const isTypeof = (side: any) => side?.type === "UnaryExpression" && side.operator === "typeof";
   const typeofNode = isTypeof(left) ? left : isTypeof(right) ? right : null;
   const other = typeofNode === left ? right : left;
@@ -346,7 +348,7 @@ function guardAvailabilityCheck(node: any, context: GuardContext) {
 
 function verifiedCallSource(node: any, api: string, context: GuardContext): string | undefined {
   if (node?.type !== "CallExpression") return;
-  const callee = unwrapTsExpression(node.callee);
+  const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
   if (callee?.type === "MemberExpression" && !callee.computed && callee.property?.name === api)
     return namedImportSource(callee.object, api, true);
   if (callee?.type !== "Identifier") return;
@@ -372,7 +374,7 @@ function isRefFilledOnlyOnClient(identifier: any, init: any, context: GuardConte
   if (!mounted) {
     if (!["ref", "shallowRef"].some((api) => verifiedCallSource(init, api, context) === "vue"))
       return false;
-    const arg = unwrapTsExpression(init.arguments?.[0]);
+    const arg = unwrapExpression(init.arguments?.[0], TYPE_AND_PARENS);
     if (
       arg &&
       !(
@@ -406,7 +408,7 @@ function isRefFilledOnlyOnClient(identifier: any, init: any, context: GuardConte
     if (parent?.type === "MemberExpression" && parent.property === reference && !parent.computed)
       return;
     if (parent?.type === "Property" && parent.key === reference && !parent.shorthand) return;
-    if (unwrapTsExpression(constInitializer(reference)) !== init) return;
+    if (unwrapExpression(constInitializer(reference), TYPE_AND_PARENS) !== init) return;
     if (
       parent?.type !== "MemberExpression" ||
       parent.object !== reference ||
@@ -500,8 +502,8 @@ export function computedSetterInvocations(
       if (constDeclarator(ref) !== alias) continue;
 
       let value = ref;
-      while (unwrapTsExpression(value.__doctorParent) === ref) value = value.__doctorParent;
-      const parent = value.__doctorParent;
+      while (unwrapExpression(parentOf(value), TYPE_AND_PARENS) === ref) value = parentOf(value);
+      const parent = parentOf(value);
       if (
         parent?.type === "VariableDeclarator" &&
         parent.init === value &&
@@ -544,7 +546,7 @@ function isWriteTarget(node: any): boolean {
       case "RestElement":
         break;
       default:
-        if (unwrapTsExpression(parent) === parent) return false;
+        if (unwrapExpression(parent, TYPE_AND_PARENS) === parent) return false;
     }
     child = parent;
   }
@@ -564,7 +566,7 @@ function isProvenClientWrite(node: any, context: GuardContext): boolean {
       );
     }
     if (ancestor.type !== "IfStatement" && ancestor.type !== "ConditionalExpression") return false;
-    const test = unwrapTsExpression(ancestor.test);
+    const test = unwrapExpression(ancestor.test, TYPE_AND_PARENS);
     return (
       (["import.meta.client", "import.meta.browser", "process.client"].includes(
         getRuntimeFlagName(test) ?? "",
@@ -576,7 +578,7 @@ function isProvenClientWrite(node: any, context: GuardContext): boolean {
 }
 
 function isTruthyOnServer(node: unknown, context: GuardContext): boolean {
-  const value = unwrapTsExpression(node);
+  const value = unwrapExpression<AnyNode>(node, TYPE_AND_PARENS);
   if (
     !context.initialRender &&
     value?.type === "BinaryExpression" &&
@@ -615,7 +617,7 @@ export function isBrowserGlobalAvailabilityGuarded(node: any, source: string): b
 export function returnsDefinedOnServer(initializer: any, source: string): boolean {
   const context = { source };
   function defined(node: any, seen = new Set<unknown>()): boolean {
-    const value = unwrapTsExpression(node);
+    const value = unwrapExpression(node, TYPE_AND_PARENS);
     if (!value || seen.has(value)) return false;
     const next = new Set(seen).add(value);
     switch (value.type) {
@@ -662,7 +664,7 @@ export function returnsDefinedOnServer(initializer: any, source: string): boolea
 
 function isVueCall(node: any, api: string): boolean {
   if (node?.type !== "CallExpression") return false;
-  const callee = unwrapTsExpression(node.callee);
+  const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
   const namespace =
     callee?.type === "MemberExpression" && !callee.computed && getNodeName(callee.property) === api;
   const identifier = namespace ? callee.object : callee;
@@ -777,21 +779,6 @@ function constDeclarator(identifier: any): any {
   return null;
 }
 
-function unwrapTsExpression(node: unknown): any {
-  let value = node as any;
-  while (
-    [
-      "ParenthesizedExpression",
-      "TSAsExpression",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "TSTypeAssertion",
-    ].includes(value?.type)
-  )
-    value = value.expression;
-  return value;
-}
-
 function isDescendantOf(node: unknown, ancestor: unknown): boolean {
   let current = node as any;
   while (current && typeof current === "object") {
@@ -802,7 +789,7 @@ function isDescendantOf(node: unknown, ancestor: unknown): boolean {
 }
 
 function isClientGuardTest(node: unknown, context: GuardContext): boolean {
-  const test = unwrapTsExpression(node);
+  const test = unwrapExpression<AnyNode>(node, TYPE_AND_PARENS);
   if (isEmptyOnServer(test, context)) return true;
   if (context.provenClientFlag) return false;
   if (test?.type === "LogicalExpression") {
@@ -899,7 +886,7 @@ function collectHookDispatchEvidence(program: any, nuxt?: NuxtProjectInfo): Hook
   const context: GuardContext = { source: "", nuxt };
   const isReceiver = (value: any) => isNuxtAppValue(value, nuxt, 0, true);
   const writesMember = (target: any): boolean => {
-    const node = unwrapTsExpression(target);
+    const node = unwrapExpression(target, TYPE_AND_PARENS);
     switch (node?.type) {
       case "MemberExpression": {
         const name = hookMemberName(node);
@@ -970,9 +957,10 @@ function collectHookDispatchEvidence(program: any, nuxt?: NuxtProjectInfo): Hook
 }
 
 function directHookCall(member: any) {
-  let call = member.__doctorParent;
-  while (call && unwrapTsExpression(call) === member) call = call.__doctorParent;
-  if (call?.type === "CallExpression" && unwrapTsExpression(call.callee) === member) return call;
+  let call = parentOf(member);
+  while (call && unwrapExpression(call, TYPE_AND_PARENS) === member) call = parentOf(call);
+  if (call?.type === "CallExpression" && unwrapExpression(call.callee, TYPE_AND_PARENS) === member)
+    return call;
 }
 
 function dispatchedHookName(member: any, method: string): string | undefined {
@@ -984,13 +972,14 @@ function dispatchedHookName(member: any, method: string): string | undefined {
 }
 
 function staticHookName(node: any): string | undefined {
-  let value = unwrapTsExpression(node);
-  if (value?.type === "Identifier") value = unwrapTsExpression(constInitializer(value));
+  let value = unwrapExpression(node, TYPE_AND_PARENS);
+  if (value?.type === "Identifier")
+    value = unwrapExpression(constInitializer(value), TYPE_AND_PARENS);
   if (value?.type === "Literal" && typeof value.value === "string") return value.value;
 }
 
 function remappedHookNames(member: any, method: string): string[] | undefined {
-  const input = unwrapTsExpression(directHookCall(member)?.arguments[0]);
+  const input = unwrapExpression(directHookCall(member)?.arguments[0], TYPE_AND_PARENS);
   if (method === "deprecateHook") {
     const name = staticHookName(input);
     return name === undefined || name === "__proto__" ? undefined : [name];
@@ -1008,15 +997,15 @@ function remappedHookNames(member: any, method: string): string[] | undefined {
 
 function hookMemberName(node: any): string | undefined {
   if (!node.computed) return node.property?.name;
-  let key = unwrapTsExpression(node.property);
-  if (key?.type === "Identifier") key = unwrapTsExpression(constInitializer(key));
+  let key = unwrapExpression(node.property, TYPE_AND_PARENS);
+  if (key?.type === "Identifier") key = unwrapExpression(constInitializer(key), TYPE_AND_PARENS);
   return key?.type === "Literal" ? String(key.value) : undefined;
 }
 
 function hookReceiverEscapes(node: any): boolean {
   let value = node;
-  let parent = value.__doctorParent;
-  while (parent && unwrapTsExpression(parent) === node) {
+  let parent = parentOf(value);
+  while (parent && unwrapExpression(parent, TYPE_AND_PARENS) === node) {
     value = parent;
     parent = parentOf(value);
   }
@@ -1048,7 +1037,7 @@ function isNuxtAppValue(
   allowHooks = false,
 ): boolean {
   if (depth > 4) return false;
-  const node = unwrapTsExpression(value);
+  const node = unwrapExpression<AnyNode>(value, TYPE_AND_PARENS);
   if (isNuxtAppCall(node, "useNuxtApp", nuxt)) return true;
   if (
     allowHooks &&
@@ -1111,7 +1100,7 @@ function isParameterReassigned(scope: any, name: string): boolean {
   let reassigned = false;
   const checkWrite = (pattern: any) => {
     const names = new Set<string>();
-    addPatternNames(unwrapTsExpression(pattern), names);
+    addPatternNames(unwrapExpression(pattern, TYPE_AND_PARENS), names);
     if (!names.has(name)) return;
     reassigned =
       (getDoctorParents(pattern) as any[]).find((parent) => scopeBindings(parent).has(name)) ===
@@ -1136,7 +1125,7 @@ function isParameterReassigned(scope: any, name: string): boolean {
 
 export function isNuxtAppCall(node: any, api: string, nuxt?: NuxtProjectInfo): boolean {
   if (node?.type !== "CallExpression") return false;
-  const callee = unwrapTsExpression(node.callee);
+  const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
   const appSource =
     /^(?:#app|nuxt\/app|(?:.*\/)?nuxt\/dist\/app)(?:\/(?:index|nuxt|composables\/router)(?:\.[cm]?[jt]s)?)?$/;
   if (callee?.type === "MemberExpression" && !callee.computed) {
@@ -1272,7 +1261,7 @@ export function isFrameworkApiReference(
   origins: RegExp,
   nuxt?: NuxtProjectInfo,
 ): boolean {
-  const callee = unwrapTsExpression(node);
+  const callee = unwrapExpression<AnyNode>(node, TYPE_AND_PARENS);
   const namespace = callee?.type === "MemberExpression" && !callee.computed;
   const reference = namespace ? callee.object : callee;
   if (reference?.type !== "Identifier") return false;
@@ -1370,14 +1359,14 @@ export function isDeferredVueWatcherCallback(
 }
 
 function hasLazyWatchOptions(node: unknown, watch: boolean): boolean {
-  const options = unwrapTsExpression(node);
+  const options = unwrapExpression<AnyNode>(node, TYPE_AND_PARENS);
   if (!options) return watch;
   if (options.type !== "ObjectExpression") return false;
   let flush: unknown = watch ? "pre" : undefined;
   for (const property of options.properties ?? []) {
     if (property?.type !== "Property" || property.computed) return false;
     const key = property.key?.name ?? property.key?.value;
-    const value = unwrapTsExpression(property.value);
+    const value = unwrapExpression(property.value, TYPE_AND_PARENS);
     if (key === "flush") flush = value?.type === "Literal" ? value.value : null;
     if (key === "immediate" && !(value?.type === "Literal" && value.value === false)) return false;
   }
@@ -1385,7 +1374,7 @@ function hasLazyWatchOptions(node: unknown, watch: boolean): boolean {
 }
 
 function isVueCompositionCall(call: any, api: string, nuxt?: NuxtProjectInfo): boolean {
-  const callee = unwrapTsExpression(call.callee);
+  const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
   const namespace = callee?.type === "MemberExpression" && !callee.computed;
   const reference = namespace ? callee.object : callee;
   if (reference?.type !== "Identifier") return false;
@@ -1459,10 +1448,10 @@ function isWatchedValueEmptyOnServer(
         getNodeName(value.left ?? value.argument) === identifier.name;
     });
     if (reassigned) return false;
-    const source = unwrapTsExpression(call.arguments[0]);
+    const source = unwrapExpression(call.arguments[0], TYPE_AND_PARENS);
     if (isFunctionLike(source)) return functionResultIsEmptyOnServer(source, context, seen);
     if (source?.type !== "Identifier") return false;
-    const init = unwrapTsExpression(constInitializer(source));
+    const init = unwrapExpression(constInitializer(source), TYPE_AND_PARENS);
     if (isVueCall(init, "useTemplateRef")) return true;
     return (
       isVueCall(init, "computed") &&
@@ -1695,7 +1684,7 @@ function getObjectPropertyKeyName(functionNode: unknown): string | null {
 /** `this.load` handed on as a value, such as `addEventListener('scroll', this.load)`. */
 function isThisMemberReference(node: any, name: string): boolean {
   if (node?.type !== "MemberExpression" || node.object?.type !== "ThisExpression") return false;
-  const key = unwrapTsExpression(node.property);
+  const key = unwrapExpression(node.property, TYPE_AND_PARENS);
   if (node.computed && key?.type !== "Literal") return true;
   return getNodeName(key) === name;
 }

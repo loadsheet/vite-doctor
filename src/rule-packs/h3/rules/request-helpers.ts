@@ -377,9 +377,8 @@ const INLINE_WRAPPERS = new Set([
 // `Schema.parse(await readBody(event))`: the raw read is the validator's argument.
 function validatedInline(ctx: RuleContext, read: AnyNode) {
   let input = read;
-  while (input.__doctorParent && INLINE_WRAPPERS.has(input.__doctorParent.type))
-    input = input.__doctorParent;
-  const call = input.__doctorParent;
+  while (parentOf(input) && INLINE_WRAPPERS.has(parentOf(input).type)) input = parentOf(input);
+  const call = parentOf(input);
   return call?.type === "CallExpression" && isValidatedInput(ctx, call, (arg) => arg === input);
 }
 

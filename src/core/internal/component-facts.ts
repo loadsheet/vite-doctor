@@ -23,6 +23,7 @@ import {
   templateRoots,
 } from "./template.js";
 import type { AnyNode } from "../rule-authoring.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../ast.js";
 
 type RangeOf = (start: number, end: number) => SourceRange;
 type IsGlobal = (name: string) => boolean;
@@ -320,7 +321,7 @@ function readScriptDeclarations(
   const registry =
     components === "absent" || components === "unknown"
       ? undefined
-      : localComponentRegistry(program, unwrapOptions(components.value));
+      : localComponentRegistry(program, unwrapExpression(components.value, TYPE_AND_PARENS));
   const name = option("name");
   if (
     name !== "absent" &&
@@ -371,7 +372,7 @@ function readScriptDeclarations(
         for (const name of registrations.keys()) registrations.set(name, undefined);
         continue;
       }
-      const value = unwrapOptions(property.value);
+      const value = unwrapExpression(property.value, TYPE_AND_PARENS);
       const binding =
         property.kind === "init" && value?.type === "Identifier"
           ? (normalImports.find(({ local }) => local === value.name) ??
@@ -423,21 +424,8 @@ function readDoctorOption(node: AnyNode, rangeOf: RangeOf): DoctorComponentOptio
     : { range, value: read.value };
 }
 
-/** The JSON value a literal expression spells, or the first node that is not a literal. */
-function unwrapOptions(node: AnyNode): AnyNode {
-  while (
-    node?.type === "TSAsExpression" ||
-    node?.type === "TSTypeAssertion" ||
-    node?.type === "TSNonNullExpression" ||
-    node?.type === "TSSatisfiesExpression" ||
-    node?.type === "ParenthesizedExpression"
-  )
-    node = node.expression;
-  return node;
-}
-
 function staticJson(node: AnyNode): { value: unknown } | { unreadable: AnyNode } {
-  node = unwrapOptions(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   if (node?.type === "Literal" && !node.regex && node.bigint === undefined)
     return { value: node.value };
   if (node?.type === "TemplateLiteral" && !node.expressions.length)
@@ -478,7 +466,7 @@ function staticJson(node: AnyNode): { value: unknown } | { unreadable: AnyNode }
 }
 
 function componentOptions(declaration: AnyNode): AnyNode {
-  declaration = unwrapOptions(declaration);
+  declaration = unwrapExpression(declaration, TYPE_AND_PARENS);
   return declaration?.type === "CallExpression" && declaration.callee?.name === "defineComponent"
     ? declaration.arguments?.[0]
     : declaration;
@@ -490,7 +478,7 @@ function readOption(options: AnyNode, name: string): "absent" | "unknown" | { va
 }
 
 function findOption(options: AnyNode, name: string): { value?: AnyNode; unknown?: AnyNode } {
-  options = unwrapOptions(options);
+  options = unwrapExpression(options, TYPE_AND_PARENS);
   if (options?.type !== "ObjectExpression") return { unknown: options };
   let unknown: AnyNode;
   for (let index = options.properties.length - 1; index >= 0; index--) {
@@ -715,7 +703,7 @@ function propsFromRuntime(
       default: false,
       range: rangeOf(property.start, property.end),
     };
-    const options = unwrapOptions(property.value);
+    const options = unwrapExpression(property.value, TYPE_AND_PARENS);
     if (options?.type === "ObjectExpression") {
       if (readPropDefault(prop, options, "default")) {
         const type = readOption(options, "type");
@@ -801,11 +789,11 @@ function combineOmittedValues(values: OmittedValue[]): OmittedValue {
 }
 
 function runtimeOmittedValue(type: AnyNode, isGlobal: IsGlobal): OmittedValue {
-  type = unwrapOptions(type);
+  type = unwrapExpression(type, TYPE_AND_PARENS);
   if (type?.type === "ArrayExpression")
     return combineOmittedValues(
       type.elements.map((item: AnyNode) => {
-        const constructor = unwrapOptions(item);
+        const constructor = unwrapExpression(item, TYPE_AND_PARENS);
         return constructor?.type === "Identifier"
           ? constructorOmittedValue(constructor.name, isGlobal)
           : undefined;
@@ -1293,18 +1281,19 @@ function mayHide(element: TemplateElementNode): boolean {
 function bindingExpression(expression: string | undefined): AnyNode {
   const program = parseScript("binding.ts", `(${expression ?? ""})`) as AnyNode;
   const statement = program?.body?.length === 1 ? program.body[0] : undefined;
-  return unwrapOptions(
+  return unwrapExpression(
     statement?.type === "ExpressionStatement" ? statement.expression : undefined,
+    TYPE_AND_PARENS,
   );
 }
 
 function objectMayBind(node: AnyNode, test: (key: string, value: AnyNode) => boolean): boolean {
-  node = unwrapOptions(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   if (node?.type !== "ObjectExpression") return true;
   return node.properties.some((property: AnyNode) => {
     if (property.type === "SpreadElement") return objectMayBind(property.argument, test);
     const key = optionKey(property);
-    return key === undefined || test(key, unwrapOptions(property.value));
+    return key === undefined || test(key, unwrapExpression(property.value, TYPE_AND_PARENS));
   });
 }
 
@@ -1336,7 +1325,7 @@ function bindingMayHide(key: string, value: AnyNode): boolean {
     return value?.type !== "Literal" || value.value !== null;
   if (name !== "class") return false;
   if (key !== "class") return true;
-  value = unwrapOptions(value);
+  value = unwrapExpression(value, TYPE_AND_PARENS);
   if (value?.type === "ArrayExpression")
     return value.elements.some((item: AnyNode) => item && bindingMayHide("class", item));
   if (value?.type === "ObjectExpression")

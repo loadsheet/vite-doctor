@@ -21,6 +21,7 @@ import {
 } from "./shared.js";
 import type { AnyNode } from "../../../core/rule-authoring.js";
 import { escapeRegExp } from "../../../core/internal/utils.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 export type { AnyNode };
 
@@ -203,7 +204,7 @@ function isDefineStoreCall(
   nuxt: NuxtProjectInfo | undefined,
   implicit: boolean,
 ): boolean {
-  const callee = unwrap(call.callee);
+  const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
   const binding = calleeBinding(callee, scope, nuxt, implicit);
   if (binding) return binding.name === "defineStore" && isPiniaSource(binding.from);
   return (
@@ -249,7 +250,7 @@ export function vueApiCall(
   init: AnyNode,
 ): string | undefined {
   if (init?.type !== "CallExpression") return undefined;
-  const callee = unwrap(init.callee);
+  const callee = unwrapExpression(init.callee, TYPE_AND_PARENS);
   const nuxt = nuxtForFile(ctx, file);
   const implicit = implicitImportsEnabled(ctx, file);
   const binding = calleeBinding(callee, scope, nuxt, implicit);
@@ -282,8 +283,8 @@ function readInventory(
   scope: ScriptScope,
   call: AnyNode,
 ): StoreInventory {
-  const setup = unwrap(call.arguments[1]);
-  const first = unwrap(call.arguments[0]);
+  const setup = unwrapExpression(call.arguments[1], TYPE_AND_PARENS);
+  const first = unwrapExpression(call.arguments[0], TYPE_AND_PARENS);
   if (first?.type !== "ObjectExpression" && FUNCTIONS.has(setup?.type))
     return setupInventory(ctx, module.file, scope, setup);
   const options = first?.type === "ObjectExpression" ? first : setup;
@@ -312,7 +313,11 @@ function readInventory(
       inventory.keys.clear();
     }
     for (const [name, property] of properties.properties)
-      inventory.keys.set(name, { kind, node: property.key, value: unwrap(property.value) });
+      inventory.keys.set(name, {
+        kind,
+        node: property.key,
+        value: unwrapExpression(property.value, TYPE_AND_PARENS),
+      });
   }
   if (gaps.length) inventory.gap = gaps.join("; ");
   return inventory;
@@ -339,7 +344,7 @@ function setupInventory(
   if (!read.complete) inventory.gap = "the returned object uses a spread or computed key";
   for (const [name, property] of read.properties) {
     if (property.kind !== "init") continue;
-    let value = unwrap(property.value);
+    let value = unwrapExpression(property.value, TYPE_AND_PARENS);
     let node = property.key;
     let binding: ScopeVariable | undefined;
     if (value?.type === "Identifier") {
@@ -350,7 +355,7 @@ function setupInventory(
         continue;
       }
       if (definition?.type !== "Variable" || definition.parent?.kind !== "const") continue;
-      value = unwrap(definition.node.init);
+      value = unwrapExpression<AnyNode>(definition.node.init, TYPE_AND_PARENS);
       node = definition.name;
       binding = variable ?? undefined;
     }
@@ -377,7 +382,7 @@ function valueKind(
  */
 export function setupReturn(scope: ScriptScope, setup: AnyNode): AnyNode {
   if (setup.body?.type !== "BlockStatement") {
-    const body = unwrap(setup.body);
+    const body = unwrapExpression(setup.body, TYPE_AND_PARENS);
     return body?.type === "ObjectExpression" ? body : undefined;
   }
   const last = setup.body.body.at(-1);
@@ -387,13 +392,13 @@ export function setupReturn(scope: ScriptScope, setup: AnyNode): AnyNode {
     if (DEFERRED.has(node.type) || node.type === "ClassDeclaration") return false;
     if (node.type === "ReturnStatement") returns++;
   });
-  const object = unwrap(last.argument);
+  const object = unwrapExpression(last.argument, TYPE_AND_PARENS);
   return returns === 1 && object?.type === "ObjectExpression" ? object : undefined;
 }
 
 /** The object literal a state function returns, as with `state: () => ({ ... })`. */
 export function returnedObject(scope: ScriptScope, value: AnyNode): AnyNode {
-  const fn = unwrap(value);
+  const fn = unwrapExpression(value, TYPE_AND_PARENS);
   return FUNCTIONS.has(fn?.type) ? setupReturn(scope, fn) : undefined;
 }
 
@@ -409,7 +414,7 @@ export function readProperties(node: AnyNode): {
   const properties = new Map<string, AnyNode>();
   let complete = true;
   function collect(value: AnyNode) {
-    const object = unwrap(value);
+    const object = unwrapExpression(value, TYPE_AND_PARENS);
     if (object?.type !== "ObjectExpression") {
       properties.clear();
       complete = false;
@@ -437,7 +442,7 @@ function storeExportNames(scope: ScriptScope, located: LocatedStore, call: AnyNo
   const binding = located.store.binding;
   for (const statement of scope.ast.body as AnyNode[]) {
     if (statement.type === "ExportDefaultDeclaration") {
-      const declaration = unwrap(statement.declaration);
+      const declaration = unwrapExpression(statement.declaration, TYPE_AND_PARENS);
       if (
         declaration === call ||
         (binding && declaration?.type === "Identifier" && declaration.name === binding.name)
@@ -494,7 +499,7 @@ export async function findStoreCalls(
     const setups = new Set(
       collection.stores
         .filter((store) => store.located.module.file === file && store.located.store.setup)
-        .map((store) => unwrap(store.call.arguments[1])),
+        .map((store) => unwrapExpression(store.call.arguments[1], TYPE_AND_PARENS)),
     );
     const parents = new WeakMap<AnyNode, AnyNode>();
     const contextOf = (node: AnyNode) =>
@@ -505,7 +510,7 @@ export async function findStoreCalls(
     walk(scope, scope.ast, (node, ancestors) => {
       if (ancestors.length) parents.set(node, ancestors.at(-1));
       if (node.type !== "CallExpression") return;
-      const callee = unwrap(node.callee);
+      const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
       const target = useTarget(scope, callee, local, implicit ? names : undefined);
       if (target) uses.push({ node, target });
     });
@@ -537,7 +542,7 @@ function useTarget(
   implicitNames: Set<string> | undefined,
 ): SetupStoreUseTarget | undefined {
   const member = callee?.type === "MemberExpression";
-  const identifier = member ? unwrap(callee.object) : callee;
+  const identifier = member ? unwrapExpression(callee.object, TYPE_AND_PARENS) : callee;
   if (identifier?.type !== "Identifier") return undefined;
   const reference = scope.references.get(identifier);
   if (!reference?.isValueReference) return undefined;
@@ -608,7 +613,7 @@ function isComponentSetup(
   const isDefineComponent = (node: AnyNode) => {
     const nuxt = nuxtForFile(ctx, file);
     const binding = calleeBinding(
-      unwrap(node.callee),
+      unwrapExpression(node.callee, TYPE_AND_PARENS),
       source.scope,
       nuxt,
       implicitImportsEnabled(ctx, file),
@@ -654,11 +659,6 @@ export function storeRange(ctx: RuleContext, file: string, text: string, node: A
 
 export function exportedName(node: AnyNode): string {
   return node?.type === "Identifier" ? node.name : String(node?.value);
-}
-
-export function unwrap(node: AnyNode): AnyNode {
-  while (node && WRAPPERS.has(node.type)) node = node.expression;
-  return node;
 }
 
 export function walk(

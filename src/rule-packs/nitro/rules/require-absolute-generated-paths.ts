@@ -3,7 +3,7 @@ import type { RuleContext } from "../../../core/index.js";
 import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { nitroServerFile, readStaticConfigOptions, staticOptionValue } from "./server-layout.js";
 import { createRule, isNitroServerFile, report, sourceForNode, type AnyNode } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/config/require-absolute-generated-paths";
 const NUXT_KIT_SOURCES = new Set(["@nuxt/kit", "nuxt/kit"]);
@@ -79,8 +79,8 @@ export const requireAbsoluteGeneratedPaths = createRule({
       },
       VariableDeclarator(node: AnyNode) {
         for (const name of patternNames(node.id)) declare(name, node.id);
-        if (node.id?.type !== "Identifier" || node.__doctorParent?.kind !== "const") return;
-        const value = unwrapExpression(node.init);
+        if (node.id?.type !== "Identifier" || parentOf(node)?.kind !== "const") return;
+        const value = unwrapExpression(node.init, TYPE_AND_PARENS);
         if (staticStringValue(value) !== undefined)
           strings.push({ name: node.id.name, scope: lexicalScope(node), value });
       },
@@ -109,27 +109,27 @@ export const requireAbsoluteGeneratedPaths = createRule({
       },
       CallExpression(node: AnyNode) {
         calls.push(node);
-        const callee = unwrapExpression(node.callee);
+        const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
         if (callee?.type !== "MemberExpression" || callee.computed) return;
         if (KIT_PLUGIN_METHODS.has(callee.property?.name)) {
           if (node.arguments?.length)
             kitCalls.push({
               call: node,
-              receiver: unwrapExpression(callee.object),
+              receiver: unwrapExpression(callee.object, TYPE_AND_PARENS),
               path: node.arguments[0],
             });
           return;
         }
         if (callee.property?.name !== "push" && callee.property?.name !== "unshift") return;
-        const target = unwrapExpression(callee.object);
+        const target = unwrapExpression(callee.object, TYPE_AND_PARENS);
         if (target?.type !== "MemberExpression" || target.property?.name !== "plugins") return;
         if (!isNitroOptions(target.object)) return;
         for (const argument of node.arguments ?? [])
           candidates.push({ node: argument, kind: "plugin" });
       },
       AssignmentExpression(node: AnyNode) {
-        const target = unwrapExpression(node.left);
-        const value = unwrapExpression(node.right);
+        const target = unwrapExpression(node.left, TYPE_AND_PARENS);
+        const value = unwrapExpression(node.right, TYPE_AND_PARENS);
         if (target?.type !== "MemberExpression" || target.computed) return;
         if (target.property?.name !== "plugins" || value?.type !== "ArrayExpression") return;
         if (!isNitroOptions(target.object)) return;
@@ -139,19 +139,19 @@ export const requireAbsoluteGeneratedPaths = createRule({
       Property(node: AnyNode) {
         if (
           propertyKeyName(node) !== "plugins" ||
-          unwrapExpression(node.value)?.type !== "ArrayExpression"
+          unwrapExpression(node.value, TYPE_AND_PARENS)?.type !== "ArrayExpression"
         )
           return;
         const owner = parentOf(outerExpression(parentOf(node)));
         if (owner?.type !== "Property" || propertyKeyName(owner) !== "nitro") return;
-        for (const element of unwrapExpression(node.value).elements ?? [])
+        for (const element of unwrapExpression(node.value, TYPE_AND_PARENS).elements ?? [])
           candidates.push({ node: element, kind: "plugin" });
       },
       "Program:exit"() {
         if (!integration) return;
         if (kitCalls.length) reportKitPaths(ctx, kitCalls, calls);
         for (const { node, kind } of candidates) {
-          const value = unwrapExpression(node);
+          const value = unwrapExpression(node, TYPE_AND_PARENS);
           // A name declared more than once may resolve to another scope's value, so skip it.
           const literal =
             value?.type === "Identifier"
@@ -292,17 +292,17 @@ function reportKitPaths(
   }
 
   function constValue(node: AnyNode): AnyNode {
-    const value = unwrapExpression(node);
+    const value = unwrapExpression(node, TYPE_AND_PARENS);
     const def = definition(value);
     return def?.type === "Variable" &&
       def.parent.kind === "const" &&
       def.node.id.type === "Identifier"
-      ? unwrapExpression(def.node.init)
+      ? unwrapExpression<AnyNode>(def.node.init, TYPE_AND_PARENS)
       : value;
   }
 
   function importedFunction(node: AnyNode) {
-    const def = definition(unwrapExpression(node));
+    const def = definition(unwrapExpression(node, TYPE_AND_PARENS));
     if (
       def?.type !== "ImportBinding" ||
       def.parent.type !== "ImportDeclaration" ||
@@ -327,7 +327,7 @@ function reportKitPaths(
       if (empty === -1) return undefined;
       const properties = branches[1 - empty].properties;
       if (properties.length !== 1 || properties[0].type !== "SpreadElement") return undefined;
-      input = unwrapExpression(properties[0].argument);
+      input = unwrapExpression(properties[0].argument, TYPE_AND_PARENS);
     }
     const def = definition(input);
     return def?.type === "Parameter" && def.node.params.includes(def.name) ? def : undefined;
@@ -341,14 +341,14 @@ function reportKitPaths(
       def.node.id.type !== "Identifier"
     )
       return undefined;
-    const init = unwrapExpression(def.node.init);
+    const init = unwrapExpression<AnyNode>(def.node.init, TYPE_AND_PARENS);
     return FUNCTION_TYPES.has(init?.type) ? init : undefined;
   }
 
   const directCalls = new Set<number>();
   const callers = new Map<number, AnyNode[]>();
   for (const call of calls) {
-    const callee = unwrapExpression(call.callee);
+    const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
     const helper = localHelper(definition(callee));
     if (!helper) continue;
     directCalls.add(start(callee));
@@ -435,7 +435,7 @@ function reportKitPaths(
     if (dest?.type !== "CallExpression" || dest.arguments.length !== 2) continue;
     const resolver = importedFunction(dest.callee);
     if (resolver?.name !== "resolve" || !PATH_MODULES.has(resolver.source)) continue;
-    const writtenPath = unwrapExpression(dest.arguments[1]);
+    const writtenPath = unwrapExpression(dest.arguments[1], TYPE_AND_PARENS);
     const text = staticStringValue(constValue(writtenPath));
     if (text === undefined || !isRelativeFilePath(text)) continue;
     const matches = writes.get(text) ?? [];
@@ -449,7 +449,7 @@ function reportKitPaths(
 
   for (const { call: registration, receiver, path } of kitCalls) {
     if (receiver?.type !== "Identifier") continue;
-    const value = unwrapExpression(path);
+    const value = unwrapExpression(path, TYPE_AND_PARENS);
     const text = staticStringValue(constValue(value));
     if (text === undefined) continue;
     const matches = writes.get(text);
@@ -457,7 +457,8 @@ function reportKitPaths(
     const owner = generationOwner(registration);
 
     const init = constValue(receiver);
-    const call = init?.type === "AwaitExpression" ? unwrapExpression(init.argument) : init;
+    const call =
+      init?.type === "AwaitExpression" ? unwrapExpression(init.argument, TYPE_AND_PARENS) : init;
     if (call?.type !== "CallExpression") continue;
     const factory = importedFunction(call.callee);
     if (!factory || NUXT_KIT_SOURCES.has(factory.source) || !KIT_FACTORIES.has(factory.name))
@@ -616,12 +617,6 @@ const EXPRESSION_WRAPPERS = new Set([
   "TSTypeAssertion",
 ]);
 
-function unwrapExpression(node: AnyNode): AnyNode {
-  let current = node;
-  while (EXPRESSION_WRAPPERS.has(current?.type)) current = current.expression;
-  return current;
-}
-
 function staticStringValue(node: AnyNode): string | undefined {
   if (node?.type === "Literal" && typeof node.value === "string") return node.value;
   if (node?.type === "TemplateLiteral" && !node.expressions?.length && node.quasis?.length === 1)
@@ -639,7 +634,7 @@ function isKitHelperArgument(node: AnyNode, kitFunctions: Set<string>, kitNamesp
   let parent = parentOf(outerExpression(node));
   if (parent?.type === "ArrayExpression") parent = parentOf(outerExpression(parent));
   if (parent?.type !== "CallExpression") return false;
-  const callee = unwrapExpression(parent.callee);
+  const callee = unwrapExpression(parent.callee, TYPE_AND_PARENS);
   if (callee?.type === "Identifier") return kitFunctions.has(callee.name);
   return (
     callee?.type === "MemberExpression" &&
@@ -650,12 +645,16 @@ function isKitHelperArgument(node: AnyNode, kitFunctions: Set<string>, kitNamesp
 
 function outerExpression(node: AnyNode): AnyNode {
   let current = node;
-  while (EXPRESSION_WRAPPERS.has(current.__doctorParent?.type)) current = current.__doctorParent;
+  while (EXPRESSION_WRAPPERS.has(parentOf(current)?.type)) current = parentOf(current);
   return current;
 }
 
 function isNitroOptions(node: AnyNode): boolean {
-  for (let current = unwrapExpression(node); current; current = unwrapExpression(current.object)) {
+  for (
+    let current = unwrapExpression(node, TYPE_AND_PARENS);
+    current;
+    current = unwrapExpression(current.object, TYPE_AND_PARENS)
+  ) {
     const name = current.type === "MemberExpression" ? current.property?.name : current.name;
     if (typeof name === "string" && /nitro/i.test(name)) return true;
     if (current.type !== "MemberExpression") return isNitroConfigHookParameter(current);

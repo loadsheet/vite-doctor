@@ -58,9 +58,9 @@ function containingObjectProperty(node: AnyNode): AnyNode {
 
 function isExportedNuxtConfigObject(node: AnyNode): boolean {
   if (node?.type !== "ObjectExpression") return false;
-  let parent = unwrapParent(node.__doctorParent);
+  let parent = unwrapParent(parentOf(node));
   if (parent?.type === "CallExpression" && parent.callee?.name === "defineNuxtConfig") {
-    parent = unwrapParent(parent.__doctorParent);
+    parent = unwrapParent(parentOf(parent));
   }
   return parent?.type === "ExportDefaultDeclaration";
 }

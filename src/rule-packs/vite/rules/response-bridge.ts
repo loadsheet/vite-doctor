@@ -1,7 +1,7 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { propertyName, staticString, type AnyNode } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
+import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 export const noLossySetCookieBridge = createRule({
   meta: {
@@ -22,10 +22,10 @@ export const noLossySetCookieBridge = createRule({
         if (key) reportSetHeaderCalls(ctx, node, node.body, key);
       },
       CallExpression(node: AnyNode) {
-        const callee = unwrap(node.callee);
+        const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
         if (callee?.type !== "MemberExpression" || memberName(callee) !== "forEach") return;
         if (!isHeadersMember(callee.object)) return;
-        const callback = unwrap(node.arguments[0]);
+        const callback = unwrapExpression(node.arguments[0], TYPE_PARENS_CHAIN);
         if (!isFunction(callback)) return;
         const key = callback.params[1];
         if (key?.type === "Identifier") reportSetHeaderCalls(ctx, node, callback.body, key.name);
@@ -42,7 +42,10 @@ function reportSetHeaderCalls(ctx: RuleContext, loop: AnyNode, body: AnyNode, ke
   walkBinding(body, key, (node) => {
     if (node.type === "Identifier" && node.name === key && !isSetHeaderName(node))
       filtersKey = true;
-    if (node.type === "CallExpression" && isSetHeaderName(unwrap(node.arguments[0]), key))
+    if (
+      node.type === "CallExpression" &&
+      isSetHeaderName(unwrapExpression(node.arguments[0], TYPE_PARENS_CHAIN), key)
+    )
       calls.push(node);
   });
   if (calls.length === 0) return;
@@ -65,18 +68,22 @@ function reportSetHeaderCalls(ctx: RuleContext, loop: AnyNode, body: AnyNode, ke
 // The header name passed as the first argument of `target.setHeader(name, value)`.
 function isSetHeaderName(node: AnyNode, key?: string): boolean {
   if (node?.type !== "Identifier" || (key !== undefined && node.name !== key)) return false;
-  let call = node.__doctorParent;
-  while (call && WRAPPERS.includes(call.type)) call = call.__doctorParent;
-  if (call?.type !== "CallExpression" || unwrap(call.arguments[0]) !== node) return false;
-  const callee = unwrap(call.callee);
+  let call = parentOf(node);
+  while (call && WRAPPERS.includes(call.type)) call = parentOf(call);
+  if (
+    call?.type !== "CallExpression" ||
+    unwrapExpression(call.arguments[0], TYPE_PARENS_CHAIN) !== node
+  )
+    return false;
+  const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
   return callee?.type === "MemberExpression" && memberName(callee) === "setHeader";
 }
 
 function isHeadersIterable(input: AnyNode): boolean {
-  const node = unwrap(input);
+  const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
   if (isHeadersMember(node)) return true;
   if (node?.type !== "CallExpression" || node.arguments.length > 0) return false;
-  const callee = unwrap(node.callee);
+  const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
   return (
     callee?.type === "MemberExpression" &&
     memberName(callee) === "entries" &&
@@ -86,9 +93,9 @@ function isHeadersIterable(input: AnyNode): boolean {
 
 // Request headers carry Cookie, never Set-Cookie, so copying them loses nothing.
 function isHeadersMember(input: AnyNode): boolean {
-  const node = unwrap(input);
+  const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
   if (node?.type !== "MemberExpression" || memberName(node) !== "headers") return false;
-  const owner = unwrap(node.object);
+  const owner = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
   const name = owner?.type === "MemberExpression" ? memberName(owner) : owner?.name;
   return !(
     (typeof name === "string" && /(?:^|[a-z_])req(?:uest)?$/i.test(name)) ||
@@ -157,11 +164,6 @@ const WRAPPERS = [
   "ParenthesizedExpression",
   "ChainExpression",
 ];
-
-function unwrap(node: AnyNode): AnyNode {
-  while (node && WRAPPERS.includes(node.type)) node = node.expression;
-  return node;
-}
 
 // Walks `node` without entering nested functions that rebind `name`.
 function walkBinding(node: AnyNode, name: string, visit: (node: AnyNode) => void): void {

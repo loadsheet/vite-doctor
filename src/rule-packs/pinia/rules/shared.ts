@@ -8,6 +8,7 @@ import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
 import { selectScanFiles } from "../../../core/internal/source-inventory.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
 import type { AnyNode } from "../../../core/rule-authoring.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 export interface StoreDefinition {
   id: string;
@@ -129,13 +130,13 @@ function configCompanionExtensions(ctx: RuleContext, root: string, nuxt?: NuxtPr
         const text = ctx.fs.readText(file);
         const body = text ? (parseScript(file, text)?.body as AnyNode[] | undefined) : undefined;
         const exported = body?.find((node) => node.type === "ExportDefaultDeclaration");
-        let config = unwrap(exported?.declaration);
+        let config = unwrapExpression(exported?.declaration, TYPE_AND_PARENS);
         if (
           config?.type === "CallExpression" &&
           config.callee?.type === "Identifier" &&
           config.callee.name === (name === "nuxt" ? "defineNuxtConfig" : "defineConfig")
         )
-          config = unwrap(config.arguments[0]);
+          config = unwrapExpression(config.arguments[0], TYPE_AND_PARENS);
         if (name === "nuxt" && configOption(config, "extends") !== undefined) return null;
         const vite = name === "nuxt" ? configOption(config, "vite") : config;
         if (vite === undefined && name === "nuxt") continue;
@@ -157,7 +158,7 @@ function configCompanionExtensions(ctx: RuleContext, root: string, nuxt?: NuxtPr
 }
 
 function configOption(node: AnyNode, name: string): AnyNode {
-  const object = unwrap(node);
+  const object = unwrapExpression(node, TYPE_AND_PARENS);
   if (object?.type !== "ObjectExpression") return null;
   for (const property of [...object.properties].reverse()) {
     if (property.type !== "Property") return null;
@@ -166,7 +167,7 @@ function configOption(node: AnyNode, name: string): AnyNode {
         ? property.key.name
         : staticString(property.key);
     if (key === undefined) return null;
-    if (key === name) return unwrap(property.value);
+    if (key === name) return unwrapExpression(property.value, TYPE_AND_PARENS);
   }
   return undefined;
 }
@@ -274,7 +275,7 @@ function analyzeStoreScript(
   const definitions: StoreDefinition[] = [];
   walk(program, [], (node, ancestors) => {
     if (node.type !== "CallExpression") return;
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
     if (
       importedCallee(callee, references, "pinia") !== "defineStore" &&
       !(
@@ -342,9 +343,9 @@ export function resolvedCalleeImport(
   referenceOf: (identifier: AnyNode) => ScopeReference | undefined,
   nuxt?: NuxtProjectInfo,
 ): { from: string; name: string } | undefined {
-  const callee = unwrap(node);
+  const callee = unwrapExpression(node, TYPE_AND_PARENS);
   const member = callee?.type === "MemberExpression";
-  const identifier = member ? unwrap(callee.object) : callee;
+  const identifier = member ? unwrapExpression(callee.object, TYPE_AND_PARENS) : callee;
   if (identifier?.type !== "Identifier") return undefined;
   const reference = referenceOf(identifier);
   if (!reference?.isValueReference) return undefined;
@@ -411,7 +412,7 @@ function setupUses(
   walkSynchronous(setup.body, references, (node, ancestors) => {
     if (node.type === "Identifier") identifiers.push({ node, ancestors: [...ancestors] });
     if (node.type !== "CallExpression") return;
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
     if (callee?.type !== "Identifier") return;
     const target = storeUseTarget(references.get(callee.start), callee.name, localStores);
     if (!target) return;
@@ -539,7 +540,7 @@ export function readStoreDefinition(
 
 function readStoreId(call: AnyNode): Omit<StoreDefinition, "binding" | "setup"> | undefined {
   const first = call.arguments?.[0];
-  const firstNode = unwrap(first);
+  const firstNode = unwrapExpression(first, TYPE_AND_PARENS);
   if (firstNode?.type === "ObjectExpression") {
     const property = firstNode.properties?.find(
       (item: AnyNode) =>
@@ -557,13 +558,14 @@ function readStoreId(call: AnyNode): Omit<StoreDefinition, "binding" | "setup"> 
 }
 
 function readSetup(call: AnyNode): AnyNode | undefined {
-  if (unwrap(call.arguments?.[0])?.type === "ObjectExpression") return undefined;
-  const setup = unwrap(call.arguments?.[1]);
+  if (unwrapExpression(call.arguments?.[0], TYPE_AND_PARENS)?.type === "ObjectExpression")
+    return undefined;
+  const setup = unwrapExpression(call.arguments?.[1], TYPE_AND_PARENS);
   return FUNCTIONS.has(setup?.type) ? setup : undefined;
 }
 
 function staticString(node: AnyNode): string | undefined {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   if (value?.type === "Literal" && typeof value.value === "string") return value.value;
   if (value?.type === "TemplateLiteral" && value.expressions?.length === 0)
     return value.quasis?.[0]?.value?.cooked ?? undefined;
@@ -589,12 +591,6 @@ function readBinding(call: AnyNode, ancestors: AnyNode[]): StoreDefinition["bind
   )
     return undefined;
   return { name: parent.id.name, start: parent.id.start, end: parent.id.end };
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  let current = node;
-  while (current && TRANSPARENT_WRAPPERS.has(current.type)) current = current.expression;
-  return current;
 }
 
 /** Walks the code that runs when `body` runs, skipping nested functions and classes. */
@@ -637,13 +633,13 @@ function eagerlyInvoked(
 
 function optionValue(options: AnyNode, name: string): unknown {
   if (!options) return undefined;
-  const object = unwrap(options);
+  const object = unwrapExpression(options, TYPE_AND_PARENS);
   if (object?.type !== "ObjectExpression") return UNKNOWN_OPTION;
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const property = object.properties[index];
     if (property.type !== "Property" || property.computed) return UNKNOWN_OPTION;
     if ((property.key.name ?? property.key.value) !== name) continue;
-    const value = unwrap(property.value);
+    const value = unwrapExpression(property.value, TYPE_AND_PARENS);
     return value?.type === "Literal" ? value.value : UNKNOWN_OPTION;
   }
   return undefined;
@@ -668,7 +664,7 @@ function executionRuntimes(node: AnyNode, ancestors: AnyNode[]): number {
 }
 
 function conditionRuntimes(node: AnyNode, truthy: boolean): number {
-  const test = unwrap(node);
+  const test = unwrapExpression(node, TYPE_AND_PARENS);
   if (test?.type === "UnaryExpression" && test.operator === "!")
     return conditionRuntimes(test.argument, !truthy);
   if (test?.type === "Literal" && typeof test.value === "boolean")
@@ -678,7 +674,7 @@ function conditionRuntimes(node: AnyNode, truthy: boolean): number {
     const right = conditionRuntimes(test.right, truthy);
     return (test.operator === "&&") === truthy ? left & right : left | right;
   }
-  const object = unwrap(test?.object);
+  const object = unwrapExpression(test?.object, TYPE_AND_PARENS);
   if (
     test?.type === "MemberExpression" &&
     memberName(test) === "SSR" &&
@@ -945,7 +941,7 @@ export function storeResolver<S extends StoreDefinition>(
     const path = new Set(seen).add(key);
     for (const statement of body) {
       if (name === "default" && statement.type === "ExportDefaultDeclaration") {
-        const declaration = unwrap(statement.declaration);
+        const declaration = unwrapExpression(statement.declaration, TYPE_AND_PARENS);
         if (declaration?.type === "Identifier")
           return localExport(file, body, declaration.name, path, true);
         const id = declaration?.type === "CallExpression" ? readStoreId(declaration) : undefined;

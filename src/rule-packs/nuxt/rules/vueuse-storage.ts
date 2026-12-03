@@ -787,8 +787,8 @@ function isInsideDeferredFunction(
 
 function isDiscarded(call: AnyNode) {
   let current = call;
-  while (WRAPPERS.has(current.__doctorParent?.type)) current = current.__doctorParent;
-  return current.__doctorParent?.type === "ExpressionStatement";
+  while (WRAPPERS.has(parentOf(current)?.type)) current = parentOf(current);
+  return parentOf(current)?.type === "ExpressionStatement";
 }
 
 function boundIdentifier(call: AnyNode): AnyNode {

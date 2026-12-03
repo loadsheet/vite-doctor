@@ -3,13 +3,12 @@ import {
   resolveLexicalBinding,
   staticMemberName,
   staticRequestString,
-  unwrapExpression,
 } from "../../../../core/internal/request-values.js";
 import { patternNames, scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
 import { importedName } from "./module-scope-state.js";
-import { parentOf } from "../../../../core/ast.js";
 import { AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 const ROUTE_INPUTS = new Set(["params", "query", "fullPath", "hash"]);
 const DATA_COMPOSABLES = new Set([
@@ -153,7 +152,7 @@ function someValue(
   depth = 0,
   bindings: BindingProjections = [],
 ): boolean {
-  const node = unwrapExpression(input);
+  const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (!node || depth >= 24) return visit(undefined, path, depth, bindings);
   const project = (value: AnyNode, keys = path) =>
     someValue(ctx, value, keys, visit, depth + 1, bindings);
@@ -412,7 +411,7 @@ function isEscapedMetaEntry(entry: AnyNode): boolean {
       const key = propertyName(property);
       if (key === undefined) return false;
       if (ESCAPED_META_FIELDS.has(key.toLowerCase())) return true;
-      const value = unwrapExpression(property.value);
+      const value = unwrapExpression(property.value, TYPE_AND_PARENS);
       return (
         META_TAG_CONTROLS.has(key) &&
         property.kind === "init" &&
@@ -447,7 +446,7 @@ function hasUntrustedValue(
       case "ArrayExpression":
         return node.elements.some(trace);
       case "CallExpression": {
-        const callee = unwrapExpression(node.callee);
+        const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
         if (
           callee.type === "Identifier" &&
           callee.name === "encodeURIComponent" &&
@@ -492,7 +491,10 @@ function hasFixedReturns(callee: AnyNode): boolean {
   let fn = callee;
   if (callee?.type === "Identifier") {
     const binding = resolveLexicalBinding(callee);
-    fn = binding?.type === "VariableDeclarator" ? unwrapExpression(binding.init) : binding;
+    fn =
+      binding?.type === "VariableDeclarator"
+        ? unwrapExpression(binding.init, TYPE_AND_PARENS)
+        : binding;
     if (!fn || !binding.id || binding.id.type !== "Identifier") return false;
     let root = callee;
     while (parentOf(root)) root = parentOf(root);
@@ -517,7 +519,7 @@ function hasFixedReturns(callee: AnyNode): boolean {
 }
 
 function isFixedValue(input: AnyNode): boolean {
-  const node = unwrapExpression(input);
+  const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (!node || node.type === "Literal" || staticRequestString(node) !== undefined) return true;
   if (node.type === "ObjectExpression")
     return node.properties.every(
@@ -552,7 +554,7 @@ function returnedValues(node: AnyNode): AnyNode[] | undefined {
 }
 
 function frameworkName(ctx: RuleContext, call: AnyNode): string | null {
-  const callee = unwrapExpression(call.callee);
+  const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
   if (importedName(ctx, callee, (source) => source === "#build/fetch") === "$fetch")
     return "$fetch";
   return importedName(

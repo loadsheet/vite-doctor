@@ -7,7 +7,7 @@ import {
   isObjectPropertyKey,
   report,
 } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
+import { parentOf, unwrapExpression, PARENS } from "../../../core/ast.js";
 
 export const noBrowserApiInServer = createRule({
   meta: {
@@ -79,12 +79,7 @@ export const noBrowserApiInServer = createRule({
 });
 
 function outerParentheses(node: AnyNode): AnyNode {
-  while (node.__doctorParent?.type === "ParenthesizedExpression") node = node.__doctorParent;
-  return node;
-}
-
-function unwrapParentheses(node: AnyNode): AnyNode {
-  while (node?.type === "ParenthesizedExpression") node = node.expression;
+  while (parentOf(node)?.type === "ParenthesizedExpression") node = parentOf(node);
   return node;
 }
 
@@ -135,9 +130,11 @@ function testsMemberPresence(
   isSameGlobal: (node: AnyNode) => boolean,
 ): boolean {
   if (test.type !== "BinaryExpression" || test.operator !== "in") return false;
-  const key = unwrapParentheses(test.left);
+  const key = unwrapExpression(test.left, PARENS);
   return (
-    key?.type === "Literal" && key.value === member && isSameGlobal(unwrapParentheses(test.right))
+    key?.type === "Literal" &&
+    key.value === member &&
+    isSameGlobal(unwrapExpression(test.right, PARENS))
   );
 }
 
@@ -148,13 +145,13 @@ function provesDefined(
 ): boolean {
   if (test.type !== "BinaryExpression") return false;
   if (!(truthy ? ["!=", "!=="] : ["==", "==="]).includes(test.operator)) return false;
-  const left = unwrapParentheses(test.left);
-  const right = unwrapParentheses(test.right);
+  const left = unwrapExpression(test.left, PARENS);
+  const right = unwrapExpression(test.right, PARENS);
   const [operand, kind] = left?.type === "UnaryExpression" ? [left, right] : [right, left];
   return (
     operand?.type === "UnaryExpression" &&
     operand.operator === "typeof" &&
-    isSameGlobal(unwrapParentheses(operand.argument)) &&
+    isSameGlobal(unwrapExpression(operand.argument, PARENS)) &&
     kind?.type === "Literal" &&
     kind.value === "undefined"
   );
@@ -162,7 +159,7 @@ function provesDefined(
 
 function hasEnclosingGuard(node: AnyNode, proves: (test: AnyNode, truthy: boolean) => boolean) {
   const implies = (test: AnyNode, truthy: boolean): boolean => {
-    test = unwrapParentheses(test);
+    test = unwrapExpression(test, PARENS);
     if (!test) return false;
     if (test.type === "UnaryExpression" && test.operator === "!")
       return implies(test.argument, !truthy);

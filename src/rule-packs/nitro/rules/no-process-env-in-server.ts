@@ -1,25 +1,19 @@
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope } from "../../../core/internal/script-scope.js";
-import {
-  constInitializer,
-  isFunction,
-  memberName,
-  resolvesToImport,
-  unwrapExpression,
-} from "./nitro-handlers.js";
+import { constInitializer, isFunction, memberName, resolvesToImport } from "./nitro-handlers.js";
 import {
   isServerEnvFile,
   onlyDevOrOutsideWorkerd,
   standaloneConsumers,
 } from "./process-env-context.js";
 import {
-import { parentOf } from "../../../core/ast.js";
   type AnyNode,
   createRule,
   nearestFunctionOrProgram,
   report,
   walkScriptLocal,
 } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 const RUNTIME_CONFIG_MODULES = new Set([
   "#imports",
@@ -116,9 +110,9 @@ function runtimeConfigReads(ctx: RuleContext) {
     ),
   );
   const isCall = (input: AnyNode) => {
-    const node = unwrapExpression(input);
+    const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
     if (!scope || node?.type !== "CallExpression") return false;
-    const callee = unwrapExpression(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     if (callee?.type !== "Identifier") return false;
     return resolvesToImport(
       scope,
@@ -128,7 +122,7 @@ function runtimeConfigReads(ctx: RuleContext) {
     );
   };
   const isProperty = (input: AnyNode, key: string) => {
-    const node = unwrapExpression(input);
+    const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
     const property = memberName(node);
     if (
       !scope ||
@@ -139,7 +133,7 @@ function runtimeConfigReads(ctx: RuleContext) {
         .toUpperCase() !== key
     )
       return false;
-    const object = unwrapExpression(node.object);
+    const object = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
     return isCall(object) || isCall(constInitializer(scope, identifiers.get(object.start)));
   };
   return isProperty;
@@ -189,7 +183,7 @@ function isRuntimeConfigAlias(
       !["||", "??"].includes(parent.operator)
     )
       continue;
-    const left = unwrapExpression(parent.left);
+    const left = unwrapExpression(parent.left, TYPE_PARENS_CHAIN);
     if (isConfigProperty(left, key)) return true;
     if (
       left.type === "BinaryExpression" &&

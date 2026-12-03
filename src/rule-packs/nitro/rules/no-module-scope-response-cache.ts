@@ -7,7 +7,7 @@ import {
   walkScriptLocal,
 } from "./shared.js";
 import { isNitroRuntimeFile } from "./server-layout.js";
-import { parentOf } from "../../../core/ast.js";
+import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cache/no-module-scope-response-cache";
 const FUNCTION_TYPES = new Set([
@@ -155,8 +155,10 @@ function cacheHelpers(program: AnyNode) {
         ? declaration
         : declaration?.type === "VariableDeclaration" &&
             declaration.declarations.length === 1 &&
-            FUNCTION_TYPES.has(unwrap(declaration.declarations[0].init)?.type)
-          ? unwrap(declaration.declarations[0].init)
+            FUNCTION_TYPES.has(
+              unwrapExpression(declaration.declarations[0].init, TYPE_PARENS_CHAIN)?.type,
+            )
+          ? unwrapExpression(declaration.declarations[0].init, TYPE_PARENS_CHAIN)
           : null;
     const name =
       declaration?.type === "FunctionDeclaration"
@@ -217,8 +219,9 @@ function isAsyncCode(fn: AnyNode) {
   for (let current = fn; current; current = parentOf(current)) {
     if (!FUNCTION_TYPES.has(current.type)) continue;
     if (current.async) return true;
-    const call = current.__doctorParent;
-    const callee = call?.type === "CallExpression" ? unwrap(call.callee) : null;
+    const call = parentOf(current);
+    const callee =
+      call?.type === "CallExpression" ? unwrapExpression(call.callee, TYPE_PARENS_CHAIN) : null;
     if (
       callee?.type === "MemberExpression" &&
       call.arguments.includes(current) &&
@@ -246,7 +249,7 @@ function cachedEntryOf(node: AnyNode, references: AnyNode[]) {
     const declarator = parentOf(call);
     return (
       declarator?.type === "VariableDeclarator" &&
-      unwrap(declarator.init) === call &&
+      unwrapExpression(declarator.init, TYPE_PARENS_CHAIN) === call &&
       declarator.id?.type === "Identifier" &&
       declarator.id.name === node.name &&
       resolvesToBinding(node, node.name, nearestFunctionOrProgram(declarator), declarator)
@@ -265,9 +268,8 @@ function comparesWithClock(fn: AnyNode, isCacheValue: (node: AnyNode) => boolean
 // `entry.expiresAt`, not `lastCall` or `hits.get(ip)`: the expiry is a field of the cached entry.
 function readsEntryField(node: AnyNode) {
   let current = node;
-  while (current.__doctorParent && WRAPPERS.has(current.__doctorParent.type))
-    current = current.__doctorParent;
-  const member = current.__doctorParent;
+  while (parentOf(current) && WRAPPERS.has(parentOf(current).type)) current = parentOf(current);
+  const member = parentOf(current);
   if (member?.type !== "MemberExpression" || member.object !== current) return false;
   if (member.property?.name === "get" && parentOf(member)?.callee === member)
     return readsEntryField(parentOf(member));
@@ -290,7 +292,7 @@ function clockComparisons(fn: AnyNode): ClockComparisons {
     if (node.type !== "BinaryExpression" || !RELATIONAL.has(node.operator)) return;
     const leftClock = readsClock(node.left, clocks);
     if (!leftClock && !readsClock(node.right, clocks)) return;
-    const clockSide = unwrap(leftClock ? node.left : node.right);
+    const clockSide = unwrapExpression(leftClock ? node.left : node.right, TYPE_PARENS_CHAIN);
     found.expirySides.push(leftClock ? node.right : node.left);
     if (
       clockSide?.type === "BinaryExpression" &&
@@ -300,7 +302,7 @@ function clockComparisons(fn: AnyNode): ClockComparisons {
     ) {
       found.ages.push({
         comparison: node,
-        timestamp: unwrap(clockSide.right),
+        timestamp: unwrapExpression(clockSide.right, TYPE_PARENS_CHAIN),
         freshWhenTrue: (leftClock ? ["<", "<="] : [">", ">="]).includes(node.operator),
       });
     }
@@ -320,13 +322,13 @@ function ageControlsReuse(
   if (binding.kind === "map" && mapMethod(reference) !== "get") return false;
   return clockComparisons(fn).ages.some(({ comparison, timestamp, freshWhenTrue }) => {
     const timestampField = fieldName(timestamp);
-    const entry = unwrap(timestamp?.object);
+    const entry = unwrapExpression(timestamp?.object, TYPE_PARENS_CHAIN);
     if (!timestampField || !entry || !cachedEntryOf(entry, [reference])) return false;
     const paths = freshnessPaths(comparison, freshWhenTrue);
     if (!paths) return false;
-    const payload = unwrap(straightLineReturn(paths.hit)?.argument);
+    const payload = unwrapExpression(straightLineReturn(paths.hit)?.argument, TYPE_PARENS_CHAIN);
     const field = fieldName(payload);
-    const returnedEntry = unwrap(payload?.object);
+    const returnedEntry = unwrapExpression(payload?.object, TYPE_PARENS_CHAIN);
     if (!field || field === timestampField || returnedEntry?.type !== "Identifier") return false;
     if (
       binding.kind === "map"
@@ -389,7 +391,7 @@ function isStraightLine(statement: AnyNode) {
   return (
     statement.type === "VariableDeclaration" ||
     (statement.type === "ExpressionStatement" &&
-      unwrap(statement.expression)?.type === "CallExpression")
+      unwrapExpression(statement.expression, TYPE_PARENS_CHAIN)?.type === "CallExpression")
   );
 }
 
@@ -416,8 +418,14 @@ function refreshesPayload(
       if (statement.kind === "const") locals.push(...statement.declarations);
       continue;
     }
-    const write = statement.type === "ExpressionStatement" ? unwrap(statement.expression) : null;
-    const target = binding.kind === "map" ? unwrap(write?.callee)?.object : write?.left;
+    const write =
+      statement.type === "ExpressionStatement"
+        ? unwrapExpression(statement.expression, TYPE_PARENS_CHAIN)
+        : null;
+    const target =
+      binding.kind === "map"
+        ? unwrapExpression(write?.callee, TYPE_PARENS_CHAIN)?.object
+        : write?.left;
     if (
       target?.type !== "Identifier" ||
       target.name !== binding.name ||
@@ -430,8 +438,10 @@ function refreshesPayload(
       binding.kind === "map"
         ? mapMethod(target) === "set" &&
           matchesKey(write.arguments[0]) &&
-          unwrap(write.arguments[1])
-        : write.type === "AssignmentExpression" && write.operator === "=" && unwrap(write.right);
+          unwrapExpression(write.arguments[1], TYPE_PARENS_CHAIN)
+        : write.type === "AssignmentExpression" &&
+          write.operator === "=" &&
+          unwrapExpression(write.right, TYPE_PARENS_CHAIN);
     if (entry?.type !== "ObjectExpression") return false;
     const property = entry.properties.findLast(
       (item: AnyNode) =>
@@ -441,21 +451,24 @@ function refreshesPayload(
         item.key?.value === field,
     );
     const stored =
-      property?.type === "Property" && !property.computed ? unwrap(property.value) : null;
+      property?.type === "Property" && !property.computed
+        ? unwrapExpression(property.value, TYPE_PARENS_CHAIN)
+        : null;
     const value =
       stored?.type === "Identifier"
-        ? unwrap(
+        ? unwrapExpression(
             locals.findLast(
               (local) =>
                 local.id?.type === "Identifier" &&
                 local.id.name === stored.name &&
                 resolvesToBinding(stored, stored.name, fn, local),
             )?.init,
+            TYPE_PARENS_CHAIN,
           )
         : stored;
     return (
       value?.type === "AwaitExpression" &&
-      unwrap(value.argument)?.type === "CallExpression" &&
+      unwrapExpression(value.argument, TYPE_PARENS_CHAIN)?.type === "CallExpression" &&
       (!mustReturn || straightLineReturn(statements.slice(index + 1)) !== null)
     );
   }
@@ -469,8 +482,8 @@ function sameKey(
   guard: AnyNode,
   scopeReferences: ScopeReferences,
 ) {
-  const first = unwrap(read);
-  const second = unwrap(write);
+  const first = unwrapExpression(read, TYPE_PARENS_CHAIN);
+  const second = unwrapExpression(write, TYPE_PARENS_CHAIN);
   if (first?.type === "Identifier" && second?.type === "Identifier" && first.name === second.name) {
     const references = scopeReferences();
     const variable = references.get(first.start)?.resolved;
@@ -604,7 +617,7 @@ function readsClock(node: AnyNode, locals: Set<string>) {
   return mentions(node, (item) => {
     if (item.type === "Identifier" && locals.has(item.name) && isValueReference(item)) return true;
     if (item.type !== "CallExpression") return false;
-    const callee = unwrap(item.callee);
+    const callee = unwrapExpression(item.callee, TYPE_PARENS_CHAIN);
     if (CLOCK_CALLS.has(memberName(callee))) return true;
     return memberName(callee) === "getTime" && isNew(callee.object, "Date");
   });
@@ -723,15 +736,10 @@ function memberName(node: AnyNode): string {
 }
 
 function isNew(node: AnyNode, name: string) {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, TYPE_PARENS_CHAIN);
   return (
     value?.type === "NewExpression" &&
     value.callee?.type === "Identifier" &&
     value.callee.name === name
   );
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  while (node && WRAPPERS.has(node.type)) node = node.expression;
-  return node;
 }

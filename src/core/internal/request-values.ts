@@ -5,7 +5,7 @@ import {
   patternNames,
   scriptNodesOfType,
 } from "./script-index.js";
-import { parentOf } from "../ast.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../ast.js";
 
 // Request-value flow over a Doctor script AST (nodes carry `__doctorParent`): does an expression
 // hold a value that only exists for one request? Rule Packs supply what counts as a source, such as
@@ -91,7 +91,7 @@ export function requestImportName(
   acceptsSource: (source: string) => boolean,
 ): string | null | undefined {
   const namespace = callee?.type === "MemberExpression";
-  const binding = namespace ? unwrapExpression(callee.object) : callee;
+  const binding = namespace ? unwrapExpression(callee.object, TYPE_AND_PARENS) : callee;
   if (binding?.type !== "Identifier" || !resolvesToModuleBinding(binding, binding.name))
     return null;
   let program = binding;
@@ -119,7 +119,7 @@ export function staticMemberName(node: AnyNode): string | undefined {
 }
 
 export function staticRequestString(node: AnyNode): string | undefined {
-  node = unwrapExpression(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   if (node?.type === "Literal" && typeof node.value === "string") return node.value;
   if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
     return node.quasis[0]?.value.cooked ?? undefined;
@@ -152,7 +152,7 @@ function flows(value: AnyNode, sources: FlowSources, depth: number): boolean {
     }
     if (sources.asyncCallBinding) {
       if (node.type === "NewExpression" && isGlobalPromise(node.callee, sources)) {
-        const argument = unwrapExpression(node.arguments[0]);
+        const argument = unwrapExpression(node.arguments[0], TYPE_AND_PARENS);
         const executor = asyncFunction(argument, sources);
         const executorDepth = depth + Number(argument !== executor);
         found = Boolean(
@@ -163,7 +163,7 @@ function flows(value: AnyNode, sources: FlowSources, depth: number): boolean {
         return;
       }
       if (node.type === "CallExpression") {
-        const callee = unwrapExpression(node.callee);
+        const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
         const method = staticMemberName(callee);
         if (method && PROMISE_METHODS.has(method)) {
           visit(callee.object);
@@ -171,7 +171,8 @@ function flows(value: AnyNode, sources: FlowSources, depth: number): boolean {
           if (!found)
             found = node.arguments.slice(0, method === "then" ? 2 : 1).some((arg: AnyNode) => {
               const callback = asyncFunction(arg, sources);
-              const callbackDepth = depth + Number(unwrapExpression(arg) !== callback);
+              const callbackDepth =
+                depth + Number(unwrapExpression(arg, TYPE_AND_PARENS) !== callback);
               return (
                 callback &&
                 callbackDepth <= (sources.maxDepth ?? 2) &&
@@ -218,17 +219,17 @@ function flows(value: AnyNode, sources: FlowSources, depth: number): boolean {
 }
 
 function asyncFunction(expression: AnyNode, sources: FlowSources): AnyNode {
-  const node = unwrapExpression(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   const binding = node?.type === "Identifier" ? sources.asyncCallBinding?.(node) : node;
   const fn =
-    binding?.type === "VariableDeclarator" && binding.__doctorParent?.kind === "const"
-      ? unwrapExpression(binding.init)
+    binding?.type === "VariableDeclarator" && parentOf(binding)?.kind === "const"
+      ? unwrapExpression(binding.init, TYPE_AND_PARENS)
       : binding;
   return FUNCTION_TYPES.has(fn?.type) ? fn : null;
 }
 
 function isGlobalPromise(expression: AnyNode, sources: FlowSources): boolean {
-  const node = unwrapExpression(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   return (
     node?.type === "Identifier" && node.name === "Promise" && !sources.asyncCallBinding?.(node)
   );
@@ -242,8 +243,8 @@ function functionResultHoldsRequestValue(
 ): boolean {
   const resultHoldsRequestValue = (value: AnyNode) => {
     if (usesReturnValue) return flows(value, sources, depth);
-    const node = unwrapExpression(value);
-    const callee = unwrapExpression(node?.callee);
+    const node = unwrapExpression(value, TYPE_AND_PARENS);
+    const callee = unwrapExpression(node?.callee, TYPE_AND_PARENS);
     return (
       node?.type === "CallExpression" &&
       staticMemberName(callee) === "reject" &&
@@ -277,7 +278,7 @@ function executorHoldsRequestValue(fn: AnyNode, sources: FlowSources, depth: num
     if (sources.isSkippedOperation?.(node)) return false;
     if (node.type === "ThrowStatement")
       return enclosingWriteScope(node) === fn && flows(node.argument, sources, depth);
-    const callee = unwrapExpression(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
     if (callee?.type !== "Identifier") return false;
     const binding = sources.asyncCallBinding?.(callee);
     return (
@@ -325,7 +326,7 @@ function projectMember(
   const name = staticMemberName(node);
   if (name === undefined || name === "__proto__" || remaining <= 0) return;
   const select = (expression: AnyNode, steps: number): MemberProjection | undefined => {
-    const object = unwrapExpression(expression);
+    const object = unwrapExpression(expression, TYPE_AND_PARENS);
     if (object?.type === "ObjectExpression") {
       sources.spendProjectionWork?.();
       const { value, possibleWrites, controls } = setupMemberWrites(node, object, name, sources);
@@ -399,19 +400,19 @@ function setupMemberWrites(
     program = parentOf(program);
   }
   const isObject = (expression: AnyNode) => {
-    let base = unwrapExpression(expression);
+    let base = unwrapExpression(expression, TYPE_AND_PARENS);
     const seen = new Set<AnyNode>();
     while (base?.type === "Identifier") {
       sources.spendProjectionWork?.();
       const binding = constIdentifierBinding(base, sources.programBinding);
       if (!binding || seen.has(binding)) return false;
       seen.add(binding);
-      base = unwrapExpression(binding.init);
+      base = unwrapExpression(binding.init, TYPE_AND_PARENS);
     }
     return base === object;
   };
   const affectsMember = (input: AnyNode): boolean => {
-    const target = unwrapExpression(input);
+    const target = unwrapExpression(input, TYPE_AND_PARENS);
     if (target?.type === "MemberExpression") {
       if (!isObject(target.object)) return affectsMember(target.object);
       const key = staticMemberName(target);
@@ -430,7 +431,7 @@ function setupMemberWrites(
   const isCall = (node: AnyNode) => node.type === "CallExpression" || node.type === "NewExpression";
   const mayWrite = (operation: AnyNode) => {
     if (isCall(operation)) {
-      const callee = unwrapExpression(operation.callee);
+      const callee = unwrapExpression(operation.callee, TYPE_AND_PARENS);
       return (
         operation.arguments.some(isObject) ||
         (callee?.type === "MemberExpression" && isObject(callee.object))
@@ -502,7 +503,7 @@ function setupMemberWrites(
       const next = pending.pop();
       if (!next) break;
       const { invocation, resolvedFunction } = next;
-      const callee = unwrapExpression(invocation.callee);
+      const callee = unwrapExpression(invocation.callee, TYPE_AND_PARENS);
       if (afterYield && !resolvedFunction && PROMISE_METHODS.has(staticMemberName(callee) ?? "")) {
         for (const argument of invocation.arguments) {
           const callback = localFunction(argument, sources.programBinding);
@@ -571,8 +572,8 @@ function setupMemberWrites(
       continue;
     }
 
-    const statement = enclosingExpression(operation).__doctorParent;
-    const target = unwrapExpression(operation.left);
+    const statement = parentOf(enclosingExpression(operation));
+    const target = unwrapExpression(operation.left, TYPE_AND_PARENS);
     if (
       operation.type === "AssignmentExpression" &&
       operation.operator === "=" &&
@@ -630,10 +631,10 @@ function addWriteGuards(operation: AnyNode, controls: Set<AnyNode>) {
 }
 
 function addComputedKeys(input: AnyNode, controls: Set<AnyNode>) {
-  let member = unwrapExpression(input);
+  let member = unwrapExpression(input, TYPE_AND_PARENS);
   while (member?.type === "MemberExpression") {
     if (member.computed && staticMemberName(member) === undefined) controls.add(member.property);
-    member = unwrapExpression(member.object);
+    member = unwrapExpression(member.object, TYPE_AND_PARENS);
   }
 }
 
@@ -681,10 +682,10 @@ function directParameterCall(fn: AnyNode): { call: AnyNode; index: number } | un
     if (statement.type !== "ExpressionStatement" && statement.type !== "ReturnStatement") return;
     body = statement.expression ?? statement.argument;
   }
-  let call = unwrapExpression(body);
-  if (call?.type === "AwaitExpression") call = unwrapExpression(call.argument);
+  let call = unwrapExpression(body, TYPE_AND_PARENS);
+  if (call?.type === "AwaitExpression") call = unwrapExpression(call.argument, TYPE_AND_PARENS);
   if (call?.type !== "CallExpression") return;
-  const callee = unwrapExpression(call.callee);
+  const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
   if (callee?.type !== "Identifier") return;
   const index = fn.params.findIndex(
     (parameter: AnyNode) => parameter.type === "Identifier" && parameter.name === callee.name,
@@ -696,7 +697,7 @@ function localFunction(
   expression: AnyNode,
   programBinding: RequestValueSources["programBinding"],
 ): AnyNode {
-  let node = unwrapExpression(expression);
+  let node = unwrapExpression(expression, TYPE_AND_PARENS);
   const seen = new Set<AnyNode>();
   while (node?.type === "Identifier") {
     const binding = programBinding
@@ -712,13 +713,13 @@ function localFunction(
     )
       return null;
     seen.add(binding);
-    node = unwrapExpression(binding.init);
+    node = unwrapExpression(binding.init, TYPE_AND_PARENS);
   }
   return FUNCTION_TYPES.has(node?.type) ? node : null;
 }
 
 function enclosingExpression(node: AnyNode): AnyNode {
-  while (WRAPPERS.has(node.__doctorParent?.type)) node = node.__doctorParent;
+  while (WRAPPERS.has(parentOf(node)?.type)) node = parentOf(node);
   return node;
 }
 
@@ -809,7 +810,7 @@ function staticValue(
   programBinding: RequestValueSources["programBinding"],
   depth: number,
 ): StaticValue {
-  const node = unwrapExpression(input);
+  const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (!node || depth > 5) return UNKNOWN_VALUE;
   if (node.type === "Literal" && !node.regex) return node.value;
   if (node.type === "TemplateLiteral" && !node.expressions.length)
@@ -884,10 +885,10 @@ export function moduleNames(node: AnyNode) {
 
 // `import()` resolves to the same module instance for every request.
 export function isModuleImport(input: AnyNode): boolean {
-  const node = unwrapExpression(input);
+  const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (node?.type === "ImportExpression") return true;
   if (node?.type !== "CallExpression") return false;
-  const callee = unwrapExpression(node.callee);
+  const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
   return (
     callee?.type === "MemberExpression" &&
     PROMISE_METHODS.has(callee.property?.name) &&
@@ -896,12 +897,16 @@ export function isModuleImport(input: AnyNode): boolean {
 }
 
 function isImportContinuation(node: AnyNode) {
-  let parent = node.__doctorParent;
-  while (parent && WRAPPERS.has(parent.type)) parent = parent.__doctorParent;
+  let parent = parentOf(node);
+  while (parent && WRAPPERS.has(parent.type)) parent = parentOf(parent);
   if (parent?.type !== "CallExpression") return false;
-  if (!parent.arguments?.some((argument: AnyNode) => unwrapExpression(argument) === node))
+  if (
+    !parent.arguments?.some(
+      (argument: AnyNode) => unwrapExpression(argument, TYPE_AND_PARENS) === node,
+    )
+  )
     return false;
-  const callee = unwrapExpression(parent.callee);
+  const callee = unwrapExpression(parent.callee, TYPE_AND_PARENS);
   return (
     callee?.type === "MemberExpression" &&
     PROMISE_METHODS.has(callee.property?.name) &&
@@ -910,9 +915,11 @@ function isImportContinuation(node: AnyNode) {
 }
 
 export function isInvoked(node: AnyNode) {
-  let parent = node.__doctorParent;
-  while (parent && WRAPPERS.has(parent.type)) parent = parent.__doctorParent;
-  return parent?.type === "CallExpression" && unwrapExpression(parent.callee) === node;
+  let parent = parentOf(node);
+  while (parent && WRAPPERS.has(parent.type)) parent = parentOf(parent);
+  return (
+    parent?.type === "CallExpression" && unwrapExpression(parent.callee, TYPE_AND_PARENS) === node
+  );
 }
 
 function isPropertyKey(node: AnyNode) {
@@ -925,15 +932,12 @@ export function calleeName(node: AnyNode): string | null {
   if (node?.type === "Identifier") return node.name;
   if (node?.type === "MemberExpression" && !node.computed) {
     const object =
-      node.object?.type === "ThisExpression" ? "this" : calleeName(unwrapExpression(node.object));
+      node.object?.type === "ThisExpression"
+        ? "this"
+        : calleeName(unwrapExpression(node.object, TYPE_AND_PARENS));
     if (node.object?.type === "CallExpression")
-      return `${calleeName(unwrapExpression(node.object.callee)) ?? ""}().${node.property?.name}`;
+      return `${calleeName(unwrapExpression(node.object.callee, TYPE_AND_PARENS)) ?? ""}().${node.property?.name}`;
     return object ? `${object}.${node.property?.name}` : `.${node.property?.name}`;
   }
   return null;
-}
-
-export function unwrapExpression(node: AnyNode): AnyNode {
-  while (node && WRAPPERS.has(node.type)) node = node.expression;
-  return node;
 }

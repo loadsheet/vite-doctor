@@ -20,11 +20,11 @@ import {
   readProperties,
   returnedObject,
   stateFactory,
-  unwrap,
   walk,
   type AnyNode,
   type CollectedStore,
 } from "./store-inventory.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 type CollectionAt = (path: PropertyPath) => "array" | "map" | "set" | undefined;
 
@@ -147,13 +147,16 @@ function analyzeStore(ctx: RuleContext, collected: CollectedStore): AnalyzedStor
   const { located, scope, call, exportNames } = collected;
   if (!exportNames.length) return undefined;
   const { file, text } = located.module;
-  const setup = located.store.setup && unwrap(call.arguments[1]);
+  const setup = located.store.setup && unwrapExpression(call.arguments[1], TYPE_AND_PARENS);
   if (setup && FUNCTIONS.has(setup.type)) {
     const analyzed = analyzeSetupStore(ctx, file, text, scope, setup);
     return analyzed && { located, kind: "setup", exportNames, ...analyzed };
   }
-  const first = unwrap(call.arguments[0]);
-  const options = first?.type === "ObjectExpression" ? first : unwrap(call.arguments[1]);
+  const first = unwrapExpression(call.arguments[0], TYPE_AND_PARENS);
+  const options =
+    first?.type === "ObjectExpression"
+      ? first
+      : unwrapExpression(call.arguments[1], TYPE_AND_PARENS);
   if (options?.type !== "ObjectExpression") return undefined;
   const analyzed = analyzeOptionStore(ctx, file, text, scope, options);
   return analyzed && { located, kind: "option", exportNames, ...analyzed };
@@ -179,7 +182,7 @@ function analyzeOptionStore(
       state.set(name, { declaration: property.key, actions: new Set() });
   }
   for (const [name, property] of readProperties(propertyValue(options, "actions")).properties) {
-    const fn = unwrap(property.value);
+    const fn = unwrapExpression(property.value, TYPE_AND_PARENS);
     if (property.kind !== "init" || fn?.type !== "FunctionExpression") continue;
     const written = [
       ...findThisWrites(ctx, file, text, scope, fn, collectionAt).flatMap<
@@ -200,9 +203,10 @@ function analyzeSetupStore(
   setup: AnyNode,
 ): Pick<AnalyzedStore, "state" | "collectionAt"> | undefined {
   if (setup.body?.type !== "BlockStatement") return undefined;
-  const returned = unwrap(
+  const returned = unwrapExpression(
     setup.body.body.findLast((statement: AnyNode) => statement.type === "ReturnStatement")
       ?.argument,
+    TYPE_AND_PARENS,
   );
   if (returned?.type !== "ObjectExpression") return undefined;
   const state = new Map<string, StoreState>();
@@ -211,7 +215,7 @@ function analyzeSetupStore(
   const variables: Array<{ name: string; variable: AnyNode; shape: "ref" | "reactive" }> = [];
   for (const [name, property] of readProperties(returned).properties) {
     if (property.kind !== "init") continue;
-    const value = unwrap(property.value);
+    const value = unwrapExpression(property.value, TYPE_AND_PARENS);
     if (FUNCTIONS.has(value?.type)) {
       actions.push({ name, range: value.range });
       continue;
@@ -224,7 +228,7 @@ function analyzeSetupStore(
       continue;
     }
     if (definition?.type !== "Variable") continue;
-    const init = unwrap(definition.node.init);
+    const init = unwrapExpression<AnyNode>(definition.node.init, TYPE_AND_PARENS);
     if (FUNCTIONS.has(init?.type)) {
       actions.push({ name, range: init.range });
       continue;
@@ -264,10 +268,11 @@ function thisPatchKeys(scope: ScriptScope, fn: AnyNode): string[] {
   const keys: string[] = [];
   walk(scope, fn.body, (node) => {
     if (rebindsThis(node)) return false;
-    const callee = node.type === "CallExpression" ? unwrap(node.callee) : undefined;
+    const callee =
+      node.type === "CallExpression" ? unwrapExpression(node.callee, TYPE_AND_PARENS) : undefined;
     if (callee?.type !== "MemberExpression" || callee.object?.type !== "ThisExpression") return;
     if (memberName(callee) !== "$patch") return;
-    const patch = unwrap(node.arguments[0]);
+    const patch = unwrapExpression(node.arguments[0], TYPE_AND_PARENS);
     for (const property of patch?.type === "ObjectExpression" ? patch.properties : []) {
       const name = ownPropertyName(property);
       if (name !== null) keys.push(name);

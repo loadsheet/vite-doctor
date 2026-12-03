@@ -8,6 +8,7 @@ import {
   readStaticConfigOptions,
   type NitroServerFile,
 } from "./server-layout.js";
+import { unwrapExpression, TYPE_WRAPPERS } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cache/require-varies-for-header-read";
 const NITRO2_HANDLERS = new Set(["defineCachedEventHandler", "cachedEventHandler"]);
@@ -26,13 +27,6 @@ const AUTHORIZATION_HEADERS = ["authorization", "proxy-authorization"];
 const KEY_GUIDANCE =
   " Nitro's default key varies by this value. If you supply a custom getKey, include the inputs the response varies on in that key, or remove it to use Nitro's default key.";
 const FUNCTION_TYPES = new Set(["ArrowFunctionExpression", "FunctionExpression"]);
-const WRAPPERS = new Set([
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-]);
-
 type Version = 2 | 3;
 
 /** The request headers a cached handler still sees, or `undefined` when they cannot be proven. */
@@ -92,7 +86,7 @@ function checkCachedHandler(
   version: Version,
   serverFile: NitroServerFile,
 ) {
-  const handler = unwrap(call.arguments?.[0]);
+  const handler = unwrapExpression(call.arguments?.[0], TYPE_WRAPPERS);
   if (!FUNCTION_TYPES.has(handler?.type)) return;
   const event = handler.params?.[0];
   if (event?.type !== "Identifier") return;
@@ -102,7 +96,8 @@ function checkCachedHandler(
     if (
       scope.ast.body.some(
         (statement: AnyNode) =>
-          statement.type === "ExportDefaultDeclaration" && unwrap(statement.declaration) === call,
+          statement.type === "ExportDefaultDeclaration" &&
+          unwrapExpression(statement.declaration, TYPE_WRAPPERS) === call,
       ) &&
       !nitro3DefaultHandlerMayUseCache(ctx, serverFile)
     )
@@ -204,7 +199,7 @@ function importSource(
 
 function keptHeaders(options: AnyNode, version: Version): KeptHeaders | undefined {
   const headers = new Set<string>(version === 3 ? ["host"] : []);
-  options = unwrap(options);
+  options = unwrapExpression(options, TYPE_WRAPPERS);
   if (options === undefined) return { headers };
   if (options.type !== "ObjectExpression") return undefined;
   const values = new Map<string, AnyNode>();
@@ -213,7 +208,7 @@ function keptHeaders(options: AnyNode, version: Version): KeptHeaders | undefine
       return undefined;
     const key = propertyName(property.key);
     if (key === undefined) return undefined;
-    values.set(key, unwrap(property.value));
+    values.set(key, unwrapExpression(property.value, TYPE_WRAPPERS));
   }
   const headersOnly = values.get("headersOnly");
   if (headersOnly && !isLiteral(headersOnly, false)) return undefined;
@@ -295,7 +290,7 @@ function nodeHeadersRead(scope: ScriptScope, node: AnyNode, event: AnyNode) {
 }
 
 function isEvent(scope: ScriptScope, node: AnyNode, event: AnyNode) {
-  node = unwrap(node);
+  node = unwrapExpression(node, TYPE_WRAPPERS);
   if (node?.type !== "Identifier") return false;
   const def = scope.references.get(node)?.resolved?.defs;
   return def?.length === 1 && def[0]!.name === event;
@@ -313,7 +308,7 @@ function stringArray(node: AnyNode): string[] | undefined {
 }
 
 function staticString(node: AnyNode): string | undefined {
-  node = unwrap(node);
+  node = unwrapExpression(node, TYPE_WRAPPERS);
   if (node?.type === "Literal" && typeof node.value === "string") return node.value;
   if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
     return node.quasis[0]?.value?.cooked ?? undefined;
@@ -336,11 +331,6 @@ function memberName(node: AnyNode): string | undefined {
 
 function calleeName(node: AnyNode): string {
   return node?.type === "Identifier" ? node.name : "the cached handler";
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  while (node && WRAPPERS.has(node.type)) node = node.expression;
-  return node;
 }
 
 function visit(scope: ScriptScope, node: AnyNode, callback: (node: AnyNode) => void) {

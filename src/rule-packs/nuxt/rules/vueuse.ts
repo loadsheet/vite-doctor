@@ -8,7 +8,6 @@ import {
 } from "../../../core/index.js";
 import { subset, validRange } from "semver";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
-import { unwrapExpression } from "../../../core/internal/request-values.js";
 import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
@@ -24,8 +23,8 @@ import {
   type IndexedScript,
 } from "../../vue/rules/vue/vue-api.js";
 import { isNonReference } from "./nuxt/nuxt-config-ast.js";
-import { parentOf } from "../../../core/ast.js";
 import { isVueUseRuntimeFile } from "./vueuse-runtime.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 export { requireInitOnMountedStorage };
 
@@ -109,7 +108,7 @@ export const preferUseBreakpoints = createRule({
   create(ctx) {
     if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (call: AnyNode) => {
-      const node = unwrapExpression(call.callee);
+      const node = unwrapExpression(call.callee, TYPE_AND_PARENS);
       if (node?.type !== "Identifier" && node?.type !== "MemberExpression") return;
       const name = ctx.helpers.getNodeName(node);
       if (name !== "window.matchMedia" && name !== "matchMedia") return;
