@@ -1,6 +1,8 @@
+import type { CallExpression, Expression, MemberExpression, Program } from "oxc-parser";
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope, type ScriptScope } from "../../../core/internal/script-scope.js";
-import { type AnyNode, createRule, report } from "./shared.js";
+import { walk } from "./nitro-handlers.js";
+import { createRule, report } from "./shared.js";
 import {
   hasUnresolvedNitroConfig,
   nitro3DefaultHandlerMayUseCache,
@@ -8,7 +10,15 @@ import {
   type NitroServerFile,
 } from "./server-layout.js";
 import { readStaticConfigOptions } from "./nitro-static-config.js";
-import { unwrapExpression, TYPE_WRAPPERS, staticString } from "../../../core/ast.js";
+import {
+  memberName as coreMemberName,
+  propertyKey,
+  scopeNode,
+  staticString,
+  unwrapExpression,
+  TYPE_WRAPPERS,
+  type Node,
+} from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cache/require-varies-for-header-read";
 const NITRO2_HANDLERS = new Set(["defineCachedEventHandler", "cachedEventHandler"]);
@@ -26,7 +36,6 @@ const H3_SOURCES = new Set(["h3", "nitro/h3", "#imports"]);
 const AUTHORIZATION_HEADERS = ["authorization", "proxy-authorization"];
 const KEY_GUIDANCE =
   " Nitro's default key varies by this value. If you supply a custom getKey, include the inputs the response varies on in that key, or remove it to use Nitro's default key.";
-const FUNCTION_TYPES = new Set(["ArrowFunctionExpression", "FunctionExpression"]);
 type Version = 2 | 3;
 
 /** The request headers a cached handler still sees, or `undefined` when they cannot be proven. */
@@ -37,7 +46,7 @@ interface KeptHeaders {
 }
 
 interface HeaderRead {
-  node: AnyNode;
+  node: Node;
   header: string;
   label: string;
   cookie?: string;
@@ -62,11 +71,13 @@ export const requireVariesForHeaderRead = createRule({
       Program() {
         const scope = fileTextScope(ctx);
         if (!scope) return;
-        visit(scope, scope.ast, (node) => {
+        // Boundary: ScriptScope types `ast` as any; oxc parsed it, so it is an oxc Program.
+        const program: Program = scope.ast;
+        walk(scope, program, (node) => {
           if (node.type !== "CallExpression") return;
           const version = cachedHandlerVersion(scope, node.callee);
           if (!version) return;
-          checkCachedHandler(ctx, scope, node, version, serverFile);
+          checkCachedHandler(ctx, scope, program, node, version, serverFile);
         });
       },
     };
@@ -82,20 +93,21 @@ function serverSource(ctx: RuleContext) {
 function checkCachedHandler(
   ctx: RuleContext,
   scope: ScriptScope,
-  call: AnyNode,
+  program: Program,
+  call: CallExpression,
   version: Version,
   serverFile: NitroServerFile,
 ) {
-  const handler = unwrapExpression(call.arguments?.[0], TYPE_WRAPPERS);
-  if (!FUNCTION_TYPES.has(handler?.type)) return;
-  const event = handler.params?.[0];
+  const handler = unwrapExpression(call.arguments.at(0), TYPE_WRAPPERS);
+  if (handler?.type !== "ArrowFunctionExpression" && handler?.type !== "FunctionExpression") return;
+  const event = handler.params.at(0);
   if (event?.type !== "Identifier") return;
   // Nitro 3 serves every method other than GET and HEAD from the live request.
   if (version === 3) {
     if (hasNitro3CacheDefaults(ctx)) return;
     if (
-      scope.ast.body.some(
-        (statement: AnyNode) =>
+      program.body.some(
+        (statement) =>
           statement.type === "ExportDefaultDeclaration" &&
           unwrapExpression(statement.declaration, TYPE_WRAPPERS) === call,
       ) &&
@@ -103,10 +115,10 @@ function checkCachedHandler(
     )
       return;
   }
-  const kept = keptHeaders(call.arguments?.[1], version);
+  const kept = keptHeaders(call.arguments.at(1), version);
   if (!kept) return;
   const reads: HeaderRead[] = [];
-  visit(scope, handler.body, (node) => {
+  walk(scope, handler.body, (node) => {
     const read = headerRead(scope, node, event);
     if (read) reads.push(read);
   });
@@ -122,8 +134,13 @@ function checkCachedHandler(
   }
 }
 
-function reportStrippedHeader(ctx: RuleContext, read: HeaderRead, call: AnyNode, version: Version) {
-  const handler = calleeName(call.callee);
+function reportStrippedHeader(
+  ctx: RuleContext,
+  read: HeaderRead,
+  call: CallExpression,
+  version: Version,
+) {
+  const handler = handlerName(call.callee);
   const runtime =
     version === 2
       ? "Nitro builds the request it passes to a cached handler with only the headers listed in varies"
@@ -145,8 +162,8 @@ function reportStrippedHeader(ctx: RuleContext, read: HeaderRead, call: AnyNode,
   );
 }
 
-function reportFilteredCookie(ctx: RuleContext, read: HeaderRead, call: AnyNode) {
-  const handler = calleeName(call.callee);
+function reportFilteredCookie(ctx: RuleContext, read: HeaderRead, call: CallExpression) {
+  const handler = handlerName(call.callee);
   report(
     ctx,
     read.node,
@@ -158,8 +175,8 @@ function reportFilteredCookie(ctx: RuleContext, read: HeaderRead, call: AnyNode)
   );
 }
 
-function cachedHandlerVersion(scope: ScriptScope, callee: AnyNode): Version | undefined {
-  if (callee?.type !== "Identifier") return undefined;
+function cachedHandlerVersion(scope: ScriptScope, callee: Expression): Version | undefined {
+  if (callee.type !== "Identifier") return undefined;
   const source = importSource(scope, callee);
   if (NITRO2_HANDLERS.has(callee.name)) {
     if (
@@ -180,33 +197,34 @@ function cachedHandlerVersion(scope: ScriptScope, callee: AnyNode): Version | un
  */
 function importSource(
   scope: ScriptScope,
-  identifier: AnyNode,
+  identifier: Node,
 ): { module: string; name: string } | null | false {
   const variable = scope.references.get(identifier)?.resolved;
   if (!variable) return null;
-  const def = variable.defs.length === 1 ? (variable.defs[0] as AnyNode) : undefined;
+  const def = variable.defs.length === 1 ? variable.defs[0] : undefined;
   if (
     def?.type !== "ImportBinding" ||
-    def.parent?.type !== "ImportDeclaration" ||
+    def.parent.type !== "ImportDeclaration" ||
     def.parent.importKind === "type" ||
     def.node.type !== "ImportSpecifier" ||
     def.node.importKind === "type"
   )
     return false;
-  const name = def.node.imported?.name ?? def.node.imported?.value;
-  return typeof name === "string" ? { module: String(def.parent.source.value), name } : false;
+  const imported = def.node.imported;
+  const name = imported.type === "Identifier" ? imported.name : imported.value;
+  return { module: String(def.parent.source.value), name };
 }
 
-function keptHeaders(options: AnyNode, version: Version): KeptHeaders | undefined {
+function keptHeaders(argument: Node | undefined, version: Version): KeptHeaders | undefined {
   const headers = new Set<string>(version === 3 ? ["host"] : []);
-  options = unwrapExpression(options, TYPE_WRAPPERS);
+  const options = unwrapExpression(argument, TYPE_WRAPPERS);
   if (options === undefined) return { headers };
   if (options.type !== "ObjectExpression") return undefined;
-  const values = new Map<string, AnyNode>();
+  const values = new Map<string, Expression>();
   for (const property of options.properties) {
     if (property.type !== "Property" || property.computed || property.kind !== "init")
       return undefined;
-    const key = propertyName(property.key);
+    const key = propertyKey(property.key, false);
     if (key === undefined) return undefined;
     values.set(key, unwrapExpression(property.value, TYPE_WRAPPERS));
   }
@@ -242,61 +260,60 @@ function hasNitro3CacheDefaults(ctx: RuleContext) {
   );
 }
 
-function headerRead(scope: ScriptScope, node: AnyNode, event: AnyNode): HeaderRead | undefined {
-  if (node.type === "CallExpression" && node.callee?.type === "Identifier") {
+function headerRead(scope: ScriptScope, node: Node, event: Node): HeaderRead | undefined {
+  if (node.type === "CallExpression" && node.callee.type === "Identifier") {
     const name = node.callee.name;
     if (!HEADER_HELPERS.has(name) && !COOKIE_HELPERS.has(name)) return undefined;
     const source = importSource(scope, node.callee);
     if (source === false || (source && (!H3_SOURCES.has(source.module) || source.name !== name)))
       return undefined;
-    if (!isEvent(scope, node.arguments?.[0], event)) return undefined;
+    if (!isEvent(scope, node.arguments.at(0), event)) return undefined;
     if (name === "parseCookies") return { node, header: "cookie", label: "parseCookies(event)" };
-    const value = staticString(node.arguments?.[1], TYPE_WRAPPERS);
+    const value = staticString(node.arguments.at(1), TYPE_WRAPPERS);
     if (value === undefined) return undefined;
     if (name === "getCookie")
       return { node, header: "cookie", cookie: value, label: `getCookie(event, '${value}')` };
     return { node, header: value.toLowerCase(), label: `${name}(event, '${value}')` };
   }
-  if (node.type !== "CallExpression" || node.callee?.type !== "MemberExpression") {
+  if (node.type !== "CallExpression" || node.callee.type !== "MemberExpression") {
     return nodeHeadersRead(scope, node, event);
   }
   const callee = node.callee;
   if (memberName(callee) !== "get") return undefined;
   const headers = callee.object;
-  if (headers?.type !== "MemberExpression" || memberName(headers) !== "headers") return undefined;
+  if (headers.type !== "MemberExpression" || memberName(headers) !== "headers") return undefined;
   const owner = headers.object;
-  const viaRequest = owner?.type === "MemberExpression" && memberName(owner) === "req";
+  const viaRequest = owner.type === "MemberExpression" && memberName(owner) === "req";
   if (!isEvent(scope, viaRequest ? owner.object : owner, event)) return undefined;
-  const value = staticString(node.arguments?.[0], TYPE_WRAPPERS);
+  const value = staticString(node.arguments.at(0), TYPE_WRAPPERS);
   if (value === undefined) return undefined;
   const path = viaRequest ? "event.req.headers" : "event.headers";
   return { node, header: value.toLowerCase(), label: `${path}.get('${value}')` };
 }
 
 /** `event.node.req.headers['x']` or `event.node.req.headers.x`. Node lowercases header keys. */
-function nodeHeadersRead(scope: ScriptScope, node: AnyNode, event: AnyNode) {
+function nodeHeadersRead(scope: ScriptScope, node: Node, event: Node) {
   if (node.type !== "MemberExpression") return undefined;
   const headers = node.object;
-  if (headers?.type !== "MemberExpression" || memberName(headers) !== "headers") return undefined;
+  if (headers.type !== "MemberExpression" || memberName(headers) !== "headers") return undefined;
   const req = headers.object;
-  if (req?.type !== "MemberExpression" || memberName(req) !== "req") return undefined;
+  if (req.type !== "MemberExpression" || memberName(req) !== "req") return undefined;
   const nodeMember = req.object;
-  if (nodeMember?.type !== "MemberExpression" || memberName(nodeMember) !== "node")
-    return undefined;
+  if (nodeMember.type !== "MemberExpression" || memberName(nodeMember) !== "node") return undefined;
   if (!isEvent(scope, nodeMember.object, event)) return undefined;
-  const value = node.computed ? staticString(node.property, TYPE_WRAPPERS) : node.property?.name;
-  if (typeof value !== "string" || value !== value.toLowerCase()) return undefined;
+  const value = node.computed ? staticString(node.property, TYPE_WRAPPERS) : node.property.name;
+  if (value === undefined || value !== value.toLowerCase()) return undefined;
   return { node, header: value, label: `event.node.req.headers['${value}']` };
 }
 
-function isEvent(scope: ScriptScope, node: AnyNode, event: AnyNode) {
-  node = unwrapExpression(node, TYPE_WRAPPERS);
+function isEvent(scope: ScriptScope, input: Node | undefined, event: Node) {
+  const node = unwrapExpression(input, TYPE_WRAPPERS);
   if (node?.type !== "Identifier") return false;
   const def = scope.references.get(node)?.resolved?.defs;
-  return def?.length === 1 && def[0]!.name === event;
+  return def?.length === 1 && scopeNode(def[0].name) === event;
 }
 
-function stringArray(node: AnyNode): string[] | undefined {
+function stringArray(node: Node | undefined): string[] | undefined {
   if (node?.type !== "ArrayExpression") return undefined;
   const values: string[] = [];
   for (const element of node.elements) {
@@ -307,30 +324,16 @@ function stringArray(node: AnyNode): string[] | undefined {
   return values;
 }
 
-function isLiteral(node: AnyNode, value: boolean) {
-  return node?.type === "Literal" && node.value === value;
+function isLiteral(node: Node, value: boolean) {
+  return node.type === "Literal" && node.value === value;
 }
 
-function propertyName(node: AnyNode): string | undefined {
-  if (node?.type === "Identifier") return node.name;
-  return staticString(node, TYPE_WRAPPERS);
-}
-
-function memberName(node: AnyNode): string | undefined {
+/** Like core `memberName`, but a computed key is read through `as` and `satisfies`. */
+function memberName(node: MemberExpression): string | undefined {
   if (node.computed) return staticString(node.property, TYPE_WRAPPERS);
-  return node.property?.type === "Identifier" ? node.property.name : undefined;
+  return coreMemberName(node);
 }
 
-function calleeName(node: AnyNode): string {
-  return node?.type === "Identifier" ? node.name : "the cached handler";
-}
-
-function visit(scope: ScriptScope, node: AnyNode, callback: (node: AnyNode) => void) {
-  if (!node?.type) return;
-  callback(node);
-  for (const key of scope.visitorKeys[node.type] ?? []) {
-    const child = node[key];
-    if (Array.isArray(child)) for (const item of child) visit(scope, item, callback);
-    else visit(scope, child, callback);
-  }
+function handlerName(callee: Expression): string {
+  return callee.type === "Identifier" ? callee.name : "the cached handler";
 }

@@ -1,3 +1,4 @@
+import type { CallExpression, IfStatement, Statement, VariableDeclarator } from "oxc-parser";
 import type { RuleContext } from "../../../core/index.js";
 import {
   methodChecks,
@@ -5,8 +6,9 @@ import {
   type MethodCheck,
 } from "../../h3/rules/request-helpers.js";
 import { isHandlerFunction } from "../../h3/rules/shared.js";
+import { formatList } from "./format-list.js";
+import { isFunction } from "./nitro-handlers.js";
 import {
-  type AnyNode,
   createRule,
   isNitroRouteFile,
   nearestFunctionOrProgram,
@@ -18,9 +20,19 @@ import {
   routeMethodSuffix,
   routePathWithMethodSuffix,
 } from "./request-helpers.js";
-import { parentOf } from "../../../core/ast.js";
+import {
+  parentOf,
+  patternNames,
+  TYPE_AND_PARENS,
+  TYPE_PARENS_CHAIN_AWAIT,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 
 const RULE_ID = "nitro/request/prefer-route-method-suffix";
+// Wrappers a method condition and a returned value pass through unchanged.
+const CONDITION_WRAPPERS: ReadonlySet<string> = TYPE_AND_PARENS;
+const RETURN_WRAPPERS: ReadonlySet<string> = TYPE_PARENS_CHAIN_AWAIT;
 
 export const preferRouteMethodSuffix = createRule({
   meta: {
@@ -52,13 +64,13 @@ export const preferRouteMethodSuffix = createRule({
     if (!isNitroRouteFile(ctx)) return;
 
     return {
-      IfStatement(node: AnyNode) {
+      IfStatement(node) {
         if (!branchExits(node.consequent) && !branchExits(node.alternate)) return;
         const checks = methodChecks(node.test, ctx.file.text, node);
         if (!checks.length) return;
-        reportMethodCheck(node.test ?? node, checks, wholeHandlerAllowed(ctx, node, checks));
+        reportMethodCheck(node.test, checks, wholeHandlerAllowed(ctx, node, checks));
       },
-      BinaryExpression(node: AnyNode) {
+      BinaryExpression(node) {
         if (isInIfStatementTest(node) || !selectsResponse(node)) return;
         const check = singleMethodCheck(node, ctx.file.text, node);
         if (!check) return;
@@ -66,7 +78,7 @@ export const preferRouteMethodSuffix = createRule({
       },
     };
 
-    function reportMethodCheck(node: AnyNode, checks: MethodCheck[], wholeHandler: boolean) {
+    function reportMethodCheck(node: Node, checks: MethodCheck[], wholeHandler: boolean) {
       const methods = methodsFromChecks(checks);
       const suffix = routeMethodSuffix(ctx.file.relativePath);
       const suggestion =
@@ -87,7 +99,7 @@ export const preferRouteMethodSuffix = createRule({
 });
 
 function formatMethods(methods: string[]) {
-  return methods.length === 1 ? methods[0]! : methods.join("/");
+  return methods.length === 1 ? methods[0] : methods.join("/");
 }
 
 function isRedundantSuffix(suffix: string | null, methods: string[]) {
@@ -107,41 +119,38 @@ function methodSuffixSuggestion(relativePath: string, methods: string[], wholeHa
   return `Move the method-specific branches to ${formatList(paths)} and keep the remaining method behavior in this handler.`;
 }
 
-function formatList(items: string[]) {
-  if (items.length <= 1) return items[0] ?? "";
-  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
-}
-
 function methodsFromChecks(checks: MethodCheck[]) {
   return [...new Set(checks.map((check) => check.method))];
 }
 
-function wholeHandlerAllowed(ctx: RuleContext, node: AnyNode, checks: MethodCheck[]) {
+function wholeHandlerAllowed(ctx: RuleContext, node: IfStatement, checks: MethodCheck[]) {
   if (!checks.every((check) => check.isNegative) || !branchExits(node.consequent)) return false;
-  const handler = nearestFunctionOrProgram(node);
+  const handler: Node | null = nearestFunctionOrProgram(node);
   const block = parentOf(node);
   if (
     block?.type !== "BlockStatement" ||
-    handler?.body !== block ||
+    !isFunction(handler) ||
+    handler.body !== block ||
     !isHandlerFunction(ctx, handler)
   )
     return false;
+  const event = handler.params.at(0);
   for (const statement of block.body) {
     if (statement === node) return true;
-    if (!isSafeGuardPrefix(statement, handler.params?.[0])) return false;
+    if (!isSafeGuardPrefix(statement, event)) return false;
   }
   return false;
 }
 
-function isSafeGuardPrefix(statement: AnyNode, event: AnyNode) {
+function isSafeGuardPrefix(statement: Statement, event: Node | undefined) {
   if (statement.type === "EmptyStatement" || statement.type === "FunctionDeclaration") return true;
   if (statement.type !== "VariableDeclaration" || statement.kind !== "const") return false;
-  return statement.declarations.every((declaration: AnyNode) => {
+  return statement.declarations.every((declaration) => {
     const init = declaration.init;
     return (
       declaration.id.type === "Identifier" &&
       event?.type === "Identifier" &&
-      (init?.type === "MemberExpression" || init?.type === "StaticMemberExpression") &&
+      init?.type === "MemberExpression" &&
       !init.computed &&
       init.object.type === "Identifier" &&
       init.object.name === event.name &&
@@ -150,11 +159,13 @@ function isSafeGuardPrefix(statement: AnyNode, event: AnyNode) {
   });
 }
 
-function selectsResponse(node: AnyNode, seen = new Set<AnyNode>()): boolean {
+function selectsResponse(node: Node, seen = new Set<Node>()): boolean {
   let condition = node;
-  while (parentOf(condition) && isConditionWrapper(parentOf(condition)))
-    condition = parentOf(condition);
-  const parent = parentOf(condition);
+  let parent = parentOf(condition);
+  while (parent && isConditionWrapper(parent)) {
+    condition = parent;
+    parent = parentOf(condition);
+  }
   if (parent?.type === "ConditionalExpression" && parent.test === condition)
     return isReturnedValue(parent, seen);
   if (parent?.type === "IfStatement" && parent.test === condition)
@@ -164,67 +175,55 @@ function selectsResponse(node: AnyNode, seen = new Set<AnyNode>()): boolean {
   return false;
 }
 
-function isConditionWrapper(node: AnyNode) {
+function isConditionWrapper(node: Node) {
   return (
     node.type === "LogicalExpression" ||
-    node.type === "ParenthesizedExpression" ||
     (node.type === "UnaryExpression" && node.operator === "!") ||
-    isTypeExpressionWrapper(node)
+    CONDITION_WRAPPERS.has(node.type)
   );
 }
 
-function isTypeExpressionWrapper(node: AnyNode) {
-  return (
-    node.type === "TSAsExpression" ||
-    node.type === "TSSatisfiesExpression" ||
-    node.type === "TSNonNullExpression" ||
-    node.type === "TSTypeAssertion"
-  );
-}
-
-function isReturnedValue(node: AnyNode, seen: Set<AnyNode>): boolean {
+function isReturnedValue(node: Node, seen: Set<Node>): boolean {
   const parent = parentOf(node);
   if (!parent) return false;
-  if (
-    parent.type === "ParenthesizedExpression" ||
-    parent.type === "AwaitExpression" ||
-    parent.type === "ChainExpression" ||
-    isTypeExpressionWrapper(parent)
-  )
-    return isReturnedValue(parent, seen);
+  if (RETURN_WRAPPERS.has(parent.type)) return isReturnedValue(parent, seen);
   if (parent.type === "ConditionalExpression" && parent.test !== node)
     return isReturnedValue(parent, seen);
   if (parent.type === "CallExpression" && parent.callee === node)
     return isReturnedValue(parent, seen);
-  if (isInvokedMember(parent, node)) return isReturnedValue(parentOf(parent), seen);
+  const call = invokingCall(parent, node);
+  if (call) return isReturnedValue(call, seen);
   if (parent.type === "ReturnStatement") return true;
   if (parent.type === "VariableDeclarator" && parent.init === node)
     return someReference(parent, seen, (reference) => isReturnedValue(reference, seen));
   return parent.type === "ArrowFunctionExpression" && parent.body === node;
 }
 
-function isInvokedMember(member: AnyNode, object: AnyNode) {
-  return (
-    (member.type === "MemberExpression" || member.type === "StaticMemberExpression") &&
-    member.object === object &&
-    parentOf(member)?.type === "CallExpression" &&
-    parentOf(member).callee === member
-  );
+/** The call of `object.member(...)` when `member` is that member of `object`. */
+function invokingCall(member: Node, object: Node): CallExpression | undefined {
+  if (member.type !== "MemberExpression" || member.object !== object) return undefined;
+  const call = parentOf(member);
+  return call?.type === "CallExpression" && call.callee === member ? call : undefined;
 }
 
 function someReference(
-  declarator: AnyNode,
-  seen: Set<AnyNode>,
-  predicate: (reference: AnyNode) => boolean,
+  declarator: VariableDeclarator,
+  seen: Set<Node>,
+  predicate: (reference: Node) => boolean,
 ): boolean {
   const declaration = parentOf(declarator);
-  if (declarator.id?.type !== "Identifier" || declaration?.kind !== "const") return false;
+  if (
+    declarator.id.type !== "Identifier" ||
+    declaration?.type !== "VariableDeclaration" ||
+    declaration.kind !== "const"
+  )
+    return false;
   if (seen.has(declarator)) return false;
   seen.add(declarator);
   const name = declarator.id.name;
-  const scope = nearestFunctionOrProgram(declarator);
+  const scope: Node | null = nearestFunctionOrProgram(declarator);
   let found = false;
-  walkScriptLocal(scope, (node) => {
+  walkScriptLocal(scope, (node: Node) => {
     if (
       !found &&
       node.type === "Identifier" &&
@@ -240,18 +239,14 @@ function someReference(
   return found;
 }
 
-function isValueReference(node: AnyNode) {
+function isValueReference(node: Node) {
   const parent = parentOf(node);
-  if (
-    (parent?.type === "MemberExpression" || parent?.type === "StaticMemberExpression") &&
-    parent.property === node &&
-    !parent.computed
-  )
+  if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed)
     return false;
   return !(parent?.type === "Property" && parent.key === node && !parent.shorthand);
 }
 
-function resolvesTo(reference: AnyNode, declaration: AnyNode) {
+function resolvesTo(reference: NodeOf<"Identifier">, declaration: Node) {
   const home = parentOf(declaration);
   for (let scope = parentOf(reference); scope; scope = parentOf(scope)) {
     if (scope === home) return true;
@@ -260,14 +255,14 @@ function resolvesTo(reference: AnyNode, declaration: AnyNode) {
   return false;
 }
 
-function scopeDeclares(scope: AnyNode, name: string): boolean {
+function scopeDeclares(scope: Node, name: string): boolean {
   switch (scope.type) {
     case "BlockStatement":
     case "StaticBlock":
-      return scope.body?.some((statement: AnyNode) => statementDeclares(statement, name));
+      return scope.body.some((statement) => statementDeclares(statement, name));
     case "SwitchStatement":
-      return scope.cases?.some((item: AnyNode) =>
-        item.consequent?.some((statement: AnyNode) => statementDeclares(statement, name)),
+      return scope.cases.some((item) =>
+        item.consequent.some((statement) => statementDeclares(statement, name)),
       );
     case "ForStatement":
       return statementDeclares(scope.init, name);
@@ -275,42 +270,22 @@ function scopeDeclares(scope: AnyNode, name: string): boolean {
     case "ForOfStatement":
       return statementDeclares(scope.left, name);
     case "CatchClause":
-      return patternDeclares(scope.param, name);
+      return patternNames(scope.param).includes(name);
     default:
       return false;
   }
 }
 
-function statementDeclares(statement: AnyNode, name: string): boolean {
+function statementDeclares(statement: Node | null, name: string): boolean {
   if (statement?.type === "VariableDeclaration")
-    return statement.declarations?.some((item: AnyNode) => patternDeclares(item.id, name));
+    return statement.declarations.some((item) => patternNames(item.id).includes(name));
   return (
     (statement?.type === "FunctionDeclaration" || statement?.type === "ClassDeclaration") &&
     statement.id?.name === name
   );
 }
 
-function patternDeclares(pattern: AnyNode, name: string): boolean {
-  if (!pattern) return false;
-  switch (pattern.type) {
-    case "Identifier":
-      return pattern.name === name;
-    case "AssignmentPattern":
-      return patternDeclares(pattern.left, name);
-    case "RestElement":
-      return patternDeclares(pattern.argument, name);
-    case "ArrayPattern":
-      return pattern.elements?.some((item: AnyNode) => patternDeclares(item, name));
-    case "ObjectPattern":
-      return pattern.properties?.some((item: AnyNode) =>
-        patternDeclares(item.type === "RestElement" ? item : item.value, name),
-      );
-    default:
-      return false;
-  }
-}
-
-function branchExits(node: AnyNode): boolean {
+function branchExits(node: Node | null | undefined): boolean {
   if (!node) return false;
   if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
   if (node.type === "IfStatement")
@@ -320,5 +295,5 @@ function branchExits(node: AnyNode): boolean {
     return branchExits(node.block) && (!node.handler || branchExits(node.handler.body));
   }
   if (node.type !== "BlockStatement") return false;
-  return branchExits(node.body?.at(-1));
+  return branchExits(node.body.at(-1));
 }

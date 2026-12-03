@@ -1,11 +1,12 @@
-import { parseSync, type Program } from "oxc-parser";
+import { parseSync, type ImportDeclaration, type Program } from "oxc-parser";
 import picomatch from "picomatch";
 import { basename, dirname, relative, resolve } from "pathe";
 import { normalizeScanDirs } from "unimport";
 import type { ProjectInfo, RuleContext } from "../../../core/index.js";
-import { patternNames } from "../../../core/internal/script-index.js";
+import { patternNames, walk } from "../../../core/ast.js";
 import { diagnostics } from "../diagnostics.js";
-import { type AnyNode, createRule, walkScriptLocal } from "./shared.js";
+import { formatList } from "./format-list.js";
+import { createRule } from "./shared.js";
 import {
   type NitroServerFile,
   nitroServerDirs,
@@ -50,10 +51,10 @@ export const preferServerUtils = createRule({
     if (!serverFile || !SCANNED_SERVER_DIRS.has(serverFile.dir)) return;
     if (!SCRIPT_FILE.test(ctx.file.path) || !serverAutoImportsEnabled(ctx)) return;
     return {
-      ImportDeclaration(node: AnyNode) {
+      ImportDeclaration(node) {
         const names = valueNames(node);
         if (!names.length) return;
-        const target = resolveImport(ctx, String(node.source?.value ?? ""));
+        const target = resolveImport(ctx, node.source.value);
         if (!target) return;
         const targetFile = nitroServerFile(ctx, target);
         if (!targetFile || !targetFile.path.includes("/")) return;
@@ -72,7 +73,7 @@ export const preferServerUtils = createRule({
 
 function reportAdHocHelper(
   ctx: RuleContext,
-  node: AnyNode,
+  node: ImportDeclaration,
   names: string[],
   targetFile: NitroServerFile,
   target: string,
@@ -83,7 +84,7 @@ function reportAdHocHelper(
     ctx,
     node,
     diagnostics.NITRO0021({
-      why: `This server file imports ${formatNames(names)} from ${displayPath(ctx.project, target)}. Nitro does not auto-import from ${displayPath(ctx.project, resolve(targetFile.serverDir, targetFile.dir))}/, so every caller needs a relative import.`,
+      why: `This server file imports ${formatList(names)} from ${displayPath(ctx.project, target)}. Nitro does not auto-import from ${displayPath(ctx.project, resolve(targetFile.serverDir, targetFile.dir))}/, so every caller needs a relative import.`,
       fix: `Move ${displayPath(ctx.project, target)} to ${displayPath(ctx.project, destination)} and remove this import. Nitro auto-imports exports from ${utils}/ in server code and generates their types.`,
     }),
     { ruleId: RULE_ID, severity: "info", category: "imports" },
@@ -113,13 +114,14 @@ function serverAutoImportsEnabled(ctx: RuleContext): boolean {
   );
 }
 
-function valueNames(node: AnyNode): string[] {
+function valueNames(node: ImportDeclaration): string[] {
   if (node.importKind === "type") return [];
   const names: string[] = [];
-  for (const specifier of node.specifiers ?? []) {
+  for (const specifier of node.specifiers) {
     if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") return [];
-    const imported = specifier.imported?.name ?? specifier.imported?.value;
-    if (typeof imported !== "string" || specifier.local?.name !== imported) return [];
+    const imported =
+      specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value;
+    if (specifier.local.name !== imported) return [];
     names.push(imported);
   }
   return names;
@@ -147,13 +149,7 @@ function canMoveModule(ctx: RuleContext, file: string, names: string[]) {
   const parsed = parseSync(file, source, { sourceType: "module" });
   if (parsed.errors.length) return false;
 
-  if (/use (?:workflow|step)/.test(source)) {
-    let workflow = false;
-    walkScriptLocal(parsed.program, (node) => {
-      if (node.directive === "use workflow" || node.directive === "use step") workflow = true;
-    });
-    if (workflow) return false;
-  }
+  if (/use (?:workflow|step)/.test(source) && hasWorkflowDirective(parsed.program)) return false;
 
   const runtimeBindings = localRuntimeBindings(parsed.program);
   const valueExports = new Set<string>();
@@ -172,6 +168,18 @@ function canMoveModule(ctx: RuleContext, file: string, names: string[]) {
     }
   }
   return names.every((name) => valueExports.has(name));
+}
+
+function hasWorkflowDirective(program: Program): boolean {
+  let found = false;
+  walk(program, (node) => {
+    if (
+      node.type === "ExpressionStatement" &&
+      (node.directive === "use workflow" || node.directive === "use step")
+    )
+      found = true;
+  });
+  return found;
 }
 
 function localRuntimeBindings(program: Program) {
@@ -239,9 +247,4 @@ function resolveSourceFile(ctx: RuleContext, path: string): string | null {
 
 function displayPath(project: ProjectInfo, path: string) {
   return relative(project.root, path);
-}
-
-function formatNames(names: string[]) {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
