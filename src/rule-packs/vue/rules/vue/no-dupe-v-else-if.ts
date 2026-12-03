@@ -6,6 +6,7 @@ import type {
 import { findTemplateDirective, TemplateNodeType } from "../../../../core/rule-authoring.js";
 import { loadTypeScript, loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { scriptScope } from "../../../../core/internal/script-scope.js";
+import { templateExpressionText } from "../../../../core/internal/template.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { createRule, type AnyNode } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
@@ -218,8 +219,7 @@ function report(
   condition: Condition,
   heuristicReads: { reads: Reads; tests: AnyNode[] } | null,
 ) {
-  const { content, loc } = elseIf.exp!;
-  const source = content.trim();
+  const source = elseIf.exp!.content.trim();
   const branches = [...condition.coveredBy].sort(
     (a, b) => a.directive.loc.start.offset - b.directive.loc.start.offset,
   );
@@ -229,11 +229,7 @@ function report(
       ? `the earlier ${described[0]}`
       : `one of the earlier ${described.slice(0, -1).join(", ")} or ${described.at(-1)}`;
   const repeats = branches.length === 1 && isEqual(branches[0]!.test, test, true);
-  const contentStart = loc.start.offset + Math.max(loc.source.indexOf(content), 0);
-  const operand = content.slice(
-    condition.node.start - contentStart,
-    condition.node.end - contentStart,
-  );
+  const operand = templateExpressionText(elseIf.exp!, condition.node.start, condition.node.end);
   const reason = repeats
     ? `It repeats the condition of the earlier ${described[0]} in the same chain, so Vue only reaches this branch after that condition was falsy.`
     : condition.node === test

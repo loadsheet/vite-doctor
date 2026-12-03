@@ -638,13 +638,44 @@ export default defineComponent({ setup() {
 import { computed } from 'vue';
 const clickOnly = computed(() => typeof window === 'undefined' ? 0 : window.innerWidth);
 const rendered = computed(() => typeof window === 'undefined' ? 0 : window.innerWidth);
+const defaultOnly = computed(() => typeof window === 'undefined' ? 0 : window.innerWidth);
 </script>
-<template><button @click="console.log(clickOnly)">{{ rendered }}</button></template>`,
+<template>
+  <button @click="console.log(clickOnly)">{{ rendered }}</button>
+  <p v-for="(row = defaultOnly) of [1]" />
+</template>`,
   });
   expect(await ssrDiagnostics(root)).toEqual([
     "vue/ssr/no-setup-state-from-browser-read:packages/ui/src/Lazy.vue:4",
   ]);
 });
+
+test.each([
+  [
+    "v-for",
+    `<p v-for="({ [field]: value = fallback }) of [{ server: 'SSR', client: 'CSR' }]">{{ value }}</p>`,
+  ],
+  ["v-slot", `<Comp v-slot="{ [field]: value = fallback }">{{ value }}</Comp>`],
+  [
+    "nested v-for",
+    `<p v-for="([...{ 0: { [field]: value = fallback } }]) of [[{ server: 'SSR', client: 'CSR' }]]">{{ value }}</p>`,
+  ],
+])(
+  "counts computed %s binding keys as render reads, but not defaults",
+  async (_directive, template) => {
+    const root = libraryWorkspace({
+      "packages/ui/src/Pattern.vue": `<script setup lang="ts">
+import { computed } from 'vue';
+const field = computed(() => typeof window === 'undefined' ? 'server' : window.name);
+const fallback = computed(() => typeof window === 'undefined' ? 0 : window.innerWidth);
+</script>
+<template>${template}</template>`,
+    });
+    expect(await ssrDiagnostics(root)).toEqual([
+      "vue/ssr/no-setup-state-from-browser-read:packages/ui/src/Pattern.vue:3",
+    ]);
+  },
+);
 
 test("direct library evidence stays package-owned and browser entry exclusions survive", async () => {
   const root = fixture({
