@@ -1,5 +1,6 @@
 import { dirname, relative, resolve } from "pathe";
 import type { RuleContext, SourceRange } from "../../../../core/index.js";
+import { isNodeOf } from "../../../../core/ast.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import { parseSfcFile, parseVueScripts } from "../../../../core/internal/sfc.js";
 import { htmlModuleScripts, importSites, type ImportSite } from "../html-module-scripts.js";
@@ -68,7 +69,7 @@ export async function findBrowserImports(
     const program = file.endsWith(".vue")
       ? parseVueScripts(file, (await parseSfcFile(file, text)).descriptor, text)
       : modules.read(file)?.program;
-    if (!program) continue;
+    if (!isNodeOf(program, "Program")) continue;
     const sites = importSites(program);
     const contexts = new Map([
       ...(htmlReachable.get(file) ?? []),
@@ -147,7 +148,7 @@ async function htmlEntryModules(
       }
       const { offset } = script;
       const program = parseScript(`${page}.inline.js`, script.text, "js");
-      if (!program) continue;
+      if (!isNodeOf(program, "Program")) continue;
       for (const site of importSites(program)) {
         enqueue(dependency(page, app, site.specifier), app, evidence);
         if (site.specifier.includes("#"))

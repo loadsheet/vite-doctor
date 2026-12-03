@@ -60,14 +60,6 @@ export function isViteConfigModule(value: unknown): boolean {
   return typeof value === "string" && VITE_CONFIG_MODULES.includes(value);
 }
 
-export function isFunctionNode(node: Node | null | undefined): node is FunctionNode {
-  return (
-    node?.type === "FunctionDeclaration" ||
-    node?.type === "FunctionExpression" ||
-    node?.type === "ArrowFunctionExpression"
-  );
-}
-
 export function aliasRangeKey(start: number, end: number): string {
   return `${start}:${end}`;
 }

@@ -1,5 +1,5 @@
 import type { Node } from "oxc-parser";
-import { isNode, scopeNode, type FunctionNode } from "../../../../../core/ast.js";
+import { isFunctionNode, isNode, scopeNode } from "../../../../../core/ast.js";
 import { looksLikeSecretName } from "../../shared.js";
 import {
   type SecretRange,
@@ -27,14 +27,6 @@ import {
 /** A TypeScript wrapper node, such as `x as T` or `x!`, that evaluates to its `expression`. */
 function hasWrappedExpression(node: Node): node is Node & { expression: Node } {
   return node.type.startsWith("TS") && "expression" in node && isNode(node.expression);
-}
-
-function isFunctionNode(node: Node): node is FunctionNode {
-  return (
-    node.type === "ArrowFunctionExpression" ||
-    node.type === "FunctionExpression" ||
-    node.type === "FunctionDeclaration"
-  );
 }
 
 // Returns true when the node names a secret.

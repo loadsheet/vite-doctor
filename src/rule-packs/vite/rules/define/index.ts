@@ -217,7 +217,7 @@ export const noRuntimeObjectDefine = createRule({
         const { bindingKeys } = readAliasInitializers(ctx.file.text);
         // VITE0031 owns whole-env values; stringifying them, as this fix suggests, still leaks.
         const wholeEnv = new Set(
-          wholeEnvDefineLeaks(ctx).map(({ node }) => `${node.range[0]}:${node.range[1]}`),
+          wholeEnvDefineLeaks(ctx).map(({ node }) => `${node.start}:${node.end}`),
         );
         for (const entry of readDefineEntriesFromCurrentFile(ctx, node)) {
           if (wholeEnv.has(`${entry.valueNode.start}:${entry.valueNode.end}`)) continue;

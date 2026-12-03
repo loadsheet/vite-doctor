@@ -1,5 +1,5 @@
 import type { Program } from "oxc-parser";
-import { scopeNode, type Node, type NodeOf } from "../../../../../core/ast.js";
+import { isFunctionNode, scopeNode, type Node, type NodeOf } from "../../../../../core/ast.js";
 import { parseScriptScope, type ScriptScope } from "../../../../../core/internal/script-scope.js";
 import { propertyName } from "../../shared.js";
 import { aliasResolveImmutable, aliasArrayElementsAt, aliasCollectMutations } from "./mutations.js";
@@ -14,7 +14,6 @@ import {
 import {
   aliasFunctionPrefix,
   aliasMemberKey,
-  isFunctionNode,
   isViteConfigModule,
   type AliasResult,
   type AliasState,
@@ -107,7 +106,7 @@ function aliasReadBindingKeys(state: AliasState) {
         ["node:process", "process"].includes(definition.parent.source.value) &&
         (["ImportDefaultSpecifier", "ImportNamespaceSpecifier"].includes(definition.node.type) ||
           (definition.node.type === "ImportSpecifier" &&
-            propertyName(definition.node.imported) === "default"))
+            propertyName(scopeNode(definition.node.imported)) === "default"))
       )
         state.bindingKeys.set(reference.identifier.range[0], "global:process");
     }
@@ -133,7 +132,7 @@ function aliasReadReferences(state: AliasState) {
         isViteConfigModule(definition.parent.source.value) &&
         definition.node.type === "ImportSpecifier"
       ) {
-        const imported = propertyName(definition.node.imported);
+        const imported = propertyName(scopeNode(definition.node.imported));
         if (imported === "mergeConfig") state.mergeHelpers.add(at);
         else if (imported === "defineConfig") state.configHelpers.add(at);
       }

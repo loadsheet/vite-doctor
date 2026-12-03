@@ -1,11 +1,16 @@
-import { scopeNode, type FunctionNode, type Node, type NodeOf } from "../../../../../core/ast.js";
+import {
+  isFunctionNode,
+  scopeNode,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { propertyName, memberPath } from "../../shared.js";
 import { staticBoolean, isDefinitelyNonNullish, visitReturnValues } from "../control-flow.js";
 import {
   aliasChildren,
   aliasIsMissing,
   aliasMemberKey,
-  isFunctionNode,
   isViteConfigModule,
   type AliasState,
   type ArgumentBindings,
@@ -324,7 +329,7 @@ function aliasIsConfigHelper(state: AliasState, callee: Node): boolean {
       return definition.node.id.properties.some(
         (property) =>
           property.type === "Property" &&
-          propertyName(property.key) === "defineConfig" &&
+          propertyName(scopeNode(property.key)) === "defineConfig" &&
           property.value.type === "Identifier" &&
           property.value.name === identifier.name,
       );
@@ -344,7 +349,7 @@ function aliasIsConfigHelper(state: AliasState, callee: Node): boolean {
     );
   return (
     definition.node.type === "ImportSpecifier" &&
-    propertyName(definition.node.imported) === "defineConfig"
+    propertyName(scopeNode(definition.node.imported)) === "defineConfig"
   );
 }
 
