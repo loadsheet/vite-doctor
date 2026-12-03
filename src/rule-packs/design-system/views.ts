@@ -53,7 +53,7 @@ export interface RenderedUsage extends RenderPath {
   target?: string | null;
 }
 
-export type Certainty = "proven" | "heuristic";
+type Certainty = "proven" | "heuristic";
 
 const PAGE_OUTLETS = new Set(["NuxtPage", "RouterView"]);
 // Built-ins that render their content somewhere else, or something other than what is written.

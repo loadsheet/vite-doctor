@@ -86,7 +86,7 @@ export interface DeclaredContract {
 }
 
 /** A `doctor` option Doctor cannot turn into a Component Contract. */
-export type UnreadableContract = {
+type UnreadableContract = {
   component: string;
   file: string;
   range: SourceRange;
@@ -407,7 +407,7 @@ function nuxtComponentName(path: string): string {
 }
 
 /** Whether any workspace package depends on `name`, or the Nuxt app installs it as a module. */
-export function usesPackage(project: ProjectInfo, name: string): boolean {
+function usesPackage(project: ProjectInfo, name: string): boolean {
   return (
     projectWorkspacePackages(project).some((item) => name in item.packages) ||
     !!project.nuxt?.modules?.some((module) => module.name === name)
