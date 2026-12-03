@@ -288,6 +288,35 @@ export function readPackageArtifacts(
   };
 }
 
+interface QueuedFile {
+  path: string;
+  kind: "runtime" | "types";
+  required: boolean;
+  declarationBacked?: boolean;
+  entry?: string;
+  branch?: string;
+  mode?: "import" | "require";
+  via?: ImportHop;
+}
+
+/** What one walk of a package's import graph, for one node-addons selection, shares. */
+interface WalkState {
+  fs: RuleFileSystem;
+  root: string;
+  rootPath: string;
+  addons: boolean;
+  manifest: PackageManifest;
+  manifestPath: string;
+  manifestText: string;
+  references: PackageReference[];
+  missing: Set<string>;
+  visited: Set<string>;
+  queue: QueuedFile[];
+  parsedFiles: Map<string, ParsedModule>;
+  edgesByFile: Map<string, ImportEdge[]>;
+  typedTargets: boolean;
+}
+
 function readPackageArtifactsForMode(
   fs: RuleFileSystem,
   root: string,
@@ -299,26 +328,26 @@ function readPackageArtifactsForMode(
   if (manifestText === undefined) return null;
   const manifest = parsePackageManifest(JSON.parse(manifestText));
   if (manifest.private) return null;
-  const references: PackageReference[] = [];
-  const missing = new Set<string>();
-  const visited = new Set<string>();
-  const queue: Array<{
-    path: string;
-    kind: "runtime" | "types";
-    required: boolean;
-    declarationBacked?: boolean;
-    entry?: string;
-    branch?: string;
-    mode?: "import" | "require";
-    via?: ImportHop;
-  }> = [];
-  // Each entry walks its own graph, so files shared between entries are parsed once.
-  const parsedFiles = new Map<string, ParsedModule>();
-  const edgesByFile = new Map<string, ImportEdge[]>();
-  const rootPath = fs.realpath(root) ?? root;
+  const state: WalkState = {
+    fs,
+    root,
+    rootPath: fs.realpath(root) ?? root,
+    addons,
+    manifest,
+    manifestPath,
+    manifestText,
+    references: [],
+    missing: new Set(),
+    visited: new Set(),
+    queue: [],
+    // Each entry walks its own graph, so files shared between entries are parsed once.
+    parsedFiles: new Map(),
+    edgesByFile: new Map(),
+    typedTargets: false,
+  };
 
   function inside(path: string) {
-    const rel = relative(rootPath, path);
+    const rel = relative(state.rootPath, path);
     return (
       !isAbsolute(rel) &&
       rel !== ".." &&
@@ -332,9 +361,9 @@ function readPackageArtifactsForMode(
     if (/\.m(?:js|ts)$/.test(path)) return false;
     for (let directory = dirname(path); inside(directory); directory = dirname(directory)) {
       const manifestPath = resolve(directory, "package.json");
-      if (fs.exists(manifestPath))
-        return JSON.parse(fs.readText(manifestPath) ?? "").type !== "module";
-      if (directory === rootPath) break;
+      if (state.fs.exists(manifestPath))
+        return JSON.parse(state.fs.readText(manifestPath) ?? "").type !== "module";
+      if (directory === state.rootPath) break;
     }
     return true;
   }
@@ -343,9 +372,9 @@ function readPackageArtifactsForMode(
     if (/\.c(?:js|ts)$/.test(path)) return true;
     for (let directory = dirname(path); inside(directory); directory = dirname(directory)) {
       const manifestPath = resolve(directory, "package.json");
-      if (fs.exists(manifestPath))
-        return JSON.parse(fs.readText(manifestPath) ?? "").type === "commonjs";
-      if (directory === rootPath) break;
+      if (state.fs.exists(manifestPath))
+        return JSON.parse(state.fs.readText(manifestPath) ?? "").type === "commonjs";
+      if (directory === state.rootPath) break;
     }
     return false;
   }
@@ -353,30 +382,31 @@ function readPackageArtifactsForMode(
   function packageScope(path: string): { directory: string; manifest: PackageManifest } {
     for (let directory = dirname(path); inside(directory); directory = dirname(directory)) {
       const scopedManifest = resolve(directory, "package.json");
-      if (fs.exists(scopedManifest))
+      if (state.fs.exists(scopedManifest))
         return {
           directory,
           manifest:
-            directory === rootPath
-              ? manifest
-              : parsePackageManifest(JSON.parse(fs.readText(scopedManifest) ?? "")),
+            directory === state.rootPath
+              ? state.manifest
+              : parsePackageManifest(JSON.parse(state.fs.readText(scopedManifest) ?? "")),
         };
-      if (directory === rootPath) break;
+      if (directory === state.rootPath) break;
     }
-    return { directory: rootPath, manifest };
+    return { directory: state.rootPath, manifest: state.manifest };
   }
 
   function commonjsFile(path: string): string | undefined {
     const suffixes = ["", ".js", ".json", ".node"];
-    const findFile = (paths: string[]) => paths.find((candidate) => fs.stat(candidate)?.isFile());
+    const findFile = (paths: string[]) =>
+      paths.find((candidate) => state.fs.stat(candidate)?.isFile());
     const file = findFile(suffixes.map((suffix) => path + suffix));
     if (file) return file;
-    if (!fs.stat(path)?.isDirectory() || !inside(fs.realpath(path) ?? path)) return;
+    if (!state.fs.stat(path)?.isDirectory() || !inside(state.fs.realpath(path) ?? path)) return;
     const manifestPath = resolve(path, "package.json");
-    if (fs.exists(manifestPath)) {
-      const manifest = JSON.parse(fs.readText(manifestPath) ?? "");
-      if (isRecord(manifest) && typeof manifest.main === "string" && manifest.main) {
-        const main = resolve(path, manifest.main);
+    if (state.fs.exists(manifestPath)) {
+      const scoped = JSON.parse(state.fs.readText(manifestPath) ?? "");
+      if (isRecord(scoped) && typeof scoped.main === "string" && scoped.main) {
+        const main = resolve(path, scoped.main);
         if (!inside(main)) return;
         const entry = findFile([
           ...suffixes.map((suffix) => main + suffix),
@@ -392,7 +422,7 @@ function readPackageArtifactsForMode(
     target: string,
     kind: "runtime" | "types",
     required: boolean,
-    from = root,
+    from = state.root,
     probe: boolean | "main" | "commonjs" = true,
     adjacentDeclaration = false,
     sourceResolution = false,
@@ -402,10 +432,10 @@ function readPackageArtifactsForMode(
     const path = resolve(from, target);
     if (!inside(path)) return;
     if (target.includes("*")) {
-      const matches = fs
+      const matches = state.fs
         .glob(path.replace("*", "**/*"))
-        .filter((match) => fs.stat(match)?.isFile() === true);
-      if (!matches.length) missing.add(relative(root, path));
+        .filter((match) => state.fs.stat(match)?.isFile() === true);
+      if (!matches.length) state.missing.add(relative(state.root, path));
       const star = path.indexOf("*");
       for (const match of matches) {
         // Each file a pattern export matches is its own subpath, such as "./drivers/redis" for
@@ -416,8 +446,8 @@ function readPackageArtifactsForMode(
           if (!match.startsWith(path.slice(0, star)) || !match.endsWith(suffix)) continue;
           const entry = origin.entry.replace("*", match.slice(star, match.length - suffix.length));
           if (
-            isRecord(manifest.exports) &&
-            winningExportKey(manifest.exports, entry) !== origin.entry
+            isRecord(state.manifest.exports) &&
+            winningExportKey(state.manifest.exports, entry) !== origin.entry
           )
             continue;
           matchOrigin = { ...origin, entry, branch: `${origin.branch}\0${entry}` };
@@ -442,8 +472,8 @@ function readPackageArtifactsForMode(
         : probe === "main" || (probe === "commonjs" && !sourceResolution)
           ? [
               commonjsFile(path),
-              ...(probe === "main" && manifest.exports == null
-                ? [".js", ".json", ".node"].map((suffix) => resolve(root, `index${suffix}`))
+              ...(probe === "main" && state.manifest.exports == null
+                ? [".js", ".json", ".node"].map((suffix) => resolve(state.root, `index${suffix}`))
                 : []),
             ].filter((file): file is string => file !== undefined)
           : [
@@ -463,20 +493,20 @@ function readPackageArtifactsForMode(
               ].map((ext) => path + ext),
             ]
       : [path];
-    const file = candidates.find((candidate) => fs.stat(candidate)?.isFile());
+    const file = candidates.find((candidate) => state.fs.stat(candidate)?.isFile());
     if (!file) {
-      missing.add(relative(root, path));
+      state.missing.add(relative(state.root, path));
       return;
     }
-    if (!inside(fs.realpath(file) ?? file) || !scriptExtension.test(file)) return;
+    if (!inside(state.fs.realpath(file) ?? file) || !scriptExtension.test(file)) return;
     const resolvedKind = declarationExtension.test(file) ? "types" : kind;
     const declaration =
       resolvedKind === "runtime"
         ? typeCandidates(file).find(
-            (candidate) => declarationExtension.test(candidate) && fs.exists(candidate),
+            (candidate) => declarationExtension.test(candidate) && state.fs.exists(candidate),
           )
         : undefined;
-    queue.push({
+    state.queue.push({
       path: file,
       kind: resolvedKind,
       required: required && resolvedKind === "runtime",
@@ -488,24 +518,25 @@ function readPackageArtifactsForMode(
         : {}),
     });
     if (resolvedKind === "runtime" && adjacentDeclaration && declaration)
-      queue.push({ path: declaration, kind: "types", required: false });
+      state.queue.push({ path: declaration, kind: "types", required: false });
   }
 
   function targets(
     value: unknown,
     kind: "runtime" | "types" = "runtime",
     mode: "import" | "require" = "import",
-    addons = true,
+    selectAddons = true,
   ): string[] | "blocked" | undefined {
     if (typeof value === "string") {
-      if (!validExportTarget(value, root) || !inside(resolve(root, value))) return "blocked";
+      if (!validExportTarget(value, state.root) || !inside(resolve(state.root, value)))
+        return "blocked";
       return [value];
     }
     if (value === null) return "blocked";
     if (Array.isArray(value)) {
       let blocked = value.length === 0;
       for (const item of value) {
-        const result = targets(item, kind, mode, addons);
+        const result = targets(item, kind, mode, selectAddons);
         if (Array.isArray(result)) return result;
         if (result === "blocked") blocked = true;
       }
@@ -515,35 +546,34 @@ function readPackageArtifactsForMode(
       if (kind === "runtime")
         for (const [condition, item] of Object.entries(value))
           if (condition === "types" || condition.startsWith("types@")) {
-            const declarations = targets(item, "types", mode, addons);
+            const declarations = targets(item, "types", mode, selectAddons);
             if (Array.isArray(declarations)) {
-              typedTargets ||= declarations.some((declaration) => typed(declaration));
+              state.typedTargets ||= declarations.some((declaration) => typed(declaration));
               for (const declaration of declarations)
-                enqueue(declaration, "types", false, root, false, true);
+                enqueue(declaration, "types", false, state.root, false, true);
             }
           }
       for (const [condition, item] of Object.entries(value)) {
         if (
           condition !== "default" &&
           condition !== "node" &&
-          !(addons && condition === "node-addons") &&
+          !(selectAddons && condition === "node-addons") &&
           condition !== mode
         )
           continue;
-        const resolved = targets(item, kind, mode, addons);
+        const resolved = targets(item, kind, mode, selectAddons);
         if (resolved) return resolved;
       }
     }
     return undefined;
   }
 
-  let typedTargets = false;
   function addTargets(value: unknown, entry: string, mode: "import" | "require") {
-    typedTargets = false;
-    const selected = targets(value, "runtime", mode, addons);
+    state.typedTargets = false;
+    const selected = targets(value, "runtime", mode, state.addons);
     if (Array.isArray(selected))
       for (const target of selected)
-        enqueue(target, "runtime", true, root, false, true, false, typedTargets, {
+        enqueue(target, "runtime", true, state.root, false, true, false, state.typedTargets, {
           entry,
           branch: `${entry}\0${target}\0${mode}`,
           mode,
@@ -551,29 +581,29 @@ function readPackageArtifactsForMode(
   }
 
   const typed = (path: string) => {
-    const resolved = resolve(root, path);
+    const resolved = resolve(state.root, path);
     const candidates = path.includes("*")
-      ? fs
+      ? state.fs
           .glob(resolved.replaceAll("*", "**/*"))
-          .filter((candidate) => fs.stat(candidate)?.isFile() === true)
+          .filter((candidate) => state.fs.stat(candidate)?.isFile() === true)
       : typeCandidates(resolved);
     return candidates.some(
-      (candidate) => declarationExtension.test(candidate) && fs.exists(candidate),
+      (candidate) => declarationExtension.test(candidate) && state.fs.exists(candidate),
     );
   };
   const rootTyped = Boolean(
-    (manifest.types && typed(manifest.types)) ||
-    (manifest.typings && typed(manifest.typings)) ||
-    Object.values(manifest.typesVersions ?? {}).some((version) =>
+    (state.manifest.types && typed(state.manifest.types)) ||
+    (state.manifest.typings && typed(state.manifest.typings)) ||
+    Object.values(state.manifest.typesVersions ?? {}).some((version) =>
       Object.entries(version).some(
         ([pattern, entries]) => pattern === "*" && entries.some((entry) => typed(entry)),
       ),
     ) ||
-    (manifest.main && typed(manifest.main)),
+    (state.manifest.main && typed(state.manifest.main)),
   );
 
-  if (manifest.exports != null) {
-    const exports = manifest.exports;
+  if (state.manifest.exports != null) {
+    const exports = state.manifest.exports;
     if (
       exports &&
       typeof exports === "object" &&
@@ -588,55 +618,65 @@ function readPackageArtifactsForMode(
       addTargets(exports, defaultEntry, "import");
       addTargets(exports, defaultEntry, "require");
     }
-  } else if (!manifest.main && !manifest.module) {
-    if (fs.exists(resolve(root, "index.js")))
-      enqueue("index.js", "runtime", true, root, true, true, false, rootTyped, {
+  } else if (!state.manifest.main && !state.manifest.module) {
+    if (state.fs.exists(resolve(state.root, "index.js")))
+      enqueue("index.js", "runtime", true, state.root, true, true, false, rootTyped, {
         entry: defaultEntry,
       });
   }
-  if (manifest.main)
-    enqueue(manifest.main, "runtime", true, root, "main", true, false, rootTyped, {
+  if (state.manifest.main)
+    enqueue(state.manifest.main, "runtime", true, state.root, "main", true, false, rootTyped, {
       entry: defaultEntry,
     });
-  if (manifest.module)
-    enqueue(manifest.module, "runtime", true, root, true, true, false, rootTyped, {
+  if (state.manifest.module)
+    enqueue(state.manifest.module, "runtime", true, state.root, true, true, false, rootTyped, {
       entry: defaultEntry,
     });
-  if (typeof manifest.browser === "string")
-    enqueue(manifest.browser, "runtime", true, root, false, true, false, rootTyped, {
+  if (typeof state.manifest.browser === "string")
+    enqueue(state.manifest.browser, "runtime", true, state.root, false, true, false, rootTyped, {
       entry: defaultEntry,
     });
-  else if (manifest.browser) {
-    for (const [original, entry] of Object.entries(manifest.browser))
+  else if (state.manifest.browser) {
+    for (const [original, entry] of Object.entries(state.manifest.browser))
       if (entry && entry.startsWith("."))
-        enqueue(entry, "runtime", false, root, false, true, false, rootTyped || typed(original));
+        enqueue(
+          entry,
+          "runtime",
+          false,
+          state.root,
+          false,
+          true,
+          false,
+          rootTyped || typed(original),
+        );
   }
-  for (const entry of [manifest.types, manifest.typings])
-    if (entry) enqueue(entry, "types", false, root, false);
-  const bin = Array.isArray(manifest.bin)
-    ? Object.fromEntries(manifest.bin.map((entry) => [basename(entry), entry]))
-    : manifest.bin;
-  if (typeof bin === "string") enqueue(bin, "runtime", false, root, false, true);
+  for (const entry of [state.manifest.types, state.manifest.typings])
+    if (entry) enqueue(entry, "types", false, state.root, false);
+  const bin = Array.isArray(state.manifest.bin)
+    ? Object.fromEntries(state.manifest.bin.map((entry) => [basename(entry), entry]))
+    : state.manifest.bin;
+  if (typeof bin === "string") enqueue(bin, "runtime", false, state.root, false, true);
   else if (bin)
-    for (const entry of Object.values(bin)) enqueue(entry, "runtime", false, root, false, true);
-  for (const version of Object.values(manifest.typesVersions ?? {}))
+    for (const entry of Object.values(bin))
+      enqueue(entry, "runtime", false, state.root, false, true);
+  for (const version of Object.values(state.manifest.typesVersions ?? {}))
     for (const entries of Object.values(version))
-      for (const entry of entries) enqueue(entry, "types", false, root, false);
+      for (const entry of entries) enqueue(entry, "types", false, state.root, false);
 
-  for (let i = 0; i < queue.length; i++) {
-    const current = queue[i]!;
+  for (let i = 0; i < state.queue.length; i++) {
+    const current = state.queue[i]!;
     const key = `${current.path}:${current.kind}:${current.required}:${current.declarationBacked ?? false}:${current.entry ?? ""}:${current.branch ?? ""}`;
-    if (visited.has(key)) continue;
-    visited.add(key);
-    if (current.required && manifest.browser && typeof manifest.browser === "object") {
-      for (const [original, replacement] of Object.entries(manifest.browser)) {
-        if (!replacement || resolve(root, original) !== current.path) continue;
+    if (state.visited.has(key)) continue;
+    state.visited.add(key);
+    if (current.required && state.manifest.browser && typeof state.manifest.browser === "object") {
+      for (const [original, replacement] of Object.entries(state.manifest.browser)) {
+        if (!replacement || resolve(state.root, original) !== current.path) continue;
         if (replacement.startsWith(".")) {
           enqueue(
             replacement,
             "runtime",
             true,
-            root,
+            state.root,
             false,
             true,
             false,
@@ -647,12 +687,12 @@ function readPackageArtifactsForMode(
         }
         const packageName = externalPackageName(replacement);
         if (!packageName) continue;
-        const keyOffset = manifestText.indexOf(JSON.stringify(original));
-        const offset = manifestText.indexOf(JSON.stringify(replacement), keyOffset);
+        const keyOffset = state.manifestText.indexOf(JSON.stringify(original));
+        const offset = state.manifestText.indexOf(JSON.stringify(replacement), keyOffset);
         const start = offset < 0 ? 0 : offset;
-        const before = manifestText.slice(0, start);
+        const before = state.manifestText.slice(0, start);
         const line = before.split("\n").length;
-        references.push({
+        state.references.push({
           specifier: replacement,
           packageName,
           typeReference: false,
@@ -666,11 +706,16 @@ function readPackageArtifactsForMode(
                   mode: current.mode,
                   executionRequired: true,
                   required: true,
-                  via: { file: manifestPath, line, specifier: replacement, previous: current.via },
+                  via: {
+                    file: state.manifestPath,
+                    line,
+                    specifier: replacement,
+                    previous: current.via,
+                  },
                 },
               ]
             : [],
-          file: manifestPath,
+          file: state.manifestPath,
           range: {
             start,
             end: start + JSON.stringify(replacement).length,
@@ -681,11 +726,12 @@ function readPackageArtifactsForMode(
       }
     }
     const parsed =
-      parsedFiles.get(current.path) ?? parseModule(current.path, fs.readText(current.path) ?? "");
-    parsedFiles.set(current.path, parsed);
+      state.parsedFiles.get(current.path) ??
+      parseModule(current.path, state.fs.readText(current.path) ?? "");
+    state.parsedFiles.set(current.path, parsed);
     const scope = packageScope(current.path);
     const edgesKey = `${current.path}:${current.kind}:${current.declarationBacked ?? false}`;
-    let edges = edgesByFile.get(edgesKey);
+    let edges = state.edgesByFile.get(edgesKey);
     if (!edges) {
       const commonjs =
         commonjsModule(current.path) &&
@@ -697,7 +743,7 @@ function readPackageArtifactsForMode(
         explicitCommonjsModule(current.path),
         !current.declarationBacked && !/\.(?:[cm]?ts|tsx)$/.test(current.path),
       );
-      edgesByFile.set(edgesKey, edges);
+      state.edgesByFile.set(edgesKey, edges);
     }
     for (const edge of edges) {
       const required = current.required && edge.required;
@@ -724,7 +770,7 @@ function readPackageArtifactsForMode(
         new Set(),
         undefined,
         scope.directory,
-        addons,
+        state.addons,
       )) {
         if (specifier.startsWith(".")) {
           enqueue(
@@ -764,7 +810,7 @@ function readPackageArtifactsForMode(
             new Set(),
             scope.directory,
             undefined,
-            addons,
+            state.addons,
           )) {
             if (target.specifier.startsWith("."))
               enqueue(
@@ -787,7 +833,7 @@ function readPackageArtifactsForMode(
         const position = positionOf(parsed, edge.start);
         const referenceRequired = required && selectedRequired && kind === "runtime";
         const reach = hop(edge.specifier);
-        references.push({
+        state.references.push({
           specifier,
           loadMode: edge.probe === "commonjs" ? "require" : "import",
           packageName,
@@ -820,7 +866,7 @@ function readPackageArtifactsForMode(
     }
   }
   const unique = new Map<string, PackageReference>();
-  for (const reference of references) {
+  for (const reference of state.references) {
     const key = `${reference.file}:${reference.range.start}:${reference.packageName}:${reference.kind}`;
     const previous = unique.get(key);
     unique.set(key, {
@@ -829,7 +875,12 @@ function readPackageArtifactsForMode(
       reaches: mergeReaches(previous?.reaches ?? [], reference.reaches),
     });
   }
-  return { root, manifest, references: [...unique.values()], missing: [...missing] };
+  return {
+    root: state.root,
+    manifest: state.manifest,
+    references: [...unique.values()],
+    missing: [...state.missing],
+  };
 }
 
 function typeCandidates(path: string) {
