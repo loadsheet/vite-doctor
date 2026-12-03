@@ -103,6 +103,31 @@ export default defineConfig({
           ],
         },
       },
+      {
+        // Typed core code that is not a Rule: the same ratchet without the ctx.fs import limits.
+        files: [
+          "src/core/{diagnostic-code-map,diagnostic-constants,diagnostic-metadata,diagnostic-registry,diagnostics,internal-diagnostic-handles}.ts",
+          "src/core/internal/{atomic-write,cache-store,diagnostic-policy,diagnostics}.ts",
+          "src/doctor-process/**/*.ts",
+        ],
+        rules: {
+          "typescript/no-explicit-any": "error",
+          "typescript/no-unnecessary-type-assertion": "error",
+          "typescript/no-unnecessary-condition": "error",
+          "no-restricted-imports": [
+            "error",
+            {
+              patterns: [
+                {
+                  group: ["**"],
+                  importNames: ["AnyNode"],
+                  message: "Use the oxc node types from core/ast.ts.",
+                },
+              ],
+            },
+          ],
+        },
+      },
     ],
   },
   run: {
