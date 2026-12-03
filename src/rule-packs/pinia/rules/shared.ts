@@ -1,6 +1,14 @@
 import { basename, dirname, isAbsolute, join, relative, resolve } from "pathe";
-import type { AutoImportEntry, NuxtProjectInfo, RuleContext } from "../../../core/index.js";
-import { hostImportResolvers } from "../../../core/internal/host-imports.js";
+import type {
+  AutoImportEntry,
+  DoctorFramework,
+  NuxtProjectInfo,
+  RuleContext,
+} from "../../../core/index.js";
+import {
+  hostImportResolvers,
+  type HostImportResolver,
+} from "../../../core/internal/host-imports.js";
 import { parseScript } from "../../../core/internal/script.js";
 import { parseScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
@@ -696,6 +704,25 @@ function walk(
   ancestors.pop();
 }
 
+type Registrations = Array<[string, AutoImportEntry]>;
+type NamesByStore<S extends StoreDefinition> = Map<LocatedStore<S>, string[]>;
+
+/** What a store resolver keeps between calls: the stores by file and its caches. */
+interface ResolverState<S extends StoreDefinition> {
+  ctx: RuleContext;
+  useHostImports: boolean;
+  byFile: Map<string, LocatedStore<S>[]>;
+  programs: Map<string, StoreModule["program"]>;
+  companionExtensions: Map<string, Set<string> | null>;
+  resolutions: EnvironmentResolution[];
+  resolveImport: HostImportResolver | undefined;
+  resolvedImports: Map<string, string | undefined>;
+  frameworks: Map<string, DoctorFramework>;
+  inventories: Map<NuxtProjectInfo, { shared: Registrations; relative: Registrations }>;
+  packageIndexes: Map<string, NamesByStore<S>>;
+  directoryIndexes: Map<string, NamesByStore<S>>;
+}
+
 /**
  * Resolves a `useXStore` reference in `file` to the store it calls: through imports, re-exports,
  * and Nuxt's auto-import registrations, or, with no import and no authoritative registrations, to
@@ -708,30 +735,36 @@ export function storeResolver<S extends StoreDefinition>(
   host?: EnvironmentResolution,
   useHostImports = false,
 ) {
-  const byFile = new Map<string, LocatedStore<S>[]>();
-  const programs = new Map<string, StoreModule["program"]>();
-  const companionExtensions = new Map<string, Set<string> | null>();
-  const resolutions = host ? [host] : importResolutionEvidence(ctx.project.runtimeEvidence?.vite);
   const vite = ctx.project.runtimeEvidence?.vite;
-  const resolveImport =
-    vite && typeof vite === "object" ? hostImportResolvers.get(vite) : undefined;
-  const resolvedImports = new Map<string, string | undefined>();
-  const frameworks = new Map(
-    ctx.project.workspacePackages?.map((item) => [
-      resolve(ctx.project.root, item.root),
-      item.framework,
-    ]),
-  );
+  const state: ResolverState<S> = {
+    ctx,
+    useHostImports,
+    byFile: new Map(),
+    programs: new Map(),
+    companionExtensions: new Map(),
+    resolutions: host ? [host] : importResolutionEvidence(vite),
+    resolveImport: vite && typeof vite === "object" ? hostImportResolvers.get(vite) : undefined,
+    resolvedImports: new Map(),
+    frameworks: new Map(
+      ctx.project.workspacePackages?.map((item) => [
+        resolve(ctx.project.root, item.root),
+        item.framework,
+      ]),
+    ),
+    inventories: new Map(),
+    packageIndexes: new Map(),
+    directoryIndexes: new Map(),
+  };
   for (const store of stores) {
     const file = store.module.file;
-    const local = byFile.get(file) ?? [];
+    const local = state.byFile.get(file) ?? [];
     local.push(store);
-    byFile.set(file, local);
-    programs.set(file, store.module.program);
+    state.byFile.set(file, local);
+    state.programs.set(file, store.module.program);
   }
 
   function isFile(candidate: string) {
-    return byFile.has(candidate) || ctx.fs.stat(candidate)?.isFile();
+    return state.byFile.has(candidate) || state.ctx.fs.stat(candidate)?.isFile();
   }
 
   function extensionFile(base: string, extensions: string[], resolved: boolean, own: string) {
@@ -739,14 +772,17 @@ export function storeResolver<S extends StoreDefinition>(
     const dir = dirname(base);
     const filename = basename(base);
     const prefix = `${filename}.`;
-    const candidates = ctx.fs.readDir(dir)?.filter((entry) => {
+    const candidates = state.ctx.fs.readDir(dir)?.filter((entry) => {
       if (!entry.name.startsWith(prefix)) return false;
       const suffix = entry.name.slice(filename.length);
       if (!isFile(resolve(dir, entry.name))) return false;
       if (!COMPANION_SUFFIX.test(suffix)) return true;
-      if (!companionExtensions.has(own))
-        companionExtensions.set(own, configCompanionExtensions(ctx, own, nuxtForPackage(ctx, own)));
-      const configured = companionExtensions.get(own);
+      if (!state.companionExtensions.has(own))
+        state.companionExtensions.set(
+          own,
+          configCompanionExtensions(state.ctx, own, nuxtForPackage(state.ctx, own)),
+        );
+      const configured = state.companionExtensions.get(own);
       return configured === null || configured?.has(suffix);
     });
     if (!candidates?.length) return undefined;
@@ -763,9 +799,9 @@ export function storeResolver<S extends StoreDefinition>(
     if (file !== undefined) return file;
     const manifestPath = `${base}/package.json`;
     const index = extensionFile(`${base}/index`, extensions, resolved, own);
-    if (!ctx.fs.exists(manifestPath)) return index;
+    if (!state.ctx.fs.exists(manifestPath)) return index;
     if (!index) return null;
-    const manifest = ctx.fs.readJson(manifestPath);
+    const manifest = state.ctx.fs.readJson(manifestPath);
     if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return null;
     if (
       ["exports", "browser", "main", "module", "jsnext:main", "jsnext"].some((key) =>
@@ -776,7 +812,7 @@ export function storeResolver<S extends StoreDefinition>(
 
     function maySelectOtherEntry(entry: string) {
       const target = join(base, entry);
-      if (ctx.fs.exists(target)) return target !== index;
+      if (state.ctx.fs.exists(target)) return target !== index;
       const ts = target.replace(/\.([cm]?)js(x?)$/, ".$1ts$2");
       if (ts !== target && isFile(ts)) return ts !== index;
       const tsx = target.replace(/\.js$/, ".tsx");
@@ -792,7 +828,7 @@ export function storeResolver<S extends StoreDefinition>(
   }
 
   function ordersFor(file: string) {
-    return resolutions.filter((environment) => {
+    return state.resolutions.filter((environment) => {
       const path = relative(environment.root, file);
       return path !== ".." && !path.startsWith("../") && !isAbsolute(path);
     });
@@ -800,9 +836,10 @@ export function storeResolver<S extends StoreDefinition>(
 
   function moduleFile(from: string, source: string) {
     const orders = ordersFor(from);
-    if (useHostImports && orders.length) return resolvedImports.get(JSON.stringify([from, source]));
-    const own = packageRoot(ctx, from);
-    const framework = frameworks.get(own) ?? ctx.project.framework;
+    if (state.useHostImports && orders.length)
+      return state.resolvedImports.get(JSON.stringify([from, source]));
+    const own = packageRoot(state.ctx, from);
+    const framework = state.frameworks.get(own) ?? state.ctx.project.framework;
     const defaults = framework === "nuxt" ? NUXT_EXTENSIONS : VITE_EXTENSIONS;
     const bare = source.split("?")[0]!;
     const guessedAlias = /^(?:~~?|@@?)\//.test(bare);
@@ -815,7 +852,7 @@ export function storeResolver<S extends StoreDefinition>(
         });
         if (!alias) {
           if (guessedAlias) return undefined;
-          const [base] = importBases(ctx, from, bare);
+          const [base] = importBases(state.ctx, from, bare);
           return base && fileForBase(base, extensions, true, own);
         }
         if (alias.replacement === undefined) return undefined;
@@ -827,7 +864,7 @@ export function storeResolver<S extends StoreDefinition>(
       return file && files.every((candidate) => candidate === file) ? file : undefined;
     }
     let match: string | undefined;
-    for (const base of importBases(ctx, from, source)) {
+    for (const base of importBases(state.ctx, from, source)) {
       const files =
         orders.length && !guessedAlias
           ? orders.map(({ extensions }) => fileForBase(base, extensions, true, own))
@@ -841,16 +878,19 @@ export function storeResolver<S extends StoreDefinition>(
   }
 
   function program(file: string) {
-    if (!programs.has(file)) {
-      const text = ctx.fs.readText(file);
-      programs.set(file, text && !file.endsWith(".vue") ? parseScript(file, text) : undefined);
+    if (!state.programs.has(file)) {
+      const text = state.ctx.fs.readText(file);
+      state.programs.set(
+        file,
+        text && !file.endsWith(".vue") ? parseScript(file, text) : undefined,
+      );
     }
-    return programs.get(file);
+    return state.programs.get(file);
   }
 
   async function prepareUse(from: string, target: SetupStoreUseTarget): Promise<void> {
-    if (!resolveImport || target.kind === "local" || !ordersFor(from).length) return;
-    const nuxt = nuxtForFile(ctx, from);
+    if (!state.resolveImport || target.kind === "local" || !ordersFor(from).length) return;
+    const nuxt = nuxtForFile(state.ctx, from);
     const source =
       target.kind === "import" && target.source !== "#imports"
         ? target.source
@@ -862,10 +902,10 @@ export function storeResolver<S extends StoreDefinition>(
     while (pending.length) {
       const edge = pending.pop()!;
       const key = JSON.stringify([edge.from, edge.source]);
-      if (resolvedImports.has(key)) continue;
-      const id = await resolveImport(edge.source, edge.from).catch(() => undefined);
+      if (state.resolvedImports.has(key)) continue;
+      const id = await state.resolveImport(edge.source, edge.from).catch(() => undefined);
       const file = id && isAbsolute(id) && !/[?#\0]/.test(id) ? resolve(id) : undefined;
-      resolvedImports.set(key, file);
+      state.resolvedImports.set(key, file);
       if (!file || !ordersFor(file).length || file.split("/").includes("node_modules")) continue;
       for (const statement of program(file)?.body ?? []) {
         if (
@@ -888,7 +928,7 @@ export function storeResolver<S extends StoreDefinition>(
     )?.id;
     return (
       binding &&
-      byFile.get(file)?.find((candidate) => candidate.store.binding?.start === binding.start)
+      state.byFile.get(file)?.find((candidate) => candidate.store.binding?.start === binding.start)
     );
   }
 
@@ -938,7 +978,8 @@ export function storeResolver<S extends StoreDefinition>(
           return localExport(file, body, declaration.name, path, true);
         const id = declaration?.type === "CallExpression" ? readStoreId(declaration) : undefined;
         return (
-          (id && byFile.get(file)?.find((entry) => entry.store.idStart === id.idStart)) || null
+          (id && state.byFile.get(file)?.find((entry) => entry.store.idStart === id.idStart)) ||
+          null
         );
       }
       if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") continue;
@@ -986,10 +1027,12 @@ export function storeResolver<S extends StoreDefinition>(
     file: string,
     target: SetupStoreUseTarget,
   ): { store: LocatedStore<S>; byName: boolean } | undefined {
-    const ownPackage = packageRoot(ctx, file);
-    const nuxt = nuxtForFile(ctx, file);
+    const ownPackage = packageRoot(state.ctx, file);
+    const nuxt = nuxtForFile(state.ctx, file);
     if (target.kind === "local") {
-      const store = byFile.get(file)?.find((item) => item.store.binding?.start === target.start);
+      const store = state.byFile
+        .get(file)
+        ?.find((item) => item.store.binding?.start === target.start);
       return store && { store, byName: false };
     }
     if (target.kind === "import" && target.source !== "#imports") {
@@ -1005,9 +1048,11 @@ export function storeResolver<S extends StoreDefinition>(
     }
     if (target.kind === "import" || nuxt?.autoImports.has(target.name)) return undefined;
     const named = [
-      ...new Set([...byFile.keys()].flatMap((candidate) => exported(candidate, target.name) ?? [])),
+      ...new Set([...state.byFile.keys()].flatMap((candidate) => exported(candidate, target.name) ?? [])),
     ];
-    const samePackage = named.filter((store) => packageRoot(ctx, store.module.file) === ownPackage);
+    const samePackage = named.filter(
+      (store) => packageRoot(state.ctx, store.module.file) === ownPackage,
+    );
     const candidates = samePackage.length ? samePackage : named;
     return candidates.length === 1 ? { store: candidates[0]!, byName: true } : undefined;
   }
@@ -1017,17 +1062,8 @@ export function storeResolver<S extends StoreDefinition>(
     return imported ? exported(imported, registration.name) : undefined;
   }
 
-  type Registrations = Array<[string, AutoImportEntry]>;
-  type NamesByStore = Map<LocatedStore<S>, string[]>;
-  const inventories = new Map<
-    NuxtProjectInfo,
-    { shared: Registrations; relative: Registrations }
-  >();
-  const packageIndexes = new Map<string, NamesByStore>();
-  const directoryIndexes = new Map<string, NamesByStore>();
-
-  function indexRegistrations(file: string, entries: Registrations): NamesByStore {
-    const index: NamesByStore = new Map();
+  function indexRegistrations(file: string, entries: Registrations): NamesByStore<S> {
+    const index: NamesByStore<S> = new Map();
     for (const [name, entry] of entries) {
       const store = registeredStore(file, entry);
       if (!store) continue;
@@ -1039,28 +1075,28 @@ export function storeResolver<S extends StoreDefinition>(
   }
 
   function registeredNames(file: string, store: LocatedStore<S>): string[] | undefined {
-    const ownPackage = packageRoot(ctx, file);
-    const nuxt = nuxtForPackage(ctx, ownPackage);
+    const ownPackage = packageRoot(state.ctx, file);
+    const nuxt = nuxtForPackage(state.ctx, ownPackage);
     if (!nuxt?.autoImportsAuthoritative) return undefined;
-    let inventory = inventories.get(nuxt);
+    let inventory = state.inventories.get(nuxt);
     if (!inventory) {
       inventory = { shared: [], relative: [] };
-      inventories.set(nuxt, inventory);
+      state.inventories.set(nuxt, inventory);
       for (const [name, entry] of nuxt.autoImports) {
         if (entry.type) continue;
         (isRelativeImport(entry.from) ? inventory.relative : inventory.shared).push([name, entry]);
       }
     }
     const packageKey = ordersFor(file).length ? `${ownPackage}\0resolved` : ownPackage;
-    let shared = packageIndexes.get(packageKey);
+    let shared = state.packageIndexes.get(packageKey);
     if (!shared)
-      packageIndexes.set(packageKey, (shared = indexRegistrations(file, inventory.shared)));
+      state.packageIndexes.set(packageKey, (shared = indexRegistrations(file, inventory.shared)));
     const names = shared.get(store) ?? [];
     if (!inventory.relative.length) return names;
     const directory = dirname(file);
-    let local = directoryIndexes.get(directory);
+    let local = state.directoryIndexes.get(directory);
     if (!local)
-      directoryIndexes.set(directory, (local = indexRegistrations(file, inventory.relative)));
+      state.directoryIndexes.set(directory, (local = indexRegistrations(file, inventory.relative)));
     return [...names, ...(local.get(store) ?? [])];
   }
 
