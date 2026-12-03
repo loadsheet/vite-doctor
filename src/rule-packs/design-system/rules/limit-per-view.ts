@@ -20,7 +20,8 @@ import {
   readContractsOption,
 } from "../contracts.js";
 import { diagnostics } from "../diagnostics.js";
-import { projectViews, type RenderedUsage, type View, viewGraph, viewUsages } from "../views.js";
+import { projectViews } from "../view-routes.js";
+import { type RenderedUsage, type View, viewGraph, viewUsages } from "../views.js";
 
 const RULE_ID = "design-system/limit-per-view";
 
