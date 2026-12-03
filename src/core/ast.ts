@@ -60,7 +60,7 @@ export function walk(
   }
 }
 
-export function childrenOf(node: Node): Node[] {
+function childrenOf(node: Node): Node[] {
   const children: Node[] = [];
   for (const key of getNodeVisitorKeys(node)) {
     const value: unknown = Reflect.get(node, key);
