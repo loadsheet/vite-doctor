@@ -1,6 +1,7 @@
 import { createRule } from "../../../core/index.js";
 import { isTypeScriptSource } from "./shared.js";
-import { BUILTIN_CLASSES, crossRealmInstanceofVisitor } from "./cross-realm.js";
+import { crossRealmInstanceofVisitor } from "./cross-realm.js";
+import { BUILTIN_CLASSES } from "./cross-realm-classes.js";
 
 const ruleId = "typescript/boundaries/no-cross-realm-builtin-instanceof";
 
