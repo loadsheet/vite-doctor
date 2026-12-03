@@ -42,11 +42,14 @@ describe("@nuxtjs/mcp-toolkit 1.x runs on nitro-mcp-toolkit", () => {
     ).toEqual([]);
   });
 
-  test("reports envelopes the toolkit can't send for an outputSchema", async () => {
+  test("checks explicit result envelopes but does not infer schema mismatches for bare data", async () => {
     const found = await run(
       {
         "server/mcp/tools/raw.ts": tool(
-          `${output}, handler: () => ({ content: [{ type: 'text', text: '1' }], structuredContent: { id: 1 } })`,
+          "outputSchema: z.object({ id: z.number().optional() }), handler: () => ({ content: [], structuredContent: { id: 1 } })",
+        ),
+        "server/mcp/tools/data.ts": tool(
+          "outputSchema: z.object({ isError: z.boolean() }), handler: () => ({ isError: false })",
         ),
         "server/mcp/tools/wrapped.ts": tool(
           `${output}, handler: () => toolResult({ content: [{ type: 'text', text: '1' }] })`,
@@ -61,12 +64,8 @@ describe("@nuxtjs/mcp-toolkit 1.x runs on nitro-mcp-toolkit", () => {
     );
     expect(codes(found)).toEqual([
       "MCP0012 server/mcp/tools/auto.ts",
-      "MCP0012 server/mcp/tools/raw.ts",
       "MCP0012 server/mcp/tools/wrapped.ts",
     ]);
-    expect(found.find((item) => item.file.endsWith("raw.ts"))?.message).toContain(
-      "without `toolResult()`",
-    );
   });
 
   test("reports a handler that reads arguments without an inputSchema", async () => {
@@ -92,16 +91,15 @@ describe("@nuxtjs/mcp-toolkit 1.x runs on nitro-mcp-toolkit", () => {
     expect(found[0]?.message).toContain("nitro-mcp-toolkit refuses to start");
   });
 
-  test("reads tools of a named server from server/mcp-<name>", async () => {
+  test("does not infer named-server registration from the directory alone", async () => {
     const found = await run(
       {
-        "server/mcp-admin/tools/resetCache.ts":
-          "import { defineMcpTool } from '@nuxtjs/mcp-toolkit/server'\nexport default defineMcpTool({ annotations: { readOnlyHint: true }, handler: () => 'ok' })\n",
+        "server/mcp-admin/tools/a/resetCache.ts": tool("name: 'reset-cache', handler: () => 'a'"),
+        "server/mcp-admin/tools/b/resetCache.ts": tool("name: 'reset-cache', handler: () => 'b'"),
       },
       nuxt1,
     );
-    expect(found.map(({ code, tool }) => `${code} ${tool}`)).toEqual(["MCP0001 reset-cache"]);
-    expect(found[0]?.message).toContain('top-level title "Reset Cache"');
+    expect(found).toEqual([]);
   });
 
   test("the installed version wins over the declared range", async () => {
@@ -139,6 +137,14 @@ describe("@nuxtjs/mcp-toolkit 1.x runs on nitro-mcp-toolkit", () => {
       ),
     ).toEqual([]);
   });
+
+  test("reports indented data with a resultType field on Nuxt toolkit 0.x", async () => {
+    const found = await run(
+      { "server/mcp/tools/plain.ts": tool("handler: () => ({ resultType: 'summary', id: 1 })") },
+      nuxt0,
+    );
+    expect(codes(found)).toEqual(["MCP0004 server/mcp/tools/plain.ts"]);
+  });
 });
 
 describe("nitro-mcp-toolkit", () => {
@@ -170,5 +176,30 @@ describe("nitro-mcp-toolkit", () => {
       "vite",
     );
     expect(found.map(({ code, tool }) => `${code} ${tool}`)).toEqual(["MCP0001 get-user"]);
+  });
+
+  test("reports indented data with no effective outputSchema or result discriminator", async () => {
+    const found = await run(
+      {
+        "server/mcp/tools/unset.ts": tool(
+          "outputSchema: undefined, handler: () => ({ id: 1 })",
+          "nitro-mcp-toolkit",
+        ),
+        "server/mcp/tools/complete.ts": tool(
+          "handler: () => ({ resultType: 'complete', id: 1 })",
+          "nitro-mcp-toolkit",
+        ),
+        "server/mcp/tools/wrapped.ts": tool(
+          "handler: () => toolResult({ resultType: 'complete' })",
+          "nitro-mcp-toolkit",
+        ),
+      },
+      nitro,
+      "vite",
+    );
+    expect(codes(found)).toEqual([
+      "MCP0004 server/mcp/tools/complete.ts",
+      "MCP0004 server/mcp/tools/unset.ts",
+    ]);
   });
 });

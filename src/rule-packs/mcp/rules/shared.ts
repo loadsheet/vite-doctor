@@ -679,7 +679,7 @@ function readDefinition(
   const property = (key: string) => findProperty(found.options, key);
   const callee = range(unwrap(found.call.callee));
   const fileName = basename(module.file).replace(SCRIPT_FILE, "");
-  const toolPath = (found.library === "nitro-mcp-toolkit" ? TOOLKIT_TOOLS_DIR : TOOLS_DIR).exec(
+  const toolPath = /(?:^|\/)mcp\/tools\/(.+)$/.exec(
     module.displayPath.replace(SCRIPT_FILE, ""),
   )?.[1];
   const discovered =
@@ -745,6 +745,7 @@ function readDefinition(
     return readSchema(modules, module, option.value);
   };
   const handlerFunction = sameModuleFunction(module, handler);
+  const outputSchema = schema("outputSchema");
   return {
     file: module.file,
     displayPath: module.displayPath,
@@ -761,7 +762,7 @@ function readDefinition(
     modernOnly: modernOnly(found, facts, registrations),
     optionsSpread,
     inputSchema: schema("inputSchema"),
-    outputSchema: schema("outputSchema"),
+    outputSchema,
     firstParameterPattern: firstParameterPattern(handlerFunction, range),
     returns: findObjectReturns(modules, module, handler, found).map((site) =>
       toolReturn(modules, module, site),
@@ -778,7 +779,7 @@ function readDefinition(
       module,
       handler,
       found,
-      property("outputSchema") !== undefined,
+      outputSchema !== undefined,
     ).map((site) => ({
       source: site.source,
       range: range(site.anchor),
@@ -817,7 +818,7 @@ function toolServers(
     return TEST_FILE.test(module.displayPath) ? [] : (registrations.handlers.get(found.call) ?? []);
   }
   if (!discovered) return [];
-  const directory = /^(.*?(?:^|\/)mcp(?:-[^/]+)?\/)tools\//.exec(module.displayPath)?.[1];
+  const directory = /^(.*?(?:^|\/)mcp\/)tools\//.exec(module.displayPath)?.[1];
   return directory === undefined ? [] : [`${found.library}:${directory}`];
 }
 
@@ -839,10 +840,6 @@ function modernOnly(
     !registrations.unreadNonModern
   );
 }
-
-const TOOLS_DIR = /(?:^|\/)mcp\/tools\/(.+)$/;
-// nitro-mcp-toolkit also serves named servers, which @nuxtjs/mcp-toolkit 1.x reads from `mcp-<name>`.
-const TOOLKIT_TOOLS_DIR = /(?:^|\/)mcp(?:-[^/]+)?\/tools\/(.+)$/;
 
 function fileToolName(library: McpLibrary, fileName: string, toolPath: string | undefined) {
   if (library === "@nuxtjs/mcp-toolkit" || library === "nitro-mcp-toolkit")
@@ -927,7 +924,7 @@ function findIndentedJsonOutput(
     } else if (node?.type === "AwaitExpression") {
       read(node.argument);
     } else if (node?.type === "ObjectExpression" && position === "result") {
-      if (plainValues && isPlainToolkitObject(current, node))
+      if (plainValues && isPlainToolkitObject(current, node, library))
         found.push({ anchor: anchor ?? node, module: current, node, source: "plain-value" });
       else read(outputProperty(node, "content"), "content");
     } else if (
@@ -969,7 +966,8 @@ function findIndentedJsonOutput(
       isNitroToolResult(current, callee, tool.nuxtToolkit === true)
     ) {
       const envelope = unwrap(node.arguments?.[0]);
-      if (envelope?.type === "ObjectExpression") read(envelope);
+      if (envelope?.type === "ObjectExpression")
+        read(outputProperty(envelope, "content"), "content");
       return;
     }
     if (callee?.type !== "Identifier" || depth >= MAX_HELPER_DEPTH) return;
@@ -1477,18 +1475,20 @@ function staticKeys(object: AnyNode): string[] | undefined {
   return keys;
 }
 
-function isPlainToolkitObject(module: ParsedModule, node: AnyNode): boolean {
+function isPlainToolkitObject(module: ParsedModule, node: AnyNode, library: McpLibrary): boolean {
   const keys = staticKeys(node);
   if (
     !keys?.length ||
     keys.some(
       (key) =>
-        key === "structuredContent" ||
-        key === "isError" ||
-        key === "resultType" ||
-        key === "__proto__" ||
-        key === "toJSON",
+        key === "structuredContent" || key === "isError" || key === "__proto__" || key === "toJSON",
     )
+  )
+    return false;
+  if (
+    library === "nitro-mcp-toolkit" &&
+    keys.includes("resultType") &&
+    staticString(outputProperty(node, "resultType")) !== "complete"
   )
     return false;
   return (
