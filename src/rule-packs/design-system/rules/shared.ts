@@ -743,7 +743,7 @@ const noPaint = /^(?:none|transparent)$/i;
 /** currentColor fits only an `<svg>` that paints one color outside its masks. */
 function attributeFix(
   ctx: RuleContext,
-  data: Record<string, string> | undefined,
+  data: Partial<Record<string, string>> | undefined,
   evidence: SvgPaintEvidence | undefined,
   offset: number,
   bomOffset: number,
