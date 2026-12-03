@@ -10,7 +10,7 @@ import { htmlButtonHasType } from "../../src/rule-packs/vue/rules/vue/html-butto
 import { preferSameNamePropShorthand } from "../../src/rule-packs/vue/rules/vue/prefer-same-name-prop-shorthand.js";
 import { preferTrueAttributeShorthand } from "../../src/rule-packs/vue/rules/vue/prefer-true-attribute-shorthand.js";
 import { preferUseEventListener } from "../../src/rule-packs/vue/rules/vue/prefer-use-event-listener.js";
-import { requireUsePrefix } from "../../src/rule-packs/vue/rules/vue/require-use-prefix.js";
+import { requireUsePrefix } from "../../src/rule-packs/vue/rules/vue/require-use-prefix/index.js";
 
 import { noMutatingProps } from "../../src/rule-packs/vue/rules/vue/no-mutating-props.js";
 import { noComputedSideEffects } from "../../src/rule-packs/vue/rules/vue/no-computed-side-effects.js";
