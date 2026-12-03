@@ -74,6 +74,7 @@ export default defineConfig({
           "src/rule-packs/typescript/**/*.ts",
           "src/rule-packs/vite/rules/plugin-hmr.ts",
           "src/rule-packs/vite/rules/plugin-hmr/**/*.ts",
+          "src/rule-packs/vite/{index,rules/{assets,barrels,build,build-evidence,config-paths,env,env-type-projects,hmr-cycles,html-module-scripts,imports,index,loadenv-define,plugin-apply,plugin-config,plugin-package,response-bridge,server,shared,ssr,static-aliases,static-config,worker}}.ts",
         ],
         rules: {
           "typescript/no-explicit-any": "error",
