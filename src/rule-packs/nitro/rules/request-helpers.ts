@@ -4,18 +4,14 @@ import {
   staticRequestString,
 } from "../../../core/internal/request-values.js";
 import { isHttpMethod } from "../../h3/rules/request-helpers.js";
-import type { AnyNode } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
+import { parentOf, type Node } from "../../../core/ast.js";
 
 const H3_SOURCES = /^(?:h3|nitro\/h3|nitropack\/runtime(?:\/.*)?|#imports)$/;
 // `event.context` fields that describe the matched route rather than the visitor.
 const ROUTE_CONTEXT = new Set(["params", "matchedRoute", "cache", "_nitro"]);
 
-export function isInIfStatementTest(node: AnyNode) {
-  let current = node;
-  while (current) {
-    const parent = parentOf(current);
-    if (!parent) return false;
+export function isInIfStatementTest(node: Node) {
+  for (let current = node, parent = parentOf(current); parent; parent = parentOf(current)) {
     if (parent.type === "IfStatement" && parent.test === current) return true;
     current = parent;
   }
@@ -52,9 +48,11 @@ function normalizePath(path: string) {
 }
 
 /** The h3 export `callee` names, through an import or Nitro's auto-import, or null. */
-export function h3Name(callee: AnyNode): string | null {
+export function h3Name(callee: Node | null | undefined): string | null {
   const imported = requestImportName(callee, (source) => H3_SOURCES.test(source));
-  return imported === undefined ? callee.name : imported;
+  if (imported !== undefined) return imported;
+  // requestImportName gives undefined only for an unbound identifier.
+  return callee?.type === "Identifier" ? callee.name : null;
 }
 
 export interface EventRequestRead {
@@ -62,24 +60,24 @@ export interface EventRequestRead {
   headers?: string[];
 }
 
-export function eventReaderDependency(name: string, args: AnyNode[]): EventRequestRead {
+export function eventReaderDependency(name: string, args: readonly Node[]): EventRequestRead {
   if (name === "getCookie" || name === "parseCookies")
     return { kind: "headers", headers: ["cookie"] };
   if (name === "getHeader" || name === "getRequestHeader") {
-    const header = staticRequestString(args[1]);
+    const header = staticRequestString(args.at(1));
     return { kind: "headers", headers: header ? [header] : undefined };
   }
   if (name === "getHeaders" || name === "getRequestHeaders") return { kind: "headers" };
   return { kind: "event" };
 }
 
-function nextMember(node: AnyNode) {
+function nextMember(node: Node | undefined) {
   const parent = parentOf(node);
   return parent?.type === "MemberExpression" && parent.object === node ? parent : undefined;
 }
 
 /** Visitor data read from an h3 event; does not include the raw request's URL or method. */
-export function eventMemberDependency(member: AnyNode): EventRequestRead | null {
+export function eventMemberDependency(member: Node): EventRequestRead | null {
   const field = staticMemberName(member);
   const next = nextMember(member);
   if (field === "context" && !ROUTE_CONTEXT.has(staticMemberName(next) ?? ""))
@@ -102,7 +100,7 @@ export function eventMemberDependency(member: AnyNode): EventRequestRead | null 
       ? (property === "get" || property === "has") &&
         call?.type === "CallExpression" &&
         call.callee === access
-        ? staticRequestString(call.arguments[0])
+        ? staticRequestString(call.arguments.at(0))
         : undefined
       : property;
   return { kind: "headers", headers: header ? [header] : undefined };

@@ -1,23 +1,33 @@
-import { parseSync } from "oxc-parser";
+import {
+  parseSync,
+  type ExportDefaultDeclaration,
+  type ObjectExpression,
+  type ObjectProperty,
+  type Program,
+} from "oxc-parser";
 import { isAbsolute, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
+import { isRecord } from "../../../core/internal/utils.js";
+import type { Node } from "../../../core/ast.js";
+import { nitroServerDirs, runtimeMajor } from "./server-layout.js";
 import {
   configFiles,
   literalValue,
-  nitroServerDirs,
   propertyKey,
-  runtimeMajor,
   unwrapConfig,
   viteNitroOptionObjects,
-} from "./server-layout.js";
+} from "./nitro-static-config.js";
+
+/** A config object: a parsed object literal, or an empty one Doctor made for a missing key. */
+type ConfigObject = Pick<ObjectExpression, "type" | "properties">;
 
 export interface NitroConfigSource {
   /** Absolute path of the config file. */
   file: string;
   /** The Nitro options object, or `null` when Doctor cannot read it statically. */
-  nitro: any;
+  nitro: ConfigObject | null;
   /** The whole nuxt.config object for Nuxt projects. */
-  nuxt?: any;
+  nuxt?: ConfigObject | null;
 }
 
 const NITRO_CONFIG_FILES = configFiles("nitro.config");
@@ -45,7 +55,7 @@ export function nitroConfigSources(ctx: RuleContext): NitroConfigSource[] {
         continue;
       }
       const property = findProperty(nuxt, "nitro");
-      const nitro =
+      const nitro: ConfigObject | null =
         property === undefined
           ? { type: "ObjectExpression", properties: [] }
           : (unwrapConfig(property) ?? null);
@@ -76,18 +86,25 @@ export function nitroConfigSources(ctx: RuleContext): NitroConfigSource[] {
   return sources;
 }
 
-/** The value of a non-computed property, or undefined when the object does not declare it. */
-export function findProperty(object: any, name: string): any {
-  return object?.properties?.findLast(
-    (property: any) =>
+/**
+ * The value of a non-computed property, or undefined when the object does not declare it or is
+ * not an object literal.
+ */
+export function findProperty(
+  object: ConfigObject | Node | null | undefined,
+  name: string,
+): ObjectProperty["value"] | undefined {
+  if (object?.type !== "ObjectExpression") return undefined;
+  return object.properties.findLast(
+    (property): property is ObjectProperty =>
       property.type === "Property" && !property.computed && propertyKey(property.key) === name,
   )?.value;
 }
 
 /** Whether the object can hold keys Doctor cannot name: spreads or computed keys. */
-export function hasOpaqueKeys(object: any): boolean {
+export function hasOpaqueKeys(object: ConfigObject): boolean {
   return object.properties.some(
-    (property: any) =>
+    (property) =>
       property.type !== "Property" || property.computed || propertyKey(property.key) === null,
   );
 }
@@ -96,9 +113,9 @@ export function hasOpaqueKeys(object: any): boolean {
  * Keys that start with `$`, such as `$production` or `$env`, which c12 merges over the config for
  * one environment.
  */
-export function hasEnvironmentOverrides(object: any): boolean {
+export function hasEnvironmentOverrides(object: ConfigObject): boolean {
   return object.properties.some(
-    (property: any) => property.type === "Property" && propertyKey(property.key)?.startsWith("$"),
+    (property) => property.type === "Property" && propertyKey(property.key)?.startsWith("$"),
   );
 }
 
@@ -114,7 +131,7 @@ export function nitroMajor(ctx: RuleContext): number | undefined {
   return nuxt === undefined ? undefined : nuxt >= 5 ? 3 : 2;
 }
 
-export function hasOpaqueNitroContributors(options: any): boolean {
+export function hasOpaqueNitroContributors(options: ConfigObject): boolean {
   const modules = findProperty(options, "modules");
   const hooks = findProperty(options, "hooks");
   return (
@@ -127,9 +144,10 @@ export function hasOpaqueNitroContributors(options: any): boolean {
   );
 }
 
-export function literalStringArray(node: any): string[] | undefined {
+/** Unlike the copy in nitro-static-config, does not look through `as` and `satisfies`. */
+export function literalStringArray(node: Node | null | undefined): string[] | undefined {
   if (node?.type !== "ArrayExpression") return undefined;
-  const entries = node.elements.map(literalValue) as Array<string | boolean | null>;
+  const entries = node.elements.map(literalValue);
   return entries.every((entry) => typeof entry === "string") ? entries : undefined;
 }
 
@@ -154,7 +172,9 @@ export function isNitroRuntimeFile(ctx: RuleContext, file: string): boolean {
 function isNitroRouteFile(ctx: RuleContext, file: string): boolean {
   const sources = nitroConfigSources(ctx);
   const subdirs = ["apiDir", "routesDir"].flatMap((key) => {
-    const values = sources.map(({ nitro }) => findProperty(nitro, key)).filter(Boolean);
+    const values = sources
+      .map(({ nitro }) => findProperty(nitro, key))
+      .filter((value) => value !== undefined);
     if (!values.length) return [key === "apiDir" ? "api" : "routes"];
     return values.map(literalValue).filter((value): value is string => typeof value === "string");
   });
@@ -173,7 +193,7 @@ export function isNitroHandlerFile(ctx: RuleContext, file: string): boolean {
     const handlers = findProperty(nitro, "handlers");
     return (
       handlers?.type === "ArrayExpression" &&
-      handlers.elements.some((entry: any) => {
+      handlers.elements.some((entry) => {
         const handler = literalValue(findProperty(entry, "handler"));
         return typeof handler === "string" && resolve(ctx.project.root, handler) === file;
       })
@@ -237,10 +257,9 @@ function resolveDeployPreset(ctx: RuleContext): string | undefined {
     presets.add(kebabPreset(preset));
   }
   if (presets.size !== 1 || scannedNitroModuleDirs(ctx).length) return undefined;
-  const manifest = ctx.fs.readJson(resolve(ctx.project.root, "package.json")) as {
-    scripts?: Record<string, unknown>;
-  } | null;
-  for (const script of Object.values(manifest?.scripts ?? {})) {
+  const manifest = ctx.fs.readJson(resolve(ctx.project.root, "package.json"));
+  const scripts = isRecord(manifest) ? manifest.scripts : undefined;
+  for (const script of typeof scripts === "object" && scripts ? Object.values(scripts) : []) {
     if (typeof script !== "string") continue;
     const command = script.trim();
     if (
@@ -261,7 +280,7 @@ function kebabPreset(name: string) {
 }
 
 /** The program, `null` when the file does not parse, or undefined when it does not exist. */
-function parseConfig(ctx: RuleContext, file: string): any {
+function parseConfig(ctx: RuleContext, file: string): Program | null | undefined {
   const text = ctx.fs.readText(file);
   if (text === undefined) return undefined;
   try {
@@ -272,7 +291,9 @@ function parseConfig(ctx: RuleContext, file: string): any {
   }
 }
 
-function defaultExport(program: any) {
-  return program.body.find((statement: any) => statement.type === "ExportDefaultDeclaration")
-    ?.declaration;
+function defaultExport(program: Program) {
+  return program.body.find(
+    (statement): statement is ExportDefaultDeclaration =>
+      statement.type === "ExportDefaultDeclaration",
+  )?.declaration;
 }
