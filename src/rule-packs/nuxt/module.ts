@@ -982,9 +982,18 @@ async function dynamicRouteFields(file: string, source: string): Promise<string[
         return;
       }
       for (const property of meta.properties) {
-        if (property.type !== "Property" || property.computed) continue;
-        const key = property.key.name ?? property.key.value;
-        if (routeFields.has(key) && !isSerializablePageMeta(property.value)) dynamic.add(key);
+        if (property.type !== "Property") {
+          for (const key of routeFields) dynamic.add(key);
+          continue;
+        }
+        const key = unwrapExpression(property.key);
+        if (property.computed && key?.type !== "Literal") {
+          for (const field of routeFields) dynamic.add(field);
+          continue;
+        }
+        const name = key?.name ?? key?.value;
+        if (routeFields.has(name) && (property.computed || !isSerializablePageMeta(property.value)))
+          dynamic.add(name);
       }
     });
     return [...dynamic];
