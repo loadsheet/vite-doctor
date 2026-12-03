@@ -361,7 +361,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (!analysis) continue;
     try {
       const { ast, scopeManager } = analysis;
-      index(ast, undefined, block.offset);
+      index(state, ast, undefined, block.offset);
       if (block.setup) state.setupPrograms.add(ast);
       for (const scope of scopeManager.scopes) {
         for (const variable of scope.variables) {
@@ -384,195 +384,9 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     }
   }
 
-  function index(node: AnyNode, parent: AnyNode, offset: number) {
-    if (!node || typeof node !== "object" || typeof node.type !== "string") return;
-    if (parent) {
-      state.parents.set(node, parent);
-      if (state.emptyOnServer) setParent(node, parent);
-    }
-    if (node.range) {
-      node.start = offset + node.range[0];
-      node.end = offset + node.range[1];
-    }
-    state.nodes.push(node);
-    for (const child of children(node)) index(child, node, offset);
-  }
-
-  function identity(expression: AnyNode): string | undefined {
-    const node = unwrap(expression);
-    if (node?.type === "Identifier") {
-      const variable = state.bindings.get(node);
-      return variable ? `binding:${state.variableIds.get(variable)}` : `global:${node.name}`;
-    }
-    if (node?.type === "Literal") return `literal:${JSON.stringify(node.value)}`;
-    if (node?.type === "ThisExpression") {
-      for (let current = state.parents.get(node); current; current = state.parents.get(current)) {
-        if (!isFunction(current) || current.type === "ArrowFunctionExpression") continue;
-        const option = componentOption(current);
-        return option ? `component:${option.options.start}` : undefined;
-      }
-    }
-    if (node?.type === "MemberExpression") {
-      const object = identity(node.object);
-      const member = memberName(node);
-      return object && member !== undefined ? `${object}[${JSON.stringify(member)}]` : undefined;
-    }
-    return undefined;
-  }
-
-  function browserApi(expression: AnyNode): string | undefined {
-    const node = unwrap(expression);
-    if (node?.type === "Identifier" && !state.bindings.get(node)) return node.name;
-    if (node?.type !== "MemberExpression") return;
-    const receiver = unwrap(node.object);
-    if (
-      receiver?.type === "Identifier" &&
-      GLOBAL_RECEIVERS.has(receiver.name) &&
-      !state.bindings.get(receiver)
-    )
-      return memberName(node);
-  }
-
-  function vueApi(expression: AnyNode): string | undefined {
-    return importedApi(expression, VUE_SOURCES);
-  }
-
-  function importedApi(expression: AnyNode, sources: Set<string>): string | undefined {
-    const node = unwrap(expression);
-    if (node?.type === "Identifier") {
-      const variable = state.bindings.get(node);
-      if (!variable) return node.name;
-      for (const definition of variable.defs) {
-        if (
-          definition.type === "ImportBinding" &&
-          definition.parent.type === "ImportDeclaration" &&
-          sources.has(definition.parent.source.value) &&
-          definition.node.type === "ImportSpecifier"
-        )
-          return definition.node.imported.type === "Identifier"
-            ? definition.node.imported.name
-            : definition.node.imported.value;
-      }
-    }
-    if (node?.type === "MemberExpression") {
-      const variable = state.bindings.get(unwrap(node.object));
-      if (
-        variable?.defs.some(
-          (definition) =>
-            definition.type === "ImportBinding" &&
-            definition.parent.type === "ImportDeclaration" &&
-            sources.has(definition.parent.source.value) &&
-            definition.node.type === "ImportNamespaceSpecifier",
-        )
-      )
-        return memberName(node);
-    }
-  }
-
-  function owner(node: AnyNode, includeMountHooks = true): AnyNode {
-    let current = state.parents.get(node);
-    while (current) {
-      if (isFunction(current)) {
-        const call = state.parents.get(current);
-        if (
-          includeMountHooks &&
-          call?.type === "CallExpression" &&
-          call.arguments[0] === current &&
-          MOUNT_HOOKS.has(vueApi(call.callee) ?? "")
-        ) {
-          current = state.parents.get(call);
-          continue;
-        }
-        return current;
-      }
-      if (current.type === "Program") return current;
-      current = state.parents.get(current);
-    }
-    return node;
-  }
-
-  function componentOption(fn: AnyNode) {
-    const property = state.parents.get(fn);
-    if (property?.type !== "Property" || property.value !== fn) return undefined;
-    let name = propertyName(property);
-    let options = state.parents.get(property);
-    const group = state.parents.get(options);
-    if (group?.type === "Property" && ["methods", "computed"].includes(propertyName(group) ?? "")) {
-      name = propertyName(group);
-      options = state.parents.get(group);
-    }
-    if (!name || options?.type !== "ObjectExpression") return undefined;
-    const container = state.parents.get(options);
-    const factory =
-      container?.type === "CallExpression" && container.arguments[0] === options
-        ? vueApi(container.callee)
-        : undefined;
-    if (
-      container?.type === "ExportDefaultDeclaration" ||
-      ["defineComponent", "createApp", "createSSRApp"].includes(factory ?? "") ||
-      (container?.type === "VariableDeclarator" &&
-        state.bindings
-          .get(container.id)
-          ?.references.some(
-            (reference) =>
-              state.parents.get(reference.identifier)?.type === "ExportDefaultDeclaration",
-          ))
-    )
-      return { options, name, factory };
-  }
-
-  function isComponentSetup(fn: AnyNode): boolean {
-    if (componentOption(fn)?.name === "setup") return true;
-    const isSetupArgument = (node: AnyNode) => {
-      let argument = node;
-      let call = state.parents.get(argument);
-      while (call && unwrap(call) === node) {
-        argument = call;
-        call = state.parents.get(argument);
-      }
-      return (
-        call?.type === "CallExpression" &&
-        call.arguments[0] === argument &&
-        vueApi(call.callee) === "defineComponent" &&
-        callback(argument) === fn
-      );
-    };
-    return (
-      isSetupArgument(fn) ||
-      !!functionBinding(fn)?.references.some((reference) => isSetupArgument(reference.identifier))
-    );
-  }
-
-  function functionBinding(fn: AnyNode): Variable | null | undefined {
-    const declarator = state.parents.get(fn);
-    return state.bindings.get(
-      fn.id ?? (declarator?.type === "VariableDeclarator" ? declarator.id : undefined),
-    );
-  }
-
-  function listenerTarget(callee: AnyNode): string | undefined {
-    if (browserApi(callee))
-      return callee.object?.name === "document" ? "global:document" : "global:window";
-    return identity(callee.object);
-  }
-
-  function assignedHandle(node: AnyNode): string | undefined {
-    let current = node;
-    let parent = state.parents.get(current);
-    while (parent && unwrap(parent) === current) {
-      current = parent;
-      parent = state.parents.get(current);
-    }
-    if (parent?.type === "VariableDeclarator" && parent.init === current)
-      return identity(parent.id);
-    if (parent?.type === "AssignmentExpression" && parent.right === current)
-      return identity(parent.left);
-    return undefined;
-  }
-
   for (const node of state.nodes) {
     if (node.type !== "CallExpression" && node.type !== "NewExpression") continue;
-    const api = browserApi(node.callee);
+    const api = browserApi(state, node.callee);
     let kind: ResourceKind | undefined;
     if (node.type === "CallExpression" && api === "setInterval") kind = "interval";
     if (node.type === "CallExpression" && api === "setTimeout") kind = "timeout";
@@ -593,501 +407,26 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     state.resources.push({
       node,
       kind,
-      handle: assignedHandle(node),
-      owner: owner(node),
+      handle: assignedHandle(state, node),
+      owner: owner(state, node),
       event:
         kind === "listener"
           ? {
               browser: api === "addEventListener",
-              target: listenerTarget(callee),
-              type: identity(node.arguments[0]),
-              listener: identity(node.arguments[1]),
+              target: listenerTarget(state, callee),
+              type: identity(state, node.arguments[0]),
+              listener: identity(state, node.arguments[1]),
               capture: captureValue(node.arguments[2]),
             }
           : undefined,
     });
   }
 
-  function disposes(node: AnyNode, resource: Resource): boolean {
-    if (node.type !== "CallExpression") return false;
-    if (resource.event) {
-      const { event } = resource;
-      const callee = unwrap(node.callee);
-      return (
-        (browserApi(callee) === "removeEventListener" ||
-          (callee?.type === "MemberExpression" && memberName(callee) === "removeEventListener")) &&
-        event.target !== undefined &&
-        listenerTarget(callee) === event.target &&
-        event.type !== undefined &&
-        identity(node.arguments[0]) === event.type &&
-        event.listener !== undefined &&
-        identity(node.arguments[1]) === event.listener &&
-        event.capture !== undefined &&
-        captureValue(node.arguments[2]) === event.capture &&
-        !changedAfterAcquisition(event.target, resource, node) &&
-        !changedAfterAcquisition(event.type, resource, node) &&
-        !changedAfterAcquisition(event.listener, resource, node)
-      );
-    }
-    return releases(node, resource) && !changedAfterAcquisition(resource.handle, resource, node);
-  }
-
-  function releases(node: AnyNode, resource: Resource): boolean {
-    if (node.type !== "CallExpression" || !resource.handle) return false;
-    if (resource.kind === "interval" || resource.kind === "timeout") {
-      return (
-        ["clearInterval", "clearTimeout"].includes(browserApi(node.callee) ?? "") &&
-        identity(node.arguments[0]) === resource.handle
-      );
-    }
-    const callee = unwrap(node.callee);
-    return (
-      callee?.type === "MemberExpression" &&
-      memberName(callee) === (resource.kind === "observer" ? "disconnect" : "close") &&
-      identity(callee.object) === resource.handle
-    );
-  }
-
-  function callback(expression: AnyNode, deferred = false, seen = new Set<Variable>()): AnyNode {
-    const node = unwrap(expression);
-    if (isFunction(node)) return node;
-    if (node?.type !== "Identifier") return undefined;
-    const variable = state.bindings.get(node);
-    if (!variable || seen.has(variable)) return undefined;
-    seen.add(variable);
-    for (const definition of variable?.defs ?? []) {
-      const init = definition.type === "Variable" ? definition.node.init : undefined;
-      if (
-        variable?.references.some(
-          (reference) =>
-            reference.isWrite() &&
-            reference.writeExpr !== init &&
-            (deferred || (reference.identifier as AnyNode).start < node.start),
-        )
-      )
-        return undefined;
-      if (definition.type === "FunctionName") return definition.node;
-      if (definition.type === "Variable") return callback(init, false, seen);
-    }
-  }
-
-  function changedAfterAcquisition(
-    key: string | undefined,
-    resource: Resource,
-    disposal: AnyNode,
-  ): boolean {
-    if (!key) return false;
-    for (const node of state.nodes) {
-      if (
-        node.start <= resource.node.start ||
-        (owner(node) === owner(disposal) && node.start > disposal.start)
-      )
-        continue;
-      if (
-        node.type === "AssignmentExpression" &&
-        unwrap(node.right) !== resource.node &&
-        replaces(identity(node.left), key)
-      )
-        return true;
-      if (node.type === "UpdateExpression" && replaces(identity(node.argument), key)) return true;
-    }
-    return false;
-  }
-
-  function replaces(written: string | undefined, captured: string): boolean {
-    return written !== undefined && (written === captured || captured.startsWith(`${written}[`));
-  }
-
-  function conditionValue(node: AnyNode, resource?: ConditionEvidence): boolean | undefined {
-    node = unwrap(node);
-    if (node?.type === "Literal") return Boolean(node.value);
-    const clientValue = clientFlagValue(node);
-    if (resource && clientValue !== undefined && acquiresOnlyOnClient(resource.node))
-      return clientValue;
-    if (node?.type === "UnaryExpression" && node.operator === "!") {
-      const value = conditionValue(node.argument, resource);
-      return value === undefined ? undefined : !value;
-    }
-    const key = identity(node);
-    if (key !== undefined && (key === resource?.handle || key === resource?.event?.target))
-      return true;
-    if (resource?.handle && node?.type === "BinaryExpression") {
-      const sides = [node.left, node.right];
-      const nullish = sides.some(isNullish);
-      if (nullish && sides.some((side) => identity(side) === resource.handle)) {
-        if (node.operator === "!==" || node.operator === "!=") return true;
-        if (node.operator === "===" || node.operator === "==") return false;
-      }
-    }
-    return undefined;
-  }
-
-  function clientFlagValue(node: AnyNode): boolean | undefined {
-    node = unwrap(node);
-    if (state.ctx.project.framework !== "nuxt" || !node) return undefined;
-    if (node.type === "UnaryExpression" && node.operator === "!") {
-      const value = clientFlagValue(node.argument);
-      return value === undefined ? undefined : !value;
-    }
-    if (node.type !== "MemberExpression") return undefined;
-    const object = unwrap(node.object);
-    if (
-      isImportMeta(object)
-        ? node.computed
-        : object?.name !== "process" || state.bindings.get(object)
-    )
-      return undefined;
-    const name = memberName(node);
-    return name === "client" ? true : name === "server" ? false : undefined;
-  }
-
-  function insideClientGuard(node: AnyNode): boolean {
-    for (
-      let parent = state.parents.get(node);
-      parent;
-      node = parent, parent = state.parents.get(node)
-    ) {
-      if (
-        (["IfStatement", "ConditionalExpression"].includes(parent.type) &&
-          ((parent.consequent === node && clientFlagValue(parent.test) === true) ||
-            (parent.alternate === node && clientFlagValue(parent.test) === false))) ||
-        (parent.type === "LogicalExpression" &&
-          parent.right === node &&
-          ((parent.operator === "&&" && clientFlagValue(parent.left) === true) ||
-            (parent.operator === "||" && clientFlagValue(parent.left) === false)))
-      )
-        return true;
-    }
-    return false;
-  }
-
-  function acquiresOnlyOnClient(acquisition: AnyNode): boolean {
-    const callee = unwrap(acquisition.callee);
-    const receiver = unwrap(callee.object);
-    if (callee.type === "Identifier" && browserApi(callee) === "addEventListener") return true;
-    if (browserApi(callee) && ["window", "document", "self"].includes(receiver?.name)) return true;
-    return runsOnlyOnClient(acquisition);
-  }
-
-  function runsOnlyOnClient(node: AnyNode, seen = new Set<AnyNode>()): boolean {
-    const scope = owner(node, false);
-    if (isMountCallback(scope)) return true;
-    const option = componentOption(scope);
-    if (option?.factory === "createApp" || ["beforeMount", "mounted"].includes(option?.name ?? ""))
-      return true;
-    if (insideClientGuard(node)) return true;
-    const calls = state.watcherCalls.get(scope);
-    if (calls?.length) {
-      if (seen.has(scope)) return false;
-      const next = new Set(seen).add(scope);
-      // `watch(open, onChange)` is lazy, but a direct `onChange(true)` from setup runs during SSR.
-      const direct = (functionBinding(scope)?.references ?? []).flatMap((reference) => {
-        const call = state.parents.get(reference.identifier);
-        return call?.type === "CallExpression" && call.callee === reference.identifier
-          ? [call]
-          : [];
-      });
-      return (
-        direct.every((site) => runsOnlyOnClient(site, next)) &&
-        calls.every((call) => {
-          const callOwner = owner(call, false);
-          return (
-            insideClientGuard(call) ||
-            skipsDuringSsr(call) ||
-            isMountCallback(callOwner) ||
-            (state.clientComponent &&
-              (state.setupPrograms.has(callOwner) || isComponentSetup(callOwner))) ||
-            (state.emptyOnServer &&
-              vueApi(call.callee) === "watch" &&
-              call.arguments[1] === scope &&
-              isClientGuardedExecution(
-                node,
-                {
-                  source: state.ctx.file.text,
-                  nuxt: state.ctx.project.nuxt,
-                  vueSfc: true,
-                  emptyOnServer: state.emptyOnServer,
-                },
-                () => false,
-              ))
-          );
-        })
-      );
-    }
-    // A local helper runs only on the client when every caller does, e.g. a lazy watcher.
-    if (!isFunction(scope) || seen.has(scope) || exported(scope)) return false;
-    if (isScopeHook(state.parents.get(scope), scope)) return false;
-    const sites = callSites(scope);
-    const next = new Set(seen).add(scope);
-    return (
-      !!sites?.length &&
-      sites.every(
-        (site) => MOUNT_HOOKS.has(vueApi(site.callee) ?? "") || runsOnlyOnClient(site, next),
-      )
-    );
-  }
-
-  function exported(fn: AnyNode): boolean {
-    let declaration = state.parents.get(fn);
-    if (declaration?.type === "VariableDeclarator")
-      declaration = state.parents.get(state.parents.get(declaration));
-    return (
-      declaration?.type === "ExportNamedDeclaration" ||
-      declaration?.type === "ExportDefaultDeclaration"
-    );
-  }
-
-  function isMountCallback(scope: AnyNode): boolean {
-    const hook = state.parents.get(scope);
-    return isScopeHook(hook, scope) && MOUNT_HOOKS.has(vueApi(hook.callee) ?? "");
-  }
-
-  function skipsDuringSsr(call: AnyNode): boolean {
-    const api = vueApi(call.callee);
-    if (api === "watchPostEffect") return true;
-    if (api !== "watch") return false;
-    const options = unwrap(call.arguments[2]);
-    if (!options) return true;
-    return (
-      options.type === "ObjectExpression" &&
-      options.properties.every((property: AnyNode) => {
-        const name = propertyName(property);
-        if (property.type !== "Property" || property.computed || name === undefined) return false;
-        const value = unwrap(property.value);
-        if (name === "immediate") return value?.type === "Literal" && !value.value;
-        if (name === "flush") return value?.type === "Literal" && value.value !== "sync";
-        return true;
-      })
-    );
-  }
-
-  function mayExit(node: AnyNode, resource?: ConditionEvidence, reached?: AnyNode): boolean {
-    if (!node || isFunction(node)) return false;
-    if (reached && node.end <= reached.start) return false;
-    if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
-    if (node.type === "IfStatement") {
-      const value = conditionValue(node.test, resource);
-      if (value !== undefined)
-        return mayExit(value ? node.consequent : node.alternate, resource, reached);
-      if (reached && within(reached, node.consequent))
-        return mayExit(node.consequent, resource, reached);
-      if (reached && within(reached, node.alternate))
-        return mayExit(node.alternate, resource, reached);
-    }
-    return children(node).some((child) => mayExit(child, resource, reached));
-  }
-
-  function executes(
-    node: AnyNode,
-    predicate: (node: AnyNode) => boolean,
-    resource?: ConditionEvidence,
-    exits: (node: AnyNode, resource?: ConditionEvidence, reached?: AnyNode) => boolean = mayExit,
-    reached?: AnyNode,
-  ): boolean {
-    if (!node || isFunction(node)) return false;
-    if (predicate(node)) return true;
-    const run = (child: AnyNode) => executes(child, predicate, resource, exits, reached);
-    if (node.type === "BlockStatement" || node.type === "Program") {
-      for (const statement of node.body) {
-        if (run(statement)) return true;
-        const canExit = reached && statement.end <= reached.start ? alwaysExits : exits;
-        if (canExit(statement, resource, reached)) break;
-      }
-      return false;
-    }
-    if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
-      if (run(node.test)) return true;
-      const value = conditionValue(node.test, resource);
-      if (value !== undefined) return run(value ? node.consequent : node.alternate);
-      if (reached && within(reached, node.consequent)) return run(node.consequent);
-      if (reached && within(reached, node.alternate)) return run(node.alternate);
-      // When only paths that always exit stop the search, a branch that always exits never
-      // reaches what follows, so it holds vacuously.
-      const holds = (branch: AnyNode) =>
-        run(branch) || (exits === alwaysExits && !!branch && alwaysExits(branch, resource));
-      return holds(node.consequent) && holds(node.alternate);
-    }
-    if (node.type === "TryStatement") {
-      return run(node.finalizer) || (!!node.handler && run(node.block) && run(node.handler.body));
-    }
-    if (node.type === "LogicalExpression") {
-      if (run(node.left)) return true;
-      const value = conditionValue(node.left, resource);
-      if (
-        (node.operator === "&&" && value === true) ||
-        (node.operator === "||" && value === false) ||
-        (reached && within(reached, node.right))
-      )
-        return run(node.right);
-      return false;
-    }
-    if (
-      [
-        "WhileStatement",
-        "ForStatement",
-        "ForInStatement",
-        "ForOfStatement",
-        "SwitchStatement",
-      ].includes(node.type)
-    )
-      return false;
-    if (node.type === "CallExpression" && MOUNT_HOOKS.has(vueApi(node.callee) ?? "")) {
-      const mounted = callback(node.arguments[0]);
-      if (mounted && run(mounted.body)) return true;
-    }
-    return children(node).some(run);
-  }
-
-  function transfers(resource: Resource): boolean {
-    if (resource.owner.type === "Program") return false;
-    if (discardedCallbackReturn(resource.owner)) return false;
-    if (
-      resource.handle &&
-      executes(
-        resource.owner.body,
-        (node) => node.type === "ReturnStatement" && identity(node.argument) === resource.handle,
-        resource,
-        mayExit,
-        resource.node,
-      )
-    )
-      return true;
-
-    for (let fn = resource.owner; isFunction(fn); fn = owner(fn, false)) {
-      if (!isComposable(fn)) continue;
-      const returnsDisposer = (value: AnyNode) => {
-        const functions =
-          value?.type === "ObjectExpression"
-            ? value.properties
-                .filter((property: AnyNode) => property.type === "Property")
-                .map((property: AnyNode) => property.value)
-            : [value];
-        return functions.some((expression: AnyNode) => {
-          const disposer = callback(expression);
-          return (
-            !!disposer &&
-            executes(disposer.body, (call) => disposesThrough(call, resource), resource)
-          );
-        });
-      };
-      return fn.body.type === "BlockStatement"
-        ? executes(
-            fn.body,
-            (node) => node.type === "ReturnStatement" && returnsDisposer(node.argument),
-            resource,
-          )
-        : returnsDisposer(fn.body);
-    }
-    return false;
-  }
-
-  function discardedCallbackReturn(functionNode: AnyNode): boolean {
-    return state.nodes.some((node) => {
-      if (node.type !== "CallExpression") return false;
-      const api = vueApi(node.callee);
-      const callbackArgument = api === "watch" ? node.arguments[1] : node.arguments[0];
-      if (
-        api &&
-        (WATCHERS.has(api) || MOUNT_HOOKS.has(api)) &&
-        callback(callbackArgument) === functionNode
-      )
-        return true;
-      const callee = unwrap(node.callee);
-      return (
-        callee?.type === "MemberExpression" &&
-        memberName(callee) === "forEach" &&
-        callback(node.arguments[0]) === functionNode
-      );
-    });
-  }
-
-  function cleans(resource: Resource): boolean {
-    if (
-      executes(
-        bodyOf(resource.owner),
-        (node) =>
-          node.start > resource.node.start &&
-          owner(node, false) === owner(resource.node, false) &&
-          disposes(node, resource),
-        resource,
-        mayExit,
-        resource.node,
-      )
-    )
-      return true;
-    if (isFunction(resource.owner) && optionsCleanup(resource)) return true;
-    if (!insideWatcher(resource.node) && lifecycleCleanup(resource.owner, resource, resource.node))
-      return true;
-    if (helperCleanup(resource)) return true;
-    if (!resource.event || insideWatcher(resource.node)) return false;
-    for (
-      let scope = owner(resource.owner, false);
-      scope !== resource.owner && scope;
-      scope = isFunction(scope) ? owner(scope, false) : undefined
-    ) {
-      if (lifecycleCleanup(scope, resource, entryInScope(resource.node, scope))) return true;
-    }
-    return sharedListenerCleanup(resource);
-  }
-
-  // `function start() { stop(); timer = setInterval(...) }` with `onBeforeUnmount(stop)`: a local
-  // helper that reuses one outer handle releases it before every reassignment, and teardown
-  // releases the last one, so no run's resource is lost.
-  function helperCleanup(resource: Resource): boolean {
-    return (
-      !resource.event &&
-      isFunction(resource.owner) &&
-      !state.watchers.has(resource.owner) &&
-      !insideWatcher(resource.node) &&
-      owner(resource.node, false) === resource.owner &&
-      releasesBeforeReuse(resource) &&
-      releasedOnTeardown(resource)
-    );
-  }
-
-  function bodyOf(scope: AnyNode): AnyNode {
-    return isFunction(scope) ? scope.body : scope;
-  }
-
-  function optionsCleanup(resource: Resource): boolean {
-    const option = componentOption(resource.owner);
-    if (!option || !OPTIONS_ACQUIRE.has(option.name)) return false;
-    if (!acquiresOnlyOnClient(resource.node) || !runsSynchronously(resource.node)) return false;
-    return option.options.properties.some((property: AnyNode) => {
-      if (!OPTIONS_CLEANUP.has(propertyName(property) ?? "") || !isFunction(property.value))
-        return false;
-      return executes(property.value.body, (call) => disposes(call, resource), resource);
-    });
-  }
-
-  function lifecycleCleanup(scope: AnyNode, resource: Resource, reached?: AnyNode): boolean {
-    if (!acquiresBeforeTeardown(resource.node)) return false;
-    return executes(
-      bodyOf(scope),
-      (node) => {
-        if (!isCleanupRegistration(node) || owner(node) !== scope) return false;
-        if (!runsSynchronously(node, resource)) return false;
-        const cleanup = callback(node.arguments[0]);
-        return (
-          !!cleanup &&
-          executes(
-            cleanup.body,
-            (call) => (resource.event ? disposesThrough(call, resource) : disposes(call, resource)),
-            resource,
-          )
-        );
-      },
-      resource,
-      mayExit,
-      reached,
-    );
-  }
-
   for (const node of state.nodes) {
     if (node.type !== "CallExpression") continue;
-    const api = vueApi(node.callee);
+    const api = vueApi(state, node.callee);
     if (!WATCHERS.has(api ?? "")) continue;
-    const effect = callback(node.arguments[api === "watch" ? 1 : 0]);
+    const effect = callback(state, node.arguments[api === "watch" ? 1 : 0]);
     if (!effect) continue;
     const parameter = effect.params[api === "watch" ? 2 : 0];
     state.watchers.set(
@@ -1097,344 +436,941 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     state.watcherCalls.set(effect, [...(state.watcherCalls.get(effect) ?? []), node]);
   }
 
-  function isComposable(fn: AnyNode): boolean {
-    return /^use[A-Z0-9]/.test(functionBinding(fn)?.name ?? "");
-  }
+  return {
+    resources: state.resources,
+    watcherResources: state.resources
+      .map((resource) => ({ ...resource, owner: owner(state, resource.node, false) }))
+      .filter((resource) => state.watchers.has(resource.owner)),
+    cleans: (resource: Resource) => cleans(state, resource),
+    cleansWatcher: (resource: Resource) => cleansWatcher(state, resource),
+    transfers: (resource: Resource) => transfers(state, resource),
+    hasVueOwner: (resource: Resource) => hasVueOwner(state, resource),
+    canUseEventListener: (resource: Resource) => canUseEventListener(state, resource),
+  };
+}
 
-  function isScopeHook(call: AnyNode, fn: AnyNode): boolean {
-    if (call?.type !== "CallExpression" || call.arguments[0] !== fn) return false;
-    const api = vueApi(call.callee);
-    return (
-      MOUNT_HOOKS.has(api ?? "") ||
-      (state.ctx.project.framework === "nuxt" && api === "defineNuxtPlugin")
-    );
+function index(state: ResourceState, node: AnyNode, parent: AnyNode, offset: number) {
+  if (!node || typeof node !== "object" || typeof node.type !== "string") return;
+  if (parent) {
+    state.parents.set(node, parent);
+    if (state.emptyOnServer) setParent(node, parent);
   }
-
-  function hasVueOwner(resource: Resource): boolean {
-    return !!state.descriptor || reachesVueOwner(resource.node, new Set());
+  if (node.range) {
+    node.start = offset + node.range[0];
+    node.end = offset + node.range[1];
   }
+  state.nodes.push(node);
+  for (const child of children(node)) index(state, child, node, offset);
+}
 
-  function reachesVueOwner(node: AnyNode, seen: Set<AnyNode>): boolean {
-    for (let scope = owner(node, false); isFunction(scope); scope = owner(scope, false)) {
-      if (seen.has(scope)) return false;
-      seen.add(scope);
+function identity(state: ResourceState, expression: AnyNode): string | undefined {
+  const node = unwrap(expression);
+  if (node?.type === "Identifier") {
+    const variable = state.bindings.get(node);
+    return variable ? `binding:${state.variableIds.get(variable)}` : `global:${node.name}`;
+  }
+  if (node?.type === "Literal") return `literal:${JSON.stringify(node.value)}`;
+  if (node?.type === "ThisExpression") {
+    for (let current = state.parents.get(node); current; current = state.parents.get(current)) {
+      if (!isFunction(current) || current.type === "ArrowFunctionExpression") continue;
+      const option = componentOption(state, current);
+      return option ? `component:${option.options.start}` : undefined;
+    }
+  }
+  if (node?.type === "MemberExpression") {
+    const object = identity(state, node.object);
+    const member = memberName(node);
+    return object && member !== undefined ? `${object}[${JSON.stringify(member)}]` : undefined;
+  }
+  return undefined;
+}
+
+function browserApi(state: ResourceState, expression: AnyNode): string | undefined {
+  const node = unwrap(expression);
+  if (node?.type === "Identifier" && !state.bindings.get(node)) return node.name;
+  if (node?.type !== "MemberExpression") return;
+  const receiver = unwrap(node.object);
+  if (
+    receiver?.type === "Identifier" &&
+    GLOBAL_RECEIVERS.has(receiver.name) &&
+    !state.bindings.get(receiver)
+  )
+    return memberName(node);
+}
+
+function vueApi(state: ResourceState, expression: AnyNode): string | undefined {
+  return importedApi(state, expression, VUE_SOURCES);
+}
+
+function importedApi(
+  state: ResourceState,
+  expression: AnyNode,
+  sources: Set<string>,
+): string | undefined {
+  const node = unwrap(expression);
+  if (node?.type === "Identifier") {
+    const variable = state.bindings.get(node);
+    if (!variable) return node.name;
+    for (const definition of variable.defs) {
       if (
-        state.watchers.has(scope) ||
-        componentOption(scope) ||
-        isComponentSetup(scope) ||
-        isComposable(scope) ||
-        isScopeHook(state.parents.get(scope), scope)
+        definition.type === "ImportBinding" &&
+        definition.parent.type === "ImportDeclaration" &&
+        sources.has(definition.parent.source.value) &&
+        definition.node.type === "ImportSpecifier"
       )
-        return true;
+        return definition.node.imported.type === "Identifier"
+          ? definition.node.imported.name
+          : definition.node.imported.value;
+    }
+  }
+  if (node?.type === "MemberExpression") {
+    const variable = state.bindings.get(unwrap(node.object));
+    if (
+      variable?.defs.some(
+        (definition) =>
+          definition.type === "ImportBinding" &&
+          definition.parent.type === "ImportDeclaration" &&
+          sources.has(definition.parent.source.value) &&
+          definition.node.type === "ImportNamespaceSpecifier",
+      )
+    )
+      return memberName(node);
+  }
+}
+
+function owner(state: ResourceState, node: AnyNode, includeMountHooks = true): AnyNode {
+  let current = state.parents.get(node);
+  while (current) {
+    if (isFunction(current)) {
+      const call = state.parents.get(current);
       if (
-        functionBinding(scope)?.references.some((reference) => {
-          const call = callSite(reference.identifier);
-          return call && reachesVueOwner(call, seen);
-        })
-      )
-        return true;
-    }
-    return false;
-  }
-
-  function callSite(identifier: AnyNode): AnyNode {
-    const call = state.parents.get(identifier);
-    if (
-      call?.type === "CallExpression" &&
-      (call.callee === identifier || isScopeHook(call, identifier))
-    )
-      return call;
-  }
-
-  function callSites(fn: AnyNode): AnyNode[] | undefined {
-    const variable = functionBinding(fn);
-    if (
-      !variable ||
-      (state.descriptor &&
-        (renderTemplateReads(state.ctx).has(variable.name) ||
-          templateHandlerReads(state.ctx).has(variable.name)))
-    )
-      return undefined;
-    const calls: AnyNode[] = [];
-    for (const reference of variable.references) {
-      if (reference.init) continue;
-      const call = callSite(reference.identifier);
-      if (!call) return undefined;
-      calls.push(call);
-    }
-    return calls;
-  }
-
-  function entryInScope(node: AnyNode, scope: AnyNode, seen = new Set<AnyNode>()): AnyNode {
-    if (owner(node) === scope) return node;
-    const fn = owner(node, false);
-    if (!isFunction(fn) || seen.has(fn)) return undefined;
-    seen.add(fn);
-    const calls = callSites(fn);
-    return calls?.length === 1 ? entryInScope(calls[0], scope, seen) : undefined;
-  }
-
-  function activeVueScope(node: AnyNode, seen = new Set<AnyNode>()): AnyNode {
-    const fn = owner(node, false);
-    if (!runsSynchronously(node)) return undefined;
-    if (state.setupPrograms.has(fn)) return fn;
-    if (!isFunction(fn) || seen.has(fn) || state.watchers.has(fn)) return undefined;
-    if (isComposable(fn) || isComponentSetup(fn)) return fn;
-    const call = state.parents.get(fn);
-    if (isScopeHook(call, fn)) {
-      if (vueApi(call.callee) === "defineNuxtPlugin") return fn;
-      return activeVueScope(call, seen);
-    }
-    seen.add(fn);
-    const calls = callSites(fn);
-    if (!calls?.length) return undefined;
-    const scopes = calls.map((site) => activeVueScope(site, new Set(seen)));
-    return scopes.every((scope) => scope === scopes[0]) ? scopes[0] : undefined;
-  }
-
-  function runsSynchronously(node: AnyNode, resource?: ConditionEvidence): boolean {
-    const scope = owner(node, false);
-    return state.setupPrograms.has(scope) || !suspendsBefore(bodyOf(scope), node, resource);
-  }
-
-  function acquiresBeforeTeardown(node: AnyNode, seen = new Set<AnyNode>()): boolean {
-    if (!runsSynchronously(node)) return false;
-    const scope = owner(node, false);
-    if (seen.has(scope)) return false;
-    if (!isFunction(scope)) return true;
-    const next = new Set(seen).add(scope);
-    const registrations = state.watcherCalls.get(scope);
-    if (registrations) return registrations.every((site) => acquiresBeforeTeardown(site, next));
-    const hook = state.parents.get(scope);
-    if (isScopeHook(hook, scope)) return acquiresBeforeTeardown(hook, next);
-    return (callSites(scope) ?? []).every((call) => acquiresBeforeTeardown(call, next));
-  }
-
-  function canUseEventListener(resource: Resource): boolean {
-    if (state.watchers.has(resource.owner) && owner(resource.node, false) === resource.owner)
-      return watcherCleanup(resource);
-    const scope = activeVueScope(resource.node);
-    return !!scope && lifecycleCleanup(scope, resource, entryInScope(resource.node, scope));
-  }
-
-  function sharedListenerCleanup(resource: Resource): boolean {
-    const mounted = owner(resource.node, false);
-    if (!isScopeHook(state.parents.get(mounted), mounted) || resource.owner === mounted)
-      return false;
-    if (!acquiresBeforeTeardown(resource.node)) return false;
-    const callee = unwrap(resource.node.callee);
-    const implicitWindow = callee.type === "Identifier" && resource.event?.browser;
-    if (
-      (!implicitWindow && !stableAcrossInstances(callee.object)) ||
-      !resource.node.arguments.slice(0, 2).every(stableAcrossInstances)
-    )
-      return false;
-    for (
-      let guard = state.parents.get(resource.node);
-      guard && guard !== mounted;
-      guard = state.parents.get(guard)
-    ) {
-      if (guard.type !== "IfStatement" || !within(resource.node, guard.consequent)) continue;
-      const increment = counterGuard(guard, 1, "+=");
-      if (!increment || state.moduleBindings.get(increment.binding.name) !== increment.binding)
+        includeMountHooks &&
+        call?.type === "CallExpression" &&
+        call.arguments[0] === current &&
+        MOUNT_HOOKS.has(vueApi(state, call.callee) ?? "")
+      ) {
+        current = state.parents.get(call);
         continue;
-      const { binding, write } = increment;
-      return executes(
-        bodyOf(resource.owner),
-        (node) => {
-          if (
-            !isCleanupRegistration(node) ||
-            owner(node) !== resource.owner ||
-            !runsSynchronously(node, resource)
-          )
-            return false;
-          const cleanup = callback(node.arguments[0]);
-          if (!cleanup || cleanup.body.type !== "BlockStatement") return false;
-          return executes(
-            cleanup.body,
-            (statement) => {
-              const decrement = counterGuard(statement, 0, "-=");
-              if (decrement?.binding !== binding) return false;
-              const writes = binding.references.filter((reference) => reference.isWrite());
-              const balanced =
-                writes.length === 3 &&
-                writes.some(
-                  (reference) =>
-                    reference.init &&
-                    reference.writeExpr?.type === "Literal" &&
-                    reference.writeExpr.value === 0,
-                ) &&
-                writes.every(
-                  (reference) =>
-                    reference.init ||
-                    reference.identifier === write ||
-                    reference.identifier === decrement.write,
-                );
-              return (
-                balanced &&
-                executes(statement.consequent, (call) => disposes(call, resource), resource)
-              );
-            },
-            resource,
-          );
-        },
-        resource,
-        mayExit,
-        resource.node,
-      );
+      }
+      return current;
+    }
+    if (current.type === "Program") return current;
+    current = state.parents.get(current);
+  }
+  return node;
+}
+
+function componentOption(state: ResourceState, fn: AnyNode) {
+  const property = state.parents.get(fn);
+  if (property?.type !== "Property" || property.value !== fn) return undefined;
+  let name = propertyName(property);
+  let options = state.parents.get(property);
+  const group = state.parents.get(options);
+  if (group?.type === "Property" && ["methods", "computed"].includes(propertyName(group) ?? "")) {
+    name = propertyName(group);
+    options = state.parents.get(group);
+  }
+  if (!name || options?.type !== "ObjectExpression") return undefined;
+  const container = state.parents.get(options);
+  const factory =
+    container?.type === "CallExpression" && container.arguments[0] === options
+      ? vueApi(state, container.callee)
+      : undefined;
+  if (
+    container?.type === "ExportDefaultDeclaration" ||
+    ["defineComponent", "createApp", "createSSRApp"].includes(factory ?? "") ||
+    (container?.type === "VariableDeclarator" &&
+      state.bindings
+        .get(container.id)
+        ?.references.some(
+          (reference) =>
+            state.parents.get(reference.identifier)?.type === "ExportDefaultDeclaration",
+        ))
+  )
+    return { options, name, factory };
+}
+
+function isComponentSetup(state: ResourceState, fn: AnyNode): boolean {
+  if (componentOption(state, fn)?.name === "setup") return true;
+  const isSetupArgument = (node: AnyNode) => {
+    let argument = node;
+    let call = state.parents.get(argument);
+    while (call && unwrap(call) === node) {
+      argument = call;
+      call = state.parents.get(argument);
+    }
+    return (
+      call?.type === "CallExpression" &&
+      call.arguments[0] === argument &&
+      vueApi(state, call.callee) === "defineComponent" &&
+      callback(state, argument) === fn
+    );
+  };
+  return (
+    isSetupArgument(fn) ||
+    !!functionBinding(state, fn)?.references.some((reference) =>
+      isSetupArgument(reference.identifier),
+    )
+  );
+}
+
+function functionBinding(state: ResourceState, fn: AnyNode): Variable | null | undefined {
+  const declarator = state.parents.get(fn);
+  return state.bindings.get(
+    fn.id ?? (declarator?.type === "VariableDeclarator" ? declarator.id : undefined),
+  );
+}
+
+function listenerTarget(state: ResourceState, callee: AnyNode): string | undefined {
+  if (browserApi(state, callee))
+    return callee.object?.name === "document" ? "global:document" : "global:window";
+  return identity(state, callee.object);
+}
+
+function assignedHandle(state: ResourceState, node: AnyNode): string | undefined {
+  let current = node;
+  let parent = state.parents.get(current);
+  while (parent && unwrap(parent) === current) {
+    current = parent;
+    parent = state.parents.get(current);
+  }
+  if (parent?.type === "VariableDeclarator" && parent.init === current)
+    return identity(state, parent.id);
+  if (parent?.type === "AssignmentExpression" && parent.right === current)
+    return identity(state, parent.left);
+  return undefined;
+}
+
+function disposes(state: ResourceState, node: AnyNode, resource: Resource): boolean {
+  if (node.type !== "CallExpression") return false;
+  if (resource.event) {
+    const { event } = resource;
+    const callee = unwrap(node.callee);
+    return (
+      (browserApi(state, callee) === "removeEventListener" ||
+        (callee?.type === "MemberExpression" && memberName(callee) === "removeEventListener")) &&
+      event.target !== undefined &&
+      listenerTarget(state, callee) === event.target &&
+      event.type !== undefined &&
+      identity(state, node.arguments[0]) === event.type &&
+      event.listener !== undefined &&
+      identity(state, node.arguments[1]) === event.listener &&
+      event.capture !== undefined &&
+      captureValue(node.arguments[2]) === event.capture &&
+      !changedAfterAcquisition(state, event.target, resource, node) &&
+      !changedAfterAcquisition(state, event.type, resource, node) &&
+      !changedAfterAcquisition(state, event.listener, resource, node)
+    );
+  }
+  return (
+    releases(state, node, resource) &&
+    !changedAfterAcquisition(state, resource.handle, resource, node)
+  );
+}
+
+function releases(state: ResourceState, node: AnyNode, resource: Resource): boolean {
+  if (node.type !== "CallExpression" || !resource.handle) return false;
+  if (resource.kind === "interval" || resource.kind === "timeout") {
+    return (
+      ["clearInterval", "clearTimeout"].includes(browserApi(state, node.callee) ?? "") &&
+      identity(state, node.arguments[0]) === resource.handle
+    );
+  }
+  const callee = unwrap(node.callee);
+  return (
+    callee?.type === "MemberExpression" &&
+    memberName(callee) === (resource.kind === "observer" ? "disconnect" : "close") &&
+    identity(state, callee.object) === resource.handle
+  );
+}
+
+function callback(
+  state: ResourceState,
+  expression: AnyNode,
+  deferred = false,
+  seen = new Set<Variable>(),
+): AnyNode {
+  const node = unwrap(expression);
+  if (isFunction(node)) return node;
+  if (node?.type !== "Identifier") return undefined;
+  const variable = state.bindings.get(node);
+  if (!variable || seen.has(variable)) return undefined;
+  seen.add(variable);
+  for (const definition of variable?.defs ?? []) {
+    const init = definition.type === "Variable" ? definition.node.init : undefined;
+    if (
+      variable?.references.some(
+        (reference) =>
+          reference.isWrite() &&
+          reference.writeExpr !== init &&
+          (deferred || (reference.identifier as AnyNode).start < node.start),
+      )
+    )
+      return undefined;
+    if (definition.type === "FunctionName") return definition.node;
+    if (definition.type === "Variable") return callback(state, init, false, seen);
+  }
+}
+
+function changedAfterAcquisition(
+  state: ResourceState,
+  key: string | undefined,
+  resource: Resource,
+  disposal: AnyNode,
+): boolean {
+  if (!key) return false;
+  for (const node of state.nodes) {
+    if (
+      node.start <= resource.node.start ||
+      (owner(state, node) === owner(state, disposal) && node.start > disposal.start)
+    )
+      continue;
+    if (
+      node.type === "AssignmentExpression" &&
+      unwrap(node.right) !== resource.node &&
+      replaces(identity(state, node.left), key)
+    )
+      return true;
+    if (node.type === "UpdateExpression" && replaces(identity(state, node.argument), key))
+      return true;
+  }
+  return false;
+}
+
+function replaces(written: string | undefined, captured: string): boolean {
+  return written !== undefined && (written === captured || captured.startsWith(`${written}[`));
+}
+
+function conditionValue(
+  state: ResourceState,
+  node: AnyNode,
+  resource?: ConditionEvidence,
+): boolean | undefined {
+  node = unwrap(node);
+  if (node?.type === "Literal") return Boolean(node.value);
+  const clientValue = clientFlagValue(state, node);
+  if (resource && clientValue !== undefined && acquiresOnlyOnClient(state, resource.node))
+    return clientValue;
+  if (node?.type === "UnaryExpression" && node.operator === "!") {
+    const value = conditionValue(state, node.argument, resource);
+    return value === undefined ? undefined : !value;
+  }
+  const key = identity(state, node);
+  if (key !== undefined && (key === resource?.handle || key === resource?.event?.target))
+    return true;
+  if (resource?.handle && node?.type === "BinaryExpression") {
+    const sides = [node.left, node.right];
+    const nullish = sides.some((side) => isNullish(state, side));
+    if (nullish && sides.some((side) => identity(state, side) === resource.handle)) {
+      if (node.operator === "!==" || node.operator === "!=") return true;
+      if (node.operator === "===" || node.operator === "==") return false;
+    }
+  }
+  return undefined;
+}
+
+function clientFlagValue(state: ResourceState, node: AnyNode): boolean | undefined {
+  node = unwrap(node);
+  if (state.ctx.project.framework !== "nuxt" || !node) return undefined;
+  if (node.type === "UnaryExpression" && node.operator === "!") {
+    const value = clientFlagValue(state, node.argument);
+    return value === undefined ? undefined : !value;
+  }
+  if (node.type !== "MemberExpression") return undefined;
+  const object = unwrap(node.object);
+  if (
+    isImportMeta(object) ? node.computed : object?.name !== "process" || state.bindings.get(object)
+  )
+    return undefined;
+  const name = memberName(node);
+  return name === "client" ? true : name === "server" ? false : undefined;
+}
+
+function insideClientGuard(state: ResourceState, node: AnyNode): boolean {
+  for (
+    let parent = state.parents.get(node);
+    parent;
+    node = parent, parent = state.parents.get(node)
+  ) {
+    if (
+      (["IfStatement", "ConditionalExpression"].includes(parent.type) &&
+        ((parent.consequent === node && clientFlagValue(state, parent.test) === true) ||
+          (parent.alternate === node && clientFlagValue(state, parent.test) === false))) ||
+      (parent.type === "LogicalExpression" &&
+        parent.right === node &&
+        ((parent.operator === "&&" && clientFlagValue(state, parent.left) === true) ||
+          (parent.operator === "||" && clientFlagValue(state, parent.left) === false)))
+    )
+      return true;
+  }
+  return false;
+}
+
+function acquiresOnlyOnClient(state: ResourceState, acquisition: AnyNode): boolean {
+  const callee = unwrap(acquisition.callee);
+  const receiver = unwrap(callee.object);
+  if (callee.type === "Identifier" && browserApi(state, callee) === "addEventListener") return true;
+  if (browserApi(state, callee) && ["window", "document", "self"].includes(receiver?.name))
+    return true;
+  return runsOnlyOnClient(state, acquisition);
+}
+
+function runsOnlyOnClient(state: ResourceState, node: AnyNode, seen = new Set<AnyNode>()): boolean {
+  const scope = owner(state, node, false);
+  if (isMountCallback(state, scope)) return true;
+  const option = componentOption(state, scope);
+  if (option?.factory === "createApp" || ["beforeMount", "mounted"].includes(option?.name ?? ""))
+    return true;
+  if (insideClientGuard(state, node)) return true;
+  const calls = state.watcherCalls.get(scope);
+  if (calls?.length) {
+    if (seen.has(scope)) return false;
+    const next = new Set(seen).add(scope);
+    // `watch(open, onChange)` is lazy, but a direct `onChange(true)` from setup runs during SSR.
+    const direct = (functionBinding(state, scope)?.references ?? []).flatMap((reference) => {
+      const call = state.parents.get(reference.identifier);
+      return call?.type === "CallExpression" && call.callee === reference.identifier ? [call] : [];
+    });
+    return (
+      direct.every((site) => runsOnlyOnClient(state, site, next)) &&
+      calls.every((call) => {
+        const callOwner = owner(state, call, false);
+        return (
+          insideClientGuard(state, call) ||
+          skipsDuringSsr(state, call) ||
+          isMountCallback(state, callOwner) ||
+          (state.clientComponent &&
+            (state.setupPrograms.has(callOwner) || isComponentSetup(state, callOwner))) ||
+          (state.emptyOnServer &&
+            vueApi(state, call.callee) === "watch" &&
+            call.arguments[1] === scope &&
+            isClientGuardedExecution(
+              node,
+              {
+                source: state.ctx.file.text,
+                nuxt: state.ctx.project.nuxt,
+                vueSfc: true,
+                emptyOnServer: state.emptyOnServer,
+              },
+              () => false,
+            ))
+        );
+      })
+    );
+  }
+  // A local helper runs only on the client when every caller does, e.g. a lazy watcher.
+  if (!isFunction(scope) || seen.has(scope) || exported(state, scope)) return false;
+  if (isScopeHook(state, state.parents.get(scope), scope)) return false;
+  const sites = callSites(state, scope);
+  const next = new Set(seen).add(scope);
+  return (
+    !!sites?.length &&
+    sites.every(
+      (site) =>
+        MOUNT_HOOKS.has(vueApi(state, site.callee) ?? "") || runsOnlyOnClient(state, site, next),
+    )
+  );
+}
+
+function exported(state: ResourceState, fn: AnyNode): boolean {
+  let declaration = state.parents.get(fn);
+  if (declaration?.type === "VariableDeclarator")
+    declaration = state.parents.get(state.parents.get(declaration));
+  return (
+    declaration?.type === "ExportNamedDeclaration" ||
+    declaration?.type === "ExportDefaultDeclaration"
+  );
+}
+
+function isMountCallback(state: ResourceState, scope: AnyNode): boolean {
+  const hook = state.parents.get(scope);
+  return isScopeHook(state, hook, scope) && MOUNT_HOOKS.has(vueApi(state, hook.callee) ?? "");
+}
+
+function skipsDuringSsr(state: ResourceState, call: AnyNode): boolean {
+  const api = vueApi(state, call.callee);
+  if (api === "watchPostEffect") return true;
+  if (api !== "watch") return false;
+  const options = unwrap(call.arguments[2]);
+  if (!options) return true;
+  return (
+    options.type === "ObjectExpression" &&
+    options.properties.every((property: AnyNode) => {
+      const name = propertyName(property);
+      if (property.type !== "Property" || property.computed || name === undefined) return false;
+      const value = unwrap(property.value);
+      if (name === "immediate") return value?.type === "Literal" && !value.value;
+      if (name === "flush") return value?.type === "Literal" && value.value !== "sync";
+      return true;
+    })
+  );
+}
+
+function mayExit(
+  state: ResourceState,
+  node: AnyNode,
+  resource?: ConditionEvidence,
+  reached?: AnyNode,
+): boolean {
+  if (!node || isFunction(node)) return false;
+  if (reached && node.end <= reached.start) return false;
+  if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
+  if (node.type === "IfStatement") {
+    const value = conditionValue(state, node.test, resource);
+    if (value !== undefined)
+      return mayExit(state, value ? node.consequent : node.alternate, resource, reached);
+    if (reached && within(reached, node.consequent))
+      return mayExit(state, node.consequent, resource, reached);
+    if (reached && within(reached, node.alternate))
+      return mayExit(state, node.alternate, resource, reached);
+  }
+  return children(node).some((child) => mayExit(state, child, resource, reached));
+}
+
+function executes(
+  state: ResourceState,
+  node: AnyNode,
+  predicate: (node: AnyNode) => boolean,
+  resource?: ConditionEvidence,
+  exits: (
+    state: ResourceState,
+    node: AnyNode,
+    resource?: ConditionEvidence,
+    reached?: AnyNode,
+  ) => boolean = mayExit,
+  reached?: AnyNode,
+): boolean {
+  if (!node || isFunction(node)) return false;
+  if (predicate(node)) return true;
+  const run = (child: AnyNode) => executes(state, child, predicate, resource, exits, reached);
+  if (node.type === "BlockStatement" || node.type === "Program") {
+    for (const statement of node.body) {
+      if (run(statement)) return true;
+      const canExit = reached && statement.end <= reached.start ? alwaysExits : exits;
+      if (canExit(state, statement, resource, reached)) break;
     }
     return false;
   }
-
-  function stableAcrossInstances(expression: AnyNode): boolean {
-    const node = unwrap(expression);
-    if (node?.type === "Literal") return true;
-    if (node?.type !== "Identifier") return false;
-    const binding = state.bindings.get(node);
-    return (
-      !binding ||
-      (state.moduleBindings.get(binding.name) === binding &&
-        binding.references.every((reference) => !reference.isWrite() || reference.init))
-    );
+  if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
+    if (run(node.test)) return true;
+    const value = conditionValue(state, node.test, resource);
+    if (value !== undefined) return run(value ? node.consequent : node.alternate);
+    if (reached && within(reached, node.consequent)) return run(node.consequent);
+    if (reached && within(reached, node.alternate)) return run(node.alternate);
+    // When only paths that always exit stop the search, a branch that always exits never
+    // reaches what follows, so it holds vacuously.
+    const holds = (branch: AnyNode) =>
+      run(branch) || (exits === alwaysExits && !!branch && alwaysExits(state, branch, resource));
+    return holds(node.consequent) && holds(node.alternate);
   }
-
-  function counterGuard(guard: AnyNode, count: number, operator: "+=" | "-=") {
-    const test = guard.type === "IfStatement" ? unwrap(guard.test) : undefined;
-    if (test?.type !== "BinaryExpression" || test.operator !== "===") return undefined;
+  if (node.type === "TryStatement") {
+    return run(node.finalizer) || (!!node.handler && run(node.block) && run(node.handler.body));
+  }
+  if (node.type === "LogicalExpression") {
+    if (run(node.left)) return true;
+    const value = conditionValue(state, node.left, resource);
     if (
-      test.left.type !== "Identifier" ||
-      test.right.type !== "Literal" ||
-      test.right.value !== count
+      (node.operator === "&&" && value === true) ||
+      (node.operator === "||" && value === false) ||
+      (reached && within(reached, node.right))
     )
-      return undefined;
-    const binding = state.bindings.get(test.left);
-    const block = state.parents.get(guard);
-    if (!binding || block?.type !== "BlockStatement") return undefined;
-    const previous = block.body[block.body.indexOf(guard) - 1];
-    const change = previous?.type === "ExpressionStatement" ? previous.expression : undefined;
-    if (
-      change?.type === "AssignmentExpression" &&
-      change.operator === operator &&
-      state.bindings.get(change.left) === binding &&
-      change.right.type === "Literal" &&
-      change.right.value === 1
-    )
-      return { binding, write: change.left };
+      return run(node.right);
+    return false;
   }
-
-  function suspendsBefore(
-    node: AnyNode,
-    registration: AnyNode,
-    resource?: ConditionEvidence,
-  ): boolean {
-    if (!node || isFunction(node) || node.start >= registration.end) return false;
-    const containsRegistration = (candidate: AnyNode) =>
-      candidate && candidate.start <= registration.start && candidate.end >= registration.end;
-    if (node.type === "AwaitExpression" && !containsRegistration(node)) return true;
-    if (node.type === "ForOfStatement" && node.await && !containsRegistration(node.right))
-      return true;
-    if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
-      if (suspendsBefore(node.test, registration, resource)) return true;
-      if (containsRegistration(node.test)) return false;
-      for (const branch of [node.consequent, node.alternate]) {
-        if (containsRegistration(branch)) return suspendsBefore(branch, registration, resource);
-      }
-      const value = conditionValue(node.test, resource);
-      if (value !== undefined)
-        return suspendsBefore(value ? node.consequent : node.alternate, registration, resource);
-      return (
-        suspendsBefore(node.consequent, registration, resource) ||
-        suspendsBefore(node.alternate, registration, resource)
-      );
-    }
-    if (node.type === "BlockStatement") {
-      for (const statement of node.body) {
-        if (suspendsBefore(statement, registration, resource)) return true;
-        if (
-          containsRegistration(statement) ||
-          executes(
-            statement,
-            (candidate) =>
-              candidate.type === "ReturnStatement" || candidate.type === "ThrowStatement",
-            resource,
-          )
-        )
-          break;
-      }
-      return false;
-    }
-    return children(node).some((child) => suspendsBefore(child, registration, resource));
+  if (
+    [
+      "WhileStatement",
+      "ForStatement",
+      "ForInStatement",
+      "ForOfStatement",
+      "SwitchStatement",
+    ].includes(node.type)
+  )
+    return false;
+  if (node.type === "CallExpression" && MOUNT_HOOKS.has(vueApi(state, node.callee) ?? "")) {
+    const mounted = callback(state, node.arguments[0]);
+    if (mounted && run(mounted.body)) return true;
   }
+  return children(node).some(run);
+}
 
-  function cleansWatcher(resource: Resource): boolean {
-    if (!state.watchers.has(resource.owner) || owner(resource.node, false) !== resource.owner)
-      return false;
-    if (releasesBeforeReuse(resource) && releasedOnTeardown(resource)) return true;
-    if (resource.event && stableWatcherListener(resource) && releasedOnTeardown(resource))
-      return true;
-    return (
-      watcherCleanup(resource) ||
-      executes(
-        resource.owner.body,
-        (node) =>
-          owner(node, false) === resource.owner &&
-          node.start > resource.node.start &&
-          disposes(node, resource),
-        resource,
-        mayExit,
-        resource.node,
-      )
-    );
-  }
-
-  function stableWatcherListener(resource: Resource): boolean {
-    if (resource.event?.capture === undefined) return false;
-    const stable = (expression: AnyNode) => {
-      const node = unwrap(expression);
-      if (node?.type === "Literal") return true;
-      if (node?.type !== "Identifier") return false;
-      const binding = state.bindings.get(node);
-      return (
-        !!binding &&
-        binding.identifiers.every((identifier) => !within(identifier, resource.owner)) &&
-        binding.references.every((reference) => !reference.isWrite() || reference.init)
-      );
-    };
-    return (
-      resource.event.browser &&
-      stable(resource.node.arguments[0]) &&
-      stable(resource.node.arguments[1])
-    );
-  }
-
-  function watcherCleanup(resource: Resource): boolean {
-    const parameter = state.watchers.get(resource.owner);
-    const registrar = parameter?.type === "Identifier" ? state.bindings.get(parameter) : undefined;
-    return executes(
+function transfers(state: ResourceState, resource: Resource): boolean {
+  if (resource.owner.type === "Program") return false;
+  if (discardedCallbackReturn(state, resource.owner)) return false;
+  if (
+    resource.handle &&
+    executes(
+      state,
       resource.owner.body,
-      (node) => {
-        if (owner(node, false) !== resource.owner) return false;
-        if (node.type !== "CallExpression") return false;
-        const callee = unwrap(node.callee);
-        const boundCleanup =
-          registrar &&
-          state.bindings.get(callee) === registrar &&
-          !registrar.references.some(
-            (reference) =>
-              reference.isWrite() && (reference.identifier as AnyNode).start < node.start,
-          );
-        const watcherCleanup =
-          vueApi(callee) === "onWatcherCleanup" &&
-          !suspendsBefore(resource.owner.body, node, resource);
-        if (!boundCleanup && !watcherCleanup) return false;
-        const cleanup = callback(node.arguments[0]);
+      (node) =>
+        node.type === "ReturnStatement" && identity(state, node.argument) === resource.handle,
+      resource,
+      mayExit,
+      resource.node,
+    )
+  )
+    return true;
+
+  for (let fn = resource.owner; isFunction(fn); fn = owner(state, fn, false)) {
+    if (!isComposable(state, fn)) continue;
+    const returnsDisposer = (value: AnyNode) => {
+      const functions =
+        value?.type === "ObjectExpression"
+          ? value.properties
+              .filter((property: AnyNode) => property.type === "Property")
+              .map((property: AnyNode) => property.value)
+          : [value];
+      return functions.some((expression: AnyNode) => {
+        const disposer = callback(state, expression);
         return (
-          !!cleanup &&
-          executes(
-            cleanup.body,
-            (call) => (resource.event ? disposesThrough(call, resource) : disposes(call, resource)),
-            resource,
-          )
+          !!disposer &&
+          executes(state, disposer.body, (call) => disposesThrough(state, call, resource), resource)
+        );
+      });
+    };
+    return fn.body.type === "BlockStatement"
+      ? executes(
+          state,
+          fn.body,
+          (node) => node.type === "ReturnStatement" && returnsDisposer(node.argument),
+          resource,
+        )
+      : returnsDisposer(fn.body);
+  }
+  return false;
+}
+
+function discardedCallbackReturn(state: ResourceState, functionNode: AnyNode): boolean {
+  return state.nodes.some((node) => {
+    if (node.type !== "CallExpression") return false;
+    const api = vueApi(state, node.callee);
+    const callbackArgument = api === "watch" ? node.arguments[1] : node.arguments[0];
+    if (
+      api &&
+      (WATCHERS.has(api) || MOUNT_HOOKS.has(api)) &&
+      callback(state, callbackArgument) === functionNode
+    )
+      return true;
+    const callee = unwrap(node.callee);
+    return (
+      callee?.type === "MemberExpression" &&
+      memberName(callee) === "forEach" &&
+      callback(state, node.arguments[0]) === functionNode
+    );
+  });
+}
+
+function cleans(state: ResourceState, resource: Resource): boolean {
+  if (
+    executes(
+      state,
+      bodyOf(resource.owner),
+      (node) =>
+        node.start > resource.node.start &&
+        owner(state, node, false) === owner(state, resource.node, false) &&
+        disposes(state, node, resource),
+      resource,
+      mayExit,
+      resource.node,
+    )
+  )
+    return true;
+  if (isFunction(resource.owner) && optionsCleanup(state, resource)) return true;
+  if (
+    !insideWatcher(state, resource.node) &&
+    lifecycleCleanup(state, resource.owner, resource, resource.node)
+  )
+    return true;
+  if (helperCleanup(state, resource)) return true;
+  if (!resource.event || insideWatcher(state, resource.node)) return false;
+  for (
+    let scope = owner(state, resource.owner, false);
+    scope !== resource.owner && scope;
+    scope = isFunction(scope) ? owner(state, scope, false) : undefined
+  ) {
+    if (lifecycleCleanup(state, scope, resource, entryInScope(state, resource.node, scope)))
+      return true;
+  }
+  return sharedListenerCleanup(state, resource);
+}
+
+// `function start() { stop(); timer = setInterval(...) }` with `onBeforeUnmount(stop)`: a local
+// helper that reuses one outer handle releases it before every reassignment, and teardown
+// releases the last one, so no run's resource is lost.
+function helperCleanup(state: ResourceState, resource: Resource): boolean {
+  return (
+    !resource.event &&
+    isFunction(resource.owner) &&
+    !state.watchers.has(resource.owner) &&
+    !insideWatcher(state, resource.node) &&
+    owner(state, resource.node, false) === resource.owner &&
+    releasesBeforeReuse(state, resource) &&
+    releasedOnTeardown(state, resource)
+  );
+}
+
+function bodyOf(scope: AnyNode): AnyNode {
+  return isFunction(scope) ? scope.body : scope;
+}
+
+function optionsCleanup(state: ResourceState, resource: Resource): boolean {
+  const option = componentOption(state, resource.owner);
+  if (!option || !OPTIONS_ACQUIRE.has(option.name)) return false;
+  if (!acquiresOnlyOnClient(state, resource.node) || !runsSynchronously(state, resource.node))
+    return false;
+  return option.options.properties.some((property: AnyNode) => {
+    if (!OPTIONS_CLEANUP.has(propertyName(property) ?? "") || !isFunction(property.value))
+      return false;
+    return executes(
+      state,
+      property.value.body,
+      (call) => disposes(state, call, resource),
+      resource,
+    );
+  });
+}
+
+function lifecycleCleanup(
+  state: ResourceState,
+  scope: AnyNode,
+  resource: Resource,
+  reached?: AnyNode,
+): boolean {
+  if (!acquiresBeforeTeardown(state, resource.node)) return false;
+  return executes(
+    state,
+    bodyOf(scope),
+    (node) => {
+      if (!isCleanupRegistration(state, node) || owner(state, node) !== scope) return false;
+      if (!runsSynchronously(state, node, resource)) return false;
+      const cleanup = callback(state, node.arguments[0]);
+      return (
+        !!cleanup &&
+        executes(
+          state,
+          cleanup.body,
+          (call) =>
+            resource.event
+              ? disposesThrough(state, call, resource)
+              : disposes(state, call, resource),
+          resource,
+        )
+      );
+    },
+    resource,
+    mayExit,
+    reached,
+  );
+}
+
+function isComposable(state: ResourceState, fn: AnyNode): boolean {
+  return /^use[A-Z0-9]/.test(functionBinding(state, fn)?.name ?? "");
+}
+
+function isScopeHook(state: ResourceState, call: AnyNode, fn: AnyNode): boolean {
+  if (call?.type !== "CallExpression" || call.arguments[0] !== fn) return false;
+  const api = vueApi(state, call.callee);
+  return (
+    MOUNT_HOOKS.has(api ?? "") ||
+    (state.ctx.project.framework === "nuxt" && api === "defineNuxtPlugin")
+  );
+}
+
+function hasVueOwner(state: ResourceState, resource: Resource): boolean {
+  return !!state.descriptor || reachesVueOwner(state, resource.node, new Set());
+}
+
+function reachesVueOwner(state: ResourceState, node: AnyNode, seen: Set<AnyNode>): boolean {
+  for (
+    let scope = owner(state, node, false);
+    isFunction(scope);
+    scope = owner(state, scope, false)
+  ) {
+    if (seen.has(scope)) return false;
+    seen.add(scope);
+    if (
+      state.watchers.has(scope) ||
+      componentOption(state, scope) ||
+      isComponentSetup(state, scope) ||
+      isComposable(state, scope) ||
+      isScopeHook(state, state.parents.get(scope), scope)
+    )
+      return true;
+    if (
+      functionBinding(state, scope)?.references.some((reference) => {
+        const call = callSite(state, reference.identifier);
+        return call && reachesVueOwner(state, call, seen);
+      })
+    )
+      return true;
+  }
+  return false;
+}
+
+function callSite(state: ResourceState, identifier: AnyNode): AnyNode {
+  const call = state.parents.get(identifier);
+  if (
+    call?.type === "CallExpression" &&
+    (call.callee === identifier || isScopeHook(state, call, identifier))
+  )
+    return call;
+}
+
+function callSites(state: ResourceState, fn: AnyNode): AnyNode[] | undefined {
+  const variable = functionBinding(state, fn);
+  if (
+    !variable ||
+    (state.descriptor &&
+      (renderTemplateReads(state.ctx).has(variable.name) ||
+        templateHandlerReads(state.ctx).has(variable.name)))
+  )
+    return undefined;
+  const calls: AnyNode[] = [];
+  for (const reference of variable.references) {
+    if (reference.init) continue;
+    const call = callSite(state, reference.identifier);
+    if (!call) return undefined;
+    calls.push(call);
+  }
+  return calls;
+}
+
+function entryInScope(
+  state: ResourceState,
+  node: AnyNode,
+  scope: AnyNode,
+  seen = new Set<AnyNode>(),
+): AnyNode {
+  if (owner(state, node) === scope) return node;
+  const fn = owner(state, node, false);
+  if (!isFunction(fn) || seen.has(fn)) return undefined;
+  seen.add(fn);
+  const calls = callSites(state, fn);
+  return calls?.length === 1 ? entryInScope(state, calls[0], scope, seen) : undefined;
+}
+
+function activeVueScope(state: ResourceState, node: AnyNode, seen = new Set<AnyNode>()): AnyNode {
+  const fn = owner(state, node, false);
+  if (!runsSynchronously(state, node)) return undefined;
+  if (state.setupPrograms.has(fn)) return fn;
+  if (!isFunction(fn) || seen.has(fn) || state.watchers.has(fn)) return undefined;
+  if (isComposable(state, fn) || isComponentSetup(state, fn)) return fn;
+  const call = state.parents.get(fn);
+  if (isScopeHook(state, call, fn)) {
+    if (vueApi(state, call.callee) === "defineNuxtPlugin") return fn;
+    return activeVueScope(state, call, seen);
+  }
+  seen.add(fn);
+  const calls = callSites(state, fn);
+  if (!calls?.length) return undefined;
+  const scopes = calls.map((site) => activeVueScope(state, site, new Set(seen)));
+  return scopes.every((scope) => scope === scopes[0]) ? scopes[0] : undefined;
+}
+
+function runsSynchronously(
+  state: ResourceState,
+  node: AnyNode,
+  resource?: ConditionEvidence,
+): boolean {
+  const scope = owner(state, node, false);
+  return state.setupPrograms.has(scope) || !suspendsBefore(state, bodyOf(scope), node, resource);
+}
+
+function acquiresBeforeTeardown(
+  state: ResourceState,
+  node: AnyNode,
+  seen = new Set<AnyNode>(),
+): boolean {
+  if (!runsSynchronously(state, node)) return false;
+  const scope = owner(state, node, false);
+  if (seen.has(scope)) return false;
+  if (!isFunction(scope)) return true;
+  const next = new Set(seen).add(scope);
+  const registrations = state.watcherCalls.get(scope);
+  if (registrations)
+    return registrations.every((site) => acquiresBeforeTeardown(state, site, next));
+  const hook = state.parents.get(scope);
+  if (isScopeHook(state, hook, scope)) return acquiresBeforeTeardown(state, hook, next);
+  return (callSites(state, scope) ?? []).every((call) => acquiresBeforeTeardown(state, call, next));
+}
+
+function canUseEventListener(state: ResourceState, resource: Resource): boolean {
+  if (state.watchers.has(resource.owner) && owner(state, resource.node, false) === resource.owner)
+    return watcherCleanup(state, resource);
+  const scope = activeVueScope(state, resource.node);
+  return (
+    !!scope && lifecycleCleanup(state, scope, resource, entryInScope(state, resource.node, scope))
+  );
+}
+
+function sharedListenerCleanup(state: ResourceState, resource: Resource): boolean {
+  const mounted = owner(state, resource.node, false);
+  if (!isScopeHook(state, state.parents.get(mounted), mounted) || resource.owner === mounted)
+    return false;
+  if (!acquiresBeforeTeardown(state, resource.node)) return false;
+  const callee = unwrap(resource.node.callee);
+  const implicitWindow = callee.type === "Identifier" && resource.event?.browser;
+  if (
+    (!implicitWindow && !stableAcrossInstances(state, callee.object)) ||
+    !resource.node.arguments
+      .slice(0, 2)
+      .every((argument: AnyNode) => stableAcrossInstances(state, argument))
+  )
+    return false;
+  for (
+    let guard = state.parents.get(resource.node);
+    guard && guard !== mounted;
+    guard = state.parents.get(guard)
+  ) {
+    if (guard.type !== "IfStatement" || !within(resource.node, guard.consequent)) continue;
+    const increment = counterGuard(state, guard, 1, "+=");
+    if (!increment || state.moduleBindings.get(increment.binding.name) !== increment.binding)
+      continue;
+    const { binding, write } = increment;
+    return executes(
+      state,
+      bodyOf(resource.owner),
+      (node) => {
+        if (
+          !isCleanupRegistration(state, node) ||
+          owner(state, node) !== resource.owner ||
+          !runsSynchronously(state, node, resource)
+        )
+          return false;
+        const cleanup = callback(state, node.arguments[0]);
+        if (!cleanup || cleanup.body.type !== "BlockStatement") return false;
+        return executes(
+          state,
+          cleanup.body,
+          (statement) => {
+            const decrement = counterGuard(state, statement, 0, "-=");
+            if (decrement?.binding !== binding) return false;
+            const writes = binding.references.filter((reference) => reference.isWrite());
+            const balanced =
+              writes.length === 3 &&
+              writes.some(
+                (reference) =>
+                  reference.init &&
+                  reference.writeExpr?.type === "Literal" &&
+                  reference.writeExpr.value === 0,
+              ) &&
+              writes.every(
+                (reference) =>
+                  reference.init ||
+                  reference.identifier === write ||
+                  reference.identifier === decrement.write,
+              );
+            return (
+              balanced &&
+              executes(
+                state,
+                statement.consequent,
+                (call) => disposes(state, call, resource),
+                resource,
+              )
+            );
+          },
+          resource,
         );
       },
       resource,
@@ -1442,455 +1378,650 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
       resource.node,
     );
   }
+  return false;
+}
 
-  function disposesThrough(node: AnyNode, resource: Resource, seen = new Set<AnyNode>()): boolean {
-    if (node.type !== "CallExpression") return false;
-    if (disposes(node, resource)) return true;
-    const helper = callback(node.callee, true);
-    if (!helper || helper.async || seen.has(helper)) return false;
-    const next = new Set(seen).add(helper);
-    return executes(helper.body, (call) => disposesThrough(call, resource, next), resource);
-  }
+function stableAcrossInstances(state: ResourceState, expression: AnyNode): boolean {
+  const node = unwrap(expression);
+  if (node?.type === "Literal") return true;
+  if (node?.type !== "Identifier") return false;
+  const binding = state.bindings.get(node);
+  return (
+    !binding ||
+    (state.moduleBindings.get(binding.name) === binding &&
+      binding.references.every((reference) => !reference.isWrite() || reference.init))
+  );
+}
 
-  // Helpers must release on every path through their own body: a `return` inside a helper
-  // returns to the caller, which still goes on to reuse the handle.
-  function releasesThrough(
-    node: AnyNode,
-    resource: Resource,
-    deferred = false,
-    seen = new Set<AnyNode>(),
-  ): boolean {
-    if (node.type !== "CallExpression") return false;
-    if (releases(node, resource)) return !emptiedBefore(node, resource);
-    const helper = callback(node.callee, deferred);
-    if (!helper || helper.generator || seen.has(helper)) return false;
-    const next = new Set(seen).add(helper);
-    return executes(
-      helper.body,
-      (call) =>
-        (deferred ||
-          (owner(call, false) === helper &&
-            (!helper.async || !suspendsBefore(helper.body, call, resource)))) &&
-        releasesThrough(call, resource, deferred, next),
-      resource,
-    );
-  }
+function counterGuard(state: ResourceState, guard: AnyNode, count: number, operator: "+=" | "-=") {
+  const test = guard.type === "IfStatement" ? unwrap(guard.test) : undefined;
+  if (test?.type !== "BinaryExpression" || test.operator !== "===") return undefined;
+  if (
+    test.left.type !== "Identifier" ||
+    test.right.type !== "Literal" ||
+    test.right.value !== count
+  )
+    return undefined;
+  const binding = state.bindings.get(test.left);
+  const block = state.parents.get(guard);
+  if (!binding || block?.type !== "BlockStatement") return undefined;
+  const previous = block.body[block.body.indexOf(guard) - 1];
+  const change = previous?.type === "ExpressionStatement" ? previous.expression : undefined;
+  if (
+    change?.type === "AssignmentExpression" &&
+    change.operator === operator &&
+    state.bindings.get(change.left) === binding &&
+    change.right.type === "Literal" &&
+    change.right.value === 1
+  )
+    return { binding, write: change.left };
+}
 
-  // `timer = undefined; clearInterval(timer)` releases nothing.
-  function emptiedBefore(release: AnyNode, resource: Resource): boolean {
-    const scope = owner(release, false);
-    const previous = state.nodes
-      .filter(
-        (node) =>
-          node.type === "AssignmentExpression" &&
-          node.end <= release.start &&
-          node.start > scope.start &&
-          owner(node, false) === scope &&
-          identity(node.left) === resource.handle,
-      )
-      .at(-1);
-    return !!previous && isNullish(previous.right);
-  }
-
-  // A watcher that reuses one outer handle owns the previous run's resource through that handle:
-  // releasing it before every reassignment plus on teardown is the cleanup onWatcherCleanup would do.
-  function releasesBeforeReuse(resource: Resource): boolean {
-    if (!resource.handle || resource.kind === "listener") return false;
-    // A path that returns early never reaches the acquisition, so only paths that always exit
-    // stop the search.
-    const walk = (body: AnyNode, predicate: (node: AnyNode) => boolean) =>
-      executes(body, predicate, resource, alwaysExits);
+function suspendsBefore(
+  state: ResourceState,
+  node: AnyNode,
+  registration: AnyNode,
+  resource?: ConditionEvidence,
+): boolean {
+  if (!node || isFunction(node) || node.start >= registration.end) return false;
+  const containsRegistration = (candidate: AnyNode) =>
+    candidate && candidate.start <= registration.start && candidate.end >= registration.end;
+  if (node.type === "AwaitExpression" && !containsRegistration(node)) return true;
+  if (node.type === "ForOfStatement" && node.await && !containsRegistration(node.right))
+    return true;
+  if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
+    if (suspendsBefore(state, node.test, registration, resource)) return true;
+    if (containsRegistration(node.test)) return false;
+    for (const branch of [node.consequent, node.alternate]) {
+      if (containsRegistration(branch))
+        return suspendsBefore(state, branch, registration, resource);
+    }
+    const value = conditionValue(state, node.test, resource);
+    if (value !== undefined)
+      return suspendsBefore(
+        state,
+        value ? node.consequent : node.alternate,
+        registration,
+        resource,
+      );
     return (
-      !overwrittenInRun(resource, walk) &&
-      (walk(
-        resource.owner.body,
-        (node) => node.start < resource.node.start && releasesThrough(node, resource),
-      ) ||
-        acquiredOnlyWhenEmpty(resource) ||
-        releasedOnEnteringPreviousValue(resource))
+      suspendsBefore(state, node.consequent, registration, resource) ||
+      suspendsBefore(state, node.alternate, registration, resource)
     );
   }
-
-  // `if (!timer) timer = setInterval(...)`: the handle is empty at the acquisition, so nothing is
-  // lost, as long as every write that empties the handle releases it first.
-  function acquiredOnlyWhenEmpty(resource: Resource): boolean {
-    if (suspendsBefore(resource.owner.body, resource.node, resource)) return false;
-    if (!guardedBy(resource, (test) => impliesEmpty(test, resource.handle!))) return false;
-    return state.nodes.every((node) => {
-      if (node.type === "UpdateExpression" && identity(node.argument) === resource.handle)
-        return false;
-      if (node.type !== "AssignmentExpression" || identity(node.left) !== resource.handle)
-        return true;
-      if (node.operator !== "=") return false;
-      if (acquisitionKind(node.right) === resource.kind) return true;
-      if (!empties(node.right)) return false;
-      if (resource.kind === "timeout" && within(node, resource.node.arguments[0])) return true;
-      return releasedOnPathTo(node, owner(node, false), resource, () => true);
-    });
+  if (node.type === "BlockStatement") {
+    for (const statement of node.body) {
+      if (suspendsBefore(state, statement, registration, resource)) return true;
+      if (
+        containsRegistration(statement) ||
+        executes(
+          state,
+          statement,
+          (candidate) =>
+            candidate.type === "ReturnStatement" || candidate.type === "ThrowStatement",
+          resource,
+        )
+      )
+        break;
+    }
+    return false;
   }
+  return children(node).some((child) => suspendsBefore(state, child, registration, resource));
+}
 
-  // `watch(status, (value, previous) => { if (value === "on") clear(); else if (previous === "on") acquire() })`:
-  // the run before an acquisition saw the value "on" and released the handle, and only this
-  // watcher writes it.
-  function releasedOnEnteringPreviousValue(resource: Resource): boolean {
-    const calls = state.watcherCalls.get(resource.owner) ?? [];
-    if (calls.length !== 1 || vueApi(calls[0].callee) !== "watch") return false;
-    if (suspendsBefore(resource.owner.body, resource.node, resource)) return false;
-    const [current, previous] = resource.owner.params;
-    if (current?.type !== "Identifier" || previous?.type !== "Identifier") return false;
-    let entered: unknown;
-    const found = guardedBy(resource, (test) => {
-      const value = comparedLiteral(test, previous);
-      if (value === undefined) return false;
-      entered = value.literal;
-      return true;
-    });
-    if (!found) return false;
-    const writtenOnlyHere = state.nodes.every(
-      (node) =>
-        !(
-          (node.type === "AssignmentExpression" && identity(node.left) === resource.handle) ||
-          (node.type === "UpdateExpression" && identity(node.argument) === resource.handle)
-        ) || owner(node, false) === resource.owner,
-    );
-    if (!writtenOnlyHere) return false;
-    return executes(
+function cleansWatcher(state: ResourceState, resource: Resource): boolean {
+  if (!state.watchers.has(resource.owner) || owner(state, resource.node, false) !== resource.owner)
+    return false;
+  if (releasesBeforeReuse(state, resource) && releasedOnTeardown(state, resource)) return true;
+  if (
+    resource.event &&
+    stableWatcherListener(state, resource) &&
+    releasedOnTeardown(state, resource)
+  )
+    return true;
+  return (
+    watcherCleanup(state, resource) ||
+    executes(
+      state,
       resource.owner.body,
       (node) =>
-        node.type === "IfStatement" &&
-        comparedLiteral(node.test, current)?.literal === entered &&
-        executes(node.consequent, (call) => releasesThrough(call, resource), resource),
+        owner(state, node, false) === resource.owner &&
+        node.start > resource.node.start &&
+        disposes(state, node, resource),
       resource,
-    );
-  }
+      mayExit,
+      resource.node,
+    )
+  );
+}
 
-  function guardedBy(resource: Resource, matches: (test: AnyNode) => boolean): boolean {
-    for (
-      let child = resource.node, current = state.parents.get(child);
-      current && current !== resource.owner;
-      child = current, current = state.parents.get(current)
-    ) {
-      if (
-        (current.type === "IfStatement" || current.type === "ConditionalExpression") &&
-        current.consequent === child &&
-        matches(current.test)
-      )
-        return true;
-    }
-    return false;
-  }
-
-  function impliesEmpty(test: AnyNode, handle: string): boolean {
-    const node = unwrap(test);
-    if (node?.type === "UnaryExpression" && node.operator === "!")
-      return identity(node.argument) === handle;
-    if (node?.type === "LogicalExpression" && node.operator === "&&")
-      return impliesEmpty(node.left, handle) || impliesEmpty(node.right, handle);
-    if (node?.type === "BinaryExpression" && (node.operator === "===" || node.operator === "==")) {
-      const sides = [node.left, node.right];
-      return sides.some(isNullish) && sides.some((side) => identity(side) === handle);
-    }
-    return false;
-  }
-
-  function comparedLiteral(test: AnyNode, parameter: AnyNode): { literal: unknown } | undefined {
-    const node = unwrap(test);
-    if (node?.type !== "BinaryExpression" || (node.operator !== "===" && node.operator !== "=="))
-      return undefined;
-    const variable = state.bindings.get(parameter);
-    for (const [side, other] of [
-      [node.left, node.right],
-      [node.right, node.left],
-    ]) {
-      const value = unwrap(other);
-      if (
-        unwrap(side)?.type === "Identifier" &&
-        variable &&
-        state.bindings.get(unwrap(side)) === variable &&
-        value?.type === "Literal" &&
-        value.value !== null
-      )
-        return { literal: value.value };
-    }
-    return undefined;
-  }
-
-  function acquisitionKind(expression: AnyNode): ResourceKind | undefined {
+function stableWatcherListener(state: ResourceState, resource: Resource): boolean {
+  if (resource.event?.capture === undefined) return false;
+  const stable = (expression: AnyNode) => {
     const node = unwrap(expression);
-    return state.resources.find((resource) => resource.node === node)?.kind;
-  }
+    if (node?.type === "Literal") return true;
+    if (node?.type !== "Identifier") return false;
+    const binding = state.bindings.get(node);
+    return (
+      !!binding &&
+      binding.identifiers.every((identifier) => !within(identifier, resource.owner)) &&
+      binding.references.every((reference) => !reference.isWrite() || reference.init)
+    );
+  };
+  return (
+    resource.event.browser &&
+    stable(resource.node.arguments[0]) &&
+    stable(resource.node.arguments[1])
+  );
+}
 
-  function empties(expression: AnyNode): boolean {
-    const value = unwrap(expression);
-    return isNullish(value) || (value?.type === "Literal" && !value.value);
-  }
+function watcherCleanup(state: ResourceState, resource: Resource): boolean {
+  const parameter = state.watchers.get(resource.owner);
+  const registrar = parameter?.type === "Identifier" ? state.bindings.get(parameter) : undefined;
+  return executes(
+    state,
+    resource.owner.body,
+    (node) => {
+      if (owner(state, node, false) !== resource.owner) return false;
+      if (node.type !== "CallExpression") return false;
+      const callee = unwrap(node.callee);
+      const boundCleanup =
+        registrar &&
+        state.bindings.get(callee) === registrar &&
+        !registrar.references.some(
+          (reference) =>
+            reference.isWrite() && (reference.identifier as AnyNode).start < node.start,
+        );
+      const watcherCleanup =
+        vueApi(state, callee) === "onWatcherCleanup" &&
+        !suspendsBefore(state, resource.owner.body, node, resource);
+      if (!boundCleanup && !watcherCleanup) return false;
+      const cleanup = callback(state, node.arguments[0]);
+      return (
+        !!cleanup &&
+        executes(
+          state,
+          cleanup.body,
+          (call) =>
+            resource.event
+              ? disposesThrough(state, call, resource)
+              : disposes(state, call, resource),
+          resource,
+        )
+      );
+    },
+    resource,
+    mayExit,
+    resource.node,
+  );
+}
 
-  function within(node: AnyNode, container: AnyNode): boolean {
-    return !!container && node.start >= container.start && node.end <= container.end;
-  }
+function disposesThrough(
+  state: ResourceState,
+  node: AnyNode,
+  resource: Resource,
+  seen = new Set<AnyNode>(),
+): boolean {
+  if (node.type !== "CallExpression") return false;
+  if (disposes(state, node, resource)) return true;
+  const helper = callback(state, node.callee, true);
+  if (!helper || helper.async || seen.has(helper)) return false;
+  const next = new Set(seen).add(helper);
+  return executes(
+    state,
+    helper.body,
+    (call) => disposesThrough(state, call, resource, next),
+    resource,
+  );
+}
 
-  // Whether every path from the start of `region` to `target` releases the resource first.
-  function releasedOnPathTo(
-    target: AnyNode,
-    region: AnyNode,
-    resource: Resource,
-    after: (node: AnyNode) => boolean,
-  ): boolean {
-    for (
-      let child = target, current = state.parents.get(target);
-      current;
-      child = current, current = state.parents.get(current)
-    ) {
-      if (current.type === "BlockStatement" || current.type === "Program") {
-        for (const statement of current.body) {
-          if (statement === child) break;
-          if (
-            executes(
-              statement,
-              (node) => after(node) && releasesThrough(node, resource),
-              resource,
-              alwaysExits,
-            )
-          )
-            return true;
-        }
-      }
-      if (current === region || isFunction(current)) break;
-    }
-    return false;
-  }
+// Helpers must release on every path through their own body: a `return` inside a helper
+// returns to the caller, which still goes on to reuse the handle.
+function releasesThrough(
+  state: ResourceState,
+  node: AnyNode,
+  resource: Resource,
+  deferred = false,
+  seen = new Set<AnyNode>(),
+): boolean {
+  if (node.type !== "CallExpression") return false;
+  if (releases(state, node, resource)) return !emptiedBefore(state, node, resource);
+  const helper = callback(state, node.callee, deferred);
+  if (!helper || helper.generator || seen.has(helper)) return false;
+  const next = new Set(seen).add(helper);
+  return executes(
+    state,
+    helper.body,
+    (call) =>
+      (deferred ||
+        (owner(state, call, false) === helper &&
+          (!helper.async || !suspendsBefore(state, helper.body, call, resource)))) &&
+      releasesThrough(state, call, resource, deferred, next),
+    resource,
+  );
+}
 
-  // Writing the handle again later in the same run, without releasing it first, loses this
-  // acquisition: neither the next run nor teardown can release it any more.
-  function overwrittenInRun(
-    resource: Resource,
-    walk: (body: AnyNode, predicate: (node: AnyNode) => boolean) => boolean,
-  ): boolean {
-    const overwrite = state.nodes.find(
+// `timer = undefined; clearInterval(timer)` releases nothing.
+function emptiedBefore(state: ResourceState, release: AnyNode, resource: Resource): boolean {
+  const scope = owner(state, release, false);
+  const previous = state.nodes
+    .filter(
       (node) =>
         node.type === "AssignmentExpression" &&
-        node.start > resource.node.end &&
-        owner(node, false) === resource.owner &&
-        identity(node.left) === resource.handle &&
-        !exclusiveBranches(node, resource.node),
-    );
-    if (!overwrite) return false;
-    let region = state.parents.get(resource.node);
-    while (region && !(region.start <= overwrite.start && region.end >= overwrite.end))
-      region = state.parents.get(region);
-    const releasedAfterAcquisition = (node: AnyNode) =>
-      node.start > resource.node.end && node.end < overwrite.start;
-    return (
-      !walk(region, (node) => releasedAfterAcquisition(node) && releasesThrough(node, resource)) &&
-      !releasedOnPathTo(overwrite, region, resource, releasedAfterAcquisition)
-    );
-  }
+        node.end <= release.start &&
+        node.start > scope.start &&
+        owner(state, node, false) === scope &&
+        identity(state, node.left) === resource.handle,
+    )
+    .at(-1);
+  return !!previous && isNullish(state, previous.right);
+}
 
-  function isNullish(node: AnyNode): boolean {
-    const value = unwrap(node);
-    return (
-      (value?.type === "Literal" && value.value === null) ||
-      (value?.type === "Identifier" && value.name === "undefined" && !state.bindings.get(value)) ||
-      (value?.type === "UnaryExpression" && value.operator === "void")
-    );
-  }
+// A watcher that reuses one outer handle owns the previous run's resource through that handle:
+// releasing it before every reassignment plus on teardown is the cleanup onWatcherCleanup would do.
+function releasesBeforeReuse(state: ResourceState, resource: Resource): boolean {
+  if (!resource.handle || resource.kind === "listener") return false;
+  // A path that returns early never reaches the acquisition, so only paths that always exit
+  // stop the search.
+  const walk = (body: AnyNode, predicate: (node: AnyNode) => boolean) =>
+    executes(state, body, predicate, resource, alwaysExits);
+  return (
+    !overwrittenInRun(state, resource, walk) &&
+    (walk(
+      resource.owner.body,
+      (node) => node.start < resource.node.start && releasesThrough(state, node, resource),
+    ) ||
+      acquiredOnlyWhenEmpty(state, resource) ||
+      releasedOnEnteringPreviousValue(state, resource))
+  );
+}
 
-  function exclusiveBranches(first: AnyNode, second: AnyNode): boolean {
-    const pathFromFirst = new Map<AnyNode, AnyNode>();
-    for (
-      let child = first, current = state.parents.get(first);
-      current;
-      current = state.parents.get(current)
-    ) {
-      pathFromFirst.set(current, child);
-      child = current;
-    }
-    let child = second;
-    let common = state.parents.get(second);
-    while (common && !pathFromFirst.has(common)) {
-      child = common;
-      common = state.parents.get(common);
-    }
-    if (common?.type !== "IfStatement" && common?.type !== "ConditionalExpression") return false;
-    const branch = pathFromFirst.get(common);
-    return branch !== common.test && child !== common.test && branch !== child;
-  }
-
-  function alwaysExits(node: AnyNode, resource?: ConditionEvidence): boolean {
-    if (!node || isFunction(node)) return false;
-    if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
-    if (node.type === "IfStatement") {
-      const value = conditionValue(node.test, resource);
-      if (value !== undefined)
-        return alwaysExits(value ? node.consequent : node.alternate, resource);
-      return alwaysExits(node.consequent, resource) && alwaysExits(node.alternate, resource);
-    }
-    if (node.type === "BlockStatement")
-      return node.body.length > 0 && alwaysExits(node.body[node.body.length - 1], resource);
+// `if (!timer) timer = setInterval(...)`: the handle is empty at the acquisition, so nothing is
+// lost, as long as every write that empties the handle releases it first.
+function acquiredOnlyWhenEmpty(state: ResourceState, resource: Resource): boolean {
+  if (suspendsBefore(state, resource.owner.body, resource.node, resource)) return false;
+  if (!guardedBy(state, resource, (test) => impliesEmpty(state, test, resource.handle!)))
     return false;
-  }
+  return state.nodes.every((node) => {
+    if (node.type === "UpdateExpression" && identity(state, node.argument) === resource.handle)
+      return false;
+    if (node.type !== "AssignmentExpression" || identity(state, node.left) !== resource.handle)
+      return true;
+    if (node.operator !== "=") return false;
+    if (acquisitionKind(state, node.right) === resource.kind) return true;
+    if (!empties(state, node.right)) return false;
+    if (resource.kind === "timeout" && within(node, resource.node.arguments[0])) return true;
+    return releasedOnPathTo(state, node, owner(state, node, false), resource, () => true);
+  });
+}
 
-  function releasedOnTeardown(resource: Resource): boolean {
-    if (!acquiresBeforeTeardown(resource.node)) return false;
+// `watch(status, (value, previous) => { if (value === "on") clear(); else if (previous === "on") acquire() })`:
+// the run before an acquisition saw the value "on" and released the handle, and only this
+// watcher writes it.
+function releasedOnEnteringPreviousValue(state: ResourceState, resource: Resource): boolean {
+  const calls = state.watcherCalls.get(resource.owner) ?? [];
+  if (calls.length !== 1 || vueApi(state, calls[0].callee) !== "watch") return false;
+  if (suspendsBefore(state, resource.owner.body, resource.node, resource)) return false;
+  const [current, previous] = resource.owner.params;
+  if (current?.type !== "Identifier" || previous?.type !== "Identifier") return false;
+  let entered: unknown;
+  const found = guardedBy(state, resource, (test) => {
+    const value = comparedLiteral(state, test, previous);
+    if (value === undefined) return false;
+    entered = value.literal;
+    return true;
+  });
+  if (!found) return false;
+  const writtenOnlyHere = state.nodes.every(
+    (node) =>
+      !(
+        (node.type === "AssignmentExpression" && identity(state, node.left) === resource.handle) ||
+        (node.type === "UpdateExpression" && identity(state, node.argument) === resource.handle)
+      ) || owner(state, node, false) === resource.owner,
+  );
+  if (!writtenOnlyHere) return false;
+  return executes(
+    state,
+    resource.owner.body,
+    (node) =>
+      node.type === "IfStatement" &&
+      comparedLiteral(state, node.test, current)?.literal === entered &&
+      executes(state, node.consequent, (call) => releasesThrough(state, call, resource), resource),
+    resource,
+  );
+}
+
+function guardedBy(
+  state: ResourceState,
+  resource: Resource,
+  matches: (test: AnyNode) => boolean,
+): boolean {
+  for (
+    let child = resource.node, current = state.parents.get(child);
+    current && current !== resource.owner;
+    child = current, current = state.parents.get(current)
+  ) {
     if (
-      state.ctx.project.framework === "nuxt" &&
-      state.ctx.project.nuxt?.ssr !== false &&
-      !acquiresOnlyOnClient(resource.node)
+      (current.type === "IfStatement" || current.type === "ConditionalExpression") &&
+      current.consequent === child &&
+      matches(current.test)
+    )
+      return true;
+  }
+  return false;
+}
+
+function impliesEmpty(state: ResourceState, test: AnyNode, handle: string): boolean {
+  const node = unwrap(test);
+  if (node?.type === "UnaryExpression" && node.operator === "!")
+    return identity(state, node.argument) === handle;
+  if (node?.type === "LogicalExpression" && node.operator === "&&")
+    return impliesEmpty(state, node.left, handle) || impliesEmpty(state, node.right, handle);
+  if (node?.type === "BinaryExpression" && (node.operator === "===" || node.operator === "==")) {
+    const sides = [node.left, node.right];
+    return (
+      sides.some((side) => isNullish(state, side)) &&
+      sides.some((side) => identity(state, side) === handle)
+    );
+  }
+  return false;
+}
+
+function comparedLiteral(
+  state: ResourceState,
+  test: AnyNode,
+  parameter: AnyNode,
+): { literal: unknown } | undefined {
+  const node = unwrap(test);
+  if (node?.type !== "BinaryExpression" || (node.operator !== "===" && node.operator !== "=="))
+    return undefined;
+  const variable = state.bindings.get(parameter);
+  for (const [side, other] of [
+    [node.left, node.right],
+    [node.right, node.left],
+  ]) {
+    const value = unwrap(other);
+    if (
+      unwrap(side)?.type === "Identifier" &&
+      variable &&
+      state.bindings.get(unwrap(side)) === variable &&
+      value?.type === "Literal" &&
+      value.value !== null
+    )
+      return { literal: value.value };
+  }
+  return undefined;
+}
+
+function acquisitionKind(state: ResourceState, expression: AnyNode): ResourceKind | undefined {
+  const node = unwrap(expression);
+  return state.resources.find((resource) => resource.node === node)?.kind;
+}
+
+function empties(state: ResourceState, expression: AnyNode): boolean {
+  const value = unwrap(expression);
+  return isNullish(state, value) || (value?.type === "Literal" && !value.value);
+}
+
+function within(node: AnyNode, container: AnyNode): boolean {
+  return !!container && node.start >= container.start && node.end <= container.end;
+}
+
+// Whether every path from the start of `region` to `target` releases the resource first.
+function releasedOnPathTo(
+  state: ResourceState,
+  target: AnyNode,
+  region: AnyNode,
+  resource: Resource,
+  after: (node: AnyNode) => boolean,
+): boolean {
+  for (
+    let child = target, current = state.parents.get(target);
+    current;
+    child = current, current = state.parents.get(current)
+  ) {
+    if (current.type === "BlockStatement" || current.type === "Program") {
+      for (const statement of current.body) {
+        if (statement === child) break;
+        if (
+          executes(
+            state,
+            statement,
+            (node) => after(node) && releasesThrough(state, node, resource),
+            resource,
+            alwaysExits,
+          )
+        )
+          return true;
+      }
+    }
+    if (current === region || isFunction(current)) break;
+  }
+  return false;
+}
+
+// Writing the handle again later in the same run, without releasing it first, loses this
+// acquisition: neither the next run nor teardown can release it any more.
+function overwrittenInRun(
+  state: ResourceState,
+  resource: Resource,
+  walk: (body: AnyNode, predicate: (node: AnyNode) => boolean) => boolean,
+): boolean {
+  const overwrite = state.nodes.find(
+    (node) =>
+      node.type === "AssignmentExpression" &&
+      node.start > resource.node.end &&
+      owner(state, node, false) === resource.owner &&
+      identity(state, node.left) === resource.handle &&
+      !exclusiveBranches(state, node, resource.node),
+  );
+  if (!overwrite) return false;
+  let region = state.parents.get(resource.node);
+  while (region && !(region.start <= overwrite.start && region.end >= overwrite.end))
+    region = state.parents.get(region);
+  const releasedAfterAcquisition = (node: AnyNode) =>
+    node.start > resource.node.end && node.end < overwrite.start;
+  return (
+    !walk(
+      region,
+      (node) => releasedAfterAcquisition(node) && releasesThrough(state, node, resource),
+    ) && !releasedOnPathTo(state, overwrite, region, resource, releasedAfterAcquisition)
+  );
+}
+
+function isNullish(state: ResourceState, node: AnyNode): boolean {
+  const value = unwrap(node);
+  return (
+    (value?.type === "Literal" && value.value === null) ||
+    (value?.type === "Identifier" && value.name === "undefined" && !state.bindings.get(value)) ||
+    (value?.type === "UnaryExpression" && value.operator === "void")
+  );
+}
+
+function exclusiveBranches(state: ResourceState, first: AnyNode, second: AnyNode): boolean {
+  const pathFromFirst = new Map<AnyNode, AnyNode>();
+  for (
+    let child = first, current = state.parents.get(first);
+    current;
+    current = state.parents.get(current)
+  ) {
+    pathFromFirst.set(current, child);
+    child = current;
+  }
+  let child = second;
+  let common = state.parents.get(second);
+  while (common && !pathFromFirst.has(common)) {
+    child = common;
+    common = state.parents.get(common);
+  }
+  if (common?.type !== "IfStatement" && common?.type !== "ConditionalExpression") return false;
+  const branch = pathFromFirst.get(common);
+  return branch !== common.test && child !== common.test && branch !== child;
+}
+
+function alwaysExits(state: ResourceState, node: AnyNode, resource?: ConditionEvidence): boolean {
+  if (!node || isFunction(node)) return false;
+  if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
+  if (node.type === "IfStatement") {
+    const value = conditionValue(state, node.test, resource);
+    if (value !== undefined)
+      return alwaysExits(state, value ? node.consequent : node.alternate, resource);
+    return (
+      alwaysExits(state, node.consequent, resource) && alwaysExits(state, node.alternate, resource)
+    );
+  }
+  if (node.type === "BlockStatement")
+    return node.body.length > 0 && alwaysExits(state, node.body[node.body.length - 1], resource);
+  return false;
+}
+
+function releasedOnTeardown(state: ResourceState, resource: Resource): boolean {
+  if (!acquiresBeforeTeardown(state, resource.node)) return false;
+  if (
+    state.ctx.project.framework === "nuxt" &&
+    state.ctx.project.nuxt?.ssr !== false &&
+    !acquiresOnlyOnClient(state, resource.node)
+  )
+    return false;
+  const registrationEvidence = { node: resource.node };
+  const walk = (body: AnyNode, predicate: (node: AnyNode) => boolean) =>
+    executes(state, body, predicate, resource);
+  return state.nodes.some((node) => {
+    if (
+      !isCleanupRegistration(state, node) ||
+      insideWatcher(state, node) ||
+      !runsSynchronously(state, node, registrationEvidence)
     )
       return false;
-    const registrationEvidence = { node: resource.node };
-    const walk = (body: AnyNode, predicate: (node: AnyNode) => boolean) =>
-      executes(body, predicate, resource);
-    return state.nodes.some((node) => {
-      if (
-        !isCleanupRegistration(node) ||
-        insideWatcher(node) ||
-        !runsSynchronously(node, registrationEvidence)
-      )
+    const registeredIn = owner(state, node);
+    const calls = state.watcherCalls.get(resource.owner) ?? [];
+    if (!calls.every((call) => owner(state, call) === registeredIn)) return false;
+    if (!state.watchers.has(resource.owner)) {
+      // A helper's teardown counts only when it registers in the live setup or composable that
+      // declares the helper, not in an uncalled function, a watcher, or another composable.
+      const scope = activeVueScope(state, node);
+      if (!scope || resource.owner.start < scope.start || resource.owner.end > scope.end)
         return false;
-      const registeredIn = owner(node);
-      const calls = state.watcherCalls.get(resource.owner) ?? [];
-      if (!calls.every((call) => owner(call) === registeredIn)) return false;
-      if (!state.watchers.has(resource.owner)) {
-        // A helper's teardown counts only when it registers in the live setup or composable that
-        // declares the helper, not in an uncalled function, a watcher, or another composable.
-        const scope = activeVueScope(node);
-        if (!scope || resource.owner.start < scope.start || resource.owner.end > scope.end)
-          return false;
-      }
-      if (
-        !executes(bodyOf(registeredIn), (n) => n === node, registrationEvidence) &&
-        !registeredWithWatcher(node, calls, registrationEvidence)
-      )
-        return false;
-      const teardown = callback(node.arguments[0]);
-      if (!teardown) return false;
-      return walk(withoutRunOnceGuard(teardown, resource), (call) =>
-        resource.event ? disposesThrough(call, resource) : releasesThrough(call, resource, true),
-      );
-    });
-  }
-
-  // `if (live) { watch(...); onBeforeUnmount(...) }`: the teardown registers whenever the watcher does.
-  function registeredWithWatcher(
-    registration: AnyNode,
-    calls: AnyNode[],
-    evidence: ConditionEvidence,
-  ): boolean {
-    return (
-      calls.length > 0 &&
-      calls.every((call) => {
-        for (
-          let current = state.parents.get(call);
-          current && !isFunction(current);
-          current = state.parents.get(current)
-        ) {
-          if (
-            (current.type === "BlockStatement" || current.type === "Program") &&
-            executes(current, (node) => node === registration, evidence, mayExit, call)
-          )
-            return true;
-        }
-        return false;
-      })
-    );
-  }
-
-  // Watcher callbacks run outside setup, where lifecycle hooks do not register.
-  function insideWatcher(node: AnyNode): boolean {
-    for (let current = state.parents.get(node); current; current = state.parents.get(current))
-      if (state.watchers.has(current)) return true;
-    return false;
-  }
-
-  function isCleanupRegistration(node: AnyNode): boolean {
-    return (
-      node?.type === "CallExpression" &&
-      (LIFECYCLE_CLEANUP.has(vueApi(node.callee) ?? "") ||
-        VUEUSE_CLEANUP.has(importedApi(node.callee, VUEUSE_SOURCES) ?? ""))
-    );
-  }
-
-  // `if (stopped) return; stopped = true; ...` only exits early when this teardown already ran
-  // past the guard, so the rest of the body is what every first run executes.
-  function withoutRunOnceGuard(teardown: AnyNode, resource: Resource): AnyNode {
-    const body = teardown.body;
-    const [guard, ...rest] = body?.type === "BlockStatement" ? body.body : [];
-    const exit =
-      guard?.consequent?.type === "BlockStatement" ? guard.consequent.body : [guard?.consequent];
+    }
     if (
-      guard?.type !== "IfStatement" ||
-      guard.alternate ||
-      guard.test?.type !== "Identifier" ||
-      exit.length !== 1 ||
-      exit[0]?.type !== "ReturnStatement"
+      !executes(state, bodyOf(registeredIn), (n) => n === node, registrationEvidence) &&
+      !registeredWithWatcher(state, node, calls, registrationEvidence)
     )
-      return body;
-    const flag = state.bindings.get(guard.test);
-    if (!flag || !(onlyRunsOnTeardown(teardown) || acquisitionStopsOn(flag, resource))) return body;
-    const onlySetHere = flag?.references.every((reference) => {
-      if (!reference.isWrite()) return true;
-      const value = unwrap(reference.writeExpr);
-      if (reference.init) return value?.type === "Literal" && !value.value;
-      const at = (reference.identifier as AnyNode).start;
-      return (
-        value?.type === "Literal" &&
-        value.value === true &&
-        at > teardown.start &&
-        at < teardown.end
-      );
-    });
-    return onlySetHere ? { ...body, body: rest } : body;
-  }
-
-  // `if (stopped || active) return; timer = setTimeout(...)`: once the flag is set, nothing
-  // acquires the handle again, so an earlier run of the teardown leaves nothing to release.
-  function acquisitionStopsOn(flag: Variable, resource: Resource): boolean {
-    const mentions = (test: AnyNode): boolean =>
-      (test?.type === "Identifier" && state.bindings.get(test) === flag) ||
-      (test?.type === "LogicalExpression" &&
-        test.operator === "||" &&
-        (mentions(test.left) || mentions(test.right)));
-    const statements =
-      resource.owner.body?.type === "BlockStatement" ? resource.owner.body.body : [];
-    return statements.some(
-      (statement: AnyNode) =>
-        statement.end <= resource.node.start &&
-        statement.type === "IfStatement" &&
-        mentions(statement.test) &&
-        alwaysExits(statement.consequent),
+      return false;
+    const teardown = callback(state, node.arguments[0]);
+    if (!teardown) return false;
+    return walk(withoutRunOnceGuard(state, teardown, resource), (call) =>
+      resource.event
+        ? disposesThrough(state, call, resource)
+        : releasesThrough(state, call, resource, true),
     );
-  }
+  });
+}
 
-  // A teardown that also runs earlier, e.g. a `stop()` called before teardown, may find its
-  // run-once flag already set.
-  function onlyRunsOnTeardown(teardown: AnyNode): boolean {
-    const declarator = state.parents.get(teardown);
-    const id =
-      teardown.id ?? (declarator?.type === "VariableDeclarator" ? declarator.id : undefined);
-    if (!id) return isCleanupRegistration(declarator);
-    const variable = state.bindings.get(id);
+// `if (live) { watch(...); onBeforeUnmount(...) }`: the teardown registers whenever the watcher does.
+function registeredWithWatcher(
+  state: ResourceState,
+  registration: AnyNode,
+  calls: AnyNode[],
+  evidence: ConditionEvidence,
+): boolean {
+  return (
+    calls.length > 0 &&
+    calls.every((call) => {
+      for (
+        let current = state.parents.get(call);
+        current && !isFunction(current);
+        current = state.parents.get(current)
+      ) {
+        if (
+          (current.type === "BlockStatement" || current.type === "Program") &&
+          executes(state, current, (node) => node === registration, evidence, mayExit, call)
+        )
+          return true;
+      }
+      return false;
+    })
+  );
+}
+
+// Watcher callbacks run outside setup, where lifecycle hooks do not register.
+function insideWatcher(state: ResourceState, node: AnyNode): boolean {
+  for (let current = state.parents.get(node); current; current = state.parents.get(current))
+    if (state.watchers.has(current)) return true;
+  return false;
+}
+
+function isCleanupRegistration(state: ResourceState, node: AnyNode): boolean {
+  return (
+    node?.type === "CallExpression" &&
+    (LIFECYCLE_CLEANUP.has(vueApi(state, node.callee) ?? "") ||
+      VUEUSE_CLEANUP.has(importedApi(state, node.callee, VUEUSE_SOURCES) ?? ""))
+  );
+}
+
+// `if (stopped) return; stopped = true; ...` only exits early when this teardown already ran
+// past the guard, so the rest of the body is what every first run executes.
+function withoutRunOnceGuard(state: ResourceState, teardown: AnyNode, resource: Resource): AnyNode {
+  const body = teardown.body;
+  const [guard, ...rest] = body?.type === "BlockStatement" ? body.body : [];
+  const exit =
+    guard?.consequent?.type === "BlockStatement" ? guard.consequent.body : [guard?.consequent];
+  if (
+    guard?.type !== "IfStatement" ||
+    guard.alternate ||
+    guard.test?.type !== "Identifier" ||
+    exit.length !== 1 ||
+    exit[0]?.type !== "ReturnStatement"
+  )
+    return body;
+  const flag = state.bindings.get(guard.test);
+  if (!flag || !(onlyRunsOnTeardown(state, teardown) || acquisitionStopsOn(state, flag, resource)))
+    return body;
+  const onlySetHere = flag?.references.every((reference) => {
+    if (!reference.isWrite()) return true;
+    const value = unwrap(reference.writeExpr);
+    if (reference.init) return value?.type === "Literal" && !value.value;
+    const at = (reference.identifier as AnyNode).start;
     return (
-      !!variable &&
-      variable.references.every((reference) => {
-        if (reference.init) return true;
-        const call = state.parents.get(reference.identifier);
-        return isCleanupRegistration(call) && call.arguments[0] === reference.identifier;
-      })
+      value?.type === "Literal" && value.value === true && at > teardown.start && at < teardown.end
     );
-  }
+  });
+  return onlySetHere ? { ...body, body: rest } : body;
+}
 
-  return {
-    resources: state.resources,
-    watcherResources: state.resources
-      .map((resource) => ({ ...resource, owner: owner(resource.node, false) }))
-      .filter((resource) => state.watchers.has(resource.owner)),
-    cleans,
-    cleansWatcher,
-    transfers,
-    hasVueOwner,
-    canUseEventListener,
-  };
+// `if (stopped || active) return; timer = setTimeout(...)`: once the flag is set, nothing
+// acquires the handle again, so an earlier run of the teardown leaves nothing to release.
+function acquisitionStopsOn(state: ResourceState, flag: Variable, resource: Resource): boolean {
+  const mentions = (test: AnyNode): boolean =>
+    (test?.type === "Identifier" && state.bindings.get(test) === flag) ||
+    (test?.type === "LogicalExpression" &&
+      test.operator === "||" &&
+      (mentions(test.left) || mentions(test.right)));
+  const statements = resource.owner.body?.type === "BlockStatement" ? resource.owner.body.body : [];
+  return statements.some(
+    (statement: AnyNode) =>
+      statement.end <= resource.node.start &&
+      statement.type === "IfStatement" &&
+      mentions(statement.test) &&
+      alwaysExits(state, statement.consequent),
+  );
+}
+
+// A teardown that also runs earlier, e.g. a `stop()` called before teardown, may find its
+// run-once flag already set.
+function onlyRunsOnTeardown(state: ResourceState, teardown: AnyNode): boolean {
+  const declarator = state.parents.get(teardown);
+  const id = teardown.id ?? (declarator?.type === "VariableDeclarator" ? declarator.id : undefined);
+  if (!id) return isCleanupRegistration(state, declarator);
+  const variable = state.bindings.get(id);
+  return (
+    !!variable &&
+    variable.references.every((reference) => {
+      if (reference.init) return true;
+      const call = state.parents.get(reference.identifier);
+      return isCleanupRegistration(state, call) && call.arguments[0] === reference.identifier;
+    })
+  );
 }
 
 function unwrap(node: AnyNode): AnyNode {
