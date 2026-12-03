@@ -2,7 +2,8 @@ import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { isPostMountBranch } from "./first-render.js";
 import { createRule, report } from "./shared.js";
 import { vueSsrEvidence } from "./ssr-evidence.js";
-import { createSsrValueTracer, unwrap, type SsrValue } from "./ssr-values.js";
+import { createSsrValueTracer, type SsrValue } from "./ssr-values/index.js";
+import { unwrap } from "./ssr-values/syntax.js";
 import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/ssr/no-random-or-local-time-render";

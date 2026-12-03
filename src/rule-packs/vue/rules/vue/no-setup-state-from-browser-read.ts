@@ -3,7 +3,8 @@ import { createRule, report } from "./shared.js";
 import { renderTemplateReads } from "./template-reads.js";
 import { indexedScript, valueParent, vueApiCall } from "./vue-api.js";
 import { vueSsrEvidence } from "./ssr-evidence.js";
-import { createSsrValueTracer, unwrap, type SsrValue } from "./ssr-values.js";
+import { createSsrValueTracer, type SsrValue } from "./ssr-values/index.js";
+import { unwrap } from "./ssr-values/syntax.js";
 import { declaredVariables, parentOf, scopeNode } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/ssr/no-setup-state-from-browser-read";
