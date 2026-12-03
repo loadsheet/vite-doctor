@@ -1,3 +1,4 @@
+import { camelize } from "../../../../core/internal/component-facts.js";
 import { dirname, join } from "pathe";
 import type {
   ComponentFacts,
@@ -11,10 +12,6 @@ const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const MEMBER = /^([A-Za-z_$][\w$]*)\??\.([A-Za-z_$][\w$]*)$/;
 
 /** Vue's prop name normalization: `active-id` and `activeId` name the same prop. */
-export function camelize(name: string): string {
-  return name.replace(/-(\w)/g, (_, char: string) => char.toUpperCase());
-}
-
 export function displayName(node: ComponentNode): string {
   const base = node.relativePath
     .split("/")

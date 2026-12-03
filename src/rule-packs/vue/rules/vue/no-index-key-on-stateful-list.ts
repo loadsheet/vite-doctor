@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { TemplateDirectiveNode } from "../../../../core/index.js";
 import {
   findTemplateDirective,
@@ -13,7 +14,7 @@ import {
   statefulReportOptions,
   type Stateful,
 } from "./list-item-state.js";
-import { createRule, type AnyNode } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 
 const RULE_ID = "vue/template/no-index-key-on-stateful-list";

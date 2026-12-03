@@ -1,7 +1,7 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
-import type { AnyNode } from "./shared.js";
 import { indexedScript, vueApiCall } from "./vue-api.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, scopeNode } from "../../../../core/ast.js";
 
 /** Prove a render branch cannot run until a false ref is enabled after mount. */
 export function isPostMountBranch(ctx: RuleContext, node: AnyNode): boolean {
@@ -35,7 +35,7 @@ export function isPostMountBranch(ctx: RuleContext, node: AnyNode): boolean {
     let enabled = false;
     const safe = variable!.references.every((reference) => {
       const member = script.parent(reference.identifier);
-      if (member?.type !== "MemberExpression" || member.object !== reference.identifier)
+      if (member?.type !== "MemberExpression" || member.object !== scopeNode(reference.identifier))
         return Boolean(reference.init);
       if (member.computed || member.property.name !== "value") return false;
       const assignment = script.parent(member);
@@ -49,7 +49,12 @@ export function isPostMountBranch(ctx: RuleContext, node: AnyNode): boolean {
       const call = fn && script.parent(fn);
       const mounted =
         call?.type === "CallExpression" && vueApiCall(script, call.callee, new Set(["onMounted"]));
-      if (mounted && assignment.operator === "=" && assignment.right.value === true) {
+      if (
+        mounted &&
+        assignment.operator === "=" &&
+        assignment.right.type === "Literal" &&
+        assignment.right.value === true
+      ) {
         enabled = true;
         return true;
       }

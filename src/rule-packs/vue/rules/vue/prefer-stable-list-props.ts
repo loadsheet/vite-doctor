@@ -1,5 +1,6 @@
 import type { ComponentFacts, ComponentUsageFact } from "../../../../core/index.js";
-import { camelize, displayName, propReference } from "./component-usage.js";
+import { camelize } from "../../../../core/internal/component-facts.js";
+import { displayName, propReference } from "./component-usage.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 

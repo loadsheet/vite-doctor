@@ -1,6 +1,6 @@
 import { relative, resolve } from "pathe";
 import { createRule, namePattern, report } from "./shared.js";
-import { replaceableEventListeners } from "./resource-cleanup-evidence.js";
+import { replaceableEventListeners } from "./resource-cleanup-evidence/index.js";
 import type { RuleContext } from "../../../../core/index.js";
 
 const RULE_ID = "vue/lifecycle/prefer-use-event-listener";

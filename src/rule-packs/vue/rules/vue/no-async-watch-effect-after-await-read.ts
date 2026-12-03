@@ -1,6 +1,7 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { fileScriptScope, scriptMayName } from "../../../../core/internal/script-scope.js";
-import { AnyNode, createRule, namePattern, report } from "./shared.js";
+import { createRule, namePattern, report } from "./shared.js";
 
 const WATCH_EFFECT_NAMES = namePattern(["watchEffect"]);
 

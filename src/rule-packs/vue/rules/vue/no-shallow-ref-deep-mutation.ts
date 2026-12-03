@@ -1,7 +1,8 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { NuxtProjectInfo, RuleContext } from "../../../../core/index.js";
 import { scriptMayName, type ScopeVariable } from "../../../../core/internal/script-scope.js";
-import { AnyNode, createRule, namePattern, report } from "./shared.js";
+import { createRule, namePattern, report } from "./shared.js";
 import {
   matchesPrefix,
   renderTemplateReads,
@@ -152,7 +153,7 @@ function deepMutations(ctx: RuleContext): DeepMutation[] {
         }
       }
       if (mayTrigger || !mutations.length) continue;
-      const name = declarator.id.name;
+      const name = variable.name;
       const templateScope = !declarationOwner && !!setup;
       const independentReader =
         hasDirectWatchSource || (templateScope && renderTemplateReads(ctx).has(name));
@@ -234,7 +235,10 @@ type Use =
  */
 function classifyUse(script: IndexedScript, id: AnyNode): Use {
   const [parent, child] = valueParent(script, id);
-  if (parent?.type === "CallExpression" && parent.arguments.includes(child)) {
+  if (
+    parent?.type === "CallExpression" &&
+    parent.arguments.some((argument) => argument === child)
+  ) {
     const api = vueApiCall(script, parent.callee, new Set([...TRIGGER_REF, "watch"]));
     if (api === "triggerRef") return { kind: "trigger" };
     if (api === "watch" && parent.arguments[0] === child) return { kind: "watch-source" };
@@ -444,7 +448,7 @@ function runsLater(
   if (!timing.asyncSetup && fn.async && awaitsBefore(script, fn, at))
     return readerEvidence(timing, enclosingReader(script, at));
   const [parent, child] = valueParent(script, fn);
-  if (parent?.type === "CallExpression" && parent.arguments.includes(child))
+  if (parent?.type === "CallExpression" && parent.arguments.some((argument) => argument === child))
     return deferredCallback(script, parent, child, timing);
   const binding = functionBinding(script, fn, parent);
   if (!binding || seen.has(fn)) return undefined;
@@ -457,7 +461,10 @@ function runsLater(
       let path: DeferredPath;
       if (use?.type === "CallExpression" && use.callee === used) {
         path = laterPath(script, use, timing, seen);
-      } else if (use?.type === "CallExpression" && use.arguments.includes(used)) {
+      } else if (
+        use?.type === "CallExpression" &&
+        use.arguments.some((argument) => argument === used)
+      ) {
         path = deferredCallback(script, use, used, timing);
       } else if (isHandlerUse(script, use, used)) path = outsideEffect;
       if (!path) return undefined;

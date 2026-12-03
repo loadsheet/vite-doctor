@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { relative } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import {
@@ -16,7 +17,7 @@ import {
   type LocalStateWrite,
   type SharedStateWrite,
 } from "../../../../core/internal/shared-state-writes.js";
-import { createRule, type AnyNode } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { unwrapExpression, TYPE_WRAPPERS } from "../../../../core/ast.js";
 

@@ -15,7 +15,8 @@ import {
   verifiedKeyExpression,
   type Stateful,
 } from "./list-item-state.js";
-import { createRule, type AnyNode } from "./shared.js";
+import { createRule } from "./shared.js";
+import type { Node } from "../../../../core/ast.js";
 import { diagnostics } from "../../diagnostics.js";
 
 const RULE_ID = "vue/template/require-v-for-key";
@@ -53,7 +54,7 @@ export const requireVForKey = createRule({
     return {
       template: {
         element(node, parent) {
-          if (parent) parents.set(node, parent);
+          parents.set(node, parent);
           const vFor = findTemplateDirective(node, "for");
           if (!vFor?.forParseResult || iterationMayHaveKey(node)) return;
 
@@ -178,7 +179,7 @@ function hasLocalTemplateScope(
   return false;
 }
 
-function fixedSource(node: AnyNode): boolean {
+function fixedSource(node: Node | null | undefined): boolean {
   return (
     (node?.type === "Literal" &&
       (typeof node.value === "string" ||
@@ -188,12 +189,12 @@ function fixedSource(node: AnyNode): boolean {
   );
 }
 
-function fixedValue(node: AnyNode): boolean {
+function fixedValue(node: Node | null): boolean {
   if (!node || node.type === "Literal" || fixedSource(node)) return true;
   return (
     node.type === "ObjectExpression" &&
     node.properties.every(
-      (property: AnyNode) =>
+      (property) =>
         property.type === "Property" &&
         !property.computed &&
         property.kind === "init" &&
@@ -202,13 +203,13 @@ function fixedValue(node: AnyNode): boolean {
   );
 }
 
-function emptySource(node: AnyNode): boolean {
+function emptySource(node: Node | null | undefined): boolean {
   return (
     (node?.type === "Literal" && (node.value === "" || node.value === 0)) ||
     (node?.type === "ArrayExpression" && node.elements.length === 0) ||
     (node?.type === "TemplateLiteral" &&
       !node.expressions.length &&
-      node.quasis[0]?.value.cooked === "")
+      node.quasis.at(0)?.value.cooked === "")
   );
 }
 
@@ -245,7 +246,7 @@ function whyFor(
   const prefix = `${summary} ${reuse}`;
   switch (stateful.reason) {
     case "component":
-      return `${item} has no key${inside ? ` and renders <${stateful.tag}>` : ""}. ${stateful.evidence}. Without a key Vue patches the list in place: when items are inserted, removed or reordered, each <${stateful.tag}> instance stays at its position and only gets new props, so that local state ends up on a different item.`;
+      return `${item} has no key. ${stateful.evidence}. Without a key Vue patches the list in place: when items are inserted, removed or reordered, each <${stateful.tag}> instance stays at its position and only gets new props, so that local state ends up on a different item.`;
     case "model":
       return `${prefix} each <${stateful.tag}> stays at its position and only its v-model value is rewritten, so focus, cursor position and in-progress input stay at the old position and now edit a different item.`;
     case "control":

@@ -1,8 +1,9 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { loadTypeScript, loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
-import { createRule, type AnyNode } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { camelize } from "./component-usage.js";
+import { camelize } from "../../../../core/internal/component-facts.js";
 import { unwrapTs } from "./vue-api.js";
 
 const RULE_ID = "vue/component/max-props";

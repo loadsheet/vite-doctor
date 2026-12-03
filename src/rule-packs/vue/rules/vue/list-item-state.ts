@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type {
   Confidence,
   DiagnosticEvidence,
@@ -20,7 +21,7 @@ import {
   resolveComponentFile,
 } from "./component-state.js";
 import { isNuxtI18nImport } from "./i18n-imports.js";
-import { bindingNames, type AnyNode } from "./shared.js";
+import { patternNames } from "../../../../core/ast.js";
 import {
   indexedScript,
   memberName,
@@ -443,7 +444,7 @@ function itemFields(
     for (const binding of declaration.declarations) {
       const call = definePropsCall(binding.init);
       if (call) props = binding.init;
-      if (!bindingNames(binding.id).includes(localName)) continue;
+      if (!patternNames(binding.id).includes(localName)) continue;
       if (viaProps) {
         if (binding.id.name === localName && call) addProp(binding.init, name);
       } else if (call && binding.id.type === "ObjectPattern") {

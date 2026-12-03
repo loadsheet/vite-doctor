@@ -1,6 +1,7 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { templateExpressionReferences } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
-import { AnyNode, createRule } from "./shared.js";
+import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { visitTemplateExpressions } from "./template-reads.js";
 import { parentOf } from "../../../../core/ast.js";

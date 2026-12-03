@@ -1,5 +1,6 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
-import { AnyNode, createRule, report } from "./shared.js";
+import { createRule, report } from "./shared.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { unwrapExpression, TYPE_WRAPPERS } from "../../../../core/ast.js";
 

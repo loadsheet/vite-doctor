@@ -1,5 +1,5 @@
 import { createRule, report } from "./shared.js";
-import { uncleanedWatcherResources } from "./resource-cleanup-evidence.js";
+import { uncleanedWatcherResources } from "./resource-cleanup-evidence/index.js";
 
 export const requireWatcherCleanup = createRule({
   meta: {

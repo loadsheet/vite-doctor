@@ -1,6 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import { runRuleFixture } from "../../../src/core/testkit.ts";
-import { requireUsePrefix } from "../../../src/rule-packs/vue/rules/vue/require-use-prefix.ts";
+import { requireUsePrefix } from "../../../src/rule-packs/vue/rules/vue/require-use-prefix/index.ts";
 
 test("rolldown/repl app/state/bundler.ts:28", async () => {
   const { diagnostics } = await runRuleFixture({

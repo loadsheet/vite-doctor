@@ -1,5 +1,6 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { TemplateNodeType, walkTemplate } from "../../../../core/rule-authoring.js";
-import { AnyNode, createRule, report } from "./shared.js";
+import { createRule, report } from "./shared.js";
 
 export const preferUseTemplateRef = createRule({
   meta: {

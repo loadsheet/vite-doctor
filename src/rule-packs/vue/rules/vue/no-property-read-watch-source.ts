@@ -1,12 +1,14 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName, type ScopeVariable } from "../../../../core/internal/script-scope.js";
-import { AnyNode, createRule, namePattern } from "./shared.js";
+import { createRule, namePattern } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { matchesPrefix, templateWrites, type PropertyPath } from "./template-reads.js";
 import {
   constBinding,
   indexedScript,
   memberName,
+  scopeAstNode,
   unwrapTs,
   valueParent,
   vueApiCall,
@@ -82,10 +84,11 @@ function propertySources(ctx: RuleContext): PropertySource[] {
       const candidates = source?.type === "ArrayExpression" ? source.elements : [source];
       for (const candidate of candidates) {
         const node = unwrapTs(candidate);
-        if (!isPrimitiveProperty(ctx, script, node)) continue;
+        if (!candidate || !isPrimitiveProperty(ctx, script, node)) continue;
+        const { range } = scopeAstNode(candidate);
         result.push({
           node: candidate,
-          text: ctx.file.text.slice(candidate.range[0], candidate.range[1]),
+          text: ctx.file.text.slice(range[0], range[1]),
         });
       }
     }

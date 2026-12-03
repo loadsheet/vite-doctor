@@ -1,3 +1,5 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { camelize } from "../../../../core/internal/component-facts.js";
 import type {
   TemplateDirectiveNode,
   TemplateElementNode,
@@ -10,7 +12,7 @@ import {
   TemplateNodeType,
 } from "../../../../core/rule-authoring.js";
 import { parseScriptSync } from "../../../../core/internal/script.js";
-import { createRule, type AnyNode } from "./shared.js";
+import { createRule } from "./shared.js";
 import { literalStrings, localTypes, propertyKey, typeMembers } from "./macro-types.js";
 import { diagnostics } from "../../diagnostics.js";
 
@@ -923,10 +925,6 @@ function walkWithAncestors(
     if (value && typeof value === "object") walkWithAncestors(value, ancestors, visit);
   }
   ancestors.pop();
-}
-
-function camelize(name: string): string {
-  return name.replace(/-(\w)/g, (_, char: string) => char.toUpperCase());
 }
 
 function capitalize(name: string): string {

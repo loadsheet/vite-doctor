@@ -1,3 +1,4 @@
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type {
   DoctorRule,
   RuleContext,
@@ -5,8 +6,8 @@ import type {
   TemplateElementNode,
 } from "../../../../core/index.js";
 import { findTemplateDirective, TemplateNodeType } from "../../../../core/rule-authoring.js";
-import { camelize } from "./component-usage.js";
-import { createEslintVueRule, createRule, type AnyNode } from "./shared.js";
+import { camelize } from "../../../../core/internal/component-facts.js";
+import { createEslintVueRule, createRule } from "./shared.js";
 
 const RULE_ID = "vue/props/no-unused-props";
 const NON_INHERITING_ROOT_TAGS = new Set(["Teleport", "teleport", "Suspense", "suspense"]);

@@ -1,4 +1,4 @@
-import type { AnyNode } from "./shared.js";
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 
 export function typeMembers(
   type: AnyNode,

@@ -1,9 +1,11 @@
-import { AnyNode, createRule, report } from "./shared.js";
+import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { createRule, report } from "./shared.js";
 import { renderTemplateReads } from "./template-reads.js";
 import { indexedScript, valueParent, vueApiCall } from "./vue-api.js";
 import { vueSsrEvidence } from "./ssr-evidence.js";
-import { createSsrValueTracer, unwrap, type SsrValue } from "./ssr-values.js";
-import { parentOf } from "../../../../core/ast.js";
+import { createSsrValueTracer, type SsrValue } from "./ssr-values/index.js";
+import { unwrap } from "./ssr-values/syntax.js";
+import { declaredVariables, parentOf, scopeNode } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/ssr/no-setup-state-from-browser-read";
 const STATE_APIS = new Set(["ref", "shallowRef", "reactive", "shallowReactive", "computed"]);
@@ -53,9 +55,9 @@ export const noSetupStateFromBrowserRead = createRule({
           const [parent] = valueParent(script, indexed);
           if (parent?.type === "ExpressionStatement") return;
           if (parent?.type === "VariableDeclarator") {
-            const variable = script.scopeManager
-              .getDeclaredVariables(parent)
-              .find((item) => item.identifiers.includes(parent.id));
+            const variable = declaredVariables(script, parent).find((item) =>
+              item.identifiers.some((identifier) => scopeNode(identifier) === parent.id),
+            );
             const readInScript = variable?.references.some(
               (ref) =>
                 ref.isRead() &&
@@ -66,7 +68,12 @@ export const noSetupStateFromBrowserRead = createRule({
             );
             if (!readInScript) {
               templateReads ??= renderTemplateReads(ctx);
-              if (!isInScriptSetup(ctx, node) || !templateReads.has(parent.id?.name)) return;
+              if (
+                !isInScriptSetup(ctx, node) ||
+                parent.id.type !== "Identifier" ||
+                !templateReads.has(parent.id.name)
+              )
+                return;
             }
           }
         }

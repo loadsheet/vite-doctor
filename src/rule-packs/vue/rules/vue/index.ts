@@ -21,7 +21,7 @@ export { preferPropsDestructureDefaults } from "./prefer-props-destructure-defau
 export { preferTypeProps } from "./prefer-type-props.js";
 export { preferComposableRefReturn } from "./prefer-composable-ref-return.js";
 export { preferSameNamePropShorthand } from "./prefer-same-name-prop-shorthand.js";
-export { requireUsePrefix } from "./require-use-prefix.js";
+export { requireUsePrefix } from "./require-use-prefix/index.js";
 export { maxProps } from "./max-props.js";
 export { noUnusedProps } from "./no-unused-props.js";
 export { noIndexKeyOnStatefulList } from "./no-index-key-on-stateful-list.js";
@@ -76,7 +76,7 @@ import { preferPropsDestructureDefaults } from "./prefer-props-destructure-defau
 import { preferTypeProps } from "./prefer-type-props.js";
 import { preferComposableRefReturn } from "./prefer-composable-ref-return.js";
 import { preferSameNamePropShorthand } from "./prefer-same-name-prop-shorthand.js";
-import { requireUsePrefix } from "./require-use-prefix.js";
+import { requireUsePrefix } from "./require-use-prefix/index.js";
 import { maxProps } from "./max-props.js";
 import { noUnusedProps } from "./no-unused-props.js";
 import { noIndexKeyOnStatefulList } from "./no-index-key-on-stateful-list.js";

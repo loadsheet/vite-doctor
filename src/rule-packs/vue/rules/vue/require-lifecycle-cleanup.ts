@@ -1,5 +1,5 @@
-import { createRule, report } from "./shared.js";
-import { uncleanedLifecycleResources } from "./resource-cleanup-evidence.js";
+import { createRule, isNuxtVueRuntimePath, report } from "./shared.js";
+import { uncleanedLifecycleResources } from "./resource-cleanup-evidence/index.js";
 
 export const requireLifecycleCleanup = createRule({
   meta: {
@@ -30,13 +30,3 @@ export const requireLifecycleCleanup = createRule({
     };
   },
 });
-
-function isNuxtVueRuntimePath(path: string) {
-  if (
-    path.includes(".client.") ||
-    /\.(md|mdc|markdown)$/.test(path) ||
-    /^(content|server|app\/server|shared\/types|generated|app\/generated)\//.test(path)
-  )
-    return false;
-  return /^(app\/)?(components|composables|layouts|middleware|pages|plugins|utils)\//.test(path);
-}

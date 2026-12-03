@@ -9,6 +9,7 @@ import { walkTemplate } from "../../../../core/internal/template.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
 import { HtmlSourceTracer, type HtmlSource, type TemplateLocals } from "./html-source.js";
 import { createRule } from "./shared.js";
+import type { Node } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/security/restrict-v-html";
 const NAMES = /[A-Za-z_$][\w$]*/g;
@@ -26,15 +27,16 @@ export const restrictVHtml = createRule({
   },
   create(ctx) {
     let tracer: HtmlSourceTracer | undefined;
-    const scopes: TemplateLocals[] = [new Map()];
-    const opened = new Set<TemplateElementNode>();
+    // The template locals in scope, and for each element that opened new ones, the outer scope.
+    let scope: TemplateLocals = new Map();
+    const outer = new Map<TemplateElementNode, TemplateLocals>();
     return {
       template: {
         element(node) {
-          const locals = templateLocals(ctx, node, scopes.at(-1)!);
+          const locals = templateLocals(ctx, node, scope);
           if (locals) {
-            scopes.push(locals);
-            opened.add(node);
+            outer.set(node, scope);
+            scope = locals;
           }
           const directive = node.props.find(
             (prop): prop is TemplateDirectiveNode => prop.type === 7 && prop.name === "html",
@@ -44,7 +46,7 @@ export const restrictVHtml = createRule({
           const source: HtmlSource = expression
             ? (tracer ??= new HtmlSourceTracer(ctx, modelTargets(ctx))).templateExpression(
                 expression,
-                scopes.at(-1)!,
+                scope,
               )
             : directive.exp?.content.trim()
               ? { trust: "unknown", source: "an expression Doctor could not parse" }
@@ -53,7 +55,10 @@ export const restrictVHtml = createRule({
             reportSource(ctx, node, directive.exp?.content.trim() ?? "", source);
         },
         "element:exit"(node) {
-          if (opened.delete(node)) scopes.pop();
+          const previous = outer.get(node);
+          if (!previous) return;
+          outer.delete(node);
+          scope = previous;
         },
       },
     };
@@ -116,7 +121,7 @@ function templateLocals(
       for (const name of prop.exp.content.match(NAMES) ?? [])
         (locals ??= new Map(outer)).set(name, { list: null, locals: outer });
   }
-  return locals as TemplateLocals | null;
+  return locals;
 }
 
 /** Property paths that a `v-model` in the template writes. */
@@ -128,23 +133,18 @@ function modelTargets(ctx: RuleContext): Set<string> {
     if (node.type !== 1) return;
     for (const prop of node.props) {
       if (prop.type !== 7 || prop.name !== "model" || !prop.exp) continue;
-      let expression = ctx.helpers.parseTemplateExpression(prop.exp) as {
-        type: string;
-        name?: string;
-        object?: unknown;
-        computed?: boolean;
-        property?: { name?: string; value?: unknown };
-      } | null;
+      let expression: Node | null = ctx.helpers.parseTemplateExpression(prop.exp);
       const path: string[] = [];
       while (expression?.type === "MemberExpression") {
+        const { property } = expression;
         path.unshift(
-          expression.computed
-            ? typeof expression.property?.value === "string"
-              ? expression.property.value
-              : "*"
-            : (expression.property?.name ?? "*"),
+          !expression.computed
+            ? expression.property.name
+            : property.type === "Literal" && typeof property.value === "string"
+              ? property.value
+              : "*",
         );
-        expression = expression.object as typeof expression;
+        expression = expression.object;
       }
       if (expression?.type === "Identifier" && expression.name)
         names.add([expression.name, ...path].join("."));
