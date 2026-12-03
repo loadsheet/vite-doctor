@@ -3,7 +3,19 @@ import { mcpRecommendedRuleIds } from "./presets.js";
 import { mcpRules } from "./rules/index.js";
 import { MCP_PACKAGES } from "./rules/shared.js";
 
-export * from "./rules/index.js";
+export {
+  mcpRules,
+  noArgsWithoutInputSchema,
+  noHttpErrorInTool,
+  noIndentedJsonOutput,
+  noRawStandardSchema,
+  objectOutputSchema,
+  outputSchemaNeedsStructuredContent,
+  requireAnnotationTitle,
+  requireSafetyHint,
+  uniqueName,
+  validName,
+} from "./rules/index.js";
 export { diagnostics, mcpDiagnosticRegistry } from "./diagnostics.js";
 
 export const mcpRulePack = defineRulePack({

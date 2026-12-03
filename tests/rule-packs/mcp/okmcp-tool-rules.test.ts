@@ -183,6 +183,22 @@ describe("MCP0011 unique tool names", () => {
 const outputSchema = "{ type: 'object', properties: { id: { type: 'string' } } }";
 
 describe("MCP0012 outputSchema needs structuredContent", () => {
+  test.each(["'content' as const", "('content')"])(
+    "recognizes results with a wrapped computed key %s",
+    async (key) => {
+      expect(
+        await found(
+          "MCP0012",
+          {
+            "server/routes/tools.ts": `import { defineTool } from 'h3-mcp'
+export const tool = defineTool({ name: 'echo', outputSchema: ${outputSchema}, handler: () => ({ [${key}]: [] }) })`,
+          },
+          okmcp,
+        ),
+      ).toEqual(["MCP0012 server/routes/tools.ts"]);
+    },
+  );
+
   test("reports object results without structuredContent, including from a helper", async () => {
     const files = {
       "server/routes/tools.ts": `import { defineTool } from 'h3-mcp'\nimport { textResult } from './results'\nexport const direct = defineTool({ name: 'direct', outputSchema: ${outputSchema}, handler: () => ({ content: [{ type: 'text', text: 'x' }] }) })\nexport const helped = defineTool({ name: 'helped', outputSchema: ${outputSchema}, handler: async () => textResult('x') })\n`,
@@ -443,6 +459,22 @@ describe("MCP0015 HTTP errors in h3-mcp tools", () => {
 });
 
 describe("MCP0016 arguments without inputSchema", () => {
+  test.each(["'context' as const", "('context')"])(
+    "recognizes a wrapped computed event key %s",
+    async (key) => {
+      expect(
+        await found(
+          "MCP0016",
+          {
+            "server/routes/tools.ts": `import { defineTool } from 'h3-mcp'
+export const tool = defineTool({ name: 'echo', handler: ({ [${key}]: context }) => ({ content: [] }) })`,
+          },
+          okmcp,
+        ),
+      ).toEqual([]);
+    },
+  );
+
   test("reports handlers that destructure arguments without an inputSchema", async () => {
     const files = {
       "server/routes/tools.ts":

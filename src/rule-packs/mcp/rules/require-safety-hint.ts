@@ -19,7 +19,7 @@ function hintFix(readOnlyHint: unknown, destructiveHint: unknown): string {
       codes: ["MCP0002"],
     },
   );
-  return found!.fix;
+  return found.fix;
 }
 
 export const requireSafetyHint = createRule({
@@ -58,7 +58,7 @@ export const requireSafetyHint = createRule({
     return {
       async onWorkspaceEnd() {
         for (const tool of await collectMcpTools(ctx)) {
-          const advice = sourceAdvice(tool);
+          const advice = safetyAdvice(tool);
           if (!advice) continue;
           const { annotations } = tool;
           ctx.report(diagnostics.MCP0002({ why: advice.why, fix: advice.fix }), {
@@ -86,7 +86,7 @@ export const requireSafetyHint = createRule({
   },
 });
 
-function sourceAdvice(tool: McpToolDefinition) {
+function safetyAdvice(tool: McpToolDefinition) {
   const { annotations } = tool;
   if (annotations.state === "partial") return undefined;
   const hints =

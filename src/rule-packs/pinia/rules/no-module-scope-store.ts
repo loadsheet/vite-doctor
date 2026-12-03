@@ -1,3 +1,4 @@
+import type { Argument } from "oxc-parser";
 import { relative } from "pathe";
 import { createRule, type NuxtProjectInfo, type RuleContext } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
@@ -7,11 +8,11 @@ import {
   collectStores,
   findStoreCalls,
   implicitImportsEnabled,
+  programOf,
   storeRange,
-  type AnyNode,
   type StoreCall,
 } from "./store-inventory.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import { scopeNode, unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
 
 const RULE_ID = "pinia/stores/no-module-scope-store";
 
@@ -55,7 +56,7 @@ export const noModuleScopeStore = createRule({
         const serverReachable = nuxtServerReachability(ctx);
         for (const call of await findStoreCalls(ctx, collection)) {
           if (call.context !== "module") continue;
-          const argument = call.call.arguments[0];
+          const argument = call.call.arguments.at(0);
           if (argument && !isMissingInstance(call, argument)) continue;
           const nuxt = nuxtForFile(ctx, call.file);
           const active = hasPriorActivation(ctx, call);
@@ -72,7 +73,7 @@ export const noModuleScopeStore = createRule({
             );
           const id = call.store.located.store.id;
           const callee = unwrapExpression(call.call.callee, TYPE_AND_PARENS);
-          const name = call.text.slice(callee.range[0], callee.range[1]);
+          const name = call.text.slice(callee.start, callee.end);
           const byName = call.byName
             ? ` Doctor found no import of the store here, so it matched the call to the only store exported under that name, as an auto-import from @pinia/nuxt or unplugin-auto-import would resolve it.`
             : "";
@@ -130,7 +131,7 @@ function nuxtServerReachability(ctx: RuleContext) {
   };
 }
 
-function isMissingInstance(call: StoreCall, argument: AnyNode): boolean {
+function isMissingInstance(call: StoreCall, argument: Argument): boolean {
   const node = unwrapExpression(argument, TYPE_AND_PARENS);
   return (
     (node.type === "Literal" && !node.value) ||
@@ -145,12 +146,12 @@ function hasPriorActivation(ctx: RuleContext, call: StoreCall): boolean {
   const { scope } = call.source;
   const nuxt = nuxtForFile(ctx, call.file);
   const implicit = implicitImportsEnabled(ctx, call.file);
-  function api(node: AnyNode) {
+  function api(node: Node | null | undefined) {
     return node?.type === "CallExpression"
       ? calleeBinding(unwrapExpression(node.callee, TYPE_AND_PARENS), scope, nuxt, implicit)
       : undefined;
   }
-  function initializer(value: AnyNode, before: number) {
+  function initializer(value: Node | undefined, before: number) {
     const node = unwrapExpression(value, TYPE_AND_PARENS);
     if (node?.type !== "Identifier") return node;
     const definitions = scope.references.get(node)?.resolved?.defs;
@@ -158,28 +159,28 @@ function hasPriorActivation(ctx: RuleContext, call: StoreCall): boolean {
     return definition?.type === "Variable" &&
       definition.parent.kind === "const" &&
       definition.node.id === definition.name &&
-      definition.node.range[1] < before
-      ? unwrapExpression<AnyNode>(definition.node.init, TYPE_AND_PARENS)
+      scopeNode(definition.node).end < before
+      ? unwrapExpression(scopeNode(definition.node.init), TYPE_AND_PARENS)
       : undefined;
   }
-  function testingPinia(node: AnyNode) {
+  function testingPinia(node: Node | null | undefined) {
     const binding = api(node);
     return binding?.from === "@pinia/testing" && binding.name === "createTestingPinia";
   }
-  function piniaInstance(value: AnyNode, before: number) {
+  function piniaInstance(value: Node | undefined, before: number) {
     const init = initializer(value, before);
     const binding = api(init);
     return (binding?.name === "createPinia" && isPiniaSource(binding.from)) || testingPinia(init);
   }
   let active = false;
-  for (const statement of scope.ast.body as AnyNode[]) {
-    if (statement.range[1] > call.call.range[0]) break;
+  for (const statement of programOf(scope).body) {
+    if (statement.end > call.call.start) break;
     if (call.contextOf(statement) !== "module") continue;
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
     if (declaration?.type === "VariableDeclaration") {
       if (
-        declaration.declarations.some((item: AnyNode) =>
+        declaration.declarations.some((item) =>
           testingPinia(unwrapExpression(item.init, TYPE_AND_PARENS)),
         )
       )
@@ -188,25 +189,25 @@ function hasPriorActivation(ctx: RuleContext, call: StoreCall): boolean {
     }
     if (statement.type !== "ExpressionStatement") continue;
     const expression = unwrapExpression(statement.expression, TYPE_AND_PARENS);
-    if (expression?.type !== "CallExpression" || expression.optional) continue;
+    if (expression.type !== "CallExpression" || expression.optional) continue;
     const binding = api(expression);
     if (testingPinia(expression)) active = true;
     else if (binding?.name === "setActivePinia" && isPiniaSource(binding.from))
-      active = piniaInstance(expression.arguments[0], expression.range[0]);
+      active = piniaInstance(expression.arguments.at(0), expression.start);
     else {
       const callee = unwrapExpression(expression.callee, TYPE_AND_PARENS);
       if (
-        callee?.type !== "MemberExpression" ||
+        callee.type !== "MemberExpression" ||
         callee.optional ||
         callee.computed ||
         callee.property.name !== "use"
       )
         continue;
-      const receiver = api(initializer(callee.object, expression.range[0]));
+      const receiver = api(initializer(callee.object, expression.start));
       if (
         receiver?.from === "vue" &&
         ["createApp", "createSSRApp"].includes(receiver.name) &&
-        piniaInstance(expression.arguments[0], expression.range[0])
+        piniaInstance(expression.arguments.at(0), expression.start)
       )
         active = true;
     }

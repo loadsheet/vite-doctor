@@ -1,14 +1,30 @@
-import { basename, dirname, isAbsolute, join, relative, resolve } from "pathe";
-import type { AutoImportEntry, NuxtProjectInfo, RuleContext } from "../../../core/index.js";
-import { hostImportResolvers } from "../../../core/internal/host-imports.js";
-import { parseScript } from "../../../core/internal/script.js";
-import { parseScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
-import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
+import { relative, resolve } from "pathe";
+import type { NuxtProjectInfo, RuleContext } from "../../../core/index.js";
+import type { ArrowFunctionExpression, Function, Node, Program } from "oxc-parser";
+import { parseScriptResult } from "../../../core/internal/script.js";
+import {
+  parseScriptScope,
+  type ScopeReference,
+  type ScopeVariable,
+  type ScriptScope,
+} from "../../../core/internal/script-scope.js";
+import { parseSfcFile, parseVueScriptsResult } from "../../../core/internal/sfc.js";
 // oxlint-disable-next-line no-restricted-imports -- walks the project tree, so the Rules that call it declare cacheScope "none".
 import { selectScanFiles } from "../../../core/internal/source-inventory.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
-import type { AnyNode } from "../../../core/rule-authoring.js";
-import { unwrapExpression, TYPE_AND_PARENS, staticString } from "../../../core/ast.js";
+import {
+  isNode,
+  memberName,
+  type NodeOf,
+  propertyKey,
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  staticString,
+} from "../../../core/ast.js";
+
+/** A function a setup store or watcher may run: `function () {}` or `() => {}`. */
+export type FunctionNode = Function | ArrowFunctionExpression;
 
 export interface StoreDefinition {
   id: string;
@@ -16,7 +32,7 @@ export interface StoreDefinition {
   idEnd: number;
   binding?: { name: string; start: number; end: number };
   /** The setup function of a setup store; option stores have none. */
-  setup?: AnyNode;
+  setup?: FunctionNode;
 }
 
 /** A `useXStore()` call at the top level of a setup function, and its top-level reads. */
@@ -28,7 +44,9 @@ export interface SetupStoreUse {
 }
 
 const CLIENT = 1;
+
 const SERVER = 2;
+
 export const setupRuntimes = { client: CLIENT, server: SERVER } as const;
 
 export type SetupStoreUseTarget =
@@ -48,7 +66,7 @@ export interface StoreModule {
   file: string;
   displayPath: string;
   text: string;
-  program: AnyNode;
+  program: Program | null;
 }
 
 export interface LocatedStore<S extends StoreDefinition = StoreDefinition> {
@@ -56,133 +74,13 @@ export interface LocatedStore<S extends StoreDefinition = StoreDefinition> {
   module: StoreModule;
 }
 
-interface ImportAlias {
-  find: string | RegExp;
-  replacement?: string;
+export function isFunctionExpression(node: Node | null | undefined): node is FunctionNode {
+  return node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression";
 }
 
-/** Vite's import configuration for one environment, from Runtime Evidence. */
-export interface EnvironmentResolution {
-  root: string;
-  runtime: number;
-  extensions: string[];
-  aliases?: ImportAlias[];
-}
-
-function readImportAliases(value: unknown): ImportAlias[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const aliases: ImportAlias[] = [];
-  for (const alias of value) {
-    const find = alias?.find;
-    const replacement = typeof alias?.replacement === "string" ? alias.replacement : undefined;
-    if (typeof find === "string") aliases.push({ find, replacement });
-    else if (typeof find?.source === "string" && typeof find.flags === "string") {
-      try {
-        aliases.push({ find: new RegExp(find.source, find.flags), replacement });
-      } catch {
-        return undefined;
-      }
-    } else return undefined;
-  }
-  return aliases;
-}
-
-export function importResolutionEvidence(runtime: unknown): EnvironmentResolution[] {
-  if (!runtime || typeof runtime !== "object" || !("importResolution" in runtime)) return [];
-  const evidence = runtime.importResolution;
-  if (!evidence || typeof evidence !== "object") return [];
-  const { root, environments, aliases } = evidence as Record<string, unknown>;
-  if (typeof root !== "string" || !environments || typeof environments !== "object") return [];
-  const importAliases = readImportAliases(aliases);
-  return Object.values(environments).flatMap((environment) => {
-    if (!environment || typeof environment !== "object") return [];
-    const { consumer, extensions } = environment as Record<string, unknown>;
-    if (consumer !== "client" && consumer !== "server") return [];
-    if (!Array.isArray(extensions) || !extensions.every((ext) => typeof ext === "string"))
-      return [];
-    return [{ root, runtime: setupRuntimes[consumer], extensions, aliases: importAliases }];
-  });
-}
-
-const VITE_EXTENSIONS = [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json"];
-const NUXT_EXTENSIONS = [
-  ".mjs",
-  ".js",
-  ".cjs",
-  ".mts",
-  ".ts",
-  ".cts",
-  ".tsx",
-  ".jsx",
-  ".vue",
-  ".json",
-];
-const COMPANION_SUFFIX = /^\.(?:(?:test|spec)\.[cm]?[jt]sx?|d\.[cm]?ts)$/;
-
-function configCompanionExtensions(ctx: RuleContext, root: string, nuxt?: NuxtProjectInfo) {
-  const suffixes = new Set<string>();
-  const roots = nuxt ? [root, ...nuxt.layers.map((layer) => resolve(root, layer.root))] : [root];
-  for (const directory of new Set(roots)) {
-    for (const name of nuxt ? ["nuxt", "vite"] : ["vite"]) {
-      for (const extension of ["ts", "mts", "js", "mjs", "cts", "cjs"]) {
-        const file = resolve(directory, `${name}.config.${extension}`);
-        if (!ctx.fs.stat(file)?.isFile()) continue;
-        const text = ctx.fs.readText(file);
-        const body = text ? (parseScript(file, text)?.body as AnyNode[] | undefined) : undefined;
-        const exported = body?.find((node) => node.type === "ExportDefaultDeclaration");
-        let config = unwrapExpression(exported?.declaration, TYPE_AND_PARENS);
-        if (
-          config?.type === "CallExpression" &&
-          config.callee?.type === "Identifier" &&
-          config.callee.name === (name === "nuxt" ? "defineNuxtConfig" : "defineConfig")
-        )
-          config = unwrapExpression(config.arguments[0], TYPE_AND_PARENS);
-        if (name === "nuxt" && configOption(config, "extends") !== undefined) return null;
-        const vite = name === "nuxt" ? configOption(config, "vite") : config;
-        if (vite === undefined && name === "nuxt") continue;
-        if (configOption(vite, "environments") !== undefined) return null;
-        const resolver = configOption(vite, "resolve");
-        if (resolver === undefined) continue;
-        const order = configOption(resolver, "extensions");
-        if (order === undefined) continue;
-        if (order?.type !== "ArrayExpression") return null;
-        for (const item of order.elements) {
-          const suffix = staticString(item, TYPE_AND_PARENS);
-          if (suffix === undefined) return null;
-          suffixes.add(suffix);
-        }
-      }
-    }
-  }
-  return suffixes;
-}
-
-function configOption(node: AnyNode, name: string): AnyNode {
-  const object = unwrapExpression(node, TYPE_AND_PARENS);
-  if (object?.type !== "ObjectExpression") return null;
-  for (const property of [...object.properties].reverse()) {
-    if (property.type !== "Property") return null;
-    const key =
-      !property.computed && property.key?.type === "Identifier"
-        ? property.key.name
-        : staticString(property.key, TYPE_AND_PARENS);
-    if (key === undefined) return null;
-    if (key === name) return unwrapExpression(property.value, TYPE_AND_PARENS);
-  }
-  return undefined;
-}
-
-const TRANSPARENT_WRAPPERS = new Set([
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-]);
-
-const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression"]);
 const UNKNOWN_OPTION = Symbol("unknown Vue watcher option");
-const EARLY_STORE_PROPERTIES = new Set([
+
+const EARLY_STORE_PROPERTIES: ReadonlySet<string> = new Set([
   "$id",
   "$patch",
   "$reset",
@@ -192,7 +90,7 @@ const EARLY_STORE_PROPERTIES = new Set([
 ]);
 
 // Code in these nodes runs later than the setup function body, or not at all.
-const DEFERRED_SCOPES = new Set([
+const DEFERRED_SCOPES: ReadonlySet<string> = new Set([
   "ArrowFunctionExpression",
   "FunctionExpression",
   "FunctionDeclaration",
@@ -200,7 +98,7 @@ const DEFERRED_SCOPES = new Set([
   "ClassExpression",
 ]);
 
-export function findStoreDefinitions(program: AnyNode, source: string): StoreDefinition[] {
+export function findStoreDefinitions(program: Program | null, source: string): StoreDefinition[] {
   return analyzeStoreScript(program, source).definitions;
 }
 
@@ -210,7 +108,7 @@ export function findStoreDefinitions(program: AnyNode, source: string): StoreDef
  * their result that also run before the setup function returns.
  */
 export function findStoreUses(
-  program: AnyNode,
+  program: Program | null,
   source: string,
   nuxt?: NuxtProjectInfo,
 ): StoreWithUses[] {
@@ -240,8 +138,8 @@ export async function collectStoreModules(
     const text = ctx.fs.readText(file);
     if (!text || !mentionsFactory(file, text)) continue;
     const program = file.endsWith(".vue")
-      ? parseVueScripts(file, (await parseSfcFile(file, text)).descriptor, text)
-      : parseScript(file, text);
+      ? parseVueScriptsResult(file, (await parseSfcFile(file, text)).descriptor, text).ast
+      : parseScriptResult(file, text).ast;
     modules.push({ file, displayPath: relative(ctx.project.root, file), text, program });
   }
   return modules;
@@ -254,8 +152,8 @@ export function expectedStoreName(id: string): string {
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean);
   if (words.at(-1)?.toLowerCase() === "store") words.pop();
-  if (words.length > 1 && words[0]!.toLowerCase() === "use") words.shift();
-  return `use${words.map((word) => word[0]!.toUpperCase() + word.slice(1)).join("")}Store`;
+  if (words.length > 1 && words[0].toLowerCase() === "use") words.shift();
+  return `use${words.map((word) => word[0].toUpperCase() + word.slice(1)).join("")}Store`;
 }
 
 export function isConventionalStoreName(name: string, id: string): boolean {
@@ -267,10 +165,10 @@ function normalizeName(name: string) {
 }
 
 function analyzeStoreScript(
-  program: AnyNode,
+  program: Program | null,
   source: string,
 ): { definitions: StoreDefinition[]; references: Map<number, ScopeReference> } {
-  if (program?.type !== "Program") return { definitions: [], references: new Map() };
+  if (!program) return { definitions: [], references: new Map() };
   const references = scopeReferences(program, source);
   const definitions: StoreDefinition[] = [];
   walk(program, [], (node, ancestors) => {
@@ -279,7 +177,7 @@ function analyzeStoreScript(
     if (
       importedCallee(callee, references, "pinia") !== "defineStore" &&
       !(
-        callee?.type === "Identifier" &&
+        callee.type === "Identifier" &&
         callee.name === "defineStore" &&
         references.get(callee.start)?.resolved === null
       )
@@ -292,23 +190,19 @@ function analyzeStoreScript(
 }
 
 /** Scope references keyed by identifier offset, or none when the script cannot be analyzed. */
-function scopeReferences(program: AnyNode, source: string): Map<number, ScopeReference> {
+function scopeReferences(program: Program, source: string): Map<number, ScopeReference> {
   const references = new Map<number, ScopeReference>();
   // Preserve offsets while excluding SFC markup outside the parsed script statements.
   const script: string[] = source
     .split("")
     .map((char) => (/^[\n\r\u2028\u2029]$/.test(char) ? char : " "));
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     for (let offset = statement.start; offset < statement.end; offset++)
-      script[offset] = source[offset]!;
+      script[offset] = source[offset];
   }
-  let jsx = false;
-  walk(program, [], (node) => {
-    if (node.type === "JSXElement" || node.type === "JSXFragment") jsx = true;
-  });
   try {
     const { scopeManager } = parseScriptScope(script.join(""), {
-      dialect: jsx ? "tsx" : "ts",
+      dialect: containsJsx(program) ? "tsx" : "ts",
       sourceType: "module",
     });
     for (const scope of scopeManager.scopes) {
@@ -321,8 +215,17 @@ function scopeReferences(program: AnyNode, source: string): Map<number, ScopeRef
   return references;
 }
 
+function containsJsx(root: Node): boolean {
+  let found = false;
+  walk(root, [], (node) => {
+    if (node.type === "JSXElement" || node.type === "JSXFragment") found = true;
+    return !found;
+  });
+  return found;
+}
+
 function importedCallee(
-  node: AnyNode,
+  node: Node,
   references: Map<number, ScopeReference>,
   source: string,
 ): string | undefined {
@@ -331,7 +234,7 @@ function importedCallee(
 }
 
 function calleeImport(
-  node: AnyNode,
+  node: Node,
   references: Map<number, ScopeReference>,
   nuxt?: NuxtProjectInfo,
 ): { from: string; name: string } | undefined {
@@ -339,21 +242,21 @@ function calleeImport(
 }
 
 export function resolvedCalleeImport(
-  node: AnyNode,
-  referenceOf: (identifier: AnyNode) => ScopeReference | undefined,
+  node: Node,
+  referenceOf: (identifier: NodeOf<"Identifier">) => ScopeReference | undefined,
   nuxt?: NuxtProjectInfo,
 ): { from: string; name: string } | undefined {
   const callee = unwrapExpression(node, TYPE_AND_PARENS);
-  const member = callee?.type === "MemberExpression";
+  const member = callee.type === "MemberExpression";
   const identifier = member ? unwrapExpression(callee.object, TYPE_AND_PARENS) : callee;
-  if (identifier?.type !== "Identifier") return undefined;
+  if (identifier.type !== "Identifier") return undefined;
   const reference = referenceOf(identifier);
   if (!reference?.isValueReference) return undefined;
   if (!reference.resolved && !member && nuxt?.autoImportEnabled)
     return nuxtValueImport(nuxt, identifier.name);
   const definitions = reference.resolved?.defs;
   if (definitions?.length !== 1) return undefined;
-  const definition = definitions[0]!;
+  const definition = definitions[0];
   if (
     definition.type !== "ImportBinding" ||
     definition.parent.type !== "ImportDeclaration" ||
@@ -363,25 +266,21 @@ export function resolvedCalleeImport(
   const binding = definition.node;
   const name =
     member && binding.type === "ImportNamespaceSpecifier"
-      ? memberName(callee)
+      ? memberName(callee, TYPE_AND_PARENS)
       : !member && binding.type === "ImportSpecifier" && binding.importKind !== "type"
-        ? importedName(binding)
+        ? moduleExportName(binding.imported)
         : undefined;
   if (name === undefined) return undefined;
   const from = String(definition.parent.source.value);
   return from === "#imports" ? nuxtValueImport(nuxt, name) : { from, name };
 }
 
-function nuxtValueImport(nuxt: NuxtProjectInfo | undefined, name: string) {
+export function nuxtValueImport(nuxt: NuxtProjectInfo | undefined, name: string) {
   const entry = nuxt?.autoImportsAuthoritative ? nuxt.autoImports.get(name) : undefined;
   return entry && !entry.type ? entry : undefined;
 }
 
-function isRefHelper(
-  node: AnyNode,
-  references: Map<number, ScopeReference>,
-  nuxt?: NuxtProjectInfo,
-) {
+function isRefHelper(node: Node, references: Map<number, ScopeReference>, nuxt?: NuxtProjectInfo) {
   const binding = calleeImport(node, references, nuxt);
   if (!binding) return false;
   const from = binding.from.replaceAll("\\", "/");
@@ -401,19 +300,19 @@ export function isPiniaSource(source: string): boolean {
 }
 
 function setupUses(
-  setup: AnyNode,
+  setup: FunctionNode,
   references: Map<number, ScopeReference>,
   localStores: Set<number>,
   nuxt?: NuxtProjectInfo,
 ): SetupStoreUse[] {
   const uses: SetupStoreUse[] = [];
   const bindings = new Map<unknown, SetupStoreUse>();
-  const identifiers: Array<{ node: AnyNode; ancestors: AnyNode[] }> = [];
+  const identifiers: Array<{ node: Node; ancestors: Node[] }> = [];
   walkSynchronous(setup.body, references, (node, ancestors) => {
     if (node.type === "Identifier") identifiers.push({ node, ancestors: [...ancestors] });
     if (node.type !== "CallExpression") return;
     const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
-    if (callee?.type !== "Identifier") return;
+    if (callee.type !== "Identifier") return;
     const target = storeUseTarget(references.get(callee.start), callee.name, localStores);
     if (!target) return;
     const runtimes = executionRuntimes(node, ancestors);
@@ -425,13 +324,13 @@ function setupUses(
       reads: [],
     };
     uses.push(use);
-    const { expression, parent } = enclosing(node, ancestors);
+    const { expression, parent } = enclosing(node, stackParent(ancestors));
     const read = readOf(expression, parent, ancestors, references, nuxt);
     if (read) use.reads.push({ ...read, runtimes });
     if (
       parent?.type === "VariableDeclarator" &&
       parent.init === expression &&
-      parent.id?.type === "Identifier"
+      parent.id.type === "Identifier"
     ) {
       const variable = references.get(parent.id.start)?.resolved;
       if (variable) bindings.set(variable, use);
@@ -441,7 +340,7 @@ function setupUses(
     const reference = references.get(node.start);
     const use = reference?.isValueReference && bindings.get(reference.resolved);
     if (!use || reference.init) continue;
-    const { expression, parent } = enclosing(node, ancestors);
+    const { expression, parent } = enclosing(node, stackParent(ancestors));
     const read = readOf(expression, parent, ancestors, references, nuxt);
     const runtimes = use.runtimes & executionRuntimes(node, ancestors);
     if (read && runtimes) use.reads.push({ ...read, runtimes });
@@ -459,7 +358,7 @@ function storeUseTarget(
   const variable = reference.resolved;
   if (!variable) return { kind: "auto-import", name };
   if (variable.defs.length !== 1) return undefined;
-  const definition = variable.defs[0]!;
+  const definition = variable.defs[0];
   if (
     definition.type === "ImportBinding" &&
     definition.parent.type === "ImportDeclaration" &&
@@ -469,7 +368,7 @@ function storeUseTarget(
   )
     return {
       kind: "import",
-      name: importedName(definition.node),
+      name: moduleExportName(definition.node.imported),
       source: String(definition.parent.source.value),
     };
   if (definition.type === "Variable" && localStores.has(definition.name.range[0]))
@@ -483,17 +382,17 @@ function storeUseTarget(
  * `storeToRefs()` and `toRefs()`.
  */
 function readOf(
-  expression: AnyNode,
-  parent: AnyNode,
-  ancestors: AnyNode[],
+  expression: Node,
+  parent: Node | undefined,
+  ancestors: Node[],
   references: Map<number, ScopeReference>,
   nuxt?: NuxtProjectInfo,
 ): { start: number; end: number } | undefined {
   if (!parent) return undefined;
   if (parent.type === "MemberExpression" && parent.object === expression) {
-    const name = memberName(parent);
+    const name = memberName(parent, TYPE_AND_PARENS);
     if (name === undefined || EARLY_STORE_PROPERTIES.has(name)) return undefined;
-    const outer = enclosing(parent, ancestors.slice(0, ancestors.lastIndexOf(parent)));
+    const outer = enclosing(parent, stackParent(ancestors));
     if (
       (outer.parent?.type === "AssignmentExpression" && outer.parent.left === outer.expression) ||
       outer.parent?.type === "UpdateExpression" ||
@@ -505,16 +404,16 @@ function readOf(
   if (
     (parent.type === "VariableDeclarator" &&
       parent.init === expression &&
-      parent.id?.type === "ObjectPattern") ||
+      parent.id.type === "ObjectPattern") ||
     (parent.type === "AssignmentExpression" &&
       parent.right === expression &&
-      parent.left?.type === "ObjectPattern")
+      parent.left.type === "ObjectPattern")
   )
     return { start: parent.start, end: parent.end };
   if (parent.type === "SpreadElement") return { start: parent.start, end: parent.end };
   if (
     parent.type === "CallExpression" &&
-    parent.arguments?.[0] === expression &&
+    parent.arguments.at(0) === expression &&
     isRefHelper(parent.callee, references, nuxt)
   )
     return { start: parent.start, end: parent.end };
@@ -522,64 +421,87 @@ function readOf(
 }
 
 /** The outermost transparent wrapper around `node` and the node that contains it. */
-function enclosing(node: AnyNode, ancestors: AnyNode[]): { expression: AnyNode; parent: AnyNode } {
+export function enclosing(
+  node: Node,
+  parentOf: (node: Node) => Node | undefined,
+): { expression: Node; parent: Node | undefined } {
   let expression = node;
-  let index = ancestors.length - 1;
-  while (index >= 0 && TRANSPARENT_WRAPPERS.has(ancestors[index].type))
-    expression = ancestors[index--];
-  return { expression, parent: ancestors[index] };
+  let parent = parentOf(node);
+  while (parent && isTypeOrParens(parent)) {
+    expression = parent;
+    parent = parentOf(parent);
+  }
+  return { expression, parent };
+}
+
+/** Parent lookup in an ancestor stack whose last entry is the parent of the visited node. */
+function stackParent(ancestors: readonly Node[]) {
+  return (node: Node): Node | undefined => {
+    const index = ancestors.lastIndexOf(node);
+    return index < 0 ? ancestors.at(-1) : ancestors[index - 1];
+  };
+}
+
+function isTypeOrParens(node: Node): boolean {
+  const wrappers: ReadonlySet<string> = TYPE_AND_PARENS;
+  return wrappers.has(node.type);
 }
 
 export function readStoreDefinition(
-  call: AnyNode,
-  ancestors: AnyNode[],
+  call: NodeOf<"CallExpression">,
+  ancestors: readonly Node[],
 ): StoreDefinition | undefined {
   const id = readStoreId(call);
   return id && { ...id, binding: readBinding(call, ancestors), setup: readSetup(call) };
 }
 
-function readStoreId(call: AnyNode): Omit<StoreDefinition, "binding" | "setup"> | undefined {
-  const first = call.arguments?.[0];
-  const firstNode = unwrapExpression(first, TYPE_AND_PARENS);
+export function readStoreId(
+  call: NodeOf<"CallExpression">,
+): Omit<StoreDefinition, "binding" | "setup"> | undefined {
+  const firstNode = unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS);
   if (firstNode?.type === "ObjectExpression") {
-    const property = firstNode.properties?.find(
-      (item: AnyNode) =>
-        item.type === "Property" &&
-        !item.computed &&
-        (item.key?.name === "id" || item.key?.value === "id"),
+    const property = firstNode.properties.find(
+      (item) => item.type === "Property" && !item.computed && propertyName(item) === "id",
     );
-    const id = staticString(property?.value, TYPE_AND_PARENS);
-    if (id === undefined) return undefined;
-    return { id, idStart: property.value.start, idEnd: property.value.end };
+    const value = property?.type === "Property" ? property.value : undefined;
+    const id = staticString(value, TYPE_AND_PARENS);
+    if (id === undefined || !value) return undefined;
+    return { id, idStart: value.start, idEnd: value.end };
   }
   const id = staticString(firstNode, TYPE_AND_PARENS);
-  if (id === undefined) return undefined;
+  if (id === undefined || !firstNode) return undefined;
   return { id, idStart: firstNode.start, idEnd: firstNode.end };
 }
 
-function readSetup(call: AnyNode): AnyNode | undefined {
-  if (unwrapExpression(call.arguments?.[0], TYPE_AND_PARENS)?.type === "ObjectExpression")
+function readSetup(call: NodeOf<"CallExpression">): FunctionNode | undefined {
+  if (unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS)?.type === "ObjectExpression")
     return undefined;
-  const setup = unwrapExpression(call.arguments?.[1], TYPE_AND_PARENS);
-  return FUNCTIONS.has(setup?.type) ? setup : undefined;
+  const setup = unwrapExpression(call.arguments.at(1), TYPE_AND_PARENS);
+  return isFunctionExpression(setup) ? setup : undefined;
 }
 
-function importedName(specifier: AnyNode): string {
-  return specifier.imported.type === "Identifier"
-    ? specifier.imported.name
-    : specifier.imported.value;
+/** The variables a declarator, function or import declares. */
+export function declaredVariables(scope: ScriptScope, node: Node): ScopeVariable[] {
+  // Boundary: scope-manager types its input as TS-ESTree; it analyzed these oxc nodes.
+  return scope.scopeManager.getDeclaredVariables(node as never);
 }
 
-function memberName(node: AnyNode): string | undefined {
-  return node.computed ? staticString(node.property, TYPE_AND_PARENS) : node.property?.name;
+/** The name an import or export specifier spells: `a` in `{ a }` and in `{ "a" as b }`. */
+export function moduleExportName(
+  node: { type: "Identifier"; name: string } | { type: "Literal"; value: string },
+): string {
+  return node.type === "Literal" ? node.value : node.name;
 }
 
-function readBinding(call: AnyNode, ancestors: AnyNode[]): StoreDefinition["binding"] {
-  const { expression, parent } = enclosing(call, ancestors);
+function readBinding(
+  call: NodeOf<"CallExpression">,
+  ancestors: readonly Node[],
+): StoreDefinition["binding"] {
+  const { expression, parent } = enclosing(call, stackParent(ancestors));
   if (
     parent?.type !== "VariableDeclarator" ||
     parent.init !== expression ||
-    parent.id?.type !== "Identifier"
+    parent.id.type !== "Identifier"
   )
     return undefined;
   return { name: parent.id.name, start: parent.id.start, end: parent.id.end };
@@ -587,25 +509,26 @@ function readBinding(call: AnyNode, ancestors: AnyNode[]): StoreDefinition["bind
 
 /** Walks the code that runs when `body` runs, skipping nested functions and classes. */
 function walkSynchronous(
-  body: AnyNode,
+  body: Node | null,
   references: Map<number, ScopeReference>,
-  visit: (node: AnyNode, ancestors: AnyNode[]) => void,
+  visit: (node: Node, ancestors: Node[]) => void,
 ) {
+  if (!body) return;
   walk(body, [], (node, ancestors) => {
     visit(node, ancestors);
     return (
       !DEFERRED_SCOPES.has(node.type) ||
-      (FUNCTIONS.has(node.type) && eagerlyInvoked(node, ancestors, references))
+      (isFunctionExpression(node) && eagerlyInvoked(node, ancestors, references))
     );
   });
 }
 
 function eagerlyInvoked(
-  node: AnyNode,
-  ancestors: AnyNode[],
+  node: FunctionNode,
+  ancestors: Node[],
   references: Map<number, ScopeReference>,
 ) {
-  const { expression, parent } = enclosing(node, ancestors);
+  const { expression, parent } = enclosing(node, stackParent(ancestors));
   const call = parent?.type === "ArrayExpression" ? ancestors.at(-2) : parent;
   if (call?.type !== "CallExpression" || node.async || node.generator) return false;
   if (call.callee === expression) return true;
@@ -623,21 +546,21 @@ function eagerlyInvoked(
   );
 }
 
-function optionValue(options: AnyNode, name: string): unknown {
+function optionValue(options: Node | undefined, name: string): unknown {
   if (!options) return undefined;
   const object = unwrapExpression(options, TYPE_AND_PARENS);
-  if (object?.type !== "ObjectExpression") return UNKNOWN_OPTION;
+  if (object.type !== "ObjectExpression") return UNKNOWN_OPTION;
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const property = object.properties[index];
     if (property.type !== "Property" || property.computed) return UNKNOWN_OPTION;
-    if ((property.key.name ?? property.key.value) !== name) continue;
+    if (propertyKey(property.key, false) !== name) continue;
     const value = unwrapExpression(property.value, TYPE_AND_PARENS);
-    return value?.type === "Literal" ? value.value : UNKNOWN_OPTION;
+    return value.type === "Literal" ? value.value : UNKNOWN_OPTION;
   }
   return undefined;
 }
 
-function executionRuntimes(node: AnyNode, ancestors: AnyNode[]): number {
+function executionRuntimes(node: Node, ancestors: Node[]): number {
   let runtimes = CLIENT | SERVER;
   let child = node;
   for (let index = ancestors.length - 1; index >= 0; index--) {
@@ -655,463 +578,46 @@ function executionRuntimes(node: AnyNode, ancestors: AnyNode[]): number {
   return runtimes;
 }
 
-function conditionRuntimes(node: AnyNode, truthy: boolean): number {
+function conditionRuntimes(node: Node, truthy: boolean): number {
   const test = unwrapExpression(node, TYPE_AND_PARENS);
-  if (test?.type === "UnaryExpression" && test.operator === "!")
+  if (test.type === "UnaryExpression" && test.operator === "!")
     return conditionRuntimes(test.argument, !truthy);
-  if (test?.type === "Literal" && typeof test.value === "boolean")
+  if (test.type === "Literal" && typeof test.value === "boolean")
     return test.value === truthy ? CLIENT | SERVER : 0;
-  if (test?.type === "LogicalExpression" && test.operator !== "??") {
+  if (test.type === "LogicalExpression" && test.operator !== "??") {
     const left = conditionRuntimes(test.left, truthy);
     const right = conditionRuntimes(test.right, truthy);
     return (test.operator === "&&") === truthy ? left & right : left | right;
   }
-  const object = unwrapExpression(test?.object, TYPE_AND_PARENS);
+  if (test.type !== "MemberExpression" || memberName(test, TYPE_AND_PARENS) !== "SSR") return 0;
+  const object = unwrapExpression(test.object, TYPE_AND_PARENS);
   if (
-    test?.type === "MemberExpression" &&
-    memberName(test) === "SSR" &&
-    object?.type === "MemberExpression" &&
-    memberName(object) === "env" &&
-    object.object?.type === "MetaProperty" &&
-    object.object.meta?.name === "import" &&
-    object.object.property?.name === "meta"
+    object.type === "MemberExpression" &&
+    memberName(object, TYPE_AND_PARENS) === "env" &&
+    object.object.type === "MetaProperty" &&
+    object.object.meta.name === "import" &&
+    object.object.property.name === "meta"
   )
     return truthy ? SERVER : CLIENT;
   return 0;
 }
 
+// Not core/ast.ts `walk`: this one passes the whole ancestor stack and visits children in
+// visitor-key order rather than source order.
 function walk(
-  node: AnyNode,
-  ancestors: AnyNode[],
-  visit: (node: AnyNode, ancestors: AnyNode[]) => boolean | void,
+  node: Node,
+  ancestors: Node[],
+  visit: (node: Node, ancestors: Node[]) => boolean | void,
 ) {
-  if (!node || typeof node !== "object" || typeof node.type !== "string") return;
   if (visit(node, ancestors) === false) return;
   ancestors.push(node);
   for (const key of getNodeVisitorKeys(node)) {
-    const value = node[key];
-    if (Array.isArray(value)) for (const child of value) walk(child, ancestors, visit);
-    else walk(value, ancestors, visit);
+    const value: unknown = Reflect.get(node, key);
+    if (Array.isArray(value)) {
+      for (const child of value) if (isNode(child)) walk(child, ancestors, visit);
+    } else if (isNode(value)) walk(value, ancestors, visit);
   }
   ancestors.pop();
-}
-
-/**
- * Resolves a `useXStore` reference in `file` to the store it calls: through imports, re-exports,
- * and Nuxt's auto-import registrations, or, with no import and no authoritative registrations, to
- * the only store exported under that name (`byName`), as `@pinia/nuxt` and `unplugin-auto-import`
- * would resolve it.
- */
-export function storeResolver<S extends StoreDefinition>(
-  ctx: RuleContext,
-  stores: LocatedStore<S>[],
-  host?: EnvironmentResolution,
-  useHostImports = false,
-) {
-  const byFile = new Map<string, LocatedStore<S>[]>();
-  const programs = new Map<string, StoreModule["program"]>();
-  const companionExtensions = new Map<string, Set<string> | null>();
-  const resolutions = host ? [host] : importResolutionEvidence(ctx.project.runtimeEvidence?.vite);
-  const vite = ctx.project.runtimeEvidence?.vite;
-  const resolveImport =
-    vite && typeof vite === "object" ? hostImportResolvers.get(vite) : undefined;
-  const resolvedImports = new Map<string, string | undefined>();
-  const frameworks = new Map(
-    ctx.project.workspacePackages?.map((item) => [
-      resolve(ctx.project.root, item.root),
-      item.framework,
-    ]),
-  );
-  for (const store of stores) {
-    const file = store.module.file;
-    const local = byFile.get(file) ?? [];
-    local.push(store);
-    byFile.set(file, local);
-    programs.set(file, store.module.program);
-  }
-
-  function isFile(candidate: string) {
-    return byFile.has(candidate) || ctx.fs.stat(candidate)?.isFile();
-  }
-
-  function extensionFile(base: string, extensions: string[], resolved: boolean, own: string) {
-    if (resolved) return extensions.map((extension) => `${base}${extension}`).find(isFile);
-    const dir = dirname(base);
-    const filename = basename(base);
-    const prefix = `${filename}.`;
-    const candidates = ctx.fs.readDir(dir)?.filter((entry) => {
-      if (!entry.name.startsWith(prefix)) return false;
-      const suffix = entry.name.slice(filename.length);
-      if (!isFile(resolve(dir, entry.name))) return false;
-      if (!COMPANION_SUFFIX.test(suffix)) return true;
-      if (!companionExtensions.has(own))
-        companionExtensions.set(own, configCompanionExtensions(ctx, own, nuxtForPackage(ctx, own)));
-      const configured = companionExtensions.get(own);
-      return configured === null || configured?.has(suffix);
-    });
-    if (!candidates?.length) return undefined;
-    if (candidates.length > 1) return null;
-    const candidate = candidates[0]!.name;
-    return extensions.includes(candidate.slice(filename.length)) ? resolve(dir, candidate) : null;
-  }
-
-  function fileForBase(base: string, extensions: string[], resolved: boolean, own: string) {
-    if (isFile(base)) return base;
-    const ts = base.replace(/\.([cm]?)js(x?)$/, ".$1ts$2");
-    if (ts !== base && isFile(ts)) return ts;
-    const file = extensionFile(base, extensions, resolved, own);
-    if (file !== undefined) return file;
-    const manifestPath = `${base}/package.json`;
-    const index = extensionFile(`${base}/index`, extensions, resolved, own);
-    if (!ctx.fs.exists(manifestPath)) return index;
-    if (!index) return null;
-    const manifest = ctx.fs.readJson(manifestPath);
-    if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return null;
-    if (
-      ["exports", "browser", "main", "module", "jsnext:main", "jsnext"].some((key) =>
-        Object.hasOwn(manifest, key),
-      )
-    )
-      return null;
-
-    function maySelectOtherEntry(entry: string) {
-      const target = join(base, entry);
-      if (ctx.fs.exists(target)) return target !== index;
-      const ts = target.replace(/\.([cm]?)js(x?)$/, ".$1ts$2");
-      if (ts !== target && isFile(ts)) return ts !== index;
-      const tsx = target.replace(/\.js$/, ".tsx");
-      if (tsx !== target && isFile(tsx)) return tsx !== index;
-      const candidate = extensionFile(target, extensions, resolved, own);
-      return candidate !== undefined && candidate !== index;
-    }
-
-    const entries = ["index.js", "index.json", "index.node", ...Object.values(manifest)];
-    if (entries.some((entry) => typeof entry === "string" && entry && maySelectOtherEntry(entry)))
-      return null;
-    return index;
-  }
-
-  function ordersFor(file: string) {
-    return resolutions.filter((environment) => {
-      const path = relative(environment.root, file);
-      return path !== ".." && !path.startsWith("../") && !isAbsolute(path);
-    });
-  }
-
-  function moduleFile(from: string, source: string) {
-    const orders = ordersFor(from);
-    if (useHostImports && orders.length) return resolvedImports.get(JSON.stringify([from, source]));
-    const own = packageRoot(ctx, from);
-    const framework = frameworks.get(own) ?? ctx.project.framework;
-    const defaults = framework === "nuxt" ? NUXT_EXTENSIONS : VITE_EXTENSIONS;
-    const bare = source.split("?")[0]!;
-    const guessedAlias = /^(?:~~?|@@?)\//.test(bare);
-    if (orders.length && orders.every(({ aliases }) => aliases !== undefined)) {
-      const files = orders.map(({ aliases, extensions }) => {
-        const alias = aliases!.find(({ find }) => {
-          if (typeof find === "string") return bare === find || bare.startsWith(`${find}/`);
-          find.lastIndex = 0;
-          return find.test(bare);
-        });
-        if (!alias) {
-          if (guessedAlias) return undefined;
-          const [base] = importBases(ctx, from, bare);
-          return base && fileForBase(base, extensions, true, own);
-        }
-        if (alias.replacement === undefined) return undefined;
-        if (typeof alias.find !== "string") alias.find.lastIndex = 0;
-        const target = bare.replace(alias.find, alias.replacement);
-        return isAbsolute(target) ? fileForBase(resolve(target), extensions, true, own) : undefined;
-      });
-      const [file] = files;
-      return file && files.every((candidate) => candidate === file) ? file : undefined;
-    }
-    let match: string | undefined;
-    for (const base of importBases(ctx, from, source)) {
-      const files =
-        orders.length && !guessedAlias
-          ? orders.map(({ extensions }) => fileForBase(base, extensions, true, own))
-          : [fileForBase(base, defaults, false, own)];
-      const [file] = files;
-      if (files.some((candidate) => candidate !== file)) return undefined;
-      if (file === null || (file && match && file !== match)) return undefined;
-      match ??= file;
-    }
-    return match;
-  }
-
-  function program(file: string) {
-    if (!programs.has(file)) {
-      const text = ctx.fs.readText(file);
-      programs.set(file, text && !file.endsWith(".vue") ? parseScript(file, text) : undefined);
-    }
-    return programs.get(file);
-  }
-
-  async function prepareUse(from: string, target: SetupStoreUseTarget): Promise<void> {
-    if (!resolveImport || target.kind === "local" || !ordersFor(from).length) return;
-    const nuxt = nuxtForFile(ctx, from);
-    const source =
-      target.kind === "import" && target.source !== "#imports"
-        ? target.source
-        : nuxt?.autoImportsAuthoritative
-          ? nuxtValueImport(nuxt, target.name)?.from
-          : undefined;
-    if (!source) return;
-    const pending = [{ from, source }];
-    while (pending.length) {
-      const edge = pending.pop()!;
-      const key = JSON.stringify([edge.from, edge.source]);
-      if (resolvedImports.has(key)) continue;
-      const id = await resolveImport(edge.source, edge.from).catch(() => undefined);
-      const file = id && isAbsolute(id) && !/[?#\0]/.test(id) ? resolve(id) : undefined;
-      resolvedImports.set(key, file);
-      if (!file || !ordersFor(file).length || file.split("/").includes("node_modules")) continue;
-      for (const statement of program(file)?.body ?? []) {
-        if (
-          (statement.type === "ExportNamedDeclaration" ||
-            statement.type === "ExportAllDeclaration" ||
-            statement.type === "ImportDeclaration") &&
-          statement.exportKind !== "type" &&
-          statement.importKind !== "type" &&
-          typeof statement.source?.value === "string"
-        ) {
-          pending.push({ from: file, source: statement.source.value });
-        }
-      }
-    }
-  }
-
-  function declarationStore(file: string, declaration: StoreModule["program"], name: string) {
-    const binding = declaration?.declarations?.find(
-      (entry: StoreModule["program"]) => entry.id?.type === "Identifier" && entry.id.name === name,
-    )?.id;
-    return (
-      binding &&
-      byFile.get(file)?.find((candidate) => candidate.store.binding?.start === binding.start)
-    );
-  }
-
-  function localExport(
-    file: string,
-    body: AnyNode[],
-    local: string,
-    seen: Set<string>,
-    immutable = false,
-  ) {
-    for (const statement of body) {
-      const declaration = statement.declaration ?? statement;
-      if (!immutable || declaration.kind === "const") {
-        const store = declarationStore(file, declaration, local);
-        if (store) return store;
-      }
-      if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-      const imported = statement.specifiers.find((entry: AnyNode) => entry.local.name === local);
-      const name =
-        imported?.type === "ImportDefaultSpecifier"
-          ? "default"
-          : imported?.type === "ImportSpecifier" && imported.importKind !== "type"
-            ? exportName(imported.imported)
-            : undefined;
-      if (!name) continue;
-      const target = moduleFile(file, statement.source.value);
-      return (target && exported(target, name, seen)) || null;
-    }
-    return null;
-  }
-
-  // `null` means the export might exist but cannot be proven to be a store; `undefined` means absent.
-  function exported(
-    file: string,
-    name: string,
-    seen = new Set<string>(),
-  ): LocatedStore<S> | null | undefined {
-    const key = `${file}\0${name}`;
-    if (seen.has(key)) return undefined;
-    const body = program(file)?.body;
-    if (!body) return null;
-    const path = new Set(seen).add(key);
-    for (const statement of body) {
-      if (name === "default" && statement.type === "ExportDefaultDeclaration") {
-        const declaration = unwrapExpression(statement.declaration, TYPE_AND_PARENS);
-        if (declaration?.type === "Identifier")
-          return localExport(file, body, declaration.name, path, true);
-        const id = declaration?.type === "CallExpression" ? readStoreId(declaration) : undefined;
-        return (
-          (id && byFile.get(file)?.find((entry) => entry.store.idStart === id.idStart)) || null
-        );
-      }
-      if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") continue;
-      const declaration = statement.declaration;
-      if (declaration?.id?.name === name) return null;
-      if (declaration?.type === "VariableDeclaration") {
-        const store = declarationStore(file, declaration, name);
-        if (store) return store;
-        if (
-          declaration.declarations.some((entry: StoreModule["program"]) =>
-            bindsName(entry.id, name),
-          )
-        )
-          return null;
-      }
-      for (const item of statement.specifiers ?? []) {
-        if (item.exportKind === "type" || exportName(item.exported) !== name) continue;
-        const local = exportName(item.local);
-        if (!local) return null;
-        if (statement.source) {
-          const target = moduleFile(file, statement.source.value);
-          return (target && exported(target, local, path)) || null;
-        }
-        return localExport(file, body, local, path);
-      }
-    }
-    if (name === "default") return undefined;
-    let match: LocatedStore<S> | undefined;
-    for (const statement of body) {
-      if (statement.type !== "ExportAllDeclaration" || statement.exportKind === "type") continue;
-      if (statement.exported) {
-        if (exportName(statement.exported) === name) return null;
-        continue;
-      }
-      const target = moduleFile(file, statement.source.value);
-      if (!target) return null;
-      const store = exported(target, name, path);
-      if (store === null || (store && match && match !== store)) return null;
-      match ??= store;
-    }
-    return match;
-  }
-
-  function resolveUse(
-    file: string,
-    target: SetupStoreUseTarget,
-  ): { store: LocatedStore<S>; byName: boolean } | undefined {
-    const ownPackage = packageRoot(ctx, file);
-    const nuxt = nuxtForFile(ctx, file);
-    if (target.kind === "local") {
-      const store = byFile.get(file)?.find((item) => item.store.binding?.start === target.start);
-      return store && { store, byName: false };
-    }
-    if (target.kind === "import" && target.source !== "#imports") {
-      const imported = moduleFile(file, target.source);
-      const store = imported && exported(imported, target.name);
-      return store ? { store, byName: false } : undefined;
-    }
-    if (target.kind === "auto-import" && nuxt?.autoImportEnabled === false) return undefined;
-    if (nuxt?.autoImportsAuthoritative) {
-      const registration = nuxtValueImport(nuxt, target.name);
-      const store = registration && registeredStore(file, registration);
-      return store ? { store, byName: false } : undefined;
-    }
-    if (target.kind === "import" || nuxt?.autoImports.has(target.name)) return undefined;
-    const named = [
-      ...new Set([...byFile.keys()].flatMap((candidate) => exported(candidate, target.name) ?? [])),
-    ];
-    const samePackage = named.filter((store) => packageRoot(ctx, store.module.file) === ownPackage);
-    const candidates = samePackage.length ? samePackage : named;
-    return candidates.length === 1 ? { store: candidates[0]!, byName: true } : undefined;
-  }
-
-  function registeredStore(file: string, registration: AutoImportEntry) {
-    const imported = moduleFile(file, registration.from);
-    return imported ? exported(imported, registration.name) : undefined;
-  }
-
-  type Registrations = Array<[string, AutoImportEntry]>;
-  type NamesByStore = Map<LocatedStore<S>, string[]>;
-  const inventories = new Map<
-    NuxtProjectInfo,
-    { shared: Registrations; relative: Registrations }
-  >();
-  const packageIndexes = new Map<string, NamesByStore>();
-  const directoryIndexes = new Map<string, NamesByStore>();
-
-  function indexRegistrations(file: string, entries: Registrations): NamesByStore {
-    const index: NamesByStore = new Map();
-    for (const [name, entry] of entries) {
-      const store = registeredStore(file, entry);
-      if (!store) continue;
-      let names = index.get(store);
-      if (!names) index.set(store, (names = []));
-      names.push(name);
-    }
-    return index;
-  }
-
-  function registeredNames(file: string, store: LocatedStore<S>): string[] | undefined {
-    const ownPackage = packageRoot(ctx, file);
-    const nuxt = nuxtForPackage(ctx, ownPackage);
-    if (!nuxt?.autoImportsAuthoritative) return undefined;
-    let inventory = inventories.get(nuxt);
-    if (!inventory) {
-      inventory = { shared: [], relative: [] };
-      inventories.set(nuxt, inventory);
-      for (const [name, entry] of nuxt.autoImports) {
-        if (entry.type) continue;
-        (isRelativeImport(entry.from) ? inventory.relative : inventory.shared).push([name, entry]);
-      }
-    }
-    const packageKey = ordersFor(file).length ? `${ownPackage}\0resolved` : ownPackage;
-    let shared = packageIndexes.get(packageKey);
-    if (!shared)
-      packageIndexes.set(packageKey, (shared = indexRegistrations(file, inventory.shared)));
-    const names = shared.get(store) ?? [];
-    if (!inventory.relative.length) return names;
-    const directory = dirname(file);
-    let local = directoryIndexes.get(directory);
-    if (!local)
-      directoryIndexes.set(directory, (local = indexRegistrations(file, inventory.relative)));
-    return [...names, ...(local.get(store) ?? [])];
-  }
-
-  return { resolveUse, registeredNames, prepareUse };
-}
-
-function exportName(node: StoreModule["program"]): string {
-  return node?.name ?? node?.value;
-}
-
-function bindsName(pattern: StoreModule["program"], name: string): boolean {
-  switch (pattern?.type) {
-    case "Identifier":
-      return pattern.name === name;
-    case "RestElement":
-      return bindsName(pattern.argument, name);
-    case "AssignmentPattern":
-      return bindsName(pattern.left, name);
-    case "ArrayPattern":
-      return pattern.elements.some((element: StoreModule["program"]) => bindsName(element, name));
-    case "ObjectPattern":
-      return pattern.properties.some((property: StoreModule["program"]) =>
-        bindsName(property.value ?? property.argument, name),
-      );
-    default:
-      return false;
-  }
-}
-
-function isRelativeImport(specifier: string): boolean {
-  return specifier.startsWith("./") || specifier.startsWith("../");
-}
-
-function importBases(ctx: RuleContext, from: string, specifier: string): string[] {
-  const bare = specifier.split("?")[0]!;
-  const root = ctx.project.root;
-  if (isAbsolute(bare)) return [bare];
-  if (isRelativeImport(bare)) return [resolve(dirname(from), bare)];
-  if (/^(?:~~|@@)\//.test(bare)) {
-    const own = packageRoot(ctx, from);
-    return [own, root].map((base) => resolve(base, bare.slice(3)));
-  }
-  if (/^[~@]\//.test(bare)) {
-    const own = packageRoot(ctx, from);
-    const appDir = nuxtForPackage(ctx, own)?.appDir;
-    return [
-      ...(appDir ? [appDir] : []),
-      ...[own, root].flatMap((base) => [resolve(base, "app"), resolve(base, "src"), base]),
-    ].map((base) => resolve(base, bare.slice(2)));
-  }
-  return [];
 }
 
 /** Whether Nuxt's app auto-import transform covers `file`; Nitro scans server code itself. */
@@ -1139,14 +645,14 @@ export function nuxtForFile(ctx: RuleContext, file: string) {
   return nuxtForPackage(ctx, packageRoot(ctx, file));
 }
 
-function nuxtForPackage(ctx: RuleContext, ownPackage: string) {
+export function nuxtForPackage(ctx: RuleContext, ownPackage: string) {
   return (
     ctx.project.workspaceNuxt?.find((item) => resolve(ctx.project.root, item.root) === ownPackage)
       ?.nuxt ?? ctx.project.nuxt
   );
 }
 
-function packageRoot(ctx: RuleContext, file: string): string {
+export function packageRoot(ctx: RuleContext, file: string): string {
   const roots = (ctx.project.workspacePackages ?? [])
     .map((item) => resolve(ctx.project.root, item.root))
     .filter((root) => file.startsWith(`${root}/`))

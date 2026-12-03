@@ -1,5 +1,13 @@
+import type { SFCBlock } from "@vue/compiler-sfc";
+import type {
+  CallExpression,
+  Expression,
+  ObjectExpression,
+  ObjectProperty,
+  Program,
+} from "oxc-parser";
 import { relative } from "pathe";
-import type { NuxtProjectInfo, RuleContext, SourceRange } from "../../../core/index.js";
+import type { NuxtProjectInfo, RuleContext } from "../../../core/index.js";
 import {
   analyzeScript,
   type ScopeVariable,
@@ -9,21 +17,29 @@ import { ownPropertyName } from "../../../core/internal/shared-state-writes.js";
 import { createVueScriptForParsing, parseSfcFile } from "../../../core/internal/sfc.js";
 import {
   collectStoreModules,
+  enclosing,
+  isFunctionExpression,
   isPiniaSource,
   isTransformedAppFile,
   nuxtForFile,
+  moduleExportName,
   readStoreDefinition,
   resolvedCalleeImport,
-  storeResolver,
+  type FunctionNode,
   type LocatedStore,
   type SetupStoreUseTarget,
   type StoreModule,
 } from "./shared.js";
-import type { AnyNode } from "../../../core/rule-authoring.js";
+import { storeResolver } from "./store-resolver/index.js";
 import { escapeRegExp } from "../../../core/internal/utils.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
-
-export type { AnyNode };
+import {
+  isNode,
+  memberName,
+  scopeNode,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+} from "../../../core/ast.js";
 
 /** How Pinia exposes a store key: `createSetupStore()` sorts setup results the same way. */
 type StoreKeyKind = "state" | "getter" | "action";
@@ -38,8 +54,8 @@ interface StoreInventory {
 
 export interface StoreKey {
   kind: StoreKeyKind;
-  node: AnyNode;
-  value?: AnyNode;
+  node: Node;
+  value?: Node;
   binding?: ScopeVariable;
 }
 
@@ -47,7 +63,7 @@ export interface CollectedStore {
   located: LocatedStore;
   scope: ScriptScope;
   /** The `defineStore()` call. */
-  call: AnyNode;
+  call: CallExpression;
   /** The names other modules import the store under. */
   exportNames: string[];
   inventory: StoreInventory;
@@ -84,25 +100,17 @@ export interface StoreCall {
   file: string;
   text: string;
   source: AnalyzedSource;
-  call: AnyNode;
+  call: CallExpression;
   store: CollectedStore;
   /** Matched to the only store exported under the called name, with no import to follow. */
   byName: boolean;
   context: CallContext;
-  parents: WeakMap<AnyNode, AnyNode>;
+  parents: WeakMap<Node, Node>;
   /** Where another node of the same file runs. */
-  contextOf(node: AnyNode): CallContext;
+  contextOf(node: Node): CallContext;
 }
 
-const WRAPPERS = new Set([
-  "TSNonNullExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSTypeAssertion",
-  "ParenthesizedExpression",
-]);
-export const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression"]);
-const DEFERRED = new Set([
+const DEFERRED: ReadonlySet<string> = new Set([
   "ArrowFunctionExpression",
   "FunctionExpression",
   "FunctionDeclaration",
@@ -149,9 +157,9 @@ export async function collectStores(ctx: RuleContext): Promise<StoreCollection> 
     storeCalls.set(module.file, ranges);
     const nuxt = nuxtForFile(ctx, module.file);
     const implicit = implicitImportsEnabled(ctx, module.file);
-    walk(scope, scope.ast, (call, ancestors) => {
+    walk(scope, programOf(scope), (call, ancestors) => {
       if (call.type !== "CallExpression" || !isDefineStoreCall(call, scope, nuxt, implicit)) return;
-      ranges.push(call.range);
+      ranges.push([call.start, call.end]);
       const definition = readStoreDefinition(call, ancestors);
       if (!definition) return;
       const store: LocatedStore = { store: definition, module };
@@ -187,19 +195,24 @@ async function analyzeSource(file: string, text: string): Promise<AnalyzedSource
     script.text,
     script.lang === "jsx" || script.lang === "tsx" ? "tsx" : "ts",
   );
-  const range = (block: AnyNode): [number, number] | undefined =>
-    block?.loc ? [block.loc.start.offset, block.loc.end.offset] : undefined;
+  const range = (block: SFCBlock | null): [number, number] | undefined =>
+    block ? [block.loc.start.offset, block.loc.end.offset] : undefined;
   return (
     scope && {
       scope,
-      scriptSetup: range(descriptor?.scriptSetup),
-      script: range(descriptor?.script),
+      scriptSetup: range(descriptor.scriptSetup),
+      script: range(descriptor.script),
     }
   );
 }
 
+/** The oxc program scope analysis ran on. */
+export function programOf(scope: ScriptScope): Program {
+  return scope.ast;
+}
+
 function isDefineStoreCall(
-  call: AnyNode,
+  call: CallExpression,
   scope: ScriptScope,
   nuxt: NuxtProjectInfo | undefined,
   implicit: boolean,
@@ -211,7 +224,7 @@ function isDefineStoreCall(
     implicit &&
     !nuxt?.autoImportsAuthoritative &&
     !nuxt?.autoImports.has("defineStore") &&
-    callee?.type === "Identifier" &&
+    callee.type === "Identifier" &&
     callee.name === "defineStore" &&
     scope.references.get(callee)?.resolved === null
   );
@@ -227,7 +240,7 @@ export function implicitImportsEnabled(ctx: RuleContext, file: string): boolean 
 }
 
 export function calleeBinding(
-  callee: AnyNode,
+  callee: Node,
   scope: ScriptScope,
   nuxt: ReturnType<typeof nuxtForFile>,
   implicit: boolean,
@@ -247,7 +260,7 @@ export function vueApiCall(
   ctx: RuleContext,
   file: string,
   scope: ScriptScope,
-  init: AnyNode,
+  init: Node | null | undefined,
 ): string | undefined {
   if (init?.type !== "CallExpression") return undefined;
   const callee = unwrapExpression(init.callee, TYPE_AND_PARENS);
@@ -258,7 +271,7 @@ export function vueApiCall(
   if (
     implicit &&
     !nuxt?.autoImportsAuthoritative &&
-    callee?.type === "Identifier" &&
+    callee.type === "Identifier" &&
     scope.references.get(callee)?.resolved === null &&
     !nuxt?.autoImports.has(callee.name)
   )
@@ -271,7 +284,7 @@ export function stateFactory(
   ctx: RuleContext,
   file: string,
   scope: ScriptScope,
-  init: AnyNode,
+  init: Node | null | undefined,
 ): "ref" | "reactive" | undefined {
   const api = vueApiCall(ctx, file, scope, init);
   return api ? STATE_FACTORIES.get(api) : undefined;
@@ -281,11 +294,11 @@ function readInventory(
   ctx: RuleContext,
   module: StoreModule,
   scope: ScriptScope,
-  call: AnyNode,
+  call: CallExpression,
 ): StoreInventory {
-  const setup = unwrapExpression(call.arguments[1], TYPE_AND_PARENS);
-  const first = unwrapExpression(call.arguments[0], TYPE_AND_PARENS);
-  if (first?.type !== "ObjectExpression" && FUNCTIONS.has(setup?.type))
+  const setup = unwrapExpression(call.arguments.at(1), TYPE_AND_PARENS);
+  const first = unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS);
+  if (first?.type !== "ObjectExpression" && isFunctionExpression(setup))
     return setupInventory(ctx, module.file, scope, setup);
   const options = first?.type === "ObjectExpression" ? first : setup;
   const inventory: StoreInventory = { kind: "option", keys: new Map() };
@@ -332,7 +345,7 @@ function setupInventory(
   ctx: RuleContext,
   file: string,
   scope: ScriptScope,
-  setup: AnyNode,
+  setup: FunctionNode,
 ): StoreInventory {
   const inventory: StoreInventory = { kind: "setup", keys: new Map() };
   const returned = setupReturn(scope, setup);
@@ -344,22 +357,22 @@ function setupInventory(
   if (!read.complete) inventory.gap = "the returned object uses a spread or computed key";
   for (const [name, property] of read.properties) {
     if (property.kind !== "init") continue;
-    let value = unwrapExpression(property.value, TYPE_AND_PARENS);
-    let node = property.key;
+    let value: Node | undefined = unwrapExpression(property.value, TYPE_AND_PARENS);
+    let node: Node = property.key;
     let binding: ScopeVariable | undefined;
-    if (value?.type === "Identifier") {
+    if (value.type === "Identifier") {
       const variable = scope.references.get(value)?.resolved;
       const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
       if (definition?.type === "FunctionName") {
-        inventory.keys.set(name, { kind: "action", node: definition.name });
+        inventory.keys.set(name, { kind: "action", node: scopeNode(definition.name) });
         continue;
       }
-      if (definition?.type !== "Variable" || definition.parent?.kind !== "const") continue;
-      value = unwrapExpression<AnyNode>(definition.node.init, TYPE_AND_PARENS);
-      node = definition.name;
+      if (definition?.type !== "Variable" || definition.parent.kind !== "const") continue;
+      value = unwrapExpression(scopeNode(definition.node.init), TYPE_AND_PARENS);
+      node = scopeNode(definition.name);
       binding = variable ?? undefined;
     }
-    const kind = FUNCTIONS.has(value?.type) ? "action" : valueKind(ctx, file, scope, value);
+    const kind = isFunctionExpression(value) ? "action" : valueKind(ctx, file, scope, value);
     if (kind) inventory.keys.set(name, { kind, node, value, binding });
   }
   return inventory;
@@ -369,7 +382,7 @@ function valueKind(
   ctx: RuleContext,
   file: string,
   scope: ScriptScope,
-  value: AnyNode,
+  value: Node | undefined,
 ): StoreKeyKind | undefined {
   const api = vueApiCall(ctx, file, scope, value);
   if (api === "computed") return "getter";
@@ -380,7 +393,7 @@ function valueKind(
  * The object literal a setup function returns, or none when it may return something else: an
  * expression Doctor cannot read, or an early `return`.
  */
-export function setupReturn(scope: ScriptScope, setup: AnyNode): AnyNode {
+export function setupReturn(scope: ScriptScope, setup: FunctionNode): ObjectExpression | undefined {
   if (setup.body?.type !== "BlockStatement") {
     const body = unwrapExpression(setup.body, TYPE_AND_PARENS);
     return body?.type === "ObjectExpression" ? body : undefined;
@@ -397,9 +410,12 @@ export function setupReturn(scope: ScriptScope, setup: AnyNode): AnyNode {
 }
 
 /** The object literal a state function returns, as with `state: () => ({ ... })`. */
-export function returnedObject(scope: ScriptScope, value: AnyNode): AnyNode {
+export function returnedObject(
+  scope: ScriptScope,
+  value: Node | undefined,
+): ObjectExpression | undefined {
   const fn = unwrapExpression(value, TYPE_AND_PARENS);
-  return FUNCTIONS.has(fn?.type) ? setupReturn(scope, fn) : undefined;
+  return isFunctionExpression(fn) ? setupReturn(scope, fn) : undefined;
 }
 
 /**
@@ -407,13 +423,13 @@ export function returnedObject(scope: ScriptScope, value: AnyNode): AnyNode {
  * literal, or a computed key, can replace any earlier key, so it drops them and marks the result
  * incomplete.
  */
-export function readProperties(node: AnyNode): {
-  properties: Map<string, AnyNode>;
+export function readProperties(node: Node | undefined): {
+  properties: Map<string, ObjectProperty>;
   complete: boolean;
 } {
-  const properties = new Map<string, AnyNode>();
+  const properties = new Map<string, ObjectProperty>();
   let complete = true;
-  function collect(value: AnyNode) {
+  function collect(value: Node | undefined) {
     const object = unwrapExpression(value, TYPE_AND_PARENS);
     if (object?.type !== "ObjectExpression") {
       properties.clear();
@@ -437,26 +453,32 @@ export function readProperties(node: AnyNode): {
 }
 
 /** The names other modules import the store under. */
-function storeExportNames(scope: ScriptScope, located: LocatedStore, call: AnyNode): string[] {
+function storeExportNames(
+  scope: ScriptScope,
+  located: LocatedStore,
+  call: CallExpression,
+): string[] {
   const names = new Set<string>();
   const binding = located.store.binding;
-  for (const statement of scope.ast.body as AnyNode[]) {
+  for (const statement of programOf(scope).body) {
     if (statement.type === "ExportDefaultDeclaration") {
       const declaration = unwrapExpression(statement.declaration, TYPE_AND_PARENS);
       if (
         declaration === call ||
-        (binding && declaration?.type === "Identifier" && declaration.name === binding.name)
+        (binding && declaration.type === "Identifier" && declaration.name === binding.name)
       )
         names.add("default");
     }
     if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type" || !binding)
       continue;
-    for (const declarator of statement.declaration?.declarations ?? [])
-      if (declarator.id?.range?.[0] === binding.start) names.add(binding.name);
+    const declaration = statement.declaration;
+    if (declaration?.type === "VariableDeclaration")
+      for (const declarator of declaration.declarations)
+        if (declarator.id.start === binding.start) names.add(binding.name);
     if (statement.source) continue;
-    for (const specifier of statement.specifiers ?? [])
-      if (specifier.exportKind !== "type" && exportedName(specifier.local) === binding.name)
-        names.add(exportedName(specifier.exported));
+    for (const specifier of statement.specifiers)
+      if (specifier.exportKind !== "type" && moduleExportName(specifier.local) === binding.name)
+        names.add(moduleExportName(specifier.exported));
   }
   return [...names];
 }
@@ -491,24 +513,23 @@ export async function findStoreCalls(
     if (!source) continue;
     const { scope } = source;
     const implicit = implicitImportsEnabled(ctx, file);
-    const local = new Map(
-      collection.stores
-        .filter((store) => store.located.module.file === file && store.located.store.binding)
-        .map((store) => [store.located.store.binding!.start, store]),
-    );
-    const setups = new Set(
-      collection.stores
-        .filter((store) => store.located.module.file === file && store.located.store.setup)
-        .map((store) => unwrapExpression(store.call.arguments[1], TYPE_AND_PARENS)),
-    );
-    const parents = new WeakMap<AnyNode, AnyNode>();
-    const contextOf = (node: AnyNode) =>
+    const local = new Map<number, CollectedStore>();
+    const setups = new Set<Node>();
+    for (const store of collection.stores) {
+      const { module, store: definition } = store.located;
+      if (module.file !== file) continue;
+      if (definition.binding) local.set(definition.binding.start, store);
+      if (definition.setup) setups.add(definition.setup);
+    }
+    const parents = new WeakMap<Node, Node>();
+    const contextOf = (node: Node) =>
       callContext(node, parents, source, setups, (fn) =>
         isComponentSetup(ctx, file, source, fn, parents),
       );
-    const uses: Array<{ node: AnyNode; target: SetupStoreUseTarget }> = [];
-    walk(scope, scope.ast, (node, ancestors) => {
-      if (ancestors.length) parents.set(node, ancestors.at(-1));
+    const uses: Array<{ node: CallExpression; target: SetupStoreUseTarget }> = [];
+    walk(scope, programOf(scope), (node, ancestors) => {
+      const parent = ancestors.at(-1);
+      if (parent) parents.set(node, parent);
       if (node.type !== "CallExpression") return;
       const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
       const target = useTarget(scope, callee, local, implicit ? names : undefined);
@@ -537,13 +558,13 @@ export async function findStoreCalls(
 
 function useTarget(
   scope: ScriptScope,
-  callee: AnyNode,
+  callee: Expression,
   local: Map<number, CollectedStore>,
   implicitNames: Set<string> | undefined,
 ): SetupStoreUseTarget | undefined {
-  const member = callee?.type === "MemberExpression";
+  const member = callee.type === "MemberExpression";
   const identifier = member ? unwrapExpression(callee.object, TYPE_AND_PARENS) : callee;
-  if (identifier?.type !== "Identifier") return undefined;
+  if (identifier.type !== "Identifier") return undefined;
   const reference = scope.references.get(identifier);
   if (!reference?.isValueReference) return undefined;
   const variable = reference.resolved;
@@ -560,12 +581,10 @@ function useTarget(
   ) {
     const binding = definition.node;
     let name: string | undefined;
-    if (member && binding.type === "ImportNamespaceSpecifier") {
-      if (!callee.computed) name = callee.property.name;
-      else if (typeof callee.property.value === "string") name = callee.property.value;
-    } else if (!member && binding.type === "ImportDefaultSpecifier") name = "default";
+    if (member && binding.type === "ImportNamespaceSpecifier") name = memberName(callee);
+    else if (!member && binding.type === "ImportDefaultSpecifier") name = "default";
     else if (!member && binding.type === "ImportSpecifier" && binding.importKind !== "type")
-      name = exportedName(binding.imported);
+      name = moduleExportName(binding.imported);
     if (name !== undefined)
       return { kind: "import", name, source: String(definition.parent.source.value) };
   }
@@ -581,17 +600,17 @@ function useTarget(
 
 /** Where `node` runs: the innermost function or class around it decides. */
 function callContext(
-  node: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
+  node: Node,
+  parents: WeakMap<Node, Node>,
   source: AnalyzedSource,
-  setups: Set<AnyNode>,
-  componentSetup: (fn: AnyNode) => boolean,
+  setups: Set<Node>,
+  componentSetup: (fn: Node) => boolean,
 ): CallContext {
   for (let parent = parents.get(node); parent; parent = parents.get(parent)) {
     if (!DEFERRED.has(parent.type) && parent.type !== "StaticBlock") continue;
     return setups.has(parent) || componentSetup(parent) ? "setup" : "other";
   }
-  const offset = node.range[0];
+  const offset = node.start;
   if (!source.script && !source.scriptSetup) return "module";
   if (within(offset, source.scriptSetup)) return "setup";
   return within(offset, source.script) ? "module" : "other";
@@ -605,12 +624,13 @@ function isComponentSetup(
   ctx: RuleContext,
   file: string,
   source: AnalyzedSource,
-  fn: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
+  fn: Node,
+  parents: WeakMap<Node, Node>,
 ): boolean {
-  if (!FUNCTIONS.has(fn.type)) return false;
-  const { expression, parent } = enclosing(fn, parents);
-  const isDefineComponent = (node: AnyNode) => {
+  if (!isFunctionExpression(fn)) return false;
+  const walkedParent = (node: Node) => parents.get(node);
+  const { expression, parent } = enclosing(fn, walkedParent);
+  const isDefineComponent = (node: CallExpression) => {
     const nuxt = nuxtForFile(ctx, file);
     const binding = calleeBinding(
       unwrapExpression(node.callee, TYPE_AND_PARENS),
@@ -633,46 +653,30 @@ function isComponentSetup(
     readProperties(options).properties.get("setup") !== parent
   )
     return false;
-  const owner = enclosing(options, parents);
+  const owner = enclosing(options, walkedParent);
   if (owner.parent?.type === "CallExpression")
     return owner.parent.arguments[0] === owner.expression && isDefineComponent(owner.parent);
-  return within(fn.range[0], source.script) && owner.parent?.type === "ExportDefaultDeclaration";
+  return within(fn.start, source.script) && owner.parent?.type === "ExportDefaultDeclaration";
 }
 
-/** The outermost transparent wrapper around `node` and the node that contains it. */
-export function enclosing(
-  node: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-): { expression: AnyNode; parent: AnyNode } {
-  let expression = node;
-  let parent = parents.get(node);
-  while (parent && WRAPPERS.has(parent.type)) {
-    expression = parent;
-    parent = parents.get(parent);
-  }
-  return { expression, parent };
+export function storeRange(ctx: RuleContext, file: string, text: string, node: Node) {
+  return ctx.helpers.rangeFromOffsets(file, text, node.start, node.end);
 }
 
-export function storeRange(ctx: RuleContext, file: string, text: string, node: AnyNode) {
-  return ctx.helpers.rangeFromOffsets(file, text, node.range[0], node.range[1]) as SourceRange;
-}
-
-function exportedName(node: AnyNode): string {
-  return node?.type === "Identifier" ? node.name : String(node?.value);
-}
-
+// Not core/ast.ts `walk`: this one follows scope-manager's visitor keys, as scope analysis did,
+// and passes the ancestor stack.
 export function walk(
   scope: ScriptScope,
-  node: AnyNode,
-  visit: (node: AnyNode, ancestors: AnyNode[]) => boolean | void,
-  ancestors: AnyNode[] = [],
+  node: Node,
+  visit: (node: Node, ancestors: Node[]) => boolean | void,
+  ancestors: Node[] = [],
 ) {
-  if (!node || typeof node.type !== "string" || visit(node, ancestors) === false) return;
+  if (visit(node, ancestors) === false) return;
   ancestors.push(node);
   for (const key of scope.visitorKeys[node.type] ?? []) {
-    const value = node[key];
+    const value: unknown = Reflect.get(node, key);
     for (const child of Array.isArray(value) ? value : [value])
-      walk(scope, child, visit, ancestors);
+      if (isNode(child)) walk(scope, child, visit, ancestors);
   }
   ancestors.pop();
 }

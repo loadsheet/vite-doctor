@@ -48,6 +48,18 @@ export function parentOf(node: Node | null | undefined): Node | undefined {
   return node ? (node as Node & Linked)[PARENT] : undefined;
 }
 
+/**
+ * The oxc node behind a node that scope analysis returns, such as a definition's `name` or `node`.
+ * Doctor runs `@typescript-eslint/scope-manager` on the oxc AST, so its TS-ESTree nodes are oxc
+ * nodes.
+ */
+export function scopeNode(node: { type: string }): Node;
+export function scopeNode(node: { type: string } | null | undefined): Node | undefined;
+export function scopeNode(node: { type: string } | null | undefined): Node | undefined {
+  // Boundary: scope-manager's TS-ESTree types describe the oxc nodes it was given.
+  return (node ?? undefined) as Node | undefined;
+}
+
 export function setParent(node: object, parent: object) {
   if (Reflect.get(node, PARENT) === parent) return;
   try {
@@ -145,13 +157,20 @@ export function staticString(
  * The name a property key spells: `a` (unless computed), `"a"`, `["a"]` or `` [`a`] ``.
  * Number keys and computed identifiers have no static name here.
  */
-export function propertyKey(key: Node | null | undefined, computed: boolean): string | undefined {
+export function propertyKey(
+  key: Node | null | undefined,
+  computed: boolean,
+  wrappers?: WrapperSet,
+): string | undefined {
   if (key?.type === "Identifier") return computed ? undefined : key.name;
-  return staticString(key);
+  return staticString(key, wrappers);
 }
 
 /** The static name of an object property, class member or type member. */
-export function propertyName(node: Node | null | undefined): string | undefined {
+export function propertyName(
+  node: Node | null | undefined,
+  wrappers?: WrapperSet,
+): string | undefined {
   switch (node?.type) {
     case "Property":
     case "MethodDefinition":
@@ -162,15 +181,20 @@ export function propertyName(node: Node | null | undefined): string | undefined 
     case "TSAbstractAccessorProperty":
     case "TSPropertySignature":
     case "TSMethodSignature":
-      return propertyKey(node.key, node.computed);
+      return propertyKey(node.key, node.computed, wrappers);
     default:
       return undefined;
   }
 }
 
 /** The static property name of a member expression: `a.b` and `a["b"]` give `b`. */
-export function memberName(node: Node | null | undefined): string | undefined {
-  return node?.type === "MemberExpression" ? propertyKey(node.property, node.computed) : undefined;
+export function memberName(
+  node: Node | null | undefined,
+  wrappers?: WrapperSet,
+): string | undefined {
+  return node?.type === "MemberExpression"
+    ? propertyKey(node.property, node.computed, wrappers)
+    : undefined;
 }
 
 /** `f` for `f()`, `b` for `a.b()` and `a["b"]()`. */

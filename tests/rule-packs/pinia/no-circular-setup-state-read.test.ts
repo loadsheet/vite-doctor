@@ -56,6 +56,17 @@ export const useYStore = defineStore('y', () => {
 `;
 
 describe("pinia/stores/no-circular-setup-state-read", () => {
+  test.each(["'name' as const", "('name')"])(
+    "reports eager reads with a wrapped computed key %s",
+    async (key) => {
+      const { diagnostics } = await run({
+        "src/stores/x.ts": x.replace("y.name", `y[${key}]`),
+        "src/stores/y.ts": y.replace("x.name", `x[${key}]`),
+      });
+      expect(diagnostics.map(({ code }) => code)).toEqual(["PINIA0003"]);
+    },
+  );
+
   test("reports setup stores that read each other's state at the top level", async () => {
     const result = await run({ "src/stores/x.ts": x, "src/stores/y.ts": y });
     expect(result.diagnostics).toHaveLength(1);

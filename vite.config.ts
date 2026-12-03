@@ -65,7 +65,12 @@ export default defineConfig({
         // Typed AST code. A directory joins this list once it no longer uses `AnyNode`.
         // A later override replaces an earlier rule's options, so this entry repeats the ctx.fs
         // import restrictions for the rule-pack directories it lists.
-        files: ["src/core/ast.ts", "src/rule-packs/typescript/**/*.ts"],
+        files: [
+          "src/core/ast.ts",
+          "src/rule-packs/mcp/**/*.ts",
+          "src/rule-packs/pinia/**/*.ts",
+          "src/rule-packs/typescript/**/*.ts",
+        ],
         rules: {
           "typescript/no-explicit-any": "error",
           "typescript/no-unnecessary-type-assertion": "error",

@@ -1,3 +1,4 @@
+import type { AssignmentExpression, FunctionBody, ObjectProperty } from "oxc-parser";
 import { relative } from "pathe";
 import { createRule, type RuleContext } from "../../../core/index.js";
 import type { ScopeVariable } from "../../../core/internal/script-scope.js";
@@ -7,20 +8,24 @@ import {
   type LocalStateWrite,
 } from "../../../core/internal/shared-state-writes.js";
 import { diagnostics } from "../diagnostics.js";
-import { nuxtForFile } from "./shared.js";
+import { declaredVariables, enclosing, nuxtForFile, type FunctionNode } from "./shared.js";
 import {
   collectStores,
-  enclosing,
   readProperties,
   setupReturn,
   stateFactory,
   storeRange,
   vueApiCall,
   walk,
-  type AnyNode,
   type CollectedStore,
 } from "./store-inventory.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import {
+  memberName,
+  scopeNode,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+} from "../../../core/ast.js";
 
 const RULE_ID = "pinia/stores/no-unreturned-setup-state";
 const MAX_LISTED_WRITES = 3;
@@ -63,9 +68,9 @@ export const noUnreturnedSetupState = createRule({
         const collection = await collectStores(ctx);
         for (const store of collection.stores) {
           if (store.inventory.kind !== "setup") continue;
-          const setup = unwrapExpression(store.call.arguments[1], TYPE_AND_PARENS);
+          const setup = store.located.store.setup;
           if (setup?.body?.type !== "BlockStatement") continue;
-          const candidates = unreturnedCandidates(ctx, store, setup);
+          const candidates = unreturnedCandidates(ctx, store, setup, setup.body);
           if (!candidates.length) continue;
           const returned = readProperties(setupReturn(store.scope, setup));
           if (!returned.complete) {
@@ -83,7 +88,7 @@ export const noUnreturnedSetupState = createRule({
           const exposedBindings = new Set<ScopeVariable>();
           for (const property of returned.properties.values()) {
             const value = unwrapExpression(property.value, TYPE_AND_PARENS);
-            if (property.kind !== "init" || value?.type !== "Identifier") continue;
+            if (property.kind !== "init" || value.type !== "Identifier") continue;
             const binding = store.scope.references.get(value)?.resolved;
             if (binding) exposedBindings.add(binding);
           }
@@ -105,7 +110,7 @@ export const noUnreturnedSetupState = createRule({
 
 interface Candidate {
   name: string;
-  declaration: AnyNode;
+  declaration: Node;
   exposesObjectValue: boolean;
   wrappedRefs: Map<string, ScopeVariable>;
   writes: LocalStateWrite[];
@@ -118,16 +123,16 @@ function replacesRefValue(write: LocalStateWrite): boolean {
 function wrappedRefBindings(
   ctx: RuleContext,
   store: CollectedStore,
-  value: AnyNode,
+  value: Node | undefined,
   writes: LocalStateWrite[],
-  assignments: Map<number, AnyNode>,
+  assignments: Map<number, AssignmentExpression>,
 ): Map<string, ScopeVariable> {
   const bindings = new Map<string, ScopeVariable>();
   const { properties, complete } = readProperties(value);
   if (!complete) return bindings;
   for (const [name, property] of properties) {
     const value = unwrapExpression(property.value, TYPE_AND_PARENS);
-    if (property.kind !== "init" || value?.type !== "Identifier") continue;
+    if (property.kind !== "init" || value.type !== "Identifier") continue;
     const binding = store.scope.references.get(value)?.resolved;
     const definition = binding?.defs.length === 1 ? binding.defs[0] : undefined;
     if (
@@ -139,7 +144,7 @@ function wrappedRefBindings(
         ctx,
         store.located.module.file,
         store.scope,
-        unwrapExpression<AnyNode>(definition.node.init, TYPE_AND_PARENS),
+        unwrapExpression(scopeNode(definition.node.init), TYPE_AND_PARENS),
       ) === "ref"
     )
       bindings.set(name, binding);
@@ -166,20 +171,16 @@ function wrappedRefBindings(
   return bindings;
 }
 
-function returnedRefValues(scope: CollectedStore["scope"], properties: Iterable<AnyNode>) {
-  const declarations = new Set<AnyNode>();
+function returnedRefValues(scope: CollectedStore["scope"], properties: Iterable<ObjectProperty>) {
+  const declarations = new Set<Node>();
   for (const property of properties) {
     if (property.kind !== "init") continue;
     const value = unwrapExpression(property.value, TYPE_AND_PARENS);
-    if (
-      value?.type !== "MemberExpression" ||
-      (value.computed ? value.property.value : value.property.name) !== "value"
-    )
-      continue;
+    if (value.type !== "MemberExpression" || memberName(value) !== "value") continue;
     const object = unwrapExpression(value.object, TYPE_AND_PARENS);
-    if (object?.type !== "Identifier") continue;
+    if (object.type !== "Identifier") continue;
     for (const id of scope.references.get(object)?.resolved?.identifiers ?? [])
-      declarations.add(id);
+      declarations.add(scopeNode(id));
   }
   return declarations;
 }
@@ -192,34 +193,40 @@ function returnedRefValues(scope: CollectedStore["scope"], properties: Iterable<
 function unreturnedCandidates(
   ctx: RuleContext,
   store: CollectedStore,
-  setup: AnyNode,
+  setup: FunctionNode,
+  body: FunctionBody,
 ): Candidate[] {
   const { scope } = store;
   const { file, text } = store.located.module;
-  const parents = new WeakMap<AnyNode, AnyNode>();
-  const assignments = new Map<number, AnyNode>();
+  const parents = new WeakMap<Node, Node>();
+  const assignments = new Map<number, AssignmentExpression>();
   walk(scope, setup, (node, ancestors) => {
-    if (ancestors.length) parents.set(node, ancestors.at(-1));
-    if (node.type === "AssignmentExpression") assignments.set(node.range[0], node);
+    const parent = ancestors.at(-1);
+    if (parent) parents.set(node, parent);
+    if (node.type === "AssignmentExpression") assignments.set(node.start, node);
   });
   const candidates: Candidate[] = [];
-  for (const statement of setup.body.body) {
+  for (const statement of body.body) {
     if (statement.type !== "VariableDeclaration" || statement.kind !== "const") continue;
     for (const declarator of statement.declarations) {
-      if (declarator.id?.type !== "Identifier") continue;
+      if (declarator.id.type !== "Identifier") continue;
       const init = unwrapExpression(declarator.init, TYPE_AND_PARENS);
+      if (init?.type !== "CallExpression") continue;
       const shape = stateFactory(ctx, file, scope, init);
       if (!shape) continue;
-      const [variable] = scope.scopeManager.getDeclaredVariables(declarator);
+      const variable = declaredVariables(scope, declarator).at(0);
       if (!variable) continue;
       const references = variable.references
         .filter((reference) => !reference.init)
-        .map((reference) => reference.identifier);
+        .map((reference) => scopeNode(reference.identifier));
       if (!references.every((node) => containedUse(ctx, store, node, parents))) continue;
-      const value = unwrapExpression(init.arguments[0], TYPE_AND_PARENS);
+      const value = unwrapExpression(init.arguments.at(0), TYPE_AND_PARENS);
       const api = vueApiCall(ctx, file, scope, init);
       const markedRaw = shape === "ref" && vueApiCall(ctx, file, scope, value) === "markRaw";
-      const payload = markedRaw ? unwrapExpression(value.arguments[0], TYPE_AND_PARENS) : value;
+      const payload =
+        markedRaw && value?.type === "CallExpression"
+          ? unwrapExpression(value.arguments.at(0), TYPE_AND_PARENS)
+          : value;
       const collectionAt = stateCollections(scope, payload);
       const rawInitializer =
         shape === "ref" &&
@@ -250,10 +257,10 @@ function unreturnedCandidates(
 function containedUse(
   ctx: RuleContext,
   store: CollectedStore,
-  node: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
+  node: Node,
+  parents: WeakMap<Node, Node>,
 ): boolean {
-  const { expression, parent } = enclosing(node, parents);
+  const { expression, parent } = enclosing(node, (child) => parents.get(child));
   if (parent?.type === "MemberExpression" && parent.object === expression) return true;
   return (
     parent?.type === "CallExpression" &&

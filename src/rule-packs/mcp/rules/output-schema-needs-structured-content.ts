@@ -12,7 +12,10 @@ import {
  * `structuredContent`. h3-mcp skips the check for a truthy `isError` or a `resultType` other than
  * `"complete"`; the SDK only for a truthy `isError`. A value Doctor can't read may exempt it.
  */
-function missesStructuredContent(tool: McpToolDefinition, output: McpToolReturn): boolean {
+function missesStructuredContent(
+  tool: McpToolDefinition,
+  output: McpToolReturn,
+): output is McpToolReturn & { keys: string[] } {
   const keys = output.keys;
   if (!keys) return false;
   const { isError, resultType, structuredContent } = output.flags;
@@ -126,7 +129,7 @@ export const outputSchemaNeedsStructuredContent = createRule({
                   kind: "ast",
                   file: output.helper?.file ?? tool.file,
                   range: output.helper?.range ?? output.range,
-                  summary: `The returned object sets ${output.keys!.length ? output.keys!.map((key) => `\`${key}\``).join(", ") : "no keys"}.`,
+                  summary: `The returned object sets ${output.keys.length ? output.keys.map((key) => `\`${key}\``).join(", ") : "no keys"}.`,
                 },
               ],
             });

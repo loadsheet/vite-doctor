@@ -1,6 +1,7 @@
+import type { Expression, Function, ObjectExpression } from "oxc-parser";
 import { relative } from "pathe";
 import { createRule, type RuleContext, type SourceRange } from "../../../core/index.js";
-import type { ScriptScope } from "../../../core/internal/script-scope.js";
+import type { ScopeVariable, ScriptScope } from "../../../core/internal/script-scope.js";
 import {
   findLocalStateWrites,
   findSharedStateWrites,
@@ -12,19 +13,23 @@ import {
   type SharedStateWrite,
 } from "../../../core/internal/shared-state-writes.js";
 import { diagnostics } from "../diagnostics.js";
-import type { LocatedStore } from "./shared.js";
+import { isFunctionExpression, type FunctionNode, type LocatedStore } from "./shared.js";
 import {
   collectStores,
-  FUNCTIONS,
   implicitImportsEnabled,
   readProperties,
   returnedObject,
   stateFactory,
   walk,
-  type AnyNode,
   type CollectedStore,
 } from "./store-inventory.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import {
+  memberName,
+  scopeNode,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+} from "../../../core/ast.js";
 
 type CollectionAt = (path: PropertyPath) => "array" | "map" | "set" | undefined;
 
@@ -33,7 +38,7 @@ const MAX_LISTED_WRITES = 3;
 
 interface StoreState {
   /** The node Diagnostics point at: the state key or the setup variable. */
-  declaration: AnyNode;
+  declaration: Node;
   /** Actions that write this property, by the name the store exposes them under. */
   actions: Set<string>;
 }
@@ -147,16 +152,16 @@ function analyzeStore(ctx: RuleContext, collected: CollectedStore): AnalyzedStor
   const { located, scope, call, exportNames } = collected;
   if (!exportNames.length) return undefined;
   const { file, text } = located.module;
-  const setup = located.store.setup && unwrapExpression(call.arguments[1], TYPE_AND_PARENS);
-  if (setup && FUNCTIONS.has(setup.type)) {
+  const setup = located.store.setup;
+  if (setup) {
     const analyzed = analyzeSetupStore(ctx, file, text, scope, setup);
     return analyzed && { located, kind: "setup", exportNames, ...analyzed };
   }
-  const first = unwrapExpression(call.arguments[0], TYPE_AND_PARENS);
+  const first = unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS);
   const options =
     first?.type === "ObjectExpression"
       ? first
-      : unwrapExpression(call.arguments[1], TYPE_AND_PARENS);
+      : unwrapExpression(call.arguments.at(1), TYPE_AND_PARENS);
   if (options?.type !== "ObjectExpression") return undefined;
   const analyzed = analyzeOptionStore(ctx, file, text, scope, options);
   return analyzed && { located, kind: "option", exportNames, ...analyzed };
@@ -167,7 +172,7 @@ function analyzeOptionStore(
   file: string,
   text: string,
   scope: ScriptScope,
-  options: AnyNode,
+  options: ObjectExpression,
 ): Pick<AnalyzedStore, "state" | "collectionAt"> | undefined {
   const literal = returnedObject(scope, propertyValue(options, "state"));
   if (!literal) return undefined;
@@ -183,7 +188,7 @@ function analyzeOptionStore(
   }
   for (const [name, property] of readProperties(propertyValue(options, "actions")).properties) {
     const fn = unwrapExpression(property.value, TYPE_AND_PARENS);
-    if (property.kind !== "init" || fn?.type !== "FunctionExpression") continue;
+    if (property.kind !== "init" || fn.type !== "FunctionExpression") continue;
     const written = [
       ...findThisWrites(ctx, file, text, scope, fn, collectionAt).flatMap<
         string | null | undefined
@@ -200,59 +205,60 @@ function analyzeSetupStore(
   file: string,
   text: string,
   scope: ScriptScope,
-  setup: AnyNode,
+  setup: FunctionNode,
 ): Pick<AnalyzedStore, "state" | "collectionAt"> | undefined {
   if (setup.body?.type !== "BlockStatement") return undefined;
   const returned = unwrapExpression(
-    setup.body.body.findLast((statement: AnyNode) => statement.type === "ReturnStatement")
-      ?.argument,
+    setup.body.body.findLast((statement) => statement.type === "ReturnStatement")?.argument,
     TYPE_AND_PARENS,
   );
   if (returned?.type !== "ObjectExpression") return undefined;
   const state = new Map<string, StoreState>();
   const collections = new Map<string, CollectionAt>();
   const actions: Array<{ name: string; range: [number, number] }> = [];
-  const variables: Array<{ name: string; variable: AnyNode; shape: "ref" | "reactive" }> = [];
+  const variables: Array<{
+    variable: ScopeVariable;
+    shape: "ref" | "reactive";
+    state: StoreState;
+    collectionAt: CollectionAt;
+  }> = [];
   for (const [name, property] of readProperties(returned).properties) {
     if (property.kind !== "init") continue;
     const value = unwrapExpression(property.value, TYPE_AND_PARENS);
-    if (FUNCTIONS.has(value?.type)) {
-      actions.push({ name, range: value.range });
+    if (isFunctionExpression(value)) {
+      actions.push({ name, range: [value.start, value.end] });
       continue;
     }
-    if (value?.type !== "Identifier") continue;
+    if (value.type !== "Identifier") continue;
     const variable = scope.references.get(value)?.resolved;
-    const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
-    if (definition?.type === "FunctionName") {
-      actions.push({ name, range: definition.node.range });
+    if (variable?.defs.length !== 1) continue;
+    const definition = variable.defs[0];
+    if (definition.type === "FunctionName") {
+      const declaration = scopeNode(definition.node);
+      actions.push({ name, range: [declaration.start, declaration.end] });
       continue;
     }
-    if (definition?.type !== "Variable") continue;
-    const init = unwrapExpression<AnyNode>(definition.node.init, TYPE_AND_PARENS);
-    if (FUNCTIONS.has(init?.type)) {
-      actions.push({ name, range: init.range });
+    if (definition.type !== "Variable") continue;
+    const init = unwrapExpression(scopeNode(definition.node.init), TYPE_AND_PARENS);
+    if (isFunctionExpression(init)) {
+      actions.push({ name, range: [init.start, init.end] });
       continue;
     }
+    if (init?.type !== "CallExpression" || definition.parent.kind !== "const") continue;
     const shape = stateFactory(ctx, file, scope, init);
-    if (!shape || definition.parent?.kind !== "const") continue;
-    state.set(name, { declaration: definition.name, actions: new Set() });
-    collections.set(name, stateCollections(scope, init.arguments[0]));
-    variables.push({ name, variable, shape });
+    if (!shape) continue;
+    const entry: StoreState = { declaration: scopeNode(definition.name), actions: new Set() };
+    const collectionAt = stateCollections(scope, init.arguments[0]);
+    state.set(name, entry);
+    collections.set(name, collectionAt);
+    variables.push({ variable, shape, state: entry, collectionAt });
   }
-  for (const { name, variable, shape } of variables) {
-    const writes = findLocalStateWrites(
-      ctx,
-      file,
-      text,
-      scope,
-      variable,
-      shape,
-      collections.get(name)!,
-    );
+  for (const { variable, shape, state: entry, collectionAt } of variables) {
+    const writes = findLocalStateWrites(ctx, file, text, scope, variable, shape, collectionAt);
     for (const write of writes) {
       for (const action of actions) {
         if (write.range.start >= action.range[0] && write.range.start < action.range[1])
-          state.get(name)!.actions.add(action.name);
+          entry.actions.add(action.name);
       }
     }
   }
@@ -264,15 +270,16 @@ function analyzeSetupStore(
 }
 
 /** Keys of object literals passed to `this.$patch()` inside an option-store action. */
-function thisPatchKeys(scope: ScriptScope, fn: AnyNode): string[] {
+function thisPatchKeys(scope: ScriptScope, fn: Function): string[] {
   const keys: string[] = [];
+  if (!fn.body) return keys;
   walk(scope, fn.body, (node) => {
     if (rebindsThis(node)) return false;
-    const callee =
-      node.type === "CallExpression" ? unwrapExpression(node.callee, TYPE_AND_PARENS) : undefined;
-    if (callee?.type !== "MemberExpression" || callee.object?.type !== "ThisExpression") return;
+    if (node.type !== "CallExpression") return;
+    const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
+    if (callee.type !== "MemberExpression" || callee.object.type !== "ThisExpression") return;
     if (memberName(callee) !== "$patch") return;
-    const patch = unwrapExpression(node.arguments[0], TYPE_AND_PARENS);
+    const patch = unwrapExpression(node.arguments.at(0), TYPE_AND_PARENS);
     for (const property of patch?.type === "ObjectExpression" ? patch.properties : []) {
       const name = ownPropertyName(property);
       if (name !== null) keys.push(name);
@@ -301,7 +308,7 @@ function report(
   });
   const actions = [...state.actions].map((name) => `${name}()`);
   const actionList =
-    actions.length === 1 ? actions[0]! : `${actions.slice(0, -1).join(", ")} or ${actions.at(-1)}`;
+    actions.length === 1 ? actions[0] : `${actions.slice(0, -1).join(", ")} or ${actions.at(-1)}`;
   const matched = [...byFile]
     .filter(([, list]) => list.some((write) => write.byName))
     .map(([target]) => target);
@@ -315,8 +322,8 @@ function report(
   const range: SourceRange = ctx.helpers.rangeFromOffsets(
     file,
     text,
-    state.declaration.range[0],
-    state.declaration.range[1],
+    state.declaration.start,
+    state.declaration.end,
   );
   ctx.report(
     diagnostics.PINIA0004({
@@ -367,12 +374,7 @@ function writesProperty(write: SharedStateWrite, property: string): boolean {
   return write.path[0] === property || write.assignedKeys?.includes(property) === true;
 }
 
-function memberName(node: AnyNode): string | undefined {
-  if (!node.computed && node.property?.type === "Identifier") return node.property.name;
-  return node.property?.type === "Literal" ? String(node.property.value) : undefined;
-}
-
-function propertyValue(object: AnyNode, name: string): AnyNode {
+function propertyValue(object: Node | undefined, name: string): Expression | undefined {
   const property = readProperties(object).properties.get(name);
   return property?.kind === "init" ? property.value : undefined;
 }

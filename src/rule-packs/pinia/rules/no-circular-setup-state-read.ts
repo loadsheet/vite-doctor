@@ -3,15 +3,17 @@ import { diagnostics } from "../diagnostics.js";
 import {
   collectStoreModules,
   findStoreUses,
-  importResolutionEvidence,
   nuxtForFile,
   setupRuntimes,
-  storeResolver,
-  type EnvironmentResolution,
   type LocatedStore as Located,
   type SetupStoreUse,
   type StoreWithUses,
 } from "./shared.js";
+import {
+  importResolutionEvidence,
+  storeResolver,
+  type EnvironmentResolution,
+} from "./store-resolver/index.js";
 
 type LocatedStore = Located<StoreWithUses>;
 
@@ -115,30 +117,30 @@ function cycles(stores: LocatedStore[], edges: StoreEdge[]): StoreEdge[][] {
   const outgoing = new Map<LocatedStore, StoreEdge[]>();
   for (const edge of edges) outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), edge]);
   const index = new Map<LocatedStore, number>();
-  const low = new Map<LocatedStore, number>();
   const stack: LocatedStore[] = [];
   const onStack = new Set<LocatedStore>();
   const groups: LocatedStore[][] = [];
-  const connect = (store: LocatedStore) => {
-    index.set(store, index.size);
-    low.set(store, index.get(store)!);
+  /** Tarjan's algorithm; returns the lowest index `store` reaches on the stack. */
+  const connect = (store: LocatedStore): number => {
+    const own = index.size;
+    let low = own;
+    index.set(store, own);
     stack.push(store);
     onStack.add(store);
     for (const { to } of outgoing.get(store) ?? []) {
-      if (!index.has(to)) {
-        connect(to);
-        low.set(store, Math.min(low.get(store)!, low.get(to)!));
-      } else if (onStack.has(to)) low.set(store, Math.min(low.get(store)!, index.get(to)!));
+      const visited = index.get(to);
+      if (visited === undefined) low = Math.min(low, connect(to));
+      else if (onStack.has(to)) low = Math.min(low, visited);
     }
-    if (low.get(store) !== index.get(store)) return;
+    if (low !== own) return low;
     const group: LocatedStore[] = [];
-    let member: LocatedStore;
-    do {
-      member = stack.pop()!;
+    for (let member = stack.pop(); member; member = stack.pop()) {
       onStack.delete(member);
       group.push(member);
-    } while (member !== store);
+      if (member === store) break;
+    }
     if (group.length > 1) groups.push(group);
+    return low;
   };
   for (const store of stores) if (!index.has(store)) connect(store);
   return groups.map((group) => {
@@ -163,8 +165,8 @@ function reportCycle(ctx: RuleContext, cycle: StoreEdge[], runtime: number, seen
         return { edge, file, range, location: `${displayPath}:${range.line}:${range.column}` };
       }),
   );
+  if (!sites.length) return;
   const [primary, ...others] = sites;
-  if (!primary) return;
   const storeKey = ({ module, store }: LocatedStore) => `${module.file}:${store.binding?.start}`;
   const key = JSON.stringify([
     [...new Set(cycle.map(({ from }) => storeKey(from)))].sort(),

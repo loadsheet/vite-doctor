@@ -39,7 +39,7 @@ export const validName = createRule({
         for (const tool of await collectMcpTools(ctx)) {
           const name = tool.name;
           if (!name) continue;
-          const advice = sourceAdvice(tool);
+          const advice = nameAdvice(tool);
           if (!advice) continue;
           ctx.report(diagnostics.MCP0003({ why: advice.why, fix: advice.fix }), {
             ruleId: "mcp/tools/valid-name",
@@ -69,7 +69,7 @@ export const validName = createRule({
   },
 });
 
-function sourceAdvice(tool: McpToolDefinition) {
+function nameAdvice(tool: McpToolDefinition) {
   const name = tool.name;
   if (!name) return undefined;
   const problems = nameProblems(name.value);
