@@ -1,12 +1,7 @@
 import { createRule } from "../../../core/index.js";
-import {
-  isTypeAssertion,
-  isConstAssertion,
-  isTypeScriptSource,
-  report,
-  type AnyNode,
-} from "./shared.js";
-import { createLocalEvidence, expression } from "./local-evidence.js";
+import { isTypeAssertion, isConstAssertion, isTypeScriptSource, report } from "./shared.js";
+import { createLocalEvidence, expression, type LocalEvidence } from "./local-evidence.js";
+import type { Node, NodeOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/evidence/no-widen-then-assert";
 
@@ -39,8 +34,8 @@ export const noWidenThenAssert = createRule({
   },
   create(ctx) {
     if (!isTypeScriptSource(ctx)) return;
-    let evidence: ReturnType<typeof createLocalEvidence>;
-    function widened(node: AnyNode, owner: AnyNode, seen = new Set<unknown>()): boolean {
+    let evidence: LocalEvidence;
+    function widened(node: Node, owner: Node | undefined, seen = new Set<unknown>()): boolean {
       node = expression(node);
       const target = evidence.binding(node);
       if (
@@ -59,9 +54,9 @@ export const noWidenThenAssert = createRule({
       if (target.annotation) return false;
       if (isTypeAssertion(initial) && evidence.broadType(initial.typeAnnotation))
         return evidence.known(initial.expression, owner);
-      return widened(initial, owner, seen);
+      return initial ? widened(initial, owner, seen) : false;
     }
-    const visitAssertion = (node: AnyNode) => {
+    const visitAssertion = (node: NodeOf<"TSAsExpression" | "TSTypeAssertion">) => {
       if (isConstAssertion(node) || evidence.broadType(node.typeAnnotation)) return;
       if (!widened(node.expression, evidence.owner(node))) return;
       report(
@@ -73,7 +68,7 @@ export const noWidenThenAssert = createRule({
       );
     };
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         evidence = createLocalEvidence(node);
       },
       TSAsExpression: visitAssertion,

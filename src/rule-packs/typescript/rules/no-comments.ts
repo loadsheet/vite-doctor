@@ -16,8 +16,8 @@ import {
   touchesTemplateBoundaries,
 } from "./comment-deletion.js";
 import { safetyNoteComments } from "./safety-comment.js";
-import { isTypeScriptSource, scriptComments, type AnyNode, type ScriptComment } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
+import { isTypeScriptSource, scriptComments, type ScriptComment } from "./shared.js";
+import { parentOf, type Node, type NodeOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/strict/no-comments";
 
@@ -154,7 +154,7 @@ export const noComments = createRule({
 
     const apiDocs = new Set<ScriptComment>();
     if (options.apiDocs === "exported" && comments.some(isJsDoc)) {
-      let exported = new Set<AnyNode>();
+      let exported = new Set<Node>();
       const keepApiDoc = (start: number) => {
         const doc = jsDocBefore(source, comments, start);
         if (doc) apiDocs.add(doc);
@@ -162,17 +162,17 @@ export const noComments = createRule({
       visitor.Program = (program) => {
         exported = exportedDeclarations(program.body, keepApiDoc);
       };
-      const keepMemberDoc = (node: AnyNode) => {
+      const keepMemberDoc = (node: Node) => {
         if (belongsToExport(node, exported)) keepApiDoc(documentedStart(source, node));
       };
       for (const type of apiMembers) visitor[type] = keepMemberDoc;
-      visitor.TSUnionType = (node: AnyNode) => {
+      visitor.TSUnionType = (node) => {
         for (const member of node.types) keepMemberDoc(member);
       };
     }
 
-    const jsxComments: AnyNode[] = [];
-    visitor.JSXExpressionContainer = (node: AnyNode) => {
+    const jsxComments: NodeOf<"JSXExpressionContainer">[] = [];
+    visitor.JSXExpressionContainer = (node) => {
       if (node.expression.type === "JSXEmptyExpression") jsxComments.push(node);
     };
 
@@ -228,10 +228,10 @@ function isJsDoc(comment: ScriptComment): boolean {
 }
 
 // A union member's JSDoc sits before its `|`.
-function documentedStart(source: string, node: AnyNode): number {
+function documentedStart(source: string, node: Node): number {
   if (parentOf(node)?.type !== "TSUnionType") return node.start;
   let index = node.start - 1;
-  while (index >= 0 && /\s/.test(source[index]!)) index--;
+  while (index >= 0 && /\s/.test(source[index])) index--;
   return source[index] === "|" ? index : node.start;
 }
 
@@ -244,23 +244,29 @@ function jsDocBefore(
   let high = comments.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
-    if (comments[middle]!.end <= start) low = middle + 1;
+    if (comments[middle].end <= start) low = middle + 1;
     else high = middle;
   }
+  if (low === 0) return undefined;
   const doc = comments[low - 1];
-  if (!doc || !isJsDoc(doc) || /\S/.test(source.slice(doc.end, start))) return undefined;
+  if (!isJsDoc(doc) || /\S/.test(source.slice(doc.end, start))) return undefined;
   return doc;
 }
 
-function exportedDeclarations(body: AnyNode[], keepApiDoc: (start: number) => void) {
-  const declarations = new Set<AnyNode>();
+function exportedDeclarations(
+  body: NodeOf<"Program">["body"],
+  keepApiDoc: (start: number) => void,
+) {
+  const declarations = new Set<Node>();
   const names = new Set<string>();
   for (const statement of body) {
     if (statement.type === "ExportNamedDeclaration") {
       keepApiDoc(statement.start);
       if (statement.declaration) declarations.add(statement.declaration);
       if (!statement.source) {
-        for (const specifier of statement.specifiers) names.add(specifier.local.name);
+        for (const specifier of statement.specifiers) {
+          if (specifier.local.type === "Identifier") names.add(specifier.local.name);
+        }
       }
     } else if (statement.type === "ExportDefaultDeclaration") {
       keepApiDoc(statement.start);
@@ -270,9 +276,9 @@ function exportedDeclarations(body: AnyNode[], keepApiDoc: (start: number) => vo
   }
   for (const statement of body) {
     if (
-      isExportedBinding(statement.id, names) ||
+      isExportedBinding("id" in statement ? statement.id : undefined, names) ||
       (statement.type === "VariableDeclaration" &&
-        statement.declarations.some((item: AnyNode) => isExportedBinding(item.id, names)))
+        statement.declarations.some((item) => isExportedBinding(item.id, names)))
     ) {
       keepApiDoc(statement.start);
       declarations.add(statement);
@@ -281,19 +287,19 @@ function exportedDeclarations(body: AnyNode[], keepApiDoc: (start: number) => vo
   return declarations;
 }
 
-function isExportedBinding(pattern: AnyNode, names: Set<string>): boolean {
+function isExportedBinding(pattern: Node | null | undefined, names: Set<string>): boolean {
   switch (pattern?.type) {
     case "Identifier":
       return names.has(pattern.name);
     case "ObjectPattern":
-      return pattern.properties.some((property: AnyNode) =>
+      return pattern.properties.some((property) =>
         isExportedBinding(
           property.type === "RestElement" ? property.argument : property.value,
           names,
         ),
       );
     case "ArrayPattern":
-      return pattern.elements.some((element: AnyNode) => isExportedBinding(element, names));
+      return pattern.elements.some((element) => isExportedBinding(element, names));
     case "AssignmentPattern":
       return isExportedBinding(pattern.left, names);
     case "RestElement":
@@ -303,10 +309,10 @@ function isExportedBinding(pattern: AnyNode, names: Set<string>): boolean {
   }
 }
 
-function belongsToExport(node: AnyNode, exported: Set<AnyNode>): boolean {
-  for (let current = node; current; current = parentOf(current)) {
+function belongsToExport(node: Node, exported: Set<Node>): boolean {
+  for (let current: Node | undefined = node; current; current = parentOf(current)) {
     if (exported.has(current)) return true;
-    const parent = parentOf(current);
+    const parent: Node | undefined = parentOf(current);
     if (!parent) return false;
     if (
       parent.type === "BlockStatement" ||
@@ -334,6 +340,7 @@ function readOptions(options: unknown): NoCommentsOptions {
     throw invalid("options must be an object with `allow` and `apiDocs`");
   const cached = parsedOptions.get(options);
   if (cached) return cached;
+  // Boundary: `options` is narrowed to `object`; the checks below validate each field.
   const { allow = [], apiDocs = "exported", ...unknown } = options as Record<string, unknown>;
   const extra = Object.keys(unknown);
   if (extra.length) throw invalid(`unknown option ${extra.map((key) => `\`${key}\``).join(", ")}`);
@@ -347,6 +354,7 @@ function readOptions(options: unknown): NoCommentsOptions {
       try {
         return new RegExp(pattern);
       } catch (error) {
+        // Boundary: the RegExp constructor only throws SyntaxError.
         throw invalid(
           `\`allow[${index}]\` is not a valid regular expression: ${(error as Error).message}`,
         );

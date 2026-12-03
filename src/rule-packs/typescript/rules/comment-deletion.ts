@@ -1,6 +1,11 @@
-import type { FixEdit, TemplateCommentNode, TemplateParentNode } from "../../../core/index.js";
-import { type AnyNode, type ScriptComment } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
+import type {
+  FixEdit,
+  TemplateChildNode,
+  TemplateCommentNode,
+  TemplateParentNode,
+} from "../../../core/index.js";
+import { type ScriptComment } from "./shared.js";
+import { parentOf, type NodeOf } from "../../../core/ast.js";
 
 /**
  * A reported script comment or a JSX expression container that holds only comments.
@@ -38,7 +43,7 @@ export function planCommentDeletions(
   if (!deletions.length) return edits;
   const wholeLines: LineGroup[] = [];
   for (const members of sameLineGroups(source, deletions)) {
-    const first = members[0]!;
+    const first = members[0];
     const last = members.at(-1)!;
     const lineStart = lineStartAt(source, first.start);
     const lineEnd = lineEndAt(source, last.end);
@@ -63,7 +68,7 @@ export function planCommentDeletions(
       // statement after `return` or `throw`, so only single-line comments get an edit.
       const start = first.start - spaceBefore;
       const end = last.end + spaceAfter;
-      const separates = !tokenEdges.has(source[start - 1]!) && !tokenEdges.has(source[end]!);
+      const separates = !tokenEdges.has(source[start - 1]) && !tokenEdges.has(source[end]);
       if (spaceBefore && spaceAfter) partition(edits, members, first.start, end);
       else if (!separates) partition(edits, members, start, end);
       else partition(edits, members, first.start, last.end, spaceBefore || spaceAfter ? "" : " ");
@@ -80,7 +85,7 @@ export function planCommentDeletions(
 export function scriptDeletions(
   comments: readonly ScriptComment[],
   reported: readonly ScriptComment[],
-  jsxComments: readonly AnyNode[],
+  jsxComments: readonly NodeOf<"JSXExpressionContainer">[],
 ): Map<ScriptComment, CommentDeletion> {
   const found = new Set(reported);
   const containers = new Map<ScriptComment, CommentDeletion>();
@@ -88,10 +93,10 @@ export function scriptDeletions(
   for (const container of jsxComments) {
     const parent = parentOf(container)?.type;
     if (parent !== "JSXElement" && parent !== "JSXFragment") continue;
-    while (index < comments.length && comments[index]!.start < container.start) index++;
+    while (index < comments.length && comments[index].start < container.start) index++;
     const inside: ScriptComment[] = [];
-    while (index < comments.length && comments[index]!.end <= container.end)
-      inside.push(comments[index++]!);
+    while (index < comments.length && comments[index].end <= container.end)
+      inside.push(comments[index++]);
     if (!inside.length || !inside.every((comment) => found.has(comment))) continue;
     const deletion: CommentDeletion = { start: container.start, end: container.end, kind: "jsx" };
     for (const comment of inside) containers.set(comment, deletion);
@@ -112,7 +117,7 @@ export function scriptDeletions(
  */
 export function dropJsxTextChanges(
   source: string,
-  jsxComments: readonly AnyNode[],
+  jsxComments: readonly NodeOf<"JSXExpressionContainer">[],
   deletions: Map<ScriptComment, CommentDeletion>,
   edits: Map<CommentDeletion, FixEdit>,
 ): void {
@@ -120,11 +125,17 @@ export function dropJsxTextChanges(
   for (const deletion of deletions.values())
     if (deletion.kind === "jsx" && edits.has(deletion)) byStart.set(deletion.start, deletion);
   if (!byStart.size) return;
-  const parents = new Set(
-    jsxComments.filter((node) => byStart.has(node.start)).map((node) => parentOf(node)),
-  );
+  const parents = new Set<NodeOf<"JSXElement" | "JSXFragment">>();
+  for (const node of jsxComments) {
+    const parent = parentOf(node);
+    if (
+      byStart.has(node.start) &&
+      (parent?.type === "JSXElement" || parent?.type === "JSXFragment")
+    )
+      parents.add(parent);
+  }
   for (const parent of parents) {
-    let run: AnyNode[] = [];
+    let run: NodeOf<"JSXText" | "JSXExpressionContainer">[] = [];
     for (const child of [...parent.children, undefined]) {
       if (
         child?.type === "JSXText" ||
@@ -136,7 +147,7 @@ export function dropJsxTextChanges(
       const removed = run.flatMap((node) => byStart.get(node.start) ?? []);
       if (
         removed.length > 1 ||
-        (removed.length === 1 && !keepsJsxText(source, run, edits.get(removed[0]!)!))
+        (removed.length === 1 && !keepsJsxText(source, run, edits.get(removed[0])!))
       )
         for (const deletion of removed) edits.delete(deletion);
       run = [];
@@ -144,8 +155,12 @@ export function dropJsxTextChanges(
   }
 }
 
-function keepsJsxText(source: string, run: AnyNode[], { range, text }: FixEdit): boolean {
-  const start = run[0]!.start;
+function keepsJsxText(
+  source: string,
+  run: NodeOf<"JSXText" | "JSXExpressionContainer">[],
+  { range, text }: FixEdit,
+): boolean {
+  const start = run[0].start;
   const end = run.at(-1)!.end;
   if (range.start < start || range.end > end) return false;
   const after = source.slice(start, range.start) + text + source.slice(range.end, end);
@@ -184,7 +199,7 @@ export function touchesTemplateBoundaries(
   parent: TemplateParentNode,
   comment: TemplateCommentNode,
 ): boolean {
-  const siblings = parent.children;
+  const siblings: (TemplateChildNode | undefined)[] = parent.children;
   if (parent.type === 1 && parent.tagType === 1 && siblings.length === 1) return false;
   const index = siblings.indexOf(comment);
   const { start, end } = comment.loc;
@@ -227,7 +242,7 @@ function lineRuns(source: string, groups: LineGroup[]) {
 // stay contiguous. One blank line survives unless the run touches a block or file edge.
 function planRun(source: string, run: LineGroup[], edits: Map<CommentDeletion, FixEdit>) {
   const fileStart = source.startsWith("\uFEFF") ? 1 : 0;
-  let top = run[0]!.start;
+  let top = run[0].start;
   while (top > fileStart) {
     const previous = lineStartAt(source, top - 1);
     if (source.slice(previous, top).trim() !== "") break;
@@ -248,15 +263,15 @@ function planRun(source: string, run: LineGroup[], edits: Map<CommentDeletion, F
     openingLine.test(above) ||
     closingLine.test(below);
 
-  const starts = run.map((_, index) => (index === 0 ? top : run[index - 1]!.end));
+  const starts = run.map((_, index) => (index === 0 ? top : run[index - 1].end));
   let end = bottom;
   if (!edge) {
-    const kept = starts.findIndex((start, index) => start < run[index]!.start);
-    if (kept !== -1) starts[kept] = nextLineStart(source, lineEndAt(source, starts[kept]!));
+    const kept = starts.findIndex((start, index) => start < run[index].start);
+    if (kept !== -1) starts[kept] = nextLineStart(source, lineEndAt(source, starts[kept]));
     else if (bottom > run.at(-1)!.end) end = lineStartAt(source, bottom - 1);
   }
   run.forEach((group, index) =>
-    partition(edits, group.members, starts[index]!, index === run.length - 1 ? end : group.end),
+    partition(edits, group.members, starts[index], index === run.length - 1 ? end : group.end),
   );
 }
 
@@ -272,7 +287,7 @@ function partition(
     edits.set(member, {
       range: {
         start: index === 0 ? start : member.start,
-        end: last ? end : members[index + 1]!.start,
+        end: last ? end : members[index + 1].start,
       },
       text: last ? text : "",
     });
