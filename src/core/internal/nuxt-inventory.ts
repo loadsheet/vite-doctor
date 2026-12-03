@@ -290,34 +290,6 @@ export function normalizeNuxtModuleSources(sources: NuxtModuleSource[]): NuxtMod
     }));
 }
 
-export function relativeNuxtScanRoot(projectRoot: string, root: string): string {
-  let normalized = toPosixPath(root);
-  const rootPrefix = `${toPosixPath(projectRoot)}/`;
-  if (normalized.startsWith(rootPrefix)) normalized = normalized.slice(rootPrefix.length);
-  else normalized = toPosixPath(relative(projectRoot, normalized));
-  normalized = normalized.replace(/^~\//, "app/").replace(/^@\//, "app/");
-  return normalized.replace(/^\.\//, "");
-}
-
-export function matchesNuxtScanRoot(relativePath: string, root: string): boolean {
-  if (root.includes("*")) return globToRegExp(root).test(relativePath);
-  return relativePath === root || relativePath.startsWith(`${root}/`);
-}
-
-function globToRegExp(glob: string) {
-  const pattern = glob
-    .split("/")
-    .map((part) =>
-      part === "**" ? ".*" : part.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*"),
-    )
-    .join("/");
-  return new RegExp(`^${pattern}$`);
-}
-
-function toPosixPath(path: string) {
-  return path.replace(/\\/g, "/");
-}
-
 // `.nuxtrc` and local modules can change Nitro storage without touching nuxt.config.
 export function nitroStorageInputs(root: string): string[] {
   return [

@@ -206,7 +206,7 @@ export function manifestPropertyRange(
  * dispatcher, or identity checks such as h3's error classes, Drizzle's `is()`, graphql-js
  * realm checks and Yjs constructor checks.
  */
-export const DEFAULT_SINGLETONS = [
+const DEFAULT_SINGLETONS = [
   "vue",
   "vue-router",
   "pinia",

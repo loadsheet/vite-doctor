@@ -69,7 +69,7 @@ function classifyNuxtPath(
   return "unknown";
 }
 
-export function isGeneratedFile(ctx: RuleContext) {
+function isGeneratedFile(ctx: RuleContext) {
   return isGeneratedSource(toPosixPath(ctx.file.relativePath), ctx.file.text);
 }
 

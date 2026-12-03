@@ -1,7 +1,7 @@
 import { defineDoctorDiagnostics, doctorDiagnosticsHost } from "./diagnostics.js";
 import { typescriptDiagnosticEntries } from "../rule-packs/typescript/diagnostics.js";
 
-export const allDoctorDiagnosticRegistry = defineDoctorDiagnostics([
+const allDoctorDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "PKG0001", ruleId: "package/no-phantom-dependencies" },
   { code: "PKG0002", ruleId: "package/no-phantom-dependencies" },
   { code: "PKG0003", ruleId: "package/no-required-optional-peer" },

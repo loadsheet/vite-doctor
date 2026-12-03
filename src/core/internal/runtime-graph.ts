@@ -994,7 +994,7 @@ function readExportedGranularCachedData(
  * The value node of `experimental.<option>` in an exported Nuxt config: unset when the config
  * leaves it to Nuxt's default, `null` when the config could set it in a way Doctor cannot read.
  */
-export function readExportedExperimentalOption(
+function readExportedExperimentalOption(
   file: string,
   text: string,
   option: string,

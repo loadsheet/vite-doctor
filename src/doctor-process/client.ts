@@ -104,7 +104,7 @@ export async function runThroughDoctorProcess(
  * the Doctor build, Node.js, the declarative config (including the vite.config doctor key), and the presentation state that dependencies
  * derive from the environment once at import time (CI, colors, log level).
  */
-export async function doctorProcessIdentity(root: string, entry?: URL): Promise<string> {
+async function doctorProcessIdentity(root: string, entry?: URL): Promise<string> {
   const environment = await import("std-env");
   const presentation = [
     environment.isCI,

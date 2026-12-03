@@ -23,7 +23,7 @@ import {
 } from "./nitro-handlers.js";
 import { literalValue, nitroServerDirs, propertyKey, unwrapConfig } from "./server-layout.js";
 
-export interface NitroStorageMount {
+interface NitroStorageMount {
   /** The mount base as unstorage normalizes it, without the trailing colon. */
   base: string;
   /** Where the mount comes from. `devStorage` mounts exist only in dev and prerender builds. */

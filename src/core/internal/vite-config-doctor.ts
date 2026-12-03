@@ -6,7 +6,7 @@ import { lineColumnAt } from "./line-index.js";
 import { parseScriptSync } from "./script.js";
 import { analyzeScriptProgram, type ScopeReference } from "./script-scope.js";
 
-export class ViteConfigDoctorError extends Error {}
+class ViteConfigDoctorError extends Error {}
 
 /**
  * Returns undefined when a supported export shape has no `doctor` key, or when the file never

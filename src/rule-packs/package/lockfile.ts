@@ -6,7 +6,7 @@ type DependencyMap = Record<string, string>;
 type DependencyField = "dependencies" | "optionalDependencies" | "devDependencies";
 
 /** Offsets in pnpm-lock.yaml of one dependency entry, from its key to the end of its value. */
-export type LockfileSpan = readonly [start: number, end: number];
+type LockfileSpan = readonly [start: number, end: number];
 
 interface LockEntry {
   dependencies?: DependencyMap;

@@ -40,7 +40,7 @@ const TS_VALUE_WRAPPERS = new Set([
 ]);
 const COMPUTED = new Set(["computed"]);
 
-export type StatefulReason = "component" | "model" | "control" | "transition";
+type StatefulReason = "component" | "model" | "control" | "transition";
 
 /** Why a `v-for` item holds state that Vue moves only when the item is keyed by identity. */
 export interface Stateful {

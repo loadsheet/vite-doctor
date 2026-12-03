@@ -73,7 +73,7 @@ function resolvesFrom(manifestPath: string, name: string): boolean {
  * Runtimes whose resolution decides which Rules apply to a package: those its framework runs,
  * and an h3 the package runs itself.
  */
-export function governingRuntimes(
+function governingRuntimes(
   framework: DoctorFramework,
   graph: RuntimeGraph | undefined,
 ): RuntimePackageName[] {

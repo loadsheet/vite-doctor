@@ -562,7 +562,7 @@ function isUncoveredRoute(ctx: RuleContext) {
   return !hasNitroRouteCoverage(rules, route, prerender?.paths);
 }
 
-export const rules: DoctorRule[] = [noPersonalizedCachedHandler, preferCachedEventHandler];
+const rules: DoctorRule[] = [noPersonalizedCachedHandler, preferCachedEventHandler];
 
 export const nuxtHubRulePack = defineRulePack({
   name: "vite-doctor/nuxthub",

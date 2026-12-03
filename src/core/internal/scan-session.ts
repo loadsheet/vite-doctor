@@ -353,7 +353,7 @@ export function cacheStatus(root = process.cwd(), config?: DoctorConfig): CacheS
   return readCacheStatus(resolve(root), cacheDirectory(root, config));
 }
 
-export function mergeDoctorConfig(defaults: DoctorConfig, config: DoctorConfig = {}): DoctorConfig {
+function mergeDoctorConfig(defaults: DoctorConfig, config: DoctorConfig = {}): DoctorConfig {
   for (const overrides of [defaults.overrides, config.overrides]) {
     if (overrides !== undefined && !Array.isArray(overrides))
       throw doctorInternalDiagnostics.DOC0035({ reason: "`overrides` must be an array." });

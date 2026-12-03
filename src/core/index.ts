@@ -32,14 +32,9 @@ export * from "./diagnostics.js";
 export * from "./diagnostic-registry.js";
 export * from "./diagnostic-code-map.js";
 export * from "./reports.js";
-export {
-  createNuxtProjectInventory,
-  matchesNuxtScanRoot,
-  normalizeNuxtModuleSources,
-  relativeNuxtScanRoot,
-} from "./internal/nuxt-inventory.js";
+export { createNuxtProjectInventory } from "./internal/nuxt-inventory.js";
 export { cacheStatus, cleanCache };
-export type { CacheRunStats, CacheStatus } from "./internal/cache-store.js";
+export type { CacheStatus } from "./internal/cache-store.js";
 export { evaluatePackActivation, evaluateRuleApplicability } from "./internal/applicability.js";
 export { detectProject } from "./internal/project.js";
 export { FRAMEWORK_DIAGNOSTICS_EVIDENCE } from "./internal/runtime-diagnostics.js";

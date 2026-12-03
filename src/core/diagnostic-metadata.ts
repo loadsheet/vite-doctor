@@ -1,6 +1,6 @@
 import type { DoctorSeverity } from "./primitives.js";
 
-export type WorkspaceDiagnosticAnalysis = "graph" | "dead-code" | "dupes" | "health";
+type WorkspaceDiagnosticAnalysis = "graph" | "dead-code" | "dupes" | "health";
 
 interface DiagnosticMetadata {
   code: string;
