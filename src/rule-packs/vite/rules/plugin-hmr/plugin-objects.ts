@@ -7,7 +7,7 @@ import {
   parentOf,
   unwrapExpression,
 } from "../../../../core/ast.js";
-import { isViteConfigFile } from "../shared.js";
+import { isFixturePath, isViteConfigFile } from "../shared.js";
 import { isFunctionNode, resourceBindings } from "./scope.js";
 
 type PluginSource = "path" | "import" | "typed";
@@ -382,14 +382,6 @@ function localFunction(
 
 export function isTransformProperty(node: NodeOf<"Property">): boolean {
   return keyName(node.key) === "transform";
-}
-
-export function isServerSidePath(path: string): boolean {
-  return /(?:^|\/)(?:src\/node|server|node|packages\/vite\/src\/node)\//.test(path);
-}
-
-export function isFixturePath(path: string): boolean {
-  return /(?:^|\/)(?:playground|fixtures?|test|tests|__tests__)\//.test(path);
 }
 
 export function stripCommentsAndStrings(source: string): string {

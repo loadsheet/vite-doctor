@@ -4,17 +4,16 @@ import { diagnostics } from "../../../diagnostics.js";
 import { undisposedResource } from "./plugin-hmr/disposal.js";
 import {
   hookFunction,
-  isFixturePath,
   isHook,
   isPluginObject,
   isPropertyNamed,
-  isServerSidePath,
   isSpreadFragment,
   isTransformProperty,
   pluginSource,
   scriptProgram,
   stripCommentsAndStrings,
 } from "./plugin-hmr/plugin-objects.js";
+import { isFixturePath, isServerSidePath } from "./shared.js";
 
 export const requirePluginName = createRule({
   meta: {
