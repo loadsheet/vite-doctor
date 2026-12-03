@@ -6,7 +6,6 @@ import {
   type DiagnosticEvidence,
   type RuleContext,
 } from "../../../core/index.js";
-import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { camelize } from "../../../core/internal/component-facts.js";
 import { parseScript } from "../../../core/internal/script.js";
 import { unwrap } from "../../nuxt/rules/nuxt/nuxt-config-ast.js";
@@ -16,8 +15,8 @@ import {
   type ComponentLimit,
   componentNames,
   type DeclaredContract,
-  parseContractOptions,
   projectContracts,
+  readContractsOption,
 } from "../contracts.js";
 import { diagnostics } from "../diagnostics.js";
 import { projectViews, type RenderedUsage, type View, viewGraph, viewUsages } from "../views.js";
@@ -107,28 +106,16 @@ export const limitPerView = createRule({
 });
 
 function readOptions(options: unknown): Options {
-  if (options === undefined) return { contracts: {} };
-  const invalid = (reason: string) =>
-    doctorInternalDiagnostics.DOC0020({ ruleId: RULE_ID, reason });
-  if (!options || typeof options !== "object" || Array.isArray(options))
-    throw invalid(
-      "options must be an object such as { contracts: { UButton: { limits: [{ max: 1, why, fix }] } } }",
-    );
-  const { contracts, ...unknown } = options as Record<string, unknown>;
-  const extra = Object.keys(unknown);
-  if (extra.length) throw invalid(`unknown option ${extra.map((key) => `\`${key}\``).join(", ")}`);
-  try {
-    return {
-      contracts: Object.fromEntries(
-        Object.entries(parseContractOptions(contracts)).map(([name, contract]) => [
-          pascalTag(name),
-          contract,
-        ]),
-      ),
-    };
-  } catch (error) {
-    throw invalid((error as Error).message);
-  }
+  const contracts = readContractsOption(
+    RULE_ID,
+    options,
+    "{ contracts: { UButton: { limits: [{ max: 1, why, fix }] } } }",
+  );
+  return {
+    contracts: Object.fromEntries(
+      Object.entries(contracts).map(([name, contract]) => [pascalTag(name), contract]),
+    ),
+  };
 }
 
 function rendersContract(

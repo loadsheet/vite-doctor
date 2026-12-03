@@ -12,7 +12,6 @@ import {
   type TemplateElementNode,
   type TemplateRootNode,
 } from "../../../core/index.js";
-import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { camelize } from "../../../core/internal/component-facts.js";
 import { loadVueCompilerSfc } from "../../../core/internal/lazy-parsers.js";
@@ -37,9 +36,9 @@ import {
   componentNames,
   componentTag,
   isUiKitFile,
-  parseContractOptions,
   pascalCase,
   projectContracts,
+  readContractsOption,
 } from "../contracts.js";
 import { diagnostics } from "../diagnostics.js";
 
@@ -215,21 +214,13 @@ export const preferProjectComponent = createRule({
 });
 
 function readOptions(options: unknown): Options {
-  if (options === undefined) return { contracts: {} };
-  const invalid = (reason: string) =>
-    doctorInternalDiagnostics.DOC0020({ ruleId: RULE_ID, reason });
-  if (!options || typeof options !== "object" || Array.isArray(options))
-    throw invalid(
-      'options must be an object such as { contracts: { UButton: { replaces: "button" } } }',
-    );
-  const { contracts, ...unknown } = options as Record<string, unknown>;
-  const extra = Object.keys(unknown);
-  if (extra.length) throw invalid(`unknown option ${extra.map((key) => `\`${key}\``).join(", ")}`);
-  try {
-    return { contracts: parseContractOptions(contracts) };
-  } catch (error) {
-    throw invalid((error as Error).message);
-  }
+  return {
+    contracts: readContractsOption(
+      RULE_ID,
+      options,
+      '{ contracts: { UButton: { replaces: "button" } } }',
+    ),
+  };
 }
 
 interface ParsedSfc {
