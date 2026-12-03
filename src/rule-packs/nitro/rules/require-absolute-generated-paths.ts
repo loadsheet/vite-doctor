@@ -3,7 +3,7 @@ import type { RuleContext } from "../../../core/index.js";
 import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { nitroServerFile, readStaticConfigOptions, staticOptionValue } from "./server-layout.js";
 import { createRule, isNitroServerFile, report, sourceForNode, type AnyNode } from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS, patternNames } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/config/require-absolute-generated-paths";
 const NUXT_KIT_SOURCES = new Set(["@nuxt/kit", "nuxt/kit"]);
@@ -570,20 +570,6 @@ function resolveBinding<T extends { name: string; scope: AnyNode | undefined }>(
       scopeDepth(item.scope) === nearest &&
       isScopeInside(scope, item.scope),
   );
-}
-
-function patternNames(pattern: AnyNode): string[] {
-  if (!pattern) return [];
-  if (pattern.type === "Identifier") return [pattern.name];
-  if (pattern.type === "AssignmentPattern") return patternNames(pattern.left);
-  if (pattern.type === "RestElement") return patternNames(pattern.argument);
-  if (pattern.type === "TSParameterProperty") return patternNames(pattern.parameter);
-  if (pattern.type === "ArrayPattern") return (pattern.elements ?? []).flatMap(patternNames);
-  if (pattern.type === "ObjectPattern")
-    return (pattern.properties ?? []).flatMap((property: AnyNode) =>
-      patternNames(property.type === "RestElement" ? property : property.value),
-    );
-  return [];
 }
 
 function isInside(directory: string, file: string) {

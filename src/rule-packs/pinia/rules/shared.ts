@@ -8,7 +8,7 @@ import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
 import { selectScanFiles } from "../../../core/internal/source-inventory.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
 import type { AnyNode } from "../../../core/rule-authoring.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import { unwrapExpression, TYPE_AND_PARENS, staticString } from "../../../core/ast.js";
 
 export interface StoreDefinition {
   id: string;
@@ -147,7 +147,7 @@ function configCompanionExtensions(ctx: RuleContext, root: string, nuxt?: NuxtPr
         if (order === undefined) continue;
         if (order?.type !== "ArrayExpression") return null;
         for (const item of order.elements) {
-          const suffix = staticString(item);
+          const suffix = staticString(item, TYPE_AND_PARENS);
           if (suffix === undefined) return null;
           suffixes.add(suffix);
         }
@@ -165,7 +165,7 @@ function configOption(node: AnyNode, name: string): AnyNode {
     const key =
       !property.computed && property.key?.type === "Identifier"
         ? property.key.name
-        : staticString(property.key);
+        : staticString(property.key, TYPE_AND_PARENS);
     if (key === undefined) return null;
     if (key === name) return unwrapExpression(property.value, TYPE_AND_PARENS);
   }
@@ -548,11 +548,11 @@ function readStoreId(call: AnyNode): Omit<StoreDefinition, "binding" | "setup"> 
         !item.computed &&
         (item.key?.name === "id" || item.key?.value === "id"),
     );
-    const id = staticString(property?.value);
+    const id = staticString(property?.value, TYPE_AND_PARENS);
     if (id === undefined) return undefined;
     return { id, idStart: property.value.start, idEnd: property.value.end };
   }
-  const id = staticString(firstNode);
+  const id = staticString(firstNode, TYPE_AND_PARENS);
   if (id === undefined) return undefined;
   return { id, idStart: firstNode.start, idEnd: firstNode.end };
 }
@@ -564,14 +564,6 @@ function readSetup(call: AnyNode): AnyNode | undefined {
   return FUNCTIONS.has(setup?.type) ? setup : undefined;
 }
 
-function staticString(node: AnyNode): string | undefined {
-  const value = unwrapExpression(node, TYPE_AND_PARENS);
-  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
-  if (value?.type === "TemplateLiteral" && value.expressions?.length === 0)
-    return value.quasis?.[0]?.value?.cooked ?? undefined;
-  return undefined;
-}
-
 function importedName(specifier: AnyNode): string {
   return specifier.imported.type === "Identifier"
     ? specifier.imported.name
@@ -579,7 +571,7 @@ function importedName(specifier: AnyNode): string {
 }
 
 function memberName(node: AnyNode): string | undefined {
-  return node.computed ? staticString(node.property) : node.property?.name;
+  return node.computed ? staticString(node.property, TYPE_AND_PARENS) : node.property?.name;
 }
 
 function readBinding(call: AnyNode, ancestors: AnyNode[]): StoreDefinition["binding"] {

@@ -3,7 +3,7 @@ import type { Node, Program } from "oxc-parser";
 import type { RuleContext } from "../../../core/index.js";
 import { parseScriptSync } from "../../../core/internal/script.js";
 import { ownerRoot, ownerUses } from "./inventory.js";
-import { unwrapExpression, TYPE_WRAPPERS } from "../../../core/ast.js";
+import { unwrapExpression, TYPE_WRAPPERS, staticString } from "../../../core/ast.js";
 
 const nuxtUiPackages = ["@nuxt/ui", "@nuxt/ui-pro"];
 
@@ -152,13 +152,6 @@ function configProperty(expression: Node | undefined, name: string): Node | unde
     if (keyName === name)
       return property.kind === "init" ? unwrapExpression(property.value, TYPE_WRAPPERS) : undefined;
   }
-  return undefined;
-}
-
-function staticString(node: Node | undefined): string | undefined {
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
-    return node.quasis[0]?.value.cooked ?? undefined;
   return undefined;
 }
 

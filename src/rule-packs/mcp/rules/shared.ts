@@ -15,7 +15,7 @@ import { selectScanFiles } from "../../../core/internal/source-inventory.js";
 import { sha256 } from "../../../core/internal/utils.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
 import type { AnyNode } from "../../../core/rule-authoring.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import { unwrapExpression, TYPE_AND_PARENS, staticString } from "../../../core/ast.js";
 
 export function definedToolFingerprint(
   ctx: RuleContext,
@@ -384,7 +384,7 @@ function h3McpRegistrations(
         "/modern",
       ) ||
       (options?.type === "ObjectExpression" &&
-        staticString(findProperty(options, "era")?.value) === "modern");
+        staticString(findProperty(options, "era")?.value, TYPE_AND_PARENS) === "modern");
     if (modern) registrations.modern.add(id);
     const tools = handlerTools(modules, module, options);
     if (!tools) {
@@ -693,7 +693,7 @@ function readDefinition(
     discovered && found.library === "@vite-hub/mcp"
       ? undefined
       : (found.nameNode ?? property("name")?.value);
-  const literalName = staticString(nameNode);
+  const literalName = staticString(nameNode, TYPE_AND_PARENS);
   const name: McpStaticValue | undefined =
     literalName !== undefined
       ? {
@@ -706,7 +706,7 @@ function readDefinition(
         : undefined;
 
   const titleNode = property("title")?.value;
-  const literalTitle = staticString(titleNode);
+  const literalTitle = staticString(titleNode, TYPE_AND_PARENS);
   const title: McpStaticValue | undefined =
     literalTitle !== undefined
       ? {
@@ -744,7 +744,7 @@ function readDefinition(
       ? found.call.arguments?.[2]
       : outputProperty(found.options, "handler");
   const descriptionNode = property("description")?.value;
-  const literalDescription = staticString(descriptionNode);
+  const literalDescription = staticString(descriptionNode, TYPE_AND_PARENS);
   const optionsSpread = found.options.properties?.some(
     (item: AnyNode) => item.type === "SpreadElement",
   );
@@ -957,7 +957,7 @@ function findIndentedJsonOutput(
     } else if (node?.type === "ArrayExpression" && position === "content") {
       for (const element of node.elements) read(element, "block");
     } else if (node?.type === "ObjectExpression" && position === "block") {
-      if (staticString(outputProperty(node, "type")) === "text")
+      if (staticString(outputProperty(node, "type"), TYPE_AND_PARENS) === "text")
         read(outputProperty(node, "text"), "text");
     }
 
@@ -1175,7 +1175,7 @@ function firstParameterPattern(
     if (item.type === "RestElement") keys.push("...");
     else if (!item.computed && item.key?.type === "Identifier") keys.push(item.key.name);
     else {
-      const key = staticString(item.key);
+      const key = staticString(item.key, TYPE_AND_PARENS);
       keys.push(key ?? "[computed]");
     }
   }
@@ -1434,7 +1434,7 @@ function readSchema(
   }
   if (node.type === "ObjectExpression") {
     const type = outputProperty(node, "type");
-    const literal = staticString(type);
+    const literal = staticString(type, TYPE_AND_PARENS);
     if (literal !== undefined)
       return located({
         range,
@@ -1490,7 +1490,9 @@ function staticKeys(object: AnyNode): string[] | undefined {
   for (const item of object.properties ?? []) {
     if (item.type !== "Property") return undefined;
     const key =
-      !item.computed && item.key.type === "Identifier" ? item.key.name : staticString(item.key);
+      !item.computed && item.key.type === "Identifier"
+        ? item.key.name
+        : staticString(item.key, TYPE_AND_PARENS);
     if (key === undefined) return undefined;
     keys.push(key);
   }
@@ -1510,7 +1512,7 @@ function isPlainToolkitObject(module: ParsedModule, node: AnyNode, library: McpL
   if (
     library === "nitro-mcp-toolkit" &&
     keys.includes("resultType") &&
-    staticString(outputProperty(node, "resultType")) !== "complete"
+    staticString(outputProperty(node, "resultType"), TYPE_AND_PARENS) !== "complete"
   )
     return false;
   return (
@@ -1657,7 +1659,9 @@ function hasLiteralIndent(call: AnyNode): boolean {
   const indent = unwrapExpression(call.arguments?.[2], TYPE_AND_PARENS);
   return (
     indent?.type === "Literal" &&
-    (typeof indent.value === "number" ? indent.value >= 1 : !!staticString(indent)) &&
+    (typeof indent.value === "number"
+      ? indent.value >= 1
+      : !!staticString(indent, TYPE_AND_PARENS)) &&
     !call.arguments.slice(0, 3).some((argument: AnyNode) => argument.type === "SpreadElement")
   );
 }
@@ -1695,7 +1699,9 @@ function outputProperty(object: AnyNode, key: string): AnyNode {
     const item = object.properties[index];
     if (item.type !== "Property") return undefined;
     const name =
-      !item.computed && item.key.type === "Identifier" ? item.key.name : staticString(item.key);
+      !item.computed && item.key.type === "Identifier"
+        ? item.key.name
+        : staticString(item.key, TYPE_AND_PARENS);
     if (name === undefined && item.computed) return undefined;
     if (name === key) return item.kind === "init" ? item.value : undefined;
   }
@@ -1738,7 +1744,8 @@ function resolveObject(
     }
     if (item.type !== "Property" || item.computed)
       return { reason: "The annotations use a computed key." };
-    const key = item.key?.type === "Identifier" ? item.key.name : staticString(item.key);
+    const key =
+      item.key?.type === "Identifier" ? item.key.name : staticString(item.key, TYPE_AND_PARENS);
     if (key === undefined) return { reason: "The annotations use a key Doctor can't read." };
     values.set(
       key,
@@ -1758,7 +1765,7 @@ function resolveAnnotationValue(
 ): AnnotationValue {
   const value = unwrapExpression(node, TYPE_AND_PARENS);
   if (!value || depth > MAX_SPREAD_DEPTH) return { state: "unknown" };
-  const string = staticString(value);
+  const string = staticString(value, TYPE_AND_PARENS);
   if (string !== undefined) return { state: "resolved", value: string };
   if (value.type === "Literal") return { state: "resolved", value: value.value };
   if (value.type === "UnaryExpression" && value.operator === "void")
@@ -1899,14 +1906,6 @@ function findProperty(object: AnyNode, key: string): AnyNode {
 
 function specifierName(node: AnyNode): string {
   return node?.type === "Identifier" ? node.name : node?.value;
-}
-
-function staticString(node: AnyNode): string | undefined {
-  const value = unwrapExpression(node, TYPE_AND_PARENS);
-  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
-  if (value?.type === "TemplateLiteral" && value.expressions?.length === 0)
-    return value.quasis?.[0]?.value?.cooked ?? undefined;
-  return undefined;
 }
 
 // Same transforms @nuxtjs/mcp-toolkit applies to a definition's file name.

@@ -9,7 +9,12 @@ import {
 } from "../../../../core/internal/script-scope.js";
 import { AnyNode, createRule, namePattern, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../../core/ast.js";
+import {
+  parentOf,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  patternNames,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "vue/composables/require-use-prefix";
 
@@ -467,19 +472,6 @@ function declaredNames(declaration: AnyNode): string[] {
   return (declaration.declarations ?? []).flatMap((declarator: AnyNode) =>
     patternNames(declarator.id),
   );
-}
-
-// `export const [provideCounter, useCounter] = createInjectionState(...)` exports both names.
-function patternNames(pattern: AnyNode): string[] {
-  if (pattern?.type === "Identifier") return [pattern.name];
-  if (pattern?.type === "ArrayPattern") return (pattern.elements ?? []).flatMap(patternNames);
-  if (pattern?.type === "ObjectPattern")
-    return (pattern.properties ?? []).flatMap((property: AnyNode) =>
-      patternNames(property.type === "RestElement" ? property.argument : property.value),
-    );
-  if (pattern?.type === "AssignmentPattern") return patternNames(pattern.left);
-  if (pattern?.type === "RestElement") return patternNames(pattern.argument);
-  return [];
 }
 
 function moduleExportName(node: AnyNode): string {

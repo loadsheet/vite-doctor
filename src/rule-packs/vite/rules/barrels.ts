@@ -8,6 +8,7 @@ import { diagnostics } from "../../../diagnostics.js";
 import { htmlModuleScripts, importSites } from "./html-module-scripts.js";
 import type { AnyNode } from "./shared.js";
 import { isRecord } from "../../../core/internal/utils.js";
+import { patternNames } from "../../../core/ast.js";
 
 const MIN_BARREL_MODULES = 3;
 const MAX_TRACE_DEPTH = 8;
@@ -631,19 +632,6 @@ function declaredNames(node: AnyNode): string[] {
   if (node.type === "VariableDeclaration")
     return node.declarations.flatMap((declaration: AnyNode) => patternNames(declaration.id));
   return node.id?.name ? [node.id.name] : [];
-}
-
-function patternNames(node: AnyNode): string[] {
-  if (!node) return [];
-  if (node.type === "Identifier") return [node.name];
-  if (node.type === "ObjectPattern")
-    return node.properties.flatMap((property: AnyNode) =>
-      patternNames(property.type === "RestElement" ? property.argument : property.value),
-    );
-  if (node.type === "ArrayPattern") return node.elements.flatMap(patternNames);
-  if (node.type === "AssignmentPattern") return patternNames(node.left);
-  if (node.type === "RestElement") return patternNames(node.argument);
-  return [];
 }
 
 function exportName(node: AnyNode): string | null {

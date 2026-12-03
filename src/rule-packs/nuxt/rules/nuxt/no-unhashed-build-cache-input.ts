@@ -35,6 +35,7 @@ import {
   unwrap,
 } from "./nuxt-config-ast.js";
 import { NUXT_APP_DIRS, createRule, toPosixPath, walkScriptLocal, type AnyNode } from "./shared.js";
+import { staticString } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/config/no-unhashed-build-cache-input";
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
@@ -837,12 +838,6 @@ function isAppPath(path: string): boolean {
     return path.endsWith(".vue");
   }
   return /^(?:app|error)\.vue$|^app\.config\.[cm]?[jt]s$/.test(path);
-}
-
-function staticString(node: AnyNode): string | undefined {
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node?.type === "TemplateLiteral" && node.expressions?.length === 0)
-    return node.quasis?.[0]?.value?.cooked ?? undefined;
 }
 
 function moduleName(node: AnyNode): string | undefined {

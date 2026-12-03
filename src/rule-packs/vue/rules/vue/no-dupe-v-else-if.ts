@@ -10,7 +10,7 @@ import { templateExpressionText } from "../../../../core/internal/template.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { createRule, type AnyNode } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../../core/ast.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN, patternNames } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/template/no-dupe-v-else-if";
 
@@ -579,25 +579,6 @@ function declaredNames(statement: AnyNode): string[] {
     case "ExportNamedDeclaration":
     case "ExportDefaultDeclaration":
       return declaredNames(statement.declaration);
-    default:
-      return [];
-  }
-}
-
-function patternNames(pattern: AnyNode): string[] {
-  switch (pattern?.type) {
-    case "Identifier":
-      return [pattern.name];
-    case "ObjectPattern":
-      return pattern.properties.flatMap((property: AnyNode) =>
-        patternNames(property.type === "RestElement" ? property.argument : property.value),
-      );
-    case "ArrayPattern":
-      return pattern.elements.flatMap(patternNames);
-    case "RestElement":
-      return patternNames(pattern.argument);
-    case "AssignmentPattern":
-      return patternNames(pattern.left);
     default:
       return [];
   }
