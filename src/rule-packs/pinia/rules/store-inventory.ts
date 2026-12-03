@@ -628,8 +628,8 @@ function isComponentSetup(
   parents: WeakMap<Node, Node>,
 ): boolean {
   if (!isFunctionExpression(fn)) return false;
-  const parentOf = (node: Node) => parents.get(node);
-  const { expression, parent } = enclosing(fn, parentOf);
+  const walkedParent = (node: Node) => parents.get(node);
+  const { expression, parent } = enclosing(fn, walkedParent);
   const isDefineComponent = (node: CallExpression) => {
     const nuxt = nuxtForFile(ctx, file);
     const binding = calleeBinding(
@@ -653,7 +653,7 @@ function isComponentSetup(
     readProperties(options).properties.get("setup") !== parent
   )
     return false;
-  const owner = enclosing(options, parentOf);
+  const owner = enclosing(options, walkedParent);
   if (owner.parent?.type === "CallExpression")
     return owner.parent.arguments[0] === owner.expression && isDefineComponent(owner.parent);
   return within(fn.start, source.script) && owner.parent?.type === "ExportDefaultDeclaration";

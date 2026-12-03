@@ -13,14 +13,14 @@ export function definedToolFingerprint(
   return sha256(JSON.stringify([ruleId, relative(ctx.project.root, file), tool]));
 }
 
-type McpLibrary =
+export type McpLibrary =
   | "h3-mcp"
   | "nitro-mcp-toolkit"
   | "@nuxtjs/mcp-toolkit"
   | "@vite-hub/mcp"
   | "@modelcontextprotocol/sdk";
 
-interface McpStaticValue {
+export interface McpStaticValue {
   value: string;
   source: "literal" | "file";
   range: SourceRange;
@@ -30,7 +30,7 @@ export type AnnotationValue =
   | { state: "resolved"; value: NodeOf<"Literal">["value"] | undefined }
   | { state: "invalid" | "unknown" };
 
-type McpToolAnnotations =
+export type McpToolAnnotations =
   | { state: "absent" }
   | {
       state: "resolved";
@@ -75,8 +75,8 @@ export interface McpToolDefinition {
   httpErrorThrows: McpHttpErrorThrow[];
 }
 
-type McpSchemaShape = "object" | "array" | "primitive" | "unknown";
-type McpSchemaVendor = "zod" | "valibot" | "arktype";
+export type McpSchemaShape = "object" | "array" | "primitive" | "unknown";
+export type McpSchemaVendor = "zod" | "valibot" | "arktype";
 
 export interface McpSchema {
   /** The option's value in the tool definition. */
@@ -101,7 +101,7 @@ export interface McpSchema {
   definition?: { file: string; displayPath: string; range: SourceRange };
 }
 
-type McpReturnShape = "array" | "object" | "primitive" | "unknown";
+export type McpReturnShape = "array" | "object" | "primitive" | "unknown";
 
 export interface McpToolReturn {
   /** The returned object, or the call that returns it, in the tool's file. */
@@ -121,7 +121,7 @@ export interface McpToolReturn {
 
 type ResultFlag = "isError" | "resultType" | "structuredContent";
 
-interface McpHttpErrorThrow {
+export interface McpHttpErrorThrow {
   range: SourceRange;
   kind: "createError" | "HTTPError";
 }
@@ -130,7 +130,7 @@ interface McpHttpErrorThrow {
  * How the indented JSON is made: an indented `JSON.stringify()`, a plain object or array that
  * `@nuxtjs/mcp-toolkit` serializes with an indent, or the toolkit's `jsonResult()` left pretty.
  */
-type McpIndentedJsonSource = "stringify" | "plain-value" | "json-result";
+export type McpIndentedJsonSource = "stringify" | "plain-value" | "json-result";
 
 export interface McpIndentedJson {
   source: McpIndentedJsonSource;
