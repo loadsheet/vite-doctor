@@ -586,7 +586,11 @@ function localImports(
       }
     }
     walkScriptLocal(parsed.program, (node) => {
-      if (node.importKind === "type" || node.exportKind === "type") return;
+      if (
+        ("importKind" in node && node.importKind === "type") ||
+        ("exportKind" in node && node.exportKind === "type")
+      )
+        return;
       if (
         (node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration") &&
         node.specifiers.length > 0 &&
