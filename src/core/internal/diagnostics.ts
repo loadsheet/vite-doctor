@@ -169,7 +169,8 @@ function reportResolvedBaselineEntries(
       )
       .map((rule) => [rule.meta.id, rule] as const),
   );
-  const resolved = baseline.entries.filter(({ fingerprint, ruleId, file }) => {
+  const resolved = baseline.entries.filter((entry): entry is Required<BaselineEntry> => {
+    const { fingerprint, ruleId, file } = entry;
     if (reported.has(fingerprint) || !ruleId || !file) return false;
     const rule = fileRules.get(ruleId);
     if (!rule || coverage.partial.has(ruleId) || !topLevelRuleConfig(session, ruleId).enabled)
@@ -199,7 +200,7 @@ function reportResolvedBaselineEntries(
     evidence: resolved.map((entry) => ({
       kind: "manifest" as const,
       summary: `${entry.ruleId} no longer reports fingerprint ${entry.fingerprint} in ${entry.file}.`,
-      file: resolve(root, entry.file!),
+      file: resolve(root, entry.file),
     })),
   });
   pushBaselineDiagnostic(session, diagnostic);
@@ -379,15 +380,15 @@ function misplacedHint(
       diagnostic.range.line <= line + 5 &&
       !index.matching(diagnostic).length,
   );
-  return nearby
-    ? ` Doctor still reports ${nearby.code} on line ${nearby.range!.line}, which this directive does not cover, so it may be on the wrong line.`
+  return nearby?.range
+    ? ` Doctor still reports ${nearby.code} on line ${nearby.range.line}, which this directive does not cover, so it may be on the wrong line.`
     : "";
 }
 
 const DIAGNOSTIC_CODE = /^[A-Z][A-Z0-9]*\d{4}$/;
 
 function ruleNamespace(ruleId: string): string {
-  return ruleId.split("/")[0]!;
+  return ruleId.split("/")[0];
 }
 
 function diagnosticCodeOwners(session: ScanSession): Map<string, string> {
@@ -611,15 +612,14 @@ function doctorConfigFiles(root: string): string[] {
   }
   const order = ["doctor", "nuxt", "vite"];
   return entries
-    .map((name) => ({
-      name,
-      match:
+    .flatMap((name) => {
+      const match =
         /^(doctor)\.config\.(?:json5?|jsonc|ya?ml|toml|[cm]?[jt]s)$/.exec(name) ??
         /^\.(doctor)rc(?:\.json)?$/.exec(name) ??
-        /^(nuxt|vite)\.config\.[cm]?[jt]s$/.exec(name),
-    }))
-    .filter((entry) => entry.match)
-    .sort((a, b) => order.indexOf(a.match![1]!) - order.indexOf(b.match![1]!))
+        /^(nuxt|vite)\.config\.[cm]?[jt]s$/.exec(name);
+      return match ? [{ name, rank: order.indexOf(match[1]) }] : [];
+    })
+    .sort((a, b) => a.rank - b.rank)
     .map((entry) => resolve(root, entry.name));
 }
 
@@ -628,7 +628,7 @@ function locateSuppression(
   suppression: NonNullable<DoctorConfig["suppressions"]>[number],
   index: number,
 ): { file: string; range?: Diagnostic["range"] } | undefined {
-  const candidates: Array<{ file: string; opening: number; end: number }> = [];
+  const candidates: Array<{ file: string; source: string; opening: number; end: number }> = [];
   let suppressionSources = 0;
   for (const file of files) {
     const source = readFileSyncIfExists(file);
@@ -638,13 +638,12 @@ function locateSuppression(
     const bounds = suppressionEntryBounds(source, section, index);
     const marker = suppression.reason || suppression.fingerprint || suppression.file;
     if (bounds && (!marker || source.slice(bounds.opening, bounds.end).includes(marker)))
-      candidates.push({ file, ...bounds });
+      candidates.push({ file, source, ...bounds });
   }
   // Config merging does not retain source provenance. A precise range is safe only when
   // exactly one supported config supplies suppressions; otherwise avoid guessing.
   if (suppressionSources !== 1 || candidates.length !== 1) return undefined;
-  const { file, opening } = candidates[0]!;
-  const source = readFileSyncIfExists(file)!;
+  const { file, source, opening } = candidates[0];
   return {
     file,
     range: { start: opening, end: opening + 1, ...lineColumnAt(source, opening) },
@@ -664,7 +663,7 @@ function suppressionEntryBounds(
   let found = 0;
   let opening: number | undefined;
   for (let position = array + 1; position < source.length; position++) {
-    const char = source[position]!;
+    const char = source[position];
     if (quote) {
       if (escaped) escaped = false;
       else if (char === "\\") escaped = true;
@@ -1012,7 +1011,7 @@ export function normalizeDiagnostic(input: DoctorDiagnosticNormalizationInput): 
     sources: diagnostic.sources,
     message: diagnostic.why,
     suggestion: diagnostic.fix,
-  } as Diagnostic;
+  };
 }
 
 function assertFixAddsRemedy(ruleId: string, code: string, why: string, fix: string | undefined) {
@@ -1034,6 +1033,7 @@ export function normalizeDiagnosticFromRuleCode(
     ruleId: string;
     severity: Diagnostic["severity"];
     category: string;
+    file: string;
     message?: string;
     why?: string;
     suggestion?: string;
@@ -1059,7 +1059,7 @@ export function normalizeDiagnosticFromRuleCode(
     sources: diagnostic.sources,
     message: diagnostic.why,
     suggestion: diagnostic.fix,
-  } as Diagnostic;
+  };
 }
 
 function nearestAnchor(source: string, offset: number): string {
@@ -1070,7 +1070,7 @@ function nearestAnchor(source: string, offset: number): string {
     ),
   ];
   const last = matches.at(-1);
-  return last ? (last[1] ?? last[2] ?? last[3] ?? last[4] ?? "file") : "file";
+  return last ? (last.at(1) ?? last.at(2) ?? last.at(3) ?? last.at(4) ?? "file") : "file";
 }
 
 function configuredDiagnosticSeverity(
@@ -1140,9 +1140,9 @@ function reportUnresolvedRuntime(
       : []),
   ];
   if (!details.length) return;
-  const dangling = unresolved.filter((item) => item?.danglingLink);
+  const dangling = unresolved.flatMap((item) => (item?.danglingLink ? [item.danglingLink] : []));
   const runtimeFix = dangling.length
-    ? `Reinstall dependencies with the project package manager to recreate the dangling ${dangling.map((item) => item!.danglingLink!.path).join(", ")} link${dangling.length > 1 ? "s" : ""}, then rerun Doctor.`
+    ? `Reinstall dependencies with the project package manager to recreate the dangling ${dangling.map((link) => link.path).join(", ")} link${dangling.length > 1 ? "s" : ""}, then rerun Doctor.`
     : "Install project dependencies and run Doctor from the target project package. If the project uses Yarn PnP, run Doctor through Yarn so its loader is active.";
   const compatibilityFix =
     "Make the effective future.compatibilityVersion statically provable in nuxt.config, or run pnpm nuxt doctor so the Nuxt integration can record the resolved value.";
@@ -1154,7 +1154,7 @@ function reportUnresolvedRuntime(
     file:
       unresolved.length || !compatibilityUnknown
         ? packageJson
-        : (compatibility?.file ?? packageJson),
+        : (compatibility.file ?? packageJson),
     why: `Doctor could not resolve the governing runtime graph${packageRoot === "." ? "" : ` of ${packageRoot}`}: ${details.join("; ")}`,
     suggestion: [
       unresolved.length ? runtimeFix : undefined,
@@ -1181,7 +1181,7 @@ function reportUnresolvedRuntime(
             {
               kind: "manifest" as const,
               summary: "Nuxt compatibility behavior is unresolved.",
-              file: compatibility?.file ?? manifestPath,
+              file: compatibility.file ?? manifestPath,
             },
           ]
         : []),
