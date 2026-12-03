@@ -12,6 +12,15 @@ type RecordKind = "record" | "literal";
 type KeyKind = "safe" | "unknown" | "broad";
 type Lookup = { node: AnyNode; kind: "in" | "read"; record: AnyNode; key: AnyNode; text: Text };
 type Text = { record: string; key: string };
+/** What the rule learns about one file before it reports. */
+type InheritedKeyState = {
+  evidence: Evidence;
+  /** Type aliases and interfaces declared at the top level, by name. */
+  types: Map<string, AnyNode[]>;
+  lookups: Lookup[];
+  /** The Vue SFC template, whose expressions are outside the script AST. */
+  template: { content?: string; src?: string } | null | undefined;
+};
 
 const ITERATION_METHODS = new Set([
   "every",
@@ -80,24 +89,17 @@ export const noInheritedKeyLookup = createRule({
   },
   create(ctx) {
     if (!isTypeScriptSource(ctx)) return;
-    let evidence: Evidence;
-    let types: Map<string, AnyNode[]>;
-    const lookups: Lookup[] = [];
-    const template = (
-      (ctx.sfc ?? ctx.file.sfc)?.descriptor as
-        | { template?: { content?: string; src?: string } | null }
-        | undefined
-    )?.template;
+    let state: InheritedKeyState;
 
     function globalReference(node: AnyNode, names: string[]): string | undefined {
       if (node?.type !== "TSTypeReference" || node.typeName?.type !== "Identifier") return;
       const name = node.typeName.name;
-      return names.includes(name) && evidence.globalType(node, name) ? name : undefined;
+      return names.includes(name) && state.evidence.globalType(node, name) ? name : undefined;
     }
 
     function localType(node: AnyNode): AnyNode {
       if (node?.type !== "TSTypeReference" || node.typeName?.type !== "Identifier") return;
-      const found = types.get(node.typeName.name);
+      const found = state.types.get(node.typeName.name);
       if (found?.length !== 1 || found[0].typeParameters?.params?.length) return;
       return found[0];
     }
@@ -227,7 +229,7 @@ export const noInheritedKeyLookup = createRule({
         !callee.computed &&
         callee.object?.type === "Identifier" &&
         callee.object.name === "Object" &&
-        !evidence.binding(callee.object) &&
+        !state.evidence.binding(callee.object) &&
         ((callee.property?.name === "create" &&
           value.arguments?.[0]?.type === "Literal" &&
           value.arguments[0].value === null) ||
@@ -242,7 +244,7 @@ export const noInheritedKeyLookup = createRule({
       if (value?.type === "TSAsExpression" || value?.type === "TSTypeAssertion")
         return kind === "in" && isRecordType(value.typeAnnotation) ? "record" : undefined;
       if (value?.type === "Identifier") {
-        const binding = evidence.binding(value);
+        const binding = state.evidence.binding(value);
         if (!binding || binding.kind === "ambiguous" || binding.kind === "other") return;
         const init = binding.kind === "parameter" ? undefined : expression(binding.init);
         if (stableBinding(value) && (nullPrototype(init) || moduleLoad(init))) return;
@@ -260,7 +262,7 @@ export const noInheritedKeyLookup = createRule({
       ) {
         const owner = expression(value.object);
         if (owner?.type !== "Identifier") return;
-        const binding = evidence.binding(owner);
+        const binding = state.evidence.binding(owner);
         if (!binding?.annotation || binding.kind === "ambiguous") return;
         const member = typeMembers(binding.annotation)?.find(
           (item: AnyNode) =>
@@ -276,8 +278,8 @@ export const noInheritedKeyLookup = createRule({
       const value = expression(node);
       if (value?.type === "ObjectExpression") return "literal";
       if (value?.type === "CallExpression" && value.callee?.type === "Identifier") {
-        const binding = evidence.binding(value.callee);
-        const declaration = binding && evidence.parent(binding.node);
+        const binding = state.evidence.binding(value.callee);
+        const declaration = binding && state.evidence.parent(binding.node);
         if (declaration?.type === "FunctionDeclaration" && declaration.id === binding!.node)
           return isRecordType(declaration.returnType?.typeAnnotation) ? "record" : undefined;
       }
@@ -321,7 +323,7 @@ export const noInheritedKeyLookup = createRule({
     function aliasOf(node: AnyNode): AnyNode {
       let value = expression(node, true);
       for (let depth = 0; depth < 4 && value?.type === "Identifier"; depth++) {
-        const binding = evidence.binding(value);
+        const binding = state.evidence.binding(value);
         const init = binding?.kind === "const" ? expression(binding.init, true) : undefined;
         if (!init || !["Identifier", "MemberExpression"].includes(init.type)) break;
         value = init;
@@ -349,7 +351,7 @@ export const noInheritedKeyLookup = createRule({
       if (value?.type === "MemberExpression" && !value.computed)
         return value.property?.name === "length";
       if (value?.type === "Identifier") {
-        const binding = evidence.binding(value);
+        const binding = state.evidence.binding(value);
         return binding?.annotation?.type === "TSNumberKeyword";
       }
       return false;
@@ -366,7 +368,7 @@ export const noInheritedKeyLookup = createRule({
       if (value.type === "NewExpression" && value.callee?.name === "Set")
         return literalList(value.arguments?.[0], depth + 1);
       if (value.type === "Identifier") {
-        const binding = evidence.binding(value);
+        const binding = state.evidence.binding(value);
         if (binding?.kind !== "const" || binding.written || !binding.init) return false;
         return literalList(binding.init, depth + 1);
       }
@@ -377,7 +379,7 @@ export const noInheritedKeyLookup = createRule({
     function literalKeys(node: AnyNode, depth = 0): boolean {
       const value = expression(node, true);
       if (value?.type === "Identifier" && depth < 3) {
-        const binding = evidence.binding(value);
+        const binding = state.evidence.binding(value);
         return (
           binding?.kind === "const" && !binding.written && literalKeys(binding.init, depth + 1)
         );
@@ -397,15 +399,15 @@ export const noInheritedKeyLookup = createRule({
       const value = expression(collection, true);
       if (!value || depth > 6) return "unknown";
       if (value.type === "Identifier") {
-        const binding = evidence.binding(value);
+        const binding = state.evidence.binding(value);
         if (binding?.kind === "const" && !binding.written && binding.init)
           return iteratedKeys(binding.init, record, depth + 1);
         if (binding?.kind === "parameter") {
           const passed = callerArguments(binding);
           if (
             !passed ||
-            !evidence.references(binding.node).every((reference) => {
-              const parent = evidence.parent(reference);
+            !state.evidence.references(binding.node).every((reference) => {
+              const parent = state.evidence.parent(reference);
               return parent?.type === "ForOfStatement" && parent.right === reference;
             })
           )
@@ -461,10 +463,10 @@ export const noInheritedKeyLookup = createRule({
     // The collection that `list.map(fn)` or a similar method iterates with `fn`.
     function iteratedBy(fn: AnyNode): AnyNode {
       let value = fn;
-      let call = evidence.parent(value);
+      let call = state.evidence.parent(value);
       while (call && expression(call) === value && call !== value) {
         value = call;
-        call = evidence.parent(call);
+        call = state.evidence.parent(call);
       }
       const callee = call?.type === "CallExpression" ? expression(call.callee) : undefined;
       if (
@@ -481,7 +483,7 @@ export const noInheritedKeyLookup = createRule({
     function literalField(list: AnyNode, field: string | number, depth = 0): boolean {
       const value = expression(list, true);
       if (value?.type === "Identifier" && depth < 3) {
-        const binding = evidence.binding(value);
+        const binding = state.evidence.binding(value);
         return (
           binding?.kind === "const" &&
           !binding.written &&
@@ -515,12 +517,12 @@ export const noInheritedKeyLookup = createRule({
     }
 
     function boundKey(binding: AnyNode, record: AnyNode, depth: number): KeyKind {
-      const declarator = evidence.parent(binding.node);
+      const declarator = state.evidence.parent(binding.node);
       const pattern = declarator?.type === "ArrayPattern" ? declarator : binding.node;
-      const holder = evidence.parent(pattern);
+      const holder = state.evidence.parent(pattern);
       if (holder?.type === "VariableDeclarator") {
-        const declaration = evidence.parent(holder);
-        const loop = evidence.parent(declaration);
+        const declaration = state.evidence.parent(holder);
+        const loop = state.evidence.parent(declaration);
         if (loop?.left !== declaration) return "unknown";
         if (loop.type === "ForOfStatement" && tupleKey(loop.right, pattern, binding.node))
           return "safe";
@@ -543,7 +545,7 @@ export const noInheritedKeyLookup = createRule({
           : "unknown";
       }
       const objectPattern =
-        declarator?.type === "Property" ? evidence.parent(declarator) : undefined;
+        declarator?.type === "Property" ? state.evidence.parent(declarator) : undefined;
       if (objectPattern?.type === "ObjectPattern" && fn.params?.[0] === objectPattern) {
         const field = declarator.key?.name ?? declarator.key?.value;
         return !declarator.computed && literalField(collection, field) ? "safe" : "unknown";
@@ -581,7 +583,7 @@ export const noInheritedKeyLookup = createRule({
       const picked = pickedKey(value, record, depth);
       if (picked) return picked;
       if (value.type !== "Identifier") return "unknown";
-      const binding = evidence.binding(value);
+      const binding = state.evidence.binding(value);
       if (!binding || binding.kind === "ambiguous") return "unknown";
       // Imports and declarations are named constants, such as an env variable name or a symbol.
       if (binding.kind === "other") return "safe";
@@ -636,8 +638,8 @@ export const noInheritedKeyLookup = createRule({
       );
       if (properties.length !== 1 || properties[0].kind !== "init" || properties[0].method)
         return false;
-      return evidence.references(binding.node).every((reference) => {
-        const member = evidence.parent(reference);
+      return state.evidence.references(binding.node).every((reference) => {
+        const member = state.evidence.parent(reference);
         if (
           member?.type !== "MemberExpression" ||
           member.object !== reference ||
@@ -646,7 +648,7 @@ export const noInheritedKeyLookup = createRule({
           member.property.name !== name
         )
           return false;
-        const use = evidence.parent(member);
+        const use = state.evidence.parent(member);
         return (
           (use?.type === "MemberExpression" && use.object === member) ||
           (use?.type === "BinaryExpression" && use.operator === "in" && use.right === member) ||
@@ -663,7 +665,7 @@ export const noInheritedKeyLookup = createRule({
         callee?.type === "MemberExpression" &&
         !callee.computed &&
         ["find", "findLast"].includes(callee.property?.name) &&
-        evidence.isArray(callee.object) &&
+        state.evidence.isArray(callee.object) &&
         callbackGuards(expression(pick.arguments[0]), record, pick) &&
         stableFindRecord(record)
       );
@@ -689,7 +691,7 @@ export const noInheritedKeyLookup = createRule({
       const guard = ownGuard(expression(result));
       return (
         !!guard &&
-        evidence.owner(record) === evidence.owner(pick) &&
+        state.evidence.owner(record) === state.evidence.owner(pick) &&
         sameStableValue(guard.record, record) &&
         sameStableValue(guard.key, parameter)
       );
@@ -699,7 +701,7 @@ export const noInheritedKeyLookup = createRule({
       const value = expression(node, true);
       if (value?.type === "Literal" && value.regex) return value.regex;
       if (value?.type !== "Identifier" || depth > 2) return;
-      const binding = evidence.binding(value);
+      const binding = state.evidence.binding(value);
       if (binding?.kind === "const" && !binding.written)
         return regexLiteral(binding.init, depth + 1);
     }
@@ -775,17 +777,17 @@ export const noInheritedKeyLookup = createRule({
         typeof value.property.value === "number"
       ) {
         const array = expression(value.object, true);
-        const binding = array?.type === "Identifier" ? evidence.binding(array) : undefined;
+        const binding = array?.type === "Identifier" ? state.evidence.binding(array) : undefined;
         if (binding?.kind !== "const" || binding.written) return false;
         const regex = matchedRegex(binding.init);
         return !!regex && safeWords(regex, value.property.value, value !== original);
       }
       if (value?.type !== "Identifier") return false;
-      const binding = evidence.binding(value);
+      const binding = state.evidence.binding(value);
       if (!binding || binding.written) return false;
-      const pattern = evidence.parent(binding.node);
+      const pattern = state.evidence.parent(binding.node);
       if (pattern?.type === "ArrayPattern") {
-        const declarator = evidence.parent(pattern);
+        const declarator = state.evidence.parent(pattern);
         if (declarator?.type !== "VariableDeclarator" || declarator.id !== pattern) return false;
         const regex = matchedRegex(declarator.init);
         return (
@@ -796,7 +798,7 @@ export const noInheritedKeyLookup = createRule({
       // `text.replace(/(a|b)/g, (match, group) => ...)` passes the groups after the match.
       const fn = binding.owner;
       const index = fn.params?.indexOf(binding.node) ?? -1;
-      const call = evidence.parent(fn);
+      const call = state.evidence.parent(fn);
       const callee = call?.type === "CallExpression" ? expression(call.callee) : undefined;
       if (
         index < 0 ||
@@ -831,14 +833,16 @@ export const noInheritedKeyLookup = createRule({
       if (node?.type !== "CallExpression") return false;
       const callee = expression(node.callee);
       const symbol = callee?.type === "MemberExpression" ? callee.object : callee;
-      return symbol?.type === "Identifier" && symbol.name === "Symbol" && !evidence.binding(symbol);
+      return (
+        symbol?.type === "Identifier" && symbol.name === "Symbol" && !state.evidence.binding(symbol)
+      );
     }
 
     function safeCheck(current: AnyNode): AnyNode {
-      const parent = evidence.parent(current);
+      const parent = state.evidence.parent(current);
       if (arrayGuard(parent) && parent.arguments[0] === current) return parent;
       if (parent?.type === "UnaryExpression" && parent.operator === "typeof") {
-        const comparison = evidence.parent(parent);
+        const comparison = state.evidence.parent(parent);
         const other = comparison?.left === parent ? comparison?.right : comparison?.left;
         if (
           comparison?.type === "BinaryExpression" &&
@@ -848,7 +852,7 @@ export const noInheritedKeyLookup = createRule({
         )
           return comparison;
       }
-      const comparison = parent?.type === "CallExpression" ? evidence.parent(parent) : parent;
+      const comparison = parent?.type === "CallExpression" ? state.evidence.parent(parent) : parent;
       if (comparison?.type !== "BinaryExpression" || comparison.operator !== "===") return;
       const other =
         comparison.left === parent || comparison.left === current
@@ -892,8 +896,8 @@ export const noInheritedKeyLookup = createRule({
     }
 
     function safeReferences(declaration: AnyNode): boolean {
-      const references = evidence.references(declaration);
-      if (!references.length || references.some((reference) => evidence.written(reference)))
+      const references = state.evidence.references(declaration);
+      if (!references.length || references.some((reference) => state.evidence.written(reference)))
         return false;
       const checks = new Set(references.map(safeCheck).filter(Boolean));
       return references.every(
@@ -917,7 +921,7 @@ export const noInheritedKeyLookup = createRule({
       if (value?.type !== "Identifier") return;
       const binding = stableBinding(value);
       if (!binding) return;
-      const declaration = evidence.parent(binding.node);
+      const declaration = state.evidence.parent(binding.node);
       const fn =
         binding.kind === "other" && declaration?.type === "FunctionDeclaration"
           ? declaration
@@ -933,27 +937,27 @@ export const noInheritedKeyLookup = createRule({
     function privateName(fn: AnyNode): AnyNode {
       const name = scriptOnlyName(fn);
       if (!name) return;
-      if (!template) return name;
-      if (template.src) return;
+      if (!state.template) return name;
+      if (state.template.src) return;
       const pattern = name.name.replaceAll("$", "\\$");
-      return new RegExp(`(?<![\\w$])${pattern}(?![\\w$])`).test(template.content ?? "")
+      return new RegExp(`(?<![\\w$])${pattern}(?![\\w$])`).test(state.template.content ?? "")
         ? undefined
         : name;
     }
 
     function scriptOnlyName(fn: AnyNode): AnyNode {
       if (fn.type === "FunctionDeclaration") {
-        const holder = evidence.parent(fn);
+        const holder = state.evidence.parent(fn);
         return holder?.type?.startsWith("Export") ? undefined : fn.id;
       }
-      const declarator = evidence.parent(fn);
-      const declaration = evidence.parent(declarator);
+      const declarator = state.evidence.parent(fn);
+      const declaration = state.evidence.parent(declarator);
       if (
         declarator?.type !== "VariableDeclarator" ||
         declarator.init !== fn ||
         declarator.id?.type !== "Identifier" ||
         declaration?.kind !== "const" ||
-        evidence.parent(declaration)?.type?.startsWith("Export")
+        state.evidence.parent(declaration)?.type?.startsWith("Export")
       )
         return;
       return declarator.id;
@@ -965,16 +969,16 @@ export const noInheritedKeyLookup = createRule({
     ): { rest: boolean; arguments: AnyNode[] } | undefined {
       if (binding.written) return;
       const fn = binding.owner;
-      const holder = evidence.parent(binding.node);
+      const holder = state.evidence.parent(binding.node);
       const rest = holder?.type === "RestElement";
       const index = fn.params?.indexOf(rest ? holder : binding.node) ?? -1;
       const name = index >= 0 ? privateName(fn) : undefined;
-      if (!name || evidence.binding(name)?.written) return;
-      const references = evidence.references(name);
+      if (!name || state.evidence.binding(name)?.written) return;
+      const references = state.evidence.references(name);
       if (!references.length) return;
       const passed: AnyNode[] = [];
       for (const reference of references) {
-        const call = evidence.parent(reference);
+        const call = state.evidence.parent(reference);
         if (
           call?.type !== "CallExpression" ||
           call.callee !== reference ||
@@ -1008,7 +1012,9 @@ export const noInheritedKeyLookup = createRule({
       return (
         !value ||
         (value.type === "Literal" && value.value === null && !value.regex) ||
-        (value.type === "Identifier" && value.name === "undefined" && !evidence.binding(value))
+        (value.type === "Identifier" &&
+          value.name === "undefined" &&
+          !state.evidence.binding(value))
       );
     }
 
@@ -1071,8 +1077,9 @@ export const noInheritedKeyLookup = createRule({
     function enumMember(node: AnyNode): boolean {
       if (node.type !== "MemberExpression" || node.computed) return false;
       const owner = expression(node.object);
-      const binding = owner?.type === "Identifier" ? evidence.binding(owner) : undefined;
-      const declaration = binding?.kind === "other" ? evidence.parent(binding.node) : undefined;
+      const binding = owner?.type === "Identifier" ? state.evidence.binding(owner) : undefined;
+      const declaration =
+        binding?.kind === "other" ? state.evidence.parent(binding.node) : undefined;
       if (declaration?.type !== "TSEnumDeclaration") return false;
       const members: AnyNode[] = declaration.body?.members ?? declaration.members ?? [];
       const member = members.find(
@@ -1092,7 +1099,8 @@ export const noInheritedKeyLookup = createRule({
     function definedKey(record: AnyNode, key: AnyNode): boolean {
       if (key.type !== "MemberExpression" || key.computed) return false;
       const owner = expression(key.object);
-      if (owner?.type !== "Identifier" || evidence.binding(owner)?.kind !== "other") return false;
+      if (owner?.type !== "Identifier" || state.evidence.binding(owner)?.kind !== "other")
+        return false;
       const binding = stableBinding(aliasOf(record));
       const init = binding?.kind === "const" ? expression(binding.init, true) : undefined;
       return (
@@ -1158,7 +1166,7 @@ export const noInheritedKeyLookup = createRule({
       if (value?.type !== "CallExpression") return;
       const callee = expression(value.callee);
       if (callee?.type !== "Identifier" || !names.has(callee.name)) return;
-      const binding = evidence.binding(callee);
+      const binding = state.evidence.binding(callee);
       return !binding || binding.kind === "other" ? value : undefined;
     }
 
@@ -1185,9 +1193,10 @@ export const noInheritedKeyLookup = createRule({
           !!factoryCall(stableBinding(locale.object)!.init, new Set(["useI18n"]))
         );
       const binding = stableBinding(locale);
-      const property = binding?.kind === "const" ? evidence.parent(binding.node) : undefined;
-      const pattern = property?.type === "Property" ? evidence.parent(property) : undefined;
-      const declarator = pattern?.type === "ObjectPattern" ? evidence.parent(pattern) : undefined;
+      const property = binding?.kind === "const" ? state.evidence.parent(binding.node) : undefined;
+      const pattern = property?.type === "Property" ? state.evidence.parent(property) : undefined;
+      const declarator =
+        pattern?.type === "ObjectPattern" ? state.evidence.parent(pattern) : undefined;
       return (
         !property?.computed &&
         (property?.key?.name ?? property?.key?.value) === "locale" &&
@@ -1259,7 +1268,7 @@ export const noInheritedKeyLookup = createRule({
 
     function lookupRead(node: AnyNode): boolean {
       let current = node;
-      let parent = evidence.parent(current);
+      let parent = state.evidence.parent(current);
       while (
         parent &&
         [
@@ -1272,7 +1281,7 @@ export const noInheritedKeyLookup = createRule({
         ].includes(parent.type)
       ) {
         current = parent;
-        parent = evidence.parent(current);
+        parent = state.evidence.parent(current);
       }
       if (safeCheck(current) || helperAcceptsSafely(parent, current)) return false;
       if (
@@ -1281,14 +1290,14 @@ export const noInheritedKeyLookup = createRule({
         parent.optional &&
         !parent.computed &&
         !FUNCTION_MEMBERS.has(parent.property?.name) &&
-        evidence.parent(parent)?.callee !== parent
+        state.evidence.parent(parent)?.callee !== parent
       )
         return false;
       let holder = current;
       let declarator = parent;
       while (declarator?.type === "ConditionalExpression" && declarator.test !== holder) {
         holder = declarator;
-        declarator = evidence.parent(holder);
+        declarator = state.evidence.parent(holder);
       }
       if (
         declarator?.type === "VariableDeclarator" &&
@@ -1303,7 +1312,10 @@ export const noInheritedKeyLookup = createRule({
         parent.operator === "="
       )
         return false;
-      if (parent?.type === "SpreadElement" && evidence.parent(parent)?.type === "ObjectExpression")
+      if (
+        parent?.type === "SpreadElement" &&
+        state.evidence.parent(parent)?.type === "ObjectExpression"
+      )
         return false;
       if (parent?.type === "BinaryExpression" && ["===", "!=="].includes(parent.operator)) {
         const other = expression(parent.left === current ? parent.right : parent.left, true);
@@ -1318,11 +1330,13 @@ export const noInheritedKeyLookup = createRule({
     function stableBinding(node: AnyNode) {
       const value = expression(node, true);
       if (value?.type !== "Identifier") return;
-      const binding = evidence.binding(value);
+      const binding = state.evidence.binding(value);
       if (!binding || binding.written || binding.kind === "ambiguous") return;
       if (
         binding.kind !== "const" &&
-        evidence.references(binding.node).some((reference) => evidence.written(reference))
+        state.evidence
+          .references(binding.node)
+          .some((reference) => state.evidence.written(reference))
       )
         return;
       return binding;
@@ -1343,7 +1357,7 @@ export const noInheritedKeyLookup = createRule({
         !right.computed &&
         left.object?.type === "Identifier" &&
         left.property?.name === right.property?.name &&
-        !evidence.propertyWritten(left.object.name, left.property?.name) &&
+        !state.evidence.propertyWritten(left.object.name, left.property?.name) &&
         sameStableValue(left.object, right.object)
       );
     }
@@ -1352,7 +1366,7 @@ export const noInheritedKeyLookup = createRule({
       if (calleeText(node) !== path) return false;
       let root = expression(node);
       while (root?.type === "MemberExpression") root = expression(root.object);
-      return root?.type === "Identifier" && !evidence.binding(root);
+      return root?.type === "Identifier" && !state.evidence.binding(root);
     }
 
     function ownGuard(node: AnyNode): { record: AnyNode; key: AnyNode } | undefined {
@@ -1372,7 +1386,7 @@ export const noInheritedKeyLookup = createRule({
         const binding = stableBinding(value);
         if (binding?.kind !== "const") return false;
         if (
-          evidence
+          state.evidence
             .references(binding.node)
             .some((reference) => reference !== value && !allowlistMember(reference, method))
         )
@@ -1396,8 +1410,8 @@ export const noInheritedKeyLookup = createRule({
     }
 
     function allowlistMember(reference: AnyNode, method: string): boolean {
-      const member = evidence.parent(reference);
-      const call = evidence.parent(member);
+      const member = state.evidence.parent(reference);
+      const call = state.evidence.parent(member);
       return (
         member?.type === "MemberExpression" &&
         member.object === reference &&
@@ -1597,9 +1611,9 @@ export const noInheritedKeyLookup = createRule({
       stableSubject = false,
       matchStatement?: (statement: AnyNode) => boolean,
     ): boolean {
-      const owner = evidence.owner(node);
+      const owner = state.evidence.owner(node);
       for (let current = node; current && current !== owner;) {
-        const parent = evidence.parent(current);
+        const parent = state.evidence.parent(current);
         if (!parent || parent === owner) break;
         if (["IfStatement", "ConditionalExpression"].includes(parent.type)) {
           if (parent.consequent === current && implies(parent.test, true, match, stableSubject))
@@ -1651,11 +1665,11 @@ export const noInheritedKeyLookup = createRule({
         !binding ||
         !["const", "let"].includes(binding.kind) ||
         binding.node.start >= key.start ||
-        binding.owner !== evidence.owner(key)
+        binding.owner !== state.evidence.owner(key)
       )
         return;
-      const declarator = evidence.parent(binding.node);
-      const declaration = evidence.parent(declarator);
+      const declarator = state.evidence.parent(binding.node);
+      const declaration = state.evidence.parent(declarator);
       if (
         declarator?.type !== "VariableDeclarator" ||
         declarator.id !== binding.node ||
@@ -1685,7 +1699,7 @@ export const noInheritedKeyLookup = createRule({
 
     function testsForInheritedKey(lookup: Lookup): boolean {
       if (lookup.kind !== "in") return false;
-      const parent = evidence.parent(lookup.node);
+      const parent = state.evidence.parent(lookup.node);
       return (
         parent?.type === "LogicalExpression" &&
         parent.operator === "&&" &&
@@ -1702,7 +1716,7 @@ export const noInheritedKeyLookup = createRule({
       if (!recordKind(record, kind)) return;
       const keyShape = keyKind(key, record);
       if (keyShape === "safe") return;
-      lookups.push({
+      state.lookups.push({
         node,
         kind,
         record,
@@ -1713,8 +1727,16 @@ export const noInheritedKeyLookup = createRule({
 
     return {
       Program(node: AnyNode) {
-        evidence = createLocalEvidence(node);
-        types = new Map();
+        state = {
+          evidence: createLocalEvidence(node),
+          types: new Map(),
+          lookups: [],
+          template: (
+            (ctx.sfc ?? ctx.file.sfc)?.descriptor as
+              | { template?: { content?: string; src?: string } | null }
+              | undefined
+          )?.template,
+        };
         for (const statement of node.body ?? []) {
           const declaration =
             statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
@@ -1722,8 +1744,8 @@ export const noInheritedKeyLookup = createRule({
             ["TSTypeAliasDeclaration", "TSInterfaceDeclaration"].includes(declaration?.type) &&
             declaration.id?.name
           )
-            types.set(declaration.id.name, [
-              ...(types.get(declaration.id.name) ?? []),
+            state.types.set(declaration.id.name, [
+              ...(state.types.get(declaration.id.name) ?? []),
               declaration,
             ]);
         }
@@ -1738,7 +1760,7 @@ export const noInheritedKeyLookup = createRule({
       },
       "Program:exit"() {
         const membership = new Map<AnyNode, Lookup>();
-        const ordered = [...lookups].sort(
+        const ordered = [...state.lookups].sort(
           (left, right) =>
             (left.kind === right.kind ? 0 : left.kind === "in" ? -1 : 1) ||
             left.node.start - right.node.start,
