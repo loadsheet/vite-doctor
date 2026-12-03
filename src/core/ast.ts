@@ -143,13 +143,20 @@ export function staticString(
  * The name a property key spells: `a` (unless computed), `"a"`, `["a"]` or `` [`a`] ``.
  * Number keys and computed identifiers have no static name here.
  */
-export function propertyKey(key: Node | null | undefined, computed: boolean): string | undefined {
+export function propertyKey(
+  key: Node | null | undefined,
+  computed: boolean,
+  wrappers?: WrapperSet,
+): string | undefined {
   if (key?.type === "Identifier") return computed ? undefined : key.name;
-  return staticString(key);
+  return staticString(key, wrappers);
 }
 
 /** The static name of an object property, class member or type member. */
-export function propertyName(node: Node | null | undefined): string | undefined {
+export function propertyName(
+  node: Node | null | undefined,
+  wrappers?: WrapperSet,
+): string | undefined {
   switch (node?.type) {
     case "Property":
     case "MethodDefinition":
@@ -160,15 +167,20 @@ export function propertyName(node: Node | null | undefined): string | undefined 
     case "TSAbstractAccessorProperty":
     case "TSPropertySignature":
     case "TSMethodSignature":
-      return propertyKey(node.key, node.computed);
+      return propertyKey(node.key, node.computed, wrappers);
     default:
       return undefined;
   }
 }
 
 /** The static property name of a member expression: `a.b` and `a["b"]` give `b`. */
-export function memberName(node: Node | null | undefined): string | undefined {
-  return node?.type === "MemberExpression" ? propertyKey(node.property, node.computed) : undefined;
+export function memberName(
+  node: Node | null | undefined,
+  wrappers?: WrapperSet,
+): string | undefined {
+  return node?.type === "MemberExpression"
+    ? propertyKey(node.property, node.computed, wrappers)
+    : undefined;
 }
 
 /** `f` for `f()`, `b` for `a.b()` and `a["b"]()`. */

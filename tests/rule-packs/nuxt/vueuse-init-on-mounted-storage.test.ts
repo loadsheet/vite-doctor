@@ -363,6 +363,19 @@ isClient || useStorage('client-or', '', localStorage)`,
   ).toEqual(["ShortCircuit.vue:6"]);
 });
 
+test("recognizes wrapped computed VueUse namespace guards", async () => {
+  expect(
+    await lines({
+      "app/components/NamespaceGuard.vue": component(
+        `import * as vueuse from '@vueuse/core'
+import { useStorage } from '@vueuse/core'
+if (vueuse['isClient' as const]) useStorage('guarded', '', localStorage)
+useStorage('unguarded', '', localStorage)`,
+      ),
+    }),
+  ).toEqual(["NamespaceGuard.vue:5"]);
+});
+
 test("recognizes bound VueUse guards and SSR expressions in templates with aliases", async () => {
   const handler = `import { useStorage } from '@vueuse/core'
 function save() { useStorage('draft', '', localStorage); return [] }`;

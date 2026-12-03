@@ -579,7 +579,7 @@ function firstParameterPattern(
   const keys: string[] = [];
   for (const item of parameter.properties) {
     if (item.type === "RestElement") keys.push("...");
-    else keys.push(propertyName(item) ?? "[computed]");
+    else keys.push(propertyName(item, TYPE_AND_PARENS) ?? "[computed]");
   }
   return { keys, range: range(parameter) };
 }
@@ -619,7 +619,7 @@ function resolveObject(
       continue;
     }
     if (item.computed) return { reason: "The annotations use a computed key." };
-    const key = propertyName(item);
+    const key = propertyName(item, TYPE_AND_PARENS);
     if (key === undefined) return { reason: "The annotations use a key Doctor can't read." };
     values.set(
       key,

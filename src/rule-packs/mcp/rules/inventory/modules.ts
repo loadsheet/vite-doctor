@@ -23,6 +23,7 @@ import {
   type NodeOf,
   propertyName,
   scopeNode,
+  TYPE_AND_PARENS,
   walk,
 } from "../../../../core/ast.js";
 import type { McpLibrary } from "../shared.js";
@@ -226,7 +227,7 @@ export function staticKeys(object: ObjectExpression): string[] | undefined {
   const keys: string[] = [];
   for (const item of object.properties) {
     if (item.type !== "Property") return undefined;
-    const key = propertyName(item);
+    const key = propertyName(item, TYPE_AND_PARENS);
     if (key === undefined) return undefined;
     keys.push(key);
   }
@@ -267,7 +268,7 @@ export function outputProperty(object: ObjectExpression, key: string): Expressio
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const item = object.properties[index];
     if (item.type !== "Property") return undefined;
-    const name = propertyName(item);
+    const name = propertyName(item, TYPE_AND_PARENS);
     if (name === undefined && item.computed) return undefined;
     if (name === key) return item.kind === "init" ? item.value : undefined;
   }

@@ -266,7 +266,7 @@ export function resolvedCalleeImport(
   const binding = definition.node;
   const name =
     member && binding.type === "ImportNamespaceSpecifier"
-      ? memberName(callee)
+      ? memberName(callee, TYPE_AND_PARENS)
       : !member && binding.type === "ImportSpecifier" && binding.importKind !== "type"
         ? moduleExportName(binding.imported)
         : undefined;
@@ -390,7 +390,7 @@ function readOf(
 ): { start: number; end: number } | undefined {
   if (!parent) return undefined;
   if (parent.type === "MemberExpression" && parent.object === expression) {
-    const name = memberName(parent);
+    const name = memberName(parent, TYPE_AND_PARENS);
     if (name === undefined || EARLY_STORE_PROPERTIES.has(name)) return undefined;
     const outer = enclosing(parent, stackParent(ancestors));
     if (
@@ -589,11 +589,11 @@ function conditionRuntimes(node: Node, truthy: boolean): number {
     const right = conditionRuntimes(test.right, truthy);
     return (test.operator === "&&") === truthy ? left & right : left | right;
   }
-  if (test.type !== "MemberExpression" || memberName(test) !== "SSR") return 0;
+  if (test.type !== "MemberExpression" || memberName(test, TYPE_AND_PARENS) !== "SSR") return 0;
   const object = unwrapExpression(test.object, TYPE_AND_PARENS);
   if (
     object.type === "MemberExpression" &&
-    memberName(object) === "env" &&
+    memberName(object, TYPE_AND_PARENS) === "env" &&
     object.object.type === "MetaProperty" &&
     object.object.meta.name === "import" &&
     object.object.property.name === "meta"
