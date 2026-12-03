@@ -7,7 +7,7 @@ import { writeFileAtomic, type AtomicWriteOptions } from "./atomic-write.js";
 import { lineColumnAt } from "./line-index.js";
 import { loadVueCompilerSfc } from "./lazy-parsers.js";
 import { walkAstFacts } from "./facts.js";
-import { parseScript } from "./script.js";
+import { parseScriptResult } from "./script.js";
 import { parseVueScriptsResult } from "./sfc.js";
 import { matchInlineSuppression } from "./suppression-syntax.js";
 import {
@@ -16,7 +16,7 @@ import {
   templateAstFromDescriptor,
   walkTemplate,
 } from "./template.js";
-import { sha256 } from "./utils.js";
+import { errorCode, isRecord, sha256 } from "./utils.js";
 import { viteDoctorVersion } from "../../version.js";
 import { FINGERPRINT_SCHEME } from "../diagnostic-constants.js";
 
@@ -218,12 +218,10 @@ export function settleDiagnosticIdentity(diagnostics: Diagnostic[]): Diagnostic[
   }
   for (const [fingerprint, group] of groups) {
     if (group.length < 2) continue;
-    group.sort(
-      (a, b) => (unique[a]!.range?.start ?? -1) - (unique[b]!.range?.start ?? -1) || a - b,
-    );
+    group.sort((a, b) => (unique[a].range?.start ?? -1) - (unique[b].range?.start ?? -1) || a - b);
     for (const [occurrence, index] of group.entries()) {
       if (occurrence === 0) continue;
-      unique[index] = { ...unique[index]!, fingerprint: sha256(`${fingerprint}:${occurrence}`) };
+      unique[index] = { ...unique[index], fingerprint: sha256(`${fingerprint}:${occurrence}`) };
     }
   }
   return unique;
@@ -237,7 +235,7 @@ function readBaseline(root: string, baseline?: string): Baseline | undefined {
   try {
     source = readFileSync(file, "utf8");
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = errorCode(error);
     if (code === "ENOENT") return undefined;
     throw invalid(`Cannot read the file${code ? ` (${code})` : ""}.`);
   }
@@ -278,7 +276,7 @@ function readBaseline(root: string, baseline?: string): Baseline | undefined {
 
   const recorded = new Map<string, BaselineEntry>();
   for (const [index, entry] of entries.entries()) {
-    const object = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+    const object = isRecord(entry) ? entry : {};
     const fingerprint = "fingerprint" in object ? object.fingerprint : entry;
     if (typeof fingerprint !== "string" || !fingerprint.length)
       throw invalid(`Entry ${index + 1} must contain a non-empty string fingerprint.`);
@@ -351,22 +349,19 @@ export function writeBaseline(
 function baselineTarget(file: string): { path: string; mode?: number } {
   let target = file;
   const visited = new Set<string>();
-  while (true) {
+  for (;;) {
     let entry;
     try {
       entry = lstatSync(target);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { path: target };
+      if (errorCode(error) === "ENOENT") return { path: target };
       throw error;
     }
     if (!entry.isSymbolicLink()) return { path: target, mode: entry.mode };
-    if (visited.has(target)) {
-      const error = new Error(
-        `Baseline path contains a symlink loop: ${file}`,
-      ) as NodeJS.ErrnoException;
-      error.code = "ELOOP";
-      throw error;
-    }
+    if (visited.has(target))
+      throw Object.assign(new Error(`Baseline path contains a symlink loop: ${file}`), {
+        code: "ELOOP",
+      });
     visited.add(target);
     const link = readlinkSync(target);
     if (isAbsolute(link)) target = link;
@@ -481,25 +476,27 @@ function collectScriptComments(
   file: string,
   source: string,
 ): { comments: SourceComment[]; codeFree: SourceComment[] } {
-  const parsed = parseScript(file, source);
+  const parsed = parseScriptResult(file, source).ast;
   if (!parsed) return { comments: [], codeFree: [] };
-  const comments = ((parsed.comments as Array<{ start?: number; end?: number }>) ?? []).filter(
-    (comment): comment is { start: number; end: number } =>
-      typeof comment.start === "number" && typeof comment.end === "number",
-  );
-  return { comments, codeFree: /\.[cm]?[jt]sx$/.test(file) ? jsxCommentContainers(parsed) : [] };
+  return {
+    comments: parsed.comments,
+    codeFree: /\.[cm]?[jt]sx$/.test(file) ? jsxCommentContainers(parsed) : [],
+  };
 }
 
 // A JSX comment's `{}` container holds no code, but it sits outside the parsed comment span.
 function jsxCommentContainers(ast: unknown): SourceComment[] {
   const containers: SourceComment[] = [];
   walkAstFacts(ast, (node) => {
-    const container = node as { type?: string; expression?: { type?: string } } & SourceComment;
     if (
-      container.type === "JSXExpressionContainer" &&
-      container.expression?.type === "JSXEmptyExpression"
+      isRecord(node) &&
+      node.type === "JSXExpressionContainer" &&
+      isRecord(node.expression) &&
+      node.expression.type === "JSXEmptyExpression" &&
+      typeof node.start === "number" &&
+      typeof node.end === "number"
     )
-      containers.push({ start: container.start, end: container.end });
+      containers.push({ start: node.start, end: node.end });
   });
   return containers;
 }
@@ -515,9 +512,7 @@ function collectVueComments(
       templateParseOptions: SFC_TEMPLATE_PARSE_OPTIONS,
     });
     const script = parseVueScriptsResult(file, descriptor, source).ast;
-    const comments: SourceComment[] = [
-      ...((script?.comments as SourceComment[] | undefined) ?? []),
-    ];
+    const comments: SourceComment[] = [...(script?.comments ?? [])];
     const template = templateAstFromDescriptor(descriptor);
     if (template)
       walkTemplate(template, (node) => {
@@ -570,19 +565,19 @@ function addInlineSuppression(
     first.shadowing = true;
     return undefined;
   }
-  const start = offset + match.index! + match[0].indexOf("doctor-disable");
-  const keyword = "doctor-disable".length + (match[1]?.length ?? 0);
-  const listStart = source.indexOf(match[2]!, start + keyword);
+  const start = offset + match.index + match[0].indexOf("doctor-disable");
+  const keyword = "doctor-disable".length + (match.at(1)?.length ?? 0);
+  const listStart = source.indexOf(match[2], start + keyword);
   const rules: InlineSuppressionRule[] = [];
   let ruleStart = listStart;
-  for (const item of match[2]!.split(",")) {
+  for (const item of match[2].split(",")) {
     const id = item.trim();
     if (id) rules.push({ id, start: ruleStart, end: ruleStart + item.length });
     ruleStart += item.length + 1;
   }
-  const written = match[3] ?? match[4];
+  const written = match.at(3) ?? match.at(4);
   const reason = written?.trim() || "missing suppression reason";
-  const end = offset + match.index! + match[0].length;
+  const end = offset + match.index + match[0].length;
   const directive: InlineSuppression = {
     line,
     nextLine: Boolean(match[1]),
@@ -590,7 +585,7 @@ function addInlineSuppression(
     reason,
     start,
     end,
-    list: { start: listStart, end: listStart + match[2]!.length },
+    list: { start: listStart, end: listStart + match[2].length },
     reasonRange: written?.trim() ? { start: end - written.length, end } : undefined,
   };
   directives.set(line, directive);
