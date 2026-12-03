@@ -152,6 +152,9 @@ import { store } from './store'
   <p v-for="(row, i) of ok &amp;&amp; (store.count++, rows)" />
   <p v-for="(row = &quot;x&quot;, i) of (store.count += 2, rows)" />
   <p :title="'&#128;' &amp;&amp; (store.count += 3)" />
+  <button @click="(() => { class Update { run() { store.count += 4 } } new Update().run() })()" />
+  <button @click="(() => { class Update { run(store) { store.count += 5 } } new Update().run({}) })()" />
+  <button @click="(() => { class Update { static { store.count += 6; var store } } store.count += 7 })()" />
 </template>`;
   const result = await runRuleFixture({
     rule: capture.rule,
@@ -183,5 +186,7 @@ import { store } from './store'
     ["src/Template.vue", 15, "update", "store.count", "store.count++"],
     ["src/Template.vue", 16, "assignment", "store.count", "store.count += 2"],
     ["src/Template.vue", 17, "assignment", "store.count", "store.count += 3"],
+    ["src/Template.vue", 18, "assignment", "store.count", "store.count += 4"],
+    ["src/Template.vue", 20, "assignment", "store.count", "store.count += 7"],
   ]);
 });

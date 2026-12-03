@@ -536,7 +536,9 @@ describe("nuxt/routing/navigate-to-external", () => {
 <Comp v-slot="{ navigateTo, result = navigateTo('https://slot-local.test') }" />
 <p v-for="(row = navigateTo('https://for-default.test')) of rows" />
 <p v-for="(navigateTo, row = navigateTo('https://for-local.test')) of rows" />
-<p v-for="(row = &quot;x&quot;, i = navigateTo('https://for-key.test')) of rows" />`;
+<p v-for="(row = &quot;x&quot;, i = navigateTo('https://for-key.test')) of rows" />
+<button @click="(() => { class Update { run() { navigateTo('https://class.test') } } new Update().run() })()" />
+<button @click="(() => { try { throw {} } catch ({ url = navigateTo('https://catch.test') }) {} })()" />`;
     const component = page("", body);
     const diagnostics = await run(id, { "app/pages/index.vue": component });
     expect(
@@ -546,6 +548,8 @@ describe("nuxt/routing/navigate-to-external", () => {
       "navigateTo('https://slot-default.test')",
       "navigateTo('https://for-default.test')",
       "navigateTo('https://for-key.test')",
+      "navigateTo('https://class.test')",
+      "navigateTo('https://catch.test')",
     ]);
   });
 

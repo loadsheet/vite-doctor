@@ -506,7 +506,8 @@ function visitReferences(
       visitReferences(node.body, inner, references);
       return;
     }
-    case "ClassExpression": {
+    case "ClassExpression":
+    case "ClassDeclaration": {
       const inner = node.id?.name ? [...scopes, new Set([node.id.name])] : scopes;
       visitReferences(node.superClass, inner, references);
       visitReferences(node.body, inner, references);
@@ -520,11 +521,16 @@ function visitReferences(
     case "CatchClause": {
       const scope = new Set<string>();
       if (node.param) collectPatternNames(node.param, scope);
-      visitReferences(node.body, [...scopes, scope], references);
+      const inner = [...scopes, scope];
+      visitPatternDefaults(node.param, inner, references);
+      visitReferences(node.body, inner, references);
       return;
     }
+    case "StaticBlock":
     case "BlockStatement": {
       const scope = new Set<string>();
+      if (node.type === "StaticBlock")
+        for (const statement of node.body) collectDeclaredNames(statement, scope);
       for (const statement of node.body ?? []) collectLexicalNames(statement, scope);
       visitReferencesChildren(node, [...scopes, scope], references);
       return;
@@ -555,7 +561,6 @@ function visitReferences(
     case "BreakStatement":
     case "ContinueStatement":
     case "MetaProperty":
-    case "ClassDeclaration":
       return;
   }
   if (node.type.startsWith("TS") && !TS_VALUE_WRAPPERS.has(node.type)) return;
@@ -668,6 +673,7 @@ function collectDeclaredNames(node: AnyEstree | null | undefined, scope: Set<str
       "ArrowFunctionExpression",
       "FunctionExpression",
       "ClassExpression",
+      "StaticBlock",
     ].includes(node.type)
   )
     return;
@@ -691,7 +697,7 @@ function visitReferencesChildren(
   }
 }
 
-export type TemplateExpressionMode = "render" | "handler" | "model";
+export type TemplateExpressionMode = "render" | "handler" | "model" | "parameter";
 export type TemplateExpressionVisitor = (
   ast: ScriptAstNode,
   locals: ReadonlySet<string>,
@@ -702,7 +708,7 @@ export type TemplateExpressionVisitor = (
 
 /**
  * Visits every parsed template expression with the `v-for` and `v-slot` locals in scope there and
- * how it runs: while rendering, as an event handler, or as a `v-model` target.
+ * how it runs: while rendering, as an event handler, as a `v-model` target, or in a binding pattern.
  */
 export function walkTemplateExpressions(
   root: TemplateRootNode | null | undefined,
@@ -748,9 +754,9 @@ export function walkTemplateExpressions(
     if (node.name === "for") {
       if (node.exp && node.forParseResult)
         collect(mapForExpression(node.forParseResult.source, node.exp), outer);
-      for (const arrow of directiveParameterArrows(node)) visit(arrow, loop, "render");
+      for (const arrow of directiveParameterArrows(node)) visit(arrow, loop, "parameter");
     } else if (node.name === "slot") {
-      for (const arrow of directiveParameterArrows(node)) visit(arrow, loop, "render");
+      for (const arrow of directiveParameterArrows(node)) visit(arrow, loop, "parameter");
     } else if (node.name === "if" || node.name === "else-if") collect(node.exp, outer);
     else if (node.name === "on")
       collect(node.exp, loop, "handler", node.arg?.isStatic ? node.arg.content : undefined);

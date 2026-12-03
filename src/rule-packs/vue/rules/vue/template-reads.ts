@@ -79,7 +79,8 @@ export function collectTemplateNames(root: TemplateRootNode | null | undefined):
           ? event
           : undefined,
       );
-      if (access !== "w") (mode === "handler" ? handlerReads : reads).add(id.name);
+      if (access !== "w" && mode !== "parameter")
+        (mode === "handler" ? handlerReads : reads).add(id.name);
       const write =
         templateWrite(id, mode === "model" ? unwrapTs(ast) : undefined) ??
         (access !== "r" ? { path: [] } : undefined);
