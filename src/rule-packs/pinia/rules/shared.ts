@@ -198,7 +198,7 @@ function scopeReferences(program: Program, source: string): Map<number, ScopeRef
     .map((char) => (/^[\n\r\u2028\u2029]$/.test(char) ? char : " "));
   for (const statement of program.body) {
     for (let offset = statement.start; offset < statement.end; offset++)
-      script[offset] = source[offset]!;
+      script[offset] = source[offset];
   }
   try {
     const { scopeManager } = parseScriptScope(script.join(""), {

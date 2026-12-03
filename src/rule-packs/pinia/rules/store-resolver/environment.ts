@@ -46,11 +46,13 @@ export function importResolutionEvidence(runtime: unknown): EnvironmentResolutio
   if (!runtime || typeof runtime !== "object" || !("importResolution" in runtime)) return [];
   const evidence = runtime.importResolution;
   if (!evidence || typeof evidence !== "object") return [];
+  // `typeof === "object"` narrows to `object`, which has no keys to read.
   const { root, environments, aliases } = evidence as Record<string, unknown>;
   if (typeof root !== "string" || !environments || typeof environments !== "object") return [];
   const importAliases = readImportAliases(aliases);
   return Object.values(environments).flatMap((environment) => {
     if (!environment || typeof environment !== "object") return [];
+    // `typeof === "object"` narrows to `object`, which has no keys to read.
     const { consumer, extensions } = environment as Record<string, unknown>;
     if (consumer !== "client" && consumer !== "server") return [];
     if (!Array.isArray(extensions) || !extensions.every((ext) => typeof ext === "string"))

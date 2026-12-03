@@ -79,8 +79,7 @@ async function prepareUse<S extends StoreDefinition>(
         : undefined;
   if (!source) return;
   const pending = [{ from, source }];
-  while (pending.length) {
-    const edge = pending.pop()!;
+  for (let edge = pending.pop(); edge; edge = pending.pop()) {
     const key = JSON.stringify([edge.from, edge.source]);
     if (state.resolvedImports.has(key)) continue;
     const id = await state.resolveImport(edge.source, edge.from).catch(() => undefined);

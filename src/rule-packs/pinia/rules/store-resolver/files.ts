@@ -6,6 +6,7 @@ import {
   configCompanionExtensions,
   NUXT_EXTENSIONS,
   VITE_EXTENSIONS,
+  type EnvironmentResolution,
 } from "./environment.js";
 import type { ResolverState } from "./state.js";
 
@@ -88,6 +89,12 @@ function fileForBase<S extends StoreDefinition>(
   return index;
 }
 
+function hasAliases(
+  order: EnvironmentResolution,
+): order is EnvironmentResolution & Required<Pick<EnvironmentResolution, "aliases">> {
+  return order.aliases !== undefined;
+}
+
 export function ordersFor<S extends StoreDefinition>(state: ResolverState<S>, file: string) {
   return state.resolutions.filter((environment) => {
     const path = relative(environment.root, file);
@@ -108,9 +115,9 @@ export function moduleFile<S extends StoreDefinition>(
   const defaults = framework === "nuxt" ? NUXT_EXTENSIONS : VITE_EXTENSIONS;
   const bare = source.split("?")[0];
   const guessedAlias = /^(?:~~?|@@?)\//.test(bare);
-  if (orders.length && orders.every(({ aliases }) => aliases !== undefined)) {
+  if (orders.length && orders.every(hasAliases)) {
     const files = orders.map(({ aliases, extensions }) => {
-      const alias = aliases!.find(({ find }) => {
+      const alias = aliases.find(({ find }) => {
         if (typeof find === "string") return bare === find || bare.startsWith(`${find}/`);
         find.lastIndex = 0;
         return find.test(bare);
