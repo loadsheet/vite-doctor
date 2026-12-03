@@ -1,19 +1,27 @@
-import type { AnyNode } from "../shared.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import {
+  parentOf,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { conditionPaths, isArrayIterator } from "./control-flow.js";
 import { knownLiteral, outcomes } from "./evaluate.js";
 import { isHttpErrorClass } from "./http-errors.js";
 import {
   type Evaluation,
   type Path,
+  type Subject,
+  type Unknown,
   type Value,
   compoundStatus,
   conditionKey,
   errorStatus,
+  synthetic,
 } from "./paths.js";
 import { bindingNames, isLocalCallable } from "./scope.js";
 
-export function updateOutcomes(evaluation: Evaluation): Path[] {
+export function updateOutcomes(evaluation: Evaluation<NodeOf<"UpdateExpression">>): Path[] {
   const { node, bindings, conditions, normal } = evaluation;
   return outcomes(node.argument, normal, bindings, conditions).map((current) => {
     if (current.outcome !== "normal") return current;
@@ -46,7 +54,14 @@ export function updateOutcomes(evaluation: Evaluation): Path[] {
   });
 }
 
-export function assignmentOutcomes(evaluation: Evaluation): Path[] {
+function isLiteral(element: Node | null | undefined): element is NodeOf<"Literal"> {
+  return element?.type === "Literal";
+}
+
+/** One way an assignment can run: the evaluated target, the evaluated right side, or neither. */
+type Step = { target: Path; evaluated: Path; skipped: boolean };
+
+export function assignmentOutcomes(evaluation: Evaluation<NodeOf<"AssignmentExpression">>): Path[] {
   const { node: assignment, bindings, conditions, normal } = evaluation;
   const logical = ["&&=", "||=", "??="].includes(assignment.operator);
   const targets =
@@ -54,7 +69,7 @@ export function assignmentOutcomes(evaluation: Evaluation): Path[] {
       ? outcomes(assignment.left, normal, bindings, conditions)
       : [normal];
   return targets
-    .flatMap((target) => {
+    .flatMap((target): Step[] => {
       if (target.outcome !== "normal") return [{ target, evaluated: target, skipped: true }];
       if (logical) {
         const value = target.value;
@@ -85,19 +100,21 @@ export function assignmentOutcomes(evaluation: Evaluation): Path[] {
 }
 
 function assignmentResult(
-  evaluation: Evaluation,
+  evaluation: Evaluation<NodeOf<"AssignmentExpression">>,
   target: Path,
   evaluated: Path,
   skipped: boolean,
 ): Path {
   const { node: assignment, conditions } = evaluation;
+  const { left, right } = assignment;
   if (skipped) return evaluated;
   if (evaluated.outcome !== "normal") return evaluated;
-  if (isArrayIterator(assignment.left, target)) {
-    const iterator = unwrapExpression(assignment.right, TYPE_AND_PARENS);
+  if (isArrayIterator(left, target)) {
+    const iterator = unwrapExpression(right, TYPE_AND_PARENS);
+    // An arrow function's `generator` is always false, so only a function expression can match.
     const elements =
-      iterator?.generator && iterator.body?.type === "BlockStatement"
-        ? iterator.body.body.map((statement: AnyNode) =>
+      iterator.type === "FunctionExpression" && iterator.generator && iterator.body
+        ? iterator.body.body.map((statement) =>
             statement.type === "ExpressionStatement" &&
             statement.expression.type === "YieldExpression"
               ? unwrapExpression(statement.expression.argument, TYPE_AND_PARENS)
@@ -106,21 +123,18 @@ function assignmentResult(
         : undefined;
     evaluated = {
       ...evaluated,
-      arrayIteratorElements: elements?.every((element: AnyNode) => element?.type === "Literal")
-        ? elements
-        : null,
+      arrayIteratorElements: elements?.every(isLiteral) ? elements : null,
     };
   }
-  if (assignment.left.type === "MemberExpression" && assignment.left.object.type === "Identifier") {
-    const member = assignment.left;
+  if (left.type === "MemberExpression" && left.object.type === "Identifier") {
     const objects = new Map(evaluated.objects);
-    const object = objects.get(evaluated.resolveBinding(member.object));
+    const object = objects.get(evaluated.resolveBinding(left.object));
     if (object)
       for (const [binding, candidate] of objects) if (candidate === object) objects.delete(binding);
     evaluated = { ...evaluated, objects };
-    const property = member.computed ? knownLiteral(member.property, target) : member.property.name;
+    const property = left.computed ? knownLiteral(left.property, target) : left.property.name;
     if (property === "statusCode" || property === "status") {
-      const error = target.bindings?.get(target.resolveBinding(member.object));
+      const error = target.bindings?.get(target.resolveBinding(left.object));
       const errors = new Map(evaluated.errors);
       const previous = error && errorStatus(error, target);
       const operand =
@@ -135,27 +149,28 @@ function assignmentResult(
       return { ...evaluated, errors };
     }
   }
-  if (assignment.left.type === "Identifier") {
+  if (left.type === "Identifier") {
     const next = new Map(evaluated.conditions);
     const values = new Map(evaluated.bindings);
     const functions = new Map(evaluated.functions);
     const objects = new Map(evaluated.objects);
-    const binding = evaluated.resolveBinding(assignment.left);
-    if (parentOf(binding)?.type === "FunctionExpression" && parentOf(binding).id === binding)
+    const binding = evaluated.resolveBinding(left);
+    const owner = parentOf(binding);
+    if (owner?.type === "FunctionExpression" && owner.id === binding)
       return { ...evaluated, outcome: "throw" };
     functions.delete(binding);
     objects.delete(binding);
-    const source = unwrapExpression(assignment.right, TYPE_AND_PARENS);
+    const source = unwrapExpression(right, TYPE_AND_PARENS);
     const fn = isLocalCallable(source)
       ? source
-      : source?.type === "Identifier"
+      : source.type === "Identifier"
         ? evaluated.functions?.get(evaluated.resolveBinding(source))
         : undefined;
     if (binding && assignment.operator === "=" && fn) functions.set(binding, fn);
     const object =
-      source?.type === "ObjectExpression"
+      source.type === "ObjectExpression"
         ? source
-        : source?.type === "Identifier"
+        : source.type === "Identifier"
           ? evaluated.objects?.get(evaluated.resolveBinding(source))
           : undefined;
     if (binding && assignment.operator === "=" && object) objects.set(binding, object);
@@ -170,14 +185,14 @@ function assignmentResult(
       if (value && "literal" in value) literals.set(binding, value);
       if (value && "promise" in value) promises.set(binding, value);
     }
-    next.delete(conditionKey(assignment.left, evaluated));
+    next.delete(conditionKey(left, evaluated));
     if (
       assignment.operator === "=" &&
-      assignment.right.type === "Literal" &&
-      typeof assignment.right.value === "boolean" &&
-      conditions.has(assignment.left.name)
+      right.type === "Literal" &&
+      typeof right.value === "boolean" &&
+      conditions.has(left.name)
     )
-      next.set(conditionKey(assignment.left, evaluated), assignment.right.value);
+      next.set(conditionKey(left, evaluated), right.value);
     return {
       ...evaluated,
       bindings: values,
@@ -191,15 +206,15 @@ function assignmentResult(
   const values = new Map(evaluated.bindings);
   const functions = new Map(evaluated.functions);
   const next = new Map(evaluated.conditions);
-  for (const name of bindingNames(assignment.left)) {
-    values.delete(evaluated.resolveBinding({ name } as AnyNode, assignment.left));
-    functions.delete(evaluated.resolveBinding({ name } as AnyNode, assignment.left));
-    next.delete(conditionKey({ name } as AnyNode, evaluated, assignment.left));
+  for (const name of bindingNames(left)) {
+    values.delete(evaluated.resolveBinding({ name }, left));
+    functions.delete(evaluated.resolveBinding({ name }, left));
+    next.delete(conditionKey({ name }, evaluated, left));
   }
   return { ...evaluated, bindings: values, functions, conditions: next };
 }
 
-export function logicalOutcomes(evaluation: Evaluation): Path[] {
+export function logicalOutcomes(evaluation: Evaluation<NodeOf<"LogicalExpression">>): Path[] {
   const { node, bindings, conditions, normal } = evaluation;
   if (node.operator === "??")
     return outcomes(node.left, normal, bindings, conditions).flatMap((current) => {
@@ -217,7 +232,7 @@ export function logicalOutcomes(evaluation: Evaluation): Path[] {
   );
 }
 
-export function comparisonOutcomes(evaluation: Evaluation): Path[] {
+export function comparisonOutcomes(evaluation: Evaluation<NodeOf<"BinaryExpression">>): Path[] {
   const { node, bindings, conditions, normal } = evaluation;
   return outcomes(node.left, normal, bindings, conditions).flatMap((left) => {
     if (left.outcome !== "normal") return [left];
@@ -269,27 +284,36 @@ export function comparisonOutcomes(evaluation: Evaluation): Path[] {
   });
 }
 
-export function childExpressions(node: AnyNode): AnyNode[] | undefined {
-  return node.type === "ArrayExpression"
-    ? node.elements
-    : node.type === "ObjectExpression"
-      ? node.properties.flatMap((property: AnyNode) =>
-          property.type === "SpreadElement"
-            ? [property.argument]
-            : [...(property.computed ? [property.key] : []), property.value],
-        )
-      : node.type === "BinaryExpression"
-        ? [node.left, node.right]
-        : node.type === "UnaryExpression" || node.type === "SpreadElement"
-          ? [node.argument]
-          : node.type === "TemplateLiteral" || node.type === "SequenceExpression"
-            ? node.expressions
-            : node.type === "TaggedTemplateExpression"
-              ? [node.tag, ...node.quasi.expressions]
-              : undefined;
+/** The sub-expressions of a node that evaluate in order; `null` is the hole of an array literal. */
+export function childExpressions(node: Subject): readonly (Subject | null)[] | undefined {
+  switch (node.type) {
+    case "ArrayExpression":
+      return node.elements;
+    case "ObjectExpression":
+      return node.properties.flatMap((property) =>
+        property.type === "SpreadElement"
+          ? [property.argument]
+          : [...(property.computed ? [property.key] : []), property.value],
+      );
+    case "BinaryExpression":
+      return [node.left, node.right];
+    case "UnaryExpression":
+    case "SpreadElement":
+      return [node.argument];
+    case "TemplateLiteral":
+    case "SequenceExpression":
+      return node.expressions;
+    case "TaggedTemplateExpression":
+      return [node.tag, ...node.quasi.expressions];
+    default:
+      return undefined;
+  }
 }
 
-export function childOutcomes(evaluation: Evaluation, children: AnyNode[]): Path[] {
+export function childOutcomes(
+  evaluation: Evaluation,
+  children: readonly (Subject | null)[],
+): Path[] {
   const { node, bindings, conditions, normal } = evaluation;
   let paths: Path[] = [normal];
   for (const child of children)
@@ -317,29 +341,34 @@ export function childOutcomes(evaluation: Evaluation, children: AnyNode[]): Path
                     : undefined;
       return { ...current, value: { literal } };
     });
-  if (node.type === "TaggedTemplateExpression")
+  if (node.type === "TaggedTemplateExpression") {
+    // The tag receives the template's strings first; their values are not known.
+    const unknown: Unknown = { type: "UnknownExpression" };
+    const templateArguments = [unknown, ...node.quasi.expressions];
     return paths.flatMap((current) =>
       current.outcome === "normal"
         ? outcomes(
-            {
+            synthetic<NodeOf<"CallExpression">, { arguments: readonly Subject[] }>({
               type: "CallExpression",
               callee: node.tag,
-              arguments: [{ type: "UnknownExpression" }, ...node.quasi.expressions],
-            } as AnyNode,
+              optional: false,
+              arguments: templateArguments,
+            }),
             current,
             bindings,
             conditions,
             [undefined, ...node.quasi.expressions.map(() => undefined)],
-            [{ type: "UnknownExpression" }, ...node.quasi.expressions],
+            templateArguments,
           )
         : [current],
     );
+  }
   return node.type === "SequenceExpression"
     ? paths
     : paths.map((current) => ({ ...current, value: undefined }));
 }
 
-export function memberOutcomes(evaluation: Evaluation): Path[] {
+export function memberOutcomes(evaluation: Evaluation<NodeOf<"MemberExpression">>): Path[] {
   const { node, bindings, conditions, normal } = evaluation;
   return outcomes(node.object, normal, bindings, conditions).flatMap((object) => {
     if (object.outcome !== "normal") return [object];

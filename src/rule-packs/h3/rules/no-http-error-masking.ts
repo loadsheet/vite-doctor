@@ -1,5 +1,11 @@
-import { autoImportsH3, createRule, isH3HandlerFile, report, type AnyNode } from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import { autoImportsH3, createRule, isFunctionNode, isH3HandlerFile, report } from "./shared.js";
+import {
+  parentOf,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 import { catchOutcomes } from "./no-http-error-masking/control-flow.js";
 import { enclosingPaths } from "./no-http-error-masking/enclosing.js";
 import { outcomes } from "./no-http-error-masking/evaluate.js";
@@ -11,7 +17,6 @@ import {
 import { type Path, analysisLimit, errorStatus } from "./no-http-error-masking/paths.js";
 import {
   declaredFunctions,
-  isFunction,
   lexicalBindings,
   stableConditions,
 } from "./no-http-error-masking/scope.js";
@@ -52,16 +57,19 @@ export const noHttpErrorMasking = createRule({
   create(ctx) {
     if (!isH3HandlerFile(ctx)) return;
     return {
-      TryStatement(node: AnyNode) {
-        if (!node.handler) return;
-        let enclosing = node;
-        while (parentOf(enclosing) && !isFunction(parentOf(enclosing)))
-          enclosing = parentOf(enclosing);
-        const enclosingFunction = parentOf(enclosing);
+      TryStatement(node: NodeOf<"TryStatement">) {
+        const handler = node.handler;
+        if (!handler) return;
+        let enclosing: Node = node;
+        let enclosingFunction = parentOf(enclosing);
+        while (enclosingFunction && !isFunctionNode(enclosingFunction)) {
+          enclosing = enclosingFunction;
+          enclosingFunction = parentOf(enclosing);
+        }
         const handlerCall = parentOf(enclosingFunction);
         const conditions = stableConditions(enclosing);
-        let root = node;
-        while (parentOf(root)) root = parentOf(root);
+        let root: Node = node;
+        for (let parent = parentOf(root); parent; parent = parentOf(root)) root = parent;
         const lexical = lexicalBindings(root);
         const h3Major = h3RuntimeMajor(ctx);
         const autoImports = autoImportsH3(ctx);
@@ -77,7 +85,7 @@ export const noHttpErrorMasking = createRule({
           asyncBody: Boolean(
             enclosingFunction?.async ||
             (handlerCall?.type === "CallExpression" &&
-              handlerCall.arguments.includes(enclosingFunction) &&
+              handlerCall.arguments.some((argument) => argument === enclosingFunction) &&
               ["defineEventHandler", "eventHandler"].some((name) =>
                 isH3Reference(
                   unwrapExpression(handlerCall.callee, TYPE_AND_PARENS),
@@ -95,7 +103,7 @@ export const noHttpErrorMasking = createRule({
             .find((path) => {
               if (typeof path.outcome !== "number" || path.outcome < 400 || path.outcome >= 500)
                 return false;
-              const caught = catchOutcomes(node.handler, path, new Map(), conditions);
+              const caught = catchOutcomes(handler, path, new Map(), conditions);
               return caught.some((result) => {
                 if (result.outcome !== 500 && result.outcome !== "server-error") return false;
                 if (!node.finalizer) return true;
@@ -116,7 +124,7 @@ export const noHttpErrorMasking = createRule({
         const status = candidate.outcome;
         report(
           ctx,
-          node.handler,
+          handler,
           ruleId,
           "warn",
           "request",

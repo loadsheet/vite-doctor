@@ -1,32 +1,39 @@
 import { getNodeVisitorKeys } from "../../../../core/internal/visitor-keys.js";
-import { walkScriptLocal, type AnyNode } from "../shared.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
-import type { Path } from "./paths.js";
+import { isFunctionNode, walkScriptLocal } from "../shared.js";
+import {
+  isNode,
+  patternNames,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
+import type { Binding, BindingKey, Callable, Path, ResolveBinding, Subject } from "./paths.js";
 
-const stableConditionsCache = new WeakMap<AnyNode, Set<string>>();
+type Identifier = NodeOf<"Identifier">;
 
-export function stableConditions(node: AnyNode): Set<string> {
+const stableConditionsCache = new WeakMap<Node, Set<string>>();
+
+export function stableConditions(node: Node): Set<string> {
   let conditions = stableConditionsCache.get(node);
   if (!conditions) stableConditionsCache.set(node, (conditions = collectStableConditions(node)));
   return conditions;
 }
 
-function collectStableConditions(node: AnyNode): Set<string> {
+function collectStableConditions(node: Node): Set<string> {
   const uses = new Map<string, number>();
   const unstable = new Set<string>();
-  const assignments = new Set<AnyNode>();
+  const assignments = new Set<Node>();
   const skipped = unreferencedFunctionNodes(node);
-  const nested = new Set<AnyNode>();
-  walkScriptLocal(node, (child) => {
-    if (
-      ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(child.type)
-    )
-      walkScriptLocal(child, (descendant) => nested.add(descendant));
+  const nested = new Set<Node>();
+  walkScriptLocal(node, (child: Node) => {
+    if (isFunctionNode(child)) walkScriptLocal(child, (descendant: Node) => nested.add(descendant));
     if (nested.has(child)) return;
     if (child.type === "ExpressionStatement") assignments.add(child.expression);
     if (child.type === "ForStatement" && child.update) assignments.add(child.update);
   });
-  walkScriptLocal(node, (child) => {
+  walkScriptLocal(node, (child: Node) => {
     if (skipped.has(child)) return;
     if (child.type === "CallExpression") {
       for (const argument of child.arguments)
@@ -39,8 +46,9 @@ function collectStableConditions(node: AnyNode): Set<string> {
       child.type === "DoWhileStatement" ||
       (child.type === "ForStatement" && child.test)
     ) {
-      const record = (test: AnyNode): void => {
-        test = unwrapExpression(test, TYPE_AND_PARENS);
+      const record = (candidate: Node | null): void => {
+        const test = unwrapExpression(candidate, TYPE_AND_PARENS);
+        if (!test) return;
         if (test.type === "UnaryExpression" && test.operator === "!") record(test.argument);
         else if (test.type === "LogicalExpression" && ["&&", "||"].includes(test.operator)) {
           record(test.left);
@@ -62,17 +70,18 @@ function collectStableConditions(node: AnyNode): Set<string> {
       (child.type === "VariableDeclarator" && child.id.type !== "Identifier") ||
       child.type === "CatchClause"
     ) {
-      walkScriptLocal(child.id ?? child.param, (binding) => {
+      walkScriptLocal(child.type === "CatchClause" ? child.param : child.id, (binding: Node) => {
         if (binding.type === "Identifier") unstable.add(binding.name);
       });
     }
     if (child.type === "ForInStatement" || child.type === "ForOfStatement") {
-      walkScriptLocal(child.left, (target) => {
+      walkScriptLocal(child.left, (target: Node) => {
         if (target.type === "Identifier") unstable.add(target.name);
       });
     }
     if (child.type === "AssignmentExpression" || child.type === "UpdateExpression") {
       if (
+        child.type === "AssignmentExpression" &&
         !nested.has(child) &&
         assignments.has(child) &&
         child.operator === "=" &&
@@ -83,9 +92,12 @@ function collectStableConditions(node: AnyNode): Set<string> {
         uses.set(child.left.name, (uses.get(child.left.name) ?? 0) + 1);
         return;
       }
-      walkScriptLocal(child.left ?? child.argument, (target) => {
-        if (target.type === "Identifier") unstable.add(target.name);
-      });
+      walkScriptLocal(
+        child.type === "AssignmentExpression" ? child.left : child.argument,
+        (target: Node) => {
+          if (target.type === "Identifier") unstable.add(target.name);
+        },
+      );
     }
   });
   return new Set(
@@ -93,12 +105,15 @@ function collectStableConditions(node: AnyNode): Set<string> {
   );
 }
 
-export function lexicalTDZ(node: AnyNode, path: Path): Set<AnyNode> {
+/** A statement list: a block's or program's body, or the cases of a switch gathered into one. */
+type StatementList = { readonly body: readonly Node[] };
+
+export function lexicalTDZ(node: StatementList, path: Path): Set<BindingKey> {
   const uninitialized = new Set(path.uninitialized);
   for (const statement of node.body) {
-    const patterns =
+    const patterns: (Node | null)[] =
       statement.type === "VariableDeclaration" && statement.kind !== "var"
-        ? statement.declarations.map((declaration: AnyNode) => declaration.id)
+        ? statement.declarations.map((declaration) => declaration.id)
         : statement.type === "ClassDeclaration"
           ? [statement.id]
           : [];
@@ -107,14 +122,14 @@ export function lexicalTDZ(node: AnyNode, path: Path): Set<AnyNode> {
         const binding =
           statement.type === "ClassDeclaration"
             ? statement.id
-            : path.resolveBinding({ name } as AnyNode, pattern);
+            : path.resolveBinding({ name }, pattern ?? undefined);
         if (binding) uninitialized.add(binding);
       }
   }
   return uninitialized;
 }
 
-export function blockBindings(node: AnyNode): Set<string> {
+export function blockBindings(node: StatementList): Set<string> {
   const names = new Set<string>();
   for (const statement of node.body) {
     if (statement.type === "VariableDeclaration" && statement.kind !== "var") {
@@ -127,9 +142,14 @@ export function blockBindings(node: AnyNode): Set<string> {
   return names;
 }
 
-const stableBindingCache = new WeakMap<AnyNode, Map<string, boolean>>();
+const stableBindingCache = new WeakMap<Node, Map<string | undefined, boolean>>();
 
-export function stableBinding(body: AnyNode, name: string): boolean {
+/** The name a binding declares; a class binding and a name that did not resolve have none. */
+export function bindingName(binding: BindingKey): string | undefined {
+  return binding?.type === "Identifier" ? binding.name : undefined;
+}
+
+export function stableBinding(body: Node, name: string | undefined): boolean {
   let byName = stableBindingCache.get(body);
   if (!byName) stableBindingCache.set(body, (byName = new Map()));
   let stable = byName.get(name);
@@ -137,40 +157,47 @@ export function stableBinding(body: AnyNode, name: string): boolean {
   return stable;
 }
 
-function collectStableBinding(body: AnyNode, name: string): boolean {
+function collectStableBinding(body: Node, name: string | undefined): boolean {
   let stable = true;
   const skipped = unreferencedFunctionNodes(body);
-  const nested = new Set<AnyNode>();
-  walkScriptLocal(body, (node) => {
+  const nested = new Set<Node>();
+  // A catch clause without a parameter has no name, which equals an unnamed binding.
+  const catchesName = (node: NodeOf<"CatchClause">) =>
+    (node.param?.type === "Identifier" ? node.param.name : undefined) === name;
+  walkScriptLocal(body, (node: Node) => {
     if (skipped.has(node) || nested.has(node)) return;
     if (
-      (node !== body && node.type === "BlockStatement" && blockBindings(node).has(name)) ||
-      (isFunction(node) && node.params.some((param: AnyNode) => assignsBinding(param, name))) ||
-      (node.type === "CatchClause" && node.param?.name === name)
+      (node !== body &&
+        node.type === "BlockStatement" &&
+        name !== undefined &&
+        blockBindings(node).has(name)) ||
+      (isFunctionNode(node) && node.params.some((param) => assignsBinding(param, name))) ||
+      (node.type === "CatchClause" && catchesName(node))
     ) {
-      walkScriptLocal(node, (child) => nested.add(child));
+      walkScriptLocal(node, (child: Node) => nested.add(child));
       return;
     }
     if (
       (node.type === "VariableDeclarator" && assignsBinding(node.id, name)) ||
       (node.type === "AssignmentExpression" && assignsBinding(node.left, name)) ||
-      (node.type === "UpdateExpression" && node.argument?.name === name) ||
-      (node.type === "CatchClause" && node.param?.name === name)
+      (node.type === "UpdateExpression" &&
+        (node.argument.type === "Identifier" ? node.argument.name : undefined) === name) ||
+      (node.type === "CatchClause" && catchesName(node))
     )
       stable = false;
   });
   return stable;
 }
 
-const functionLocalNamesCache = new WeakMap<AnyNode, readonly string[]>();
+const functionLocalNamesCache = new WeakMap<FunctionNode, readonly string[]>();
 
-export function functionLocalNames(fn: AnyNode): readonly string[] {
+export function functionLocalNames(fn: FunctionNode): readonly string[] {
   let names = functionLocalNamesCache.get(fn);
   if (names) return names;
   const local = new Set<string>();
-  const nested = new Set<AnyNode>();
-  walkScriptLocal(fn.body, (child) => {
-    if (isFunction(child)) walkScriptLocal(child, (descendant) => nested.add(descendant));
+  const nested = new Set<Node>();
+  walkScriptLocal(fn.body, (child: Node) => {
+    if (isFunctionNode(child)) walkScriptLocal(child, (descendant: Node) => nested.add(descendant));
     if (nested.has(child) || child.type !== "VariableDeclaration" || child.kind !== "var") return;
     for (const declaration of child.declarations)
       for (const name of bindingNames(declaration.id)) local.add(name);
@@ -180,13 +207,13 @@ export function functionLocalNames(fn: AnyNode): readonly string[] {
   return names;
 }
 
-const callReferencesCache = new WeakMap<AnyNode, readonly AnyNode[]>();
+const callReferencesCache = new WeakMap<Node, readonly Identifier[]>();
 
-export function callReferences(node: AnyNode): readonly AnyNode[] {
+export function callReferences(node: Node): readonly Identifier[] {
   let references = callReferencesCache.get(node);
   if (references) return references;
-  const found: AnyNode[] = [];
-  walkScriptLocal(node, (child) => {
+  const found: Identifier[] = [];
+  walkScriptLocal(node, (child: Node) => {
     if (child.type !== "CallExpression") return;
     for (const reference of [child.callee, ...child.arguments])
       if (reference.type === "Identifier") found.push(reference);
@@ -195,53 +222,49 @@ export function callReferences(node: AnyNode): readonly AnyNode[] {
   return references;
 }
 
-export function isFunction(node: AnyNode): boolean {
-  return ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
-    node?.type,
-  );
-}
-
-export function isLocalCallable(node: AnyNode): boolean {
-  return isFunction(node) || node?.type === "ClassExpression";
+export function isLocalCallable(node: Node | null | undefined): node is Callable {
+  return isFunctionNode(node) || node?.type === "ClassExpression";
 }
 
 type LexicalBindings = {
-  names: Map<AnyNode, AnyNode>;
-  resolve: (reference: AnyNode, location?: AnyNode) => AnyNode;
+  names: Map<FunctionNode, Binding>;
+  resolve: ResolveBinding;
 };
 
-const lexicalBindingsCache = new WeakMap<AnyNode, LexicalBindings>();
+const lexicalBindingsCache = new WeakMap<Node, LexicalBindings>();
 
-export function lexicalBindings(root: AnyNode): LexicalBindings {
+export function lexicalBindings(root: Node): LexicalBindings {
   let lexical = lexicalBindingsCache.get(root);
   if (!lexical) lexicalBindingsCache.set(root, (lexical = collectLexicalBindings(root)));
   return lexical;
 }
 
-function collectLexicalBindings(root: AnyNode): LexicalBindings {
-  type Scope = { parent?: Scope; bindings: Map<string, AnyNode>; functionScope?: boolean };
-  const scopes = new Map<AnyNode, Scope>();
-  const names = new Map<AnyNode, AnyNode>();
-  function bind(pattern: AnyNode, scope: Scope) {
+function collectLexicalBindings(root: Node): LexicalBindings {
+  type Scope = { parent?: Scope; bindings: Map<string, Binding>; functionScope?: boolean };
+  const scopes = new Map<Node, Scope>();
+  const names = new Map<FunctionNode, Binding>();
+  function bind(pattern: Node | null | undefined, scope: Scope) {
     if (!pattern) return;
     if (pattern.type === "Identifier") {
       if (!scope.bindings.has(pattern.name)) scope.bindings.set(pattern.name, pattern);
     } else if (pattern.type === "AssignmentPattern") bind(pattern.left, scope);
     else if (pattern.type === "RestElement") bind(pattern.argument, scope);
-    else if (pattern.type === "ArrayPattern")
-      pattern.elements.forEach((item: AnyNode) => bind(item, scope));
+    else if (pattern.type === "ArrayPattern") pattern.elements.forEach((item) => bind(item, scope));
     else if (pattern.type === "ObjectPattern")
-      pattern.properties.forEach((item: AnyNode) => bind(item.value ?? item.argument, scope));
+      pattern.properties.forEach((item) =>
+        bind(item.type === "RestElement" ? item.argument : item.value, scope),
+      );
   }
-  function collect(node: AnyNode, outer: Scope) {
-    if (!node?.type) return;
+  function collect(node: unknown, outer: Scope) {
+    if (!isNode(node)) return;
     if (node.type === "FunctionDeclaration" && node.id) {
       bind(node.id, outer);
+      // bind() just registered the name in `outer`.
       names.set(node, outer.bindings.get(node.id.name)!);
     }
     if (node.type === "ClassDeclaration") bind(node.id, outer);
     const scoped =
-      isFunction(node) ||
+      isFunctionNode(node) ||
       [
         "BlockStatement",
         "ClassDeclaration",
@@ -253,11 +276,11 @@ function collectLexicalBindings(root: AnyNode): LexicalBindings {
         "ForOfStatement",
       ].includes(node.type);
     const scope: Scope = scoped
-      ? { parent: outer, bindings: new Map(), functionScope: isFunction(node) }
+      ? { parent: outer, bindings: new Map(), functionScope: isFunctionNode(node) }
       : outer;
     scopes.set(node, scope);
-    if (isFunction(node)) {
-      node.params.forEach((param: AnyNode) => bind(param, scope));
+    if (isFunctionNode(node)) {
+      node.params.forEach((param) => bind(param, scope));
       if (node.type === "FunctionExpression") bind(node.id, scope);
     }
     if (node.type === "CatchClause") bind(node.param, scope);
@@ -271,12 +294,13 @@ function collectLexicalBindings(root: AnyNode): LexicalBindings {
         while (target.parent && !target.functionScope) target = target.parent;
       for (const declaration of node.declarations) {
         bind(declaration.id, target);
-        if (declaration.id.type === "Identifier" && isFunction(declaration.init))
+        if (declaration.id.type === "Identifier" && isFunctionNode(declaration.init))
+          // bind() just registered the name in `target`.
           names.set(declaration.init, target.bindings.get(declaration.id.name)!);
       }
     }
     for (const key of getNodeVisitorKeys(node)) {
-      const value = node[key];
+      const value: unknown = Reflect.get(node, key);
       if (Array.isArray(value)) value.forEach((child) => collect(child, scope));
       else
         collect(value, node.type === "SwitchStatement" && key === "discriminant" ? outer : scope);
@@ -285,8 +309,8 @@ function collectLexicalBindings(root: AnyNode): LexicalBindings {
   collect(root, { bindings: new Map(), functionScope: true });
   return {
     names,
-    resolve: (reference: AnyNode, location = reference) => {
-      for (let scope = scopes.get(location); scope; scope = scope.parent) {
+    resolve: (reference, location = isNode(reference) ? reference : undefined) => {
+      for (let scope = location && scopes.get(location); scope; scope = scope.parent) {
         const binding = scope.bindings.get(reference.name);
         if (binding) return binding;
       }
@@ -294,9 +318,9 @@ function collectLexicalBindings(root: AnyNode): LexicalBindings {
   };
 }
 
-const declaredFunctionsCache = new WeakMap<LexicalBindings, ReadonlyMap<AnyNode, AnyNode>>();
+const declaredFunctionsCache = new WeakMap<LexicalBindings, ReadonlyMap<Binding, FunctionNode>>();
 
-export function declaredFunctions(lexical: LexicalBindings): ReadonlyMap<AnyNode, AnyNode> {
+export function declaredFunctions(lexical: LexicalBindings): ReadonlyMap<Binding, FunctionNode> {
   let functions = declaredFunctionsCache.get(lexical);
   if (!functions)
     declaredFunctionsCache.set(lexical, (functions = collectDeclaredFunctions(lexical)));
@@ -311,33 +335,34 @@ function collectDeclaredFunctions(lexical: LexicalBindings) {
   );
 }
 
-export function isUndefinedArgument(node: AnyNode, resolve: Path["resolveBinding"]): boolean {
-  while (node.type === "ParenthesizedExpression") node = node.expression;
+export function isUndefinedArgument(node: Subject, resolve: ResolveBinding): boolean {
+  let current: Subject = node;
+  while (current.type === "ParenthesizedExpression") current = current.expression;
   if (
-    node.type === "UnaryExpression" &&
-    node.operator === "void" &&
-    node.argument.type === "Literal"
+    current.type === "UnaryExpression" &&
+    current.operator === "void" &&
+    current.argument.type === "Literal"
   )
     return true;
-  if (node.type !== "Identifier" || node.name !== "undefined") return false;
-  return !resolve(node);
+  if (current.type !== "Identifier" || current.name !== "undefined") return false;
+  return !resolve(current);
 }
 
-const unreferencedFunctionNodesCache = new WeakMap<AnyNode, ReadonlySet<AnyNode>>();
+const unreferencedFunctionNodesCache = new WeakMap<Node, ReadonlySet<Node>>();
 
-function unreferencedFunctionNodes(root: AnyNode): ReadonlySet<AnyNode> {
+function unreferencedFunctionNodes(root: Node): ReadonlySet<Node> {
   let skipped = unreferencedFunctionNodesCache.get(root);
   if (!skipped)
     unreferencedFunctionNodesCache.set(root, (skipped = collectUnreferencedFunctionNodes(root)));
   return skipped;
 }
 
-function collectUnreferencedFunctionNodes(root: AnyNode): Set<AnyNode> {
+function collectUnreferencedFunctionNodes(root: Node): Set<Node> {
   const { names, resolve } = lexicalBindings(root);
-  const skipped = new Set<AnyNode>();
+  const skipped = new Set<Node>();
   if (names.size === 0) return skipped;
-  const invoked = new Set<AnyNode>();
-  walkScriptLocal(root, (node) => {
+  const invoked = new Set<Binding>();
+  walkScriptLocal(root, (node: Node) => {
     if (node.type !== "CallExpression") return;
     for (const reference of [node.callee, ...node.arguments]) {
       if (reference.type !== "Identifier") continue;
@@ -346,32 +371,20 @@ function collectUnreferencedFunctionNodes(root: AnyNode): Set<AnyNode> {
     }
   });
   for (const [fn, binding] of names) {
-    if (fn !== root && !invoked.has(binding)) walkScriptLocal(fn, (node) => skipped.add(node));
+    if (fn !== root && !invoked.has(binding))
+      walkScriptLocal(fn, (node: Node) => skipped.add(node));
   }
   return skipped;
 }
 
-export function bindingNames(pattern: AnyNode): string[] {
-  if (!pattern) return [];
-  if (pattern.type === "Identifier") return [pattern.name];
-  if (pattern.type === "AssignmentPattern") return bindingNames(pattern.left);
-  if (pattern.type === "RestElement") return bindingNames(pattern.argument);
-  if (pattern.type === "ArrayPattern") return pattern.elements.flatMap(bindingNames);
-  if (pattern.type === "ObjectPattern")
-    return pattern.properties.flatMap((item: AnyNode) => bindingNames(item.value ?? item.argument));
-  return [];
+/**
+ * Every name a binding pattern declares. Local: core `patternNames` also reads a constructor's
+ * parameter properties (`private x`), which this never did.
+ */
+export function bindingNames(pattern: Node | null | undefined): string[] {
+  return pattern?.type === "TSParameterProperty" ? [] : patternNames(pattern);
 }
 
-function assignsBinding(node: AnyNode, name: string): boolean {
-  if (!node) return false;
-  if (node.type === "Identifier") return node.name === name;
-  if (node.type === "AssignmentPattern") return assignsBinding(node.left, name);
-  if (node.type === "RestElement") return assignsBinding(node.argument, name);
-  if (node.type === "ArrayPattern")
-    return node.elements.some((element: AnyNode) => assignsBinding(element, name));
-  if (node.type === "ObjectPattern")
-    return node.properties.some((property: AnyNode) =>
-      assignsBinding(property.type === "RestElement" ? property.argument : property.value, name),
-    );
-  return false;
+function assignsBinding(node: Node | null | undefined, name: string | undefined): boolean {
+  return name !== undefined && bindingNames(node).includes(name);
 }

@@ -1,5 +1,4 @@
-import type { AnyNode } from "../shared.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import { unwrapExpression, TYPE_AND_PARENS, type Node, type NodeOf } from "../../../../core/ast.js";
 import { callOutcomes } from "./calls.js";
 import { conditionPaths, isLoop, loopOutcomes } from "./control-flow.js";
 import {
@@ -17,8 +16,10 @@ import {
   type Evaluation,
   type NormalPath,
   type Path,
+  type Subject,
   type Value,
   analysisLimit,
+  unwrapSubject,
 } from "./paths.js";
 import {
   blockOutcomes,
@@ -30,18 +31,32 @@ import {
   tryOutcomes,
 } from "./statements.js";
 
+/** A node that evaluates as the expression it wraps: a statement, parentheses or type syntax. */
+type Transparent = NodeOf<
+  | "ExpressionStatement"
+  | "ParenthesizedExpression"
+  | "TSAsExpression"
+  | "TSSatisfiesExpression"
+  | "TSNonNullExpression"
+  | "TSTypeAssertion"
+>;
+
+function isTransparent(node: Node): node is Transparent {
+  return node.type === "ExpressionStatement" || unwrapExpression(node, TYPE_AND_PARENS) !== node;
+}
+
 export function outcomes(
-  node: AnyNode,
+  node: Subject | null | undefined,
   path: Path,
   bindings: Bindings,
   conditions: Set<string>,
   argumentValues?: readonly (Value | undefined)[],
-  evaluatedArguments?: AnyNode[],
+  evaluatedArguments?: readonly Subject[],
 ): Path[] {
   return evaluateOutcomes(node, path, bindings, conditions, argumentValues, evaluatedArguments).map(
     (current) => {
       if (current.outcome !== "normal") return current;
-      const expression = unwrapExpression(node, TYPE_AND_PARENS);
+      const expression = unwrapSubject(node);
       const status = httpStatus(expression, current);
       if (status !== undefined)
         return {
@@ -78,12 +93,12 @@ export function outcomes(
 }
 
 export function evaluateOutcomes(
-  node: AnyNode,
+  node: Subject | null | undefined,
   path: Path,
   bindings: Bindings,
   conditions: Set<string>,
   argumentValues?: readonly (Value | undefined)[],
-  evaluatedArguments?: AnyNode[],
+  evaluatedArguments?: readonly Subject[],
 ): Path[] {
   if (--path.budget.remaining < 0) throw analysisLimit;
   bindings = path.bindings ?? bindings;
@@ -94,6 +109,7 @@ export function evaluateOutcomes(
     outcome: "normal",
     label: undefined,
   };
+  if (!node) return [normal];
   const evaluation: Evaluation = {
     node,
     path,
@@ -103,17 +119,21 @@ export function evaluateOutcomes(
     evaluatedArguments,
     normal,
   };
-  if (!node) return [normal];
+  // The same inputs, with the node narrowed by the branch.
+  const evaluationOf = <N extends Subject>(narrowed: N): Evaluation<N> => ({
+    ...evaluation,
+    node: narrowed,
+  });
   if (node.type === "ChainExpression") {
     const expression = node.expression;
     if (shortCircuitsChain(expression, normal))
       return [{ ...normal, value: { literal: undefined } }];
     return outcomes(expression, normal, bindings, conditions);
   }
-  if (unwrapExpression(node, TYPE_AND_PARENS) !== node || node.type === "ExpressionStatement")
+  if (node.type !== "UnknownExpression" && isTransparent(node))
     return outcomes(node.expression, normal, bindings, conditions);
-  if (node.type === "BlockStatement") return blockOutcomes(evaluation);
-  if (node.type === "ThrowStatement") return throwOutcomes(evaluation);
+  if (node.type === "BlockStatement") return blockOutcomes(evaluationOf(node));
+  if (node.type === "ThrowStatement") return throwOutcomes(evaluationOf(node));
   if (node.type === "ReturnStatement")
     return outcomes(
       node.argument,
@@ -136,14 +156,14 @@ export function evaluateOutcomes(
         label: node.label?.name,
       },
     ];
-  if (node.type === "LabeledStatement") return labeledOutcomes(evaluation);
-  if (node.type === "SwitchStatement") return switchOutcomes(evaluation);
-  if (node.type === "VariableDeclaration") return declarationOutcomes(evaluation);
+  if (node.type === "LabeledStatement") return labeledOutcomes(evaluationOf(node));
+  if (node.type === "SwitchStatement") return switchOutcomes(evaluationOf(node));
+  if (node.type === "VariableDeclaration") return declarationOutcomes(evaluationOf(node));
   if (node.type === "ClassDeclaration" || node.type === "ClassExpression")
-    return classOutcomes(evaluation);
-  if (node.type === "UpdateExpression") return updateOutcomes(evaluation);
-  if (node.type === "AssignmentExpression") return assignmentOutcomes(evaluation);
-  if (node.type === "LogicalExpression") return logicalOutcomes(evaluation);
+    return classOutcomes(evaluationOf(node));
+  if (node.type === "UpdateExpression") return updateOutcomes(evaluationOf(node));
+  if (node.type === "AssignmentExpression") return assignmentOutcomes(evaluationOf(node));
+  if (node.type === "LogicalExpression") return logicalOutcomes(evaluationOf(node));
   if (isLoop(node)) return loopOutcomes(node, normal, bindings, conditions);
   if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
     return conditionPaths(node.test, normal, bindings, conditions).flatMap(({ path, value }) =>
@@ -152,46 +172,48 @@ export function evaluateOutcomes(
         : [path],
     );
   }
-  if (node.type === "TryStatement") return tryOutcomes(evaluation);
+  if (node.type === "TryStatement") return tryOutcomes(evaluationOf(node));
   if (
     node.type === "BinaryExpression" &&
     ["===", "!==", "==", "!=", "<", "<=", ">", ">=", "instanceof"].includes(node.operator)
   )
-    return comparisonOutcomes(evaluation);
+    return comparisonOutcomes(evaluationOf(node));
   const children = childExpressions(node);
   if (children) return childOutcomes(evaluation, children);
-  if (node.type === "MemberExpression") return memberOutcomes(evaluation);
+  if (node.type === "MemberExpression") return memberOutcomes(evaluationOf(node));
   return callOutcomes(evaluation);
 }
 
-export function knownLiteral(node: AnyNode, path: Path): unknown {
-  node = unwrapExpression(node, TYPE_AND_PARENS);
-  return node?.type === "Identifier"
-    ? path.literals?.get(path.resolveBinding(node))?.literal
-    : node?.type === "Literal"
-      ? node.value
+export function knownLiteral(node: Subject | null | undefined, path: Path): unknown {
+  const expression = unwrapSubject(node);
+  return expression?.type === "Identifier"
+    ? path.literals?.get(path.resolveBinding(expression))?.literal
+    : expression?.type === "Literal"
+      ? expression.value
       : undefined;
 }
 
-export function knownNullish(node: AnyNode, path: Path): boolean {
-  node = unwrapExpression(node, TYPE_AND_PARENS);
-  if (node?.type === "Literal") return node.value == null;
-  if (node?.type !== "Identifier") return false;
-  const binding = path.resolveBinding(node);
+export function knownNullish(node: Subject | null | undefined, path: Path): boolean {
+  const expression = unwrapSubject(node);
+  if (expression?.type === "Literal") return expression.value == null;
+  if (expression?.type !== "Identifier") return false;
+  const binding = path.resolveBinding(expression);
   return binding
     ? path.literals?.has(binding) === true && path.literals.get(binding)?.literal == null
-    : node.name === "undefined";
+    : expression.name === "undefined";
 }
 
-function shortCircuitsChain(node: AnyNode, path: Path): boolean {
-  node = unwrapExpression(node, TYPE_AND_PARENS);
-  if (node.type === "MemberExpression")
+function shortCircuitsChain(node: Node, path: Path): boolean {
+  const expression = unwrapExpression(node, TYPE_AND_PARENS);
+  if (expression.type === "MemberExpression")
     return (
-      (node.optional && knownNullish(node.object, path)) || shortCircuitsChain(node.object, path)
+      (expression.optional && knownNullish(expression.object, path)) ||
+      shortCircuitsChain(expression.object, path)
     );
-  if (node.type === "CallExpression")
+  if (expression.type === "CallExpression")
     return (
-      (node.optional && knownNullish(node.callee, path)) || shortCircuitsChain(node.callee, path)
+      (expression.optional && knownNullish(expression.callee, path)) ||
+      shortCircuitsChain(expression.callee, path)
     );
   return false;
 }

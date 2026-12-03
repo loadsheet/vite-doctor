@@ -35,7 +35,7 @@ import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
 export type { FunctionNode };
 
 export { createRule } from "../../../core/index.js";
-export { sourceForNode, walkScriptLocal, type AnyNode } from "../../../core/rule-authoring.js";
+export { sourceForNode, walkScriptLocal } from "../../../core/rule-authoring.js";
 export { isNitroRouteFile, isNitroServerFile };
 
 type Definition = ScopeVariable["defs"][number];

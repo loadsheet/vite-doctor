@@ -1,20 +1,60 @@
+import type { IdentifierName, ObjectProperty } from "oxc-parser";
 import type { RuleContext } from "../../../../core/index.js";
-import type { AnyNode } from "../shared.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import {
+  parentOf,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { knownLiteral, knownNullish } from "./evaluate.js";
-import type { Path } from "./paths.js";
+import {
+  synthetic,
+  unwrapSubject,
+  type BindingKey,
+  type Path,
+  type ResolveBinding,
+  type Subject,
+} from "./paths.js";
 import { isUndefinedArgument } from "./scope.js";
 
 const h3Sources = new Set(["h3", "nitro/h3"]);
 
+type Call = NodeOf<"CallExpression" | "NewExpression">;
+type ObjectExpression = NodeOf<"ObjectExpression">;
+
+/**
+ * What a non-computed key or an import name spells: an identifier's name, else a literal's value
+ * (a number key stays a number). Local: core `propertyKey` drops number keys.
+ */
+export function nameOrValue(node: Node): unknown {
+  if (node.type === "Identifier" || node.type === "PrivateIdentifier") return node.name;
+  return node.type === "Literal" ? node.value : undefined;
+}
+
+/** The key an object property spells: the known value of a computed key, else its name or value. */
+export function objectPropertyKey(property: ObjectProperty, path: Path): unknown {
+  return property.computed ? knownLiteral(property.key, path) : nameOrValue(property.key);
+}
+
+/** The property of a member expression: the known value of a computed one, else its name. */
+export function memberKey(node: NodeOf<"MemberExpression">, path: Path): unknown {
+  return node.computed ? knownLiteral(node.property, path) : node.property.name;
+}
+
 export function isH3Reference(
-  node: AnyNode,
+  node: Subject | null | undefined,
   name: string,
-  resolve: Path["resolveBinding"],
+  resolve: ResolveBinding,
   autoImports: boolean,
 ): boolean {
   if (node?.type === "MemberExpression") {
-    const key = node.computed ? node.property.value : node.property.name;
+    // A computed property names a module only as a literal; any other expression has no value.
+    const key = node.computed
+      ? node.property.type === "Literal"
+        ? node.property.value
+        : undefined
+      : node.property.name;
     if (key !== name || node.object.type !== "Identifier") return false;
     const specifier = parentOf(resolve(node.object));
     const declaration = parentOf(specifier);
@@ -32,7 +72,7 @@ export function isH3Reference(
   const declaration = parentOf(specifier);
   return (
     specifier?.type === "ImportSpecifier" &&
-    (specifier.imported.name ?? specifier.imported.value) === name &&
+    nameOrValue(specifier.imported) === name &&
     specifier.importKind !== "type" &&
     declaration?.type === "ImportDeclaration" &&
     declaration.importKind !== "type" &&
@@ -47,7 +87,7 @@ export function h3RuntimeMajor(ctx: RuleContext): number | undefined {
 }
 
 // h3 1.x has no HTTPError export, so there the name builds no HTTP error.
-export function isHttpErrorClass(node: AnyNode, path: Path): boolean {
+export function isHttpErrorClass(node: Subject | null | undefined, path: Path): boolean {
   return (
     (path.h3Major ?? 2) >= 2 &&
     isH3Reference(node, "HTTPError", path.resolveBinding, path.autoImports)
@@ -55,57 +95,67 @@ export function isHttpErrorClass(node: AnyNode, path: Path): boolean {
 }
 
 /** `HTTPError.<name>`, such as the `HTTPError.isError` guard or the `HTTPError.status` factory. */
-export function isHttpErrorMember(node: AnyNode, name: string, path: Path): boolean {
+export function isHttpErrorMember(
+  node: Subject | null | undefined,
+  name: string,
+  path: Path,
+): boolean {
   if (node?.type !== "MemberExpression") return false;
-  const key = node.computed ? knownLiteral(node.property, path) : node.property.name;
-  return key === name && isHttpErrorClass(unwrapExpression(node.object, TYPE_AND_PARENS), path);
+  return (
+    memberKey(node, path) === name &&
+    isHttpErrorClass(unwrapExpression(node.object, TYPE_AND_PARENS), path)
+  );
 }
 
 /** Which h3 API builds the HTTP error in a call: `createError`, or h3 v2's `HTTPError`. */
 export function httpErrorFactory(
-  node: AnyNode,
+  node: Subject | null | undefined,
   path: Path,
 ): "createError" | "HTTPError" | undefined {
-  node = unwrapExpression(node, TYPE_AND_PARENS);
-  const callee = unwrapExpression(node?.callee, TYPE_AND_PARENS);
-  if (node?.type === "NewExpression")
-    return isHttpErrorClass(callee, path) ? "HTTPError" : undefined;
-  if (node?.type !== "CallExpression") return;
+  const call = unwrapSubject(node);
+  if (call?.type === "NewExpression")
+    return isHttpErrorClass(unwrapExpression(call.callee, TYPE_AND_PARENS), path)
+      ? "HTTPError"
+      : undefined;
+  if (call?.type !== "CallExpression") return;
+  const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
   if (isH3Reference(callee, "createError", path.resolveBinding, path.autoImports))
     return "createError";
   if (isHttpErrorMember(callee, "status", path)) return "HTTPError";
 }
 
-export function isHttpErrorInstance(node: AnyNode, path: Path): boolean {
+export function isHttpErrorInstance(node: Subject | null | undefined, path: Path): boolean {
   const factory = httpErrorFactory(node, path);
   if (factory === "HTTPError") return true;
   if (factory !== "createError") return false;
   // h3 v2's createError always constructs a new HTTPError; v1 returns option objects that look
   // like H3 errors as they are.
   if ((path.h3Major ?? 0) >= 2) return true;
+  const call = unwrapSubject(node);
   return Boolean(
-    resolvedObject(node.arguments[0], path)?.properties.every(
-      (property: AnyNode) =>
-        property.type !== "SpreadElement" &&
-        !property.computed &&
-        !["constructor", "__proto__"].includes(property.key?.name ?? property.key?.value),
-    ),
+    call?.type === "CallExpression" &&
+    resolvedObject(call.arguments[0], path)?.properties.every((property) => {
+      if (property.type === "SpreadElement" || property.computed) return false;
+      const key = nameOrValue(property.key);
+      return key !== "constructor" && key !== "__proto__";
+    }),
   );
 }
 
 export function numericStatus(
-  node: AnyNode,
+  node: Subject | null | undefined,
   path: Path,
-  visited = new Set<AnyNode>(),
+  visited = new Set<Subject>(),
 ): number | undefined {
-  node = unwrapExpression(node, TYPE_AND_PARENS);
-  if (visited.has(node)) return;
-  visited.add(node);
-  const literal = knownLiteral(node, path);
+  const expression = unwrapSubject(node);
+  // A missing node has no literal, member or operator to read, so it has no status either way.
+  if (!expression || visited.has(expression)) return;
+  visited.add(expression);
+  const literal = knownLiteral(expression, path);
   if (typeof literal === "number") return literal;
-  if (node?.type === "MemberExpression") {
-    const object = resolvedObject(node.object, path);
-    const key = node.computed ? knownLiteral(node.property, path) : node.property.name;
+  if (expression.type === "MemberExpression") {
+    const object = resolvedObject(expression.object, path);
+    const key = memberKey(expression, path);
     if (object && key !== undefined) {
       for (const property of [...object.properties].reverse()) {
         if (
@@ -113,44 +163,61 @@ export function numericStatus(
           (property.computed && knownLiteral(property.key, path) === undefined)
         )
           return;
-        const propertyKey = property.computed
-          ? knownLiteral(property.key, path)
-          : (property.key?.name ?? property.key?.value);
-        if (propertyKey === key) return numericStatus(property.value, path, visited);
+        if (objectPropertyKey(property, path) === key)
+          return numericStatus(property.value, path, visited);
       }
     }
   }
-  if (node?.type === "UnaryExpression" && (node.operator === "+" || node.operator === "-")) {
-    const value = numericStatus(node.argument, path, visited);
-    return value === undefined ? undefined : node.operator === "-" ? -value : value;
+  if (
+    expression.type === "UnaryExpression" &&
+    (expression.operator === "+" || expression.operator === "-")
+  ) {
+    const value = numericStatus(expression.argument, path, visited);
+    return value === undefined ? undefined : expression.operator === "-" ? -value : value;
   }
-  if (node?.type !== "BinaryExpression") return;
-  const left = numericStatus(node.left, path, visited);
-  const right = numericStatus(node.right, path, visited);
+  if (expression.type !== "BinaryExpression") return;
+  const left = numericStatus(expression.left, path, visited);
+  const right = numericStatus(expression.right, path, visited);
   if (left === undefined || right === undefined) return;
-  if (node.operator === "+") return left + right;
-  if (node.operator === "-") return left - right;
-  if (node.operator === "*") return left * right;
-  if (node.operator === "/") return left / right;
+  if (expression.operator === "+") return left + right;
+  if (expression.operator === "-") return left - right;
+  if (expression.operator === "*") return left * right;
+  if (expression.operator === "/") return left / right;
 }
 
-export function resolvedObject(node: AnyNode, path: Path): AnyNode {
-  node = unwrapExpression(node, TYPE_AND_PARENS);
-  const object = node?.type === "Identifier" ? path.objects?.get(path.resolveBinding(node)) : node;
+export function resolvedObject(
+  node: Subject | null | undefined,
+  path: Path,
+): ObjectExpression | undefined {
+  const expression = unwrapSubject(node);
+  const object =
+    expression?.type === "Identifier"
+      ? path.objects?.get(path.resolveBinding(expression))
+      : expression;
   return object?.type === "ObjectExpression" ? object : undefined;
 }
 
 export function moduleBindings(
-  root: AnyNode,
-  enclosingFunction: AnyNode,
-  resolveBinding: Path["resolveBinding"],
+  root: Node,
+  enclosingFunction: Node | undefined,
+  resolveBinding: ResolveBinding,
 ): Pick<Path, "literals" | "objects"> {
-  const literals = new Map<AnyNode, { literal: unknown }>();
-  const objects = new Map<AnyNode, AnyNode>();
+  const literals = new Map<BindingKey, { literal: unknown }>();
+  const objects = new Map<BindingKey, ObjectExpression>();
   let containing = enclosingFunction;
-  while (parentOf(containing) && parentOf(containing) !== root) containing = parentOf(containing);
+  for (let parent = parentOf(containing); parent && parent !== root; parent = parentOf(containing))
+    containing = parent;
   if (root.type !== "Program" || !containing) return { literals, objects };
-  for (const statement of root.body.slice(0, root.body.indexOf(containing))) {
+  const modulePath: Path = {
+    outcome: "normal",
+    budget: { remaining: 4096 },
+    conditions: new Map(),
+    resolveBinding,
+    autoImports: false,
+    literals,
+  };
+  const statements: readonly Node[] = root.body;
+  for (const statement of root.body.slice(0, statements.indexOf(containing))) {
     const expression = statement.type === "ExpressionStatement" ? statement.expression : undefined;
     if (
       expression?.type === "AssignmentExpression" &&
@@ -159,23 +226,24 @@ export function moduleBindings(
     ) {
       const binding = resolveBinding(expression.left.object);
       const object = objects.get(binding);
-      const key = expression.left.computed
-        ? knownLiteral(expression.left.property, {
-            outcome: "normal",
-            budget: { remaining: 4096 },
-            conditions: new Map(),
-            resolveBinding,
-            autoImports: false,
-            literals,
-          })
-        : expression.left.property.name;
+      const key = memberKey(expression.left, modulePath);
       if (object && (key === "statusCode" || key === "status")) {
         if (expression.operator === "=")
           objects.set(binding, {
             ...object,
             properties: [
               ...object.properties,
-              { type: "Property", key: { type: "Identifier", name: key }, value: expression.right },
+              // `kind` is not "init", as the property this stands for had none, so calls through
+              // it are not resolved.
+              synthetic<ObjectProperty>({
+                type: "Property",
+                kind: "get",
+                key: synthetic<IdentifierName>({ type: "Identifier", name: key }),
+                value: expression.right,
+                method: false,
+                shorthand: false,
+                computed: false,
+              }),
             ],
           });
         else objects.delete(binding);
@@ -201,12 +269,15 @@ export function moduleBindings(
   return { literals, objects };
 }
 
-export function httpStatus(node: AnyNode, path: Path): number | "server-error" | undefined {
-  node = unwrapExpression(node, TYPE_AND_PARENS);
-  const callee = unwrapExpression(node?.callee, TYPE_AND_PARENS);
+export function httpStatus(
+  node: Subject | null | undefined,
+  path: Path,
+): number | "server-error" | undefined {
+  const call = unwrapSubject(node);
+  if (call?.type !== "NewExpression" && call?.type !== "CallExpression") return;
+  const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
   if (
-    ["NewExpression", "CallExpression"].includes(node?.type) &&
-    callee?.type === "Identifier" &&
+    callee.type === "Identifier" &&
     !path.resolveBinding(callee) &&
     [
       "Error",
@@ -217,18 +288,18 @@ export function httpStatus(node: AnyNode, path: Path): number | "server-error" |
       "URIError",
       "EvalError",
       "AggregateError",
-    ].includes(callee?.name)
+    ].includes(callee.name)
   )
     return "server-error";
-  const factory = httpErrorFactory(node, path);
+  const factory = httpErrorFactory(call, path);
   if (!factory) return;
-  if (node.type === "CallExpression" && factory === "HTTPError") {
+  if (call.type === "CallExpression" && factory === "HTTPError") {
     // HTTPError.status(status, statusText, details) spreads details first, so its status wins.
-    const status = numericStatus(node.arguments[0], path);
+    const status = numericStatus(call.arguments[0], path);
     return status ? sanitizedStatus(status) : undefined;
   }
-  if (factory === "HTTPError" || (path.h3Major ?? 0) >= 2) return httpErrorStatus(node, path);
-  let options = unwrapExpression(node.arguments?.[0], TYPE_AND_PARENS);
+  if (factory === "HTTPError" || (path.h3Major ?? 0) >= 2) return httpErrorStatus(call, path);
+  let options: Subject | undefined = unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS);
   if (options?.type === "Identifier") options = path.objects?.get(path.resolveBinding(options));
   if (!options || (options.type === "Literal" && typeof options.value === "string")) return 500;
   if (options.type !== "ObjectExpression") return;
@@ -239,10 +310,12 @@ export function httpStatus(node: AnyNode, path: Path): number | "server-error" |
 
 // new HTTPError(message?, details) and h3 v2's createError read `status || statusCode`, then the
 // cause's status, and sanitize anything outside 100-599 to 500.
-function httpErrorStatus(node: AnyNode, path: Path): number | undefined {
-  const [first, second] = (node.arguments ?? []).map((node: AnyNode) =>
-    unwrapExpression(node, TYPE_AND_PARENS),
+function httpErrorStatus(call: Call, path: Path): number | undefined {
+  // A call may supply fewer than two arguments.
+  const supplied: readonly (Subject | undefined)[] = call.arguments.map((argument) =>
+    unwrapExpression(argument, TYPE_AND_PARENS),
   );
+  const [first, second] = supplied;
   if (first?.type === "SpreadElement" || second?.type === "SpreadElement") return;
   // The typed overloads take details second only after a string message.
   const message =
@@ -253,7 +326,7 @@ function httpErrorStatus(node: AnyNode, path: Path): number | undefined {
   return second ? detailsStatus(second, path) : 500;
 }
 
-function detailsStatus(node: AnyNode, path: Path): number | undefined {
+function detailsStatus(node: Subject, path: Path): number | undefined {
   if (isUndefinedArgument(node, path.resolveBinding) || knownNullish(node, path)) return 500;
   const details = resolvedObject(node, path);
   if (!details) return;
@@ -265,10 +338,10 @@ function detailsStatus(node: AnyNode, path: Path): number | undefined {
     if (status) return sanitizedStatus(status);
   }
   const hasCause = details.properties.some(
-    (property: AnyNode) =>
+    (property) =>
       property.type === "SpreadElement" ||
       property.computed ||
-      (property.key?.name ?? property.key?.value) === "cause",
+      nameOrValue(property.key) === "cause",
   );
   return hasCause ? undefined : 500;
 }
@@ -278,9 +351,9 @@ function sanitizedStatus(status: number): number {
 }
 
 function optionStatuses(
-  options: AnyNode,
+  options: ObjectExpression,
   path: Path,
-  visited: Set<AnyNode>,
+  visited: Set<ObjectExpression>,
 ): Map<string, number | undefined> {
   const statuses = new Map<string, number | undefined>();
   if (visited.has(options)) return statuses;
@@ -289,7 +362,7 @@ function optionStatuses(
     if (property.type === "SpreadElement") {
       const source = unwrapExpression(property.argument, TYPE_AND_PARENS);
       const object =
-        source?.type === "Identifier" ? path.objects?.get(path.resolveBinding(source)) : source;
+        source.type === "Identifier" ? path.objects?.get(path.resolveBinding(source)) : source;
       if (object?.type === "ObjectExpression" && !visited.has(object)) {
         for (const [key, status] of optionStatuses(object, path, visited))
           statuses.set(key, status);
@@ -299,9 +372,7 @@ function optionStatuses(
       }
       continue;
     }
-    const key = property.computed
-      ? knownLiteral(property.key, path)
-      : (property.key?.name ?? property.key?.value);
+    const key = objectPropertyKey(property, path);
     if (property.computed && key === undefined) {
       statuses.set("statusCode", undefined);
       statuses.set("status", undefined);
