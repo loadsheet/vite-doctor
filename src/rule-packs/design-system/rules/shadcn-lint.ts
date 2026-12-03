@@ -1,6 +1,15 @@
 import type { Linter, SourceCode } from "eslint";
+import type { AST } from "vue-eslint-parser";
+import type { Node } from "../../../core/ast.js";
 import type { ProjectInfo, RuleContext } from "../../../core/index.js";
 import { recordingReportData, recordingReports, type ShadcnPlugin } from "./report-recording.js";
+
+/**
+ * A node the upstream ESLint Rules see: TS-ESTree from @typescript-eslint/parser, whose shapes oxc's
+ * node types mirror, or a vue-eslint-parser node in a `.vue` file. Unlike oxc nodes they carry
+ * `range` and `loc` instead of `start` and `end`.
+ */
+export type LintNode = Node | AST.Node;
 
 export interface ShadcnLint {
   Linter: typeof Linter;

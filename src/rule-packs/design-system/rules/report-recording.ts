@@ -1,7 +1,7 @@
 import type { Linter, SourceCode } from "eslint";
 import { parse as parseCss, type Declaration } from "postcss";
-import type { AnyNode } from "../../../core/rule-authoring.js";
 import type { StyleCall } from "./nuxt-ui.js";
+import type { LintNode } from "./shadcn-lint.js";
 import { svgPaintsOf, type SvgPaintEvidence } from "./svg-paint.js";
 
 export type ShadcnPlugin = NonNullable<Linter.Config["plugins"]>[string];
@@ -24,7 +24,7 @@ let reports: Map<string, RecordedReport[]> | undefined;
 const reportKey = (ruleId: string, line: number, column: number) => `${ruleId}\0${line}\0${column}`;
 
 type ScopeVariable = {
-  defs: Array<{ type: string; node: AnyNode; parent?: AnyNode }>;
+  defs: Array<{ type: string; node: LintNode; parent?: LintNode | null }>;
   scope: EslintScope;
 };
 type EslintScope = { type: string; set: Map<string, ScopeVariable>; upper: EslintScope | null };
@@ -33,24 +33,19 @@ type ScopeSource = {
   scopeManager: { globalScope: EslintScope & { childScopes: EslintScope[] } } | null;
 };
 
+type Position = { line: number; column: number };
+// ESLint gives every node a `loc`, which oxc's node types leave out.
 type ReportDescriptor = {
   messageId?: string;
   data?: Record<string, unknown>;
-  loc?: { start?: { line: number; column: number }; line?: number; column?: number };
-  node?: {
-    type: string;
-    value?: unknown;
-    quasis?: Array<{ value: { cooked?: string | null } }>;
-    parent?: { type: string };
-    loc?: { start: { line: number; column: number } };
-  };
+  loc?: { start: Position; end: Position } | Position;
+  node?: LintNode & { loc?: { start: Position } };
 };
 
 export function recordingReportData(plugin: ShadcnPlugin): ShadcnPlugin {
   const rules = Object.fromEntries(
     Object.entries(plugin.rules ?? {}).map(([name, rule]) => {
       const ruleId = `shadcn/${name}`;
-      const create = (rule as { create(context: unknown): unknown }).create;
       return [
         name,
         {
@@ -58,6 +53,7 @@ export function recordingReportData(plugin: ShadcnPlugin): ShadcnPlugin {
           create(context: {
             options: unknown[];
             report(descriptor: unknown): void;
+            // ESLint core types a plugin Rule for any language; these Rules lint JavaScript.
             sourceCode: unknown;
           }) {
             const defaultArbitraryPolicy =
@@ -66,14 +62,13 @@ export function recordingReportData(plugin: ShadcnPlugin): ShadcnPlugin {
               name === "no-restyle" ? restyleLayoutBaseline(context.options[0]) : undefined;
             const recording = Object.create(context, {
               report: {
+                // Boundary: the upstream Rule hands ESLint's report descriptor, typed here by the
+                // fields read.
                 value(descriptor: ReportDescriptor) {
-                  const start =
-                    descriptor.loc?.start ??
-                    (descriptor.loc?.line === undefined
-                      ? descriptor.node?.loc?.start
-                      : descriptor.loc);
+                  const loc = descriptor.loc ?? descriptor.node?.loc;
+                  const start = loc && ("start" in loc ? loc.start : loc);
                   if (reports && start) {
-                    const key = reportKey(ruleId, start.line!, start.column! + 1);
+                    const key = reportKey(ruleId, start.line, start.column + 1);
                     const data = descriptor.data ?? {};
                     const report = {
                       data,
@@ -95,14 +90,17 @@ export function recordingReportData(plugin: ShadcnPlugin): ShadcnPlugin {
                       svgPaints:
                         name === "no-raw-colors" &&
                         descriptor.messageId?.startsWith("rawColorAttribute")
-                          ? svgPaintsOf(
+                          ? // Boundary: a JavaScript Rule's context holds a JavaScript SourceCode.
+                            svgPaintsOf(
                               descriptor.node,
                               (context.sourceCode as SourceCode).visitorKeys,
                             )
                           : undefined,
                       styleCall:
                         name === "no-inline-styles" && descriptor.messageId === "dynamicStyle"
-                          ? styleCallOf(context.sourceCode as ScopeSource, descriptor.node)
+                          ? // Boundary: ESLint's scope types name ESTree nodes; these scopes hold
+                            // the parser's nodes.
+                            styleCallOf(context.sourceCode as ScopeSource, descriptor.node)
                           : undefined,
                     };
                     const queue = reports.get(key);
@@ -113,13 +111,13 @@ export function recordingReportData(plugin: ShadcnPlugin): ShadcnPlugin {
                 },
               },
             });
-            return create.call(rule, recording);
+            return rule.create(recording);
           },
         },
       ];
     }),
   );
-  return { ...plugin, rules } as ShadcnPlugin;
+  return { ...plugin, rules };
 }
 
 function findVariable(scope: EslintScope | null, name: string): ScopeVariable | undefined {
@@ -130,11 +128,12 @@ function findVariable(scope: EslintScope | null, name: string): ScopeVariable | 
 }
 
 /** The `const` call a dynamic style binding reads, such as `const { style } = useScrollShadow(el)`. */
-function styleCallOf(source: ScopeSource, node: AnyNode): StyleCall | undefined {
+function styleCallOf(source: ScopeSource, node: LintNode | undefined): StyleCall | undefined {
+  if (!node) return;
   let property: string | undefined;
-  let target = node;
+  let target: LintNode = node;
   if (
-    node?.type === "MemberExpression" &&
+    node.type === "MemberExpression" &&
     !node.computed &&
     node.property.type === "Identifier" &&
     node.object.type === "Identifier"
@@ -142,52 +141,48 @@ function styleCallOf(source: ScopeSource, node: AnyNode): StyleCall | undefined 
     property = node.property.name;
     target = node.object;
   }
-  if (target?.type !== "Identifier") return;
+  if (target.type !== "Identifier") return;
+  const name = target.name;
   const template = node.parent?.type === "VExpressionContainer" ? node.parent : undefined;
-  if (
-    template?.references.some(
-      (reference: { id: AnyNode; variable: unknown }) =>
-        reference.id === target && reference.variable,
-    )
-  )
+  const targetNode: object = target;
+  if (template?.references.some((reference) => reference.id === targetNode && reference.variable))
     return;
   const global = source.scopeManager?.globalScope;
   // Vue template expressions are outside the script's scopes, so they read `<script setup>` bindings.
   const variable =
-    findVariable(source.getScope(target), target.name) ??
+    findVariable(source.getScope(target), name) ??
     (template &&
-      findVariable(
-        global?.childScopes.find((scope) => scope.type === "module") ?? null,
-        target.name,
-      ));
-  const [definition] = variable?.defs ?? [];
-  if (variable?.defs.length !== 1 || definition?.type !== "Variable") return;
-  if (definition.parent?.kind !== "const") return;
-  const init =
-    definition.node.init?.type === "AwaitExpression"
-      ? definition.node.init.argument
-      : definition.node.init;
+      findVariable(global?.childScopes.find((scope) => scope.type === "module") ?? null, name));
+  if (variable?.defs.length !== 1) return;
+  const [definition] = variable.defs;
+  if (definition.type !== "Variable" || definition.node.type !== "VariableDeclarator") return;
+  if (definition.parent?.type !== "VariableDeclaration" || definition.parent.kind !== "const")
+    return;
+  const declared = definition.node.init;
+  const init = declared?.type === "AwaitExpression" ? declared.argument : declared;
   if (init?.type !== "CallExpression" || init.callee.type !== "Identifier") return;
   const id = definition.node.id;
   if (id.type === "ObjectPattern") {
     if (property) return;
     const entry = id.properties.find(
-      (item: AnyNode) =>
-        item.type === "Property" &&
-        item.value.type === "Identifier" &&
-        item.value.name === target.name,
+      (item) =>
+        item.type === "Property" && item.value.type === "Identifier" && item.value.name === name,
     );
-    if (!entry || entry.computed || entry.key.type !== "Identifier") return;
+    if (entry?.type !== "Property" || entry.computed || entry.key.type !== "Identifier") return;
     property = entry.key.name;
   } else if (id.type !== "Identifier") return;
   const callee = findVariable(variable.scope, init.callee.name);
   if (!callee) return { callee: init.callee.name, property };
+  if (callee.defs.length !== 1) return;
   const [imported] = callee.defs;
-  if (callee.defs.length !== 1 || imported?.type !== "ImportBinding") return;
-  if (imported.node.type !== "ImportSpecifier") return;
+  if (imported.type !== "ImportBinding" || imported.node.type !== "ImportSpecifier") return;
+  const { imported: importedName } = imported.node;
+  // vue-eslint-parser types an import source as any literal; it is always a string.
+  const from =
+    imported.parent?.type === "ImportDeclaration" ? imported.parent.source.value : undefined;
   return {
-    callee: imported.node.imported.name ?? imported.node.imported.value,
-    source: imported.parent?.source.value,
+    callee: importedName.type === "Identifier" ? importedName.name : importedName.value,
+    source: typeof from === "string" ? from : undefined,
     property,
   };
 }
@@ -209,24 +204,34 @@ export function recordingReports(lint: () => Linter.LintMessage[]): Linter.LintM
   }
 }
 
-function stringValue(node: ReportDescriptor["node"]): string | undefined {
-  if (typeof node?.value === "string") return node.value;
-  return node?.quasis?.map(({ value }) => value.cooked ?? "").join(" ");
+function stringValue(node: LintNode | undefined): string | undefined {
+  switch (node?.type) {
+    case "Literal":
+    case "VLiteral":
+    case "JSXText":
+    case "VText":
+      return typeof node.value === "string" ? node.value : undefined;
+    case "TemplateLiteral":
+      return node.quasis.map(({ value }) => value.cooked ?? "").join(" ");
+    default:
+      return undefined;
+  }
 }
 
 const themeVariable = /^var\(\s*--[\w-]+\s*\)$/i;
 
-function isThemeVariableStyle(node: ReportDescriptor["node"], property: string): boolean {
+function isThemeVariableStyle(node: LintNode | undefined, property: string): boolean {
   let text: string;
   if (node?.type === "TemplateLiteral") {
-    const quasis = node.quasis?.map(({ value }) => value.cooked);
-    if (quasis?.length === 2)
+    const quasis = node.quasis.map(({ value }) => value.cooked);
+    if (quasis.length === 2)
       return (
-        /^var\(\s*$/i.test(quasis[0]?.trimStart() ?? "") &&
-        /^\s*\)$/.test(quasis[1]?.trimEnd() ?? "")
+        /^var\(\s*$/i.test(quasis.at(0)?.trimStart() ?? "") &&
+        /^\s*\)$/.test(quasis.at(1)?.trimEnd() ?? "")
       );
-    if (quasis?.length !== 1 || typeof quasis[0] !== "string") return false;
-    text = quasis[0];
+    const [only] = quasis;
+    if (quasis.length !== 1 || typeof only !== "string") return false;
+    text = only;
   } else if (
     (node?.type === "Literal" || node?.type === "VLiteral") &&
     typeof node.value === "string"
@@ -241,7 +246,7 @@ function isThemeVariableStyle(node: ReportDescriptor["node"], property: string):
       (entry): entry is Declaration =>
         entry.type === "decl" && entry.prop.toLowerCase() === property.toLowerCase(),
     );
-    return declarations.length === 1 && themeVariable.test(declarations[0]!.value.trim());
+    return declarations.length === 1 && themeVariable.test(declarations[0].value.trim());
   } catch {
     return false;
   }
@@ -258,6 +263,7 @@ function hasVocabularyPolicy(options: unknown): boolean {
 function restyleLayoutBaseline(
   options: unknown,
 ): ((component: string) => RecordedReport["baselineRestylePolicy"]) | undefined {
+  // Boundary: ESLint checked the options against the upstream Rule's schema before `create`.
   const config = options as { allow?: string[]; contracts?: { pattern: string }[] } | undefined;
   const baseline = config?.allow === undefined ? "default" : "configured";
   let patterns: RegExp[];
