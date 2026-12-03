@@ -22,7 +22,7 @@ import type { Diagnostic, FileFacts, ProjectInfo } from "../primitives.js";
 import type { RuleInputs } from "./rule-inputs.js";
 import type { SourceInventoryMemo } from "./source-inventory.js";
 import { writeFileAtomic } from "./atomic-write.js";
-import { isRecord, sha256 } from "./utils.js";
+import { errorCode, isRecord, ownValue, sha256 } from "./utils.js";
 
 const CACHE_STORE_FILE = "store.json";
 const CACHE_STORE_VERSION = 9;
@@ -298,7 +298,7 @@ export class DoctorCache implements SourceInventoryMemo {
       shape: stored.shape,
       gaps: stored.gaps ?? [],
       facts: () => {
-        const facts = this.loadedFactsSection()[path];
+        const facts = ownValue(this.loadedFactsSection(), path);
         if (facts?.fileHash !== hash) return undefined;
         this.facts[path] = facts;
         return facts;
@@ -321,7 +321,8 @@ export class DoctorCache implements SourceInventoryMemo {
     // A retained store outlives the run, and File Facts can hold slices of source text or parser
     // buffers, so it keeps the stored form instead.
     this.facts[path] = residentStores
-      ? (JSON.parse(JSON.stringify(stored)) as StoredFacts)
+      ? // A JSON round trip of File Facts keeps their shape.
+        (JSON.parse(JSON.stringify(stored)) as StoredFacts)
       : stored;
     this.dirty = true;
     this.factsDirty = true;
@@ -338,8 +339,8 @@ export class DoctorCache implements SourceInventoryMemo {
     let stored: StoredRuleResult | undefined;
     if (scope === undefined) stored = loaded.runs[index];
     else {
-      const file = loaded.files[scope];
-      const current = this.files[scope];
+      const file = ownValue(loaded.files, scope);
+      const current = ownValue(this.files, scope);
       if (!file || current?.hash !== file.hash || current.entry !== file.entry) return undefined;
       stored = file.r?.[index];
       if (!stored && file.rs !== undefined && loaded.ruleSets[file.rs]?.includes(index))
@@ -469,7 +470,7 @@ export class DoctorCache implements SourceInventoryMemo {
 
   private keepInactiveResults(loaded: StoreIndex, active: ReadonlySet<string>): void {
     const keep = (scope: string | undefined, index: number, result: StoredRuleResult) => {
-      const key = loaded.ruleKeys[index];
+      const key = loaded.ruleKeys.at(index);
       if (key === undefined || active.has(key)) return;
       const current = this.ruleKeys.get(key);
       if (current !== undefined) {
@@ -508,7 +509,7 @@ export class DoctorCache implements SourceInventoryMemo {
       this.runs[index] = result;
       return;
     }
-    const file = this.files[scope];
+    const file = ownValue(this.files, scope);
     if (!file) return;
     if (!result.d && !result.i) {
       let empty = this.emptyRules.get(scope);
@@ -523,7 +524,7 @@ export class DoctorCache implements SourceInventoryMemo {
     const sets = new Map<string, number>();
     const ruleSets: number[][] = [];
     for (const [path, empty] of this.emptyRules) {
-      const file = this.files[path];
+      const file = ownValue(this.files, path);
       if (!file) continue;
       const set = [...empty].sort((left, right) => left - right);
       const key = set.join(",");
@@ -560,13 +561,13 @@ export class DoctorCache implements SourceInventoryMemo {
       this.loadedFactsText !== undefined &&
       loaded &&
       paths.length === Object.keys(loaded.files).length &&
-      paths.every((path) => loaded.files[path]?.hash === this.files[path]!.hash)
+      paths.every((path) => loaded.files[path]?.hash === this.files[path].hash)
     )
       return { text: this.loadedFactsText, parsed: this.loadedFacts };
     const facts: Record<string, StoredFacts> = {};
     for (const path of paths) {
-      const stored = this.facts[path] ?? this.loadedFactsSection()[path];
-      if (stored?.fileHash === this.files[path]!.hash) facts[path] = stored;
+      const stored = ownValue(this.facts, path) ?? ownValue(this.loadedFactsSection(), path);
+      if (stored?.fileHash === this.files[path].hash) facts[path] = stored;
     }
     return { text: serializeFacts(facts), parsed: facts };
   }
@@ -575,6 +576,7 @@ export class DoctorCache implements SourceInventoryMemo {
     if (this.loadedFacts) return this.loadedFacts;
     try {
       const parsed: unknown = this.loadedFactsText ? JSON.parse(this.loadedFactsText) : {};
+      // Doctor wrote this line, and an entry is used only when its fileHash matches the file.
       this.loadedFacts = isRecord(parsed) ? (parsed as Record<string, StoredFacts>) : {};
     } catch {
       this.loadedFacts = {};
@@ -583,8 +585,10 @@ export class DoctorCache implements SourceInventoryMemo {
     return this.loadedFacts;
   }
 
+  /** Input IDs of loaded indexes, which isStoreIndex checked are in range. */
   private loadedInputIds(indexes: readonly number[] | undefined): string[] {
-    return (indexes ?? []).map((index) => this.loaded!.inputs[index]![0]);
+    const inputs = this.loaded?.inputs ?? [];
+    return (indexes ?? []).map((index) => inputs[index][0]);
   }
 
   private inputValid(index: number): boolean {
@@ -726,8 +730,9 @@ function readResidentStore(path: string): LoadedStore | undefined {
 function retainStore(path: string, store: LoadedStore, signature: string): LoadedStore {
   if (!residentStores) return store;
   residentStores.delete(path);
-  if (residentStores.size >= MAX_RESIDENT_STORES)
-    residentStores.delete(residentStores.keys().next().value!);
+  const oldest = residentStores.keys().next().value;
+  if (residentStores.size >= MAX_RESIDENT_STORES && oldest !== undefined)
+    residentStores.delete(oldest);
   const resident = { ...store, signature };
   residentStores.set(path, resident);
   return resident;
@@ -822,12 +827,10 @@ function isStoreIndex(value: unknown): value is StoreIndex {
   )
     return false;
 
-  const ruleKeys = value.ruleKeys as string[];
-  const ruleSets = value.ruleSets as unknown[];
-  const inputs = value.inputs as unknown[];
-  const files = value.files as Record<string, unknown>;
-  const runs = value.runs as Record<string, unknown>;
-  const ruleCount = ruleKeys.length;
+  const ruleSets: unknown[] = value.ruleSets;
+  const inputs: unknown[] = value.inputs;
+  const { files, runs } = value;
+  const ruleCount = value.ruleKeys.length;
   if (!ruleSets.every((set) => isIndexArray(set, ruleCount))) return false;
   if (
     !Object.values(files).every((file) =>
@@ -1101,7 +1104,7 @@ function packageVersion(require: NodeJS.Require, name: string): string {
   } catch {
     return "?";
   }
-  while (true) {
+  for (;;) {
     try {
       const manifest = JSON.parse(readFileSync(resolve(directory, "package.json"), "utf8"));
       if (manifest.name === name) return String(manifest.version);
@@ -1138,8 +1141,9 @@ function acquireStoreLock(root: string, dir: string): { fd: number; path: string
     // Unique claims let concurrent reclaimers remove only a dead owner's file.
     for (const entry of readdirSync(dir)) {
       if (entry === name || !entry.startsWith(STORE_LOCK_PREFIX)) continue;
-      const [ownerText, ownerNamespace] = entry.slice(STORE_LOCK_PREFIX.length).split("-");
-      const owner = Number(ownerText);
+      const claim = entry.slice(STORE_LOCK_PREFIX.length).split("-");
+      const owner = Number(claim.at(0));
+      const ownerNamespace = claim.at(1);
       if (
         !Number.isSafeInteger(owner) ||
         owner <= 0 ||
@@ -1162,7 +1166,7 @@ function acquireStoreLock(root: string, dir: string): { fd: number; path: string
       try {
         unlinkSync(resolve(dir, entry));
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        if (errorCode(error) !== "ENOENT") throw error;
       }
     }
     return lock;
@@ -1185,7 +1189,7 @@ function processIsAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    return errorCode(error) !== "ESRCH";
   }
 }
 
@@ -1209,14 +1213,14 @@ export function cleanCacheDirectory(root: string, dir: string): void {
   try {
     stats = lstatSync(dir);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (errorCode(error) === "ENOENT") return;
     throw error;
   }
   if (stats.isSymbolicLink()) {
     try {
       assertCacheDirectory(realpathSync(root), realpathSync(dir));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if (errorCode(error) === "ENOENT") {
         rmSync(dir, { force: true });
         return;
       }
@@ -1254,7 +1258,7 @@ function assertCachePath(root: string, path: string): void {
   assertCacheDirectory(root, path);
   const canonicalRoot = realpathSync(root);
   let current = path;
-  while (true) {
+  for (;;) {
     const stats = lstatSync(current, { throwIfNoEntry: false });
     if (stats) {
       let canonical: string;
