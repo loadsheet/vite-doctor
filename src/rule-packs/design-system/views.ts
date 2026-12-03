@@ -19,6 +19,7 @@ import {
 } from "../../core/internal/script-scope.js";
 import { parseScript, parseScriptResult } from "../../core/internal/script.js";
 import { TemplateNodeType, templateDirectiveBindings } from "../../core/internal/template.js";
+import type { Node, NodeOf } from "../../core/ast.js";
 import { walkScriptLocal } from "../../core/rule-authoring.js";
 import type { NuxtAppSource } from "../nuxt/rules/nuxt/file-classification.js";
 import { propertyName, unwrap } from "../nuxt/rules/nuxt/nuxt-config-ast.js";
@@ -122,7 +123,7 @@ export function viewGraph(ctx: RuleContext, graph: ComponentUsageGraph): ViewGra
         return /(?:^|\/)node_modules\//.test(named) ? undefined : null;
       }
       for (let index = 0; index < tag.length; index++)
-        if ((!index || /[A-Z]/.test(tag[index]!)) && guessable.has(tag.slice(index))) return null;
+        if ((!index || /[A-Z]/.test(tag[index])) && guessable.has(tag.slice(index))) return null;
       return undefined;
     },
     outlet(edge) {
@@ -149,7 +150,7 @@ export function viewGraph(ctx: RuleContext, graph: ComponentUsageGraph): ViewGra
 }
 
 function tagBinding(node: ComponentNode, usage: ComponentUsageFact) {
-  const tag = usage.tag.split(".")[0]!;
+  const tag = usage.tag.split(".")[0];
   const camel = camelize(tag);
   for (const name of new Set([tag, camel, pascalCase(tag)])) {
     if (usage.scope.includes(name) || node.facts.setupBindings.includes(name)) return name;
@@ -199,7 +200,7 @@ export async function projectViews(
   if (!ctx.project.nuxt) return { views, gaps: [] };
   const sources = await ctx.inventory.sourcePaths();
   for (const [index, layers] of nuxtLayerSources(ctx).entries()) {
-    const appRoot = layers[0]!.root;
+    const appRoot = layers[0].root;
     const at = appRoot === ctx.project.root ? "" : ` at ${displayPath(ctx, appRoot)}`;
     const everyRoute = `DS0008 did not count component limits on any route of the Nuxt app${at}`;
     const config = configPath(ctx, appRoot);
@@ -233,7 +234,7 @@ export async function projectViews(
       gap("unread", [app], unreadMessage);
       continue;
     }
-    const main = index === 0 && !!ctx.project.nuxt.layers?.length;
+    const main = index === 0 && !!ctx.project.nuxt.layers.length;
     const runtime = await runtimeLayouts(ctx, layers, main, sources, routes);
     if ("everywhere" in runtime) {
       const { everywhere, file } = runtime;
@@ -344,10 +345,10 @@ export async function projectViews(
         continue;
       }
       const placed = viewRoots(resolved, app, layoutFile, chain);
-      if (!placed) {
+      if ("chosenBy" in placed) {
         gap(
           "layout-name",
-          [app!],
+          [placed.chosenBy],
           (files) =>
             `${files} passes name or fallback to <NuxtLayout>, which can override every page's layout, so ${everyRoute}. Pick layouts with definePageMeta({ layout }) and render <NuxtLayout> without name or fallback.`,
         );
@@ -470,7 +471,10 @@ function layoutImport(binding: ScopeVariable | null | undefined, namespace: bool
   });
 }
 
-function usesLayoutApi(script: any, template: TemplateAstNode | null | undefined): boolean {
+function usesLayoutApi(
+  script: NodeOf<"Program"> | null | undefined,
+  template: TemplateAstNode | null | undefined,
+): boolean {
   let scope: ScopeManager | undefined;
   try {
     if (script) scope = analyzeScriptProgram(script, "module");
@@ -561,14 +565,14 @@ function referencesLayoutApi(
       } else if (identifier.name === LAYOUT_API) return true;
     }
   if (!namespaces.size) return false;
-  walkScriptLocal(ast, (node) => {
+  walkScriptLocal(ast, (node: Node) => {
     if (node.type === "MemberExpression") {
       const member = propertyName({ key: node.property, computed: node.computed });
       if (member !== null && member !== LAYOUT_API) namespaces.delete(unwrap(node.object));
     } else if (node.type === "VariableDeclarator") {
       clearDestructure(node.id, node.init);
     } else if (node.type === "ExpressionStatement") {
-      const expression = unwrap(node.expression);
+      const expression: Node | null = unwrap(node.expression);
       if (expression?.type === "AssignmentExpression" && expression.operator === "=")
         clearDestructure(expression.left, expression.right);
     }
@@ -578,10 +582,10 @@ function referencesLayoutApi(
   function clearDestructure(pattern: unknown, source: unknown) {
     const read = unwrap(source);
     if (!namespaces.has(read)) return;
-    const target = unwrap(pattern);
+    const target: Node | null | undefined = unwrap(pattern);
     if (
       target?.type === "ObjectPattern" &&
-      target.properties.every((property: { type: string }) => {
+      target.properties.every((property) => {
         if (property.type !== "Property") return false;
         const member = propertyName(property);
         return member !== null && member !== LAYOUT_API;
@@ -593,17 +597,17 @@ function referencesLayoutApi(
 
 function hasProperty(ast: unknown, name: string): boolean {
   let found = false;
-  walkScriptLocal(ast, (node) => {
+  walkScriptLocal(ast, (node: Node) => {
     if (node.type === "Property" && propertyName(node) === name) found = true;
   });
   return found;
 }
 
 function maySetRouteLayout(argument: unknown): boolean {
-  const value = unwrap(argument);
+  const value: Node | null | undefined = unwrap(argument);
   return (
     value?.type !== "ObjectExpression" ||
-    value.properties.some((property: { type: string }) => {
+    value.properties.some((property) => {
       if (property.type !== "Property") return true;
       const key = propertyName(property);
       return key === null || key === "appLayout";
@@ -614,19 +618,26 @@ function maySetRouteLayout(argument: unknown): boolean {
 function callsApi(ast: unknown, name: string, matches?: (argument: unknown) => boolean): boolean {
   let found = false;
   const names = new Set([name]);
-  walkScriptLocal(ast, (node) => {
-    if (node.type === "ImportSpecifier" && node.imported?.name === name) names.add(node.local.name);
+  walkScriptLocal(ast, (node: Node) => {
+    if (
+      node.type === "ImportSpecifier" &&
+      node.imported.type === "Identifier" &&
+      node.imported.name === name
+    )
+      names.add(node.local.name);
   });
-  walkScriptLocal(ast, (node) => {
+  walkScriptLocal(ast, (node: Node) => {
     if (found || node.type !== "CallExpression") return;
-    const callee = unwrap(node.callee);
+    const callee: Node | null = unwrap(node.callee);
     const invoked =
       callee?.type === "Identifier"
         ? names.has(callee.name)
         : callee?.type === "MemberExpression" &&
-          (callee.computed ? callee.property?.value === name : callee.property?.name === name);
+          (callee.computed
+            ? callee.property.type === "Literal" && callee.property.value === name
+            : callee.property.name === name);
     if (!invoked) return;
-    found = matches?.(node.arguments?.[0]) ?? true;
+    found = matches?.(node.arguments.at(0)) ?? true;
   });
   return found;
 }
@@ -650,14 +661,14 @@ interface LayoutChoice {
 }
 
 function staticLayout(value: unknown): LayoutChoice | "unknown" | undefined {
-  const node = unwrap(value) as { type?: string; value?: unknown } | undefined;
+  const node: Node | null | undefined = unwrap(value);
   if (node?.type !== "Literal") return "unknown";
   if (node.value === null) return undefined;
   return typeof node.value === "string" || node.value === false ? { name: node.value } : "unknown";
 }
 
 function staticPath(value: unknown): { path: string } | "unknown" {
-  const node = unwrap(value) as { type?: string; value?: unknown } | undefined;
+  const node: Node | null | undefined = unwrap(value);
   return node?.type === "Literal" && typeof node.value === "string"
     ? { path: node.value }
     : "unknown";
@@ -691,16 +702,16 @@ function routeSegment(layers: NuxtAppSource[], page: string, parent: string | nu
 }
 
 /**
- * The files a route renders and how certain Doctor is that each renders, or undefined when the
- * app picks its layout in a way Doctor cannot read. `unplacedFrom` names the files to check when
- * Doctor cannot follow a router outlet and the View stops before the route's page.
+ * The files a route renders and how certain Doctor is that each renders, or `chosenBy`, the app
+ * file, when the app picks its layout in a way Doctor cannot read. `unplacedFrom` names the files
+ * to check when Doctor cannot follow a router outlet and the View stops before the route's page.
  */
 function viewRoots(
   graph: ViewGraph,
   app: string | undefined,
   layout: string | undefined,
   chain: PageRoute[],
-): { roots: ViewRoot[]; unplacedFrom?: string[] } | undefined {
+): { roots: ViewRoot[]; unplacedFrom?: string[] } | { chosenBy: string } {
   const roots: ViewRoot[] = [];
   let from = app ? [app] : layout ? [layout] : [];
   let pages = layout ? slotPlacement(graph, layout, "default", layout, new Set()) : [DIRECT];
@@ -708,7 +719,7 @@ function viewRoots(
     roots.push({ file: app, kind: "app", ...DIRECT });
     const rendered = renderedUsages(graph, app, layout);
     const layouts = rendered.filter(({ edge }) => graph.outlet(edge) === "NuxtLayout");
-    if (layouts.some(({ usage }) => choosesLayout(usage))) return undefined;
+    if (layouts.some(({ usage }) => choosesLayout(usage))) return { chosenBy: app };
     if (layout) {
       if (layouts.length && !pages.length) from.push(layout);
       for (const mount of layouts)
@@ -779,7 +790,7 @@ function renderedUsages(
   const out: RenderedUsage[] = [];
   const expand = (node: ComponentNode, path: RenderPath, ancestors: Set<string>) => {
     for (const [index, usage] of node.facts.usages.entries()) {
-      const edge = node.renders[index]!;
+      const edge = node.renders[index];
       const target = views.target(edge);
       for (const placed of placement(views, node, usage, layout, new Set())) {
         const rendered = {
@@ -824,8 +835,8 @@ function placement(
     return [];
   if (!item.host) return [DIRECT];
   const { slot } = item.host;
-  const host = node.facts.usages[item.host.usage];
-  const edge = node.renders[item.host.usage];
+  const host = node.facts.usages.at(item.host.usage);
+  const edge = node.renders.at(item.host.usage);
   if (!host || !edge || slot === null) return [];
   const tag = pascalTag(host.tag);
   const target = views.target(edge);
