@@ -11,8 +11,9 @@ import {
   hasTypeDeclaration,
   propertyName,
   memberPath,
-  type AnyNode,
 } from "./shared.js";
+import type { AnyNode } from "../../../core/rule-authoring.js";
+import { scopeNode } from "../../../core/ast.js";
 import { wholeEnvDefineLeaks } from "./loadenv-define.js";
 
 // Modules whose `defineConfig` and `mergeConfig` wrap a Vite config; Vite+ re-exports Vite's.
@@ -209,7 +210,7 @@ export const noRuntimeObjectDefine = createRule({
         const { bindingKeys } = readAliasInitializers(ctx.file.text);
         // VITE0031 owns whole-env values; stringifying them, as this fix suggests, still leaks.
         const wholeEnv = new Set(
-          wholeEnvDefineLeaks(ctx).map(({ node }) => `${node.range[0]}:${node.range[1]}`),
+          wholeEnvDefineLeaks(ctx).map(({ node }) => `${node.start}:${node.end}`),
         );
         for (const entry of readDefineEntriesFromCurrentFile(ctx, node)) {
           if (wholeEnv.has(`${entry.valueNode.start}:${entry.valueNode.end}`)) continue;
@@ -639,7 +640,7 @@ function readAliasInitializers(source: string) {
       );
     return (
       definition.node.type === "ImportSpecifier" &&
-      propertyName(definition.node.imported) === "defineConfig"
+      propertyName(scopeNode(definition.node.imported)) === "defineConfig"
     );
   }
   function collectExecutedFunction(
@@ -758,7 +759,7 @@ function readAliasInitializers(source: string) {
         ["node:process", "process"].includes(definition.parent.source.value as string) &&
         (["ImportDefaultSpecifier", "ImportNamespaceSpecifier"].includes(definition.node.type) ||
           (definition.node.type === "ImportSpecifier" &&
-            propertyName(definition.node.imported) === "default"))
+            propertyName(scopeNode(definition.node.imported)) === "default"))
       )
         bindingKeys.set(reference.identifier.range[0], "global:process");
     }
@@ -780,9 +781,11 @@ function readAliasInitializers(source: string) {
         definition.parent.type === "ImportDeclaration" &&
         VITE_CONFIG_MODULES.includes(definition.parent.source.value as string) &&
         definition.node.type === "ImportSpecifier" &&
-        ["defineConfig", "mergeConfig"].includes(propertyName(definition.node.imported) ?? "")
+        ["defineConfig", "mergeConfig"].includes(
+          propertyName(scopeNode(definition.node.imported)) ?? "",
+        )
       )
-        (propertyName(definition.node.imported) === "mergeConfig"
+        (propertyName(scopeNode(definition.node.imported)) === "mergeConfig"
           ? mergeHelpers
           : configHelpers
         ).add(reference.identifier.range[0]);
@@ -822,7 +825,7 @@ function readAliasInitializers(source: string) {
               item.value.type === "Identifier" &&
               item.value.name === reference.identifier.name,
           );
-          const name = property?.type === "Property" ? propertyName(property.key) : null;
+          const name = property?.type === "Property" ? propertyName(scopeNode(property.key)) : null;
           if (name === "defineConfig") configHelpers.add(reference.identifier.range[0]);
           if (name === "mergeConfig") mergeHelpers.add(reference.identifier.range[0]);
         }

@@ -15,7 +15,9 @@ import { analyzeScript } from "../../../core/internal/script-scope.js";
 import { createVueScriptForParsing, parseSfcFile } from "../../../core/internal/sfc.js";
 import { sha256 } from "../../../core/internal/utils.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { memberPath, type AnyNode } from "./shared.js";
+import type { Program } from "oxc-parser";
+import { isNodeOf, scopeNode, type Node, type NodeOf } from "../../../core/ast.js";
+import { memberPath, projectRelative } from "./shared.js";
 
 const RULE_ID = "vite/hmr/no-circular-import-at-hmr-boundary";
 
@@ -37,7 +39,7 @@ export const noCircularImportAtHmrBoundary = createRule({
     return {
       async onWorkspaceEnd() {
         const graph = await ctx.inventory.importGraph();
-        const path = (file: string) => relative(ctx.project.root, file);
+        const path = projectRelative(ctx);
         const vueHmr = clientHmrSetting(ctx);
         // Vite's importer graph, which HMR propagation walks: every resolved import, re-export
         // and literal import() that survives TypeScript's type erasure.
@@ -54,7 +56,7 @@ export const noCircularImportAtHmrBoundary = createRule({
         )
           .filter((group) => group.length > 1)
           .map((group) => [...group].sort())
-          .sort((a, b) => (a[0]! < b[0]! ? -1 : 1));
+          .sort((a, b) => (a[0] < b[0] ? -1 : 1));
         for (const files of groups) {
           const boundaries = new Set(
             files.filter((file) =>
@@ -64,7 +66,7 @@ export const noCircularImportAtHmrBoundary = createRule({
           if (!boundaries.size) continue;
           const loop = loopThroughBoundary(files, boundaries, successors);
           if (!loop) continue;
-          const [edge, back] = [loop[0]!, loop[1]!];
+          const [edge, back] = [loop[0], loop[1]];
           const clientUnverified =
             ctx.project.nuxt && loop.some((item) => item.clientReachable === undefined);
           const boundary = edge.to!;
@@ -147,7 +149,7 @@ async function isComponentRecursion(
     const text = ctx.fs.readText(edge.from);
     if (!text) return false;
     const { descriptor } = await parseSfcFile(edge.from, text);
-    const setup = descriptor?.scriptSetup;
+    const setup = descriptor.scriptSetup;
     if (!setup) return false;
     const script = createVueScriptForParsing(descriptor, text);
     const scope = analyzeScript(
@@ -156,22 +158,24 @@ async function isComponentRecursion(
     );
     if (!scope) return false;
     const moduleBindings = scope.scopeManager.scopes.find(({ type }) => type === "module")?.set;
-    const declarations = (scope.ast.body as AnyNode[])
-      .filter(
-        (node) =>
-          node.type === "VariableDeclaration" &&
-          node.kind === "const" &&
-          node.range[0] >= setup.loc.start.offset &&
-          node.range[1] <= setup.loc.end.offset,
+    // `ScriptScope.ast` is untyped; it is the oxc Program the scope was built from.
+    const program: Program = scope.ast;
+    const declarations = program.body
+      .flatMap((node) =>
+        node.type === "VariableDeclaration" &&
+        node.kind === "const" &&
+        node.start >= setup.loc.start.offset &&
+        node.end <= setup.loc.end.offset
+          ? node.declarations
+          : [],
       )
-      .flatMap((node) => node.declarations as AnyNode[])
-      .filter((node) => node.id.type === "Identifier");
+      .flatMap(({ id, init }) => (id.type === "Identifier" ? [{ id, init }] : []));
     const nuxt = ctx.project.nuxt;
     const isVueAutoImport = (local: string, name: string) => {
       const entry = nuxt?.autoImports.get(local);
       return entry?.from === "vue" && entry.name === name && !entry.type;
     };
-    const vueCall = (node: AnyNode, name: string) => {
+    const vueCall = (node: Node | null, name: string): node is NodeOf<"CallExpression"> => {
       if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") return false;
       const reference = scope.references.get(node.callee);
       if (!reference) return false;
@@ -183,15 +187,20 @@ async function isComponentRecursion(
         );
       }
       return reference.resolved.defs.some((definition) => {
-        if (definition.type !== "ImportBinding") return false;
-        const { node: specifier, parent } = definition as { node: AnyNode; parent: AnyNode };
+        if (definition.type !== "ImportBinding" || definition.parent.type !== "ImportDeclaration")
+          return false;
+        const specifier = scopeNode(definition.node);
+        const parent = definition.parent;
         if (
           specifier.type !== "ImportSpecifier" ||
           specifier.importKind === "type" ||
           parent.importKind === "type"
         )
           return false;
-        const imported = specifier.imported.name ?? specifier.imported.value;
+        const imported =
+          specifier.imported.type === "Literal"
+            ? specifier.imported.value
+            : specifier.imported.name;
         return (
           (parent.source.value === "vue" && imported === name) ||
           (parent.source.value === "#imports" && isVueAutoImport(imported, name))
@@ -201,11 +210,11 @@ async function isComponentRecursion(
     if (edge.kind === "dynamic-import") {
       const loaded = declarations.find(({ init }) => {
         if (!vueCall(init, "defineAsyncComponent")) return false;
-        const loader = init.arguments[0];
+        const loader = init.arguments.at(0);
         return (
           loader?.type === "ArrowFunctionExpression" &&
           loader.body.type === "ImportExpression" &&
-          loader.body.range[0] === edge.range?.start
+          loader.body.start === edge.range?.start
         );
       });
       if (!loaded) return false;
@@ -214,7 +223,7 @@ async function isComponentRecursion(
     }
     const rendersComputedChoice = declarations.some(({ id, init }) => {
       if (!dynamicBindings.has(id.name) || !vueCall(init, "computed")) return false;
-      const getter = init.arguments[0];
+      const getter = init.arguments.at(0);
       return (
         getter?.type === "ArrowFunctionExpression" &&
         getter.params.length === 0 &&
@@ -247,7 +256,7 @@ function rendersTagBinding(component: ComponentNode, binding: string): boolean {
   });
 }
 
-function renderChoice(node: AnyNode, matches: (identifier: AnyNode) => boolean): boolean {
+function renderChoice(node: Node, matches: (identifier: NodeOf<"Identifier">) => boolean): boolean {
   switch (node.type) {
     case "Identifier":
       return matches(node);
@@ -291,10 +300,9 @@ function isSelfAcceptingModule(file: string, ctx: RuleContext): boolean {
   const { ast } = parseScriptResult(file, text);
   let found = false;
   walkAstFacts(ast, (node) => {
-    const call = node as AnyNode;
-    if (found || call.type !== "CallExpression") return;
-    if (memberPath(call.callee) !== "import.meta.hot.accept") return;
-    const first = call.arguments?.[0];
+    if (found || !isNodeOf(node, "CallExpression")) return;
+    if (memberPath(node.callee) !== "import.meta.hot.accept") return;
+    const first = node.arguments.at(0);
     found =
       !first ||
       !["Literal", "TemplateLiteral", "ArrayExpression"].includes(first.type) ||
@@ -305,6 +313,7 @@ function isSelfAcceptingModule(file: string, ctx: RuleContext): boolean {
 
 function clientHmrSetting(ctx: RuleContext): { disabled: boolean; note: string } {
   const { root } = ctx.project;
+  // Runtime evidence is untyped JSON from the Vite plugin; each field is checked before use.
   const vite = ctx.project.runtimeEvidence?.vite as
     | { clientHmr?: { root?: unknown; enabled?: unknown } }
     | undefined;

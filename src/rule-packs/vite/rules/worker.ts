@@ -7,11 +7,14 @@ import { owningWorkspacePackage } from "../../../core/internal/workspace-package
 import { resolveConst, staticConfig } from "./static-config.js";
 import {
   globalReferenceStarts,
+  isFixturePath,
+  isIdentifierNamed,
+  isServerSidePath,
   memberPath,
   readProjectSources,
   staticString,
-  type AnyNode,
 } from "./shared.js";
+import type { Node } from "../../../core/ast.js";
 import { diagnostics } from "../../../diagnostics.js";
 
 export const requireWorkerUrlPattern = createRule({
@@ -26,10 +29,10 @@ export const requireWorkerUrlPattern = createRule({
   },
   create(ctx) {
     return {
-      NewExpression(node: AnyNode) {
+      NewExpression(node) {
         if (!isWorkerConstructor(node)) return;
         if (isFixturePath(ctx.file.relativePath)) return;
-        const first = node.arguments?.[0];
+        const first = node.arguments.at(0);
         if (isStaticNewUrlWithImportMeta(first)) return;
         if (!isStaticStringOrNewUrl(first)) return;
         const path = staticString(first);
@@ -64,12 +67,12 @@ export const noDynamicWorkerUrl = createRule({
   },
   create(ctx) {
     return {
-      NewExpression(node: AnyNode) {
+      NewExpression(node) {
         if (!isWorkerConstructor(node)) return;
-        const first = node.arguments?.[0];
+        const first = node.arguments.at(0);
         if (isFixturePath(ctx.file.relativePath)) return;
-        if (first?.type !== "NewExpression" || first.callee?.name !== "URL") return;
-        if (staticString(first.arguments?.[0])) return;
+        if (first?.type !== "NewExpression" || !isIdentifierNamed(first.callee, "URL")) return;
+        if (staticString(first.arguments.at(0))) return;
         ctx.report(
           diagnostics.VITE0019({
             why: "Dynamic worker URLs cannot be statically bundled by Vite.",
@@ -104,9 +107,9 @@ export const noNodeApiInWorker = createRule({
     if (!isExplicitWorkerEntry(ctx.file.relativePath) && !workerEntries.has(ctx.file.path)) return;
     let processReferences: Set<number> | null | undefined;
     return {
-      ImportDeclaration(node: AnyNode) {
+      ImportDeclaration(node) {
         if (node.importKind === "type") return;
-        const source = String(node.source?.value ?? "");
+        const source = node.source.value;
         if (!isNodeModule(source)) return;
         ctx.report(
           diagnostics.VITE0020({
@@ -122,7 +125,7 @@ export const noNodeApiInWorker = createRule({
           },
         );
       },
-      Identifier(node: AnyNode) {
+      Identifier(node) {
         if (node.name !== "process") return;
         if (processReferences === undefined)
           processReferences = globalReferenceStarts(ctx, new Set(["process"]));
@@ -152,7 +155,7 @@ const workerUrlOrigin = "http://vite.dev";
 
 function mayBePublicWorker(ctx: RuleContext, url: string): boolean {
   if (!url.startsWith("/") || url.startsWith("//")) return false;
-  if (url.split(/[?#]/, 1)[0]!.includes("\\")) return false;
+  if (url.split(/[?#]/, 1)[0].includes("\\")) return false;
   const location = workerPublicLocation(ctx);
   if (!location) return false;
   const { publicDir, base } = location;
@@ -195,6 +198,7 @@ function decodeWorkerPath(path: string): string {
 
 function workerPublicLocation(ctx: RuleContext): PublicWorkerLocation | false {
   const { root, inventory, workspacePackages } = ctx.project;
+  // The inventory's Vite facts are untyped JSON; each field is checked before use.
   const vite = inventory?.vite as
     | { root?: string; publicDir?: string | false; base?: string }
     | undefined;
@@ -247,23 +251,23 @@ function staticPublicWorkerLocation(ctx: RuleContext, root: string): PublicWorke
     : false;
 }
 
-function isWorkerConstructor(node: AnyNode): boolean {
+function isWorkerConstructor(node: Node): boolean {
   return (
-    node?.type === "NewExpression" &&
-    (node.callee?.name === "Worker" || node.callee?.name === "SharedWorker")
+    node.type === "NewExpression" &&
+    (isIdentifierNamed(node.callee, "Worker") || isIdentifierNamed(node.callee, "SharedWorker"))
   );
 }
 
-function isStaticNewUrlWithImportMeta(node: AnyNode): boolean {
+function isStaticNewUrlWithImportMeta(node: Node | undefined): boolean {
   return Boolean(
     node?.type === "NewExpression" &&
-    node.callee?.name === "URL" &&
-    staticString(node.arguments?.[0]) &&
-    memberPath(node.arguments?.[1]) === "import.meta.url",
+    isIdentifierNamed(node.callee, "URL") &&
+    staticString(node.arguments.at(0)) &&
+    memberPath(node.arguments.at(1)) === "import.meta.url",
   );
 }
 
-function isStaticStringOrNewUrl(node: AnyNode): boolean {
+function isStaticStringOrNewUrl(node: Node | undefined): boolean {
   return Boolean(staticString(node) || node?.type === "NewExpression");
 }
 
@@ -273,14 +277,6 @@ function isNodeModule(source: string): boolean {
 
 function isExplicitWorkerEntry(path: string): boolean {
   return /\.worker\.[cm]?[jt]sx?$/.test(path) || /(?:^|\/)workers?\/.+\.[cm]?[jt]sx?$/.test(path);
-}
-
-function isServerSidePath(path: string): boolean {
-  return /(?:^|\/)(?:src\/node|server|node|packages\/vite\/src\/node)\//.test(path);
-}
-
-function isFixturePath(path: string): boolean {
-  return /(?:^|\/)(?:playground|fixtures?|test|tests|__tests__)\//.test(path);
 }
 
 async function browserWorkerEntries(ctx: RuleContext) {
@@ -293,11 +289,11 @@ async function browserWorkerEntries(ctx: RuleContext) {
     for (const match of source.text.matchAll(
       /new\s+(?:Shared)?Worker\s*\(\s*new\s+URL\s*\(\s*["'`]([^"'`]+)["'`]\s*,\s*import\.meta\.url\s*\)/g,
     )) {
-      entries.add(resolve(dirname(source.file), match[1]!));
+      entries.add(resolve(dirname(source.file), match[1]));
     }
     for (const match of source.text.matchAll(/from\s+["'`]([^"'`?]+)\?([^"'`]*)["'`]/g)) {
-      if (!/(?:^|&)(?:worker|sharedworker)(?:&|$)/.test(match[2]!)) continue;
-      entries.add(resolve(dirname(source.file), match[1]!));
+      if (!/(?:^|&)(?:worker|sharedworker)(?:&|$)/.test(match[2])) continue;
+      entries.add(resolve(dirname(source.file), match[1]));
     }
   }
   ctx.cache.set(cacheKey, entries);

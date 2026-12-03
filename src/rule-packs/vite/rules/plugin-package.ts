@@ -2,7 +2,18 @@ import { dirname, relative, resolve } from "pathe";
 import { parseScriptScope, scopeDialect } from "../../../core/internal/script-scope.js";
 import { createRule, type RuleContext, type RuleFileSystem } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
-import type { AnyNode } from "./shared.js";
+import type { Program } from "oxc-parser";
+import { exportName, isFunction } from "./shared.js";
+import {
+  isNode,
+  isNodeOf,
+  scopeNode,
+  unwrapExpression,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+  type WrapperSet,
+} from "../../../core/ast.js";
 import { isRecord } from "../../../core/internal/utils.js";
 
 const RULE_ID = "vite/plugin-package/naming-conventions";
@@ -222,7 +233,7 @@ function rootEntryTargets(manifest: Manifest): string[] {
   const exports = manifest.exports;
   if (exports !== undefined) {
     const subpaths = isRecord(exports) && Object.keys(exports).some((key) => key.startsWith("."));
-    collect(subpaths ? (exports as Record<string, unknown>)["."] : exports);
+    collect(subpaths ? exports["."] : exports);
     return targets;
   }
   collect(manifest.module);
@@ -255,40 +266,11 @@ function exportsPluginFactory(
   const key = `${file}#${wanted ?? "*"}`;
   if (depth > MAX_REEXPORT_DEPTH || seen.has(key)) return false;
   seen.add(key);
-  let program: AnyNode;
-  const pluginTypeReferences = new Map<AnyNode, boolean>();
-  try {
-    const text = fs.readText(file);
-    if (text === undefined) return false;
-    const parsed = parseScriptScope(text, { dialect: scopeDialect(file), sourceType: "module" });
-    program = parsed.ast;
-    for (const scope of parsed.scopeManager.scopes) {
-      for (const reference of scope.references) {
-        if (!reference.isTypeReference) continue;
-        const imported = reference.resolved?.defs.find((definition) => {
-          if (definition.type !== "ImportBinding") return false;
-          const specifier = definition.node;
-          return (
-            definition.parent.type === "ImportDeclaration" &&
-            definition.parent.source.value === "vite" &&
-            ((specifier.type === "ImportSpecifier" &&
-              ["Plugin", "PluginOption"].includes(exportName(specifier.imported) ?? "")) ||
-              specifier.type === "ImportNamespaceSpecifier")
-          );
-        });
-        if (imported)
-          pluginTypeReferences.set(
-            reference.identifier,
-            imported.node.type === "ImportNamespaceSpecifier",
-          );
-      }
-    }
-  } catch {
-    return false;
-  }
-  if (!program?.body) return false;
+  const parsed = parsePluginModule(fs, file);
+  if (!parsed) return false;
+  const { program, pluginTypeReferences } = parsed;
 
-  const functions = new Map<string, AnyNode>();
+  const functions = new Map<string, FunctionNode>();
   const imports = new Map<string, { from: string; name: string }>();
   for (const statement of program.body) {
     const declaration =
@@ -298,13 +280,12 @@ function exportsPluginFactory(
     if (declaration?.type === "VariableDeclaration") {
       for (const declarator of declaration.declarations) {
         const init = unwrap(declarator.init);
-        if (declarator.id?.type === "Identifier" && isFunction(init))
+        if (declarator.id.type === "Identifier" && isFunction(init))
           functions.set(declarator.id.name, init);
       }
     }
     if (statement.type !== "ImportDeclaration") continue;
-    const source = statement.source?.value;
-    for (const item of statement.specifiers ?? []) {
+    for (const item of statement.specifiers) {
       const imported =
         item.type === "ImportDefaultSpecifier"
           ? "default"
@@ -312,7 +293,7 @@ function exportsPluginFactory(
             ? exportName(item.imported)
             : null;
       if (!imported) continue;
-      const from = typeof source === "string" ? localModule(fs, file, source) : null;
+      const from = localModule(fs, file, statement.source.value);
       if (from) imports.set(item.local.name, { from, name: imported });
     }
   }
@@ -332,14 +313,14 @@ function exportsPluginFactory(
       if (exported && wants(exported)) {
         const value = unwrap(assignment.right);
         if (isFunction(value) && isPluginFactory(value, pluginTypeReferences)) return true;
-        if (value?.type === "Identifier" && isFactoryBinding(value.name)) return true;
+        if (value.type === "Identifier" && isFactoryBinding(value.name)) return true;
       }
     }
     if (statement.type === "ExportDefaultDeclaration" && wants("default")) {
       const declaration = unwrap(statement.declaration);
       if (isFunction(declaration) && isPluginFactory(declaration, pluginTypeReferences))
         return true;
-      if (declaration?.type === "Identifier" && isFactoryBinding(declaration.name)) return true;
+      if (declaration.type === "Identifier" && isFactoryBinding(declaration.name)) return true;
     }
     if (statement.type === "ExportNamedDeclaration") {
       const declaration = statement.declaration;
@@ -348,15 +329,13 @@ function exportsPluginFactory(
       if (declaration?.type === "VariableDeclaration") {
         for (const declarator of declaration.declarations) {
           const init = unwrap(declarator.init);
-          if (wants(declarator.id?.name ?? null) && isFunction(init))
+          const name = declarator.id.type === "Identifier" ? declarator.id.name : null;
+          if (wants(name) && isFunction(init))
             if (isPluginFactory(init, pluginTypeReferences)) return true;
         }
       }
-      const from =
-        typeof statement.source?.value === "string"
-          ? localModule(fs, file, statement.source.value)
-          : undefined;
-      for (const item of statement.specifiers ?? []) {
+      const from = statement.source ? localModule(fs, file, statement.source.value) : undefined;
+      for (const item of statement.specifiers) {
         if (statement.exportKind === "type" || item.exportKind === "type") continue;
         const exported = exportName(item.exported);
         const local = exportName(item.local);
@@ -370,10 +349,7 @@ function exportsPluginFactory(
       }
     }
     if (statement.type === "ExportAllDeclaration" && statement.exportKind !== "type") {
-      const from =
-        typeof statement.source?.value === "string"
-          ? localModule(fs, file, statement.source.value)
-          : null;
+      const from = localModule(fs, file, statement.source.value);
       if (from && !statement.exported && wanted !== "default")
         if (exportsPluginFactory(fs, from, wanted, depth + 1, seen)) return true;
     }
@@ -381,19 +357,62 @@ function exportsPluginFactory(
   return false;
 }
 
-function commonJsExportName(node: AnyNode): string | null {
-  if (node?.type !== "MemberExpression") return null;
+/**
+ * Parses `file` and maps each type reference to a Vite plugin type import to whether it goes
+ * through a namespace import (`vite.Plugin`) rather than a named one (`Plugin`).
+ */
+function parsePluginModule(
+  fs: RuleFileSystem,
+  file: string,
+): { program: Program; pluginTypeReferences: Map<Node, boolean> } | undefined {
+  const pluginTypeReferences = new Map<Node, boolean>();
+  try {
+    const text = fs.readText(file);
+    if (text === undefined) return undefined;
+    const parsed = parseScriptScope(text, { dialect: scopeDialect(file), sourceType: "module" });
+    // `ScriptScope.ast` is untyped; it is the oxc Program the scope was built from.
+    const program: Program = parsed.ast;
+    for (const scope of parsed.scopeManager.scopes) {
+      for (const reference of scope.references) {
+        if (!reference.isTypeReference) continue;
+        const imported = reference.resolved?.defs.find((definition) => {
+          if (definition.type !== "ImportBinding") return false;
+          const specifier = scopeNode(definition.node);
+          return (
+            definition.parent.type === "ImportDeclaration" &&
+            definition.parent.source.value === "vite" &&
+            ((specifier.type === "ImportSpecifier" &&
+              ["Plugin", "PluginOption"].includes(exportName(specifier.imported) ?? "")) ||
+              specifier.type === "ImportNamespaceSpecifier")
+          );
+        });
+        if (imported)
+          pluginTypeReferences.set(
+            scopeNode(reference.identifier),
+            imported.node.type === "ImportNamespaceSpecifier",
+          );
+      }
+    }
+    return { program, pluginTypeReferences };
+  } catch {
+    // A file that does not parse cannot export a plugin factory Doctor can see.
+    return undefined;
+  }
+}
+
+function commonJsExportName(node: Node): string | null {
+  if (node.type !== "MemberExpression") return null;
   const property =
-    node.computed && node.property?.type === "Identifier" ? null : exportName(node.property);
-  if (node.object?.type === "Identifier" && node.object.name === "module" && property === "exports")
+    node.computed && node.property.type === "Identifier" ? null : exportName(node.property);
+  if (node.object.type === "Identifier" && node.object.name === "module" && property === "exports")
     return "default";
-  if (node.object?.type === "Identifier" && node.object.name === "exports") return property;
+  if (node.object.type === "Identifier" && node.object.name === "exports") return property;
   const object = node.object;
   if (
-    object?.type === "MemberExpression" &&
-    object.object?.type === "Identifier" &&
+    object.type === "MemberExpression" &&
+    object.object.type === "Identifier" &&
     object.object.name === "module" &&
-    (!object.computed || object.property?.type === "Literal") &&
+    (!object.computed || object.property.type === "Literal") &&
     exportName(object.property) === "exports"
   )
     return property;
@@ -401,73 +420,67 @@ function commonJsExportName(node: AnyNode): string | null {
 }
 
 function isPluginFactory(
-  fn: AnyNode,
-  pluginTypeReferences: ReadonlyMap<AnyNode, boolean>,
+  fn: FunctionNode,
+  pluginTypeReferences: ReadonlyMap<Node, boolean>,
 ): boolean {
-  if (containsNode(fn.returnType, (node) => isPluginTypeReference(node, pluginTypeReferences)))
-    return true;
+  const isPluginType = (type: Node) => isPluginTypeReference(type, pluginTypeReferences);
+  if (containsNode(fn.returnType, isPluginType)) return true;
 
   const isPluginValue = (
-    node: AnyNode,
-    bindings: Map<string, AnyNode>,
+    node: Node | null | undefined,
+    bindings: Map<string, NodeOf<"VariableDeclarator">>,
     seen = new Set<string>(),
   ): boolean => {
     if (!node) return false;
     if (node.type === "VariableDeclarator") {
-      if (
-        containsNode(node.id.typeAnnotation, (type) =>
-          isPluginTypeReference(type, pluginTypeReferences),
-        )
-      )
-        return true;
+      if (containsNode(node.id.typeAnnotation, isPluginType)) return true;
       return isPluginValue(node.init, bindings, seen);
     }
-    const value = unwrap(node);
-    if (value !== node) {
-      if (
-        containsNode(node.typeAnnotation, (type) =>
-          isPluginTypeReference(type, pluginTypeReferences),
-        )
-      )
-        return true;
+    if (node.type === "TSAsExpression" || node.type === "TSSatisfiesExpression") {
+      if (containsNode(node.typeAnnotation, isPluginType)) return true;
       return isPluginValue(node.expression, bindings, seen);
     }
-    if (isPluginObject(value)) return true;
-    if (value.type === "Identifier" && !seen.has(value.name)) {
-      const next = new Set(seen).add(value.name);
-      return isPluginValue(bindings.get(value.name), bindings, next);
+    if (node.type === "TSNonNullExpression" || node.type === "ParenthesizedExpression")
+      return isPluginValue(node.expression, bindings, seen);
+    if (isPluginObject(node)) return true;
+    if (node.type === "Identifier" && !seen.has(node.name)) {
+      const next = new Set(seen).add(node.name);
+      return isPluginValue(bindings.get(node.name), bindings, next);
     }
-    if (value.type === "ArrayExpression")
-      return value.elements.some((item: AnyNode) => isPluginValue(item, bindings, seen));
-    if (value.type === "SpreadElement" || value.type === "AwaitExpression")
-      return isPluginValue(value.argument, bindings, seen);
-    if (value.type === "ConditionalExpression")
+    if (node.type === "ArrayExpression")
+      return node.elements.some((item) => isPluginValue(item, bindings, seen));
+    if (node.type === "SpreadElement" || node.type === "AwaitExpression")
+      return isPluginValue(node.argument, bindings, seen);
+    if (node.type === "ConditionalExpression")
       return (
-        isPluginValue(value.consequent, bindings, seen) ||
-        isPluginValue(value.alternate, bindings, seen)
+        isPluginValue(node.consequent, bindings, seen) ||
+        isPluginValue(node.alternate, bindings, seen)
       );
-    if (value.type === "LogicalExpression")
+    if (node.type === "LogicalExpression")
       return (
-        isPluginValue(value.right, bindings, seen) ||
-        (value.operator !== "&&" && isPluginValue(value.left, bindings, seen))
+        isPluginValue(node.right, bindings, seen) ||
+        (node.operator !== "&&" && isPluginValue(node.left, bindings, seen))
       );
     return false;
   };
-  const returnsPlugin = (node: AnyNode, bindings: Map<string, AnyNode>): boolean => {
+  const returnsPlugin = (
+    node: unknown,
+    bindings: Map<string, NodeOf<"VariableDeclarator">>,
+  ): boolean => {
     if (!node || typeof node !== "object" || isFunction(node)) return false;
     if (Array.isArray(node)) return node.some((item) => returnsPlugin(item, bindings));
-    if (node.type === "BlockStatement") {
+    if (isNodeOf(node, "BlockStatement")) {
       const local = new Map(bindings);
       for (const statement of node.body) {
         if (statement.type === "VariableDeclaration") {
           for (const declaration of statement.declarations) {
-            if (declaration.id?.type === "Identifier") local.set(declaration.id.name, declaration);
+            if (declaration.id.type === "Identifier") local.set(declaration.id.name, declaration);
           }
         }
       }
       return returnsPlugin(node.body, local);
     }
-    if (node.type === "ReturnStatement") return isPluginValue(node.argument, bindings);
+    if (isNodeOf(node, "ReturnStatement")) return isPluginValue(node.argument, bindings);
     return Object.entries(node).some(
       ([key, value]) => key !== "parent" && returnsPlugin(value, bindings),
     );
@@ -478,54 +491,53 @@ function isPluginFactory(
 }
 
 function isPluginTypeReference(
-  node: AnyNode,
-  pluginTypeReferences: ReadonlyMap<AnyNode, boolean>,
+  node: Node,
+  pluginTypeReferences: ReadonlyMap<Node, boolean>,
 ): boolean {
   if (node.type === "TSImportType") {
-    const source = node.source;
     const qualifier = node.qualifier;
     return (
-      source?.type === "Literal" &&
-      source.value === "vite" &&
+      node.source.value === "vite" &&
       qualifier?.type === "Identifier" &&
       ["Plugin", "PluginOption"].includes(qualifier.name)
     );
   }
   if (node.type !== "TSTypeReference") return false;
   const typeName = node.typeName;
-  if (typeName?.type === "Identifier") return pluginTypeReferences.get(typeName) === false;
+  if (typeName.type === "Identifier") return pluginTypeReferences.get(typeName) === false;
   return (
-    typeName?.type === "TSQualifiedName" &&
-    typeName.left?.type === "Identifier" &&
+    typeName.type === "TSQualifiedName" &&
+    typeName.left.type === "Identifier" &&
     pluginTypeReferences.get(typeName.left) === true &&
-    ["Plugin", "PluginOption"].includes(typeName.right?.name ?? "")
+    ["Plugin", "PluginOption"].includes(typeName.right.name)
   );
 }
 
-function isPluginObject(node: AnyNode): boolean {
+function isPluginObject(node: Node): boolean {
   if (node.type !== "ObjectExpression") return false;
-  const properties = (node.properties ?? []).filter(
-    (property: AnyNode) => property.type === "Property",
-  );
+  const properties = node.properties.filter((property) => property.type === "Property");
   return (
-    properties.some((property: AnyNode) => exportName(property.key) === "name") &&
-    properties.some((property: AnyNode) => {
+    properties.some((property) => exportName(property.key) === "name") &&
+    properties.some((property) => {
       const key = exportName(property.key);
       if (!key || !PLUGIN_HOOKS.has(key)) return false;
       const value = unwrap(property.value);
       return (
         isFunction(value) ||
-        (value?.type === "ObjectExpression" &&
+        (value.type === "ObjectExpression" &&
           value.properties.some(
-            (entry: AnyNode) =>
-              exportName(entry.key) === "handler" && isFunction(unwrap(entry.value)),
+            (entry) =>
+              entry.type === "Property" &&
+              exportName(entry.key) === "handler" &&
+              isFunction(unwrap(entry.value)),
           ))
       );
     })
   );
 }
 
-function containsNode(root: AnyNode, predicate: (node: AnyNode) => boolean): boolean {
+/** Whether `root` or any node below it matches; walks every own field except `parent`. */
+function containsNode(root: unknown, predicate: (node: Node) => boolean): boolean {
   const stack = [root];
   while (stack.length) {
     const node = stack.pop();
@@ -534,7 +546,7 @@ function containsNode(root: AnyNode, predicate: (node: AnyNode) => boolean): boo
       stack.push(...node);
       continue;
     }
-    if (typeof node.type === "string" && predicate(node)) return true;
+    if (isNode(node) && predicate(node)) return true;
     for (const [key, value] of Object.entries(node)) {
       if (key !== "parent" && value && typeof value === "object") stack.push(value);
     }
@@ -547,7 +559,7 @@ function fieldRange(ctx: RuleContext, file: string, text: string, field: "name" 
     (field === "keywords" ? /"keywords"\s*:/.exec(text) : null) ??
     /"name"\s*:\s*("[^"]*")/.exec(text);
   const start = match ? match.index + (match[1] ? match[0].lastIndexOf(match[1]) : 0) : 0;
-  const end = match ? start + (match[1]?.length ?? '"keywords"'.length) : 0;
+  const end = match ? start + (match.at(1)?.length ?? '"keywords"'.length) : 0;
   return ctx.helpers.rangeFromOffsets(file, text, start, end);
 }
 
@@ -569,32 +581,16 @@ function localModule(fs: RuleFileSystem, from: string, specifier: string): strin
   );
 }
 
-function unwrap(node: AnyNode): AnyNode {
-  while (
-    node &&
-    [
-      "TSAsExpression",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "ParenthesizedExpression",
-    ].includes(node.type)
-  )
-    node = node.expression;
-  return node;
-}
+// Kept local: this set leaves `<T>x` assertions in place, so `<Plugin>{...}` is not read as typed.
+const PLUGIN_WRAPPERS: WrapperSet = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "ParenthesizedExpression",
+]);
 
-function isFunction(node: AnyNode): boolean {
-  return (
-    node?.type === "FunctionDeclaration" ||
-    node?.type === "FunctionExpression" ||
-    node?.type === "ArrowFunctionExpression"
-  );
-}
-
-function exportName(node: AnyNode): string | null {
-  if (!node) return null;
-  if (node.type === "Identifier") return node.name;
-  return typeof node.value === "string" ? node.value : null;
+function unwrap<T extends Node | null>(node: T) {
+  return unwrapExpression(node, PLUGIN_WRAPPERS);
 }
 
 function isFile(fs: RuleFileSystem, path: string): boolean {

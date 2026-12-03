@@ -5,9 +5,10 @@ import {
   type TemplateAttributeNode,
   type TemplateDirectiveNode,
 } from "../../../core/index.js";
-import { staticString, type AnyNode } from "./shared.js";
+import { isFixturePath, isServerSidePath, staticString } from "./shared.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { parentOf } from "../../../core/ast.js";
+import { isNodeOf, parentOf, type Node } from "../../../core/ast.js";
+import { isRecord } from "../../../core/internal/utils.js";
 
 export const noPublicSrcImport = createRule({
   meta: {
@@ -21,9 +22,9 @@ export const noPublicSrcImport = createRule({
   },
   create(ctx) {
     return {
-      ImportDeclaration(node: AnyNode) {
-        const source = String(node.source?.value ?? "");
-        const query = source.split("#", 1)[0]?.split("?")[1];
+      ImportDeclaration(node) {
+        const source = node.source.value;
+        const query = source.split("#", 1).at(0)?.split("?").at(1);
         if (query?.split("&").some((part) => part === "raw" || part === "inline")) return;
         if (!isPublicImport(ctx, source)) return;
         ctx.report(
@@ -88,7 +89,7 @@ export const noSrcAbsolutePublicUrl = createRule({
 });
 
 function isAssetAttribute(tag: string, attribute: string): boolean {
-  return Object.hasOwn(assetAttributes, tag) && assetAttributes[tag]!.includes(attribute);
+  return Object.hasOwn(assetAttributes, tag) && assetAttributes[tag].includes(attribute);
 }
 
 const transformedVueAssets: Record<string, string[]> = {
@@ -123,15 +124,16 @@ export const noDynamicNewUrl = createRule({
   },
   create(ctx) {
     return {
-      NewExpression(node: AnyNode) {
-        if (node.callee?.name !== "URL") return;
+      NewExpression(node) {
+        if (identifierName(node.callee) !== "URL") return;
         if (
-          isToolingOrServerPath(ctx.file.relativePath) ||
+          isServerSidePath(ctx.file.relativePath) ||
           isFixturePath(ctx.file.relativePath) ||
           isNodeSideModule(ctx.file.scriptAst)
         )
           return;
-        const [first, second] = node.arguments ?? [];
+        const first = node.arguments.at(0);
+        const second = node.arguments.at(1);
         if (!second || !ctx.file.text.slice(second.start, second.end).endsWith("import.meta.url"))
           return;
         if (
@@ -159,20 +161,20 @@ export const noDynamicNewUrl = createRule({
   },
 });
 
-function isAssetUrlTemplate(node: AnyNode): boolean {
+function isAssetUrlTemplate(node: Node | undefined): boolean {
   return (
-    node?.type === "TemplateLiteral" && /^(?:\.{1,2}\/|\/)/.test(node.quasis?.[0]?.value?.raw ?? "")
+    node?.type === "TemplateLiteral" && /^(?:\.{1,2}\/|\/)/.test(node.quasis.at(0)?.value.raw ?? "")
   );
 }
 
-function isConfiguredAliasTemplate(node: AnyNode, viteInventory: unknown): boolean {
+function isConfiguredAliasTemplate(node: Node | undefined, viteInventory: unknown): boolean {
   if (node?.type !== "TemplateLiteral") return false;
-  const prefix = node.quasis?.[0]?.value?.raw ?? "";
+  const prefix = node.quasis.at(0)?.value.raw ?? "";
   if (!prefix || /^(?:\.{1,2}\/|\/)/.test(prefix)) return false;
-  const aliases = (viteInventory as { aliases?: unknown })?.aliases;
+  const aliases = isRecord(viteInventory) ? viteInventory.aliases : undefined;
   if (Array.isArray(aliases)) {
     return aliases.some((alias) => {
-      const find = typeof alias === "string" ? alias : (alias as { find?: unknown })?.find;
+      const find = typeof alias === "string" ? alias : isRecord(alias) ? alias.find : undefined;
       if (typeof find === "string") return prefix === find || prefix.startsWith(`${find}/`);
       if (find instanceof RegExp) {
         // Stateful aliases depend on resolver call order and must not be probed here.
@@ -195,7 +197,7 @@ function isPublicImport(ctx: RuleContext, source: string): boolean {
       ? viteInventory.publicDir
       : undefined;
   if (publicDir === false || publicDir === "") return false;
-  const path = source.split(/[?#]/)[0]!;
+  const path = source.split(/[?#]/)[0];
   if (isStaticDataImport(path)) return false;
   let target: string | undefined;
   if (path.startsWith("./") || path.startsWith("../"))
@@ -220,46 +222,51 @@ function isStaticDataImport(source: string): boolean {
   return /\.(?:json|json5)(?:\?.*)?$/i.test(source);
 }
 
-function isAssetUrlContext(node: AnyNode): boolean {
+function isAssetUrlContext(node: Node): boolean {
   const parent = parentOf(node);
   if (parent?.type === "VariableDeclarator") {
-    const name = parent.id?.name ?? "";
+    const name = identifierName(parent.id) ?? "";
     return /(asset|image|img|icon|logo|sprite|src|source|media|font)/i.test(name);
   }
   if (parent?.type === "AssignmentExpression") {
-    const name = parent.left?.name ?? parent.left?.property?.name ?? "";
+    const name = identifierName(parent.left) ?? objectMemberName(parent.left) ?? "";
     return /(asset|image|img|icon|logo|sprite|src|source|media|font)/i.test(name);
   }
   if (parent?.type === "CallExpression") {
-    const callee = parent.callee?.name ?? parent.callee?.property?.name ?? "";
+    const callee = identifierName(parent.callee) ?? objectMemberName(parent.callee) ?? "";
     return !["fetch", "$fetch", "open", "URL", "fileURLToPath"].includes(callee);
   }
   if (parent?.type === "MemberExpression") {
-    const name = parent.property?.name ?? "";
+    const name = identifierName(parent.property) ?? "";
     return /^(src|href|poster)$/.test(name);
   }
   return false;
 }
 
-function isToolingOrServerPath(path: string): boolean {
-  return /(?:^|\/)(?:src\/node|server|node|packages\/vite\/src\/node)\//.test(path);
+/** The name of an identifier or private name; `undefined` for any other node. */
+function identifierName(node: Node): string | undefined {
+  return node.type === "Identifier" || node.type === "PrivateIdentifier" ? node.name : undefined;
+}
+
+/** The property identifier of `a.b`, and of `a[b]`, where `b` is read as a name, not a value. */
+function objectMemberName(node: Node): string | undefined {
+  return node.type === "MemberExpression" ? identifierName(node.property) : undefined;
 }
 
 // Vite only rewrites new URL(..., import.meta.url) in client bundles. Modules that import the
 // Vite API or Node builtins are plugin or server code that Vite never bundles for the browser.
-function isNodeSideModule(program: AnyNode): boolean {
-  return (program?.body ?? []).some((statement: AnyNode) => {
+function isNodeSideModule(program: unknown): boolean {
+  if (!isNodeOf(program, "Program")) return false;
+  return program.body.some((statement) => {
     if (statement.type !== "ImportDeclaration") return false;
     if (statement.importKind === "type") return false;
-    const source = statement.source?.value;
-    if (source !== "vite" && !source?.startsWith("node:")) return false;
+    const source = statement.source.value;
+    if (source !== "vite" && !source.startsWith("node:")) return false;
     return (
-      statement.specifiers?.length === 0 ||
-      statement.specifiers.some((specifier: AnyNode) => specifier.importKind !== "type")
+      statement.specifiers.length === 0 ||
+      statement.specifiers.some(
+        (specifier) => specifier.type !== "ImportSpecifier" || specifier.importKind !== "type",
+      )
     );
   });
-}
-
-function isFixturePath(path: string): boolean {
-  return /(?:^|\/)(?:playground|fixtures?|test|tests|__tests__)\//.test(path);
 }

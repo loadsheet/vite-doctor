@@ -1,21 +1,24 @@
 import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
 import {
+  bindsName,
+  exportName,
+  isFunction,
   isViteConfigFile,
+  memberName,
   memberPath,
-  propertyName,
-  staticString,
-  type AnyNode,
 } from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import {
+  isNode,
+  parentOf,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  type FunctionNode,
+  type Node,
+} from "../../../core/ast.js";
 
 const nodeSideImports = new Set(["vite", "vite-plus", "vitest/config"]);
 const nodeUrlModules = new Set(["node:url", "url"]);
-const functionTypes = new Set([
-  "ArrowFunctionExpression",
-  "FunctionExpression",
-  "FunctionDeclaration",
-]);
 
 export const noUrlPathnameAsFsPath = createRule({
   meta: {
@@ -31,17 +34,16 @@ export const noUrlPathnameAsFsPath = createRule({
   create(ctx) {
     let inScope = isViteConfigFile(ctx.file.relativePath);
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         inScope ||= node.body.some(
-          (statement: AnyNode) =>
+          (statement) =>
             statement.type === "ImportDeclaration" &&
             nodeSideImports.has(String(statement.source.value)),
         );
       },
-      "MemberExpression:exit"(node: AnyNode) {
+      "MemberExpression:exit"(node) {
         if (!inScope) return;
-        const property = node.computed ? staticString(node.property) : propertyName(node.property);
-        if (property !== "pathname") return;
+        if (memberName(node) !== "pathname") return;
         const object = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
         if (!isModuleFileUrl(object) && !isModuleFileUrlConst(object)) return;
         ctx.report(
@@ -56,46 +58,48 @@ export const noUrlPathnameAsFsPath = createRule({
   },
 });
 
-function isModuleFileUrl(input: AnyNode): boolean {
+function isModuleFileUrl(input: Node | null | undefined): boolean {
   const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
   if (node?.type !== "NewExpression" || node.callee.type !== "Identifier") return false;
   if (!isWhatwgUrl(node, node.callee.name)) return false;
-  const base = node.arguments.length === 1 ? node.arguments[0] : node.arguments[1];
+  const base = node.arguments.at(node.arguments.length === 1 ? 0 : 1);
   return node.arguments.length <= 2 && memberPath(base) === "import.meta.url";
 }
 
 // The global URL, or URL imported from node:url under any local name.
-function isWhatwgUrl(node: AnyNode, name: string): boolean {
+function isWhatwgUrl(node: Node, name: string): boolean {
   const binding = findBinding(node, name);
   if (!binding) return name === "URL";
   return (
     binding.type === "ImportDeclaration" &&
-    nodeUrlModules.has(String(binding.source.value)) &&
+    nodeUrlModules.has(binding.source.value) &&
     binding.specifiers.some(
-      (specifier: AnyNode) =>
-        specifier.local?.name === name &&
+      (specifier) =>
+        specifier.local.name === name &&
         specifier.type === "ImportSpecifier" &&
-        (specifier.imported?.name ?? specifier.imported?.value) === "URL",
+        exportName(specifier.imported) === "URL",
     )
   );
 }
 
-function isModuleFileUrlConst(node: AnyNode): boolean {
-  if (node?.type !== "Identifier") return false;
+function isModuleFileUrlConst(node: Node): boolean {
+  if (node.type !== "Identifier") return false;
   const binding = findBinding(node, node.name);
+  const declaration = binding && parentOf(binding);
   return (
     binding?.type === "VariableDeclarator" &&
-    parentOf(binding)?.kind === "const" &&
+    declaration?.type === "VariableDeclaration" &&
+    declaration.kind === "const" &&
     binding.id.type === "Identifier" &&
     isModuleFileUrl(binding.init)
   );
 }
 
 // The nearest declaration of `name` visible from `from`, or null for a global.
-function findBinding(from: AnyNode, name: string): AnyNode {
+function findBinding(from: Node, name: string): Node | null {
   for (let current = parentOf(from); current; current = parentOf(current)) {
-    if (functionTypes.has(current.type)) {
-      if (current.params.some((param: AnyNode) => bindsName(param, name))) return current;
+    if (isFunction(current)) {
+      if (current.params.some((param) => bindsName(param, name))) return current;
       if (current.type === "FunctionExpression" && current.id?.name === name) return current;
       const hoisted = findVarBinding(current, name);
       if (hoisted) return hoisted;
@@ -108,9 +112,7 @@ function findBinding(from: AnyNode, name: string): AnyNode {
           ? statement.declaration
           : statement;
       if (declaration?.type === "VariableDeclaration") {
-        const declarator = declaration.declarations.find((item: AnyNode) =>
-          bindsName(item.id, name),
-        );
+        const declarator = declaration.declarations.find((item) => bindsName(item.id, name));
         if (declarator) return declarator;
       }
       if (
@@ -120,7 +122,7 @@ function findBinding(from: AnyNode, name: string): AnyNode {
         return declaration;
       if (
         declaration?.type === "ImportDeclaration" &&
-        declaration.specifiers.some((specifier: AnyNode) => specifier.local?.name === name)
+        declaration.specifiers.some((specifier) => specifier.local.name === name)
       )
         return declaration;
     }
@@ -131,49 +133,31 @@ function findBinding(from: AnyNode, name: string): AnyNode {
 // `var` declarations are scoped to the containing function, even when nested
 // inside a conditional, loop, or try statement. Do not descend into nested
 // functions, which introduce a separate var scope.
-function findVarBinding(fn: AnyNode, name: string): AnyNode | null {
-  let found: AnyNode | null = null;
-  const visit = (node: AnyNode) => {
-    if (!node || found) return;
-    if (node !== fn && functionTypes.has(node.type)) return;
-    if (node.type === "ClassDeclaration" || node.type === "ClassExpression") return;
+function findVarBinding(fn: FunctionNode, name: string): Node | null {
+  const visit = (node: Node): Node | null => {
+    if (node !== fn && isFunction(node)) return null;
+    if (node.type === "ClassDeclaration" || node.type === "ClassExpression") return null;
     if (node.type === "VariableDeclaration" && node.kind === "var") {
-      const declarator = node.declarations.find((item: AnyNode) => bindsName(item.id, name));
-      if (declarator) {
-        found = declarator;
-        return;
-      }
+      const declarator = node.declarations.find((item) => bindsName(item.id, name));
+      if (declarator) return declarator;
     }
     for (const [key, value] of Object.entries(node)) {
       if (key === "__doctorParent" || key === "parent") continue;
-      if (Array.isArray(value)) {
-        for (const child of value) if (child && typeof child === "object") visit(child as AnyNode);
-      } else if (value && typeof value === "object") visit(value as AnyNode);
-      if (found) return;
+      for (const child of Array.isArray(value) ? value : [value]) {
+        const found = isNode(child) ? visit(child) : null;
+        if (found) return found;
+      }
     }
+    return null;
   };
-  visit(fn.body);
-  return found;
+  return fn.body ? visit(fn.body) : null;
 }
 
-function scopeStatements(node: AnyNode): AnyNode[] {
+function scopeStatements(node: Node): ReadonlyArray<Node | null> {
   if (node.type === "Program" || node.type === "BlockStatement" || node.type === "StaticBlock")
     return node.body;
-  if (node.type === "SwitchStatement")
-    return node.cases.flatMap((item: AnyNode) => item.consequent);
+  if (node.type === "SwitchStatement") return node.cases.flatMap((item) => item.consequent);
   if (node.type === "ForStatement") return [node.init];
   if (node.type === "ForInStatement" || node.type === "ForOfStatement") return [node.left];
   return [];
-}
-
-function bindsName(pattern: AnyNode, name: string): boolean {
-  if (pattern?.type === "Identifier") return pattern.name === name;
-  if (pattern?.type === "AssignmentPattern") return bindsName(pattern.left, name);
-  if (pattern?.type === "RestElement") return bindsName(pattern.argument, name);
-  if (pattern?.type === "TSParameterProperty") return bindsName(pattern.parameter, name);
-  if (pattern?.type === "ArrayPattern")
-    return pattern.elements.some((item: AnyNode) => bindsName(item, name));
-  if (pattern?.type === "ObjectPattern")
-    return pattern.properties.some((item: AnyNode) => bindsName(item.value ?? item.argument, name));
-  return false;
 }

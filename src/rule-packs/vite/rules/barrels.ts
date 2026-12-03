@@ -1,4 +1,5 @@
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "pathe";
+import type { Declaration } from "oxc-parser";
 import type ts from "typescript";
 import { createRule, type ImportGraph, type RuleContext } from "../../../core/index.js";
 import { loadTypeScript } from "../../../core/internal/lazy-parsers.js";
@@ -6,9 +7,9 @@ import { parseScript } from "../../../core/internal/script.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { htmlModuleScripts, importSites } from "./html-module-scripts.js";
-import type { AnyNode } from "./shared.js";
+import { exportName } from "./shared.js";
 import { isRecord } from "../../../core/internal/utils.js";
-import { patternNames } from "../../../core/ast.js";
+import { isNodeOf, patternNames, type Node } from "../../../core/ast.js";
 
 const MIN_BARREL_MODULES = 3;
 const MAX_TRACE_DEPTH = 8;
@@ -60,10 +61,10 @@ export const noBarrelFiles = createRule({
     }
     if ((await buildOnly).has(ctx.file.path)) return;
     return {
-      ImportDeclaration(node: AnyNode) {
+      ImportDeclaration(node) {
         if (node.importKind === "type") return;
-        const specifier = node.source?.value;
-        if (typeof specifier !== "string" || !node.specifiers?.length) return;
+        const specifier = node.source.value;
+        if (!node.specifiers.length) return;
         const barrel = resolveSpecifier(ctx, ctx.file.path, specifier);
         if (!barrel || barrel === ctx.file.path) return;
         const info = moduleInfo(ctx, barrel);
@@ -72,7 +73,7 @@ export const noBarrelFiles = createRule({
         const imports: Array<{ local: string; origin: Origin }> = [];
         for (const item of node.specifiers) {
           if (item.type === "ImportNamespaceSpecifier") return;
-          if (item.importKind === "type") continue;
+          if (item.type === "ImportSpecifier" && item.importKind === "type") continue;
           const imported =
             item.type === "ImportDefaultSpecifier" ? "default" : exportName(item.imported);
           if (!imported) return;
@@ -185,7 +186,8 @@ async function htmlClientEntries(ctx: RuleContext, fromBuild: ReadonlySet<string
         continue;
       }
       const program = parseScript(`${page}.inline.js`, script.text, "js");
-      if (program) for (const site of importSites(program)) add(site.specifier);
+      if (isNodeOf(program, "Program"))
+        for (const site of importSites(program)) add(site.specifier);
     }
   }
   return entries;
@@ -223,8 +225,8 @@ function analyzeModule(ctx: RuleContext, file: string): ModuleInfo | null {
   if (!SCRIPT_EXTENSIONS.includes(extname(file))) return null;
   const text = ctx.fs.readText(file);
   if (text === undefined) return null;
-  const program = parseScript(file, text) as AnyNode;
-  if (!program?.body) return null;
+  const program = parseScript(file, text);
+  if (!isNodeOf(program, "Program")) return null;
 
   const exports = new Map<string, Binding>();
   const stars: Array<string | null> = [];
@@ -232,8 +234,10 @@ function analyzeModule(ctx: RuleContext, file: string): ModuleInfo | null {
   const reexported = new Set<string>();
   const reexportedBindings = new Set<string>();
   let reexportOnly = !isGenerated(relative(ctx.project.root, file), text);
-  const target = (source: AnyNode) =>
-    typeof source?.value === "string" ? resolveSpecifier(ctx, file, source.value) : null;
+  const target = (source: Node) =>
+    source.type === "Literal" && typeof source.value === "string"
+      ? resolveSpecifier(ctx, file, source.value)
+      : null;
   const reexport = (from: string | null, name: string, type: boolean): Binding => {
     if (!from) return { kind: "unknown" };
     if (!type) reexported.add(from);
@@ -244,8 +248,8 @@ function analyzeModule(ctx: RuleContext, file: string): ModuleInfo | null {
     switch (statement.type) {
       case "ImportDeclaration": {
         const from = target(statement.source);
-        if (statement.importKind !== "type" && !statement.specifiers?.length) reexportOnly = false;
-        for (const item of statement.specifiers ?? []) {
+        if (statement.importKind !== "type" && !statement.specifiers.length) reexportOnly = false;
+        for (const item of statement.specifiers) {
           const name =
             item.type === "ImportDefaultSpecifier"
               ? "default"
@@ -256,7 +260,9 @@ function analyzeModule(ctx: RuleContext, file: string): ModuleInfo | null {
             imported.set(item.local.name, {
               from,
               name,
-              type: statement.importKind === "type" || item.importKind === "type",
+              type:
+                statement.importKind === "type" ||
+                (item.type === "ImportSpecifier" && item.importKind === "type"),
             });
         }
         break;
@@ -282,7 +288,7 @@ function analyzeModule(ctx: RuleContext, file: string): ModuleInfo | null {
           break;
         }
         const from = statement.source ? target(statement.source) : undefined;
-        for (const item of statement.specifiers ?? []) {
+        for (const item of statement.specifiers) {
           const exported = exportName(item.exported);
           const local = exportName(item.local);
           if (!exported || !local) continue;
@@ -303,12 +309,11 @@ function analyzeModule(ctx: RuleContext, file: string): ModuleInfo | null {
         break;
       }
       case "ExportDefaultDeclaration": {
-        const binding =
-          statement.declaration?.type === "Identifier"
-            ? imported.get(statement.declaration.name)
-            : undefined;
-        if (binding) {
-          if (!binding.type) reexportedBindings.add(statement.declaration.name);
+        const local =
+          statement.declaration.type === "Identifier" ? statement.declaration.name : undefined;
+        const binding = local === undefined ? undefined : imported.get(local);
+        if (local !== undefined && binding) {
+          if (!binding.type) reexportedBindings.add(local);
           exports.set("default", reexport(binding.from, binding.name, binding.type));
         } else {
           exports.set("default", { kind: "local", type: false });
@@ -366,7 +371,7 @@ function traceExport(
     const origin = traceExport(ctx, star, name, depth + 1, seen);
     if (origin) found.push(origin);
   }
-  return found.length === 1 ? found[0]! : null;
+  return found.length === 1 ? found[0] : null;
 }
 
 function directImports(
@@ -464,7 +469,7 @@ function aliasBases(ctx: RuleContext, specifier: string): string[] {
   if (bases.length) return bases;
   const alias = /^[@~]\/(.*)$/.exec(specifier);
   if (!alias) return [];
-  return ["src", "app", ""].map((dir) => resolve(ctx.project.root, dir, alias[1]!));
+  return ["src", "app", ""].map((dir) => resolve(ctx.project.root, dir, alias[1]));
 }
 
 function tsconfigPaths(ctx: RuleContext): Array<[string, string[]]> {
@@ -479,6 +484,7 @@ function tsconfigPaths(ctx: RuleContext): Array<[string, string[]]> {
     const config = ts.readConfigFile(file, (path) => ctx.fs.readText(path));
     if (config.error) continue;
     const parsed = ts.parseJsonConfigFileContent(config.config, configHost(ctx), ctx.project.root);
+    // TypeScript sets `pathsBasePath` on parsed options but leaves it out of the public type.
     const options = parsed.options as ts.CompilerOptions & { pathsBasePath?: string };
     const base = options.baseUrl ?? options.pathsBasePath ?? ctx.project.root;
     for (const [pattern, targets] of Object.entries(options.paths ?? {}))
@@ -516,7 +522,8 @@ function isPackageEntry(ctx: RuleContext, file: string): boolean {
             const concreteKey = entry.key.replaceAll("*", match.subpath);
             const selected = entries
               .filter((item) => item.key && matchesSubpath(item.key, concreteKey))
-              .sort((a, b) => compareExportKeys(a.key!, b.key!))[0];
+              .sort((a, b) => compareExportKeys(a.key!, b.key!))
+              .at(0);
             if (selected?.key !== entry.key) continue;
           }
           return true;
@@ -620,22 +627,16 @@ function isGenerated(relativePath: string, text: string): boolean {
   );
 }
 
-function isTypeDeclaration(node: AnyNode): boolean {
+function isTypeDeclaration(node: Declaration): boolean {
   return (
     node.type === "TSInterfaceDeclaration" ||
     node.type === "TSTypeAliasDeclaration" ||
-    node.declare === true
+    ("declare" in node && node.declare === true)
   );
 }
 
-function declaredNames(node: AnyNode): string[] {
+function declaredNames(node: Declaration): string[] {
   if (node.type === "VariableDeclaration")
-    return node.declarations.flatMap((declaration: AnyNode) => patternNames(declaration.id));
-  return node.id?.name ? [node.id.name] : [];
-}
-
-function exportName(node: AnyNode): string | null {
-  if (!node) return null;
-  if (node.type === "Identifier") return node.name;
-  return typeof node.value === "string" ? node.value : null;
+    return node.declarations.flatMap((declaration) => patternNames(declaration.id));
+  return node.id?.type === "Identifier" && node.id.name ? [node.id.name] : [];
 }

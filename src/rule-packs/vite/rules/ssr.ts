@@ -1,7 +1,7 @@
 import { createRule } from "../../../core/index.js";
-import { globalReferenceStarts, isLikelySsrFile, staticString, type AnyNode } from "./shared.js";
+import { globalReferenceStarts, isLikelySsrFile, staticString } from "./shared.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { parentOf } from "../../../core/ast.js";
+import { parentOf, type Node } from "../../../core/ast.js";
 
 export const noBrowserGlobalInSsrEntry = createRule({
   meta: {
@@ -17,7 +17,7 @@ export const noBrowserGlobalInSsrEntry = createRule({
     if (!isLikelySsrFile(ctx.file.relativePath)) return;
     let globalReferences: Set<number> | null | undefined;
     return {
-      Identifier(node: AnyNode) {
+      Identifier(node) {
         if (!globalNames.has(node.name)) return;
         const name = node.name === "globalThis" ? staticMemberName(parentOf(node)) : node.name;
         if (!name || !browserGlobals.has(name)) return;
@@ -59,12 +59,13 @@ const browserGlobals = new Set([
 
 const globalNames = new Set([...browserGlobals, "globalThis"]);
 
-function staticMemberName(node: AnyNode): string | null {
+function staticMemberName(node: Node | undefined): string | null {
   if (node?.type !== "MemberExpression") return null;
-  return node.computed ? staticString(node.property) : (node.property?.name ?? null);
+  if (node.computed) return staticString(node.property);
+  return node.property.type === "Identifier" ? node.property.name : null;
 }
 
-function isExcludedFromSsr(node: AnyNode): boolean {
+function isExcludedFromSsr(node: Node): boolean {
   let child = node;
   for (let parent = parentOf(child); parent; parent = parentOf(child)) {
     if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
@@ -82,19 +83,22 @@ function isExcludedFromSsr(node: AnyNode): boolean {
   return false;
 }
 
-function ssrBoolean(node: AnyNode): boolean | undefined {
-  if (!node) return undefined;
+function ssrBoolean(node: Node): boolean | undefined {
   if (node.type === "Literal" && typeof node.value === "boolean") return node.value;
-  if (["TSAsExpression", "TSNonNullExpression", "TSSatisfiesExpression"].includes(node.type))
+  if (
+    node.type === "TSAsExpression" ||
+    node.type === "TSNonNullExpression" ||
+    node.type === "TSSatisfiesExpression"
+  )
     return ssrBoolean(node.expression);
   if (node.type === "MemberExpression" && staticMemberName(node) === "SSR") {
     const env = node.object;
-    const meta = env?.object;
+    const meta = env.type === "MemberExpression" ? env.object : undefined;
     if (
       staticMemberName(env) === "env" &&
       meta?.type === "MetaProperty" &&
-      meta.meta?.name === "import" &&
-      meta.property?.name === "meta"
+      meta.meta.name === "import" &&
+      meta.property.name === "meta"
     )
       return true;
   }
@@ -114,11 +118,17 @@ function ssrBoolean(node: AnyNode): boolean | undefined {
       if (left === false && right === false) return false;
     }
   }
-  if (node.type === "BinaryExpression" && ["===", "!==", "==", "!="].includes(node.operator)) {
+  if (
+    node.type === "BinaryExpression" &&
+    (node.operator === "===" ||
+      node.operator === "!==" ||
+      node.operator === "==" ||
+      node.operator === "!=")
+  ) {
     const left = ssrBoolean(node.left);
     const right = ssrBoolean(node.right);
     if (left !== undefined && right !== undefined)
-      return ["===", "=="].includes(node.operator) ? left === right : left !== right;
+      return node.operator === "===" || node.operator === "==" ? left === right : left !== right;
   }
   return undefined;
 }

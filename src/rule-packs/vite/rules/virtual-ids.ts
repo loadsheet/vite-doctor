@@ -7,8 +7,9 @@ import { parseScript } from "../../../core/internal/script.js";
 import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { htmlModuleScripts, importSites, type ImportSite } from "./html-module-scripts.js";
-import { memberPath, propertyName, type AnyNode } from "./shared.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import { memberPath, propertyName } from "./shared.js";
+import type { AnyNode } from "../../../core/rule-authoring.js";
+import { isNodeOf, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 const RULE_ID = "vite/plugin/no-fragment-in-virtual-id";
 const UNKNOWN = Symbol("unknown");
@@ -1193,7 +1194,7 @@ async function htmlEntryModules(
       }
       const { offset } = script;
       const program = parseScript(`${page}.inline.js`, script.text, "js");
-      if (!program) continue;
+      if (!isNodeOf(program, "Program")) continue;
       for (const site of importSites(program)) {
         enqueue(dependency(page, app, site.specifier), app, evidence);
         if (site.specifier.includes("#"))

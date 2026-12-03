@@ -9,6 +9,7 @@ import {
   scriptScope,
   type ScriptScope,
 } from "../../../core/internal/script-scope.js";
+import { isRecord } from "../../../core/internal/utils.js";
 import { VITE_CONFIG_FILES } from "../../../core/internal/vite-config-file.js";
 import { diagnostics } from "../../../diagnostics.js";
 import {
@@ -31,9 +32,8 @@ import {
   propertyName,
   readViteConfigFacts,
   staticString,
-  type AnyNode,
 } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
+import { parentOf, type Node } from "../../../core/ast.js";
 
 export const noUntypedEnv = createRule({
   meta: {
@@ -47,7 +47,7 @@ export const noUntypedEnv = createRule({
   },
   create(ctx) {
     return {
-      MemberExpression(node: AnyNode) {
+      MemberExpression(node) {
         const name = importMetaEnvKey(node);
         if (!name || builtInEnvKeys.has(name)) return;
         // Declaring a key Vite never exposes would type a value that is always undefined.
@@ -85,7 +85,7 @@ export const noClientSecretPattern = createRule({
   create(ctx) {
     const exposure = envExposureEvidence(ctx.project.runtimeEvidence?.vite, ctx.project.root);
     return {
-      MemberExpression(node: AnyNode) {
+      MemberExpression(node) {
         const name = importMetaEnvKey(node);
         if (!name || !looksLikeSecretName(name)) return;
         if (
@@ -121,15 +121,10 @@ interface EnvExposureEvidence {
 }
 
 function envExposureEvidence(runtime: unknown, root: string): EnvExposureEvidence | undefined {
-  if (!runtime || typeof runtime !== "object" || Array.isArray(runtime)) return;
-  const evidence = (runtime as Record<string, unknown>).envExposure;
-  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) return;
-  const {
-    root: owner,
-    prefixes,
-    defineKeys,
-    hasObjectDefine,
-  } = evidence as Record<string, unknown>;
+  if (!isRecord(runtime)) return;
+  const evidence = runtime.envExposure;
+  if (!isRecord(evidence)) return;
+  const { root: owner, prefixes, defineKeys, hasObjectDefine } = evidence;
   if (
     owner !== root ||
     !Array.isArray(prefixes) ||
@@ -154,8 +149,8 @@ export const preferDirectImportMetaEnvAccess = createRule({
   },
   create(ctx) {
     return {
-      VariableDeclarator(node: AnyNode) {
-        if (node.id?.type !== "ObjectPattern") return;
+      VariableDeclarator(node) {
+        if (node.id.type !== "ObjectPattern") return;
         if (memberPath(node.init) !== "import.meta.env") return;
         ctx.report(
           diagnostics.VITE0012({
@@ -264,8 +259,8 @@ const vitestEnvKeys = new Set([
   "VITEST_WORKER_ID",
 ]);
 
-function importMetaEnvKey(node: AnyNode): string | null {
-  if (node?.type !== "MemberExpression") return null;
+function importMetaEnvKey(node: Node): string | null {
+  if (node.type !== "MemberExpression") return null;
   if (memberPath(node.object) !== "import.meta.env") return null;
   return node.computed ? staticString(node.property) : propertyName(node.property);
 }
@@ -289,7 +284,7 @@ export const noUnprefixedClientEnv = createRule({
   },
   create(ctx) {
     return {
-      MemberExpression(node: AnyNode) {
+      MemberExpression(node) {
         const name = importMetaEnvKey(node);
         if (!name || builtInEnvKeys.has(name) || isAssignmentTarget(node)) return;
         const contract = clientEnvContract(ctx, node);
@@ -367,7 +362,7 @@ const NON_CLIENT_PATH_RE =
  * What Vite puts on import.meta.env for the current client file, or null when Doctor cannot know:
  * the file is not client code, a framework owns env, or the config computes envPrefix or define.
  */
-function clientEnvContract(ctx: RuleContext, node: AnyNode): ClientEnvContract | null {
+function clientEnvContract(ctx: RuleContext, node: Node): ClientEnvContract | null {
   const contract = fileClientEnvContract(ctx);
   if (contract && ctx.project.nuxt && nuxtServerOnlyEnvReads(ctx).has(node.start)) return null;
   return contract;
@@ -379,6 +374,7 @@ function fileClientEnvContract(ctx: RuleContext): ClientEnvContract | null {
   if (ctx.project.framework === "nitro") return null;
   const nuxt = ctx.project.nuxt;
   if (ctx.project.framework === "nuxt" && !nuxt) return null;
+  // Runtime evidence is untyped JSON from the Vite plugin; each field is checked before use.
   const runtime = ctx.project.runtimeEvidence?.vite as
     | { clientEnvAvailable?: unknown; nuxtAppSource?: { root?: unknown; appDir?: unknown } }
     | undefined;
@@ -386,7 +382,7 @@ function fileClientEnvContract(ctx: RuleContext): ClientEnvContract | null {
   const nuxtRoot = nuxt && resolve(ctx.project.root, owningWorkspacePackage(ctx)?.root ?? ".");
   let appDir: string | undefined;
   if (nuxtRoot) {
-    appDir = nuxtRoot === ctx.project.root ? nuxt?.resolvedAppDir : undefined;
+    appDir = nuxtRoot === ctx.project.root ? nuxt.resolvedAppDir : undefined;
     const source = runtime?.nuxtAppSource;
     if (
       source?.root === nuxtRoot &&
@@ -441,8 +437,8 @@ function staticNuxtEntry(ctx: RuleContext, root: string) {
   );
   let entry: Entry = null;
   if (!files.length) entry = { appDir: readNuxtAppSourceDirectory(ctx, root) };
-  else if (files.length === 1 && NUXT_CONFIG_FILES.includes(basename(files[0]!))) {
-    const file = files[0]!;
+  else if (files.length === 1 && NUXT_CONFIG_FILES.includes(basename(files[0]))) {
+    const file = files[0];
     const text = ctx.fs.readText(file);
     if (text !== undefined)
       entry = { file, appDir: readNuxtAppSourceDirectory(ctx, root, { file, text }) };
@@ -453,6 +449,7 @@ function staticNuxtEntry(ctx: RuleContext, root: string) {
 
 function nuxtServerOnlyEnvReads(ctx: RuleContext): Set<number> {
   return perFile(ctx, "vite:nuxt-server-env-reads", () => {
+    // `ctx.sfc.descriptor` is typed `unknown` in core; it is the compiler-sfc descriptor.
     const descriptor = ctx.sfc?.descriptor as SFCDescriptor | undefined;
     const blocks = [descriptor?.script, descriptor?.scriptSetup].filter((block) => !!block);
     const scripts = blocks.length
@@ -500,7 +497,8 @@ function owningWorkspacePackage(ctx: RuleContext) {
   const path = relative(root, ctx.file.path);
   return (workspacePackages ?? [])
     .filter(({ root }) => root !== "." && path.startsWith(`${root}/`))
-    .sort((left, right) => right.root.length - left.root.length)[0];
+    .sort((left, right) => right.root.length - left.root.length)
+    .at(0);
 }
 
 function owningProjectUsesVitest(ctx: RuleContext): boolean {
@@ -532,14 +530,14 @@ const VITEST_ROOT_CONFIG_FILES = [
 
 function declaresDependency(ctx: RuleContext, root: string, name: string): boolean {
   const manifest = ctx.fs.readJson(resolve(root, "package.json"));
-  if (manifest && typeof manifest === "object") {
+  if (isRecord(manifest)) {
     for (const field of [
       "dependencies",
       "devDependencies",
       "optionalDependencies",
       "peerDependencies",
     ]) {
-      const deps = (manifest as Record<string, unknown>)[field];
+      const deps = manifest[field];
       if (deps && typeof deps === "object" && Object.hasOwn(deps, name)) return true;
     }
   }
@@ -606,9 +604,7 @@ function selectsVitestProject(ctx: RuleContext, dir: string, ownerRoot: string):
   const projects = resolveConst(scope, test.get("projects"));
   if (projects?.type !== "ArrayExpression") return false;
 
-  const entries: AnyNode[] = projects.elements.map((element: AnyNode) =>
-    resolveConst(scope, element),
-  );
+  const entries = projects.elements.map((element) => resolveConst(scope, element));
   const paths = entries.flatMap((entry) => {
     const path = staticString(entry);
     return path === null ? [] : [path.replace("<rootDir>", () => root)];
@@ -656,9 +652,9 @@ function readStaticEnvFacts(
   const nuxt = nuxtAppDir !== undefined;
   for (const dir of new Set([dirname(configFile), ctx.project.root])) {
     const manifest = ctx.fs.readJson(resolve(dir, "package.json"));
-    if (!manifest || typeof manifest !== "object") continue;
+    if (!isRecord(manifest)) continue;
     for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
-      const deps = (manifest as Record<string, unknown>)[field];
+      const deps = manifest[field];
       if (!deps || typeof deps !== "object") continue;
       if (
         Object.keys(deps).some(
@@ -698,7 +694,7 @@ function readStaticEnvFacts(
   const config = nuxt
     ? exported.has("vite")
       ? objectProperties(scope, exported.get("vite"))
-      : new Map<string, AnyNode>()
+      : new Map<string, Node>()
     : exported;
   if (!config || config.has("root") || (nuxt && config.has("$client"))) return null;
   for (const node of scope.ast.body) {
@@ -728,7 +724,7 @@ function readStaticEnvFacts(
 function hasUnresolvedNuxtComposition(
   ctx: RuleContext,
   scope: ScriptScope,
-  config: Map<string, AnyNode>,
+  config: Map<string, Node>,
   root: string,
   appDir: string,
 ): boolean {
@@ -765,15 +761,15 @@ function readRelativeModule(ctx: RuleContext, from: string, specifier: string) {
   }
 }
 
-function staticStrings(node: AnyNode): string[] | null {
+function staticStrings(node: Node | null | undefined): string[] | null {
   const value = staticString(node);
   if (value !== null) return [value];
   if (node?.type !== "ArrayExpression") return null;
-  const values = node.elements.map((element: AnyNode) => staticString(element));
+  const values = node.elements.map((element) => staticString(element));
   return values.every((item: string | null) => item !== null) ? values : null;
 }
 
-function isAssignmentTarget(node: AnyNode): boolean {
+function isAssignmentTarget(node: Node): boolean {
   const parent = parentOf(node);
   return (
     (parent?.type === "AssignmentExpression" && parent.left === node) ||

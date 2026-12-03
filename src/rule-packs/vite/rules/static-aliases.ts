@@ -7,9 +7,9 @@ import {
   type ScriptScope,
 } from "../../../core/internal/script-scope.js";
 import { VITE_CONFIG_FILES } from "../../../core/internal/vite-config-file.js";
-import { memberPath, staticString, type AnyNode } from "./shared.js";
+import { memberPath, staticString } from "./shared.js";
 import { importBinding, objectProperties, resolveConst, staticConfig } from "./static-config.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN, type Node } from "../../../core/ast.js";
 
 const PATH_MODULES = new Set(["path", "node:path"]);
 const URL_MODULES = new Set(["url", "node:url"]);
@@ -32,10 +32,10 @@ export function readStaticViteAliases(fs: RuleFileSystem, root: string): StaticV
     if (!options.has("alias")) return [];
     const node = resolveConst(scope, options.get("alias"));
     if (node?.type === "ArrayExpression")
-      return node.elements.map((entry: AnyNode): StaticViteAlias => {
+      return node.elements.map((entry): StaticViteAlias => {
         const fields = objectProperties(scope, entry);
         if (!fields) return unresolved;
-        const matcher = staticString(resolveConst(scope, fields.get("find"))) ?? null;
+        const matcher = staticString(resolveConst(scope, fields.get("find")));
         return [
           matcher,
           matcher !== null && !fields.has("customResolver")
@@ -65,14 +65,18 @@ export function matchViteAlias(
   }
 }
 
-function aliasReplacement(scope: ScriptScope, node: AnyNode, file: string): string | undefined {
+function aliasReplacement(
+  scope: ScriptScope,
+  node: Node | undefined,
+  file: string,
+): string | undefined {
   const expression = resolveConst(scope, node, true);
   const literal = staticString(expression);
   if (literal && isAbsolute(literal)) return literal;
   if (expression?.type !== "CallExpression") return;
   const callee = unwrapExpression(expression.callee, TYPE_PARENS_CHAIN);
-  const args: AnyNode[] = expression.arguments;
-  const first = unwrapExpression(args[0], TYPE_PARENS_CHAIN);
+  const args = expression.arguments;
+  const first = unwrapExpression(args.at(0), TYPE_PARENS_CHAIN);
   const binding = importBinding(scope, callee);
   if (
     binding?.imported === "fileURLToPath" &&
@@ -88,7 +92,7 @@ function aliasReplacement(scope: ScriptScope, node: AnyNode, file: string): stri
     if (
       url !== null &&
       ((imported?.imported === "URL" && URL_MODULES.has(imported.source)) ||
-        (constructor?.type === "Identifier" &&
+        (constructor.type === "Identifier" &&
           constructor.name === "URL" &&
           !scope.references.get(constructor)?.resolved))
     ) {
@@ -105,16 +109,16 @@ function aliasReplacement(scope: ScriptScope, node: AnyNode, file: string): stri
     scope.references.get(first)?.resolved
   )
     return;
-  if (callee?.type === "MemberExpression" && memberPath(callee)?.endsWith(".resolve")) {
+  if (callee.type === "MemberExpression" && memberPath(callee)?.endsWith(".resolve")) {
     const object = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
     const binding = importBinding(scope, object);
     const init = resolveConst(scope, object, true);
-    const requireCall = unwrapExpression(init?.callee, TYPE_PARENS_CHAIN);
-    const source = staticString(init?.arguments?.[0]);
+    const call = init?.type === "CallExpression" ? init : undefined;
+    const requireCall = unwrapExpression(call?.callee, TYPE_PARENS_CHAIN);
+    const source = staticString(call?.arguments.at(0));
     if (
       !(binding && PATH_MODULES.has(binding.source)) &&
       !(
-        init?.type === "CallExpression" &&
         requireCall?.type === "Identifier" &&
         requireCall.name === "require" &&
         !scope.references.get(requireCall)?.resolved &&

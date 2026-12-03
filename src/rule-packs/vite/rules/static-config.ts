@@ -1,52 +1,61 @@
+import type { Program } from "oxc-parser";
 import type { ScriptScope } from "../../../core/internal/script-scope.js";
-import { memberPath, propertyName, staticString, type AnyNode } from "./shared.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import { memberPath, propertyName, staticString } from "./shared.js";
+import { scopeNode, unwrapExpression, TYPE_PARENS_CHAIN, type Node } from "../../../core/ast.js";
 
 export const VITE_MODULES = new Set(["vite", "vite-plus", "vitest/config"]);
 
-export function importBinding(scope: ScriptScope, node: AnyNode) {
-  const definition = scope.references.get(node)?.resolved?.defs[0] as AnyNode;
-  if (definition?.type !== "ImportBinding") return;
-  const specifier = definition.node;
+export function importBinding(scope: ScriptScope, node: Node) {
+  const definition = scope.references.get(node)?.resolved?.defs[0];
+  if (definition?.type !== "ImportBinding" || definition.parent.type !== "ImportDeclaration")
+    return;
+  const specifier = scopeNode(definition.node);
   const declaration = definition.parent;
+  const named = specifier.type === "ImportSpecifier" ? specifier : undefined;
   return {
-    type: specifier.type as string,
+    type: specifier.type,
     source: String(declaration.source.value),
-    imported: propertyName(specifier.imported),
-    typeOnly: declaration.importKind === "type" || specifier.importKind === "type",
+    imported: named ? propertyName(named.imported) : null,
+    typeOnly: declaration.importKind === "type" || named?.importKind === "type",
   };
 }
 
 export function resolveConst(
   scope: ScriptScope,
-  input: AnyNode,
+  input: Node | null | undefined,
   allowAdditionalReads = false,
-): AnyNode {
-  const seen = new Set<AnyNode>();
-  let node = unwrapExpression(input, TYPE_PARENS_CHAIN);
+): Node | null | undefined {
+  const seen = new Set<Node>();
+  let node: Node | null | undefined = unwrapExpression(input, TYPE_PARENS_CHAIN);
   while (node?.type === "Identifier") {
     if (seen.has(node)) return null;
     seen.add(node);
+    const identifier = node;
     const variable = scope.references.get(node)?.resolved;
-    const definition = variable?.defs.length === 1 ? (variable.defs[0] as AnyNode) : undefined;
+    if (variable?.defs.length !== 1) break;
+    const definition = variable.defs[0];
     if (
-      definition?.type !== "Variable" ||
-      definition.parent?.kind !== "const" ||
+      definition.type !== "Variable" ||
+      definition.parent.kind !== "const" ||
       definition.node.id.type !== "Identifier" ||
-      variable!.references.some(
+      variable.references.some(
         (reference) =>
           !reference.init &&
-          reference.identifier !== node &&
+          scopeNode(reference.identifier) !== identifier &&
           (!allowAdditionalReads || reference.isWrite()),
       )
     )
       break;
-    node = unwrapExpression(definition.node.init, TYPE_PARENS_CHAIN);
+    node = unwrapExpression(scopeNode(definition.node.init), TYPE_PARENS_CHAIN);
   }
   return node;
 }
 
-export function propertyKey(property: AnyNode): string | null {
+/**
+ * The static key of an object property. Kept local: unlike core `propertyName` it names numeric
+ * keys (`{ 1: x }`) and returns `null` for spreads.
+ */
+export function propertyKey(property: Node | null | undefined): string | null {
   return property?.type === "Property"
     ? property.computed
       ? staticString(property.key)
@@ -54,24 +63,33 @@ export function propertyKey(property: AnyNode): string | null {
     : null;
 }
 
-export function objectProperties(scope: ScriptScope, input: AnyNode): Map<string, AnyNode> | null {
+export function objectProperties(
+  scope: ScriptScope,
+  input: Node | null | undefined,
+): Map<string, Node> | null {
   const node = resolveConst(scope, input);
   if (node?.type !== "ObjectExpression") return null;
-  const properties = new Map<string, AnyNode>();
+  const properties = new Map<string, Node>();
   for (const property of node.properties) {
     const key = propertyKey(property);
-    if (key === null || key === "__proto__" || property.kind !== "init") return null;
+    if (
+      key === null ||
+      key === "__proto__" ||
+      property.type !== "Property" ||
+      property.kind !== "init"
+    )
+      return null;
     properties.set(key, property.value);
   }
   return properties;
 }
 
-export function simpleReturn(body: AnyNode): AnyNode {
+export function simpleReturn(body: Node | null | undefined): Node | null | undefined {
   if (body?.type !== "BlockStatement") return body;
   const last = body.body.at(-1);
   if (
     last?.type === "ReturnStatement" &&
-    body.body.slice(0, -1).every((statement: AnyNode) => statement.type === "VariableDeclaration")
+    body.body.slice(0, -1).every((statement) => statement.type === "VariableDeclaration")
   )
     return last.argument;
 }
@@ -79,9 +97,11 @@ export function simpleReturn(body: AnyNode): AnyNode {
 export function staticConfig(
   scope: ScriptScope,
   kind: "vite" | "vitest" | "nuxt" = "vite",
-): Map<string, AnyNode> | null {
-  let exported: AnyNode;
-  for (const statement of scope.ast.body) {
+): Map<string, Node> | null {
+  let exported: Node | undefined;
+  // `ScriptScope.ast` is untyped; it is the oxc Program the scope was built from.
+  const program: Program = scope.ast;
+  for (const statement of program.body) {
     if (statement.type === "ExportDefaultDeclaration") exported = statement.declaration;
     else if (statement.type === "TSExportAssignment") exported = statement.expression;
     else if (
@@ -94,7 +114,7 @@ export function staticConfig(
       exported = statement.expression.right;
     } else if (statement.type === "ExportNamedDeclaration" && !statement.source) {
       const specifier = statement.specifiers.find(
-        (item: AnyNode) => propertyName(item.exported) === "default",
+        (item) => propertyName(item.exported) === "default",
       );
       if (specifier) exported = specifier.local;
     } else if (
@@ -144,22 +164,25 @@ export function staticConfig(
       return null;
     node = resolveConst(scope, node.arguments[0]);
   }
-  if (["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(node?.type))
+  if (
+    node?.type === "ArrowFunctionExpression" ||
+    node?.type === "FunctionExpression" ||
+    node?.type === "FunctionDeclaration"
+  )
     node = simpleReturn(node.body);
   return objectProperties(scope, node);
 }
 
-export function clientDefineObjects(
-  scope: ScriptScope,
-  config: Map<string, AnyNode>,
-): AnyNode[] | null {
-  const defines = config.has("define") ? [config.get("define")] : [];
+export function clientDefineObjects(scope: ScriptScope, config: Map<string, Node>): Node[] | null {
+  const define = config.get("define");
+  const defines = define ? [define] : [];
   if (!config.has("environments")) return defines;
   const environments = objectProperties(scope, config.get("environments"));
   if (!environments) return null;
   if (!environments.has("client")) return defines;
   const client = objectProperties(scope, environments.get("client"));
   if (!client) return null;
-  if (client.has("define")) defines.push(client.get("define"));
+  const clientDefine = client.get("define");
+  if (clientDefine) defines.push(clientDefine);
   return defines;
 }
