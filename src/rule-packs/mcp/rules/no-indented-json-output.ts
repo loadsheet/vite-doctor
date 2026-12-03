@@ -11,13 +11,15 @@ function describeOutput(tool: McpToolDefinition, output: McpIndentedJson) {
   const helper = output.helper;
   const where = helper ? ` in ${helper.displayPath}` : "";
   const label = toolLabel(tool);
-  if (output.source === "plain-value")
+  if (output.source === "plain-value") {
+    const nitro = tool.library === "nitro-mcp-toolkit";
     return {
-      why: `MCP tool ${label} returns a plain object or array${where}, which @nuxtjs/mcp-toolkit sends as \`JSON.stringify(result, null, 2)\`. The indentation reaches the model as tokens that carry no data.`,
-      fix: "Compact only the plain-data branch at the MCP tool boundary with `JSON.stringify(data)` or `jsonResult(data, false)`. If a helper returns mixed results, await it if needed and pass through strings and MCP result envelopes unchanged. Keep shared helpers' return values unchanged.",
+      why: `MCP tool ${label} returns a plain object or array${where}, which ${nitro ? "nitro-mcp-toolkit" : "@nuxtjs/mcp-toolkit"} sends as \`JSON.stringify(result, null, 2)\`. The indentation reaches the model as tokens that carry no data.`,
+      fix: `Compact only the plain-data branch at the MCP tool boundary with \`JSON.stringify(data)\`${nitro ? "" : " or `jsonResult(data, false)`"}. If a helper returns mixed results, await it if needed and pass through strings and MCP result envelopes unchanged. Keep shared helpers' return values unchanged.`,
       evidence:
         "The tool returns an object or array with no array-valued `content`, `structuredContent` key, or `isError` key. The toolkit serializes it with an indent of 2.",
     };
+  }
   if (output.source === "json-result")
     return {
       why: `MCP tool ${label} returns \`jsonResult()\`${where} without \`false\` as its second argument, so @nuxtjs/mcp-toolkit indents the JSON. The indentation reaches the model as tokens that carry no data.`,
@@ -40,10 +42,10 @@ export const noIndentedJsonOutput = createRule({
     id: "mcp/tools/no-indented-json-output",
     title: "Return compact JSON from MCP tools",
     description:
-      "Report MCP tools that return indented JSON as their text: `JSON.stringify(value, replacer, indent)` with an indent, or, with @nuxtjs/mcp-toolkit, a plain object or array or `jsonResult(data)`, which the toolkit indents.",
+      "Report MCP tools that return indented JSON as their text: `JSON.stringify(value, replacer, indent)` with an indent, or, with nitro-mcp-toolkit or @nuxtjs/mcp-toolkit, a plain object or array, or 0.x `jsonResult(data)`, which the toolkit indents.",
     why: "The model reads a tool's text result as tokens in its context window. Indentation adds a newline and spaces before every key and item, which carries no data: in the Quiver Portal MCP it was about a third of each answer's characters. Claude Code replaces a result over 50,000 characters with the path of a file that holds it, so padding pushes a large answer past that limit sooner.",
     recommendedReplacement:
-      "Remove only the third argument of `JSON.stringify(value, replacer, indent)`; keep the replacer. With @nuxtjs/mcp-toolkit, pass `false` to `jsonResult()` or serialize only plain data with `JSON.stringify(data)`, leaving strings and MCP result envelopes unchanged.",
+      "Remove only the third argument of `JSON.stringify(value, replacer, indent)`; keep the replacer. With nitro-mcp-toolkit or @nuxtjs/mcp-toolkit, serialize only plain data with `JSON.stringify(data)`, or pass `false` to 0.x `jsonResult()`, leaving strings and MCP result envelopes unchanged.",
     examples: [
       {
         title: "Return compact JSON",

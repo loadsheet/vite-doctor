@@ -1,4 +1,5 @@
 import { basename, dirname, join, relative, resolve } from "pathe";
+import { minVersion, valid } from "semver";
 import { scanExports } from "unimport";
 import type { DiagnosticEvidence, RuleContext, SourceRange } from "../../../core/index.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
@@ -302,11 +303,16 @@ async function readMcpTools(ctx: RuleContext): Promise<McpToolDefinition[]> {
     if (!module) continue;
     if (definesHandler && !TEST_FILE.test(entry.displayPath))
       for (const call of findH3McpHandlers(module)) handlers.push({ module, call });
-    for (const call of findToolCalls(module, autoImportsNuxtToolkit)) {
+    for (const toolCall of findToolCalls(module, autoImportsNuxtToolkit)) {
+      const facts = packageFacts(entry.path);
+      let call = toolCall;
       if (call.library === "@nuxtjs/mcp-toolkit") {
-        modules.toolkitJsonResultAutoImport ??= await hasToolkitJsonResultAutoImport(modules);
+        facts.nuxtToolkitMajor ??= nuxtToolkitMajor(modules, entry.path, facts.root);
+        if (facts.nuxtToolkitMajor >= 1)
+          call = { ...call, library: "nitro-mcp-toolkit", nuxtToolkit: true };
+        else modules.toolkitJsonResultAutoImport ??= await hasToolkitJsonResultAutoImport(modules);
       }
-      found.push({ module, call, facts: packageFacts(entry.path) });
+      found.push({ module, call, facts });
     }
   }
   const registrations = h3McpRegistrations(modules, handlers);
@@ -319,6 +325,26 @@ interface PackageFacts {
   root: string;
   /** The package's Nitro or Nuxt config sets nitro-mcp-toolkit's `era: 'modern'`. */
   modernOnly: boolean;
+  /** Major version of the package's @nuxtjs/mcp-toolkit, 0 when Doctor can't tell. */
+  nuxtToolkitMajor?: number;
+}
+
+/**
+ * @nuxtjs/mcp-toolkit 1.x replaced its MCP SDK runtime with nitro-mcp-toolkit, so its tools
+ * behave like nitro-mcp-toolkit's. The installed version wins over the declared range; without
+ * either, Doctor keeps the 0.x model that `latest` still installs.
+ */
+function nuxtToolkitMajor(modules: ProjectModules, file: string, packageRoot: string): number {
+  const installed = installedVersion(modules, file, "@nuxtjs/mcp-toolkit");
+  if (installed && valid(installed)) return Number(installed.split(".")[0]);
+  const declared = projectWorkspacePackages(modules.ctx.project).find(
+    (item) => item.root === packageRoot,
+  )?.packages["@nuxtjs/mcp-toolkit"];
+  try {
+    return declared ? (minVersion(declared)?.major ?? 0) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -525,6 +551,8 @@ interface ToolCall {
   source: string;
   /** The `McpServer` binding an SDK tool registers on. */
   server?: string;
+  /** @nuxtjs/mcp-toolkit 1.x serves the tool on nitro-mcp-toolkit and auto-imports its helpers. */
+  nuxtToolkit?: boolean;
 }
 
 interface ToolBinding {
@@ -717,6 +745,7 @@ function readDefinition(
     return readSchema(modules, module, option.value);
   };
   const handlerFunction = sameModuleFunction(module, handler);
+  const outputSchema = schema("outputSchema");
   return {
     file: module.file,
     displayPath: module.displayPath,
@@ -733,9 +762,9 @@ function readDefinition(
     modernOnly: modernOnly(found, facts, registrations),
     optionsSpread,
     inputSchema: schema("inputSchema"),
-    outputSchema: schema("outputSchema"),
+    outputSchema,
     firstParameterPattern: firstParameterPattern(handlerFunction, range),
-    returns: findObjectReturns(modules, module, handler, found.library).map((site) =>
+    returns: findObjectReturns(modules, module, handler, found).map((site) =>
       toolReturn(modules, module, site),
     ),
     httpErrorThrows: handlerFunction
@@ -745,7 +774,13 @@ function readDefinition(
         }))
       : [],
     annotations,
-    indentedJson: findIndentedJsonOutput(modules, module, handler, found.library).map((site) => ({
+    indentedJson: findIndentedJsonOutput(
+      modules,
+      module,
+      handler,
+      found,
+      outputSchema !== undefined,
+    ).map((site) => ({
       source: site.source,
       range: range(site.anchor),
       ...(site.anchor !== site.node
@@ -807,7 +842,8 @@ function modernOnly(
 }
 
 function fileToolName(library: McpLibrary, fileName: string, toolPath: string | undefined) {
-  if (library === "@nuxtjs/mcp-toolkit") return kebabCase(fileName);
+  if (library === "@nuxtjs/mcp-toolkit" || library === "nitro-mcp-toolkit")
+    return kebabCase(fileName);
   // ViteHub names a tool after its path below `mcp/tools/`, without the extension or a trailing `/index`.
   if (library === "@vite-hub/mcp" && toolPath) return toolPath.replace(/\/index$/i, "");
   return fileName;
@@ -828,6 +864,7 @@ interface IndentedJsonSite {
 }
 
 const TOOLKIT_IMPORT = /^@nuxtjs\/mcp-toolkit(?:\/|$)/;
+const NUXT_TOOL_RESULT_IMPORT = /^(?:@nuxtjs\/mcp-toolkit(?:\/server)?|#imports)$/;
 const ARRAY_RESULT_METHODS = new Set(["map", "filter", "flatMap"]);
 
 type OutputPosition = "result" | "content" | "block" | "text";
@@ -836,12 +873,17 @@ function findIndentedJsonOutput(
   modules: ProjectModules,
   module: ParsedModule,
   handler: AnyNode,
-  library: McpLibrary,
+  tool: ToolCall,
+  hasOutputSchema: boolean,
 ): IndentedJsonSite[] {
   const found: IndentedJsonSite[] = [];
-  // @nuxtjs/mcp-toolkit 0.24.4 (`normalizeToolResult`) sends a returned object or array that is
-  // not a CallToolResult as `JSON.stringify(result, null, 2)`, and `jsonResult(data)` indents too.
+  const { library } = tool;
+  // @nuxtjs/mcp-toolkit 0.24.4 (`normalizeToolResult`) and nitro-mcp-toolkit (`toCallToolResult`)
+  // send a returned object or array that is not a CallToolResult as `JSON.stringify(result, null,
+  // 2)`, and 0.x `jsonResult(data)` indents too. With an `outputSchema`, nitro-mcp-toolkit also
+  // sends the object as `structuredContent`, which clients may read instead of the text.
   const nuxtToolkit = library === "@nuxtjs/mcp-toolkit";
+  const plainValues = nuxtToolkit || (library === "nitro-mcp-toolkit" && !hasOutputSchema);
   const autoImports = nuxtToolkit || library === "nitro-mcp-toolkit";
   const resolveModule = library === "@vite-hub/mcp" ? resolveViteModule : resolveRelativeModule;
   const resolveBinding = (current: ParsedModule, identifier: AnyNode) =>
@@ -882,11 +924,11 @@ function findIndentedJsonOutput(
     } else if (node?.type === "AwaitExpression") {
       read(node.argument);
     } else if (node?.type === "ObjectExpression" && position === "result") {
-      if (nuxtToolkit && isPlainToolkitObject(current, node))
+      if (plainValues && isPlainToolkitObject(current, node, library))
         found.push({ anchor: anchor ?? node, module: current, node, source: "plain-value" });
       else read(outputProperty(node, "content"), "content");
     } else if (
-      nuxtToolkit &&
+      plainValues &&
       position === "result" &&
       (node?.type === "ArrayExpression" || node?.type === "CallExpression") &&
       valueShape(current, node) === "array"
@@ -894,7 +936,7 @@ function findIndentedJsonOutput(
       found.push({ anchor: anchor ?? node, module: current, node, source: "plain-value" });
       return;
     } else if (
-      nuxtToolkit &&
+      plainValues &&
       (position === "result" || position === "content") &&
       node?.type === "Identifier"
     ) {
@@ -921,10 +963,11 @@ function findIndentedJsonOutput(
     if (
       position === "result" &&
       library === "nitro-mcp-toolkit" &&
-      isNitroToolResult(current, callee)
+      isNitroToolResult(current, callee, tool.nuxtToolkit === true)
     ) {
       const envelope = unwrap(node.arguments?.[0]);
-      if (envelope?.type === "ObjectExpression") read(envelope);
+      if (envelope?.type === "ObjectExpression")
+        read(outputProperty(envelope, "content"), "content");
       return;
     }
     if (callee?.type !== "Identifier" || depth >= MAX_HELPER_DEPTH) return;
@@ -956,9 +999,10 @@ function findObjectReturns(
   modules: ProjectModules,
   module: ParsedModule,
   handler: AnyNode,
-  library: McpLibrary,
+  tool: ToolCall,
 ): ObjectReturnSite[] {
   const found: ObjectReturnSite[] = [];
+  const { library } = tool;
   const autoImports = library === "@nuxtjs/mcp-toolkit" || library === "nitro-mcp-toolkit";
   const resolveModule = library === "@vite-hub/mcp" ? resolveViteModule : resolveRelativeModule;
   const resolveBinding = (current: ParsedModule, identifier: AnyNode) =>
@@ -1004,7 +1048,10 @@ function findObjectReturns(
         return;
       case "CallExpression": {
         const callee = unwrap(node.callee);
-        if (library === "nitro-mcp-toolkit" && isNitroToolResult(current, callee)) {
+        if (
+          library === "nitro-mcp-toolkit" &&
+          isNitroToolResult(current, callee, tool.nuxtToolkit === true)
+        ) {
           read(node.arguments?.[0], true);
           return;
         }
@@ -1428,7 +1475,7 @@ function staticKeys(object: AnyNode): string[] | undefined {
   return keys;
 }
 
-function isPlainToolkitObject(module: ParsedModule, node: AnyNode): boolean {
+function isPlainToolkitObject(module: ParsedModule, node: AnyNode, library: McpLibrary): boolean {
   const keys = staticKeys(node);
   if (
     !keys?.length ||
@@ -1436,6 +1483,12 @@ function isPlainToolkitObject(module: ParsedModule, node: AnyNode): boolean {
       (key) =>
         key === "structuredContent" || key === "isError" || key === "__proto__" || key === "toJSON",
     )
+  )
+    return false;
+  if (
+    library === "nitro-mcp-toolkit" &&
+    keys.includes("resultType") &&
+    staticString(outputProperty(node, "resultType")) !== "complete"
   )
     return false;
   return (
@@ -1560,20 +1613,21 @@ function isPrettyJsonResult(call: AnyNode): boolean {
   return pretty === undefined || (pretty.type === "Literal" && pretty.value === true);
 }
 
-function isNitroToolResult(module: ParsedModule, callee: AnyNode): boolean {
-  const binding = module.references.get(callee?.start)?.resolved;
-  return (
-    callee?.type === "Identifier" &&
-    !!binding?.defs.some(
-      (definition) =>
-        definition.type === "ImportBinding" &&
-        definition.parent.type === "ImportDeclaration" &&
-        definition.parent.importKind !== "type" &&
-        definition.parent.source.value === "nitro-mcp-toolkit" &&
-        definition.node.type === "ImportSpecifier" &&
-        definition.node.importKind !== "type" &&
-        specifierName(definition.node.imported) === "toolResult",
-    )
+/** `toolResult()` from nitro-mcp-toolkit, or from @nuxtjs/mcp-toolkit 1.x, which re-exports it. */
+function isNitroToolResult(module: ParsedModule, callee: AnyNode, nuxtToolkit: boolean): boolean {
+  if (callee?.type !== "Identifier") return false;
+  const reference = module.references.get(callee.start);
+  if (reference && !reference.resolved) return nuxtToolkit && callee.name === "toolResult";
+  return !!reference?.resolved?.defs.some(
+    (definition) =>
+      definition.type === "ImportBinding" &&
+      definition.parent.type === "ImportDeclaration" &&
+      definition.parent.importKind !== "type" &&
+      (definition.parent.source.value === "nitro-mcp-toolkit" ||
+        (nuxtToolkit && NUXT_TOOL_RESULT_IMPORT.test(definition.parent.source.value))) &&
+      definition.node.type === "ImportSpecifier" &&
+      definition.node.importKind !== "type" &&
+      specifierName(definition.node.imported) === "toolResult",
   );
 }
 

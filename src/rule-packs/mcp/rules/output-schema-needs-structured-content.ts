@@ -51,7 +51,7 @@ function advice(tool: McpToolDefinition, output: McpToolReturn) {
       };
     case "nitro-mcp-toolkit":
       return {
-        why: `MCP tool ${label} declares an \`outputSchema\` but returns \`toolResult()\` without \`structuredContent\`${where}. nitro-mcp-toolkit sends a \`toolResult()\` envelope as written, and h3-mcp answers the call with JSON-RPC error -32602 \`Tool result is missing structuredContent\`.`,
+        why: `MCP tool ${label} declares an \`outputSchema\` but returns \`toolResult()\` without \`structuredContent\`${where}. nitro-mcp-toolkit sends a \`toolResult()\` envelope as written and then fails the call with a JSON-RPC error, so the client gets an error instead of the result.`,
         fix: "Return the data object itself, which nitro-mcp-toolkit puts in `structuredContent`, or add `structuredContent` to the `toolResult()` envelope.",
       };
     default:
@@ -70,8 +70,8 @@ export const outputSchemaNeedsStructuredContent = createRule({
     id: "mcp/tools/output-schema-needs-structured-content",
     title: "Return structuredContent from MCP tools with an outputSchema",
     description:
-      "Report MCP tools that declare an `outputSchema` and return an object literal without `structuredContent`, directly or from a helper up to two calls deep.",
-    why: "A tool with an `outputSchema` promises structured results, and MCP requires `structuredContent` in each of them. h3-mcp (okmcp) answers a result without it with JSON-RPC error -32602, and the MCP SDK, which @nuxtjs/mcp-toolkit builds on, fails the call with an output validation error. The tool works in tests that call the handler directly and fails for every client.",
+      "Report MCP tools that declare an `outputSchema` and return a result without `structuredContent`, directly or from a helper up to two calls deep. For nitro-mcp-toolkit, only explicit `toolResult()` envelopes are checked.",
+    why: "A tool with an `outputSchema` promises structured results. h3-mcp (okmcp) answers a result without `structuredContent` with JSON-RPC error -32602, and the MCP SDK, which @nuxtjs/mcp-toolkit 0.x builds on, fails the call with an output validation error. nitro-mcp-toolkit, which @nuxtjs/mcp-toolkit 1.x builds on, fills `structuredContent` from a returned data object, but sends an explicit `toolResult()` envelope as written and fails validation if structured content is required and missing.",
     recommendedReplacement:
       "Return the data the `outputSchema` describes in `structuredContent`, and keep `content` as its text form.",
     examples: [
