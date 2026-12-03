@@ -1,3 +1,4 @@
+import type { ObjectAssignmentTarget, ObjectPattern } from "oxc-parser";
 import { relative } from "pathe";
 import { createRule, type RuleContext } from "../../../core/index.js";
 import {
@@ -9,23 +10,23 @@ import {
   type SharedStateWrite,
 } from "../../../core/internal/shared-state-writes.js";
 import { diagnostics } from "../diagnostics.js";
+import { declaredVariables, enclosing, isFunctionExpression } from "./shared.js";
 import {
   collectStores,
-  FUNCTIONS,
-  enclosing,
   findStoreCalls,
   implicitImportsEnabled,
   readProperties,
   storeRange,
   vueApiCall,
   walk,
-  type AnyNode,
   type CollectedStore,
   type StoreCall,
   type StoreCollection,
   type StoreKey,
 } from "./store-inventory.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import { scopeNode, unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
+
+type DestructuringPattern = ObjectPattern | ObjectAssignmentTarget;
 
 const RULE_ID = "pinia/state/no-store-destructure";
 
@@ -90,14 +91,14 @@ export const noStoreDestructure = createRule({
               );
               stableObjects.set(call.store, stable);
             }
-            const copied: string[] = [];
+            const copied: Array<[string, StoreKey]> = [];
             for (const property of pattern.properties) {
               const key = property.type === "Property" ? ownPropertyName(property) : null;
               if (key === null) continue;
               const entry = inventory.keys.get(key);
-              if (entry?.kind === "state" && !stable.has(key)) copied.push(key);
+              if (entry?.kind === "state" && !stable.has(key)) copied.push([key, entry]);
               else if (entry?.kind === "getter" && !returnsLiveFunction(call.store, entry))
-                copied.push(key);
+                copied.push([key, entry]);
               else if (!entry && inventory.gap) {
                 const files = gaps.get(call.store) ?? new Set();
                 files.add(call.file);
@@ -128,48 +129,49 @@ export const noStoreDestructure = createRule({
  * Object patterns that receive the store itself: `const { a } = useXStore()`, or a pattern
  * destructuring a const binding of the store.
  */
-function* destructuredStore(call: StoreCall): Iterable<AnyNode> {
+function* destructuredStore(call: StoreCall): Iterable<DestructuringPattern> {
   for (const node of storeUses(call)) {
-    const { expression, parent } = enclosing(node, call.parents);
+    const { expression, parent } = enclosing(node, (child) => call.parents.get(child));
     const pattern = objectPattern(expression, parent);
     if (pattern) yield pattern;
   }
 }
 
-function* storeUses(call: StoreCall, node = call.call): Iterable<AnyNode> {
+function* storeUses(call: StoreCall, node: Node = call.call): Iterable<Node> {
   yield node;
-  const { expression, parent } = enclosing(node, call.parents);
+  const { expression, parent } = enclosing(node, (child) => call.parents.get(child));
+  if (parent?.type !== "VariableDeclarator" || parent.init !== expression) return;
+  const declaration = call.parents.get(parent);
   if (
-    parent?.type !== "VariableDeclarator" ||
-    parent.init !== expression ||
-    parent.id?.type !== "Identifier" ||
-    call.parents.get(parent)?.kind !== "const"
+    parent.id.type !== "Identifier" ||
+    declaration?.type !== "VariableDeclaration" ||
+    declaration.kind !== "const"
   )
     return;
-  const [variable] = call.source.scope.scopeManager.getDeclaredVariables(parent);
+  const variable = declaredVariables(call.source.scope, parent).at(0);
   for (const reference of variable?.references ?? []) {
     if (reference.init || !reference.isRead()) continue;
-    yield* storeUses(call, reference.identifier);
+    yield* storeUses(call, scopeNode(reference.identifier));
   }
 }
 
 function returnsLiveFunction(store: CollectedStore, entry: StoreKey): boolean {
-  if (store.inventory.kind !== "option" || !FUNCTIONS.has(entry.value?.type)) return false;
   const getter = entry.value;
+  if (store.inventory.kind !== "option" || !isFunctionExpression(getter)) return false;
   if (
     getter.async ||
     getter.generator ||
-    getter.params.some((param: AnyNode) => param.type !== "Identifier")
+    getter.params.some((param) => param.type !== "Identifier")
   )
     return false;
   const body = getter.body;
-  if (body.type !== "BlockStatement")
-    return FUNCTIONS.has(unwrapExpression(body, TYPE_AND_PARENS)?.type);
-  const statement = body.body[0];
+  if (body?.type !== "BlockStatement")
+    return isFunctionExpression(unwrapExpression(body, TYPE_AND_PARENS));
+  const statement = body.body.at(0);
   return (
     body.body.length === 1 &&
     statement?.type === "ReturnStatement" &&
-    FUNCTIONS.has(unwrapExpression(statement.argument, TYPE_AND_PARENS)?.type)
+    isFunctionExpression(unwrapExpression(statement.argument, TYPE_AND_PARENS))
   );
 }
 
@@ -191,6 +193,7 @@ async function stableObjectKeys(
       if (isObjectLiteral(init)) keys.add(name);
       continue;
     }
+    if (init?.type !== "CallExpression") continue;
     const api = vueApiCall(ctx, file, scope, init);
     if (api !== "ref" && api !== "reactive") continue;
     const initial = unwrapExpression(init.arguments[0], TYPE_AND_PARENS);
@@ -217,10 +220,12 @@ async function stableObjectKeys(
       if (entry.kind === "state" || entry.value?.type !== "FunctionExpression") continue;
       for (const write of findThisWrites(ctx, file, text, scope, entry.value, () => undefined))
         recordWholeWrite(external, write);
-      const parents = new WeakMap<AnyNode, AnyNode>();
+      if (!entry.value.body) continue;
+      const parents = new WeakMap<Node, Node>();
       walk(scope, entry.value.body, (node, ancestors) => {
         if (rebindsThis(node)) return false;
-        if (ancestors.length) parents.set(node, ancestors.at(-1));
+        const parent = ancestors.at(-1);
+        if (parent) parents.set(node, parent);
         if (node.type === "ThisExpression")
           recordReplacement(external, node, (child) => parents.get(child));
       });
@@ -276,18 +281,18 @@ function recordWholeWrite(keys: Set<string | null>, write: SharedStateWrite) {
     keys.add(path[0] === "$state" ? null : (path[0] ?? null));
 }
 
-function isObjectLiteral(node: AnyNode): boolean {
+function isObjectLiteral(node: Node | undefined): boolean {
   return node?.type === "ObjectExpression" || node?.type === "ArrayExpression";
 }
 
 function recordReplacement(
   keys: Set<string | null>,
-  use: AnyNode,
-  parentOf: (node: AnyNode) => AnyNode,
+  use: Node,
+  parentOf: (node: Node) => Node | undefined,
 ) {
   let receiver = use;
   let member = parentOf(receiver);
-  while (unwrapExpression(member, TYPE_AND_PARENS) === receiver) {
+  while (member && unwrapExpression(member, TYPE_AND_PARENS) === receiver) {
     receiver = member;
     member = parentOf(receiver);
   }
@@ -297,9 +302,9 @@ function recordReplacement(
     key: member.property,
     computed: member.computed,
   });
-  let expression = member;
+  let expression: Node = member;
   let parent = parentOf(expression);
-  while (unwrapExpression(parent, TYPE_AND_PARENS) === expression) {
+  while (parent && unwrapExpression(parent, TYPE_AND_PARENS) === expression) {
     expression = parent;
     parent = parentOf(expression);
   }
@@ -313,42 +318,52 @@ function recordReplacement(
   } else if (parent?.type === "CallExpression" && parent.callee === expression) {
     if (name === "$reset" || name === "$hydrate") keys.add(null);
     if (name === "$patch") {
-      const { properties, complete } = readProperties(parent.arguments[0]);
+      const { properties, complete } = readProperties(parent.arguments.at(0));
       if (!complete) keys.add(null);
       else
         for (const [key, property] of properties) {
-          if (unwrapExpression(property.value, TYPE_AND_PARENS)?.type !== "ObjectExpression")
+          if (unwrapExpression(property.value, TYPE_AND_PARENS).type !== "ObjectExpression")
             keys.add(key);
         }
     }
   }
 }
 
-function objectPattern(expression: AnyNode, parent: AnyNode): AnyNode {
+function objectPattern(
+  expression: Node,
+  parent: Node | undefined,
+): DestructuringPattern | undefined {
   if (
     parent?.type === "VariableDeclarator" &&
     parent.init === expression &&
-    parent.id?.type === "ObjectPattern"
+    parent.id.type === "ObjectPattern"
   )
     return parent.id;
   if (
     parent?.type === "AssignmentExpression" &&
     parent.right === expression &&
-    parent.left?.type === "ObjectPattern"
+    parent.left.type === "ObjectPattern"
   )
     return parent.left;
   return undefined;
 }
 
-function report(ctx: RuleContext, call: StoreCall, pattern: AnyNode, keys: string[]) {
+function report(
+  ctx: RuleContext,
+  call: StoreCall,
+  pattern: DestructuringPattern,
+  copied: Array<[string, StoreKey]>,
+) {
   const { located, inventory } = call.store;
   const id = located.store.id;
   const definition = relative(ctx.project.root, located.module.file);
-  const list = keys.map((key) => `"${key}" (${inventory.keys.get(key)!.kind})`).join(", ");
-  const actions = pattern.properties.flatMap((property: AnyNode) => {
+  const keys = copied.map(([key]) => key);
+  const list = copied.map(([key, entry]) => `"${key}" (${entry.kind})`).join(", ");
+  const actions: string[] = [];
+  for (const property of pattern.properties) {
     const key = property.type === "Property" ? ownPropertyName(property) : null;
-    return key !== null && inventory.keys.get(key)?.kind === "action" ? [key] : [];
-  });
+    if (key !== null && inventory.keys.get(key)?.kind === "action") actions.push(key);
+  }
   const byName = call.byName
     ? ` Doctor found no import of the store here, so it matched the call to the only store exported under that name, as an auto-import from @pinia/nuxt or unplugin-auto-import would resolve it.`
     : "";
@@ -373,15 +388,10 @@ function report(ctx: RuleContext, call: StoreCall, pattern: AnyNode, keys: strin
           summary: `Store "${id}" declares ${list} in ${definition}.`,
         },
       ],
-      related: keys.map((key) => ({
+      related: copied.map(([key, entry]) => ({
         file: located.module.file,
-        range: storeRange(
-          ctx,
-          located.module.file,
-          located.module.text,
-          inventory.keys.get(key)!.node,
-        ),
-        message: `Declares ${inventory.keys.get(key)!.kind} "${key}"`,
+        range: storeRange(ctx, located.module.file, located.module.text, entry.node),
+        message: `Declares ${entry.kind} "${key}"`,
       })),
     },
   );

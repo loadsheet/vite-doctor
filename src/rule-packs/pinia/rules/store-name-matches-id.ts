@@ -31,7 +31,7 @@ export const storeNameMatchesId = createRule({
   create(ctx) {
     if (!ctx.file.text.includes("defineStore")) return;
     return {
-      Program(node: any) {
+      Program(node) {
         for (const definition of findStoreDefinitions(node, ctx.file.text)) {
           const binding = definition.binding;
           if (!binding || isConventionalStoreName(binding.name, definition.id)) continue;

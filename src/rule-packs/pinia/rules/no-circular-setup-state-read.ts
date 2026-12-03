@@ -165,8 +165,8 @@ function reportCycle(ctx: RuleContext, cycle: StoreEdge[], runtime: number, seen
         return { edge, file, range, location: `${displayPath}:${range.line}:${range.column}` };
       }),
   );
+  if (!sites.length) return;
   const [primary, ...others] = sites;
-  if (!primary) return;
   const storeKey = ({ module, store }: LocatedStore) => `${module.file}:${store.binding?.start}`;
   const key = JSON.stringify([
     [...new Set(cycle.map(({ from }) => storeKey(from)))].sort(),

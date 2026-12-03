@@ -2,7 +2,12 @@ import { relative, resolve } from "pathe";
 import type { NuxtProjectInfo, RuleContext } from "../../../core/index.js";
 import type { ArrowFunctionExpression, Function, Node, Program } from "oxc-parser";
 import { parseScriptResult } from "../../../core/internal/script.js";
-import { parseScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
+import {
+  parseScriptScope,
+  type ScopeReference,
+  type ScopeVariable,
+  type ScriptScope,
+} from "../../../core/internal/script-scope.js";
 import { parseSfcFile, parseVueScriptsResult } from "../../../core/internal/sfc.js";
 // oxlint-disable-next-line no-restricted-imports -- walks the project tree, so the Rules that call it declare cacheScope "none".
 import { selectScanFiles } from "../../../core/internal/source-inventory.js";
@@ -69,7 +74,7 @@ export interface LocatedStore<S extends StoreDefinition = StoreDefinition> {
   module: StoreModule;
 }
 
-function isFunctionExpression(node: Node | null | undefined): node is FunctionNode {
+export function isFunctionExpression(node: Node | null | undefined): node is FunctionNode {
   return node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression";
 }
 
@@ -319,7 +324,7 @@ function setupUses(
       reads: [],
     };
     uses.push(use);
-    const { expression, parent } = enclosing(node, ancestors);
+    const { expression, parent } = enclosing(node, stackParent(ancestors));
     const read = readOf(expression, parent, ancestors, references, nuxt);
     if (read) use.reads.push({ ...read, runtimes });
     if (
@@ -335,7 +340,7 @@ function setupUses(
     const reference = references.get(node.start);
     const use = reference?.isValueReference && bindings.get(reference.resolved);
     if (!use || reference.init) continue;
-    const { expression, parent } = enclosing(node, ancestors);
+    const { expression, parent } = enclosing(node, stackParent(ancestors));
     const read = readOf(expression, parent, ancestors, references, nuxt);
     const runtimes = use.runtimes & executionRuntimes(node, ancestors);
     if (read && runtimes) use.reads.push({ ...read, runtimes });
@@ -387,7 +392,7 @@ function readOf(
   if (parent.type === "MemberExpression" && parent.object === expression) {
     const name = memberName(parent);
     if (name === undefined || EARLY_STORE_PROPERTIES.has(name)) return undefined;
-    const outer = enclosing(parent, ancestors.slice(0, ancestors.lastIndexOf(parent)));
+    const outer = enclosing(parent, stackParent(ancestors));
     if (
       (outer.parent?.type === "AssignmentExpression" && outer.parent.left === outer.expression) ||
       outer.parent?.type === "UpdateExpression" ||
@@ -418,15 +423,23 @@ function readOf(
 /** The outermost transparent wrapper around `node` and the node that contains it. */
 export function enclosing(
   node: Node,
-  ancestors: readonly Node[],
+  parentOf: (node: Node) => Node | undefined,
 ): { expression: Node; parent: Node | undefined } {
   let expression = node;
-  let index = ancestors.length - 1;
-  for (let ancestor = ancestors.at(index); ancestor && isTypeOrParens(ancestor);) {
-    expression = ancestor;
-    ancestor = ancestors.at(--index);
+  let parent = parentOf(node);
+  while (parent && isTypeOrParens(parent)) {
+    expression = parent;
+    parent = parentOf(parent);
   }
-  return { expression, parent: ancestors.at(index) };
+  return { expression, parent };
+}
+
+/** Parent lookup in an ancestor stack whose last entry is the parent of the visited node. */
+function stackParent(ancestors: readonly Node[]) {
+  return (node: Node): Node | undefined => {
+    const index = ancestors.lastIndexOf(node);
+    return index < 0 ? ancestors.at(-1) : ancestors[index - 1];
+  };
 }
 
 function isTypeOrParens(node: Node): boolean {
@@ -467,6 +480,12 @@ function readSetup(call: NodeOf<"CallExpression">): FunctionNode | undefined {
   return isFunctionExpression(setup) ? setup : undefined;
 }
 
+/** The variables a declarator, function or import declares. */
+export function declaredVariables(scope: ScriptScope, node: Node): ScopeVariable[] {
+  // Boundary: scope-manager types its input as TS-ESTree; it analyzed these oxc nodes.
+  return scope.scopeManager.getDeclaredVariables(node as never);
+}
+
 /** The name an import or export specifier spells: `a` in `{ a }` and in `{ "a" as b }`. */
 export function moduleExportName(
   node: { type: "Identifier"; name: string } | { type: "Literal"; value: string },
@@ -478,7 +497,7 @@ function readBinding(
   call: NodeOf<"CallExpression">,
   ancestors: readonly Node[],
 ): StoreDefinition["binding"] {
-  const { expression, parent } = enclosing(call, ancestors);
+  const { expression, parent } = enclosing(call, stackParent(ancestors));
   if (
     parent?.type !== "VariableDeclarator" ||
     parent.init !== expression ||
@@ -509,7 +528,7 @@ function eagerlyInvoked(
   ancestors: Node[],
   references: Map<number, ScopeReference>,
 ) {
-  const { expression, parent } = enclosing(node, ancestors);
+  const { expression, parent } = enclosing(node, stackParent(ancestors));
   const call = parent?.type === "ArrayExpression" ? ancestors.at(-2) : parent;
   if (call?.type !== "CallExpression" || node.async || node.generator) return false;
   if (call.callee === expression) return true;

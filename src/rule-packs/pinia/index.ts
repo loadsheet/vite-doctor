@@ -2,7 +2,16 @@ import { defineRulePack } from "../../core/index.js";
 import { piniaRecommendedRuleIds } from "./presets.js";
 import { piniaRules } from "./rules/index.js";
 
-export * from "./rules/index.js";
+export {
+  noActionBypass,
+  noCircularSetupStateRead,
+  noModuleScopeStore,
+  noStoreDestructure,
+  noUnreturnedSetupState,
+  piniaRules,
+  storeNameMatchesId,
+  uniqueStoreId,
+} from "./rules/index.js";
 export { diagnostics, piniaDiagnosticRegistry } from "./diagnostics.js";
 
 export const piniaRulePack = defineRulePack({
