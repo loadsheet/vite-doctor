@@ -14,11 +14,11 @@ import {
   nuxtForFile,
   readStoreDefinition,
   resolvedCalleeImport,
-  storeResolver,
   type LocatedStore,
   type SetupStoreUseTarget,
   type StoreModule,
 } from "./shared.js";
+import { storeResolver } from "./store-resolver/index.js";
 import type { AnyNode } from "../../../core/rule-authoring.js";
 import { escapeRegExp } from "../../../core/internal/utils.js";
 import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";

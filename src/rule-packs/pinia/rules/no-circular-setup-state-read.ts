@@ -3,15 +3,17 @@ import { diagnostics } from "../diagnostics.js";
 import {
   collectStoreModules,
   findStoreUses,
-  importResolutionEvidence,
   nuxtForFile,
   setupRuntimes,
-  storeResolver,
-  type EnvironmentResolution,
   type LocatedStore as Located,
   type SetupStoreUse,
   type StoreWithUses,
 } from "./shared.js";
+import {
+  importResolutionEvidence,
+  storeResolver,
+  type EnvironmentResolution,
+} from "./store-resolver/index.js";
 
 type LocatedStore = Located<StoreWithUses>;
 
