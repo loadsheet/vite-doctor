@@ -594,6 +594,14 @@ test("uses prepared routes across layers and Nuxt's effective layout registratio
       ".nuxtignore": "app/shells/ignored.vue",
       "app/app.vue": template("<NuxtPage />"),
       "app/components/Panel.client.vue": template("<div>Panel</div>"),
+      "app/pages/index.vue": template(
+        '<nav><a href="/about">About</a><a href="/help">Help</a></nav>',
+      ),
+      "app/pages/about.vue": template(
+        "<div>About</div>",
+        "const path = 'path'; const target = '/team'; definePageMeta({ [path]: target })",
+      ),
+      "app/pages/help.vue": template("<div>Help</div>"),
       "app/pages/users.vue": template("<div>Users</div>"),
       "app/pages/users/[id].vue": template("<div>User</div>"),
       "app/pages/groups.vue": template("<div>Groups</div>"),
@@ -659,7 +667,9 @@ test("uses prepared routes across layers and Nuxt's effective layout registratio
     expect(manifest.resolvedApp?.layouts).toEqual({
       default: join(root, "app/shells/default.vue"),
     });
-    const report = await runPreparedRules(root);
+    const report = await runPreparedRules(root, [rule("nuxt/routing/prefer-nuxtlink")]);
+    const links = report.diagnostics.filter((item) => item.code === "NUXT0050");
+    expect(links.map((item) => item.fix?.kind)).toEqual([undefined, "safe"]);
     const nested = report.diagnostics.filter((item) => item.code === "NUXT0098");
     expect(nested.map((item) => item.file)).toEqual([expect.stringMatching(/pages\/teams\.vue$/)]);
     const layout = report.diagnostics.filter((item) => item.code === "NUXT0099");
@@ -679,12 +689,13 @@ test("uses prepared routes across layers and Nuxt's effective layout registratio
   }
 });
 
-function runPreparedRules(root: string) {
+function runPreparedRules(root: string, extraRules: DoctorRule[] = []) {
   const rules = [
     rule("nuxt/routing/parent-page-requires-nuxtpage"),
     rule("nuxt/layouts/app-renders-nuxtlayout"),
     rule("nuxt/pages/single-root-node"),
     rule("nuxt/routing/keepalive-requires-max"),
+    ...extraRules,
   ];
   return runDoctor({
     root,

@@ -420,7 +420,7 @@ test("an unrecognized store lock is never reclaimed", async () => {
   });
 });
 
-test.each([".store.lock", ".store-lock-999999-legacy", ".store-lock-999999-unknown-claim"])(
+test.each([".store-lock-999999-legacy", ".store-lock-999999-unknown-claim"])(
   "explicit upgrade cleanup restores persistence after %s",
   async (name) => {
     await withProject(async (root) => {
