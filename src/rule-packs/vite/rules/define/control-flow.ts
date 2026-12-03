@@ -39,7 +39,7 @@ function isFunctionLike(node: Node): boolean {
 }
 
 /** The nodes directly below `node`, in property order; `parent` links are not children. */
-function childNodes(node: Node): Node[] {
+export function childNodes(node: Node): Node[] {
   const children: Node[] = [];
   for (const [key, value] of Object.entries(node)) {
     if (key === "parent") continue;
