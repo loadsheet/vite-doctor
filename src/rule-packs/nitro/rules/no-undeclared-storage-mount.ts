@@ -9,14 +9,14 @@ import { diagnostics } from "../diagnostics.js";
 import { isDevRoute, isNitroRuntimeFile } from "./nitro-config.js";
 import { constInitializer, isStorageCall, memberName, walk } from "./nitro-handlers.js";
 import { literalValue } from "./nitro-static-config.js";
-import { createRule, type AnyNode } from "./shared.js";
+import { createRule } from "./shared.js";
 import {
   nitroStorageInventory,
   normalizeBase,
   storageCoverage,
   type NitroStorageInventory,
 } from "./storage-mounts.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN, type Node } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/storage/no-undeclared-mount";
 const ITEM_METHODS = new Set([
@@ -86,16 +86,20 @@ function reportFile(
 ) {
   const scope = analyzeScript(text, scopeDialect(file));
   if (!scope) return;
-  const uncovered = new Map<AnyNode, string>();
+  const uncovered = new Map<Node, string>();
   walk(scope, scope.ast, (node) => {
     if (node.type !== "CallExpression") return;
     const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     const method = memberName(callee);
-    if (method && (ITEM_METHODS.has(method) || PREFIX_METHODS.has(method))) {
+    if (
+      callee.type === "MemberExpression" &&
+      method &&
+      (ITEM_METHODS.has(method) || PREFIX_METHODS.has(method))
+    ) {
       const receiver = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
       const storage =
         unwrapExpression(constInitializer(scope, receiver), TYPE_PARENS_CHAIN) ?? receiver;
-      const base = storageBase(scope, storage);
+      const base = storageBase(scope, storage)?.base;
       const key = literalValue(node.arguments[0]);
       if (base && typeof key === "string" && normalizeBase(key)) {
         const coverage = ITEM_METHODS.has(method)
@@ -106,17 +110,17 @@ function reportFile(
     }
   });
   walk(scope, scope.ast, (node) => {
-    const base = storageBase(scope, node);
-    if (!base || !normalizeBase(base)) return;
+    const call = storageBase(scope, node);
+    if (!call || !normalizeBase(call.base)) return;
+    const { base, callee } = call;
     const key = uncovered.get(node);
     if (key === undefined && storageCoverage(inventory, base) !== "unmounted") return;
-    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
-    const range = ctx.helpers.rangeFromOffsets(file, text, node.range[0], node.range[1]);
+    const range = ctx.helpers.rangeFromOffsets(file, text, node.start, node.end);
     const mount = normalizeBase(base).split(":")[0];
     const access = key === undefined ? "this base" : `the key '${key}' under this base`;
     ctx.report(
       diagnostics.NITRO0034({
-        why: `${callee.name}('${base}') uses ${access}, which no production mount covers. In a production build unstorage sends those keys to its root mount, an in-memory driver, so the values vanish on restart and are not shared between server instances. A devStorage mount only applies to dev and prerender.`,
+        why: `${callee}('${base}') uses ${access}, which no production mount covers. In a production build unstorage sends those keys to its root mount, an in-memory driver, so the values vanish on restart and are not shared between server instances. A devStorage mount only applies to dev and prerender.`,
         fix: `Declare a production mount for '${mount}' under nitro.storage (Nitro 2 and Nuxt) or kv (Nitro 3), or use a base you already mount. If a plugin mounts it at runtime with useStorage().mount(), keep that and suppress this diagnostic.`,
       }),
       {
@@ -131,7 +135,7 @@ function reportFile(
             kind: "ast" as const,
             file,
             range,
-            summary: `${callee.name}('${base}') with no production mount`,
+            summary: `${callee}('${base}') with no production mount`,
           },
         ],
       },
@@ -139,8 +143,12 @@ function reportFile(
   });
 }
 
-function storageBase(scope: ScriptScope, node: AnyNode) {
-  if (node?.type !== "CallExpression" || !isStorageCall(scope, node)) return undefined;
+/** The base of a `useStorage(base)` call, and the name it calls the helper by. */
+function storageBase(scope: ScriptScope, node: Node) {
+  if (node.type !== "CallExpression") return undefined;
+  // `isStorageCall` only accepts an identifier callee, so this check narrows without changing it.
+  const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
+  if (callee.type !== "Identifier" || !isStorageCall(scope, node)) return undefined;
   const base = literalValue(node.arguments[0]);
-  return typeof base === "string" ? base : undefined;
+  return typeof base === "string" ? { base, callee: callee.name } : undefined;
 }

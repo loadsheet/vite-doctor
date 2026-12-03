@@ -1,3 +1,4 @@
+import type { ObjectExpression } from "oxc-parser";
 import { isAbsolute, relative, resolve } from "pathe";
 import type { NuxtNitroStorage, RuleContext } from "../../../core/index.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
@@ -13,6 +14,7 @@ import {
   nitroMajor,
   nitroScanDirs,
   scannedNitroModuleDirs,
+  type NitroConfigSource,
 } from "./nitro-config.js";
 import { constInitializer, isStorageCall, memberName, walk } from "./nitro-handlers.js";
 import { nitroServerDirs } from "./server-layout.js";
@@ -50,6 +52,8 @@ const NITRO_2_NON_NODE = /^(?:cloudflare(?:-|$)|deno$|deno-deploy$|vercel-edge$)
 const SCRIPT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const MODULE_SCRIPT = /\.(?:[cm]?js|[cm]?ts)$/;
 const MAX_MODULE_FILES = 400;
+
+type ConfigObject = NonNullable<NitroConfigSource["nitro"]>;
 
 /**
  * The storage mounts a production build gets from config, recorded in the Project Inventory as
@@ -163,14 +167,12 @@ function readConfigMounts(
       const value = findProperty(source.nitro, name);
       if (value === undefined) continue;
       const object = unwrapConfig(value);
-      if (!object || hasOpaqueKeys(object)) {
+      const bases = object && staticKeyNames(object);
+      if (!bases) {
         gaps.push(file);
         continue;
       }
-      for (const property of object.properties) {
-        const base = normalizeBase(propertyKey(property.key)!);
-        mounts.push({ base, source: name, file });
-      }
+      for (const base of bases) mounts.push({ base: normalizeBase(base), source: name, file });
     }
     const bundled = findProperty(source.nitro, "bundledStorage");
     if (major === 2 && bundled !== undefined) {
@@ -213,7 +215,7 @@ function nitro2NodeOption(ctx: RuleContext, sources: ReturnType<typeof nitroConf
   if (NITRO_2_NON_NODE.test(preset)) return false;
 }
 
-function usesDoctorRoot(root: string, options: any): boolean {
+function usesDoctorRoot(root: string, options: ConfigObject): boolean {
   const option = findProperty(options, "rootDir");
   if (option === undefined) return true;
   const rootDir = literalValue(option);
@@ -224,7 +226,7 @@ function runtimePluginPath(
   ctx: RuleContext,
   entry: string,
   major: number | undefined,
-  options: any,
+  options: ConfigObject,
 ) {
   if (isAbsolute(entry)) return entry;
   if (major !== 2 || ctx.project.framework !== "nitro") return `./${entry}`;
@@ -257,22 +259,19 @@ export function normalizeBase(key: string) {
  * Reads the Nuxt config's layers and modules. False when one of them may configure storage or
  * Doctor cannot tell.
  */
-function readNuxtModules(ctx: RuleContext, nuxt: any, gaps: string[]): boolean {
+function readNuxtModules(ctx: RuleContext, nuxt: ConfigObject, gaps: string[]): boolean {
   if (hasOpaqueKeys(nuxt) || hasEnvironmentOverrides(nuxt)) return false;
   if (findProperty(nuxt, "extends") !== undefined) return false;
   const hooks = findProperty(nuxt, "hooks");
-  if (
-    hooks !== undefined &&
-    (hooks.type !== "ObjectExpression" ||
-      hasOpaqueKeys(hooks) ||
-      hooks.properties.some((property: any) => propertyKey(property.key)?.startsWith("nitro:")))
-  )
-    return false;
+  if (hooks !== undefined) {
+    const names = hooks.type === "ObjectExpression" ? staticKeyNames(hooks) : undefined;
+    if (!names || names.some((name) => name.startsWith("nitro:"))) return false;
+  }
   const modules = findProperty(nuxt, "modules");
   if (modules === undefined) return true;
   if (modules.type !== "ArrayExpression") return false;
   for (const element of modules.elements) {
-    const entry = element?.type === "ArrayExpression" ? element.elements[0] : element;
+    const entry = element?.type === "ArrayExpression" ? element.elements.at(0) : element;
     const name = literalValue(entry);
     if (typeof name !== "string") return false;
     const files = moduleFiles(ctx, name);
@@ -284,6 +283,18 @@ function readNuxtModules(ctx: RuleContext, nuxt: any, gaps: string[]): boolean {
     }
   }
   return true;
+}
+
+/** The object's key names, or undefined when a spread or computed key hides one (`hasOpaqueKeys`). */
+function staticKeyNames(object: ObjectExpression): string[] | undefined {
+  const names: string[] = [];
+  for (const property of object.properties) {
+    const name =
+      property.type === "Property" && !property.computed ? propertyKey(property.key) : null;
+    if (name === null) return undefined;
+    names.push(name);
+  }
+  return names;
 }
 
 /** The script files of a Nuxt module, or undefined when Doctor cannot find or bound them. */
@@ -370,7 +381,7 @@ function mayMountStorage(ctx: RuleContext, file: string, module = false): boolea
       found = true;
     if (node.type !== "CallExpression") return;
     const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
-    if (memberName(callee) !== "mount") return;
+    if (callee.type !== "MemberExpression" || memberName(callee) !== "mount") return;
     const receiver = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
     if (isStorageCall(scope, receiver) || isStorageCall(scope, constInitializer(scope, receiver)))
       found = true;
