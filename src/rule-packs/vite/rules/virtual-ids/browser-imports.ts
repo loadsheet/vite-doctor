@@ -122,9 +122,9 @@ async function htmlEntryModules(
   };
   const dependency = (file: string, app: ViteApp, source: string) => {
     if (source.startsWith("//") || !/^(?:\.|\/)/.test(source)) return undefined;
-    const request = source.split("#", 1)[0]!;
+    const request = source.split("#", 1)[0];
     if (/[?&](?:raw|url)(?:&|$)/.test(request)) return undefined;
-    const path = request.split("?", 1)[0]!;
+    const path = request.split("?", 1)[0];
     const local = path.startsWith("/")
       ? `./${relative(dirname(file), resolve(app.root, `.${path}`))}`
       : path;
@@ -163,7 +163,7 @@ async function htmlEntryModules(
     }
   }
   for (let index = 0; index < queue.length && index < 5000; index++) {
-    const { file, app, evidence } = queue[index]!;
+    const { file, app, evidence } = queue[index];
     const program = modules.read(file)?.program;
     if (!program) continue;
     for (const site of importSites(program)) {

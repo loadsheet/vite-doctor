@@ -1,8 +1,16 @@
+import type { Directive, Statement } from "oxc-parser";
 import { isAbsolute as isNativeAbsolute } from "node:path";
 import { dirname, resolve } from "pathe";
 import picomatch from "picomatch";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
-import { propertyName, type AnyNode } from "../shared.js";
+import {
+  patternNames,
+  propertyKey,
+  unwrapExpression,
+  walk,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import type { BrowserImport } from "./browser-imports.js";
 import {
   CLIENT_OPTIONS,
@@ -23,8 +31,11 @@ export function couldResolveBuiltin(imported: BrowserImport, modules: ModuleRead
   for (let dir = dirname(imported.file); within(project.root, dir); dir = dirname(dir)) {
     const path = resolve(dir, "package.json");
     if (fs.stat(path)?.isFile()) {
-      const manifest = fs.readJson(path) as { imports?: unknown } | undefined;
-      return !manifest || Boolean(manifest.imports);
+      const manifest = fs.readJson(path);
+      return (
+        !manifest ||
+        (typeof manifest === "object" && "imports" in manifest && Boolean(manifest.imports))
+      );
     }
     if (dir === project.root) break;
   }
@@ -33,7 +44,7 @@ export function couldResolveBuiltin(imported: BrowserImport, modules: ModuleRead
 
 interface ResolvedValue {
   value: string;
-  node: AnyNode;
+  node: Node;
   wrapped: boolean;
 }
 
@@ -64,22 +75,30 @@ export function resolveSpecifier(
       bindUnknown(param, scope.locals);
       for (const prop of param.properties) {
         if (prop.type !== "Property" || prop.computed || prop.value.type !== "Identifier") continue;
-        scope.locals.set(prop.value.name, clientMember(CLIENT_OPTIONS, propertyName(prop.key)));
+        scope.locals.set(
+          prop.value.name,
+          clientMember(CLIENT_OPTIONS, propertyKey(prop.key, false)),
+        );
       }
     } else bindUnknown(param, scope.locals);
   }
   const body = hook.fn.body;
-  let hasVar = false;
-  walk(body, (node) => {
-    if (node.type === "VariableDeclaration" && node.kind === "var") hasVar = true;
-  });
-  if (hasVar) return UNKNOWN;
+  if (!body || hasVarDeclaration(body)) return UNKNOWN;
   const result =
     body.type === "BlockStatement" ? execute(body.body, scope) : resolvedValue(body, scope);
   return result === FALLS ? null : result === BREAKS ? UNKNOWN : result;
 }
 
-function filterPasses(filter: AnyNode, specifier: string, scope: Scope): boolean | typeof UNKNOWN {
+function hasVarDeclaration(root: Node): boolean {
+  let found = false;
+  walk(root, (node) => {
+    found ||= node.type === "VariableDeclaration" && node.kind === "var";
+    return !found;
+  });
+  return found;
+}
+
+function filterPasses(filter: Node, specifier: string, scope: Scope): boolean | typeof UNKNOWN {
   const id = specifier.replaceAll("\\", "/");
   const matches = (pattern: Value): boolean | typeof UNKNOWN => {
     if (pattern instanceof RegExp) {
@@ -93,7 +112,7 @@ function filterPasses(filter: AnyNode, specifier: string, scope: Scope): boolean
     }
     return UNKNOWN;
   };
-  const list = (node: AnyNode, empty: boolean): boolean | typeof UNKNOWN => {
+  const list = (node: Node | null, empty: boolean): boolean | typeof UNKNOWN => {
     if (!node) return empty;
     const value = evaluate(node, scope);
     if (!Array.isArray(value)) return matches(value);
@@ -114,37 +133,30 @@ function filterPasses(filter: AnyNode, specifier: string, scope: Scope): boolean
 const FALLS = Symbol("fallthrough");
 const BREAKS = Symbol("break");
 type ExecutionResult = ResolvedValue | null | typeof UNKNOWN | typeof FALLS | typeof BREAKS;
+type Statements = Array<Directive | Statement>;
 
-function bindUnknown(pattern: AnyNode, locals: Map<string, Value>): void {
-  switch (pattern?.type) {
-    case "Identifier":
-      locals.set(pattern.name, UNKNOWN);
-      break;
-    case "ObjectPattern":
-      for (const prop of pattern.properties)
-        bindUnknown(prop.type === "RestElement" ? prop.argument : prop.value, locals);
-      break;
-    case "ArrayPattern":
-      for (const item of pattern.elements) bindUnknown(item, locals);
-      break;
-    case "AssignmentPattern":
-      bindUnknown(pattern.left, locals);
-      break;
-    case "RestElement":
-      bindUnknown(pattern.argument, locals);
-      break;
+function bindUnknown(pattern: Node | null, locals: Map<string, Value>): void {
+  for (const name of patternNames(pattern)) locals.set(name, UNKNOWN);
+}
+
+/** Hoists the `let`, `const`, function and class names `statements` declare as unknown. */
+function declareUnknown(statements: Statements, locals: Map<string, Value>): void {
+  for (const statement of statements) {
+    if (statement.type === "VariableDeclaration")
+      for (const item of statement.declarations) bindUnknown(item.id, locals);
+    if (statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration")
+      bindUnknown(statement.id, locals);
   }
 }
 
-function execute(statements: AnyNode[], parent: Scope, declarations = statements): ExecutionResult {
+function execute(
+  statements: Statements,
+  parent: Scope,
+  declarations = statements,
+): ExecutionResult {
   const locals = new Map(parent.locals);
   const scope = { ...parent, locals };
-  for (const statement of declarations) {
-    if (statement.type === "VariableDeclaration")
-      for (const item of statement.declarations) bindUnknown(item.id, locals);
-    if (["FunctionDeclaration", "ClassDeclaration"].includes(statement.type))
-      bindUnknown(statement.id, locals);
-  }
+  declareUnknown(declarations, locals);
   for (const statement of statements) {
     const result = executeStatement(statement, scope);
     if (result !== FALLS) return result;
@@ -152,7 +164,7 @@ function execute(statements: AnyNode[], parent: Scope, declarations = statements
   return FALLS;
 }
 
-function executeStatement(statement: AnyNode, scope: Scope): ExecutionResult {
+function executeStatement(statement: Node | null, scope: Scope): ExecutionResult {
   switch (statement?.type) {
     case "BlockStatement":
       return execute(statement.body, scope);
@@ -177,46 +189,47 @@ function executeStatement(statement: AnyNode, scope: Scope): ExecutionResult {
         ? UNKNOWN
         : executeStatement(condition ? statement.consequent : statement.alternate, scope);
     }
-    case "SwitchStatement": {
-      const discriminant = evaluate(statement.discriminant, scope);
-      if (discriminant === UNKNOWN) return UNKNOWN;
-      const declarations = statement.cases.flatMap((item: AnyNode) => item.consequent);
-      const caseScope = { ...scope, locals: new Map(scope.locals) };
-      for (const declaration of declarations) {
-        if (declaration.type === "VariableDeclaration")
-          for (const item of declaration.declarations) bindUnknown(item.id, caseScope.locals);
-        if (["FunctionDeclaration", "ClassDeclaration"].includes(declaration.type))
-          bindUnknown(declaration.id, caseScope.locals);
-      }
-      let start = -1;
-      let fallback = -1;
-      for (const [index, item] of statement.cases.entries()) {
-        if (!item.test) {
-          fallback = index;
-          continue;
-        }
-        const value = evaluate(item.test, caseScope);
-        if (value === UNKNOWN) return UNKNOWN;
-        if (value === discriminant) {
-          start = index;
-          break;
-        }
-      }
-      if (start < 0) start = fallback;
-      if (start < 0) return FALLS;
-      const result = execute(
-        statement.cases.slice(start).flatMap((item: AnyNode) => item.consequent),
-        caseScope,
-        declarations,
-      );
-      return result === BREAKS ? FALLS : result;
-    }
+    case "SwitchStatement":
+      return executeSwitch(statement, scope);
     default:
       return UNKNOWN;
   }
 }
 
-function resolvedValue(input: AnyNode, scope: Scope): ResolvedValue | null | typeof UNKNOWN {
+function executeSwitch(statement: NodeOf<"SwitchStatement">, scope: Scope): ExecutionResult {
+  const discriminant = evaluate(statement.discriminant, scope);
+  if (discriminant === UNKNOWN) return UNKNOWN;
+  const declarations = statement.cases.flatMap((item) => item.consequent);
+  const caseScope = { ...scope, locals: new Map(scope.locals) };
+  declareUnknown(declarations, caseScope.locals);
+  let start = -1;
+  let fallback = -1;
+  for (const [index, item] of statement.cases.entries()) {
+    if (!item.test) {
+      fallback = index;
+      continue;
+    }
+    const value = evaluate(item.test, caseScope);
+    if (value === UNKNOWN) return UNKNOWN;
+    if (value === discriminant) {
+      start = index;
+      break;
+    }
+  }
+  if (start < 0) start = fallback;
+  if (start < 0) return FALLS;
+  const result = execute(
+    statement.cases.slice(start).flatMap((item) => item.consequent),
+    caseScope,
+    declarations,
+  );
+  return result === BREAKS ? FALLS : result;
+}
+
+function resolvedValue(
+  input: Node | null | undefined,
+  scope: Scope,
+): ResolvedValue | null | typeof UNKNOWN {
   const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (!node) return null;
   if (node.type === "AwaitExpression") return resolvedValue(node.argument, scope);
@@ -245,17 +258,4 @@ function resolvedValue(input: AnyNode, scope: Scope): ResolvedValue | null | typ
       ? scope.module.consts.get(node.name)
       : undefined;
   return { value, node: declarator ?? node, wrapped: !/^(?:[./]|[a-z]+:\/\/|data:)/.test(value) };
-}
-
-function walk(node: AnyNode, visit: (node: AnyNode) => void) {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const child of node) walk(child, visit);
-    return;
-  }
-  if (typeof node.type === "string") visit(node);
-  for (const [key, value] of Object.entries(node)) {
-    if (key === "__doctorParent" || key === "parent") continue;
-    if (value && typeof value === "object") walk(value, visit);
-  }
 }

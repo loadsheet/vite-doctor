@@ -1,7 +1,8 @@
 import { dirname, isAbsolute, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
+import type { ModuleExportName, Program, VariableDeclarator } from "oxc-parser";
+import { isNodeOf, type NodeOf } from "../../../../core/ast.js";
 import { parseScript } from "../../../../core/internal/script.js";
-import { propertyName, type AnyNode } from "../shared.js";
 
 export const scriptExtensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
@@ -12,13 +13,16 @@ export function displayPath(ctx: RuleContext, file: string): string {
 export interface ParsedModule {
   path: string;
   text: string;
-  program: AnyNode;
-  consts: Map<string, AnyNode>;
-  functions: Map<string, AnyNode>;
+  program: Program;
+  consts: Map<string, VariableDeclarator>;
+  functions: Map<string, NodeOf<"FunctionDeclaration">>;
   imports: Map<string, { source: string; imported: string }>;
-  exports: Map<string, { local?: string; source?: string; imported?: string }>;
+  exports: Map<string, ModuleExport>;
   starExports: string[];
 }
+
+/** A name a module exports: a local binding, or a binding re-exported from `source`. */
+type ModuleExport = { local: string } | { source: string; imported: string };
 
 export class ModuleReader {
   private readonly modules = new Map<string, ParsedModule | null>();
@@ -31,11 +35,15 @@ export class ModuleReader {
 
   read(path: string): ParsedModule | null {
     if (!this.files.has(path)) return null;
-    if (this.modules.has(path)) return this.modules.get(path)!;
+    const cached = this.modules.get(path);
+    if (cached !== undefined) return cached;
     this.modules.set(path, null);
     const text = this.ctx.fs.readText(path);
     const program = text === undefined ? null : parseScript(path, text);
-    const module = program ? describeModule(path, text!, program) : null;
+    const module =
+      text !== undefined && isNodeOf(program, "Program")
+        ? describeModule(path, text, program)
+        : null;
     this.modules.set(path, module);
     return module;
   }
@@ -43,15 +51,21 @@ export class ModuleReader {
   resolveImport(from: string, source: string): string | undefined {
     if (source.startsWith(".")) return this.firstFile(resolve(dirname(from), source));
     const owner = (this.ctx.project.workspacePackages ?? [])
-      .filter((item) => item.name && (source === item.name || source.startsWith(`${item.name}/`)))
-      .sort((left, right) => right.name!.length - left.name!.length)[0];
+      .flatMap(({ name, root }) =>
+        name && (source === name || source.startsWith(`${name}/`)) ? [{ name, root }] : [],
+      )
+      .sort((left, right) => right.name.length - left.name.length)
+      .at(0);
     if (!owner) return undefined;
     const packageRoot = resolve(this.ctx.project.root, owner.root);
-    const subpath = `.${source.slice(owner.name!.length)}`;
-    const manifest = this.ctx.fs.readJson(resolve(packageRoot, "package.json")) as
-      | { exports?: unknown }
-      | undefined;
-    const targets = exportTargets(manifest?.exports, subpath);
+    const subpath = `.${source.slice(owner.name.length)}`;
+    const manifest: unknown = this.ctx.fs.readJson(resolve(packageRoot, "package.json"));
+    const targets = exportTargets(
+      manifest && typeof manifest === "object" && "exports" in manifest
+        ? manifest.exports
+        : undefined,
+      subpath,
+    );
     if (subpath === ".") targets.push("./src/index.ts");
     else targets.push(`./src/${subpath.slice(2)}`);
     for (const target of targets) {
@@ -77,29 +91,26 @@ export class ModuleReader {
 }
 
 function exportTargets(exports: unknown, subpath: string): string[] {
-  const entry =
-    typeof exports === "string" || Array.isArray(exports)
-      ? subpath === "."
-        ? exports
-        : undefined
-      : exports && typeof exports === "object"
-        ? Object.keys(exports).some((key) => key.startsWith("."))
-          ? (exports as Record<string, unknown>)[subpath]
-          : subpath === "."
-            ? exports
-            : undefined
-        : undefined;
   const targets: string[] = [];
   const collect = (value: unknown) => {
     if (typeof value === "string") targets.push(value);
     else if (Array.isArray(value)) value.forEach(collect);
     else if (value && typeof value === "object") Object.values(value).forEach(collect);
   };
-  collect(entry);
+  collect(exportEntry(exports, subpath));
   return targets;
 }
 
-function describeModule(path: string, text: string, program: AnyNode): ParsedModule {
+/** The `exports` entry of a package manifest for `subpath`, such as `.` or `./client`. */
+function exportEntry(exports: unknown, subpath: string): unknown {
+  if (typeof exports === "string" || Array.isArray(exports))
+    return subpath === "." ? exports : undefined;
+  if (!exports || typeof exports !== "object") return undefined;
+  if (Object.keys(exports).some((key) => key.startsWith("."))) return Reflect.get(exports, subpath);
+  return subpath === "." ? exports : undefined;
+}
+
+function describeModule(path: string, text: string, program: Program): ParsedModule {
   const module: ParsedModule = {
     path,
     text,
@@ -110,7 +121,7 @@ function describeModule(path: string, text: string, program: AnyNode): ParsedMod
     exports: new Map(),
     starExports: [],
   };
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration"
         ? statement.declaration
@@ -130,41 +141,48 @@ function describeModule(path: string, text: string, program: AnyNode): ParsedMod
       }
     }
     if (statement.type === "ImportDeclaration" && statement.importKind !== "type") {
-      for (const specifier of statement.specifiers ?? []) {
-        if (
-          specifier.importKind === "type" ||
-          !["ImportSpecifier", "ImportDefaultSpecifier"].includes(specifier.type)
-        )
-          continue;
+      for (const specifier of statement.specifiers) {
+        if (specifier.type === "ImportNamespaceSpecifier") continue;
+        if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") continue;
         module.imports.set(specifier.local.name, {
-          source: String(statement.source.value),
+          source: statement.source.value,
           imported:
             specifier.type === "ImportDefaultSpecifier"
               ? "default"
-              : (propertyName(specifier.imported) ?? specifier.local.name),
+              : exportName(specifier.imported),
         });
       }
     }
     if (statement.type === "ExportNamedDeclaration" && !statement.declaration) {
-      for (const specifier of statement.specifiers ?? []) {
-        const exported = propertyName(specifier.exported);
-        const local = propertyName(specifier.local);
+      for (const specifier of statement.specifiers) {
+        const exported = exportName(specifier.exported);
+        const local = exportName(specifier.local);
         if (!exported || !local) continue;
         module.exports.set(
           exported,
-          statement.source
-            ? { source: String(statement.source.value), imported: local }
-            : { local },
+          statement.source ? { source: statement.source.value, imported: local } : { local },
         );
       }
     }
-    if (statement.type === "ExportAllDeclaration" && !statement.exported && statement.source)
-      module.starExports.push(String(statement.source.value));
+    if (statement.type === "ExportAllDeclaration" && !statement.exported)
+      module.starExports.push(statement.source.value);
   }
   return module;
+}
+
+/** `a` for `export { a }`, `"a-b"` for `export { x as "a-b" }`. */
+function exportName(name: ModuleExportName): string {
+  return name.type === "Literal" ? name.value : name.name;
 }
 
 export function within(root: string, file: string) {
   const path = relative(root, file);
   return path !== ".." && !path.startsWith("../") && !isAbsolute(path);
+}
+
+/** What `export default` exports in `program`. */
+export function defaultExport(program: Program) {
+  for (const statement of program.body)
+    if (statement.type === "ExportDefaultDeclaration") return statement.declaration;
+  return undefined;
 }

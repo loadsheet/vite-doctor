@@ -1,15 +1,23 @@
+import type { Expression } from "oxc-parser";
 import { dirname, resolve } from "pathe";
 import picomatch from "picomatch";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
-import { walkAstFacts } from "../../../../core/internal/facts.js";
-import { memberPath, propertyName, type AnyNode } from "../shared.js";
+import {
+  propertyName,
+  unwrapExpression,
+  walk,
+  TYPE_AND_PARENS,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
+import { memberPath } from "../shared.js";
 import { evaluate, type Scope, type Value } from "./evaluate.js";
-import { scriptExtensions, within, type ModuleReader } from "./modules.js";
+import { defaultExport, scriptExtensions, within, type ModuleReader } from "./modules.js";
 
 export interface ResolveIdHook {
   scope: Scope;
-  fn: AnyNode;
-  filter: AnyNode;
+  fn: FunctionNode;
+  filter: Expression | null;
   priority: number;
   enforce: number;
   beforeBuiltin: boolean;
@@ -24,7 +32,7 @@ export interface ViteApp {
 export function viteApps(modules: ModuleReader, files: ReadonlySet<string>): ViteApp[] {
   const pattern = /^vite\.config\.[cm]?[jt]s$/;
   const directories = new Set(
-    [...files].filter((file) => pattern.test(file.split("/").at(-1)!)).map(dirname),
+    [...files].filter((file) => pattern.test(file.slice(file.lastIndexOf("/") + 1))).map(dirname),
   );
   const checked = new Set<string>();
   for (const file of files) {
@@ -46,50 +54,50 @@ export function viteApps(modules: ModuleReader, files: ReadonlySet<string>): Vit
       if (directory === modules.ctx.project.root) break;
     }
   }
-  return [...directories].map((directory) => {
-    const app: ViteApp = { directory, root: directory };
-    const candidates = scriptExtensions
-      .filter((extension) => pattern.test(`vite.config${extension}`))
-      .map((extension) => resolve(directory, `vite.config${extension}`))
-      .filter((file) => modules.ctx.fs.stat(file)?.isFile());
-    const module = candidates.length === 1 ? modules.read(candidates[0]!) : null;
-    if (!module) return app;
-    const scope: Scope = { module, modules, locals: new Map(), depth: 0 };
-    let config = unwrapExpression(
-      module.program.body.find((node: AnyNode) => node.type === "ExportDefaultDeclaration")
-        ?.declaration,
-      TYPE_AND_PARENS,
-    );
-    if (config?.type === "CallExpression" && config.callee.type === "Identifier") {
-      const binding = module.imports.get(config.callee.name);
-      if (
-        (binding?.source !== "vite" && binding?.source !== "vite-plus") ||
-        binding.imported !== "defineConfig"
-      )
-        return app;
-      config = unwrapExpression(config.arguments[0], TYPE_AND_PARENS);
-    }
-    if (config?.type === "Identifier")
-      config = unwrapExpression(module.consts.get(config.name)?.init, TYPE_AND_PARENS);
+  return [...directories].map((directory) => viteApp(modules, directory, pattern));
+}
+
+function viteApp(modules: ModuleReader, directory: string, pattern: RegExp): ViteApp {
+  const app: ViteApp = { directory, root: directory };
+  const candidates = scriptExtensions
+    .filter((extension) => pattern.test(`vite.config${extension}`))
+    .map((extension) => resolve(directory, `vite.config${extension}`))
+    .filter((file) => modules.ctx.fs.stat(file)?.isFile());
+  const module = candidates.length === 1 ? modules.read(candidates[0]) : null;
+  if (!module) return app;
+  const scope: Scope = { module, modules, locals: new Map(), depth: 0 };
+  let config: Node | null | undefined = unwrapExpression(
+    defaultExport(module.program),
+    TYPE_AND_PARENS,
+  );
+  if (config?.type === "CallExpression" && config.callee.type === "Identifier") {
+    const binding = module.imports.get(config.callee.name);
     if (
-      !staticObject(config) ||
-      ["resolve", "environments", "experimental"].some((key) => filterProperty(config, key))
+      (binding?.source !== "vite" && binding?.source !== "vite-plus") ||
+      binding.imported !== "defineConfig"
     )
       return app;
-    const root = filterProperty(config, "root");
-    if (root) {
-      const value = evaluate(root, scope);
-      if (typeof value !== "string") return app;
-      app.root = resolve(directory, value);
-    }
-    const hooks: ResolveIdHook[] = [];
-    const plugins = filterProperty(config, "plugins");
-    if (plugins && !collectPlugins(plugins, scope, hooks)) return app;
-    app.hooks = hooks.sort(
-      (left, right) => left.priority - right.priority || left.enforce - right.enforce,
-    );
+    config = unwrapExpression(config.arguments.at(0), TYPE_AND_PARENS);
+  }
+  if (config?.type === "Identifier")
+    config = unwrapExpression(module.consts.get(config.name)?.init, TYPE_AND_PARENS);
+  if (!staticObject(config)) return app;
+  const object = config;
+  if (["resolve", "environments", "experimental"].some((key) => filterProperty(object, key)))
     return app;
-  });
+  const root = filterProperty(config, "root");
+  if (root) {
+    const value = evaluate(root, scope);
+    if (typeof value !== "string") return app;
+    app.root = resolve(directory, value);
+  }
+  const hooks: ResolveIdHook[] = [];
+  const plugins = filterProperty(config, "plugins");
+  if (plugins && !collectPlugins(plugins, scope, hooks)) return app;
+  app.hooks = hooks.sort(
+    (left, right) => left.priority - right.priority || left.enforce - right.enforce,
+  );
+  return app;
 }
 
 export interface StorybookApp extends ViteApp {
@@ -110,14 +118,14 @@ export function storybookApps(modules: ModuleReader, files: ReadonlySet<string>)
       .map((extension) => resolve(directory, `main${extension}`))
       .filter((file) => ctx.fs.stat(file)?.isFile());
     if (candidates.length !== 1) continue;
-    const configFile = candidates[0]!;
+    const configFile = candidates[0];
     if (!files.has(configFile)) continue;
     const module = modules.read(configFile);
     if (!module) continue;
-    const exported = module.program.body.find(
-      (node: AnyNode) => node.type === "ExportDefaultDeclaration",
+    let config: Node | null | undefined = unwrapExpression(
+      defaultExport(module.program),
+      TYPE_AND_PARENS,
     );
-    let config = unwrapExpression(exported?.declaration, TYPE_AND_PARENS);
     if (config?.type === "Identifier")
       config = unwrapExpression(module.consts.get(config.name)?.init, TYPE_AND_PARENS);
     if (!staticObject(config)) continue;
@@ -136,14 +144,11 @@ export function storybookApps(modules: ModuleReader, files: ReadonlySet<string>)
   return apps;
 }
 
-function storybookPreHooks(hook: AnyNode, scope: Scope): ResolveIdHook[] {
-  if (
-    !["FunctionExpression", "ArrowFunctionExpression"].includes(hook?.type) ||
-    hook.params[0]?.type !== "Identifier" ||
-    hook.body.type !== "BlockStatement"
-  )
-    return [];
-  const param = hook.params[0].name;
+function storybookPreHooks(hook: Expression | null, scope: Scope): ResolveIdHook[] {
+  if (hook?.type !== "FunctionExpression" && hook?.type !== "ArrowFunctionExpression") return [];
+  const config = hook.params.at(0);
+  if (config?.type !== "Identifier" || hook.body?.type !== "BlockStatement") return [];
+  const param = config.name;
   const statements = hook.body.body;
   const last = statements.at(-1);
   if (
@@ -168,15 +173,18 @@ function storybookPreHooks(hook: AnyNode, scope: Scope): ResolveIdHook[] {
     )
       continue;
 
-    const method = expression?.type === "CallExpression" && memberPath(expression.callee);
-    if (method !== `${param}.plugins.unshift` && method !== `${param}.plugins.push`) {
+    const method = expression?.type === "CallExpression" ? memberPath(expression.callee) : null;
+    if (
+      expression?.type !== "CallExpression" ||
+      (method !== `${param}.plugins.unshift` && method !== `${param}.plugins.push`)
+    ) {
       if (mayChangeStorybookPlugins(statement, param)) return [];
       continue;
     }
     const added: ResolveIdHook[] = [];
     if (
       !expression.arguments.every(
-        (plugin: AnyNode) =>
+        (plugin) =>
           !mayChangeStorybookPlugins(plugin, param, false) && collectPlugins(plugin, scope, added),
       )
     )
@@ -190,15 +198,13 @@ function storybookPreHooks(hook: AnyNode, scope: Scope): ResolveIdHook[] {
   );
 }
 
-function mayChangeStorybookPlugins(node: AnyNode, param: string, checkReturns = true): boolean {
-  const otherConfigProperties = new Set<AnyNode>();
+function mayChangeStorybookPlugins(node: Node, param: string, checkReturns = true): boolean {
+  const otherConfigProperties = new Set<Node>();
   let uncertain = false;
-  walkAstFacts(node, (entry) => {
-    const child = entry as AnyNode;
+  walk(node, (child) => {
     if (checkReturns && child.type === "ReturnStatement") uncertain = true;
-    if (child.type === "MemberExpression" && child.object?.type === "Identifier") {
-      const property =
-        !child.computed || child.property?.type === "Literal" ? propertyName(child.property) : null;
+    if (child.type === "MemberExpression" && child.object.type === "Identifier") {
+      const property = child.computed ? literalKey(child.property) : child.property.name;
       if (property && property !== "plugins") otherConfigProperties.add(child.object);
     }
     if (child.type === "Identifier" && child.name === param && !otherConfigProperties.has(child))
@@ -207,10 +213,19 @@ function mayChangeStorybookPlugins(node: AnyNode, param: string, checkReturns = 
   return uncertain;
 }
 
+/** The key a computed string or number literal spells: `"a"` and `1` in `x["a"]`, `x[1]`. */
+function literalKey(node: Node): string | null {
+  if (node.type !== "Literal") return null;
+  return typeof node.value === "string" || typeof node.value === "number"
+    ? String(node.value)
+    : null;
+}
+
 export function owningApp(apps: ViteApp[], file: string): ViteApp | undefined {
   return apps
     .filter((app) => within(app.directory, file) || within(app.root, file))
-    .sort((left, right) => ownershipDepth(right, file) - ownershipDepth(left, file))[0];
+    .sort((left, right) => ownershipDepth(right, file) - ownershipDepth(left, file))
+    .at(0);
 }
 
 function ownershipDepth(app: ViteApp, file: string) {
@@ -219,47 +234,40 @@ function ownershipDepth(app: ViteApp, file: string) {
     : app.directory.length;
 }
 
-export function staticObject(node: AnyNode): boolean {
+export function staticObject(node: Node | null | undefined): node is NodeOf<"ObjectExpression"> {
   return (
     node?.type === "ObjectExpression" &&
     node.properties.every(
-      (property: AnyNode) =>
-        property.type === "Property" && !property.computed && property.kind === "init",
+      (property) => property.type === "Property" && !property.computed && property.kind === "init",
     )
   );
 }
 
-function collectPlugins(input: AnyNode, scope: Scope, hooks: ResolveIdHook[]): boolean {
+/** A function the analysis can call: oxc gives declarations without a body a `Function` node too. */
+function isFunction(node: Node): node is FunctionNode {
+  switch (node.type) {
+    case "FunctionDeclaration":
+    case "FunctionExpression":
+    case "ArrowFunctionExpression":
+    case "TSDeclareFunction":
+    case "TSEmptyBodyFunctionExpression":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function collectPlugins(
+  input: Node | null | undefined,
+  scope: Scope,
+  hooks: ResolveIdHook[],
+): boolean {
   const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (!node || scope.depth > 24) return false;
   const next = { ...scope, depth: scope.depth + 1 };
   if (node.type === "ArrayExpression")
-    return node.elements.every(
-      (element: AnyNode) => !element || collectPlugins(element, next, hooks),
-    );
-  if (node.type === "CallExpression") {
-    if (node.arguments.some((argument: AnyNode) => argument.type === "SpreadElement")) return false;
-    const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
-    if (callee?.type !== "Identifier") return false;
-    const target = resolvePluginBinding(callee.name, scope);
-    if (!target || !/Function/.test(target.node.type) || target.node.async || target.node.generator)
-      return false;
-    const locals = new Map<string, Value>();
-    const fn = target.node;
-    for (const [index, param] of fn.params.entries()) {
-      if (param.type !== "Identifier") return false;
-      const value = node.arguments[index] ? evaluate(node.arguments[index], scope) : undefined;
-      locals.set(param.name, value);
-    }
-    const body = fn.body;
-    const returned =
-      body.type === "BlockStatement"
-        ? body.body.length === 1 && body.body[0].type === "ReturnStatement"
-          ? body.body[0].argument
-          : null
-        : body;
-    return collectPlugins(returned, { ...target.scope, depth: next.depth, locals }, hooks);
-  }
+    return node.elements.every((element) => !element || collectPlugins(element, next, hooks));
+  if (node.type === "CallExpression") return collectFactoryPlugins(node, scope, next.depth, hooks);
   if (node.type === "Identifier") {
     const target = resolvePluginBinding(node.name, scope);
     return (
@@ -269,6 +277,46 @@ function collectPlugins(input: AnyNode, scope: Scope, hooks: ResolveIdHook[]): b
   }
   if (node.type === "Literal" && !node.value) return true;
   if (!staticObject(node)) return false;
+  return collectPluginObject(node, scope, hooks);
+}
+
+/** `plugin(options)`: binds the factory's parameters and reads the plugin it returns. */
+function collectFactoryPlugins(
+  node: NodeOf<"CallExpression">,
+  scope: Scope,
+  depth: number,
+  hooks: ResolveIdHook[],
+): boolean {
+  if (node.arguments.some((argument) => argument.type === "SpreadElement")) return false;
+  const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
+  if (callee.type !== "Identifier") return false;
+  const target = resolvePluginBinding(callee.name, scope);
+  if (!target || !isFunction(target.node) || target.node.async || target.node.generator)
+    return false;
+  const locals = new Map<string, Value>();
+  const fn = target.node;
+  for (const [index, param] of fn.params.entries()) {
+    if (param.type !== "Identifier") return false;
+    const argument = node.arguments.at(index);
+    locals.set(param.name, argument ? evaluate(argument, scope) : undefined);
+  }
+  const body = fn.body;
+  const only = body?.type === "BlockStatement" && body.body.length === 1 ? body.body.at(0) : null;
+  const returned =
+    body?.type === "BlockStatement"
+      ? only?.type === "ReturnStatement"
+        ? only.argument
+        : null
+      : body;
+  return collectPlugins(returned, { ...target.scope, depth, locals }, hooks);
+}
+
+/** A plugin object literal: records its `resolveId` hook when Doctor can read when it runs. */
+function collectPluginObject(
+  node: NodeOf<"ObjectExpression">,
+  scope: Scope,
+  hooks: ResolveIdHook[],
+): boolean {
   const apply = filterProperty(node, "apply");
   if (apply && evaluate(apply, scope) === "build") return true;
   if (apply && evaluate(apply, scope) !== "serve") return false;
@@ -276,7 +324,7 @@ function collectPlugins(input: AnyNode, scope: Scope, hooks: ResolveIdHook[]): b
   let fn = filterProperty(node, "resolveId");
   if (!fn) return true;
   if (filterProperty(node, "applyToEnvironment")) return false;
-  let filter: AnyNode = null;
+  let filter: Expression | null = null;
   let priority = 0;
   if (staticObject(fn)) {
     const order = filterProperty(fn, "order");
@@ -288,7 +336,7 @@ function collectPlugins(input: AnyNode, scope: Scope, hooks: ResolveIdHook[]): b
     filter = filterProperty(fn, "filter");
     fn = filterProperty(fn, "handler");
   }
-  if (!fn || !/Function/.test(fn.type) || fn.generator) return false;
+  if (!fn || !isFunction(fn) || fn.generator) return false;
   const enforceNode = filterProperty(node, "enforce");
   const enforceValue = enforceNode ? evaluate(enforceNode, scope) : undefined;
   if (enforceValue !== undefined && enforceValue !== "pre" && enforceValue !== "post") return false;
@@ -307,13 +355,11 @@ function collectPlugins(input: AnyNode, scope: Scope, hooks: ResolveIdHook[]): b
 function resolvePluginBinding(
   name: string,
   scope: Scope,
-): { node: AnyNode; scope: Scope } | undefined {
+): { node: Node; scope: Scope } | undefined {
   if (scope.depth > 24 || scope.locals.has(name)) return undefined;
   const node =
     name === "*default*"
-      ? scope.module.program.body.find(
-          (statement: AnyNode) => statement.type === "ExportDefaultDeclaration",
-        )?.declaration
+      ? defaultExport(scope.module.program)
       : (scope.module.consts.get(name)?.init ?? scope.module.functions.get(name));
   if (node)
     return {
@@ -325,7 +371,7 @@ function resolvePluginBinding(
   const file = scope.modules.resolveImport(scope.module.path, imported.source);
   const module = file ? scope.modules.read(file) : null;
   const exported = module?.exports.get(imported.imported);
-  if (!module || !exported?.local) return undefined;
+  if (!module || !exported || !("local" in exported)) return undefined;
   return resolvePluginBinding(exported.local, {
     ...scope,
     module,
@@ -334,10 +380,11 @@ function resolvePluginBinding(
   });
 }
 
-export function filterProperty(filter: AnyNode, key: string): AnyNode {
+/** The value of the last static `key` property of an object literal, without type wrappers. */
+export function filterProperty(filter: Node | null | undefined, key: string): Expression | null {
   if (filter?.type !== "ObjectExpression") return null;
   for (const property of [...filter.properties].reverse()) {
-    if (property.type === "Property" && !property.computed && propertyName(property.key) === key)
+    if (property.type === "Property" && !property.computed && propertyName(property) === key)
       return unwrapExpression(property.value, TYPE_AND_PARENS);
   }
   return null;

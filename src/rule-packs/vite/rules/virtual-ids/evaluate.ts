@@ -1,17 +1,13 @@
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
-import { propertyName, type AnyNode } from "../shared.js";
+import { unwrapExpression, TYPE_AND_PARENS, type Node, type NodeOf } from "../../../../core/ast.js";
 import type { ModuleReader, ParsedModule } from "./modules.js";
 
 export const UNKNOWN = Symbol("unknown");
 export const CLIENT_OPTIONS = Symbol("client options");
 const CLIENT_ENVIRONMENT = Symbol("client environment");
 const CLIENT_ENV_CONFIG = Symbol("client environment config");
+type Primitive = string | number | bigint | boolean | null | undefined;
 export type Value =
-  | string
-  | number
-  | boolean
-  | null
-  | undefined
+  | Primitive
   | RegExp
   | Value[]
   | typeof UNKNOWN
@@ -27,7 +23,7 @@ export interface Scope {
   clientThis?: boolean;
 }
 
-export function clientMember(target: Value, key: string | null): Value {
+export function clientMember(target: Value, key: string | undefined): Value {
   if (target === CLIENT_OPTIONS && (key === "ssr" || key === "isEntry")) return false;
   if (target === CLIENT_ENVIRONMENT && key === "name") return "client";
   if (target === CLIENT_ENVIRONMENT && key === "config") return CLIENT_ENV_CONFIG;
@@ -35,24 +31,25 @@ export function clientMember(target: Value, key: string | null): Value {
   return UNKNOWN;
 }
 
-export function evaluate(input: AnyNode, scope: Scope): Value {
+export function evaluate(input: Node | null | undefined, scope: Scope): Value {
   const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (!node || scope.depth > 24) return UNKNOWN;
   switch (node.type) {
     case "Literal":
-      if (node.regex) {
+      if ("regex" in node) {
         try {
           return new RegExp(node.regex.pattern, node.regex.flags);
         } catch {
+          // A pattern this engine rejects has no value Doctor can test ids against.
           return UNKNOWN;
         }
       }
-      return node.value as Value;
+      return node.value;
     case "TemplateLiteral": {
       let out = "";
       for (let index = 0; index < node.quasis.length; index++) {
         const cooked = node.quasis[index].value.cooked;
-        if (cooked === null || cooked === undefined) return UNKNOWN;
+        if (cooked === null) return UNKNOWN;
         out += cooked;
         if (index < node.expressions.length) {
           const value = evaluate(node.expressions[index], scope);
@@ -67,7 +64,7 @@ export function evaluate(input: AnyNode, scope: Scope): Value {
     case "ChainExpression":
       return evaluate(node.expression, scope);
     case "MemberExpression": {
-      const key = node.computed ? evaluate(node.property, scope) : propertyName(node.property);
+      const key = node.computed ? evaluate(node.property, scope) : node.property.name;
       if (typeof key !== "string") return UNKNOWN;
       if (scope.clientThis && node.object.type === "ThisExpression" && key === "environment")
         return CLIENT_ENVIRONMENT;
@@ -121,20 +118,20 @@ export function evaluate(input: AnyNode, scope: Scope): Value {
   }
 }
 
-function evaluateCall(node: AnyNode, scope: Scope): Value {
+function evaluateCall(node: NodeOf<"CallExpression">, scope: Scope): Value {
   const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
-  if (callee?.type !== "MemberExpression" || node.optional) return UNKNOWN;
-  const method = callee.computed ? null : propertyName(callee.property);
+  if (callee.type !== "MemberExpression" || node.optional) return UNKNOWN;
+  const method = callee.computed ? undefined : callee.property.name;
   const target = evaluate(callee.object, scope);
-  const args = node.arguments.map((argument: AnyNode) => evaluate(argument, scope));
-  if (target === UNKNOWN || args.some((value: Value) => value === UNKNOWN)) return UNKNOWN;
-  if (target instanceof RegExp && method === "test" && typeof args[0] === "string") {
-    target.lastIndex = 0;
-    return target.test(args[0]);
-  }
-  if (Array.isArray(target) && method === "includes") return target.includes(args[0]);
-  if (typeof target !== "string") return UNKNOWN;
+  const args = node.arguments.map((argument) => evaluate(argument, scope));
+  if (target === UNKNOWN || args.includes(UNKNOWN)) return UNKNOWN;
   const [first, second] = args;
+  if (target instanceof RegExp && method === "test" && typeof first === "string") {
+    target.lastIndex = 0;
+    return target.test(first);
+  }
+  if (Array.isArray(target) && method === "includes") return target.includes(first);
+  if (typeof target !== "string") return UNKNOWN;
   switch (method) {
     case "startsWith":
       return typeof first === "string" ? target.startsWith(first) : UNKNOWN;
@@ -152,7 +149,7 @@ function evaluateCall(node: AnyNode, scope: Scope): Value {
 }
 
 function identifierValue(name: string, scope: Scope): Value {
-  if (scope.locals.has(name)) return scope.locals.get(name)!;
+  if (scope.locals.has(name)) return scope.locals.get(name);
   if (name === "undefined") return undefined;
   const declarator = scope.module.consts.get(name);
   if (declarator)
@@ -169,8 +166,9 @@ function importedValue(scope: Scope, from: ParsedModule, source: string, name: s
   if (!module) return UNKNOWN;
   const next: Scope = { ...scope, module, locals: new Map(), depth: scope.depth + 1 };
   const exported = module.exports.get(name);
-  if (exported?.source) return importedValue(next, module, exported.source, exported.imported!);
-  if (exported?.local) return identifierValue(exported.local, next);
+  if (exported && "source" in exported)
+    return importedValue(next, module, exported.source, exported.imported);
+  if (exported) return identifierValue(exported.local, next);
   for (const star of module.starExports) {
     const value = importedValue(next, module, star, name);
     if (value !== UNKNOWN) return value;
@@ -178,6 +176,6 @@ function importedValue(scope: Scope, from: ParsedModule, source: string, name: s
   return UNKNOWN;
 }
 
-function isPrimitive(value: Value): value is string | number | boolean | null | undefined {
+function isPrimitive(value: Value): value is Primitive {
   return typeof value !== "symbol" && !(value instanceof RegExp) && !Array.isArray(value);
 }

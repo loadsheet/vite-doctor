@@ -39,7 +39,7 @@ export const noFragmentInVirtualId = createRule({
         for (const imported of importers) {
           if (/^(?:[a-z]+:)?\/\/|^data:/.test(imported.specifier)) continue;
           const app = imported.app;
-          for (const hook of app?.hooks ?? []) {
+          for (const hook of app.hooks ?? []) {
             if (!hook.beforeBuiltin && couldResolveBuiltin(imported, modules)) break;
             const resolved = resolveSpecifier(hook, imported, modules);
             if (resolved === UNKNOWN) break;
@@ -79,10 +79,10 @@ function report(ctx: RuleContext, finding: Finding) {
   const url = `/@id/${finding.id.replace("\0", "__x00__")}`;
   const requested = url.slice(0, url.indexOf("#"));
   const [first] = finding.importers;
-  const where = `${displayPath(ctx, first!.file)}:${first!.range.line}`;
+  const where = `${displayPath(ctx, first.file)}:${first.range.line}`;
   ctx.report(
     diagnostics.VITE0028({
-      why: `This resolveId hook resolves "${finding.specifier}" to ${printId(finding.id)}, and ${where} imports it in browser code (${first!.evidence}). The Vite dev server serves that module at "${url}", but the browser treats everything after "#" as a URL fragment and requests "${requested}", so the import fails and the page does not load.`,
+      why: `This resolveId hook resolves "${finding.specifier}" to ${printId(finding.id)}, and ${where} imports it in browser code (${first.evidence}). The Vite dev server serves that module at "${url}", but the browser treats everything after "#" as a URL fragment and requests "${requested}", so the import fails and the page does not load.`,
       fix: `Resolve "${finding.specifier}" to an id without "#", such as ${printId(suggestedId(finding.id))}, and update the load hook and any filter that matches the old id. Keep "${finding.specifier}" as the import specifier.`,
       sources: finding.importers.map((item) => `${displayPath(ctx, item.file)}:${item.range.line}`),
     }),
