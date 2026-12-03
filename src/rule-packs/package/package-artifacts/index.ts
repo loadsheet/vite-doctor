@@ -3,7 +3,7 @@ import { dirname, relative, resolve } from "pathe";
 import type { RuleContext, RuleFileSystem, SourceRange } from "../../../core/primitives.js";
 import { RuleInputs } from "../../../core/internal/rule-inputs.js";
 import { defaultEntry, type PackageManifest } from "./manifest.js";
-import { mergeReaches, readPackageArtifactsForMode } from "./walk.js";
+import { mergeReaches, readPackageArtifactsForMode, readPublicManifest } from "./walk.js";
 
 export interface PackageReference {
   specifier: string;
@@ -116,9 +116,10 @@ export function readPackageArtifacts(
   root: string,
   fs: RuleFileSystem = new RuleInputs(root).frame().fs,
 ): PackageArtifacts | null {
-  const active = readPackageArtifactsForMode(fs, root, true);
-  if (!active) return null;
-  const inactive = readPackageArtifactsForMode(fs, root, false)!;
+  const manifest = readPublicManifest(fs, root);
+  if (!manifest) return null;
+  const active = readPackageArtifactsForMode(fs, manifest, true);
+  const inactive = readPackageArtifactsForMode(fs, manifest, false);
   // A peer is required by an entry only when both node-addons selections load it.
   const requiredKeys = (artifacts: PackageArtifacts) =>
     new Set(

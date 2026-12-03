@@ -94,9 +94,16 @@ export function winningExportKey(
     .sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length)[0];
 }
 
+/** An `exports` object keyed by subpaths such as "." and "./kv", not by conditions. */
+export function subpathExports(exports: unknown): Record<string, unknown> | undefined {
+  return isRecord(exports) && Object.keys(exports).some((key) => key.startsWith("."))
+    ? exports
+    : undefined;
+}
+
 export function matchExportKey(manifest: PackageManifest, subpath: string): string | undefined {
-  const exports = manifest.exports;
-  if (!isRecord(exports) || !Object.keys(exports).some((key) => key.startsWith("."))) return;
+  const exports = subpathExports(manifest.exports);
+  if (!exports) return;
   if (subpath.includes("*")) return;
   const key = winningExportKey(exports, subpath);
   return key && exports[key] !== null ? subpath : undefined;

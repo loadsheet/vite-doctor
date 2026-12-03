@@ -7,6 +7,7 @@ import type { EntryReach, ImportHop, PackageArtifacts, PackageReference } from "
 import {
   defaultEntry,
   parsePackageManifest,
+  subpathExports,
   winningExportKey,
   validExportTarget,
   type PackageManifest,
@@ -55,7 +56,6 @@ interface QueuedFile {
 interface WalkState {
   fs: RuleFileSystem;
   root: string;
-  rootPath: string;
   addons: boolean;
   manifest: PackageManifest;
   manifestPath: string;
@@ -69,21 +69,32 @@ interface WalkState {
   typedTargets: boolean;
 }
 
-export function readPackageArtifactsForMode(
-  fs: RuleFileSystem,
-  root: string,
-  addons: boolean,
-): PackageArtifacts | null {
-  root = fs.realpath(root) ?? root;
+/** A public package's real root and package.json, or null when it is missing or private. */
+export interface PublicManifest {
+  root: string;
+  manifest: PackageManifest;
+  manifestPath: string;
+  manifestText: string;
+}
+
+export function readPublicManifest(fs: RuleFileSystem, path: string): PublicManifest | null {
+  const root = fs.realpath(path) ?? path;
   const manifestPath = resolve(root, "package.json");
   const manifestText = fs.readText(manifestPath);
   if (manifestText === undefined) return null;
   const manifest = parsePackageManifest(JSON.parse(manifestText));
   if (manifest.private) return null;
+  return { root, manifest, manifestPath, manifestText };
+}
+
+export function readPackageArtifactsForMode(
+  fs: RuleFileSystem,
+  { root, manifest, manifestPath, manifestText }: PublicManifest,
+  addons: boolean,
+): PackageArtifacts {
   const state: WalkState = {
     fs,
     root,
-    rootPath: fs.realpath(root) ?? root,
     addons,
     manifest,
     manifestPath,
@@ -100,7 +111,7 @@ export function readPackageArtifactsForMode(
 
   enqueueManifestEntries(state);
   for (let i = 0; i < state.queue.length; i++) {
-    const current = state.queue[i]!;
+    const current = state.queue[i];
     const key = `${current.path}:${current.kind}:${current.required}:${current.declarationBacked ?? false}:${current.entry ?? ""}:${current.branch ?? ""}`;
     if (state.visited.has(key)) continue;
     state.visited.add(key);
@@ -130,13 +141,9 @@ function enqueueManifestEntries(state: WalkState): void {
 
   if (state.manifest.exports != null) {
     const exports = state.manifest.exports;
-    if (
-      exports &&
-      typeof exports === "object" &&
-      !Array.isArray(exports) &&
-      Object.keys(exports).some((key) => key.startsWith("."))
-    ) {
-      for (const [subpath, value] of Object.entries(exports)) {
+    const subpaths = subpathExports(exports);
+    if (subpaths) {
+      for (const [subpath, value] of Object.entries(subpaths)) {
         addTargets(state, value, subpath, "import");
         addTargets(state, value, subpath, "require");
       }
@@ -356,13 +363,7 @@ function followImports(state: WalkState, current: QueuedFile): void {
       if (!packageName) continue;
       if (packageName === scope.manifest.name) {
         const exports = scope.manifest.exports;
-        const entries =
-          exports &&
-          typeof exports === "object" &&
-          !Array.isArray(exports) &&
-          Object.keys(exports).some((key) => key.startsWith("."))
-            ? exports
-            : { ".": exports ?? scope.manifest.main };
+        const entries = subpathExports(exports) ?? { ".": exports ?? scope.manifest.main };
         const aliases = Object.fromEntries(
           Object.entries(entries).map(([key, value]) => [`#self${key.slice(1)}`, value]),
         );
@@ -410,7 +411,7 @@ function followImports(state: WalkState, current: QueuedFile): void {
                   entry: reach.entry,
                   branch: reach.branch,
                   mode: reach.mode,
-                  executionRequired: executionRequired && selectedRequired && kind === "runtime",
+                  executionRequired: executionRequired && selectedRequired,
                   required: referenceRequired,
                   via: reach.via,
                 },
@@ -443,7 +444,7 @@ function uniqueReferences(references: PackageReference[]): PackageReference[] {
 }
 
 function inside(state: WalkState, path: string) {
-  const rel = relative(state.rootPath, path);
+  const rel = relative(state.root, path);
   return (
     !isAbsolute(rel) &&
     rel !== ".." &&
@@ -459,7 +460,7 @@ function commonjsModule(state: WalkState, path: string): boolean {
     const manifestPath = resolve(directory, "package.json");
     if (state.fs.exists(manifestPath))
       return JSON.parse(state.fs.readText(manifestPath) ?? "").type !== "module";
-    if (directory === state.rootPath) break;
+    if (directory === state.root) break;
   }
   return true;
 }
@@ -470,7 +471,7 @@ function explicitCommonjsModule(state: WalkState, path: string): boolean {
     const manifestPath = resolve(directory, "package.json");
     if (state.fs.exists(manifestPath))
       return JSON.parse(state.fs.readText(manifestPath) ?? "").type === "commonjs";
-    if (directory === state.rootPath) break;
+    if (directory === state.root) break;
   }
   return false;
 }
@@ -485,13 +486,13 @@ function packageScope(
       return {
         directory,
         manifest:
-          directory === state.rootPath
+          directory === state.root
             ? state.manifest
             : parsePackageManifest(JSON.parse(state.fs.readText(scopedManifest) ?? "")),
       };
-    if (directory === state.rootPath) break;
+    if (directory === state.root) break;
   }
-  return { directory: state.rootPath, manifest: state.manifest };
+  return { directory: state.root, manifest: state.manifest };
 }
 
 function commonjsFile(state: WalkState, path: string): string | undefined {
@@ -723,5 +724,5 @@ function externalPackageName(specifier: string): string | null {
     return null;
   return specifier.startsWith("@")
     ? specifier.split("/").slice(0, 2).join("/")
-    : specifier.split("/")[0]!;
+    : specifier.split("/")[0];
 }

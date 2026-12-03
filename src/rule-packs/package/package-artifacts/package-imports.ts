@@ -30,8 +30,8 @@ export function resolvePackageImport(
     entries.find(
       ([key]) =>
         key.includes("*") &&
-        specifier.startsWith(key.split("*")[0]!) &&
-        specifier.endsWith(key.split("*")[1]!),
+        specifier.startsWith(key.split("*")[0]) &&
+        specifier.endsWith(key.split("*")[1]),
     );
   if (!match) return [];
   const [key, target] = match;
