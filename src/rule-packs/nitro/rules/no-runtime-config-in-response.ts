@@ -186,6 +186,7 @@ function isGlobalMethod(
   );
 }
 
+// Unlike no-implicit-middleware-response's copy, checks the name and requires no binding at all.
 function isGlobal(scope: ScriptScope, node: Node | null | undefined, name: string) {
   return node?.type === "Identifier" && node.name === name && !resolvedVariable(scope, node);
 }

@@ -677,6 +677,7 @@ function resolveBinding<T extends Declaration>(
   );
 }
 
+// Unlike nitro-config's copy, `..` (the parent of `directory`) counts as inside.
 function isInside(directory: string, file: string) {
   const path = relative(directory, file);
   return Boolean(path) && !path.startsWith("../") && !isAbsolute(path);
@@ -721,6 +722,7 @@ function isKitHelperArgument(node: Node, kitFunctions: Set<string>, kitNamespace
   );
 }
 
+// Unlike no-request-data-in-module-state's copy, climbs every type or paren wrapper above `node`.
 function outerExpression(node: Node): Node {
   let current = node;
   for (

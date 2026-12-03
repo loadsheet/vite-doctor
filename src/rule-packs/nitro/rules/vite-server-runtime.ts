@@ -415,13 +415,14 @@ function checkConfigUses(state: TraceState, statement: Node | null | undefined) 
   state.modeledConfigReads.clear();
 }
 
-function evaluate(
+function traceExpression(
   state: TraceState,
   node: Node | null | undefined,
   awaited = false,
   discarded = false,
 ): HandlerPath | undefined {
-  if (node?.type === "AwaitExpression") return evaluate(state, node.argument, true, discarded);
+  if (node?.type === "AwaitExpression")
+    return traceExpression(state, node.argument, true, discarded);
   if (node?.type === "CallExpression") {
     if (!recordWriteOrRegistration(state, node, awaited)) {
       const helper = calledHelper(state, node, awaited);
@@ -511,7 +512,7 @@ function applyConfigMutation(state: TraceState, node: Node): boolean {
 function result(state: TraceState, node: Expression | null) {
   if (state.hook === "config")
     registerArray(state, objectProperty(objectProperty(node, "nitro"), "handlers"), state.returned);
-  const value = evaluate(state, node);
+  const value = traceExpression(state, node);
   checkConfigUses(state, node);
   return value;
 }
@@ -521,10 +522,10 @@ function run(state: TraceState, body: FunctionBody | Expression): HandlerPath | 
   for (const statement of body.body) {
     if (statement.type === "ReturnStatement") return result(state, statement.argument);
     if (statement.type === "ExpressionStatement")
-      evaluate(state, statement.expression, false, true);
+      traceExpression(state, statement.expression, false, true);
     if (statement.type === "VariableDeclaration") {
       for (const declaration of statement.declarations) {
-        const value = evaluate(state, declaration.init);
+        const value = traceExpression(state, declaration.init);
         if (statement.kind === "const" && declaration.id.type === "Identifier")
           state.values.set(declaration.id, value ?? {});
       }

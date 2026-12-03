@@ -121,6 +121,8 @@ function returnsAssignedValue(scope: ScriptScope, node: Node | null | undefined)
   return isObjectAssign(scope, node);
 }
 
+// Takes the call and resolves `Object` through scope analysis; no-request-data-in-module-state's
+// copy takes the callee and resolves lexically.
 function isObjectAssign(scope: ScriptScope, node: Node | null | undefined) {
   if (node?.type !== "CallExpression") return false;
   const callee = node.callee;
@@ -140,7 +142,10 @@ function isUndefined(scope: ScriptScope, expression: Node) {
   return node.type === "Identifier" && node.name === "undefined" && isGlobal(scope, node);
 }
 
-/** Unbound, or bound only to a TypeScript lib global such as `Object` or `undefined`. */
+/**
+ * Unbound, or bound only to a TypeScript lib global such as `Object` or `undefined`. Unlike
+ * no-runtime-config-in-response's copy, a lib-global binding still counts.
+ */
 function isGlobal(scope: ScriptScope, identifier: Node) {
   return !scope.references.get(identifier)?.resolved?.defs.length;
 }

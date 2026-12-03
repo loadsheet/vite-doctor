@@ -59,7 +59,7 @@ export const noModuleScopeResponseCache = createRule({
     if (!isNitroRuntimeFile(ctx)) return;
     return {
       Program(program) {
-        const bindings = moduleBindings(program);
+        const bindings = cacheBindings(program);
         if (!bindings.size) return;
         const helpers = cacheHelpers(program);
         let references: Map<number, ScopeReference> | undefined;
@@ -103,7 +103,7 @@ export const noModuleScopeResponseCache = createRule({
   },
 });
 
-function moduleBindings(program: Program) {
+function cacheBindings(program: Program) {
   const bindings = new Map<string, CacheBinding>();
   for (const statement of program.body) {
     const declaration =
@@ -764,6 +764,7 @@ function bindsName(pattern: Node | null, name: string): boolean {
   return false;
 }
 
+// Unlike prefer-route-method-suffix's copy, a declarator id is no reference and a computed key is.
 function isValueReference(node: Node) {
   const parent = parentOf(node);
   if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed)

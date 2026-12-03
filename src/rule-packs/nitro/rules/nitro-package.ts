@@ -238,7 +238,7 @@ function singleDefinition(entry: ModuleEntry, node: Node | undefined) {
 }
 
 /** The name `node` imports from one of `sources`: `name` or `namespace.name`. */
-function importedName(
+function importedNameFrom(
   entry: ModuleEntry,
   node: Node | undefined,
   sources: string[],
@@ -260,7 +260,7 @@ function importedName(
 }
 
 function kitImport(entry: ModuleEntry, node: Node | undefined) {
-  return importedName(entry, node, ["@nuxt/kit", "nuxt/kit"]);
+  return importedNameFrom(entry, node, ["@nuxt/kit", "nuxt/kit"]);
 }
 
 /** The URL `import.meta.url` or `new URL("path", base)` evaluates to in the module entry. */
@@ -300,7 +300,7 @@ function urlPath(entry: ModuleEntry, node: Node | undefined) {
 function fileUrlToPathArgument(entry: ModuleEntry, node: Node | undefined): Node | undefined {
   if (
     node?.type === "CallExpression" &&
-    importedName(entry, node.callee, ["node:url", "url"]) === "fileURLToPath" &&
+    importedNameFrom(entry, node.callee, ["node:url", "url"]) === "fileURLToPath" &&
     node.arguments.length === 1
   )
     return node.arguments.at(0);
@@ -412,6 +412,8 @@ export function sourceFile(ctx: RuleContext, path: string): string | undefined {
   return candidates.find((candidate) => ctx.fs.stat(candidate)?.isFile());
 }
 
+// Unlike the `relative`-based copies in nitro-config and require-absolute-generated-paths, this
+// compares the raw prefix, so `dir` must already be normalized.
 function isInside(dir: string, file: string) {
   return file.startsWith(`${dir}/`);
 }
@@ -516,6 +518,7 @@ export function moduleExportName(name: ModuleExportName): string {
   return name.type === "Literal" ? name.value : name.name;
 }
 
+// Unlike require-default-handler's copy, destructured `export const { a } = x` names are skipped.
 function declarationNames(declaration: Declaration | null): string[] {
   if (!declaration) return [];
   if (declaration.type === "VariableDeclaration")

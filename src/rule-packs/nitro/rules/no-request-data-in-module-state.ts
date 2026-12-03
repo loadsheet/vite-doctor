@@ -120,7 +120,7 @@ export const noRequestDataInModuleState = createRule({
 
 /** Module bindings that server code writes request data into, each with its first such write. */
 function requestStateBindings(program: Program): StateBinding[] {
-  const bindings = moduleBindings(program);
+  const bindings = stateBindings(program);
   if (!bindings.size) return [];
   walkScriptLocal(program, (node: Node) => {
     if (node.type !== "Identifier") return;
@@ -134,7 +134,7 @@ function requestStateBindings(program: Program): StateBinding[] {
   return [...bindings.values()].filter((binding) => binding.write);
 }
 
-function moduleBindings(program: Program) {
+function stateBindings(program: Program) {
   const bindings = new Map<string, StateBinding>();
   for (const statement of program.body) {
     const declaration =
@@ -366,6 +366,7 @@ function isStaticKeyOf(parent: Node | undefined, use: Node) {
   );
 }
 
+// Unlike require-absolute-generated-paths' copy, stops at a parent that does not unwrap to `node`.
 function outerExpression(node: Node): Node {
   let outer = node;
   for (
@@ -464,6 +465,8 @@ function isNewMap(node: Node | null | undefined) {
   );
 }
 
+// Takes the callee and resolves `Object` lexically; no-implicit-middleware-response's copy takes
+// the call and resolves through scope analysis.
 function isObjectAssign(callee: Node) {
   const node = unwrapExpression(callee, TYPE_AND_PARENS);
   return (

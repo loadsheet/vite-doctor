@@ -239,6 +239,8 @@ function someReference(
   return found;
 }
 
+// Unlike no-module-scope-response-cache's copy, every non-shorthand key, computed or not, is no
+// reference.
 function isValueReference(node: Node) {
   const parent = parentOf(node);
   if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed)

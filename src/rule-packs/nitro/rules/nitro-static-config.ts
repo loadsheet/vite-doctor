@@ -484,6 +484,7 @@ function literalDateMap(node: Node): Record<string, string | null> | undefined {
   return Object.fromEntries(dates);
 }
 
+// Unlike nitro-config's exported copy, looks through `as` and `satisfies`.
 function literalStringArray(node: Node): string[] | undefined {
   const array = unwrapExpression(node, CONFIG_WRAPPERS);
   if (array.type !== "ArrayExpression") return undefined;

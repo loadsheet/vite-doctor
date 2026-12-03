@@ -177,7 +177,7 @@ function reportFilteredCookie(ctx: RuleContext, read: HeaderRead, call: CallExpr
 
 function cachedHandlerVersion(scope: ScriptScope, callee: Expression): Version | undefined {
   if (callee.type !== "Identifier") return undefined;
-  const source = importSource(scope, callee);
+  const source = importBinding(scope, callee);
   if (NITRO2_HANDLERS.has(callee.name)) {
     if (
       source === null ||
@@ -195,7 +195,7 @@ function cachedHandlerVersion(scope: ScriptScope, callee: Expression): Version |
  * The module and imported name an identifier is bound to; `null` for an unbound identifier, which
  * Nitro 2 and Nuxt resolve through auto-imports; `false` for any other local binding.
  */
-function importSource(
+function importBinding(
   scope: ScriptScope,
   identifier: Node,
 ): { module: string; name: string } | null | false {
@@ -264,7 +264,7 @@ function headerRead(scope: ScriptScope, node: Node, event: Node): HeaderRead | u
   if (node.type === "CallExpression" && node.callee.type === "Identifier") {
     const name = node.callee.name;
     if (!HEADER_HELPERS.has(name) && !COOKIE_HELPERS.has(name)) return undefined;
-    const source = importSource(scope, node.callee);
+    const source = importBinding(scope, node.callee);
     if (source === false || (source && (!H3_SOURCES.has(source.module) || source.name !== name)))
       return undefined;
     if (!isEvent(scope, node.arguments.at(0), event)) return undefined;

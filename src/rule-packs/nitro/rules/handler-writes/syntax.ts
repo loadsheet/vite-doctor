@@ -37,7 +37,11 @@ export function staticString(node: Node | null | undefined): string | undefined 
   return coreStaticString(node, WRAPPERS);
 }
 
-/** The name of an object property: its identifier or string key, or a computed constant. */
+/**
+ * The name of an object property: its identifier or string key, or a computed constant. Unlike
+ * vite-server-runtime's copy, computed keys are read through `WRAPPERS`; unlike
+ * no-runtime-config-in-response's, number and boolean keys have no name.
+ */
 export function staticKey(property: ObjectProperty): string | undefined {
   return property.computed ? staticString(property.key) : propertyKey(property.key, false);
 }

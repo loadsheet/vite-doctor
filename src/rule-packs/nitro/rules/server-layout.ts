@@ -60,7 +60,11 @@ export function nitroServerFile(ctx: RuleContext, file: string): NitroServerFile
   return match;
 }
 
-/** A file under a Nitro server directory that runs in the server bundle: not a test, type declaration, or config. */
+/**
+ * The current file is under a Nitro server directory and runs in the server bundle: not a test,
+ * type declaration, or config. nitro-config's `isNitroRuntimeFile` instead checks any file against
+ * the scan directories.
+ */
 export function isNitroRuntimeFile(ctx: RuleContext) {
   const path = ctx.file.relativePath.replace(/\\/g, "/");
   if (TEST_DIRECTORY.test(path) || TEST_FILE.test(path) || DECLARATION_FILE.test(path))
