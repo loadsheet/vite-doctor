@@ -14,6 +14,7 @@ import {
   type Node,
   type NodeOf,
   type FunctionNode,
+  isFunctionNode,
 } from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
 import type { ScopeVariable, ScriptScope } from "../../../../core/internal/script-scope.js";
@@ -58,7 +59,6 @@ import {
   type Effect,
   type Origin,
 } from "./origins.js";
-import { isFunction } from "../nitro-handlers.js";
 import { hasServerFiles, staticServerOptions } from "./routes.js";
 import {
   describe,
@@ -121,12 +121,12 @@ export class HandlerWrites {
       (statement) => statement.type === "ExportDefaultDeclaration",
     );
     const value = this.constValue(exported?.declaration);
-    if (isFunction(value)) return [value];
+    if (isFunctionNode(value)) return [value];
     if (value?.type !== "CallExpression") return undefined;
     const factory = this.runtimeName(value.callee);
     if (!factory || !HANDLER_FACTORIES.has(factory)) return undefined;
     const argument = this.constValue(value.arguments.at(0));
-    if (isFunction(argument)) return [argument];
+    if (isFunctionNode(argument)) return [argument];
     if (argument?.type !== "ObjectExpression") return undefined;
     const roots: FunctionNode[] = [];
     for (const property of argument.properties) {
@@ -138,7 +138,7 @@ export class HandlerWrites {
       const hooks = hook?.type === "ArrayExpression" ? hook.elements : [hook];
       for (const item of hooks) {
         const fn = this.constValue(item);
-        if (!isFunction(fn)) return undefined;
+        if (!isFunctionNode(fn)) return undefined;
         roots.push(fn);
       }
     }
@@ -148,7 +148,7 @@ export class HandlerWrites {
   // Walks in the scope's visitor-key order, which decides the label of the first write, so the
   // core `walk` (source order, oxc keys) does not replace it.
   private walk(node: Node, conditional: boolean) {
-    if (this.write || isFunction(node)) return;
+    if (this.write || isFunctionNode(node)) return;
     if (node.type === "AssignmentPattern") {
       this.walk(node.left, conditional);
       this.conditional.add(node.right);
@@ -193,7 +193,7 @@ export class HandlerWrites {
     if (callee) this.follow(callee, conditional, node.arguments);
     for (const [index, arg] of node.arguments.entries()) {
       const fn = this.constValue(arg);
-      if (!isFunction(fn)) continue;
+      if (!isFunctionNode(fn)) continue;
       if (index === 1 && BODY_VALIDATORS.has(this.runtimeName(node.callee) ?? ""))
         this.follow(fn, conditional);
       else this.unknown = true;
@@ -248,7 +248,7 @@ export class HandlerWrites {
       return UNKNOWN_EFFECT;
     }
     const callee = unwrap(node.callee);
-    if (isFunction(callee)) return localCall(callee);
+    if (isFunctionNode(callee)) return localCall(callee);
     if (callee.type === "Identifier") return this.identifierCall(node, callee);
     if (callee.type === "MemberExpression") return this.memberCall(node, callee);
     return UNKNOWN_EFFECT;
@@ -315,7 +315,7 @@ export class HandlerWrites {
     )
       return "undefined";
     if (
-      isFunction(arg) ||
+      isFunctionNode(arg) ||
       arg.type === "Literal" ||
       arg.type === "ObjectExpression" ||
       arg.type === "ArrayExpression" ||
@@ -559,7 +559,7 @@ export class HandlerWrites {
     if (def.type !== "Variable" || def.parent.kind !== "const" || def.node.id !== def.name)
       return null;
     const init = unwrap(scopeNode(def.node.init));
-    return isFunction(init) ? init : null;
+    return isFunctionNode(init) ? init : null;
   }
 
   private constValue(input: Node | null | undefined): Node | null | undefined {

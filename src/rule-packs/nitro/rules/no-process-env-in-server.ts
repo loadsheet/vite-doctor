@@ -1,7 +1,7 @@
 import type { MemberExpression } from "oxc-parser";
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope } from "../../../core/internal/script-scope.js";
-import { constInitializer, isFunction, memberName, resolvesToImport } from "./nitro-handlers.js";
+import { constInitializer, memberName, resolvesToImport } from "./nitro-handlers.js";
 import {
   isServerEnvFile,
   onlyDevOrOutsideWorkerd,
@@ -14,6 +14,7 @@ import {
   unwrapExpression,
   TYPE_PARENS_CHAIN,
   type Node,
+  isFunctionNode,
 } from "../../../core/ast.js";
 
 const RUNTIME_CONFIG_MODULES = new Set([
@@ -185,7 +186,7 @@ function isRuntimeConfigAlias(
     parent;
     child = parent, parent = parentOf(parent)
   ) {
-    if (isFunction(parent) || parent.type.endsWith("Statement")) return false;
+    if (isFunctionNode(parent) || parent.type.endsWith("Statement")) return false;
     if (
       parent.type !== "LogicalExpression" ||
       parent.right !== child ||

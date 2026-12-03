@@ -1,6 +1,6 @@
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope, type ScriptScope } from "../../../core/internal/script-scope.js";
-import { isFunction, walkOwnBody } from "./nitro-handlers.js";
+import { walkOwnBody } from "./nitro-handlers.js";
 import { createRule, report } from "./shared.js";
 import { hasCustomScanIgnore, nitroScannedFile } from "./server-layout.js";
 import {
@@ -12,6 +12,7 @@ import {
   type Node,
   type NodeOf,
   type FunctionNode,
+  isFunctionNode,
 } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/middleware/no-implicit-response";
@@ -65,18 +66,18 @@ function reportImplicitResponse(ctx: RuleContext, node: Node) {
 /** The function the middleware file's default export registers. */
 function middlewareHandler(scope: ScriptScope): FunctionNode | undefined {
   const call = unwrapExpression(defaultExportOf(scopeProgram(scope)), TYPE_AND_PARENS);
-  if (isFunction(call)) return call;
+  if (isFunctionNode(call)) return call;
   if (call?.type !== "CallExpression" || call.callee.type !== "Identifier") return undefined;
   if (!HANDLER_FACTORIES.has(call.callee.name) || !isHandlerFactory(scope, call.callee))
     return undefined;
   const input = unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS);
-  if (isFunction(input)) return input;
+  if (isFunctionNode(input)) return input;
   if (input?.type !== "ObjectExpression") return undefined;
   for (const property of [...input.properties].reverse()) {
     if (property.type !== "Property" || property.computed) return undefined;
     if (propertyName(property) !== "handler") continue;
     const handler = unwrapExpression(property.value, TYPE_AND_PARENS);
-    return property.kind === "init" && isFunction(handler) ? handler : undefined;
+    return property.kind === "init" && isFunctionNode(handler) ? handler : undefined;
   }
   return undefined;
 }

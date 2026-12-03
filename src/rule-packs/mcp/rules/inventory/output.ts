@@ -9,6 +9,7 @@ import {
   TYPE_AND_PARENS,
   unwrapExpression,
   walk,
+  isFunctionNode,
 } from "../../../../core/ast.js";
 import type {
   McpHttpErrorThrow,
@@ -22,7 +23,6 @@ import {
   definitionImport,
   type FunctionNode,
   importOf,
-  isFunction,
   outputProperty,
   type ParsedModule,
   type ProjectModules,
@@ -102,7 +102,7 @@ export function findIndentedJsonOutput(
     anchor?: Node,
   ) {
     const fn = unwrapExpression(node, TYPE_AND_PARENS);
-    if (!isFunction(fn) || fn.generator || !fn.body) return;
+    if (!isFunctionNode(fn) || fn.generator || !fn.body) return;
     if (fn.body.type !== "BlockStatement") {
       readValue(current, fn.body, position, depth, anchor);
     } else {
@@ -214,7 +214,7 @@ export function findObjectReturns(
     anchor?: Node,
   ) {
     const fn = unwrapExpression(node, TYPE_AND_PARENS);
-    if (!isFunction(fn) || fn.generator || !fn.body || visited.has(fn)) return;
+    if (!isFunctionNode(fn) || fn.generator || !fn.body || visited.has(fn)) return;
     visited.add(fn);
     if (fn.body.type !== "BlockStatement") readValue(current, fn.body, depth, false, anchor);
     else visitReturns(fn.body, (value) => readValue(current, value, depth, false, anchor));
@@ -357,7 +357,7 @@ export function findHttpErrorThrows(
   const visit = (root: Node | null | undefined) => {
     if (!root) return;
     walk(root, (node) => {
-      if (isFunction(node) || node.type === "ClassBody") return false;
+      if (isFunctionNode(node) || node.type === "ClassBody") return false;
       if (node.type === "TryStatement") {
         if (!node.handler) visit(node.block);
         visit(node.handler?.body);
@@ -427,7 +427,7 @@ function valueShape(module: ParsedModule, expression: Node | undefined): ValueSh
         callee.type === "MemberExpression" &&
         !callee.computed &&
         ARRAY_RESULT_METHODS.has(callee.property.name) &&
-        isFunction(unwrapExpression(node.arguments.at(0), TYPE_AND_PARENS))
+        isFunctionNode(unwrapExpression(node.arguments.at(0), TYPE_AND_PARENS))
       ) {
         const receiver = valueShape(module, callee.object);
         if (receiver === "array" || receiver === "empty-array") return receiver;

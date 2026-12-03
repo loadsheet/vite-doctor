@@ -10,6 +10,7 @@ import {
   TYPE_PARENS_CHAIN,
   type Node,
   type FunctionNode,
+  isFunctionNode,
 } from "../../../core/ast.js";
 
 const HANDLER_FACTORIES = [
@@ -37,14 +38,6 @@ const STORAGE_MODULES = new Set([
   "nitro/storage",
   "nitro/kv",
 ]);
-
-export function isFunction(node: Node | null | undefined): node is FunctionNode {
-  return (
-    node?.type === "FunctionDeclaration" ||
-    node?.type === "FunctionExpression" ||
-    node?.type === "ArrowFunctionExpression"
-  );
-}
 
 /**
  * Whether the identifier names `name`: a global or auto-import of that name, or an import of
@@ -140,7 +133,7 @@ export function nitroHandlerFunction(
     const node = unwrapExpression(value, TYPE_PARENS_CHAIN);
     if (!node || seen.has(node)) return undefined;
     seen.add(node);
-    if (isFunction(node)) return node;
+    if (isFunctionNode(node)) return node;
     if (node.type === "Identifier") {
       const defs = resolvedVariable(scope, node)?.defs;
       if (defs?.length !== 1) return undefined;
@@ -148,7 +141,7 @@ export function nitroHandlerFunction(
       if (definition.type === "FunctionName") {
         // A function name is defined by a function declaration or expression, or `declare function`.
         const fn = scopeNode(definition.node);
-        return fn.type === "TSDeclareFunction" || isFunction(fn) ? fn : undefined;
+        return fn.type === "TSDeclareFunction" || isFunctionNode(fn) ? fn : undefined;
       }
       return resolveHandler(constInitializer(scope, node));
     }
@@ -219,7 +212,7 @@ export function walkOwnBody(
 ) {
   const visitNode = (node: Node, parent: Node) => {
     visit(node, parent);
-    if (!isFunction(node)) visitChildren(scope, node, visitNode);
+    if (!isFunctionNode(node)) visitChildren(scope, node, visitNode);
   };
   if (fn.body) visitNode(fn.body, fn);
 }

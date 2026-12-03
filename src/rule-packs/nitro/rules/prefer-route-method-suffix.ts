@@ -7,7 +7,6 @@ import {
 } from "../../h3/rules/request-helpers.js";
 import { isHandlerFunction } from "../../h3/rules/shared.js";
 import { formatList } from "./format-list.js";
-import { isFunction } from "./nitro-handlers.js";
 import {
   createRule,
   isNitroRouteFile,
@@ -27,6 +26,7 @@ import {
   TYPE_PARENS_CHAIN_AWAIT,
   type Node,
   type NodeOf,
+  isFunctionNode,
 } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/request/prefer-route-method-suffix";
@@ -129,7 +129,7 @@ function wholeHandlerAllowed(ctx: RuleContext, node: IfStatement, checks: Method
   const block = parentOf(node);
   if (
     block?.type !== "BlockStatement" ||
-    !isFunction(handler) ||
+    !isFunctionNode(handler) ||
     handler.body !== block ||
     !isHandlerFunction(ctx, handler)
   )

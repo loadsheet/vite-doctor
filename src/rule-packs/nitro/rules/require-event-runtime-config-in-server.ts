@@ -6,7 +6,6 @@ import {
   type ScriptScope,
 } from "../../../core/internal/script-scope.js";
 import {
-  isFunction,
   memberName,
   nitroHandlerFunction,
   nitroHandlerFunctions,
@@ -24,6 +23,7 @@ import {
   type Node,
   type NodeOf,
   type FunctionNode,
+  isFunctionNode,
 } from "../../../core/ast.js";
 import type { ParamPattern } from "oxc-parser";
 
@@ -139,7 +139,7 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
       lexical = lexical.upper
     ) {
       const fn = scopeNode(lexical.block);
-      if (!isFunction(fn) || !fn.body || call.start < fn.body.start) continue;
+      if (!isFunctionNode(fn) || !fn.body || call.start < fn.body.start) continue;
       const handler = handlers.has(fn);
       const params = handler
         ? fn.params.slice(0, 1)

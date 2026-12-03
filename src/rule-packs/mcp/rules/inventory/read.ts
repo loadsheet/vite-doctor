@@ -14,6 +14,7 @@ import {
   TYPE_AND_PARENS,
   unwrapExpression,
   walk,
+  isFunctionNode,
 } from "../../../../core/ast.js";
 import type {
   AnnotationValue,
@@ -28,7 +29,6 @@ import {
   type FunctionNode,
   importOf,
   installedVersion,
-  isFunction,
   loadModule,
   type ModuleNode,
   outputProperty,
@@ -566,7 +566,7 @@ function sameModuleFunction(
       value = unwrapExpression(module.constants.get(definition.name.range[0]), TYPE_AND_PARENS);
     else return undefined;
   }
-  return isFunction(value) && value.body ? value : undefined;
+  return isFunctionNode(value) && value.body ? value : undefined;
 }
 
 function firstParameterPattern(

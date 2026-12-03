@@ -8,7 +8,6 @@ import type {
 } from "oxc-parser";
 import { fileTextScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { createRule, nearestFunctionOrProgram, report, walkScriptLocal } from "./shared.js";
-import { isFunction } from "./nitro-handlers.js";
 import { isNitroRuntimeFile } from "./server-layout.js";
 import {
   isNode,
@@ -20,6 +19,7 @@ import {
   type Node,
   type NodeOf,
   type FunctionNode,
+  isFunctionNode,
 } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cache/no-module-scope-response-cache";
@@ -73,7 +73,7 @@ export const noModuleScopeResponseCache = createRule({
           const binding = bindings.get(node.name);
           if (!binding || node === binding.id) return;
           const owner: Node | null = nearestFunctionOrProgram(node);
-          if (!isFunction(owner) || !resolvesToModuleBinding(node, node.name)) return;
+          if (!isFunctionNode(owner) || !resolvesToModuleBinding(node, node.name)) return;
           const access = bindingAccess(node, binding, helpers);
           binding.reads ||= access.reads;
           // Filling the cache from async code is what makes it a response cache rather than,
@@ -177,7 +177,7 @@ function namedFunction(declaration: Node | null): { name: string; fn: FunctionNo
     return undefined;
   const declarator = declaration.declarations.at(0);
   const fn = unwrapExpression(declarator?.init, TYPE_PARENS_CHAIN);
-  return isFunction(fn) && declarator?.id.type === "Identifier"
+  return isFunctionNode(fn) && declarator?.id.type === "Identifier"
     ? { name: declarator.id.name, fn }
     : undefined;
 }
@@ -208,7 +208,7 @@ function bindingAccess(node: Identifier, binding: CacheBinding, helpers: Map<str
 // The function, or a function it is nested in, is async or a promise continuation.
 function isAsyncCode(fn: Node) {
   for (let current: Node | undefined = fn; current; current = parentOf(current)) {
-    if (!isFunction(current)) continue;
+    if (!isFunctionNode(current)) continue;
     if (current.async) return true;
     const call = parentOf(current);
     if (call?.type !== "CallExpression") continue;
@@ -623,7 +623,7 @@ function walkFunctionBody(node: unknown, visit: (node: Node) => void) {
   }
   if (isNode(node)) {
     visit(node);
-    if (isFunction(node)) return;
+    if (isFunctionNode(node)) return;
   }
   // The parent link is non-enumerable, so `Object.entries` only yields children.
   for (const value of Object.values(node)) walkFunctionBody(value, visit);
@@ -679,7 +679,7 @@ function resolvesToBinding(
 ) {
   for (let current = parentOf(node); current; current = parentOf(current)) {
     if (current === owner || current.type === "Program") return true;
-    if (isFunction(current)) {
+    if (isFunctionNode(current)) {
       if (current.type === "FunctionExpression" && current.id?.name === name) return false;
       if (current.params.some((param) => bindsName(param, name))) return false;
       if (declaresVar(current.body, name)) return false;

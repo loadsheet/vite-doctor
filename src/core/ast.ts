@@ -268,3 +268,11 @@ export function propertyIdentifier(member: NodeOf<"MemberExpression">): string |
     ? property.name
     : undefined;
 }
+
+export function isFunctionNode(node: Node | null | undefined): node is FunctionNode {
+  return (
+    node?.type === "FunctionDeclaration" ||
+    node?.type === "FunctionExpression" ||
+    node?.type === "ArrowFunctionExpression"
+  );
+}

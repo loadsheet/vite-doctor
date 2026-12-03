@@ -2,7 +2,6 @@ import { join } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
-import { isFunction } from "./nitro-handlers.js";
 import { createRule, report } from "./shared.js";
 import { isRecord } from "../../../core/internal/utils.js";
 import {
@@ -11,6 +10,7 @@ import {
   type Node,
   type NodeOf,
   type FunctionNode,
+  isFunctionNode,
 } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cloudflare/no-unguarded-als-enterwith";
@@ -72,7 +72,7 @@ export const noUnguardedAlsEnterWith = createRule({
 
 function isInsideTry(node: Node) {
   for (let child = node, current = parentOf(node); current;) {
-    if (isFunction(current) && !isInvokedInPlace(current)) return false;
+    if (isFunctionNode(current) && !isInvokedInPlace(current)) return false;
     if (current.type === "TryStatement" && current.block === child && current.handler)
       return !alwaysThrows(current.handler);
     child = current;

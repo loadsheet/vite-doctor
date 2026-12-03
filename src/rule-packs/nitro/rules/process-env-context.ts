@@ -5,7 +5,7 @@ import { namedImportSource } from "../../../core/internal/doctor-helpers.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
 import { isRecord } from "../../../core/internal/utils.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
-import { isFunction, memberName, resolvedVariable, walk } from "./nitro-handlers.js";
+import { memberName, resolvedVariable, walk } from "./nitro-handlers.js";
 import {
   resolveStandaloneNitroDirectory,
   runtimeMajor,
@@ -19,6 +19,7 @@ import {
   unwrapExpression,
   TYPE_PARENS_CHAIN,
   type Node,
+  isFunctionNode,
 } from "../../../core/ast.js";
 
 const STANDALONE_SERVER_SCRIPT = /^(?:api|routes|middleware|plugins|utils)\/.+\.[cm]?[jt]s$/;
@@ -182,7 +183,7 @@ function excludedInMode(node: Node, valueOf: (test: Expression) => boolean | und
     parent;
     child = parent, parent = parentOf(parent)
   ) {
-    if (isFunction(parent)) return false;
+    if (isFunctionNode(parent)) return false;
     if (parent.type === "ConditionalExpression" || parent.type === "IfStatement") {
       const value = evaluate(parent.test);
       if (parent.consequent === child && value === false) return true;

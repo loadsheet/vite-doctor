@@ -10,7 +10,6 @@ import {
 import { nitroServerFile } from "./server-layout.js";
 import { readStaticConfigOptions, staticOptionValue } from "./nitro-static-config.js";
 import { createRule, isNitroServerFile, report, sourceForNode } from "./shared.js";
-import { isFunction } from "./nitro-handlers.js";
 import {
   parentOf,
   propertyIdentifier,
@@ -23,6 +22,7 @@ import {
   type Node,
   type NodeOf,
   type FunctionNode,
+  isFunctionNode,
 } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/config/require-absolute-generated-paths";
@@ -358,7 +358,7 @@ function localHelper(def: ScopeDefinition | undefined): FunctionNode | undefined
     def.node.id.type === "Identifier"
   )
     helper = unwrapExpression(scopeNode(def.node.init), TYPE_AND_PARENS);
-  return isFunction(helper) ? helper : undefined;
+  return isFunctionNode(helper) ? helper : undefined;
 }
 
 /**
@@ -384,7 +384,7 @@ function writeRelationship(
       uncertain = true;
       continue;
     }
-    if (!isFunction(owner)) {
+    if (!isFunctionNode(owner)) {
       uncertain = true;
       continue;
     }
@@ -595,7 +595,7 @@ function declarationScope(node: Node): Node | undefined {
 function functionScope(node: Node): Node | undefined {
   let current = parentOf(node);
   while (current) {
-    if (current.type === "Program" || isFunction(current)) return current;
+    if (current.type === "Program" || isFunctionNode(current)) return current;
     current = parentOf(current);
   }
   return undefined;
@@ -644,7 +644,7 @@ function helperIsExported(node: Node) {
 /** The function a node runs in, or the root (Program) outside any function. */
 function generationOwner(node: Node): Node {
   let owner = node;
-  for (let parent = parentOf(owner); parent && !isFunction(owner); parent = parentOf(owner))
+  for (let parent = parentOf(owner); parent && !isFunctionNode(owner); parent = parentOf(owner))
     owner = parent;
   return owner;
 }

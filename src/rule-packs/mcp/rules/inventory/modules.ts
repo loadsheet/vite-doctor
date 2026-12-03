@@ -25,6 +25,7 @@ import {
   scopeNode,
   TYPE_AND_PARENS,
   walk,
+  isFunctionNode,
 } from "../../../../core/ast.js";
 import type { McpLibrary } from "../shared.js";
 
@@ -54,14 +55,6 @@ export interface ModuleNode {
 
 export type FunctionNode = OxcFunction | ArrowFunctionExpression;
 type ScopeDefinition = ScopeVariable["defs"][number];
-
-export function isFunction(node: Node | null | undefined): node is FunctionNode {
-  return (
-    node?.type === "FunctionDeclaration" ||
-    node?.type === "FunctionExpression" ||
-    node?.type === "ArrowFunctionExpression"
-  );
-}
 
 export interface ProjectModules {
   root: string;
@@ -257,7 +250,7 @@ export function stableLocalInitializer(
 
 export function visitReturns(body: Node, visit: (value: Expression | null) => void) {
   walk(body, (node) => {
-    if (isFunction(node)) return false;
+    if (isFunctionNode(node)) return false;
     if (node.type !== "ReturnStatement") return;
     visit(node.argument);
     return false;
