@@ -1,15 +1,19 @@
+import type { Node, NodeOf } from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
-import { propertyKey } from "./_errors-helpers.js";
 import {
-  type AnyNode,
   createRule,
   h3ExportName,
+  importedName,
   isH3HandlerFile,
   isNitroServerFile,
+  propertyKey,
   report,
   resolveVariable,
+  scopeNode,
+  soleDefinition,
   sourceForNode,
   unwrap,
+  type FunctionNode,
 } from "./shared.js";
 
 const ruleId = "h3/security/no-guard-after-validation";
@@ -39,8 +43,14 @@ const endpointMethods = new Set([
   "query",
 ]);
 
-interface GuardOptions {
-  guards?: unknown;
+type ObjectProperty = NodeOf<"ObjectExpression">["properties"][number];
+
+/** A handler whose first statement awaits a guard call on its own first parameter. */
+interface LeadingGuard {
+  handler: FunctionNode;
+  event: NodeOf<"Identifier">;
+  call: NodeOf<"CallExpression">;
+  callee: NodeOf<"Identifier">;
 }
 
 export const noGuardAfterValidation = createRule({
@@ -66,18 +76,21 @@ export const noGuardAfterValidation = createRule({
   create(ctx) {
     const endpointFile = ctx.file.text.includes("defineEndpoint");
     if (!endpointFile && !isH3HandlerFile(ctx)) return;
-    const configured = (ctx.options as GuardOptions | undefined)?.guards;
+    const configured: unknown =
+      ctx.options && typeof ctx.options === "object" && "guards" in ctx.options
+        ? ctx.options.guards
+        : undefined;
     const guards = new Set([
       ...builtInGuards,
       ...(Array.isArray(configured) ? configured.filter((name) => typeof name === "string") : []),
     ]);
 
-    const leadingGuard = (handler: AnyNode): AnyNode => {
+    const leadingGuard = (handler: Node | undefined): LeadingGuard | null => {
       const fn = unwrap(handler);
-      if (!["ArrowFunctionExpression", "FunctionExpression"].includes(fn?.type)) return null;
-      const event = fn.params[0];
-      if (event?.type !== "Identifier" || fn.body.type !== "BlockStatement") return null;
-      const first = fn.body.body[0];
+      if (fn?.type !== "ArrowFunctionExpression" && fn?.type !== "FunctionExpression") return null;
+      const event = fn.params.at(0);
+      if (event?.type !== "Identifier" || fn.body?.type !== "BlockStatement") return null;
+      const first = fn.body.body.at(0);
       const expression =
         first?.type === "ExpressionStatement"
           ? first.expression
@@ -86,16 +99,19 @@ export const noGuardAfterValidation = createRule({
             : null;
       if (expression?.type !== "AwaitExpression") return null;
       const call = unwrap(expression.argument);
-      return call?.type === "CallExpression" &&
-        call.callee.type === "Identifier" &&
-        guards.has(call.callee.name) &&
-        call.arguments[0]?.type === "Identifier" &&
-        call.arguments[0].name === event.name
-        ? call
+      if (
+        call.type !== "CallExpression" ||
+        call.callee.type !== "Identifier" ||
+        !guards.has(call.callee.name)
+      )
+        return null;
+      const argument = call.arguments.at(0);
+      return argument?.type === "Identifier" && argument.name === event.name
+        ? { handler: fn, event, call, callee: call.callee }
         : null;
     };
 
-    const validatedParts = (options: AnyNode, eager: Set<string>): string[] => {
+    const validatedParts = (options: NodeOf<"ObjectExpression">, eager: Set<string>): string[] => {
       const validate = unwrap(property(options, "validate"));
       if (validate?.type !== "ObjectExpression") return [];
       return [...eager].filter((key) => {
@@ -104,18 +120,18 @@ export const noGuardAfterValidation = createRule({
       });
     };
 
-    const nullish = (expression: AnyNode): boolean => {
+    const nullish = (expression: Node): boolean => {
       const value = unwrap(expression);
       return (
-        (value?.type === "Literal" && value.value === null) ||
-        (value?.type === "Identifier" &&
+        (value.type === "Literal" && value.value === null) ||
+        (value.type === "Identifier" &&
           value.name === "undefined" &&
           !resolveVariable(ctx, value)) ||
-        (value?.type === "UnaryExpression" && value.operator === "void")
+        (value.type === "UnaryExpression" && value.operator === "void")
       );
     };
 
-    const mayHaveMiddleware = (options: AnyNode): boolean => {
+    const mayHaveMiddleware = (options: NodeOf<"ObjectExpression">): boolean => {
       const middleware = unwrap(property(options, "middleware"));
       return (
         options.properties.some(unknownProperty) ||
@@ -125,31 +141,29 @@ export const noGuardAfterValidation = createRule({
       );
     };
 
-    const check = (options: AnyNode, parts: string[], method?: string) => {
+    const check = (options: NodeOf<"ObjectExpression">, parts: string[], method?: string) => {
       if (!parts.length || mayHaveMiddleware(options)) return;
-      const handler = unwrap(property(options, "handler"));
-      const guard = leadingGuard(handler);
+      const guard = leadingGuard(unwrap(property(options, "handler")));
       if (!guard) return;
+      const { handler, event, call } = guard;
       const name = guard.callee.name;
       const validated = parts.map((part) => `validate.${part}`).join(" and ");
       const target = method ? `the ${method} operation's middleware` : "the route's middleware";
       const canShowCall =
-        [guard.callee, ...guard.arguments.slice(1)].every(
-          (node: AnyNode) =>
+        [guard.callee, ...call.arguments.slice(1)].every(
+          (node) =>
             node.type === "Identifier" &&
             !resolveVariable(ctx, node)?.defs.some(
               ({ node: definition }) =>
-                definition.range &&
-                definition.range[0] >= handler.range[0] &&
-                definition.range[1] <= handler.range[1],
+                definition.range[0] >= handler.start && definition.range[1] <= handler.end,
             ),
-        ) && handler.params[0].name !== "onRequest";
+        ) && event.name !== "onRequest";
       const example = canShowCall
-        ? ` For example: middleware: [onRequest(async (${handler.params[0].name}) => { await ${sourceForNode(guard, ctx.file.text)}; })].`
+        ? ` For example: middleware: [onRequest(async (${event.name}) => { await ${sourceForNode(call, ctx.file.text)}; })].`
         : "";
       report(
         ctx,
-        guard,
+        call,
         ruleId,
         "warn",
         "security",
@@ -159,8 +173,8 @@ export const noGuardAfterValidation = createRule({
     };
 
     return {
-      CallExpression(node: AnyNode) {
-        const options = unwrap(node.arguments?.[0]);
+      CallExpression(node) {
+        const options = unwrap(node.arguments.at(0));
         if (options?.type !== "ObjectExpression") return;
         if (h3ExportName(ctx, node.callee) === "defineValidatedHandler") {
           check(options, validatedParts(options, h3EagerParts));
@@ -187,31 +201,31 @@ export const noGuardAfterValidation = createRule({
   },
 });
 
-function property(object: AnyNode, name: string): AnyNode {
+function property(object: NodeOf<"ObjectExpression">, name: string): Node | undefined {
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const item = object.properties[index];
     if (unknownProperty(item)) return undefined;
-    if (propertyKey(item) === name) return item.kind === "init" ? item.value : undefined;
+    if (item.type === "Property" && propertyKey(item) === name)
+      return item.kind === "init" ? item.value : undefined;
   }
+  return undefined;
 }
 
-function unknownProperty(property: AnyNode): boolean {
+function unknownProperty(property: ObjectProperty): boolean {
   return property.type === "SpreadElement" || (property.computed && propertyKey(property) === null);
 }
 
 // h3-route-tools' Nuxt module auto-imports defineEndpoint into server files.
-function isEndpointFactory(ctx: RuleContext, callee: AnyNode): boolean {
-  if (callee?.type !== "Identifier") return false;
+function isEndpointFactory(ctx: RuleContext, callee: Node): boolean {
+  if (callee.type !== "Identifier") return false;
   const variable = resolveVariable(ctx, callee);
   if (!variable) return callee.name === "defineEndpoint" && isNitroServerFile(ctx);
-  const definition = variable.defs.length === 1 ? variable.defs[0] : undefined;
+  const definition = soleDefinition(variable);
   return (
     definition?.type === "ImportBinding" &&
     definition.parent.type === "ImportDeclaration" &&
     definition.parent.source.value === "h3-route-tools" &&
     definition.node.type === "ImportSpecifier" &&
-    (definition.node.imported.type === "Identifier"
-      ? definition.node.imported.name
-      : definition.node.imported.value) === "defineEndpoint"
+    importedName(scopeNode(definition.node)) === "defineEndpoint"
   );
 }

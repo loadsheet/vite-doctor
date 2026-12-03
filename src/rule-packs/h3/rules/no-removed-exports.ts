@@ -1,8 +1,8 @@
+import type { Node, NodeOf } from "../../../core/ast.js";
 import { removedH3Types, removedH3Values } from "./_h3-v1-exports.js";
 import {
   canUseNativeH3,
   canUseNativeH3Source,
-  type AnyNode,
   createRule,
   h3ExportName,
   h3ImportBindings,
@@ -33,7 +33,7 @@ export const noRemovedExports = createRule({
     },
   },
   create(ctx) {
-    const reportRemoved = (node: AnyNode, name: string) => {
+    const reportRemoved = (node: Node, name: string) => {
       const isValue = removedH3Values.has(name);
       const replacement = isValue ? removedH3Values.get(name) : removedH3Types.get(name);
       report(
@@ -51,34 +51,45 @@ export const noRemovedExports = createRule({
             : `Remove the ${name} type or declare it locally; H3 v2 has no replacement.`),
       );
     };
-    const isRemoved = (name: unknown): name is string =>
-      typeof name === "string" && (removedH3Values.has(name) || removedH3Types.has(name));
-    const checkSpecifiers = (node: AnyNode, nameOf: (specifier: AnyNode) => unknown) => {
-      if (!isH3Source(node.source?.value) || !canUseNativeH3Source(ctx, node.source.value)) return;
-      for (const specifier of node.specifiers ?? []) {
+    const isRemoved = (name: string | undefined): name is string =>
+      name !== undefined && (removedH3Values.has(name) || removedH3Types.has(name));
+    const checkSpecifiers = (
+      node: NodeOf<"ImportDeclaration" | "ExportNamedDeclaration">,
+      nameOf: (specifier: Node) => string | undefined,
+    ) => {
+      if (
+        !node.source ||
+        !isH3Source(node.source.value) ||
+        !canUseNativeH3Source(ctx, node.source.value)
+      )
+        return;
+      for (const specifier of node.specifiers) {
         const name = nameOf(specifier);
         if (isRemoved(name)) reportRemoved(specifier, name);
       }
     };
     return {
-      MemberExpression(node: AnyNode) {
+      MemberExpression(node) {
         if (h3ImportBindings(ctx).namespaces.size === 0 || !canUseNativeH3(ctx, node)) return;
         const name = h3ExportName(ctx, node);
         if (name && removedH3Values.has(name)) reportRemoved(node, name);
       },
       // Type-only imports count too: a removed type breaks the typecheck the same way.
-      ImportDeclaration(node: AnyNode) {
+      ImportDeclaration(node) {
         checkSpecifiers(node, (specifier) =>
           specifier.type === "ImportSpecifier" ? exportedName(specifier.imported) : undefined,
         );
       },
-      ExportNamedDeclaration(node: AnyNode) {
-        checkSpecifiers(node, (specifier) => exportedName(specifier.local));
+      ExportNamedDeclaration(node) {
+        checkSpecifiers(node, (specifier) =>
+          specifier.type === "ExportSpecifier" ? exportedName(specifier.local) : undefined,
+        );
       },
     };
   },
 });
 
-function exportedName(node: AnyNode): string | undefined {
-  return node?.name ?? (typeof node?.value === "string" ? node.value : undefined);
+function exportedName(node: Node): string | undefined {
+  if (node.type === "Identifier") return node.name;
+  return node.type === "Literal" && typeof node.value === "string" ? node.value : undefined;
 }

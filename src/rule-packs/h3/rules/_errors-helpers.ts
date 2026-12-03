@@ -1,83 +1,37 @@
+import { memberName as coreMemberName, parentOf, type Node } from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
+import type { ScopeVariable } from "../../../core/internal/script-scope.js";
 import {
-  fileScriptScope,
-  perFile,
-  type ScopeReference,
-  type ScopeVariable,
-} from "../../../core/internal/script-scope.js";
-import type { AnyNode } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
+  isFunctionNode,
+  resolveVariable,
+  scopeNode,
+  soleDefinition,
+  unwrapAwaited,
+  type FunctionNode,
+} from "./shared.js";
 
-export function unwrapExpression(node: AnyNode): AnyNode {
-  let current = node;
-  while (
-    current &&
-    (current.type === "ParenthesizedExpression" ||
-      current.type === "TSNonNullExpression" ||
-      current.type === "TSAsExpression" ||
-      current.type === "TSSatisfiesExpression" ||
-      current.type === "AwaitExpression" ||
-      current.type === "ChainExpression")
-  )
-    current = current.expression ?? current.argument;
-  return current;
-}
-
-export function isFunctionNode(node: AnyNode): boolean {
-  return (
-    node?.type === "ArrowFunctionExpression" ||
-    node?.type === "FunctionExpression" ||
-    node?.type === "FunctionDeclaration"
-  );
-}
-
-export function nearestFunction(node: AnyNode): AnyNode {
+export function nearestFunction(node: Node): FunctionNode | null {
   for (let current = parentOf(node); current; current = parentOf(current))
     if (isFunctionNode(current)) return current;
   return null;
 }
 
-export function propertyKey(property: AnyNode): string | null {
-  if (property?.type !== "Property") return null;
-  if (!property.computed && property.key?.type === "Identifier") return property.key.name;
-  return property.key?.type === "Literal" ? String(property.key.value) : null;
-}
-
-export function memberName(node: AnyNode): string | null {
-  if (node?.type !== "MemberExpression") return null;
-  if (!node.computed) return node.property?.type === "Identifier" ? node.property.name : null;
-  return node.property?.type === "Literal" && typeof node.property.value === "string"
-    ? node.property.value
-    : null;
-}
-
-function offset(node: AnyNode): number | undefined {
-  return node?.start ?? node?.range?.[0];
-}
-
-function referencesByOffset(ctx: RuleContext): Map<number, ScopeReference> | null {
-  return perFile(ctx, "h3:errors-helpers:references", () => {
-    const scope = fileScriptScope(ctx);
-    if (!scope) return null;
-    const result = new Map<number, ScopeReference>();
-    for (const [identifier, reference] of scope.references)
-      result.set((identifier as AnyNode).range[0], reference);
-    return result;
-  });
-}
-
-/** The variable an identifier of the Rule's AST resolves to in the file's scope analysis. */
-export function resolveVariable(ctx: RuleContext, identifier: AnyNode): ScopeVariable | null {
-  if (identifier?.type !== "Identifier") return null;
-  return referencesByOffset(ctx)?.get(offset(identifier) ?? -1)?.resolved ?? null;
+/** Local: a computed template literal key, as in ``a[`b`]``, has no name here; core reads it. */
+export function memberName(node: Node): string | undefined {
+  return node.type === "MemberExpression" &&
+    node.computed &&
+    node.property.type === "TemplateLiteral"
+    ? undefined
+    : coreMemberName(node);
 }
 
 /** Whether a variable is never assigned after its declaration. */
 export function isNeverReassigned(variable: ScopeVariable): boolean {
+  if (variable.defs.length !== 1) return false;
   const writes = variable.references.filter((reference) => reference.isWrite());
   const definition = variable.defs[0];
-  const initialized = definition?.type === "Variable" && definition.node.init ? 1 : 0;
-  return variable.defs.length === 1 && writes.length <= initialized;
+  const initialized = definition.type === "Variable" && definition.node.init ? 1 : 0;
+  return writes.length <= initialized;
 }
 
 /**
@@ -86,19 +40,20 @@ export function isNeverReassigned(variable: ScopeVariable): boolean {
  */
 export function staticValue(
   ctx: RuleContext,
-  node: AnyNode,
+  node: Node | null | undefined,
 ): string | number | boolean | undefined {
-  const expression = unwrapExpression(node);
+  const expression = unwrapAwaited(node);
   const literal = literalValue(expression);
   if (literal !== undefined || expression?.type !== "Identifier") return literal;
   const variable = resolveVariable(ctx, expression);
-  const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
-  if (definition?.type !== "Variable" || definition.parent?.kind !== "const") return undefined;
-  if (definition.node.id?.type !== "Identifier") return undefined;
-  return literalValue(unwrapExpression(definition.node.init));
+  const definition = soleDefinition(variable);
+  if (definition?.type !== "Variable" || definition.parent.kind !== "const") return undefined;
+  if (definition.node.id.type !== "Identifier") return undefined;
+  const init = definition.node.init;
+  return init ? literalValue(unwrapAwaited(scopeNode<Node>(init))) : undefined;
 }
 
-function literalValue(node: AnyNode): string | number | boolean | undefined {
+function literalValue(node: Node | null | undefined): string | number | boolean | undefined {
   if (
     node?.type === "Literal" &&
     (typeof node.value === "string" ||

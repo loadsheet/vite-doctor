@@ -1,13 +1,5 @@
-import {
-  canUseNativeH3,
-  canUseNativeH3Source,
-  type AnyNode,
-  createRule,
-  h3ExportName,
-  isH3HandlerFile,
-  isH3Source,
-  report,
-} from "./shared.js";
+import { deprecatedExportVisitor } from "./_migration-helpers.js";
+import { createRule, isH3HandlerFile, report } from "./shared.js";
 
 export const preferH3WithBase = createRule({
   meta: {
@@ -30,7 +22,7 @@ export const preferH3WithBase = createRule({
   },
   create(ctx) {
     if (!isH3HandlerFile(ctx)) return;
-    const reportUse = (node: AnyNode) =>
+    return deprecatedExportVisitor(ctx, "useBase", (node) =>
       report(
         ctx,
         node,
@@ -39,23 +31,7 @@ export const preferH3WithBase = createRule({
         "migration",
         "H3 v2 renamed useBase() to withBase().",
         "Import withBase and replace useBase(base, handler) with withBase(base, handler).",
-      );
-    return {
-      MemberExpression(node: AnyNode) {
-        if (canUseNativeH3(ctx, node) && h3ExportName(ctx, node) === "useBase") reportUse(node);
-      },
-      ImportDeclaration(node: AnyNode) {
-        if (
-          node.importKind === "type" ||
-          !isH3Source(node.source?.value) ||
-          !canUseNativeH3Source(ctx, node.source.value)
-        )
-          return;
-        for (const specifier of node.specifiers ?? []) {
-          if (specifier.importKind !== "type" && specifier.imported?.name === "useBase")
-            reportUse(specifier);
-        }
-      },
-    };
+      ),
+    );
   },
 });

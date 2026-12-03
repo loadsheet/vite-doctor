@@ -2,6 +2,7 @@ import { defineRulePack } from "../../core/index.js";
 import { h3RecommendedRuleIds } from "./presets.js";
 import { h3Rules } from "./rules/index.js";
 
+// oxlint-disable-next-line no-restricted-imports -- the `AnyNode` ban cannot see through `export *`; rules/index.ts exports Rules only.
 export * from "./rules/index.js";
 export { diagnostics, h3DiagnosticRegistry } from "./diagnostics.js";
 

@@ -1,22 +1,19 @@
+import { isNode, type Node, type NodeOf } from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
+import type { ScopeVariable } from "../../../core/internal/script-scope.js";
+import { isNeverReassigned, memberName, nearestFunction } from "./_errors-helpers.js";
 import {
-  isFunctionNode,
-  isNeverReassigned,
-  memberName,
-  nearestFunction,
-  propertyKey,
-  resolveVariable,
-  unwrapExpression,
-} from "./_errors-helpers.js";
-import {
-  type AnyNode,
   createRule,
   handlerFor,
   h3ExportName,
   canUseNativeH3,
+  isFunctionNode,
   isH3HandlerFile,
   isHandlerEvent,
+  propertyKey,
   report,
+  resolveVariable,
+  unwrapAwaited,
 } from "./shared.js";
 
 const ruleId = "h3/body/no-double-body-read";
@@ -33,8 +30,8 @@ const proxyUtils = new Set(["proxyRequest"]);
 const requestReads = new Set(["json", "text", "formData", "arrayBuffer", "blob", "bytes"]);
 
 interface BodyUse {
-  node: AnyNode;
-  event: unknown;
+  node: NodeOf<"CallExpression">;
+  event: ScopeVariable;
   label: string;
   proxy: boolean;
 }
@@ -62,8 +59,8 @@ export const noDoubleBodyRead = createRule({
   },
   create(ctx) {
     if (!isH3HandlerFile(ctx)) return;
-    const checkBlock = (statements: readonly AnyNode[]) => {
-      const reads = new Map<unknown, BodyUse>();
+    const checkBlock = (statements: readonly Node[]) => {
+      const reads = new Map<ScopeVariable, BodyUse>();
       for (const statement of statements) {
         for (const use of statementBodyUses(ctx, statement)) {
           const earlier = reads.get(use.event);
@@ -88,14 +85,14 @@ export const noDoubleBodyRead = createRule({
       }
     };
     return {
-      Program(node: AnyNode) {
-        checkBlock(node.body ?? []);
+      Program(node) {
+        checkBlock(node.body);
       },
-      BlockStatement(node: AnyNode) {
-        checkBlock(node.body ?? []);
+      BlockStatement(node) {
+        checkBlock(node.body);
       },
-      SwitchCase(node: AnyNode) {
-        checkBlock(node.consequent ?? []);
+      SwitchCase(node) {
+        checkBlock(node.consequent);
       },
     };
   },
@@ -106,22 +103,23 @@ export const noDoubleBodyRead = createRule({
  * conditional operands, optional chains, and nested functions are left out: their code may not
  * run, or forms a block the Rule checks on its own.
  */
-function statementBodyUses(ctx: RuleContext, statement: AnyNode): BodyUse[] {
-  const roots: AnyNode[] = [];
-  if (statement?.type === "ExpressionStatement") roots.push(statement.expression);
-  else if (statement?.type === "VariableDeclaration")
-    for (const declarator of statement.declarations ?? []) roots.push(declarator.init);
-  else if (statement?.type === "ReturnStatement" || statement?.type === "ThrowStatement")
+function statementBodyUses(ctx: RuleContext, statement: Node): BodyUse[] {
+  const roots: (Node | null)[] = [];
+  if (statement.type === "ExpressionStatement") roots.push(statement.expression);
+  else if (statement.type === "VariableDeclaration")
+    for (const declarator of statement.declarations) roots.push(declarator.init);
+  else if (statement.type === "ReturnStatement" || statement.type === "ThrowStatement")
     roots.push(statement.argument);
   const uses: BodyUse[] = [];
-  const visit = (node: AnyNode) => {
-    if (!node || typeof node.type !== "string" || isFunctionNode(node)) return;
+  // Walks every child object, so the value is unknown until `isNode` says it is a node.
+  const visit = (node: unknown): void => {
+    if (!isNode(node) || isFunctionNode(node)) return;
     if (node.type === "ClassExpression" || node.type === "ChainExpression") return;
     if (node.type === "ConditionalExpression") return visit(node.test);
     if (node.type === "LogicalExpression") return visit(node.left);
     if (node.type === "CallExpression") {
       visit(node.callee);
-      for (const argument of node.arguments ?? []) visit(argument);
+      for (const argument of node.arguments) visit(argument);
       const use = bodyUse(ctx, node);
       if (use) uses.push(use);
       return;
@@ -129,59 +127,64 @@ function statementBodyUses(ctx: RuleContext, statement: AnyNode): BodyUse[] {
     for (const [key, value] of Object.entries(node)) {
       if (key === "__doctorParent" || key === "parent") continue;
       if (Array.isArray(value)) for (const item of value) visit(item);
-      else if (value && typeof value === "object") visit(value);
+      else visit(value);
     }
   };
   for (const root of roots) visit(root);
   return uses;
 }
 
-function bodyUse(ctx: RuleContext, call: AnyNode): BodyUse | undefined {
+function bodyUse(ctx: RuleContext, call: NodeOf<"CallExpression">): BodyUse | undefined {
   const handler = handlerFor(ctx, nearestFunction(call));
   if (handler?.bodyless) return undefined;
   const name = h3ExportName(ctx, call.callee);
   if (name && (readUtils.has(name) || proxyUtils.has(name))) {
     if (!canUseNativeH3(ctx, call.callee)) return undefined;
-    const event = eventBinding(ctx, call.arguments?.[0]);
+    const event = eventBinding(ctx, call.arguments.at(0));
     if (!event) return undefined;
     const proxy = proxyUtils.has(name);
-    if (proxy && !forwardsIncomingBody(call.arguments?.[2])) return undefined;
+    if (proxy && !forwardsIncomingBody(call.arguments.at(2))) return undefined;
     return { node: call, event, label: `${name}()`, proxy };
   }
-  const callee = unwrapExpression(call.callee);
+  const callee = unwrapAwaited(call.callee);
   const method = memberName(callee);
-  if (!method || !requestReads.has(method)) return undefined;
-  const request = unwrapExpression(callee.object);
+  // A method name implies a member expression; the check narrows the type.
+  if (!method || !requestReads.has(method) || callee.type !== "MemberExpression") return undefined;
+  const request = unwrapAwaited(callee.object);
   if (
     ((ctx.project.runtimeGraph?.nuxtH3MayBeShimmed ||
       ctx.project.runtimeGraph?.nuxtServerAutoImports !== undefined) &&
       !handler?.native) ||
+    request.type !== "MemberExpression" ||
     memberName(request) !== "req" ||
     !isHandlerEvent(ctx, request.object)
   )
     return undefined;
-  const event = eventBinding(ctx, request.object);
-  const label = `${unwrapExpression(request.object).name}.req.${method}()`;
-  return event ? { node: call, event, label, proxy: false } : undefined;
+  const eventNode = unwrapAwaited(request.object);
+  const event = eventBinding(ctx, eventNode);
+  // A bound event is an identifier, so the second check only narrows the type.
+  if (!event || eventNode.type !== "Identifier") return undefined;
+  return { node: call, event, label: `${eventNode.name}.req.${method}()`, proxy: false };
 }
 
-function eventBinding(ctx: RuleContext, node: AnyNode): unknown {
-  const variable = resolveVariable(ctx, unwrapExpression(node));
+function eventBinding(ctx: RuleContext, node: Node | null | undefined): ScopeVariable | undefined {
+  const variable = resolveVariable(ctx, unwrapAwaited(node));
   return variable && isNeverReassigned(variable) ? variable : undefined;
 }
 
 /** Whether `proxyRequest()` options leave the incoming body as the one it forwards. */
-function forwardsIncomingBody(options: AnyNode): boolean {
-  const value = unwrapExpression(options);
+function forwardsIncomingBody(options: Node | undefined): boolean {
+  const value = unwrapAwaited(options);
   if (!value) return true;
   if (value.type !== "ObjectExpression") return false;
-  for (const property of value.properties ?? []) {
+  for (const property of value.properties) {
     const key = propertyKey(property);
-    if (!key) return false;
+    // propertyKey is null for anything but a property, so the second check only narrows the type.
+    if (!key || property.type !== "Property") return false;
     if (key !== "fetchOptions") continue;
-    const fetchOptions = unwrapExpression(property.value);
-    if (fetchOptions?.type !== "ObjectExpression") return false;
-    for (const option of fetchOptions.properties ?? []) {
+    const fetchOptions = unwrapAwaited(property.value);
+    if (fetchOptions.type !== "ObjectExpression") return false;
+    for (const option of fetchOptions.properties) {
       const name = propertyKey(option);
       if (!name || name === "body" || name === "method") return false;
     }
