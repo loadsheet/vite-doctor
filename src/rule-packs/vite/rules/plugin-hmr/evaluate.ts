@@ -1,19 +1,42 @@
-import type { AnyNode } from "../shared.js";
+import { isNode, isNodeOf, type Node, type NodeOf } from "../../../../core/ast.js";
 import { walk } from "./control-flow.js";
 import { adoptPromise } from "./promises.js";
-import { unwrapResourceExpression, walkEvaluation } from "./scope.js";
-import type { Completion, EvaluationFrame, InterpreterState, Snapshot } from "./state.js";
-import { arrayElements, effectiveProperties, identity, propertyKey } from "./values.js";
+import { isFunctionNode, unwrapResourceExpression, walkEvaluation } from "./scope.js";
+import type { Completion, Environment, EvaluationFrame, InterpreterState, Value } from "./state.js";
+import {
+  arrayExpression,
+  callExpression,
+  computedMember,
+  identifier,
+  literal,
+  objectExpression,
+  opaque,
+} from "./synthetic.js";
+import {
+  arrayElements,
+  effectiveProperties,
+  identity,
+  keyValue,
+  type LiteralValue,
+  propertyKey,
+} from "./values.js";
+
+/** Thrown inside `bindResource` when evaluating a default value or a getter throws. */
+class AbruptBinding extends Error {}
+
+/** The value of a literal node, `undefined` for any other node. */
+function literalValue(node: Value): LiteralValue {
+  return isNodeOf(node, "Literal") ? node.value : undefined;
+}
 
 export function bindResource(
   state: InterpreterState,
-  pattern: AnyNode,
-  argument: AnyNode,
-  local: Map<AnyNode, AnyNode>,
+  pattern: Node | null | undefined,
+  argument: Value,
+  local: Environment,
   module = false,
 ): boolean {
-  const abruptBinding = {};
-  const read = (object: AnyNode, key: string): AnyNode => {
+  const read = (object: Value, key: string): Value => {
     const descriptor = effectiveProperties(state, object, local).get(key);
     if (
       descriptor?.accessor &&
@@ -28,51 +51,50 @@ export function bindResource(
         module,
         descriptor.receiver,
       );
-      if (!completion.normal) throw abruptBinding;
+      if (!completion.normal) throw new AbruptBinding();
       return completion.value;
     }
-    const member = {
-      type: "MemberExpression",
-      object,
-      property: { type: "Literal", value: key },
-      computed: true,
-    };
-    return identity(state, member, local);
+    return identity(state, computedMember(object, literal(key)), local);
   };
-  const bind = (pattern: AnyNode, argument: AnyNode): void => {
+  const bind = (pattern: Node | null | undefined, argument: Value): void => {
     if (!pattern) return;
     if (pattern.type === "Identifier") local.set(pattern, argument);
     else if (pattern.type === "AssignmentPattern") {
       const useDefault =
         argument === undefined ||
         argument === "undefined" ||
-        (argument?.type === "UnaryExpression" && argument.operator === "void");
-      if (useDefault && !evaluate(state, pattern.right, local, module).normal) throw abruptBinding;
+        (isNodeOf(argument, "UnaryExpression") && argument.operator === "void");
+      if (useDefault && !evaluate(state, pattern.right, local, module).normal)
+        throw new AbruptBinding();
       bind(pattern.left, useDefault ? identity(state, pattern.right, local) : argument);
-    } else if (pattern.type === "ArrayPattern" && argument?.type === "ArrayExpression") {
+    } else if (pattern.type === "ArrayPattern" && isNodeOf(argument, "ArrayExpression")) {
+      const array = argument;
       for (const [index, element] of pattern.elements.entries()) {
         if (element?.type === "RestElement")
-          bind(element.argument, {
-            type: "ArrayExpression",
-            elements: arrayElements(state, argument)
-              .slice(index)
-              .map((_: AnyNode, offset: number) => read(argument, String(index + offset))),
-          });
-        else bind(element, read(argument, String(index)));
+          bind(
+            element.argument,
+            arrayExpression(
+              arrayElements(state, array)
+                .slice(index)
+                .map((_, offset) => read(array, String(index + offset))),
+            ),
+          );
+        else bind(element, read(array, String(index)));
       }
     } else if (pattern.type === "ObjectPattern") {
       const excluded = new Set<string>();
       let unknownExclusion = false;
       for (const property of pattern.properties) {
         if (property.type === "RestElement") {
-          if (argument?.type !== "ObjectExpression" || unknownExclusion) {
-            bind(property.argument, {});
+          if (!isNodeOf(argument, "ObjectExpression") || unknownExclusion) {
+            bind(property.argument, opaque());
             continue;
           }
-          const rest = { type: "ObjectExpression", properties: [] };
-          const entries = new Map<string, AnyNode>();
+          const rest = objectExpression([]);
+          const entries = new Map<string, Value>();
           for (const item of argument.properties) {
-            const key = item.computed ? item.key?.value : (item.key?.name ?? item.key?.value);
+            if (item.type === "SpreadElement") continue;
+            const key = item.computed ? literalValue(item.key) : keyValue(item.key);
             if (key !== undefined && !excluded.has(String(key)))
               entries.set(String(key), read(argument, String(key)));
           }
@@ -82,22 +104,22 @@ export function bindResource(
           bind(property.argument, rest);
         } else {
           const key = property.computed
-            ? identity(state, property.key, local)?.value
-            : (property.key?.name ?? property.key?.value);
+            ? literalValue(identity(state, property.key, local))
+            : keyValue(property.key);
           if (key === undefined) {
             unknownExclusion = true;
-            bind(property.value, {});
+            bind(property.value, opaque());
             continue;
           }
           excluded.add(String(key));
           const missing =
-            argument?.type === "ObjectExpression" &&
+            isNodeOf(argument, "ObjectExpression") &&
             !state.properties.get(argument)?.has(String(key)) &&
             !argument.properties.some(
-              (item: AnyNode) =>
+              (item) =>
                 item.type === "SpreadElement" ||
                 item.computed ||
-                String(item.key?.name ?? item.key?.value) === String(key),
+                String(keyValue(item.key)) === String(key),
             );
           bind(property.value, missing ? undefined : read(argument, String(key)));
         }
@@ -108,22 +130,22 @@ export function bindResource(
     bind(pattern, argument);
     return true;
   } catch (error) {
-    if (error !== abruptBinding) throw error;
+    if (!(error instanceof AbruptBinding)) throw error;
     return false;
   }
 }
 
 export function inspect(
   state: InterpreterState,
-  target: AnyNode,
-  args: AnyNode[] = [],
-  environment = state.values,
+  input: Value,
+  args: readonly Value[] = [],
+  environment: Environment = state.values,
   module = false,
-  receiver?: AnyNode,
+  receiver?: Value,
 ): Completion {
-  target = unwrapResourceExpression(target);
-  if (target?.type === "MemberExpression") receiver = identity(state, target.object, environment);
-  if (target?.type === "Identifier" || target?.type === "MemberExpression") {
+  let target = unwrapResourceExpression(input);
+  if (isNodeOf(target, "MemberExpression")) receiver = identity(state, target.object, environment);
+  if (isNodeOf(target, "Identifier") || isNodeOf(target, "MemberExpression")) {
     const value = identity(state, target, environment);
     if (
       state.resources.some(
@@ -133,32 +155,32 @@ export function inspect(
       state.cleaned.add(value);
     target = state.lexicalEnvironments.has(value) ? value : (state.callbacks.get(value) ?? value);
   }
-  if (
-    target?.type === "MemberExpression" &&
-    ["call", "apply"].includes(propertyKey(state, target)!)
-  ) {
-    const forwarded = identity(state, args[1], environment);
-    if (
-      propertyKey(state, target) === "apply" &&
-      forwarded !== undefined &&
-      forwarded?.type !== "ArrayExpression" &&
-      !(forwarded?.type === "Literal" && forwarded.value == null)
-    )
-      return { normal: true, abrupt: false };
-    return inspect(
-      state,
-      target.object,
-      propertyKey(state, target) === "call"
-        ? args.slice(1)
-        : forwarded?.type === "ArrayExpression"
-          ? arrayElements(state, forwarded)
-          : [],
-      environment,
-      module,
-      identity(state, args[0], environment),
-    );
+  if (isNodeOf(target, "MemberExpression")) {
+    const method = propertyKey(state, target);
+    if (method === "call" || method === "apply") {
+      const forwarded = identity(state, args[1], environment);
+      if (
+        method === "apply" &&
+        forwarded !== undefined &&
+        !isNodeOf(forwarded, "ArrayExpression") &&
+        !(isNodeOf(forwarded, "Literal") && forwarded.value == null)
+      )
+        return { normal: true, abrupt: false };
+      return inspect(
+        state,
+        target.object,
+        method === "call"
+          ? args.slice(1)
+          : isNodeOf(forwarded, "ArrayExpression")
+            ? arrayElements(state, forwarded)
+            : [],
+        environment,
+        module,
+        identity(state, args[0], environment),
+      );
+    }
   }
-  if (["clearInterval", "clearTimeout"].includes(target)) {
+  if (target === "clearInterval" || target === "clearTimeout") {
     const handle = identity(state, args[0], environment);
     for (const resource of state.resources)
       if (
@@ -168,38 +190,27 @@ export function inspect(
         state.cleaned.add(resource.value);
     return { normal: true, abrupt: false };
   }
-  if (["setInterval", "setTimeout"].includes(target) && !state.evaluatingCall) {
-    const callee = { type: "Identifier", name: target };
-    return evaluate(
-      state,
-      { type: "CallExpression", callee, arguments: args },
-      environment,
-      module,
-    );
+  if (target === "setInterval" || target === "setTimeout") {
+    if (state.evaluatingCall) return { normal: true, abrupt: false };
+    return evaluate(state, callExpression(identifier(target), args), environment, module);
   }
-  if (["setInterval", "setTimeout"].includes(target)) return { normal: true, abrupt: false };
   const captured = state.lexicalEnvironments.get(target);
   if (captured) {
     if (state.lexicalReceivers.has(target)) receiver = state.lexicalReceivers.get(target);
     target = state.callbacks.get(target) ?? target;
   }
   if (
-    target?.type === "CallExpression" &&
-    target.callee?.type === "MemberExpression" &&
+    isNodeOf(target, "CallExpression") &&
+    isNodeOf(target.callee, "MemberExpression") &&
     propertyKey(state, target.callee) === "bind" &&
     !state.visited.has(target)
   ) {
-    return inspectBoundCall(state, target, args, environment, module);
+    return inspectBoundCall(state, target, target.callee.object, args, environment, module);
   }
   if (state.visited.has(target)) return { normal: false, abrupt: true };
-  if (
-    !target ||
-    target.generator ||
-    !["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(target.type)
-  )
-    return { normal: true, abrupt: false };
+  if (!isFunctionNode(target) || target.generator) return { normal: true, abrupt: false };
   state.visited.add(target);
-  const local = new Map([...environment, ...(captured ?? [])]);
+  const local: Environment = new Map([...environment, ...(captured ?? [])]);
   if (target.type === "FunctionExpression" && target.id) local.set(target.id, target);
   local.set(state.thisBinding, receiver);
   for (const [index, param] of target.params.entries()) {
@@ -208,10 +219,7 @@ export function inspect(
         ? bindResource(
             state,
             param.argument,
-            {
-              type: "ArrayExpression",
-              elements: args.slice(index).map((arg) => identity(state, arg, environment)),
-            },
+            arrayExpression(args.slice(index).map((arg) => identity(state, arg, environment))),
             local,
           )
         : bindResource(state, param, identity(state, args[index], environment), local, module);
@@ -221,19 +229,19 @@ export function inspect(
     }
   }
   const parentPath = state.currentPath;
-  const promise = target.async ? {} : undefined;
+  const promise = target.async ? opaque() : undefined;
   if (promise) {
     state.pendingUserPromises.add(promise);
     state.promiseCompletions.set(promise, { normal: false, abrupt: false });
   }
-  const completion = evaluate(state, target.body, local, module, Boolean(target.async), promise);
+  const completion = evaluate(state, target.body, local, module, target.async, promise);
   state.currentPath = parentPath;
   for (const binding of environment.keys()) {
     if (binding !== state.thisBinding && local.has(binding))
       environment.set(binding, local.get(binding));
   }
   state.visited.delete(target);
-  if (target.async) {
+  if (promise) {
     if (completion.suspended) return { normal: true, abrupt: false, value: promise };
     state.promises.set(promise, completion.value);
     const settled = adoptPromise(state, completion);
@@ -243,15 +251,16 @@ export function inspect(
   return completion;
 }
 
+/** `bound.bind(thisArg, ...)` called with `args`: calls `bound` with `thisArg` as the receiver. */
 function inspectBoundCall(
   state: InterpreterState,
-  target: AnyNode,
-  args: AnyNode[],
-  environment: Map<AnyNode, AnyNode>,
+  target: NodeOf<"CallExpression">,
+  bound: NodeOf<"CallExpression">["callee"],
+  args: readonly Value[],
+  environment: Environment,
   module: boolean,
 ): Completion {
   state.visited.add(target);
-  const bound = target.callee.object;
   const boundArgs = [...target.arguments.slice(1), ...args];
   let completion: Completion = { normal: true, abrupt: false };
   if (bound.type === "MemberExpression") {
@@ -259,21 +268,11 @@ function inspectBoundCall(
       identity(state, bound.object, environment) ===
       identity(state, target.arguments[0], environment)
     )
-      completion = evaluate(
-        state,
-        { type: "CallExpression", callee: bound, arguments: boundArgs },
-        environment,
-        module,
-      );
+      completion = evaluate(state, callExpression(bound, boundArgs), environment, module);
   } else {
     const callable = identity(state, bound, environment);
     if (callable === "setInterval" || callable === "setTimeout")
-      completion = evaluate(
-        state,
-        { type: "CallExpression", callee: bound, arguments: boundArgs },
-        environment,
-        module,
-      );
+      completion = evaluate(state, callExpression(bound, boundArgs), environment, module);
     else
       completion = inspect(
         state,
@@ -290,11 +289,11 @@ function inspectBoundCall(
 
 export function inspectEvaluatedCall(
   state: InterpreterState,
-  target: AnyNode,
-  args: AnyNode[],
-  environment: Map<AnyNode, AnyNode>,
+  target: Value,
+  args: readonly Value[],
+  environment: Environment,
   module: boolean,
-  receiver?: AnyNode,
+  receiver?: Value,
 ): Completion {
   state.evaluatingCall++;
   try {
@@ -306,11 +305,11 @@ export function inspectEvaluatedCall(
 
 export function evaluate(
   state: InterpreterState,
-  root: AnyNode,
-  environment: Map<AnyNode, AnyNode>,
+  root: Node,
+  environment: Environment,
   module: boolean,
   asyncFunction = false,
-  resultPromise?: AnyNode,
+  resultPromise?: Value,
 ): Completion {
   const frame: EvaluationFrame = {
     environment,
@@ -350,7 +349,7 @@ export function evaluate(
   if (frame.module) state.disposers = [...new Set([...state.disposers, ...frame.exitedDisposers])];
   let value = frame.returns[0];
   if (!frame.returns.every((item) => item === value)) {
-    value = {};
+    value = opaque();
     state.callbackChoices.set(
       value,
       frame.returns.flatMap((item) => state.callbackChoices.get(item) ?? [item]),
@@ -381,26 +380,31 @@ export function evaluate(
   };
 }
 
+/**
+ * A copy of `node` for the statements that run after an await resumes: every await, and every
+ * node that already ran, becomes an identifier that stands for its value.
+ */
 export function resumeExpression(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-  captured: Map<AnyNode, AnyNode>,
-): AnyNode {
-  if (!node || typeof node !== "object") return node;
-  if (Array.isArray(node))
-    return node.map((child) => resumeExpression(state, frame, child, captured));
+  node: Node,
+  captured: Environment,
+): Node {
   if (node.type === "AwaitExpression" || frame.completed.has(node)) {
-    const saved = { type: "Identifier", name: "__doctorAwaitValue" };
+    const saved = identifier("__doctorAwaitValue");
     state.returned.set(
       saved,
       node.type === "AwaitExpression" ? node : identity(state, node, captured),
     );
     return saved;
   }
-  return Object.fromEntries(
-    Object.entries(node)
-      .filter(([key]) => key !== "__doctorParent")
-      .map(([key, child]) => [key, resumeExpression(state, frame, child, captured)]),
-  );
+  const resume = (child: unknown): unknown => {
+    if (Array.isArray(child)) return child.map(resume);
+    return isNode(child) ? resumeExpression(state, frame, child, captured) : child;
+  };
+  const copy = { ...node };
+  for (const key of Object.keys(node)) {
+    if (key !== "__doctorParent") Reflect.set(copy, key, resume(Reflect.get(node, key)));
+  }
+  return copy;
 }

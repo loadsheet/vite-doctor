@@ -72,6 +72,8 @@ export default defineConfig({
           "src/rule-packs/nitro/**/*.ts",
           "src/rule-packs/pinia/**/*.ts",
           "src/rule-packs/typescript/**/*.ts",
+          "src/rule-packs/vite/rules/plugin-hmr.ts",
+          "src/rule-packs/vite/rules/plugin-hmr/**/*.ts",
         ],
         rules: {
           "typescript/no-explicit-any": "error",

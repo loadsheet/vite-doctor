@@ -1,13 +1,24 @@
-import { type AnyNode, memberPath } from "../shared.js";
-import { snapshot } from "./branches.js";
+import { isNodeOf, type Node, type NodeOf } from "../../../../core/ast.js";
+import { memberPath } from "../shared.js";
+import { recordThrow } from "./branches.js";
 import { visitArrayCall } from "./collections.js";
 import { bindResource, inspect, inspectEvaluatedCall } from "./evaluate.js";
 import { visitEventListenerCall } from "./listeners.js";
 import { visitPromiseCombinator, visitPromiseReaction } from "./promises.js";
-import { unwrapResourceExpression } from "./scope.js";
-import { type EvaluationFrame, type InterpreterState, UNHANDLED } from "./state.js";
+import { isFunctionNode, unwrapResourceExpression } from "./scope.js";
+import { type EvaluationFrame, type InterpreterState, UNHANDLED, type Value } from "./state.js";
+import {
+  arrayExpression,
+  assignmentExpression,
+  callExpression,
+  computedMember,
+  literal,
+  opaque,
+  withArguments,
+} from "./synthetic.js";
 import {
   arrayElements,
+  bindingKey,
   effectiveProperties,
   expand,
   identity,
@@ -15,67 +26,81 @@ import {
   propertyKey,
 } from "./values.js";
 
+type Call = NodeOf<"CallExpression">;
+
+const GLOBAL_OBJECTS = ["window", "globalThis", "self"];
+
+function isGlobalObject(value: Value): boolean {
+  return typeof value === "string" && GLOBAL_OBJECTS.includes(value);
+}
+
+/** The object of a member expression, `undefined` for any other value. */
+function memberObject(value: Value): Value {
+  return isNodeOf(value, "MemberExpression") ? value.object : undefined;
+}
+
+/** The properties the interpreter tracks for `object`, created when it has none yet. */
+function propertiesOf(state: InterpreterState, object: Value): Map<string, Value> {
+  const stored = state.properties.get(object) ?? new Map<string, Value>();
+  state.properties.set(object, stored);
+  return stored;
+}
+
 export function visit(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-  receiver?: AnyNode,
+  node: Node,
+  receiver?: Value,
 ): boolean | undefined {
   if (node.type === "CallExpression") {
     const result = visitCallForwarding(state, frame, node, receiver);
     if (result !== UNHANDLED) return result;
   }
   if (node.type === "AssignmentExpression" && node.left.type === "MemberExpression") {
-    const result = visitMemberAssignment(state, frame, node);
+    const result = visitMemberAssignment(state, frame, node, node.left);
     if (result !== UNHANDLED) return result;
   }
-  if (node.type === "UnaryExpression" && node.operator === "delete") {
-    const target = node.argument;
-    if (target?.type === "MemberExpression") {
-      const key = propertyKey(state, target, frame.environment);
-      if (key !== undefined) {
-        const object = identity(state, target.object, frame.environment);
-        if (!state.properties.has(object)) state.properties.set(object, new Map());
-        state.properties.get(object)!.set(key, undefined);
+  if (
+    node.type === "UnaryExpression" &&
+    node.operator === "delete" &&
+    node.argument.type === "MemberExpression"
+  ) {
+    const key = propertyKey(state, node.argument, frame.environment);
+    if (key !== undefined) {
+      const object = identity(state, node.argument.object, frame.environment);
+      propertiesOf(state, object).set(key, undefined);
+    }
+  }
+  if (node.type === "VariableDeclarator" || node.type === "AssignmentExpression") {
+    const handle = node.type === "VariableDeclarator" ? node.id : node.left;
+    const init = node.type === "VariableDeclarator" ? (node.init ?? undefined) : node.right;
+    if (handle.type === "ObjectPattern" || handle.type === "ArrayPattern") {
+      if (
+        !bindResource(
+          state,
+          handle,
+          identity(state, init, frame.environment),
+          frame.environment,
+          frame.module,
+        )
+      ) {
+        recordThrow(state, frame);
+        return false;
+      }
+    }
+    if (handle.type === "Identifier") {
+      const binding = bindingKey(state.resolve(handle));
+      const unwrapped = unwrapResourceExpression(init);
+      if (unwrapped) {
+        const value = identity(state, unwrapped, frame.environment);
+        frame.environment.set(binding, value);
+        if (isNodeOf(unwrapped, "FunctionExpression")) state.callbacks.set(value, unwrapped);
+      } else if (node.type === "VariableDeclarator" && !frame.environment.has(binding)) {
+        frame.environment.set(binding, undefined);
       }
     }
   }
-  const handle =
-    node.type === "VariableDeclarator"
-      ? node.id
-      : node.type === "AssignmentExpression"
-        ? node.left
-        : null;
-  if (handle && ["ObjectPattern", "ArrayPattern"].includes(handle.type)) {
-    if (
-      !bindResource(
-        state,
-        handle,
-        identity(state, node.init ?? node.right, frame.environment),
-        frame.environment,
-        frame.module,
-      )
-    ) {
-      frame.abrupt = true;
-      frame.exits.push(new Set(state.cleaned));
-      frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-      frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-      return false;
-    }
-  }
-  if (handle?.type === "Identifier") {
-    const binding = state.resolve(handle);
-    const init = unwrapResourceExpression(
-      node.type === "VariableDeclarator" ? node.init : node.right,
-    );
-    if (init) {
-      const value = identity(state, init, frame.environment);
-      frame.environment.set(binding, value);
-      if (init.type === "FunctionExpression") state.callbacks.set(value, init);
-    } else if (node.type === "VariableDeclarator" && !frame.environment.has(binding)) {
-      frame.environment.set(binding, undefined);
-    }
-  }
+  if (node.type !== "CallExpression" && node.type !== "NewExpression") return;
   visitResourceCreation(state, frame, node);
   if (node.type !== "CallExpression") return;
   return visitCallExpression(state, frame, node, receiver);
@@ -84,16 +109,16 @@ export function visit(
 function visitCallExpression(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-  receiver: AnyNode,
+  node: Call,
+  receiver: Value,
 ): boolean | undefined {
   const calleeValue = identity(state, node.callee, frame.environment);
   const calleeGlobal = identity(
     state,
-    calleeValue?.object ?? node.callee?.object,
+    memberObject(calleeValue) ?? memberObject(node.callee),
     frame.environment,
   );
-  const globalAlias = ["window", "globalThis", "self"].includes(calleeGlobal);
+  const globalAlias = isGlobalObject(calleeGlobal);
   const callee = globalAlias
     ? `window.${propertyKey(state, calleeValue) ?? propertyKey(state, node.callee)}`
     : typeof calleeValue === "string"
@@ -111,44 +136,48 @@ function visitCallExpression(
     const value = identity(state, node.arguments[0], frame.environment);
     if (
       value === undefined ||
-      value?.type === "Literal" ||
-      value?.type === "ArrayExpression" ||
-      value?.type === "ObjectExpression" ||
+      isNodeOf(value, "Literal") ||
+      isNodeOf(value, "ArrayExpression") ||
+      isNodeOf(value, "ObjectExpression") ||
       state.promises.has(value) ||
       knownTruthyResource(state, value)
     )
-      state.returned.set(node, {
-        type: "Literal",
-        value: value?.type === "Literal" ? Boolean(value.value) : value !== undefined,
-      });
+      state.returned.set(
+        node,
+        literal(isNodeOf(value, "Literal") ? Boolean(value.value) : value !== undefined),
+      );
     return true;
   }
+  const member = node.callee.type === "MemberExpression" ? node.callee : undefined;
   const method =
     node.callee.type === "Identifier" ? node.callee.name : propertyKey(state, node.callee);
   const replacedMethod =
-    node.callee.type === "MemberExpression" &&
-    state.properties.get(identity(state, node.callee.object, frame.environment))?.has(method!);
+    member &&
+    method !== undefined &&
+    state.properties.get(identity(state, member.object, frame.environment))?.has(method);
   if (
     method === "assign" &&
-    node.callee.type === "MemberExpression" &&
-    identity(state, node.callee.object, frame.environment) === "Object" &&
+    member &&
+    identity(state, member.object, frame.environment) === "Object" &&
     !replacedMethod
   ) {
     return visitObjectAssign(state, frame, node);
   }
   if (
-    ["resolve", "reject", "all", "allSettled", "race", "any"].includes(method!) &&
-    node.callee.type === "MemberExpression" &&
-    identity(state, node.callee.object, frame.environment) === "Promise" &&
+    (method === "resolve" ||
+      method === "reject" ||
+      method === "all" ||
+      method === "allSettled" ||
+      method === "race" ||
+      method === "any") &&
+    member &&
+    identity(state, member.object, frame.environment) === "Promise" &&
     !replacedMethod
   ) {
     return visitPromiseCombinator(state, frame, node, method);
   }
-  if (
-    node.type === "CallExpression" &&
-    identity(state, node.callee, frame.environment) === "fetch"
-  ) {
-    const promise = {};
+  if (identity(state, node.callee, frame.environment) === "fetch") {
+    const promise = opaque();
     state.promiseCompletions.set(promise, { normal: true, abrupt: true });
     state.pendingFetchPromises.add(promise);
     state.returned.set(node, promise);
@@ -156,16 +185,16 @@ function visitCallExpression(
   }
   if (
     (method === "then" || method === "catch" || method === "finally") &&
-    node.callee.type === "MemberExpression" &&
+    member &&
     !replacedMethod &&
-    state.promiseCompletions.has(identity(state, node.callee.object, frame.environment))
+    state.promiseCompletions.has(identity(state, member.object, frame.environment))
   ) {
-    return visitPromiseReaction(state, frame, node, method);
+    return visitPromiseReaction(state, frame, node, member, method);
   }
   if (
     method === "from" &&
-    node.callee.type === "MemberExpression" &&
-    identity(state, node.callee.object, frame.environment) === "Array" &&
+    member &&
+    identity(state, member.object, frame.environment) === "Array" &&
     !replacedMethod
   ) {
     const result = visitArrayFrom(state, frame, node);
@@ -179,7 +208,7 @@ function visitCallExpression(
     if (result !== UNHANDLED) return result;
   }
   if (method === "abort" && !replacedMethod) {
-    const controller = identity(state, node.callee.object, frame.environment);
+    const controller = identity(state, member?.object, frame.environment);
     state.abortedControllers.set(controller, [
       ...(state.abortedControllers.get(controller) ?? []),
       new Map(state.currentPath),
@@ -195,8 +224,11 @@ function visitCallExpression(
   const completion =
     node.callee.type === "Super"
       ? (state.superConstructors.get(frame.environment.get(state.thisBinding))?.(
-          node.arguments.map((arg: AnyNode) => identity(state, arg, frame.environment)),
-        ) ?? { normal: true, abrupt: false })
+          node.arguments.map((arg) => identity(state, arg, frame.environment)),
+        ) ?? {
+          normal: true,
+          abrupt: false,
+        })
       : inspectEvaluatedCall(
           state,
           node.callee,
@@ -209,59 +241,50 @@ function visitCallExpression(
     state.returned.set(node, completion.value);
     if (node.callee.type === "Super") frame.environment.set(state.thisBinding, completion.value);
   }
-  if (completion.abrupt) {
-    frame.abrupt = true;
-    frame.exits.push(new Set(state.cleaned));
-    frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-    frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-  }
+  if (completion.abrupt) recordThrow(state, frame);
   return completion.normal;
 }
 
 function visitArrayFrom(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
+  node: Call,
 ): boolean | undefined | typeof UNHANDLED {
   const input = identity(state, node.arguments[0], frame.environment);
-  if (input?.type === "ArrayExpression") {
-    const elements = expand(state, arrayElements(state, input), frame.environment);
-    if (node.arguments[1]) {
-      const mapped: AnyNode[] = [];
-      for (const [index, element] of elements.entries()) {
-        const call = {
-          type: "CallExpression",
-          callee: identity(state, node.arguments[1], frame.environment),
-          arguments: [
-            identity(state, element, frame.environment),
-            { type: "Literal", value: index },
-          ],
-        };
-        if (
-          visit(state, frame, call, identity(state, node.arguments[2], frame.environment)) === false
-        )
-          return false;
-        mapped.push(state.returned.get(call));
-      }
-      state.returned.set(node, { type: "ArrayExpression", elements: mapped });
-    } else state.returned.set(node, { type: "ArrayExpression", elements });
+  if (!isNodeOf(input, "ArrayExpression")) return UNHANDLED;
+  const elements = expand(state, arrayElements(state, input), frame.environment);
+  const mapper = node.arguments.at(1);
+  if (!mapper) {
+    state.returned.set(node, arrayExpression(elements));
     return true;
   }
-  return UNHANDLED;
+  const mapped: Value[] = [];
+  for (const [index, element] of elements.entries()) {
+    const call = callExpression(identity(state, mapper, frame.environment), [
+      identity(state, element, frame.environment),
+      literal(index),
+    ]);
+    if (visit(state, frame, call, identity(state, node.arguments[2], frame.environment)) === false)
+      return false;
+    mapped.push(state.returned.get(call));
+  }
+  state.returned.set(node, arrayExpression(mapped));
+  return true;
 }
 
 function visitResourceCleanup(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-  calleeValue: AnyNode,
+  node: Call,
+  calleeValue: Value,
   globalAlias: boolean,
   callee: string | null,
   replacedMethod: boolean | undefined,
 ): void {
+  const object = memberObject(node.callee);
   for (const resource of state.resources) {
     if (resource.kind === "listener") continue;
-    const receiver = resource.method ? node.callee.object : node.arguments[0];
+    const receiver = resource.method ? object : node.arguments[0];
     const matches = resource.method
       ? propertyKey(state, node.callee) === resource.cleanup
       : [
@@ -278,14 +301,11 @@ function visitResourceCleanup(
           `globalThis.${resource.cleanup}`,
           `self.${resource.cleanup}`,
         ].includes(callee ?? "");
-    const global = resource.method ? null : (node.callee.object ?? node.callee);
+    const global = resource.method ? undefined : (object ?? node.callee);
+    if (!matches || replacedMethod) continue;
+    const held = identity(state, receiver, frame.environment);
     if (
-      matches &&
-      !replacedMethod &&
-      (identity(state, receiver, frame.environment) === resource.value ||
-        state.alternatives
-          .get(identity(state, receiver, frame.environment))
-          ?.includes(resource.value)) &&
+      (held === resource.value || state.alternatives.get(held)?.includes(resource.value)) &&
       (!global || !state.resolve(global) || globalAlias || typeof calleeValue === "string")
     )
       state.cleaned.add(resource.value);
@@ -295,59 +315,55 @@ function visitResourceCleanup(
 function visitCallForwarding(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-  receiver: AnyNode,
+  node: Call,
+  receiver: Value,
 ): boolean | undefined | typeof UNHANDLED {
+  const queued = node.arguments.at(0);
   if (
     identity(state, node.callee, frame.environment) === "queueMicrotask" &&
-    node.arguments[0] &&
+    queued &&
     (node.callee.type !== "Identifier" || !state.resolve(node.callee))
   ) {
     state.microtasks.push({
-      callback: identity(state, node.arguments[0], frame.environment),
+      callback: identity(state, queued, frame.environment),
       environment: frame.environment,
     });
     return true;
   }
-  if (node.arguments.some((argument: AnyNode) => argument?.type === "SpreadElement")) {
+  if (node.arguments.some((argument) => isNodeOf(argument, "SpreadElement"))) {
     const expanded = expand(state, node.arguments, frame.environment);
-    if (!expanded.some((argument: AnyNode) => argument?.type === "SpreadElement")) {
-      const call = { ...node, arguments: expanded };
+    if (!expanded.some((argument) => isNodeOf(argument, "SpreadElement"))) {
+      const call = withArguments(node, expanded);
       const normal = visit(state, frame, call, receiver);
       state.returned.set(node, state.returned.get(call));
       return normal;
     }
   }
   const target = identity(state, node.callee, frame.environment);
-  if (state.promiseSettlers.has(target)) {
-    state.promiseSettlers.get(target)!(identity(state, node.arguments[0], frame.environment));
+  const settle = state.promiseSettlers.get(target);
+  if (settle) {
+    settle(identity(state, node.arguments[0], frame.environment));
     return true;
   }
-  if (
-    target?.type === "MemberExpression" &&
-    ["call", "apply"].includes(propertyKey(state, target)!)
-  ) {
-    const args = node.arguments.map((argument: AnyNode) =>
-      identity(state, argument, frame.environment),
-    );
+  const forwarding = isNodeOf(target, "MemberExpression") ? propertyKey(state, target) : undefined;
+  if (isNodeOf(target, "MemberExpression") && (forwarding === "call" || forwarding === "apply")) {
+    const args = node.arguments.map((argument) => identity(state, argument, frame.environment));
     const forwarded = args[1];
     if (
-      propertyKey(state, target) === "apply" &&
+      forwarding === "apply" &&
       forwarded !== undefined &&
-      forwarded?.type !== "ArrayExpression" &&
-      !(forwarded?.type === "Literal" && forwarded.value == null)
+      !isNodeOf(forwarded, "ArrayExpression") &&
+      !(isNodeOf(forwarded, "Literal") && forwarded.value == null)
     )
       return true;
-    const call = {
-      type: "CallExpression",
-      callee: target.object,
-      arguments:
-        propertyKey(state, target) === "call"
-          ? args.slice(1)
-          : forwarded?.type === "ArrayExpression"
-            ? arrayElements(state, forwarded)
-            : [],
-    };
+    const call = callExpression(
+      target.object,
+      forwarding === "call"
+        ? args.slice(1)
+        : isNodeOf(forwarded, "ArrayExpression")
+          ? arrayElements(state, forwarded)
+          : [],
+    );
     const continues = visit(state, frame, call, args[0]);
     if (state.returned.has(call)) state.returned.set(node, state.returned.get(call));
     return continues;
@@ -358,71 +374,65 @@ function visitCallForwarding(
 function visitMemberAssignment(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-): boolean | undefined | typeof UNHANDLED {
-  const key = propertyKey(state, node.left, frame.environment);
-  if (key !== undefined) {
-    const object = identity(state, node.left.object, frame.environment);
-    const descriptor = effectiveProperties(state, object, frame.environment).get(key);
-    const classSetter = state.classSetters.get(object)?.get(key);
-    if (classSetter && !state.properties.get(object)?.has(key)) {
-      const completion = inspect(
-        state,
-        classSetter,
-        [node.right],
-        frame.environment,
-        frame.module,
-        object,
-      );
-      if (completion.abrupt) {
-        frame.abrupt = true;
-        frame.exits.push(new Set(state.cleaned));
-        frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-        frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-      }
-      return completion.normal;
-    }
-    if (
-      descriptor?.accessor &&
-      descriptor.property.kind === "set" &&
-      !state.properties.get(object)?.has(key)
-    ) {
-      const completion = inspect(
-        state,
-        descriptor.property.value,
-        [node.right],
-        frame.environment,
-        frame.module,
-        descriptor.receiver,
-      );
-      if (completion.abrupt) {
-        frame.abrupt = true;
-        frame.exits.push(new Set(state.cleaned));
-        frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-        frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-      }
-      return completion.normal;
-    }
-    if (!state.properties.has(object)) state.properties.set(object, new Map());
-    state.properties
-      .get(object)!
-      .set(key, node.operator === "=" ? identity(state, node.right, frame.environment) : node);
+  node: NodeOf<"AssignmentExpression">,
+  left: NodeOf<"MemberExpression">,
+): boolean | typeof UNHANDLED {
+  const key = propertyKey(state, left, frame.environment);
+  if (key === undefined) return UNHANDLED;
+  const object = identity(state, left.object, frame.environment);
+  const descriptor = effectiveProperties(state, object, frame.environment).get(key);
+  const classSetter = state.classSetters.get(object)?.get(key);
+  if (classSetter && !state.properties.get(object)?.has(key)) {
+    const completion = inspect(
+      state,
+      classSetter,
+      [node.right],
+      frame.environment,
+      frame.module,
+      object,
+    );
+    if (completion.abrupt) recordThrow(state, frame);
+    return completion.normal;
   }
+  if (
+    descriptor?.accessor &&
+    descriptor.property.kind === "set" &&
+    !state.properties.get(object)?.has(key)
+  ) {
+    const completion = inspect(
+      state,
+      descriptor.property.value,
+      [node.right],
+      frame.environment,
+      frame.module,
+      descriptor.receiver,
+    );
+    if (completion.abrupt) recordThrow(state, frame);
+    return completion.normal;
+  }
+  propertiesOf(state, object).set(
+    key,
+    node.operator === "=" ? identity(state, node.right, frame.environment) : node,
+  );
   return UNHANDLED;
 }
 
 function visitResourceCreation(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
+  node: Call | NodeOf<"NewExpression">,
 ): void {
   const path = memberPath(node.callee);
   const target = identity(state, node.callee, frame.environment);
   const callees = (state.callbackChoices.get(target) ?? [target]).map((choice) => {
-    const global = identity(state, choice?.object ?? node.callee?.object, frame.environment);
+    const global = identity(
+      state,
+      memberObject(choice) ?? memberObject(node.callee),
+      frame.environment,
+    );
     return typeof choice === "string"
       ? choice
-      : ["window", "globalThis", "self"].includes(global)
+      : isGlobalObject(global)
         ? propertyKey(state, choice)
         : undefined;
   });
@@ -432,17 +442,17 @@ function visitResourceCreation(
         ? "interval"
         : node.type === "CallExpression" && callee === "setTimeout"
           ? "timeout"
-          : node.type === "NewExpression" && ["WebSocket", "EventSource"].includes(callee ?? "")
-            ? callee!
+          : node.type === "NewExpression" && (callee === "WebSocket" || callee === "EventSource")
+            ? callee
             : node.type === "CallExpression" && path?.endsWith(".subscribe")
               ? "subscription"
               : null,
     ),
   );
-  const created = [];
+  const created: Value[] = [];
   for (const kind of kinds) {
     if (!kind) continue;
-    const value = {};
+    const value = opaque();
     created.push(value);
     if (state.loopDepth) state.repeated.add(value);
     state.resourcePaths.set(value, new Map(state.currentPath));
@@ -462,36 +472,35 @@ function visitResourceCreation(
   }
   if (created.length === 1) state.returned.set(node, created[0]);
   else if (created.length) {
-    const value = {};
+    const value = opaque();
     state.alternatives.set(value, created);
     state.returned.set(node, value);
   }
-  if (frame.module && kinds.has("subscription") && node.arguments[0])
+  const first = node.arguments.at(0);
+  if (frame.module && kinds.has("subscription") && first)
     state.subscriptions.push({
-      callback: identity(state, node.arguments[0], frame.environment),
+      callback: identity(state, first, frame.environment),
       environment: frame.environment,
     });
   if (
     (frame.module || state.timerSimulationDepth === 1) &&
     (kinds.has("timeout") || kinds.has("interval")) &&
-    node.arguments[0]
+    first
   ) {
-    const callback = identity(state, node.arguments[0], frame.environment);
+    const callback = identity(state, first, frame.environment);
     if (
       state.lexicalEnvironments.has(callback) ||
       state.callbacks.has(callback) ||
-      ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
-        callback?.type,
-      )
+      isFunctionNode(callback)
     ) {
-      const timeout = created[0];
+      const timeout = created.at(0);
       if (timeout)
         state.pendingTimeouts.push({
           timeout,
           callback,
           args: node.arguments
             .slice(2)
-            .map((argument: AnyNode) => identity(state, argument, frame.environment)),
+            .map((argument) => identity(state, argument, frame.environment)),
           environment: frame.environment,
           delay: identity(state, node.arguments[1], frame.environment),
         });
@@ -502,7 +511,7 @@ function visitResourceCreation(
 function visitObjectAssign(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
+  node: Call,
 ): boolean | undefined {
   const target = identity(state, node.arguments[0], frame.environment);
   for (const argument of node.arguments.slice(1)) {
@@ -513,7 +522,7 @@ function visitObjectAssign(
       ...(state.properties.get(source)?.keys() ?? []),
     ])) {
       const descriptor = descriptors.get(key);
-      let value: AnyNode;
+      let value: Value;
       if (
         !state.properties.get(source)?.has(key) &&
         descriptor?.accessor &&
@@ -527,39 +536,15 @@ function visitObjectAssign(
           frame.module,
           descriptor.receiver,
         );
-        if (completion.abrupt) {
-          frame.abrupt = true;
-          frame.exits.push(new Set(state.cleaned));
-          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-        }
+        if (completion.abrupt) recordThrow(state, frame);
         if (!completion.normal) return false;
         value = completion.value;
       } else if (!state.properties.get(source)?.has(key) && descriptor?.property.kind !== "init")
         continue;
-      else
-        value = identity(
-          state,
-          {
-            type: "MemberExpression",
-            object: source,
-            property: { type: "Literal", value: key },
-            computed: true,
-          },
-          frame.environment,
-        );
+      else value = identity(state, computedMember(source, literal(key)), frame.environment);
       if (
-        visit(state, frame, {
-          type: "AssignmentExpression",
-          operator: "=",
-          left: {
-            type: "MemberExpression",
-            object: target,
-            property: { type: "Literal", value: key },
-            computed: true,
-          },
-          right: value,
-        }) === false
+        visit(state, frame, assignmentExpression(computedMember(target, literal(key)), value)) ===
+        false
       )
         return false;
     }

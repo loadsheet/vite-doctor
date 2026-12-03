@@ -1,12 +1,13 @@
-import type { AnyNode } from "../shared.js";
+import { isNode, isNodeOf, type Node, type NodeOf } from "../../../../core/ast.js";
 import { evaluate, inspect } from "./evaluate.js";
 import { fireListener, fireOrders } from "./listeners.js";
 import { drainMicrotasks } from "./promises.js";
 import { resourceBindings } from "./scope.js";
-import type { Completion, DisposalState, InterpreterState } from "./state.js";
+import type { DisposalState, InterpreterState, Value } from "./state.js";
+import { importMetaHotData } from "./synthetic.js";
 import { identity } from "./values.js";
 
-export function undisposedResource(program: AnyNode): string | null {
+export function undisposedResource(program: NodeOf<"Program">): string | null {
   const state: InterpreterState = {
     resolve: resourceBindings(program),
     resources: [],
@@ -89,14 +90,10 @@ function fireTimeouts(state: InterpreterState, remaining: InterpreterState["pend
   }
   if (!remaining.length) return;
   const before = captureDisposalState(state);
-  const knownDelays = remaining.every(
-    ({ delay }) => delay?.type === "Literal" && Number.isFinite(Number(delay.value)),
-  );
-  const earliest = knownDelays
-    ? Math.min(...remaining.map(({ delay }) => Number(delay.value)))
-    : undefined;
+  const delays = remaining.map(({ delay }) => literalDelay(delay));
+  const earliest = delays.every((delay) => delay !== undefined) ? Math.min(...delays) : undefined;
   for (const [index, { timeout, callback, args, environment, delay }] of remaining.entries()) {
-    if (knownDelays && Number(delay.value) !== earliest) continue;
+    if (earliest !== undefined && literalDelay(delay) !== earliest) continue;
     restoreDisposalState(state, before);
     const scheduledBefore = state.pendingTimeouts.length;
     if (
@@ -137,6 +134,13 @@ function fireTimeouts(state: InterpreterState, remaining: InterpreterState["pend
   restoreDisposalState(state, before);
 }
 
+/** The delay of a timer scheduled with a literal number, or `undefined` when the interpreter does not know it. */
+function literalDelay(delay: Value): number | undefined {
+  return isNodeOf(delay, "Literal") && Number.isFinite(Number(delay.value))
+    ? Number(delay.value)
+    : undefined;
+}
+
 function disposalLeakAt(state: InterpreterState, checkpoint: DisposalState): string | undefined {
   let disposalLeak: string | undefined;
   restoreDisposalState(state, checkpoint);
@@ -153,23 +157,7 @@ function disposalLeakAt(state: InterpreterState, checkpoint: DisposalState): str
       state.callbacks.get(disposer) && !state.lexicalEnvironments.has(disposer)
         ? state.callbacks.get(disposer)
         : disposer,
-      [
-        identity(state, {
-          type: "MemberExpression",
-          object: {
-            type: "MemberExpression",
-            object: {
-              type: "MetaProperty",
-              meta: { name: "import" },
-              property: { name: "meta" },
-            },
-            property: { name: "hot" },
-            computed: false,
-          },
-          property: { name: "data" },
-          computed: false,
-        }),
-      ],
+      [identity(state, importMetaHotData())],
     );
     if (
       state.resources.some(
@@ -216,7 +204,7 @@ function disposalLeakAt(state: InterpreterState, checkpoint: DisposalState): str
   return disposalLeak;
 }
 
-export function captureDisposalState(state: InterpreterState) {
+export function captureDisposalState(state: InterpreterState): DisposalState {
   return {
     cleaned: new Set(state.cleaned),
     values: new Map(state.values),
@@ -250,33 +238,47 @@ function fireSubscriptions(state: InterpreterState, checkpoint: DisposalState, d
   }
 }
 
-function mayCreateResource(node: AnyNode, seen = new Set<object>()): boolean {
-  if (!node || typeof node !== "object" || seen.has(node)) return false;
-  seen.add(node);
-  if (Array.isArray(node)) return node.some((child) => mayCreateResource(child, seen));
-  if (
-    (node.type === "Identifier" &&
-      ["setInterval", "setTimeout", "WebSocket", "EventSource"].includes(node.name)) ||
-    (node.type === "CallExpression" && node.callee?.property?.name === "subscribe")
-  )
-    return true;
-  return Object.entries(node).some(
-    ([key, child]) => key !== "__doctorParent" && mayCreateResource(child, seen),
+/**
+ * Whether `predicate` holds for `value` or any node below it. It walks every object entry, not
+ * only the parser's child keys, because the interpreter's own nodes (a resumed await's body)
+ * hold children under keys the parser does not know.
+ */
+function someNode(
+  value: unknown,
+  predicate: (node: Node) => boolean,
+  seen = new Set<object>(),
+): boolean {
+  if (!value || typeof value !== "object" || seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) return value.some((child) => someNode(child, predicate, seen));
+  if (isNode(value) && predicate(value)) return true;
+  return Object.values(value).some((child) => someNode(child, predicate, seen));
+}
+
+const RESOURCE_GLOBALS = ["setInterval", "setTimeout", "WebSocket", "EventSource"];
+
+function createsResource(node: Node): boolean {
+  if (isNodeOf(node, "Identifier")) return RESOURCE_GLOBALS.includes(node.name);
+  if (!isNodeOf(node, "CallExpression") || !isNodeOf(node.callee, "MemberExpression")) return false;
+  // `a.subscribe()` and `a.#subscribe()`; `a["subscribe"]()` is not matched, and `calleeName` would match it.
+  const property = node.callee.property;
+  return (
+    (isNodeOf(property, "Identifier") || isNodeOf(property, "PrivateIdentifier")) &&
+    property.name === "subscribe"
   );
 }
 
-function hasConditionalCreation(node: AnyNode, seen = new Set<object>()): boolean {
-  if (!node || typeof node !== "object" || seen.has(node)) return false;
-  seen.add(node);
-  if (Array.isArray(node)) return node.some((child) => hasConditionalCreation(child, seen));
-  if (
-    ["IfStatement", "ConditionalExpression", "LogicalExpression", "SwitchStatement"].includes(
-      node.type,
-    ) &&
-    mayCreateResource(node)
-  )
-    return true;
-  return Object.entries(node).some(
-    ([key, child]) => key !== "__doctorParent" && hasConditionalCreation(child, seen),
-  );
+function mayCreateResource(node: Node): boolean {
+  return someNode(node, createsResource);
+}
+
+const CONDITIONAL_TYPES: ReadonlySet<string> = new Set([
+  "IfStatement",
+  "ConditionalExpression",
+  "LogicalExpression",
+  "SwitchStatement",
+]);
+
+function hasConditionalCreation(value: Value): boolean {
+  return someNode(value, (node) => CONDITIONAL_TYPES.has(node.type) && mayCreateResource(node));
 }
