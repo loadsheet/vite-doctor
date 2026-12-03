@@ -2506,28 +2506,50 @@ function resolvesSecretAlias(
   return false;
 }
 
+type DefineEntry = {
+  key: string;
+  rawValue: string;
+  valueStart: number;
+  range: SourceRange;
+  valueNode: AnyNode;
+  traceValues?: Array<{ rawValue: string; valueStart: number }>;
+};
+
+type EntriesState = {
+  ctx: RuleContext;
+  text: string;
+  entries: DefineEntry[];
+  initializers: Map<number, [number, number][]>;
+  bindingKeys: Map<number, string>;
+  configHelpers: Set<number>;
+  mergeHelpers: Set<number>;
+  shadowedPromises: Set<number>;
+  localCalls: Set<number>;
+  nodesByRange: Map<string, AnyNode>;
+  mergedNodes: Set<AnyNode>;
+  seen: Set<AnyNode>;
+};
+
 function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
   const text = ctx.file.text;
-  const entries: Array<{
-    key: string;
-    rawValue: string;
-    valueStart: number;
-    range: SourceRange;
-    valueNode: AnyNode;
-    traceValues?: Array<{ rawValue: string; valueStart: number }>;
-  }> = [];
-  const { initializers, bindingKeys, configHelpers, mergeHelpers, shadowedPromises, localCalls } =
-    readAliasInitializers(text);
-  const nodesByRange = new Map<string, AnyNode>();
+  const state: EntriesState = {
+    ctx,
+    text,
+    entries: [],
+    ...readAliasInitializers(text),
+    nodesByRange: new Map(),
+    mergedNodes: new Set(),
+    seen: new Set(),
+  };
   walkScriptLocal(program, (node) => {
-    if (node.type !== "TemplateElement") nodesByRange.set(`${node.start}:${node.end}`, node);
+    if (node.type !== "TemplateElement") state.nodesByRange.set(`${node.start}:${node.end}`, node);
   });
   function nullish(node: AnyNode) {
     return (
       (node?.type === "Literal" && node.value === null) ||
       (node?.type === "Identifier" &&
         node.name === "undefined" &&
-        bindingKeys.get(node.start) === "global:undefined") ||
+        state.bindingKeys.get(node.start) === "global:undefined") ||
       (node?.type === "UnaryExpression" && node.operator === "void")
     );
   }
@@ -2543,8 +2565,8 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
         )
           return;
         if (node.type === "ThisExpression") {
-          previous.set(node.start, initializers.get(node.start));
-          initializers.set(node.start, [[receiver.start, receiver.end]]);
+          previous.set(node.start, state.initializers.get(node.start));
+          state.initializers.set(node.start, [[receiver.start, receiver.end]]);
         }
         for (const child of Object.values(node)) {
           if (Array.isArray(child)) child.forEach(bindThis);
@@ -2556,8 +2578,8 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
     const values: AnyNode[] = [];
     visitReturnValues(property.value.body, (value) => values.push(resolve(value)));
     for (const [position, ranges] of previous) {
-      if (ranges) initializers.set(position, ranges);
-      else initializers.delete(position);
+      if (ranges) state.initializers.set(position, ranges);
+      else state.initializers.delete(position);
     }
     return values;
   }
@@ -2569,7 +2591,7 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
       operator: "void",
       argument: { type: "Literal", value: 0 },
     };
-    mergedNodes.add(undefinedValue);
+    state.mergedNodes.add(undefinedValue);
     const onUndefined = () => values.push(undefinedValue);
     if (
       !visitReturnValues(property.value.body, (value) => values.push(resolve(value)), onUndefined)
@@ -2578,25 +2600,24 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
     if (!values.length) return property;
     const value = values.reduce((consequent, alternate) => {
       const alternative = { type: "ConditionalExpression", consequent, alternate };
-      mergedNodes.add(alternative);
+      state.mergedNodes.add(alternative);
       return alternative;
     });
     return { ...property, kind: "init", value };
   }
-  const mergedNodes = new Set<AnyNode>();
   function mergeValue(base: AnyNode, override: AnyNode): AnyNode {
     base = resolve(base);
     override = resolve(override);
     if (nullish(override)) return base;
     if (nullish(base)) return override;
     let result: AnyNode;
-    if (base?.type === "ConditionalExpression" && mergedNodes.has(base)) {
+    if (base?.type === "ConditionalExpression" && state.mergedNodes.has(base)) {
       result = {
         ...base,
         consequent: mergeValue(base.consequent, override),
         alternate: mergeValue(base.alternate, override),
       };
-    } else if (override?.type === "ConditionalExpression" && mergedNodes.has(override)) {
+    } else if (override?.type === "ConditionalExpression" && state.mergedNodes.has(override)) {
       result = {
         ...override,
         consequent: mergeValue(base, override.consequent),
@@ -2645,13 +2666,13 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
       }
       result = { type: "ObjectExpression", properties: [...properties.values()] };
     } else return override;
-    mergedNodes.add(result);
+    state.mergedNodes.add(result);
     return result;
   }
   function traceValues(node: AnyNode): Array<{ rawValue: string; valueStart: number }> {
     if (!node) return [];
-    if (!mergedNodes.has(node))
-      return [{ rawValue: text.slice(node.start, node.end), valueStart: node.start }];
+    if (!state.mergedNodes.has(node))
+      return [{ rawValue: state.text.slice(node.start, node.end), valueStart: node.start }];
     if (node.type === "UnaryExpression" && node.operator === "void") return [];
     if (node.type === "ConditionalExpression")
       return [...traceValues(node.consequent), ...traceValues(node.alternate)];
@@ -2663,7 +2684,7 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
             : traceValues(property.argument),
         );
   }
-  function mergeEntries(base: typeof entries, override: typeof entries): typeof entries {
+  function mergeEntries(base: DefineEntry[], override: DefineEntry[]): DefineEntry[] {
     const result = new Map(base.map((entry) => [entry.key, entry]));
     for (const entry of override) {
       if (nullish(resolve(entry.valueNode))) continue;
@@ -2675,18 +2696,17 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
           ...entry,
           valueNode,
           traceValues: traceValues(valueNode),
-          rawValue: mergedNodes.has(valueNode)
+          rawValue: state.mergedNodes.has(valueNode)
             ? valueNode.type === "ArrayExpression"
               ? "[]"
               : "{}"
-            : text.slice(valueNode.start, valueNode.end),
+            : state.text.slice(valueNode.start, valueNode.end),
           valueStart: valueNode.start,
         });
       }
     }
     return [...result.values()];
   }
-  const seen = new Set<AnyNode>();
   function resolve(node: AnyNode, visited = new Set<AnyNode>()): AnyNode {
     while (node && !visited.has(node)) {
       visited.add(node);
@@ -2697,13 +2717,13 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
         node = node.expression;
       else if (node.type === "SequenceExpression") node = node.expressions.at(-1);
       else if (node.type === "Identifier" || node.type === "ThisExpression") {
-        const ranges = initializers.get(node.start);
+        const ranges = state.initializers.get(node.start);
         if (ranges?.length !== 1) break;
-        node = nodesByRange.get(ranges[0]!.join(":"));
+        node = state.nodesByRange.get(ranges[0]!.join(":"));
       } else if (
         node.type === "CallExpression" &&
         memberPath(node.callee) === "Object.assign" &&
-        bindingKeys.get(node.callee.object.start) === "global:Object" &&
+        state.bindingKeys.get(node.callee.object.start) === "global:Object" &&
         node.arguments.length > 0 &&
         node.arguments.every(
           (argument: AnyNode) => resolve(argument, new Set(visited))?.type === "ObjectExpression",
@@ -2829,12 +2849,12 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
       };
     }
   }
-  type Alternative = { entries: typeof entries; predicates: Map<string, boolean> };
+  type Alternative = { entries: DefineEntry[]; predicates: Map<string, boolean> };
   function readConfig(input: AnyNode): Alternative[] {
     const empty = () => [{ entries: [], predicates: new Map<string, boolean>() }];
     const node = resolve(input);
-    if (!node || seen.has(node)) return empty();
-    seen.add(node);
+    if (!node || state.seen.has(node)) return empty();
+    state.seen.add(node);
     try {
       if (node.type === "MemberExpression") {
         const property = node.computed ? resolve(node.property) : node.property;
@@ -2848,8 +2868,8 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
         if (key === null) return empty();
         const project = (object: AnyNode): Alternative[] => {
           const value = resolve(object);
-          if (!value || seen.has(value)) return empty();
-          seen.add(value);
+          if (!value || state.seen.has(value)) return empty();
+          state.seen.add(value);
           try {
             if (value?.type === "ConditionalExpression")
               return readConfig({
@@ -2872,8 +2892,8 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
                     )
                       return;
                     if (child.type === "ThisExpression") {
-                      previous.set(child.start, initializers.get(child.start));
-                      initializers.set(child.start, [[value.start, value.end]]);
+                      previous.set(child.start, state.initializers.get(child.start));
+                      state.initializers.set(child.start, [[value.start, value.end]]);
                     }
                     for (const part of Object.values(child)) {
                       if (Array.isArray(part)) part.forEach(bindReceiver);
@@ -2885,8 +2905,8 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
                     alternatives.push(...readConfig(option.value));
                   } finally {
                     for (const [position, ranges] of previous) {
-                      if (ranges) initializers.set(position, ranges);
-                      else initializers.delete(position);
+                      if (ranges) state.initializers.set(position, ranges);
+                      else state.initializers.delete(position);
                     }
                   }
                 } else if (option.kind === "init") alternatives.push(...readConfig(option.value));
@@ -2895,12 +2915,12 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
             }
             return alternatives.length ? alternatives : empty();
           } finally {
-            seen.delete(value);
+            state.seen.delete(value);
           }
         };
         return project(node.object);
       }
-      if (node.type === "CallExpression" && mergeHelpers.has(resolve(node.callee)?.start)) {
+      if (node.type === "CallExpression" && state.mergeHelpers.has(resolve(node.callee)?.start)) {
         const left = readConfig(node.arguments[0]);
         const right = readConfig(node.arguments[1]);
         return left.flatMap((base) =>
@@ -2920,7 +2940,7 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
             ];
           }),
         );
-      } else if (node.type === "CallExpression" && localCalls.has(node.start)) {
+      } else if (node.type === "CallExpression" && state.localCalls.has(node.start)) {
         const callee = resolve(node.callee);
         if (!callee?.params) return empty();
         const previous = new Map<number, [number, number][] | undefined>();
@@ -2931,16 +2951,16 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
               !value ||
               (value.type === "Identifier" &&
                 value.name === "undefined" &&
-                bindingKeys.get(value.start) === "global:undefined") ||
+                state.bindingKeys.get(value.start) === "global:undefined") ||
               (value.type === "UnaryExpression" && value.operator === "void")
             )
               value = pattern.right;
             bind(pattern.left, value);
           } else if (pattern.type === "Identifier") {
-            for (const [position, key] of bindingKeys) {
+            for (const [position, key] of state.bindingKeys) {
               if (key !== `binding:${pattern.start}`) continue;
-              if (!previous.has(position)) previous.set(position, initializers.get(position));
-              initializers.set(position, value ? [[value.start, value.end]] : []);
+              if (!previous.has(position)) previous.set(position, state.initializers.get(position));
+              state.initializers.set(position, value ? [[value.start, value.end]] : []);
             }
           } else if (pattern.type === "ObjectPattern") {
             const consumed = new Set<string>();
@@ -2948,7 +2968,7 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
             for (const property of pattern.properties) {
               if (property.type === "RestElement") {
                 if (value?.type !== "ObjectExpression" || unknownConsumed) continue;
-                const start = -nodesByRange.size - 1;
+                const start = -state.nodesByRange.size - 1;
                 const rest = {
                   type: "ObjectExpression",
                   properties: readOptions(value).filter(
@@ -2957,7 +2977,7 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
                   start,
                   end: start,
                 };
-                nodesByRange.set(`${start}:${start}`, rest);
+                state.nodesByRange.set(`${start}:${start}`, rest);
                 bind(property.argument, rest);
                 continue;
               }
@@ -2977,8 +2997,8 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
                     return;
                   if (child.type === "ThisExpression") {
                     if (!previous.has(child.start))
-                      previous.set(child.start, initializers.get(child.start));
-                    initializers.set(child.start, [[value.start, value.end]]);
+                      previous.set(child.start, state.initializers.get(child.start));
+                    state.initializers.set(child.start, [[value.start, value.end]]);
                   }
                   for (const part of Object.values(child)) {
                     if (Array.isArray(part)) part.forEach(bindGetterThis);
@@ -2988,25 +3008,25 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
                 bindGetterThis(match.value.body);
               }
               const projected = match ? effectiveProperty(match).value : undefined;
-              if (projected && mergedNodes.has(projected)) {
-                const start = -nodesByRange.size - 1;
+              if (projected && state.mergedNodes.has(projected)) {
+                const start = -state.nodesByRange.size - 1;
                 projected.start = start;
                 projected.end = start;
-                nodesByRange.set(`${start}:${start}`, projected);
+                state.nodesByRange.set(`${start}:${start}`, projected);
               }
               bind(property.value, projected);
             }
           } else if (pattern.type === "ArrayPattern") {
             pattern.elements.forEach((element: AnyNode, index: number) => {
               if (element?.type === "RestElement" && value?.type === "ArrayExpression") {
-                const start = -nodesByRange.size - 1;
+                const start = -state.nodesByRange.size - 1;
                 const rest = {
                   type: "ArrayExpression",
                   elements: expandArguments(value.elements).slice(index),
                   start,
                   end: start,
                 };
-                nodesByRange.set(`${start}:${start}`, rest);
+                state.nodesByRange.set(`${start}:${start}`, rest);
                 bind(element.argument, rest);
               } else if (element)
                 bind(
@@ -3029,14 +3049,14 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
         const args = expandArguments(node.arguments);
         callee.params.forEach((parameter: AnyNode, index: number) => {
           if (parameter.type === "RestElement") {
-            const start = -nodesByRange.size - 1;
+            const start = -state.nodesByRange.size - 1;
             const value = {
               type: "ArrayExpression",
               elements: args.slice(index),
               start,
               end: start,
             };
-            nodesByRange.set(`${start}:${start}`, value);
+            state.nodesByRange.set(`${start}:${start}`, value);
             bind(parameter.argument, value);
           } else bind(parameter, args[index]);
         });
@@ -3046,8 +3066,8 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
             if (!child || ["FunctionExpression", "FunctionDeclaration"].includes(child.type))
               return;
             if (child.type === "ThisExpression" && receiver) {
-              previous.set(child.start, initializers.get(child.start));
-              initializers.set(child.start, [[receiver.start, receiver.end]]);
+              previous.set(child.start, state.initializers.get(child.start));
+              state.initializers.set(child.start, [[receiver.start, receiver.end]]);
             }
             for (const value of Object.values(child)) {
               if (Array.isArray(value))
@@ -3064,17 +3084,17 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
           return readConfig(callee);
         } finally {
           for (const [position, ranges] of previous) {
-            if (ranges) initializers.set(position, ranges);
-            else initializers.delete(position);
+            if (ranges) state.initializers.set(position, ranges);
+            else state.initializers.delete(position);
           }
         }
       } else if (node.type === "AwaitExpression") {
         return readConfig(node.argument);
       } else if (
         node.type === "CallExpression" &&
-        (configHelpers.has(resolve(node.callee)?.start) ||
+        (state.configHelpers.has(resolve(node.callee)?.start) ||
           (memberPath(node.callee) === "Promise.resolve" &&
-            !shadowedPromises.has(node.callee.object.start)))
+            !state.shadowedPromises.has(node.callee.object.start)))
       ) {
         return readConfig(node.arguments[0]);
       } else if (
@@ -3106,8 +3126,9 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
           } else if (predicate.type.startsWith("TS") && predicate.expression) {
             predicate = predicate.expression;
           } else if (predicate.type === "Identifier") {
-            const ranges = initializers.get(predicate.start);
-            const next = ranges?.length === 1 ? nodesByRange.get(ranges[0]!.join(":")) : undefined;
+            const ranges = state.initializers.get(predicate.start);
+            const next =
+              ranges?.length === 1 ? state.nodesByRange.get(ranges[0]!.join(":")) : undefined;
             if (
               next?.type !== "Identifier" &&
               !(next?.type === "UnaryExpression" && next.operator === "!")
@@ -3117,7 +3138,7 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
           } else break;
         }
         const binding =
-          predicate?.type === "Identifier" ? bindingKeys.get(predicate.start) : undefined;
+          predicate?.type === "Identifier" ? state.bindingKeys.get(predicate.start) : undefined;
         const key = binding && isNullish ? `nullish:${binding}` : binding;
         return [true, false].flatMap((truth) =>
           readConfig(truth ? node.consequent : node.alternate).flatMap((alternative) => {
@@ -3138,7 +3159,7 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
       } else if (node.type === "ObjectExpression") {
         const expanded = expandSpread(node);
         if (expanded) return readConfig(expanded);
-        const result: typeof entries = [];
+        const result: DefineEntry[] = [];
         const option = readOptions(node).findLast(
           (option) => option.type === "Property" && keyOf(option) === "define",
         );
@@ -3173,11 +3194,11 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
               result.push({
                 key,
                 valueNode: value,
-                rawValue: text.slice(valueStart, value.end),
+                rawValue: state.text.slice(valueStart, value.end),
                 valueStart,
-                range: ctx.helpers.rangeFromOffsets(
-                  ctx.file.path,
-                  text,
+                range: state.ctx.helpers.rangeFromOffsets(
+                  state.ctx.file.path,
+                  state.text,
                   property.key.start,
                   property.key.end,
                 ),
@@ -3189,22 +3210,22 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
       }
       return empty();
     } finally {
-      seen.delete(node);
+      state.seen.delete(node);
     }
   }
   for (const statement of (program as AnyNode).body) {
     if (statement.type === "ExportDefaultDeclaration")
-      entries.push(
+      state.entries.push(
         ...readConfig(statement.declaration).flatMap((alternative) => alternative.entries),
       );
     else if (statement.type === "TSExportAssignment")
-      entries.push(
+      state.entries.push(
         ...readConfig(statement.expression).flatMap((alternative) => alternative.entries),
       );
     else if (statement.type === "ExportNamedDeclaration" && !statement.source) {
       for (const specifier of statement.specifiers) {
         if (propertyName(specifier.exported) === "default")
-          entries.push(
+          state.entries.push(
             ...readConfig(specifier.local).flatMap((alternative) => alternative.entries),
           );
       }
@@ -3214,11 +3235,11 @@ function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
       statement.expression.operator === "=" &&
       memberPath(statement.expression.left) === "module.exports"
     )
-      entries.push(
+      state.entries.push(
         ...readConfig(statement.expression.right).flatMap((alternative) => alternative.entries),
       );
   }
-  return entries;
+  return state.entries;
 }
 
 function staticBoolean(node: AnyNode): boolean | undefined {
