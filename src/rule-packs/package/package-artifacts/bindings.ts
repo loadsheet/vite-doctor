@@ -1,6 +1,6 @@
 import { unwrapExpression, PARENS, type Node, type NodeOf } from "../../../core/ast.js";
 import {
-  someNode,
+  treeHas,
   isWithin,
   isFunctionLike,
   isFunctionExpression,
@@ -259,7 +259,7 @@ export function shadowsName(node: Node, identifier: string): boolean {
       continue;
     const program = scope.type === "Program";
     if (
-      someNode(
+      treeHas(
         scope,
         (child) => child !== scope && declaresName(child, identifier, node, program),
         (child) =>
@@ -292,11 +292,11 @@ function declaresName(child: Node, identifier: string, node: Node, program: bool
       child.id?.name === identifier &&
       isWithin(node, child.parent)) ||
     ((child.type === "ImportDefaultSpecifier" || child.type === "ImportNamespaceSpecifier") &&
-      !isTypeImport(child) &&
+      !inTypeOnlyImport(child) &&
       child.local.name === identifier) ||
     (child.type === "ImportSpecifier" &&
       child.importKind !== "type" &&
-      !isTypeImport(child) &&
+      !inTypeOnlyImport(child) &&
       child.local.name === identifier) ||
     (child.type === "TSImportEqualsDeclaration" &&
       child.importKind !== "type" &&
@@ -309,7 +309,7 @@ function isVarDeclarator(declarator: NodeOf<"VariableDeclarator">): boolean {
   return declaration?.type === "VariableDeclaration" && declaration.kind === "var";
 }
 
-function isTypeImport(specifier: Node): boolean {
+function inTypeOnlyImport(specifier: Node): boolean {
   const declaration = specifier.parent;
   return declaration?.type === "ImportDeclaration" && declaration.importKind === "type";
 }

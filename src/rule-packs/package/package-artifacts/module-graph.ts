@@ -2,7 +2,7 @@ import { parseSync, type Program } from "oxc-parser";
 import { isNode, unwrapExpression, PARENS, type Node, type NodeOf } from "../../../core/ast.js";
 import { shadowsName } from "./bindings.js";
 import {
-  someNode,
+  treeHas,
   walk,
   isFunctionLike,
   accessName,
@@ -123,7 +123,7 @@ function unchain(node: Node): Node {
 
 export function hasRuntimeModuleSyntax(program: Program): boolean {
   if (
-    someNode(
+    treeHas(
       program,
       (node) =>
         (node.type === "MetaProperty" && node.meta.name === "import") ||

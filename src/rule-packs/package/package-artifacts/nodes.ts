@@ -72,7 +72,7 @@ export function childNodes(node: Node): Node[] {
 }
 
 export function walk(root: Node, enter: (node: Node) => boolean | void): void {
-  someNode(
+  treeHas(
     root,
     () => false,
     (node) => enter(node) !== false,
@@ -83,7 +83,7 @@ export function walk(root: Node, enter: (node: Node) => boolean | void): void {
  * Whether `test` holds for `root` or a node below it, searched in `walk` order. `enter` returning
  * false skips the children of that node.
  */
-export function someNode(
+export function treeHas(
   root: Node,
   test: (node: Node) => boolean,
   enter: (node: Node) => boolean = () => true,
