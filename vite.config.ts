@@ -103,6 +103,29 @@ export default defineConfig({
           ],
         },
       },
+      {
+        // Typed core code. Core reads files itself, so this block omits the ctx.fs import rules.
+        files: [
+          "src/core/internal/{project,project-files,runtime-call-site,runtime-diagnostics,runtime-graph,runtime-packages,scan-session,source-inventory,workspace-graph,workspace-nuxt,workspace-packages}.ts",
+        ],
+        rules: {
+          "typescript/no-explicit-any": "error",
+          "typescript/no-unnecessary-type-assertion": "error",
+          "typescript/no-unnecessary-condition": "error",
+          "no-restricted-imports": [
+            "error",
+            {
+              patterns: [
+                {
+                  group: ["**"],
+                  importNames: ["AnyNode"],
+                  message: "Use the oxc node types from core/ast.ts.",
+                },
+              ],
+            },
+          ],
+        },
+      },
     ],
   },
   run: {

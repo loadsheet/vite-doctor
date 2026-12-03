@@ -3,7 +3,7 @@ import type { DiagnosticEvidence, RuntimeFrameworkDiagnostic, SourceRange } from
 import { pushDiagnostic, sourceTextFor } from "./diagnostics.js";
 import { runtimeCallSiteKey } from "./runtime-call-site.js";
 import type { ScanSession } from "./scan-session.js";
-import { sha256 } from "./utils.js";
+import { isRecord, sha256 } from "./utils.js";
 
 export const FRAMEWORK_DIAGNOSTICS_EVIDENCE = "frameworkDiagnostics";
 
@@ -14,7 +14,7 @@ export const FRAMEWORK_DIAGNOSTICS_EVIDENCE = "frameworkDiagnostics";
  */
 export function reportRuntimeFrameworkDiagnostics(session: ScanSession): void {
   const evidence = session.project.runtimeEvidence?.[FRAMEWORK_DIAGNOSTICS_EVIDENCE];
-  const reports = (evidence as { reports?: unknown } | undefined)?.reports;
+  const reports = isRecord(evidence) ? evidence.reports : undefined;
   if (!Array.isArray(reports)) return;
   for (const report of reports.filter(isRuntimeFrameworkDiagnostic)) {
     const location = report.location;
@@ -65,6 +65,7 @@ export function reportRuntimeFrameworkDiagnostics(session: ScanSession): void {
 // Any Doctor Extension can contribute this evidence, so Doctor reports only well-formed entries.
 function isRuntimeFrameworkDiagnostic(value: unknown): value is RuntimeFrameworkDiagnostic {
   if (!value || typeof value !== "object") return false;
+  // A partial view for the field checks below; each read is checked before the guard passes.
   const report = value as Partial<RuntimeFrameworkDiagnostic>;
   return (
     typeof report.code === "string" &&

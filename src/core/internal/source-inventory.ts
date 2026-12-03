@@ -1,5 +1,5 @@
 import { closeSync, openSync, readSync } from "node:fs";
-import * as nativePath from "node:path";
+import { isAbsolute as isNativeAbsolute, relative as nativeRelative, sep } from "node:path";
 import { join, relative, resolve } from "pathe";
 import type { DoctorConfig } from "../config.js";
 import type { DoctorRunOptions } from "../config.js";
@@ -17,6 +17,7 @@ import {
   takeProjectFileWalk,
   type WalkSelectionMemo,
 } from "./project-files.js";
+import { errorCode } from "./utils.js";
 import { projectNuxtInventories } from "./workspace-nuxt.js";
 
 const DEFAULT_INCLUDE = [
@@ -212,10 +213,8 @@ async function selectAllFiles(
     const inModuleSource = (file: string) =>
       moduleSources.some((source) => {
         // pathe reads `C:` as a drive on every platform, so containment uses the native rules.
-        const path = nativePath.relative(source.root, file);
-        return (
-          !nativePath.isAbsolute(path) && path !== ".." && !path.startsWith(`..${nativePath.sep}`)
-        );
+        const path = nativeRelative(source.root, file);
+        return !isNativeAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`);
       });
     for (const file of await selectProjectFiles(walk, include, withTests, memo)) {
       if (files.has(file) || ignored(relative(root, file)) || inModuleSource(file)) continue;
@@ -263,7 +262,7 @@ function isAuthoredSource(file: string): boolean {
   try {
     descriptor = openSync(file, "r");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if (errorCode(error) === "ENOENT") return false;
     throw error;
   }
   try {

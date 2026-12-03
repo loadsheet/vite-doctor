@@ -26,6 +26,7 @@ import type { RuntimeTarget } from "../primitives.js";
 import { ProjectFileWalk, rememberProjectFileWalk, type ProjectEntry } from "./project-files.js";
 import { loadTypeScript } from "./lazy-parsers.js";
 import { pascalCase } from "./component-facts.js";
+import { isRecord, readJson } from "./utils.js";
 import {
   applyRuntimeTarget,
   autoRegisteredNuxtLayers,
@@ -56,7 +57,7 @@ export async function detectProject(
     peerDependencies?: Record<string, string>;
     exports?: unknown;
   }>(join(root, "package.json"));
-  const deps = {
+  const deps: Partial<Record<string, string>> = {
     ...packageJson?.dependencies,
     ...packageJson?.optionalDependencies,
     ...packageJson?.devDependencies,
@@ -125,7 +126,7 @@ export async function detectProject(
             ),
         )
       : [];
-  if (requested !== "auto") workspacePackages[0]!.framework = requested;
+  if (requested !== "auto") workspacePackages[0].framework = requested;
   const nuxtRenders = new Map(
     [...(owner ? [owner] : []), ...workspaceNuxt].map((item) => [item.root, item.nuxt.ssr]),
   );
@@ -143,7 +144,7 @@ export async function detectProject(
     root: resolve(root),
     framework,
     ...(requested !== "auto" ? { requestedFramework: requested } : {}),
-    ssr: ssr && owner?.nuxt?.ssr !== false,
+    ssr: ssr && owner?.nuxt.ssr !== false,
     vueVersion: runtime.graph.packages.vue?.version ?? cleanVersion(vueVersion),
     nuxtVersion: owner?.nuxtVersion,
     isMonorepo,
@@ -420,6 +421,7 @@ async function detectNuxt(
   const configSsr =
     manifestSsr === undefined ? readNuxtConfigHydrationSsr(root, configs) : undefined;
   const builtinImports = manifestPath ? null : readNuxtConfigBuiltinImports(root, configs);
+  // The Nuxt module writes AutoImportEntry rows; the manifest type leaves them unknown.
   const autoImportEntries = (manifest?.autoImports ??
     coreAutoImports(builtinImports?.includeWrappers ?? false)) as AutoImportEntry[];
   const detectedAppRoots = await detectNuxtAppRoots(root);
@@ -454,12 +456,14 @@ async function detectNuxt(
     autoImportsAuthoritative: manifest?.autoImportEnabled !== undefined && manifestCurrent,
     autoImports: new Map(autoImportEntries.map((entry) => [entry.as ?? entry.name, entry])),
     autoImportEntries,
+    // Written by the Nuxt module as AutoImportEntry rows, like autoImports.
     runtimeAutoImportEntries: manifest?.runtimeAutoImports as AutoImportEntry[] | undefined,
     runtimeAutoImportHasResolver: manifestCurrent ? manifest?.autoImportHasResolver : undefined,
     nitroAutoImports: manifest
       ? {
           enabled: manifest.nitroAutoImportEnabled !== false,
           authoritative: manifestCurrent && manifest.nitroAutoImports !== undefined,
+          // Written by the Nuxt module as AutoImportEntry rows, like autoImports.
           entries: manifest.nitroAutoImports as AutoImportEntry[] | undefined,
           scanDirs: manifest.nitroScanDirs?.map((dir) => resolve(root, dir)),
           plugins: manifest.nitroPlugins?.map((file) => resolve(root, file)),
@@ -541,8 +545,8 @@ function nuxtComponents(
   const registry: NuxtProjectInfo["components"] = new Map();
   const ambiguous = new Set<string>();
   for (const component of components ?? []) {
-    if (typeof component !== "object" || !component) continue;
-    const { name, file, mode, global } = component as Record<string, unknown>;
+    if (!isRecord(component)) continue;
+    const { name, file, mode, global } = component;
     if (typeof name !== "string" || typeof file !== "string") continue;
     const key = pascalCase(name);
     const entry = registry.get(key);
@@ -711,8 +715,7 @@ function registersDoctorModuleInConfig(config: string | null): boolean {
       return value.elements.some((element) =>
         ts.isSpreadElement(element)
           ? hasDoctorModule(element.expression, scope)
-          : element.kind !== ts.SyntaxKind.OmittedExpression &&
-            hasDoctorModule(element as Expr, scope),
+          : element.kind !== ts.SyntaxKind.OmittedExpression && hasDoctorModule(element, scope),
       );
     }
     return false;
@@ -778,14 +781,6 @@ function registersDoctorModuleInConfig(config: string | null): boolean {
   return false;
 }
 
-function readJson<T>(file: string): T | null {
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as T;
-  } catch {
-    return null;
-  }
-}
-
 function readNuxtConfigText(root: string): { primary: string | null; anyFormat: string | null } {
   const primary =
     readFileSyncIfExists(join(root, "nuxt.config.ts")) ??
@@ -810,7 +805,7 @@ function readNuxtImportsDirs(config: string | null): string[] {
   const importsBlock = config?.match(/\bimports\s*:\s*\{[\s\S]*?\n\s*\}/)?.[0];
   const dirsBlock = importsBlock?.match(/\bdirs\s*:\s*\[([\s\S]*?)\]/)?.[1];
   if (!dirsBlock) return [];
-  return [...dirsBlock.matchAll(/["'`]([^"'`]+)["'`]/g)].map((match) => match[1]!).filter(Boolean);
+  return [...dirsBlock.matchAll(/["'`]([^"'`]+)["'`]/g)].map((match) => match[1]).filter(Boolean);
 }
 
 const SERVER_DIRECTORIES = ["api", "routes", "middleware", "plugins"] as const;

@@ -1,4 +1,5 @@
 import { isAbsolute, join, resolve } from "pathe";
+import { literalValueOf } from "../../../../core/ast.js";
 import type { NuxtProjectInfo, RuleContext } from "../../../../core/index.js";
 import {
   autoRegisteredNuxtLayers,
@@ -24,8 +25,9 @@ export function readNuxtAppSourceDirectory(
   config = readNuxtConfigFile(ctx, root),
 ): string | undefined {
   const srcDir = config && readExportedNuxtOption(config.file, config.text, "srcDir");
-  if (srcDir === undefined || srcDir?.value === "") return inferNuxtAppSourceDirectory(ctx, root);
-  if (typeof srcDir?.value === "string") return resolve(root, srcDir.value);
+  const value = literalValueOf(srcDir);
+  if (srcDir === undefined || value === "") return inferNuxtAppSourceDirectory(ctx, root);
+  if (typeof value === "string") return resolve(root, value);
   return undefined;
 }
 
@@ -73,12 +75,13 @@ function resolveNuxtAliasBase(
     const option = (name: string, nested?: string) =>
       config ? readExportedNuxtOption(config.file, config.text, name, nested) : undefined;
     const src = layer.srcDir === undefined ? option("srcDir") : undefined;
+    const srcValue = literalValueOf(src);
     const srcDir =
       layer.srcDir !== undefined
         ? resolve(root, layer.srcDir)
-        : typeof src?.value === "string" && src.value !== ""
-          ? resolve(root, src.value)
-          : src !== undefined && src?.value !== ""
+        : typeof srcValue === "string" && srcValue !== ""
+          ? resolve(root, srcValue)
+          : src !== undefined && srcValue !== ""
             ? undefined
             : current && layer.priority === 0 && nuxt.appDir
               ? resolve(ctx.project.root, nuxt.appDir)
@@ -90,7 +93,7 @@ function resolveNuxtAliasBase(
   const localLayers = sources.filter(({ layer }) => layer.priority !== 0);
   const local =
     (current ? nuxt.localLayerAliases : undefined) ??
-    (localAliases === undefined ? true : localAliases?.value);
+    (localAliases === undefined ? true : literalValueOf(localAliases));
   if (
     local !== false &&
     localLayers.some(({ root, srcDir }) => !srcDir && path.startsWith(`${root}/`))
@@ -109,7 +112,7 @@ function resolveNuxtAliasBase(
   if (configured !== undefined) return isAbsolute(configured) ? configured : undefined;
   const staticAlias = source.option("alias", alias);
   if (staticAlias !== undefined) {
-    const value = staticAlias?.value;
+    const value = literalValueOf(staticAlias);
     return typeof value === "string" && isAbsolute(value) ? value : undefined;
   }
   return alias.length === 2 ? source.root : source.srcDir;

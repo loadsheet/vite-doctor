@@ -49,7 +49,7 @@ import {
   type CacheStatus,
   type GraphSummary,
 } from "./cache-store.js";
-import { nativeMatch, sha256 } from "./utils.js";
+import { isRecord, nativeMatch, sha256 } from "./utils.js";
 import { owningWorkspacePackage, packageFrameworks } from "./workspace-packages.js";
 import { doctorInternalDiagnostics } from "../internal-diagnostic-handles.js";
 import { RETIRED_DIAGNOSTIC_CODES } from "../diagnostic-constants.js";
@@ -682,8 +682,10 @@ function packageRuntimes(
 ): Pick<WorkspacePackageActivation, "runtimes"> {
   const runtimes: NonNullable<WorkspacePackageActivation["runtimes"]> = {};
   for (const [runtime, instance] of Object.entries(view.runtimeGraph?.packages ?? {})) {
-    if (!instance || !packageRunsRuntime(item, runtime as RuntimePackageName)) continue;
-    runtimes[runtime as RuntimePackageName] = {
+    // Object.entries widens the RuntimePackageName keys of packages to string.
+    const name = runtime as RuntimePackageName;
+    if (!packageRunsRuntime(item, name)) continue;
+    runtimes[name] = {
       state: instance.state,
       ...(instance.version ? { version: instance.version } : {}),
       owner: instance.owner,
@@ -711,11 +713,11 @@ function resolveExtends(
   const namedPack = (entry: string) => {
     const matches = matchingPacks(entry);
     if (matches.length !== 1) return {};
-    const presets = Object.entries(matches[0]!.presets)
+    const presets = Object.entries(matches[0].presets)
       .filter(([, value]) => value !== undefined)
       .map(([name]) => name)
       .join(", ");
-    return { rulePack: matches[0]!.name, presets };
+    return { rulePack: matches[0].name, presets };
   };
   const select = (ruleId: string, scope?: readonly string[]) => {
     const unscoped = ruleIds.has(ruleId) && !scopes.has(ruleId);
@@ -768,7 +770,7 @@ function resolveExtends(
           .join(", "),
       });
     }
-    const pack = aliasMatches[0];
+    const pack = aliasMatches.at(0);
     if (!pack) {
       throw doctorInternalDiagnostics.DOC0017({
         entry,
@@ -854,10 +856,9 @@ function resolveRuleOverrides(
   registeredRules: ReadonlyMap<string, DoctorRule>,
 ): ResolvedRuleOverride[] {
   if (!config.overrides?.length) return [];
-  return (config.overrides ?? []).map((override, index) => {
+  return config.overrides.map((override, index) => {
     const invalid = (reason: string) => doctorInternalDiagnostics.DOC0035({ index, reason });
-    if (typeof override !== "object" || override === null || Array.isArray(override))
-      throw invalid("an override must be an object.");
+    if (!isRecord(override)) throw invalid("an override must be an object.");
     const { files, extends: entries, rules } = override;
     if (
       !Array.isArray(files) ||
@@ -875,10 +876,7 @@ function resolveRuleOverrides(
       throw invalid(
         '`extends` must be an array of "pack/preset" entries. "auto" and "strict" apply to the whole project, so they belong in the top-level `extends`.',
       );
-    if (
-      rules !== undefined &&
-      (typeof rules !== "object" || rules === null || Array.isArray(rules))
-    )
+    if (rules !== undefined && !isRecord(rules))
       throw invalid("`rules` must be an object keyed by Rule ID.");
     const resolved = resolveRuleConfigs(registeredRules, rules);
     for (const [ruleId, ruleConfig] of resolved) {

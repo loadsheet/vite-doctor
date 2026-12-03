@@ -10,7 +10,7 @@ import {
 import { workspaceViewRoot } from "../../../../core/internal/workspace-nuxt.js";
 import { diagnostics } from "../../diagnostics.js";
 import type { AnyNode } from "./shared.js";
-import { unwrapExpression, type WrapperSet } from "../../../../core/ast.js";
+import { literalValueOf, unwrapExpression, type WrapperSet } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/plugins/no-island-disabled-dependency";
 const WRAPPERS: WrapperSet = new Set([
@@ -174,16 +174,22 @@ function explicitPluginCandidates(ctx: RuleContext, root: string, sources: Set<s
     }
     for (const element of plugins.elements ?? []) {
       const entry = unwrapExpression(element, WRAPPERS);
-      const src =
+      const srcProperty =
         entry?.type === "ObjectExpression"
           ? entry.properties.findLast(
               (property: AnyNode) =>
                 property.type === "Property" &&
                 !property.computed &&
                 (property.key.name ?? property.key.value) === "src",
-            )?.value
+            )
+          : undefined;
+      const src =
+        entry?.type === "ObjectExpression"
+          ? srcProperty?.type === "Property"
+            ? srcProperty.value
+            : undefined
           : entry;
-      const value = unwrapExpression(src, WRAPPERS)?.value;
+      const value = literalValueOf(unwrapExpression(src, WRAPPERS));
       const path =
         typeof value !== "string"
           ? undefined

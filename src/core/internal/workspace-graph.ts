@@ -13,7 +13,8 @@ import type {
   WorkspaceGraph,
 } from "../primitives.js";
 import type { ScanSession } from "./scan-session.js";
-import { nativeMatch, sha256 } from "./utils.js";
+import { isNode } from "../ast.js";
+import { isRecord, nativeMatch, sha256 } from "./utils.js";
 import { pushDiagnostic, scopedReportLocations } from "./diagnostics.js";
 import { sourceFacts, walkAstFacts } from "./facts.js";
 import {
@@ -216,7 +217,7 @@ export function createGraphIndex(session: ScanSession, fs: RuleFileSystem): Grap
           const alias = keys.find((key) => specifier === key || specifier.startsWith(`${key}/`));
           if (alias && !["~", "@", "~~", "@@"].includes(alias))
             return resolveFile(
-              resolve(project.root, aliases[alias]!, specifier.slice(alias.length + 1)),
+              resolve(project.root, aliases[alias], specifier.slice(alias.length + 1)),
             );
         }
         if (specifier.startsWith("#shared/")) {
@@ -610,6 +611,7 @@ function sessionImportGraph(session: ScanSession, index?: GraphIndex): ImportGra
       sessionAutoImportEdges(session)
         .filter((edge) => !edge.possible)
         .map((edge) => ({
+          // Auto-import edges join files of session.facts, so both ids have a path.
           from: paths.get(edge.from)!,
           to: paths.get(edge.to)!,
           specifier: edge.name,
@@ -628,7 +630,7 @@ function sessionImportGraph(session: ScanSession, index?: GraphIndex): ImportGra
 
 function reportImportCycle(session: ScanSession, cycle: ImportCycle, graph: ImportGraph): void {
   const path = (file: string) => relative(session.root, file);
-  const [first] = cycle.path;
+  const first = cycle.path.at(0);
   if (!first) return;
   const loop = [...cycle.path.map((edge) => path(edge.from)), path(first.from)].join(" → ");
   const onLoop = new Set(cycle.path.map((edge) => edge.from));
@@ -655,6 +657,7 @@ function reportImportCycle(session: ScanSession, cycle: ImportCycle, graph: Impo
     file: first.from,
     range: first.range,
     related: [
+      // Cycle edges are resolved imports, so each has a target.
       ...cycle.path.map((edge) => ({
         file: edge.from,
         ...(edge.range ? { range: edge.range } : {}),
@@ -716,8 +719,10 @@ function runCycleAndDuplicateExportRules(
   }
   for (const [name, exports] of graph.reverseIndex.exportsByName) {
     const files = [
-      ...new Set(exports.map((item) => exportOwners.get(item)).filter(Boolean)),
-    ] as string[];
+      ...new Set(
+        exports.map((item) => exportOwners.get(item)).filter((file) => file !== undefined),
+      ),
+    ];
     if (name === "default" || name === "*" || files.length < 2) continue;
     reportWorkspaceDiagnostic(session, {
       ruleId: "workspace/dead-code/duplicate-export",
@@ -725,7 +730,7 @@ function runCycleAndDuplicateExportRules(
       category: "architecture",
       message: `Export name "${name}" appears in multiple files.`,
       suggestion: `Rename or consolidate duplicate export "${name}" so imports resolve unambiguously.`,
-      file: files[0]!,
+      file: files[0],
       related: files.slice(1).map((file) => ({ file, message: `Also exports "${name}"` })),
       confidence: "proven",
       evidence: [{ kind: "graph", summary: "Workspace export index contains multiple owners." }],
@@ -754,7 +759,7 @@ export function runDuplicationRules(session: ScanSession) {
       category: "duplication",
       message: `Repeated token window detected in ${files.length} files.`,
       suggestion: "Extract the repeated code into a shared helper or keep one intentional copy.",
-      file: files[0]!,
+      file: files[0],
       related: files.slice(1).map((file) => ({ file, message: `Clone fingerprint ${hash}` })),
       confidence: "heuristic-high",
       evidence: [{ kind: "facts", summary: "Matching normalized token-window hash." }],
@@ -815,7 +820,7 @@ function cyclomaticComplexity(ast: Record<string, unknown> | null | undefined): 
   let cyclomatic = 1;
   if (ast)
     walkAstFacts(ast, (node) => {
-      if (BRANCH_NODE_TYPES.has((node as { type: string }).type)) cyclomatic++;
+      if (isNode(node) && BRANCH_NODE_TYPES.has(node.type)) cyclomatic++;
     });
   return cyclomatic;
 }
@@ -861,7 +866,7 @@ function reachableFiles(graph: WorkspaceGraph): Set<number> {
     if (edge.kind === "auto-import" && edge.to !== undefined) queue.push(edge.to);
   queue.push(...(possibleAutoImportTargets.get(graph) ?? []));
   for (let index = 0; index < queue.length; index++) {
-    const id = queue[index]!;
+    const id = queue[index];
     if (live.has(id)) continue;
     live.add(id);
     for (const target of targetsByFile.get(id) ?? []) if (!live.has(target)) queue.push(target);
@@ -949,7 +954,7 @@ function findPackageJsonFiles(root: string, fs: RuleFileSystem): string[] {
 
 function packageNameFromSpecifier(specifier: string): string {
   if (specifier.startsWith("@")) return specifier.split("/").slice(0, 2).join("/");
-  return specifier.split("/")[0]!;
+  return specifier.split("/")[0];
 }
 
 function isLocalSpecifier(specifier: string): boolean {
@@ -980,11 +985,15 @@ function isGeneratedOrAssetImport(specifier: string): boolean {
 
 function allPackageNames(json: Record<string, unknown>): string[] {
   return [
-    ...Object.keys((json.dependencies as Record<string, unknown> | undefined) ?? {}),
-    ...Object.keys((json.optionalDependencies as Record<string, unknown> | undefined) ?? {}),
-    ...Object.keys((json.devDependencies as Record<string, unknown> | undefined) ?? {}),
-    ...Object.keys((json.peerDependencies as Record<string, unknown> | undefined) ?? {}),
+    ...objectKeys(json.dependencies),
+    ...objectKeys(json.optionalDependencies),
+    ...objectKeys(json.devDependencies),
+    ...objectKeys(json.peerDependencies),
   ];
+}
+
+function objectKeys(value: unknown): string[] {
+  return value && typeof value === "object" ? Object.keys(value) : [];
 }
 
 interface PackageEntryResolver {
@@ -1081,7 +1090,7 @@ function packageEntryCandidates(
     if (typeof value !== "string") continue;
     for (const file of entries.sourceCandidates(packageRoot, value)) candidates.add(file);
   }
-  const directories = json.directories as Record<string, unknown> | undefined;
+  const directories = isRecord(json.directories) ? json.directories : undefined;
   if (!json.bin && typeof directories?.bin === "string" && directories.bin) {
     const binRoot = resolve(packageRoot, directories.bin);
     if (isPathInside(packageRoot, binRoot)) {
@@ -1127,7 +1136,8 @@ function collectPackageExportEntries(
     return;
   }
   if (!value || typeof value !== "object") return;
-  for (const item of Object.values(value as Record<string, unknown>)) {
+  const items: unknown[] = Object.values(value);
+  for (const item of items) {
     collectPackageExportEntries(packageRoot, item, candidates, entries);
   }
 }
