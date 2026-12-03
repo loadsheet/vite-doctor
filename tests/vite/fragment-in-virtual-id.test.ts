@@ -588,3 +588,83 @@ test("honors a Doctor exclusion for .storybook/main.ts", async () => {
     [],
   );
 });
+
+describe("hook and config shapes", () => {
+  const files = { "main.client.js": importConfig };
+  const resolveConfig = `if (id === "#app/config") return ${brokenId}`;
+  const plugin = (resolveId: string) =>
+    `export default { plugins: [{ name: "config", ${resolveId} }] }`;
+
+  test.each([
+    [
+      "a var in a nested block",
+      `if (id === "#app/config") { var x = 1; return ${brokenId} }`,
+      false,
+    ],
+    ["a var in a nested function", `const f = () => { var y }; ${resolveConfig}`, false],
+    ["a local function declaration", `function helper() {} ${resolveConfig}`, true],
+    ["a local class declaration", `class Helper {} ${resolveConfig}`, false],
+    [
+      "a labelled break",
+      `block: { if (id === "#app/config") break block; } return ${brokenId}`,
+      false,
+    ],
+    [
+      "a case-scoped const",
+      `switch (id) { case "#app/config": { const value = ${brokenId}; return value } }`,
+      true,
+    ],
+    ["a template id", `if (id === \`#app/\${"config"}\`) return ${brokenId}`, true],
+    [
+      "a satisfies wrapper",
+      `if (id === ("#app/config" satisfies string)) return ${brokenId}`,
+      true,
+    ],
+    ["an optional chain on the id", `if (id?.startsWith("#app/")) return ${brokenId}`, true],
+    ["a zero-argument method", `if (id.slice() === "#app/config") return ${brokenId}`, false],
+  ])("evaluates %s", async (_name, body, expected) => {
+    expect((await run({ ...files, "vite.config.js": hookConfig(body) })).diagnostics).toHaveLength(
+      expected ? 1 : 0,
+    );
+  });
+
+  test.each([
+    [
+      "destructured options",
+      `resolveId(id, importer, { ssr }) { if (!ssr) ${resolveConfig} }`,
+      true,
+    ],
+    [
+      "destructured options with a rest",
+      `resolveId(id, importer, { ssr, ...rest }) { if (!rest.ssr) ${resolveConfig} }`,
+      false,
+    ],
+    [
+      "renamed destructured options",
+      `resolveId(id, importer, { ssr: server }) { if (!server) ${resolveConfig} }`,
+      true,
+    ],
+    ["a defaulted id", `resolveId(id = "#other") { ${resolveConfig} }`, false],
+    ["an array-pattern importer", `resolveId(id, [importer]) { ${resolveConfig} }`, true],
+    ["a string-literal hook key", `"resolveId": function (id) { ${resolveConfig} }`, true],
+    ["a computed hook key", `["resolveId"]: function (id) { ${resolveConfig} }`, false],
+    ["a parenthesised hook", `resolveId: (function (id) { ${resolveConfig} })`, true],
+    ["a hook cast with as", `resolveId: (function (id) { ${resolveConfig} }) as any`, true],
+  ])("reads a plugin with %s", async (_name, resolveId, expected) => {
+    expect((await run({ ...files, "vite.config.ts": plugin(resolveId) })).diagnostics).toHaveLength(
+      expected ? 1 : 0,
+    );
+  });
+
+  test("reads an id exported under a string name", async () => {
+    expect(
+      (
+        await run({
+          ...files,
+          "ids.js": `const ID = ${brokenId}; export { ID as "configId" }`,
+          "vite.config.js": `import { "configId" as ID } from "./ids.js"; ${hookConfig('if (id === "#app/config") return ID')}`,
+        })
+      ).diagnostics,
+    ).toHaveLength(1);
+  });
+});
