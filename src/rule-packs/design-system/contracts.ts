@@ -1,13 +1,14 @@
 import { basename, dirname, extname, isAbsolute, relative, resolve } from "pathe";
 import type {
-  ComponentNode,
   ComponentUsageGraph,
   DoctorComponentOption,
   ProjectInfo,
   SourceRange,
 } from "../../core/index.js";
+import { doctorInternalDiagnostics } from "../../core/internal-diagnostic-handles.js";
 import { projectWorkspacePackages } from "../../core/internal/applicability.js";
 import { camelize } from "../../core/internal/component-facts.js";
+import { isRecord } from "../../core/internal/utils.js";
 
 /**
  * A Component Contract as a component author writes it, in `<script setup>`:
@@ -61,8 +62,8 @@ export interface ComponentLimit {
 }
 
 /**
- * A Component Contract after Doctor read and normalized it. A new key is a field here and its
- * reader in `CONTRACT_KEYS`; existing fields are never reshaped.
+ * A Component Contract after Doctor read and normalized it. A new key is a field here, its reader
+ * in `CONTRACT_KEYS`, and a read in `parseContract`; existing fields are never reshaped.
  */
 export interface ComponentContract {
   /** Lowercase HTML tag names, such as `["input", "textarea"]`. Empty when the contract sets none. */
@@ -85,7 +86,7 @@ export interface DeclaredContract {
 }
 
 /** A `doctor` option Doctor cannot turn into a Component Contract. */
-export type UnreadableContract = {
+type UnreadableContract = {
   component: string;
   file: string;
   range: SourceRange;
@@ -126,7 +127,7 @@ export function contractKeys(): string[] {
  */
 export function parseContract(value: unknown): { contract: ComponentContract } | ContractProblem {
   const keys = contractKeys();
-  if (!value || typeof value !== "object" || Array.isArray(value))
+  if (!isRecord(value))
     return {
       problem: `it is not an object literal with Component Contract keys (${keys.join(", ")})`,
       remedy:
@@ -138,31 +139,27 @@ export function parseContract(value: unknown): { contract: ComponentContract } |
       problem: `it sets ${unknown.map((key) => `\`${key}\``).join(", ")}, which a Component Contract does not have (known keys: ${keys.join(", ")})`,
       remedy: `Remove the unrecognized ${unknown.length === 1 ? "key" : "keys"} or correct the spelling using the supported keys: ${keys.join(", ")}.`,
     };
-  const contract: Partial<ComponentContract> = {};
-  function readKey<Key extends keyof ComponentContract>(key: Key) {
-    const result = CONTRACT_KEYS[key]((value as Record<string, unknown>)[key]);
-    if ("problem" in result) return result;
-    contract[key] = result.value;
-  }
-  for (const key of keys as Array<keyof ComponentContract>) {
-    const problem = readKey(key);
-    if (problem) return problem;
-  }
-  return { contract: contract as ComponentContract };
+  const replaces = CONTRACT_KEYS.replaces(value.replaces);
+  if ("problem" in replaces) return replaces;
+  const limits = CONTRACT_KEYS.limits(value.limits);
+  if ("problem" in limits) return limits;
+  return { contract: { replaces: replaces.value, limits: limits.value } };
 }
 
 function readReplaces(replaces: unknown = []): { value: string[] } | ContractProblem {
   const elements = typeof replaces === "string" ? [replaces] : replaces;
   if (
     !Array.isArray(elements) ||
-    !elements.every((element) => typeof element === "string" && TAG.test(element))
+    !elements.every(
+      (element): element is string => typeof element === "string" && TAG.test(element),
+    )
   )
     return {
       problem: '`replaces` is not a lowercase HTML tag name or an array of them, such as "button"',
       remedy:
         'Set `replaces` to the lowercase HTML tag you intend to replace, for example `"button"`, or list those tags in an array.',
     };
-  return { value: [...new Set(elements as string[])] };
+  return { value: [...new Set(elements)] };
 }
 
 const LIMIT_KEYS = new Set(["when", "max", "why", "fix"]);
@@ -189,12 +186,12 @@ function readLimits(limits: unknown = []): { value: ComponentLimit[] } | Contrac
 }
 
 function readLimit(limit: unknown): { value: ComponentLimit } | ContractProblem {
-  if (!limit || typeof limit !== "object" || Array.isArray(limit))
+  if (!isRecord(limit))
     return {
       problem: `is not an object such as ${LIMIT_EXAMPLE}`,
       remedy: `replace the entry with an object such as ${LIMIT_EXAMPLE}.`,
     };
-  const { when = {}, max, why, fix } = limit as Record<string, unknown>;
+  const { when = {}, max, why, fix } = limit;
   const unknown = Object.keys(limit).filter((key) => !LIMIT_KEYS.has(key));
   if (unknown.length)
     return {
@@ -219,7 +216,7 @@ function readLimit(limit: unknown): { value: ComponentLimit } | ContractProblem 
       remedy:
         'rewrite `fix` as the change to make at the extra call sites, such as `Give the others variant="secondary".`',
     };
-  if (!when || typeof when !== "object" || Array.isArray(when))
+  if (!isRecord(when))
     return {
       problem: "has a `when` that is not an object mapping prop names to values",
       remedy:
@@ -231,32 +228,43 @@ function readLimit(limit: unknown): { value: ComponentLimit } | ContractProblem 
     if (
       !Array.isArray(list) ||
       !list.length ||
-      !list.every((item) => item === null || typeof item === "string")
+      !list.every((item): item is string | null => item === null || typeof item === "string")
     )
       return {
         problem: `has \`when.${prop}\` that is not a string or a non-empty array of strings and null, such as ["solid", null]`,
         remedy: `set \`when.${prop}\` to a string, or to an array of strings and null such as ["solid", null], where null matches a usage that omits the prop.`,
       };
-    props[camelize(prop)] = [...new Set(list as (string | null)[])];
+    props[camelize(prop)] = [...new Set(list)];
   }
   return { value: { when: props, max, why: why.trim(), fix: fix.trim() } };
 }
 
 /**
- * Reads a Rule's `contracts` option: Component Contracts keyed by the tag call sites use. Throws
- * a message for DOC0020 when the option is malformed.
+ * Reads the options of a Rule whose only option is `contracts`: Component Contracts keyed by the
+ * tag call sites use. Throws DOC0020 for `ruleId` when they are malformed; `example` shows valid
+ * options.
  */
-export function parseContractOptions(contracts: unknown): Record<string, ComponentContract> {
+export function readContractsOption(
+  ruleId: string,
+  options: unknown,
+  example: string,
+): Record<string, ComponentContract> {
+  if (options === undefined) return {};
+  const invalid = (reason: string) => doctorInternalDiagnostics.DOC0020({ ruleId, reason });
+  if (!isRecord(options)) throw invalid(`options must be an object such as ${example}`);
+  const { contracts, ...unknown } = options;
+  const extra = Object.keys(unknown);
+  if (extra.length) throw invalid(`unknown option ${extra.map((key) => `\`${key}\``).join(", ")}`);
   if (contracts === undefined) return {};
-  if (!contracts || typeof contracts !== "object" || Array.isArray(contracts))
-    throw new Error(
+  if (!isRecord(contracts))
+    throw invalid(
       '`contracts` must map component names to contracts such as { replaces: "button" }',
     );
   const parsed: Record<string, ComponentContract> = {};
   for (const [component, value] of Object.entries(contracts)) {
     const read = parseContract(value);
     if ("problem" in read)
-      throw new Error(`\`contracts.${component}\` is not a Component Contract: ${read.problem}`);
+      throw invalid(`\`contracts.${component}\` is not a Component Contract: ${read.problem}`);
     parsed[component] = read.contract;
   }
   return parsed;
@@ -276,7 +284,7 @@ export function projectContracts(
   for (const node of graph.components.values()) {
     const option: DoctorComponentOption | undefined = node.facts.doctorOption;
     if (!option) continue;
-    const component = componentTag(node, names);
+    const component = componentTag(node.file, names);
     if ("unreadable" in option) {
       unreadable.push({
         component,
@@ -338,7 +346,7 @@ export function componentNames(project: ProjectInfo, graph: ComponentUsageGraph)
   for (const entry of nuxt.manifest?.resolvedComponents ?? [])
     if (entry.file.endsWith(".vue")) registered.set(entry.name, absolute(entry.file));
   for (const entry of nuxt.components.values())
-    if (entry.file?.endsWith(".vue") && !registered.has(entry.name))
+    if (entry.file.endsWith(".vue") && !registered.has(entry.name))
       registered.set(entry.name, absolute(entry.file));
   if (nuxt.manifest?.resolvedComponents || registered.size) return { registered, nuxtDefault };
   // shadcn-nuxt registers `components/ui` by export name, not by path.
@@ -347,7 +355,7 @@ export function componentNames(project: ProjectInfo, graph: ComponentUsageGraph)
   for (const node of graph.components.values()) {
     if (node.sourceKind === "module" || (shadcnNuxt && isUiKitFile(node.file))) continue;
     const match = /(?:^|\/)components\/(.+\.vue)$/.exec(relative(project.root, node.file));
-    const name = match && nuxtComponentName(match[1]!);
+    const name = match && nuxtComponentName(match[1]);
     if (!name) continue;
     if (nuxtDefault.has(name)) ambiguous.add(name);
     else nuxtDefault.set(name, node.file);
@@ -371,10 +379,10 @@ export function componentFile(
 /**
  * The project's default tag for an SFC, independent of local import aliases.
  */
-export function componentTag(node: ComponentNode, names: ComponentNames): string {
-  for (const [name, file] of names.registered) if (file === node.file) return name;
-  for (const [name, file] of names.nuxtDefault) if (file === node.file) return name;
-  return fileTag(node.file);
+export function componentTag(file: string, names: ComponentNames): string {
+  for (const [name, registered] of names.registered) if (registered === file) return name;
+  for (const [name, registered] of names.nuxtDefault) if (registered === file) return name;
+  return fileTag(file);
 }
 
 /** The name Nuxt gives the component at `path`, relative to a `components/` directory. */
@@ -388,7 +396,7 @@ function nuxtComponentName(path: string): string {
   const nameParts = [...prefixParts];
   const matched: string[] = [];
   for (let index = prefixParts.length - 1; index >= 0; index--) {
-    matched.unshift(prefixParts[index]!.toLowerCase());
+    matched.unshift(prefixParts[index].toLowerCase());
     const content = matched.join("/");
     if (fileNameContent === content || fileNameContent.startsWith(`${content}/`))
       nameParts.length = index;
@@ -399,7 +407,7 @@ function nuxtComponentName(path: string): string {
 }
 
 /** Whether any workspace package depends on `name`, or the Nuxt app installs it as a module. */
-export function usesPackage(project: ProjectInfo, name: string): boolean {
+function usesPackage(project: ProjectInfo, name: string): boolean {
   return (
     projectWorkspacePackages(project).some((item) => name in item.packages) ||
     !!project.nuxt?.modules?.some((module) => module.name === name)

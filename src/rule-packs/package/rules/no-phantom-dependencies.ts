@@ -31,7 +31,7 @@ export const noPhantomDependencies = createRule({
   create(ctx) {
     return {
       async onProjectStart() {
-        const { packageArtifacts } = await import("../artifacts.js");
+        const { packageArtifacts } = await import("../package-artifacts/index.js");
         for (const artifacts of packageArtifacts(ctx)) {
           const manifest = artifacts.manifest;
           const declared = new Set(

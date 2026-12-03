@@ -1,4 +1,4 @@
-import { dirname, join, relative, resolve } from "pathe";
+import { basename, relative, resolve } from "pathe";
 import {
   type ComponentNode,
   type ComponentUsageGraph,
@@ -7,19 +7,13 @@ import {
   type NuxtProjectInfo,
   type ProjectInfo,
   type RuleContext,
-  type RuleFileSystem,
   type ScriptAstNode,
   type TemplateElementNode,
   type TemplateRootNode,
 } from "../../../core/index.js";
-import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { camelize } from "../../../core/internal/component-facts.js";
 import { loadVueCompilerSfc } from "../../../core/internal/lazy-parsers.js";
-import {
-  autoRegisteredNuxtLayers,
-  readExportedNuxtOption,
-} from "../../../core/internal/runtime-graph.js";
 import {
   SFC_TEMPLATE_PARSE_OPTIONS,
   startTagEnd,
@@ -37,11 +31,12 @@ import {
   componentNames,
   componentTag,
   isUiKitFile,
-  parseContractOptions,
   pascalCase,
   projectContracts,
+  readContractsOption,
 } from "../contracts.js";
 import { diagnostics } from "../diagnostics.js";
+import { nuxtPageMatcher, nuxtUiPrefix } from "./nuxt-app-options.js";
 
 const RULE_ID = "design-system/prefer-project-component";
 const TEXT_INPUT_TYPES = new Set(["text", "email", "password", "search", "url", "tel", "number"]);
@@ -52,27 +47,6 @@ const NUXT_UI: Record<string, string> = {
   select: "Select",
 };
 const INFERRED_NAMES = new Set(["Button", "Input", "Textarea", "Select", "Label"]);
-const NUXT_CONFIG_SCRIPT_EXTENSIONS = ["js", "ts", "mjs", "cjs", "mts", "cts"];
-const NUXT_CONFIG_DATA_EXTENSIONS = ["json", "jsonc", "json5", "yaml", "yml", "toml"];
-const NUXT_LAYER_OPTIONS = ["extends", "_extends", "theme"];
-const WORKSPACE_FILES = [
-  "pnpm-workspace.yaml",
-  "lerna.json",
-  "turbo.json",
-  "rush.json",
-  "deno.json",
-  "deno.jsonc",
-];
-const LOCKFILES = [
-  "yarn.lock",
-  "package-lock.json",
-  "pnpm-lock.yaml",
-  "npm-shrinkwrap.json",
-  "bun.lockb",
-  "bun.lock",
-  "deno.lock",
-];
-const PACKAGE_FILES = ["package.json", "package.json5", "package.yaml"];
 
 /** A component that replaces a raw element, and how Doctor learned it. */
 interface Candidate {
@@ -115,8 +89,9 @@ export const preferProjectComponent = createRule({
         const scopes = componentScopes(ctx, graph);
         const templates = new Map<string, ParsedSfc | null>();
         const parsed = (file: string) => {
-          if (!templates.has(file)) templates.set(file, parseSfc(ctx, file));
-          return templates.get(file)!;
+          let sfc = templates.get(file);
+          if (sfc === undefined) templates.set(file, (sfc = parseSfc(ctx, file)));
+          return sfc;
         };
         const declared = declaredCandidates(graph, options.contracts);
         const inferred = inferredCandidates(graph, parsed);
@@ -165,7 +140,6 @@ export const preferProjectComponent = createRule({
                   node,
                   scope,
                   bindings,
-                  graph,
                 ),
               );
             const candidate = replacements.get(tag);
@@ -215,21 +189,13 @@ export const preferProjectComponent = createRule({
 });
 
 function readOptions(options: unknown): Options {
-  if (options === undefined) return { contracts: {} };
-  const invalid = (reason: string) =>
-    doctorInternalDiagnostics.DOC0020({ ruleId: RULE_ID, reason });
-  if (!options || typeof options !== "object" || Array.isArray(options))
-    throw invalid(
-      'options must be an object such as { contracts: { UButton: { replaces: "button" } } }',
-    );
-  const { contracts, ...unknown } = options as Record<string, unknown>;
-  const extra = Object.keys(unknown);
-  if (extra.length) throw invalid(`unknown option ${extra.map((key) => `\`${key}\``).join(", ")}`);
-  try {
-    return { contracts: parseContractOptions(contracts) };
-  } catch (error) {
-    throw invalid((error as Error).message);
-  }
+  return {
+    contracts: readContractsOption(
+      RULE_ID,
+      options,
+      '{ contracts: { UButton: { replaces: "button" } } }',
+    ),
+  };
 }
 
 interface ParsedSfc {
@@ -246,6 +212,7 @@ function parseSfc(ctx: RuleContext, file: string): ParsedSfc | null {
   const { descriptor } = loadVueCompilerSfc().parse(text, {
     templateParseOptions: SFC_TEMPLATE_PARSE_OPTIONS,
   });
+  // Boundary: compiler-sfc's RootNode is the tree core's TemplateRootNode describes.
   const ast = descriptor.template?.ast as TemplateRootNode | undefined;
   if (!ast) return null;
   const roots = ast.children.filter(
@@ -512,67 +479,11 @@ function localBindingName(tag: string, bindings: ReadonlyMap<string, string | un
   return [tag, camelize(tag), pascalCase(tag)].find((name) => bindings.has(name));
 }
 
-function nuxtPageMatcher(ctx: RuleContext, appRoot: string, nuxt: NuxtProjectInfo | undefined) {
-  if (!nuxt) return () => false;
-  const manifest = nuxt.manifest;
-  if (manifest?.resolvedAppCurrent?.pages && manifest.resolvedApp?.pagesResolved) {
-    const pages = new Set(
-      (manifest.pages ?? []).flatMap(({ file }) => (file ? [resolve(appRoot, file)] : [])),
-    );
-    return (file: string) => pages.has(file);
-  }
-  if (
-    ctx.fs.exists(join(appRoot, ".nuxtignore")) ||
-    appNuxtLayerNames(ctx, appRoot).length > 0 ||
-    hasUnresolvedNuxtLayers(ctx, appRoot) ||
-    ["ignore", "ignorePrefix", "hooks"].some(
-      (key) => readNuxtOption(ctx, appRoot, key) !== undefined,
-    )
-  )
-    return () => false;
-  const patterns = nuxtPagePatterns(ctx, appRoot);
-  if (patterns === null) return () => false;
-  const srcDir = readLiteralNuxtOption(ctx, appRoot, "srcDir");
-  const source = srcDir === undefined ? nuxt.appDir : srcDir;
-  const pagesDir = readLiteralNuxtOption(ctx, appRoot, "dir", "pages");
-  if (source == null || pagesDir === null) return () => false;
-  const directory = resolve(appRoot, source, pagesDir ?? "pages");
-  if (patterns !== undefined) {
-    const isExclusion = (pattern: string) => pattern.startsWith("!") && !pattern.startsWith("!(");
-    const exclude = patterns.filter(isExclusion).map((pattern) => pattern.slice(1));
-    const include = patterns.filter((pattern) => !isExclusion(pattern));
-    const pages = new Set(
-      include.flatMap((pattern) => ctx.fs.glob(pattern, { cwd: directory, exclude })),
-    );
-    return (file: string) => pages.has(file);
-  }
-  return (file: string) => file.startsWith(`${directory}/`);
-}
-
-function nuxtPagePatterns(ctx: RuleContext, root: string): string[] | null | undefined {
-  const pages = readNuxtOption(ctx, root, "pages");
-  if (pages === undefined || (pages?.type === "Literal" && pages.value === true)) return undefined;
-  if (pages?.type !== "ObjectExpression") return null;
-  const enabled = readNuxtOption(ctx, root, "pages", "enabled");
-  if (enabled !== undefined && (enabled?.type !== "Literal" || enabled.value !== true)) return null;
-  const pattern = readNuxtOption(ctx, root, "pages", "pattern");
-  if (pattern === undefined) return undefined;
-  if (pattern?.type === "Literal" && typeof pattern.value === "string") return [pattern.value];
-  if (pattern?.type !== "ArrayExpression") return null;
-  const patterns: string[] = [];
-  for (const element of pattern.elements) {
-    if (element?.type !== "Literal" || typeof element.value !== "string") return null;
-    patterns.push(element.value);
-  }
-  return patterns;
-}
-
 function selectCandidate(
   sources: (Candidate[] | undefined)[],
   node: ComponentNode,
   scope: ComponentScope,
   bindings: ReadonlyMap<string, string | undefined>,
-  graph: ComponentUsageGraph,
 ): Candidate | undefined {
   for (const source of sources) {
     const choices = new Map<string, Candidate>();
@@ -590,15 +501,14 @@ function selectCandidate(
           scope.registrations.has(file) ||
           (original.source === "contract" && scope.files.has(file));
         if (!available) continue;
-        const target = graph.components.get(file)!;
-        component = importedName ?? componentTag(target, scope.names);
+        component = importedName ?? componentTag(file, scope.names);
       }
       const key = file ?? component;
       if (!choices.has(key)) choices.set(key, { ...original, component, file });
     }
     if (!choices.size) continue;
     if (choices.size !== 1) return undefined;
-    const candidate = choices.values().next().value!;
+    const [candidate] = choices.values();
     if (candidate.file === node.file) return undefined;
     const binding = localBindingName(candidate.component, bindings);
     if (binding) {
@@ -652,99 +562,6 @@ function nuxtUiCandidates(
   return byTag;
 }
 
-function nuxtUiPrefix(ctx: RuleContext, appRoot: string) {
-  const appPrefix = readLiteralNuxtOption(ctx, appRoot, "ui", "prefix");
-  if (appPrefix !== undefined) return appPrefix ?? undefined;
-  if (hasUnresolvedNuxtLayers(ctx, appRoot)) return undefined;
-  let prefix: string | undefined;
-  for (const name of appNuxtLayerNames(ctx, appRoot)) {
-    const root = join(appRoot, "layers", name);
-    if (NUXT_LAYER_OPTIONS.some((key) => readMainNuxtOption(ctx, root, key) !== undefined))
-      return undefined;
-    const layerPrefix = literalNuxtString(readMainNuxtOption(ctx, root, "ui", "prefix"));
-    if (layerPrefix === undefined) continue;
-    if (layerPrefix === null || (prefix !== undefined && layerPrefix !== prefix)) return undefined;
-    prefix = layerPrefix;
-  }
-  return prefix ?? "U";
-}
-
-function appNuxtLayerNames(ctx: RuleContext, appRoot: string) {
-  return autoRegisteredNuxtLayers(appRoot, ctx.fs).filter((name) => !name.startsWith("."));
-}
-
-function hasUnresolvedNuxtLayers(ctx: RuleContext, root: string) {
-  return NUXT_LAYER_OPTIONS.some((key) => readNuxtOption(ctx, root, key) !== undefined);
-}
-
-function readLiteralNuxtOption(ctx: RuleContext, root: string, key: string, nested?: string) {
-  return literalNuxtString(readNuxtOption(ctx, root, key, nested));
-}
-
-function literalNuxtString(option: ReturnType<typeof readMainNuxtOption>) {
-  if (option === undefined) return undefined;
-  return option?.type === "Literal" && typeof option.value === "string" ? option.value : null;
-}
-
-function readNuxtOption(ctx: RuleContext, root: string, key: string, nested?: string) {
-  const main = readMainNuxtOption(ctx, root, key, nested);
-  if (main === null || (main?.type === "Literal" && typeof main.value === "string")) return main;
-  if (nuxtRcMaySetOption(ctx, root, key, nested)) return null;
-  const workspace = nuxtRcWorkspaceRoot(ctx.fs, root);
-  if (workspace && workspace !== root && nuxtRcMaySetOption(ctx, workspace, key, nested))
-    return null;
-  return main;
-}
-
-function nuxtRcWorkspaceRoot(fs: RuleFileSystem, appRoot: string): string | undefined {
-  const contains = (root: string, names: string[]) =>
-    names.some((name) => fs.stat(join(root, name))?.isFile());
-  let workspace: string | undefined;
-  let git: string | undefined;
-  let lockfile: string | undefined;
-  let pkg: string | undefined;
-  for (let root = appRoot; root !== dirname(root); root = dirname(root)) {
-    if (contains(root, WORKSPACE_FILES)) workspace = root;
-    if (!git && fs.stat(join(root, ".git/config"))?.isFile()) git = root;
-    if (contains(root, LOCKFILES)) lockfile = root;
-    if (contains(root, PACKAGE_FILES)) pkg = root;
-    if (root.endsWith("/node_modules")) break;
-  }
-  return workspace ?? git ?? lockfile ?? pkg;
-}
-
-function nuxtRcMaySetOption(ctx: RuleContext, root: string, key: string, nested?: string) {
-  const file = join(root, ".nuxtrc");
-  const text = ctx.fs.readText(file);
-  if (text === undefined) return ctx.fs.exists(file);
-  const path = nested ? `${key}.${nested}` : key;
-  return text.split(/[\r\n]/).some((line) => {
-    const assignment = /^\s*([^\s=]+)\s*=/.exec(line)?.[1];
-    if (!assignment) return false;
-    const rcPath = assignment.replace(/\[\]$/, "");
-    return rcPath === key || rcPath === path || rcPath.startsWith(`${path}.`);
-  });
-}
-
-function readMainNuxtOption(ctx: RuleContext, root: string, key: string, nested?: string) {
-  for (const ext of NUXT_CONFIG_SCRIPT_EXTENSIONS) {
-    const file = join(root, `nuxt.config.${ext}`);
-    const text = ctx.fs.readText(file);
-    if (text === undefined) {
-      if (ctx.fs.exists(file)) return null;
-      continue;
-    }
-    return readExportedNuxtOption(file, text, key, nested);
-  }
-  if (
-    NUXT_CONFIG_DATA_EXTENSIONS.some((ext) => ctx.fs.exists(join(root, `nuxt.config.${ext}`))) ||
-    ctx.fs
-      .readDir(join(root, ".config"))
-      ?.some(({ name }) => /^nuxt(?:\.config)?(?:\.|$)/.test(name))
-  )
-    return null;
-}
-
 /**
  * SFCs named exactly after the element they wrap, such as shadcn-vue's
  * `components/ui/button/Button.vue`, or a `Button.vue` whose only root is a `<button>`.
@@ -756,10 +573,7 @@ function inferredCandidates(
   const byTag = new Map<string, Candidate[]>();
   for (const node of graph.components.values()) {
     if (node.sourceKind === "module") continue;
-    const base = node.relativePath
-      .split("/")
-      .pop()!
-      .replace(/\.vue$/, "");
+    const base = basename(node.relativePath, ".vue");
     if (!INFERRED_NAMES.has(base)) continue;
     const tag = base.toLowerCase();
     if (!isUiKitFile(node.relativePath) && parsed(node.file)?.root?.tag.toLowerCase() !== tag)
@@ -815,8 +629,8 @@ function componentCopy(
   const { component } = candidate;
   const nuxtUi = candidate.source === "nuxt-ui";
   const prefix =
-    nuxtUi && component.endsWith(NUXT_UI[tag]!)
-      ? component.slice(0, -NUXT_UI[tag]!.length)
+    nuxtUi && component.endsWith(NUXT_UI[tag])
+      ? component.slice(0, -NUXT_UI[tag].length)
       : undefined;
   const formFieldName = prefix === undefined ? "the form field component" : `${prefix}FormField`;
   const source = {

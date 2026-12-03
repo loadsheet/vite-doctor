@@ -77,16 +77,19 @@ export const noDuplicateSingleton = createRule({
           const right = valid(plain(b), { loose: true });
           return left && right ? rcompare(left, right, { loose: true }) : a.localeCompare(b);
         };
-        const duplicates = (copies: Array<{ name: string; version: string }>) => {
-          const lines = new Map<string, Set<string>>();
+        // The first copy of each version, by package name and release line.
+        const duplicates = (copies: ResolvedCopy[]) => {
+          const lines = new Map<string, Map<string, ResolvedCopy>>();
           for (const copy of copies) {
             const key = `${copy.name}\0${line(copy.version)}`;
-            lines.set(key, (lines.get(key) ?? new Set()).add(copy.version));
+            const versions = lines.get(key) ?? new Map<string, ResolvedCopy>();
+            if (!versions.has(copy.version)) versions.set(copy.version, copy);
+            lines.set(key, versions);
           }
           return new Map([...lines].filter(([, versions]) => versions.size > 1));
         };
 
-        for (const importer of Object.keys(lockfile.importers).sort()) {
+        for (const importer of [...lockfile.importers.keys()].sort()) {
           if (!inScope(importer)) continue;
           const { copies, linked } = resolvedCopies(lockfile, importer, isSingleton);
           for (const [key, versions] of duplicates(copies)) {
@@ -101,19 +104,21 @@ export const noDuplicateSingleton = createRule({
               ).linked.includes(importer);
               if (reciprocal && target.localeCompare(importer) >= 0) return false;
               const inherited = duplicates(publishedCopies(target)).get(key);
-              return inherited && [...versions].every((version) => inherited.has(version));
+              return inherited && [...versions.keys()].every((version) => inherited.has(version));
             });
             if (linkedDuplicate) continue;
-            const name = key.split("\0")[0]!;
             // The version the importer declares itself is the one to keep; otherwise the newest.
             const own = copies.find(
-              (copy) => copy.name === name && copy.path.length === 2 && versions.has(copy.version),
+              (copy) => copy.path.length === 2 && versions.get(copy.version)?.name === copy.name,
             )?.version;
-            const ordered = [...versions].sort(
-              (a, b) => Number(b === own) - Number(a === own) || newestFirst(a, b),
+            const ordered = [...versions.values()].sort(
+              (a, b) =>
+                Number(b.version === own) - Number(a.version === own) ||
+                newestFirst(a.version, b.version),
             );
-            const kept = ordered[0]!;
-            const extra = copies.find((copy) => copy.name === name && copy.version === ordered[1])!;
+            // `duplicates` keeps only lines with two or more versions.
+            const [keep, extra] = ordered;
+            const { name, version: kept } = keep;
             const manifestFile = resolve(workspace.root, importer, "package.json");
             const manifestText = ctx.fs.readText(manifestFile);
             if (manifestText === undefined) continue;
@@ -122,14 +127,17 @@ export const noDuplicateSingleton = createRule({
               manifestFile,
               manifestText,
               extra.field,
-              extra.path[1]!,
+              extra.path[1],
             );
-            const routes = ordered.map((version) => {
-              const copy = copies.find((item) => item.name === name && item.version === version)!;
-              return `${version} through ${copy.path.join(" > ")}`;
-            });
-            const listed = `${ordered.slice(0, -1).join(", ")} and ${ordered.at(-1)}`;
-            const culprit = extra.path.at(-2)!;
+            const routes = ordered.map(
+              (copy) => `${copy.version} through ${copy.path.join(" > ")}`,
+            );
+            const listed = `${ordered
+              .slice(0, -1)
+              .map((copy) => copy.version)
+              .join(", ")} and ${ordered[ordered.length - 1].version}`;
+            // A copy's path starts with the importer and the dependency it declares.
+            const culprit = extra.path[extra.path.length - 2];
             const fix =
               extra.path.length === 2
                 ? `Change ${extra.field} "${name}" of ${importer} to a range that includes ${kept}, so the install keeps one ${name}.`
@@ -148,17 +156,14 @@ export const noDuplicateSingleton = createRule({
                 range,
                 confidence: "manifest-backed",
                 evidence: [
-                  ...ordered.flatMap((version) => {
-                    const copy = copies.find(
-                      (item) => item.name === name && item.version === version,
-                    )!;
-                    return copy.spans.map((span) => ({
+                  ...ordered.flatMap(({ version, path, spans }) =>
+                    spans.map((span) => ({
                       kind: "manifest" as const,
                       file: lockfilePath,
                       range: ctx.helpers.rangeFromOffsets(lockfilePath, text, ...span),
-                      summary: `Part of the lockfile route to ${name} ${version}: ${copy.path.join(" > ")}.`,
-                    }));
-                  }),
+                      summary: `Part of the lockfile route to ${name} ${version}: ${path.join(" > ")}.`,
+                    })),
+                  ),
                   {
                     kind: "manifest",
                     file: manifestFile,

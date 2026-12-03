@@ -1,5 +1,7 @@
 export function baseUtility(token: string): string {
-  return splitVariants(token).pop()!;
+  const parts = splitVariants(token);
+  // splitVariants always returns at least one part, the utility after the last variant.
+  return parts[parts.length - 1];
 }
 
 const colorPrefix =

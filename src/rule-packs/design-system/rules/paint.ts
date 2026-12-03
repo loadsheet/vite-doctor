@@ -1,7 +1,7 @@
 /** An sRGB color with 0–255 channels and a 0–1 alpha. */
 export type Rgb = [r: number, g: number, b: number, alpha: number];
 
-const named: Record<string, Rgb> = {
+const named: Partial<Record<string, Rgb>> = {
   black: [0, 0, 0, 1],
   white: [255, 255, 255, 1],
   transparent: [0, 0, 0, 0],
@@ -9,50 +9,50 @@ const named: Record<string, Rgb> = {
 
 export function parseRgb(text: string): Rgb | undefined {
   const value = text.trim().toLowerCase();
-  if (named[value]) return named[value];
+  const namedColor = named[value];
+  if (namedColor) return namedColor;
   const hex = /^#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/.exec(value)?.[1];
   if (hex) {
-    const pairs = hex.length <= 4 ? hex.split("").map((c) => c + c) : hex.match(/../g)!;
-    const [r, g, b, a = "ff"] = pairs;
-    return [parseInt(r!, 16), parseInt(g!, 16), parseInt(b!, 16), parseInt(a, 16) / 255];
+    const pairs = hex.length <= 4 ? hex.split("").map((c) => c + c) : hex.match(/../g);
+    // The pattern above admits only 6 or 8 hex digits here, so `match` finds three or four pairs.
+    const [r, g, b, a = "ff"] = pairs ?? [];
+    return [parseInt(r, 16), parseInt(g, 16), parseInt(b, 16), parseInt(a, 16) / 255];
   }
   const fn = /^(rgba?|hsla?|oklch|oklab)\((.*)\)$/s.exec(value);
   if (!fn) return undefined;
-  const [channels, alphaText] = fn[2]!.includes("/")
-    ? [fn[2]!.slice(0, fn[2]!.lastIndexOf("/")), fn[2]!.slice(fn[2]!.lastIndexOf("/") + 1)]
-    : [fn[2]!, undefined];
+  const args = fn[2];
+  const [channels, alphaText] = args.includes("/")
+    ? [args.slice(0, args.lastIndexOf("/")), args.slice(args.lastIndexOf("/") + 1)]
+    : [args, undefined];
   const parts = channels.split(/[\s,]+/).filter(Boolean);
   const alphaPart = alphaText ?? (parts.length === 4 ? parts.pop() : undefined);
   if (parts.length !== 3) return undefined;
   const alpha = alphaPart === undefined ? 1 : parseAlpha(alphaPart);
-  const [x, y, z] = [number(parts[0]!, 1), number(parts[1]!, 1), number(parts[2]!, 1)];
-  if ([alpha, x, y, z].some((n) => n === undefined)) return undefined;
+  const [x, y, z] = [number(parts[0], 1), number(parts[1], 1), number(parts[2], 1)];
+  if (alpha === undefined || x === undefined || y === undefined || z === undefined)
+    return undefined;
+  // Each part already parsed above, so a percentage part parses at any scale.
   const pct = (part: string, scale: number) =>
-    part.endsWith("%") ? number(part, scale)! : undefined;
+    part.endsWith("%") ? number(part, scale) : undefined;
   switch (fn[1]) {
     case "rgb":
     case "rgba":
-      return [
-        pct(parts[0]!, 255) ?? x!,
-        pct(parts[1]!, 255) ?? y!,
-        pct(parts[2]!, 255) ?? z!,
-        alpha!,
-      ];
+      return [pct(parts[0], 255) ?? x, pct(parts[1], 255) ?? y, pct(parts[2], 255) ?? z, alpha];
     case "hsl":
     case "hsla":
-      return [...fromHsl(x!, pct(parts[1]!, 1) ?? y! / 100, pct(parts[2]!, 1) ?? z! / 100), alpha!];
+      return [...fromHsl(x, pct(parts[1], 1) ?? y / 100, pct(parts[2], 1) ?? z / 100), alpha];
     case "oklch": {
-      const chroma = pct(parts[1]!, 0.4) ?? y!;
-      const hue = (z! * Math.PI) / 180;
+      const chroma = pct(parts[1], 0.4) ?? y;
+      const hue = (z * Math.PI) / 180;
       return [
-        ...fromOklab(pct(parts[0]!, 1) ?? x!, chroma * Math.cos(hue), chroma * Math.sin(hue)),
-        alpha!,
+        ...fromOklab(pct(parts[0], 1) ?? x, chroma * Math.cos(hue), chroma * Math.sin(hue)),
+        alpha,
       ];
     }
     default:
       return [
-        ...fromOklab(pct(parts[0]!, 1) ?? x!, pct(parts[1]!, 0.4) ?? y!, pct(parts[2]!, 0.4) ?? z!),
-        alpha!,
+        ...fromOklab(pct(parts[0], 1) ?? x, pct(parts[1], 0.4) ?? y, pct(parts[2], 0.4) ?? z),
+        alpha,
       ];
   }
 }
@@ -101,5 +101,5 @@ function fromOklab(L: number, a: number, b: number): [number, number, number] {
 
 /** Whether two colors paint the same, ignoring alpha and allowing only conversion error. */
 export function samePaint(a: Rgb, b: Rgb): boolean {
-  return [0, 1, 2].every((index) => Math.abs(a[index]! - b[index]!) <= 0.0001);
+  return [0, 1, 2].every((index) => Math.abs(a[index] - b[index]) <= 0.0001);
 }

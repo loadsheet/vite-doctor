@@ -60,8 +60,8 @@ function readPackageLayers(
   const appConfig = nuxtLayerConfig(ctx, root, false);
   const layerConfigs: { dir: string; config: ReturnType<typeof nuxtLayerConfig> }[] = [];
   const registrations: { name: string; config: ReturnType<typeof nuxtLayerConfig> }[] = [];
-  let customPaths = false;
-  let layerSrcDir = false;
+  // Set inside `visit`; a property, unlike a local, keeps its declared `boolean` type after it.
+  const seen = { customPaths: false, layerSrcDir: false };
   const visit = (dir: string, name: string | undefined, inPackage: boolean) => {
     const visited = inPackage ? packageLayers : projectLayers;
     if (visited.has(dir)) return;
@@ -69,8 +69,8 @@ function readPackageLayers(
     if (!inPackage && dir !== root) roots.push(`${dir}/`);
     const config = dir === root && !inPackage ? appConfig : nuxtLayerConfig(ctx, dir, inPackage);
     if (dir !== root && config.file !== "nuxt.config") layerConfigs.push({ dir, config });
-    customPaths ||= config.customPaths;
-    layerSrcDir ||= dir !== root && config.srcDir !== undefined;
+    seen.customPaths ||= config.customPaths;
+    seen.layerSrcDir ||= dir !== root && config.srcDir !== undefined;
     if (config.unreadable) unread.push(`${name ?? config.file} (its extends)`);
     if (inPackage) registrations.push({ config, name: name ?? config.file });
     for (const entry of config.entries) {
@@ -89,12 +89,12 @@ function readPackageLayers(
       visit(dir, layer, false);
   }
   if (!packageLayers.size && !unread.length) return undefined;
-  const appRoot = !customPaths && !unread.length ? root : undefined;
+  const appRoot = !seen.customPaths && !unread.length ? root : undefined;
   const appSource =
     appRoot &&
     (typeof appConfig.srcDir === "string"
       ? resolve(appRoot, appConfig.srcDir)
-      : appConfig.srcDir === undefined && !layerSrcDir
+      : appConfig.srcDir === undefined && !seen.layerSrcDir
         ? defaultSource(ctx, appRoot)
         : undefined);
   const appAlias = (entry: string) => builtInAlias(entry, appRoot, appSource);
@@ -123,8 +123,8 @@ function readPackageLayers(
     if (localAliases !== true || !appRoot || knownScopes.length !== scopes.length) return undefined;
     const path = ctx.fs.realpath(importer) ?? importer;
     const index = knownScopes.findIndex(({ prefix }) => path.startsWith(prefix));
+    if (index === -1) return appAlias(entry);
     const scope = knownScopes[index];
-    if (!scope) return appAlias(entry);
     if (scope.prefix === knownScopes[index + 1]?.prefix) return undefined;
     return builtInAlias(entry, scope.dir, scope.source);
   };
@@ -213,7 +213,7 @@ function readStylesheets(
     css.walkRules((rule) => {
       const selector = rule.selector.replace(/\[[^\]]*\]/g, "");
       for (const [, name] of selector.matchAll(/(?<!\\)\.(-?[a-z_][\w-]*)(?![\w-]|\\)/gi))
-        classes.add(name!);
+        classes.add(name);
     });
   };
   for (const entry of config.css)

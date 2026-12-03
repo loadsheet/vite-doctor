@@ -1,7 +1,8 @@
 import type { Linter } from "eslint";
 import { baseUtility } from "./tailwind.js";
 
-type MessageData = Record<string, string>;
+// Template groups and upstream data can each be missing, so every key is optional.
+type MessageData = Partial<Record<string, string>>;
 
 interface FindingCopy {
   problem?: (data: MessageData) => string;
@@ -200,8 +201,8 @@ export const designSystemMessageCopy: Record<string, Record<string, MessageCopy>
   },
 };
 
-function nearest(list: string, noun: string): string {
-  const items = list.split(", ").map((item) => {
+function nearest(list: string | undefined, noun: string): string {
+  const items = (list ?? "").split(", ").map((item) => {
     const measured = noun === "scale value" && /^(.*)( \(-?[\d.]+px\))$/.exec(item);
     return measured ? `"${measured[1]}"${measured[2]}` : `"${item}"`;
   });
