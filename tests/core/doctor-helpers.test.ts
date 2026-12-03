@@ -98,7 +98,20 @@ test("local bindings cover every pattern shape a scope declares", async () => {
     "use(l, (window as Window), document!, globalThis satisfies object);",
   ].join("\n");
   const helpers = createHelpers();
-  const ids = await identifiersNamed(source, [..."acdeghijkl", "window", "document"]);
+  const ids = await identifiersNamed(source, [
+    "a",
+    "c",
+    "d",
+    "e",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "window",
+    "document",
+  ]);
   expect(ids.map((id) => `${id.name}@${id.start}:${helpers.hasLocalBinding(id)}`)).toEqual([
     "a@8:true",
     "a@8:true",
@@ -147,4 +160,42 @@ test("client-only callers are found through calls, values and shorthand properti
   expect(
     windows.map((id) => helpers.isClientOnlyExecutionContext(id, source, { vueSfc: false })),
   ).toEqual([true, true, false, false, true]);
+});
+
+test("callee and node names cover member chains, literals and a bare callee object", async () => {
+  const source =
+    'a(); a.b.c(); a["b"](); a[0](); (a as A).b(); a?.b(); this.x(); f()(); new N(); const v = a.b;';
+  const helpers = createHelpers();
+  const names: unknown[] = [];
+  await runVisitor(
+    {
+      CallExpression(node) {
+        names.push([
+          helpers.getCalleeName(node),
+          helpers.isCall(node, "a.b"),
+          helpers.getNodeName(node.callee),
+        ]);
+      },
+      NewExpression(node) {
+        names.push([helpers.getCalleeName(node), helpers.isCall(node), helpers.getNodeName(node)]);
+      },
+      VariableDeclarator(node) {
+        names.push([helpers.getCalleeName({ callee: node.init }), helpers.getNodeName(node.id)]);
+      },
+    },
+    sourceFile(source),
+  );
+  expect(names).toEqual([
+    ["a", false, "a"],
+    ["a.b.c", false, "a.b.c"],
+    ["a.b", true, "a.b"],
+    ["a.0", false, "a.0"],
+    ["b", false, "b"],
+    ["a.b", true, "a.b"],
+    ["x", false, "x"],
+    [null, false, null],
+    ["f", false, "f"],
+    ["N", false, null],
+    ["a.b", "v"],
+  ]);
 });
