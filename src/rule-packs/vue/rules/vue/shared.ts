@@ -12,9 +12,9 @@ import { doctorInternalDiagnostics } from "../../../../core/internal-diagnostic-
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
 import { walkScriptLocal as walkEveryKey } from "../../../../core/rule-authoring.js";
 import {
-  calleeName,
   isFunctionNode,
   parentOf,
+  propertyIdentifier,
   type FunctionNode,
   type Node,
 } from "../../../../core/ast.js";
@@ -132,8 +132,11 @@ const WATCHERS = new Set(["watch", "watchEffect", "watchPostEffect", "watchSyncE
 function isWatcherCallback(functionNode: FunctionNode): boolean {
   const call = parentOf(functionNode);
   if (call?.type !== "CallExpression") return false;
-  const name = calleeName(call);
-  return name !== undefined && WATCHERS.has(name);
+  const { callee } = call;
+  if (callee.type === "Identifier") return WATCHERS.has(callee.name);
+  if (callee.type !== "MemberExpression") return false;
+  const property = propertyIdentifier(callee);
+  return property !== undefined && WATCHERS.has(property);
 }
 
 function nearestFunctionAncestor(node: Node): FunctionNode | undefined {
