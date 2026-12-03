@@ -6,7 +6,6 @@ import {
   readExportedNuxtOption,
 } from "../../../core/internal/runtime-graph.js";
 import { baseUtility, colorUtility } from "./tailwind.js";
-import { staticString } from "../../../core/ast.js";
 
 /** What the package layers a Nuxt app extends declare, as far as Doctor could read them. */
 export interface PackageLayers {
@@ -252,7 +251,7 @@ function nuxtLayerConfig(ctx: RuleContext, dir: string, inPackage: boolean) {
     const cssValue = inPackage ? readExportedNuxtOption(path, text, "css") : undefined;
     const css: (string | undefined)[] = (
       cssValue?.type === "ArrayExpression" ? cssValue.elements : []
-    ).map((node) => staticString(node));
+    ).map(staticString);
     const srcDir = readExportedNuxtOption(path, text, "srcDir");
     const localAliases = readExportedNuxtOption(path, text, "experimental", "localLayerAliases");
     return {
@@ -285,4 +284,11 @@ function nuxtLayerConfig(ctx: RuleContext, dir: string, inPackage: boolean) {
     localLayerAliases: undefined,
     customPaths: false,
   };
+}
+
+function staticString(value: ReturnType<typeof readExportedNuxtOption>): string | undefined {
+  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
+  if (value?.type === "TemplateLiteral" && !value.expressions?.length)
+    return value.quasis[0].value.cooked;
+  return undefined;
 }
