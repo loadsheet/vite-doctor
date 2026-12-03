@@ -14,6 +14,7 @@ import {
   isIdentifier,
   isNullLiteral,
   isNumericLiteral,
+  outerParens,
   type Node,
 } from "./nodes.js";
 import { isNonAbruptElement } from "./unconditional.js";
@@ -39,13 +40,13 @@ export function isImmediateInvocation(node: Node, load: Node, allowAwaitedAsync 
     return false;
   let expression = constructor ? node.parent.parent?.parent : node;
   if (constructor && expression?.type !== "ClassExpression") return false;
-  while (expression.parent?.type === "ParenthesizedExpression") expression = expression.parent;
+  expression = outerParens(expression);
   let method: string | undefined;
   const name = accessName(expression.parent);
   if (expression.parent?.object === expression && (name === "call" || name === "apply")) {
     method = name;
     expression = expression.parent;
-    while (expression.parent?.type === "ParenthesizedExpression") expression = expression.parent;
+    expression = outerParens(expression);
   }
   const call = expression.parent;
   if (

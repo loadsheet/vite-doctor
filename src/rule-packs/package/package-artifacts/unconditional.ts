@@ -27,6 +27,7 @@ import {
   isKeywordLiteral,
   isPrefixUnary,
   isAssignmentTarget,
+  outerParens,
   type Node,
 } from "./nodes.js";
 
@@ -268,8 +269,7 @@ function isImmediateField(field: Node): boolean {
   const owner = field.parent?.parent;
   if (owner?.type !== "ClassExpression" || hasHeritage(owner) || owner.decorators?.length)
     return false;
-  let expression = owner;
-  while (expression.parent?.type === "ParenthesizedExpression") expression = expression.parent;
+  const expression = outerParens(owner);
   const call = expression.parent;
   if (
     call?.type !== "NewExpression" ||
@@ -331,8 +331,36 @@ function awaitedChain(
       .some((arg) => !isNonAbruptElement(arg))
   )
     return undefined;
+  const awaited = { calls: new Set<Node>(), immediate: false };
+  if (!dynamic) return awaited;
+  const loaded = loadedExpression(node);
+  const settled = loaded && promiseChain(loaded, awaited.calls);
+  if (!settled) return undefined;
+  if (settled.parent?.type !== "AwaitExpression") {
+    const invocation = awaitedReturn(settled, node);
+    if (!invocation) return undefined;
+    awaited.calls.add(invocation);
+    awaited.immediate = true;
+  }
+  for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
+    if (ancestor.type !== "ArrowFunctionExpression" && !isFunctionExpression(ancestor)) continue;
+    if (!isImmediateInvocation(ancestor, node, true)) break;
+    const invocation = awaitedInvocation(ancestor);
+    if (invocation) {
+      awaited.calls.add(invocation);
+      awaited.immediate = true;
+    }
+  }
+  return awaited;
+}
+
+/**
+ * The outermost expression that still evaluates to `node`, through type wrappers and sequences, or
+ * undefined when an operand before it may throw.
+ */
+function loadedExpression(node: Node): Node | undefined {
   let expression = node;
-  while (true) {
+  for (;;) {
     const parent = expression.parent;
     if (wrapperTypes.has(parent?.type)) {
       expression = parent;
@@ -340,27 +368,28 @@ function awaitedChain(
     }
     // TypeScript nests comma expressions to the left, so only the last operand of a sequence
     // with non-abrupt predecessors climbs out of it.
-    if (dynamic && parent?.type === "SequenceExpression") {
-      const index = parent.expressions.indexOf(expression);
-      if (
-        index === parent.expressions.length - 1 &&
-        parent.expressions.slice(0, index).every(isNonAbruptElement)
-      ) {
-        expression = parent;
-        continue;
-      }
+    if (parent?.type !== "SequenceExpression") return expression;
+    const index = parent.expressions.indexOf(expression);
+    if (
+      index !== parent.expressions.length - 1 ||
+      !parent.expressions.slice(0, index).every(isNonAbruptElement)
+    )
       return undefined;
-    }
-    break;
+    expression = parent;
   }
-  const awaitedCalls = new Set<Node>();
-  let awaitedImmediate = false;
-  if (dynamic && expression.parent?.type === "ArrayExpression") {
+}
+
+/**
+ * Climbs from `expression` through `Promise.all([...])` and `.then()`, `.catch()` and
+ * `.finally()` calls that keep it loaded, adding each call to `calls`. Undefined when an element
+ * before it in the `Promise.all` array may throw.
+ */
+function promiseChain(expression: Node, calls: Set<Node>): Node | undefined {
+  if (expression.parent?.type === "ArrayExpression") {
     const elements = expression.parent.elements;
     if (!elements.slice(0, elements.indexOf(expression)).every(isNonAbruptElement))
       return undefined;
-    let array = expression.parent;
-    while (array.parent?.type === "ParenthesizedExpression") array = array.parent;
+    const array = outerParens(expression.parent);
     const call = array.parent;
     if (
       call?.type === "CallExpression" &&
@@ -370,72 +399,66 @@ function awaitedChain(
       isPromiseAll(call.callee) &&
       !shadowsName(call, "Promise")
     ) {
-      awaitedCalls.add(call);
-      expression = call;
-      while (expression.parent?.type === "ParenthesizedExpression") expression = expression.parent;
+      calls.add(call);
+      expression = outerParens(call);
     }
   }
-  while (dynamic && accessName(expression.parent) !== undefined) {
+  for (;;) {
     const member = expression.parent;
+    const name = accessName(member);
+    if (name === undefined) return expression;
     const call = member.parent;
-    const name = accessName(member)!;
     if (
       member.object !== expression ||
       !["then", "finally", "catch"].includes(name) ||
       call?.type !== "CallExpression" ||
       isOptionalChain(call) ||
       call.callee !== member ||
-      (name === "then"
-        ? call.arguments.length > 2 || (call.arguments[1] && !isNonCallable(call.arguments[1]))
-        : call.arguments.length > 1 ||
-          (name === "catch" &&
-            call.arguments[0] &&
-            !isNonCallable(call.arguments[0]) &&
-            !(
-              (call.arguments[0].type === "ArrowFunctionExpression" ||
-                isFunctionExpression(call.arguments[0])) &&
-              call.arguments[0].body.type === "BlockStatement" &&
-              isRethrowingCatch(call.arguments[0].body)
-            ))) ||
+      mayRecover(name, call.arguments) ||
       !call.arguments.every(isNonAbruptElement)
     )
-      break;
-    awaitedCalls.add(call);
-    expression = call;
-    while (expression.parent?.type === "ParenthesizedExpression") expression = expression.parent;
+      return expression;
+    calls.add(call);
+    expression = outerParens(call);
   }
-  if (dynamic && expression.parent?.type !== "AwaitExpression") {
-    let returned = expression;
-    if (returned.parent?.type === "ReturnStatement") returned = returned.parent;
-    const body = returned.parent;
-    const immediate = body?.type === "BlockStatement" ? body.parent : body;
-    if (
-      !(isFunctionExpression(immediate) || immediate?.type === "ArrowFunctionExpression") ||
-      !isImmediateInvocation(immediate, node, true)
-    )
-      return undefined;
-    let callee = immediate;
-    while (callee.parent?.type === "ParenthesizedExpression") callee = callee.parent;
-    const invocation = callee.parent;
-    if (invocation?.type !== "CallExpression" || invocation.parent?.type !== "AwaitExpression")
-      return undefined;
-    awaitedCalls.add(invocation);
-    awaitedImmediate = true;
-  }
-  if (dynamic) {
-    for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
-      if (ancestor.type !== "ArrowFunctionExpression" && !isFunctionExpression(ancestor)) continue;
-      if (!isImmediateInvocation(ancestor, node, true)) break;
-      let callee = ancestor;
-      while (callee.parent?.type === "ParenthesizedExpression") callee = callee.parent;
-      const invocation = callee.parent;
-      if (invocation?.type === "CallExpression" && invocation.parent?.type === "AwaitExpression") {
-        awaitedCalls.add(invocation);
-        awaitedImmediate = true;
-      }
-    }
-  }
-  return { calls: awaitedCalls, immediate: awaitedImmediate };
+}
+
+/** Whether a `.then()`, `.catch()` or `.finally()` call with `args` may turn a rejection into a value. */
+function mayRecover(name: string, args: Node[]): boolean {
+  if (name === "then") return args.length > 2 || (args[1] && !isNonCallable(args[1]));
+  return (
+    args.length > 1 ||
+    (name === "catch" &&
+      args[0] &&
+      !isNonCallable(args[0]) &&
+      !(
+        (args[0].type === "ArrowFunctionExpression" || isFunctionExpression(args[0])) &&
+        args[0].body.type === "BlockStatement" &&
+        isRethrowingCatch(args[0].body)
+      ))
+  );
+}
+
+/** The awaited call of the immediately invoked function that returns `expression`. */
+function awaitedReturn(expression: Node, load: Node): Node | undefined {
+  let returned = expression;
+  if (returned.parent?.type === "ReturnStatement") returned = returned.parent;
+  const body = returned.parent;
+  const immediate = body?.type === "BlockStatement" ? body.parent : body;
+  if (
+    !(isFunctionExpression(immediate) || immediate?.type === "ArrowFunctionExpression") ||
+    !isImmediateInvocation(immediate, load, true)
+  )
+    return undefined;
+  return awaitedInvocation(immediate);
+}
+
+/** The call that invokes `fn`, when that call is awaited. */
+function awaitedInvocation(fn: Node): Node | undefined {
+  const invocation = outerParens(fn).parent;
+  return invocation?.type === "CallExpression" && invocation.parent?.type === "AwaitExpression"
+    ? invocation
+    : undefined;
 }
 
 /** Whether `parent` runs `node` only on some paths, such as a branch, a callback or a catch block. */

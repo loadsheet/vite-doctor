@@ -8,6 +8,7 @@ import {
   accessName,
   isIdentifier,
   stringLiteralText,
+  outerParens,
   type Node,
 } from "./nodes.js";
 import { hasAncestor, isUnconditional } from "./unconditional.js";
@@ -165,22 +166,18 @@ export function hasRuntimeModuleSyntax(program: Node): boolean {
 // Mirrors esbuild, which keeps an unresolvable `import()` for run time instead of failing the
 // build only when directly awaited inside a `try` body of the same function or with a `.catch()` or two-argument `.then()`.
 function handlesAbsence(node: Node): boolean {
-  let target = node;
-  while (true) {
-    while (target.parent?.type === "ParenthesizedExpression") target = target.parent;
+  for (let target = outerParens(node); ;) {
     const member = target.parent;
+    if (member?.type !== "MemberExpression" || member.object !== target) break;
     const name = accessName(member);
-    let callee = member;
-    while (callee?.parent?.type === "ParenthesizedExpression") callee = callee.parent;
-    const call = callee?.parent;
-    if (member?.object !== target || call?.type !== "CallExpression" || call.callee !== callee)
-      break;
+    const callee = outerParens(member);
+    const call = callee.parent;
+    if (call?.type !== "CallExpression" || call.callee !== callee) break;
     if (name === "catch" || (name === "then" && call.arguments.length > 1)) return true;
     if (name !== "then") break;
-    target = call;
+    target = outerParens(call);
   }
-  let awaited = node;
-  while (awaited.parent?.type === "ParenthesizedExpression") awaited = awaited.parent;
+  const awaited = outerParens(node);
   if (awaited.parent?.type !== "AwaitExpression") return false;
   for (
     let child = awaited, parent = awaited.parent;

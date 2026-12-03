@@ -59,6 +59,13 @@ export function someNode(
   return false;
 }
 
+/** The outermost parenthesized expression around `node`, or `node` itself. */
+export function outerParens(node: Node): Node {
+  let current = node;
+  while (current.parent?.type === "ParenthesizedExpression") current = current.parent;
+  return current;
+}
+
 export function isWithin(node: Node, ancestor: Node): boolean {
   if (!ancestor) return false;
   for (let current = node; current; current = current.parent) if (current === ancestor) return true;
