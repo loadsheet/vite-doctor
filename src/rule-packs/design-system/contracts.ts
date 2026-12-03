@@ -62,8 +62,8 @@ export interface ComponentLimit {
 }
 
 /**
- * A Component Contract after Doctor read and normalized it. A new key is a field here and its
- * reader in `CONTRACT_KEYS`; existing fields are never reshaped.
+ * A Component Contract after Doctor read and normalized it. A new key is a field here, its reader
+ * in `CONTRACT_KEYS`, and a read in `parseContract`; existing fields are never reshaped.
  */
 export interface ComponentContract {
   /** Lowercase HTML tag names, such as `["input", "textarea"]`. Empty when the contract sets none. */
@@ -139,20 +139,11 @@ export function parseContract(value: unknown): { contract: ComponentContract } |
       problem: `it sets ${unknown.map((key) => `\`${key}\``).join(", ")}, which a Component Contract does not have (known keys: ${keys.join(", ")})`,
       remedy: `Remove the unrecognized ${unknown.length === 1 ? "key" : "keys"} or correct the spelling using the supported keys: ${keys.join(", ")}.`,
     };
-  const record = value;
-  const contract: Partial<ComponentContract> = {};
-  function readKey<Key extends keyof ComponentContract>(key: Key) {
-    const result = CONTRACT_KEYS[key](record[key]);
-    if ("problem" in result) return result;
-    contract[key] = result.value;
-  }
-  // Object.keys widens the keys to string; they are CONTRACT_KEYS' own keys.
-  for (const key of keys as Array<keyof ComponentContract>) {
-    const problem = readKey(key);
-    if (problem) return problem;
-  }
-  // The loop above set every key of ComponentContract or returned.
-  return { contract: contract as ComponentContract };
+  const replaces = CONTRACT_KEYS.replaces(value.replaces);
+  if ("problem" in replaces) return replaces;
+  const limits = CONTRACT_KEYS.limits(value.limits);
+  if ("problem" in limits) return limits;
+  return { contract: { replaces: replaces.value, limits: limits.value } };
 }
 
 function readReplaces(replaces: unknown = []): { value: string[] } | ContractProblem {
