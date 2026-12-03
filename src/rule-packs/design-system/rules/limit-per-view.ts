@@ -7,7 +7,8 @@ import {
   type RuleContext,
 } from "../../../core/index.js";
 import { camelize } from "../../../core/internal/component-facts.js";
-import { parseScript } from "../../../core/internal/script.js";
+import { staticString } from "../../../core/ast.js";
+import { parseScriptResult } from "../../../core/internal/script.js";
 import { unwrap } from "../../nuxt/rules/nuxt/nuxt-config-ast.js";
 import { pascalTag } from "../../nuxt/rules/nuxt/page-structure.js";
 import {
@@ -157,25 +158,19 @@ function passedValue(usage: ComponentUsageFact, prop: string): string | null | u
   const bindings = usage.bindings.filter((item) => camelize(item.vnodeKey) === prop);
   const attributes = usage.attributes.filter((item) => camelize(item.name) === prop);
   if (bindings.length + attributes.length > 1) return null;
-  const binding = bindings[0];
+  const binding = bindings.at(0);
   if (binding) return binding.model ? null : (stringLiteral(binding.expression) ?? null);
-  const attribute = attributes[0];
+  const attribute = attributes.at(0);
   if (attribute) return attribute.value ?? "";
   return undefined;
 }
 
 function stringLiteral(expression: string): string | undefined {
-  const program = parseScript("expression.ts", `(${expression})`) as {
-    body?: Array<{ type: string; expression?: unknown }>;
-  } | null;
-  const statement = program?.body?.length === 1 ? program.body[0] : undefined;
-  const node = unwrap(statement?.type === "ExpressionStatement" ? statement.expression : null) as
-    | { type?: string; value?: unknown; expressions?: unknown[]; quasis?: any[] }
-    | undefined;
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node?.type === "TemplateLiteral" && !node.expressions?.length)
-    return node.quasis?.[0]?.value?.cooked ?? undefined;
-  return undefined;
+  const program = parseScriptResult("expression.ts", `(${expression})`).ast;
+  const statement = program?.body.length === 1 ? program.body[0] : undefined;
+  return staticString(
+    unwrap(statement?.type === "ExpressionStatement" ? statement.expression : null),
+  );
 }
 
 function usageKey(rendered: RenderedUsage): string {
@@ -187,7 +182,7 @@ function usageKey(rendered: RenderedUsage): string {
 function report(ctx: RuleContext, finding: Finding) {
   const { declared, limit, counted, views } = finding;
   const routes = views.map(({ route }) => route);
-  const excess = counted[limit.max]!;
+  const excess = counted[limit.max];
   const component = declared.component;
   const where = (rendered: RenderedUsage) =>
     `${relative(ctx.project.root, rendered.file)}:${rendered.usage.range.line}:${rendered.usage.range.column}`;
