@@ -84,10 +84,10 @@ const v3SpacingSteps = new Map<string, number>([
   ["px", 1],
   ...[0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 20, 24, 28, 32, 36, 40]
     .concat([44, 48, 52, 56, 60, 64, 72, 80, 96])
-    .map((step) => [String(step), step * 4] as [string, number]),
+    .map((step): [string, number] => [String(step), step * 4]),
 ]);
 const v3LeadingSteps = new Map(
-  [3, 4, 5, 6, 7, 8, 9, 10].map((step) => [String(step), step * 4] as [string, number]),
+  [3, 4, 5, 6, 7, 8, 9, 10].map((step): [string, number] => [String(step), step * 4]),
 );
 
 // The v3 theme key each spacing utility reads, which a config can extend or replace.
@@ -118,22 +118,22 @@ const at16px = " (assuming a 16px root font size)";
 
 function v3Spacing(ctx: RuleContext, className: string, minor: number): ScaleReading | undefined {
   const parts = arbitraryParts.exec(className);
-  if (!parts || !/^\d+(?:\.\d+)?px$/.test(parts[5]!)) return undefined;
+  if (!parts || !/^\d+(?:\.\d+)?px$/.test(parts[5])) return undefined;
   const [, variants, leading, negative, utility, value, trailing] = parts;
-  const key = themeKey(utility!);
+  const key = themeKey(utility);
   if (!key) return undefined;
   if (
-    (minor < 3 && /^(?:(?:scroll-)?[mp][se]|start|end)$/.test(utility!)) ||
-    (minor < 4 && /^(?:size|min-w|min-h|max-w)$/.test(utility!)) ||
+    (minor < 3 && /^(?:(?:scroll-)?[mp][se]|start|end)$/.test(utility)) ||
+    (minor < 4 && /^(?:size|min-w|min-h|max-w)$/.test(utility)) ||
     (negative &&
       !/^(?:m|scroll-m|inset|top|right|bottom|left|start|end|translate-|space-|indent)/.test(
-        utility!,
+        utility,
       )) ||
     customizesTheme(ctx, key)
   )
     return { messageId: "arbitraryValue" };
   const steps = key === "lineHeight" ? v3LeadingSteps : v3SpacingSteps;
-  const px = Number.parseFloat(value!);
+  const px = Number.parseFloat(value);
   const toClass = (name: string) => `${variants}${leading}${negative}${utility}-${name}${trailing}`;
   const exact = [...steps].find(([, stepPx]) => stepPx === px);
   if (exact)
@@ -180,17 +180,18 @@ function namedCandidate(ctx: RuleContext, className: string, major: 3 | 4): stri
   const [, variants, leading, outerSign, utility, inner, trailing] = parts;
   const named = (sign: string, name: string) =>
     `${variants}${leading}${sign}${utility}-${name}${trailing}`;
-  const percent = /^(-?)(\d+(?:\.\d+)?)%$/.exec(inner!);
-  if (percent && fractionUtilities.test(utility!)) {
+  const percent = /^(-?)(\d+(?:\.\d+)?)%$/.exec(inner);
+  if (percent && fractionUtilities.test(utility)) {
     const negative = (outerSign === "-") !== (percent[1] === "-");
-    if (negative && !signedUtilities.test(utility!)) return undefined;
+    if (negative && !signedUtilities.test(utility)) return undefined;
     const name = fractions.get(Number(percent[2]));
-    return name && !customizesTheme(ctx, themeKey(utility!)!)
+    // Every fraction utility has a v3 theme key, so `themeKey` finds one.
+    return name && !customizesTheme(ctx, themeKey(utility)!)
       ? named(negative ? "-" : "", name)
       : undefined;
   }
-  const factor = /^(\d*\.?\d+)$/.exec(inner!);
-  if (factor && !outerSign && (major === 3 ? /^scale(?:-[xy])?$/ : /^scale-[xy]$/).test(utility!)) {
+  const factor = /^(\d*\.?\d+)$/.exec(inner);
+  if (factor && !outerSign && (major === 3 ? /^scale(?:-[xy])?$/ : /^scale-[xy]$/).test(utility)) {
     const value = Number(factor[1]);
     const step = Math.round(value * 100);
     if (step / 100 !== value || customizesTheme(ctx, "scale")) return undefined;
