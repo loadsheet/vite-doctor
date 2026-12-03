@@ -1,3 +1,10 @@
+import {
+  isNode,
+  scopeNode,
+  TYPE_AND_PARENS,
+  unwrapExpression,
+  type Node,
+} from "../../../../core/ast.js";
 import { parseScriptScope } from "../../../../core/internal/script-scope.js";
 import { createRule } from "../../../../core/index.js";
 import { diagnostics } from "../../../../diagnostics.js";
@@ -9,7 +16,6 @@ import {
   readViteConfigFacts,
   hasTypeDeclaration,
   memberPath,
-  type AnyNode,
 } from "../shared.js";
 import { wholeEnvDefineLeaks } from "../loadenv-define.js";
 import { readAliasInitializers } from "./aliases/index.js";
@@ -76,6 +82,14 @@ export const noUnusedDefine = createRule({
   },
 });
 
+/** Whether a definition only exists for the type checker: `declare ...` or `import type`. */
+function isTypeOnlyDefinition(node: Node | undefined): boolean {
+  return (
+    !!node &&
+    (("declare" in node && !!node.declare) || ("importKind" in node && node.importKind === "type"))
+  );
+}
+
 function defineReferences(file: string, text: string): Set<string> | undefined {
   if (file.endsWith(".vue")) return undefined;
   try {
@@ -83,12 +97,14 @@ function defineReferences(file: string, text: string): Set<string> | undefined {
       sourceType: "module",
       dialect: /\.[jt]sx$/.test(file) ? "tsx" : "ts",
     });
-    const parents = new Map<AnyNode, AnyNode>();
-    const visit = (node: AnyNode) => {
-      if (!node?.type) return;
+    // Built over the scope-manager visitor keys: the keys core's `walk` uses come from the oxc
+    // parser and differ for TypeScript nodes.
+    const parents = new Map<Node, Node>();
+    const visit = (node: Node) => {
       for (const key of visitorKeys[node.type] ?? []) {
-        for (const child of Array.isArray(node[key]) ? node[key] : [node[key]]) {
-          if (!child?.type) continue;
+        const value: unknown = Reflect.get(node, key);
+        for (const child of Array.isArray(value) ? value : [value]) {
+          if (!isNode(child)) continue;
           parents.set(child, node);
           visit(child);
         }
@@ -98,43 +114,36 @@ function defineReferences(file: string, text: string): Set<string> | undefined {
     const names = new Set<string>();
     for (const scope of scopeManager.scopes) {
       for (const reference of scope.references) {
-        const runtimeBinding = reference.resolved?.defs.some((definition) => {
-          const node = definition.node as AnyNode;
-          const parent = definition.parent as AnyNode;
-          return (
-            !node.declare &&
-            !parent?.declare &&
-            node.importKind !== "type" &&
-            parent?.importKind !== "type"
-          );
-        });
+        const runtimeBinding = reference.resolved?.defs.some(
+          (definition) =>
+            !isTypeOnlyDefinition(scopeNode(definition.node)) &&
+            !isTypeOnlyDefinition(scopeNode(definition.parent)),
+        );
+        const identifier = scopeNode(reference.identifier);
         if (
           runtimeBinding ||
           !reference.isRead() ||
           !reference.isValueReference ||
-          reference.identifier.type === "JSXIdentifier"
+          identifier.type !== "Identifier"
         )
           continue;
-        let ancestor = parents.get(reference.identifier);
+        let ancestor = parents.get(identifier);
         while (ancestor && ancestor.type !== "TSTypeQuery") ancestor = parents.get(ancestor);
         if (ancestor) continue;
-        let node: AnyNode = reference.identifier;
-        names.add(node.name);
-        while (true) {
-          const parent = parents.get(node);
+        let node: Node = identifier;
+        names.add(identifier.name);
+        for (let parent = parents.get(node); parent; parent = parents.get(node)) {
           if (
-            [
-              "TSAsExpression",
-              "TSTypeAssertion",
-              "TSNonNullExpression",
-              "TSSatisfiesExpression",
-            ].includes(parent?.type) &&
+            (parent.type === "TSAsExpression" ||
+              parent.type === "TSTypeAssertion" ||
+              parent.type === "TSNonNullExpression" ||
+              parent.type === "TSSatisfiesExpression") &&
             parent.expression === node
           ) {
             node = parent;
             continue;
           }
-          if (parent?.type !== "MemberExpression" || parent.object !== node) break;
+          if (parent.type !== "MemberExpression" || parent.object !== node) break;
           const path = memberPath(parent);
           if (path === null) break;
           names.add(path);
@@ -144,6 +153,7 @@ function defineReferences(file: string, text: string): Set<string> | undefined {
     }
     return names;
   } catch {
+    // A file that does not parse has no references to read; the caller falls back to a text search.
     return undefined;
   }
 }
@@ -211,15 +221,18 @@ export const noRuntimeObjectDefine = createRule({
         );
         for (const entry of readDefineEntriesFromCurrentFile(ctx, node)) {
           if (wholeEnv.has(`${entry.valueNode.start}:${entry.valueNode.end}`)) continue;
-          function primitive(value: AnyNode): boolean {
+          function primitive(value: Node): boolean {
             if (value.type === "ConditionalExpression")
               return primitive(value.consequent) && primitive(value.alternate);
             const raw = ctx.file.text.slice(value.start, value.end);
+            const member = unwrapExpression(value, TYPE_AND_PARENS);
             return (
               isLiteralPrimitive(raw) ||
               raw.startsWith("JSON.stringify(") ||
               (/^process\.env\.[^.]+$/.test(memberPath(value) ?? "") &&
-                bindingKeys.get(value.object.object.start) === "global:process")
+                member.type === "MemberExpression" &&
+                member.object.type === "MemberExpression" &&
+                bindingKeys.get(member.object.object.start) === "global:process")
             );
           }
           if (primitive(entry.valueNode)) continue;
