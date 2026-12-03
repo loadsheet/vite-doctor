@@ -146,6 +146,12 @@ import { store } from './store'
   <button @[store.count++]="ready" />
   <div v-pre @click="store.count++">{{ store.count++ }}</div>
   <p :title="ready &amp;&amp; (store.count = 1)" />
+  <button @click="(() => { function update() { store.count++ } update() })()" />
+  <button @click="(() => { function update(store) { store.count++ } update({}) })()" />
+  <button @click="(() => { function update() { store.count++; var store } update() })()" />
+  <p v-for="(row, i) of ok &amp;&amp; (store.count++, rows)" />
+  <p v-for="(row = &quot;x&quot;, i) of (store.count += 2, rows)" />
+  <p :title="'&#128;' &amp;&amp; (store.count += 3)" />
 </template>`;
   const result = await runRuleFixture({
     rule: capture.rule,
@@ -173,5 +179,9 @@ import { store } from './store'
     ["src/Template.vue", 8, "mutating-call", "store.items", "store.items.push($event)"],
     ["src/Template.vue", 9, "update", "store.count", "store.count++"],
     ["src/Template.vue", 11, "assignment", "store.count", "store.count = 1"],
+    ["src/Template.vue", 12, "update", "store.count", "store.count++"],
+    ["src/Template.vue", 15, "update", "store.count", "store.count++"],
+    ["src/Template.vue", 16, "assignment", "store.count", "store.count += 2"],
+    ["src/Template.vue", 17, "assignment", "store.count", "store.count += 3"],
   ]);
 });

@@ -87,6 +87,7 @@
     "cac": "catalog:prod",
     "consola": "catalog:prod",
     "defu": "catalog:prod",
+    "entities": "catalog:analysis",
     "eslint": "catalog:analysis",
     "eslint-plugin-vue": "catalog:analysis",
     "ignore": "catalog:prod",

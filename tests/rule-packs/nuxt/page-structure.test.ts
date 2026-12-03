@@ -529,6 +529,26 @@ describe("nuxt/routing/navigate-to-external", () => {
     ]);
   });
 
+  test("finds free calls within template declarations and alias defaults", async () => {
+    const body = `<button @click="(() => { function update() { navigateTo('https://function.test') } update() })()" />
+<button @click="(() => { function update(navigateTo) { navigateTo('https://local.test') } update(local) })()" />
+<Comp v-slot="{ result = navigateTo('https://slot-default.test') }" />
+<Comp v-slot="{ navigateTo, result = navigateTo('https://slot-local.test') }" />
+<p v-for="(row = navigateTo('https://for-default.test')) of rows" />
+<p v-for="(navigateTo, row = navigateTo('https://for-local.test')) of rows" />
+<p v-for="(row = &quot;x&quot;, i = navigateTo('https://for-key.test')) of rows" />`;
+    const component = page("", body);
+    const diagnostics = await run(id, { "app/pages/index.vue": component });
+    expect(
+      diagnostics.map(({ range }) => range && component.slice(range.start, range.end)),
+    ).toEqual([
+      "navigateTo('https://function.test')",
+      "navigateTo('https://slot-default.test')",
+      "navigateTo('https://for-default.test')",
+      "navigateTo('https://for-key.test')",
+    ]);
+  });
+
   test("checks the verified #imports registry instead of assuming the exported name", async () => {
     const files = {
       "app/pages/index.vue": page(

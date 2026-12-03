@@ -30,6 +30,9 @@ catalogs:
     '@vue/compiler-sfc':
       specifier: ^3.5.40
       version: 3.5.46
+    entities:
+      specifier: ^7.0.1
+      version: 7.0.1
     eslint:
       specifier: ^10.8.0
       version: 10.16.0
@@ -263,6 +266,9 @@ importers:
       defu:
         specifier: catalog:prod
         version: 6.1.7
+      entities:
+        specifier: catalog:analysis
+        version: 7.0.1
       eslint:
         specifier: catalog:analysis
         version: 10.16.0(jiti@2.7.0)(supports-color@10.2.2)
