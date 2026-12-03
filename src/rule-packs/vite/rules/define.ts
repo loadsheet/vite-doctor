@@ -1302,6 +1302,61 @@ function aliasReadMemberReturns(state: AliasState) {
   }
 }
 
+type SecretRange = [number, number];
+
+type SecretTrace = {
+  value: string;
+  start: number;
+  invoked: boolean;
+  serialized?: boolean;
+  serializationKey?: string;
+  propertyList?: string[];
+  replacer?: SecretRange;
+  replacerApplied?: boolean;
+  awaited: boolean;
+  args: SecretRange[];
+  following?: SecretRange[][];
+  receiver?: SecretRange;
+  bindings: Map<number, SecretRange[]>;
+};
+
+// State shared by every trace of one resolvesSecretAlias call. `copyRange` replaces the maps and
+// sets with copies and `source` only grows, so readers must go through this object.
+type SecretAlias = {
+  source: string;
+  initializers: Map<number, [number, number][]>;
+  memberReturns: Map<number, { range: [number, number]; getter: boolean; prefix: string }>;
+  localCalls: Set<number>;
+  shadowedPromises: Set<number>;
+  serializationHooks: Map<number, { range: [number, number]; prefix: string; getter?: boolean }>;
+  bindingKeys: Map<number, string>;
+  pending: SecretTrace[];
+  seen: Set<string>;
+  restReferences: Set<number>;
+  undefinedRange: SecretRange;
+  literals: Map<string, SecretRange>;
+  copiedRanges: boolean;
+};
+
+// State of the trace being walked: one per popped trace.
+type SecretWalk = {
+  current: SecretTrace;
+  parsed: ScriptScope;
+  serializedNodes: Set<unknown>;
+  serializationKeys: Map<unknown, string>;
+  propertyLists: Map<unknown, string[]>;
+  replacers: Map<unknown, SecretRange>;
+  replaced: Set<unknown>;
+  identifiers: Set<number>;
+  invokedNodes: Set<unknown>;
+  awaitedNodes: Set<unknown>;
+  awaitedReferences: Set<number>;
+  invokedReferences: Set<number>;
+  callArguments: Map<unknown, [number, number][]>;
+  followingCalls: Map<unknown, SecretRange[][]>;
+  nodes: unknown[];
+};
+
 function resolvesSecretAlias(
   value: string,
   start: number,
@@ -1313,68 +1368,64 @@ function resolvesSecretAlias(
   serializationHooks: Map<number, { range: [number, number]; prefix: string; getter?: boolean }>,
   bindingKeys: Map<number, string>,
 ): boolean {
-  type Range = [number, number];
-  type Trace = {
-    value: string;
-    start: number;
-    invoked: boolean;
-    serialized?: boolean;
-    serializationKey?: string;
-    propertyList?: string[];
-    replacer?: Range;
-    replacerApplied?: boolean;
-    awaited: boolean;
-    args: Range[];
-    following?: Range[][];
-    receiver?: Range;
-    bindings: Map<number, Range[]>;
+  const alias: SecretAlias = {
+    source: source + "undefined",
+    initializers,
+    memberReturns,
+    localCalls,
+    shadowedPromises,
+    serializationHooks,
+    bindingKeys,
+    pending: [{ value, start, invoked: false, awaited: false, args: [], bindings: new Map() }],
+    seen: new Set<string>(),
+    restReferences: new Set<number>(),
+    undefinedRange: [source.length, source.length + 9],
+    literals: new Map<string, SecretRange>(),
+    copiedRanges: false,
   };
-  const pending: Trace[] = [
-    { value, start, invoked: false, awaited: false, args: [], bindings: new Map() },
-  ];
-  const seen = new Set<string>();
-  const restReferences = new Set<number>();
-  const undefinedRange: Range = [source.length, source.length + 9];
-  source += "undefined";
-  const literals = new Map<string, Range>();
-  function literalRange(value: string): Range {
-    if (literals.has(value)) return literals.get(value)!;
-    const start = source.length;
-    source += JSON.stringify(value);
-    const range: Range = [start, source.length];
-    literals.set(value, range);
+  function literalRange(value: string): SecretRange {
+    if (alias.literals.has(value)) return alias.literals.get(value)!;
+    const start = alias.source.length;
+    alias.source += JSON.stringify(value);
+    const range: SecretRange = [start, alias.source.length];
+    alias.literals.set(value, range);
     return range;
   }
-  let copiedRanges = false;
-  function copyRange(range: Range, bindings: Trace["bindings"]): void {
-    if (!copiedRanges) {
-      initializers = new Map(initializers);
-      memberReturns = new Map(memberReturns);
-      serializationHooks = new Map(serializationHooks);
-      bindingKeys = new Map(bindingKeys);
-      localCalls = new Set(localCalls);
-      shadowedPromises = new Set(shadowedPromises);
-      copiedRanges = true;
+  function copyRange(range: SecretRange, bindings: SecretTrace["bindings"]): void {
+    if (!alias.copiedRanges) {
+      alias.initializers = new Map(alias.initializers);
+      alias.memberReturns = new Map(alias.memberReturns);
+      alias.serializationHooks = new Map(alias.serializationHooks);
+      alias.bindingKeys = new Map(alias.bindingKeys);
+      alias.localCalls = new Set(alias.localCalls);
+      alias.shadowedPromises = new Set(alias.shadowedPromises);
+      alias.copiedRanges = true;
     }
-    const start = source.length;
-    const text = source.slice(...range);
+    const start = alias.source.length;
+    const text = alias.source.slice(...range);
     const shift = start - range[0];
-    source += text;
-    for (const map of [initializers, memberReturns, serializationHooks, bindingKeys, bindings]) {
+    alias.source += text;
+    for (const map of [
+      alias.initializers,
+      alias.memberReturns,
+      alias.serializationHooks,
+      alias.bindingKeys,
+      bindings,
+    ]) {
       for (const [position, value] of map) {
         if (position >= range[0] && position < range[1])
           (map as Map<number, unknown>).set(position + shift, value);
       }
     }
-    for (const set of [localCalls, shadowedPromises, restReferences]) {
+    for (const set of [alias.localCalls, alias.shadowedPromises, alias.restReferences]) {
       for (const position of set) {
         if (position >= range[0] && position < range[1]) set.add(position + shift);
       }
     }
   }
   function readValue(
-    range: Range,
-    bindings: Trace["bindings"],
+    range: SecretRange,
+    bindings: SecretTrace["bindings"],
     visited = new Set<string>(),
   ): { node: AnyNode; offset: number } | undefined {
     const identity = range.join(":");
@@ -1382,12 +1433,12 @@ function resolvesSecretAlias(
     visited.add(identity);
     const offset = range[0] - 1;
     try {
-      const ast = parseScriptScope(`(${source.slice(...range)})`).ast;
+      const ast = parseScriptScope(`(${alias.source.slice(...range)})`).ast;
       let node = (ast.body[0] as AnyNode).expression;
       while (node?.type.startsWith("TS") && node.expression) node = node.expression;
       if (node?.type === "Identifier" || node?.type === "ThisExpression") {
         const ranges =
-          bindings.get(offset + node.range[0]) ?? initializers.get(offset + node.range[0]);
+          bindings.get(offset + node.range[0]) ?? alias.initializers.get(offset + node.range[0]);
         if (ranges?.length === 1) return readValue(ranges[0]!, bindings, visited);
       }
       if (node?.type === "MemberExpression") {
@@ -1417,7 +1468,7 @@ function resolvesSecretAlias(
             if (!entry && !properties.some((item) => item.key === null))
               return {
                 node: { type: "Identifier", name: "undefined", range: [1, 10] },
-                offset: undefinedRange[0] - 1,
+                offset: alias.undefinedRange[0] - 1,
               };
             if (
               entry &&
@@ -1442,7 +1493,7 @@ function resolvesSecretAlias(
               if (!selected)
                 return {
                   node: { type: "Identifier", name: "undefined", range: [1, 10] },
-                  offset: undefinedRange[0] - 1,
+                  offset: alias.undefinedRange[0] - 1,
                 };
             }
           }
@@ -1462,13 +1513,13 @@ function resolvesSecretAlias(
   function serializedProperties(
     node: AnyNode,
     offset: number,
-    bindings: Trace["bindings"],
+    bindings: SecretTrace["bindings"],
     visited = new Set<number>(),
   ): Array<{ node: AnyNode; offset: number; key: string | null }> {
     const properties = new Map<unknown, { node: AnyNode; offset: number; key: string | null }>();
     for (const property of node.properties) {
       if (property.type === "SpreadElement") {
-        const range: Range = [
+        const range: SecretRange = [
           offset + property.argument.range[0],
           offset + property.argument.range[1],
         ];
@@ -1506,8 +1557,8 @@ function resolvesSecretAlias(
     }
     return [...properties.values()];
   }
-  while (pending.length) {
-    const current = pending.pop()!;
+  while (alias.pending.length) {
+    const current = alias.pending.pop()!;
     let parsed: ScriptScope;
     try {
       parsed = parseScriptScope(`(${current.value})`);
@@ -1515,53 +1566,58 @@ function resolvesSecretAlias(
       if (looksLikeSecretName(current.value)) return true;
       continue;
     }
-    const serializedNodes = new Set<unknown>();
-    const serializationKeys = new Map<unknown, string>();
-    const propertyLists = new Map<unknown, string[]>();
-    const replacers = new Map<unknown, Range>();
-    const replaced = new Set<unknown>();
-    function serialize(from: unknown, to: unknown, key = serializationKeys.get(from) ?? "") {
-      if (!serializedNodes.has(from)) return;
-      serializedNodes.add(to);
-      const replacer = replacers.get(from);
-      if (replacer) replacers.set(to, replacer);
-      if (replaced.has(from)) replaced.add(to);
-      serializationKeys.set(to, key);
-      const list = propertyLists.get(from);
-      if (list) propertyLists.set(to, list);
+    const walk: SecretWalk = {
+      current,
+      parsed,
+      serializedNodes: new Set<unknown>(),
+      serializationKeys: new Map<unknown, string>(),
+      propertyLists: new Map<unknown, string[]>(),
+      replacers: new Map<unknown, SecretRange>(),
+      replaced: new Set<unknown>(),
+      identifiers: new Set<number>(),
+      invokedNodes: new Set<unknown>(),
+      awaitedNodes: new Set<unknown>(),
+      awaitedReferences: new Set<number>(),
+      invokedReferences: new Set<number>(),
+      callArguments: new Map<unknown, [number, number][]>(),
+      followingCalls: new Map<unknown, SecretRange[][]>(),
+      nodes: [parsed.ast],
+    };
+    function serialize(from: unknown, to: unknown, key = walk.serializationKeys.get(from) ?? "") {
+      if (!walk.serializedNodes.has(from)) return;
+      walk.serializedNodes.add(to);
+      const replacer = walk.replacers.get(from);
+      if (replacer) walk.replacers.set(to, replacer);
+      if (walk.replaced.has(from)) walk.replaced.add(to);
+      walk.serializationKeys.set(to, key);
+      const list = walk.propertyLists.get(from);
+      if (list) walk.propertyLists.set(to, list);
     }
-    const identifiers = new Set<number>();
-    const invokedNodes = new Set<unknown>();
-    const awaitedNodes = new Set<unknown>();
-    const awaitedReferences = new Set<number>();
-    const invokedReferences = new Set<number>();
-    const callArguments = new Map<unknown, [number, number][]>();
-    const followingCalls = new Map<unknown, Range[][]>();
-    if (current.invoked || current.awaited || current.serialized) {
-      const statement = parsed.ast.body[0];
+    if (walk.current.invoked || walk.current.awaited || walk.current.serialized) {
+      const statement = walk.parsed.ast.body[0];
       if (statement?.type === "ExpressionStatement") {
-        if (current.serialized) serializedNodes.add(statement.expression);
-        if (current.replacer) replacers.set(statement.expression, current.replacer);
-        if (current.replacerApplied) replaced.add(statement.expression);
-        serializationKeys.set(statement.expression, current.serializationKey ?? "");
-        if (current.propertyList) propertyLists.set(statement.expression, current.propertyList);
-        if (current.invoked) invokedNodes.add(statement.expression);
-        callArguments.set(statement.expression, current.args);
-        followingCalls.set(statement.expression, current.following ?? []);
-        if (current.awaited) awaitedNodes.add(statement.expression);
+        if (walk.current.serialized) walk.serializedNodes.add(statement.expression);
+        if (walk.current.replacer) walk.replacers.set(statement.expression, walk.current.replacer);
+        if (walk.current.replacerApplied) walk.replaced.add(statement.expression);
+        walk.serializationKeys.set(statement.expression, walk.current.serializationKey ?? "");
+        if (walk.current.propertyList)
+          walk.propertyLists.set(statement.expression, walk.current.propertyList);
+        if (walk.current.invoked) walk.invokedNodes.add(statement.expression);
+        walk.callArguments.set(statement.expression, walk.current.args);
+        walk.followingCalls.set(statement.expression, walk.current.following ?? []);
+        if (walk.current.awaited) walk.awaitedNodes.add(statement.expression);
       }
     }
-    const nodes: unknown[] = [parsed.ast];
-    while (nodes.length) {
-      const node = nodes.pop() as AnyNode;
+    while (walk.nodes.length) {
+      const node = walk.nodes.pop() as AnyNode;
       if (node.type.startsWith("TS")) {
         if (node.expression) {
           serialize(node, node.expression);
-          if (invokedNodes.has(node)) invokedNodes.add(node.expression);
-          callArguments.set(node.expression, callArguments.get(node) ?? []);
-          followingCalls.set(node.expression, followingCalls.get(node) ?? []);
-          if (awaitedNodes.has(node)) awaitedNodes.add(node.expression);
-          nodes.push(node.expression);
+          if (walk.invokedNodes.has(node)) walk.invokedNodes.add(node.expression);
+          walk.callArguments.set(node.expression, walk.callArguments.get(node) ?? []);
+          walk.followingCalls.set(node.expression, walk.followingCalls.get(node) ?? []);
+          if (walk.awaitedNodes.has(node)) walk.awaitedNodes.add(node.expression);
+          walk.nodes.push(node.expression);
         }
         continue;
       }
@@ -1574,12 +1630,12 @@ function resolvesSecretAlias(
           ))
       )
         continue;
-      const replacerRange = replacers.get(node);
+      const replacerRange = walk.replacers.get(node);
       if (
-        serializedNodes.has(node) &&
+        walk.serializedNodes.has(node) &&
         replacerRange &&
-        !replaced.has(node) &&
-        !invokedNodes.has(node) &&
+        !walk.replaced.has(node) &&
+        !walk.invokedNodes.has(node) &&
         ![
           "Identifier",
           "CallExpression",
@@ -1590,39 +1646,43 @@ function resolvesSecretAlias(
         ].includes(node.type) &&
         !(
           node.type === "ObjectExpression" &&
-          serializationHooks.has(current.start + node.range[0] - 1)
+          alias.serializationHooks.has(walk.current.start + node.range[0] - 1)
         )
       ) {
-        pending.push({
-          ...current,
-          value: source.slice(...replacerRange),
+        alias.pending.push({
+          ...walk.current,
+          value: alias.source.slice(...replacerRange),
           start: replacerRange[0],
           invoked: true,
           serialized: true,
           replacer: replacerRange,
           replacerApplied: true,
-          serializationKey: serializationKeys.get(node),
-          propertyList: propertyLists.get(node),
+          serializationKey: walk.serializationKeys.get(node),
+          propertyList: walk.propertyLists.get(node),
           args: [
-            literalRange(serializationKeys.get(node) ?? ""),
-            [current.start + node.range[0] - 1, current.start + node.range[1] - 1],
+            literalRange(walk.serializationKeys.get(node) ?? ""),
+            [walk.current.start + node.range[0] - 1, walk.current.start + node.range[1] - 1],
           ],
-          bindings: new Map(current.bindings),
+          bindings: new Map(walk.current.bindings),
         });
         continue;
       }
       if (
         ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(node.type)
       ) {
-        if (invokedNodes.has(node) && !node.generator && (!node.async || awaitedNodes.has(node))) {
+        if (
+          walk.invokedNodes.has(node) &&
+          !node.generator &&
+          (!node.async || walk.awaitedNodes.has(node))
+        ) {
           const body = node.body as AnyNode;
-          if (current.receiver && node.type !== "ArrowFunctionExpression") {
-            const receiver = current.receiver;
+          if (walk.current.receiver && node.type !== "ArrowFunctionExpression") {
+            const receiver = walk.current.receiver;
             const bindThis = (child: AnyNode) => {
               if (["FunctionExpression", "FunctionDeclaration"].includes(child.type)) return;
               if (child.type === "ThisExpression")
-                current.bindings.set(current.start + child.range[0] - 1, [receiver]);
-              for (const key of parsed.visitorKeys[child.type] ?? []) {
+                walk.current.bindings.set(walk.current.start + child.range[0] - 1, [receiver]);
+              for (const key of walk.parsed.visitorKeys[child.type] ?? []) {
                 const value = child[key];
                 if (Array.isArray(value)) value.filter(Boolean).forEach(bindThis);
                 else if (value) bindThis(value);
@@ -1631,33 +1691,33 @@ function resolvesSecretAlias(
             node.params.forEach(bindThis);
             bindThis(body);
           }
-          const args = callArguments.get(node) ?? [];
+          const args = walk.callArguments.get(node) ?? [];
           const params = node.params as AnyNode[];
-          const bindings = new Map<string, Range[]>();
-          function bind(pattern: AnyNode, range?: Range) {
+          const bindings = new Map<string, SecretRange[]>();
+          function bind(pattern: AnyNode, range?: SecretRange) {
             if (pattern.type === "AssignmentPattern") {
               if (
                 !range ||
-                (source.slice(...range) === "undefined" &&
-                  (range[0] === undefinedRange[0] ||
-                    bindingKeys.get(range[0]) === "global:undefined"))
+                (alias.source.slice(...range) === "undefined" &&
+                  (range[0] === alias.undefinedRange[0] ||
+                    alias.bindingKeys.get(range[0]) === "global:undefined"))
               )
                 range = [
-                  current.start + pattern.right.range[0] - 1,
-                  current.start + pattern.right.range[1] - 1,
+                  walk.current.start + pattern.right.range[0] - 1,
+                  walk.current.start + pattern.right.range[1] - 1,
                 ];
               bind(pattern.left, range);
             } else if (pattern.type === "Identifier") {
               bindings.set(pattern.name, range ? [range] : []);
             } else if (pattern.type === "ObjectPattern" || pattern.type === "ArrayPattern") {
-              function readValue(range: Range | undefined, visited = new Set<number>()) {
+              function readValue(range: SecretRange | undefined, visited = new Set<number>()) {
                 let value: AnyNode;
                 let offset = 0;
                 while (range && !visited.has(range[0])) {
                   visited.add(range[0]);
                   offset = range[0] - 1;
                   try {
-                    const parsed = parseScriptScope(`(${source.slice(...range)})`);
+                    const parsed = parseScriptScope(`(${alias.source.slice(...range)})`);
                     const statement = parsed.ast.body[0];
                     value =
                       statement?.type === "ExpressionStatement" ? statement.expression : undefined;
@@ -1666,8 +1726,8 @@ function resolvesSecretAlias(
                   }
                   if (value?.type !== "Identifier") break;
                   const ranges =
-                    current.bindings.get(offset + value.range[0]) ??
-                    initializers.get(offset + value.range[0]);
+                    walk.current.bindings.get(offset + value.range[0]) ??
+                    alias.initializers.get(offset + value.range[0]);
                   if (ranges?.length !== 1) break;
                   range = ranges[0];
                 }
@@ -1675,7 +1735,7 @@ function resolvesSecretAlias(
               }
               const { value, offset } = readValue(range);
               function properties(
-                range: Range | undefined,
+                range: SecretRange | undefined,
                 visited = new Set<number>(),
               ): Array<{ node: AnyNode; offset: number }> {
                 const resolved = readValue(range, visited);
@@ -1708,20 +1768,23 @@ function resolvesSecretAlias(
                 for (const property of pattern.properties) {
                   if (property.type === "RestElement") {
                     if (value?.type !== "ObjectExpression" || unknownConsumed) continue;
-                    const start = source.length;
-                    source += "{";
+                    const start = alias.source.length;
+                    alias.source += "{";
                     for (const { node, offset } of properties(range)) {
                       const key = keyOf(node, offset);
                       if (key !== null && consumed.has(key)) continue;
-                      copyRange([offset + node.range[0], offset + node.range[1]], current.bindings);
-                      source += ",";
+                      copyRange(
+                        [offset + node.range[0], offset + node.range[1]],
+                        walk.current.bindings,
+                      );
+                      alias.source += ",";
                     }
-                    source += "}";
-                    bind(property.argument, [start, source.length]);
+                    alias.source += "}";
+                    bind(property.argument, [start, alias.source.length]);
                     continue;
                   }
                   if (property.type !== "Property") continue;
-                  const key = keyOf(property, current.start - 1);
+                  const key = keyOf(property, walk.current.start - 1);
                   if (key !== null) consumed.add(key);
                   else unknownConsumed = true;
                   const match =
@@ -1732,7 +1795,7 @@ function resolvesSecretAlias(
                         )
                       : undefined;
                   if (match?.node.kind === "get") {
-                    const outcomes: Array<Range | undefined> = [];
+                    const outcomes: Array<SecretRange | undefined> = [];
                     const terminates = visitReturnValues(
                       match.node.value.body,
                       (returned) =>
@@ -1743,7 +1806,7 @@ function resolvesSecretAlias(
                       () => outcomes.push(undefined),
                     );
                     if (!terminates) outcomes.push(undefined);
-                    const alternatives = new Map<string, Range[]>();
+                    const alternatives = new Map<string, SecretRange[]>();
                     for (const outcome of outcomes) {
                       bind(property.value, outcome);
                       for (const [name, ranges] of bindings)
@@ -1765,14 +1828,17 @@ function resolvesSecretAlias(
                 pattern.elements.forEach((element: AnyNode, index: number) => {
                   if (element?.type === "RestElement" && value?.type === "ArrayExpression") {
                     const remaining = value.elements.slice(index).filter(Boolean);
-                    const start = source.length;
-                    source += "[";
+                    const start = alias.source.length;
+                    alias.source += "[";
                     remaining.forEach((item: AnyNode, position: number) => {
-                      if (position) source += ",";
-                      copyRange([offset + item.range[0], offset + item.range[1]], current.bindings);
+                      if (position) alias.source += ",";
+                      copyRange(
+                        [offset + item.range[0], offset + item.range[1]],
+                        walk.current.bindings,
+                      );
                     });
-                    source += "]";
-                    bind(element.argument, [start, source.length]);
+                    alias.source += "]";
+                    bind(element.argument, [start, alias.source.length]);
                     return;
                   }
                   const match =
@@ -1791,7 +1857,7 @@ function resolvesSecretAlias(
               bindings.set(param.argument.name, args.slice(index));
             else bind(param, args[index]);
           });
-          for (const scope of parsed.scopeManager.scopes) {
+          for (const scope of walk.parsed.scopeManager.scopes) {
             for (const reference of scope.references) {
               const definition = reference.resolved?.defs[0];
               if (definition?.type !== "Parameter" || definition.node !== node) continue;
@@ -1802,66 +1868,73 @@ function resolvesSecretAlias(
                     param.argument.name === reference.identifier.name,
                 )
               )
-                restReferences.add(current.start + reference.identifier.range[0] - 1);
-              current.bindings.set(
-                current.start + reference.identifier.range[0] - 1,
+                alias.restReferences.add(walk.current.start + reference.identifier.range[0] - 1);
+              walk.current.bindings.set(
+                walk.current.start + reference.identifier.range[0] - 1,
                 bindings.get(reference.identifier.name) ?? [],
               );
             }
           }
           const visit = (value: AnyNode) => {
-            if (awaitedNodes.has(node)) awaitedNodes.add(value);
-            const following = followingCalls.get(node) ?? [];
+            if (walk.awaitedNodes.has(node)) walk.awaitedNodes.add(value);
+            const following = walk.followingCalls.get(node) ?? [];
             if (following.length) {
-              invokedNodes.add(value);
-              callArguments.set(value, following[0]!);
-              followingCalls.set(value, following.slice(1));
+              walk.invokedNodes.add(value);
+              walk.callArguments.set(value, following[0]!);
+              walk.followingCalls.set(value, following.slice(1));
             }
             serialize(node, value);
-            nodes.push(value);
+            walk.nodes.push(value);
           };
           if (body.type !== "BlockStatement") visit(body);
           else visitReturnValues(body, visit);
         }
         continue;
       }
-      if (node.type === "ObjectExpression" && serializedNodes.has(node)) {
-        const hook = serializationHooks.get(current.start + node.range[0] - 1);
+      if (node.type === "ObjectExpression" && walk.serializedNodes.has(node)) {
+        const hook = alias.serializationHooks.get(walk.current.start + node.range[0] - 1);
         if (hook) {
-          const identity = `serialization:${JSON.stringify([serializationKeys.get(node), propertyLists.get(node)])}:${hook.range[0]}:${JSON.stringify([...current.bindings])}`;
-          if (!seen.has(identity)) {
-            seen.add(identity);
-            pending.push({
-              value: hook.prefix + source.slice(...hook.range),
+          const identity = `serialization:${JSON.stringify([walk.serializationKeys.get(node), walk.propertyLists.get(node)])}:${hook.range[0]}:${JSON.stringify([...walk.current.bindings])}`;
+          if (!alias.seen.has(identity)) {
+            alias.seen.add(identity);
+            alias.pending.push({
+              value: hook.prefix + alias.source.slice(...hook.range),
               start: hook.range[0] - hook.prefix.length,
               invoked: true,
               serialized: true,
               awaited: false,
-              args: hook.getter ? [] : [literalRange(serializationKeys.get(node) ?? "")],
+              args: hook.getter ? [] : [literalRange(walk.serializationKeys.get(node) ?? "")],
               following: hook.getter
-                ? [[literalRange(serializationKeys.get(node) ?? "")]]
+                ? [[literalRange(walk.serializationKeys.get(node) ?? "")]]
                 : undefined,
-              receiver: [current.start + node.range[0] - 1, current.start + node.range[1] - 1],
-              serializationKey: serializationKeys.get(node),
-              propertyList: propertyLists.get(node),
-              replacer: replacers.get(node),
-              replacerApplied: replaced.has(node),
-              bindings: new Map(current.bindings),
+              receiver: [
+                walk.current.start + node.range[0] - 1,
+                walk.current.start + node.range[1] - 1,
+              ],
+              serializationKey: walk.serializationKeys.get(node),
+              propertyList: walk.propertyLists.get(node),
+              replacer: walk.replacers.get(node),
+              replacerApplied: walk.replaced.has(node),
+              bindings: new Map(walk.current.bindings),
             });
           }
           continue;
         }
-        for (const property of serializedProperties(node, current.start - 1, current.bindings)) {
-          const list = propertyLists.get(node);
+        for (const property of serializedProperties(
+          node,
+          walk.current.start - 1,
+          walk.current.bindings,
+        )) {
+          const list = walk.propertyLists.get(node);
           if (list && property.key !== null && !list.includes(property.key)) continue;
           if (property.node.computed && property.key === null) {
-            const keyRange: Range = [
+            const keyRange: SecretRange = [
               property.offset + property.node.key.range[0],
               property.offset + property.node.key.range[1],
             ];
-            pending.push({
-              ...current,
-              value: source.slice(...keyRange),
+            alias.pending.push({
+              ...walk.current,
+              value: alias.source.slice(...keyRange),
               start: keyRange[0],
               serialized: false,
               invoked: false,
@@ -1870,11 +1943,14 @@ function resolvesSecretAlias(
             });
           }
           const value = property.node.value;
-          const range: Range = [property.offset + value.range[0], property.offset + value.range[1]];
+          const range: SecretRange = [
+            property.offset + value.range[0],
+            property.offset + value.range[1],
+          ];
           const prefix = property.node.method || property.node.kind === "get" ? "function" : "";
-          pending.push({
-            ...current,
-            value: prefix + source.slice(...range),
+          alias.pending.push({
+            ...walk.current,
+            value: prefix + alias.source.slice(...range),
             start: range[0] - prefix.length,
             serialized: true,
             serializationKey: property.key ?? "",
@@ -1882,39 +1958,40 @@ function resolvesSecretAlias(
             invoked: property.node.kind === "get",
             receiver:
               property.node.kind === "get"
-                ? [current.start + node.range[0] - 1, current.start + node.range[1] - 1]
+                ? [walk.current.start + node.range[0] - 1, walk.current.start + node.range[1] - 1]
                 : undefined,
             args: [],
-            replacer: replacers.get(node),
+            replacer: walk.replacers.get(node),
             replacerApplied: false,
           });
         }
         continue;
       }
-      if (node.type === "Property" && node.kind === "get" && serializedNodes.has(node))
-        invokedNodes.add(node.value);
-      if (node.type === "AwaitExpression") awaitedNodes.add(node.argument);
+      if (node.type === "Property" && node.kind === "get" && walk.serializedNodes.has(node))
+        walk.invokedNodes.add(node.value);
+      if (node.type === "AwaitExpression") walk.awaitedNodes.add(node.argument);
       if (node.type === "CallExpression") {
         if (
           memberPath(node.callee) === "JSON.stringify" &&
           node.arguments[0] &&
-          bindingKeys.get(current.start + node.callee.object.range[0] - 1) === "global:JSON"
+          alias.bindingKeys.get(walk.current.start + node.callee.object.range[0] - 1) ===
+            "global:JSON"
         ) {
           const argument = node.arguments[0];
-          serializedNodes.add(argument);
-          serializationKeys.set(argument, "");
+          walk.serializedNodes.add(argument);
+          walk.serializationKeys.set(argument, "");
           let replacer = node.arguments[1];
-          let offset = current.start - 1;
+          let offset = walk.current.start - 1;
           const visited = new Set<number>();
           while (replacer?.type === "Identifier") {
             const position = offset + replacer.range[0];
             if (visited.has(position)) break;
             visited.add(position);
-            const ranges = current.bindings.get(position) ?? initializers.get(position);
+            const ranges = walk.current.bindings.get(position) ?? alias.initializers.get(position);
             if (ranges?.length !== 1) break;
             offset = ranges[0]![0] - 1;
             try {
-              const ast = parseScriptScope(`(${source.slice(...ranges[0]!)})`).ast;
+              const ast = parseScriptScope(`(${alias.source.slice(...ranges[0]!)})`).ast;
               replacer = (ast.body[0] as AnyNode).expression;
             } catch {
               break;
@@ -1931,7 +2008,7 @@ function resolvesSecretAlias(
                 const value = element.type === "SpreadElement" ? element.argument : element;
                 const resolved = readValue(
                   [offset + value.range[0], offset + value.range[1]],
-                  current.bindings,
+                  walk.current.bindings,
                 );
                 if (element.type === "SpreadElement") {
                   if (
@@ -1946,7 +2023,7 @@ function resolvesSecretAlias(
               }
               return true;
             };
-            if (collectKeys(replacer, offset)) propertyLists.set(argument, keys);
+            if (collectKeys(replacer, offset)) walk.propertyLists.set(argument, keys);
           } else if (
             replacer &&
             [
@@ -1958,41 +2035,41 @@ function resolvesSecretAlias(
               "CallExpression",
             ].includes(replacer.type)
           ) {
-            replacers.set(argument, [offset + replacer.range[0], offset + replacer.range[1]]);
+            walk.replacers.set(argument, [offset + replacer.range[0], offset + replacer.range[1]]);
           }
-          nodes.push(argument);
+          walk.nodes.push(argument);
           continue;
         }
         if (
           memberPath(node.callee as AnyNode) === "Promise.resolve" &&
-          !shadowedPromises.has(current.start + node.callee.object.range[0] - 1)
+          !alias.shadowedPromises.has(walk.current.start + node.callee.object.range[0] - 1)
         ) {
-          if (awaitedNodes.has(node)) {
+          if (walk.awaitedNodes.has(node)) {
             const argument = (node.arguments as AnyNode[])[0];
             if (argument) {
-              awaitedNodes.add(argument);
-              nodes.push(argument);
+              walk.awaitedNodes.add(argument);
+              walk.nodes.push(argument);
             }
           }
           continue;
         }
         if (
           memberPath(node.callee as AnyNode) === "Promise.reject" &&
-          !shadowedPromises.has(current.start + node.callee.object.range[0] - 1)
+          !alias.shadowedPromises.has(walk.current.start + node.callee.object.range[0] - 1)
         )
           continue;
         function expandArguments(
           args: AnyNode[],
           offset: number,
           seen = new Set<number>(),
-        ): Range[] {
-          return args.flatMap((argument): Range[] => {
-            if (!argument) return [undefinedRange];
-            const range: Range = [offset + argument.range[0], offset + argument.range[1]];
+        ): SecretRange[] {
+          return args.flatMap((argument): SecretRange[] => {
+            if (!argument) return [alias.undefinedRange];
+            const range: SecretRange = [offset + argument.range[0], offset + argument.range[1]];
             if (argument.type !== "SpreadElement") return [range];
             const value = readValue(
               [offset + argument.argument.range[0], offset + argument.argument.range[1]],
-              current.bindings,
+              walk.current.bindings,
             );
             if (value?.node.type !== "ArrayExpression" || seen.has(value.offset)) return [range];
             return expandArguments(
@@ -2002,26 +2079,29 @@ function resolvesSecretAlias(
             );
           });
         }
-        callArguments.set(node.callee, expandArguments(node.arguments, current.start - 1));
-        followingCalls.set(
+        walk.callArguments.set(
           node.callee,
-          invokedNodes.has(node)
-            ? [callArguments.get(node) ?? [], ...(followingCalls.get(node) ?? [])]
+          expandArguments(node.arguments, walk.current.start - 1),
+        );
+        walk.followingCalls.set(
+          node.callee,
+          walk.invokedNodes.has(node)
+            ? [walk.callArguments.get(node) ?? [], ...(walk.followingCalls.get(node) ?? [])]
             : [],
         );
         serialize(node, node.callee);
-        invokedNodes.add(node.callee);
-        if (awaitedNodes.has(node)) awaitedNodes.add(node.callee);
-        if (localCalls.has(current.start + node.range[0] - 1)) {
-          nodes.push(node.callee);
+        walk.invokedNodes.add(node.callee);
+        if (walk.awaitedNodes.has(node)) walk.awaitedNodes.add(node.callee);
+        if (alias.localCalls.has(walk.current.start + node.range[0] - 1)) {
+          walk.nodes.push(node.callee);
           continue;
         }
       }
       if (node.type === "MemberExpression") {
-        const position = current.start + node.object.range[0] - 1;
+        const position = walk.current.start + node.object.range[0] - 1;
         if (
           node.object.type === "Identifier" &&
-          restReferences.has(position) &&
+          alias.restReferences.has(position) &&
           node.computed &&
           node.property.type === "Literal"
         ) {
@@ -2029,62 +2109,65 @@ function resolvesSecretAlias(
           const index = Number(key);
           const range =
             Number.isInteger(index) && index >= 0 && index < 2 ** 32 - 1 && String(index) === key
-              ? current.bindings.get(position)?.[index]
+              ? walk.current.bindings.get(position)?.[index]
               : undefined;
           if (range)
-            pending.push({
-              ...current,
-              value: source.slice(...range),
+            alias.pending.push({
+              ...walk.current,
+              value: alias.source.slice(...range),
               start: range[0],
-              invoked: invokedNodes.has(node),
-              args: callArguments.get(node) ?? [],
+              invoked: walk.invokedNodes.has(node),
+              args: walk.callArguments.get(node) ?? [],
             });
           continue;
         }
-        const member = memberReturns.get(current.start + node.range[0] - 1);
-        if (member && (invokedNodes.has(node) || member.getter)) {
-          const awaited = awaitedNodes.has(node);
-          const identity = `${JSON.stringify([current.replacer, current.replacerApplied, serializationKeys.get(node), propertyLists.get(node)])}:${member.range[0]}:${current.start + node.object.range[0] - 1}:member:${awaited}:${serializedNodes.has(node)}:${JSON.stringify(callArguments.get(node))}:${JSON.stringify([...current.bindings])}:${JSON.stringify(followingCalls.get(node))}`;
-          if (!seen.has(identity)) {
-            seen.add(identity);
-            pending.push({
+        const member = alias.memberReturns.get(walk.current.start + node.range[0] - 1);
+        if (member && (walk.invokedNodes.has(node) || member.getter)) {
+          const awaited = walk.awaitedNodes.has(node);
+          const identity = `${JSON.stringify([walk.current.replacer, walk.current.replacerApplied, walk.serializationKeys.get(node), walk.propertyLists.get(node)])}:${member.range[0]}:${walk.current.start + node.object.range[0] - 1}:member:${awaited}:${walk.serializedNodes.has(node)}:${JSON.stringify(walk.callArguments.get(node))}:${JSON.stringify([...walk.current.bindings])}:${JSON.stringify(walk.followingCalls.get(node))}`;
+          if (!alias.seen.has(identity)) {
+            alias.seen.add(identity);
+            alias.pending.push({
               receiver: [
-                current.start + node.object.range[0] - 1,
-                current.start + node.object.range[1] - 1,
+                walk.current.start + node.object.range[0] - 1,
+                walk.current.start + node.object.range[1] - 1,
               ],
-              value: member.prefix + source.slice(...member.range),
+              value: member.prefix + alias.source.slice(...member.range),
               start: member.range[0] - member.prefix.length,
-              serialized: serializedNodes.has(node),
-              serializationKey: serializationKeys.get(node),
-              propertyList: propertyLists.get(node),
-              replacer: replacers.get(node),
-              replacerApplied: replaced.has(node),
+              serialized: walk.serializedNodes.has(node),
+              serializationKey: walk.serializationKeys.get(node),
+              propertyList: walk.propertyLists.get(node),
+              replacer: walk.replacers.get(node),
+              replacerApplied: walk.replaced.has(node),
               invoked: true,
               awaited,
-              args: callArguments.get(node) ?? [],
-              following: followingCalls.get(node),
-              bindings: new Map(current.bindings),
+              args: walk.callArguments.get(node) ?? [],
+              following: walk.followingCalls.get(node),
+              bindings: new Map(walk.current.bindings),
             });
           }
           continue;
         }
-        const range: Range = [current.start + node.range[0] - 1, current.start + node.range[1] - 1];
-        const selected = readValue(range, current.bindings);
+        const range: SecretRange = [
+          walk.current.start + node.range[0] - 1,
+          walk.current.start + node.range[1] - 1,
+        ];
+        const selected = readValue(range, walk.current.bindings);
         if (selected && selected.offset + selected.node.range[0] !== range[0]) {
           const start = selected.offset + selected.node.range[0];
-          pending.push({
-            ...current,
-            value: source.slice(start, selected.offset + selected.node.range[1]),
+          alias.pending.push({
+            ...walk.current,
+            value: alias.source.slice(start, selected.offset + selected.node.range[1]),
             start,
-            invoked: invokedNodes.has(node),
-            serialized: serializedNodes.has(node),
-            serializationKey: serializationKeys.get(node),
-            propertyList: propertyLists.get(node),
-            replacer: replacers.get(node),
-            replacerApplied: replaced.has(node),
-            awaited: awaitedNodes.has(node),
-            args: callArguments.get(node) ?? [],
-            following: followingCalls.get(node),
+            invoked: walk.invokedNodes.has(node),
+            serialized: walk.serializedNodes.has(node),
+            serializationKey: walk.serializationKeys.get(node),
+            propertyList: walk.propertyLists.get(node),
+            replacer: walk.replacers.get(node),
+            replacerApplied: walk.replaced.has(node),
+            awaited: walk.awaitedNodes.has(node),
+            args: walk.callArguments.get(node) ?? [],
+            following: walk.followingCalls.get(node),
           });
           continue;
         }
@@ -2096,17 +2179,17 @@ function resolvesSecretAlias(
           continue;
       }
       if (node.type === "Property") {
-        const list = propertyLists.get(node);
+        const list = walk.propertyLists.get(node);
         const key =
           node.key?.type === "TemplateLiteral" && node.key.expressions.length === 0
             ? node.key.quasis[0].value.cooked
             : propertyName(node.key);
         if (list && key !== null && !list.includes(key)) continue;
-        serializationKeys.set(node.value, key ?? "");
-        if (list) propertyLists.set(node.value, list);
-        if (node.computed) nodes.push(node.key);
+        walk.serializationKeys.set(node.value, key ?? "");
+        if (list) walk.propertyLists.set(node.value, list);
+        if (node.computed) walk.nodes.push(node.key);
         serialize(node, node.value, key ?? "");
-        nodes.push(node.value);
+        walk.nodes.push(node.value);
         continue;
       }
       if (
@@ -2121,16 +2204,19 @@ function resolvesSecretAlias(
         return true;
       if (node.type === "LogicalExpression") {
         const resolvedLeft = readValue(
-          [current.start + node.left.range[0] - 1, current.start + node.left.range[1] - 1],
-          current.bindings,
+          [
+            walk.current.start + node.left.range[0] - 1,
+            walk.current.start + node.left.range[1] - 1,
+          ],
+          walk.current.bindings,
         );
         const left = resolvedLeft?.node;
         const isUndefined =
           (left?.type === "UnaryExpression" && left.operator === "void") ||
           (left?.type === "Identifier" &&
             left.name === "undefined" &&
-            (resolvedLeft!.offset + left.range[0] === undefinedRange[0] ||
-              bindingKeys.get(resolvedLeft!.offset + left.range[0]) === "global:undefined"));
+            (resolvedLeft!.offset + left.range[0] === alias.undefinedRange[0] ||
+              alias.bindingKeys.get(resolvedLeft!.offset + left.range[0]) === "global:undefined"));
         let branches = [node.left, node.right];
         const isTruthyObject =
           left &&
@@ -2160,20 +2246,20 @@ function resolvesSecretAlias(
         }
         for (const branch of branches) {
           serialize(node, branch);
-          if (invokedNodes.has(node)) invokedNodes.add(branch);
-          if (awaitedNodes.has(node)) awaitedNodes.add(branch);
-          callArguments.set(branch, callArguments.get(node) ?? []);
-          followingCalls.set(branch, followingCalls.get(node) ?? []);
+          if (walk.invokedNodes.has(node)) walk.invokedNodes.add(branch);
+          if (walk.awaitedNodes.has(node)) walk.awaitedNodes.add(branch);
+          walk.callArguments.set(branch, walk.callArguments.get(node) ?? []);
+          walk.followingCalls.set(branch, walk.followingCalls.get(node) ?? []);
         }
-        nodes.push(...branches);
+        walk.nodes.push(...branches);
         continue;
       }
       if (node.type === "ConditionalExpression") {
         let branches = [node.consequent, node.alternate];
         const test = node.test;
         const resolvedTest = readValue(
-          [current.start + test.range[0] - 1, current.start + test.range[1] - 1],
-          current.bindings,
+          [walk.current.start + test.range[0] - 1, walk.current.start + test.range[1] - 1],
+          walk.current.bindings,
         )?.node;
         if (resolvedTest?.type === "Literal")
           branches = [resolvedTest.value ? node.consequent : node.alternate];
@@ -2182,12 +2268,18 @@ function resolvesSecretAlias(
           ["===", "!==", "==", "!="].includes(test.operator)
         ) {
           const left = readValue(
-            [current.start + test.left.range[0] - 1, current.start + test.left.range[1] - 1],
-            current.bindings,
+            [
+              walk.current.start + test.left.range[0] - 1,
+              walk.current.start + test.left.range[1] - 1,
+            ],
+            walk.current.bindings,
           )?.node;
           const right = readValue(
-            [current.start + test.right.range[0] - 1, current.start + test.right.range[1] - 1],
-            current.bindings,
+            [
+              walk.current.start + test.right.range[0] - 1,
+              walk.current.start + test.right.range[1] - 1,
+            ],
+            walk.current.bindings,
           )?.node;
           if (
             left?.type === "Literal" &&
@@ -2203,78 +2295,81 @@ function resolvesSecretAlias(
         }
         for (const branch of branches) {
           serialize(node, branch);
-          if (invokedNodes.has(node)) invokedNodes.add(branch);
-          callArguments.set(branch, callArguments.get(node) ?? []);
-          followingCalls.set(branch, followingCalls.get(node) ?? []);
+          if (walk.invokedNodes.has(node)) walk.invokedNodes.add(branch);
+          walk.callArguments.set(branch, walk.callArguments.get(node) ?? []);
+          walk.followingCalls.set(branch, walk.followingCalls.get(node) ?? []);
         }
-        if (awaitedNodes.has(node)) {
-          awaitedNodes.add(node.consequent);
-          awaitedNodes.add(node.alternate);
+        if (walk.awaitedNodes.has(node)) {
+          walk.awaitedNodes.add(node.consequent);
+          walk.awaitedNodes.add(node.alternate);
         }
-        nodes.push(...branches);
+        walk.nodes.push(...branches);
         continue;
       }
       if (node.type === "SequenceExpression") {
         const last = (node.expressions as unknown[]).at(-1);
         serialize(node, last);
-        if (invokedNodes.has(node)) invokedNodes.add(last);
-        callArguments.set(last, callArguments.get(node) ?? []);
-        followingCalls.set(last, followingCalls.get(node) ?? []);
-        if (awaitedNodes.has(node)) awaitedNodes.add(last);
-        nodes.push(last);
+        if (walk.invokedNodes.has(node)) walk.invokedNodes.add(last);
+        walk.callArguments.set(last, walk.callArguments.get(node) ?? []);
+        walk.followingCalls.set(last, walk.followingCalls.get(node) ?? []);
+        if (walk.awaitedNodes.has(node)) walk.awaitedNodes.add(last);
+        walk.nodes.push(last);
         continue;
       }
       if (node.type === "Identifier") {
-        identifiers.add(node.range[0]);
-        if (invokedNodes.has(node)) invokedReferences.add(node.range[0]);
-        if (awaitedNodes.has(node)) awaitedReferences.add(node.range[0]);
+        walk.identifiers.add(node.range[0]);
+        if (walk.invokedNodes.has(node)) walk.invokedReferences.add(node.range[0]);
+        if (walk.awaitedNodes.has(node)) walk.awaitedReferences.add(node.range[0]);
       }
-      for (const key of parsed.visitorKeys[node.type] ?? []) {
+      for (const key of walk.parsed.visitorKeys[node.type] ?? []) {
         const child = node[key];
         const children = Array.isArray(child) ? child.filter(Boolean) : child ? [child] : [];
-        if (serializedNodes.has(node) && node.type !== "MemberExpression")
+        if (walk.serializedNodes.has(node) && node.type !== "MemberExpression")
           children.forEach((child, index) => {
-            serializedNodes.add(child);
-            const replacer = replacers.get(node);
-            if (replacer) replacers.set(child, replacer);
-            if (node.type !== "ArrayExpression" && replaced.has(node)) replaced.add(child);
-            serializationKeys.set(
+            walk.serializedNodes.add(child);
+            const replacer = walk.replacers.get(node);
+            if (replacer) walk.replacers.set(child, replacer);
+            if (node.type !== "ArrayExpression" && walk.replaced.has(node))
+              walk.replaced.add(child);
+            walk.serializationKeys.set(
               child,
-              node.type === "ArrayExpression" ? String(index) : (serializationKeys.get(node) ?? ""),
+              node.type === "ArrayExpression"
+                ? String(index)
+                : (walk.serializationKeys.get(node) ?? ""),
             );
-            const list = propertyLists.get(node);
-            if (list) propertyLists.set(child, list);
+            const list = walk.propertyLists.get(node);
+            if (list) walk.propertyLists.set(child, list);
           });
-        nodes.push(...children);
+        walk.nodes.push(...children);
       }
     }
-    for (const scope of parsed.scopeManager.scopes) {
+    for (const scope of walk.parsed.scopeManager.scopes) {
       for (const reference of scope.references) {
-        if (!reference.isValueReference || !identifiers.has(reference.identifier.range[0]))
+        if (!reference.isValueReference || !walk.identifiers.has(reference.identifier.range[0]))
           continue;
-        const offset = current.start + reference.identifier.range[0] - 1;
-        const ranges = current.bindings.get(offset) ?? initializers.get(offset);
+        const offset = walk.current.start + reference.identifier.range[0] - 1;
+        const ranges = walk.current.bindings.get(offset) ?? alias.initializers.get(offset);
         for (const range of ranges ?? []) {
-          const serialized = serializedNodes.has(reference.identifier);
-          const invoked = invokedReferences.has(reference.identifier.range[0]);
-          const awaited = awaitedReferences.has(reference.identifier.range[0]);
-          const identity = `${JSON.stringify([current.replacer, current.replacerApplied, serializationKeys.get(reference.identifier), propertyLists.get(reference.identifier)])}:${range[0]}:${invoked}:${awaited}:${serialized}:${JSON.stringify(callArguments.get(reference.identifier))}:${JSON.stringify([...current.bindings])}:${JSON.stringify(followingCalls.get(reference.identifier))}`;
-          if (seen.has(identity)) continue;
-          seen.add(identity);
-          const initializer = source.slice(...range);
-          pending.push({
+          const serialized = walk.serializedNodes.has(reference.identifier);
+          const invoked = walk.invokedReferences.has(reference.identifier.range[0]);
+          const awaited = walk.awaitedReferences.has(reference.identifier.range[0]);
+          const identity = `${JSON.stringify([walk.current.replacer, walk.current.replacerApplied, walk.serializationKeys.get(reference.identifier), walk.propertyLists.get(reference.identifier)])}:${range[0]}:${invoked}:${awaited}:${serialized}:${JSON.stringify(walk.callArguments.get(reference.identifier))}:${JSON.stringify([...walk.current.bindings])}:${JSON.stringify(walk.followingCalls.get(reference.identifier))}`;
+          if (alias.seen.has(identity)) continue;
+          alias.seen.add(identity);
+          const initializer = alias.source.slice(...range);
+          alias.pending.push({
             value: initializer,
             start: range[0],
             invoked,
             serialized,
-            serializationKey: serializationKeys.get(reference.identifier),
-            propertyList: propertyLists.get(reference.identifier),
-            replacer: replacers.get(reference.identifier),
-            replacerApplied: replaced.has(reference.identifier),
+            serializationKey: walk.serializationKeys.get(reference.identifier),
+            propertyList: walk.propertyLists.get(reference.identifier),
+            replacer: walk.replacers.get(reference.identifier),
+            replacerApplied: walk.replaced.has(reference.identifier),
             awaited,
-            args: callArguments.get(reference.identifier) ?? [],
-            following: followingCalls.get(reference.identifier),
-            bindings: new Map(current.bindings),
+            args: walk.callArguments.get(reference.identifier) ?? [],
+            following: walk.followingCalls.get(reference.identifier),
+            bindings: new Map(walk.current.bindings),
           });
         }
       }
