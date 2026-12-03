@@ -4,6 +4,7 @@ import type { ProjectInfo, RuleContext } from "../../../core/index.js";
 import { isRecord } from "../../../core/internal/utils.js";
 import { diagnostics } from "../diagnostics.js";
 import { createRule } from "./shared.js";
+import { formatList } from "./format-list.js";
 import {
   nitroFileRoutePath,
   type NitroServerFile,
@@ -62,7 +63,7 @@ export const requireDefaultHandler = createRule({
     const allowedExports = new Set(allowedExportsOption(ctx.options));
     return {
       Program(node) {
-        const { defaultExport, defaultLocal, defaultValue, runtimeExports } = moduleExports(node);
+        const { defaultExport, defaultLocal, defaultValue, runtimeExports } = routeExports(node);
         if (!defaultExport) {
           if (hasCommonJsDefault(node)) return;
           reportMissingHandler(ctx, route, runtimeExports);
@@ -148,7 +149,7 @@ function reportExtraExports(ctx: RuleContext, route: NitroServerFile, node: Node
   );
 }
 
-function moduleExports(program: Program) {
+function routeExports(program: Program) {
   let defaultExport = false;
   let defaultLocal: string | undefined;
   let defaultValue: Node | undefined;
@@ -162,7 +163,7 @@ function moduleExports(program: Program) {
       defaultExport = true;
     } else if (statement.type === "ExportAllDeclaration") {
       if (statement.exportKind === "type") continue;
-      const exported = moduleExportName(statement.exported);
+      const exported = nameOf(statement.exported);
       if (exported === "default") defaultExport = true;
       else
         runtimeExports.push({
@@ -178,11 +179,11 @@ function moduleExports(program: Program) {
       }
       for (const specifier of statement.specifiers) {
         if (specifier.exportKind === "type") continue;
-        const exported = moduleExportName(specifier.exported);
+        const exported = nameOf(specifier.exported);
         if (exported === "default") {
           defaultExport = true;
           if (!statement.source) {
-            defaultLocal = moduleExportName(specifier.local);
+            defaultLocal = nameOf(specifier.local);
             defaultValue = specifier.local;
           }
         } else if (exported) names.push(exported);
@@ -219,12 +220,12 @@ function nonHandlerDescription(
     value.type === "ArrowFunctionExpression"
   ) {
     if (!hasNonEventParameters(value.params)) return undefined;
-    const name = moduleExportName(value.id);
+    const name = nameOf(value.id);
     const params = value.params.flatMap((param) => patternNames(param)).join(", ");
     return { label: `${name ? `${name}(), ` : ""}a function that takes (${params})`, name };
   }
   if (value.type === "ClassDeclaration" || value.type === "ClassExpression") {
-    const name = moduleExportName(value.id);
+    const name = nameOf(value.id);
     return { label: name ? `the class ${name}` : "a class", name };
   }
   if (value.type === "ObjectExpression") {
@@ -288,7 +289,7 @@ function isHandlerObject(node: NodeOf<"ObjectExpression">, program?: Program) {
       hasUnknown = true;
       continue;
     }
-    const key = property.computed ? undefined : moduleExportName(property.key);
+    const key = property.computed ? undefined : nameOf(property.key);
     if (key === undefined) {
       hasUnknown = true;
       continue;
@@ -354,21 +355,22 @@ function isTypeOnlyDeclaration(declaration: Declaration) {
   );
 }
 
+// Unlike nitro-package's copy, this names destructured bindings too.
 function declarationNames(declaration: Declaration): string[] {
   if (declaration.type === "VariableDeclaration")
     return declaration.declarations.flatMap((item) => patternNames(item.id));
-  const name = moduleExportName(declaration.id);
+  const name = nameOf(declaration.id);
   return name ? [name] : [];
 }
 
 function declaredName(node: Node): string | undefined {
   if (node.type === "Identifier") return node.name;
   if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration")
-    return moduleExportName(node.id);
+    return nameOf(node.id);
   return undefined;
 }
 
-function moduleExportName(node: Node | null | undefined): string | undefined {
+function nameOf(node: Node | null | undefined): string | undefined {
   if (node?.type === "Identifier") return node.name;
   if (node?.type === "Literal" && typeof node.value === "string") return node.value;
   return undefined;
@@ -380,7 +382,5 @@ function utilsDir(project: ProjectInfo, route: NitroServerFile) {
 }
 
 function formatNames(names: string[]) {
-  const quoted = names.map((name) => (name.startsWith("* from") ? `export ${name}` : name));
-  if (quoted.length <= 1) return quoted[0] ?? "";
-  return `${quoted.slice(0, -1).join(", ")} and ${quoted.at(-1)}`;
+  return formatList(names.map((name) => (name.startsWith("* from") ? `export ${name}` : name)));
 }

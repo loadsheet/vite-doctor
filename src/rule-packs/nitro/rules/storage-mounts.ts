@@ -1,4 +1,3 @@
-import type { ObjectExpression } from "oxc-parser";
 import { isAbsolute, relative, resolve } from "pathe";
 import type { NuxtNitroStorage, RuleContext } from "../../../core/index.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
@@ -14,7 +13,8 @@ import {
   nitroMajor,
   nitroScanDirs,
   scannedNitroModuleDirs,
-  type NitroConfigSource,
+  staticKeyNames,
+  type ConfigObject,
 } from "./nitro-config.js";
 import { constInitializer, isStorageCall, memberName, walk } from "./nitro-handlers.js";
 import { nitroServerDirs } from "./server-layout.js";
@@ -52,8 +52,6 @@ const NITRO_2_NON_NODE = /^(?:cloudflare(?:-|$)|deno$|deno-deploy$|vercel-edge$)
 const SCRIPT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const MODULE_SCRIPT = /\.(?:[cm]?js|[cm]?ts)$/;
 const MAX_MODULE_FILES = 400;
-
-type ConfigObject = NonNullable<NitroConfigSource["nitro"]>;
 
 /**
  * The storage mounts a production build gets from config, recorded in the Project Inventory as
@@ -283,18 +281,6 @@ function readNuxtModules(ctx: RuleContext, nuxt: ConfigObject, gaps: string[]): 
     }
   }
   return true;
-}
-
-/** The object's key names, or undefined when a spread or computed key hides one (`hasOpaqueKeys`). */
-function staticKeyNames(object: ObjectExpression): string[] | undefined {
-  const names: string[] = [];
-  for (const property of object.properties) {
-    const name =
-      property.type === "Property" && !property.computed ? propertyKey(property.key) : null;
-    if (name === null) return undefined;
-    names.push(name);
-  }
-  return names;
 }
 
 /** The script files of a Nuxt module, or undefined when Doctor cannot find or bound them. */

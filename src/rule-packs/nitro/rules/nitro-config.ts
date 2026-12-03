@@ -19,7 +19,7 @@ import {
 } from "./nitro-static-config.js";
 
 /** A config object: a parsed object literal, or an empty one Doctor made for a missing key. */
-type ConfigObject = Pick<ObjectExpression, "type" | "properties">;
+export type ConfigObject = Pick<ObjectExpression, "type" | "properties">;
 
 export interface NitroConfigSource {
   /** Absolute path of the config file. */
@@ -103,10 +103,19 @@ export function findProperty(
 
 /** Whether the object can hold keys Doctor cannot name: spreads or computed keys. */
 export function hasOpaqueKeys(object: ConfigObject): boolean {
-  return object.properties.some(
-    (property) =>
-      property.type !== "Property" || property.computed || propertyKey(property.key) === null,
-  );
+  return staticKeyNames(object) === undefined;
+}
+
+/** The object's key names, or undefined when a spread or computed key hides one. */
+export function staticKeyNames(object: ConfigObject): string[] | undefined {
+  const names: string[] = [];
+  for (const property of object.properties) {
+    const name =
+      property.type === "Property" && !property.computed ? propertyKey(property.key) : null;
+    if (name === null) return undefined;
+    names.push(name);
+  }
+  return names;
 }
 
 /**
@@ -165,6 +174,7 @@ export function nitroScanDirs(ctx: RuleContext): string[] {
   return result;
 }
 
+/** `file` is under a Nitro scan directory. Unlike server-layout's, tests and configs count. */
 export function isNitroRuntimeFile(ctx: RuleContext, file: string): boolean {
   return nitroScanDirs(ctx).some((dir) => isInside(dir, file));
 }
@@ -201,6 +211,7 @@ export function isNitroHandlerFile(ctx: RuleContext, file: string): boolean {
   });
 }
 
+// Unlike require-absolute-generated-paths' copy, the parent directory `..` is not inside.
 function isInside(dir: string, file: string): boolean {
   const path = relative(dir, file);
   return !!path && !isAbsolute(path) && path !== ".." && !path.startsWith("../");
