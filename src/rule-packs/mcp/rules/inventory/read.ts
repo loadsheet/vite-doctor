@@ -9,6 +9,7 @@ import type { CallExpression } from "oxc-parser";
 import {
   type Node,
   propertyName,
+  scopeNode,
   staticString,
   TYPE_AND_PARENS,
   unwrapExpression,
@@ -34,7 +35,6 @@ import {
   type ParsedModule,
   type ProjectModules,
   resolveIdentifier,
-  scopeNode,
   SCRIPT_FILE,
   type ToolCall,
 } from "./modules.js";

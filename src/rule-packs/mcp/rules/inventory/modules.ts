@@ -18,11 +18,11 @@ import type {
   Program,
 } from "oxc-parser";
 import {
-  isNode,
   isNodeOf,
   type Node,
   type NodeOf,
   propertyName,
+  scopeNode,
   walk,
 } from "../../../../core/ast.js";
 import type { McpLibrary } from "../shared.js";
@@ -60,14 +60,6 @@ export function isFunction(node: Node | null | undefined): node is FunctionNode 
     node?.type === "FunctionExpression" ||
     node?.type === "ArrowFunctionExpression"
   );
-}
-
-/**
- * A node of the scope AST as an oxc node. `parseScriptScope` builds that AST with oxc too, but
- * scope-manager types its nodes as typescript-eslint's, so this checks instead of casting.
- */
-export function scopeNode(node: unknown): Node | undefined {
-  return isNode(node) ? node : undefined;
 }
 
 export interface ProjectModules {
@@ -298,8 +290,7 @@ export function resolveIdentifier(
         definition.type === "FunctionName" &&
         module.stableFunctions.has(definition.node.range[0])
       ) {
-        const node = scopeNode(definition.node);
-        if (node) return { module, node };
+        return { module, node: scopeNode(definition.node) };
       }
       if (definition.type === "Variable" && definition.parent.kind === "const") {
         const local = module.constants.get(definition.name.range[0]);
