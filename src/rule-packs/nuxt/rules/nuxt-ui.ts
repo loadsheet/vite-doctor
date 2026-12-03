@@ -10,10 +10,8 @@ import {
 } from "../../../core/index.js";
 import { loadVueCompilerSfc } from "../../../core/internal/lazy-parsers.js";
 import { splitByCase } from "../../../core/internal/split-by-case.js";
-import { TemplateNodeType, walkTemplate } from "../../../core/rule-authoring.js";
+import { TemplateNodeType, walkTemplate, type AnyNode } from "../../../core/rule-authoring.js";
 import { diagnostics } from "../diagnostics.js";
-
-type AnyNode = any;
 
 export const requireUAppRoot = createRule({
   meta: {

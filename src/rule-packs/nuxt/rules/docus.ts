@@ -8,8 +8,7 @@ import {
   normalizeRoute,
   otherRouteOwners,
 } from "./docus-links.js";
-
-type AnyNode = any;
+import type { AnyNode } from "../../../core/rule-authoring.js";
 
 const ALLOWED_DOCUS_APP_CONFIG_KEYS = new Set([
   "docus",

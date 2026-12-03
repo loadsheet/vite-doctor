@@ -1,5 +1,5 @@
 import { isAbsolute, resolve } from "pathe";
-import { nativeMatch, sha256 } from "../../../core/internal/utils.js";
+import { isRecord, nativeMatch, sha256 } from "../../../core/internal/utils.js";
 
 export const BUILD_EVIDENCE_RULE = "vite/build/no-node-builtin-in-client-chunk";
 
@@ -125,8 +125,4 @@ function isEnvironment(value: unknown): value is ViteBuildEnvironment {
 
 function isStrings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

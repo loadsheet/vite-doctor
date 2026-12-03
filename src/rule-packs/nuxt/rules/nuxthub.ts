@@ -19,7 +19,7 @@ import {
   recordRouteRulesGap,
 } from "../../../core/internal/route-rules.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
-import { walkScriptLocal } from "../../../core/rule-authoring.js";
+import { walkScriptLocal, type AnyNode } from "../../../core/rule-authoring.js";
 import {
   h3Name,
   eventMemberDependency,
@@ -34,8 +34,6 @@ import {
   readStaticConfigOptions,
 } from "../../nitro/rules/server-layout.js";
 import { diagnostics } from "../diagnostics.js";
-
-type AnyNode = any;
 
 function propertyName(property: AnyNode) {
   if (!property.computed && property.key?.type === "Identifier") return property.key.name;

@@ -7,6 +7,7 @@ import { owningWorkspacePackage } from "../../../core/internal/workspace-package
 import { diagnostics } from "../../../diagnostics.js";
 import { htmlModuleScripts, importSites } from "./html-module-scripts.js";
 import type { AnyNode } from "./shared.js";
+import { isRecord } from "../../../core/internal/utils.js";
 
 const MIN_BARREL_MODULES = 3;
 const MAX_TRACE_DEPTH = 8;
@@ -649,8 +650,4 @@ function exportName(node: AnyNode): string | null {
   if (!node) return null;
   if (node.type === "Identifier") return node.name;
   return typeof node.value === "string" ? node.value : null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

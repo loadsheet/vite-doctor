@@ -53,7 +53,8 @@ These are defaults, not laws. If you think one should be ignored, say so loudly 
 - prefer existing libraries and modern tools when they fit; use AI tooling freely, but review the result against `CONTEXT.md` and these rules;
 - prefer inspectable artifacts (code, tests, reports, CLI output, manifests) over dashboards and hidden state;
 - if a task contradicts `CONTEXT.md` or these rules, say so before changing the model;
-- comments are rare and explain why, never what.
+- comments are rare and explain why, never what;
+- if a change contradicts a statement in `AGENTS.md` or `CONTEXT.md`, fix that statement in the same commit. Docs describe the current state.
 
 ## Working here
 
@@ -64,3 +65,20 @@ These are defaults, not laws. If you think one should be ignored, say so loudly 
 - Available CLIs: `gh`, `vercel`, `wrangler`. Never use `npx nuxthub`; it is deprecated. Deployments happen through git push and Cloudflare CI.
 - Prefer the Browser skill over agent-browser, Chromium, or Playwright for local web targets unless asked otherwise.
 - Other agents may be working in parallel. Don't overwrite changes you didn't make; inspect collisions and adapt around them.
+
+## Easy to break
+
+- Shared AST helpers live in `src/core/rule-authoring.ts`, small value helpers (`isRecord`, `escapeRegExp`, `sha256`) in `src/core/internal/utils.ts`, and pack helpers start in each pack's `shared.ts` under `rules/` (the package pack has none); some live beside the rules that use them, such as Nitro's `nitro-handlers.ts`.
+- Before writing `unwrap*`, `memberName`, `propertyName`, `isRecord` or `escapeRegExp`, search `rg -n "export function <name>" src`. Import an existing one when it handles the same nodes; same-named AST helpers can differ in which wrappers they see, and that changes what a rule reports.
+- `AnyNode` is declared once, in `src/core/rule-authoring.ts`. Import it; don't declare another `type X = any`.
+- The `unwrapExpression` variants differ in which wrappers they strip; the TypeScript pack's also strips `await` and optional chains. Merging them changes what rules report.
+- `escapeRegExp` in `src/rule-packs/nuxt/module.ts` also escapes `-`; it is not the shared one.
+
+## Quick checks
+
+| Change                             | Narrowest check                                           |
+| ---------------------------------- | --------------------------------------------------------- |
+| One rule                           | `pnpm test <its test file>` and `vp lint <changed files>` |
+| `src/core/`                        | `pnpm build`, `vp lint`, then `pnpm test`                 |
+| Rule page sources in `docs/rules/` | `pnpm test docs/rules`                                    |
+| Docs site content                  | `pnpm docs:build`                                         |

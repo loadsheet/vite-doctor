@@ -8,8 +8,7 @@ import {
   type RuleContext,
 } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
-
-type AnyNode = any;
+import type { AnyNode } from "../../../core/rule-authoring.js";
 
 // Modules that mount the Better Auth handler at /api/auth/** themselves; nuxt-better-auth does it
 // through its nitro-better-auth Nitro module.

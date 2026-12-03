@@ -2,8 +2,7 @@ import type { RuleContext } from "../primitives.js";
 import { walkAstFacts } from "./facts.js";
 import { parseScriptSync } from "./script.js";
 import { unwrapExpression } from "./nuxt-module-inventory.js";
-
-type AnyNode = any;
+import type { AnyNode } from "../rule-authoring.js";
 
 export function preservesNuxtRoutes(ctx: RuleContext, file: string): boolean {
   const text = ctx.fs.readText(file);

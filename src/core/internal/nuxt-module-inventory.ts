@@ -3,8 +3,8 @@ import { glob } from "node:fs/promises";
 import { dirname, join, resolve } from "pathe";
 import type { NuxtModuleDefinition } from "../primitives.js";
 import { parseScript } from "./script.js";
-
-type AnyNode = any;
+import type { AnyNode } from "../rule-authoring.js";
+import { isRecord } from "./utils.js";
 
 const MODULE_EXTENSIONS = ["ts", "mts", "js", "mjs"];
 const NUXT_KIT_SOURCES = new Set(["@nuxt/kit", "nuxt/kit"]);
@@ -225,8 +225,4 @@ function readModulePackageJson(file: string): ModulePackageJson | null {
   } catch {
     return null;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

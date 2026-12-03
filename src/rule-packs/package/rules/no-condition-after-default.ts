@@ -1,7 +1,8 @@
 import { dirname } from "pathe";
 import { createRule } from "../../../core/index.js";
 import type { DiagnosticEvidence } from "../../../core/primitives.js";
-import { isRecord, validExportTarget } from "../artifacts.js";
+import { isRecord } from "../../../core/internal/utils.js";
+import { validExportTarget } from "../artifacts.js";
 import { diagnostics } from "../diagnostics.js";
 import { inRunScope, manifestPropertyRange, packageWorkspace } from "../manifests.js";
 

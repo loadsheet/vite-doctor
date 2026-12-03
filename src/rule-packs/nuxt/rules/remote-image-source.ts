@@ -21,8 +21,7 @@ import {
   propertyValue,
   unwrap,
 } from "./nuxt/nuxt-config-ast.js";
-
-type AnyNode = any;
+import type { AnyNode } from "../../../core/rule-authoring.js";
 
 const MAX_DEPTH = 6;
 const CONFIG_FILES = ["ts", "mts", "cts", "js", "mjs", "cjs"].map((ext) => `nuxt.config.${ext}`);

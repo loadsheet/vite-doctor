@@ -22,8 +22,8 @@ import {
   templateDirectiveBindings,
   templateRoots,
 } from "./template.js";
+import type { AnyNode } from "../rule-authoring.js";
 
-type AnyNode = any;
 type RangeOf = (start: number, end: number) => SourceRange;
 type IsGlobal = (name: string) => boolean;
 type OmittedValue = ComponentPropFact["omittedValue"];

@@ -20,6 +20,7 @@ import {
 } from "../../../../core/internal/template.js";
 import type { LocaleMessage } from "./i18n-locales.js";
 import type { AnyNode } from "./shared.js";
+import { escapeRegExp } from "../../../../core/internal/utils.js";
 
 export interface DynamicReference {
   file: string;
@@ -582,8 +583,4 @@ function unescapeString(value: string, quote: string): string {
   if (expression?.type === "TemplateLiteral" && expression.expressions.length === 0)
     return expression.quasis[0]?.value.cooked ?? value;
   return value;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

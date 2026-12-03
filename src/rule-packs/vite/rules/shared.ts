@@ -3,8 +3,9 @@ import { resolve } from "pathe";
 import type { RuleContext, SourceRange } from "../../../core/index.js";
 import { fileScriptScope } from "../../../core/internal/script-scope.js";
 import { envTypeProjects } from "./env-type-projects.js";
+import type { AnyNode } from "../../../core/rule-authoring.js";
 
-export type AnyNode = any;
+export type { AnyNode };
 
 export function globalReferenceStarts(
   ctx: RuleContext,

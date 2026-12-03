@@ -7,6 +7,7 @@ import {
   templateExpressionReferences,
   walkTemplateExpressions,
 } from "./template.js";
+import type { AnyNode } from "../rule-authoring.js";
 
 /** Shared reactive state exported by a module, as other files import it. */
 export interface SharedStateBinding {
@@ -56,7 +57,7 @@ export interface LocalStateWrite extends SharedStateWrite {
   enclosingFunction?: Node;
 }
 
-type Node = any;
+type Node = AnyNode;
 type ParentOf = (node: Node) => Node;
 export type PropertyPath = readonly (string | null)[];
 type CollectionAt = (path: PropertyPath) => "array" | "map" | "set" | undefined;

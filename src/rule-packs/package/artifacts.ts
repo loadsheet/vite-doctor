@@ -4,6 +4,8 @@ import { dirname, isAbsolute, relative, resolve } from "pathe";
 import { parseSync } from "oxc-parser";
 import type { RuleContext, RuleFileSystem, SourceRange } from "../../core/primitives.js";
 import { RuleInputs } from "../../core/internal/rule-inputs.js";
+import { isRecord } from "../../core/internal/utils.js";
+import type { AnyNode } from "../../core/rule-authoring.js";
 
 export interface PackageManifest {
   name?: string;
@@ -109,10 +111,6 @@ interface Origin {
 
 const scriptExtension = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/;
 const declarationExtension = /\.d\.[cm]?ts$/;
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function isString(value: unknown): value is string {
   return typeof value === "string";
@@ -979,7 +977,7 @@ function resolvePackageImport(
 }
 
 // oxc ESTree node, linked to its parent with TypeScript-shaped ancestry (see linkParents).
-type Node = any;
+type Node = AnyNode;
 
 interface ParsedModule {
   program: Node;

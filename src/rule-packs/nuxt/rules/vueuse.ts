@@ -13,7 +13,7 @@ import { fileScriptScope, type ScopeReference } from "../../../core/internal/scr
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import { requireInitOnMountedStorage } from "./vueuse-storage.js";
-import { nearestFunctionOrProgram } from "../../../core/rule-authoring.js";
+import { nearestFunctionOrProgram, type AnyNode } from "../../../core/rule-authoring.js";
 import { templateBindingUseEvents } from "../../vue/rules/vue/template-reads.js";
 import {
   constBinding,
@@ -27,8 +27,6 @@ import { isNonReference } from "./nuxt/nuxt-config-ast.js";
 import { isVueUseRuntimeFile } from "./vueuse-runtime.js";
 
 export { requireInitOnMountedStorage };
-
-type AnyNode = any;
 
 const VUEUSE_BROWSER_COMPOSABLES = new Set([
   "useEventListener",
