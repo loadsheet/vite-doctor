@@ -1,4 +1,4 @@
-import type { ArrowFunctionExpression, Function as FunctionNode, ObjectProperty } from "oxc-parser";
+import type { ObjectProperty } from "oxc-parser";
 import {
   propertyKey,
   staticString as coreStaticString,
@@ -10,20 +10,10 @@ import {
   type WrapperSet,
 } from "../../../../core/ast.js";
 
-export type FunctionLike = FunctionNode | ArrowFunctionExpression;
-
 // Every wrapper that leaves the value as it is for this walk, including `await` and `f<T>`.
 const WRAPPERS: WrapperSet = new Set([...TYPE_PARENS_CHAIN_AWAIT, "TSInstantiationExpression"]);
 // The same wrappers without `await`, for telling whether an argument is `undefined`.
 const SYNC_WRAPPERS: WrapperSet = new Set([...TYPE_PARENS_CHAIN, "TSInstantiationExpression"]);
-
-export function isFunctionLike(node: Node | null | undefined): node is FunctionLike {
-  return (
-    node?.type === "FunctionDeclaration" ||
-    node?.type === "FunctionExpression" ||
-    node?.type === "ArrowFunctionExpression"
-  );
-}
 
 export function unwrap<T extends Node | null | undefined>(node: T) {
   return unwrapExpression(node, WRAPPERS);

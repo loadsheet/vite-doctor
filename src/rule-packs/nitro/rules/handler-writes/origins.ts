@@ -1,5 +1,5 @@
-import type { Node } from "../../../../core/ast.js";
-import { staticString, unwrap, type FunctionLike } from "./syntax.js";
+import type { FunctionNode, Node } from "../../../../core/ast.js";
+import { staticString, unwrap } from "./syntax.js";
 
 // What a value is, as far as the handler's effects go. `data` is request input or a value the
 // handler built; methods on it change nothing outside the request. Storage, database and file
@@ -29,7 +29,7 @@ export interface Effect {
   origin: Origin;
   label?: string;
   /** The same-file function a call runs, which the walk follows. */
-  callee?: FunctionLike;
+  callee?: FunctionNode;
 }
 
 export const DATA: Origin = { kind: "data" };

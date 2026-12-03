@@ -1,7 +1,5 @@
 import type {
-  ArrowFunctionExpression,
   BindingIdentifier,
-  Function as FunctionNode,
   IfStatement,
   Program,
   ReturnStatement,
@@ -21,6 +19,7 @@ import {
   TYPE_PARENS_CHAIN,
   type Node,
   type NodeOf,
+  type FunctionNode,
 } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cache/no-module-scope-response-cache";
@@ -28,7 +27,6 @@ const WRAPPERS: ReadonlySet<string> = TYPE_PARENS_CHAIN;
 const RELATIONAL = new Set(["<", "<=", ">", ">="]);
 const CLOCK_CALLS = new Set(["Date.now", "performance.now"]);
 
-type FunctionLike = FunctionNode | ArrowFunctionExpression;
 type Identifier = NodeOf<"Identifier">;
 type Loop = NodeOf<
   "ForStatement" | "ForOfStatement" | "ForInStatement" | "WhileStatement" | "DoWhileStatement"
@@ -172,7 +170,7 @@ function cacheHelpers(program: Program) {
 }
 
 /** `function name() {}` or `const name = () => {}` as the only declarator. */
-function namedFunction(declaration: Node | null): { name: string; fn: FunctionLike } | undefined {
+function namedFunction(declaration: Node | null): { name: string; fn: FunctionNode } | undefined {
   if (declaration?.type === "FunctionDeclaration")
     return declaration.id ? { name: declaration.id.name, fn: declaration } : undefined;
   if (declaration?.type !== "VariableDeclaration" || declaration.declarations.length !== 1)
@@ -253,7 +251,7 @@ function cachedEntryOf(node: Node, references: Node[]) {
 
 // A relational comparison between a clock reading and a value derived from the cache, such as
 // `cached.expiresAt > Date.now()`, in the function that owns the cache access.
-function comparesWithClock(fn: FunctionLike, isCacheValue: (node: Node) => boolean) {
+function comparesWithClock(fn: FunctionNode, isCacheValue: (node: Node) => boolean) {
   return clockComparisons(fn).expirySides.some((side) =>
     mentions(side, (node) => isCacheValue(node) && readsEntryField(node)),
   );
@@ -286,9 +284,9 @@ interface ClockComparisons {
   ages: { comparison: NodeOf<"BinaryExpression">; timestamp: Node; freshWhenTrue: boolean }[];
 }
 
-const comparisonsByFunction = new WeakMap<FunctionLike, ClockComparisons>();
+const comparisonsByFunction = new WeakMap<FunctionNode, ClockComparisons>();
 
-function clockComparisons(fn: FunctionLike): ClockComparisons {
+function clockComparisons(fn: FunctionNode): ClockComparisons {
   const cached = comparisonsByFunction.get(fn);
   if (cached) return cached;
   const found: ClockComparisons = { expirySides: [], ages: [] };
@@ -319,7 +317,7 @@ function clockComparisons(fn: FunctionLike): ClockComparisons {
 type ScopeReferences = () => Map<number, ScopeReference>;
 
 function ageControlsReuse(
-  fn: FunctionLike,
+  fn: FunctionNode,
   reference: Identifier,
   binding: CacheBinding,
   scopeReferences: ScopeReferences,
@@ -416,7 +414,7 @@ function straightLineReturn(statements: Statement[]): ReturnStatement | null {
 }
 
 function refreshesPayload(
-  fn: FunctionLike,
+  fn: FunctionNode,
   statements: Statement[],
   binding: CacheBinding,
   matchesKey: (writeKey: Node | undefined) => boolean,
@@ -492,7 +490,7 @@ function memberObject(node: Node | null | undefined) {
 }
 
 function sameKey(
-  fn: FunctionLike,
+  fn: FunctionNode,
   read: Node | null | undefined,
   write: Node | undefined,
   guard: IfStatement,
@@ -531,7 +529,7 @@ function sameKey(
 }
 
 function hasInterveningLoopKeyWrite(
-  fn: FunctionLike,
+  fn: FunctionNode,
   read: Node,
   write: Node,
   guard: IfStatement,
@@ -584,7 +582,7 @@ function isLoop(node: Node): node is Loop {
   }
 }
 
-function writesBeforeLookup(fn: FunctionLike, read: Node, write: Node, writes: ScopeReference[]) {
+function writesBeforeLookup(fn: FunctionNode, read: Node, write: Node, writes: ScopeReference[]) {
   const declarator = parentOf(parentOf(read));
   const declaration = parentOf(declarator);
   const lookupBlock = parentOf(declaration);
@@ -631,7 +629,7 @@ function walkFunctionBody(node: unknown, visit: (node: Node) => void) {
   for (const value of Object.values(node)) walkFunctionBody(value, visit);
 }
 
-function clockLocals(fn: FunctionLike) {
+function clockLocals(fn: FunctionNode) {
   const names = new Set<string>();
   walkFunctionBody(fn.body, (node) => {
     if (

@@ -1,4 +1,4 @@
-import type { ArrowFunctionExpression, Function as FunctionNode, ObjectProperty } from "oxc-parser";
+import type { ObjectProperty } from "oxc-parser";
 import type { ScopeVariable, ScriptScope } from "../../../core/internal/script-scope.js";
 import {
   scopeProgram,
@@ -9,9 +9,8 @@ import {
   unwrapExpression,
   TYPE_PARENS_CHAIN,
   type Node,
+  type FunctionNode,
 } from "../../../core/ast.js";
-
-type HandlerFunction = FunctionNode | ArrowFunctionExpression;
 
 const HANDLER_FACTORIES = [
   "defineEventHandler",
@@ -39,7 +38,7 @@ const STORAGE_MODULES = new Set([
   "nitro/kv",
 ]);
 
-export function isFunction(node: Node | null | undefined): node is HandlerFunction {
+export function isFunction(node: Node | null | undefined): node is FunctionNode {
   return (
     node?.type === "FunctionDeclaration" ||
     node?.type === "FunctionExpression" ||
@@ -135,9 +134,9 @@ function isHandlerProperty(property: Node): property is ObjectProperty {
 export function nitroHandlerFunction(
   scope: ScriptScope,
   expression: Node | null | undefined,
-): HandlerFunction | undefined {
+): FunctionNode | undefined {
   const seen = new Set<Node>();
-  const resolveHandler = (value: Node | null | undefined): HandlerFunction | undefined => {
+  const resolveHandler = (value: Node | null | undefined): FunctionNode | undefined => {
     const node = unwrapExpression(value, TYPE_PARENS_CHAIN);
     if (!node || seen.has(node)) return undefined;
     seen.add(node);
@@ -168,7 +167,7 @@ export function nitroHandlerFunction(
 /**
  * Follow a registered file's default export to its function or factory callback.
  */
-export function nitroHandlerFunctions(scope: ScriptScope): HandlerFunction[] {
+export function nitroHandlerFunctions(scope: ScriptScope): FunctionNode[] {
   for (const statement of scopeProgram(scope).body) {
     const exported =
       statement.type === "ExportDefaultDeclaration"
@@ -215,7 +214,7 @@ export function walk(
  */
 export function walkOwnBody(
   scope: ScriptScope,
-  fn: HandlerFunction,
+  fn: FunctionNode,
   visit: (node: Node, parent: Node) => void,
 ) {
   const visitNode = (node: Node, parent: Node) => {

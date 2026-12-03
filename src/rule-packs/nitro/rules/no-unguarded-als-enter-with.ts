@@ -2,11 +2,16 @@ import { join } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
-import type { ArrowFunctionExpression, Function as FunctionNode } from "oxc-parser";
 import { isFunction } from "./nitro-handlers.js";
 import { createRule, report } from "./shared.js";
 import { isRecord } from "../../../core/internal/utils.js";
-import { parentOf, staticString, type Node, type NodeOf } from "../../../core/ast.js";
+import {
+  parentOf,
+  staticString,
+  type Node,
+  type NodeOf,
+  type FunctionNode,
+} from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cloudflare/no-unguarded-als-enterwith";
 const CLOUDFLARE_PACKAGES = [
@@ -77,7 +82,7 @@ function isInsideTry(node: Node) {
 }
 
 // `(() => storage.enterWith(event))()` runs inside the surrounding try.
-function isInvokedInPlace(fn: FunctionNode | ArrowFunctionExpression) {
+function isInvokedInPlace(fn: FunctionNode) {
   if (fn.async || fn.generator) return false;
   let node: Node = fn;
   let parent = parentOf(fn);

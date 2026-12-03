@@ -13,6 +13,7 @@ import {
   scopeNode,
   type Node,
   type NodeOf,
+  type FunctionNode,
 } from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
 import type { ScopeVariable, ScriptScope } from "../../../../core/internal/script-scope.js";
@@ -57,19 +58,18 @@ import {
   type Effect,
   type Origin,
 } from "./origins.js";
+import { isFunction } from "../nitro-handlers.js";
 import { hasServerFiles, staticServerOptions } from "./routes.js";
 import {
   describe,
   globalName,
   importedName,
   importSource,
-  isFunctionLike,
   memberName,
   staticKey,
   staticString,
   unwrap,
   unwrapSync,
-  type FunctionLike,
 } from "./syntax.js";
 
 export type FileWrites =
@@ -87,8 +87,8 @@ type Definition = ScopeVariable["defs"][number];
 export class HandlerWrites {
   private readonly program: Program;
   private readonly roots = new Set<Node>();
-  private readonly functions: FunctionLike[] = [];
-  private readonly followed = new Set<FunctionLike>();
+  private readonly functions: FunctionNode[] = [];
+  private readonly followed = new Set<FunctionNode>();
   private readonly pending = new Set<Node>();
   private readonly conditional = new Set<Node>();
   private readonly effects = new WeakMap<Call, Effect>();
@@ -116,19 +116,19 @@ export class HandlerWrites {
     return this.unknown ? { kind: "unknown" } : { kind: "reads" };
   }
 
-  private handlerRoots(): FunctionLike[] | undefined {
+  private handlerRoots(): FunctionNode[] | undefined {
     const exported = this.program.body.find(
       (statement) => statement.type === "ExportDefaultDeclaration",
     );
     const value = this.constValue(exported?.declaration);
-    if (isFunctionLike(value)) return [value];
+    if (isFunction(value)) return [value];
     if (value?.type !== "CallExpression") return undefined;
     const factory = this.runtimeName(value.callee);
     if (!factory || !HANDLER_FACTORIES.has(factory)) return undefined;
     const argument = this.constValue(value.arguments.at(0));
-    if (isFunctionLike(argument)) return [argument];
+    if (isFunction(argument)) return [argument];
     if (argument?.type !== "ObjectExpression") return undefined;
-    const roots: FunctionLike[] = [];
+    const roots: FunctionNode[] = [];
     for (const property of argument.properties) {
       const name =
         property.type === "Property" && !property.computed && propertyKey(property.key, false);
@@ -138,7 +138,7 @@ export class HandlerWrites {
       const hooks = hook?.type === "ArrayExpression" ? hook.elements : [hook];
       for (const item of hooks) {
         const fn = this.constValue(item);
-        if (!isFunctionLike(fn)) return undefined;
+        if (!isFunction(fn)) return undefined;
         roots.push(fn);
       }
     }
@@ -148,7 +148,7 @@ export class HandlerWrites {
   // Walks in the scope's visitor-key order, which decides the label of the first write, so the
   // core `walk` (source order, oxc keys) does not replace it.
   private walk(node: Node, conditional: boolean) {
-    if (this.write || isFunctionLike(node)) return;
+    if (this.write || isFunction(node)) return;
     if (node.type === "AssignmentPattern") {
       this.walk(node.left, conditional);
       this.conditional.add(node.right);
@@ -193,7 +193,7 @@ export class HandlerWrites {
     if (callee) this.follow(callee, conditional, node.arguments);
     for (const [index, arg] of node.arguments.entries()) {
       const fn = this.constValue(arg);
-      if (!isFunctionLike(fn)) continue;
+      if (!isFunction(fn)) continue;
       if (index === 1 && BODY_VALIDATORS.has(this.runtimeName(node.callee) ?? ""))
         this.follow(fn, conditional);
       else this.unknown = true;
@@ -248,7 +248,7 @@ export class HandlerWrites {
       return UNKNOWN_EFFECT;
     }
     const callee = unwrap(node.callee);
-    if (isFunctionLike(callee)) return localCall(callee);
+    if (isFunction(callee)) return localCall(callee);
     if (callee.type === "Identifier") return this.identifierCall(node, callee);
     if (callee.type === "MemberExpression") return this.memberCall(node, callee);
     return UNKNOWN_EFFECT;
@@ -278,7 +278,7 @@ export class HandlerWrites {
     return fn ? localCall(fn) : UNKNOWN_EFFECT;
   }
 
-  private follow(fn: FunctionLike, conditional: boolean, args?: Argument[]) {
+  private follow(fn: FunctionNode, conditional: boolean, args?: Argument[]) {
     if (fn.generator) {
       this.unknown = true;
       return;
@@ -315,7 +315,7 @@ export class HandlerWrites {
     )
       return "undefined";
     if (
-      isFunctionLike(arg) ||
+      isFunction(arg) ||
       arg.type === "Literal" ||
       arg.type === "ObjectExpression" ||
       arg.type === "ArrayExpression" ||
@@ -552,14 +552,14 @@ export class HandlerWrites {
     return this.functions.some((fn) => fn.start <= start && start < fn.end);
   }
 
-  private functionValue(variable: ScopeVariable): FunctionLike | null {
+  private functionValue(variable: ScopeVariable): FunctionNode | null {
     const def = variable.defs.at(0);
     if (variable.defs.length !== 1 || !def) return null;
     if (def.type === "FunctionName") return declaredFunction(def);
     if (def.type !== "Variable" || def.parent.kind !== "const" || def.node.id !== def.name)
       return null;
     const init = unwrap(scopeNode(def.node.init));
-    return isFunctionLike(init) ? init : null;
+    return isFunction(init) ? init : null;
   }
 
   private constValue(input: Node | null | undefined): Node | null | undefined {
@@ -638,7 +638,7 @@ export class HandlerWrites {
   }
 }
 
-function localCall(callee: FunctionLike): Effect {
+function localCall(callee: FunctionNode): Effect {
   // What a same-file helper returns is not traced, so its result is not request data.
   return { effect: "read", origin: UNKNOWN_ORIGIN, callee };
 }
@@ -668,8 +668,8 @@ function importOrigin(def: Extract<Definition, { type: "ImportBinding" }>): Orig
 }
 
 /** The function a `function f() {}` declaration defines. */
-function declaredFunction(def: Extract<Definition, { type: "FunctionName" }>): FunctionLike {
+function declaredFunction(def: Extract<Definition, { type: "FunctionName" }>): FunctionNode {
   // Boundary: scope-manager types a FunctionName definition's node as a TS-ESTree function, which
   // is an oxc `Function` (declaration, `declare function` or overload signature).
-  return scopeNode(def.node) as FunctionLike;
+  return scopeNode(def.node) as FunctionNode;
 }

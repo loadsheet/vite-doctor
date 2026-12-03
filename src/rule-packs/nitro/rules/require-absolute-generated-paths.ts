@@ -1,11 +1,4 @@
-import type {
-  ArrayExpressionElement,
-  ArrowFunctionExpression,
-  CallExpression,
-  Class,
-  Expression,
-  Function as FunctionNode,
-} from "oxc-parser";
+import type { ArrayExpressionElement, CallExpression, Class, Expression } from "oxc-parser";
 import { isAbsolute, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import {
@@ -29,6 +22,7 @@ import {
   TYPE_AND_PARENS,
   type Node,
   type NodeOf,
+  type FunctionNode,
 } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/config/require-absolute-generated-paths";
@@ -56,7 +50,6 @@ const RUNTIME_DIR_RE =
   /^(?:app\/)?(?:api|components|composables|layouts|middleware|pages|plugins|routes|server)\//;
 
 type Identifier = NodeOf<"Identifier">;
-type FunctionLike = FunctionNode | ArrowFunctionExpression;
 type ScopeDefinition = ScopeVariable["defs"][number];
 interface Declaration {
   name: string;
@@ -98,7 +91,7 @@ export const requireAbsoluteGeneratedPaths = createRule({
     const calls: CallExpression[] = [];
     const declare = (name: string, node: Node) =>
       declarations.push({ name, scope: declarationScope(node) });
-    const declareFunction = (node: FunctionNode | ArrowFunctionExpression) => {
+    const declareFunction = (node: FunctionNode) => {
       if (node.id?.name) declare(node.id.name, node);
       for (const parameter of node.params)
         for (const name of patternNames(parameter)) declare(name, parameter);
@@ -355,7 +348,7 @@ function conditionalSpread(state: KitScope, config: NodeOf<"ConditionalExpressio
 }
 
 /** The function a local `function` declaration or `const` initializer defines. */
-function localHelper(def: ScopeDefinition | undefined): FunctionLike | undefined {
+function localHelper(def: ScopeDefinition | undefined): FunctionNode | undefined {
   let helper: Node | null | undefined;
   if (def?.type === "FunctionName" && def.node.type === "FunctionDeclaration")
     helper = scopeNode(def.node);
@@ -417,7 +410,7 @@ function finishesBefore(site: CallExpression, direct: boolean, registration: Cal
 }
 
 /** Whether every call of `owner` completes `site`: the body, or a straight-line statement in it. */
-function runsOnCall(owner: FunctionLike, site: CallExpression, direct: boolean) {
+function runsOnCall(owner: FunctionNode, site: CallExpression, direct: boolean) {
   if (owner.generator) return false;
   const { expression, statement, awaited } = callExecution(site);
   if (expression === owner.body) return true;

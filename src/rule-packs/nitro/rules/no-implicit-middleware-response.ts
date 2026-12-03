@@ -1,6 +1,5 @@
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope, type ScriptScope } from "../../../core/internal/script-scope.js";
-import type { ArrowFunctionExpression, Function as FunctionNode } from "oxc-parser";
 import { isFunction, walkOwnBody } from "./nitro-handlers.js";
 import { createRule, report } from "./shared.js";
 import { hasCustomScanIgnore, nitroScannedFile } from "./server-layout.js";
@@ -12,6 +11,7 @@ import {
   TYPE_AND_PARENS,
   type Node,
   type NodeOf,
+  type FunctionNode,
 } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/middleware/no-implicit-response";
@@ -63,7 +63,7 @@ function reportImplicitResponse(ctx: RuleContext, node: Node) {
 }
 
 /** The function the middleware file's default export registers. */
-function middlewareHandler(scope: ScriptScope): FunctionNode | ArrowFunctionExpression | undefined {
+function middlewareHandler(scope: ScriptScope): FunctionNode | undefined {
   const call = unwrapExpression(defaultExportOf(scopeProgram(scope)), TYPE_AND_PARENS);
   if (isFunction(call)) return call;
   if (call?.type !== "CallExpression" || call.callee.type !== "Identifier") return undefined;
@@ -96,10 +96,7 @@ function isHandlerFactory(scope: ScriptScope, callee: NodeOf<"Identifier">) {
   return name === callee.name && HANDLER_SOURCES.has(String(def.parent.source.value));
 }
 
-function implicitResponses(
-  scope: ScriptScope,
-  handler: FunctionNode | ArrowFunctionExpression,
-): Node[] {
+function implicitResponses(scope: ScriptScope, handler: FunctionNode): Node[] {
   const body = handler.body;
   if (handler.generator || !body) return [];
   if (body.type !== "BlockStatement") return returnsAssignedValue(scope, body) ? [body] : [];

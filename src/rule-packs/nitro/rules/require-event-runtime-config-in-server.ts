@@ -23,8 +23,9 @@ import {
   TYPE_PARENS_CHAIN,
   type Node,
   type NodeOf,
+  type FunctionNode,
 } from "../../../core/ast.js";
-import type { Function as FunctionNode, ParamPattern } from "oxc-parser";
+import type { ParamPattern } from "oxc-parser";
 
 export const requireEventRuntimeConfigInServer = createRule({
   meta: {
@@ -162,11 +163,7 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
   return advice;
 }
 
-function parameterBinding(
-  scope: ScriptScope,
-  fn: FunctionNode | NodeOf<"ArrowFunctionExpression">,
-  param: Node | undefined,
-) {
+function parameterBinding(scope: ScriptScope, fn: FunctionNode, param: Node | undefined) {
   if (param?.type !== "Identifier") return;
   const binding = declaredVariables(scope, fn).find(
     (variable) =>
