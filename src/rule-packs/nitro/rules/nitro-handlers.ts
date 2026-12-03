@@ -1,13 +1,7 @@
-import type {
-  ArrowFunctionExpression,
-  Function as FunctionNode,
-  ObjectProperty,
-  Program,
-} from "oxc-parser";
-import type { RuleContext } from "../../../core/index.js";
+import type { ArrowFunctionExpression, Function as FunctionNode, ObjectProperty } from "oxc-parser";
 import type { ScopeVariable, ScriptScope } from "../../../core/internal/script-scope.js";
-import { report } from "./shared.js";
 import {
+  scopeProgram,
   isNode,
   memberName as staticMemberName,
   propertyKey,
@@ -51,13 +45,6 @@ export function isFunction(node: Node | null | undefined): node is HandlerFuncti
     node?.type === "FunctionExpression" ||
     node?.type === "ArrowFunctionExpression"
   );
-}
-
-/** The scope's TS-ESTree program, which oxc parsed, so it has the oxc node types. */
-function scopeProgram(scope: ScriptScope): Program {
-  // Boundary: ScriptScope types `ast` as any.
-  const program: Program = scope.ast;
-  return program;
 }
 
 /**
@@ -236,16 +223,4 @@ export function walkOwnBody(
     if (!isFunction(node)) visitChildren(scope, node, visitNode);
   };
   if (fn.body) visitNode(fn.body, fn);
-}
-
-export function reportNode(
-  ctx: RuleContext,
-  node: Node,
-  ruleId: string,
-  severity: "error" | "warn",
-  category: string,
-  why: string,
-  fix: string,
-) {
-  report(ctx, node, ruleId, severity, category, why, fix);
 }

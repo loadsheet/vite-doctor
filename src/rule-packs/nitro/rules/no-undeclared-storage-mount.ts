@@ -16,7 +16,7 @@ import {
   storageCoverage,
   type NitroStorageInventory,
 } from "./storage-mounts.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN, type Node } from "../../../core/ast.js";
+import { scopeProgram, unwrapExpression, TYPE_PARENS_CHAIN, type Node } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/storage/no-undeclared-mount";
 const ITEM_METHODS = new Set([
@@ -87,7 +87,7 @@ function reportFile(
   const scope = analyzeScript(text, scopeDialect(file));
   if (!scope) return;
   const uncovered = new Map<Node, string>();
-  walk(scope, scope.ast, (node) => {
+  walk(scope, scopeProgram(scope), (node) => {
     if (node.type !== "CallExpression") return;
     const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     const method = memberName(callee);
@@ -109,7 +109,7 @@ function reportFile(
       }
     }
   });
-  walk(scope, scope.ast, (node) => {
+  walk(scope, scopeProgram(scope), (node) => {
     const call = storageBase(scope, node);
     if (!call || !normalizeBase(call.base)) return;
     const { base, callee } = call;

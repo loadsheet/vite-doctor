@@ -1,4 +1,4 @@
-import type { Expression, Program } from "oxc-parser";
+import type { Expression } from "oxc-parser";
 import { relative, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { namedImportSource } from "../../../core/internal/doctor-helpers.js";
@@ -13,7 +13,13 @@ import {
 } from "./server-layout.js";
 import { readStaticConfigOptions, staticOptionValue } from "./nitro-static-config.js";
 import { isNitroServerFile } from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN, type Node } from "../../../core/ast.js";
+import {
+  scopeProgram,
+  parentOf,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  type Node,
+} from "../../../core/ast.js";
 
 const STANDALONE_SERVER_SCRIPT = /^(?:api|routes|middleware|plugins|utils)\/.+\.[cm]?[jt]s$/;
 
@@ -92,8 +98,7 @@ export async function standaloneConsumers(ctx: RuleContext) {
     if (!source) continue;
     const scope = analyzeScript(source, scopeDialect(edge.from));
     if (!scope) continue;
-    // Boundary: ScriptScope types `ast` as any; oxc parsed it, so it is an oxc Program.
-    const program: Program = scope.ast;
+    const program = scopeProgram(scope);
     if (
       !program.body.some(
         (node) =>

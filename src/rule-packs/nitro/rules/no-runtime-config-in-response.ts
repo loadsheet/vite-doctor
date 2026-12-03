@@ -10,6 +10,7 @@ import {
 } from "./nitro-handlers.js";
 import { createRule, report } from "./shared.js";
 import {
+  scopeProgram,
   declaredVariables,
   unwrapExpression,
   TYPE_PARENS_CHAIN,
@@ -81,7 +82,7 @@ function leakedConfigs(scope: ScriptScope): Node[] {
     );
   // A `const` bound to the whole config. `let` bindings can be reassigned to something safe.
   const configs = new Set<unknown>();
-  walk(scope, scope.ast, (node) => {
+  walk(scope, scopeProgram(scope), (node) => {
     if (node.type !== "VariableDeclaration" || node.kind !== "const") return;
     for (const declarator of node.declarations) {
       if (declarator.id.type !== "Identifier" || !isConfigCall(stripAwait(declarator.init)))

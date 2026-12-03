@@ -6,7 +6,14 @@ import type {
   Program,
   TaggedTemplateExpression,
 } from "oxc-parser";
-import { isNode, propertyKey, scopeNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  scopeProgram,
+  isNode,
+  propertyKey,
+  scopeNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
 import type { ScopeVariable, ScriptScope } from "../../../../core/internal/script-scope.js";
 import { hasUnresolvedNitroConfig, nitroServerDirs } from "../server-layout.js";
@@ -93,7 +100,7 @@ export class HandlerWrites {
     private readonly scope: ScriptScope,
     private readonly ctx: RuleContext,
   ) {
-    this.program = scope.ast;
+    this.program = scopeProgram(scope);
   }
 
   run(): FileWrites {

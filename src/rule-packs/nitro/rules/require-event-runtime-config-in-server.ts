@@ -16,6 +16,7 @@ import {
 } from "./nitro-handlers.js";
 import { createRule, isNitroRouteFile, isNitroServerFile, report } from "./shared.js";
 import {
+  scopeProgram,
   declaredVariables,
   scopeNode,
   unwrapExpression,
@@ -83,7 +84,7 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
   const pluginApps = new Set<ScopeVariable>();
   const calls: NodeOf<"CallExpression">[] = [];
   const names = new Set<string>();
-  walk(scope, scope.ast, (node) => {
+  walk(scope, scopeProgram(scope), (node) => {
     if (node.type === "Identifier") names.add(node.name);
     if (node.type !== "CallExpression") return;
     calls.push(node);

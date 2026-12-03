@@ -11,6 +11,7 @@ import {
 } from "./server-layout.js";
 import { readStaticConfigOptions } from "./nitro-static-config.js";
 import {
+  scopeProgram,
   memberName as coreMemberName,
   propertyKey,
   scopeNode,
@@ -71,8 +72,7 @@ export const requireVariesForHeaderRead = createRule({
       Program() {
         const scope = fileTextScope(ctx);
         if (!scope) return;
-        // Boundary: ScriptScope types `ast` as any; oxc parsed it, so it is an oxc Program.
-        const program: Program = scope.ast;
+        const program = scopeProgram(scope);
         walk(scope, program, (node) => {
           if (node.type !== "CallExpression") return;
           const version = cachedHandlerVersion(scope, node.callee);

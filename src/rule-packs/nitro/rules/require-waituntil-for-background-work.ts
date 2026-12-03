@@ -16,6 +16,7 @@ import {
 import { isServerRuntimeFile } from "./no-runtime-config-in-response.js";
 import { createRule, report } from "./shared.js";
 import {
+  scopeProgram,
   declaredVariables,
   scopeNode,
   unwrapExpression,
@@ -121,7 +122,7 @@ function floatingPromises(scope: ScriptScope, major: number | undefined) {
 // `const storage = useStorage('data')` anywhere in the file; scope resolution picks the binding.
 function storageBindings(scope: ScriptScope) {
   const variables = new Set<ScopeVariable>();
-  walk(scope, scope.ast, (node) => {
+  walk(scope, scopeProgram(scope), (node) => {
     if (node.type !== "VariableDeclaration" || node.kind !== "const") return;
     for (const declarator of node.declarations) {
       if (declarator.id.type !== "Identifier" || !isStorageCall(scope, declarator.init)) continue;

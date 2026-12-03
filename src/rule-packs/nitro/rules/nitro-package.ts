@@ -17,6 +17,7 @@ import { parseScript, parseScriptResult } from "../../../core/internal/script.js
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { isRecord } from "../../../core/internal/utils.js";
 import {
+  scopeProgram,
   memberName,
   propertyKey,
   propertyName,
@@ -34,7 +35,6 @@ import type {
   ImportDeclaration,
   ImportDeclarationSpecifier,
   ModuleExportName,
-  Program,
 } from "oxc-parser";
 
 export interface PackageManifest {
@@ -216,7 +216,7 @@ function registeredServerFiles(ctx: RuleContext, file: string): RegisteredServer
       : null;
   const files: RegisteredServerFiles = { selected: new Set(), unselected: new Set() };
   if (scope) {
-    const program: Program = scope.ast;
+    const program = scopeProgram(scope);
     const entry: ModuleEntry = { ctx, file, references: scope.references };
     walk(program, (node) => {
       if (node.type !== "CallExpression") return;

@@ -7,10 +7,10 @@ import type {
   FunctionBody,
   MemberExpression,
   ObjectExpression,
-  Program,
   VariableDeclarator,
 } from "oxc-parser";
 import {
+  scopeProgram,
   propertyName,
   scopeNode,
   TYPE_PARENS_CHAIN,
@@ -143,7 +143,7 @@ interface Analysis {
  * import, when the hook registers those files in `config.nitro.handlers`.
  */
 function generatedHandlerImports(scope: ScriptScope): Set<string> {
-  const program: Program = scope.ast;
+  const program = scopeProgram(scope);
   const imports = new Set<string>();
   if (
     !program.body.some((node) => node.type === "ImportDeclaration" && node.source.value === "vite")
