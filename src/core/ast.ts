@@ -244,3 +244,32 @@ export function defaultExportOf(
     if (statement.type === "ExportDefaultDeclaration") return statement.declaration;
   return undefined;
 }
+
+/** The variables that `node`, a declarator, function, parameter list owner or import, declares. */
+export function declaredVariables(
+  scope: import("./internal/script-scope.js").ScriptScope,
+  node: Node,
+): import("./internal/script-scope.js").ScopeVariable[] {
+  // Boundary: scope-manager types its input as TS-ESTree; it analyzed these same oxc nodes.
+  return scope.scopeManager.getDeclaredVariables(node as never);
+}
+
+/** A scope's program. oxc parsed it, so it has the oxc node types. */
+export function scopeProgram(
+  scope: import("./internal/script-scope.js").ScriptScope,
+): import("oxc-parser").Program {
+  // Boundary: ScriptScope types `ast` as any.
+  const program: import("oxc-parser").Program = scope.ast;
+  return program;
+}
+
+/**
+ * The identifier a member's property spells, computed or not: `b` in `a.b`, `a[b]` and `a.#b`.
+ * Unlike `memberName`, `a["b"]` has none.
+ */
+export function propertyIdentifier(member: NodeOf<"MemberExpression">): string | undefined {
+  const { property } = member;
+  return property.type === "Identifier" || property.type === "PrivateIdentifier"
+    ? property.name
+    : undefined;
+}
