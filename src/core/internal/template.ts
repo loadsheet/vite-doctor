@@ -187,9 +187,8 @@ function parseExpression(expression: TemplateExpressionNode): ScriptAstNode | nu
     | undefined;
   if (babel === undefined || babel === false) return null;
   if (babel && (babel.type === "Program" || babel.start === 0)) return null;
-  const { content, loc } = expression;
-  const index = loc.source.indexOf(content);
-  const base = loc.start.offset + Math.max(index, 0) - 1;
+  const { content } = expression;
+  const fileOffset = contentFileOffsets(expression);
   try {
     const result = parseScriptSync("template-expression.ts", `(${content})`, {
       lang: "ts",
@@ -200,7 +199,9 @@ function parseExpression(expression: TemplateExpressionNode): ScriptAstNode | nu
     const statement = result.program.body[0];
     if (result.program.body.length !== 1 || statement?.type !== "ExpressionStatement") return null;
     const root = statement.expression as unknown as ScriptAstNode;
-    shiftAndLink(root as unknown as Record<string, unknown>, undefined, base);
+    shiftAndLink(root as unknown as Record<string, unknown>, undefined, (offset) =>
+      fileOffset(offset - 1),
+    );
     return root;
   } catch {
     return null;
@@ -234,7 +235,8 @@ export function parseTemplateHandler(
     return ast && { ast };
   }
   const prefix = "($event) => {\n";
-  const { content, loc } = expression;
+  const { content } = expression;
+  const fileOffset = contentFileOffsets(expression);
   try {
     const result = parseScriptSync("template-handler.ts", `${prefix}${content}\n}`, {
       lang: "ts",
@@ -245,10 +247,8 @@ export function parseTemplateHandler(
     const root = statement?.type === "ExpressionStatement" ? statement.expression : undefined;
     if (root?.type !== "ArrowFunctionExpression" || root.body.type !== "BlockStatement")
       return null;
-    shiftAndLink(
-      root as unknown as Record<string, unknown>,
-      undefined,
-      loc.start.offset - prefix.length,
+    shiftAndLink(root as unknown as Record<string, unknown>, undefined, (offset) =>
+      fileOffset(offset - prefix.length),
     );
     return {
       ast: root as unknown as ScriptAstNode,
@@ -259,9 +259,89 @@ export function parseTemplateHandler(
   }
 }
 
-function shiftAndLink(node: Record<string, unknown>, parent: unknown, base: number) {
-  if (typeof node.start === "number") node.start += base;
-  if (typeof node.end === "number") node.end += base;
+/**
+ * Maps an offset in `expression.content` to its offset in the file. Vue decodes HTML entities in
+ * attribute values, so `a &amp;&amp; b` arrives as `a && b` and offsets past an entity shift.
+ */
+function contentFileOffsets(expression: TemplateExpressionNode): (offset: number) => number {
+  const { content, loc } = expression;
+  const index = loc.source.indexOf(content);
+  const decoded = index === -1 ? decodedOffsets(loc.source, content) : undefined;
+  if (!decoded) return (offset) => loc.start.offset + Math.max(index, 0) + offset;
+  return (offset) =>
+    offset < 0
+      ? loc.start.offset + decoded[0]! + offset
+      : offset > content.length
+        ? loc.start.offset + decoded[content.length]! + offset - content.length
+        : loc.start.offset + decoded[offset]!;
+}
+
+/** The decoded expression text between two file offsets of nodes parsed from `expression`. */
+export function templateExpressionText(
+  expression: TemplateExpressionNode,
+  start: number,
+  end: number,
+): string {
+  const fileOffset = contentFileOffsets(expression);
+  let from = 0;
+  while (from < expression.content.length && fileOffset(from) < start) from++;
+  let to = from;
+  while (to < expression.content.length && fileOffset(to) < end) to++;
+  return expression.content.slice(from, to);
+}
+
+const ENTITY = /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);?/iy;
+const NAMED_ENTITIES: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&apos;": "'",
+  "&nbsp;": "\u00A0",
+};
+
+/** For each offset in `content`, the offset in `raw` it was decoded from. */
+function decodedOffsets(raw: string, content: string): number[] | undefined {
+  const offsets: number[] = [];
+  let i = 0;
+  let j = 0;
+  while (j < content.length) {
+    ENTITY.lastIndex = i;
+    const entity = raw[i] === "&" ? ENTITY.exec(raw)?.[0] : undefined;
+    const length = entity && decodedLength(entity, content, j, raw[i + entity.length]);
+    if (entity && length) {
+      for (let end = j + length; j < end; j++) offsets[j] = i;
+      i += entity.length;
+    } else if (raw[i] === content[j]) offsets[j++] = i++;
+    else if (raw[i] !== undefined && /\s/.test(raw[i]!)) i++;
+    else return undefined;
+  }
+  offsets[j] = i;
+  return offsets;
+}
+
+function decodedLength(entity: string, content: string, at: number, next: string | undefined) {
+  const named = NAMED_ENTITIES[entity] ?? NAMED_ENTITIES[`${entity};`];
+  if (named !== undefined) return content.startsWith(named, at) ? named.length : 0;
+  if (entity[1] === "#") {
+    const hex = entity[2] === "x" || entity[2] === "X";
+    const code = Number.parseInt(entity.slice(hex ? 3 : 2), hex ? 16 : 10);
+    const char = code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\uFFFD";
+    return content.startsWith(char, at) ? char.length : 0;
+  }
+  if (content.startsWith(entity, at)) return 0;
+  // Any other named entity decodes to one or two code units.
+  for (const length of [1, 2]) if (content[at + length] === next) return length;
+  return 0;
+}
+
+function shiftAndLink(
+  node: Record<string, unknown>,
+  parent: unknown,
+  fileOffset: (offset: number) => number,
+) {
+  if (typeof node.start === "number") node.start = fileOffset(node.start);
+  if (typeof node.end === "number") node.end = fileOffset(node.end);
   if (parent) {
     Object.defineProperty(node, "__doctorParent", {
       value: parent,
@@ -274,9 +354,9 @@ function shiftAndLink(node: Record<string, unknown>, parent: unknown, base: numb
     if (Array.isArray(value)) {
       for (const child of value)
         if (child && typeof child === "object" && typeof child.type === "string")
-          shiftAndLink(child, node, base);
+          shiftAndLink(child, node, fileOffset);
     } else if (value && typeof value === "object" && typeof (value as any).type === "string") {
-      shiftAndLink(value as Record<string, unknown>, node, base);
+      shiftAndLink(value as Record<string, unknown>, node, fileOffset);
     }
   }
 }
@@ -587,4 +667,67 @@ function visitReferencesChildren(
     if (Array.isArray(value)) for (const child of value) visitReferences(child, scopes, references);
     else visitReferences(value, scopes, references);
   }
+}
+
+export type TemplateExpressionMode = "render" | "handler" | "model";
+export type TemplateExpressionVisitor = (
+  ast: ScriptAstNode,
+  locals: ReadonlySet<string>,
+  mode: TemplateExpressionMode,
+  event?: string,
+  statementBody?: ScriptAstNode,
+) => void;
+
+/**
+ * Visits every parsed template expression with the `v-for` and `v-slot` locals in scope there and
+ * how it runs: while rendering, as an event handler, or as a `v-model` target.
+ */
+export function walkTemplateExpressions(
+  root: TemplateRootNode | null | undefined,
+  visit: TemplateExpressionVisitor,
+  parseExpression = parseTemplateExpression,
+) {
+  if (!root) return;
+  const empty = new Set<string>();
+  const scopes = new WeakMap<
+    object,
+    { outer: Set<string>; loop: Set<string>; body: Set<string> }
+  >();
+  function collect(
+    expression: TemplateExpressionNode | undefined,
+    locals: Set<string>,
+    mode: TemplateExpressionMode = "render",
+    event?: string,
+  ) {
+    if (!expression) return;
+    const handler = mode === "handler" ? parseTemplateHandler(expression) : undefined;
+    const ast = mode === "handler" ? handler?.ast : parseExpression(expression);
+    if (ast) visit(ast, locals, mode, event, handler?.statementBody);
+  }
+  walkTemplate(root, (node, parent) => {
+    const scope = parent && scopes.get(parent);
+    const inherited = scope?.body ?? empty;
+    if (node.type === TemplateNodeType.ELEMENT) {
+      let loop = inherited;
+      let slotBindings: string[] = [];
+      for (const prop of node.props) {
+        if (prop.type !== TemplateNodeType.DIRECTIVE) continue;
+        if (prop.name === "for") loop = new Set([...loop, ...templateDirectiveBindings(prop)]);
+        if (prop.name === "slot") slotBindings = templateDirectiveBindings(prop);
+      }
+      const body = slotBindings.length ? new Set([...loop, ...slotBindings]) : loop;
+      scopes.set(node, { outer: inherited, loop, body });
+    }
+    if (node.type === TemplateNodeType.INTERPOLATION) collect(node.content, inherited);
+    if (node.type !== TemplateNodeType.DIRECTIVE) return;
+    const outer = scope?.outer ?? empty;
+    const loop = scope?.loop ?? empty;
+    if (node.arg && !node.arg.isStatic) collect(node.arg, loop);
+    if (node.name === "for") collect(node.forParseResult?.source, outer);
+    else if (node.name === "if" || node.name === "else-if") collect(node.exp, outer);
+    else if (node.name === "on")
+      collect(node.exp, loop, "handler", node.arg?.isStatic ? node.arg.content : undefined);
+    else if (node.name === "model") collect(node.exp, loop, "model");
+    else if (node.name !== "slot") collect(node.exp, loop);
+  });
 }

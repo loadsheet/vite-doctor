@@ -127,3 +127,51 @@ useCounter().count = 2
     ["src/components/A.vue", 9, "v-model", "template", "counter.count"],
   ]);
 });
+
+test("template writes follow Vue directive scopes and raw source offsets", async () => {
+  const capture = captureWrites({
+    file: "src/store.ts",
+    exportName: "store",
+    shape: "reactive",
+    collectionAt: (path) => (path.length === 1 && path[0] === "items" ? "array" : undefined),
+  });
+  const component = `<script setup lang="ts">
+import { store } from './store'
+</script>
+<template>
+  <button @click="(store as any).count++">TS</button>
+  <li v-for="store in [1]" @click="store.count++" />
+  <Comp v-slot="{ store }"><b @click="store.count++" /></Comp>
+  <button @click="store.count++; store.items.push($event)" />
+  <button @[store.count++]="ready" />
+  <div v-pre @click="store.count++">{{ store.count++ }}</div>
+  <p :title="ready &amp;&amp; (store.count = 1)" />
+</template>`;
+  const result = await runRuleFixture({
+    rule: capture.rule,
+    files: {
+      "src/store.ts": "export const store = reactive({ count: 0, items: [] })",
+      "src/Template.vue": component,
+      "src/Pug.vue": `<script setup>import { store } from './store'</script>
+<template lang="pug">button(@click="store.count++")</template>`,
+    },
+  });
+
+  expect(
+    capture
+      .writes()
+      .map((write) => [
+        write.file.slice(result.root.length + 1),
+        write.range.line,
+        write.kind,
+        write.target,
+        component.slice(write.range.start, write.range.end),
+      ]),
+  ).toEqual([
+    ["src/Template.vue", 5, "update", "(store as any).count", "(store as any).count++"],
+    ["src/Template.vue", 8, "update", "store.count", "store.count++"],
+    ["src/Template.vue", 8, "mutating-call", "store.items", "store.items.push($event)"],
+    ["src/Template.vue", 9, "update", "store.count", "store.count++"],
+    ["src/Template.vue", 11, "assignment", "store.count", "store.count = 1"],
+  ]);
+});

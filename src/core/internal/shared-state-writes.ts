@@ -1,13 +1,12 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import type { Program } from "oxc-parser";
 import type { ImportGraph, RuleContext, SourceRange } from "../primitives.js";
-import {
-  analyzeScript,
-  analyzeScriptProgram,
-  type ScopeVariable,
-  type ScriptScope,
-} from "./script-scope.js";
+import { analyzeScript, type ScopeVariable, type ScriptScope } from "./script-scope.js";
 import { createVueScriptForParsing, parseSfcFile } from "./sfc.js";
+import {
+  templateAstFromDescriptor,
+  templateExpressionReferences,
+  walkTemplateExpressions,
+} from "./template.js";
 
 /** Shared reactive state exported by a module, as other files import it. */
 export interface SharedStateBinding {
@@ -123,7 +122,7 @@ export async function findSharedStateWrites(
     return slot;
   };
   const owner = exportSlot(binding.file, binding.exportName);
-  const consumers: Array<() => Promise<SharedStateWrite[]>> = [];
+  const consumers: Array<() => SharedStateWrite[]> = [];
   const sources = new Map<string, Promise<LoadedSource | undefined>>();
   const importers = new Map<string, Map<string, Set<string>>>();
   while (pending.length) {
@@ -155,7 +154,7 @@ export async function findSharedStateWrites(
     }
   }
   for (const collect of consumers)
-    for (const write of await collect()) writes.set(`${write.file}:${write.range.start}`, write);
+    for (const write of collect()) writes.set(`${write.file}:${write.range.start}`, write);
   const autoImports = binding.autoImports;
   if (autoImports) {
     const call = binding.access === "call";
@@ -180,7 +179,7 @@ export async function findSharedStateWrites(
         const imported = explicit
           ? scanImports(source, new Set([NUXT_IMPORTS]), alias, call, () => {})
           : [];
-        const found = await writesInFile(
+        const found = writesInFile(
           ctx,
           source,
           imported,
@@ -242,7 +241,7 @@ export function findThisWrites(
   const isGlobal = (id: Node) => !scope.references.get(id)?.resolved?.defs.length;
   return thisExpressions(fn.body, scope.visitorKeys).flatMap((self) => {
     const write = classifyWrite(self, parentOf, "reactive", false, collectionAt, isGlobal);
-    return write ? [toWrite(ctx, file, text, text, 0, write, "script")] : [];
+    return write ? [toWrite(ctx, file, text, write, "script")] : [];
   });
 }
 
@@ -270,7 +269,7 @@ export function findLocalStateWrites(
       enclosing = parentOf(enclosing);
     }
     writes.push({
-      ...toWrite(ctx, file, text, text, 0, write, "script"),
+      ...toWrite(ctx, file, text, write, "script"),
       node: write.node,
       targetNode: write.target,
       assignment: write.assignment,
@@ -468,14 +467,14 @@ function* unresolvedIds(scope: ScriptScope, name: string): Iterable<Node> {
       yield reference.identifier;
 }
 
-async function writesInFile(
+function writesInFile(
   ctx: RuleContext,
   source: LoadedSource,
   imported: ImportedRoot[],
   owner: ExportSlot,
   binding: SharedStateBinding,
   implicitName?: string,
-): Promise<SharedStateWrite[]> {
+): SharedStateWrite[] {
   const { script, setup, text, file } = source;
   const writes: SharedStateWrite[] = [];
   const templateNames = new Map<string, Entry>();
@@ -498,7 +497,7 @@ async function writesInFile(
       !scope.references.get(name)?.resolved?.defs.length &&
       !(scope === setup ? scriptNames : hoistedSetupNames).has(name.name);
     const write = classifyWrite(root, parentOf, binding.shape, false, collectionAt, isGlobal);
-    if (write) writes.push(toWrite(ctx, file, text, text, 0, write, "script"));
+    if (write) writes.push(toWrite(ctx, file, text, write, "script"));
     if (!entry.call) return;
     const declarator = parentOf(root);
     if (declarator?.type !== "VariableDeclarator" || declarator.init !== root) return;
@@ -536,7 +535,7 @@ async function writesInFile(
 
   if (templateNames.size && source.descriptor)
     writes.push(
-      ...(await templateWrites(
+      ...templateWrites(
         ctx,
         source,
         templateNames,
@@ -544,7 +543,7 @@ async function writesInFile(
         binding.shape,
         collectionAt,
         new Set([...scriptNames, ...setupNames]),
-      )),
+      ),
     );
   return writes;
 }
@@ -600,7 +599,7 @@ function explicitExports(scope: ScriptScope): Set<string> {
   return names;
 }
 
-async function templateWrites(
+function templateWrites(
   ctx: RuleContext,
   source: LoadedSource,
   names: ReadonlyMap<string, Entry>,
@@ -608,38 +607,16 @@ async function templateWrites(
   shape: SharedStateBinding["shape"],
   collectionAt: CollectionAt,
   scriptNames: ReadonlySet<string>,
-): Promise<SharedStateWrite[]> {
-  const template = source.descriptor?.template;
-  if (!template?.ast || (template.lang && template.lang !== "html")) return [];
-  const prefix = "<template>";
-  const text = `${prefix}${template.content}</template>`;
-  const offset = template.loc.start.offset - prefix.length;
-  const [{ parseForESLint }, tsParser] = await Promise.all([
-    import("vue-eslint-parser"),
-    import("@typescript-eslint/parser"),
-  ]);
-  let root: Node;
-  try {
-    root = parseForESLint(text, {
-      filePath: source.file,
-      parser: { "<template>": tsParser },
-      lib: [],
-      sourceType: "module",
-      ecmaVersion: "latest",
-    }).ast.templateBody;
-  } catch {
-    return [];
-  }
+): SharedStateWrite[] {
   const writes: SharedStateWrite[] = [];
-  const parentOf = (node: Node) => node.parent;
-  const check = (ids: Node[], expression: Node, shadowed: ReadonlySet<string>, model: boolean) => {
-    let globals: Set<Node> | undefined;
-    const isGlobal = (id: Node) => {
-      if (shadowed.has(id.name) || scriptNames.has(id.name)) return false;
-      globals ??= templateGlobals(expression);
-      return globals.has(id);
-    };
-    for (const id of ids) {
+  const parentOf = (node: Node) => node.__doctorParent;
+  walkTemplateExpressions(templateAstFromDescriptor(source.descriptor), (ast, locals, mode) => {
+    const shadowed = mode === "handler" ? new Set([...locals, "$event"]) : locals;
+    const references = templateExpressionReferences(ast).map(({ id }) => id);
+    const globals = new Set(references);
+    const isGlobal = (id: Node) =>
+      !shadowed.has(id.name) && !scriptNames.has(id.name) && globals.has(id);
+    for (const id of references) {
       const entry = names.get(id.name);
       if (!entry || shadowed.has(id.name)) continue;
       const match = rootFrom(id, entry, parentOf, owner);
@@ -651,88 +628,12 @@ async function templateWrites(
         match.direct,
         collectionAt,
         isGlobal,
-        model ? expression : undefined,
+        mode === "model" ? ast : undefined,
       );
-      if (write)
-        writes.push(toWrite(ctx, source.file, source.text, text, offset, write, "template"));
+      if (write) writes.push(toWrite(ctx, source.file, source.text, write, "template"));
     }
-  };
-
-  const checkContainer = (node: Node, shadowed: ReadonlySet<string>, model = false) => {
-    if (node?.type !== "VExpressionContainer") return;
-    check(
-      node.references.map((reference: Node) => reference.id),
-      node.expression,
-      shadowed,
-      model,
-    );
-  };
-  const visit = (node: Node, shadowed: ReadonlySet<string>) => {
-    if (node.type !== "VElement") {
-      checkContainer(node, shadowed);
-      return;
-    }
-    if (
-      node.startTag.attributes.some((prop: Node) => prop.directive && prop.key.name.name === "pre")
-    )
-      return;
-    const loopScope = new Set(shadowed);
-    const childScope = new Set(shadowed);
-    for (const variable of node.variables) {
-      if (variable.kind === "v-for") loopScope.add(variable.id.name);
-      childScope.add(variable.id.name);
-    }
-    for (const prop of node.startTag.attributes) {
-      if (!prop.directive) continue;
-      const name = prop.key.name.name;
-      const propScope = name === "if" || name === "else-if" ? shadowed : loopScope;
-      checkContainer(prop.key.argument, propScope);
-      if (name === "for") {
-        const right = prop.value?.expression?.right;
-        if (right) check(templateExpressionReferences(right), right, shadowed, false);
-      } else if (name !== "slot") {
-        const eventScope = name === "on" ? new Set([...propScope, "$event"]) : propScope;
-        checkContainer(prop.value, eventScope, name === "model");
-      }
-    }
-    for (const child of node.children) visit(child, childScope);
-  };
-  if (root) visit(root, new Set());
+  });
   return writes;
-}
-
-function templateGlobals(expression: Node): Set<Node> {
-  if (!expression || (expression.type.startsWith("V") && expression.type !== "VOnExpression"))
-    return new Set();
-  const program: Node = {
-    type: "Program",
-    range: expression.range,
-    sourceType: "module",
-    body:
-      expression.type === "VOnExpression"
-        ? expression.body
-        : [{ type: "ExpressionStatement", range: expression.range, expression }],
-  };
-  const scope = analyzeScriptProgram(program, "module");
-  return new Set(
-    scope.scopes.flatMap((scope) =>
-      scope.references
-        .filter((reference) => !reference.resolved?.defs.length)
-        .map((reference) => reference.identifier),
-    ),
-  );
-}
-
-function templateExpressionReferences(expression: Node): Node[] {
-  const program = {
-    type: "Program",
-    sourceType: "module",
-    range: expression.range,
-    body: [{ type: "ExpressionStatement", expression, range: expression.range }],
-  } as Program;
-  return (analyzeScriptProgram(program, "module").globalScope?.through ?? []).map(
-    (ref) => ref.identifier,
-  );
 }
 
 interface ClassifiedWrite {
@@ -908,22 +809,25 @@ function toWrite(
   ctx: RuleContext,
   file: string,
   source: string,
-  parsed: string,
-  offset: number,
   write: ClassifiedWrite,
   location: SharedStateWrite["in"],
 ): SharedStateWrite {
-  const [start, end] = write.node.range as [number, number];
-  const [targetStart, targetEnd] = write.target.range as [number, number];
+  const [start, end] = offsetsOf(write.node);
+  const [targetStart, targetEnd] = offsetsOf(write.target);
   return {
     file,
-    range: ctx.helpers.rangeFromOffsets(file, source, start + offset, end + offset),
+    range: ctx.helpers.rangeFromOffsets(file, source, start, end),
     kind: write.kind,
     in: location,
-    target: parsed.slice(targetStart, targetEnd),
+    target: source.slice(targetStart, targetEnd),
     path: write.path,
     ...(write.assignedKeys?.length && { assignedKeys: write.assignedKeys }),
   };
+}
+
+// Script nodes come from typescript-estree and carry `range`; template expressions come from oxc.
+function offsetsOf(node: Node): [number, number] {
+  return node.range ?? [node.start, node.end];
 }
 
 const parentIndexes = new WeakMap<ScriptScope, ParentOf>();

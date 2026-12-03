@@ -509,6 +509,26 @@ describe("nuxt/routing/navigate-to-external", () => {
     ]);
   });
 
+  test("reads template expressions with Vue's scopes, statements and raw offsets", async () => {
+    const body = `<button @click="navigateTo('https://ts.test', { replace: true as boolean })" />
+<button @click="ready = true; navigateTo('https://statement.test')" />
+<Comp v-slot="{ navigateTo }"><b @click="navigateTo('https://slot.test')" /></Comp>
+<div v-pre @click="navigateTo('https://pre.test')" />
+<p :title="ready &amp;&amp; navigateTo('https://entity.test')" />`;
+    const diagnostics = await run(id, {
+      "app/pages/index.vue": page("", body),
+      "app/pages/pug.vue": `<script setup></script>
+<template lang="pug">button(@click="navigateTo('https://pug.test')")</template>`,
+    });
+    expect(
+      diagnostics.map((item) => [item.why.match(/https:\/\/[\w.]+/)?.[0], item.range?.column]),
+    ).toEqual([
+      ["https://ts.test", 27],
+      ["https://statement.test", 31],
+      ["https://entity.test", 29],
+    ]);
+  });
+
   test("checks the verified #imports registry instead of assuming the exported name", async () => {
     const files = {
       "app/pages/index.vue": page(

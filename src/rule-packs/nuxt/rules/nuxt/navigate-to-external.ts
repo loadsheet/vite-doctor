@@ -1,9 +1,12 @@
 import type { SFCDescriptor } from "@vue/compiler-sfc";
-import type { AST } from "vue-eslint-parser";
 import type { RuleContext } from "../../../../core/index.js";
 import { camelize } from "../../../../core/internal/component-facts.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { fileScriptScope, type ScopeVariable } from "../../../../core/internal/script-scope.js";
+import {
+  templateExpressionReferences,
+  walkTemplateExpressions,
+} from "../../../../core/internal/template.js";
 import { diagnostics } from "../../diagnostics.js";
 import { unwrap } from "./nuxt-config-ast.js";
 import { AnyNode, createRule, isRuntimeAppFile } from "./shared.js";
@@ -33,11 +36,11 @@ export const navigateToExternal = createRule({
     if (!isRuntimeAppFile(ctx)) return;
     const scope = fileScriptScope(ctx);
     if (!scope) return;
-    const check = (call: AnyNode, offset = 0) => {
+    const check = (call: AnyNode) => {
       const url = externalUrl(call);
       if (url) {
         const [start, end] = call.range ?? [call.start, call.end];
-        report(ctx, { start: start + offset, end: end + offset }, url);
+        report(ctx, { start, end }, url);
       }
     };
     return {
@@ -48,7 +51,7 @@ export const navigateToExternal = createRule({
           if (reference && isNuxtBinding(ctx, call.callee.name, reference.resolved)) check(call);
         }
       },
-      async SFC(sfc) {
+      SFC(sfc) {
         const { script, scriptSetup, template } = sfc.descriptor as SFCDescriptor;
         if (script?.src || !template || template.src || (template.lang && template.lang !== "html"))
           return;
@@ -67,36 +70,22 @@ export const navigateToExternal = createRule({
           if (binding?.isValueVariable) return false;
           return instanceBindings && !instanceBindings.has(name) && isNuxtBinding(ctx, name, null);
         };
-        const [{ parseForESLint }, tsParser] = await Promise.all([
-          import("vue-eslint-parser"),
-          import("@typescript-eslint/parser"),
-        ]);
-        const prefix = "<template>";
-        const offset = template.loc.start.offset - prefix.length;
-        let root;
-        try {
-          root = parseForESLint(`${prefix}${template.content}</template>`, {
-            filePath: ctx.file.path,
-            parser: { "<template>": tsParser },
-            sourceType: "module",
-            ecmaVersion: "latest",
-          }).ast.templateBody;
-        } catch {
-          return;
-        }
-        if (!root) return;
-        visitTemplate(root, (node) => {
-          for (const { id, variable } of node.references) {
-            const call = id.parent;
-            if (
-              !variable &&
-              call?.type === "CallExpression" &&
-              call.callee === id &&
-              isTemplateBinding(id.name)
-            )
-              check(call, offset);
-          }
-        });
+        walkTemplateExpressions(
+          ctx.file.templateAst,
+          (ast, locals) => {
+            for (const { id } of templateExpressionReferences(ast)) {
+              const call = (id as AnyNode).__doctorParent;
+              if (
+                !locals.has(id.name) &&
+                call?.type === "CallExpression" &&
+                call.callee === id &&
+                isTemplateBinding(id.name)
+              )
+                check(call);
+            }
+          },
+          (expression) => ctx.helpers.parseTemplateExpression(expression),
+        );
       },
     };
   },
@@ -145,20 +134,6 @@ function objectEntries(node: AnyNode): Array<[string, AnyNode]> | undefined {
     entries.push([name, unwrap(property.value)]);
   }
   return entries;
-}
-
-function visitTemplate(
-  node: AST.VElement | AST.VText | AST.VExpressionContainer,
-  visit: (expression: AST.VExpressionContainer) => void,
-) {
-  if (node.type === "VExpressionContainer") visit(node);
-  if (node.type !== "VElement") return;
-  for (const attribute of node.startTag.attributes) {
-    if (!attribute.directive) continue;
-    if (attribute.key.argument?.type === "VExpressionContainer") visit(attribute.key.argument);
-    if (attribute.value) visit(attribute.value);
-  }
-  for (const child of node.children) visitTemplate(child, visit);
 }
 
 function isNuxtBinding(ctx: RuleContext, name: string, binding: ScopeVariable | null | undefined) {

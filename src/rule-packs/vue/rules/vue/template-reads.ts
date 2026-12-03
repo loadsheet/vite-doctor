@@ -1,20 +1,10 @@
-import type {
-  RuleContext,
-  ScriptAstNode,
-  TemplateExpressionNode,
-  TemplateRootNode,
-} from "../../../../core/index.js";
+import type { RuleContext, TemplateRootNode } from "../../../../core/index.js";
 import { perFile } from "../../../../core/internal/script-scope.js";
 import {
-  parseTemplateExpression,
-  parseTemplateHandler,
+  type TemplateExpressionVisitor,
+  walkTemplateExpressions,
 } from "../../../../core/internal/template.js";
-import {
-  templateDirectiveBindings,
-  templateExpressionReferences,
-  TemplateNodeType,
-  walkTemplate,
-} from "../../../../core/rule-authoring.js";
+import { templateExpressionReferences } from "../../../../core/rule-authoring.js";
 import type { AnyNode } from "./shared.js";
 import { memberName, unwrapTs } from "./vue-api.js";
 
@@ -102,69 +92,10 @@ export function collectTemplateNames(root: TemplateRootNode | null | undefined):
   return { reads, handlerReads, writes, useEvents };
 }
 
-type TemplateExpressionMode = "render" | "handler" | "model";
-type TemplateExpressionVisitor = (
-  ast: ScriptAstNode,
-  locals: ReadonlySet<string>,
-  mode: TemplateExpressionMode,
-  event?: string,
-  statementBody?: ScriptAstNode,
-) => void;
-
 export function visitTemplateExpressions(ctx: RuleContext, visit: TemplateExpressionVisitor) {
   walkTemplateExpressions(ctx.file.templateAst, visit, (expression) =>
     ctx.helpers.parseTemplateExpression(expression),
   );
-}
-
-function walkTemplateExpressions(
-  root: TemplateRootNode | null | undefined,
-  visit: TemplateExpressionVisitor,
-  parseExpression = parseTemplateExpression,
-) {
-  if (!root) return;
-  const empty = new Set<string>();
-  const scopes = new WeakMap<
-    object,
-    { outer: Set<string>; loop: Set<string>; body: Set<string> }
-  >();
-  function collect(
-    expression: TemplateExpressionNode | undefined,
-    locals: Set<string>,
-    mode: TemplateExpressionMode = "render",
-    event?: string,
-  ) {
-    if (!expression) return;
-    const handler = mode === "handler" ? parseTemplateHandler(expression) : undefined;
-    const ast = mode === "handler" ? handler?.ast : parseExpression(expression);
-    if (ast) visit(ast, locals, mode, event, handler?.statementBody);
-  }
-  walkTemplate(root, (node, parent) => {
-    const scope = parent && scopes.get(parent);
-    const inherited = scope?.body ?? empty;
-    if (node.type === TemplateNodeType.ELEMENT) {
-      let loop = inherited;
-      let slotBindings: string[] = [];
-      for (const prop of node.props) {
-        if (prop.type !== TemplateNodeType.DIRECTIVE) continue;
-        if (prop.name === "for") loop = new Set([...loop, ...templateDirectiveBindings(prop)]);
-        if (prop.name === "slot") slotBindings = templateDirectiveBindings(prop);
-      }
-      const body = slotBindings.length ? new Set([...loop, ...slotBindings]) : loop;
-      scopes.set(node, { outer: inherited, loop, body });
-    }
-    if (node.type === TemplateNodeType.INTERPOLATION) collect(node.content, inherited);
-    if (node.type !== TemplateNodeType.DIRECTIVE) return;
-    const outer = scope?.outer ?? empty;
-    const loop = scope?.loop ?? empty;
-    if (node.arg && !node.arg.isStatic) collect(node.arg, loop);
-    if (node.name === "for") collect(node.forParseResult?.source, outer);
-    else if (node.name === "if" || node.name === "else-if") collect(node.exp, outer);
-    else if (node.name === "on")
-      collect(node.exp, loop, "handler", node.arg?.isStatic ? node.arg.content : undefined);
-    else if (node.name === "model") collect(node.exp, loop, "model");
-    else if (node.name !== "slot") collect(node.exp, loop);
-  });
 }
 
 function isDirectHandlerCall(id: AnyNode, body: AnyNode): boolean {
