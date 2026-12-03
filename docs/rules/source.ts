@@ -407,7 +407,6 @@ function collectDiagnosticDocuments(): DiagnosticDocument[] {
 
 function readDiagnosticCodeMaps() {
   const files = [
-    "src/core/diagnostic-registry.ts",
     "src/rule-packs/vue/diagnostics.ts",
     "src/rule-packs/package/diagnostics.ts",
     "src/diagnostics.ts",
@@ -418,6 +417,7 @@ function readDiagnosticCodeMaps() {
     "src/rule-packs/design-system/diagnostics.ts",
     "src/rule-packs/pinia/diagnostics.ts",
     "src/rule-packs/mcp/diagnostics.ts",
+    "src/core/diagnostic-code-map.ts",
   ];
   const map = new Map<string, string[]>();
   for (const file of files) {
