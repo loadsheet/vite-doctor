@@ -5,7 +5,7 @@ import {
   workspaceDiagnosticMetadata,
 } from "./diagnostic-metadata.js";
 
-const entryOf = <const Code extends string, const RuleId extends string>(metadata: {
+const codeEntryOf = <const Code extends string, const RuleId extends string>(metadata: {
   code: Code;
   ruleId: RuleId;
 }) => ({ code: metadata.code, ruleId: metadata.ruleId });
@@ -17,13 +17,13 @@ const entryOf = <const Code extends string, const RuleId extends string>(metadat
 const reportedDoctorDiagnosticEntries = [
   { code: "DOC0022", ruleId: "doctor/inventory/unresolved-runtime" },
   { code: "DOC0032", ruleId: "doctor/baseline/stale-fingerprint-scheme" },
-  entryOf(resolvedBaselineDiagnosticMetadata),
+  codeEntryOf(resolvedBaselineDiagnosticMetadata),
   { code: "DOC0031", ruleId: "doctor/config/unused-suppression" },
   { code: "DOC0033", ruleId: "doctor/inventory/empty-sfc" },
   { code: "DOC0036", ruleId: "doctor/inline/unused-suppression" },
   { code: "DOC0037", ruleId: "doctor/inline/unknown-suppression-rule" },
-  entryOf(defaultConfigDiagnosticMetadata),
-  entryOf(runtimeFrameworkDiagnosticMetadata),
+  codeEntryOf(defaultConfigDiagnosticMetadata),
+  codeEntryOf(runtimeFrameworkDiagnosticMetadata),
 ] as const;
 
 /** Errors Doctor throws for a broken config, Rule Pack or Extension; they have no reference page. */
@@ -55,7 +55,7 @@ const thrownDoctorDiagnosticEntries = [
 export const doctorDiagnosticEntries = [
   // The code of a Diagnostic an external Rule reports without one of its own.
   { code: "DOC9999", ruleId: "doctor/external-rule-diagnostic" },
-  ...workspaceDiagnosticMetadata.map(entryOf),
+  ...workspaceDiagnosticMetadata.map(codeEntryOf),
   ...thrownDoctorDiagnosticEntries,
   ...reportedDoctorDiagnosticEntries,
 ] as const;
