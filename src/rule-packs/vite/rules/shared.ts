@@ -39,8 +39,8 @@ export function looksLikeSecretName(text: string): boolean {
   });
 }
 
-export const VITE_CONFIG_RE = /(?:^|\/)(?:vite|vitest)\.config\.[cm]?[jt]s$/;
-export const SOURCE_GLOB = "**/*.{vue,ts,tsx,js,jsx,mjs,cjs,mts,cts}";
+const VITE_CONFIG_RE = /(?:^|\/)(?:vite|vitest)\.config\.[cm]?[jt]s$/;
+const SOURCE_GLOB = "**/*.{vue,ts,tsx,js,jsx,mjs,cjs,mts,cts}";
 const GENERATED_SOURCE_EXCLUDE = [
   "**/node_modules/**",
   "**/.nuxt/**",
@@ -96,10 +96,6 @@ export async function readProjectSources(
 
 export function isViteConfigFile(path: string): boolean {
   return VITE_CONFIG_RE.test(path);
-}
-
-export function isLikelyWorkerFile(path: string): boolean {
-  return /(?:^|[./-])worker(?:[./-]|$)|\.worker\.[cm]?[jt]sx?$/.test(path);
 }
 
 export function isLikelySsrFile(path: string): boolean {

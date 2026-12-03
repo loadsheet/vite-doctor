@@ -2,10 +2,7 @@ import type { Diagnostic as NosticsDiagnostic } from "nostics";
 import type { Node as OxcNode } from "oxc-parser";
 import { assertExtensionDiagnosticCode, type DoctorDiagnosticRegistry } from "./diagnostics.js";
 import { doctorInternalDiagnostics } from "./internal-diagnostic-handles.js";
-export {
-  DOCTOR_DIAGNOSTICS_DOCS_BASE,
-  RESERVED_DIAGNOSTIC_CODE_PREFIXES,
-} from "./diagnostic-constants.js";
+export { RESERVED_DIAGNOSTIC_CODE_PREFIXES } from "./diagnostic-constants.js";
 
 export type DoctorSeverity = "blocker" | "error" | "warn" | "info";
 export type DoctorReportFormat = "text" | "json" | "sarif" | "agent";
@@ -42,11 +39,11 @@ export type DoctorFramework = "vue" | "nuxt" | "vite" | "nitro";
 export type ProjectLanguage = "typescript" | "javascript";
 export type RuntimePackageName = "nuxt" | "nitro" | "h3" | "vue";
 export type ApplicabilityState = "active" | "inactive" | "unknown";
-export type ExecutionKind = "file" | "manifest" | "workspace" | "graph" | "duplication" | "health";
-export type RuleCost = "tiny" | "small" | "medium" | "large" | "xlarge";
-export type CacheScope = "none" | "file-text" | "sfc-block" | "workspace-graph" | "run";
-export type Determinism = "deterministic" | "env-dependent" | "runtime-dependent";
-export type EvidenceKind =
+type ExecutionKind = "file" | "manifest" | "workspace" | "graph" | "duplication" | "health";
+type RuleCost = "tiny" | "small" | "medium" | "large" | "xlarge";
+type CacheScope = "none" | "file-text" | "sfc-block" | "workspace-graph" | "run";
+type Determinism = "deterministic" | "env-dependent" | "runtime-dependent";
+type EvidenceKind =
   | "facts"
   | "ast"
   | "graph"
@@ -76,7 +73,7 @@ export interface FixEdit {
   text: string;
 }
 
-export interface Fix {
+interface Fix {
   kind: FixSafety;
   message?: string;
   edits: FixEdit[];
@@ -143,7 +140,7 @@ export interface DiagnosticOrigin {
   live?: DiagnosticLiveOrigin[];
 }
 
-export interface DiagnosticLiveOrigin {
+interface DiagnosticLiveOrigin {
   /** What read the target, such as `mcp`. */
   source: string;
   /** The target as reports show it, without credentials, such as `https://nuxt.com`. */
@@ -776,7 +773,7 @@ export interface WorkspacePackageActivation {
   rulePacks: string[];
 }
 
-export interface WorkspacePackageRuntime {
+interface WorkspacePackageRuntime {
   state: RuntimePackageInstance["state"];
   version?: string;
   owner: RuntimePackageInstance["owner"];
@@ -809,7 +806,7 @@ export interface RuntimePackageInstance {
   danglingLink?: { path: string; target: string };
 }
 
-export interface RuntimeGraphEdge {
+interface RuntimeGraphEdge {
   from: "project" | RuntimePackageName;
   to: RuntimePackageName;
   state: "resolved" | "unknown";
@@ -869,12 +866,12 @@ export interface DynamicImportFact {
   range?: SourceRange;
 }
 
-export interface CallFact {
+interface CallFact {
   name: string;
   range?: SourceRange;
 }
 
-export interface MacroFact {
+interface MacroFact {
   name: string;
   range?: SourceRange;
 }
@@ -1257,7 +1254,7 @@ export interface ImportGraph {
 }
 
 /** Project Inventory derived from the Doctor Run's source files. */
-export interface RuleInventory {
+interface RuleInventory {
   /** Available to workspace and manifest Rules, and to uncached file Rules with cross-file context. */
   componentUsage(): Promise<ComponentUsageGraph>;
   /** Also available to uncached file Rules that require cross-file context. */
@@ -1401,21 +1398,7 @@ export interface DoctorHelpers {
   isLikelyEventHandler(text: string, offset: number): boolean;
 }
 
-export type DoctorDiagnosticInput = Omit<
-  Diagnostic,
-  "diagnostic" | "code" | "why" | "docs" | "sources" | "file" | "range" | "fingerprint"
-> & {
-  diagnostic?: NosticsDiagnostic;
-  code?: string;
-  why?: string;
-  docs?: string;
-  sources?: string[];
-  file?: string;
-  range?: SourceRange;
-  fingerprint?: string;
-};
-
-export type DoctorDiagnosticMetadata = Omit<
+type DoctorDiagnosticMetadata = Omit<
   Diagnostic,
   "diagnostic" | "code" | "why" | "docs" | "sources" | "message" | "file" | "range" | "data"
 > & {
@@ -1470,7 +1453,7 @@ export interface RuleContext {
   range(nodeOrStart: unknown, end?: number): SourceRange | undefined;
 }
 
-export interface RuleExample {
+interface RuleExample {
   title?: string;
   language?: string;
   invalid?: string;
@@ -1494,7 +1477,7 @@ export type ScriptVisitor = {
 };
 
 /** A compiler-dom source position. `offset` is an SFC offset; `line` and `column` start at 1. */
-export interface TemplatePosition {
+interface TemplatePosition {
   offset: number;
   line: number;
   column: number;
@@ -1812,7 +1795,7 @@ export interface EvidenceSourceResult {
 }
 
 /** Live targets grouped by the name and display label of their source. */
-export interface LiveTargetGroup {
+interface LiveTargetGroup {
   name: string;
   label: string;
   targets: string[];

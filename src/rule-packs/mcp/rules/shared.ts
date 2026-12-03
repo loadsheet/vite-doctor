@@ -26,14 +26,14 @@ export function definedToolFingerprint(
   return sha256(JSON.stringify([ruleId, relative(ctx.project.root, file), tool]));
 }
 
-export type McpLibrary =
+type McpLibrary =
   | "h3-mcp"
   | "nitro-mcp-toolkit"
   | "@nuxtjs/mcp-toolkit"
   | "@vite-hub/mcp"
   | "@modelcontextprotocol/sdk";
 
-export interface McpStaticValue {
+interface McpStaticValue {
   value: string;
   source: "literal" | "file";
   range: SourceRange;
@@ -43,7 +43,7 @@ type AnnotationValue =
   | { state: "resolved"; value: string | boolean | number | null | undefined }
   | { state: "invalid" | "unknown" };
 
-export type McpToolAnnotations =
+type McpToolAnnotations =
   | { state: "absent" }
   | {
       state: "resolved";
@@ -88,8 +88,8 @@ export interface McpToolDefinition {
   httpErrorThrows: McpHttpErrorThrow[];
 }
 
-export type McpSchemaShape = "object" | "array" | "primitive" | "unknown";
-export type McpSchemaVendor = "zod" | "valibot" | "arktype";
+type McpSchemaShape = "object" | "array" | "primitive" | "unknown";
+type McpSchemaVendor = "zod" | "valibot" | "arktype";
 
 export interface McpSchema {
   /** The option's value in the tool definition. */
@@ -114,7 +114,7 @@ export interface McpSchema {
   definition?: { file: string; displayPath: string; range: SourceRange };
 }
 
-export type McpReturnShape = "array" | "object" | "primitive" | "unknown";
+type McpReturnShape = "array" | "object" | "primitive" | "unknown";
 
 export interface McpToolReturn {
   /** The returned object, or the call that returns it, in the tool's file. */
@@ -132,9 +132,9 @@ export interface McpToolReturn {
   explicit: boolean;
 }
 
-export type ResultFlag = "isError" | "resultType" | "structuredContent";
+type ResultFlag = "isError" | "resultType" | "structuredContent";
 
-export interface McpHttpErrorThrow {
+interface McpHttpErrorThrow {
   range: SourceRange;
   kind: "createError" | "HTTPError";
 }
@@ -143,7 +143,7 @@ export interface McpHttpErrorThrow {
  * How the indented JSON is made: an indented `JSON.stringify()`, a plain object or array that
  * `@nuxtjs/mcp-toolkit` serializes with an indent, or the toolkit's `jsonResult()` left pretty.
  */
-export type McpIndentedJsonSource = "stringify" | "plain-value" | "json-result";
+type McpIndentedJsonSource = "stringify" | "plain-value" | "json-result";
 
 export interface McpIndentedJson {
   source: McpIndentedJsonSource;

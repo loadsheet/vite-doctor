@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "pathe";
 
-export type GitChangeKind =
+type GitChangeKind =
   | "added"
   | "modified"
   | "deleted"
@@ -22,7 +22,7 @@ export interface ChangedLineRange {
   endLine: number;
 }
 
-export interface GitChangedFile {
+interface GitChangedFile {
   kind: GitChangeKind;
   path?: string;
   previousPath?: string;
@@ -30,7 +30,7 @@ export interface GitChangedFile {
   reportRanges: ChangedLineRange[];
 }
 
-export type GitChangeUnavailableReason =
+type GitChangeUnavailableReason =
   | "git-not-found"
   | "not-a-repository"
   | "missing-head"

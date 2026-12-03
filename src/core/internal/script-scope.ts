@@ -9,7 +9,7 @@ import { createVueScriptForParsing } from "./sfc.js";
 export type { ScopeManager };
 export type ScopeReference = ScopeManager["scopes"][number]["references"][number];
 export type ScopeVariable = ScopeManager["scopes"][number]["variables"][number];
-export type ScopeVisitorKeys = Readonly<Record<string, readonly string[] | undefined>>;
+type ScopeVisitorKeys = Readonly<Record<string, readonly string[] | undefined>>;
 
 /**
  * The script dialects typescript-estree parses: TypeScript, TSX, and JavaScript with JSX, which is
@@ -225,7 +225,7 @@ export function fileTextScope(ctx: RuleContext): ScriptScope | null {
 }
 
 /** The file's script source: the whole file, or an SFC's script blocks at their offsets. */
-export function fileScript(ctx: RuleContext): { text: string; dialect: ScopeDialect } {
+function fileScript(ctx: RuleContext): { text: string; dialect: ScopeDialect } {
   return perFile(ctx, "script", () => {
     if (!ctx.file.sfc) {
       return {

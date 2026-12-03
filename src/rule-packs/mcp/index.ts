@@ -18,5 +18,3 @@ export const mcpRulePack = defineRulePack({
     strict: mcpRules.map((rule) => rule.meta.id),
   },
 });
-
-export default mcpRulePack;

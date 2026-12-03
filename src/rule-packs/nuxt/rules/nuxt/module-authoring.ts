@@ -66,7 +66,7 @@ export function staticStringValue(node: any): string | undefined {
   return undefined;
 }
 
-export function propertyKeyName(property: any): string | undefined {
+function propertyKeyName(property: any): string | undefined {
   if (property?.type !== "Property" || property.computed) return undefined;
   const key = property.key;
   if (key?.type === "Identifier") return key.name;

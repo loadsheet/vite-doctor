@@ -251,7 +251,7 @@ function parseParameterArrow(expression: TemplateExpressionNode): ParameterArrow
 }
 
 /** Inline event handlers may be a statement list instead of an expression. */
-export function parseTemplateHandler(
+function parseTemplateHandler(
   expression: TemplateExpressionNode,
 ): { ast: ScriptAstNode; statementBody?: ScriptAstNode } | null {
   if ((expression as { ast?: { type?: string } }).ast?.type !== "Program") {

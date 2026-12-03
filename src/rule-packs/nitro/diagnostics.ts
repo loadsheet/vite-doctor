@@ -1,6 +1,6 @@
 import { defineDoctorDiagnostics } from "../../core/diagnostics.js";
 
-export const nitroDiagnosticRegistry = defineDoctorDiagnostics([
+const nitroDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "NITRO0001", ruleId: "nitro/context/no-navigateto-in-nitro" },
   { code: "NITRO0002", ruleId: "nitro/context/no-usenuxtapp-in-nitro" },
   { code: "NITRO0008", ruleId: "nitro/runtime/require-event-runtime-config-in-server" },

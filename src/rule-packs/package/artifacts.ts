@@ -75,7 +75,7 @@ export interface PackageArtifacts {
 
 export const defaultEntry = ".";
 
-export function importChain(hop: ImportHop): ImportHop[] {
+function importChain(hop: ImportHop): ImportHop[] {
   const chain: ImportHop[] = [];
   for (let current: ImportHop | undefined = hop; current; current = current.previous)
     chain.unshift(current);

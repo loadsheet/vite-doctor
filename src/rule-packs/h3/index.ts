@@ -15,5 +15,3 @@ export const h3RulePack = defineRulePack({
     strict: h3Rules.map((rule) => rule.meta.id),
   },
 });
-
-export default h3RulePack;

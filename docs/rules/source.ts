@@ -407,7 +407,6 @@ function collectDiagnosticDocuments(): DiagnosticDocument[] {
 
 function readDiagnosticCodeMaps() {
   const files = [
-    "src/core/diagnostic-registry.ts",
     "src/rule-packs/vue/diagnostics.ts",
     "src/rule-packs/package/diagnostics.ts",
     "src/diagnostics.ts",
@@ -418,6 +417,7 @@ function readDiagnosticCodeMaps() {
     "src/rule-packs/design-system/diagnostics.ts",
     "src/rule-packs/pinia/diagnostics.ts",
     "src/rule-packs/mcp/diagnostics.ts",
+    "src/core/diagnostic-code-map.ts",
   ];
   const map = new Map<string, string[]>();
   for (const file of files) {
@@ -731,8 +731,16 @@ function ruleSourcesFromIndex(indexFile: string) {
   }).program;
   const sources = new Set<string>();
   for (const statement of ast.body) {
-    if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") continue;
-    if (!statement.specifiers.some((specifier) => specifier.exportKind !== "type")) continue;
+    if (statement.type === "ImportDeclaration") {
+      if (statement.importKind === "type") continue;
+      const values = statement.specifiers.filter(
+        (specifier) => specifier.type !== "ImportSpecifier" || specifier.importKind !== "type",
+      );
+      if (!values.length) continue;
+    } else if (statement.type === "ExportNamedDeclaration") {
+      if (statement.exportKind === "type") continue;
+      if (!statement.specifiers.some((specifier) => specifier.exportKind !== "type")) continue;
+    } else continue;
     const source = statement.source?.value;
     if (source?.startsWith("./") && source.endsWith(".js"))
       sources.add(join(dirname(indexFile), `${source.slice(0, -3)}.ts`));

@@ -304,7 +304,7 @@ function findAuthInstance(ctx: RuleContext, root: string) {
   return undefined;
 }
 
-export const rules: DoctorRule[] = [requireStandardAuthHandlerMount];
+const rules: DoctorRule[] = [requireStandardAuthHandlerMount];
 
 export const nuxtBetterAuthRulePack = defineRulePack({
   name: "vite-doctor/nuxt-better-auth",
@@ -317,5 +317,3 @@ export const nuxtBetterAuthRulePack = defineRulePack({
   rules,
   presets: { recommended: rules.map((rule) => rule.meta.id) },
 });
-
-export default nuxtBetterAuthRulePack;

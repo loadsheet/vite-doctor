@@ -221,19 +221,3 @@ export function ssrCallerOf(ctx: RuleContext, node: AnyNode): SsrCaller | null |
   ssrCallers.set(node, caller);
   return caller;
 }
-
-export {
-  classifyExecutionEvidence,
-  classifyNuxtFile,
-  isClientCallableEvidence,
-  isConfigBuildFile,
-  isContentDocsFile,
-  isPayloadSerializedEvidence,
-  isReusableDataComposableContext,
-  isRuntimeAppFile,
-  isServerRuntimeFile,
-  isSourceOnlyExecutionEvidence,
-  isSsrExecutedEvidence,
-};
-
-export type { NuxtExecutionEvidence, NuxtFileClass };

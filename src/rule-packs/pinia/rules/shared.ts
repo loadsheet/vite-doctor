@@ -372,7 +372,7 @@ export function resolvedCalleeImport(
   return from === "#imports" ? nuxtValueImport(nuxt, name) : { from, name };
 }
 
-export function nuxtValueImport(nuxt: NuxtProjectInfo | undefined, name: string) {
+function nuxtValueImport(nuxt: NuxtProjectInfo | undefined, name: string) {
   const entry = nuxt?.autoImportsAuthoritative ? nuxt.autoImports.get(name) : undefined;
   return entry && !entry.type ? entry : undefined;
 }

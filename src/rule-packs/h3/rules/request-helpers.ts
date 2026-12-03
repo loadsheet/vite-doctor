@@ -118,7 +118,7 @@ function canAwaitInBody(ctx: RuleContext, node: AnyNode) {
   return false;
 }
 
-export function rawInputValidatedNearby(
+function rawInputValidatedNearby(
   ctx: RuleContext,
   node: AnyNode,
   rawUtilities: string[],
@@ -298,10 +298,6 @@ export function singleMethodCheck(
   return { method: normalized, operator, isNegative: operator === "!==" || operator === "!=" };
 }
 
-export function isSingleMethodCheck(node: AnyNode, source: string, anchor: AnyNode = node) {
-  return singleMethodCheck(node, source, anchor)?.method ?? null;
-}
-
 export function methodChecks(node: AnyNode, source: string, anchor: AnyNode = node) {
   const checks = new Map<string, MethodCheck>();
   walkScriptLocal(node, (child) => {
@@ -309,10 +305,6 @@ export function methodChecks(node: AnyNode, source: string, anchor: AnyNode = no
     if (check) checks.set(`${check.method}:${check.operator}`, check);
   });
   return [...checks.values()];
-}
-
-export function methodCheckMethods(node: AnyNode, source: string, anchor: AnyNode = node) {
-  return [...new Set(methodChecks(node, source, anchor).map((check) => check.method))];
 }
 
 function rawInputVariable(ctx: RuleContext, node: AnyNode, rawUtilities: string[]) {

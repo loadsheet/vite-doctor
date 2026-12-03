@@ -26,9 +26,9 @@ import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 export type { AnyNode };
 
 /** How Pinia exposes a store key: `createSetupStore()` sorts setup results the same way. */
-export type StoreKeyKind = "state" | "getter" | "action";
+type StoreKeyKind = "state" | "getter" | "action";
 
-export interface StoreInventory {
+interface StoreInventory {
   kind: "option" | "setup";
   /** Keys whose kind Doctor established, with the node that declares each one. */
   keys: Map<string, StoreKey>;
@@ -64,7 +64,7 @@ export interface StoreCollection {
   byLocated: Map<LocatedStore, CollectedStore>;
 }
 
-export interface AnalyzedSource {
+interface AnalyzedSource {
   scope: ScriptScope;
   /** Offsets of the SFC `<script setup>` block. */
   scriptSetup?: [number, number];
@@ -73,7 +73,7 @@ export interface AnalyzedSource {
 }
 
 /** Where code runs relative to Vue's and Pinia's injection context. */
-export type CallContext =
+type CallContext =
   /** Synchronously in `<script setup>`, a component's `setup()`, or a setup store's function. */
   | "setup"
   /** While the module evaluates: a module's top level or an SFC's plain `<script>`. */
@@ -176,7 +176,7 @@ export async function collectStores(ctx: RuleContext): Promise<StoreCollection> 
   };
 }
 
-export async function analyzeSource(file: string, text: string): Promise<AnalyzedSource | null> {
+async function analyzeSource(file: string, text: string): Promise<AnalyzedSource | null> {
   if (!file.endsWith(".vue")) {
     const scope = analyzeScript(text, /\.[jt]sx$/.test(file) ? "tsx" : "ts");
     return scope && { scope };
@@ -657,7 +657,7 @@ export function storeRange(ctx: RuleContext, file: string, text: string, node: A
   return ctx.helpers.rangeFromOffsets(file, text, node.range[0], node.range[1]) as SourceRange;
 }
 
-export function exportedName(node: AnyNode): string {
+function exportedName(node: AnyNode): string {
   return node?.type === "Identifier" ? node.name : String(node?.value);
 }
 

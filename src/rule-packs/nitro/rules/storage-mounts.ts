@@ -18,7 +18,7 @@ import { constInitializer, isStorageCall, memberName, walk } from "./nitro-handl
 import { literalValue, nitroServerDirs, propertyKey, unwrapConfig } from "./server-layout.js";
 import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
-export interface NitroStorageMount {
+interface NitroStorageMount {
   /** The mount base as unstorage normalizes it, without the trailing colon. */
   base: string;
   /** Where the mount comes from. `devStorage` mounts exist only in dev and prerender builds. */

@@ -218,7 +218,7 @@ export function exportedFunctions(program: AnyNode): ExportedFunction[] {
   return exported;
 }
 
-export function importSources(program: AnyNode): Map<string, string> {
+function importSources(program: AnyNode): Map<string, string> {
   const sources = new Map<string, string>();
   for (const statement of program.body ?? []) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;

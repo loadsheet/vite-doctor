@@ -87,7 +87,7 @@ export interface InlineSuppression {
   shadowing?: boolean;
 }
 
-export interface InlineSuppressionRule {
+interface InlineSuppressionRule {
   id: string;
   start: number;
   end: number;
@@ -397,16 +397,6 @@ function baselineTarget(file: string): { path: string; mode?: number } {
 }
 
 type ConfigSuppression = NonNullable<DoctorConfig["suppressions"]>[number];
-
-export function unusedConfigSuppressions(
-  root: string,
-  config: DoctorConfig,
-  diagnostics: Diagnostic[],
-): ConfigSuppression[] {
-  return unusedConfigSuppressionEntries(root, config, diagnostics).map(
-    (entry) => entry.suppression,
-  );
-}
 
 export function unusedConfigSuppressionEntries(
   root: string,

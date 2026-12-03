@@ -2,7 +2,7 @@ import { createRule, defineRulePack, type DoctorRule } from "../../../core/index
 import type { AnyNode } from "../../../core/rule-authoring.js";
 import { diagnostics } from "../diagnostics.js";
 
-export const noQueryContentLegacyApi = createRule({
+const noQueryContentLegacyApi = createRule({
   meta: {
     id: "nuxt-content/no-querycontent-legacy-api",
     title: "Use queryCollection instead of queryContent",
@@ -36,9 +36,9 @@ export const noQueryContentLegacyApi = createRule({
   },
 });
 
-export const rules: DoctorRule[] = [noQueryContentLegacyApi];
+const rules: DoctorRule[] = [noQueryContentLegacyApi];
 
-export const nuxtContentRulePack = defineRulePack({
+const nuxtContentRulePack = defineRulePack({
   name: "vite-doctor/nuxt-content",
   version: "0.0.0",
   activation: { nuxt: ">=4", packages: ["@nuxt/content"], modules: ["@nuxt/content"] },

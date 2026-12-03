@@ -884,7 +884,7 @@ export function moduleNames(node: AnyNode) {
 }
 
 // `import()` resolves to the same module instance for every request.
-export function isModuleImport(input: AnyNode): boolean {
+function isModuleImport(input: AnyNode): boolean {
   const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (node?.type === "ImportExpression") return true;
   if (node?.type !== "CallExpression") return false;
@@ -914,7 +914,7 @@ function isImportContinuation(node: AnyNode) {
   );
 }
 
-export function isInvoked(node: AnyNode) {
+function isInvoked(node: AnyNode) {
   let parent = parentOf(node);
   while (parent && WRAPPERS.has(parent.type)) parent = parentOf(parent);
   return (

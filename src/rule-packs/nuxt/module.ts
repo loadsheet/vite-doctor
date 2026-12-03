@@ -987,7 +987,7 @@ async function dynamicRouteFields(file: string, source: string): Promise<string[
           for (const key of routeFields) dynamic.add(key);
           continue;
         }
-        const key = unwrapExpression(property.key);
+        const key = unwrapExpression(property.key, TYPE_AND_PARENS);
         if (property.computed && key?.type !== "Literal") {
           for (const field of routeFields) dynamic.add(field);
           continue;

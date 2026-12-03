@@ -22,7 +22,7 @@ import type { LocaleMessage } from "./i18n-locales.js";
 import type { AnyNode } from "./shared.js";
 import { escapeRegExp } from "../../../../core/internal/utils.js";
 
-export interface DynamicReference {
+interface DynamicReference {
   file: string;
   start: number;
   end: number;

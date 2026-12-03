@@ -833,7 +833,7 @@ function exits(statement: AnyNode): boolean {
 }
 
 /** Whether `node` is part of an `h()` call or JSX inside `fn`. */
-export function isVnodeContent(node: AnyNode, fn?: AnyNode): boolean {
+function isVnodeContent(node: AnyNode, fn?: AnyNode): boolean {
   let child = node;
   for (
     let parent = parentOrImported(node);

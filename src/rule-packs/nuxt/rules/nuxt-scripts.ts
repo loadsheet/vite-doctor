@@ -4,7 +4,7 @@ import { FUNCTION_TYPES, propertyName, walkWhileLoading } from "./nuxt/nuxt-conf
 import type { AnyNode } from "../../../core/rule-authoring.js";
 import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
-export const noRawThirdPartyScriptTag = createRule({
+const noRawThirdPartyScriptTag = createRule({
   meta: {
     id: "nuxt-scripts/no-raw-third-party-script-tag",
     title: "Use Nuxt Scripts for third-party scripts",
@@ -204,7 +204,7 @@ function staticString(node: AnyNode, allowPrefix = false): string | null {
   return null;
 }
 
-export const noThirdPartyConfigScript = createRule({
+const noThirdPartyConfigScript = createRule({
   meta: {
     id: "nuxt-scripts/no-third-party-config-script",
     title: "Use Nuxt Scripts instead of raw app.head scripts",
@@ -241,7 +241,7 @@ export const noThirdPartyConfigScript = createRule({
   },
 });
 
-export const rules: DoctorRule[] = [
+const rules: DoctorRule[] = [
   noRawThirdPartyScriptTag,
   noThirdPartyUseHeadScript,
   noThirdPartyConfigScript,
@@ -254,5 +254,3 @@ export const nuxtScriptsRulePack = defineRulePack({
   rules,
   presets: { recommended: rules.map((rule) => rule.meta.id) },
 });
-
-export default nuxtScriptsRulePack;

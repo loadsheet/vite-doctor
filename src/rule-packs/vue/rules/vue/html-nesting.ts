@@ -3,7 +3,7 @@
 // `validateHtmlNesting` transform that calls it, so Doctor cannot reach it. Keep the tables in sync.
 
 /** Whether Vue's template compiler accepts `child` as a direct child element of `parent`. */
-export function isValidHTMLNesting(parent: string, child: string): boolean {
+function isValidHTMLNesting(parent: string, child: string): boolean {
   if (parent === "template") return true;
   const children = own(onlyValidChildren, parent);
   if (children) return children.has(child);

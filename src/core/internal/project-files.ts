@@ -218,7 +218,7 @@ function createExclusion(root: string, patterns: string[]): (path: string) => bo
  * `path.matchesGlob` behind a literal-substring prefilter. Every literal fragment of a brace
  * expansion must appear in a matching path, so most paths are rejected without running the glob.
  */
-export function createGlobMatcher(pattern: string): (path: string) => boolean {
+function createGlobMatcher(pattern: string): (path: string) => boolean {
   const alternatives = literalFragments(pattern);
   if (!alternatives) return (path) => matchesGlob(path, pattern);
   return (path) => {

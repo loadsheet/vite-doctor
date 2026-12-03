@@ -16,7 +16,7 @@ import {
 } from "./shared.js";
 import { parentOf } from "../../../../core/ast.js";
 
-export const ASYNC_DATA_COMPOSABLES = new Set([
+const ASYNC_DATA_COMPOSABLES = new Set([
   "useFetch",
   "useLazyFetch",
   "useAsyncData",
@@ -26,8 +26,8 @@ export const ASYNC_DATA_COMPOSABLES = new Set([
 export const FETCH_ASYNC_DATA_COMPOSABLES = new Set(["useFetch", "useLazyFetch"]);
 
 export const MUTATING_METHODS = new Set(["PATCH", "PUT", "DELETE"]);
-export const WRITE_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
-export const DEFAULT_WRITE_LIKE_PATH_SEGMENTS = [
+const WRITE_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
+const DEFAULT_WRITE_LIKE_PATH_SEGMENTS = [
   "create",
   "save",
   "update",
@@ -203,11 +203,11 @@ function isOtherPackageSource(source: string): boolean {
   return PACKAGE_SPECIFIER.test(source) && !NUXT_PACKAGE.test(source);
 }
 
-export function getFetchOptions(call: AnyNode): AnyNode {
+function getFetchOptions(call: AnyNode): AnyNode {
   return objectExpression(call?.arguments?.[1]);
 }
 
-export function resolveHttpMethod(node: AnyNode): string | null {
+function resolveHttpMethod(node: AnyNode): string | null {
   const value = getStaticString(node);
   return value ? value.toUpperCase() : null;
 }
@@ -234,7 +234,7 @@ function getStaticStringValue(node: AnyNode): string | null {
   return null;
 }
 
-export function getStaticRequestPath(node: AnyNode): string | null {
+function getStaticRequestPath(node: AnyNode): string | null {
   return resolveRequestPath(node);
 }
 
@@ -290,7 +290,7 @@ export function getDestructuredAsyncDataCommands(call: AnyNode): Set<string> {
   return names;
 }
 
-export function isQueryLikePath(path: string | null): boolean {
+function isQueryLikePath(path: string | null): boolean {
   if (!path) return false;
   return /(?:^|\/)(query|search)(?:\/|$)|\/details\/query(?:\/|$)/i.test(path);
 }
