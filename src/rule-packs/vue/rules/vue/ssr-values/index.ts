@@ -178,12 +178,12 @@ export function isGlobal(node: Node, name: string, module: ScriptModule): boolea
 }
 
 function moduleOf(state: TracerState, node: Node): ScriptModule {
-  state.current ??= { file: state.ctx.file.path, program: programOf(node) };
+  state.current ??= { file: state.ctx.file.path, program: rootProgram(node) };
   return state.current;
 }
 
 /** The program a node of the analyzed file belongs to: the root of its parent links. */
-function programOf(node: Node): Program {
+function rootProgram(node: Node): Program {
   let root = node;
   for (let parent = parentOrImported(root); parent; parent = parentOrImported(parent))
     root = parent;

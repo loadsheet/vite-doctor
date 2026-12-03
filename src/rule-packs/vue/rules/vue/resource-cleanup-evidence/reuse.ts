@@ -46,11 +46,11 @@ export function releasesBeforeReuse(state: ResourceState, resource: FunctionOwne
   if (!handle || resource.kind === "listener") return false;
   // A path that returns early never reaches the acquisition, so only paths that always exit
   // stop the search.
-  const search: Search = (body, predicate) =>
+  const runReaches: Search = (body, predicate) =>
     executes(state, body, predicate, resource, alwaysExits);
   return (
-    !overwrittenInRun(state, resource, search) &&
-    (search(
+    !overwrittenInRun(state, resource, runReaches) &&
+    (runReaches(
       resource.owner.body,
       (node) => node.start < resource.node.start && releasesThrough(state, node, resource),
     ) ||
@@ -222,7 +222,11 @@ function releasedOnPathTo(
 
 // Writing the handle again later in the same run, without releasing it first, loses this
 // acquisition: neither the next run nor teardown can release it any more.
-function overwrittenInRun(state: ResourceState, resource: FunctionOwned, search: Search): boolean {
+function overwrittenInRun(
+  state: ResourceState,
+  resource: FunctionOwned,
+  runReaches: Search,
+): boolean {
   const overwrite = state.nodes.find(
     (node): node is NodeOf<"AssignmentExpression"> =>
       node.type === "AssignmentExpression" &&
@@ -238,7 +242,7 @@ function overwrittenInRun(state: ResourceState, resource: FunctionOwned, search:
   const releasedAfterAcquisition = (node: Node) =>
     node.start > resource.node.end && node.end < overwrite.start;
   return (
-    !search(
+    !runReaches(
       region,
       (node) => releasedAfterAcquisition(node) && releasesThrough(state, node, resource),
     ) && !releasedOnPathTo(state, overwrite, region, resource, releasedAfterAcquisition)

@@ -146,19 +146,19 @@ const SKIPPED_KEYS = new Set([
  * `walk`, it follows property order rather than source order and skips type annotations.
  */
 export function walk(node: Node | null | undefined, visit: (node: Node) => boolean) {
-  visitValue(node, visit);
+  walkInPropertyOrder(node, visit);
 }
 
-function visitValue(value: unknown, visit: (node: Node) => boolean) {
+function walkInPropertyOrder(value: unknown, visit: (node: Node) => boolean) {
   if (Array.isArray(value)) {
     const children: unknown[] = value;
-    for (const child of children) visitValue(child, visit);
+    for (const child of children) walkInPropertyOrder(child, visit);
     return;
   }
   if (!isNode(value) || !visit(value)) return;
   for (const key of Object.keys(value)) {
     if (SKIPPED_KEYS.has(key)) continue;
     const child: unknown = Reflect.get(value, key);
-    if (child && typeof child === "object") visitValue(child, visit);
+    if (child && typeof child === "object") walkInPropertyOrder(child, visit);
   }
 }
