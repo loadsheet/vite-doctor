@@ -200,7 +200,9 @@ async function listen(server: Server, path: string): Promise<boolean> {
   try {
     (await connectSocket(path)).destroy();
     return false;
-  } catch {}
+  } catch {
+    // Nothing answers on the socket, so it is a stale file left by a process that exited.
+  }
   if (process.platform !== "win32") rmSync(path, { force: true });
   try {
     await listenOnce(server, path);

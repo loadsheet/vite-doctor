@@ -1087,7 +1087,9 @@ function engineIdentity(): string {
   try {
     const stats = statSync(fileURLToPath(import.meta.url));
     build = `${stats.size}:${stats.mtimeMs}`;
-  } catch {}
+  } catch {
+    // A bundled or virtual module has no file to stat; the package versions still key the engine.
+  }
   engine = sha256(JSON.stringify({ store: CACHE_STORE_VERSION, versions, build }));
   return engine;
 }
@@ -1103,7 +1105,9 @@ function packageVersion(require: NodeJS.Require, name: string): string {
     try {
       const manifest = JSON.parse(readFileSync(resolve(directory, "package.json"), "utf8"));
       if (manifest.name === name) return String(manifest.version);
-    } catch {}
+    } catch {
+      // No readable package.json here; keep walking up to the package root.
+    }
     const parent = dirname(directory);
     if (parent === directory) return "?";
     directory = parent;
@@ -1185,14 +1189,17 @@ function processIsAlive(pid: number): boolean {
   }
 }
 
+// Release is best-effort: a writer reclaims a claim left behind once its owner has exited.
 function releaseStoreLock(lock: { fd: number; path: string }): void {
   try {
     closeSync(lock.fd);
   } catch {
-  } finally {
-    try {
-      unlinkSync(lock.path);
-    } catch {}
+    // Already closed; still remove the claim below.
+  }
+  try {
+    unlinkSync(lock.path);
+  } catch {
+    // Another writer already reclaimed it.
   }
 }
 
