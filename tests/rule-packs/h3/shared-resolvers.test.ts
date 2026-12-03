@@ -13,8 +13,8 @@ import {
   isH3HandlerFile,
   isHandlerEvent,
   sourceForNode,
-  type AnyNode,
 } from "../../../src/rule-packs/h3/rules/shared.ts";
+import type { AnyNode } from "../../../src/core/rule-authoring.ts";
 
 interface Probe {
   handlerFile: boolean;

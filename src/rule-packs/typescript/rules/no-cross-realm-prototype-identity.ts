@@ -1,16 +1,9 @@
 import { createRule } from "../../../core/index.js";
 import { isTypeScriptSource, report } from "./shared.js";
-import { createLocalEvidence, expression } from "./local-evidence.js";
-import {
-  REALM_CLASSES,
-  WEB_PLATFORM_CLASSES,
-  crossRealmOrigin,
-  foreignRealmReach,
-  hasRealmSafeAlternative,
-  realmSafeFix,
-  type LocalEvidence,
-  type Origin,
-} from "./cross-realm.js";
+import { createLocalEvidence, expression, type LocalEvidence } from "./local-evidence.js";
+import { crossRealmOrigin, foreignRealmReach, realmSafeFix, type Origin } from "./cross-realm.js";
+import { REALM_CLASSES, WEB_PLATFORM_CLASSES } from "./cross-realm-classes.js";
+import { hasRealmSafeAlternative } from "./cross-realm-guards.js";
 import type { Node, NodeOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/boundaries/no-cross-realm-prototype-identity";
