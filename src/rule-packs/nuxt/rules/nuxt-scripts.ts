@@ -2,8 +2,7 @@ import { createRule, defineRulePack, type DoctorRule } from "../../../core/index
 import { unwrapExpression } from "../../../core/internal/nuxt-module-inventory.js";
 import { diagnostics } from "../diagnostics.js";
 import { FUNCTION_TYPES, propertyName, walkWhileLoading } from "./nuxt/nuxt-config-ast.js";
-
-type AnyNode = any;
+import type { AnyNode } from "../../../core/rule-authoring.js";
 
 export const noRawThirdPartyScriptTag = createRule({
   meta: {

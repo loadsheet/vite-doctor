@@ -6,6 +6,7 @@ import { parse } from "yaml";
 import type { DoctorFramework, WorkspacePackage } from "../primitives.js";
 import { detectPackageModule } from "./nuxt-module-inventory.js";
 import { declaredRuntimes } from "./runtime-packages.js";
+import { isRecord } from "./utils.js";
 
 const FRAMEWORK_PRECEDENCE: DoctorFramework[] = ["nuxt", "nitro", "vue", "vite"];
 
@@ -442,8 +443,4 @@ function readManifest(file: string): PackageManifest | null {
   } catch {
     return null;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

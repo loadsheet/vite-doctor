@@ -19,8 +19,10 @@ import {
   type SetupStoreUseTarget,
   type StoreModule,
 } from "./shared.js";
+import type { AnyNode } from "../../../core/rule-authoring.js";
+import { escapeRegExp } from "../../../core/internal/utils.js";
 
-export type AnyNode = any;
+export type { AnyNode };
 
 /** How Pinia exposes a store key: `createSetupStore()` sorts setup results the same way. */
 export type StoreKeyKind = "state" | "getter" | "action";
@@ -673,8 +675,4 @@ export function walk(
       walk(scope, child, visit, ancestors);
   }
   ancestors.pop();
-}
-
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

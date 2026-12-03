@@ -4,6 +4,7 @@ import type { RuleFileSystem } from "../../../../core/index.js";
 import { autoRegisteredNuxtLayers } from "../../../../core/internal/runtime-graph.js";
 import { parseScript } from "./script.js";
 import type { AnyNode } from "./shared.js";
+import { escapeRegExp, isRecord } from "../../../../core/internal/utils.js";
 
 export interface LocaleFile {
   path: string;
@@ -562,10 +563,6 @@ function stringOrUndefined(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
 function walkAny(node: unknown, visit: (node: AnyNode) => boolean): boolean {
   if (!node || typeof node !== "object") return false;
   const typed = node as AnyNode;
@@ -579,8 +576,4 @@ function walkAny(node: unknown, visit: (node: AnyNode) => boolean): boolean {
     }
   }
   return false;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

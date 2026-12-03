@@ -14,8 +14,7 @@ import {
 import { selectScanFiles } from "../../../core/internal/source-inventory.js";
 import { sha256 } from "../../../core/internal/utils.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
-
-type AnyNode = any;
+import type { AnyNode } from "../../../core/rule-authoring.js";
 
 export function definedToolFingerprint(
   ctx: RuleContext,

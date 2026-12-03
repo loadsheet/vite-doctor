@@ -51,6 +51,7 @@ import {
 } from "./file-classification.js";
 import { isVueUseClientCallbackRegistration } from "./vueuse-callback-evidence.js";
 import { initiallyInactiveTemplateBranches, isRenderedTemplateName } from "./execution-evidence.js";
+import { escapeRegExp } from "../../../../core/internal/utils.js";
 
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 const SOURCE_EXCLUDE = [...DEFAULT_EXCLUDE, "**/*.config.*", "**/{scripts,build}/**"];
@@ -886,10 +887,6 @@ function sameSource(ctx: RuleContext, left: string, right: string) {
 function moduleName(file: string): string {
   const name = file.replace(/^.*\//, "").replace(/\.[^.]+$/, "");
   return name === "index" ? dirname(file).replace(/^.*\//, "") : name;
-}
-
-function escapeRegExp(text: string) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function ssrCallSite(

@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { isMap, isScalar, parseDocument, type Node } from "yaml";
-import { isRecord } from "./artifacts.js";
+import { isRecord } from "../../core/internal/utils.js";
 
 type DependencyMap = Record<string, string>;
 type DependencyField = "dependencies" | "optionalDependencies" | "devDependencies";

@@ -1,7 +1,6 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
+import type { AnyNode } from "../../../core/rule-authoring.js";
 import { diagnostics } from "../diagnostics.js";
-
-type AnyNode = any;
 
 export const noQueryContentLegacyApi = createRule({
   meta: {

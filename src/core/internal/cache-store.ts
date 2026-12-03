@@ -23,7 +23,7 @@ import { resolve } from "pathe";
 import type { Diagnostic, FileFacts, ProjectInfo } from "../primitives.js";
 import type { RuleInputs } from "./rule-inputs.js";
 import type { SourceInventoryMemo } from "./source-inventory.js";
-import { sha256 } from "./utils.js";
+import { isRecord, sha256 } from "./utils.js";
 
 export const CACHE_STORE_FILE = "store.json";
 const CACHE_STORE_VERSION = 9;
@@ -1003,10 +1003,6 @@ function isEvidenceGaps(value: unknown): value is EvidenceGap[] {
         gap.files.every((file) => typeof file === "string"),
     )
   );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function matches(signature: Signature, stats: Stats): boolean {

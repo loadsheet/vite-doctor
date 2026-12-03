@@ -25,6 +25,7 @@ import {
 } from "../../../../core/internal/script-index.js";
 import { isClientOnlyPath } from "./client-only-files.js";
 import { isVueUseClientCallbackExecution } from "./vueuse-callback-evidence.js";
+import { escapeRegExp } from "../../../../core/internal/utils.js";
 
 export type NuxtExecutionEvidence =
   | "setup-time"
@@ -3287,8 +3288,4 @@ function isHydratingStateValue(node: AnyNode) {
         (current.callee?.name === "useState" || current.callee?.name === "useAsyncData"),
     ) !== null
   );
-}
-
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

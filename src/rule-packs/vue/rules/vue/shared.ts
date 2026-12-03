@@ -8,10 +8,11 @@ import {
 } from "../../../../core/index.js";
 import { doctorInternalDiagnostics } from "../../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
+import type { AnyNode } from "../../../../core/rule-authoring.js";
 
 export { createRule };
 
-export type AnyNode = any;
+export type { AnyNode };
 
 const optionalImport = <T>(specifier: string) => import(/* @vite-ignore */ specifier) as Promise<T>;
 

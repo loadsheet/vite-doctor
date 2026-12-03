@@ -17,8 +17,7 @@ import {
   readStaticConfigOptions,
   runtimeMajor,
 } from "./server-layout.js";
-
-type AnyNode = any;
+import type { AnyNode } from "../../../core/rule-authoring.js";
 
 /**
  * What the server handlers behind one request do: they only read, at least one of them writes

@@ -4,7 +4,8 @@ import { parse } from "yaml";
 import type { Expression, JsonSourceFile } from "typescript";
 import { loadTypeScript } from "../../core/internal/lazy-parsers.js";
 import type { RuleContext, SourceRange } from "../../core/primitives.js";
-import { isRecord, parsePackageManifest, type PackageManifest } from "./artifacts.js";
+import { isRecord } from "../../core/internal/utils.js";
+import { parsePackageManifest, type PackageManifest } from "./artifacts.js";
 
 export type DependencyField =
   | "dependencies"

@@ -3,6 +3,7 @@ import { parseScriptScope, scopeDialect } from "../../../core/internal/script-sc
 import { createRule, type RuleContext, type RuleFileSystem } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
 import type { AnyNode } from "./shared.js";
+import { isRecord } from "../../../core/internal/utils.js";
 
 const RULE_ID = "vite/plugin-package/naming-conventions";
 const SCRIPT_EXTENSIONS = [".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"];
@@ -598,10 +599,6 @@ function exportName(node: AnyNode): string | null {
 
 function isFile(fs: RuleFileSystem, path: string): boolean {
   return fs.stat(path)?.isFile() ?? false;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function capitalize(value: string): string {

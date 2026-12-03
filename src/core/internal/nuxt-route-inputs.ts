@@ -5,9 +5,10 @@ import { globSync } from "tinyglobby";
 import type { NuxtDoctorManifest } from "../primitives.js";
 import { parseScript } from "./script.js";
 import { sha256 } from "./utils.js";
+import type { AnyNode } from "../rule-authoring.js";
 
 type RouteInputs = NonNullable<NuxtDoctorManifest["clientOnlyRouteInputs"]>;
-type ConfigNode = any;
+type ConfigNode = AnyNode;
 
 export function captureClientOnlyRouteInputs(
   root: string,

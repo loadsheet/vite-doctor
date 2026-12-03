@@ -12,6 +12,7 @@ import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope
 import { parseScript } from "../../../core/internal/script.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import type { AnyNode } from "./shared.js";
+import { isRecord } from "../../../core/internal/utils.js";
 
 export interface PackageManifest {
   name?: string;
@@ -505,10 +506,6 @@ function packageEntry(manifest: Record<string, unknown>, subpath: string): strin
         : undefined;
   while (isRecord(target)) target = target.default ?? target.import ?? target.node;
   return typeof target === "string" ? target : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, any> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** An import or re-export that loads no runtime value: `import type`, or only `type` specifiers. */
