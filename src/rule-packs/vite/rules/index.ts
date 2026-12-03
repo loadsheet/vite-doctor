@@ -3,7 +3,7 @@ export {
   noSecretDefine,
   noUntypedDefine,
   noUnusedDefine,
-} from "./define.js";
+} from "./define/index.js";
 export {
   noBroadEnvPrefix,
   noClientSecretPattern,
@@ -26,7 +26,7 @@ export { noLossySetCookieBridge } from "./response-bridge.js";
 
 export { noUrlPathnameAsFsPath } from "./config-paths.js";
 
-export { noFragmentInVirtualId } from "./virtual-ids.js";
+export { noFragmentInVirtualId } from "./virtual-ids/index.js";
 
 export { noCircularImportAtHmrBoundary } from "./hmr-cycles.js";
 
@@ -47,7 +47,7 @@ import {
   noSecretDefine,
   noUntypedDefine,
   noUnusedDefine,
-} from "./define.js";
+} from "./define/index.js";
 import {
   noBroadEnvPrefix,
   noClientSecretPattern,
@@ -70,7 +70,7 @@ import { noLossySetCookieBridge } from "./response-bridge.js";
 
 import { noUrlPathnameAsFsPath } from "./config-paths.js";
 
-import { noFragmentInVirtualId } from "./virtual-ids.js";
+import { noFragmentInVirtualId } from "./virtual-ids/index.js";
 
 import { noCircularImportAtHmrBoundary } from "./hmr-cycles.js";
 

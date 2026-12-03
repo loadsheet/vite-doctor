@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "pathe";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -522,8 +522,17 @@ function collectRuleDocuments() {
     .map((file) => join(root, "src/rule-packs/package/rules", file));
   const vueSources = ruleSourcesFromIndex(join(root, "src/rule-packs/vue/rules/vue/index.ts"));
   const viteRulesDir = join(root, "src/rule-packs/vite/rules");
-  const viteSources = readdirSync(viteRulesDir)
-    .filter((file) => file.endsWith(".ts") && file !== "index.ts" && file !== "shared.ts")
+  // A rule split into a directory keeps its rules in that directory's index.ts.
+  const viteSources = readdirSync(viteRulesDir, { withFileTypes: true })
+    .flatMap((entry) => {
+      if (entry.isDirectory())
+        return existsSync(join(viteRulesDir, entry.name, "index.ts"))
+          ? [`${entry.name}/index.ts`]
+          : [];
+      return entry.name.endsWith(".ts") && !["index.ts", "shared.ts"].includes(entry.name)
+        ? [entry.name]
+        : [];
+    })
     .sort()
     .map((file) => join(viteRulesDir, file));
   const typescriptRulesDir = join(root, "src/rule-packs/typescript/rules");

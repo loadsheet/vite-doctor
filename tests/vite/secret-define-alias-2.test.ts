@@ -1,6 +1,9 @@
 import { afterAll, expect, test } from "vite-plus/test";
 import { createProjectFixture } from "../../src/core/testkit.ts";
-import { noRuntimeObjectDefine, noSecretDefine } from "../../src/rule-packs/vite/rules/define.ts";
+import {
+  noRuntimeObjectDefine,
+  noSecretDefine,
+} from "../../src/rule-packs/vite/rules/define/index.ts";
 
 const viteProject = createProjectFixture({ framework: "vite" });
 afterAll(() => viteProject.dispose());
