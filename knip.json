@@ -12,6 +12,7 @@
   },
   "ignoreDependencies": ["@rollup/plugin-node-resolve"],
   "ignoreIssues": {
+    "src/rule-packs/nuxt/rules/vueuse.ts": ["duplicates"],
     "src/rule-packs/nuxt/rules/nuxt/composable-analysis.ts": ["exports"],
     "docs/package.json": ["dependencies", "devDependencies"],
     "docs/server/**": ["unlisted"]

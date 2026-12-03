@@ -38,10 +38,12 @@ const noQueryContentLegacyApi = createRule({
 
 const rules: DoctorRule[] = [noQueryContentLegacyApi];
 
-export const nuxtContentRulePack = defineRulePack({
+const nuxtContentRulePack = defineRulePack({
   name: "vite-doctor/nuxt-content",
   version: "0.0.0",
   activation: { nuxt: ">=4", packages: ["@nuxt/content"], modules: ["@nuxt/content"] },
   rules,
   presets: { recommended: rules.map((rule) => rule.meta.id) },
 });
+
+export default nuxtContentRulePack;

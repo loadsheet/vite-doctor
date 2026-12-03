@@ -143,13 +143,15 @@ const noUnknownAppConfigKey = createRule({
 
 const rules: DoctorRule[] = [noBrokenInternalToLink, noEmptyAppVueShadow, noUnknownAppConfigKey];
 
-export const docusRulePack = defineRulePack({
+const docusRulePack = defineRulePack({
   name: "vite-doctor/docus",
   version: "0.0.0",
   activation: { nuxt: ">=4", packages: ["docus"], modules: ["docus"] },
   rules,
   presets: { recommended: rules.map((rule) => rule.meta.id) },
 });
+
+export default docusRulePack;
 
 function isTrivialAppVue(text: string): boolean {
   const trimmed = text.trim();

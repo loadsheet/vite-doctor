@@ -3,14 +3,14 @@ import { h3RulePack } from "../../h3/index.js";
 import { nitroRulePack } from "../../nitro/index.js";
 import { vueRulePack } from "../../vue/rules.js";
 import nuxtRulePack from "./nuxt.js";
-import { nuxtContentRulePack } from "./nuxt-content.js";
+import nuxtContentRulePack from "./nuxt-content.js";
 import { nuxtUiRulePack } from "./nuxt-ui.js";
 import { nuxtScriptsRulePack } from "./nuxt-scripts.js";
 import { vueUseRulePack } from "./vueuse.js";
 import { nuxtBetterAuthRulePack } from "./nuxt-better-auth.js";
 import { nuxtImageRulePack } from "./nuxt-image.js";
 import { nuxtHubRulePack } from "./nuxthub.js";
-import { docusRulePack } from "./docus.js";
+import docusRulePack from "./docus.js";
 
 export {
   h3RulePack,

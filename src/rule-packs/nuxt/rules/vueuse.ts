@@ -711,6 +711,8 @@ export const vueUseRulePack = defineRulePack({
   },
 });
 
+export default vueUseRulePack;
+
 function shouldCheckVueUsePreference(ctx: any, node: AnyNode) {
   if (ctx.helpers.isTypeOnlyContext(node)) return false;
   if (isSkippedNuxtVueUsePath(ctx, ctx.file.relativePath)) return false;
