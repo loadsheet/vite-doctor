@@ -471,7 +471,7 @@ export class DoctorCache implements SourceInventoryMemo {
         closeSync(fd);
       }
     } catch (error) {
-      if (error instanceof LegacyStoreLockError) console.warn(error.message);
+      if (error instanceof UnrecognizedStoreLockError) console.warn(error.message);
       // Cache writes are best-effort and must not change Diagnostics.
     } finally {
       if (temporary) {
@@ -1127,18 +1127,18 @@ function packageVersion(require: NodeJS.Require, name: string): string {
 }
 
 const STORE_LOCK_PREFIX = ".store-lock-";
-const LEGACY_STORE_LOCK_FILE = ".store.lock";
 
-export class LegacyStoreLockError extends Error {
+// Claims written where /proc/self/ns/pid is missing (macOS, Windows) carry no PID namespace,
+// so Doctor cannot tell a live writer from an exited one and never reclaims them.
+class UnrecognizedStoreLockError extends Error {
   constructor() {
     super(
-      "Doctor cache persistence is blocked by a legacy or unrecognized store lock; stop all Doctor processes sharing this cache, then run `vite-doctor cache clean` with the same cache configuration to rebuild it.",
+      "Doctor cache persistence is blocked by a store lock whose owner Doctor cannot check; stop all Doctor processes sharing this cache, then run `vite-doctor cache clean` with the same cache configuration to rebuild it.",
     );
   }
 }
 
 function acquireStoreLock(root: string, dir: string): { fd: number; path: string } {
-  if (readdirSync(dir).includes(LEGACY_STORE_LOCK_FILE)) throw new LegacyStoreLockError();
   const namespace = pidNamespaceIdentity();
   const name = `${STORE_LOCK_PREFIX}${process.pid}-${namespace ?? "unknown"}-${randomUUID()}`;
   const path = resolve(dir, name);
@@ -1167,7 +1167,7 @@ function acquireStoreLock(root: string, dir: string): { fd: number; path: string
           ownerNamespace === undefined ||
           !/^\d+$/.test(ownerNamespace)
         ) {
-          throw new LegacyStoreLockError();
+          throw new UnrecognizedStoreLockError();
         }
         throw new Error("Doctor cache store has an active writer.");
       }
