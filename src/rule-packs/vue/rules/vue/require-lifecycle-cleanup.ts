@@ -1,5 +1,5 @@
 import { createRule, isNuxtVueRuntimePath, report } from "./shared.js";
-import { uncleanedLifecycleResources } from "./resource-cleanup-evidence.js";
+import { uncleanedLifecycleResources } from "./resource-cleanup-evidence/index.js";
 
 export const requireLifecycleCleanup = createRule({
   meta: {
