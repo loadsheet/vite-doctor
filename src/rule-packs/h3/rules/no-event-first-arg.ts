@@ -1,6 +1,5 @@
 import {
   canUseNativeH3,
-  type AnyNode,
   createRule,
   h3ExportName,
   isH3Call,
@@ -36,15 +35,15 @@ export const noEventFirstArg = createRule({
   create(ctx) {
     if (!isH3HandlerFile(ctx)) return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!canUseNativeH3(ctx, node.callee)) return;
-        if (!isH3Call(ctx, node, eventlessHelpers) || !isHandlerEvent(ctx, node.arguments[0]))
+        if (!isH3Call(ctx, node, eventlessHelpers) || !isHandlerEvent(ctx, node.arguments.at(0)))
           return;
         const name = h3ExportName(ctx, node.callee);
         const callee = sourceForNode(node.callee, ctx.file.text);
         const rest = node.arguments
           .slice(1)
-          .map((argument: AnyNode) => sourceForNode(argument, ctx.file.text))
+          .map((argument) => sourceForNode(argument, ctx.file.text))
           .join(", ");
         report(
           ctx,

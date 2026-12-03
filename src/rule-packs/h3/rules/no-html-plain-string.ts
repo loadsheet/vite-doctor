@@ -1,6 +1,6 @@
+import type { Node } from "../../../core/ast.js";
 import {
   canUseNativeH3,
-  type AnyNode,
   createRule,
   isH3Call,
   isH3HandlerFile,
@@ -17,10 +17,10 @@ function asTemplate(markup: string): string {
 // Escaping a bare `<` still renders it; only a tag shows up as literal text.
 const tag = /<[a-z!/]/i;
 
-function hasMarkup(node: AnyNode): boolean {
-  if (node?.type === "Literal") return typeof node.value === "string" && tag.test(node.value);
-  if (node?.type !== "TemplateLiteral") return false;
-  return node.quasis.some((quasi: AnyNode) => tag.test(quasi.value.cooked ?? ""));
+function hasMarkup(node: Node): boolean {
+  if (node.type === "Literal") return typeof node.value === "string" && tag.test(node.value);
+  if (node.type !== "TemplateLiteral") return false;
+  return node.quasis.some((quasi) => tag.test(quasi.value.cooked ?? ""));
 }
 
 export const noHtmlPlainString = createRule({
@@ -45,7 +45,7 @@ export const noHtmlPlainString = createRule({
   create(ctx) {
     if (!isH3HandlerFile(ctx)) return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!canUseNativeH3(ctx, node.callee)) return;
         if (!isH3Call(ctx, node, ["html"]) || node.arguments.length !== 1) return;
         if (!hasMarkup(node.arguments[0])) return;

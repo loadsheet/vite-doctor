@@ -1,14 +1,13 @@
-import { propertyKey } from "./_errors-helpers.js";
+import { parentOf, type Node } from "../../../core/ast.js";
 import { constantValue, mayReferenceH3App, h3AppMethod, memberName } from "./_migration-helpers.js";
 import {
-  type AnyNode,
   createRule,
   h3ExportName,
   isH3AppReceiver,
+  propertyKey,
   report,
   unwrap,
 } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
 
 const ruleId = "h3/migration/no-removed-router-api";
 
@@ -52,21 +51,21 @@ export const noRemovedRouterApi = createRule({
   },
   create(ctx) {
     if (!mayReferenceH3App(ctx)) return;
-    const reportAt = (node: AnyNode, message: string, fix: string) =>
+    const reportAt = (node: Node, message: string, fix: string) =>
       report(ctx, node, ruleId, "error", "migration", message, fix);
-    const checkUse = (args: AnyNode[]) => {
+    const checkUse = (args: Node[]) => {
       for (const argument of args.slice(0, 2)) {
-        if (unwrap(argument)?.type === "ArrayExpression")
+        if (unwrap(argument).type === "ArrayExpression")
           reportAt(
             argument,
             "H3 v2 app.use() no longer accepts an array of paths or handlers; requests it matches fail with a 500.",
             "Call app.use() once for each path and handler.",
           );
       }
-      const first = unwrap(args[0]);
+      const first = unwrap(args.at(0));
       if (
         first?.type === "ObjectExpression" &&
-        first.properties?.some((item: AnyNode) => propertyKey(item) === "handler")
+        first.properties.some((item) => propertyKey(item) === "handler")
       ) {
         reportAt(
           first,
@@ -78,9 +77,9 @@ export const noRemovedRouterApi = createRule({
       if (args.some(isLazyLoader)) return;
       for (const argument of args.slice(1)) {
         const options = unwrap(argument);
-        if (options?.type !== "ObjectExpression") continue;
-        const lazy = options.properties?.find((item: AnyNode) => propertyKey(item) === "lazy");
-        if (!lazy || isFalse(lazy.value)) continue;
+        if (options.type !== "ObjectExpression") continue;
+        const lazy = options.properties.find((item) => propertyKey(item) === "lazy");
+        if (lazy?.type !== "Property" || isFalse(lazy.value)) continue;
         reportAt(
           lazy,
           "H3 v2 ignores the lazy option, so the loader runs as middleware on each request and its return value becomes the response instead of the handler it loads.",
@@ -88,32 +87,32 @@ export const noRemovedRouterApi = createRule({
         );
       }
     };
-    const isLazyLoader = (node: AnyNode) => {
+    const isLazyLoader = (node: Node) => {
       const value = constantValue(ctx, node);
       return (
         value?.type === "CallExpression" && lazyLoaders.has(h3ExportName(ctx, value.callee) ?? "")
       );
     };
     return {
-      MemberExpression(node: AnyNode) {
+      MemberExpression(node) {
         const name = memberName(node);
         const removed = name && Object.hasOwn(removedMembers, name) ? removedMembers[name] : null;
         if (!removed || isAssignmentTarget(node) || !isH3AppReceiver(ctx, node.object, true))
           return;
         reportAt(node, removed[0], removed[1]);
       },
-      CallExpression(node: AnyNode) {
-        if (h3AppMethod(ctx, node) === "use") checkUse(node.arguments ?? []);
+      CallExpression(node) {
+        if (h3AppMethod(ctx, node) === "use") checkUse(node.arguments);
       },
     };
   },
 });
 
-function isFalse(node: AnyNode) {
+function isFalse(node: Node | null | undefined) {
   return node?.type === "Literal" && node.value === false;
 }
 
-function isAssignmentTarget(node: AnyNode) {
-  const parent = parentOf(node) ?? node.parent;
+function isAssignmentTarget(node: Node) {
+  const parent = parentOf(node);
   return parent?.type === "AssignmentExpression" && parent.left === node;
 }

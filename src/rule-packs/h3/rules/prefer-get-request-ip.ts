@@ -1,4 +1,4 @@
-import { type AnyNode, createRule, h3Major, isH3HandlerFile, report } from "./shared.js";
+import { createRule, h3Major, isH3HandlerFile, report } from "./shared.js";
 import { isIpHeaderRead, isRequestSensitiveUse } from "./request-helpers.js";
 
 export const preferGetRequestIp = createRule({
@@ -20,7 +20,7 @@ export const preferGetRequestIp = createRule({
   create(ctx) {
     if (!isH3HandlerFile(ctx)) return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!isIpHeaderRead(ctx, node)) return;
         if (!isRequestSensitiveUse(ctx, node)) return;
         report(

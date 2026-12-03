@@ -1,13 +1,6 @@
+import type { NodeOf } from "../../../core/ast.js";
 import { staticValue } from "./_errors-helpers.js";
-import {
-  type AnyNode,
-  createRule,
-  h3ExportName,
-  h3Major,
-  isH3Call,
-  isH3HandlerFile,
-  report,
-} from "./shared.js";
+import { createRule, h3ExportName, h3Major, isH3Call, isH3HandlerFile, report } from "./shared.js";
 
 const ruleId = "h3/errors/no-numeric-create-error";
 
@@ -29,8 +22,8 @@ export const noNumericCreateError = createRule({
   },
   create(ctx) {
     if (!isH3HandlerFile(ctx)) return;
-    const check = (node: AnyNode, callee: string) => {
-      const status = staticValue(ctx, node.arguments?.[0]);
+    const check = (node: NodeOf<"CallExpression" | "NewExpression">, callee: string) => {
+      const status = staticValue(ctx, node.arguments.at(0));
       if (typeof status !== "number") return;
       const major = h3Major(ctx, node.callee);
       const fix =
@@ -53,10 +46,10 @@ export const noNumericCreateError = createRule({
       );
     };
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (isH3Call(ctx, node, ["createError"])) check(node, "createError");
       },
-      NewExpression(node: AnyNode) {
+      NewExpression(node) {
         if (h3ExportName(ctx, node.callee) === "HTTPError") check(node, "HTTPError");
       },
     };

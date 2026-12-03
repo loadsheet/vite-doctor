@@ -1,7 +1,6 @@
-import { unwrapExpression } from "./_errors-helpers.js";
+import { parentOf, type Node, type NodeOf } from "../../../core/ast.js";
 import {
   canUseNativeH3,
-  type AnyNode,
   createRule,
   h3ExportName,
   isDiscardedExpression,
@@ -11,8 +10,8 @@ import {
   nearestFunctionOrProgram,
   report,
   sourceForNode,
+  unwrapAwaited,
 } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
 
 // In h3 2.0.8 these return a response and write nothing to the event. serveStatic() is left out
 // because it sets response headers on the event itself.
@@ -56,7 +55,7 @@ export const noDiscardedResponse = createRule({
   create(ctx) {
     if (!isH3HandlerFile(ctx)) return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!canUseNativeH3(ctx, node.callee)) return;
         if (!isH3Call(ctx, node, builders)) return;
         if (!isHandlerFunction(ctx, nearestFunctionOrProgram(node))) return;
@@ -82,9 +81,14 @@ export const noDiscardedResponse = createRule({
   },
 });
 
-function isBareReturnGuard(call: AnyNode): boolean {
-  let test = call;
-  while (unwrapExpression(parentOf(test)) === call) test = parentOf(test);
+function isBareReturnGuard(call: NodeOf<"CallExpression">): boolean {
+  let test: Node = call;
+  for (
+    let parent = parentOf(test);
+    parent && unwrapAwaited(parent) === call;
+    parent = parentOf(test)
+  )
+    test = parent;
   const statement = parentOf(test);
   if (statement?.type !== "IfStatement" || statement.test !== test) return false;
   const branch = statement.consequent;

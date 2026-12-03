@@ -1,10 +1,12 @@
+import type { Node } from "../../../core/ast.js";
 import { createRule } from "../../../core/index.js";
-import { propertyKey } from "./_errors-helpers.js";
 import {
-  type AnyNode,
+  appClasses,
+  appFactories,
   canUseNativeH3,
   h3ExportName,
   isH3HandlerFile,
+  propertyKey,
   report,
   unwrap,
 } from "./shared.js";
@@ -25,8 +27,6 @@ const handlerHooks: Record<string, [message: string, fix: string]> = {
 };
 
 // H3 v2 app config reads onRequest, onResponse, and onError; v1's response hooks are gone.
-const appFactories = new Set(["createApp", "createRouter"]);
-const appClasses = new Set(["H3", "H3Core"]);
 const appHooks: Record<string, [message: string, fix: string]> = {
   onBeforeResponse: [
     "H3 v2 never calls the onBeforeResponse app hook.",
@@ -60,29 +60,29 @@ export const noIgnoredHooks = createRule({
   },
   create(ctx) {
     if (!isH3HandlerFile(ctx)) return;
-    const check = (options: AnyNode, hooks: Record<string, [string, string]>) => {
+    const check = (options: Node | undefined, hooks: Record<string, [string, string]>) => {
       const object = unwrap(options);
       if (object?.type !== "ObjectExpression") return;
-      for (const property of object.properties ?? []) {
+      for (const property of object.properties) {
         const key = propertyKey(property);
         const hook = key && Object.hasOwn(hooks, key) ? hooks[key] : undefined;
         if (hook) report(ctx, property, ruleId, "error", "migration", hook[0], hook[1]);
       }
     };
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!canUseNativeH3(ctx, node.callee)) return;
         const name = h3ExportName(ctx, node.callee);
         if (!name) return;
-        if (handlerDefiners.has(name)) check(node.arguments?.[0], handlerHooks);
-        else if (appFactories.has(name)) check(node.arguments?.[0], appHooks);
+        if (handlerDefiners.has(name)) check(node.arguments.at(0), handlerHooks);
+        else if (appFactories.has(name)) check(node.arguments.at(0), appHooks);
       },
-      NewExpression(node: AnyNode) {
+      NewExpression(node) {
         if (
           canUseNativeH3(ctx, node.callee) &&
           appClasses.has(h3ExportName(ctx, node.callee) ?? "")
         )
-          check(node.arguments?.[0], appHooks);
+          check(node.arguments.at(0), appHooks);
       },
     };
   },

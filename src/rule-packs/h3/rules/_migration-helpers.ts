@@ -1,10 +1,23 @@
-import type { RuleContext } from "../../../core/index.js";
 import {
-  fileScriptScope,
-  perFile,
-  type ScopeReference,
-} from "../../../core/internal/script-scope.js";
-import { type AnyNode, h3ExportName, isH3AppReceiver, isH3HandlerFile, unwrap } from "./shared.js";
+  memberName as coreMemberName,
+  staticString as coreStaticString,
+  type Node,
+} from "../../../core/ast.js";
+import type { RuleContext, ScriptVisitor } from "../../../core/index.js";
+import {
+  canUseNativeH3,
+  canUseNativeH3Source,
+  H3_WRAPPERS,
+  h3ExportName,
+  isFunctionNode,
+  isH3AppReceiver,
+  isH3HandlerFile,
+  isH3Source,
+  referencesByOffset,
+  scopeNode,
+  soleDefinition,
+  unwrap,
+} from "./shared.js";
 
 const h3SourcePattern = /["'](?:h3|nitro\/h3|h3\/[\w-]+)["']/;
 
@@ -16,47 +29,50 @@ export function mayReferenceH3App(ctx: RuleContext): boolean {
   return isH3HandlerFile(ctx) || h3SourcePattern.test(ctx.file.text);
 }
 
-/** A property's static key: an identifier, or a string or number literal. */
-/** A member expression's static property name, written as `a.b`, `a["b"]`, or ``a[`b`]``. */
-export function memberName(node: AnyNode): string | null {
-  if (node?.type !== "MemberExpression") return null;
-  if (!node.computed) return node.property?.type === "Identifier" ? node.property.name : null;
-  return staticString(node.property);
+/**
+ * A member expression's static property name, written as `a.b`, `a["b"]`, or ``a[`b`]``.
+ * Local: also looks through wrappers around the computed key, as in `a[("b" as string)]`, which
+ * core memberName does not.
+ */
+export function memberName(node: Node | null | undefined): string | undefined {
+  return node?.type === "MemberExpression" && node.computed
+    ? coreStaticString(node.property, H3_WRAPPERS)
+    : coreMemberName(node);
 }
 
 /** The value of a string literal or of a template literal without expressions. */
-export function staticString(node: AnyNode): string | null {
-  const expression = unwrap(node);
-  if (expression?.type === "Literal" && typeof expression.value === "string")
-    return expression.value;
-  if (expression?.type === "TemplateLiteral" && expression.expressions.length === 0)
-    return expression.quasis[0]?.value.cooked ?? null;
-  return null;
+export function staticString(node: Node | null | undefined): string | undefined {
+  return coreStaticString(node, H3_WRAPPERS);
 }
 
 /** The method `node` calls when it calls a method on an h3 app or router. */
-export function h3AppMethod(ctx: RuleContext, node: AnyNode): string | null {
-  if (node?.type !== "CallExpression") return null;
+export function h3AppMethod(ctx: RuleContext, node: Node): string | null {
+  if (node.type !== "CallExpression") return null;
   const callee = unwrap(node.callee);
   const method = memberName(callee);
-  return method && isH3AppReceiver(ctx, callee.object, true) ? method : null;
+  return method && callee.type === "MemberExpression" && isH3AppReceiver(ctx, callee.object, true)
+    ? method
+    : null;
 }
 
 /**
  * What `node` evaluates to: itself, or for an identifier, the function it declares or the
  * initializer of a binding that is never reassigned. Null when the identifier does not resolve.
  */
-export function constantValue(ctx: RuleContext, node: AnyNode): AnyNode {
+export function constantValue(
+  ctx: RuleContext,
+  node: Node | null | undefined,
+): Node | null | undefined {
   const expression = unwrap(node);
   if (expression?.type !== "Identifier") return expression;
-  const variable = referencesByOffset(ctx)?.get(
-    expression.start ?? expression.range?.[0] ?? -1,
-  )?.resolved;
-  const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
-  if (definition?.type === "FunctionName") return definition.node;
-  if (definition?.type !== "Variable" || definition.node.id?.type !== "Identifier") return null;
-  const writes = variable!.references.filter((reference) => reference.isWrite());
-  return writes.length <= 1 ? unwrap(definition.node.init) : null;
+  const variable = referencesByOffset(ctx)?.get(expression.start)?.resolved;
+  const definition = soleDefinition(variable);
+  if (definition?.type === "FunctionName") return scopeNode<Node>(definition.node);
+  if (!variable || definition?.type !== "Variable" || definition.node.id.type !== "Identifier")
+    return null;
+  const writes = variable.references.filter((reference) => reference.isWrite());
+  const init = definition.node.init;
+  return writes.length <= 1 ? unwrap(init && scopeNode<Node>(init)) : null;
 }
 
 const middlewareFactories = new Set([
@@ -85,32 +101,45 @@ const middlewareFactories = new Set([
  * a function, a binding to one, or a call of an h3 helper that returns a handler. Anything Doctor
  * cannot resolve, such as an import from another module, is not.
  */
-export function isKnownMiddleware(ctx: RuleContext, node: AnyNode): boolean {
+export function isKnownMiddleware(ctx: RuleContext, node: Node): boolean {
   const value = constantValue(ctx, node);
   if (!value || isH3AppReceiver(ctx, node)) return false;
-  if (
-    value.type === "ArrowFunctionExpression" ||
-    value.type === "FunctionExpression" ||
-    value.type === "FunctionDeclaration"
-  )
-    return true;
+  if (isFunctionNode(value)) return true;
   return (
     value.type === "CallExpression" &&
     middlewareFactories.has(h3ExportName(ctx, value.callee) ?? "")
   );
 }
 
-function referencesByOffset(ctx: RuleContext): Map<number, ScopeReference> | null {
-  return perFile(ctx, "h3:migration-references", () => {
-    const scope = fileScriptScope(ctx);
-    if (!scope) return null;
-    try {
-      const result = new Map<number, ScopeReference>();
-      for (const [identifier, reference] of scope.references)
-        result.set((identifier as AnyNode).range[0], reference);
-      return result;
-    } catch {
-      return null;
-    }
-  });
+/**
+ * The visitor of a rule that flags one h3 export a later h3 renamed or replaced: its member reads
+ * through an h3 namespace or auto-import, and its named imports.
+ */
+export function deprecatedExportVisitor(
+  ctx: RuleContext,
+  exportName: string,
+  reportUse: (node: Node) => void,
+): ScriptVisitor {
+  return {
+    MemberExpression(node) {
+      if (canUseNativeH3(ctx, node) && h3ExportName(ctx, node) === exportName) reportUse(node);
+    },
+    ImportDeclaration(node) {
+      if (
+        node.importKind === "type" ||
+        !isH3Source(node.source.value) ||
+        !canUseNativeH3Source(ctx, node.source.value)
+      )
+        return;
+      for (const specifier of node.specifiers) {
+        if (
+          specifier.type === "ImportSpecifier" &&
+          specifier.importKind !== "type" &&
+          specifier.imported.type === "Identifier" &&
+          specifier.imported.name === exportName
+        )
+          reportUse(specifier);
+      }
+    },
+  };
 }
