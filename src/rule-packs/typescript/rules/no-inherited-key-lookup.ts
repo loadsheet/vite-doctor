@@ -1,5 +1,6 @@
 import { createRule } from "../../../core/index.js";
-import { isTypeScriptSource, report, type AnyNode } from "./shared.js";
+import { isTypeScriptSource, report } from "./shared.js";
+import type { Node } from "../../../core/ast.js";
 import { createLocalEvidence } from "./local-evidence.js";
 import {
   consider,
@@ -45,23 +46,24 @@ export const noInheritedKeyLookup = createRule({
     let state: InheritedKeyState;
 
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         state = {
           evidence: createLocalEvidence(node),
           types: new Map(),
           lookups: [],
+          // Boundary: core types the SFC descriptor loosely.
           template: (
             (ctx.sfc ?? ctx.file.sfc)?.descriptor as
               | { template?: { content?: string; src?: string } | null }
               | undefined
           )?.template,
         };
-        for (const statement of node.body ?? []) {
+        for (const statement of node.body) {
           const declaration =
             statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
           if (
-            ["TSTypeAliasDeclaration", "TSInterfaceDeclaration"].includes(declaration?.type) &&
-            declaration.id?.name
+            declaration?.type === "TSTypeAliasDeclaration" ||
+            declaration?.type === "TSInterfaceDeclaration"
           )
             state.types.set(declaration.id.name, [
               ...(state.types.get(declaration.id.name) ?? []),
@@ -69,16 +71,16 @@ export const noInheritedKeyLookup = createRule({
             ]);
         }
       },
-      BinaryExpression(node: AnyNode) {
+      BinaryExpression(node) {
         if (node.operator !== "in") return;
         consider(state, node, "in", node.right, node.left);
       },
-      MemberExpression(node: AnyNode) {
+      MemberExpression(node) {
         if (!node.computed || !lookupRead(state, node)) return;
         consider(state, node, "read", node.object, node.property);
       },
       "Program:exit"() {
-        const membership = new Map<AnyNode, Lookup>();
+        const membership = new Map<Node, Lookup>();
         const ordered = [...state.lookups].sort(
           (left, right) =>
             (left.kind === right.kind ? 0 : left.kind === "in" ? -1 : 1) ||

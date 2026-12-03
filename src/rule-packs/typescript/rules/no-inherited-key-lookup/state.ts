@@ -1,4 +1,4 @@
-import { type AnyNode } from "../shared.js";
+import { type Node, type NodeOf } from "../../../../core/ast.js";
 import { createLocalEvidence } from "../local-evidence.js";
 
 type Evidence = ReturnType<typeof createLocalEvidence>;
@@ -10,10 +10,10 @@ export type RecordKind = "record" | "literal";
 export type KeyKind = "safe" | "unknown" | "broad";
 
 export type Lookup = {
-  node: AnyNode;
+  node: Node;
   kind: "in" | "read";
-  record: AnyNode;
-  key: AnyNode;
+  record: Node;
+  key: Node;
   text: Text;
 };
 
@@ -23,7 +23,7 @@ type Text = { record: string; key: string };
 export type InheritedKeyState = {
   evidence: Evidence;
   /** Type aliases and interfaces declared at the top level, by name. */
-  types: Map<string, AnyNode[]>;
+  types: Map<string, NodeOf<"TSTypeAliasDeclaration" | "TSInterfaceDeclaration">[]>;
   lookups: Lookup[];
   /** The Vue SFC template, whose expressions are outside the script AST. */
   template: { content?: string; src?: string } | null | undefined;

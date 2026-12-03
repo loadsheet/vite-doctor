@@ -1,16 +1,16 @@
-import { type AnyNode } from "../shared.js";
+import type { Node } from "../../../../core/ast.js";
 import { expression } from "../local-evidence.js";
 import { helperAcceptsSafely, safeCheck, safeReferences } from "./callers.js";
 import { canCarryGuard } from "./guards.js";
 import { FUNCTION_MEMBERS, type InheritedKeyState } from "./state.js";
 
 // `i++` or `count = 0` between a guard and the lookup moves only a local variable.
-export function localUpdate(node: AnyNode): boolean {
+export function localUpdate(node: Node | null | undefined): boolean {
   const value = expression(node, true);
   return (
-    (value?.type === "UpdateExpression" && value.argument?.type === "Identifier") ||
+    (value?.type === "UpdateExpression" && value.argument.type === "Identifier") ||
     (value?.type === "AssignmentExpression" &&
-      value.left?.type === "Identifier" &&
+      value.left.type === "Identifier" &&
       canCarryGuard(value.right))
   );
 }
@@ -64,7 +64,7 @@ function needsDelimiter(alternative: string): boolean {
   return false;
 }
 
-export function lookupRead(state: InheritedKeyState, node: AnyNode): boolean {
+export function lookupRead(state: InheritedKeyState, node: Node): boolean {
   let current = node;
   let parent = state.evidence.parent(current);
   while (
@@ -87,8 +87,8 @@ export function lookupRead(state: InheritedKeyState, node: AnyNode): boolean {
     parent.object === current &&
     parent.optional &&
     !parent.computed &&
-    !FUNCTION_MEMBERS.has(parent.property?.name) &&
-    state.evidence.parent(parent)?.callee !== parent
+    !FUNCTION_MEMBERS.has(parent.property.name) &&
+    !isCallee(state.evidence.parent(parent), parent)
   )
     return false;
   let holder = current;
@@ -100,7 +100,7 @@ export function lookupRead(state: InheritedKeyState, node: AnyNode): boolean {
   if (
     declarator?.type === "VariableDeclarator" &&
     declarator.init === holder &&
-    declarator.id?.type === "Identifier" &&
+    declarator.id.type === "Identifier" &&
     safeReferences(state, declarator.id)
   )
     return false;
@@ -113,10 +113,19 @@ export function lookupRead(state: InheritedKeyState, node: AnyNode): boolean {
     return false;
   if (parent?.type === "BinaryExpression" && ["===", "!=="].includes(parent.operator)) {
     const other = expression(parent.left === current ? parent.right : parent.left, true);
-    if (other?.type === "Literal" && other.value !== null && !other.regex) return false;
+    if (other.type === "Literal" && other.value !== null && !("regex" in other)) return false;
   }
   if (parent?.type === "UnaryExpression" && parent.operator === "delete") return false;
-  if (["ForInStatement", "ForOfStatement"].includes(parent?.type) && parent.left === current)
+  if (
+    (parent?.type === "ForInStatement" || parent?.type === "ForOfStatement") &&
+    parent.left === current
+  )
     return false;
   return true;
+}
+
+function isCallee(call: Node | undefined, node: Node): boolean {
+  return (
+    (call?.type === "CallExpression" || call?.type === "NewExpression") && call.callee === node
+  );
 }

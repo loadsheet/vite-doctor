@@ -1,4 +1,4 @@
-import { type AnyNode } from "../shared.js";
+import type { Node, NodeOf } from "../../../../core/ast.js";
 import { expression } from "../local-evidence.js";
 import { arrayGuard, calleeText } from "./callers.js";
 import { findGuards, keyKind } from "./keys.js";
@@ -6,7 +6,9 @@ import { localUpdate } from "./reads.js";
 import { describe, recordKind } from "./records.js";
 import { type InheritedKeyState, type Lookup, PROTOTYPE_NAMES } from "./state.js";
 
-export function stableBinding(state: InheritedKeyState, node: AnyNode) {
+type MaybeNode = Node | null | undefined;
+
+export function stableBinding(state: InheritedKeyState, node: MaybeNode) {
   const value = expression(node, true);
   if (value?.type !== "Identifier") return;
   const binding = state.evidence.binding(value);
@@ -19,7 +21,11 @@ export function stableBinding(state: InheritedKeyState, node: AnyNode) {
   return binding;
 }
 
-export function sameStableValue(state: InheritedKeyState, left: AnyNode, right: AnyNode): boolean {
+export function sameStableValue(
+  state: InheritedKeyState,
+  left: MaybeNode,
+  right: MaybeNode,
+): boolean {
   left = expression(left, true);
   right = expression(right, true);
   if (!left || !right || left.type !== right.type) return false;
@@ -27,19 +33,20 @@ export function sameStableValue(state: InheritedKeyState, left: AnyNode, right: 
     const binding = stableBinding(state, left);
     return !!binding && binding === stableBinding(state, right);
   }
-  if (left.type === "Literal") return left.value === right.value;
+  if (left.type === "Literal") return right.type === "Literal" && left.value === right.value;
   return (
     left.type === "MemberExpression" &&
+    right.type === "MemberExpression" &&
     !left.computed &&
     !right.computed &&
-    left.object?.type === "Identifier" &&
-    left.property?.name === right.property?.name &&
-    !state.evidence.propertyWritten(left.object.name, left.property?.name) &&
+    left.object.type === "Identifier" &&
+    left.property.name === right.property.name &&
+    !state.evidence.propertyWritten(left.object.name, left.property.name) &&
     sameStableValue(state, left.object, right.object)
   );
 }
 
-export function globalPath(state: InheritedKeyState, node: AnyNode, path: string): boolean {
+export function globalPath(state: InheritedKeyState, node: MaybeNode, path: string): boolean {
   if (calleeText(node) !== path) return false;
   let root = expression(node);
   while (root?.type === "MemberExpression") root = expression(root.object);
@@ -48,23 +55,23 @@ export function globalPath(state: InheritedKeyState, node: AnyNode, path: string
 
 export function ownGuard(
   state: InheritedKeyState,
-  node: AnyNode,
-): { record: AnyNode; key: AnyNode } | undefined {
+  node: MaybeNode,
+): { record: Node; key: Node } | undefined {
   if (node?.type !== "CallExpression" || node.optional) return;
   if (
     globalPath(state, node.callee, "Object.hasOwn") ||
     globalPath(state, node.callee, "Object.prototype.hasOwnProperty.call")
   ) {
-    const [record, key] = node.arguments ?? [];
-    if (record && key) return { record, key };
+    const [record, key] = node.arguments;
+    if (node.arguments.length >= 2) return { record, key };
   }
 }
 
 function safeAllowlist(
   state: InheritedKeyState,
-  node: AnyNode,
+  node: MaybeNode,
   method: string,
-  use: AnyNode,
+  use: Node,
 ): boolean {
   let value = expression(node, true);
   if (value?.type === "Identifier") {
@@ -86,7 +93,7 @@ function safeAllowlist(
   return (
     value?.type === "ArrayExpression" &&
     value.elements.every(
-      (item: AnyNode) =>
+      (item) =>
         item?.type === "Literal" &&
         (typeof item.value === "number" ||
           (typeof item.value === "string" && !PROTOTYPE_NAMES.includes(item.value))),
@@ -94,39 +101,39 @@ function safeAllowlist(
   );
 }
 
-function allowlistMember(state: InheritedKeyState, reference: AnyNode, method: string): boolean {
+function allowlistMember(state: InheritedKeyState, reference: Node, method: string): boolean {
   const member = state.evidence.parent(reference);
-  const call = state.evidence.parent(member);
+  const call = member && state.evidence.parent(member);
   return (
     member?.type === "MemberExpression" &&
     member.object === reference &&
     !member.computed &&
-    member.property?.name === method &&
+    member.property.name === method &&
     call?.type === "CallExpression" &&
     call.callee === member
   );
 }
 
-function guardMatches(state: InheritedKeyState, test: AnyNode, lookup: Lookup): boolean {
+function guardMatches(state: InheritedKeyState, test: MaybeNode, lookup: Lookup): boolean {
   const guard = ownGuard(state, test);
   if (guard)
     return (
       sameStableValue(state, guard.record, lookup.record) &&
       sameStableValue(state, guard.key, lookup.key)
     );
-  if (arrayGuard(state, test) && lookup.kind === "read") {
+  if (test?.type === "CallExpression" && arrayGuard(state, test) && lookup.kind === "read") {
     const read = expression(test.arguments[0]);
     return (
-      read?.type === "MemberExpression" &&
+      read.type === "MemberExpression" &&
       read.computed &&
       sameStableValue(state, read.object, lookup.record) &&
       sameStableValue(state, read.property, lookup.key)
     );
   }
-  const callee = expression(test?.callee);
-  if (test?.type !== "CallExpression" || callee?.type !== "MemberExpression" || callee.computed)
-    return false;
-  const method = callee.property?.name;
+  if (test?.type !== "CallExpression") return false;
+  const callee = expression(test.callee);
+  if (callee.type !== "MemberExpression" || callee.computed) return false;
+  const method = callee.property.name;
   return (
     ["includes", "has"].includes(method) &&
     sameStableValue(state, test.arguments[0], lookup.key) &&
@@ -135,9 +142,9 @@ function guardMatches(state: InheritedKeyState, test: AnyNode, lookup: Lookup): 
 }
 
 function implies(
-  node: AnyNode,
+  node: MaybeNode,
   truth: boolean,
-  match: (test: AnyNode, truth: boolean) => boolean,
+  match: (test: Node, truth: boolean) => boolean,
   stableSubject = false,
 ): boolean {
   const test = expression(node, true);
@@ -155,35 +162,38 @@ function implies(
   return !!test && match(test, truth);
 }
 
-export function canCarryGuard(node: AnyNode): boolean {
+export function canCarryGuard(node: MaybeNode): boolean {
   const value = expression(node, true);
-  if (["Literal", "Identifier"].includes(value?.type)) return true;
+  if (value?.type === "Literal" || value?.type === "Identifier") return true;
   if (value?.type === "UnaryExpression" && ["!", "typeof"].includes(value.operator))
     return canCarryGuard(value.argument);
   return (
-    ["BinaryExpression", "LogicalExpression"].includes(value?.type) &&
+    (value?.type === "BinaryExpression" || value?.type === "LogicalExpression") &&
     ["===", "!==", "&&", "||"].includes(value.operator) &&
     canCarryGuard(value.left) &&
     canCarryGuard(value.right)
   );
 }
 
-function exits(node: AnyNode): boolean {
+function exits(node: MaybeNode): boolean {
   if (node?.type === "BlockStatement" && node.body.length === 1) return exits(node.body[0]);
-  return ["ReturnStatement", "ThrowStatement", "ContinueStatement", "BreakStatement"].includes(
-    node?.type,
+  return (
+    node?.type === "ReturnStatement" ||
+    node?.type === "ThrowStatement" ||
+    node?.type === "ContinueStatement" ||
+    node?.type === "BreakStatement"
   );
 }
 
-function canCarryGuardPastDeclarator(declaration: AnyNode): boolean {
+function canCarryGuardPastDeclarator(declaration: NodeOf<"VariableDeclarator">): boolean {
   return (
     declaration.id.type === "Identifier" &&
     (!declaration.init ||
-      ["Literal", "Identifier"].includes(expression(declaration.init, true)?.type))
+      ["Literal", "Identifier"].includes(expression(declaration.init, true).type))
   );
 }
 
-function canCarryGuardPastStatement(statement: AnyNode): boolean {
+function canCarryGuardPastStatement(statement: Node): boolean {
   return (
     statement.type === "EmptyStatement" ||
     (statement.type === "ExpressionStatement" && localUpdate(statement.expression)) ||
@@ -193,21 +203,21 @@ function canCarryGuardPastStatement(statement: AnyNode): boolean {
   );
 }
 
-function safePrefix(
-  siblings: AnyNode[],
-  child: AnyNode,
-  safe: (node: AnyNode) => boolean = canCarryGuard,
+function safePrefix<T extends Node | null>(
+  siblings: T[],
+  child: Node,
+  safe: (node: T) => boolean = canCarryGuard,
 ): boolean {
-  const index = siblings.indexOf(child);
+  const index = siblings.findIndex((sibling) => sibling === child);
   return index >= 0 && siblings.slice(0, index).every(safe);
 }
 
-function canCoerceWithoutEffects(node: AnyNode): boolean {
+function canCoerceWithoutEffects(node: MaybeNode): boolean {
   const value = expression(node, true);
-  return value?.type === "Literal" && !value.regex;
+  return value?.type === "Literal" && !("regex" in value);
 }
 
-function canCarryGuardPastProperty(property: AnyNode): boolean {
+function canCarryGuardPastProperty(property: Node): boolean {
   return (
     property.type === "Property" &&
     (!property.computed || canCoerceWithoutEffects(property.key)) &&
@@ -215,7 +225,7 @@ function canCarryGuardPastProperty(property: AnyNode): boolean {
   );
 }
 
-function canCarryGuardInto(parent: AnyNode, child: AnyNode): boolean {
+function canCarryGuardInto(parent: Node, child: Node): boolean {
   switch (parent.type) {
     case "VariableDeclaration":
       return (
@@ -247,7 +257,7 @@ function canCarryGuardInto(parent: AnyNode, child: AnyNode): boolean {
     case "AssignmentExpression":
       return (
         parent.left === child ||
-        (parent.right === child && expression(parent.left, true)?.type === "Identifier")
+        (parent.right === child && expression(parent.left, true).type === "Identifier")
       );
     case "IfStatement":
     case "ConditionalExpression":
@@ -289,16 +299,16 @@ function canCarryGuardInto(parent: AnyNode, child: AnyNode): boolean {
 
 export function onPath(
   state: InheritedKeyState,
-  node: AnyNode,
-  match: (test: AnyNode, truth: boolean) => boolean,
+  node: Node,
+  match: (test: Node, truth: boolean) => boolean,
   stableSubject = false,
-  matchStatement?: (statement: AnyNode) => boolean,
+  matchStatement?: (statement: Node) => boolean,
 ): boolean {
   const owner = state.evidence.owner(node);
-  for (let current = node; current && current !== owner;) {
+  for (let current = node; current !== owner;) {
     const parent = state.evidence.parent(current);
     if (!parent || parent === owner) break;
-    if (["IfStatement", "ConditionalExpression"].includes(parent.type)) {
+    if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
       if (parent.consequent === current && implies(parent.test, true, match, stableSubject))
         return true;
       if (parent.alternate === current && implies(parent.test, false, match, stableSubject))
@@ -311,11 +321,12 @@ export function onPath(
       )
         return true;
     }
-    if (["BlockStatement", "Program"].includes(parent.type)) {
-      const index = parent.body.indexOf(current);
+    if (parent.type === "BlockStatement" || parent.type === "Program") {
+      const body: readonly Node[] = parent.body;
+      const index = body.indexOf(current);
       if (index < 0) return false;
       for (let offset = index - 1; offset >= 0; offset--) {
-        const previous = parent.body[offset];
+        const previous = body[offset];
         if (matchStatement?.(previous)) return true;
         if (canCarryGuardPastStatement(previous)) continue;
         if (
@@ -343,10 +354,10 @@ export function onPath(
 
 function findDeclaration(
   state: InheritedKeyState,
-  key: AnyNode,
-  record: AnyNode,
+  key: Node,
+  record: Node,
   depth = 0,
-): AnyNode {
+): NodeOf<"VariableDeclaration"> | undefined {
   if (depth > 8) return;
   const binding = stableBinding(state, key);
   if (
@@ -357,7 +368,7 @@ function findDeclaration(
   )
     return;
   const declarator = state.evidence.parent(binding.node);
-  const declaration = state.evidence.parent(declarator);
+  const declaration = declarator && state.evidence.parent(declarator);
   if (
     declarator?.type !== "VariableDeclarator" ||
     declarator.id !== binding.node ||
@@ -403,10 +414,10 @@ export function testsForInheritedKey(state: InheritedKeyState, lookup: Lookup): 
 
 export function consider(
   state: InheritedKeyState,
-  node: AnyNode,
+  node: Node,
   kind: "in" | "read",
-  record: AnyNode,
-  key: AnyNode,
+  record: Node,
+  key: Node,
 ) {
   if (!recordKind(state, record, kind)) return;
   const keyShape = keyKind(state, key, record);
