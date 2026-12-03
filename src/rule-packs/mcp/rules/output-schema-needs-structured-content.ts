@@ -40,9 +40,24 @@ function missesStructuredContent(tool: McpToolDefinition, output: McpToolReturn)
   }
 }
 
+/**
+ * With an `outputSchema`, nitro-mcp-toolkit sends any returned object as the data itself, so an
+ * envelope not wrapped in `toolResult()` becomes `structuredContent`, `content` and all.
+ */
+function envelopeAsData(tool: McpToolDefinition, output: McpToolReturn): boolean {
+  if (tool.library !== "nitro-mcp-toolkit" || output.explicit || !output.keys) return false;
+  return output.keys.includes("structuredContent") || output.keys.includes("isError");
+}
+
 function advice(tool: McpToolDefinition, output: McpToolReturn) {
   const label = toolLabel(tool);
   const where = output.helper ? ` from ${output.helper.displayPath}` : "";
+  if (envelopeAsData(tool, output))
+    return {
+      why: `MCP tool ${label} declares an \`outputSchema\` and returns an MCP result envelope${where} without \`toolResult()\`. With an \`outputSchema\`, nitro-mcp-toolkit treats any returned object as the data, so it sends the whole envelope as \`structuredContent\`, which doesn't match the schema; nitro-mcp-toolkit 1.x fails the call with JSON-RPC error -32603.`,
+      fix: "Return the data object itself, which nitro-mcp-toolkit puts in `structuredContent`, or wrap the envelope in `toolResult()` so the toolkit sends it as written.",
+      brief: "returns an envelope without toolResult()",
+    };
   switch (tool.library) {
     case "h3-mcp":
       return {
@@ -51,7 +66,7 @@ function advice(tool: McpToolDefinition, output: McpToolReturn) {
       };
     case "nitro-mcp-toolkit":
       return {
-        why: `MCP tool ${label} declares an \`outputSchema\` but returns \`toolResult()\` without \`structuredContent\`${where}. nitro-mcp-toolkit sends a \`toolResult()\` envelope as written, and h3-mcp answers the call with JSON-RPC error -32602 \`Tool result is missing structuredContent\`.`,
+        why: `MCP tool ${label} declares an \`outputSchema\` but returns \`toolResult()\` without \`structuredContent\`${where}. nitro-mcp-toolkit sends a \`toolResult()\` envelope as written and then fails the call with a JSON-RPC error, so the client gets an error instead of the result.`,
         fix: "Return the data object itself, which nitro-mcp-toolkit puts in `structuredContent`, or add `structuredContent` to the `toolResult()` envelope.",
       };
     default:
@@ -70,8 +85,8 @@ export const outputSchemaNeedsStructuredContent = createRule({
     id: "mcp/tools/output-schema-needs-structured-content",
     title: "Return structuredContent from MCP tools with an outputSchema",
     description:
-      "Report MCP tools that declare an `outputSchema` and return an object literal without `structuredContent`, directly or from a helper up to two calls deep.",
-    why: "A tool with an `outputSchema` promises structured results, and MCP requires `structuredContent` in each of them. h3-mcp (okmcp) answers a result without it with JSON-RPC error -32602, and the MCP SDK, which @nuxtjs/mcp-toolkit builds on, fails the call with an output validation error. The tool works in tests that call the handler directly and fails for every client.",
+      "Report MCP tools that declare an `outputSchema` and return an object literal without `structuredContent`, directly or from a helper up to two calls deep, and nitro-mcp-toolkit tools that return a result envelope without `toolResult()`.",
+    why: "A tool with an `outputSchema` promises structured results, and MCP requires `structuredContent` in each of them. h3-mcp (okmcp) answers a result without it with JSON-RPC error -32602, and the MCP SDK, which @nuxtjs/mcp-toolkit 0.x builds on, fails the call with an output validation error. nitro-mcp-toolkit, which @nuxtjs/mcp-toolkit 1.x builds on, fills `structuredContent` from a returned data object, but treats a returned envelope as data unless it's wrapped in `toolResult()`. The tool works in tests that call the handler directly and fails for every client.",
     recommendedReplacement:
       "Return the data the `outputSchema` describes in `structuredContent`, and keep `content` as its text form.",
     examples: [
@@ -104,8 +119,8 @@ export const outputSchemaNeedsStructuredContent = createRule({
           const schema = tool.outputSchema;
           if (!schema || tool.optionsSpread) continue;
           for (const output of tool.returns) {
-            if (!missesStructuredContent(tool, output)) continue;
-            const { why, fix } = advice(tool, output);
+            if (!missesStructuredContent(tool, output) && !envelopeAsData(tool, output)) continue;
+            const { why, fix, brief = "returns no structuredContent" } = advice(tool, output);
             ctx.report(diagnostics.MCP0012({ why, fix }), {
               ruleId: "mcp/tools/output-schema-needs-structured-content",
               severity: ctx.severity,
@@ -114,7 +129,7 @@ export const outputSchemaNeedsStructuredContent = createRule({
               range: output.range,
               confidence: "heuristic-high",
               data: tool.name ? { tool: tool.name.value } : undefined,
-              brief: "returns no structuredContent",
+              brief,
               evidence: [
                 {
                   kind: "ast",
