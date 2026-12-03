@@ -1,11 +1,16 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
 import { dirname, resolve } from "pathe";
-import { parseScript } from "../../../../../core/internal/script.js";
+import {
+  isFunctionNode,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
+import { parseScriptResult } from "../../../../../core/internal/script.js";
 import {
   defaultValues,
-  exportedName,
   isStateCall,
   memberKey,
+  moduleName,
   objectProperty,
   reassignments,
   resolveName,
@@ -21,7 +26,6 @@ import {
   type TracerState,
 } from "./index.js";
 import {
-  FUNCTION_TYPES,
   isMethodCallback,
   isReference,
   isVnodeContent,
@@ -31,6 +35,13 @@ import {
 } from "./syntax.js";
 
 export type PropertyPath = readonly (string | null)[];
+
+type CallLike = NodeOf<"CallExpression" | "NewExpression">;
+
+type FunctionTarget = { fn: FunctionNode; module: ScriptModule };
+
+/** A resolved call: the function it runs and the name the call spells. */
+type CallTarget = FunctionTarget & { name: string };
 
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs"];
 
@@ -42,62 +53,22 @@ const MAX_DEPTH = 5;
  */
 export function expression(
   state: TracerState,
-  node: AnyNode,
+  node: Node | null | undefined,
   module: ScriptModule,
-  seen = new Set<AnyNode>(),
+  seen = new Set<Node>(),
   depth = 0,
   path: PropertyPath = [],
 ): SsrValue[] {
   const found: SsrValue[] = [];
-  node = unwrap(node);
+  const root = unwrap(node);
   // A function value runs later, if at all.
-  if (!node || FUNCTION_TYPES.has(node.type)) return found;
+  if (!root || isFunctionNode(root)) return found;
   if (path.length) {
-    switch (node.type) {
-      case "ObjectExpression":
-        return expression(state, objectProperty(node, path[0]), module, seen, depth, path.slice(1));
-      case "Identifier":
-        if (!browserRead(node, module))
-          return bindingValues(state, node, module, seen, depth, path);
-        break;
-      case "MemberExpression":
-        if (!browserRead(node, module))
-          return expression(state, node.object, module, seen, depth, [memberKey(node), ...path]);
-        break;
-      case "ConditionalExpression":
-      case "LogicalExpression":
-        return projectedBranches(
-          node,
-          path,
-          (value, selection = []) => expression(state, value, module, seen, depth, selection),
-          (test) => {
-            if (test.type !== "Identifier") return undefined;
-            const binding = resolveName(test, test.name, module);
-            return binding?.kind === "variable" &&
-              binding.declarationKind === "const" &&
-              binding.node.id.type === "Identifier"
-              ? binding.node
-              : undefined;
-          },
-        );
-      case "CallExpression": {
-        const target = callTarget(state, node, module);
-        if (target) return callValues(state, node, module, seen, depth, path, target);
-        const callee = unwrap(node.callee);
-        if (
-          callee?.type === "MemberExpression" &&
-          memberKey(callee) === "parse" &&
-          isGlobal(callee.object, "JSON", module)
-        )
-          return expression(state, node.arguments?.[0], module, seen, depth);
-        return expression(state, callee, module, seen, depth);
-      }
-      default:
-        return found;
-    }
+    const projected = projectedExpression(state, root, module, seen, depth, path);
+    if (projected) return projected;
   }
-  walk(node, (child) => {
-    if (child !== node && FUNCTION_TYPES.has(child.type)) {
+  walk(root, (child) => {
+    if (child !== root && isFunctionNode(child)) {
       if (isMethodCallback(child))
         for (const value of returnedValues(state, child, module, seen, depth))
           found.push({ ...value, node: child });
@@ -134,17 +105,79 @@ export function expression(
   return found;
 }
 
+/**
+ * The values of the property `path` selects from `node`, or `undefined` when the whole node has
+ * to be traced instead.
+ */
+function projectedExpression(
+  state: TracerState,
+  node: Node,
+  module: ScriptModule,
+  seen: Set<Node>,
+  depth: number,
+  path: PropertyPath,
+): SsrValue[] | undefined {
+  switch (node.type) {
+    case "ObjectExpression":
+      return expression(
+        state,
+        objectProperty(node, path.at(0)),
+        module,
+        seen,
+        depth,
+        path.slice(1),
+      );
+    case "Identifier":
+      if (!browserRead(node, module)) return bindingValues(state, node, module, seen, depth, path);
+      return undefined;
+    case "MemberExpression":
+      if (!browserRead(node, module))
+        return expression(state, node.object, module, seen, depth, [memberKey(node), ...path]);
+      return undefined;
+    case "ConditionalExpression":
+    case "LogicalExpression":
+      return projectedBranches(
+        node,
+        path,
+        (value, selection = []) => expression(state, value, module, seen, depth, selection),
+        (test) => {
+          if (test.type !== "Identifier") return undefined;
+          const binding = resolveName(test, test.name, module);
+          return binding?.kind === "variable" &&
+            binding.declarationKind === "const" &&
+            binding.node.id.type === "Identifier"
+            ? binding.node
+            : undefined;
+        },
+      );
+    case "CallExpression": {
+      const target = callTarget(state, node, module);
+      if (target) return callValues(state, node, module, seen, depth, path, target);
+      const callee = unwrap(node.callee);
+      if (
+        callee.type === "MemberExpression" &&
+        memberKey(callee) === "parse" &&
+        isGlobal(callee.object, "JSON", module)
+      )
+        return expression(state, node.arguments.at(0), module, seen, depth);
+      return expression(state, callee, module, seen, depth);
+    }
+    default:
+      return [];
+  }
+}
+
 /** Values a binding holds where `identifier` reads it. */
 function bindingValues(
   state: TracerState,
-  identifier: AnyNode,
+  identifier: NodeOf<"Identifier">,
   module: ScriptModule,
-  seen: Set<AnyNode>,
+  seen: Set<Node>,
   depth: number,
   path: PropertyPath = [],
 ): SsrValue[] {
   const binding = resolveName(identifier, identifier.name, module);
-  if (!binding || seen.has(binding.node)) return [];
+  if (!binding || (binding.node && seen.has(binding.node))) return [];
   if (binding.kind === "param") {
     const pattern = binding.node.type === "AssignmentPattern" ? binding.node.left : binding.node;
     if (state.kind === "browser" && pattern.type !== "Identifier") return [];
@@ -163,45 +196,51 @@ function bindingValues(
   const init = unwrap(binding.node.init);
   // Reactive state reports where it is created, not again in state derived from it.
   if (state.kind === "browser" && isStateCall(init, module)) return [];
-  const sources = [
-    ...(init && !FUNCTION_TYPES.has(init.type) ? [init] : []),
+  const sources: Node[] = [
+    ...(init && !isFunctionNode(init) ? [init] : []),
     ...reassignments(binding.node, identifier, module),
   ];
   return sources.flatMap((source) => expression(state, source, module, next, depth, path));
 }
 
-function callTarget(state: TracerState, call: AnyNode, module: ScriptModule) {
+function callTarget(
+  state: TracerState,
+  call: CallLike,
+  module: ScriptModule,
+): CallTarget | undefined {
   const callee = unwrap(call.callee);
-  return callee?.type === "Identifier" ? resolveFunction(state, callee, module) : undefined;
+  if (callee.type !== "Identifier") return undefined;
+  const target = resolveFunction(state, callee, module);
+  return target && { ...target, name: callee.name };
 }
 
 export function callValues(
   state: TracerState,
-  call: AnyNode,
+  call: CallLike,
   module: ScriptModule,
-  seen: Set<AnyNode>,
+  seen: Set<Node>,
   depth: number,
   path: PropertyPath = [],
   target = callTarget(state, call, module),
 ): SsrValue[] {
   if (!target || depth >= MAX_DEPTH) return [];
   const { fn, module: calleeModule } = target;
-  const args = call.arguments ?? [];
+  const args = call.arguments;
   function substitute(value: SsrValue, defaults: Set<number>): SsrValue[] {
     const param = value.param;
     if (!param || param.fn !== fn) return [value];
     if (
       defaults.has(param.index) ||
-      args.slice(0, param.index + 1).some((arg: AnyNode) => arg.type === "SpreadElement")
+      args.slice(0, param.index + 1).some((arg) => arg.type === "SpreadElement")
     )
       return [];
-    const argument = unwrap(args[param.index]);
+    const argument = unwrap(args.at(param.index));
     const useDefault =
       !argument ||
       isGlobal(argument, "undefined", module) ||
       (argument.type === "UnaryExpression" && argument.operator === "void");
     const inputs = useDefault
-      ? defaultValues(fn.params[param.index]).flatMap((source) =>
+      ? defaultValues(fn.params.at(param.index)).flatMap((source) =>
           expression(state, source, calleeModule, new Set(), depth + 1, param.path).flatMap(
             (item) => substitute(item, new Set(defaults).add(param.index)),
           ),
@@ -216,17 +255,14 @@ export function callValues(
       .flatMap((value) => substitute(value, new Set()))
       // A helper that renders the value into its own vnodes reports it there, once.
       .filter((value) => state.kind !== "render" || !isVnodeContent(value.node, fn))
-      .map((value) => ({
-        ...value,
-        via: [`${unwrap(call.callee).name}()`, ...value.via],
-      }))
+      .map((value) => ({ ...value, via: [`${target.name}()`, ...value.via] }))
   );
 }
 
 /** What a function returns, so a call's value depends on it. */
 function summary(
   state: TracerState,
-  fn: AnyNode,
+  fn: FunctionNode,
   module: ScriptModule,
   depth: number,
   path: PropertyPath,
@@ -243,18 +279,18 @@ function summary(
 
 export function returnedValues(
   state: TracerState,
-  fn: AnyNode,
+  fn: FunctionNode,
   module: ScriptModule,
-  seen: Set<AnyNode>,
+  seen: Set<Node>,
   depth: number,
   path: PropertyPath = [],
 ): SsrValue[] {
   if (fn.async || fn.generator) return [];
   if (fn.body?.type !== "BlockStatement")
     return expression(state, fn.body, module, seen, depth, path);
-  const returned: AnyNode[] = [];
+  const returned: Node[] = [];
   walk(fn.body, (child) => {
-    if (FUNCTION_TYPES.has(child.type) || child.type === "ClassBody") return false;
+    if (isFunctionNode(child) || child.type === "ClassBody") return false;
     if (child.type === "ReturnStatement" && child.argument) returned.push(child.argument);
     return true;
   });
@@ -263,14 +299,14 @@ export function returnedValues(
 
 function resolveFunction(
   state: TracerState,
-  callee: AnyNode,
+  callee: NodeOf<"Identifier">,
   module: ScriptModule,
-): { fn: AnyNode; module: ScriptModule } | undefined {
+): FunctionTarget | undefined {
   const binding = resolveName(callee, callee.name, module);
   if (binding?.kind === "function") return { fn: binding.node, module };
   if (binding?.kind === "variable") {
     const init = unwrap(binding.node.init);
-    return FUNCTION_TYPES.has(init?.type) ? { fn: init, module } : undefined;
+    return isFunctionNode(init) ? { fn: init, module } : undefined;
   }
   if (binding?.kind === "import")
     return importedFunction(state, module, binding.source, binding.name);
@@ -283,28 +319,36 @@ function importedFunction(
   source: string,
   name: string,
   depth = 0,
-): { fn: AnyNode; module: ScriptModule } | undefined {
+): FunctionTarget | undefined {
   if (!source.startsWith(".") || depth > MAX_DEPTH) return undefined;
   const module = loadModule(state, resolve(dirname(from.file), source));
   if (!module) return undefined;
-  for (const statement of module.program.body ?? []) {
+  for (const statement of module.program.body) {
     if (statement.type === "ExportNamedDeclaration") {
       const declaration = statement.declaration;
       if (declaration?.type === "FunctionDeclaration" && declaration.id?.name === name)
         return { fn: declaration, module };
       if (declaration?.type === "VariableDeclaration")
-        for (const declarator of declaration.declarations ?? [])
-          if (declarator.id?.name === name && FUNCTION_TYPES.has(unwrap(declarator.init)?.type))
-            return { fn: unwrap(declarator.init), module };
-      for (const specifier of statement.specifiers ?? []) {
-        if (exportedName(specifier) !== name) continue;
-        const local = specifier.local?.name ?? specifier.local?.value;
+        for (const declarator of declaration.declarations) {
+          const init = unwrap(declarator.init);
+          if (
+            declarator.id.type === "Identifier" &&
+            declarator.id.name === name &&
+            isFunctionNode(init)
+          )
+            return { fn: init, module };
+        }
+      for (const specifier of statement.specifiers) {
+        if (moduleName(specifier.exported) !== name) continue;
+        const local = moduleName(specifier.local);
         if (statement.source?.value)
           return importedFunction(state, module, statement.source.value, local, depth + 1);
         const binding = topLevelBinding(module.program, local);
         if (binding?.kind === "function") return { fn: binding.node, module };
-        if (binding?.kind === "variable" && FUNCTION_TYPES.has(unwrap(binding.node.init)?.type))
-          return { fn: unwrap(binding.node.init), module };
+        if (binding?.kind === "variable") {
+          const init = unwrap(binding.node.init);
+          if (isFunctionNode(init)) return { fn: init, module };
+        }
         if (binding?.kind === "import")
           return importedFunction(state, module, binding.source, binding.name, depth + 1);
       }
@@ -324,11 +368,12 @@ function loadModule(state: TracerState, base: string): ScriptModule | null {
     ...SOURCE_EXTENSIONS.map((extension) => `${base}/index${extension}`),
   ];
   for (const file of candidates) {
-    if (state.modules.has(file)) return state.modules.get(file)!;
+    const cached = state.modules.get(file);
+    if (cached !== undefined) return cached;
     if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
     const text = state.ctx.fs.readText(file);
     if (text === undefined) continue;
-    const program = parseScript(file, text);
+    const program = parseScriptResult(file, text).ast;
     if (program) linkParents(program);
     const module = program ? { file, program } : null;
     state.modules.set(file, module);

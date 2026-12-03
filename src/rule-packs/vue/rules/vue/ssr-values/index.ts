@@ -1,4 +1,5 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import type { Program } from "oxc-parser";
+import type { FunctionNode, Node, NodeOf } from "../../../../../core/ast.js";
 import type { RuleContext } from "../../../../../core/index.js";
 import { resolveName } from "./bindings.js";
 import {
@@ -18,10 +19,10 @@ import { callValues, expression, type PropertyPath, returnedValues } from "./tra
  */
 export interface SsrValue {
   label: string;
-  node: AnyNode;
+  node: Node;
   via: string[];
   /** A consumed parameter not yet bound to its call-site value. */
-  param?: { fn: AnyNode; index: number; path: PropertyPath };
+  param?: { fn: FunctionNode; index: number; path: PropertyPath };
   /**
    * The browser read cannot throw on the server: it is guarded by `typeof window`, an
    * `import.meta.client` check or a `try` block, or reads through `globalThis`. Only such reads
@@ -55,16 +56,17 @@ const LOCALE_FORMATS = new Set(["NumberFormat", "RelativeTimeFormat", "PluralRul
 
 export interface ScriptModule {
   file: string;
-  program: AnyNode;
+  program: Program;
 }
 
 /** What an SSR value tracer caches across the expressions it traces. */
 export interface TracerState {
   ctx: RuleContext;
   kind: SsrValueKind;
-  summaries: Map<AnyNode, Map<string, SsrValue[]>>;
+  summaries: Map<FunctionNode, Map<string, SsrValue[]>>;
   modules: Map<string, ScriptModule | null>;
-  current: ScriptModule;
+  /** The file the Rule analyzes, set once the first traced node shows its program. */
+  current?: ScriptModule;
 }
 
 /**
@@ -79,24 +81,23 @@ export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
     kind,
     summaries: new Map(),
     modules: new Map(),
-    current: { file: ctx.file.path, program: undefined },
   };
 
   return {
     /** SSR-varying values an expression in the current file reads when it is evaluated. */
-    expression(node: AnyNode): SsrValue[] {
+    expression(node: Node): SsrValue[] {
       return expression(state, node, moduleOf(state, node));
     },
     /** SSR-varying values a function in the current file returns, such as a computed() getter. */
-    returned(fn: AnyNode): SsrValue[] {
+    returned(fn: FunctionNode): SsrValue[] {
       return returnedValues(state, fn, moduleOf(state, fn), new Set(), 0);
     },
     /** The label of `node` itself when it is an SSR-varying value of this tracer's kind. */
-    direct(node: AnyNode): string | undefined {
+    direct(node: Node): string | undefined {
       return direct(state, node, moduleOf(state, node));
     },
     /** Values a call reaches through the function it calls. */
-    call(node: AnyNode): SsrValue[] {
+    call(node: NodeOf<"CallExpression" | "NewExpression">): SsrValue[] {
       return callValues(state, node, moduleOf(state, node), new Set(), 0)
         .filter((value) => !value.param)
         .map((value) => ({ ...value, node }));
@@ -104,16 +105,12 @@ export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
   };
 }
 
-export function direct(
-  state: TracerState,
-  node: AnyNode,
-  module: ScriptModule,
-): string | undefined {
+export function direct(state: TracerState, node: Node, module: ScriptModule): string | undefined {
   if (state.kind === "browser") return browserRead(node, module);
   return renderVariance(node, module);
 }
 
-export function browserRead(node: AnyNode, module: ScriptModule): string | undefined {
+export function browserRead(node: Node, module: ScriptModule): string | undefined {
   if (node.type === "Identifier") {
     if (!BROWSER_READS.has(node.name) || !isReference(node)) return undefined;
     if (isTypeofOperand(node) || resolveName(node, node.name, module)) return undefined;
@@ -122,9 +119,9 @@ export function browserRead(node: AnyNode, module: ScriptModule): string | undef
   if (node.type === "MemberExpression" && !node.computed) {
     const object = unwrap(node.object);
     if (
-      object?.type === "Identifier" &&
+      object.type === "Identifier" &&
       object.name === "globalThis" &&
-      BROWSER_READS.has(node.property?.name) &&
+      BROWSER_READS.has(node.property.name) &&
       !isTypeofOperand(node)
     )
       return `globalThis.${node.property.name}`;
@@ -132,16 +129,16 @@ export function browserRead(node: AnyNode, module: ScriptModule): string | undef
   return undefined;
 }
 
-function renderVariance(node: AnyNode, module: ScriptModule): string | undefined {
+function renderVariance(node: Node, module: ScriptModule): string | undefined {
   if (node.type === "NewExpression") {
     const callee = unwrap(node.callee);
-    if (isGlobal(callee, "Date", module) && !node.arguments?.length) return "new Date()";
+    if (isGlobal(callee, "Date", module) && !node.arguments.length) return "new Date()";
   }
   if (node.type !== "CallExpression" && node.type !== "NewExpression") return undefined;
   const callee = unwrap(node.callee);
-  if (callee?.type !== "MemberExpression" || callee.computed) return undefined;
+  if (callee.type !== "MemberExpression" || callee.computed) return undefined;
   const object = unwrap(callee.object);
-  const method = callee.property?.name;
+  const method = callee.property.name;
   if (node.type === "CallExpression" && method === "now" && isGlobal(object, "Date", module))
     return "Date.now()";
   if (node.type === "CallExpression" && method === "random" && isGlobal(object, "Math", module))
@@ -149,7 +146,8 @@ function renderVariance(node: AnyNode, module: ScriptModule): string | undefined
   if (node.type === "CallExpression" && method === "now" && isGlobal(object, "performance", module))
     return "performance.now()";
   if (isGlobal(object, "Intl", module)) {
-    const [locale, options] = node.arguments ?? [];
+    const locale = node.arguments.at(0);
+    const options = node.arguments.at(1);
     if (method === "DateTimeFormat") {
       if (missingLocale(locale)) return "Intl.DateTimeFormat without a locale";
       if (missingTimeZone(options)) return "Intl.DateTimeFormat without a timeZone";
@@ -161,27 +159,35 @@ function renderVariance(node: AnyNode, module: ScriptModule): string | undefined
   if (node.type !== "CallExpression" || !LOCALE_METHODS.has(method)) return undefined;
   if (
     method === "toLocaleString" &&
-    (object?.type === "ObjectExpression" ||
-      (object?.type === "Literal" && ["string", "boolean"].includes(typeof object.value)))
+    (object.type === "ObjectExpression" ||
+      (object.type === "Literal" && ["string", "boolean"].includes(typeof object.value)))
   )
     return undefined;
-  const [locale, options] = node.arguments ?? [];
+  const locale = node.arguments.at(0);
+  const options = node.arguments.at(1);
   if (missingLocale(locale)) return `${method}() without a locale`;
   const isDate =
     DATE_LOCALE_METHODS.has(method) ||
-    (object?.type === "NewExpression" && isGlobal(unwrap(object.callee), "Date", module));
+    (object.type === "NewExpression" && isGlobal(unwrap(object.callee), "Date", module));
   if (isDate && missingTimeZone(options)) return `${method}() without a timeZone`;
   return undefined;
 }
 
-export function isGlobal(node: AnyNode, name: string, module: ScriptModule): boolean {
-  return node?.type === "Identifier" && node.name === name && !resolveName(node, name, module);
+export function isGlobal(node: Node, name: string, module: ScriptModule): boolean {
+  return node.type === "Identifier" && node.name === name && !resolveName(node, name, module);
 }
 
-function moduleOf(state: TracerState, node: AnyNode): ScriptModule {
-  if (state.current.program) return state.current;
-  let root = node;
-  while (parentOrImported(root)) root = parentOrImported(root);
-  state.current.program = root;
+function moduleOf(state: TracerState, node: Node): ScriptModule {
+  state.current ??= { file: state.ctx.file.path, program: programOf(node) };
   return state.current;
+}
+
+/** The program a node of the analyzed file belongs to: the root of its parent links. */
+function programOf(node: Node): Program {
+  let root = node;
+  for (let parent = parentOrImported(root); parent; parent = parentOrImported(parent))
+    root = parent;
+  // The runner links parents from the file's Program, so a node it hands out always reaches it.
+  if (root.type !== "Program") throw new Error(`Expected a Program above ${node.type}`);
+  return root;
 }

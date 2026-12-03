@@ -1,10 +1,19 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import {
+  isFunctionNode,
+  propertyIdentifier,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { objectProperty } from "./bindings.js";
 import { BROWSER_READS, type SsrValue } from "./index.js";
-import { FUNCTION_TYPES, isMethodCallback, parentOrImported, unwrap, walk } from "./syntax.js";
+import { isMethodCallback, parentOrImported, unwrap, walk } from "./syntax.js";
 import { type PropertyPath } from "./trace.js";
 
+type Declarator = NodeOf<"VariableDeclarator">;
+
 type Primitive = string | number | bigint | boolean | null;
+
+type PrimitiveLiteral = Exclude<NodeOf<"Literal">, { regex: unknown }>;
 
 type BranchResult = { values: SsrValue[]; constants?: Primitive[] };
 
@@ -17,16 +26,16 @@ const NULLISH = 4;
 const ANY_TRUTH = TRUTHY | FALSY | NULLISH;
 
 export function projectedBranches(
-  node: AnyNode,
+  node: Node,
   path: PropertyPath,
-  trace: (node: AnyNode, path?: PropertyPath) => SsrValue[],
-  guardBinding: (node: AnyNode) => AnyNode,
+  trace: (node: Node, path?: PropertyPath) => SsrValue[],
+  guardBinding: (node: Node) => Declarator | undefined,
 ): SsrValue[] {
-  type Facts = ReadonlyMap<AnyNode, number>;
-  type Select = (value: AnyNode, truth: number, facts: Facts) => BranchResult;
+  type Facts = ReadonlyMap<Declarator, number>;
+  type Select = (value: Node, truth: number, facts: Facts) => BranchResult;
   let budget = 64;
 
-  function branch(value: AnyNode, select: Select): (facts: Facts) => BranchResult {
+  function branch(value: Node, select: Select): (facts: Facts) => BranchResult {
     const results = new Map<Facts, BranchResult>();
     return (facts) => {
       const cached = results.get(facts);
@@ -45,7 +54,7 @@ export function projectedBranches(
   }
 
   function choose(
-    test: AnyNode,
+    test: Node,
     truth: number,
     mask: number,
     facts: Facts,
@@ -70,7 +79,15 @@ export function projectedBranches(
     return { values, constants: [...yesConstants, ...added] };
   }
 
-  function evaluate(value: AnyNode, facts: Facts, select: Select): BranchResult {
+  function truthOf(value: Node, facts: Facts): number {
+    if (value.type === "ObjectExpression" || value.type === "ArrayExpression") return TRUTHY;
+    if (isPrimitiveLiteral(value))
+      return value.value === null ? NULLISH : value.value ? TRUTHY : FALSY;
+    const binding = guardBinding(value);
+    return (binding && facts.get(binding)) ?? ANY_TRUTH;
+  }
+
+  function evaluate(value: Node, facts: Facts, select: Select): BranchResult {
     if (--budget < 0) return { values: [] };
     value = unwrap(value);
     if (value.type === "ConditionalExpression") {
@@ -90,21 +107,11 @@ export function projectedBranches(
         ),
       );
     }
-    const truth =
-      value.type === "ObjectExpression" || value.type === "ArrayExpression"
-        ? TRUTHY
-        : isPrimitiveLiteral(value)
-          ? value.value === null
-            ? NULLISH
-            : value.value
-              ? TRUTHY
-              : FALSY
-          : (facts.get(guardBinding(value)) ?? ANY_TRUTH);
-    return select(value, truth, facts);
+    return select(value, truthOf(value, facts), facts);
   }
 
   return evaluate(node, new Map(), (value) => {
-    let selected = value;
+    let selected: Node | undefined = value;
     for (const key of path) {
       selected =
         selected?.type === "ObjectExpression" ? unwrap(objectProperty(selected, key)) : undefined;
@@ -114,14 +121,15 @@ export function projectedBranches(
   }).values;
 }
 
-function isPrimitiveLiteral(node: AnyNode): boolean {
-  return node?.type === "Literal" && !node.regex && node.value !== undefined;
+// A parsed literal always has a `value`, and only a regular expression has a `regex`.
+function isPrimitiveLiteral(node: Node | undefined): node is PrimitiveLiteral {
+  return node?.type === "Literal" && !("regex" in node);
 }
 
 /** Whether a browser read cannot throw on the server, because a guard or `try` keeps it there. */
-export function survivesServer(node: AnyNode): boolean {
+export function survivesServer(node: Node): boolean {
   if (node.type === "MemberExpression") return true;
-  let child = node;
+  let child: Node = node;
   for (
     let parent = parentOrImported(node);
     parent;
@@ -153,33 +161,33 @@ export function survivesServer(node: AnyNode): boolean {
           return true;
       }
     }
-    if (FUNCTION_TYPES.has(parent.type) && !isMethodCallback(parent)) return false;
+    if (isFunctionNode(parent) && !isMethodCallback(parent)) return false;
   }
   return false;
 }
 
 /** Whether an expression tests the runtime: `typeof window`, `import.meta.client`, `isClient`. */
-function hasEnvironmentGuard(test: AnyNode): boolean {
+function hasEnvironmentGuard(test: Node): boolean {
   let found = false;
   walk(test, (node) => {
-    if (found || FUNCTION_TYPES.has(node.type)) return false;
+    if (found || isFunctionNode(node)) return false;
     if (node.type === "UnaryExpression" && node.operator === "typeof") {
       const argument = unwrap(node.argument);
       const name =
-        argument?.type === "Identifier"
+        argument.type === "Identifier"
           ? argument.name
-          : argument?.type === "MemberExpression" && unwrap(argument.object)?.name === "globalThis"
-            ? argument.property?.name
+          : argument.type === "MemberExpression" && isGlobalThis(unwrap(argument.object))
+            ? propertyIdentifier(argument)
             : undefined;
-      if (BROWSER_READS.has(name)) found = true;
+      if (name !== undefined && BROWSER_READS.has(name)) found = true;
     }
     if (node.type === "MemberExpression" && !node.computed) {
       const object = unwrap(node.object);
-      const property = node.property?.name;
+      const property = propertyIdentifier(node);
       if (
         (property === "client" || property === "server" || property === "browser") &&
-        (object?.type === "MetaProperty" ||
-          (object?.type === "Identifier" && object.name === "process"))
+        (object.type === "MetaProperty" ||
+          (object.type === "Identifier" && object.name === "process"))
       )
         found = true;
     }
@@ -191,8 +199,12 @@ function hasEnvironmentGuard(test: AnyNode): boolean {
 }
 
 /** Whether a statement always leaves the block, such as `return` or `throw`. */
-function exits(statement: AnyNode): boolean {
-  if (statement?.type === "ReturnStatement" || statement?.type === "ThrowStatement") return true;
-  if (statement?.type === "BlockStatement") return statement.body.some(exits);
+function exits(statement: Node): boolean {
+  if (statement.type === "ReturnStatement" || statement.type === "ThrowStatement") return true;
+  if (statement.type === "BlockStatement") return statement.body.some(exits);
   return false;
+}
+
+function isGlobalThis(node: Node): boolean {
+  return node.type === "Identifier" && node.name === "globalThis";
 }
