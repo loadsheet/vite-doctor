@@ -142,10 +142,11 @@ function configProperty(expression: Node | undefined, name: string): Node | unde
   for (const property of object.properties.toReversed()) {
     if (property.type !== "Property") return undefined;
     const key = unwrapExpression(property.key, TYPE_WRAPPERS);
+    // Unlike core `propertyKey`, a number or boolean key such as `1` keeps its name here.
     const keyName =
-      !property.computed && key?.type === "Identifier"
+      !property.computed && key.type === "Identifier"
         ? key.name
-        : key?.type === "Literal" && !("regex" in key)
+        : key.type === "Literal" && !("regex" in key)
           ? String(key.value)
           : staticString(key);
     if (keyName === undefined) return undefined;
@@ -170,11 +171,10 @@ export function nuxtUiColorUtility(
     .replace(/\/[^/]+$/, "");
   const match = colorUtility.exec(utility);
   if (!match) return undefined;
-  const prefix = match[1]!;
-  const value = match[2]!;
+  const [, prefix, value] = match;
   if (colors.has(value)) return prefix;
   const shade = /^(.+)-(\d+)$/.exec(value);
-  if (shade && colors.has(shade[1]!) && shades.includes(shade[2]!)) return prefix;
+  if (shade && colors.has(shade[1]) && shades.includes(shade[2])) return prefix;
   const namespace = namespaceOf[prefix] ?? prefix.replace(/-[xytrblse]$/, "");
   return semanticTokens[namespace]?.includes(value) ? prefix : undefined;
 }
