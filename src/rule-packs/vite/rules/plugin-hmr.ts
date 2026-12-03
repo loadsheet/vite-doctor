@@ -129,55 +129,87 @@ export const requireDisposeForSideEffects = createRule({
   },
 });
 
-function undisposedResource(program: AnyNode): string | null {
-  const resolve = resourceBindings(program);
-  type Resource = { value: AnyNode; kind: string; cleanup: string; method: boolean };
-  type Listener = {
-    receiver: AnyNode;
-    event: unknown;
-    handler: AnyNode;
-    capture: unknown;
-    controller: AnyNode;
-    value: AnyNode;
-    once: boolean;
-    path: Map<object, boolean>;
-  };
-  type Completion = { normal: boolean; abrupt: boolean; value?: AnyNode; suspended?: boolean };
-  const resources: Resource[] = [];
-  const knownTruthyResource = (value: AnyNode): boolean =>
-    resources.some(
-      (resource) =>
-        resource.value === value &&
-        ["interval", "timeout", "WebSocket", "EventSource"].includes(resource.kind),
-    );
-  const repeated = new Set<AnyNode>();
-  let loopDepth = 0;
-  const listeners: Listener[] = [];
-  const abortedControllers = new Map<AnyNode, Map<object, boolean>[]>();
-  const thisBinding = {};
-  const lexicalReceivers = new Map<AnyNode, AnyNode>();
-  const lexicalEnvironments = new Map<AnyNode, Map<AnyNode, AnyNode>>();
-  let evaluatingCall = 0;
-  const promises = new Map<AnyNode, AnyNode>();
-  const promiseCompletions = new Map<AnyNode, Completion>();
-  const pendingFetchPromises = new Set<AnyNode>();
-  const pendingUserPromises = new Set<AnyNode>();
-  const lateReactions: {
+type Resource = { value: AnyNode; kind: string; cleanup: string; method: boolean };
+type Listener = {
+  receiver: AnyNode;
+  event: unknown;
+  handler: AnyNode;
+  capture: unknown;
+  controller: AnyNode;
+  value: AnyNode;
+  once: boolean;
+  path: Map<object, boolean>;
+};
+type Completion = { normal: boolean; abrupt: boolean; value?: AnyNode; suspended?: boolean };
+type Disposer = { callback: AnyNode; path: Map<object, boolean> };
+/** The parts of an evaluation's state that branches and loops save and restore. */
+interface Snapshot {
+  path: Map<object, boolean>;
+  disposers: Disposer[];
+  cleaned: Set<AnyNode>;
+  values: Map<AnyNode, AnyNode>;
+  properties: Map<AnyNode, Map<string, AnyNode>>;
+}
+/** The module state saved before listeners, subscriptions and timers fire, restored between orders. */
+interface DisposalState {
+  cleaned: Set<AnyNode>;
+  values: Map<AnyNode, AnyNode>;
+  properties: Map<AnyNode, Map<string, AnyNode>>;
+  resources: Resource[];
+  resourceCount: number;
+}
+
+/** Module-wide facts the HMR interpreter learns while it evaluates one module. */
+interface InterpreterState {
+  /** Resolves an identifier to the declaration it binds in this module. */
+  resolve: ReturnType<typeof resourceBindings>;
+  /** Resources the module created, in creation order. */
+  resources: Resource[];
+  /** Resources created inside a loop, so one cleanup cannot cover every copy. */
+  repeated: Set<AnyNode>;
+  /** How many loops enclose the code being evaluated. */
+  loopDepth: number;
+  /** Event listeners the module registered. */
+  listeners: Listener[];
+  /** AbortControllers aborted, with the branch paths on which they were aborted. */
+  abortedControllers: Map<AnyNode, Map<object, boolean>[]>;
+  /** Key under which an environment stores the current `this` value. */
+  thisBinding: object;
+  /** The `this` an arrow function captured where it was created. */
+  lexicalReceivers: Map<AnyNode, AnyNode>;
+  /** The environment a closure captured where it was created. */
+  lexicalEnvironments: Map<AnyNode, Map<AnyNode, AnyNode>>;
+  /** How many function calls are being evaluated right now. */
+  evaluatingCall: number;
+  /** The fulfilled value of each settled promise. */
+  promises: Map<AnyNode, AnyNode>;
+  /** How each settled promise completed. */
+  promiseCompletions: Map<AnyNode, Completion>;
+  /** Promises returned by `fetch` that never settle during evaluation. */
+  pendingFetchPromises: Set<AnyNode>;
+  /** Promises created with `new Promise` that have not settled yet. */
+  pendingUserPromises: Set<AnyNode>;
+  /** Reactions to a fetch that is still pending, run after the module finished. */
+  lateReactions: {
     callback: AnyNode;
     args: AnyNode[];
     environment: Map<AnyNode, AnyNode>;
-  }[] = [];
-  const microtasks: {
+  }[];
+  /** The microtask queue: callbacks, promise reactions and resumed awaits waiting to run. */
+  microtasks: {
     callback?: AnyNode;
     args?: AnyNode[];
     environment: Map<AnyNode, AnyNode>;
     result?: AnyNode;
     resumeAwait?: boolean;
     task?: () => void;
-  }[] = [];
-  const subscriptions: { callback: AnyNode; environment: Map<AnyNode, AnyNode> }[] = [];
-  const promiseSettlers = new Map<AnyNode, (value: AnyNode) => void>();
-  const pendingPromiseReactions = new Map<
+  }[];
+  /** Callbacks passed to `.subscribe()`, fired after the module finished. */
+  subscriptions: { callback: AnyNode; environment: Map<AnyNode, AnyNode> }[];
+  /** The resolve and reject functions handed to a `new Promise` executor. */
+  promiseSettlers: Map<AnyNode, (value: AnyNode) => void>;
+  /** Reactions waiting on a promise that has not settled yet. */
+  pendingPromiseReactions: Map<
     AnyNode,
     {
       fulfilled?: AnyNode;
@@ -188,26 +220,197 @@ function undisposedResource(program: AnyNode): string | null {
       resumeAwait?: boolean;
       settled?: () => void;
     }[]
-  >();
+  >;
+  /** Timeouts scheduled but not fired, run after the module finished. */
+  pendingTimeouts: {
+    timeout: AnyNode;
+    callback: AnyNode;
+    args: AnyNode[];
+    environment: Map<AnyNode, AnyNode>;
+    delay: AnyNode;
+  }[];
+  /** 1 while a timer callback runs after the module finished, 0 otherwise. */
+  timerSimulationDepth: number;
+  /** Values known to be `Set` instances. */
+  setCollections: Set<AnyNode>;
+  /** Values known to be `Map` instances. */
+  mapCollections: Set<AnyNode>;
+  /** Open `for...of` iterations over a set, which see values added while they run. */
+  setIterations: Map<AnyNode, AnyNode[][]>;
+  /** Whether a set iteration hit its limit, so the result is partial. */
+  truncatedSetIteration: boolean;
+  /** Array elements that exist only on some branch paths. */
+  arrayChoices: Map<AnyNode, { array: AnyNode; path: Map<object, boolean> }[]>;
+  /** A value that is one of several resources, depending on the branch taken. */
+  alternatives: Map<AnyNode, AnyNode[]>;
+  /** A value that is one of several callbacks, depending on the branch taken. */
+  callbackChoices: Map<AnyNode, AnyNode[]>;
+  /** How to run the base class constructor for an instance under construction. */
+  superConstructors: Map<AnyNode, (args: AnyNode[]) => Completion>;
+  /** The module's top-level environment: each binding and its current value. */
+  values: Map<AnyNode, AnyNode>;
+  /** The value each call or expression node evaluated to. */
+  returned: Map<AnyNode, AnyNode>;
+  /** Optional chains whose base was nullish, so the rest of the chain was skipped. */
+  optionalSkipped: Set<AnyNode>;
+  /** Function declarations by their identifier. */
+  callbacks: Map<AnyNode, AnyNode>;
+  /** The properties of each object value, by key. */
+  properties: Map<AnyNode, Map<string, AnyNode>>;
+  /** The getters of each class or instance, by key. */
+  classGetters: Map<AnyNode, Map<string, AnyNode>>;
+  /** The setters of each class or instance, by key. */
+  classSetters: Map<AnyNode, Map<string, AnyNode>>;
+  /** One member node per object and key, so reading the same member twice gives the same value. */
+  members: Map<AnyNode, Map<string, AnyNode>>;
+  /** Resources cleaned up on the current path. */
+  cleaned: Set<AnyNode>;
+  /** Functions already being evaluated, to stop recursion. */
+  visited: Set<AnyNode>;
+  /** The branch conditions taken to reach the code being evaluated, and which side of each. */
+  currentPath: Map<object, boolean>;
+  /** A unique key for each branch condition value. */
+  conditions: Map<AnyNode, object>;
+  /** The branch path on which each resource was created. */
+  resourcePaths: Map<AnyNode, Map<object, boolean>>;
+  /** Callbacks registered with `import.meta.hot.dispose` and the paths on which they were registered. */
+  disposers: Disposer[];
+  /** Module states to check for leaks: after the module ran and after each order of listener and timer firing. */
+  disposalStates: DisposalState[];
+  /** Whether listener firing orders hit their limit, so the result is partial. */
+  truncatedListenerOrders: boolean;
+  /** How many listener firing orders were tried. */
+  listenerOrderCount: number;
+}
+
+/** One call of `evaluate`: its inputs and how its body completed so far. */
+interface EvaluationFrame {
+  /** The bindings visible to the code being evaluated. */
+  environment: Map<AnyNode, AnyNode>;
+  /** Whether this evaluation is the module body rather than a function body. */
+  module: boolean;
+  /** Whether the evaluated function is async. */
+  asyncFunction: boolean;
+  /** The promise an async function returns, settled when the body completes. */
+  resultPromise: AnyNode;
+  /** The resources cleaned on each path that left the body. */
+  exits: Set<AnyNode>[];
+  /** Disposers registered on paths that left the body early. */
+  exitedDisposers: Disposer[];
+  /** The exits that ended in a throw. */
+  thrownExits: Set<Set<AnyNode>>;
+  /** The state at each throw, restored by the enclosing catch. */
+  throwStates: Map<Set<AnyNode>, Snapshot>;
+  /** Whether the body can complete normally. */
+  normal: boolean;
+  /** Whether the body can throw. */
+  abrupt: boolean;
+  /** The value of each return. */
+  returns: AnyNode[];
+  /** The branch path of each return. */
+  returnPaths: Map<object, boolean>[];
+  /** The await the body is suspended on, if any. */
+  pendingAwait: unknown;
+  /** The await expression the body last suspended on, resumed as a microtask. */
+  suspendedAwait: AnyNode;
+  /** Enclosing loops and switches, with the states that reach their continue and break. */
+  controls: {
+    node: AnyNode;
+    loop: boolean;
+    continues: Snapshot[];
+    breaks?: Snapshot[];
+  }[];
+  /** For each label, the states that break out of it. */
+  labels: Map<string, { exit: Set<AnyNode>; state: Snapshot }[]>;
+  /** Nodes already evaluated before an await suspended, so resuming skips them. */
+  completed: Set<AnyNode>;
+}
+
+function undisposedResource(program: AnyNode): string | null {
+  const state: InterpreterState = {
+    resolve: resourceBindings(program),
+    resources: [],
+    repeated: new Set<AnyNode>(),
+    loopDepth: 0,
+    listeners: [],
+    abortedControllers: new Map<AnyNode, Map<object, boolean>[]>(),
+    thisBinding: {},
+    lexicalReceivers: new Map<AnyNode, AnyNode>(),
+    lexicalEnvironments: new Map<AnyNode, Map<AnyNode, AnyNode>>(),
+    evaluatingCall: 0,
+    promises: new Map<AnyNode, AnyNode>(),
+    promiseCompletions: new Map<AnyNode, Completion>(),
+    pendingFetchPromises: new Set<AnyNode>(),
+    pendingUserPromises: new Set<AnyNode>(),
+    lateReactions: [],
+    microtasks: [],
+    subscriptions: [],
+    promiseSettlers: new Map<AnyNode, (value: AnyNode) => void>(),
+    pendingPromiseReactions: new Map<
+      AnyNode,
+      {
+        fulfilled?: AnyNode;
+        rejected?: AnyNode;
+        finally?: AnyNode;
+        environment: Map<AnyNode, AnyNode>;
+        result: AnyNode;
+        resumeAwait?: boolean;
+        settled?: () => void;
+      }[]
+    >(),
+    pendingTimeouts: [],
+    timerSimulationDepth: 0,
+    setCollections: new Set<AnyNode>(),
+    mapCollections: new Set<AnyNode>(),
+    setIterations: new Map<AnyNode, AnyNode[][]>(),
+    truncatedSetIteration: false,
+    arrayChoices: new Map<AnyNode, { array: AnyNode; path: Map<object, boolean> }[]>(),
+    alternatives: new Map<AnyNode, AnyNode[]>(),
+    callbackChoices: new Map<AnyNode, AnyNode[]>(),
+    superConstructors: new Map<AnyNode, (args: AnyNode[]) => Completion>(),
+    values: new Map<AnyNode, AnyNode>(),
+    returned: new Map<AnyNode, AnyNode>(),
+    optionalSkipped: new Set<AnyNode>(),
+    callbacks: new Map<AnyNode, AnyNode>(),
+    properties: new Map<AnyNode, Map<string, AnyNode>>(),
+    classGetters: new Map<AnyNode, Map<string, AnyNode>>(),
+    classSetters: new Map<AnyNode, Map<string, AnyNode>>(),
+    members: new Map<AnyNode, Map<string, AnyNode>>(),
+    cleaned: new Set<AnyNode>(),
+    visited: new Set<AnyNode>(),
+    currentPath: new Map<object, boolean>(),
+    conditions: new Map<AnyNode, object>(),
+    resourcePaths: new Map<AnyNode, Map<object, boolean>>(),
+    disposers: [{ callback: undefined, path: new Map() }],
+    disposalStates: [],
+    truncatedListenerOrders: false,
+    listenerOrderCount: 0,
+  };
+  const knownTruthyResource = (value: AnyNode): boolean =>
+    state.resources.some(
+      (resource) =>
+        resource.value === value &&
+        ["interval", "timeout", "WebSocket", "EventSource"].includes(resource.kind),
+    );
   const enqueueReactions = (promise: AnyNode, completion: Completion) => {
-    for (const reaction of pendingPromiseReactions.get(promise) ?? []) {
+    for (const reaction of state.pendingPromiseReactions.get(promise) ?? []) {
       if (reaction.finally) {
-        microtasks.push({
+        state.microtasks.push({
           environment: reaction.environment,
           task: () => {
             const final = adoptPromise(inspect(reaction.finally, [], reaction.environment, true));
             const settled = final.abrupt
               ? { normal: completion.normal && final.normal, abrupt: true, value: final.value }
               : completion;
-            promiseCompletions.set(reaction.result, settled);
-            if (settled.normal) promises.set(reaction.result, settled.value);
+            state.promiseCompletions.set(reaction.result, settled);
+            if (settled.normal) state.promises.set(reaction.result, settled.value);
             enqueueReactions(reaction.result, settled);
           },
         });
         continue;
       }
       if (reaction.settled) {
-        microtasks.push({ environment: reaction.environment, task: reaction.settled });
+        state.microtasks.push({ environment: reaction.environment, task: reaction.settled });
         continue;
       }
       if (completion.normal && completion.abrupt) {
@@ -224,7 +427,7 @@ function undisposedResource(program: AnyNode): string | null {
             : fulfilled
               ? { type: "ReturnStatement", argument: completion.value }
               : { type: "ThrowStatement", argument: completion.value };
-        microtasks.push({
+        state.microtasks.push({
           callback: {
             type: "ArrowFunctionExpression",
             params: [],
@@ -249,7 +452,7 @@ function undisposedResource(program: AnyNode): string | null {
       }
       const callback = completion.normal ? reaction.fulfilled : reaction.rejected;
       if (callback)
-        microtasks.push({
+        state.microtasks.push({
           callback,
           environment: reaction.environment,
           result: reaction.result,
@@ -257,49 +460,25 @@ function undisposedResource(program: AnyNode): string | null {
           args: [completion.value],
         });
       else
-        microtasks.push({
+        state.microtasks.push({
           environment: reaction.environment,
           task: () => {
-            promiseCompletions.set(reaction.result, completion);
-            if (completion.normal) promises.set(reaction.result, completion.value);
+            state.promiseCompletions.set(reaction.result, completion);
+            if (completion.normal) state.promises.set(reaction.result, completion.value);
             enqueueReactions(reaction.result, completion);
           },
         });
     }
   };
-  const pendingTimeouts: {
-    timeout: AnyNode;
-    callback: AnyNode;
-    args: AnyNode[];
-    environment: Map<AnyNode, AnyNode>;
-    delay: AnyNode;
-  }[] = [];
-  let timerSimulationDepth = 0;
-  const setCollections = new Set<AnyNode>();
-  const mapCollections = new Set<AnyNode>();
   const sameMapKey = (left: AnyNode, right: AnyNode): boolean =>
     left === right ||
     (left?.type === "Literal" && right?.type === "Literal" && Object.is(left.value, right.value));
-  const setIterations = new Map<AnyNode, AnyNode[][]>();
-  let truncatedSetIteration = false;
-  const arrayChoices = new Map<AnyNode, { array: AnyNode; path: Map<object, boolean> }[]>();
-  const alternatives = new Map<AnyNode, AnyNode[]>();
-  const callbackChoices = new Map<AnyNode, AnyNode[]>();
-  const superConstructors = new Map<AnyNode, (args: AnyNode[]) => Completion>();
-  const values = new Map<AnyNode, AnyNode>();
-  const returned = new Map<AnyNode, AnyNode>();
-  const optionalSkipped = new Set<AnyNode>();
-  const callbacks = new Map<AnyNode, AnyNode>();
-  const properties = new Map<AnyNode, Map<string, AnyNode>>();
-  const classGetters = new Map<AnyNode, Map<string, AnyNode>>();
-  const classSetters = new Map<AnyNode, Map<string, AnyNode>>();
-  const members = new Map<AnyNode, Map<string, AnyNode>>();
-  const propertyKey = (node: AnyNode, environment = values): string | undefined => {
+  const propertyKey = (node: AnyNode, environment = state.values): string | undefined => {
     const property = node?.computed ? identity(node.property, environment) : node?.property;
     const key = node?.computed ? property?.value : property?.name;
     return typeof key === "string" || typeof key === "number" ? String(key) : undefined;
   };
-  const definitionKey = (node: AnyNode, environment = values): string | undefined => {
+  const definitionKey = (node: AnyNode, environment = state.values): string | undefined => {
     const key = node.computed
       ? identity(node.key, environment)?.value
       : (node.key?.name ?? node.key?.value);
@@ -326,15 +505,8 @@ function undisposedResource(program: AnyNode): string | null {
     seen.delete(source);
     return result;
   };
-  const cleaned = new Set<AnyNode>();
-  const visited = new Set<AnyNode>();
-  type Disposer = { callback: AnyNode; path: Map<object, boolean> };
-  let currentPath = new Map<object, boolean>();
-  const conditions = new Map<AnyNode, object>();
-  const resourcePaths = new Map<AnyNode, Map<object, boolean>>();
-  let disposers: Disposer[] = [{ callback: undefined, path: new Map() }];
-  const arrayElements = (array: AnyNode, state = properties): AnyNode[] => {
-    const stored = state.get(array);
+  const arrayElements = (array: AnyNode, checkpoint = state.properties): AnyNode[] => {
+    const stored = checkpoint.get(array);
     const length = stored?.get("length");
     if (!stored?.has("length")) return array.elements;
     if (
@@ -348,20 +520,20 @@ function undisposedResource(program: AnyNode): string | null {
       stored.has(String(index)) ? stored.get(String(index)) : array.elements[index],
     );
   };
-  const identity = (node: AnyNode, environment = values): AnyNode => {
+  const identity = (node: AnyNode, environment = state.values): AnyNode => {
     node = unwrapResourceExpression(node);
     if (node?.type === "AwaitExpression") {
       let value = identity(node.argument, environment);
-      while (promises.has(value)) value = identity(promises.get(value), environment);
+      while (state.promises.has(value)) value = identity(state.promises.get(value), environment);
       return value;
     }
-    if (node?.type === "ThisExpression") return environment.get(thisBinding);
-    if (returned.has(node)) return identity(returned.get(node), environment);
+    if (node?.type === "ThisExpression") return environment.get(state.thisBinding);
+    if (state.returned.has(node)) return identity(state.returned.get(node), environment);
     if (node?.type === "MemberExpression") {
       const key = propertyKey(node, environment);
       if (key !== undefined) {
         const object = identity(node.object, environment);
-        const stored = properties.get(object);
+        const stored = state.properties.get(object);
         if (stored?.has("__doctorUnknownOrder") && /^(0|[1-9]\d*)$/.test(key)) return node;
         if (stored?.has(key)) return stored.get(key);
         if (object?.type === "ArrayExpression" && /^(0|[1-9]\d*)$/.test(String(key))) {
@@ -379,7 +551,8 @@ function undisposedResource(program: AnyNode): string | null {
             source = identity(source, environment);
             if (source?.type !== "ObjectExpression" || seen.has(source)) return node;
             seen.add(source);
-            if (properties.get(source)?.has(key)) return properties.get(source)!.get(key);
+            if (state.properties.get(source)?.has(key))
+              return state.properties.get(source)!.get(key);
             for (const item of [...source.properties].reverse()) {
               if (item.type === "SpreadElement") {
                 const spread = read(item.argument);
@@ -405,16 +578,16 @@ function undisposedResource(program: AnyNode): string | null {
           )
             return undefined;
         }
-        if (!members.has(object)) members.set(object, new Map());
-        const paths = members.get(object)!;
+        if (!state.members.has(object)) state.members.set(object, new Map());
+        const paths = state.members.get(object)!;
         if (!paths.has(key)) paths.set(key, { ...node, object });
         return paths.get(key);
       }
       return node;
     }
-    const binding = resolve(node);
+    const binding = state.resolve(node);
     return environment.has(binding)
-      ? returned.has(environment.get(binding))
+      ? state.returned.has(environment.get(binding))
         ? identity(environment.get(binding), environment)
         : environment.get(binding)
       : (binding ?? memberPath(node) ?? node);
@@ -448,7 +621,7 @@ function undisposedResource(program: AnyNode): string | null {
       if (
         descriptor?.accessor &&
         descriptor.property.kind === "get" &&
-        !properties.get(object)?.has(key)
+        !state.properties.get(object)?.has(key)
       ) {
         const completion = inspect(
           descriptor.property.value,
@@ -505,9 +678,9 @@ function undisposedResource(program: AnyNode): string | null {
               if (key !== undefined && !excluded.has(String(key)))
                 entries.set(String(key), read(argument, String(key)));
             }
-            for (const key of properties.get(argument)?.keys() ?? [])
+            for (const key of state.properties.get(argument)?.keys() ?? [])
               if (!excluded.has(key)) entries.set(key, read(argument, key));
-            properties.set(rest, entries);
+            state.properties.set(rest, entries);
             bind(property.argument, rest);
           } else {
             const key = property.computed
@@ -521,7 +694,7 @@ function undisposedResource(program: AnyNode): string | null {
             excluded.add(String(key));
             const missing =
               argument?.type === "ObjectExpression" &&
-              !properties.get(argument)?.has(String(key)) &&
+              !state.properties.get(argument)?.has(String(key)) &&
               !argument.properties.some(
                 (item: AnyNode) =>
                   item.type === "SpreadElement" ||
@@ -546,13 +719,13 @@ function undisposedResource(program: AnyNode): string | null {
     const seen = new Set<AnyNode>();
     while (settled.normal && settled.value && !seen.has(settled.value)) {
       seen.add(settled.value);
-      const choices = callbackChoices.get(settled.value);
+      const choices = state.callbackChoices.get(settled.value);
       const adopted = choices
         ? {
-            normal: choices.some((choice) => promiseCompletions.get(choice)?.normal ?? true),
-            abrupt: choices.some((choice) => promiseCompletions.get(choice)?.abrupt),
+            normal: choices.some((choice) => state.promiseCompletions.get(choice)?.normal ?? true),
+            abrupt: choices.some((choice) => state.promiseCompletions.get(choice)?.abrupt),
           }
-        : promiseCompletions.get(settled.value);
+        : state.promiseCompletions.get(settled.value);
       if (!adopted) break;
       settled = {
         ...adopted,
@@ -565,7 +738,7 @@ function undisposedResource(program: AnyNode): string | null {
   function inspect(
     target: AnyNode,
     args: AnyNode[] = [],
-    environment = values,
+    environment = state.values,
     module = false,
     receiver?: AnyNode,
   ): Completion {
@@ -574,10 +747,12 @@ function undisposedResource(program: AnyNode): string | null {
     if (target?.type === "Identifier" || target?.type === "MemberExpression") {
       const value = identity(target, environment);
       if (
-        resources.some((resource) => resource.value === value && resource.kind === "subscription")
+        state.resources.some(
+          (resource) => resource.value === value && resource.kind === "subscription",
+        )
       )
-        cleaned.add(value);
-      target = lexicalEnvironments.has(value) ? value : (callbacks.get(value) ?? value);
+        state.cleaned.add(value);
+      target = state.lexicalEnvironments.has(value) ? value : (state.callbacks.get(value) ?? value);
     }
     if (target?.type === "MemberExpression" && ["call", "apply"].includes(propertyKey(target)!)) {
       const forwarded = identity(args[1], environment);
@@ -602,31 +777,31 @@ function undisposedResource(program: AnyNode): string | null {
     }
     if (["clearInterval", "clearTimeout"].includes(target)) {
       const handle = identity(args[0], environment);
-      for (const resource of resources)
+      for (const resource of state.resources)
         if (
           ["interval", "timeout"].includes(resource.kind) &&
-          (resource.value === handle || alternatives.get(handle)?.includes(resource.value))
+          (resource.value === handle || state.alternatives.get(handle)?.includes(resource.value))
         )
-          cleaned.add(resource.value);
+          state.cleaned.add(resource.value);
       return { normal: true, abrupt: false };
     }
-    if (["setInterval", "setTimeout"].includes(target) && !evaluatingCall) {
+    if (["setInterval", "setTimeout"].includes(target) && !state.evaluatingCall) {
       const callee = { type: "Identifier", name: target };
       return evaluate({ type: "CallExpression", callee, arguments: args }, environment, module);
     }
     if (["setInterval", "setTimeout"].includes(target)) return { normal: true, abrupt: false };
-    const captured = lexicalEnvironments.get(target);
+    const captured = state.lexicalEnvironments.get(target);
     if (captured) {
-      if (lexicalReceivers.has(target)) receiver = lexicalReceivers.get(target);
-      target = callbacks.get(target) ?? target;
+      if (state.lexicalReceivers.has(target)) receiver = state.lexicalReceivers.get(target);
+      target = state.callbacks.get(target) ?? target;
     }
     if (
       target?.type === "CallExpression" &&
       target.callee?.type === "MemberExpression" &&
       propertyKey(target.callee) === "bind" &&
-      !visited.has(target)
+      !state.visited.has(target)
     ) {
-      visited.add(target);
+      state.visited.add(target);
       const bound = target.callee.object;
       const boundArgs = [...target.arguments.slice(1), ...args];
       let completion: Completion = { normal: true, abrupt: false };
@@ -654,10 +829,10 @@ function undisposedResource(program: AnyNode): string | null {
             identity(target.arguments[0], environment),
           );
       }
-      visited.delete(target);
+      state.visited.delete(target);
       return completion;
     }
-    if (visited.has(target)) return { normal: false, abrupt: true };
+    if (state.visited.has(target)) return { normal: false, abrupt: true };
     if (
       !target ||
       target.generator ||
@@ -666,10 +841,10 @@ function undisposedResource(program: AnyNode): string | null {
       )
     )
       return { normal: true, abrupt: false };
-    visited.add(target);
+    state.visited.add(target);
     const local = new Map([...environment, ...(captured ?? [])]);
     if (target.type === "FunctionExpression" && target.id) local.set(target.id, target);
-    local.set(thisBinding, receiver);
+    local.set(state.thisBinding, receiver);
     for (const [index, param] of target.params.entries()) {
       const bound =
         param.type === "RestElement"
@@ -683,28 +858,28 @@ function undisposedResource(program: AnyNode): string | null {
             )
           : bindResource(param, identity(args[index], environment), local, module);
       if (!bound) {
-        visited.delete(target);
+        state.visited.delete(target);
         return { normal: false, abrupt: true };
       }
     }
-    const parentPath = currentPath;
+    const parentPath = state.currentPath;
     const promise = target.async ? {} : undefined;
     if (promise) {
-      pendingUserPromises.add(promise);
-      promiseCompletions.set(promise, { normal: false, abrupt: false });
+      state.pendingUserPromises.add(promise);
+      state.promiseCompletions.set(promise, { normal: false, abrupt: false });
     }
     const completion = evaluate(target.body, local, module, Boolean(target.async), promise);
-    currentPath = parentPath;
+    state.currentPath = parentPath;
     for (const binding of environment.keys()) {
-      if (binding !== thisBinding && local.has(binding))
+      if (binding !== state.thisBinding && local.has(binding))
         environment.set(binding, local.get(binding));
     }
-    visited.delete(target);
+    state.visited.delete(target);
     if (target.async) {
       if (completion.suspended) return { normal: true, abrupt: false, value: promise };
-      promises.set(promise, completion.value);
+      state.promises.set(promise, completion.value);
       const settled = adoptPromise(completion);
-      promiseCompletions.set(promise, settled);
+      state.promiseCompletions.set(promise, settled);
       return { normal: true, abrupt: false, value: promise };
     }
     return completion;
@@ -716,11 +891,11 @@ function undisposedResource(program: AnyNode): string | null {
     module: boolean,
     receiver?: AnyNode,
   ): Completion {
-    evaluatingCall++;
+    state.evaluatingCall++;
     try {
       return inspect(target, args, environment, module, receiver);
     } finally {
-      evaluatingCall--;
+      state.evaluatingCall--;
     }
   }
   function evaluate(
@@ -730,48 +905,62 @@ function undisposedResource(program: AnyNode): string | null {
     asyncFunction = false,
     resultPromise?: AnyNode,
   ): Completion {
-    const exits: Set<AnyNode>[] = [];
-    const exitedDisposers: Disposer[] = [];
-    const thrownExits = new Set<Set<AnyNode>>();
-    const throwStates = new Map<Set<AnyNode>, ReturnType<typeof snapshot>>();
-    let normal = false;
-    let abrupt = false;
-    const returns: AnyNode[] = [];
-    const returnPaths: Map<object, boolean>[] = [];
-    let pendingAwait: unknown;
-    let suspendedAwait: AnyNode;
+    const frame: EvaluationFrame = {
+      environment,
+      module,
+      asyncFunction,
+      resultPromise,
+      exits: [],
+      exitedDisposers: [],
+      thrownExits: new Set<Set<AnyNode>>(),
+      throwStates: new Map<Set<AnyNode>, Snapshot>(),
+      normal: false,
+      abrupt: false,
+      returns: [],
+      returnPaths: [],
+      pendingAwait: undefined,
+      suspendedAwait: undefined,
+      controls: [],
+      labels: new Map<string, { exit: Set<AnyNode>; state: Snapshot }[]>(),
+      completed: new Set<AnyNode>(),
+    };
     walkEvaluation(root, (node) => {
-      if (node.type === "FunctionDeclaration" && node.id) callbacks.set(node.id, node);
+      if (node.type === "FunctionDeclaration" && node.id) state.callbacks.set(node.id, node);
     });
     const visit = (node: AnyNode, receiver?: AnyNode): boolean | undefined => {
       if (node.type === "CallExpression") {
         if (
-          identity(node.callee, environment) === "queueMicrotask" &&
+          identity(node.callee, frame.environment) === "queueMicrotask" &&
           node.arguments[0] &&
-          (node.callee.type !== "Identifier" || !resolve(node.callee))
+          (node.callee.type !== "Identifier" || !state.resolve(node.callee))
         ) {
-          microtasks.push({ callback: identity(node.arguments[0], environment), environment });
+          state.microtasks.push({
+            callback: identity(node.arguments[0], frame.environment),
+            environment: frame.environment,
+          });
           return true;
         }
         if (node.arguments.some((argument: AnyNode) => argument?.type === "SpreadElement")) {
-          const expanded = expand(node.arguments, environment);
+          const expanded = expand(node.arguments, frame.environment);
           if (!expanded.some((argument: AnyNode) => argument?.type === "SpreadElement")) {
             const call = { ...node, arguments: expanded };
             const normal = visit(call, receiver);
-            returned.set(node, returned.get(call));
+            state.returned.set(node, state.returned.get(call));
             return normal;
           }
         }
-        const target = identity(node.callee, environment);
-        if (promiseSettlers.has(target)) {
-          promiseSettlers.get(target)!(identity(node.arguments[0], environment));
+        const target = identity(node.callee, frame.environment);
+        if (state.promiseSettlers.has(target)) {
+          state.promiseSettlers.get(target)!(identity(node.arguments[0], frame.environment));
           return true;
         }
         if (
           target?.type === "MemberExpression" &&
           ["call", "apply"].includes(propertyKey(target)!)
         ) {
-          const args = node.arguments.map((argument: AnyNode) => identity(argument, environment));
+          const args = node.arguments.map((argument: AnyNode) =>
+            identity(argument, frame.environment),
+          );
           const forwarded = args[1];
           if (
             propertyKey(target) === "apply" &&
@@ -791,60 +980,66 @@ function undisposedResource(program: AnyNode): string | null {
                   : [],
           };
           const continues = visit(call, args[0]);
-          if (returned.has(call)) returned.set(node, returned.get(call));
+          if (state.returned.has(call)) state.returned.set(node, state.returned.get(call));
           return continues;
         }
       }
       if (node.type === "AssignmentExpression" && node.left.type === "MemberExpression") {
-        const key = propertyKey(node.left, environment);
+        const key = propertyKey(node.left, frame.environment);
         if (key !== undefined) {
-          const object = identity(node.left.object, environment);
-          const descriptor = effectiveProperties(object, environment).get(key);
-          const classSetter = classSetters.get(object)?.get(key);
-          if (classSetter && !properties.get(object)?.has(key)) {
-            const completion = inspect(classSetter, [node.right], environment, module, object);
+          const object = identity(node.left.object, frame.environment);
+          const descriptor = effectiveProperties(object, frame.environment).get(key);
+          const classSetter = state.classSetters.get(object)?.get(key);
+          if (classSetter && !state.properties.get(object)?.has(key)) {
+            const completion = inspect(
+              classSetter,
+              [node.right],
+              frame.environment,
+              frame.module,
+              object,
+            );
             if (completion.abrupt) {
-              abrupt = true;
-              exits.push(new Set(cleaned));
-              thrownExits.add(exits[exits.length - 1]);
-              throwStates.set(exits[exits.length - 1], snapshot());
+              frame.abrupt = true;
+              frame.exits.push(new Set(state.cleaned));
+              frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+              frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
             }
             return completion.normal;
           }
           if (
             descriptor?.accessor &&
             descriptor.property.kind === "set" &&
-            !properties.get(object)?.has(key)
+            !state.properties.get(object)?.has(key)
           ) {
             const completion = inspect(
               descriptor.property.value,
               [node.right],
-              environment,
-              module,
+              frame.environment,
+              frame.module,
               descriptor.receiver,
             );
             if (completion.abrupt) {
-              abrupt = true;
-              exits.push(new Set(cleaned));
-              thrownExits.add(exits[exits.length - 1]);
-              throwStates.set(exits[exits.length - 1], snapshot());
+              frame.abrupt = true;
+              frame.exits.push(new Set(state.cleaned));
+              frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+              frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
             }
             return completion.normal;
           }
-          if (!properties.has(object)) properties.set(object, new Map());
-          properties
+          if (!state.properties.has(object)) state.properties.set(object, new Map());
+          state.properties
             .get(object)!
-            .set(key, node.operator === "=" ? identity(node.right, environment) : node);
+            .set(key, node.operator === "=" ? identity(node.right, frame.environment) : node);
         }
       }
       if (node.type === "UnaryExpression" && node.operator === "delete") {
         const target = node.argument;
         if (target?.type === "MemberExpression") {
-          const key = propertyKey(target, environment);
+          const key = propertyKey(target, frame.environment);
           if (key !== undefined) {
-            const object = identity(target.object, environment);
-            if (!properties.has(object)) properties.set(object, new Map());
-            properties.get(object)!.set(key, undefined);
+            const object = identity(target.object, frame.environment);
+            if (!state.properties.has(object)) state.properties.set(object, new Map());
+            state.properties.get(object)!.set(key, undefined);
           }
         }
       }
@@ -856,33 +1051,38 @@ function undisposedResource(program: AnyNode): string | null {
             : null;
       if (handle && ["ObjectPattern", "ArrayPattern"].includes(handle.type)) {
         if (
-          !bindResource(handle, identity(node.init ?? node.right, environment), environment, module)
+          !bindResource(
+            handle,
+            identity(node.init ?? node.right, frame.environment),
+            frame.environment,
+            frame.module,
+          )
         ) {
-          abrupt = true;
-          exits.push(new Set(cleaned));
-          thrownExits.add(exits[exits.length - 1]);
-          throwStates.set(exits[exits.length - 1], snapshot());
+          frame.abrupt = true;
+          frame.exits.push(new Set(state.cleaned));
+          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
           return false;
         }
       }
       if (handle?.type === "Identifier") {
-        const binding = resolve(handle);
+        const binding = state.resolve(handle);
         const init = unwrapResourceExpression(
           node.type === "VariableDeclarator" ? node.init : node.right,
         );
         if (init) {
-          const value = identity(init, environment);
-          environment.set(binding, value);
-          if (init.type === "FunctionExpression") callbacks.set(value, init);
-        } else if (node.type === "VariableDeclarator" && !environment.has(binding)) {
-          environment.set(binding, undefined);
+          const value = identity(init, frame.environment);
+          frame.environment.set(binding, value);
+          if (init.type === "FunctionExpression") state.callbacks.set(value, init);
+        } else if (node.type === "VariableDeclarator" && !frame.environment.has(binding)) {
+          frame.environment.set(binding, undefined);
         }
       }
       {
         const path = memberPath(node.callee);
-        const target = identity(node.callee, environment);
-        const callees = (callbackChoices.get(target) ?? [target]).map((choice) => {
-          const global = identity(choice?.object ?? node.callee?.object, environment);
+        const target = identity(node.callee, frame.environment);
+        const callees = (state.callbackChoices.get(target) ?? [target]).map((choice) => {
+          const global = identity(choice?.object ?? node.callee?.object, frame.environment);
           return typeof choice === "string"
             ? choice
             : ["window", "globalThis", "self"].includes(global)
@@ -908,9 +1108,9 @@ function undisposedResource(program: AnyNode): string | null {
           if (!kind) continue;
           const value = {};
           created.push(value);
-          if (loopDepth) repeated.add(value);
-          resourcePaths.set(value, new Map(currentPath));
-          resources.push({
+          if (state.loopDepth) state.repeated.add(value);
+          state.resourcePaths.set(value, new Map(state.currentPath));
+          state.resources.push({
             value,
             kind,
             cleanup:
@@ -924,69 +1124,72 @@ function undisposedResource(program: AnyNode): string | null {
             method: !["interval", "timeout"].includes(kind),
           });
         }
-        if (created.length === 1) returned.set(node, created[0]);
+        if (created.length === 1) state.returned.set(node, created[0]);
         else if (created.length) {
           const value = {};
-          alternatives.set(value, created);
-          returned.set(node, value);
+          state.alternatives.set(value, created);
+          state.returned.set(node, value);
         }
-        if (module && kinds.has("subscription") && node.arguments[0])
-          subscriptions.push({ callback: identity(node.arguments[0], environment), environment });
+        if (frame.module && kinds.has("subscription") && node.arguments[0])
+          state.subscriptions.push({
+            callback: identity(node.arguments[0], frame.environment),
+            environment: frame.environment,
+          });
         if (
-          (module || timerSimulationDepth === 1) &&
+          (frame.module || state.timerSimulationDepth === 1) &&
           (kinds.has("timeout") || kinds.has("interval")) &&
           node.arguments[0]
         ) {
-          const callback = identity(node.arguments[0], environment);
+          const callback = identity(node.arguments[0], frame.environment);
           if (
-            lexicalEnvironments.has(callback) ||
-            callbacks.has(callback) ||
+            state.lexicalEnvironments.has(callback) ||
+            state.callbacks.has(callback) ||
             ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
               callback?.type,
             )
           ) {
             const timeout = created[0];
             if (timeout)
-              pendingTimeouts.push({
+              state.pendingTimeouts.push({
                 timeout,
                 callback,
                 args: node.arguments
                   .slice(2)
-                  .map((argument: AnyNode) => identity(argument, environment)),
-                environment,
-                delay: identity(node.arguments[1], environment),
+                  .map((argument: AnyNode) => identity(argument, frame.environment)),
+                environment: frame.environment,
+                delay: identity(node.arguments[1], frame.environment),
               });
           }
         }
       }
       if (node.type !== "CallExpression") return;
-      const calleeValue = identity(node.callee, environment);
-      const calleeGlobal = identity(calleeValue?.object ?? node.callee?.object, environment);
+      const calleeValue = identity(node.callee, frame.environment);
+      const calleeGlobal = identity(calleeValue?.object ?? node.callee?.object, frame.environment);
       const globalAlias = ["window", "globalThis", "self"].includes(calleeGlobal);
       const callee = globalAlias
         ? `window.${propertyKey(calleeValue) ?? propertyKey(node.callee)}`
         : typeof calleeValue === "string"
           ? calleeValue
           : memberPath(node.callee);
-      if (module && callee === "import.meta.hot.dispose") {
-        const callback = identity(node.arguments[0], environment);
-        disposers = (callbackChoices.get(callback) ?? [callback]).map((callback) => ({
+      if (frame.module && callee === "import.meta.hot.dispose") {
+        const callback = identity(node.arguments[0], frame.environment);
+        state.disposers = (state.callbackChoices.get(callback) ?? [callback]).map((callback) => ({
           callback,
-          path: new Map(currentPath),
+          path: new Map(state.currentPath),
         }));
         return;
       }
       if (calleeValue === "Boolean") {
-        const value = identity(node.arguments[0], environment);
+        const value = identity(node.arguments[0], frame.environment);
         if (
           value === undefined ||
           value?.type === "Literal" ||
           value?.type === "ArrayExpression" ||
           value?.type === "ObjectExpression" ||
-          promises.has(value) ||
+          state.promises.has(value) ||
           knownTruthyResource(value)
         )
-          returned.set(node, {
+          state.returned.set(node, {
             type: "Literal",
             value: value?.type === "Literal" ? Boolean(value.value) : value !== undefined,
           });
@@ -996,44 +1199,47 @@ function undisposedResource(program: AnyNode): string | null {
         node.callee.type === "Identifier" ? node.callee.name : propertyKey(node.callee);
       const replacedMethod =
         node.callee.type === "MemberExpression" &&
-        properties.get(identity(node.callee.object, environment))?.has(method!);
+        state.properties.get(identity(node.callee.object, frame.environment))?.has(method!);
       if (
         method === "assign" &&
         node.callee.type === "MemberExpression" &&
-        identity(node.callee.object, environment) === "Object" &&
+        identity(node.callee.object, frame.environment) === "Object" &&
         !replacedMethod
       ) {
-        const target = identity(node.arguments[0], environment);
+        const target = identity(node.arguments[0], frame.environment);
         for (const argument of node.arguments.slice(1)) {
-          const source = identity(argument, environment);
-          const descriptors = effectiveProperties(source, environment);
+          const source = identity(argument, frame.environment);
+          const descriptors = effectiveProperties(source, frame.environment);
           for (const key of new Set([
             ...descriptors.keys(),
-            ...(properties.get(source)?.keys() ?? []),
+            ...(state.properties.get(source)?.keys() ?? []),
           ])) {
             const descriptor = descriptors.get(key);
             let value: AnyNode;
             if (
-              !properties.get(source)?.has(key) &&
+              !state.properties.get(source)?.has(key) &&
               descriptor?.accessor &&
               descriptor.property.kind === "get"
             ) {
               const completion = inspect(
                 descriptor.property.value,
                 [],
-                environment,
-                module,
+                frame.environment,
+                frame.module,
                 descriptor.receiver,
               );
               if (completion.abrupt) {
-                abrupt = true;
-                exits.push(new Set(cleaned));
-                thrownExits.add(exits[exits.length - 1]);
-                throwStates.set(exits[exits.length - 1], snapshot());
+                frame.abrupt = true;
+                frame.exits.push(new Set(state.cleaned));
+                frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+                frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
               }
               if (!completion.normal) return false;
               value = completion.value;
-            } else if (!properties.get(source)?.has(key) && descriptor?.property.kind !== "init")
+            } else if (
+              !state.properties.get(source)?.has(key) &&
+              descriptor?.property.kind !== "init"
+            )
               continue;
             else
               value = identity(
@@ -1043,7 +1249,7 @@ function undisposedResource(program: AnyNode): string | null {
                   property: { type: "Literal", value: key },
                   computed: true,
                 },
-                environment,
+                frame.environment,
               );
             if (
               visit({
@@ -1061,17 +1267,17 @@ function undisposedResource(program: AnyNode): string | null {
               return false;
           }
         }
-        returned.set(node, target);
+        state.returned.set(node, target);
         return true;
       }
       if (
         ["resolve", "reject", "all", "allSettled", "race", "any"].includes(method!) &&
         node.callee.type === "MemberExpression" &&
-        identity(node.callee.object, environment) === "Promise" &&
+        identity(node.callee.object, frame.environment) === "Promise" &&
         !replacedMethod
       ) {
         const promise = {};
-        const value = identity(node.arguments[0], environment);
+        const value = identity(node.arguments[0], frame.environment);
         const aggregate = ["all", "allSettled", "race", "any"].includes(method!);
         if (aggregate && value?.type !== "ArrayExpression") return true;
         if (
@@ -1080,17 +1286,20 @@ function undisposedResource(program: AnyNode): string | null {
         )
           return true;
         if (aggregate) {
-          const items = arrayElements(value).map((item: AnyNode) => identity(item, environment));
+          const items = arrayElements(value).map((item: AnyNode) =>
+            identity(item, frame.environment),
+          );
           const updateAggregate = () => {
             const settled = (item: AnyNode) => {
-              const completion = promiseCompletions.get(item);
+              const completion = state.promiseCompletions.get(item);
               return !completion || completion.normal || completion.abrupt;
             };
-            const canFulfill = (item: AnyNode) => promiseCompletions.get(item)?.normal !== false;
+            const canFulfill = (item: AnyNode) =>
+              state.promiseCompletions.get(item)?.normal !== false;
             const canReject = (item: AnyNode) =>
-              promiseCompletions.get(item)?.abrupt ?? !promises.has(item);
+              state.promiseCompletions.get(item)?.abrupt ?? !state.promises.has(item);
             const firstSettledIndex = items.findIndex(settled);
-            const firstCompletion = promiseCompletions.get(items[firstSettledIndex]);
+            const firstCompletion = state.promiseCompletions.get(items[firstSettledIndex]);
             const firstSettled =
               method === "race" &&
               firstSettledIndex >= 0 &&
@@ -1113,11 +1322,11 @@ function undisposedResource(program: AnyNode): string | null {
                     : candidates.some(canReject),
             };
             if (method === "all" || method === "allSettled")
-              promises.set(promise, {
+              state.promises.set(promise, {
                 type: "ArrayExpression",
                 elements: items.map((item: AnyNode) => {
-                  const settled = promiseCompletions.get(item);
-                  const result = promises.has(item) ? promises.get(item) : item;
+                  const settled = state.promiseCompletions.get(item);
+                  const result = state.promises.has(item) ? state.promises.get(item) : item;
                   if (method === "all") return result;
                   const fulfilled = settled?.normal !== false;
                   return {
@@ -1141,67 +1350,74 @@ function undisposedResource(program: AnyNode): string | null {
               });
             else if (method === "race" || method === "any") {
               const winner = method === "any" ? candidates.find(canFulfill) : candidates[0];
-              promises.set(promise, winner ? (promises.get(winner) ?? winner) : undefined);
+              state.promises.set(
+                promise,
+                winner ? (state.promises.get(winner) ?? winner) : undefined,
+              );
             }
             if (method === "any" && !items.length) completion.abrupt = true;
-            const previous = promiseCompletions.get(promise);
+            const previous = state.promiseCompletions.get(promise);
             const next = {
               ...completion,
               value: method === "race" && !completion.normal ? firstCompletion?.value : undefined,
             };
-            promiseCompletions.set(promise, next);
+            state.promiseCompletions.set(promise, next);
             if ((next.normal || next.abrupt) && !previous?.normal && !previous?.abrupt)
               enqueueReactions(promise, {
                 ...next,
-                value: next.normal ? promises.get(promise) : next.value,
+                value: next.normal ? state.promises.get(promise) : next.value,
               });
           };
           updateAggregate();
           for (const item of new Set(items)) {
-            if (!pendingUserPromises.has(item)) continue;
-            const reactions = pendingPromiseReactions.get(item) ?? [];
-            reactions.push({ environment, result: promise, settled: updateAggregate });
-            pendingPromiseReactions.set(item, reactions);
+            if (!state.pendingUserPromises.has(item)) continue;
+            const reactions = state.pendingPromiseReactions.get(item) ?? [];
+            reactions.push({
+              environment: frame.environment,
+              result: promise,
+              settled: updateAggregate,
+            });
+            state.pendingPromiseReactions.set(item, reactions);
           }
-          if (items.some((item: AnyNode) => pendingUserPromises.has(item)))
-            pendingUserPromises.add(promise);
-          returned.set(node, promise);
+          if (items.some((item: AnyNode) => state.pendingUserPromises.has(item)))
+            state.pendingUserPromises.add(promise);
+          state.returned.set(node, promise);
           return true;
         }
-        if (method === "resolve") promises.set(promise, promises.get(value) ?? value);
-        promiseCompletions.set(
+        if (method === "resolve") state.promises.set(promise, state.promises.get(value) ?? value);
+        state.promiseCompletions.set(
           promise,
           method === "resolve"
-            ? (promiseCompletions.get(value) ?? {
+            ? (state.promiseCompletions.get(value) ?? {
                 normal: true,
                 abrupt:
                   value?.type !== "Literal" &&
                   value?.type !== "ObjectExpression" &&
                   value?.type !== "ArrayExpression" &&
                   value !== undefined &&
-                  !resources.some((resource) => resource.value === value),
+                  !state.resources.some((resource) => resource.value === value),
                 value,
               })
             : { normal: false, abrupt: true, value },
         );
-        returned.set(node, promise);
+        state.returned.set(node, promise);
         return true;
       }
-      if (node.type === "CallExpression" && identity(node.callee, environment) === "fetch") {
+      if (node.type === "CallExpression" && identity(node.callee, frame.environment) === "fetch") {
         const promise = {};
-        promiseCompletions.set(promise, { normal: true, abrupt: true });
-        pendingFetchPromises.add(promise);
-        returned.set(node, promise);
+        state.promiseCompletions.set(promise, { normal: true, abrupt: true });
+        state.pendingFetchPromises.add(promise);
+        state.returned.set(node, promise);
         return true;
       }
       if (
         (method === "then" || method === "catch" || method === "finally") &&
         node.callee.type === "MemberExpression" &&
         !replacedMethod &&
-        promiseCompletions.has(identity(node.callee.object, environment))
+        state.promiseCompletions.has(identity(node.callee.object, frame.environment))
       ) {
-        const promise = identity(node.callee.object, environment);
-        const previous = promiseCompletions.get(promise)!;
+        const promise = identity(node.callee.object, frame.environment);
+        const previous = state.promiseCompletions.get(promise)!;
         const fulfilledHandler = method === "then" ? node.arguments[0] : undefined;
         const rejectedHandler =
           method === "then"
@@ -1212,41 +1428,44 @@ function undisposedResource(program: AnyNode): string | null {
         const finallyHandler = method === "finally" ? node.arguments[0] : undefined;
         const result = {};
         if (!previous.normal && !previous.abrupt) {
-          const reactions = pendingPromiseReactions.get(promise) ?? [];
+          const reactions = state.pendingPromiseReactions.get(promise) ?? [];
           reactions.push({
             fulfilled: fulfilledHandler ?? finallyHandler,
             rejected: rejectedHandler ?? finallyHandler,
             finally: finallyHandler,
-            environment,
+            environment: frame.environment,
             result,
           });
-          pendingPromiseReactions.set(promise, reactions);
-          pendingUserPromises.add(result);
-          promiseCompletions.set(result, { normal: false, abrupt: false });
-          returned.set(node, result);
+          state.pendingPromiseReactions.set(promise, reactions);
+          state.pendingUserPromises.add(result);
+          state.promiseCompletions.set(result, { normal: false, abrupt: false });
+          state.returned.set(node, result);
           return true;
         }
-        if (pendingFetchPromises.has(promise)) {
+        if (state.pendingFetchPromises.has(promise)) {
           for (const callback of [
             previous.normal ? fulfilledHandler : undefined,
             previous.abrupt ? rejectedHandler : undefined,
             previous.normal || previous.abrupt ? finallyHandler : undefined,
           ]) {
-            if (callback) lateReactions.push({ callback, args: [], environment });
+            if (callback)
+              state.lateReactions.push({ callback, args: [], environment: frame.environment });
           }
         }
-        promiseCompletions.set(result, { normal: false, abrupt: false });
-        returned.set(node, result);
-        microtasks.push({
-          environment,
+        state.promiseCompletions.set(result, { normal: false, abrupt: false });
+        state.returned.set(node, result);
+        state.microtasks.push({
+          environment: frame.environment,
           task: () => {
             const mixed = previous.normal && previous.abrupt;
             const before = mixed ? snapshot() : undefined;
-            const parentPath = currentPath;
+            const parentPath = state.currentPath;
             const settlement = {};
             const runFinally = (incoming: Completion | undefined): Completion | undefined => {
               if (!finallyHandler || !incoming) return incoming;
-              const final = adoptPromise(inspect(finallyHandler, [], environment, module));
+              const final = adoptPromise(
+                inspect(finallyHandler, [], frame.environment, frame.module),
+              );
               return final.abrupt
                 ? {
                     normal: incoming.normal && final.normal,
@@ -1255,37 +1474,42 @@ function undisposedResource(program: AnyNode): string | null {
                   }
                 : incoming;
             };
-            if (mixed) currentPath = new Map(parentPath).set(settlement, true);
+            if (mixed) state.currentPath = new Map(parentPath).set(settlement, true);
             const fulfilled = runFinally(
               previous.normal
                 ? fulfilledHandler
-                  ? inspect(fulfilledHandler, [promises.get(promise)], environment, module)
-                  : { normal: true, abrupt: false, value: promises.get(promise) }
+                  ? inspect(
+                      fulfilledHandler,
+                      [state.promises.get(promise)],
+                      frame.environment,
+                      frame.module,
+                    )
+                  : { normal: true, abrupt: false, value: state.promises.get(promise) }
                 : undefined,
             );
             const afterFulfilled = mixed ? snapshot() : undefined;
             if (before) {
               restore(before);
-              currentPath = new Map(parentPath).set(settlement, false);
+              state.currentPath = new Map(parentPath).set(settlement, false);
             }
             const rejected = runFinally(
               previous.abrupt
                 ? rejectedHandler
-                  ? inspect(rejectedHandler, [previous.value], environment, module)
+                  ? inspect(rejectedHandler, [previous.value], frame.environment, frame.module)
                   : { normal: false, abrupt: true, value: previous.value }
                 : undefined,
             );
             if (afterFulfilled) merge(afterFulfilled, snapshot());
-            currentPath = parentPath;
+            state.currentPath = parentPath;
             const completion: Completion = {
               normal: Boolean(fulfilled?.normal || rejected?.normal),
               abrupt: Boolean(fulfilled?.abrupt || rejected?.abrupt),
               value: fulfilled?.value ?? rejected?.value,
             };
             const settled = adoptPromise(completion);
-            if (pendingFetchPromises.has(promise)) pendingFetchPromises.add(result);
-            if (settled.normal) promises.set(result, settled.value);
-            promiseCompletions.set(result, settled);
+            if (state.pendingFetchPromises.has(promise)) state.pendingFetchPromises.add(result);
+            if (settled.normal) state.promises.set(result, settled.value);
+            state.promiseCompletions.set(result, settled);
             enqueueReactions(result, settled);
           },
         });
@@ -1294,63 +1518,69 @@ function undisposedResource(program: AnyNode): string | null {
       if (
         method === "from" &&
         node.callee.type === "MemberExpression" &&
-        identity(node.callee.object, environment) === "Array" &&
+        identity(node.callee.object, frame.environment) === "Array" &&
         !replacedMethod
       ) {
-        const input = identity(node.arguments[0], environment);
+        const input = identity(node.arguments[0], frame.environment);
         if (input?.type === "ArrayExpression") {
-          const elements = expand(arrayElements(input), environment);
+          const elements = expand(arrayElements(input), frame.environment);
           if (node.arguments[1]) {
             const mapped: AnyNode[] = [];
             for (const [index, element] of elements.entries()) {
               const call = {
                 type: "CallExpression",
-                callee: identity(node.arguments[1], environment),
-                arguments: [identity(element, environment), { type: "Literal", value: index }],
+                callee: identity(node.arguments[1], frame.environment),
+                arguments: [
+                  identity(element, frame.environment),
+                  { type: "Literal", value: index },
+                ],
               };
-              if (visit(call, identity(node.arguments[2], environment)) === false) return false;
-              mapped.push(returned.get(call));
+              if (visit(call, identity(node.arguments[2], frame.environment)) === false)
+                return false;
+              mapped.push(state.returned.get(call));
             }
-            returned.set(node, { type: "ArrayExpression", elements: mapped });
-          } else returned.set(node, { type: "ArrayExpression", elements });
+            state.returned.set(node, { type: "ArrayExpression", elements: mapped });
+          } else state.returned.set(node, { type: "ArrayExpression", elements });
           return true;
         }
       }
       if (
         (method === "addEventListener" || method === "removeEventListener") &&
-        !(node.callee.type === "Identifier" && resolve(node.callee))
+        !(node.callee.type === "Identifier" && state.resolve(node.callee))
       ) {
         const receiver =
           node.callee.type === "Identifier"
-            ? (resolve(node.callee) ?? "window")
-            : receiverIdentity(node.callee.object, environment);
-        const eventValue = identity(node.arguments[0], environment);
+            ? (state.resolve(node.callee) ?? "window")
+            : receiverIdentity(node.callee.object, frame.environment);
+        const eventValue = identity(node.arguments[0], frame.environment);
         const event =
           eventValue?.type === "TemplateLiteral" && eventValue.expressions.length === 0
             ? eventValue.quasis[0].value.cooked
             : (eventValue?.value ?? eventValue);
-        const handler = receiverIdentity(node.arguments[1], environment);
+        const handler = receiverIdentity(node.arguments[1], frame.environment);
         if (method === "addEventListener" && (handler === undefined || handler?.value === null))
           return true;
-        const listenerOptions = identity(node.arguments[2], environment);
-        const captureDescriptor = effectiveProperties(listenerOptions, environment).get("capture");
+        const listenerOptions = identity(node.arguments[2], frame.environment);
+        const captureDescriptor = effectiveProperties(listenerOptions, frame.environment).get(
+          "capture",
+        );
         const captureCompletion =
           captureDescriptor?.accessor &&
           captureDescriptor.property.kind === "get" &&
-          !properties.get(listenerOptions)?.has("capture")
+          !state.properties.get(listenerOptions)?.has("capture")
             ? inspect(
                 captureDescriptor.property.value,
                 [],
-                environment,
-                module,
+                frame.environment,
+                frame.module,
                 captureDescriptor.receiver,
               )
             : undefined;
         if (captureCompletion?.abrupt) {
-          abrupt = true;
-          exits.push(new Set(cleaned));
-          thrownExits.add(exits[exits.length - 1]);
-          throwStates.set(exits[exits.length - 1], snapshot());
+          frame.abrupt = true;
+          frame.exits.push(new Set(state.cleaned));
+          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
         }
         if (captureCompletion && !captureCompletion.normal) return false;
         const captureValue = !listenerOptions
@@ -1359,7 +1589,7 @@ function undisposedResource(program: AnyNode): string | null {
             ? listenerOptions
             : captureCompletion
               ? captureCompletion.value
-              : captureDescriptor || properties.get(listenerOptions)?.has("capture")
+              : captureDescriptor || state.properties.get(listenerOptions)?.has("capture")
                 ? identity(
                     {
                       type: "MemberExpression",
@@ -1367,24 +1597,30 @@ function undisposedResource(program: AnyNode): string | null {
                       property: { type: "Identifier", name: "capture" },
                       computed: false,
                     },
-                    environment,
+                    frame.environment,
                   )
                 : undefined;
         const options =
           captureValue?.type === "Literal" ? Boolean(captureValue.value) : (captureValue ?? false);
         if (method === "addEventListener") {
-          const descriptor = effectiveProperties(listenerOptions, environment).get("once");
+          const descriptor = effectiveProperties(listenerOptions, frame.environment).get("once");
           const onceCompletion =
             descriptor?.accessor &&
             descriptor.property.kind === "get" &&
-            !properties.get(listenerOptions)?.has("once")
-              ? inspect(descriptor.property.value, [], environment, module, descriptor.receiver)
+            !state.properties.get(listenerOptions)?.has("once")
+              ? inspect(
+                  descriptor.property.value,
+                  [],
+                  frame.environment,
+                  frame.module,
+                  descriptor.receiver,
+                )
               : undefined;
           if (onceCompletion?.abrupt) {
-            abrupt = true;
-            exits.push(new Set(cleaned));
-            thrownExits.add(exits[exits.length - 1]);
-            throwStates.set(exits[exits.length - 1], snapshot());
+            frame.abrupt = true;
+            frame.exits.push(new Set(state.cleaned));
+            frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+            frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
           }
           if (onceCompletion && !onceCompletion.normal) return false;
           const once = onceCompletion
@@ -1396,48 +1632,50 @@ function undisposedResource(program: AnyNode): string | null {
                   property: { type: "Identifier", name: "once" },
                   computed: false,
                 },
-                environment,
+                frame.environment,
               );
-          const passiveDescriptor = effectiveProperties(listenerOptions, environment).get(
+          const passiveDescriptor = effectiveProperties(listenerOptions, frame.environment).get(
             "passive",
           );
           const passiveCompletion =
             passiveDescriptor?.accessor &&
             passiveDescriptor.property.kind === "get" &&
-            !properties.get(listenerOptions)?.has("passive")
+            !state.properties.get(listenerOptions)?.has("passive")
               ? inspect(
                   passiveDescriptor.property.value,
                   [],
-                  environment,
-                  module,
+                  frame.environment,
+                  frame.module,
                   passiveDescriptor.receiver,
                 )
               : undefined;
           if (passiveCompletion?.abrupt) {
-            abrupt = true;
-            exits.push(new Set(cleaned));
-            thrownExits.add(exits[exits.length - 1]);
-            throwStates.set(exits[exits.length - 1], snapshot());
+            frame.abrupt = true;
+            frame.exits.push(new Set(state.cleaned));
+            frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+            frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
           }
           if (passiveCompletion && !passiveCompletion.normal) return false;
-          const signalDescriptor = effectiveProperties(listenerOptions, environment).get("signal");
+          const signalDescriptor = effectiveProperties(listenerOptions, frame.environment).get(
+            "signal",
+          );
           const signalCompletion =
             signalDescriptor?.accessor &&
             signalDescriptor.property.kind === "get" &&
-            !properties.get(listenerOptions)?.has("signal")
+            !state.properties.get(listenerOptions)?.has("signal")
               ? inspect(
                   signalDescriptor.property.value,
                   [],
-                  environment,
-                  module,
+                  frame.environment,
+                  frame.module,
                   signalDescriptor.receiver,
                 )
               : undefined;
           if (signalCompletion?.abrupt) {
-            abrupt = true;
-            exits.push(new Set(cleaned));
-            thrownExits.add(exits[exits.length - 1]);
-            throwStates.set(exits[exits.length - 1], snapshot());
+            frame.abrupt = true;
+            frame.exits.push(new Set(state.cleaned));
+            frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+            frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
           }
           if (signalCompletion && !signalCompletion.normal) return false;
           const signal = signalCompletion
@@ -1449,22 +1687,22 @@ function undisposedResource(program: AnyNode): string | null {
                   property: { type: "Identifier", name: "signal" },
                   computed: false,
                 },
-                environment,
+                frame.environment,
               );
           const controller =
             signal?.type === "MemberExpression" && propertyKey(signal) === "signal"
-              ? identity(signal.object, environment)
+              ? identity(signal.object, frame.environment)
               : undefined;
           if (
             controller &&
-            abortedControllers
+            state.abortedControllers
               .get(controller)
               ?.some((path) =>
-                [...path].every(([condition, side]) => currentPath.get(condition) === side),
+                [...path].every(([condition, side]) => state.currentPath.get(condition) === side),
               )
           )
             return true;
-          listeners.push({
+          state.listeners.push({
             receiver,
             event,
             handler,
@@ -1472,10 +1710,10 @@ function undisposedResource(program: AnyNode): string | null {
             controller,
             value: node,
             once: once?.type === "Literal" && Boolean(once.value),
-            path: new Map(currentPath),
+            path: new Map(state.currentPath),
           });
-          resourcePaths.set(node, new Map(currentPath));
-          resources.push({
+          state.resourcePaths.set(node, new Map(state.currentPath));
+          state.resources.push({
             value: node,
             kind: "listener",
             cleanup: "removeEventListener",
@@ -1483,7 +1721,7 @@ function undisposedResource(program: AnyNode): string | null {
           });
         }
         if (method === "removeEventListener" && !replacedMethod) {
-          for (const listener of listeners) {
+          for (const listener of state.listeners) {
             if (
               receiver === listener.receiver &&
               event === listener.event &&
@@ -1491,22 +1729,22 @@ function undisposedResource(program: AnyNode): string | null {
               handler === listener.handler &&
               options === listener.capture
             )
-              cleaned.add(listener.value);
+              state.cleaned.add(listener.value);
           }
         }
       }
       if (method === "abort" && !replacedMethod) {
-        const controller = identity(node.callee.object, environment);
-        abortedControllers.set(controller, [
-          ...(abortedControllers.get(controller) ?? []),
-          new Map(currentPath),
+        const controller = identity(node.callee.object, frame.environment);
+        state.abortedControllers.set(controller, [
+          ...(state.abortedControllers.get(controller) ?? []),
+          new Map(state.currentPath),
         ]);
-        for (const listener of listeners) {
+        for (const listener of state.listeners) {
           if (listener.controller && listener.controller === controller)
-            cleaned.add(listener.value);
+            state.cleaned.add(listener.value);
         }
       }
-      for (const resource of resources) {
+      for (const resource of state.resources) {
         if (resource.kind === "listener") continue;
         const receiver = resource.method ? node.callee.object : node.arguments[0];
         const matches = resource.method
@@ -1529,33 +1767,35 @@ function undisposedResource(program: AnyNode): string | null {
         if (
           matches &&
           !replacedMethod &&
-          (identity(receiver, environment) === resource.value ||
-            alternatives.get(identity(receiver, environment))?.includes(resource.value)) &&
-          (!global || !resolve(global) || globalAlias || typeof calleeValue === "string")
+          (identity(receiver, frame.environment) === resource.value ||
+            state.alternatives
+              .get(identity(receiver, frame.environment))
+              ?.includes(resource.value)) &&
+          (!global || !state.resolve(global) || globalAlias || typeof calleeValue === "string")
         )
-          cleaned.add(resource.value);
+          state.cleaned.add(resource.value);
       }
       const array =
         node.callee.type === "MemberExpression"
-          ? identity(node.callee.object, environment)
+          ? identity(node.callee.object, frame.environment)
           : undefined;
-      if (mapCollections.has(array) && !replacedMethod) {
+      if (state.mapCollections.has(array) && !replacedMethod) {
         const entries = arrayElements(array);
         if (method === "get") {
-          const key = identity(node.arguments[0], environment);
+          const key = identity(node.arguments[0], frame.environment);
           const entry = entries.find(
             (item: AnyNode) => item && sameMapKey(arrayElements(item)[0], key),
           );
-          returned.set(node, entry ? arrayElements(entry)[1] : undefined);
+          state.returned.set(node, entry ? arrayElements(entry)[1] : undefined);
           return true;
         }
         if (method === "set") {
-          const key = identity(node.arguments[0], environment);
-          const value = identity(node.arguments[1], environment);
+          const key = identity(node.arguments[0], frame.environment);
+          const value = identity(node.arguments[1], frame.environment);
           const index = entries.findIndex(
             (entry: AnyNode) => entry && sameMapKey(arrayElements(entry)[0], key),
           );
-          const stored = properties.get(array) ?? new Map<string, AnyNode>();
+          const stored = state.properties.get(array) ?? new Map<string, AnyNode>();
           stored.set(String(index < 0 ? entries.length : index), {
             type: "ArrayExpression",
             elements: [key, value],
@@ -1564,12 +1804,12 @@ function undisposedResource(program: AnyNode): string | null {
             type: "Literal",
             value: index < 0 ? entries.length + 1 : entries.length,
           });
-          properties.set(array, stored);
-          returned.set(node, array);
+          state.properties.set(array, stored);
+          state.returned.set(node, array);
           return true;
         }
         if (method === "clear" || method === "delete") {
-          const key = identity(node.arguments[0], environment);
+          const key = identity(node.arguments[0], frame.environment);
           const deleted = entries.some(
             (entry: AnyNode) => entry && sameMapKey(arrayElements(entry)[0], key),
           );
@@ -1583,22 +1823,23 @@ function undisposedResource(program: AnyNode): string | null {
             ),
           );
           stored.set("length", { type: "Literal", value: entries.length });
-          properties.set(array, stored);
-          if (method === "delete") returned.set(node, { type: "Literal", value: deleted });
+          state.properties.set(array, stored);
+          if (method === "delete") state.returned.set(node, { type: "Literal", value: deleted });
           return true;
         }
         if (method === "forEach") {
           const iterationLimit = Math.max(2048, entries.length);
           for (let position = 0; position < arrayElements(array).length; position++) {
             if (position >= iterationLimit) {
-              truncatedSetIteration ||= arrayElements(array)
+              state.truncatedSetIteration ||= arrayElements(array)
                 .slice(position)
                 .some(
                   (entry: AnyNode) =>
                     entry &&
-                    resources.some(
+                    state.resources.some(
                       (resource) =>
-                        resource.value === arrayElements(entry)[1] && !cleaned.has(resource.value),
+                        resource.value === arrayElements(entry)[1] &&
+                        !state.cleaned.has(resource.value),
                     ),
                 );
               break;
@@ -1610,10 +1851,10 @@ function undisposedResource(program: AnyNode): string | null {
               visit(
                 {
                   type: "CallExpression",
-                  callee: identity(node.arguments[0], environment),
+                  callee: identity(node.arguments[0], frame.environment),
                   arguments: [value, key, array],
                 },
-                identity(node.arguments[1], environment),
+                identity(node.arguments[1], frame.environment),
               ) === false
             )
               return false;
@@ -1621,58 +1862,61 @@ function undisposedResource(program: AnyNode): string | null {
           return true;
         }
       }
-      if (setCollections.has(array) && !replacedMethod) {
+      if (state.setCollections.has(array) && !replacedMethod) {
         const elements = arrayElements(array);
         if (method === "add") {
-          const value = identity(node.arguments[0], environment);
+          const value = identity(node.arguments[0], frame.environment);
           if (!elements.includes(value)) {
-            const stored = properties.get(array) ?? new Map();
+            const stored = state.properties.get(array) ?? new Map();
             stored.set(String(elements.length), value);
             stored.set("length", { type: "Literal", value: elements.length + 1 });
-            properties.set(array, stored);
-            for (const iteration of setIterations.get(array) ?? []) iteration.push(value);
+            state.properties.set(array, stored);
+            for (const iteration of state.setIterations.get(array) ?? []) iteration.push(value);
           }
-          returned.set(node, array);
+          state.returned.set(node, array);
           return true;
         }
         if (method === "delete") {
-          const value = identity(node.arguments[0], environment);
+          const value = identity(node.arguments[0], frame.environment);
           const index = elements.findIndex(
             (element: AnyNode) =>
               element === value ||
-              (resolve(node.arguments[0]) && resolve(element) === resolve(node.arguments[0])),
+              (state.resolve(node.arguments[0]) &&
+                state.resolve(element) === state.resolve(node.arguments[0])),
           );
           if (index !== -1) {
             const remaining = elements.filter((_, position) => position !== index);
             const stored = new Map<string, AnyNode>();
             remaining.forEach((element, position) => stored.set(String(position), element));
             stored.set("length", { type: "Literal", value: remaining.length });
-            properties.set(array, stored);
-            for (const iteration of setIterations.get(array) ?? []) {
+            state.properties.set(array, stored);
+            for (const iteration of state.setIterations.get(array) ?? []) {
               for (let position = 0; position < iteration.length; position++)
                 if (iteration[position] === value) iteration[position] = null;
             }
           }
-          returned.set(node, { type: "Literal", value: index !== -1 });
+          state.returned.set(node, { type: "Literal", value: index !== -1 });
           return true;
         }
         if (method === "clear") {
-          properties.set(array, new Map([["length", { type: "Literal", value: 0 }]]));
-          for (const iteration of setIterations.get(array) ?? []) iteration.fill(null);
+          state.properties.set(array, new Map([["length", { type: "Literal", value: 0 }]]));
+          for (const iteration of state.setIterations.get(array) ?? []) iteration.fill(null);
           return true;
         }
         if (method === "forEach") {
           const iteration: AnyNode[] = [...elements];
           const iterationLimit = Math.max(2048, iteration.length);
-          const active = setIterations.get(array) ?? [];
+          const active = state.setIterations.get(array) ?? [];
           active.push(iteration);
-          setIterations.set(array, active);
+          state.setIterations.set(array, active);
           for (let position = 0; position < iteration.length; position++) {
             if (position >= iterationLimit) {
-              truncatedSetIteration ||= iteration
+              state.truncatedSetIteration ||= iteration
                 .slice(position)
                 .some((value) =>
-                  resources.some((resource) => resource.value === value && !cleaned.has(value)),
+                  state.resources.some(
+                    (resource) => resource.value === value && !state.cleaned.has(value),
+                  ),
                 );
               break;
             }
@@ -1680,10 +1924,10 @@ function undisposedResource(program: AnyNode): string | null {
             if (element === null) continue;
             const call = {
               type: "CallExpression",
-              callee: identity(node.arguments[0], environment),
+              callee: identity(node.arguments[0], frame.environment),
               arguments: [element, element, array],
             };
-            if (visit(call, identity(node.arguments[1], environment)) === false) {
+            if (visit(call, identity(node.arguments[1], frame.environment)) === false) {
               active.pop();
               return false;
             }
@@ -1694,15 +1938,15 @@ function undisposedResource(program: AnyNode): string | null {
       }
       if (
         array?.type === "ArrayExpression" &&
-        !arrayChoices.has(array) &&
+        !state.arrayChoices.has(array) &&
         !replacedMethod &&
         method === "at"
       ) {
-        const index = identity(node.arguments[0], environment);
+        const index = identity(node.arguments[0], frame.environment);
         if (index?.type === "Literal" && Number.isInteger(index.value)) {
           const elements = arrayElements(array);
           const position = index.value < 0 ? elements.length + index.value : index.value;
-          returned.set(
+          state.returned.set(
             node,
             identity(
               {
@@ -1711,7 +1955,7 @@ function undisposedResource(program: AnyNode): string | null {
                 property: { type: "Literal", value: position },
                 computed: true,
               },
-              environment,
+              frame.environment,
             ),
           );
         }
@@ -1719,41 +1963,43 @@ function undisposedResource(program: AnyNode): string | null {
       }
       if (
         array?.type === "ArrayExpression" &&
-        !arrayChoices.has(array) &&
+        !state.arrayChoices.has(array) &&
         !replacedMethod &&
         method === "slice"
       ) {
-        const indices = node.arguments.map((argument: AnyNode) => identity(argument, environment));
+        const indices = node.arguments.map((argument: AnyNode) =>
+          identity(argument, frame.environment),
+        );
         if (
           indices.every(
             (index: AnyNode) => index?.type === "Literal" && Number.isInteger(index.value),
           )
         )
-          returned.set(node, {
+          state.returned.set(node, {
             type: "ArrayExpression",
             elements: arrayElements(array).slice(indices[0]?.value, indices[1]?.value),
           });
         return true;
       }
-      if (arrayChoices.has(array) && !replacedMethod) {
+      if (state.arrayChoices.has(array) && !replacedMethod) {
         const before = snapshot();
-        const parentPath = currentPath;
+        const parentPath = state.currentPath;
         const resultBinding = {};
-        let merged: ReturnType<typeof snapshot> | undefined;
+        let merged: Snapshot | undefined;
         let continues = true;
-        for (const choice of arrayChoices.get(array)!) {
+        for (const choice of state.arrayChoices.get(array)!) {
           restore(before);
-          currentPath = choice.path;
+          state.currentPath = choice.path;
           const call = { ...node, callee: { ...node.callee, object: choice.array } };
           continues = visit(call, receiver) !== false && continues;
-          environment.set(resultBinding, returned.get(call));
+          frame.environment.set(resultBinding, state.returned.get(call));
           const after = snapshot();
           if (merged) merge(merged, after);
           merged = snapshot();
         }
-        currentPath = parentPath;
-        returned.set(node, environment.get(resultBinding));
-        environment.delete(resultBinding);
+        state.currentPath = parentPath;
+        state.returned.set(node, frame.environment.get(resultBinding));
+        frame.environment.delete(resultBinding);
         return continues;
       }
       if (
@@ -1764,7 +2010,9 @@ function undisposedResource(program: AnyNode): string | null {
         )
       ) {
         const elements = [...arrayElements(array)];
-        const args = node.arguments.map((argument: AnyNode) => identity(argument, environment));
+        const args = node.arguments.map((argument: AnyNode) =>
+          identity(argument, frame.environment),
+        );
         let result: AnyNode;
         if (method === "pop") result = elements.pop();
         else if (method === "shift") result = elements.shift();
@@ -1777,21 +2025,21 @@ function undisposedResource(program: AnyNode): string | null {
           const sortable = elements.filter(
             (element) =>
               element &&
-              identity(element, environment) !== "undefined" &&
+              identity(element, frame.environment) !== "undefined" &&
               !(element.type === "Literal" && element.value === undefined),
           );
           if (sortable.length > 1 && args[0]) {
-            const resourceStart = resources.length;
-            loopDepth++;
-            const completion = inspect(args[0], [{}, {}], environment, module);
-            loopDepth--;
-            for (const resource of resources.slice(resourceStart))
-              if (cleaned.has(resource.value)) repeated.delete(resource.value);
+            const resourceStart = state.resources.length;
+            state.loopDepth++;
+            const completion = inspect(args[0], [{}, {}], frame.environment, frame.module);
+            state.loopDepth--;
+            for (const resource of state.resources.slice(resourceStart))
+              if (state.cleaned.has(resource.value)) state.repeated.delete(resource.value);
             if (completion.abrupt) {
-              abrupt = true;
-              exits.push(new Set(cleaned));
-              thrownExits.add(exits[exits.length - 1]);
-              throwStates.set(exits[exits.length - 1], snapshot());
+              frame.abrupt = true;
+              frame.exits.push(new Set(state.cleaned));
+              frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+              frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
             }
             if (!completion.normal) return false;
           }
@@ -1816,8 +2064,8 @@ function undisposedResource(program: AnyNode): string | null {
         const stored = new Map(elements.map((element, index) => [String(index), element]));
         stored.set("length", { type: "Literal", value: elements.length });
         if (method === "sort" && elements.length > 1) stored.set("__doctorUnknownOrder", true);
-        properties.set(array, stored);
-        returned.set(node, result);
+        state.properties.set(array, stored);
+        state.returned.set(node, result);
         return true;
       }
       if (array?.type === "ArrayExpression" && !replacedMethod && method === "push") {
@@ -1827,13 +2075,13 @@ function undisposedResource(program: AnyNode): string | null {
           node.arguments.some((argument: AnyNode) => argument.type === "SpreadElement")
         )
           return true;
-        if (!properties.has(array)) properties.set(array, new Map());
-        const stored = properties.get(array)!;
+        if (!state.properties.has(array)) state.properties.set(array, new Map());
+        const stored = state.properties.get(array)!;
         for (const [index, argument] of node.arguments.entries())
-          stored.set(String(elements.length + index), identity(argument, environment));
+          stored.set(String(elements.length + index), identity(argument, frame.environment));
         const length = { type: "Literal", value: elements.length + node.arguments.length };
         stored.set("length", length);
-        returned.set(node, length);
+        state.returned.set(node, length);
         return true;
       }
       if (
@@ -1856,7 +2104,7 @@ function undisposedResource(program: AnyNode): string | null {
       ) {
         const elements: AnyNode[] = [];
         let knownSelection = true;
-        let accumulator = identity(node.arguments[1], environment);
+        let accumulator = identity(node.arguments[1], frame.environment);
         let hasAccumulator = node.arguments.length > 1;
         const searching = ["find", "findIndex", "findLast", "findLastIndex"].includes(method!);
         let selected: AnyNode = {
@@ -1864,48 +2112,49 @@ function undisposedResource(program: AnyNode): string | null {
           value: method?.endsWith("Index") ? -1 : undefined,
         };
         const reducing = method === "reduce" || method === "reduceRight";
-        const entries = [...expand(arrayElements(array), environment).entries()];
+        const entries = [...expand(arrayElements(array), frame.environment).entries()];
         if (["reduceRight", "findLast", "findLastIndex"].includes(method!)) entries.reverse();
-        let optionalTail: ReturnType<typeof snapshot> | undefined;
+        let optionalTail: Snapshot | undefined;
         for (const [index] of entries) {
           const current = arrayElements(array);
           const element = current.some((item) => item?.type === "SpreadElement")
-            ? expand(current, environment)[index]
+            ? expand(current, frame.environment)[index]
             : current[index];
           if ((!element && !searching) || element?.type === "SpreadElement") continue;
           if (reducing && !hasAccumulator) {
-            accumulator = identity(element, environment);
+            accumulator = identity(element, frame.environment);
             hasAccumulator = true;
             continue;
           }
           const call = {
             type: "CallExpression",
-            callee: identity(node.arguments[0], environment),
+            callee: identity(node.arguments[0], frame.environment),
             arguments: [
-              identity(element ?? undefined, environment),
+              identity(element ?? undefined, frame.environment),
               { type: "Literal", value: index },
               array,
             ],
           };
           if (reducing) call.arguments.unshift(accumulator);
           if (
-            visit(call, reducing ? undefined : identity(node.arguments[1], environment)) === false
+            visit(call, reducing ? undefined : identity(node.arguments[1], frame.environment)) ===
+            false
           )
             return false;
-          const result = returned.get(call);
+          const result = state.returned.get(call);
           if (reducing) accumulator = result;
           if (
             ["some", "every", "find", "findIndex", "findLast", "findLastIndex"].includes(method!)
           ) {
-            const known = result?.type === "Literal" || promises.has(result);
-            const truthy = promises.has(result) || Boolean(result?.value);
+            const known = result?.type === "Literal" || state.promises.has(result);
+            const truthy = state.promises.has(result) || Boolean(result?.value);
             if (known && (method === "every" ? !truthy : truthy)) {
               if (searching)
                 selected = optionalTail
                   ? {}
                   : method?.endsWith("Index")
                     ? { type: "Literal", value: index }
-                    : identity(element, environment);
+                    : identity(element, frame.environment);
               break;
             }
             if (!known) {
@@ -1915,67 +2164,76 @@ function undisposedResource(program: AnyNode): string | null {
           }
           if (method === "filter") {
             if (result?.type === "Literal") {
-              if (result.value) elements.push(identity(element, environment));
+              if (result.value) elements.push(identity(element, frame.environment));
             } else knownSelection = false;
           } else if (method === "flatMap" && result?.type === "ArrayExpression") {
             elements.push(...arrayElements(result).filter((element) => element != null));
           } else elements.push(result);
         }
         if (optionalTail) merge(optionalTail, snapshot());
-        if (searching) returned.set(node, optionalTail ? {} : selected);
-        if (reducing) returned.set(node, accumulator);
+        if (searching) state.returned.set(node, optionalTail ? {} : selected);
+        if (reducing) state.returned.set(node, accumulator);
         if (method === "map" || method === "flatMap" || (method === "filter" && knownSelection))
-          returned.set(node, { type: "ArrayExpression", elements });
+          state.returned.set(node, { type: "ArrayExpression", elements });
         return true;
       }
       const completion =
         node.callee.type === "Super"
-          ? (superConstructors.get(environment.get(thisBinding))?.(
-              node.arguments.map((arg: AnyNode) => identity(arg, environment)),
+          ? (state.superConstructors.get(frame.environment.get(state.thisBinding))?.(
+              node.arguments.map((arg: AnyNode) => identity(arg, frame.environment)),
             ) ?? { normal: true, abrupt: false })
-          : inspectEvaluatedCall(node.callee, node.arguments, environment, module, receiver);
+          : inspectEvaluatedCall(
+              node.callee,
+              node.arguments,
+              frame.environment,
+              frame.module,
+              receiver,
+            );
       if (completion.value) {
-        returned.set(node, completion.value);
-        if (node.callee.type === "Super") environment.set(thisBinding, completion.value);
+        state.returned.set(node, completion.value);
+        if (node.callee.type === "Super")
+          frame.environment.set(state.thisBinding, completion.value);
       }
       if (completion.abrupt) {
-        abrupt = true;
-        exits.push(new Set(cleaned));
-        thrownExits.add(exits[exits.length - 1]);
-        throwStates.set(exits[exits.length - 1], snapshot());
+        frame.abrupt = true;
+        frame.exits.push(new Set(state.cleaned));
+        frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+        frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
       }
       return completion.normal;
     };
     const snapshot = () => ({
-      path: new Map(currentPath),
-      disposers: [...disposers],
-      cleaned: new Set(cleaned),
-      values: new Map(environment),
-      properties: new Map([...properties].map(([key, entries]) => [key, new Map(entries)])),
+      path: new Map(state.currentPath),
+      disposers: [...state.disposers],
+      cleaned: new Set(state.cleaned),
+      values: new Map(frame.environment),
+      properties: new Map([...state.properties].map(([key, entries]) => [key, new Map(entries)])),
     });
-    const restore = (state: ReturnType<typeof snapshot>) => {
-      disposers = [...state.disposers];
-      cleaned.clear();
-      for (const value of state.cleaned) cleaned.add(value);
-      environment.clear();
-      for (const [key, value] of state.values) environment.set(key, value);
-      properties.clear();
-      for (const [key, entries] of state.properties) properties.set(key, new Map(entries));
+    const restore = (checkpoint: Snapshot) => {
+      state.disposers = [...checkpoint.disposers];
+      state.cleaned.clear();
+      for (const value of checkpoint.cleaned) state.cleaned.add(value);
+      frame.environment.clear();
+      for (const [key, value] of checkpoint.values) frame.environment.set(key, value);
+      state.properties.clear();
+      for (const [key, entries] of checkpoint.properties)
+        state.properties.set(key, new Map(entries));
     };
-    const merge = (left: ReturnType<typeof snapshot>, right: ReturnType<typeof snapshot>) => {
+    const merge = (left: Snapshot, right: Snapshot) => {
       restore(left);
-      disposers = [...new Set([...left.disposers, ...right.disposers])];
-      const absent = (value: AnyNode, state: ReturnType<typeof snapshot>) =>
-        [...(resourcePaths.get(value) ?? [])].some(
-          ([condition, side]) => state.path.has(condition) && state.path.get(condition) !== side,
+      state.disposers = [...new Set([...left.disposers, ...right.disposers])];
+      const absent = (value: AnyNode, checkpoint: Snapshot) =>
+        [...(state.resourcePaths.get(value) ?? [])].some(
+          ([condition, side]) =>
+            checkpoint.path.has(condition) && checkpoint.path.get(condition) !== side,
         );
       for (const value of new Set([...left.cleaned, ...right.cleaned])) {
         if (
           (left.cleaned.has(value) || absent(value, left)) &&
           (right.cleaned.has(value) || absent(value, right))
         )
-          cleaned.add(value);
-        else cleaned.delete(value);
+          state.cleaned.add(value);
+        else state.cleaned.delete(value);
       }
       const mergedObjects = new Map<AnyNode, Map<AnyNode, AnyNode>>();
       const mergeValue = (a: AnyNode, b: AnyNode): AnyNode => {
@@ -1986,8 +2244,8 @@ function undisposedResource(program: AnyNode): string | null {
           const value = { type: "ArrayExpression", elements: [] as AnyNode[] };
           if (!mergedObjects.has(a)) mergedObjects.set(a, new Map());
           mergedObjects.get(a)!.set(b, value);
-          arrayChoices.set(value, [
-            ...(arrayChoices.get(a) ?? [
+          state.arrayChoices.set(value, [
+            ...(state.arrayChoices.get(a) ?? [
               {
                 array: {
                   type: "ArrayExpression",
@@ -1998,7 +2256,7 @@ function undisposedResource(program: AnyNode): string | null {
                 path: left.path,
               },
             ]),
-            ...(arrayChoices.get(b) ?? [
+            ...(state.arrayChoices.get(b) ?? [
               {
                 array: {
                   type: "ArrayExpression",
@@ -2027,17 +2285,17 @@ function undisposedResource(program: AnyNode): string | null {
           const value = { type: "ObjectExpression", properties: [] as AnyNode[] };
           if (!mergedObjects.has(a)) mergedObjects.set(a, new Map());
           mergedObjects.get(a)!.set(b, value);
-          const readMembers = (object: AnyNode, state: ReturnType<typeof snapshot>) => {
+          const readMembers = (object: AnyNode, checkpoint: Snapshot) => {
             const entries = new Map<string, AnyNode>();
             for (const property of object.properties) {
               if (property.type !== "Property" || property.computed || property.kind !== "init")
                 continue;
               entries.set(
                 String(property.key.name ?? property.key.value),
-                identity(property.value, state.values),
+                identity(property.value, checkpoint.values),
               );
             }
-            for (const [key, member] of state.properties.get(object) ?? [])
+            for (const [key, member] of checkpoint.properties.get(object) ?? [])
               entries.set(key, member);
             return entries;
           };
@@ -2055,37 +2313,37 @@ function undisposedResource(program: AnyNode): string | null {
           return value;
         }
         const value = {};
-        callbackChoices.set(
+        state.callbackChoices.set(
           value,
-          [a, b].flatMap((choice) => callbackChoices.get(choice) ?? [choice]),
+          [a, b].flatMap((choice) => state.callbackChoices.get(choice) ?? [choice]),
         );
         const handles = [a, b]
-          .flatMap((choice) => alternatives.get(choice) ?? [choice])
-          .filter((choice) => resources.some((resource) => resource.value === choice));
+          .flatMap((choice) => state.alternatives.get(choice) ?? [choice])
+          .filter((choice) => state.resources.some((resource) => resource.value === choice));
         if (
           handles.length &&
           handles.every((handle) =>
             [left, right].every(
-              (state, index) =>
-                (alternatives.get([a, b][index]) ?? [[a, b][index]]).includes(handle) ||
-                absent(handle, state),
+              (checkpoint, index) =>
+                (state.alternatives.get([a, b][index]) ?? [[a, b][index]]).includes(handle) ||
+                absent(handle, checkpoint),
             ),
           )
         )
-          alternatives.set(value, handles);
+          state.alternatives.set(value, handles);
         return value;
       };
       for (const key of new Set([...left.values.keys(), ...right.values.keys()])) {
-        if (!left.values.has(key)) environment.set(key, right.values.get(key));
+        if (!left.values.has(key)) frame.environment.set(key, right.values.get(key));
         else if (right.values.has(key))
-          environment.set(key, mergeValue(left.values.get(key), right.values.get(key)));
+          frame.environment.set(key, mergeValue(left.values.get(key), right.values.get(key)));
       }
       for (const object of new Set([...left.properties.keys(), ...right.properties.keys()])) {
         const a = left.properties.get(object) ?? new Map();
         const b = right.properties.get(object) ?? new Map();
-        if (!properties.has(object)) properties.set(object, new Map());
+        if (!state.properties.has(object)) state.properties.set(object, new Map());
         for (const key of new Set([...a.keys(), ...b.keys()])) {
-          properties.get(object)!.set(key, mergeValue(a.get(key), b.get(key)));
+          state.properties.get(object)!.set(key, mergeValue(a.get(key), b.get(key)));
         }
       }
     };
@@ -2097,9 +2355,9 @@ function undisposedResource(program: AnyNode): string | null {
       catches = false,
       condition?: AnyNode,
     ): boolean => {
-      const resourceStart = resources.length;
+      const resourceStart = state.resources.length;
       const before = snapshot();
-      const parentPath = currentPath;
+      const parentPath = state.currentPath;
       let inverted = false;
       condition = unwrapResourceExpression(condition);
       while (condition?.type === "UnaryExpression" && condition.operator === "!") {
@@ -2107,51 +2365,52 @@ function undisposedResource(program: AnyNode): string | null {
         condition = unwrapResourceExpression(condition.argument);
       }
       const conditionValue = ["Identifier", "MemberExpression"].includes(condition?.type)
-        ? identity(condition, environment)
+        ? identity(condition, frame.environment)
         : undefined;
-      if (conditionValue !== undefined && !conditions.has(conditionValue))
-        conditions.set(conditionValue, {});
-      const choice = conditions.get(conditionValue) ?? {};
+      if (conditionValue !== undefined && !state.conditions.has(conditionValue))
+        state.conditions.set(conditionValue, {});
+      const choice = state.conditions.get(conditionValue) ?? {};
       if (parentPath.has(choice)) {
         const selected = parentPath.get(choice) === !inverted ? left : right;
         const continues = walk(selected);
-        if (expression) returned.set(expression, identity(selected, environment));
+        if (expression) state.returned.set(expression, identity(selected, frame.environment));
         return continues;
       }
       const selectPath = (side: boolean) => {
         if (includeAbrupt) return;
-        currentPath = new Map(parentPath).set(choice, side);
-        if (module)
-          disposers = disposers.map((disposer) => ({
+        state.currentPath = new Map(parentPath).set(choice, side);
+        if (frame.module)
+          state.disposers = state.disposers.map((disposer) => ({
             callback: disposer.callback,
             path: new Map(disposer.path).set(choice, side),
           }));
       };
       selectPath(!inverted);
-      const firstExit = exits.length;
-      const beforeAbrupt = abrupt;
+      const firstExit = frame.exits.length;
+      const beforeAbrupt = frame.abrupt;
       const leftContinues = walk(left);
-      const leftExits = exits.slice(firstExit);
-      const leftAbrupt = abrupt;
-      abrupt = beforeAbrupt;
-      const leftValue = identity(left, environment);
+      const leftExits = frame.exits.slice(firstExit);
+      const leftAbrupt = frame.abrupt;
+      frame.abrupt = beforeAbrupt;
+      const leftValue = identity(left, frame.environment);
       const afterLeft = snapshot();
       restore(before);
       if (catches) {
-        const throws = leftExits.filter((exit) => thrownExits.has(exit));
+        const throws = leftExits.filter((exit) => frame.thrownExits.has(exit));
         if (!throws.length) {
           restore(afterLeft);
-          currentPath = parentPath;
-          abrupt ||= leftAbrupt;
+          state.currentPath = parentPath;
+          frame.abrupt ||= leftAbrupt;
           return leftContinues;
         }
-        restore(throwStates.get(throws[0])!);
-        for (const exit of throws.slice(1)) merge(snapshot(), throwStates.get(exit)!);
+        restore(frame.throwStates.get(throws[0])!);
+        for (const exit of throws.slice(1)) merge(snapshot(), frame.throwStates.get(exit)!);
       }
       selectPath(inverted);
       const rightContinues = walk(right);
-      abrupt ||= leftAbrupt && (!catches || leftExits.some((exit) => !thrownExits.has(exit)));
-      const rightValue = identity(right, environment);
+      frame.abrupt ||=
+        leftAbrupt && (!catches || leftExits.some((exit) => !frame.thrownExits.has(exit)));
+      const rightValue = identity(right, frame.environment);
       const afterRight = snapshot();
       const arrayExpression =
         expression &&
@@ -2161,59 +2420,56 @@ function undisposedResource(program: AnyNode): string | null {
         afterLeft.values.set(expression, leftValue);
         afterRight.values.set(expression, rightValue);
       }
-      currentPath = parentPath;
+      state.currentPath = parentPath;
       if (expression && leftContinues && rightContinues) {
         const choices = [leftValue, rightValue].flatMap(
-          (value) => alternatives.get(value) ?? [value],
+          (value) => state.alternatives.get(value) ?? [value],
         );
         const callbacksValue = {};
-        callbackChoices.set(
+        state.callbackChoices.set(
           callbacksValue,
-          [leftValue, rightValue].flatMap((value) => callbackChoices.get(value) ?? [value]),
+          [leftValue, rightValue].flatMap((value) => state.callbackChoices.get(value) ?? [value]),
         );
-        returned.set(expression, callbacksValue);
-        const created = new Set(resources.slice(resourceStart).map((resource) => resource.value));
+        state.returned.set(expression, callbacksValue);
+        const created = new Set(
+          state.resources.slice(resourceStart).map((resource) => resource.value),
+        );
         if (choices.some((value) => created.has(value))) {
           const value = {};
-          alternatives.set(value, choices);
-          returned.set(expression, value);
+          state.alternatives.set(value, choices);
+          state.returned.set(expression, value);
         }
       }
       const caughtThrowOnly =
         catches &&
         !leftContinues &&
         leftExits.length > 0 &&
-        leftExits.every((exit) => thrownExits.has(exit));
+        leftExits.every((exit) => frame.thrownExits.has(exit));
       if (catches) {
         for (const exit of leftExits) {
-          if (thrownExits.has(exit)) exits.splice(exits.indexOf(exit), 1);
+          if (frame.thrownExits.has(exit)) frame.exits.splice(frame.exits.indexOf(exit), 1);
         }
       }
       if (caughtThrowOnly) restore(afterRight);
       else if (includeAbrupt || (leftContinues && rightContinues)) merge(afterLeft, afterRight);
       else if (leftContinues) restore(afterLeft);
       if (arrayExpression) {
-        returned.set(expression, environment.get(expression));
-        environment.delete(expression);
+        state.returned.set(expression, frame.environment.get(expression));
+        frame.environment.delete(expression);
       }
       if (leftContinues !== rightContinues)
-        currentPath = new Map(leftContinues ? afterLeft.path : afterRight.path);
+        state.currentPath = new Map(leftContinues ? afterLeft.path : afterRight.path);
       return leftContinues || rightContinues;
     };
-    const controls: {
-      node: AnyNode;
-      loop: boolean;
-      continues: ReturnType<typeof snapshot>[];
-      breaks?: ReturnType<typeof snapshot>[];
-    }[] = [];
-    const labels = new Map<string, { exit: Set<AnyNode>; state: ReturnType<typeof snapshot> }[]>();
-    const completed = new Set<AnyNode>();
     const resumeExpression = (node: AnyNode, captured: Map<AnyNode, AnyNode>): AnyNode => {
       if (!node || typeof node !== "object") return node;
       if (Array.isArray(node)) return node.map((child) => resumeExpression(child, captured));
-      if (node.type === "AwaitExpression" || completed.has(node)) {
+      if (node.type === "AwaitExpression" || frame.completed.has(node)) {
         const saved = { type: "Identifier", name: "__doctorAwaitValue" };
-        returned.set(saved, node.type === "AwaitExpression" ? node : identity(node, captured));
+        state.returned.set(
+          saved,
+          node.type === "AwaitExpression" ? node : identity(node, captured),
+        );
         return saved;
       }
       return Object.fromEntries(
@@ -2230,12 +2486,12 @@ function undisposedResource(program: AnyNode): string | null {
       if (node.type === "Program" || node.type === "BlockStatement") {
         for (const [index, statement] of node.body.entries()) {
           const continues = walk(statement);
-          if (pendingAwait) {
-            const awaited = pendingAwait;
-            pendingAwait = undefined;
-            suspendedAwait = awaited;
-            if (!continues || index + 1 < node.body.length || resultPromise) {
-              const captured = new Map(environment);
+          if (frame.pendingAwait) {
+            const awaited = frame.pendingAwait;
+            frame.pendingAwait = undefined;
+            frame.suspendedAwait = awaited;
+            if (!continues || index + 1 < node.body.length || frame.resultPromise) {
+              const captured = new Map(frame.environment);
               const callback = {
                 type: "ArrowFunctionExpression",
                 params: [],
@@ -2247,16 +2503,16 @@ function undisposedResource(program: AnyNode): string | null {
                   ],
                 },
               };
-              if (pendingUserPromises.has(awaited)) {
-                const reactions = pendingPromiseReactions.get(awaited) ?? [];
+              if (state.pendingUserPromises.has(awaited)) {
+                const reactions = state.pendingPromiseReactions.get(awaited) ?? [];
                 reactions.push({
                   fulfilled: callback,
                   environment: captured,
-                  result: resultPromise ?? {},
+                  result: frame.resultPromise ?? {},
                   resumeAwait: true,
                 });
-                pendingPromiseReactions.set(awaited, reactions);
-              } else lateReactions.push({ callback, args: [], environment: captured });
+                state.pendingPromiseReactions.set(awaited, reactions);
+              } else state.lateReactions.push({ callback, args: [], environment: captured });
             }
             return true;
           }
@@ -2267,21 +2523,21 @@ function undisposedResource(program: AnyNode): string | null {
       if (
         ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(node.type)
       ) {
-        if (node.type !== "FunctionDeclaration" || environment !== values) {
+        if (node.type !== "FunctionDeclaration" || frame.environment !== state.values) {
           const closure = {};
-          lexicalEnvironments.set(closure, environment);
+          state.lexicalEnvironments.set(closure, frame.environment);
           if (node.type === "ArrowFunctionExpression")
-            lexicalReceivers.set(closure, environment.get(thisBinding));
-          callbacks.set(closure, node);
-          if (node.type === "FunctionDeclaration") callbacks.set(node.id, closure);
-          else returned.set(node, closure);
+            state.lexicalReceivers.set(closure, frame.environment.get(state.thisBinding));
+          state.callbacks.set(closure, node);
+          if (node.type === "FunctionDeclaration") state.callbacks.set(node.id, closure);
+          else state.returned.set(node, closure);
         }
         visit(node);
         return true;
       }
       if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
-        if (node.id) environment.set(resolve(node.id), node);
-        if (!properties.has(node)) properties.set(node, new Map());
+        if (node.id) frame.environment.set(state.resolve(node.id), node);
+        if (!state.properties.has(node)) state.properties.set(node, new Map());
         for (const field of node.body.body) {
           if (
             field.static &&
@@ -2289,69 +2545,71 @@ function undisposedResource(program: AnyNode): string | null {
             ["method", "get", "set"].includes(field.kind)
           ) {
             const key = field.computed
-              ? identity(field.key, environment)?.value
+              ? identity(field.key, frame.environment)?.value
               : (field.key?.name ?? field.key?.value);
             if (key !== undefined) {
               if (field.kind === "get" || field.kind === "set") {
-                const accessors = field.kind === "get" ? classGetters : classSetters;
+                const accessors = field.kind === "get" ? state.classGetters : state.classSetters;
                 if (!accessors.has(node)) accessors.set(node, new Map());
                 accessors.get(node)!.set(String(key), field.value);
-              } else properties.get(node)!.set(String(key), field.value);
+              } else state.properties.get(node)!.set(String(key), field.value);
             }
           }
         }
         if (!walk(node.superClass)) return false;
-        const superclass = identity(node.superClass, environment);
-        for (const [key, value] of properties.get(superclass) ?? []) {
+        const superclass = identity(node.superClass, frame.environment);
+        for (const [key, value] of state.properties.get(superclass) ?? []) {
           if (
-            !properties.get(node)!.has(key) &&
-            !classGetters.get(node)?.has(key) &&
-            !classSetters.get(node)?.has(key)
+            !state.properties.get(node)!.has(key) &&
+            !state.classGetters.get(node)?.has(key) &&
+            !state.classSetters.get(node)?.has(key)
           )
-            properties.get(node)!.set(key, value);
+            state.properties.get(node)!.set(key, value);
         }
-        for (const [key, getter] of classGetters.get(superclass) ?? []) {
+        for (const [key, getter] of state.classGetters.get(superclass) ?? []) {
           if (
-            !properties.get(node)!.has(key) &&
-            !classGetters.get(node)?.has(key) &&
-            !classSetters.get(node)?.has(key)
+            !state.properties.get(node)!.has(key) &&
+            !state.classGetters.get(node)?.has(key) &&
+            !state.classSetters.get(node)?.has(key)
           ) {
-            if (!classGetters.has(node)) classGetters.set(node, new Map());
-            classGetters.get(node)!.set(key, getter);
+            if (!state.classGetters.has(node)) state.classGetters.set(node, new Map());
+            state.classGetters.get(node)!.set(key, getter);
           }
         }
-        for (const [key, setter] of classSetters.get(superclass) ?? []) {
+        for (const [key, setter] of state.classSetters.get(superclass) ?? []) {
           if (
-            !properties.get(node)!.has(key) &&
-            !classGetters.get(node)?.has(key) &&
-            !classSetters.get(node)?.has(key)
+            !state.properties.get(node)!.has(key) &&
+            !state.classGetters.get(node)?.has(key) &&
+            !state.classSetters.get(node)?.has(key)
           ) {
-            if (!classSetters.has(node)) classSetters.set(node, new Map());
-            classSetters.get(node)!.set(key, setter);
+            if (!state.classSetters.has(node)) state.classSetters.set(node, new Map());
+            state.classSetters.get(node)!.set(key, setter);
           }
         }
         const walkStatic = (field: AnyNode, key?: string): boolean => {
-          const hadReceiver = environment.has(thisBinding);
-          const receiver = environment.get(thisBinding);
-          environment.set(thisBinding, node);
+          const hadReceiver = frame.environment.has(state.thisBinding);
+          const receiver = frame.environment.get(state.thisBinding);
+          frame.environment.set(state.thisBinding, node);
           try {
             if (field.type === "PropertyDefinition") {
               if (!walk(field.value)) return false;
               if (key !== undefined)
-                properties.get(node)!.set(String(key), identity(field.value, environment));
+                state.properties
+                  .get(node)!
+                  .set(String(key), identity(field.value, frame.environment));
               return true;
             }
             return walk(field);
           } finally {
-            if (hadReceiver) environment.set(thisBinding, receiver);
-            else environment.delete(thisBinding);
+            if (hadReceiver) frame.environment.set(state.thisBinding, receiver);
+            else frame.environment.delete(state.thisBinding);
           }
         };
         for (const field of node.body.body) {
           if (field.computed && !walk(field.key)) return false;
           if (field.type === "PropertyDefinition" && field.static) {
             const key = field.computed
-              ? identity(field.key, environment)?.value
+              ? identity(field.key, frame.environment)?.value
               : (field.key?.name ?? field.key?.value);
             if (!walkStatic(field, key)) return false;
           } else if (field.type === "StaticBlock" && !walkStatic(field)) return false;
@@ -2362,13 +2620,19 @@ function undisposedResource(program: AnyNode): string | null {
         const spreadGetters = (source: AnyNode): boolean => {
           for (const [key, { property, receiver, accessor }] of effectiveProperties(
             source,
-            environment,
+            frame.environment,
           )) {
             if (!accessor || property.kind !== "get") continue;
-            const completion = inspect(property.value, [], environment, module, receiver);
+            const completion = inspect(
+              property.value,
+              [],
+              frame.environment,
+              frame.module,
+              receiver,
+            );
             if (!completion.normal) return false;
-            if (!properties.has(node)) properties.set(node, new Map());
-            properties.get(node)!.set(key, completion.value);
+            if (!state.properties.has(node)) state.properties.set(node, new Map());
+            state.properties.get(node)!.set(key, completion.value);
           }
           return true;
         };
@@ -2376,32 +2640,32 @@ function undisposedResource(program: AnyNode): string | null {
           if (!walk(property)) return false;
           if (property.type === "SpreadElement" && !spreadGetters(property.argument)) return false;
           if (property.type === "Property") {
-            const key = definitionKey(property, environment);
-            if (key !== undefined && properties.get(node)?.has(key))
-              properties.get(node)!.set(key, identity(property.value, environment));
+            const key = definitionKey(property, frame.environment);
+            if (key !== undefined && state.properties.get(node)?.has(key))
+              state.properties.get(node)!.set(key, identity(property.value, frame.environment));
           }
         }
         return true;
       }
       if (node.type === "NewExpression") {
         if (!walk(node.callee)) return false;
-        const value = identity(node.callee, environment);
-        const target = callbacks.get(value) ?? value;
-        if (value === "Map" && !resolve(node.callee)) {
+        const value = identity(node.callee, frame.environment);
+        const target = state.callbacks.get(value) ?? value;
+        if (value === "Map" && !state.resolve(node.callee)) {
           if (!walk(node.arguments)) return false;
-          const source = identity(node.arguments[0], environment);
+          const source = identity(node.arguments[0], frame.environment);
           if (!source || source?.type === "ArrayExpression") {
             const entries: AnyNode[] = [];
-            for (const entry of source ? expand(arrayElements(source), environment) : []) {
-              const known = identity(entry, environment);
+            for (const entry of source ? expand(arrayElements(source), frame.environment) : []) {
+              const known = identity(entry, frame.environment);
               if (known?.type !== "ArrayExpression") return true;
               const [key, item] = arrayElements(known);
               const index = entries.findIndex((existing) =>
-                sameMapKey(arrayElements(existing)[0], identity(key, environment)),
+                sameMapKey(arrayElements(existing)[0], identity(key, frame.environment)),
               );
               const updated = {
                 type: "ArrayExpression",
-                elements: [identity(key, environment), identity(item, environment)],
+                elements: [identity(key, frame.environment), identity(item, frame.environment)],
               };
               if (index < 0) entries.push(updated);
               else entries[index] = updated;
@@ -2410,32 +2674,32 @@ function undisposedResource(program: AnyNode): string | null {
               type: "ArrayExpression",
               elements: entries,
             };
-            mapCollections.add(collection);
-            returned.set(node, collection);
+            state.mapCollections.add(collection);
+            state.returned.set(node, collection);
           }
           return true;
         }
-        if (value === "Set" && !resolve(node.callee) && !node.arguments[0]) {
+        if (value === "Set" && !state.resolve(node.callee) && !node.arguments[0]) {
           const collection = { type: "ArrayExpression", elements: [] };
-          setCollections.add(collection);
-          returned.set(node, collection);
+          state.setCollections.add(collection);
+          state.returned.set(node, collection);
           return true;
         }
-        if (value === "Set" && !resolve(node.callee)) {
+        if (value === "Set" && !state.resolve(node.callee)) {
           if (!walk(node.arguments)) return false;
-          const source = identity(node.arguments[0], environment);
+          const source = identity(node.arguments[0], frame.environment);
           if (source?.type === "ArrayExpression") {
             const collection = {
               type: "ArrayExpression",
-              elements: expand(arrayElements(source), environment)
-                .map((element: AnyNode) => identity(element, environment))
+              elements: expand(arrayElements(source), frame.environment)
+                .map((element: AnyNode) => identity(element, frame.environment))
                 .filter(
                   (element: AnyNode, index: number, elements: AnyNode[]) =>
                     elements.findIndex((other) => sameMapKey(element, other)) === index,
                 ),
             };
-            setCollections.add(collection);
-            returned.set(node, collection);
+            state.setCollections.add(collection);
+            state.returned.set(node, collection);
           }
           return true;
         }
@@ -2443,11 +2707,11 @@ function undisposedResource(program: AnyNode): string | null {
           value === "Promise" ||
           (value?.type === "MemberExpression" &&
             propertyKey(value) === "Promise" &&
-            ["window", "globalThis", "self"].includes(identity(value.object, environment)))
+            ["window", "globalThis", "self"].includes(identity(value.object, frame.environment)))
         ) {
           if (!walk(node.arguments)) return false;
           const promise = {};
-          pendingUserPromises.add(promise);
+          state.pendingUserPromises.add(promise);
           const resolve = {};
           const reject = {};
           let completion: Completion = { normal: false, abrupt: false };
@@ -2469,11 +2733,11 @@ function undisposedResource(program: AnyNode): string | null {
                 covers(new Map(path).set(choice, false))
               );
             };
-            return covers(currentPath);
+            return covers(state.currentPath);
           };
-          promiseSettlers.set(resolve, (value) => {
+          state.promiseSettlers.set(resolve, (value) => {
             if (alreadySettled()) return;
-            settledPaths.push(new Map(currentPath));
+            settledPaths.push(new Map(state.currentPath));
             const adopted = adoptPromise({ normal: true, abrupt: false, value });
             completion = {
               ...completion,
@@ -2481,22 +2745,27 @@ function undisposedResource(program: AnyNode): string | null {
               abrupt: completion.abrupt || adopted.abrupt,
               value: adopted.value,
             };
-            promiseCompletions.set(promise, completion);
-            if (completion.normal) promises.set(promise, completion.value);
+            state.promiseCompletions.set(promise, completion);
+            if (completion.normal) state.promises.set(promise, completion.value);
             enqueueReactions(promise, completion);
           });
-          promiseSettlers.set(reject, (value) => {
+          state.promiseSettlers.set(reject, (value) => {
             if (alreadySettled()) return;
-            settledPaths.push(new Map(currentPath));
+            settledPaths.push(new Map(state.currentPath));
             completion = { ...completion, abrupt: true, value };
-            promiseCompletions.set(promise, completion);
+            state.promiseCompletions.set(promise, completion);
             enqueueReactions(promise, completion);
           });
-          const executor = inspect(node.arguments[0], [resolve, reject], environment, module);
+          const executor = inspect(
+            node.arguments[0],
+            [resolve, reject],
+            frame.environment,
+            frame.module,
+          );
           if (executor.abrupt && !alreadySettled()) completion.abrupt = true;
-          promiseCompletions.set(promise, completion);
-          if (completion.normal) promises.set(promise, completion.value);
-          returned.set(node, promise);
+          state.promiseCompletions.set(promise, completion);
+          if (completion.normal) state.promises.set(promise, completion.value);
+          state.returned.set(node, promise);
           return true;
         }
         if (
@@ -2519,9 +2788,9 @@ function undisposedResource(program: AnyNode): string | null {
             if (constructing.has(target)) return { normal: false, abrupt: true };
             constructing.add(target);
             let instance: AnyNode = allocated;
-            properties.set(instance, new Map());
-            const local = new Map(environment);
-            local.set(thisBinding, instance);
+            state.properties.set(instance, new Map());
+            const local = new Map(frame.environment);
+            local.set(state.thisBinding, instance);
             const fields = ["ClassDeclaration", "ClassExpression"].includes(target.type)
               ? target.body.body
               : [];
@@ -2533,23 +2802,23 @@ function undisposedResource(program: AnyNode): string | null {
                   : (field.key?.name ?? field.key?.value);
                 if (field.type === "PropertyDefinition") {
                   if (field.value) {
-                    const completion = evaluate(field.value, local, module);
+                    const completion = evaluate(field.value, local, frame.module);
                     if (!completion.normal) return completion;
                   }
                   if (key !== undefined)
-                    properties.get(instance)!.set(key, identity(field.value, local));
+                    state.properties.get(instance)!.set(key, identity(field.value, local));
                 } else if (key !== undefined && ["get", "set"].includes(field.kind)) {
-                  const accessors = field.kind === "get" ? classGetters : classSetters;
+                  const accessors = field.kind === "get" ? state.classGetters : state.classSetters;
                   if (!accessors.has(instance)) accessors.set(instance, new Map());
                   accessors.get(instance)!.set(String(key), field.value);
                 } else if (key !== undefined && field.kind !== "constructor") {
-                  properties.get(instance)!.set(key, field.value);
+                  state.properties.get(instance)!.set(key, field.value);
                 }
               }
               return { normal: true, abrupt: false };
             };
-            const baseValue = identity(target.superClass, environment);
-            const base = callbacks.get(baseValue) ?? baseValue;
+            const baseValue = identity(target.superClass, frame.environment);
+            const base = state.callbacks.get(baseValue) ?? baseValue;
             const derived = Boolean(target.superClass);
             const constructableBase =
               [
@@ -2568,13 +2837,18 @@ function undisposedResource(program: AnyNode): string | null {
                 : { normal: true, abrupt: false };
               if (!completion.normal) return completion;
               if (builtInResource) {
-                resourcePaths.set(instance, new Map(currentPath));
-                resources.push({ value: instance, kind: base, cleanup: "close", method: true });
+                state.resourcePaths.set(instance, new Map(state.currentPath));
+                state.resources.push({
+                  value: instance,
+                  kind: base,
+                  cleanup: "close",
+                  method: true,
+                });
               }
               if (completion.value) {
                 instance = completion.value;
-                local.set(thisBinding, instance);
-                if (!properties.has(instance)) properties.set(instance, new Map());
+                local.set(state.thisBinding, instance);
+                if (!state.properties.has(instance)) state.properties.set(instance, new Map());
               }
               const initialized = initialize();
               return initialized.normal ? completion : initialized;
@@ -2586,12 +2860,12 @@ function undisposedResource(program: AnyNode): string | null {
                 : undefined);
             let completion: Completion = { normal: true, abrupt: false };
             if (derived) {
-              if (constructor) superConstructors.set(instance, initializeBase);
+              if (constructor) state.superConstructors.set(instance, initializeBase);
               else completion = initializeBase(args);
             } else completion = initialize();
             if (constructor && completion.normal)
-              completion = inspect(constructor, args, environment, module, instance);
-            superConstructors.delete(allocated);
+              completion = inspect(constructor, args, frame.environment, frame.module, instance);
+            state.superConstructors.delete(allocated);
             constructing.delete(target);
             const replacement = completion.value;
             const returnsUndefined =
@@ -2613,11 +2887,11 @@ function undisposedResource(program: AnyNode): string | null {
             return { ...completion, value: instance };
           };
           const completion = construct(target, node.arguments);
-          returned.set(node, completion.value);
+          state.returned.set(node, completion.value);
           if (completion.abrupt) {
-            abrupt = true;
-            exits.push(new Set(cleaned));
-            if (module) exitedDisposers.push(...disposers);
+            frame.abrupt = true;
+            frame.exits.push(new Set(state.cleaned));
+            if (frame.module) frame.exitedDisposers.push(...state.disposers);
           }
           return completion.normal;
         }
@@ -2626,16 +2900,16 @@ function undisposedResource(program: AnyNode): string | null {
         return !node.computed || walk(node.key);
       if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
         if (!walk(node.test)) return false;
-        const test = identity(node.test, environment);
+        const test = identity(node.test, frame.environment);
         const constant = (expression: AnyNode): unknown => {
-          const value = identity(expression, environment);
+          const value = identity(expression, frame.environment);
           if (value?.type === "Literal") return value.value;
           if (knownTruthyResource(value)) return true;
           if (value?.type === "UnaryExpression" && value.operator === "typeof") {
-            const argument = identity(value.argument, environment);
+            const argument = identity(value.argument, frame.environment);
             if (argument?.type === "Literal") return typeof argument.value;
             if (knownTruthyResource(argument))
-              return resources.some(
+              return state.resources.some(
                 (resource) =>
                   resource.value === argument && ["interval", "timeout"].includes(resource.kind),
               )
@@ -2652,8 +2926,8 @@ function undisposedResource(program: AnyNode): string | null {
             if (left === undefined || right === undefined) {
               if (
                 ["===", "!==", "==", "!="].includes(value.operator) &&
-                ((knownTruthyResource(identity(value.left, environment)) && right === null) ||
-                  (knownTruthyResource(identity(value.right, environment)) && left === null))
+                ((knownTruthyResource(identity(value.left, frame.environment)) && right === null) ||
+                  (knownTruthyResource(identity(value.right, frame.environment)) && left === null))
               )
                 return value.operator === "!==" || value.operator === "!=";
               return undefined;
@@ -2674,7 +2948,7 @@ function undisposedResource(program: AnyNode): string | null {
           const selected = known !== undefined && !known ? node.alternate : node.consequent;
           const continues = walk(selected);
           if (node.type === "ConditionalExpression")
-            returned.set(node, identity(selected, environment));
+            state.returned.set(node, identity(selected, frame.environment));
           return continues;
         }
         return branch(
@@ -2687,20 +2961,20 @@ function undisposedResource(program: AnyNode): string | null {
         );
       }
       if (node.type === "LabeledStatement") {
-        const breaks: { exit: Set<AnyNode>; state: ReturnType<typeof snapshot> }[] = [];
-        labels.set(node.label.name, breaks);
+        const breaks: { exit: Set<AnyNode>; state: Snapshot }[] = [];
+        frame.labels.set(node.label.name, breaks);
         const continues = walk(node.body);
-        labels.delete(node.label.name);
+        frame.labels.delete(node.label.name);
         if (!continues && breaks.length) restore(breaks[0].state);
         for (const item of breaks) {
           merge(snapshot(), item.state);
-          exits.splice(exits.indexOf(item.exit), 1);
+          frame.exits.splice(frame.exits.indexOf(item.exit), 1);
         }
         return continues || breaks.length > 0;
       }
       if (node.type === "AssignmentExpression" && ["||=", "&&=", "??="].includes(node.operator)) {
         if (!walk(node.left)) return false;
-        const left = identity(node.left, environment);
+        const left = identity(node.left, frame.environment);
         const resource = knownTruthyResource(left);
         const known = resource || left?.type === "Literal" || left == null || left === "undefined";
         const assignment = { ...node, operator: "=" };
@@ -2713,14 +2987,14 @@ function undisposedResource(program: AnyNode): string | null {
               ? !value
               : value == null;
         if (useRight && !walk(assignment)) return false;
-        returned.set(node, useRight ? identity(node.right, environment) : left);
+        state.returned.set(node, useRight ? identity(node.right, frame.environment) : left);
         return true;
       }
       if (node.type === "LogicalExpression") {
         if (!walk(node.left)) return false;
         if (memberPath(node.left) === "import.meta.hot" && node.operator === "&&")
           return walk(node.right);
-        const left = identity(node.left, environment);
+        const left = identity(node.left, frame.environment);
         const known = left?.type === "Literal" || left === "undefined" || knownTruthyResource(left);
         if (known) {
           const value = knownTruthyResource(left)
@@ -2735,7 +3009,7 @@ function undisposedResource(program: AnyNode): string | null {
                 ? !value
                 : value == null;
           if (useRight && !walk(node.right)) return false;
-          returned.set(node, useRight ? identity(node.right, environment) : left);
+          state.returned.set(node, useRight ? identity(node.right, frame.environment) : left);
           return true;
         }
         return branch(
@@ -2748,9 +3022,9 @@ function undisposedResource(program: AnyNode): string | null {
         );
       }
       if (node.type === "TryStatement") {
-        const priorAwait = suspendedAwait;
-        suspendedAwait = undefined;
-        const firstExit = exits.length;
+        const priorAwait = frame.suspendedAwait;
+        frame.suspendedAwait = undefined;
+        const firstExit = frame.exits.length;
         const continues = branch(
           node.block,
           node.handler?.body ?? { type: "ThrowStatement" },
@@ -2758,33 +3032,37 @@ function undisposedResource(program: AnyNode): string | null {
           true,
           Boolean(node.handler),
         );
-        if (suspendedAwait && node.handler && pendingUserPromises.has(suspendedAwait)) {
-          const reactions = pendingPromiseReactions.get(suspendedAwait) ?? [];
+        if (
+          frame.suspendedAwait &&
+          node.handler &&
+          state.pendingUserPromises.has(frame.suspendedAwait)
+        ) {
+          const reactions = state.pendingPromiseReactions.get(frame.suspendedAwait) ?? [];
           reactions.push({
             rejected: {
               type: "ArrowFunctionExpression",
               params: [],
               body: node.handler.body,
             },
-            environment: new Map(environment),
+            environment: new Map(frame.environment),
             result: {},
             resumeAwait: true,
           });
-          pendingPromiseReactions.set(suspendedAwait, reactions);
+          state.pendingPromiseReactions.set(frame.suspendedAwait, reactions);
         }
-        suspendedAwait = priorAwait;
+        frame.suspendedAwait = priorAwait;
         if (!node.finalizer) return continues;
-        const beforeFinally = new Set(cleaned);
-        const finalizerExit = exits.length;
+        const beforeFinally = new Set(state.cleaned);
+        const finalizerExit = frame.exits.length;
         const finallyContinues = walk(node.finalizer);
-        for (const exit of exits.slice(firstExit, finalizerExit)) {
-          for (const value of cleaned) if (!beforeFinally.has(value)) exit.add(value);
+        for (const exit of frame.exits.slice(firstExit, finalizerExit)) {
+          for (const value of state.cleaned) if (!beforeFinally.has(value)) exit.add(value);
         }
         return continues && finallyContinues;
       }
       if (node.type === "ForOfStatement") {
         if (!walk(node.right)) return false;
-        const iterable = identity(node.right, environment);
+        const iterable = identity(node.right, frame.environment);
         if (
           iterable?.type === "ArrayExpression" &&
           !arrayElements(iterable).some((item: AnyNode) => item?.type === "SpreadElement")
@@ -2792,34 +3070,34 @@ function undisposedResource(program: AnyNode): string | null {
           const control = {
             node,
             loop: true,
-            continues: [] as ReturnType<typeof snapshot>[],
-            breaks: [] as ReturnType<typeof snapshot>[],
+            continues: [] as Snapshot[],
+            breaks: [] as Snapshot[],
           };
-          controls.push(control);
+          frame.controls.push(control);
           let continues = true;
           for (const element of arrayElements(iterable)) {
             bindResource(
               node.left.type === "VariableDeclaration" ? node.left.declarations[0].id : node.left,
-              identity(element, environment),
-              environment,
-              module,
+              identity(element, frame.environment),
+              frame.environment,
+              frame.module,
             );
             control.continues = [];
             continues = walk(node.body);
             let next = continues ? snapshot() : undefined;
-            for (const state of control.continues) {
-              if (next) merge(next, state);
-              else restore(state);
+            for (const checkpoint of control.continues) {
+              if (next) merge(next, checkpoint);
+              else restore(checkpoint);
               next = snapshot();
             }
             if (!next) break;
             continues = true;
           }
-          controls.pop();
+          frame.controls.pop();
           let combined = continues ? snapshot() : undefined;
-          for (const state of control.breaks) {
-            if (combined) merge(combined, state);
-            else restore(state);
+          for (const checkpoint of control.breaks) {
+            if (combined) merge(combined, checkpoint);
+            else restore(checkpoint);
             combined = snapshot();
           }
           return Boolean(combined);
@@ -2840,38 +3118,38 @@ function undisposedResource(program: AnyNode): string | null {
         let mandatory = node.type === "DoWhileStatement";
         if (pretest) {
           if (!walk(node.init)) return false;
-          const resourceStart = resources.length;
+          const resourceStart = state.resources.length;
           if (!walk(node.test)) return false;
-          const test = identity(node.test, environment);
+          const test = identity(node.test, frame.environment);
           if (test?.type === "Literal" && !test.value) return true;
           mandatory = !node.test || (test?.type === "Literal" && !!test.value);
-          testResources = resources.slice(resourceStart).map((resource) => resource.value);
+          testResources = state.resources.slice(resourceStart).map((resource) => resource.value);
         }
         const loop = node.type !== "SwitchStatement";
-        const control = { node, loop, continues: [] as ReturnType<typeof snapshot>[] };
-        controls.push(control);
-        const nontermination = new Set(cleaned);
+        const control = { node, loop, continues: [] as Snapshot[] };
+        frame.controls.push(control);
+        const nontermination = new Set(state.cleaned);
         if (loop) {
-          exits.push(nontermination);
-          abrupt = true;
+          frame.exits.push(nontermination);
+          frame.abrupt = true;
         }
         {
           const before = snapshot();
-          const resourceStart = resources.length;
-          const firstExit = exits.length;
+          const resourceStart = state.resources.length;
+          const firstExit = frame.exits.length;
           let bodyStopped = false;
           const repeats =
             node.type !== "DoWhileStatement" ||
             node.test?.type !== "Literal" ||
             Boolean(node.test.value);
-          if (loop && repeats) loopDepth++;
+          if (loop && repeats) state.loopDepth++;
           if (node.type === "ForStatement" || node.type === "DoWhileStatement") {
             const continues = walk(node.body);
             bodyStopped = !continues && !control.continues.length;
             let updateState = continues ? snapshot() : undefined;
-            for (const state of control.continues) {
-              if (updateState) merge(updateState, state);
-              else restore(state);
+            for (const checkpoint of control.continues) {
+              if (updateState) merge(updateState, checkpoint);
+              else restore(checkpoint);
               updateState = snapshot();
             }
             if (updateState && !walk(node.type === "ForStatement" ? node.update : node.test))
@@ -2887,11 +3165,11 @@ function undisposedResource(program: AnyNode): string | null {
             }
           } else {
             if (!walk(node.discriminant)) {
-              controls.pop();
+              frame.controls.pop();
               return false;
             }
-            const discriminant = identity(node.discriminant, environment);
-            const entries: { index: number; state: ReturnType<typeof snapshot> }[] = [];
+            const discriminant = identity(node.discriminant, frame.environment);
+            const entries: { index: number; state: Snapshot }[] = [];
             let unmatched = true;
             for (const [index, item] of node.cases.entries()) {
               if (!item.test) continue;
@@ -2899,7 +3177,7 @@ function undisposedResource(program: AnyNode): string | null {
                 unmatched = false;
                 break;
               }
-              const test = identity(item.test, environment);
+              const test = identity(item.test, frame.environment);
               const known = discriminant?.type === "Literal" && test?.type === "Literal";
               if (!known || discriminant.value === test.value)
                 entries.push({ index, state: snapshot() });
@@ -2913,57 +3191,57 @@ function undisposedResource(program: AnyNode): string | null {
                 index: node.cases.findIndex((item: AnyNode) => !item.test),
                 state: snapshot(),
               });
-            let combined: ReturnType<typeof snapshot> | undefined;
-            for (const { index, state } of entries) {
-              restore(state);
+            let combined: Snapshot | undefined;
+            for (const { index, state: checkpoint } of entries) {
+              restore(checkpoint);
               if (index >= 0)
                 walk(node.cases.slice(index).flatMap((item: AnyNode) => item.consequent));
               if (combined) merge(combined, snapshot());
               combined = snapshot();
             }
           }
-          if (loop && repeats) loopDepth--;
+          if (loop && repeats) state.loopDepth--;
           if (!bodyStopped) {
-            for (const value of testResources) repeated.add(value);
+            for (const value of testResources) state.repeated.add(value);
           }
-          controls.pop();
-          const iterationCleaned = resources
+          frame.controls.pop();
+          const iterationCleaned = state.resources
             .slice(resourceStart)
             .filter(
               (resource) =>
-                cleaned.has(resource.value) &&
-                exits.slice(firstExit).every((exit) => exit.has(resource.value)),
+                state.cleaned.has(resource.value) &&
+                frame.exits.slice(firstExit).every((exit) => exit.has(resource.value)),
             );
-          if (bodyStopped) exits.splice(exits.indexOf(nontermination), 1);
+          if (bodyStopped) frame.exits.splice(frame.exits.indexOf(nontermination), 1);
           if (loop && !mandatory) merge(before, snapshot());
           if (mandatory && !bodyStopped) {
             nontermination.clear();
-            for (const value of cleaned) nontermination.add(value);
+            for (const value of state.cleaned) nontermination.add(value);
           }
           if (loop) {
             for (const resource of iterationCleaned) {
-              repeated.delete(resource.value);
-              cleaned.add(resource.value);
-              for (const exit of exits) exit.add(resource.value);
+              state.repeated.delete(resource.value);
+              state.cleaned.add(resource.value);
+              for (const exit of frame.exits) exit.add(resource.value);
             }
           }
         }
         return true;
       }
       if (node.type === "BreakStatement" || node.type === "ContinueStatement") {
-        const target = node.type === "BreakStatement" && labels.get(node.label?.name);
+        const target = node.type === "BreakStatement" && frame.labels.get(node.label?.name);
         if (target) {
-          const exit = new Set(cleaned);
-          exits.push(exit);
+          const exit = new Set(state.cleaned);
+          frame.exits.push(exit);
           target.push({ exit, state: snapshot() });
           return false;
         }
-        if (node.type === "BreakStatement" && !node.label && controls.at(-1)?.breaks) {
-          controls.at(-1)!.breaks!.push(snapshot());
+        if (node.type === "BreakStatement" && !node.label && frame.controls.at(-1)?.breaks) {
+          frame.controls.at(-1)!.breaks!.push(snapshot());
           return false;
         }
         if (node.type === "ContinueStatement") {
-          const control = controls.findLast(
+          const control = frame.controls.findLast(
             (item) =>
               item.loop &&
               (!node.label ||
@@ -2973,8 +3251,8 @@ function undisposedResource(program: AnyNode): string | null {
           control?.continues.push(snapshot());
           if (control?.breaks) return false;
         }
-        if (controls.at(-1)?.loop || node.type === "ContinueStatement" || node.label)
-          exits.push(new Set(cleaned));
+        if (frame.controls.at(-1)?.loop || node.type === "ContinueStatement" || node.label)
+          frame.exits.push(new Set(state.cleaned));
         return false;
       }
       if (
@@ -2982,7 +3260,7 @@ function undisposedResource(program: AnyNode): string | null {
         node.type === "CallExpression" ||
         node.type === "MemberExpression"
       ) {
-        if (optionalSkipped.delete(node)) returned.delete(node);
+        if (state.optionalSkipped.delete(node)) state.returned.delete(node);
         const base =
           node.type === "ChainExpression"
             ? node.expression
@@ -2990,57 +3268,57 @@ function undisposedResource(program: AnyNode): string | null {
               ? node.callee
               : node.object;
         if (!walk(base)) return false;
-        const value = identity(base, environment);
+        const value = identity(base, frame.environment);
         if (
           (node.optional &&
             (value === undefined || (value?.type === "Literal" && value.value == null))) ||
-          optionalSkipped.has(base)
+          state.optionalSkipped.has(base)
         ) {
-          if (node.type !== "ChainExpression") optionalSkipped.add(node);
-          returned.set(node, { type: "Literal", value: undefined });
+          if (node.type !== "ChainExpression") state.optionalSkipped.add(node);
+          state.returned.set(node, { type: "Literal", value: undefined });
           return true;
         }
         if (node.type === "ChainExpression") {
-          returned.set(node, value);
+          state.returned.set(node, value);
           return true;
         }
         if (node.type === "MemberExpression") {
           if (node.computed && !walk(node.property)) return false;
-          const object = identity(node.object, environment);
-          const key = propertyKey(node, environment);
-          const classGetter = classGetters.get(object)?.get(key!);
-          if (classGetter && !properties.get(object)?.has(key!)) {
-            const completion = inspect(classGetter, [], environment, module, object);
-            returned.set(node, completion.value);
+          const object = identity(node.object, frame.environment);
+          const key = propertyKey(node, frame.environment);
+          const classGetter = state.classGetters.get(object)?.get(key!);
+          if (classGetter && !state.properties.get(object)?.has(key!)) {
+            const completion = inspect(classGetter, [], frame.environment, frame.module, object);
+            state.returned.set(node, completion.value);
             if (completion.abrupt) {
-              abrupt = true;
-              exits.push(new Set(cleaned));
-              thrownExits.add(exits[exits.length - 1]);
-              throwStates.set(exits[exits.length - 1], snapshot());
+              frame.abrupt = true;
+              frame.exits.push(new Set(state.cleaned));
+              frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+              frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
             }
             return completion.normal;
           }
           if (object?.type === "ObjectExpression" && key !== undefined) {
-            const descriptor = effectiveProperties(object, environment).get(key);
+            const descriptor = effectiveProperties(object, frame.environment).get(key);
             const property = descriptor?.property;
             if (
               descriptor?.accessor &&
               property?.kind === "get" &&
-              !properties.get(object)?.has(key)
+              !state.properties.get(object)?.has(key)
             ) {
               const completion = inspect(
                 property.value,
                 [],
-                environment,
-                module,
+                frame.environment,
+                frame.module,
                 descriptor!.receiver,
               );
-              returned.set(node, completion.value);
+              state.returned.set(node, completion.value);
               if (completion.abrupt) {
-                abrupt = true;
-                exits.push(new Set(cleaned));
-                thrownExits.add(exits[exits.length - 1]);
-                throwStates.set(exits[exits.length - 1], snapshot());
+                frame.abrupt = true;
+                frame.exits.push(new Set(state.cleaned));
+                frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+                frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
               }
               return completion.normal;
             }
@@ -3052,34 +3330,34 @@ function undisposedResource(program: AnyNode): string | null {
       }
       if (node.type === "AwaitExpression") {
         if (!walk(node.argument)) return false;
-        const awaited = identity(node.argument, environment);
-        if (!asyncFunction && microtasks.length) drainMicrotasks();
-        const completion = promiseCompletions.get(awaited);
+        const awaited = identity(node.argument, frame.environment);
+        if (!frame.asyncFunction && state.microtasks.length) drainMicrotasks();
+        const completion = state.promiseCompletions.get(awaited);
         if (
-          asyncFunction &&
-          (pendingFetchPromises.has(awaited) ||
+          frame.asyncFunction &&
+          (state.pendingFetchPromises.has(awaited) ||
             completion?.normal ||
-            (pendingUserPromises.has(awaited) && !completion?.abrupt) ||
+            (state.pendingUserPromises.has(awaited) && !completion?.abrupt) ||
             !completion)
         )
-          pendingAwait = awaited;
+          frame.pendingAwait = awaited;
         if (completion?.abrupt) {
-          abrupt = true;
-          exits.push(new Set(cleaned));
-          thrownExits.add(exits[exits.length - 1]);
-          throwStates.set(exits[exits.length - 1], snapshot());
+          frame.abrupt = true;
+          frame.exits.push(new Set(state.cleaned));
+          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
         }
-        return !pendingAwait && (completion?.normal ?? true);
+        return !frame.pendingAwait && (completion?.normal ?? true);
       }
       if (node.type === "TaggedTemplateExpression") {
         if (!walk(node.tag) || !walk(node.quasi)) return false;
         const completion = inspect(
           node.tag,
           [{ type: "ArrayExpression", elements: [] }, ...node.quasi.expressions],
-          environment,
-          module,
+          frame.environment,
+          frame.module,
         );
-        if (completion.value) returned.set(node, completion.value);
+        if (completion.value) state.returned.set(node, completion.value);
         return completion.normal;
       }
       if (
@@ -3090,7 +3368,7 @@ function undisposedResource(program: AnyNode): string | null {
         if (!walk(node.left.object)) return false;
         if (node.left.computed && !walk(node.left.property)) return false;
         if (!walk(node.right) || visit(node) === false) return false;
-        returned.set(node, identity(node.right, environment));
+        state.returned.set(node, identity(node.right, frame.environment));
         return true;
       }
       const bindsValue =
@@ -3109,20 +3387,20 @@ function undisposedResource(program: AnyNode): string | null {
       }
       if (bindsValue && visit(node) === false) return false;
       if (node.type === "AssignmentExpression" && node.operator === "=")
-        returned.set(node, identity(node.right, environment));
+        state.returned.set(node, identity(node.right, frame.environment));
       if (node.type === "SequenceExpression")
-        returned.set(node, identity(node.expressions.at(-1), environment));
+        state.returned.set(node, identity(node.expressions.at(-1), frame.environment));
       if (node.type === "ReturnStatement" || node.type === "ThrowStatement") {
-        if (module) exitedDisposers.push(...disposers);
-        exits.push(new Set(cleaned));
+        if (frame.module) frame.exitedDisposers.push(...state.disposers);
+        frame.exits.push(new Set(state.cleaned));
         if (node.type === "ReturnStatement") {
-          normal = true;
-          returns.push(identity(node.argument, environment));
-          returnPaths.push(new Map(currentPath));
+          frame.normal = true;
+          frame.returns.push(identity(node.argument, frame.environment));
+          frame.returnPaths.push(new Map(state.currentPath));
         } else {
-          abrupt = true;
-          thrownExits.add(exits[exits.length - 1]);
-          throwStates.set(exits[exits.length - 1], snapshot());
+          frame.abrupt = true;
+          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot());
         }
         return false;
       }
@@ -3130,94 +3408,100 @@ function undisposedResource(program: AnyNode): string | null {
     };
     walk = (node) => {
       const continues = walkNode(node);
-      if (continues && !pendingAwait && node?.type && node.type !== "BlockStatement")
-        completed.add(node);
+      if (continues && !frame.pendingAwait && node?.type && node.type !== "BlockStatement")
+        frame.completed.add(node);
       return continues;
     };
     if (walk(root)) {
-      normal = true;
-      returns.push(
+      frame.normal = true;
+      frame.returns.push(
         root.type === "BlockStatement" || root.type === "Program"
           ? undefined
-          : identity(root, environment),
+          : identity(root, frame.environment),
       );
-      returnPaths.push(new Map(currentPath));
-      exits.push(new Set(cleaned));
+      frame.returnPaths.push(new Map(state.currentPath));
+      frame.exits.push(new Set(state.cleaned));
     }
-    for (const value of cleaned) {
-      if (exits.some((exit) => !exit.has(value))) cleaned.delete(value);
+    for (const value of state.cleaned) {
+      if (frame.exits.some((exit) => !exit.has(value))) state.cleaned.delete(value);
     }
-    if (module) disposers = [...new Set([...disposers, ...exitedDisposers])];
-    let value = returns[0];
-    if (!returns.every((item) => item === value)) {
+    if (frame.module)
+      state.disposers = [...new Set([...state.disposers, ...frame.exitedDisposers])];
+    let value = frame.returns[0];
+    if (!frame.returns.every((item) => item === value)) {
       value = {};
-      callbackChoices.set(
+      state.callbackChoices.set(
         value,
-        returns.flatMap((item) => callbackChoices.get(item) ?? [item]),
+        frame.returns.flatMap((item) => state.callbackChoices.get(item) ?? [item]),
       );
-      const handles = returns
-        .flatMap((item) => alternatives.get(item) ?? [item])
-        .filter((handle) => resources.some((resource) => resource.value === handle));
+      const handles = frame.returns
+        .flatMap((item) => state.alternatives.get(item) ?? [item])
+        .filter((handle) => state.resources.some((resource) => resource.value === handle));
       if (
         handles.every((handle) =>
-          returns.every(
+          frame.returns.every(
             (item, index) =>
-              (alternatives.get(item) ?? [item]).includes(handle) ||
-              [...(resourcePaths.get(handle) ?? [])].some(
+              (state.alternatives.get(item) ?? [item]).includes(handle) ||
+              [...(state.resourcePaths.get(handle) ?? [])].some(
                 ([condition, side]) =>
-                  returnPaths[index].has(condition) && returnPaths[index].get(condition) !== side,
+                  frame.returnPaths[index].has(condition) &&
+                  frame.returnPaths[index].get(condition) !== side,
               ),
           ),
         )
       )
-        alternatives.set(value, handles);
+        state.alternatives.set(value, handles);
     }
-    return { normal, abrupt, value, suspended: Boolean(suspendedAwait) };
+    return {
+      normal: frame.normal,
+      abrupt: frame.abrupt,
+      value,
+      suspended: Boolean(frame.suspendedAwait),
+    };
   }
   const drainMicrotasks = () => {
-    while (microtasks.length) {
-      const { callback, args, environment, result, resumeAwait, task } = microtasks.shift()!;
+    while (state.microtasks.length) {
+      const { callback, args, environment, result, resumeAwait, task } = state.microtasks.shift()!;
       if (task) {
         task();
         continue;
       }
       const completion = adoptPromise(inspect(callback, args ?? [], environment, true));
       if (resumeAwait)
-        for (const binding of values.keys()) {
-          if (environment.has(binding)) values.set(binding, environment.get(binding));
+        for (const binding of state.values.keys()) {
+          if (environment.has(binding)) state.values.set(binding, environment.get(binding));
         }
       if (result) {
-        promiseCompletions.set(result, completion);
-        if (completion.normal) promises.set(result, completion.value);
+        state.promiseCompletions.set(result, completion);
+        if (completion.normal) state.promises.set(result, completion.value);
         enqueueReactions(result, completion);
       }
     }
   };
-  evaluate(program, values, true);
+  evaluate(program, state.values, true);
   drainMicrotasks();
   const captureDisposalState = () => ({
-    cleaned: new Set(cleaned),
-    values: new Map(values),
-    properties: new Map([...properties].map(([key, entries]) => [key, new Map(entries)])),
-    resources: [...resources],
-    resourceCount: resources.length,
+    cleaned: new Set(state.cleaned),
+    values: new Map(state.values),
+    properties: new Map([...state.properties].map(([key, entries]) => [key, new Map(entries)])),
+    resources: [...state.resources],
+    resourceCount: state.resources.length,
   });
-  const restoreDisposalState = (state: ReturnType<typeof captureDisposalState>) => {
-    cleaned.clear();
-    for (const value of state.cleaned) cleaned.add(value);
-    values.clear();
-    for (const [key, value] of state.values) values.set(key, value);
-    properties.clear();
-    for (const [key, entries] of state.properties) properties.set(key, new Map(entries));
-    resources.splice(0, resources.length, ...state.resources);
+  const restoreDisposalState = (checkpoint: DisposalState) => {
+    state.cleaned.clear();
+    for (const value of checkpoint.cleaned) state.cleaned.add(value);
+    state.values.clear();
+    for (const [key, value] of checkpoint.values) state.values.set(key, value);
+    state.properties.clear();
+    for (const [key, entries] of checkpoint.properties) state.properties.set(key, new Map(entries));
+    state.resources.splice(0, state.resources.length, ...checkpoint.resources);
   };
-  const disposalStates = [captureDisposalState()];
+  state.disposalStates = [captureDisposalState()];
   const beforeListeners = captureDisposalState();
-  let truncatedListenerOrders = false;
   const fireListener = (listener: Listener) => {
-    if (cleaned.has(listener.value)) return;
-    const parentPath = currentPath;
-    currentPath = new Map([...parentPath, ...listener.path]);
+    if (state.cleaned.has(listener.value)) return;
+    const parentPath = state.currentPath;
+    state.currentPath = new Map([...parentPath, ...listener.path]);
     const event = {
       type: "ObjectExpression",
       properties: [
@@ -3231,24 +3515,24 @@ function undisposedResource(program: AnyNode): string | null {
       ],
     };
     const functionListener =
-      callbacks.has(listener.handler) ||
-      lexicalEnvironments.has(listener.handler) ||
+      state.callbacks.has(listener.handler) ||
+      state.lexicalEnvironments.has(listener.handler) ||
       ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
         listener.handler?.type,
       );
     for (let firing = 0; firing < (listener.once ? 1 : 8); firing++) {
-      if (cleaned.has(listener.value)) break;
+      if (state.cleaned.has(listener.value)) break;
       const beforeFiring = captureDisposalState();
-      timerSimulationDepth = 1;
-      if (listener.once) cleaned.add(listener.value);
-      const descriptor = effectiveProperties(listener.handler, values).get("handleEvent");
-      const classGetter = classGetters.get(listener.handler)?.get("handleEvent");
+      state.timerSimulationDepth = 1;
+      if (listener.once) state.cleaned.add(listener.value);
+      const descriptor = effectiveProperties(listener.handler, state.values).get("handleEvent");
+      const classGetter = state.classGetters.get(listener.handler)?.get("handleEvent");
       const getter =
-        !functionListener && !properties.get(listener.handler)?.has("handleEvent")
+        !functionListener && !state.properties.get(listener.handler)?.has("handleEvent")
           ? classGetter
-            ? inspect(classGetter, [], values, false, listener.handler)
+            ? inspect(classGetter, [], state.values, false, listener.handler)
             : descriptor?.accessor && descriptor.property.kind === "get"
-              ? inspect(descriptor.property.value, [], values, false, descriptor.receiver)
+              ? inspect(descriptor.property.value, [], state.values, false, descriptor.receiver)
               : undefined
           : undefined;
       const handler = getter
@@ -3260,20 +3544,20 @@ function undisposedResource(program: AnyNode): string | null {
               property: { type: "Identifier", name: "handleEvent" },
               computed: false,
             },
-            values,
+            state.values,
           );
       if (!getter || getter.normal)
         inspect(
           functionListener ? listener.handler : handler,
           [event],
-          values,
+          state.values,
           false,
           functionListener ? listener.receiver : listener.handler,
         );
-      timerSimulationDepth = 0;
+      state.timerSimulationDepth = 0;
       drainMicrotasks();
       const afterFiring = captureDisposalState();
-      disposalStates.push(afterFiring);
+      state.disposalStates.push(afterFiring);
       if (
         beforeFiring.resources.length === afterFiring.resources.length &&
         beforeFiring.cleaned.size === afterFiring.cleaned.size &&
@@ -3284,21 +3568,20 @@ function undisposedResource(program: AnyNode): string | null {
         break;
       if (
         firing === 7 &&
-        !cleaned.has(listener.value) &&
+        !state.cleaned.has(listener.value) &&
         beforeFiring.resources.length === afterFiring.resources.length
       )
-        truncatedListenerOrders = true;
+        state.truncatedListenerOrders = true;
     }
-    currentPath = parentPath;
+    state.currentPath = parentPath;
   };
-  let listenerOrderCount = 0;
   const fireOrders = (remaining: Listener[]) => {
-    if (listenerOrderCount++ >= 2048) {
-      truncatedListenerOrders = true;
+    if (state.listenerOrderCount++ >= 2048) {
+      state.truncatedListenerOrders = true;
       return;
     }
     if (!remaining.length) {
-      disposalStates.push(captureDisposalState());
+      state.disposalStates.push(captureDisposalState());
       return;
     }
     const before = captureDisposalState();
@@ -3309,18 +3592,18 @@ function undisposedResource(program: AnyNode): string | null {
     }
     restoreDisposalState(before);
   };
-  fireOrders(listeners);
+  fireOrders(state.listeners);
   restoreDisposalState(beforeListeners);
-  const fireSubscriptions = (state: ReturnType<typeof captureDisposalState>, depth: number) => {
+  const fireSubscriptions = (checkpoint: DisposalState, depth: number) => {
     if (depth === 2) return;
-    for (const { callback, environment } of subscriptions) {
-      restoreDisposalState(state);
-      timerSimulationDepth = 1;
+    for (const { callback, environment } of state.subscriptions) {
+      restoreDisposalState(checkpoint);
+      state.timerSimulationDepth = 1;
       inspect(callback, [], environment);
-      timerSimulationDepth = 0;
+      state.timerSimulationDepth = 0;
       drainMicrotasks();
       const emitted = captureDisposalState();
-      disposalStates.push(emitted);
+      state.disposalStates.push(emitted);
       fireSubscriptions(emitted, depth + 1);
     }
   };
@@ -3356,9 +3639,9 @@ function undisposedResource(program: AnyNode): string | null {
   };
   let timerOrderCount = 0;
   let truncatedTimerOrders = false;
-  for (const listenerState of disposalStates.slice()) {
+  for (const listenerState of state.disposalStates.slice()) {
     restoreDisposalState(listenerState);
-    const fireTimeouts = (remaining: typeof pendingTimeouts) => {
+    const fireTimeouts = (remaining: typeof state.pendingTimeouts) => {
       if (timerOrderCount++ >= 2048) {
         truncatedTimerOrders = true;
         return;
@@ -3374,56 +3657,61 @@ function undisposedResource(program: AnyNode): string | null {
       for (const [index, { timeout, callback, args, environment, delay }] of remaining.entries()) {
         if (knownDelays && Number(delay.value) !== earliest) continue;
         restoreDisposalState(before);
-        const scheduledBefore = pendingTimeouts.length;
-        if (resources.some((resource) => resource.value === timeout) && !cleaned.has(timeout)) {
-          const listenerCount = listeners.length;
-          timerSimulationDepth = 1;
+        const scheduledBefore = state.pendingTimeouts.length;
+        if (
+          state.resources.some((resource) => resource.value === timeout) &&
+          !state.cleaned.has(timeout)
+        ) {
+          const listenerCount = state.listeners.length;
+          state.timerSimulationDepth = 1;
           inspect(callback, args, environment, false);
-          timerSimulationDepth = 0;
+          state.timerSimulationDepth = 0;
           drainMicrotasks();
-          if (resources.find((resource) => resource.value === timeout)?.kind === "timeout")
-            cleaned.add(timeout);
-          disposalStates.push(captureDisposalState());
-          for (const listener of listeners.slice(listenerCount)) fireListener(listener);
-          if (resources.find((resource) => resource.value === timeout)?.kind === "interval") {
-            for (let firing = 1; firing < 8 && !cleaned.has(timeout); firing++) {
-              const nextListenerCount = listeners.length;
+          if (state.resources.find((resource) => resource.value === timeout)?.kind === "timeout")
+            state.cleaned.add(timeout);
+          state.disposalStates.push(captureDisposalState());
+          for (const listener of state.listeners.slice(listenerCount)) fireListener(listener);
+          if (state.resources.find((resource) => resource.value === timeout)?.kind === "interval") {
+            for (let firing = 1; firing < 8 && !state.cleaned.has(timeout); firing++) {
+              const nextListenerCount = state.listeners.length;
               inspect(callback, args, environment, false);
               drainMicrotasks();
-              disposalStates.push(captureDisposalState());
-              for (const listener of listeners.slice(nextListenerCount)) fireListener(listener);
+              state.disposalStates.push(captureDisposalState());
+              for (const listener of state.listeners.slice(nextListenerCount))
+                fireListener(listener);
             }
             if (
-              !cleaned.has(timeout) &&
-              hasConditionalCreation(callbacks.get(callback) ?? callback)
+              !state.cleaned.has(timeout) &&
+              hasConditionalCreation(state.callbacks.get(callback) ?? callback)
             )
               truncatedTimerOrders = true;
           }
         }
         fireTimeouts([
           ...remaining.filter((_, position) => position !== index),
-          ...pendingTimeouts.slice(scheduledBefore),
+          ...state.pendingTimeouts.slice(scheduledBefore),
         ]);
-        pendingTimeouts.length = scheduledBefore;
+        state.pendingTimeouts.length = scheduledBefore;
       }
       restoreDisposalState(before);
     };
-    fireTimeouts(pendingTimeouts.slice());
+    fireTimeouts(state.pendingTimeouts.slice());
   }
   let disposalLeak: string | undefined;
-  for (const state of disposalStates) {
-    restoreDisposalState(state);
-    const outcomes = disposers.map(({ callback: disposer, path: disposerPath }) => {
-      const resourceStart = resources.length;
-      cleaned.clear();
-      for (const value of state.cleaned) cleaned.add(value);
-      values.clear();
-      for (const [key, value] of state.values) values.set(key, value);
-      properties.clear();
-      for (const [key, entries] of state.properties) properties.set(key, new Map(entries));
+  for (const checkpoint of state.disposalStates) {
+    restoreDisposalState(checkpoint);
+    const outcomes = state.disposers.map(({ callback: disposer, path: disposerPath }) => {
+      const resourceStart = state.resources.length;
+      state.cleaned.clear();
+      for (const value of checkpoint.cleaned) state.cleaned.add(value);
+      state.values.clear();
+      for (const [key, value] of checkpoint.values) state.values.set(key, value);
+      state.properties.clear();
+      for (const [key, entries] of checkpoint.properties)
+        state.properties.set(key, new Map(entries));
       inspect(
-        callbacks.get(disposer) && !lexicalEnvironments.has(disposer)
-          ? callbacks.get(disposer)
+        state.callbacks.get(disposer) && !state.lexicalEnvironments.has(disposer)
+          ? state.callbacks.get(disposer)
           : disposer,
         [
           identity({
@@ -3444,44 +3732,52 @@ function undisposedResource(program: AnyNode): string | null {
         ],
       );
       if (
-        resources.some(
+        state.resources.some(
           (resource) => resource.value === disposer && resource.kind === "subscription",
         )
       )
-        cleaned.add(disposer);
-      disposalLeak ??= resources
+        state.cleaned.add(disposer);
+      disposalLeak ??= state.resources
         .slice(resourceStart)
-        .find((resource) => repeated.has(resource.value) || !cleaned.has(resource.value))?.kind;
-      for (const { callback, args, environment } of lateReactions) {
+        .find(
+          (resource) => state.repeated.has(resource.value) || !state.cleaned.has(resource.value),
+        )?.kind;
+      for (const { callback, args, environment } of state.lateReactions) {
         const beforeReactionState = captureDisposalState();
-        const beforeReaction = resources.length;
+        const beforeReaction = state.resources.length;
         inspect(callback, args, environment);
-        disposalLeak ??= resources
+        disposalLeak ??= state.resources
           .slice(beforeReaction)
-          .find((resource) => repeated.has(resource.value) || !cleaned.has(resource.value))?.kind;
+          .find(
+            (resource) => state.repeated.has(resource.value) || !state.cleaned.has(resource.value),
+          )?.kind;
         restoreDisposalState(beforeReactionState);
       }
-      resources.splice(resourceStart);
-      for (const resource of resources.slice(0, state.resourceCount)) {
-        const createdPath = resourcePaths.get(resource.value);
+      state.resources.splice(resourceStart);
+      for (const resource of state.resources.slice(0, checkpoint.resourceCount)) {
+        const createdPath = state.resourcePaths.get(resource.value);
         if (
           createdPath &&
           [...createdPath].some(
             ([choice, side]) => disposerPath.has(choice) && disposerPath.get(choice) !== side,
           )
         )
-          cleaned.add(resource.value);
+          state.cleaned.add(resource.value);
       }
-      return new Set(cleaned);
+      return new Set(state.cleaned);
     });
-    disposalLeak ??= resources
-      .slice(0, state.resourceCount)
+    disposalLeak ??= state.resources
+      .slice(0, checkpoint.resourceCount)
       .find(
         (resource) =>
-          repeated.has(resource.value) || outcomes.some((outcome) => !outcome.has(resource.value)),
+          state.repeated.has(resource.value) ||
+          outcomes.some((outcome) => !outcome.has(resource.value)),
       )?.kind;
   }
-  if (!disposalLeak && (truncatedListenerOrders || truncatedSetIteration || truncatedTimerOrders)) {
+  if (
+    !disposalLeak &&
+    (state.truncatedListenerOrders || state.truncatedSetIteration || truncatedTimerOrders)
+  ) {
     if (mayCreateResource(program)) return "resource";
   }
   return disposalLeak ?? null;
