@@ -92,7 +92,7 @@ export function outcomes(
   );
 }
 
-export function evaluateOutcomes(
+function evaluateOutcomes(
   node: Subject | null | undefined,
   path: Path,
   bindings: Bindings,

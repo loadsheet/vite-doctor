@@ -1,7 +1,7 @@
 import type { Expression, IdentifierReference, LabelIdentifier, Statement } from "oxc-parser";
 import { unwrapExpression, TYPE_AND_PARENS, type Node, type NodeOf } from "../../../../core/ast.js";
 import { knownLiteral, knownNullish, outcomes } from "./evaluate.js";
-import { isH3Reference, isHttpErrorMember } from "./http-errors.js";
+import { isH3Reference, isHttpErrorMember, nameOrValue } from "./http-errors.js";
 import {
   type Bindings,
   type ElementList,
@@ -42,12 +42,6 @@ function emptyName(): IdentifierReference {
   return synthetic<IdentifierReference>({ type: "Identifier", name: "" });
 }
 
-/** `key.name ?? key.value`: an identifier's name, or the value of a literal key (numbers stay numbers). */
-function keyValue(key: Node): unknown {
-  if (key.type === "Identifier" || key.type === "PrivateIdentifier") return key.name;
-  return key.type === "Literal" ? key.value : undefined;
-}
-
 function objectEntries(
   pattern: NodeOf<"ObjectPattern">,
   source: Subject | null | undefined,
@@ -59,7 +53,7 @@ function objectEntries(
   const properties = source?.type === "ObjectExpression" ? source.properties : undefined;
   for (const property of pattern.properties) {
     if (property.type === "RestElement") continue;
-    const key = property.computed ? knownLiteral(property.key, path) : keyValue(property.key);
+    const key = property.computed ? knownLiteral(property.key, path) : nameOrValue(property.key);
     const uncertain =
       !properties ||
       properties.some(
@@ -70,7 +64,7 @@ function objectEntries(
     const matching = properties?.findLast(
       (item) =>
         item.type === "Property" &&
-        (item.computed ? knownLiteral(item.key, known) : keyValue(item.key)) === key,
+        (item.computed ? knownLiteral(item.key, known) : nameOrValue(item.key)) === key,
     );
     const unknown: Unknown = { type: "UnknownExpression" };
     entries.push([
