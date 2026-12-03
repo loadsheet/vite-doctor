@@ -5,7 +5,7 @@ const ruleFileImports = ["node:fs", "fs", "node:fs/promises", "fs/promises"].map
   name,
   message: "Rules read files through ctx.fs so Doctor can track their inputs.",
 }));
-const ruleHelperImports = {
+const untrackedReadHelpers = {
   group: ["**/core/internal/runtime-graph.js", "**/core/internal/source-inventory.js"],
   importNames: ["isNuxtManifestConfigurationCurrent", "selectScanFiles"],
   message: "This helper reads files Doctor cannot track as Rule inputs.",
@@ -35,7 +35,10 @@ export default defineConfig({
         rules: {
           "no-restricted-imports": [
             "error",
-            { paths: ruleFileImports, patterns: [ruleHelperImports] },
+            {
+              paths: ruleFileImports,
+              patterns: [untrackedReadHelpers],
+            },
           ],
           "no-restricted-properties": [
             "error",
@@ -61,8 +64,13 @@ export default defineConfig({
       {
         // Typed AST code. A directory joins this list once it no longer uses `AnyNode`.
         // A later override replaces an earlier rule's options, so this entry repeats the ctx.fs
-        // import restrictions for the rule-pack directories listed here.
-        files: ["src/core/ast.ts", "src/rule-packs/mcp/**/*.ts", "src/rule-packs/pinia/**/*.ts"],
+        // import restrictions for the rule-pack directories it lists.
+        files: [
+          "src/core/ast.ts",
+          "src/rule-packs/mcp/**/*.ts",
+          "src/rule-packs/pinia/**/*.ts",
+          "src/rule-packs/typescript/**/*.ts",
+        ],
         rules: {
           "typescript/no-explicit-any": "error",
           "typescript/no-unnecessary-type-assertion": "error",
@@ -72,7 +80,7 @@ export default defineConfig({
             {
               paths: ruleFileImports,
               patterns: [
-                ruleHelperImports,
+                untrackedReadHelpers,
                 {
                   group: ["**"],
                   importNames: ["AnyNode"],

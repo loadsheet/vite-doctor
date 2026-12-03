@@ -1,5 +1,5 @@
 import { createRule } from "../../../core/index.js";
-import { report, type AnyNode } from "./shared.js";
+import { report } from "./shared.js";
 
 import { createTypeAliasResolver } from "./type-aliases.js";
 
@@ -31,7 +31,7 @@ export const noUnknownTypeAliases = createRule({
   },
   create(ctx) {
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         const resolver = createTypeAliasResolver(node);
         for (const declaration of resolver.aliases) {
           if (!resolver.resolvesToKeyword(declaration.typeAnnotation, "TSUnknownKeyword")) continue;

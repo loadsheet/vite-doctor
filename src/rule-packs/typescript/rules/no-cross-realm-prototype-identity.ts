@@ -1,5 +1,5 @@
 import { createRule } from "../../../core/index.js";
-import { isTypeScriptSource, report, type AnyNode } from "./shared.js";
+import { isTypeScriptSource, report } from "./shared.js";
 import { createLocalEvidence, expression } from "./local-evidence.js";
 import {
   REALM_CLASSES,
@@ -11,6 +11,7 @@ import {
   type LocalEvidence,
   type Origin,
 } from "./cross-realm.js";
+import type { Node, NodeOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/boundaries/no-cross-realm-prototype-identity";
 
@@ -18,7 +19,7 @@ const PLAIN_OBJECT_FIX =
   "Check for a plain object without comparing prototypes: const prototype = Object.getPrototypeOf(value); prototype === null || Object.getPrototypeOf(prototype) === null.";
 
 type Intrinsic = { className: string; form: "prototype" | "constructor" };
-type Foreign = { origin: Origin; subject: AnyNode };
+type Foreign = { origin: Origin; subject: Node };
 
 export const noCrossRealmPrototypeIdentity = createRule({
   meta: {
@@ -54,23 +55,24 @@ export const noCrossRealmPrototypeIdentity = createRule({
     let reach: ReturnType<typeof foreignRealmReach>;
 
     // `Object.prototype` or `Array`, read from the global scope.
-    function intrinsic(node: AnyNode): Intrinsic | undefined {
+    function intrinsic(node: Node): Intrinsic | undefined {
       const value = expression(node, true);
-      if (value?.type === "Identifier")
+      if (value.type === "Identifier")
         return isGlobalClass(value) ? { className: value.name, form: "constructor" } : undefined;
       if (
-        value?.type === "MemberExpression" &&
+        value.type === "MemberExpression" &&
         !value.computed &&
-        value.property?.name === "prototype" &&
-        isGlobalClass(expression(value.object, true))
-      )
-        return { className: expression(value.object, true).name, form: "prototype" };
+        value.property.name === "prototype"
+      ) {
+        const object = expression(value.object, true);
+        if (isGlobalClass(object)) return { className: object.name, form: "prototype" };
+      }
       return undefined;
     }
 
-    function isGlobalClass(node: AnyNode): boolean {
+    function isGlobalClass(node: Node): node is NodeOf<"Identifier"> {
       return (
-        node?.type === "Identifier" &&
+        node.type === "Identifier" &&
         Object.hasOwn(REALM_CLASSES, node.name) &&
         !evidence.binding(node)
       );
@@ -78,22 +80,28 @@ export const noCrossRealmPrototypeIdentity = createRule({
 
     // The prototype of a value from another realm, and that prototype's own prototypes, belong to
     // the same realm.
-    function foreignPrototype(node: AnyNode, depth = 0): Foreign | undefined {
+    function foreignPrototype(node: Node, depth = 0): Foreign | undefined {
       const value = expression(node, true);
       if (depth > 4) return undefined;
-      if (value?.type === "CallExpression") {
+      if (value.type === "CallExpression") {
         const callee = expression(value.callee, true);
         if (
-          callee?.type !== "MemberExpression" ||
+          callee.type !== "MemberExpression" ||
           callee.computed ||
-          callee.property?.name !== "getPrototypeOf" ||
-          !["Object", "Reflect"].includes(expression(callee.object, true)?.name) ||
-          evidence.binding(expression(callee.object, true))
+          callee.property.name !== "getPrototypeOf"
         )
           return undefined;
-        return foreignValue(value.arguments?.[0], depth + 1);
+        const object = expression(callee.object, true);
+        if (
+          object.type !== "Identifier" ||
+          !["Object", "Reflect"].includes(object.name) ||
+          evidence.binding(object)
+        )
+          return undefined;
+        const argument = value.arguments.at(0);
+        return argument ? foreignValue(argument, depth + 1) : undefined;
       }
-      if (value?.type !== "Identifier") return undefined;
+      if (value.type !== "Identifier") return undefined;
       const binding = evidence.binding(value);
       if (!binding || binding.written || binding.kind !== "const" || !binding.init)
         return undefined;
@@ -101,25 +109,25 @@ export const noCrossRealmPrototypeIdentity = createRule({
       return foreignPrototype(binding.init, depth + 1);
     }
 
-    function foreignValue(node: AnyNode, depth: number): Foreign | undefined {
+    function foreignValue(node: Node, depth: number): Foreign | undefined {
       const origin = crossRealmOrigin(evidence, node);
       if (origin) return { origin, subject: expression(node, true) };
       return foreignPrototype(node, depth);
     }
 
-    function foreignConstructor(node: AnyNode): Foreign | undefined {
+    function foreignConstructor(node: Node): Foreign | undefined {
       const value = expression(node, true);
-      if (value?.type !== "MemberExpression" || value.computed) return undefined;
-      if (value.property?.name !== "constructor") return undefined;
+      if (value.type !== "MemberExpression" || value.computed) return undefined;
+      if (value.property.name !== "constructor") return undefined;
       return foreignValue(value.object, 0);
     }
 
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         evidence = createLocalEvidence(node);
         reach = foreignRealmReach(ctx, node, evidence);
       },
-      BinaryExpression(node: AnyNode) {
+      BinaryExpression(node) {
         if (!reach || !["===", "!==", "==", "!="].includes(node.operator)) return;
         for (const [value, other] of [
           [node.left, node.right],
@@ -136,7 +144,7 @@ export const noCrossRealmPrototypeIdentity = createRule({
           if (!foreign) continue;
           const { className, form } = target;
           if (
-            foreign.subject?.type === "Identifier" &&
+            foreign.subject.type === "Identifier" &&
             hasRealmSafeAlternative(node, className, foreign.subject.name)
           )
             return;
