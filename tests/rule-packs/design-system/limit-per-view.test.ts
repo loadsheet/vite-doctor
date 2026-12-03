@@ -2,11 +2,8 @@ import { expect, test } from "vite-plus/test";
 import { nuxtAppInputSignature } from "../../../src/core/internal/nuxt-app-inputs.ts";
 import { runProjectFixture } from "../../../src/core/testkit.ts";
 import { runViteDoctor } from "../../../src/doctor.ts";
-import {
-  limitPerView,
-  parseContract,
-  unreadableContract,
-} from "../../../src/rule-packs/design-system/index.ts";
+import { parseContract } from "../../../src/rule-packs/design-system/contracts.ts";
+import { limitPerView, unreadableContract } from "../../../src/rule-packs/design-system/index.ts";
 import { withFixture, writeFileManifest } from "../nuxt/nuxt-modern-rules-fixture.ts";
 
 const NUXT_UI = { "@nuxt/ui": "^4.0.0" };
