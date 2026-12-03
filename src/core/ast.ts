@@ -34,6 +34,18 @@ export function parentOf(node: Node | null | undefined): Node | undefined {
   return node ? (node as Node & Linked)[PARENT] : undefined;
 }
 
+/**
+ * The oxc node behind a node that scope analysis returns, such as a definition's `name` or `node`.
+ * Doctor runs `@typescript-eslint/scope-manager` on the oxc AST, so its TS-ESTree nodes are oxc
+ * nodes.
+ */
+export function scopeNode(node: { type: string }): Node;
+export function scopeNode(node: { type: string } | null | undefined): Node | undefined;
+export function scopeNode(node: { type: string } | null | undefined): Node | undefined {
+  // Boundary: scope-manager's TS-ESTree types describe the oxc nodes it was given.
+  return (node ?? undefined) as Node | undefined;
+}
+
 export function setParent(node: object, parent: object) {
   if (Reflect.get(node, PARENT) === parent) return;
   try {
