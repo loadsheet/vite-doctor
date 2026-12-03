@@ -66,6 +66,7 @@ export function expression<T extends MaybeNode>(node: T, unwrapAssertions = fals
 export function arrayMethod(input: MaybeNode): { object: Node; name: string } | null {
   const node = expression(input);
   if (node?.type !== "MemberExpression" || node.optional) return null;
+  if (node.property.type === "TemplateLiteral") return null;
   const name = memberName(node);
   return name === undefined ? null : { object: expression(node.object), name };
 }

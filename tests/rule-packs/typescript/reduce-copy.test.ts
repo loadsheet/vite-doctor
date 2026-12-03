@@ -8,6 +8,12 @@ import { getRuleDocuments, getDiagnosticDocuments } from "../../../docs/rules/so
 
 const cases: [string, string, number][] = [
   ["default accumulator", "items.reduce((acc = [], item) => acc.concat(item), [])", 1],
+  ["string-literal method", 'items["reduce"]((acc, item) => acc.concat(item), [])', 1],
+  [
+    "template-literal method on a non-array",
+    "const once = { reduce(fn: (x: object) => object, init: object) { return fn(init); } }; once[`reduce`]((x) => Object.assign({}, x), {});",
+    0,
+  ],
   [
     "default reassigned",
     "items.reduce((acc = [], item) => { acc = item; return acc.slice() }, [])",

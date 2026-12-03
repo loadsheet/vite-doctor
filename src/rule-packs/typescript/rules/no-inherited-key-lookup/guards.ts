@@ -122,9 +122,9 @@ function guardMatches(state: InheritedKeyState, test: MaybeNode, lookup: Lookup)
       sameStableValue(state, guard.key, lookup.key)
     );
   if (test?.type === "CallExpression" && arrayGuard(state, test) && lookup.kind === "read") {
-    const read = expression(test.arguments[0]);
+    const read = expression(test.arguments.at(0));
     return (
-      read.type === "MemberExpression" &&
+      read?.type === "MemberExpression" &&
       read.computed &&
       sameStableValue(state, read.object, lookup.record) &&
       sameStableValue(state, read.property, lookup.key)
