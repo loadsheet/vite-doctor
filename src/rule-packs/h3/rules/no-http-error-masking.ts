@@ -356,1339 +356,1319 @@ function evaluateOutcomes(
   if (children) return childOutcomes(evaluation, children);
   if (node.type === "MemberExpression") return memberOutcomes(evaluation);
   return callOutcomes(evaluation);
+}
 
-  function blockOutcomes(evaluation: Evaluation): Path[] {
-    const { node, path, bindings, conditions, normal } = evaluation;
-    const locals = blockBindings(node);
-    const functions = new Map(path.functions);
-    const objects = new Map(path.objects);
-    const promises = new Map(path.promises);
-    for (const name of locals) functions.delete(path.resolveBinding({ name } as AnyNode, node));
-    for (const name of locals) objects.delete(path.resolveBinding({ name } as AnyNode, node));
-    for (const name of locals) promises.delete(path.resolveBinding({ name } as AnyNode, node));
-    for (const statement of node.body) {
-      if (statement.type === "FunctionDeclaration" && statement.id)
-        functions.set(path.resolveBinding(statement.id), statement);
-    }
-    const uninitialized = lexicalTDZ(node, path);
-    const scopedBindings = new Map(bindings);
-    const scopedConditions = new Map(normal.conditions);
-    for (const name of locals) {
-      scopedBindings.delete(path.resolveBinding({ name } as AnyNode, node));
-      scopedConditions.delete(conditionKey({ name } as AnyNode, path, node));
-    }
-    let paths: Path[] = [
-      {
-        ...normal,
-        bindings: scopedBindings,
-        functions,
-        objects,
-        promises,
-        conditions: scopedConditions,
-        uninitialized,
-      },
-    ];
-    for (const statement of node.body) {
-      const next = paths.flatMap((current) =>
-        current.outcome === "normal"
-          ? outcomes(statement, current, scopedBindings, conditions)
-          : [current],
-      );
-      paths = [
-        ...new Map(
-          next.map((current) => [
-            pathKey([
-              current.outcome,
-              current.label,
-              [...(current.uninitialized ?? [])].map((binding) => binding.start),
-              current.value,
-              [...(current.errors ?? [])],
-              [...(current.literals ?? [])].map(([node, value]) => [node.start, value]),
-              [...(current.bindings ?? [])].map(([binding, value]) => [binding?.start, value]),
-              [...current.conditions].sort(([a], [b]) => a.localeCompare(b)),
-              [...(current.functions ?? [])]
-                .map(([binding, fn]) => [binding.start, fn.start])
-                .sort(([a], [b]) => a - b),
-              [...(current.objects ?? [])]
-                .map(([binding, object]) => [binding.start, object.start])
-                .sort(([a], [b]) => a - b),
-              [...(current.promises ?? [])].map(([binding, value]) => [binding.start, value]),
-            ]),
-            current,
+function blockOutcomes(evaluation: Evaluation): Path[] {
+  const { node, path, bindings, conditions, normal } = evaluation;
+  const locals = blockBindings(node);
+  const functions = new Map(path.functions);
+  const objects = new Map(path.objects);
+  const promises = new Map(path.promises);
+  for (const name of locals) functions.delete(path.resolveBinding({ name } as AnyNode, node));
+  for (const name of locals) objects.delete(path.resolveBinding({ name } as AnyNode, node));
+  for (const name of locals) promises.delete(path.resolveBinding({ name } as AnyNode, node));
+  for (const statement of node.body) {
+    if (statement.type === "FunctionDeclaration" && statement.id)
+      functions.set(path.resolveBinding(statement.id), statement);
+  }
+  const uninitialized = lexicalTDZ(node, path);
+  const scopedBindings = new Map(bindings);
+  const scopedConditions = new Map(normal.conditions);
+  for (const name of locals) {
+    scopedBindings.delete(path.resolveBinding({ name } as AnyNode, node));
+    scopedConditions.delete(conditionKey({ name } as AnyNode, path, node));
+  }
+  let paths: Path[] = [
+    {
+      ...normal,
+      bindings: scopedBindings,
+      functions,
+      objects,
+      promises,
+      conditions: scopedConditions,
+      uninitialized,
+    },
+  ];
+  for (const statement of node.body) {
+    const next = paths.flatMap((current) =>
+      current.outcome === "normal"
+        ? outcomes(statement, current, scopedBindings, conditions)
+        : [current],
+    );
+    paths = [
+      ...new Map(
+        next.map((current) => [
+          pathKey([
+            current.outcome,
+            current.label,
+            [...(current.uninitialized ?? [])].map((binding) => binding.start),
+            current.value,
+            [...(current.errors ?? [])],
+            [...(current.literals ?? [])].map(([node, value]) => [node.start, value]),
+            [...(current.bindings ?? [])].map(([binding, value]) => [binding?.start, value]),
+            [...current.conditions].sort(([a], [b]) => a.localeCompare(b)),
+            [...(current.functions ?? [])]
+              .map(([binding, fn]) => [binding.start, fn.start])
+              .sort(([a], [b]) => a - b),
+            [...(current.objects ?? [])]
+              .map(([binding, object]) => [binding.start, object.start])
+              .sort(([a], [b]) => a - b),
+            [...(current.promises ?? [])].map(([binding, value]) => [binding.start, value]),
           ]),
-        ).values(),
-      ];
-    }
-    return paths.map((current) => {
-      const restored = new Map(current.conditions);
-      for (const name of locals) {
-        const key = conditionKey({ name } as AnyNode, path, node);
-        restored.delete(key);
-        if (path.conditions.has(key)) restored.set(key, path.conditions.get(key)!);
-      }
-      const restoredBindings = new Map(current.bindings);
-      for (const name of locals) {
-        const binding = path.resolveBinding({ name } as AnyNode, node);
-        restoredBindings.delete(binding);
-        if (bindings.has(binding)) restoredBindings.set(binding, bindings.get(binding)!);
-      }
-      const restoredFunctions = new Map(current.functions);
-      const restoredObjects = new Map(current.objects);
-      const restoredPromises = new Map(current.promises);
-      for (const name of locals) {
-        const binding = path.resolveBinding({ name } as AnyNode, node);
-        restoredFunctions.delete(binding);
-        restoredObjects.delete(binding);
-        restoredPromises.delete(binding);
-        if (path.functions?.has(binding))
-          restoredFunctions.set(binding, path.functions.get(binding)!);
-        if (path.objects?.has(binding)) restoredObjects.set(binding, path.objects.get(binding)!);
-        if (path.promises?.has(binding)) restoredPromises.set(binding, path.promises.get(binding)!);
-      }
-      return {
-        ...current,
-        bindings: restoredBindings,
-        functions: restoredFunctions,
-        objects: restoredObjects,
-        promises: restoredPromises,
-        conditions: restored,
-      };
-    });
-  }
-
-  function throwOutcomes(evaluation: Evaluation): Path[] {
-    const { node, bindings, conditions, normal } = evaluation;
-    const argument = unwrapExpression(node.argument, TYPE_AND_PARENS);
-    if (argument?.type === "ConditionalExpression")
-      return conditionPaths(argument.test, normal, bindings, conditions).flatMap(
-        ({ path, value }) =>
-          path.outcome === "normal"
-            ? outcomes(
-                {
-                  type: "ThrowStatement",
-                  argument: value ? argument.consequent : argument.alternate,
-                },
-                path,
-                bindings,
-                conditions,
-              )
-            : [path],
-      );
-    return outcomes(argument, normal, bindings, conditions).map((current) => {
-      if (current.outcome !== "normal") return current;
-      const outcome =
-        errorStatus(
-          current.value && "error" in current.value ? current.value.error : undefined,
           current,
-        ) ?? (current.value && "literal" in current.value ? "server-error" : "throw");
-      return {
-        ...current,
-        outcome:
-          outcome === "throw" && argument?.type === "ObjectExpression" ? "server-error" : outcome,
-      };
-    });
-  }
-
-  function labeledOutcomes(evaluation: Evaluation): Path[] {
-    const { node, bindings, conditions, normal } = evaluation;
-    const labels = new Set<string>();
-    let body = node;
-    while (body.type === "LabeledStatement") {
-      labels.add(body.label.name);
-      body = body.body;
-    }
-    const paths = isLoop(body)
-      ? loopOutcomes(body, normal, bindings, conditions, labels)
-      : outcomes(body, normal, bindings, conditions);
-    return paths.map((current) =>
-      current.outcome === "break" && current.label && labels.has(current.label)
-        ? { ...current, outcome: "normal", label: undefined }
-        : current,
-    );
-  }
-
-  function switchOutcomes(evaluation: Evaluation): Path[] {
-    const { node, bindings, conditions, normal } = evaluation;
-    const cases: AnyNode[] = node.cases;
-    return switchEntries(node, normal, bindings, conditions).flatMap(({ path, entry }) => {
-      if (entry === -1) return [path];
-      return outcomes(
-        { type: "BlockStatement", body: cases.slice(entry).flatMap((item) => item.consequent) },
-        path,
-        bindings,
-        conditions,
-      ).map((current) =>
-        current.outcome === "break" && !current.label
-          ? { ...current, outcome: "normal" as const }
-          : current,
-      );
-    });
-  }
-
-  function declarationOutcomes(evaluation: Evaluation): Path[] {
-    const { node, bindings, conditions, normal } = evaluation;
-    let paths: Path[] = [normal];
-    for (const declaration of node.declarations) {
-      paths = paths.flatMap((current) => {
-        if (current.outcome !== "normal") return [current];
-        return outcomes(declaration.init, current, bindings, conditions)
-          .flatMap((evaluated) =>
-            patternOutcomes(declaration.id, declaration.init, evaluated, conditions, evaluated),
-          )
-          .map((evaluated) => {
-            if (evaluated.outcome !== "normal") return evaluated;
-            const next = new Map(evaluated.conditions);
-            const values = new Map(evaluated.bindings);
-            const functions = new Map(evaluated.functions);
-            const objects = new Map(evaluated.objects);
-            for (const name of bindingNames(declaration.id)) {
-              if (declaration.id.type === "Identifier")
-                next.delete(conditionKey({ name } as AnyNode, evaluated, declaration.id));
-              if (declaration.init && declaration.id.type === "Identifier") {
-                functions.delete(evaluated.resolveBinding({ name } as AnyNode, declaration.id));
-                objects.delete(evaluated.resolveBinding({ name } as AnyNode, declaration.id));
-                values.delete(evaluated.resolveBinding({ name } as AnyNode, declaration.id));
-              }
-            }
-            if (declaration.id.type === "Identifier") {
-              const name = declaration.id.name;
-              const initializer = unwrapExpression(declaration.init, TYPE_AND_PARENS);
-              const fn = isLocalCallable(initializer)
-                ? initializer
-                : initializer?.type === "Identifier"
-                  ? evaluated.functions?.get(evaluated.resolveBinding(initializer))
-                  : undefined;
-              if (fn) functions.set(evaluated.resolveBinding(declaration.id), fn);
-              const object =
-                initializer?.type === "ObjectExpression"
-                  ? initializer
-                  : initializer?.type === "Identifier"
-                    ? evaluated.objects?.get(evaluated.resolveBinding(initializer))
-                    : undefined;
-              if (object) objects.set(evaluated.resolveBinding(declaration.id), object);
-              const value = evaluated.value;
-              if (value && "error" in value)
-                values.set(evaluated.resolveBinding(declaration.id), value.error);
-              if (
-                declaration.init?.type === "Literal" &&
-                typeof declaration.init.value === "boolean" &&
-                conditions.has(name)
-              )
-                next.set(conditionKey(declaration.id, evaluated), declaration.init.value);
-            }
-            const literals = new Map(evaluated.literals);
-            const promises = new Map(evaluated.promises);
-            const uninitialized = new Set(evaluated.uninitialized);
-            for (const name of bindingNames(declaration.id)) {
-              const reference =
-                declaration.id.type === "Identifier"
-                  ? declaration.id
-                  : { ...declaration.id, type: "Identifier", name };
-              const binding = evaluated.resolveBinding(reference, declaration.id);
-              if (binding) {
-                if (declaration.id.type === "Identifier") literals.delete(binding);
-                if (declaration.id.type === "Identifier") promises.delete(binding);
-                uninitialized.delete(binding);
-                if (
-                  declaration.id.type === "Identifier" &&
-                  evaluated.value &&
-                  "literal" in evaluated.value
-                )
-                  literals.set(binding, evaluated.value);
-                if (
-                  declaration.id.type === "Identifier" &&
-                  evaluated.value &&
-                  "promise" in evaluated.value
-                )
-                  promises.set(binding, evaluated.value);
-                else if (declaration.id.type === "Identifier" && !declaration.init)
-                  literals.set(binding, { literal: undefined });
-              }
-            }
-            return {
-              ...evaluated,
-              value: undefined,
-              bindings: values,
-              functions,
-              objects,
-              conditions: next,
-              literals,
-              promises,
-              uninitialized,
-            };
-          });
-      });
-    }
-    return paths;
-  }
-
-  function classOutcomes(evaluation: Evaluation): Path[] {
-    const { node, bindings, conditions, normal } = evaluation;
-    const uninitialized = new Set(normal.uninitialized);
-    if (node.id) uninitialized.add(normal.resolveBinding(node.id));
-    let paths = outcomes(node.superClass, { ...normal, uninitialized }, bindings, conditions);
-    paths = paths.map((current) => {
-      if (current.outcome !== "normal" || !node.superClass) return current;
-      const base = unwrapExpression(node.superClass, TYPE_AND_PARENS);
-      const resolved =
-        base?.type === "Identifier" ? current.functions?.get(current.resolveBinding(base)) : base;
-      if (resolved?.type !== "ClassDeclaration" && resolved?.type !== "ClassExpression")
-        return current;
-      return {
-        ...current,
-        superClasses: new Map(current.superClasses).set(node, resolved),
-      };
-    });
-    for (const member of node.body.body) {
-      if (member.computed)
-        paths = paths.flatMap((current) =>
-          current.outcome === "normal"
-            ? outcomes(member.key, current, bindings, conditions)
-            : [current],
-        );
-    }
-    paths = paths.map((current) => {
-      const uninitialized = new Set(current.uninitialized);
-      if (node.id) uninitialized.delete(current.resolveBinding(node.id));
-      return { ...current, uninitialized };
-    });
-    for (const member of node.body.body) {
-      const initializer =
-        member.type === "StaticBlock"
-          ? { ...member, type: "BlockStatement" }
-          : member.static && member.type === "PropertyDefinition"
-            ? member.value
-            : undefined;
-      if (initializer)
-        paths = paths.flatMap((current) =>
-          current.outcome === "normal"
-            ? outcomes(initializer, current, bindings, conditions)
-            : [current],
-        );
-    }
-    return paths.map((current) => {
-      if (current.outcome !== "normal") return current;
-      const uninitialized = new Set(current.uninitialized);
-      if (node.id) uninitialized.delete(node.id);
-      const functions = new Map(current.functions);
-      if (node.type === "ClassDeclaration" && node.id)
-        functions.set(
-          current.resolveBinding({ name: node.id.name } as AnyNode, parentOf(node)) ??
-            current.resolveBinding(node.id) ??
-            node.id,
-          node,
-        );
-      return { ...current, uninitialized, functions, value: undefined };
-    });
-  }
-
-  function updateOutcomes(evaluation: Evaluation): Path[] {
-    const { node, bindings, conditions, normal } = evaluation;
-    return outcomes(node.argument, normal, bindings, conditions).map((current) => {
-      if (current.outcome !== "normal") return current;
-      const member = node.argument;
-      const previous = current.value;
-      const value =
-        previous && "literal" in previous && typeof previous.literal === "number"
-          ? previous.literal + (node.operator === "++" ? 1 : -1)
-          : undefined;
-      const errors = new Map(current.errors);
-      const literals = new Map(current.literals);
-      if (member.type === "MemberExpression" && member.object.type === "Identifier") {
-        const property = member.computed
-          ? knownLiteral(member.property, current)
-          : member.property.name;
-        const error = current.bindings?.get(current.resolveBinding(member.object));
-        if (error && (property === "statusCode" || property === "status"))
-          errors.set(error.id, value ?? "throw");
-      } else if (member.type === "Identifier") {
-        const binding = current.resolveBinding(member);
-        literals.delete(binding);
-        if (value !== undefined) literals.set(binding, { literal: value });
-      }
-      return {
-        ...current,
-        errors,
-        literals,
-        value: node.prefix ? (value === undefined ? undefined : { literal: value }) : previous,
-      };
-    });
-  }
-
-  function assignmentOutcomes(evaluation: Evaluation): Path[] {
-    const { node: assignment, bindings, conditions, normal } = evaluation;
-    const logical = ["&&=", "||=", "??="].includes(assignment.operator);
-    const targets =
-      assignment.left.type === "MemberExpression" || logical
-        ? outcomes(assignment.left, normal, bindings, conditions)
-        : [normal];
-    return targets
-      .flatMap((target) => {
-        if (target.outcome !== "normal") return [{ target, evaluated: target, skipped: true }];
-        if (logical) {
-          const value = target.value;
-          const literal = value && "literal" in value ? value.literal : undefined;
-          const truthy = value && ("error" in value || (literal !== undefined && !!literal));
-          const known = value && ("error" in value || "literal" in value);
-          const shouldEvaluate =
-            assignment.operator === "??="
-              ? literal == null && !truthy
-              : assignment.operator === "&&="
-                ? truthy
-                : !truthy;
-          if (known && !shouldEvaluate) return [{ target, evaluated: target, skipped: true }];
-          const evaluated = outcomes(assignment.right, target, bindings, conditions).map(
-            (result) => ({ target, evaluated: result, skipped: false }),
-          );
-          return known ? evaluated : [{ target, evaluated: target, skipped: true }, ...evaluated];
-        }
-        return outcomes(assignment.right, target, bindings, conditions).map((evaluated) => ({
-          target,
-          evaluated,
-          skipped: false,
-        }));
-      })
-      .map(({ target, evaluated, skipped }) =>
-        assignmentResult(evaluation, target, evaluated, skipped),
-      );
-  }
-
-  function assignmentResult(
-    evaluation: Evaluation,
-    target: Path,
-    evaluated: Path,
-    skipped: boolean,
-  ): Path {
-    const { node: assignment, conditions } = evaluation;
-    if (skipped) return evaluated;
-    if (evaluated.outcome !== "normal") return evaluated;
-    if (isArrayIterator(assignment.left, target)) {
-      const iterator = unwrapExpression(assignment.right, TYPE_AND_PARENS);
-      const elements =
-        iterator?.generator && iterator.body?.type === "BlockStatement"
-          ? iterator.body.body.map((statement: AnyNode) =>
-              statement.type === "ExpressionStatement" &&
-              statement.expression.type === "YieldExpression"
-                ? unwrapExpression(statement.expression.argument, TYPE_AND_PARENS)
-                : undefined,
-            )
-          : undefined;
-      evaluated = {
-        ...evaluated,
-        arrayIteratorElements: elements?.every((element: AnyNode) => element?.type === "Literal")
-          ? elements
-          : null,
-      };
-    }
-    if (
-      assignment.left.type === "MemberExpression" &&
-      assignment.left.object.type === "Identifier"
-    ) {
-      const member = assignment.left;
-      const objects = new Map(evaluated.objects);
-      const object = objects.get(evaluated.resolveBinding(member.object));
-      if (object)
-        for (const [binding, candidate] of objects)
-          if (candidate === object) objects.delete(binding);
-      evaluated = { ...evaluated, objects };
-      const property = member.computed
-        ? knownLiteral(member.property, target)
-        : member.property.name;
-      if (property === "statusCode" || property === "status") {
-        const error = target.bindings?.get(target.resolveBinding(member.object));
-        const errors = new Map(evaluated.errors);
-        const previous = error && errorStatus(error, target);
-        const operand =
-          evaluated.value && "literal" in evaluated.value ? evaluated.value.literal : undefined;
-        const status =
-          assignment.operator === "="
-            ? operand
-            : typeof previous === "number" && typeof operand === "number"
-              ? compoundStatus(assignment.operator, previous, operand)
-              : undefined;
-        if (error) errors.set(error.id, typeof status === "number" ? status : "throw");
-        return { ...evaluated, errors };
-      }
-    }
-    if (assignment.left.type === "Identifier") {
-      const next = new Map(evaluated.conditions);
-      const values = new Map(evaluated.bindings);
-      const functions = new Map(evaluated.functions);
-      const objects = new Map(evaluated.objects);
-      const binding = evaluated.resolveBinding(assignment.left);
-      if (parentOf(binding)?.type === "FunctionExpression" && parentOf(binding).id === binding)
-        return { ...evaluated, outcome: "throw" };
-      functions.delete(binding);
-      objects.delete(binding);
-      const source = unwrapExpression(assignment.right, TYPE_AND_PARENS);
-      const fn = isLocalCallable(source)
-        ? source
-        : source?.type === "Identifier"
-          ? evaluated.functions?.get(evaluated.resolveBinding(source))
-          : undefined;
-      if (binding && assignment.operator === "=" && fn) functions.set(binding, fn);
-      const object =
-        source?.type === "ObjectExpression"
-          ? source
-          : source?.type === "Identifier"
-            ? evaluated.objects?.get(evaluated.resolveBinding(source))
-            : undefined;
-      if (binding && assignment.operator === "=" && object) objects.set(binding, object);
-      values.delete(binding);
-      const value = assignment.operator === "=" ? evaluated.value : undefined;
-      if (value && "error" in value) values.set(binding, value.error);
-      const literals = new Map(evaluated.literals);
-      const promises = new Map(evaluated.promises);
-      if (binding) {
-        literals.delete(binding);
-        promises.delete(binding);
-        if (value && "literal" in value) literals.set(binding, value);
-        if (value && "promise" in value) promises.set(binding, value);
-      }
-      next.delete(conditionKey(assignment.left, evaluated));
-      if (
-        assignment.operator === "=" &&
-        assignment.right.type === "Literal" &&
-        typeof assignment.right.value === "boolean" &&
-        conditions.has(assignment.left.name)
-      )
-        next.set(conditionKey(assignment.left, evaluated), assignment.right.value);
-      return {
-        ...evaluated,
-        bindings: values,
-        functions,
-        objects,
-        conditions: next,
-        literals,
-        promises,
-      };
-    }
-    const values = new Map(evaluated.bindings);
-    const functions = new Map(evaluated.functions);
-    const next = new Map(evaluated.conditions);
-    for (const name of bindingNames(assignment.left)) {
-      values.delete(evaluated.resolveBinding({ name } as AnyNode, assignment.left));
-      functions.delete(evaluated.resolveBinding({ name } as AnyNode, assignment.left));
-      next.delete(conditionKey({ name } as AnyNode, evaluated, assignment.left));
-    }
-    return { ...evaluated, bindings: values, functions, conditions: next };
-  }
-
-  function logicalOutcomes(evaluation: Evaluation): Path[] {
-    const { node, bindings, conditions, normal } = evaluation;
-    if (node.operator === "??")
-      return outcomes(node.left, normal, bindings, conditions).flatMap((current) => {
-        if (current.outcome !== "normal") return [current];
-        const value = current.value;
-        if (value && ("error" in value || "promise" in value || value.literal != null))
-          return [current];
-        const right = outcomes(node.right, current, bindings, conditions);
-        return value ? right : [current, ...right];
-      });
-    return conditionPaths(node.left, normal, bindings, conditions).flatMap(({ path, value }) =>
-      path.outcome === "normal" && value === (node.operator === "&&")
-        ? outcomes(node.right, path, bindings, conditions)
-        : [path],
-    );
-  }
-
-  function tryOutcomes(evaluation: Evaluation): Path[] {
-    const { node, bindings, conditions, normal } = evaluation;
-    let paths = outcomes(node.block, normal, bindings, conditions);
-    if (node.handler) {
-      paths = paths.flatMap((current) =>
-        typeof current.outcome === "number" ||
-        current.outcome === "server-error" ||
-        current.outcome === "throw"
-          ? catchOutcomes(node.handler, current, bindings, conditions)
-          : [current],
-      );
-    }
-    if (node.finalizer) {
-      paths = paths.flatMap((current) =>
-        outcomes(node.finalizer, current, bindings, conditions).map((final) =>
-          final.outcome === "normal"
-            ? {
-                ...final,
-                outcome:
-                  (typeof current.outcome === "number" ||
-                    current.outcome === "server-error" ||
-                    current.outcome === "throw") &&
-                  current.value &&
-                  "error" in current.value
-                    ? (errorStatus(current.value.error, final) ?? current.outcome)
-                    : current.outcome,
-                label: current.label,
-                value: current.value,
-              }
-            : final,
-        ),
-      );
-    }
-    return paths;
-  }
-
-  function comparisonOutcomes(evaluation: Evaluation): Path[] {
-    const { node, bindings, conditions, normal } = evaluation;
-    return outcomes(node.left, normal, bindings, conditions).flatMap((left) => {
-      if (left.outcome !== "normal") return [left];
-      const leftValue = left.value;
-      return outcomes(node.right, left, bindings, conditions).map((right) => {
-        if (right.outcome !== "normal") return right;
-        const rightValue = right.value;
-        let value: Value | undefined;
-        if (
-          node.operator === "instanceof" &&
-          leftValue &&
-          "error" in leftValue &&
-          node.right.type === "Identifier" &&
-          node.right.name === "Error" &&
-          !right.resolveBinding(node.right) &&
-          leftValue.error.instanceofError === true
-        )
-          value = { literal: true };
-        if (
-          node.operator === "instanceof" &&
-          leftValue &&
-          "error" in leftValue &&
-          leftValue.error.httpError === true &&
-          isHttpErrorClass(unwrapExpression(node.right, TYPE_AND_PARENS), right)
-        )
-          value = { literal: true };
-        if (leftValue && "literal" in leftValue && rightValue && "literal" in rightValue) {
-          const a = leftValue.literal;
-          const b = rightValue.literal;
-          if (node.operator === "===") value = { literal: a === b };
-          else if (node.operator === "!==") value = { literal: a !== b };
-          else if (
-            (typeof a === "number" || typeof a === "string") &&
-            (typeof b === "number" || typeof b === "string")
-          ) {
-            const comparisons: Record<string, boolean> = {
-              "==": a == b,
-              "!=": a != b,
-              "<": a < b,
-              "<=": a <= b,
-              ">": a > b,
-              ">=": a >= b,
-            };
-            value = { literal: comparisons[node.operator] };
-          }
-        }
-        return { ...right, value };
-      });
-    });
-  }
-
-  function childExpressions(node: AnyNode): AnyNode[] | undefined {
-    return node.type === "ArrayExpression"
-      ? node.elements
-      : node.type === "ObjectExpression"
-        ? node.properties.flatMap((property: AnyNode) =>
-            property.type === "SpreadElement"
-              ? [property.argument]
-              : [...(property.computed ? [property.key] : []), property.value],
-          )
-        : node.type === "BinaryExpression"
-          ? [node.left, node.right]
-          : node.type === "UnaryExpression" || node.type === "SpreadElement"
-            ? [node.argument]
-            : node.type === "TemplateLiteral" || node.type === "SequenceExpression"
-              ? node.expressions
-              : node.type === "TaggedTemplateExpression"
-                ? [node.tag, ...node.quasi.expressions]
-                : undefined;
-  }
-
-  function childOutcomes(evaluation: Evaluation, children: AnyNode[]): Path[] {
-    const { node, bindings, conditions, normal } = evaluation;
-    let paths: Path[] = [normal];
-    for (const child of children)
-      paths = paths.flatMap((current) =>
-        current.outcome === "normal" ? outcomes(child, current, bindings, conditions) : [current],
-      );
-    if (node.type === "UnaryExpression")
-      return paths.map((current) => {
-        if (current.outcome !== "normal" || !current.value || !("literal" in current.value))
-          return { ...current, value: undefined };
-        const value = current.value.literal;
-        const literal =
-          node.operator === "!"
-            ? !value
-            : node.operator === "void"
-              ? undefined
-              : node.operator === "+" && (typeof value === "number" || typeof value === "string")
-                ? +value
-                : node.operator === "-" && typeof value === "number"
-                  ? -value
-                  : node.operator === "~" && typeof value === "number"
-                    ? ~value
-                    : node.operator === "typeof"
-                      ? typeof value
-                      : undefined;
-        return { ...current, value: { literal } };
-      });
-    if (node.type === "TaggedTemplateExpression")
-      return paths.flatMap((current) =>
-        current.outcome === "normal"
-          ? outcomes(
-              {
-                type: "CallExpression",
-                callee: node.tag,
-                arguments: [{ type: "UnknownExpression" }, ...node.quasi.expressions],
-              } as AnyNode,
-              current,
-              bindings,
-              conditions,
-              [undefined, ...node.quasi.expressions.map(() => undefined)],
-              [{ type: "UnknownExpression" }, ...node.quasi.expressions],
-            )
-          : [current],
-      );
-    return node.type === "SequenceExpression"
-      ? paths
-      : paths.map((current) => ({ ...current, value: undefined }));
-  }
-
-  function memberOutcomes(evaluation: Evaluation): Path[] {
-    const { node, bindings, conditions, normal } = evaluation;
-    return outcomes(node.object, normal, bindings, conditions).flatMap((object) => {
-      if (object.outcome !== "normal") return [object];
-      const objectValue = object.value;
-      const properties = node.computed
-        ? outcomes(node.property, object, bindings, conditions)
-        : [object];
-      return properties.map((current) => {
-        if (current.outcome !== "normal") return current;
-        if (
-          !node.optional &&
-          ((objectValue && "literal" in objectValue && objectValue.literal == null) ||
-            (node.object.type === "Identifier" &&
-              node.object.name === "undefined" &&
-              !current.resolveBinding(node.object)))
-        )
-          return { ...current, outcome: "throw" };
-        const property = node.computed
-          ? current.value && "literal" in current.value
-            ? current.value.literal
-            : undefined
-          : node.property.name;
-        const status =
-          objectValue && "error" in objectValue
-            ? errorStatus(objectValue.error, current)
-            : undefined;
-        return {
-          ...current,
-          value:
-            (property === "statusCode" || property === "status") && typeof status === "number"
-              ? { literal: status }
-              : property === "then" && objectValue && "promise" in objectValue
-                ? objectValue
-                : undefined,
-        };
-      });
-    });
-  }
-
-  function callOutcomes(evaluation: Evaluation): Path[] {
-    const { node, path, bindings, conditions, argumentValues, evaluatedArguments, normal } =
-      evaluation;
-    const assignment = node;
-    let call =
-      assignment.type === "AwaitExpression"
-        ? unwrapExpression(assignment.argument, TYPE_AND_PARENS)
-        : assignment;
-    if (
-      assignment.type === "AwaitExpression" &&
-      call.type !== "CallExpression" &&
-      call.type !== "NewExpression"
-    )
-      return awaitedOutcomes(evaluation, call);
-    if (!argumentValues && (call.type === "CallExpression" || call.type === "NewExpression"))
-      return argumentOutcomes(evaluation, call);
-    if (evaluatedArguments) call = { ...call, arguments: evaluatedArguments };
-    let callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
-    if (
-      (assignment.type === "AwaitExpression" || path.adoptingAsync) &&
-      callee?.type === "MemberExpression" &&
-      callee.object.type === "Identifier" &&
-      callee.object.name === "Promise" &&
-      !path.resolveBinding(callee.object) &&
-      (callee.computed ? knownLiteral(callee.property, path) : callee.property.name) === "reject"
-    ) {
-      const rejection = argumentValues?.[0];
-      return [
-        {
-          ...normal,
-          outcome:
-            rejection && "error" in rejection
-              ? (errorStatus(rejection.error, path) ?? "throw")
-              : "throw",
-          value: rejection,
-        },
-      ];
-    }
-    if (callee?.type === "Identifier") callee = path.functions?.get(path.resolveBinding(callee));
-    if (callee?.type === "MemberExpression" && callee.object.type === "Identifier") {
-      const object = path.objects?.get(path.resolveBinding(callee.object));
-      const key = callee.computed ? knownLiteral(callee.property, path) : callee.property.name;
-      const properties = object?.properties ?? [];
-      const index = properties.findLastIndex(
-        (item: AnyNode) =>
-          item.type !== "SpreadElement" &&
-          (item.computed ? knownLiteral(item.key, path) : (item.key.name ?? item.key.value)) ===
-            key,
-      );
-      if (
-        index !== -1 &&
-        !properties
-          .slice(index + 1)
-          .some(
-            (item: AnyNode) =>
-              item.type === "SpreadElement" ||
-              (item.computed && knownLiteral(item.key, path) === undefined),
-          )
-      ) {
-        const property = properties[index];
-        if (property.kind === "init") callee = unwrapExpression(property.value, TYPE_AND_PARENS);
-        if (callee?.type === "Identifier")
-          callee = path.functions?.get(path.resolveBinding(callee));
-      }
-    }
-    if (callee?.type === "ClassDeclaration" || callee?.type === "ClassExpression") {
-      if (call.type !== "NewExpression") return [{ ...normal, outcome: "throw" }];
-      const constructor = callee.body.body.find(
-        (member: AnyNode) => member.kind === "constructor" && !member.static,
-      )?.value;
-      if (!constructor && callee.superClass) {
-        const baseClass = path.superClasses?.get(callee);
-        if (baseClass?.type === "ClassDeclaration" || baseClass?.type === "ClassExpression")
-          return outcomes(
-            { ...call, callee: baseClass } as AnyNode,
-            normal,
-            bindings,
-            conditions,
-            argumentValues,
-            evaluatedArguments,
-          );
-      }
-      if (!constructor) return [normal];
-      callee = constructor;
-    }
-    if (
-      call.type === "NewExpression" &&
-      (callee?.type === "ArrowFunctionExpression" || callee?.async || callee?.generator)
-    )
-      return [{ ...normal, outcome: "throw" }];
-    if (
-      call.type === "CallExpression" &&
-      isFunction(callee) &&
-      callee.async &&
-      !callee.generator &&
-      assignment.type !== "AwaitExpression" &&
-      !path.adoptingAsync
-    ) {
-      return outcomes(
-        assignment,
-        { ...normal, adoptingAsync: true },
-        bindings,
-        conditions,
-        argumentValues,
-        evaluatedArguments,
-      ).map((result) => ({
-        ...result,
-        outcome: "normal",
-        adoptingAsync: path.adoptingAsync,
-        value:
-          result.outcome === "normal"
-            ? undefined
-            : { promise: { outcome: result.outcome, value: result.value } },
-      }));
-    }
-    if (
-      (call.type === "CallExpression" ||
-        (call.type === "NewExpression" && callee?.type !== "ArrowFunctionExpression")) &&
-      isFunction(callee) &&
-      (!callee.async || assignment.type === "AwaitExpression" || path.adoptingAsync) &&
-      !callee.generator
-    )
-      return invokeOutcomes(evaluation, call, callee);
-    if (!isFunction(node)) return opaqueOutcomes(evaluation);
-    return [normal];
-  }
-
-  function awaitedOutcomes(evaluation: Evaluation, call: AnyNode): Path[] {
-    const { node: assignment, bindings, conditions, normal } = evaluation;
-    if (call.type === "ConditionalExpression")
-      return conditionPaths(call.test, normal, bindings, conditions).flatMap(({ path, value }) =>
-        path.outcome === "normal"
-          ? outcomes(
-              { ...assignment, argument: value ? call.consequent : call.alternate },
-              path,
-              bindings,
-              conditions,
-            )
-          : [path],
-      );
-    if (call.type === "SequenceExpression") {
-      let paths: Path[] = [normal];
-      for (const expression of call.expressions.slice(0, -1))
-        paths = paths.flatMap((current) =>
-          current.outcome === "normal"
-            ? outcomes(expression, current, bindings, conditions)
-            : [current],
-        );
-      return paths.flatMap((current) =>
-        current.outcome === "normal"
-          ? outcomes(
-              { ...assignment, argument: call.expressions.at(-1) },
-              current,
-              bindings,
-              conditions,
-            )
-          : [current],
-      );
-    }
-    if (call.type === "LogicalExpression" && call.operator === "??")
-      return outcomes(call.left, normal, bindings, conditions).flatMap((path) => {
-        if (path.outcome !== "normal") return [path];
-        const value = path.value;
-        const right =
-          value && "literal" in value && value.literal != null
-            ? []
-            : outcomes({ ...assignment, argument: call.right }, path, bindings, conditions);
-        return value && ("error" in value || "promise" in value || value.literal != null)
-          ? [path]
-          : value
-            ? right
-            : [path, ...right];
-      });
-    if (call.type === "LogicalExpression")
-      return conditionPaths(call.left, normal, bindings, conditions).flatMap(({ path, value }) =>
-        path.outcome === "normal" && value === (call.operator === "&&")
-          ? outcomes({ ...assignment, argument: call.right }, path, bindings, conditions)
-          : [path],
-      );
-    return outcomes(call, normal, bindings, conditions).map((current) =>
-      current.outcome === "normal" && current.value && "promise" in current.value
-        ? { ...current, ...current.value.promise }
-        : current,
-    );
-  }
-
-  function argumentOutcomes(evaluation: Evaluation, call: AnyNode): Path[] {
-    const { node, node: assignment, path, bindings, conditions, normal } = evaluation;
-    const target = unwrapExpression(call.callee, TYPE_AND_PARENS);
-    const adoptingArguments =
-      (assignment.type === "AwaitExpression" || path.adoptingAsync) &&
-      target?.type === "MemberExpression" &&
-      target.object.type === "Identifier" &&
-      target.object.name === "Promise" &&
-      !path.resolveBinding(target.object) &&
-      (target.computed ? knownLiteral(target.property, path) : target.property.name) === "all" &&
-      unwrapExpression(call.arguments[0], TYPE_AND_PARENS)?.type === "ArrayExpression";
-    let paths = outcomes(
-      call.callee,
-      { ...normal, adoptingAsync: false },
-      bindings,
-      conditions,
-    ).map((current) => ({
-      path: current,
-      values: [] as (Value | undefined)[],
-      arguments: [] as AnyNode[],
-    }));
-    for (const argument of call.arguments) {
-      paths = paths.flatMap(({ path: current, values, arguments: evaluatedArguments }) => {
-        const evaluate = (
-          item: AnyNode,
-          state: Path,
-          items: AnyNode[],
-          itemValues: (Value | undefined)[],
-        ): typeof paths => {
-          if (state.outcome !== "normal")
-            return [{ path: state, values: itemValues, arguments: items }];
-          const operand =
-            item.type === "SpreadElement"
-              ? unwrapExpression(item.argument, TYPE_AND_PARENS)
-              : undefined;
-          if (operand?.type === "ArrayExpression" && state.arrayIteratorElements !== null) {
-            const elements: AnyNode[] = state.arrayIteratorElements ?? operand.elements;
-            return elements.reduce<typeof paths>(
-              (results, element) =>
-                results.flatMap((result) =>
-                  evaluate(
-                    element ?? { type: "Literal", value: undefined },
-                    result.path,
-                    result.arguments,
-                    result.values,
-                  ),
-                ),
-              [{ path: state, values: itemValues, arguments: items }],
-            );
-          }
-          return outcomes(
-            item.type === "SpreadElement" ? item.argument : item,
-            adoptingArguments ? { ...state, adoptingAsync: true } : state,
-            bindings,
-            conditions,
-          ).map((evaluated) => ({
-            path: { ...evaluated, adoptingAsync: state.adoptingAsync },
-            values: [...itemValues, evaluated.value],
-            arguments: [...items, item],
-          }));
-        };
-        return evaluate(argument, current, evaluatedArguments, values);
-      });
-    }
-    return paths.flatMap(({ path: current, values, arguments: evaluatedArguments }) => {
-      if (current.outcome !== "normal") return [current];
-      if (
-        call.type === "CallExpression" &&
-        target?.type === "MemberExpression" &&
-        !call.arguments.length &&
-        (target.computed ? knownLiteral(target.property, current) : target.property.name) ===
-          "then" &&
-        current.value &&
-        "promise" in current.value
-      )
-        return [
-          path.adoptingAsync || assignment.type === "AwaitExpression"
-            ? { ...current, ...current.value.promise }
-            : current,
-        ];
-      return outcomes(
-        node,
-        { ...current, adoptingAsync: path.adoptingAsync },
-        bindings,
-        conditions,
-        values,
-        evaluatedArguments,
-      );
-    });
-  }
-
-  function invokeOutcomes(evaluation: Evaluation, call: AnyNode, callee: AnyNode): Path[] {
-    const { path, bindings, conditions, normal } = evaluation;
-    // An exhausted analysis budget is not evidence that the call returns.
-    if ((path.calls?.length ?? 0) >= 16) return [];
-    const local = new Map(bindings);
-    const shadows = new Set(functionLocalNames(callee));
-    const functions = new Map(path.functions);
-    const objects = new Map(path.objects);
-    const promises = new Map(path.promises);
-    if (
-      callee.type === "FunctionExpression" &&
-      callee.id &&
-      path.resolveBinding(callee.id) === callee.id
-    )
-      shadows.add(callee.id.name);
-    const localConditions = new Map(path.conditions);
-    const localLiterals = new Map(path.literals);
-    for (const name of shadows) {
-      localLiterals.delete(path.resolveBinding({ name } as AnyNode, callee));
-      local.delete(path.resolveBinding({ name } as AnyNode, callee));
-      functions.delete(path.resolveBinding({ name } as AnyNode, callee));
-      objects.delete(path.resolveBinding({ name } as AnyNode, callee));
-      promises.delete(path.resolveBinding({ name } as AnyNode, callee));
-      localConditions.delete(conditionKey({ name } as AnyNode, path, callee));
-    }
-    if (
-      callee.type === "FunctionExpression" &&
-      callee.id &&
-      path.resolveBinding(callee.id) === callee.id
-    )
-      functions.set(path.resolveBinding(callee.id), callee);
-    let parameterPaths: Path[] = [
-      {
-        ...normal,
-        bindings: local,
-        functions,
-        objects,
-        promises,
-        conditions: localConditions,
-        literals: localLiterals,
-        calls: [...(path.calls ?? []), callee],
-        asyncBody: Boolean(callee.async),
-        adoptingAsync: false,
-        uninitialized: new Set([
-          ...(path.uninitialized ?? []),
-          ...callee.params.flatMap((param: AnyNode) =>
-            bindingNames(param).map((name) => path.resolveBinding({ name } as AnyNode, callee)),
-          ),
         ]),
-      },
+      ).values(),
     ];
-    for (const [index, param] of callee.params.entries())
-      parameterPaths = parameterOutcomes(
-        evaluation,
-        call,
-        callee,
-        local,
-        index,
-        param,
-        parameterPaths,
-      );
-    return parameterPaths
-      .flatMap((current) =>
-        current.outcome === "normal"
-          ? outcomes(callee.body, current, local, conditions)
-          : [current],
-      )
-      .map((current) => returnedPath(evaluation, callee, shadows, current));
   }
-
-  function parameterOutcomes(
-    evaluation: Evaluation,
-    call: AnyNode,
-    callee: AnyNode,
-    local: Map<AnyNode, ErrorValue>,
-    index: number,
-    param: AnyNode,
-    parameterPaths: Path[],
-  ): Path[] {
-    const { path, conditions, argumentValues } = evaluation;
-    const target = param.type === "AssignmentPattern" ? param.left : param;
-    const spreadIndex = call.arguments.findIndex(
-      (argument: AnyNode) => argument.type === "SpreadElement",
-    );
-    const uncertain = spreadIndex !== -1 && index >= spreadIndex;
-    const supplied = uncertain ? { type: "UnknownExpression" } : call.arguments[index];
-    const defaulted =
-      param.type === "AssignmentPattern" &&
-      (!supplied ||
-        (supplied.type === "Literal" && supplied.value === undefined) ||
-        isUndefinedArgument(supplied, path.resolveBinding) ||
-        (!uncertain &&
-          argumentValues?.[index] &&
-          "literal" in argumentValues[index] &&
-          argumentValues[index].literal === undefined));
-    return parameterPaths.flatMap((current) => {
-      if (current.outcome !== "normal") return [current];
-      const choices = uncertain && param.type === "AssignmentPattern" ? [false, true] : [defaulted];
-      return choices.flatMap((defaulted) => {
-        const evaluated = defaulted ? outcomes(param.right, current, local, conditions) : [current];
-        return evaluated.flatMap((result) => {
-          if (result.outcome !== "normal") return [result];
-          const uninitialized = new Set(result.uninitialized);
-          for (const name of bindingNames(target))
-            uninitialized.delete(result.resolveBinding({ name } as AnyNode, callee));
-          result = { ...result, uninitialized };
-          if (target.type !== "Identifier")
-            return patternOutcomes(
-              target,
-              defaulted ? param.right : supplied,
-              result,
-              conditions,
-              defaulted ? result : path,
-            );
-          const arg = defaulted ? param.right : supplied;
-          const source = defaulted ? result : path;
-          const value = defaulted ? result.value : uncertain ? undefined : argumentValues?.[index];
-          const error = value && "error" in value ? value.error : undefined;
-          const values = new Map(result.bindings);
-          if (error) values.set(result.resolveBinding(target), error);
-          const booleans = new Map(result.conditions);
-          const boolean =
-            arg?.type === "Literal" && typeof arg.value === "boolean"
-              ? arg.value
-              : arg?.type === "Identifier"
-                ? source.conditions.get(conditionKey(arg, source))
-                : undefined;
-          if (boolean !== undefined) booleans.set(conditionKey(target, result), boolean);
-          const literals = new Map(result.literals);
-          const objects = new Map(result.objects);
-          const functions = new Map(result.functions);
-          const promises = new Map(result.promises);
-          const binding = result.resolveBinding(target);
-          const object =
-            arg?.type === "Identifier"
-              ? source.objects?.get(source.resolveBinding(arg))
-              : arg?.type === "ObjectExpression"
-                ? arg
-                : undefined;
-          if (object) objects.set(binding, object);
-          const fn =
-            arg?.type === "Identifier"
-              ? source.functions?.get(source.resolveBinding(arg))
-              : isLocalCallable(arg)
-                ? arg
-                : undefined;
-          if (fn) functions.set(binding, fn);
-          literals.delete(binding);
-          if (value && "literal" in value) literals.set(binding, value);
-          promises.delete(binding);
-          if (value && "promise" in value) promises.set(binding, value);
-          return {
-            ...result,
-            bindings: values,
-            conditions: booleans,
-            literals,
-            objects,
-            functions,
-            promises,
-          };
-        });
-      });
-    });
-  }
-
-  function returnedPath(
-    evaluation: Evaluation,
-    callee: AnyNode,
-    shadows: Set<string>,
-    current: Path,
-  ): Path {
-    const { node: assignment, node, path, bindings } = evaluation;
-    const restored = new Map(
-      [...(current.bindings ?? [])].filter(
-        ([name]) =>
-          bindings.has(name) || path.resolveBinding({ name: name?.name } as AnyNode, node) === name,
-      ),
-    );
+  return paths.map((current) => {
+    const restored = new Map(current.conditions);
+    for (const name of locals) {
+      const key = conditionKey({ name } as AnyNode, path, node);
+      restored.delete(key);
+      if (path.conditions.has(key)) restored.set(key, path.conditions.get(key)!);
+    }
+    const restoredBindings = new Map(current.bindings);
+    for (const name of locals) {
+      const binding = path.resolveBinding({ name } as AnyNode, node);
+      restoredBindings.delete(binding);
+      if (bindings.has(binding)) restoredBindings.set(binding, bindings.get(binding)!);
+    }
     const restoredFunctions = new Map(current.functions);
     const restoredObjects = new Map(current.objects);
-    const restoredConditions = new Map(current.conditions);
-    const restoredLiterals = new Map(current.literals);
     const restoredPromises = new Map(current.promises);
-    for (const name of shadows) {
-      const binding = path.resolveBinding({ name } as AnyNode, callee);
-      restored.delete(binding);
+    for (const name of locals) {
+      const binding = path.resolveBinding({ name } as AnyNode, node);
       restoredFunctions.delete(binding);
       restoredObjects.delete(binding);
-      restoredLiterals.delete(binding);
       restoredPromises.delete(binding);
-      if (path.literals?.has(binding)) restoredLiterals.set(binding, path.literals.get(binding)!);
-      if (path.promises?.has(binding)) restoredPromises.set(binding, path.promises.get(binding)!);
-      const key = conditionKey({ name } as AnyNode, path, callee);
-      restoredConditions.delete(key);
-      if (bindings.has(binding)) restored.set(binding, bindings.get(binding)!);
       if (path.functions?.has(binding))
         restoredFunctions.set(binding, path.functions.get(binding)!);
       if (path.objects?.has(binding)) restoredObjects.set(binding, path.objects.get(binding)!);
-      if (path.conditions.has(key)) restoredConditions.set(key, path.conditions.get(key)!);
+      if (path.promises?.has(binding)) restoredPromises.set(binding, path.promises.get(binding)!);
     }
-    const returnedValue =
-      current.outcome === "exit" || callee.body.type !== "BlockStatement"
-        ? current.value
-        : undefined;
-    const adopted =
-      (assignment.type === "AwaitExpression" || path.adoptingAsync) &&
-      returnedValue &&
-      "promise" in returnedValue
-        ? returnedValue.promise
-        : undefined;
     return {
       ...current,
-      outcome: adopted?.outcome ?? (current.outcome === "exit" ? "normal" : current.outcome),
-      value: adopted?.value ?? returnedValue,
-      bindings: restored,
+      bindings: restoredBindings,
       functions: restoredFunctions,
       objects: restoredObjects,
-      conditions: restoredConditions,
-      literals: restoredLiterals,
       promises: restoredPromises,
-      calls: path.calls,
-      asyncBody: path.asyncBody,
-      adoptingAsync: path.adoptingAsync,
+      conditions: restored,
+    };
+  });
+}
+
+function throwOutcomes(evaluation: Evaluation): Path[] {
+  const { node, bindings, conditions, normal } = evaluation;
+  const argument = unwrapExpression(node.argument, TYPE_AND_PARENS);
+  if (argument?.type === "ConditionalExpression")
+    return conditionPaths(argument.test, normal, bindings, conditions).flatMap(({ path, value }) =>
+      path.outcome === "normal"
+        ? outcomes(
+            {
+              type: "ThrowStatement",
+              argument: value ? argument.consequent : argument.alternate,
+            },
+            path,
+            bindings,
+            conditions,
+          )
+        : [path],
+    );
+  return outcomes(argument, normal, bindings, conditions).map((current) => {
+    if (current.outcome !== "normal") return current;
+    const outcome =
+      errorStatus(
+        current.value && "error" in current.value ? current.value.error : undefined,
+        current,
+      ) ?? (current.value && "literal" in current.value ? "server-error" : "throw");
+    return {
+      ...current,
+      outcome:
+        outcome === "throw" && argument?.type === "ObjectExpression" ? "server-error" : outcome,
+    };
+  });
+}
+
+function labeledOutcomes(evaluation: Evaluation): Path[] {
+  const { node, bindings, conditions, normal } = evaluation;
+  const labels = new Set<string>();
+  let body = node;
+  while (body.type === "LabeledStatement") {
+    labels.add(body.label.name);
+    body = body.body;
+  }
+  const paths = isLoop(body)
+    ? loopOutcomes(body, normal, bindings, conditions, labels)
+    : outcomes(body, normal, bindings, conditions);
+  return paths.map((current) =>
+    current.outcome === "break" && current.label && labels.has(current.label)
+      ? { ...current, outcome: "normal", label: undefined }
+      : current,
+  );
+}
+
+function switchOutcomes(evaluation: Evaluation): Path[] {
+  const { node, bindings, conditions, normal } = evaluation;
+  const cases: AnyNode[] = node.cases;
+  return switchEntries(node, normal, bindings, conditions).flatMap(({ path, entry }) => {
+    if (entry === -1) return [path];
+    return outcomes(
+      { type: "BlockStatement", body: cases.slice(entry).flatMap((item) => item.consequent) },
+      path,
+      bindings,
+      conditions,
+    ).map((current) =>
+      current.outcome === "break" && !current.label
+        ? { ...current, outcome: "normal" as const }
+        : current,
+    );
+  });
+}
+
+function declarationOutcomes(evaluation: Evaluation): Path[] {
+  const { node, bindings, conditions, normal } = evaluation;
+  let paths: Path[] = [normal];
+  for (const declaration of node.declarations) {
+    paths = paths.flatMap((current) => {
+      if (current.outcome !== "normal") return [current];
+      return outcomes(declaration.init, current, bindings, conditions)
+        .flatMap((evaluated) =>
+          patternOutcomes(declaration.id, declaration.init, evaluated, conditions, evaluated),
+        )
+        .map((evaluated) => {
+          if (evaluated.outcome !== "normal") return evaluated;
+          const next = new Map(evaluated.conditions);
+          const values = new Map(evaluated.bindings);
+          const functions = new Map(evaluated.functions);
+          const objects = new Map(evaluated.objects);
+          for (const name of bindingNames(declaration.id)) {
+            if (declaration.id.type === "Identifier")
+              next.delete(conditionKey({ name } as AnyNode, evaluated, declaration.id));
+            if (declaration.init && declaration.id.type === "Identifier") {
+              functions.delete(evaluated.resolveBinding({ name } as AnyNode, declaration.id));
+              objects.delete(evaluated.resolveBinding({ name } as AnyNode, declaration.id));
+              values.delete(evaluated.resolveBinding({ name } as AnyNode, declaration.id));
+            }
+          }
+          if (declaration.id.type === "Identifier") {
+            const name = declaration.id.name;
+            const initializer = unwrapExpression(declaration.init, TYPE_AND_PARENS);
+            const fn = isLocalCallable(initializer)
+              ? initializer
+              : initializer?.type === "Identifier"
+                ? evaluated.functions?.get(evaluated.resolveBinding(initializer))
+                : undefined;
+            if (fn) functions.set(evaluated.resolveBinding(declaration.id), fn);
+            const object =
+              initializer?.type === "ObjectExpression"
+                ? initializer
+                : initializer?.type === "Identifier"
+                  ? evaluated.objects?.get(evaluated.resolveBinding(initializer))
+                  : undefined;
+            if (object) objects.set(evaluated.resolveBinding(declaration.id), object);
+            const value = evaluated.value;
+            if (value && "error" in value)
+              values.set(evaluated.resolveBinding(declaration.id), value.error);
+            if (
+              declaration.init?.type === "Literal" &&
+              typeof declaration.init.value === "boolean" &&
+              conditions.has(name)
+            )
+              next.set(conditionKey(declaration.id, evaluated), declaration.init.value);
+          }
+          const literals = new Map(evaluated.literals);
+          const promises = new Map(evaluated.promises);
+          const uninitialized = new Set(evaluated.uninitialized);
+          for (const name of bindingNames(declaration.id)) {
+            const reference =
+              declaration.id.type === "Identifier"
+                ? declaration.id
+                : { ...declaration.id, type: "Identifier", name };
+            const binding = evaluated.resolveBinding(reference, declaration.id);
+            if (binding) {
+              if (declaration.id.type === "Identifier") literals.delete(binding);
+              if (declaration.id.type === "Identifier") promises.delete(binding);
+              uninitialized.delete(binding);
+              if (
+                declaration.id.type === "Identifier" &&
+                evaluated.value &&
+                "literal" in evaluated.value
+              )
+                literals.set(binding, evaluated.value);
+              if (
+                declaration.id.type === "Identifier" &&
+                evaluated.value &&
+                "promise" in evaluated.value
+              )
+                promises.set(binding, evaluated.value);
+              else if (declaration.id.type === "Identifier" && !declaration.init)
+                literals.set(binding, { literal: undefined });
+            }
+          }
+          return {
+            ...evaluated,
+            value: undefined,
+            bindings: values,
+            functions,
+            objects,
+            conditions: next,
+            literals,
+            promises,
+            uninitialized,
+          };
+        });
+    });
+  }
+  return paths;
+}
+
+function classOutcomes(evaluation: Evaluation): Path[] {
+  const { node, bindings, conditions, normal } = evaluation;
+  const uninitialized = new Set(normal.uninitialized);
+  if (node.id) uninitialized.add(normal.resolveBinding(node.id));
+  let paths = outcomes(node.superClass, { ...normal, uninitialized }, bindings, conditions);
+  paths = paths.map((current) => {
+    if (current.outcome !== "normal" || !node.superClass) return current;
+    const base = unwrapExpression(node.superClass, TYPE_AND_PARENS);
+    const resolved =
+      base?.type === "Identifier" ? current.functions?.get(current.resolveBinding(base)) : base;
+    if (resolved?.type !== "ClassDeclaration" && resolved?.type !== "ClassExpression")
+      return current;
+    return {
+      ...current,
+      superClasses: new Map(current.superClasses).set(node, resolved),
+    };
+  });
+  for (const member of node.body.body) {
+    if (member.computed)
+      paths = paths.flatMap((current) =>
+        current.outcome === "normal"
+          ? outcomes(member.key, current, bindings, conditions)
+          : [current],
+      );
+  }
+  paths = paths.map((current) => {
+    const uninitialized = new Set(current.uninitialized);
+    if (node.id) uninitialized.delete(current.resolveBinding(node.id));
+    return { ...current, uninitialized };
+  });
+  for (const member of node.body.body) {
+    const initializer =
+      member.type === "StaticBlock"
+        ? { ...member, type: "BlockStatement" }
+        : member.static && member.type === "PropertyDefinition"
+          ? member.value
+          : undefined;
+    if (initializer)
+      paths = paths.flatMap((current) =>
+        current.outcome === "normal"
+          ? outcomes(initializer, current, bindings, conditions)
+          : [current],
+      );
+  }
+  return paths.map((current) => {
+    if (current.outcome !== "normal") return current;
+    const uninitialized = new Set(current.uninitialized);
+    if (node.id) uninitialized.delete(node.id);
+    const functions = new Map(current.functions);
+    if (node.type === "ClassDeclaration" && node.id)
+      functions.set(
+        current.resolveBinding({ name: node.id.name } as AnyNode, parentOf(node)) ??
+          current.resolveBinding(node.id) ??
+          node.id,
+        node,
+      );
+    return { ...current, uninitialized, functions, value: undefined };
+  });
+}
+
+function updateOutcomes(evaluation: Evaluation): Path[] {
+  const { node, bindings, conditions, normal } = evaluation;
+  return outcomes(node.argument, normal, bindings, conditions).map((current) => {
+    if (current.outcome !== "normal") return current;
+    const member = node.argument;
+    const previous = current.value;
+    const value =
+      previous && "literal" in previous && typeof previous.literal === "number"
+        ? previous.literal + (node.operator === "++" ? 1 : -1)
+        : undefined;
+    const errors = new Map(current.errors);
+    const literals = new Map(current.literals);
+    if (member.type === "MemberExpression" && member.object.type === "Identifier") {
+      const property = member.computed
+        ? knownLiteral(member.property, current)
+        : member.property.name;
+      const error = current.bindings?.get(current.resolveBinding(member.object));
+      if (error && (property === "statusCode" || property === "status"))
+        errors.set(error.id, value ?? "throw");
+    } else if (member.type === "Identifier") {
+      const binding = current.resolveBinding(member);
+      literals.delete(binding);
+      if (value !== undefined) literals.set(binding, { literal: value });
+    }
+    return {
+      ...current,
+      errors,
+      literals,
+      value: node.prefix ? (value === undefined ? undefined : { literal: value }) : previous,
+    };
+  });
+}
+
+function assignmentOutcomes(evaluation: Evaluation): Path[] {
+  const { node: assignment, bindings, conditions, normal } = evaluation;
+  const logical = ["&&=", "||=", "??="].includes(assignment.operator);
+  const targets =
+    assignment.left.type === "MemberExpression" || logical
+      ? outcomes(assignment.left, normal, bindings, conditions)
+      : [normal];
+  return targets
+    .flatMap((target) => {
+      if (target.outcome !== "normal") return [{ target, evaluated: target, skipped: true }];
+      if (logical) {
+        const value = target.value;
+        const literal = value && "literal" in value ? value.literal : undefined;
+        const truthy = value && ("error" in value || (literal !== undefined && !!literal));
+        const known = value && ("error" in value || "literal" in value);
+        const shouldEvaluate =
+          assignment.operator === "??="
+            ? literal == null && !truthy
+            : assignment.operator === "&&="
+              ? truthy
+              : !truthy;
+        if (known && !shouldEvaluate) return [{ target, evaluated: target, skipped: true }];
+        const evaluated = outcomes(assignment.right, target, bindings, conditions).map(
+          (result) => ({ target, evaluated: result, skipped: false }),
+        );
+        return known ? evaluated : [{ target, evaluated: target, skipped: true }, ...evaluated];
+      }
+      return outcomes(assignment.right, target, bindings, conditions).map((evaluated) => ({
+        target,
+        evaluated,
+        skipped: false,
+      }));
+    })
+    .map(({ target, evaluated, skipped }) =>
+      assignmentResult(evaluation, target, evaluated, skipped),
+    );
+}
+
+function assignmentResult(
+  evaluation: Evaluation,
+  target: Path,
+  evaluated: Path,
+  skipped: boolean,
+): Path {
+  const { node: assignment, conditions } = evaluation;
+  if (skipped) return evaluated;
+  if (evaluated.outcome !== "normal") return evaluated;
+  if (isArrayIterator(assignment.left, target)) {
+    const iterator = unwrapExpression(assignment.right, TYPE_AND_PARENS);
+    const elements =
+      iterator?.generator && iterator.body?.type === "BlockStatement"
+        ? iterator.body.body.map((statement: AnyNode) =>
+            statement.type === "ExpressionStatement" &&
+            statement.expression.type === "YieldExpression"
+              ? unwrapExpression(statement.expression.argument, TYPE_AND_PARENS)
+              : undefined,
+          )
+        : undefined;
+    evaluated = {
+      ...evaluated,
+      arrayIteratorElements: elements?.every((element: AnyNode) => element?.type === "Literal")
+        ? elements
+        : null,
     };
   }
-
-  function opaqueOutcomes(evaluation: Evaluation): Path[] {
-    const { node, path, bindings, normal } = evaluation;
-    if (node.type === "CallExpression" || node.type === "NewExpression") {
-      const target = unwrapExpression(node.callee, TYPE_AND_PARENS);
-      if (
-        node.type === "CallExpression" &&
-        target?.type === "MemberExpression" &&
-        target.object.type === "Identifier" &&
-        target.object.name === "Object" &&
-        !path.resolveBinding(target.object) &&
-        (target.computed ? knownLiteral(target.property, path) : target.property.name) ===
-          "assign" &&
-        node.arguments[0]?.type === "Identifier"
-      ) {
-        const error = bindings.get(path.resolveBinding(node.arguments[0]));
-        if (error) {
-          const errors = new Map(normal.errors);
-          for (const source of node.arguments.slice(1)) {
-            const object = resolvedObject(source, normal);
-            if (!object) {
-              errors.set(error.id, "throw");
-              continue;
-            }
-            const applyWrites = (source: AnyNode, visited: Set<AnyNode>) => {
-              if (visited.has(source)) return;
-              visited.add(source);
-              for (const property of source.properties) {
-                if (property.type === "SpreadElement") {
-                  const spread = resolvedObject(property.argument, normal);
-                  if (spread) applyWrites(spread, visited);
-                  else errors.set(error.id, "throw");
-                  continue;
-                }
-                const key = property.computed
-                  ? knownLiteral(property.key, normal)
-                  : (property.key?.name ?? property.key?.value);
-                if (key === "statusCode" || key === "status")
-                  errors.set(error.id, numericStatus(property.value, normal) ?? "throw");
-                else if (property.computed && key === undefined) errors.set(error.id, "throw");
-              }
-              visited.delete(source);
-            };
-            applyWrites(object, new Set());
-          }
-          return [{ ...normal, errors, value: { error } }];
-        }
-      }
-      if (["Literal", "ObjectExpression", "ArrayExpression"].includes(target?.type))
-        return [{ ...normal, outcome: "throw" }];
-      if (target?.type === "Identifier") {
-        const binding = path.resolveBinding(target);
-        const literal = path.literals?.get(binding);
-        if (
-          literal ||
-          path.objects?.has(binding) ||
-          (binding && path.functions?.has(binding) === false && path.bindings?.has(binding))
-        )
-          return [{ ...normal, outcome: "throw" }];
-      }
+  if (assignment.left.type === "MemberExpression" && assignment.left.object.type === "Identifier") {
+    const member = assignment.left;
+    const objects = new Map(evaluated.objects);
+    const object = objects.get(evaluated.resolveBinding(member.object));
+    if (object)
+      for (const [binding, candidate] of objects) if (candidate === object) objects.delete(binding);
+    evaluated = { ...evaluated, objects };
+    const property = member.computed ? knownLiteral(member.property, target) : member.property.name;
+    if (property === "statusCode" || property === "status") {
+      const error = target.bindings?.get(target.resolveBinding(member.object));
+      const errors = new Map(evaluated.errors);
+      const previous = error && errorStatus(error, target);
+      const operand =
+        evaluated.value && "literal" in evaluated.value ? evaluated.value.literal : undefined;
+      const status =
+        assignment.operator === "="
+          ? operand
+          : typeof previous === "number" && typeof operand === "number"
+            ? compoundStatus(assignment.operator, previous, operand)
+            : undefined;
+      if (error) errors.set(error.id, typeof status === "number" ? status : "throw");
+      return { ...evaluated, errors };
     }
-    const values = new Map(bindings);
-    for (const binding of values.keys())
-      if (!stableBinding(node, binding?.name)) values.delete(binding);
-    for (const reference of callReferences(node)) {
-      const fn = path.functions?.get(path.resolveBinding(reference));
-      if (!fn) continue;
-      for (const binding of values.keys())
-        if (!stableBinding(fn, binding?.name)) values.delete(binding);
-    }
-    let literals = path.literals;
-    const unstableLiterals = [...(literals?.keys() ?? [])].filter(
-      (binding) => binding.type === "Identifier" && !stableBinding(node, binding.name),
-    );
-    if (unstableLiterals.length) {
-      const copy = new Map(literals);
-      for (const binding of unstableLiterals) copy.delete(binding);
-      literals = copy;
-    }
-    const objects = new Map(normal.objects);
-    if (node.type === "CallExpression" || node.type === "NewExpression") {
-      if (!httpErrorFactory(node, path)) {
-        for (const argument of node.arguments) {
-          const reference = unwrapExpression(
-            argument.type === "SpreadElement" ? argument.argument : argument,
-            TYPE_AND_PARENS,
-          );
-          if (reference?.type !== "Identifier") continue;
-          const object = objects.get(normal.resolveBinding(reference));
-          if (object)
-            for (const [binding, candidate] of objects)
-              if (candidate === object) objects.delete(binding);
-        }
-      }
-    }
-    return [{ ...normal, bindings: values, literals, objects }];
   }
+  if (assignment.left.type === "Identifier") {
+    const next = new Map(evaluated.conditions);
+    const values = new Map(evaluated.bindings);
+    const functions = new Map(evaluated.functions);
+    const objects = new Map(evaluated.objects);
+    const binding = evaluated.resolveBinding(assignment.left);
+    if (parentOf(binding)?.type === "FunctionExpression" && parentOf(binding).id === binding)
+      return { ...evaluated, outcome: "throw" };
+    functions.delete(binding);
+    objects.delete(binding);
+    const source = unwrapExpression(assignment.right, TYPE_AND_PARENS);
+    const fn = isLocalCallable(source)
+      ? source
+      : source?.type === "Identifier"
+        ? evaluated.functions?.get(evaluated.resolveBinding(source))
+        : undefined;
+    if (binding && assignment.operator === "=" && fn) functions.set(binding, fn);
+    const object =
+      source?.type === "ObjectExpression"
+        ? source
+        : source?.type === "Identifier"
+          ? evaluated.objects?.get(evaluated.resolveBinding(source))
+          : undefined;
+    if (binding && assignment.operator === "=" && object) objects.set(binding, object);
+    values.delete(binding);
+    const value = assignment.operator === "=" ? evaluated.value : undefined;
+    if (value && "error" in value) values.set(binding, value.error);
+    const literals = new Map(evaluated.literals);
+    const promises = new Map(evaluated.promises);
+    if (binding) {
+      literals.delete(binding);
+      promises.delete(binding);
+      if (value && "literal" in value) literals.set(binding, value);
+      if (value && "promise" in value) promises.set(binding, value);
+    }
+    next.delete(conditionKey(assignment.left, evaluated));
+    if (
+      assignment.operator === "=" &&
+      assignment.right.type === "Literal" &&
+      typeof assignment.right.value === "boolean" &&
+      conditions.has(assignment.left.name)
+    )
+      next.set(conditionKey(assignment.left, evaluated), assignment.right.value);
+    return {
+      ...evaluated,
+      bindings: values,
+      functions,
+      objects,
+      conditions: next,
+      literals,
+      promises,
+    };
+  }
+  const values = new Map(evaluated.bindings);
+  const functions = new Map(evaluated.functions);
+  const next = new Map(evaluated.conditions);
+  for (const name of bindingNames(assignment.left)) {
+    values.delete(evaluated.resolveBinding({ name } as AnyNode, assignment.left));
+    functions.delete(evaluated.resolveBinding({ name } as AnyNode, assignment.left));
+    next.delete(conditionKey({ name } as AnyNode, evaluated, assignment.left));
+  }
+  return { ...evaluated, bindings: values, functions, conditions: next };
+}
+
+function logicalOutcomes(evaluation: Evaluation): Path[] {
+  const { node, bindings, conditions, normal } = evaluation;
+  if (node.operator === "??")
+    return outcomes(node.left, normal, bindings, conditions).flatMap((current) => {
+      if (current.outcome !== "normal") return [current];
+      const value = current.value;
+      if (value && ("error" in value || "promise" in value || value.literal != null))
+        return [current];
+      const right = outcomes(node.right, current, bindings, conditions);
+      return value ? right : [current, ...right];
+    });
+  return conditionPaths(node.left, normal, bindings, conditions).flatMap(({ path, value }) =>
+    path.outcome === "normal" && value === (node.operator === "&&")
+      ? outcomes(node.right, path, bindings, conditions)
+      : [path],
+  );
+}
+
+function tryOutcomes(evaluation: Evaluation): Path[] {
+  const { node, bindings, conditions, normal } = evaluation;
+  let paths = outcomes(node.block, normal, bindings, conditions);
+  if (node.handler) {
+    paths = paths.flatMap((current) =>
+      typeof current.outcome === "number" ||
+      current.outcome === "server-error" ||
+      current.outcome === "throw"
+        ? catchOutcomes(node.handler, current, bindings, conditions)
+        : [current],
+    );
+  }
+  if (node.finalizer) {
+    paths = paths.flatMap((current) =>
+      outcomes(node.finalizer, current, bindings, conditions).map((final) =>
+        final.outcome === "normal"
+          ? {
+              ...final,
+              outcome:
+                (typeof current.outcome === "number" ||
+                  current.outcome === "server-error" ||
+                  current.outcome === "throw") &&
+                current.value &&
+                "error" in current.value
+                  ? (errorStatus(current.value.error, final) ?? current.outcome)
+                  : current.outcome,
+              label: current.label,
+              value: current.value,
+            }
+          : final,
+      ),
+    );
+  }
+  return paths;
+}
+
+function comparisonOutcomes(evaluation: Evaluation): Path[] {
+  const { node, bindings, conditions, normal } = evaluation;
+  return outcomes(node.left, normal, bindings, conditions).flatMap((left) => {
+    if (left.outcome !== "normal") return [left];
+    const leftValue = left.value;
+    return outcomes(node.right, left, bindings, conditions).map((right) => {
+      if (right.outcome !== "normal") return right;
+      const rightValue = right.value;
+      let value: Value | undefined;
+      if (
+        node.operator === "instanceof" &&
+        leftValue &&
+        "error" in leftValue &&
+        node.right.type === "Identifier" &&
+        node.right.name === "Error" &&
+        !right.resolveBinding(node.right) &&
+        leftValue.error.instanceofError === true
+      )
+        value = { literal: true };
+      if (
+        node.operator === "instanceof" &&
+        leftValue &&
+        "error" in leftValue &&
+        leftValue.error.httpError === true &&
+        isHttpErrorClass(unwrapExpression(node.right, TYPE_AND_PARENS), right)
+      )
+        value = { literal: true };
+      if (leftValue && "literal" in leftValue && rightValue && "literal" in rightValue) {
+        const a = leftValue.literal;
+        const b = rightValue.literal;
+        if (node.operator === "===") value = { literal: a === b };
+        else if (node.operator === "!==") value = { literal: a !== b };
+        else if (
+          (typeof a === "number" || typeof a === "string") &&
+          (typeof b === "number" || typeof b === "string")
+        ) {
+          const comparisons: Record<string, boolean> = {
+            "==": a == b,
+            "!=": a != b,
+            "<": a < b,
+            "<=": a <= b,
+            ">": a > b,
+            ">=": a >= b,
+          };
+          value = { literal: comparisons[node.operator] };
+        }
+      }
+      return { ...right, value };
+    });
+  });
+}
+
+function childExpressions(node: AnyNode): AnyNode[] | undefined {
+  return node.type === "ArrayExpression"
+    ? node.elements
+    : node.type === "ObjectExpression"
+      ? node.properties.flatMap((property: AnyNode) =>
+          property.type === "SpreadElement"
+            ? [property.argument]
+            : [...(property.computed ? [property.key] : []), property.value],
+        )
+      : node.type === "BinaryExpression"
+        ? [node.left, node.right]
+        : node.type === "UnaryExpression" || node.type === "SpreadElement"
+          ? [node.argument]
+          : node.type === "TemplateLiteral" || node.type === "SequenceExpression"
+            ? node.expressions
+            : node.type === "TaggedTemplateExpression"
+              ? [node.tag, ...node.quasi.expressions]
+              : undefined;
+}
+
+function childOutcomes(evaluation: Evaluation, children: AnyNode[]): Path[] {
+  const { node, bindings, conditions, normal } = evaluation;
+  let paths: Path[] = [normal];
+  for (const child of children)
+    paths = paths.flatMap((current) =>
+      current.outcome === "normal" ? outcomes(child, current, bindings, conditions) : [current],
+    );
+  if (node.type === "UnaryExpression")
+    return paths.map((current) => {
+      if (current.outcome !== "normal" || !current.value || !("literal" in current.value))
+        return { ...current, value: undefined };
+      const value = current.value.literal;
+      const literal =
+        node.operator === "!"
+          ? !value
+          : node.operator === "void"
+            ? undefined
+            : node.operator === "+" && (typeof value === "number" || typeof value === "string")
+              ? +value
+              : node.operator === "-" && typeof value === "number"
+                ? -value
+                : node.operator === "~" && typeof value === "number"
+                  ? ~value
+                  : node.operator === "typeof"
+                    ? typeof value
+                    : undefined;
+      return { ...current, value: { literal } };
+    });
+  if (node.type === "TaggedTemplateExpression")
+    return paths.flatMap((current) =>
+      current.outcome === "normal"
+        ? outcomes(
+            {
+              type: "CallExpression",
+              callee: node.tag,
+              arguments: [{ type: "UnknownExpression" }, ...node.quasi.expressions],
+            } as AnyNode,
+            current,
+            bindings,
+            conditions,
+            [undefined, ...node.quasi.expressions.map(() => undefined)],
+            [{ type: "UnknownExpression" }, ...node.quasi.expressions],
+          )
+        : [current],
+    );
+  return node.type === "SequenceExpression"
+    ? paths
+    : paths.map((current) => ({ ...current, value: undefined }));
+}
+
+function memberOutcomes(evaluation: Evaluation): Path[] {
+  const { node, bindings, conditions, normal } = evaluation;
+  return outcomes(node.object, normal, bindings, conditions).flatMap((object) => {
+    if (object.outcome !== "normal") return [object];
+    const objectValue = object.value;
+    const properties = node.computed
+      ? outcomes(node.property, object, bindings, conditions)
+      : [object];
+    return properties.map((current) => {
+      if (current.outcome !== "normal") return current;
+      if (
+        !node.optional &&
+        ((objectValue && "literal" in objectValue && objectValue.literal == null) ||
+          (node.object.type === "Identifier" &&
+            node.object.name === "undefined" &&
+            !current.resolveBinding(node.object)))
+      )
+        return { ...current, outcome: "throw" };
+      const property = node.computed
+        ? current.value && "literal" in current.value
+          ? current.value.literal
+          : undefined
+        : node.property.name;
+      const status =
+        objectValue && "error" in objectValue ? errorStatus(objectValue.error, current) : undefined;
+      return {
+        ...current,
+        value:
+          (property === "statusCode" || property === "status") && typeof status === "number"
+            ? { literal: status }
+            : property === "then" && objectValue && "promise" in objectValue
+              ? objectValue
+              : undefined,
+      };
+    });
+  });
+}
+
+function callOutcomes(evaluation: Evaluation): Path[] {
+  const { node, path, bindings, conditions, argumentValues, evaluatedArguments, normal } =
+    evaluation;
+  const assignment = node;
+  let call =
+    assignment.type === "AwaitExpression"
+      ? unwrapExpression(assignment.argument, TYPE_AND_PARENS)
+      : assignment;
+  if (
+    assignment.type === "AwaitExpression" &&
+    call.type !== "CallExpression" &&
+    call.type !== "NewExpression"
+  )
+    return awaitedOutcomes(evaluation, call);
+  if (!argumentValues && (call.type === "CallExpression" || call.type === "NewExpression"))
+    return argumentOutcomes(evaluation, call);
+  if (evaluatedArguments) call = { ...call, arguments: evaluatedArguments };
+  let callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
+  if (
+    (assignment.type === "AwaitExpression" || path.adoptingAsync) &&
+    callee?.type === "MemberExpression" &&
+    callee.object.type === "Identifier" &&
+    callee.object.name === "Promise" &&
+    !path.resolveBinding(callee.object) &&
+    (callee.computed ? knownLiteral(callee.property, path) : callee.property.name) === "reject"
+  ) {
+    const rejection = argumentValues?.[0];
+    return [
+      {
+        ...normal,
+        outcome:
+          rejection && "error" in rejection
+            ? (errorStatus(rejection.error, path) ?? "throw")
+            : "throw",
+        value: rejection,
+      },
+    ];
+  }
+  if (callee?.type === "Identifier") callee = path.functions?.get(path.resolveBinding(callee));
+  if (callee?.type === "MemberExpression" && callee.object.type === "Identifier") {
+    const object = path.objects?.get(path.resolveBinding(callee.object));
+    const key = callee.computed ? knownLiteral(callee.property, path) : callee.property.name;
+    const properties = object?.properties ?? [];
+    const index = properties.findLastIndex(
+      (item: AnyNode) =>
+        item.type !== "SpreadElement" &&
+        (item.computed ? knownLiteral(item.key, path) : (item.key.name ?? item.key.value)) === key,
+    );
+    if (
+      index !== -1 &&
+      !properties
+        .slice(index + 1)
+        .some(
+          (item: AnyNode) =>
+            item.type === "SpreadElement" ||
+            (item.computed && knownLiteral(item.key, path) === undefined),
+        )
+    ) {
+      const property = properties[index];
+      if (property.kind === "init") callee = unwrapExpression(property.value, TYPE_AND_PARENS);
+      if (callee?.type === "Identifier") callee = path.functions?.get(path.resolveBinding(callee));
+    }
+  }
+  if (callee?.type === "ClassDeclaration" || callee?.type === "ClassExpression") {
+    if (call.type !== "NewExpression") return [{ ...normal, outcome: "throw" }];
+    const constructor = callee.body.body.find(
+      (member: AnyNode) => member.kind === "constructor" && !member.static,
+    )?.value;
+    if (!constructor && callee.superClass) {
+      const baseClass = path.superClasses?.get(callee);
+      if (baseClass?.type === "ClassDeclaration" || baseClass?.type === "ClassExpression")
+        return outcomes(
+          { ...call, callee: baseClass } as AnyNode,
+          normal,
+          bindings,
+          conditions,
+          argumentValues,
+          evaluatedArguments,
+        );
+    }
+    if (!constructor) return [normal];
+    callee = constructor;
+  }
+  if (
+    call.type === "NewExpression" &&
+    (callee?.type === "ArrowFunctionExpression" || callee?.async || callee?.generator)
+  )
+    return [{ ...normal, outcome: "throw" }];
+  if (
+    call.type === "CallExpression" &&
+    isFunction(callee) &&
+    callee.async &&
+    !callee.generator &&
+    assignment.type !== "AwaitExpression" &&
+    !path.adoptingAsync
+  ) {
+    return outcomes(
+      assignment,
+      { ...normal, adoptingAsync: true },
+      bindings,
+      conditions,
+      argumentValues,
+      evaluatedArguments,
+    ).map((result) => ({
+      ...result,
+      outcome: "normal",
+      adoptingAsync: path.adoptingAsync,
+      value:
+        result.outcome === "normal"
+          ? undefined
+          : { promise: { outcome: result.outcome, value: result.value } },
+    }));
+  }
+  if (
+    (call.type === "CallExpression" ||
+      (call.type === "NewExpression" && callee?.type !== "ArrowFunctionExpression")) &&
+    isFunction(callee) &&
+    (!callee.async || assignment.type === "AwaitExpression" || path.adoptingAsync) &&
+    !callee.generator
+  )
+    return invokeOutcomes(evaluation, call, callee);
+  if (!isFunction(node)) return opaqueOutcomes(evaluation);
+  return [normal];
+}
+
+function awaitedOutcomes(evaluation: Evaluation, call: AnyNode): Path[] {
+  const { node: assignment, bindings, conditions, normal } = evaluation;
+  if (call.type === "ConditionalExpression")
+    return conditionPaths(call.test, normal, bindings, conditions).flatMap(({ path, value }) =>
+      path.outcome === "normal"
+        ? outcomes(
+            { ...assignment, argument: value ? call.consequent : call.alternate },
+            path,
+            bindings,
+            conditions,
+          )
+        : [path],
+    );
+  if (call.type === "SequenceExpression") {
+    let paths: Path[] = [normal];
+    for (const expression of call.expressions.slice(0, -1))
+      paths = paths.flatMap((current) =>
+        current.outcome === "normal"
+          ? outcomes(expression, current, bindings, conditions)
+          : [current],
+      );
+    return paths.flatMap((current) =>
+      current.outcome === "normal"
+        ? outcomes(
+            { ...assignment, argument: call.expressions.at(-1) },
+            current,
+            bindings,
+            conditions,
+          )
+        : [current],
+    );
+  }
+  if (call.type === "LogicalExpression" && call.operator === "??")
+    return outcomes(call.left, normal, bindings, conditions).flatMap((path) => {
+      if (path.outcome !== "normal") return [path];
+      const value = path.value;
+      const right =
+        value && "literal" in value && value.literal != null
+          ? []
+          : outcomes({ ...assignment, argument: call.right }, path, bindings, conditions);
+      return value && ("error" in value || "promise" in value || value.literal != null)
+        ? [path]
+        : value
+          ? right
+          : [path, ...right];
+    });
+  if (call.type === "LogicalExpression")
+    return conditionPaths(call.left, normal, bindings, conditions).flatMap(({ path, value }) =>
+      path.outcome === "normal" && value === (call.operator === "&&")
+        ? outcomes({ ...assignment, argument: call.right }, path, bindings, conditions)
+        : [path],
+    );
+  return outcomes(call, normal, bindings, conditions).map((current) =>
+    current.outcome === "normal" && current.value && "promise" in current.value
+      ? { ...current, ...current.value.promise }
+      : current,
+  );
+}
+
+function argumentOutcomes(evaluation: Evaluation, call: AnyNode): Path[] {
+  const { node, node: assignment, path, bindings, conditions, normal } = evaluation;
+  const target = unwrapExpression(call.callee, TYPE_AND_PARENS);
+  const adoptingArguments =
+    (assignment.type === "AwaitExpression" || path.adoptingAsync) &&
+    target?.type === "MemberExpression" &&
+    target.object.type === "Identifier" &&
+    target.object.name === "Promise" &&
+    !path.resolveBinding(target.object) &&
+    (target.computed ? knownLiteral(target.property, path) : target.property.name) === "all" &&
+    unwrapExpression(call.arguments[0], TYPE_AND_PARENS)?.type === "ArrayExpression";
+  let paths = outcomes(call.callee, { ...normal, adoptingAsync: false }, bindings, conditions).map(
+    (current) => ({
+      path: current,
+      values: [] as (Value | undefined)[],
+      arguments: [] as AnyNode[],
+    }),
+  );
+  for (const argument of call.arguments) {
+    paths = paths.flatMap(({ path: current, values, arguments: evaluatedArguments }) => {
+      const evaluate = (
+        item: AnyNode,
+        state: Path,
+        items: AnyNode[],
+        itemValues: (Value | undefined)[],
+      ): typeof paths => {
+        if (state.outcome !== "normal")
+          return [{ path: state, values: itemValues, arguments: items }];
+        const operand =
+          item.type === "SpreadElement"
+            ? unwrapExpression(item.argument, TYPE_AND_PARENS)
+            : undefined;
+        if (operand?.type === "ArrayExpression" && state.arrayIteratorElements !== null) {
+          const elements: AnyNode[] = state.arrayIteratorElements ?? operand.elements;
+          return elements.reduce<typeof paths>(
+            (results, element) =>
+              results.flatMap((result) =>
+                evaluate(
+                  element ?? { type: "Literal", value: undefined },
+                  result.path,
+                  result.arguments,
+                  result.values,
+                ),
+              ),
+            [{ path: state, values: itemValues, arguments: items }],
+          );
+        }
+        return outcomes(
+          item.type === "SpreadElement" ? item.argument : item,
+          adoptingArguments ? { ...state, adoptingAsync: true } : state,
+          bindings,
+          conditions,
+        ).map((evaluated) => ({
+          path: { ...evaluated, adoptingAsync: state.adoptingAsync },
+          values: [...itemValues, evaluated.value],
+          arguments: [...items, item],
+        }));
+      };
+      return evaluate(argument, current, evaluatedArguments, values);
+    });
+  }
+  return paths.flatMap(({ path: current, values, arguments: evaluatedArguments }) => {
+    if (current.outcome !== "normal") return [current];
+    if (
+      call.type === "CallExpression" &&
+      target?.type === "MemberExpression" &&
+      !call.arguments.length &&
+      (target.computed ? knownLiteral(target.property, current) : target.property.name) ===
+        "then" &&
+      current.value &&
+      "promise" in current.value
+    )
+      return [
+        path.adoptingAsync || assignment.type === "AwaitExpression"
+          ? { ...current, ...current.value.promise }
+          : current,
+      ];
+    return outcomes(
+      node,
+      { ...current, adoptingAsync: path.adoptingAsync },
+      bindings,
+      conditions,
+      values,
+      evaluatedArguments,
+    );
+  });
+}
+
+function invokeOutcomes(evaluation: Evaluation, call: AnyNode, callee: AnyNode): Path[] {
+  const { path, bindings, conditions, normal } = evaluation;
+  // An exhausted analysis budget is not evidence that the call returns.
+  if ((path.calls?.length ?? 0) >= 16) return [];
+  const local = new Map(bindings);
+  const shadows = new Set(functionLocalNames(callee));
+  const functions = new Map(path.functions);
+  const objects = new Map(path.objects);
+  const promises = new Map(path.promises);
+  if (
+    callee.type === "FunctionExpression" &&
+    callee.id &&
+    path.resolveBinding(callee.id) === callee.id
+  )
+    shadows.add(callee.id.name);
+  const localConditions = new Map(path.conditions);
+  const localLiterals = new Map(path.literals);
+  for (const name of shadows) {
+    localLiterals.delete(path.resolveBinding({ name } as AnyNode, callee));
+    local.delete(path.resolveBinding({ name } as AnyNode, callee));
+    functions.delete(path.resolveBinding({ name } as AnyNode, callee));
+    objects.delete(path.resolveBinding({ name } as AnyNode, callee));
+    promises.delete(path.resolveBinding({ name } as AnyNode, callee));
+    localConditions.delete(conditionKey({ name } as AnyNode, path, callee));
+  }
+  if (
+    callee.type === "FunctionExpression" &&
+    callee.id &&
+    path.resolveBinding(callee.id) === callee.id
+  )
+    functions.set(path.resolveBinding(callee.id), callee);
+  let parameterPaths: Path[] = [
+    {
+      ...normal,
+      bindings: local,
+      functions,
+      objects,
+      promises,
+      conditions: localConditions,
+      literals: localLiterals,
+      calls: [...(path.calls ?? []), callee],
+      asyncBody: Boolean(callee.async),
+      adoptingAsync: false,
+      uninitialized: new Set([
+        ...(path.uninitialized ?? []),
+        ...callee.params.flatMap((param: AnyNode) =>
+          bindingNames(param).map((name) => path.resolveBinding({ name } as AnyNode, callee)),
+        ),
+      ]),
+    },
+  ];
+  for (const [index, param] of callee.params.entries())
+    parameterPaths = parameterOutcomes(
+      evaluation,
+      call,
+      callee,
+      local,
+      index,
+      param,
+      parameterPaths,
+    );
+  return parameterPaths
+    .flatMap((current) =>
+      current.outcome === "normal" ? outcomes(callee.body, current, local, conditions) : [current],
+    )
+    .map((current) => returnedPath(evaluation, callee, shadows, current));
+}
+
+function parameterOutcomes(
+  evaluation: Evaluation,
+  call: AnyNode,
+  callee: AnyNode,
+  local: Map<AnyNode, ErrorValue>,
+  index: number,
+  param: AnyNode,
+  parameterPaths: Path[],
+): Path[] {
+  const { path, conditions, argumentValues } = evaluation;
+  const target = param.type === "AssignmentPattern" ? param.left : param;
+  const spreadIndex = call.arguments.findIndex(
+    (argument: AnyNode) => argument.type === "SpreadElement",
+  );
+  const uncertain = spreadIndex !== -1 && index >= spreadIndex;
+  const supplied = uncertain ? { type: "UnknownExpression" } : call.arguments[index];
+  const defaulted =
+    param.type === "AssignmentPattern" &&
+    (!supplied ||
+      (supplied.type === "Literal" && supplied.value === undefined) ||
+      isUndefinedArgument(supplied, path.resolveBinding) ||
+      (!uncertain &&
+        argumentValues?.[index] &&
+        "literal" in argumentValues[index] &&
+        argumentValues[index].literal === undefined));
+  return parameterPaths.flatMap((current) => {
+    if (current.outcome !== "normal") return [current];
+    const choices = uncertain && param.type === "AssignmentPattern" ? [false, true] : [defaulted];
+    return choices.flatMap((defaulted) => {
+      const evaluated = defaulted ? outcomes(param.right, current, local, conditions) : [current];
+      return evaluated.flatMap((result) => {
+        if (result.outcome !== "normal") return [result];
+        const uninitialized = new Set(result.uninitialized);
+        for (const name of bindingNames(target))
+          uninitialized.delete(result.resolveBinding({ name } as AnyNode, callee));
+        result = { ...result, uninitialized };
+        if (target.type !== "Identifier")
+          return patternOutcomes(
+            target,
+            defaulted ? param.right : supplied,
+            result,
+            conditions,
+            defaulted ? result : path,
+          );
+        const arg = defaulted ? param.right : supplied;
+        const source = defaulted ? result : path;
+        const value = defaulted ? result.value : uncertain ? undefined : argumentValues?.[index];
+        const error = value && "error" in value ? value.error : undefined;
+        const values = new Map(result.bindings);
+        if (error) values.set(result.resolveBinding(target), error);
+        const booleans = new Map(result.conditions);
+        const boolean =
+          arg?.type === "Literal" && typeof arg.value === "boolean"
+            ? arg.value
+            : arg?.type === "Identifier"
+              ? source.conditions.get(conditionKey(arg, source))
+              : undefined;
+        if (boolean !== undefined) booleans.set(conditionKey(target, result), boolean);
+        const literals = new Map(result.literals);
+        const objects = new Map(result.objects);
+        const functions = new Map(result.functions);
+        const promises = new Map(result.promises);
+        const binding = result.resolveBinding(target);
+        const object =
+          arg?.type === "Identifier"
+            ? source.objects?.get(source.resolveBinding(arg))
+            : arg?.type === "ObjectExpression"
+              ? arg
+              : undefined;
+        if (object) objects.set(binding, object);
+        const fn =
+          arg?.type === "Identifier"
+            ? source.functions?.get(source.resolveBinding(arg))
+            : isLocalCallable(arg)
+              ? arg
+              : undefined;
+        if (fn) functions.set(binding, fn);
+        literals.delete(binding);
+        if (value && "literal" in value) literals.set(binding, value);
+        promises.delete(binding);
+        if (value && "promise" in value) promises.set(binding, value);
+        return {
+          ...result,
+          bindings: values,
+          conditions: booleans,
+          literals,
+          objects,
+          functions,
+          promises,
+        };
+      });
+    });
+  });
+}
+
+function returnedPath(
+  evaluation: Evaluation,
+  callee: AnyNode,
+  shadows: Set<string>,
+  current: Path,
+): Path {
+  const { node: assignment, node, path, bindings } = evaluation;
+  const restored = new Map(
+    [...(current.bindings ?? [])].filter(
+      ([name]) =>
+        bindings.has(name) || path.resolveBinding({ name: name?.name } as AnyNode, node) === name,
+    ),
+  );
+  const restoredFunctions = new Map(current.functions);
+  const restoredObjects = new Map(current.objects);
+  const restoredConditions = new Map(current.conditions);
+  const restoredLiterals = new Map(current.literals);
+  const restoredPromises = new Map(current.promises);
+  for (const name of shadows) {
+    const binding = path.resolveBinding({ name } as AnyNode, callee);
+    restored.delete(binding);
+    restoredFunctions.delete(binding);
+    restoredObjects.delete(binding);
+    restoredLiterals.delete(binding);
+    restoredPromises.delete(binding);
+    if (path.literals?.has(binding)) restoredLiterals.set(binding, path.literals.get(binding)!);
+    if (path.promises?.has(binding)) restoredPromises.set(binding, path.promises.get(binding)!);
+    const key = conditionKey({ name } as AnyNode, path, callee);
+    restoredConditions.delete(key);
+    if (bindings.has(binding)) restored.set(binding, bindings.get(binding)!);
+    if (path.functions?.has(binding)) restoredFunctions.set(binding, path.functions.get(binding)!);
+    if (path.objects?.has(binding)) restoredObjects.set(binding, path.objects.get(binding)!);
+    if (path.conditions.has(key)) restoredConditions.set(key, path.conditions.get(key)!);
+  }
+  const returnedValue =
+    current.outcome === "exit" || callee.body.type !== "BlockStatement" ? current.value : undefined;
+  const adopted =
+    (assignment.type === "AwaitExpression" || path.adoptingAsync) &&
+    returnedValue &&
+    "promise" in returnedValue
+      ? returnedValue.promise
+      : undefined;
+  return {
+    ...current,
+    outcome: adopted?.outcome ?? (current.outcome === "exit" ? "normal" : current.outcome),
+    value: adopted?.value ?? returnedValue,
+    bindings: restored,
+    functions: restoredFunctions,
+    objects: restoredObjects,
+    conditions: restoredConditions,
+    literals: restoredLiterals,
+    promises: restoredPromises,
+    calls: path.calls,
+    asyncBody: path.asyncBody,
+    adoptingAsync: path.adoptingAsync,
+  };
+}
+
+function opaqueOutcomes(evaluation: Evaluation): Path[] {
+  const { node, path, bindings, normal } = evaluation;
+  if (node.type === "CallExpression" || node.type === "NewExpression") {
+    const target = unwrapExpression(node.callee, TYPE_AND_PARENS);
+    if (
+      node.type === "CallExpression" &&
+      target?.type === "MemberExpression" &&
+      target.object.type === "Identifier" &&
+      target.object.name === "Object" &&
+      !path.resolveBinding(target.object) &&
+      (target.computed ? knownLiteral(target.property, path) : target.property.name) === "assign" &&
+      node.arguments[0]?.type === "Identifier"
+    ) {
+      const error = bindings.get(path.resolveBinding(node.arguments[0]));
+      if (error) {
+        const errors = new Map(normal.errors);
+        for (const source of node.arguments.slice(1)) {
+          const object = resolvedObject(source, normal);
+          if (!object) {
+            errors.set(error.id, "throw");
+            continue;
+          }
+          const applyWrites = (source: AnyNode, visited: Set<AnyNode>) => {
+            if (visited.has(source)) return;
+            visited.add(source);
+            for (const property of source.properties) {
+              if (property.type === "SpreadElement") {
+                const spread = resolvedObject(property.argument, normal);
+                if (spread) applyWrites(spread, visited);
+                else errors.set(error.id, "throw");
+                continue;
+              }
+              const key = property.computed
+                ? knownLiteral(property.key, normal)
+                : (property.key?.name ?? property.key?.value);
+              if (key === "statusCode" || key === "status")
+                errors.set(error.id, numericStatus(property.value, normal) ?? "throw");
+              else if (property.computed && key === undefined) errors.set(error.id, "throw");
+            }
+            visited.delete(source);
+          };
+          applyWrites(object, new Set());
+        }
+        return [{ ...normal, errors, value: { error } }];
+      }
+    }
+    if (["Literal", "ObjectExpression", "ArrayExpression"].includes(target?.type))
+      return [{ ...normal, outcome: "throw" }];
+    if (target?.type === "Identifier") {
+      const binding = path.resolveBinding(target);
+      const literal = path.literals?.get(binding);
+      if (
+        literal ||
+        path.objects?.has(binding) ||
+        (binding && path.functions?.has(binding) === false && path.bindings?.has(binding))
+      )
+        return [{ ...normal, outcome: "throw" }];
+    }
+  }
+  const values = new Map(bindings);
+  for (const binding of values.keys())
+    if (!stableBinding(node, binding?.name)) values.delete(binding);
+  for (const reference of callReferences(node)) {
+    const fn = path.functions?.get(path.resolveBinding(reference));
+    if (!fn) continue;
+    for (const binding of values.keys())
+      if (!stableBinding(fn, binding?.name)) values.delete(binding);
+  }
+  let literals = path.literals;
+  const unstableLiterals = [...(literals?.keys() ?? [])].filter(
+    (binding) => binding.type === "Identifier" && !stableBinding(node, binding.name),
+  );
+  if (unstableLiterals.length) {
+    const copy = new Map(literals);
+    for (const binding of unstableLiterals) copy.delete(binding);
+    literals = copy;
+  }
+  const objects = new Map(normal.objects);
+  if (node.type === "CallExpression" || node.type === "NewExpression") {
+    if (!httpErrorFactory(node, path)) {
+      for (const argument of node.arguments) {
+        const reference = unwrapExpression(
+          argument.type === "SpreadElement" ? argument.argument : argument,
+          TYPE_AND_PARENS,
+        );
+        if (reference?.type !== "Identifier") continue;
+        const object = objects.get(normal.resolveBinding(reference));
+        if (object)
+          for (const [binding, candidate] of objects)
+            if (candidate === object) objects.delete(binding);
+      }
+    }
+  }
+  return [{ ...normal, bindings: values, literals, objects }];
 }
 
 function knownLiteral(node: AnyNode, path: Path): unknown {
