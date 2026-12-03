@@ -1,14 +1,12 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readdirSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -23,6 +21,7 @@ import { resolve } from "pathe";
 import type { Diagnostic, FileFacts, ProjectInfo } from "../primitives.js";
 import type { RuleInputs } from "./rule-inputs.js";
 import type { SourceInventoryMemo } from "./source-inventory.js";
+import { writeFileAtomic } from "./atomic-write.js";
 import { isRecord, sha256 } from "./utils.js";
 
 const CACHE_STORE_FILE = "store.json";
@@ -440,7 +439,6 @@ export class DoctorCache implements SourceInventoryMemo {
   }
 
   private write(): void {
-    let temporary: string | undefined;
     let lock: { fd: number; path: string } | undefined;
     try {
       const path = this.storePath();
@@ -451,34 +449,20 @@ export class DoctorCache implements SourceInventoryMemo {
       // A retained run may report before this deferred write executes. Another Doctor process
       // can write a newer store in that gap; never replace it with this run's older snapshot.
       if (fileSignature(path) !== this.loadedStoreSignature) return;
-      temporary = resolve(this.dir, `.doctor-${randomUUID()}.tmp`);
-      assertCachePath(this.root, temporary);
-      const fd = openSync(temporary, "wx", 0o600);
-      try {
-        writeFileSync(fd, `${index}\n${facts.text}`);
-        renameSync(temporary, path);
-        temporary = undefined;
-        // A retained index is parsed back from what was written, so it shares nothing with this
-        // run. The written inode's stats keep a store another writer renamed over it untrusted.
-        const written: unknown = residentStores ? JSON.parse(index) : undefined;
-        if (isStoreIndex(written))
-          retainStore(
-            path,
-            { index: written, factsText: facts.text, facts: facts.parsed },
-            signatureOf(fstatSync(fd)),
-          );
-      } finally {
-        closeSync(fd);
-      }
+      const written = writeFileAtomic(path, `${index}\n${facts.text}`, { mode: 0o600 });
+      // A retained index is parsed back from what was written, so it shares nothing with this
+      // run. The written inode's stats keep a store another writer renamed over it untrusted.
+      const retained: unknown = residentStores ? JSON.parse(index) : undefined;
+      if (written && isStoreIndex(retained))
+        retainStore(
+          path,
+          { index: retained, factsText: facts.text, facts: facts.parsed },
+          signatureOf(written),
+        );
     } catch (error) {
       if (error instanceof UnrecognizedStoreLockError) console.warn(error.message);
       // Cache writes are best-effort and must not change Diagnostics.
     } finally {
-      if (temporary) {
-        try {
-          rmSync(temporary, { force: true });
-        } catch {}
-      }
       if (lock) releaseStoreLock(lock);
     }
   }

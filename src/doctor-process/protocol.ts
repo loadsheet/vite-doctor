@@ -1,16 +1,9 @@
 import { createHash } from "node:crypto";
-import {
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { writeFileAtomic } from "../core/internal/atomic-write.js";
 
 export const DOCTOR_PROCESS_ENV = "VITE_DOCTOR_SERVER";
 export const DOCTOR_PROCESS_IDLE_ENV = "VITE_DOCTOR_SERVER_IDLE_MS";
@@ -182,9 +175,7 @@ export function readDoctorProcessState(paths: DoctorProcessPaths): DoctorProcess
 }
 
 export function writeDoctorProcessState(paths: DoctorProcessPaths, state: DoctorProcessState) {
-  const temporary = `${paths.state}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
-  renameSync(temporary, paths.state);
+  writeFileAtomic(paths.state, JSON.stringify(state), { mode: 0o600 });
 }
 
 /** Removes the published state only while it still describes the process holding `token`. */

@@ -1,19 +1,9 @@
-import {
-  chmodSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "pathe";
 import type { DoctorConfig, DoctorRunOptions } from "../config.js";
 import type { Diagnostic } from "../primitives.js";
 import { doctorInternalDiagnostics } from "../internal-diagnostic-handles.js";
+import { writeFileAtomic, type AtomicWriteOptions } from "./atomic-write.js";
 import { lineColumnAt } from "./line-index.js";
 import { loadVueCompilerSfc } from "./lazy-parsers.js";
 import { walkAstFacts } from "./facts.js";
@@ -64,10 +54,7 @@ interface Baseline extends StaleBaseline {
   entries: BaselineEntry[];
 }
 
-export interface BaselineWriteHooks {
-  writeFileSync?: typeof writeFileSync;
-  renameSync?: typeof renameSync;
-}
+export type BaselineWriteHooks = NonNullable<AtomicWriteOptions["fs"]>;
 
 export interface InlineSuppression {
   /** Zero-based line of the directive. */
@@ -355,19 +342,10 @@ export function writeBaseline(
     null,
     2,
   )}\n`;
-  const temporary = `${target.path}.vite-doctor-${process.pid}-${randomUUID()}.tmp`;
-  const mode = target.mode === undefined ? undefined : target.mode & 0o7777;
-  try {
-    const write = hooks.writeFileSync ?? writeFileSync;
-    if (mode === undefined) write(temporary, text);
-    else {
-      write(temporary, text, { mode });
-      chmodSync(temporary, mode);
-    }
-    (hooks.renameSync ?? renameSync)(temporary, target.path);
-  } finally {
-    rmSync(temporary, { force: true });
-  }
+  writeFileAtomic(target.path, text, {
+    mode: target.mode === undefined ? undefined : target.mode & 0o7777,
+    fs: hooks,
+  });
 }
 
 function baselineTarget(file: string): { path: string; mode?: number } {

@@ -1,17 +1,5 @@
-import { randomUUID } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-  type Stats,
-} from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "pathe";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
+import { isAbsolute, relative, resolve } from "pathe";
 import MagicString from "magic-string";
 import type { DoctorConfig } from "../config.js";
 import type {
@@ -40,6 +28,7 @@ import {
 } from "./diagnostic-policy.js";
 import { hasRuleSourceCoverage, isTestFileHandle } from "./facts.js";
 import { collectExternalGitChanges } from "./git-change-ranges.js";
+import { writeFileAtomic } from "./atomic-write.js";
 import { lineColumnAt } from "./line-index.js";
 import { owningWorkspacePackage } from "./workspace-packages.js";
 import {
@@ -915,36 +904,37 @@ function applyFixes(
       if (edit.range.start === edit.range.end) ms.appendLeft(edit.range.start, edit.text);
       else ms.overwrite(edit.range.start, edit.range.end, edit.text);
     }
-    mkdirSync(dirname(file), { recursive: true });
-    const temporary = `${file}.vite-doctor-${process.pid}-${randomUUID()}.tmp`;
-    try {
-      writeFileSync(temporary, ms.toString(), { mode: original.mode });
-      let unchanged = false;
-      try {
-        const current = statSync(file);
-        unchanged =
-          current.dev === original.dev &&
-          current.ino === original.ino &&
-          current.mode === original.mode &&
-          current.size === original.size &&
-          current.mtimeMs === original.mtimeMs &&
-          current.ctimeMs === original.ctimeMs &&
-          readFileSync(file, "utf8") === text;
-      } catch {
-        unchanged = false;
-      }
-      if (!unchanged) {
-        applied.skipped += edits.length;
-        continue;
-      }
-      renameSync(temporary, file);
-    } finally {
-      rmSync(temporary, { force: true });
+    const written = writeFileAtomic(file, ms.toString(), {
+      mode: original.mode & 0o7777,
+      shouldReplace: () => isUnchanged(file, original, text),
+    });
+    if (!written) {
+      applied.skipped += edits.length;
+      continue;
     }
     applied.files++;
     applied.edits += edits.length;
   }
   return applied;
+}
+
+/** Whether `file` is still the file Doctor read as `original` with contents `text`. */
+function isUnchanged(file: string, original: Stats, text: string): boolean {
+  try {
+    const current = statSync(file);
+    return (
+      current.dev === original.dev &&
+      current.ino === original.ino &&
+      current.mode === original.mode &&
+      current.size === original.size &&
+      current.mtimeMs === original.mtimeMs &&
+      current.ctimeMs === original.ctimeMs &&
+      readFileSync(file, "utf8") === text
+    );
+  } catch {
+    // Deleted or unreadable since Doctor read it: the fix no longer applies to what is there.
+    return false;
+  }
 }
 
 export function createResult(
