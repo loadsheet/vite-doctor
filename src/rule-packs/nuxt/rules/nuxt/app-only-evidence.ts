@@ -5,11 +5,11 @@ import {
   scopeDialect,
   type ScriptScope,
 } from "../../../../core/internal/script-scope.js";
+import { hasUnresolvedNitroConfig } from "../../../nitro/rules/server-layout.js";
 import {
-  hasUnresolvedNitroConfig,
   readStaticConfigOptions,
   type StaticConfigOption,
-} from "../../../nitro/rules/server-layout.js";
+} from "../../../nitro/rules/nitro-static-config.js";
 import { BROWSER_GLOBALS, toPosixPath, type AnyNode } from "./shared.js";
 import {
   isInside,

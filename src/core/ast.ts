@@ -235,3 +235,12 @@ function addPatternNames(pattern: Node | null | undefined, names: string[]): str
   }
   return names;
 }
+
+/** What `export default` exports in `program`: a declaration or an expression. */
+export function defaultExportOf(
+  program: import("oxc-parser").Program,
+): import("oxc-parser").ExportDefaultDeclarationKind | undefined {
+  for (const statement of program.body)
+    if (statement.type === "ExportDefaultDeclaration") return statement.declaration;
+  return undefined;
+}

@@ -1,7 +1,8 @@
 import { isAbsolute, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
-import { nitroServerFile, readStaticConfigOptions, staticOptionValue } from "./server-layout.js";
+import { nitroServerFile } from "./server-layout.js";
+import { readStaticConfigOptions, staticOptionValue } from "./nitro-static-config.js";
 import { createRule, isNitroServerFile, report, sourceForNode, type AnyNode } from "./shared.js";
 import { parentOf, unwrapExpression, TYPE_AND_PARENS, patternNames } from "../../../core/ast.js";
 

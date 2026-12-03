@@ -5,9 +5,9 @@ import {
   hasUnresolvedNitroConfig,
   nitro3DefaultHandlerMayUseCache,
   nitroServerFile,
-  readStaticConfigOptions,
   type NitroServerFile,
 } from "./server-layout.js";
+import { readStaticConfigOptions } from "./nitro-static-config.js";
 import { unwrapExpression, TYPE_WRAPPERS, staticString } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cache/require-varies-for-header-read";

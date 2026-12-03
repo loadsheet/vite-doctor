@@ -15,7 +15,8 @@ import {
   scannedNitroModuleDirs,
 } from "./nitro-config.js";
 import { constInitializer, isStorageCall, memberName, walk } from "./nitro-handlers.js";
-import { literalValue, nitroServerDirs, propertyKey, unwrapConfig } from "./server-layout.js";
+import { nitroServerDirs } from "./server-layout.js";
+import { literalValue, propertyKey, unwrapConfig } from "./nitro-static-config.js";
 import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 interface NitroStorageMount {

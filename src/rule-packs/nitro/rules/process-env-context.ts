@@ -5,12 +5,11 @@ import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { isFunction, memberName, resolvedVariable, walk } from "./nitro-handlers.js";
 import {
-  readStaticConfigOptions,
   resolveStandaloneNitroDirectory,
   runtimeMajor,
   standaloneNitroDirectoryOption,
-  staticOptionValue,
 } from "./server-layout.js";
+import { readStaticConfigOptions, staticOptionValue } from "./nitro-static-config.js";
 import { type AnyNode, isNitroServerFile } from "./shared.js";
 import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 

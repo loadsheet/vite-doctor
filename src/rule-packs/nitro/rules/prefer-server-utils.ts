@@ -10,10 +10,9 @@ import {
   type NitroServerFile,
   nitroServerDirs,
   nitroServerFile,
-  readStaticConfigOptions,
   runtimeMajor,
-  staticOptionValue,
 } from "./server-layout.js";
+import { readStaticConfigOptions, staticOptionValue } from "./nitro-static-config.js";
 
 const RULE_ID = "nitro/structure/prefer-server-utils";
 const SCANNED_SERVER_DIRS = new Set(["api", "routes", "middleware", "plugins", "tasks"]);

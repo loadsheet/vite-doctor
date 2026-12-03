@@ -8,7 +8,7 @@ import {
 import { diagnostics } from "../diagnostics.js";
 import { isDevRoute, isNitroRuntimeFile } from "./nitro-config.js";
 import { constInitializer, isStorageCall, memberName, walk } from "./nitro-handlers.js";
-import { literalValue } from "./server-layout.js";
+import { literalValue } from "./nitro-static-config.js";
 import { createRule, type AnyNode } from "./shared.js";
 import {
   nitroStorageInventory,
