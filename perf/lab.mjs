@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(here, "../..");
+const repoRoot = resolve(here, "..");
 const labDir = resolve(process.env.PERF_LAB_DIR ?? join(repoRoot, ".perf-lab"));
 const corporaDir = join(labDir, "corpora");
 const resultsDir = join(labDir, "results");
@@ -41,7 +41,7 @@ const { values, positionals } = parseArgs({
 const commands = { prepare, run: locked(run), compare, trace: locked(trace), report };
 if (!commands[command]) {
   console.error(
-    "Usage: node scripts/perf-lab/lab.mjs <prepare|run|compare|trace|report> [options]\nSee scripts/perf-lab/README.md.",
+    "Usage: node perf/lab.mjs <prepare|run|compare|trace|report> [options]\nSee perf/README.md.",
   );
   process.exit(1);
 }
