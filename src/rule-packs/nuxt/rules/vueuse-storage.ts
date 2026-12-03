@@ -649,12 +649,10 @@ function resultReferences(
   const templateRefs = templateNames.filter((ref) => ref.name === pattern.name);
   if (field === null) return { references: refs, rendered: templateRefs.length > 0 };
   if (
-    refs.some(
-      (ref) =>
-        parentOf(ref)?.type !== "MemberExpression" ||
-        parentOf(ref).object !== ref ||
-        parentOf(ref).computed,
-    )
+    refs.some((ref) => {
+      const parent = parentOf(ref);
+      return parent?.type !== "MemberExpression" || parent.object !== ref || parent.computed;
+    })
   )
     return undefined;
   return {

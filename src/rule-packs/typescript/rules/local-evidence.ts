@@ -1,22 +1,34 @@
+import type { Expression, TSType } from "oxc-parser";
+import {
+  isNode,
+  memberName,
+  TYPE_PARENS_CHAIN,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+  type WrapperSet,
+} from "../../../core/ast.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
-import { parameterType, type AnyNode } from "./shared.js";
+import { type Namespace, parameterType, typeParameters } from "./shared.js";
 
-type Binding = {
-  node: AnyNode;
+type MaybeNode = Node | null | undefined;
+
+export type Binding = {
+  node: NodeOf<"Identifier">;
   kind: string;
-  annotation?: AnyNode;
-  init?: AnyNode;
+  annotation?: TSType | null;
+  init?: MaybeNode;
   written: boolean;
-  owner: AnyNode;
+  owner: Node;
 };
 
-export function isMemberExpression(node: AnyNode): boolean {
-  return node?.type === "MemberExpression" || node?.type === "StaticMemberExpression";
+export function isMemberExpression(node: MaybeNode): node is NodeOf<"MemberExpression"> {
+  return node?.type === "MemberExpression";
 }
 
 type Scope = {
   parent?: Scope;
-  owner: AnyNode;
+  owner: Node;
   bindings: Map<string, Binding[]>;
   types: Set<string>;
 };
@@ -25,47 +37,40 @@ type Scope = {
 type EvidenceState = {
   /** The scope each node is in. */
   scopes: WeakMap<object, Scope>;
-  parents: WeakMap<object, AnyNode>;
+  parents: WeakMap<object, Node>;
   /** Every assignment, update and delete target, in source order. */
-  writes: AnyNode[];
-  identifiers: AnyNode[];
+  writes: Node[];
+  identifiers: NodeOf<"Identifier">[];
   /** The exported members of each namespace scope. */
   namespaces: WeakMap<Scope, Map<string, Scope>>;
   root: Scope;
-  writtenTargets: Set<AnyNode>;
+  writtenTargets: Set<Node>;
   /** Bindings whose object a member write changes. */
   memberWrites: Set<Binding>;
   unwrapArrayAssertions: boolean;
 };
 
-export function expression(node: AnyNode, unwrapAssertions = false): AnyNode {
-  while (
-    node &&
-    [
-      "ParenthesizedExpression",
-      "ChainExpression",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      ...(unwrapAssertions ? ["TSAsExpression", "TSTypeAssertion"] : []),
-    ].includes(node.type)
-  )
-    node = node.expression;
-  return node;
+// Parentheses, optional chains, `satisfies` and `!`, but not `as`: a cast can claim any type.
+const VALUE_WRAPPERS: WrapperSet = new Set([
+  "ParenthesizedExpression",
+  "ChainExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+]);
+
+/** `node` without the wrappers that keep its value; `unwrapAssertions` also strips `as`. */
+export function expression<T extends MaybeNode>(node: T, unwrapAssertions = false): T | Expression {
+  return unwrapExpression(node, unwrapAssertions ? TYPE_PARENS_CHAIN : VALUE_WRAPPERS);
 }
 
-export function arrayMethod(node: AnyNode): { object: AnyNode; name: string } | null {
-  node = expression(node);
+export function arrayMethod(input: MaybeNode): { object: Node; name: string } | null {
+  const node = expression(input);
   if (node?.type !== "MemberExpression" || node.optional) return null;
-  const name =
-    !node.computed && node.property?.type === "Identifier"
-      ? node.property.name
-      : node.property?.type === "Literal"
-        ? node.property.value
-        : null;
-  return typeof name === "string" ? { object: expression(node.object), name } : null;
+  const name = memberName(node);
+  return name === undefined ? null : { object: expression(node.object), name };
 }
 
-export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = true } = {}) {
+export function createLocalEvidence(program: Node, { unwrapArrayAssertions = true } = {}) {
   const state: EvidenceState = {
     scopes: new WeakMap(),
     parents: new WeakMap(),
@@ -80,73 +85,116 @@ export function createLocalEvidence(program: AnyNode, { unwrapArrayAssertions = 
   collect(state, program, state.root);
   for (const write of state.writes) markWrite(state, write);
   return {
-    binding: (node: AnyNode) => binding(state, node),
+    binding: (node: MaybeNode) => binding(state, node),
     propertyWritten: (objectName: string, propertyName: string) =>
       propertyWritten(state, objectName, propertyName),
-    references: (declaration: AnyNode) => references(state, declaration),
-    parent: (node: AnyNode) => state.parents.get(node),
-    written: (node: AnyNode) => state.writtenTargets.has(node),
-    memberWritten: (node: AnyNode) => {
+    references: (declaration: MaybeNode) => references(state, declaration),
+    parent: (node: Node) => state.parents.get(node),
+    written: (node: Node) => state.writtenTargets.has(node),
+    memberWritten: (node: MaybeNode) => {
       const target = binding(state, node);
       return target !== null && state.memberWrites.has(target);
     },
-    broadType: (node: AnyNode) => broadType(state, node),
-    globalType: (node: AnyNode, name: string) => globalType(state, node, name),
-    isArray: (node: AnyNode, seen?: Set<Binding>) => isArray(state, node, seen),
-    known: (node: AnyNode, owner?: AnyNode, seen?: Set<Binding>) => known(state, node, owner, seen),
-    owner: (node: AnyNode) => state.scopes.get(node)?.owner,
+    broadType: (node: MaybeNode) => broadType(state, node),
+    globalType: (node: MaybeNode, name: string) => globalType(state, node, name),
+    isArray: (node: MaybeNode, seen?: Set<Binding>) => isArray(state, node, seen),
+    known: (node: MaybeNode, owner?: Node, seen?: Set<Binding>) => known(state, node, owner, seen),
+    owner: (node: Node) => state.scopes.get(node)?.owner,
   };
 }
 
-function bind(pattern: AnyNode, scope: Scope, info: Omit<Binding, "node" | "written" | "owner">) {
-  if (!pattern) return;
-  if (pattern.type === "Identifier") {
-    const bindings = scope.bindings.get(pattern.name) ?? [];
-    bindings.push({
-      ...info,
-      annotation: pattern.typeAnnotation?.typeAnnotation ?? info.annotation,
-      node: pattern,
-      written: false,
-      owner: scope.owner,
-    });
-    scope.bindings.set(pattern.name, bindings);
-  } else if (pattern.type === "AssignmentPattern")
-    bind(pattern.left, scope, {
-      kind: info.kind,
-      annotation: info.annotation,
-      init: info.kind === "parameter" ? pattern.right : undefined,
-    });
-  else if (pattern.type === "RestElement" || pattern.type === "TSParameterProperty")
-    bind(pattern.argument ?? pattern.parameter, scope, {
-      kind: info.kind,
-      annotation: info.annotation,
-    });
-  else if (pattern.type === "ArrayPattern")
-    for (const item of pattern.elements) bind(item, scope, { kind: info.kind });
-  else if (pattern.type === "ObjectPattern")
-    for (const item of pattern.properties)
-      bind(item.value ?? item.argument, scope, { kind: info.kind });
+export type LocalEvidence = ReturnType<typeof createLocalEvidence>;
+
+function bind(pattern: MaybeNode, scope: Scope, info: Omit<Binding, "node" | "written" | "owner">) {
+  switch (pattern?.type) {
+    case "Identifier": {
+      const bindings = scope.bindings.get(pattern.name) ?? [];
+      bindings.push({
+        ...info,
+        annotation: pattern.typeAnnotation?.typeAnnotation ?? info.annotation,
+        node: pattern,
+        written: false,
+        owner: scope.owner,
+      });
+      scope.bindings.set(pattern.name, bindings);
+      break;
+    }
+    case "AssignmentPattern":
+      bind(pattern.left, scope, {
+        kind: info.kind,
+        annotation: info.annotation,
+        init: info.kind === "parameter" ? pattern.right : undefined,
+      });
+      break;
+    case "RestElement":
+    case "TSParameterProperty":
+      bind(pattern.type === "RestElement" ? pattern.argument : pattern.parameter, scope, {
+        kind: info.kind,
+        annotation: info.annotation,
+      });
+      break;
+    case "ArrayPattern":
+      for (const item of pattern.elements) bind(item, scope, { kind: info.kind });
+      break;
+    case "ObjectPattern":
+      for (const item of pattern.properties)
+        bind(item.type === "RestElement" ? item.argument : item.value, scope, { kind: info.kind });
+      break;
+  }
 }
 
-function collect(state: EvidenceState, node: AnyNode, outer: Scope, exports?: Scope) {
-  if (!node?.type) return;
-  if (node.type === "TSModuleDeclaration" && node.id?.type === "TSQualifiedName") {
-    collect(
+function collectNamespace(state: EvidenceState, node: Namespace, outer: Scope, exports?: Scope) {
+  if (node.id.type === "TSQualifiedName") {
+    collectNamespace(
       state,
       { ...node, id: node.id.left, body: { ...node, id: node.id.right } },
       outer,
       exports,
     );
-    return;
+    return true;
   }
+  bind(node.id, outer, { kind: "other" });
+  if (node.id.type !== "Identifier" || !node.body) return false;
+  const owner = exports ?? outer;
+  let members = state.namespaces.get(owner);
+  if (!members) state.namespaces.set(owner, (members = new Map()));
+  let shared = members.get(node.id.name);
+  if (!shared) {
+    shared = { parent: owner, owner: outer.owner, bindings: new Map(), types: new Set() };
+    members.set(node.id.name, shared);
+  }
+  const local: Scope = {
+    parent: shared,
+    owner: outer.owner,
+    bindings: new Map(),
+    types: new Set(),
+  };
+  state.scopes.set(node, outer);
+  state.scopes.set(node.body, local);
+  if (node.body.type !== "TSModuleBlock") {
+    collectNamespace(state, node.body, local, shared);
+    return true;
+  }
+  for (const statement of node.body.body) {
+    if (statement.type === "ExportNamedDeclaration" && statement.declaration) {
+      state.scopes.set(statement, local);
+      collect(state, statement.declaration, local, shared);
+    } else {
+      collect(state, statement, local);
+    }
+  }
+  return true;
+}
+
+function collect(state: EvidenceState, node: MaybeNode, outer: Scope, exports?: Scope) {
+  if (!node) return;
+  if (node.type === "TSModuleDeclaration" && collectNamespace(state, node, outer, exports)) return;
   if (
-    [
-      "TSTypeAliasDeclaration",
-      "TSInterfaceDeclaration",
-      "ClassDeclaration",
-      "TSEnumDeclaration",
-      "TSImportEqualsDeclaration",
-    ].includes(node.type) &&
+    (node.type === "TSTypeAliasDeclaration" ||
+      node.type === "TSInterfaceDeclaration" ||
+      node.type === "ClassDeclaration" ||
+      node.type === "TSEnumDeclaration" ||
+      node.type === "TSImportEqualsDeclaration") &&
     node.id?.name
   )
     (exports ?? outer).types.add(node.id.name);
@@ -155,69 +203,30 @@ function collect(state: EvidenceState, node: AnyNode, outer: Scope, exports?: Sc
     for (const specifier of node.specifiers) outer.types.add(specifier.local.name);
     return;
   }
-  if (
-    ["ImportSpecifier", "ImportDefaultSpecifier", "ImportNamespaceSpecifier"].includes(node.type) &&
-    node.importKind === "type"
-  ) {
+  if (node.type === "ImportSpecifier" && node.importKind === "type") {
     outer.types.add(node.local.name);
     return;
   }
   if (
-    [
-      "FunctionDeclaration",
-      "ClassDeclaration",
-      "TSEnumDeclaration",
-      "TSModuleDeclaration",
-      "TSImportEqualsDeclaration",
-    ].includes(node.type)
+    node.type === "FunctionDeclaration" ||
+    node.type === "ClassDeclaration" ||
+    node.type === "TSEnumDeclaration" ||
+    node.type === "TSImportEqualsDeclaration"
   )
     bind(node.id, outer, { kind: "other" });
   if (
-    ["ImportSpecifier", "ImportDefaultSpecifier", "ImportNamespaceSpecifier"].includes(node.type)
+    node.type === "ImportSpecifier" ||
+    node.type === "ImportDefaultSpecifier" ||
+    node.type === "ImportNamespaceSpecifier"
   ) {
     outer.types.add(node.local.name);
     bind(node.local, outer, { kind: "other" });
   }
-  if (
-    node.type === "TSModuleDeclaration" &&
-    node.id?.name &&
-    ["TSModuleBlock", "TSModuleDeclaration"].includes(node.body?.type)
-  ) {
-    const owner = exports ?? outer;
-    let members = state.namespaces.get(owner);
-    if (!members) state.namespaces.set(owner, (members = new Map()));
-    let shared = members.get(node.id.name);
-    if (!shared) {
-      shared = { parent: owner, owner: outer.owner, bindings: new Map(), types: new Set() };
-      members.set(node.id.name, shared);
-    }
-    const local: Scope = {
-      parent: shared,
-      owner: outer.owner,
-      bindings: new Map(),
-      types: new Set(),
-    };
-    state.scopes.set(node, outer);
-    state.scopes.set(node.body, local);
-    if (node.body.type === "TSModuleDeclaration") {
-      collect(state, node.body, local, shared);
-      return;
-    }
-    for (const statement of node.body.body) {
-      if (statement.type === "ExportNamedDeclaration" && statement.declaration) {
-        state.scopes.set(statement, local);
-        collect(state, statement.declaration, local, shared);
-      } else {
-        collect(state, statement, local);
-      }
-    }
-    return;
-  }
-  const isFunction = [
-    "FunctionDeclaration",
-    "FunctionExpression",
-    "ArrowFunctionExpression",
-  ].includes(node.type);
+  const isFunction =
+    node.type === "FunctionDeclaration" ||
+    node.type === "FunctionExpression" ||
+    node.type === "ArrowFunctionExpression";
+  const parameters = typeParameters(node);
   const scoped =
     isFunction ||
     [
@@ -231,7 +240,7 @@ function collect(state: EvidenceState, node: AnyNode, outer: Scope, exports?: Sc
       "ClassExpression",
       "TSModuleBlock",
     ].includes(node.type) ||
-    node.typeParameters?.params?.length;
+    parameters.length;
   const scope = scoped
     ? {
         parent: outer,
@@ -240,8 +249,7 @@ function collect(state: EvidenceState, node: AnyNode, outer: Scope, exports?: Sc
         types: new Set<string>(),
       }
     : outer;
-  for (const parameter of node.typeParameters?.params ?? [])
-    scope.types.add(parameter.name?.name ?? parameter.name);
+  for (const parameter of parameters) scope.types.add(parameter.name.name);
   if (node.type === "ClassExpression" && node.id?.name) scope.types.add(node.id.name);
   if (isFunction) {
     if (node.type === "FunctionExpression") bind(node.id, scope, { kind: "other" });
@@ -264,14 +272,15 @@ function collect(state: EvidenceState, node: AnyNode, outer: Scope, exports?: Sc
   if (node.type === "UnaryExpression" && node.operator === "delete")
     state.writes.push(node.argument);
   if (
-    ["ForOfStatement", "ForInStatement"].includes(node.type) &&
-    node.left?.type !== "VariableDeclaration"
+    (node.type === "ForOfStatement" || node.type === "ForInStatement") &&
+    node.left.type !== "VariableDeclaration"
   )
     state.writes.push(node.left);
   for (const key of getNodeVisitorKeys(node)) {
-    const value = node[key];
+    const value: unknown = Reflect.get(node, key);
     for (const child of Array.isArray(value) ? value : [value]) {
-      if (child?.type) state.parents.set(child, node);
+      if (!isNode(child)) continue;
+      state.parents.set(child, node);
       collect(state, child, scope);
     }
   }
@@ -279,33 +288,37 @@ function collect(state: EvidenceState, node: AnyNode, outer: Scope, exports?: Sc
 
 function propertyWritten(state: EvidenceState, objectName: string, propertyName: string): boolean {
   return state.writes.some((write) => {
-    if (write?.type !== "MemberExpression" && write?.type !== "StaticMemberExpression")
-      return false;
-    if (write.object?.type !== "Identifier" || write.object.name !== objectName) return false;
-    const name = write.computed ? write.property?.value : write.property?.name;
+    if (write.type !== "MemberExpression") return false;
+    if (write.object.type !== "Identifier" || write.object.name !== objectName) return false;
+    // Not memberName: this also matches `this.#name` and never a template-literal key.
+    const name = write.computed
+      ? write.property.type === "Literal"
+        ? write.property.value
+        : undefined
+      : write.property.name;
     return name === propertyName;
   });
 }
 
-function binding(state: EvidenceState, node: AnyNode): Binding | null {
-  node = expression(node);
+function binding(state: EvidenceState, input: MaybeNode): Binding | null {
+  const node = expression(input);
   if (node?.type !== "Identifier") return null;
   for (let scope = state.scopes.get(node); scope; scope = scope.parent) {
     const found = scope.bindings.get(node.name);
     if (found)
-      return found.length === 1 ? found[0]! : { ...found[0]!, kind: "ambiguous", written: true };
+      return found.length === 1 ? found[0] : { ...found[0], kind: "ambiguous", written: true };
   }
   return null;
 }
 
-function memberRootBinding(state: EvidenceState, node: AnyNode): Binding | null {
-  node = expression(node, true);
+function memberRootBinding(state: EvidenceState, input: MaybeNode): Binding | null {
+  let node = expression(input, true);
   while (isMemberExpression(node)) node = expression(node.object, true);
   return binding(state, node);
 }
 
-function markWrite(state: EvidenceState, node: AnyNode) {
-  node = expression(node);
+function markWrite(state: EvidenceState, input: MaybeNode) {
+  const node = expression(input);
   if (!node) return;
   state.writtenTargets.add(node);
   if (node.type === "Identifier") {
@@ -323,21 +336,22 @@ function markWrite(state: EvidenceState, node: AnyNode) {
   else if (node.type === "RestElement") markWrite(state, node.argument);
   else if (node.type === "ArrayPattern") for (const item of node.elements) markWrite(state, item);
   else if (node.type === "ObjectPattern")
-    for (const item of node.properties) markWrite(state, item.value ?? item.argument);
+    for (const item of node.properties)
+      markWrite(state, item.type === "RestElement" ? item.argument : item.value);
 }
 
-function references(state: EvidenceState, declaration: AnyNode): AnyNode[] {
+function references(state: EvidenceState, declaration: MaybeNode): NodeOf<"Identifier">[] {
   return state.identifiers.filter((identifier) => {
     if (identifier === declaration) return false;
     const parent = state.parents.get(identifier);
     if (
-      (["MemberExpression", "StaticMemberExpression"].includes(parent?.type) &&
-        parent.property === identifier &&
-        !parent.computed) ||
-      (["Property", "MethodDefinition", "PropertyDefinition"].includes(parent?.type) &&
+      (parent?.type === "MemberExpression" && parent.property === identifier && !parent.computed) ||
+      ((parent?.type === "Property" ||
+        parent?.type === "MethodDefinition" ||
+        parent?.type === "PropertyDefinition") &&
         parent.key === identifier &&
         !parent.computed &&
-        !parent.shorthand) ||
+        !(parent.type === "Property" && parent.shorthand)) ||
       (parent?.type === "ExportSpecifier" &&
         parent.exported === identifier &&
         parent.local !== identifier)
@@ -347,10 +361,10 @@ function references(state: EvidenceState, declaration: AnyNode): AnyNode[] {
   });
 }
 
-function globalType(state: EvidenceState, node: AnyNode, name: string): boolean {
+function globalType(state: EvidenceState, node: MaybeNode, name: string): boolean {
   if (
     node?.type !== "TSTypeReference" ||
-    node.typeName?.type !== "Identifier" ||
+    node.typeName.type !== "Identifier" ||
     node.typeName.name !== name
   )
     return false;
@@ -359,23 +373,32 @@ function globalType(state: EvidenceState, node: AnyNode, name: string): boolean 
   return true;
 }
 
-function broadType(state: EvidenceState, node: AnyNode): boolean {
+function broadType(state: EvidenceState, node: MaybeNode): boolean {
   if (!node) return false;
-  if (["TSUnknownKeyword", "TSAnyKeyword", "TSObjectKeyword"].includes(node.type)) return true;
+  if (
+    node.type === "TSUnknownKeyword" ||
+    node.type === "TSAnyKeyword" ||
+    node.type === "TSObjectKeyword"
+  )
+    return true;
   if (node.type === "TSParenthesizedType") return broadType(state, node.typeAnnotation);
-  if (node.type === "TSUnionType")
-    return node.types.some((item: AnyNode) => broadType(state, item));
+  if (node.type === "TSUnionType") return node.types.some((item) => broadType(state, item));
   if (node.type === "TSTypeLiteral") return !node.members.length;
-  if (globalType(state, node, "Readonly")) return broadType(state, node.typeArguments?.params?.[0]);
+  if (node.type !== "TSTypeReference") return false;
+  if (globalType(state, node, "Readonly")) return broadType(state, node.typeArguments?.params[0]);
   if (!globalType(state, node, "Record")) return false;
-  const [key, value] = node.typeArguments?.params ?? [];
+  const params = node.typeArguments?.params ?? [];
+  const key = params.at(0);
+  const value = params.at(1);
   return (
-    ["TSStringKeyword", "TSNumberKeyword", "TSSymbolKeyword"].includes(key?.type) &&
+    (key?.type === "TSStringKeyword" ||
+      key?.type === "TSNumberKeyword" ||
+      key?.type === "TSSymbolKeyword") &&
     broadType(state, value)
   );
 }
 
-function arrayType(state: EvidenceState, node: AnyNode): boolean {
+function arrayType(state: EvidenceState, node: MaybeNode): boolean {
   if (node?.type === "TSParenthesizedType") return arrayType(state, node.typeAnnotation);
   if (node?.type === "TSArrayType" || node?.type === "TSTupleType") return true;
   if (node?.type === "TSTypeOperator" && node.operator === "readonly")
@@ -383,10 +406,15 @@ function arrayType(state: EvidenceState, node: AnyNode): boolean {
   return globalType(state, node, "Array") || globalType(state, node, "ReadonlyArray");
 }
 
-function deferredParameterReference(state: EvidenceState, node: AnyNode, owner: AnyNode): boolean {
-  for (let current = node; current && current !== owner; current = state.parents.get(current)) {
-    if (!["FunctionExpression", "ArrowFunctionExpression"].includes(current.type)) continue;
-    let value = current;
+function deferredParameterReference(state: EvidenceState, node: Node, owner: Node): boolean {
+  for (
+    let current: Node | undefined = node;
+    current && current !== owner;
+    current = state.parents.get(current)
+  ) {
+    if (current.type !== "FunctionExpression" && current.type !== "ArrowFunctionExpression")
+      continue;
+    let value: Node = current;
     let parent = state.parents.get(value);
     while (parent && expression(parent) === value) {
       value = parent;
@@ -415,8 +443,8 @@ function deferredParameterReference(state: EvidenceState, node: AnyNode, owner: 
   return false;
 }
 
-function isArray(state: EvidenceState, node: AnyNode, seen = new Set<Binding>()): boolean {
-  node = expression(node, state.unwrapArrayAssertions);
+function isArray(state: EvidenceState, input: MaybeNode, seen = new Set<Binding>()): boolean {
+  const node = expression(input, state.unwrapArrayAssertions);
   if (!node) return false;
   if (node.type === "ArrayExpression") return true;
   if (node.type === "Identifier") {
@@ -463,11 +491,11 @@ function isArray(state: EvidenceState, node: AnyNode, seen = new Set<Binding>())
 
 function primitive(
   state: EvidenceState,
-  node: AnyNode,
-  owner?: AnyNode,
+  input: MaybeNode,
+  owner?: Node,
   seen = new Set<Binding>(),
 ): string | undefined {
-  node = expression(node, true);
+  const node = expression(input, true);
   if (!node) return;
   if (node.type === "Literal") {
     if (node.value === null) return "null";
@@ -504,18 +532,19 @@ function primitive(
 
 function known(
   state: EvidenceState,
-  node: AnyNode,
-  owner?: AnyNode,
+  input: MaybeNode,
+  owner?: Node,
   seen = new Set<Binding>(),
 ): boolean {
-  node = expression(node, true);
+  const node = expression(input, true);
   if (!node) return false;
   if (node.type === "ObjectExpression")
-    return node.properties.some((property: AnyNode) => property.type === "Property");
+    return node.properties.some((property) => property.type === "Property");
   if (
-    ["Literal", "ArrayExpression", "ArrowFunctionExpression", "FunctionExpression"].includes(
-      node.type,
-    )
+    node.type === "Literal" ||
+    node.type === "ArrayExpression" ||
+    node.type === "ArrowFunctionExpression" ||
+    node.type === "FunctionExpression"
   )
     return true;
   if (node.type === "UnaryExpression") return primitive(state, node, owner, seen) !== undefined;
