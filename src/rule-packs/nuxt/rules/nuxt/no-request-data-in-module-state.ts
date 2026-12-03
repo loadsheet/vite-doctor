@@ -19,6 +19,7 @@ import {
   report,
   walkScriptLocal,
 } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/ssr/no-request-data-in-module-state";
 const STATE_FACTORIES = new Map<string, Shape>([
@@ -139,16 +140,13 @@ function stateShape(ctx: RuleContext, input: AnyNode): Shape | null {
 function writtenValues(reference: AnyNode, shape: Shape): AnyNode[] {
   const path: AnyNode[] = [];
   let target = reference;
-  while (
-    target.__doctorParent?.type === "MemberExpression" &&
-    target.__doctorParent.object === target
-  ) {
-    target = target.__doctorParent;
+  while (parentOf(target)?.type === "MemberExpression" && parentOf(target).object === target) {
+    target = parentOf(target);
     path.push(target);
   }
   const reachesState = (depth: number) =>
     shape === "object" || (depth >= 1 && !path[0].computed && path[0].property?.name === "value");
-  const parent = target.__doctorParent;
+  const parent = parentOf(target);
   if (parent?.type === "AssignmentExpression" && parent.left === target && path.length) {
     return reachesState(path.length) ? [parent.right] : [];
   }
@@ -163,7 +161,7 @@ function writtenValues(reference: AnyNode, shape: Shape): AnyNode[] {
     reachesState(path.length - 1)
   )
     return parent.arguments ?? [];
-  const call = target.__doctorParent;
+  const call = parentOf(target);
   if (
     call?.type === "CallExpression" &&
     call.arguments?.[0] === target &&
@@ -196,7 +194,7 @@ function isServerWrite(ctx: RuleContext, node: AnyNode, setup: SourceRange | nul
 function runsDuringSsr(ctx: RuleContext, callback: AnyNode): boolean | undefined {
   if (callback?.type !== "FunctionExpression" && callback?.type !== "ArrowFunctionExpression")
     return;
-  const call = callback.__doctorParent;
+  const call = parentOf(callback);
   if (call?.type !== "CallExpression" || !call.arguments.includes(callback)) return;
   const name = importedName(ctx, unwrapExpression(call.callee), (source) =>
     VUE_SOURCES.test(source),
@@ -253,7 +251,7 @@ function isRequestComposableCall(ctx: RuleContext, call: AnyNode) {
 }
 
 function isRouteMiddlewareCallback(ctx: RuleContext, fn: AnyNode) {
-  const call = fn.__doctorParent;
+  const call = parentOf(fn);
   return (
     call?.type === "CallExpression" &&
     unwrapExpression(call.arguments?.[0]) === fn &&

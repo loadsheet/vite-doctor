@@ -30,6 +30,7 @@ import {
   nuxtPagePath,
   walkScriptLocal,
 } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 import { diagnostics } from "../../diagnostics.js";
 
 const RULE_ID = "nuxt/ssr/no-request-state-in-cached-page";
@@ -296,9 +297,9 @@ function renderedBinding(
 function skipsSsrOperation(ctx: RuleContext, operation: AnyNode): boolean {
   if (isSkippedBySsrFlag(operation)) return true;
   for (
-    let child = operation, parent = child.__doctorParent;
+    let child = operation, parent = parentOf(child);
     parent;
-    child = parent, parent = child.__doctorParent
+    child = parent, parent = parentOf(child)
   ) {
     if (parent.type === "CallExpression") {
       const callback = unwrapExpression(parent.arguments[0]);

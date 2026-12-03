@@ -6,6 +6,7 @@ import {
 } from "../../../../core/internal/request-values.js";
 import { nearestFunctionOrProgram, walkScriptLocal } from "../../../../core/rule-authoring.js";
 import { importedName } from "./module-scope-state.js";
+import { parentOf } from "../../../../core/ast.js";
 import { AnyNode, createRule, report } from "./shared.js";
 
 const SCRIPT_SOURCE_FIELDS = new Set(["src", "innerHTML", "textContent", "children"]);
@@ -487,9 +488,9 @@ function startupErrorBoundaries(ctx: RuleContext, call: AnyNode): AnyNode[] {
 
 function caughtInside(node: AnyNode, setup: AnyNode): boolean {
   for (
-    let child = node, parent = child.__doctorParent;
+    let child = node, parent = parentOf(child);
     parent && parent !== setup;
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (parent.type === "TryStatement" && parent.block === child && parent.handler) return true;
   }
@@ -503,8 +504,8 @@ function isPrimitiveLiteral(node: AnyNode): boolean {
 function isPluginSetup(ctx: RuleContext, call: AnyNode): boolean {
   const setup = nearestFunctionOrProgram(call);
   if (setup.type !== "ArrowFunctionExpression" && setup.type !== "FunctionExpression") return false;
-  const parent = setup.__doctorParent;
-  const options = parent?.__doctorParent;
+  const parent = parentOf(setup);
+  const options = parentOf(parent);
   const input =
     parent?.type === "Property" &&
     parent.value === setup &&
@@ -513,7 +514,7 @@ function isPluginSetup(ctx: RuleContext, call: AnyNode): boolean {
     options?.type === "ObjectExpression"
       ? options
       : setup;
-  const registration = input.__doctorParent;
+  const registration = parentOf(input);
   return (
     registration?.type === "CallExpression" &&
     registration.arguments[0] === input &&
@@ -522,8 +523,8 @@ function isPluginSetup(ctx: RuleContext, call: AnyNode): boolean {
 }
 
 function isNuxtReadyCallback(ctx: RuleContext, call: AnyNode): boolean {
-  for (let node = call.__doctorParent; node; node = node.__doctorParent) {
-    const parent = node.__doctorParent;
+  for (let node = parentOf(call); node; node = parentOf(node)) {
+    const parent = parentOf(node);
     if (
       (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") &&
       parent?.type === "CallExpression" &&
@@ -738,7 +739,7 @@ function alternatives(previous: AnyNode, value: AnyNode): AnyNode {
 
 function precedingWrites(call: AnyNode, cache: WeakMap<object, AnyNode[]>): AnyNode[] {
   let program = call;
-  while (program.__doctorParent) program = program.__doctorParent;
+  while (parentOf(program)) program = parentOf(program);
   let writes = cache.get(program);
   if (!writes) {
     const collected: AnyNode[] = [];
@@ -771,7 +772,7 @@ function writeRelation(
     anchor = call;
   }
   const ancestors = new Set<AnyNode>();
-  for (let node = anchor; node; node = node.__doctorParent) {
+  for (let node = anchor; node; node = parentOf(node)) {
     ancestors.add(node);
     if (node === scope) break;
     if (nearestFunctionOrProgram(node) === node) anchor = node;
@@ -787,9 +788,9 @@ function writeRelation(
     )
   ) {
     for (
-      let child = call, parent = child.__doctorParent;
+      let child = call, parent = parentOf(child);
       parent;
-      child = parent, parent = parent.__doctorParent
+      child = parent, parent = parentOf(parent)
     ) {
       if (parent.type === "BlockStatement" || parent.type === "Program") {
         for (const statement of parent.body) {
@@ -807,9 +808,9 @@ function writeRelation(
     }
   }
   for (
-    let child = write, parent = child.__doctorParent;
+    let child = write, parent = parentOf(child);
     parent && parent !== scope;
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (ancestors.has(child)) return;
     if (ancestors.has(parent) && (parent.type === "BlockStatement" || parent.type === "Program"))
@@ -1182,7 +1183,7 @@ function isRuntimeSource(resolve: ResolveValue, node: AnyNode): boolean {
       return false;
     case "Identifier": {
       const binding = resolveLexicalBinding(node);
-      if (!binding || binding.__doctorParent?.type === "ImportDeclaration") return false;
+      if (!binding || parentOf(binding)?.type === "ImportDeclaration") return false;
       return !isConstant(binding);
     }
     case "TemplateLiteral":
@@ -1247,7 +1248,7 @@ function isConstant(binding: AnyNode): boolean {
   return (
     binding?.type === "VariableDeclarator" &&
     binding.id.type === "Identifier" &&
-    binding.__doctorParent?.kind === "const"
+    parentOf(binding)?.kind === "const"
   );
 }
 

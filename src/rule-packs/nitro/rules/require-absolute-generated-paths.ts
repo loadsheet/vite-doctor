@@ -3,6 +3,7 @@ import type { RuleContext } from "../../../core/index.js";
 import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
 import { nitroServerFile, readStaticConfigOptions, staticOptionValue } from "./server-layout.js";
 import { createRule, isNitroServerFile, report, sourceForNode, type AnyNode } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/config/require-absolute-generated-paths";
 const NUXT_KIT_SOURCES = new Set(["@nuxt/kit", "nuxt/kit"]);
@@ -141,7 +142,7 @@ export const requireAbsoluteGeneratedPaths = createRule({
           unwrapExpression(node.value)?.type !== "ArrayExpression"
         )
           return;
-        const owner = outerExpression(node.__doctorParent).__doctorParent;
+        const owner = parentOf(outerExpression(parentOf(node)));
         if (owner?.type !== "Property" || propertyKeyName(owner) !== "nitro") return;
         for (const element of unwrapExpression(node.value).elements ?? [])
           candidates.push({ node: element, kind: "plugin" });
@@ -204,7 +205,7 @@ function isRuntimeFile(ctx: RuleContext, path: string) {
 }
 
 function lexicalScope(node: AnyNode): AnyNode | undefined {
-  let current = node?.__doctorParent;
+  let current = parentOf(node);
   while (current) {
     if (
       current.type === "Program" ||
@@ -218,7 +219,7 @@ function lexicalScope(node: AnyNode): AnyNode | undefined {
       current.type === "ForOfStatement"
     )
       return current;
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return undefined;
 }
@@ -226,15 +227,15 @@ function lexicalScope(node: AnyNode): AnyNode | undefined {
 function declarationScope(node: AnyNode): AnyNode | undefined {
   // `var` bindings belong to the containing function or program, even when
   // declared inside a block or loop lexical environment.
-  const declarator = node?.type === "VariableDeclarator" ? node : node?.__doctorParent;
-  const declaration = declarator?.__doctorParent;
+  const declarator = node?.type === "VariableDeclarator" ? node : parentOf(node);
+  const declaration = parentOf(declarator);
   if (declaration?.type === "VariableDeclaration" && declaration.kind === "var")
     return functionScope(node);
   return lexicalScope(node);
 }
 
 function functionScope(node: AnyNode): AnyNode | undefined {
-  let current = node?.__doctorParent;
+  let current = parentOf(node);
   while (current) {
     if (
       current.type === "Program" ||
@@ -243,7 +244,7 @@ function functionScope(node: AnyNode): AnyNode | undefined {
       current.type === "ArrowFunctionExpression"
     )
       return current;
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return undefined;
 }
@@ -378,7 +379,7 @@ function reportKitPaths(
       const owner = generationOwner(site);
       const { expression, statement, awaited } = callExecution(site);
       if (owner === registrationOwner) {
-        const block = statement?.__doctorParent;
+        const block = parentOf(statement);
         if (
           proven &&
           (site === writer || awaited) &&
@@ -403,7 +404,7 @@ function reportKitPaths(
         (expression === owner.body ||
           (statement &&
             owner.body?.type === "BlockStatement" &&
-            statement.__doctorParent === owner.body &&
+            parentOf(statement) === owner.body &&
             (site === writer || awaited || statement.type === "ReturnStatement") &&
             owner.body.body
               .slice(0, owner.body.body.indexOf(statement))
@@ -518,9 +519,9 @@ function reportKitPaths(
 
 function callExecution(call: AnyNode) {
   let expression = outerExpression(call);
-  const awaited = expression.__doctorParent?.type === "AwaitExpression";
-  if (awaited) expression = outerExpression(expression.__doctorParent);
-  const parent = expression.__doctorParent;
+  const awaited = parentOf(expression)?.type === "AwaitExpression";
+  if (awaited) expression = outerExpression(parentOf(expression));
+  const parent = parentOf(expression);
   const statement =
     parent?.type === "ExpressionStatement" || parent?.type === "ReturnStatement"
       ? parent
@@ -529,15 +530,14 @@ function callExecution(call: AnyNode) {
 }
 
 function isWithin(node: AnyNode, ancestor: AnyNode) {
-  for (let current = node; current; current = current.__doctorParent)
+  for (let current = node; current; current = parentOf(current))
     if (current === ancestor) return true;
   return false;
 }
 
 function helperIsExported(node: AnyNode) {
-  const parent = outerExpression(node).__doctorParent;
-  const declaration =
-    parent?.type === "VariableDeclarator" ? parent.__doctorParent?.__doctorParent : parent;
+  const parent = parentOf(outerExpression(node));
+  const declaration = parent?.type === "VariableDeclarator" ? parentOf(parentOf(parent)) : parent;
   return (
     declaration?.type === "ExportNamedDeclaration" ||
     declaration?.type === "ExportDefaultDeclaration"
@@ -546,7 +546,7 @@ function helperIsExported(node: AnyNode) {
 
 function generationOwner(node: AnyNode): AnyNode {
   let owner = node;
-  while (owner.__doctorParent && !FUNCTION_TYPES.has(owner.type)) owner = owner.__doctorParent;
+  while (parentOf(owner) && !FUNCTION_TYPES.has(owner.type)) owner = parentOf(owner);
   return owner;
 }
 
@@ -636,8 +636,8 @@ function propertyKeyName(property: AnyNode): string | undefined {
 }
 
 function isKitHelperArgument(node: AnyNode, kitFunctions: Set<string>, kitNamespaces: Set<string>) {
-  let parent = outerExpression(node).__doctorParent;
-  if (parent?.type === "ArrayExpression") parent = outerExpression(parent).__doctorParent;
+  let parent = parentOf(outerExpression(node));
+  if (parent?.type === "ArrayExpression") parent = parentOf(outerExpression(parent));
   if (parent?.type !== "CallExpression") return false;
   const callee = unwrapExpression(parent.callee);
   if (callee?.type === "Identifier") return kitFunctions.has(callee.name);
@@ -665,13 +665,13 @@ function isNitroOptions(node: AnyNode): boolean {
 
 function isNitroConfigHookParameter(identifier: AnyNode): boolean {
   if (identifier?.type !== "Identifier") return false;
-  for (let current = identifier.__doctorParent; current; current = current.__doctorParent) {
+  for (let current = parentOf(identifier); current; current = parentOf(current)) {
     if (
       (current.type === "ArrowFunctionExpression" || current.type === "FunctionExpression") &&
       current.params?.[0]?.type === "Identifier" &&
       current.params[0].name === identifier.name
     ) {
-      const call = current.__doctorParent;
+      const call = parentOf(current);
       return (
         call?.type === "CallExpression" &&
         call.arguments?.[1] === current &&

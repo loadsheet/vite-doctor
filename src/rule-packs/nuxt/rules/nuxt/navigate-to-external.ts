@@ -10,6 +10,7 @@ import {
 import { diagnostics } from "../../diagnostics.js";
 import { unwrap } from "./nuxt-config-ast.js";
 import { AnyNode, createRule, isRuntimeAppFile } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/routing/navigate-to-external";
 // ufo's hasProtocol(toPath, { acceptRelative: true }), which navigateTo uses to spot external URLs.
@@ -74,7 +75,7 @@ export const navigateToExternal = createRule({
           ctx.file.templateAst,
           (ast, locals) => {
             for (const { id } of templateExpressionReferences(ast)) {
-              const call = (id as AnyNode).__doctorParent;
+              const call = parentOf(id as AnyNode);
               if (
                 !locals.has(id.name) &&
                 call?.type === "CallExpression" &&

@@ -7,6 +7,7 @@ import {
   unwrap,
 } from "./_migration-helpers.js";
 import { type AnyNode, createRule, h3ExportName, isH3AppReceiver, report } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const ruleId = "h3/migration/no-removed-router-api";
 
@@ -112,6 +113,6 @@ function isFalse(node: AnyNode) {
 }
 
 function isAssignmentTarget(node: AnyNode) {
-  const parent = node.__doctorParent ?? node.parent;
+  const parent = parentOf(node) ?? node.parent;
   return parent?.type === "AssignmentExpression" && parent.left === node;
 }

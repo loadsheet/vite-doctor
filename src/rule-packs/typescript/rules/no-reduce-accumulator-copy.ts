@@ -1,6 +1,7 @@
 import { createRule } from "../../../core/index.js";
-import { parentOf, isTypeScriptSource, report, type AnyNode } from "./shared.js";
+import { isTypeScriptSource, report, type AnyNode } from "./shared.js";
 import { arrayMethod, createLocalEvidence, expression } from "./local-evidence.js";
+import { parentOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/performance/no-reduce-accumulator-copy";
 

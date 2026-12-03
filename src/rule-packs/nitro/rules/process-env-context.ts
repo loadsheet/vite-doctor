@@ -12,6 +12,7 @@ import {
 } from "./nitro-handlers.js";
 import {
   readStaticConfigOptions,
+import { parentOf } from "../../../core/ast.js";
   resolveStandaloneNitroDirectory,
   runtimeMajor,
   standaloneNitroDirectoryOption,
@@ -173,9 +174,9 @@ function excludedInMode(node: AnyNode, valueOf: (test: AnyNode) => boolean | und
     return valueOf(test);
   };
   for (
-    let child = node, parent = node.__doctorParent;
+    let child = node, parent = parentOf(node);
     parent;
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (isFunction(parent)) return false;
     if (parent.type === "ConditionalExpression" || parent.type === "IfStatement") {

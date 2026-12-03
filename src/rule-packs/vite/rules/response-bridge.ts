@@ -1,6 +1,7 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { propertyName, staticString, type AnyNode } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 export const noLossySetCookieBridge = createRule({
   meta: {
@@ -96,7 +97,7 @@ function isHeadersMember(input: AnyNode): boolean {
 }
 
 function isRequestBinding(identifier: AnyNode): boolean {
-  let current = identifier.__doctorParent;
+  let current = parentOf(identifier);
   while (current) {
     if (isFunction(current)) {
       const parameter = current.params.find(
@@ -112,7 +113,7 @@ function isRequestBinding(identifier: AnyNode): boolean {
     ) {
       return isRequestType(current.id.typeAnnotation?.typeAnnotation);
     }
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return false;
 }
@@ -133,11 +134,11 @@ function memberName(node: AnyNode): string | null {
 }
 
 function enclosingFunction(node: AnyNode): AnyNode {
-  let current = node.__doctorParent;
+  let current = parentOf(node);
   while (current) {
     if (isFunction(current)) return current;
-    if (!current.__doctorParent) return current;
-    current = current.__doctorParent;
+    if (!parentOf(current)) return current;
+    current = parentOf(current);
   }
   return node;
 }

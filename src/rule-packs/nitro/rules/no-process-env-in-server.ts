@@ -13,6 +13,7 @@ import {
   standaloneConsumers,
 } from "./process-env-context.js";
 import {
+import { parentOf } from "../../../core/ast.js";
   type AnyNode,
   createRule,
   nearestFunctionOrProgram,
@@ -64,7 +65,7 @@ export const noProcessEnvInServer = createRule({
     return {
       MemberExpression(node: AnyNode) {
         if (!isProcessEnv(node) || ctx.helpers.isTypeOnlyContext(node)) return;
-        const parent = node.__doctorParent;
+        const parent = parentOf(node);
         const access =
           parent?.type === "MemberExpression" && parent.object === node ? parent : node;
         if (isWriteOnly(access)) return;
@@ -77,7 +78,7 @@ export const noProcessEnvInServer = createRule({
           if (
             owner?.type === "Program" ||
             (owner?.type === "FunctionDeclaration" &&
-              owner.__doctorParent?.type === "ExportNamedDeclaration" &&
+              parentOf(owner)?.type === "ExportNamedDeclaration" &&
               standalone.has(owner.id?.name))
           )
             return;
@@ -151,14 +152,10 @@ function isRuntimeConfigFallback(
 ) {
   let returnsFallback = false;
   const owner = nearestFunctionOrProgram(access);
-  for (
-    let parent = access.__doctorParent;
-    parent && parent !== owner;
-    parent = parent.__doctorParent
-  ) {
+  for (let parent = parentOf(access); parent && parent !== owner; parent = parentOf(parent)) {
     if (parent.type === "ReturnStatement") returnsFallback = true;
     if (parent.type !== "CatchClause" || !returnsFallback) continue;
-    const tryBlock = parent.__doctorParent?.block;
+    const tryBlock = parentOf(parent)?.block;
     let readsSameSetting = false;
     walkScriptLocal(tryBlock, (node) => {
       if (
@@ -181,9 +178,9 @@ function isRuntimeConfigAlias(
 ) {
   if (!/^[A-Z][A-Z_0-9]+$/.test(key)) return false;
   for (
-    let child = access, parent = access.__doctorParent;
+    let child = access, parent = parentOf(access);
     parent;
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (isFunction(parent) || parent.type.endsWith("Statement")) return false;
     if (
@@ -210,9 +207,9 @@ function seedsSameEnvKey(
   isProcessEnv: (node: AnyNode) => boolean,
 ) {
   if (!key) return false;
-  const negation = access.__doctorParent;
+  const negation = parentOf(access);
   if (negation?.type !== "UnaryExpression" || negation.operator !== "!") return false;
-  const guard = negation.__doctorParent;
+  const guard = parentOf(negation);
   if (guard?.type !== "IfStatement" || guard.test !== negation) return false;
   const branch = guard.consequent;
   const statement = branch.type === "BlockStatement" ? branch.body[0] : branch;
@@ -254,7 +251,7 @@ function importedProcessReferences(ctx: RuleContext): Set<number> {
 }
 
 function isWriteOnly(node: AnyNode): boolean {
-  const parent = node.parent ?? node.__doctorParent;
+  const parent = node.parent ?? parentOf(node);
   return (
     (parent?.type === "AssignmentExpression" && parent.left === node && parent.operator === "=") ||
     (parent?.type === "UnaryExpression" && parent.operator === "delete" && parent.argument === node)

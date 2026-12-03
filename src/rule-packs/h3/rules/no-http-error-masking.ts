@@ -8,6 +8,7 @@ import {
   walkScriptLocal,
   type AnyNode,
 } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const ruleId = "h3/errors/no-http-error-masking";
 const analysisLimit = Symbol("HTTP error analysis limit");
@@ -51,13 +52,13 @@ export const noHttpErrorMasking = createRule({
       TryStatement(node: AnyNode) {
         if (!node.handler) return;
         let enclosing = node;
-        while (enclosing.__doctorParent && !isFunction(enclosing.__doctorParent))
-          enclosing = enclosing.__doctorParent;
-        const enclosingFunction = enclosing.__doctorParent;
-        const handlerCall = enclosingFunction?.__doctorParent;
+        while (parentOf(enclosing) && !isFunction(parentOf(enclosing)))
+          enclosing = parentOf(enclosing);
+        const enclosingFunction = parentOf(enclosing);
+        const handlerCall = parentOf(enclosingFunction);
         const conditions = stableConditions(enclosing);
         let root = node;
-        while (root.__doctorParent) root = root.__doctorParent;
+        while (parentOf(root)) root = parentOf(root);
         const lexical = lexicalBindings(root);
         const h3Major = h3RuntimeMajor(ctx);
         const autoImports = autoImportsH3(ctx);
@@ -604,7 +605,7 @@ function evaluateOutcomes(
       const functions = new Map(current.functions);
       if (node.type === "ClassDeclaration" && node.id)
         functions.set(
-          current.resolveBinding({ name: node.id.name } as AnyNode, node.__doctorParent) ??
+          current.resolveBinding({ name: node.id.name } as AnyNode, parentOf(node)) ??
             current.resolveBinding(node.id) ??
             node.id,
           node,
@@ -735,10 +736,7 @@ function evaluateOutcomes(
           const functions = new Map(evaluated.functions);
           const objects = new Map(evaluated.objects);
           const binding = evaluated.resolveBinding(assignment.left);
-          if (
-            binding?.__doctorParent?.type === "FunctionExpression" &&
-            binding.__doctorParent.id === binding
-          )
+          if (parentOf(binding)?.type === "FunctionExpression" && parentOf(binding).id === binding)
             return { ...evaluated, outcome: "throw" };
           functions.delete(binding);
           objects.delete(binding);
@@ -2075,8 +2073,8 @@ function isH3Reference(
   if (node?.type === "MemberExpression") {
     const key = node.computed ? node.property.value : node.property.name;
     if (key !== name || node.object.type !== "Identifier") return false;
-    const specifier = resolve(node.object)?.__doctorParent;
-    const declaration = specifier?.__doctorParent;
+    const specifier = parentOf(resolve(node.object));
+    const declaration = parentOf(specifier);
     return (
       specifier?.type === "ImportNamespaceSpecifier" &&
       declaration?.type === "ImportDeclaration" &&
@@ -2087,8 +2085,8 @@ function isH3Reference(
   if (node?.type !== "Identifier") return false;
   const binding = resolve(node);
   if (!binding) return autoImports && node.name === name;
-  const specifier = binding.__doctorParent;
-  const declaration = specifier?.__doctorParent;
+  const specifier = parentOf(binding);
+  const declaration = parentOf(specifier);
   return (
     specifier?.type === "ImportSpecifier" &&
     (specifier.imported.name ?? specifier.imported.value) === name &&
@@ -2204,8 +2202,7 @@ function moduleBindings(
   const literals = new Map<AnyNode, { literal: unknown }>();
   const objects = new Map<AnyNode, AnyNode>();
   let containing = enclosingFunction;
-  while (containing?.__doctorParent && containing.__doctorParent !== root)
-    containing = containing.__doctorParent;
+  while (parentOf(containing) && parentOf(containing) !== root) containing = parentOf(containing);
   if (root.type !== "Program" || !containing) return { literals, objects };
   for (const statement of root.body.slice(0, root.body.indexOf(containing))) {
     const expression = statement.type === "ExpressionStatement" ? statement.expression : undefined;
@@ -2638,9 +2635,9 @@ function switchEntries(
 function enclosingPaths(node: AnyNode, initial: Path, conditions: Set<string>): Path[] {
   const prefixes: (AnyNode[] | ((path: Path) => Path[]))[] = [];
   for (
-    let child = node, parent = child.__doctorParent;
+    let child = node, parent = parentOf(child);
     parent;
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (isFunction(parent)) break;
     if (parent.type === "BlockStatement" || parent.type === "Program") {
@@ -2653,7 +2650,7 @@ function enclosingPaths(node: AnyNode, initial: Path, conditions: Set<string>): 
         );
       }
     } else if (parent.type === "SwitchCase") {
-      const switchNode = parent.__doctorParent;
+      const switchNode = parentOf(parent);
       const target = switchNode.cases.indexOf(parent);
       const preceding = parent.consequent.slice(0, parent.consequent.indexOf(child));
       prefixes.unshift((path) =>
@@ -2687,7 +2684,7 @@ function enclosingPaths(node: AnyNode, initial: Path, conditions: Set<string>): 
       );
     } else if (parent.type === "CatchClause") {
       const handler = parent;
-      const protectedBlock = parent.__doctorParent.block;
+      const protectedBlock = parentOf(parent).block;
       prefixes.unshift((path) =>
         outcomes(protectedBlock, path, new Map(), conditions)
           .filter(
@@ -2738,7 +2735,7 @@ function enclosingPaths(node: AnyNode, initial: Path, conditions: Set<string>): 
             parent.left.type !== "VariableDeclaration" &&
             bindingNames(target).some((name) => {
               const binding = current.resolveBinding({ name } as AnyNode, target);
-              const declaration = binding?.__doctorParent?.__doctorParent;
+              const declaration = parentOf(parentOf(binding));
               return declaration?.type === "VariableDeclaration" && declaration.kind === "const";
             })
           )
@@ -2771,9 +2768,9 @@ function enclosingPaths(node: AnyNode, initial: Path, conditions: Set<string>): 
         const seen = new Set<string>();
         const labels = new Set<string>();
         for (
-          let ancestor = parent.__doctorParent;
+          let ancestor = parentOf(parent);
           ancestor?.type === "LabeledStatement";
-          ancestor = ancestor.__doctorParent
+          ancestor = parentOf(ancestor)
         )
           if (ancestor.body === parent || ancestor.body?.type === "LabeledStatement")
             labels.add(ancestor.label.name);

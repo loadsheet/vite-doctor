@@ -6,10 +6,7 @@ import {
   type ScopeVariable,
 } from "../../../core/internal/script-scope.js";
 import type { AnyNode } from "./shared.js";
-
-export function parentOf(node: AnyNode): AnyNode {
-  return node?.__doctorParent ?? node?.parent;
-}
+import { parentOf } from "../../../core/ast.js";
 
 export function unwrapExpression(node: AnyNode): AnyNode {
   let current = node;

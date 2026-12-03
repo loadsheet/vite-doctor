@@ -3,6 +3,7 @@ import type { RuleContext } from "../../../../core/index.js";
 import { AnyNode, createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { visitTemplateExpressions } from "./template-reads.js";
+import { parentOf } from "../../../../core/ast.js";
 
 interface Options {
   allowWithDefaults?: boolean;
@@ -49,7 +50,7 @@ export const preferPropsDestructureDefaults = createRule({
 });
 
 function forwardsPropsObject(ctx: RuleContext, call: AnyNode): boolean {
-  const declarator = call.__doctorParent;
+  const declarator = parentOf(call);
   const binding =
     declarator?.type === "VariableDeclarator" && declarator.id?.type === "Identifier"
       ? (declarator.id.name as string)
@@ -62,7 +63,7 @@ function forwardsPropsObject(ctx: RuleContext, call: AnyNode): boolean {
     if (forwarded) return;
     forwarded = templateExpressionReferences(expression).some(({ id }) => {
       if (!templateNames.has(id.name) || locals.has(id.name)) return false;
-      return !isPartialUse(id, (id as AnyNode).__doctorParent);
+      return !isPartialUse(id, parentOf(id as AnyNode));
     });
   });
   return forwarded;

@@ -24,6 +24,7 @@ import {
   type IndexedScript,
 } from "../../vue/rules/vue/vue-api.js";
 import { isNonReference } from "./nuxt/nuxt-config-ast.js";
+import { parentOf } from "../../../core/ast.js";
 import { isVueUseRuntimeFile } from "./vueuse-runtime.js";
 
 export { requireInitOnMountedStorage };
@@ -354,7 +355,7 @@ function isPromiseWait(
   isFrame: boolean,
 ): boolean {
   const executor = nearestFunctionOrProgram(node);
-  const promise = executor?.__doctorParent;
+  const promise = parentOf(executor);
   const resolver = executor?.params?.[0];
   if (
     resolver?.type !== "Identifier" ||
@@ -412,7 +413,7 @@ export const preferUseStorage = createRule({
   create(ctx) {
     if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (reference: AnyNode) => {
-      const node = reference.type === "Literal" ? reference.__doctorParent : reference;
+      const node = reference.type === "Literal" ? parentOf(reference) : reference;
       if (reference.type === "Literal") {
         if (node?.type !== "MemberExpression" || !node.computed || node.property !== reference)
           return;
@@ -422,7 +423,7 @@ export const preferUseStorage = createRule({
       if (!shouldCheckVueUsePreference(ctx, node)) return;
       const name = node.type === "Identifier" ? node.name : ctx.helpers.getNodeName(node.property);
       if (name !== "localStorage" && name !== "sessionStorage") return;
-      const parent = node.__doctorParent;
+      const parent = parentOf(node);
       if (node.type === "Identifier") {
         if (
           isNonReference(node) ||
@@ -478,8 +479,8 @@ function isUnshadowedBrowserRoot(ctx: RuleContext, node: AnyNode): boolean {
 }
 
 function isStorageEnumeration(ctx: RuleContext, node: AnyNode): boolean {
-  const argument = node.__doctorParent?.type === "ChainExpression" ? node.__doctorParent : node;
-  const call = argument.__doctorParent;
+  const argument = parentOf(node)?.type === "ChainExpression" ? parentOf(node) : node;
+  const call = parentOf(argument);
   if (call?.type !== "CallExpression" || call.arguments[0] !== argument) return false;
   const callee = call.callee;
   if (callee.type !== "MemberExpression" || (callee.computed && callee.property.type !== "Literal"))
@@ -741,7 +742,7 @@ function isWithinVueUseComposable(node: AnyNode) {
   while (current) {
     if (current.type === "CallExpression" && VUEUSE_BROWSER_COMPOSABLES.has(getCalleeName(current)))
       return true;
-    current = current.__doctorParent ?? current.parent;
+    current = parentOf(current) ?? current.parent;
   }
   return false;
 }
@@ -750,7 +751,7 @@ function isWithinVueUseComposable(node: AnyNode) {
 // is data, such as a list of global names.
 function memberKey(visit: (node: AnyNode) => void) {
   return (node: AnyNode) => {
-    const parent = node.__doctorParent ?? node.parent;
+    const parent = parentOf(node) ?? node.parent;
     if (parent?.computed && parent.property === node) visit(node);
   };
 }
@@ -778,6 +779,6 @@ function isEventListenerCalleeNode(name: string | null, node: AnyNode) {
     name !== "document.addEventListener"
   )
     return false;
-  const parent = node.__doctorParent ?? node.parent;
+  const parent = parentOf(node) ?? node.parent;
   return parent?.type === "CallExpression" && parent.callee === node;
 }

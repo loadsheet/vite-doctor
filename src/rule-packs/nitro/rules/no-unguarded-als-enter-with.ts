@@ -3,6 +3,7 @@ import type { RuleContext } from "../../../core/index.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { type AnyNode, createRule, report } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cloudflare/no-unguarded-als-enterwith";
 const FUNCTION_TYPES = new Set([
@@ -67,12 +68,12 @@ export const noUnguardedAlsEnterWith = createRule({
 });
 
 function isInsideTry(node: AnyNode) {
-  for (let child = node, current = node.__doctorParent; current;) {
+  for (let child = node, current = parentOf(node); current;) {
     if (FUNCTION_TYPES.has(current.type) && !isInvokedInPlace(current)) return false;
     if (current.type === "TryStatement" && current.block === child && current.handler)
       return !alwaysThrows(current.handler);
     child = current;
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return false;
 }
@@ -81,10 +82,10 @@ function isInsideTry(node: AnyNode) {
 function isInvokedInPlace(fn: AnyNode) {
   if (fn.async || fn.generator) return false;
   let node = fn;
-  let parent = fn.__doctorParent;
+  let parent = parentOf(fn);
   while (parent?.type === "ParenthesizedExpression") {
     node = parent;
-    parent = parent.__doctorParent;
+    parent = parentOf(parent);
   }
   return parent?.type === "CallExpression" && parent.callee === node;
 }

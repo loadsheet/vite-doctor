@@ -7,6 +7,7 @@ import {
   walkScriptLocal,
 } from "./shared.js";
 import { isNitroRuntimeFile } from "./server-layout.js";
+import { parentOf } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cache/no-module-scope-response-cache";
 const FUNCTION_TYPES = new Set([
@@ -190,7 +191,7 @@ function cacheHelpers(program: AnyNode) {
 
 function bindingAccess(node: AnyNode, binding: CacheBinding, helpers: Map<string, CacheHelper>) {
   const access = { reads: false, writes: false, expires: false };
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (binding.kind === "variable") {
     if (parent?.type === "AssignmentExpression" && parent.left === node) access.writes = true;
     else access.reads = isValueReference(node);
@@ -213,7 +214,7 @@ function bindingAccess(node: AnyNode, binding: CacheBinding, helpers: Map<string
 
 // The function, or a function it is nested in, is async or a promise continuation.
 function isAsyncCode(fn: AnyNode) {
-  for (let current = fn; current; current = current.__doctorParent) {
+  for (let current = fn; current; current = parentOf(current)) {
     if (!FUNCTION_TYPES.has(current.type)) continue;
     if (current.async) return true;
     const call = current.__doctorParent;
@@ -229,9 +230,9 @@ function isAsyncCode(fn: AnyNode) {
 }
 
 function mapMethod(node: AnyNode) {
-  const member = node.__doctorParent;
+  const member = parentOf(node);
   if (member?.type !== "MemberExpression" || member.object !== node || member.computed) return null;
-  const call = member.__doctorParent;
+  const call = parentOf(member);
   if (call?.type !== "CallExpression" || call.callee !== member) return null;
   return member.property?.name ?? null;
 }
@@ -241,8 +242,8 @@ function cachedEntryOf(node: AnyNode, references: AnyNode[]) {
   if (references.includes(node)) return true;
   if (node.type !== "Identifier") return false;
   return references.some((reference) => {
-    const call = reference.__doctorParent?.__doctorParent;
-    const declarator = call?.__doctorParent;
+    const call = parentOf(parentOf(reference));
+    const declarator = parentOf(call);
     return (
       declarator?.type === "VariableDeclarator" &&
       unwrap(declarator.init) === call &&
@@ -268,8 +269,8 @@ function readsEntryField(node: AnyNode) {
     current = current.__doctorParent;
   const member = current.__doctorParent;
   if (member?.type !== "MemberExpression" || member.object !== current) return false;
-  if (member.property?.name === "get" && member.__doctorParent?.callee === member)
-    return readsEntryField(member.__doctorParent);
+  if (member.property?.name === "get" && parentOf(member)?.callee === member)
+    return readsEntryField(parentOf(member));
   return !["get", "has", "size"].includes(member.property?.name);
 }
 
@@ -334,8 +335,7 @@ function ageControlsReuse(
           !resolvesToModuleBinding(returnedEntry, binding.name)
     )
       return false;
-    const key =
-      binding.kind === "map" ? reference.__doctorParent.__doctorParent.arguments[0] : null;
+    const key = binding.kind === "map" ? parentOf(parentOf(reference)).arguments[0] : null;
     return refreshesPayload(
       fn,
       paths.refresh,
@@ -353,10 +353,10 @@ function fieldName(node: AnyNode): string | undefined {
 
 function freshnessPaths(comparison: AnyNode, freshWhenTrue: boolean) {
   let current = comparison;
-  for (let parent = current.__doctorParent; parent; parent = current.__doctorParent) {
+  for (let parent = parentOf(current); parent; parent = parentOf(current)) {
     if (parent.type === "IfStatement" && parent.test === current) {
       const branch = branchStatements(parent.consequent);
-      const block = parent.__doctorParent;
+      const block = parentOf(parent);
       const other = parent.alternate
         ? branchStatements(parent.alternate)
         : block?.type === "BlockStatement"
@@ -502,8 +502,8 @@ function hasInterveningLoopKeyWrite(
   guard: AnyNode,
   writes: ScopeReference[],
 ) {
-  const declaration = read.__doctorParent?.__doctorParent?.__doctorParent;
-  const block = declaration?.__doctorParent;
+  const declaration = parentOf(parentOf(parentOf(read)));
+  const block = parentOf(declaration);
   const guardAndRefreshFollowLookup =
     declaration?.type === "VariableDeclaration" &&
     block?.type === "BlockStatement" &&
@@ -512,7 +512,7 @@ function hasInterveningLoopKeyWrite(
     Math.max(guard.end, write.end) <= block.end;
   const loops = new Set<AnyNode>();
   for (const access of [read, write]) {
-    for (let node = access.__doctorParent; node && node !== fn; node = node.__doctorParent) {
+    for (let node = parentOf(access); node && node !== fn; node = parentOf(node)) {
       if (LOOP_TYPES.has(node.type)) loops.add(node);
     }
   }
@@ -537,9 +537,9 @@ function hasInterveningLoopKeyWrite(
 }
 
 function writesBeforeLookup(fn: AnyNode, read: AnyNode, write: AnyNode, writes: ScopeReference[]) {
-  const declarator = read.__doctorParent?.__doctorParent;
-  const declaration = declarator?.__doctorParent;
-  const lookupBlock = declaration?.__doctorParent;
+  const declarator = parentOf(parentOf(read));
+  const declaration = parentOf(declarator);
+  const lookupBlock = parentOf(declaration);
   if (
     declarator?.type !== "VariableDeclarator" ||
     declaration?.type !== "VariableDeclaration" ||
@@ -553,9 +553,9 @@ function writesBeforeLookup(fn: AnyNode, read: AnyNode, write: AnyNode, writes: 
   for (
     let statement = declaration;
     statement && statement !== fn;
-    statement = statement.__doctorParent
+    statement = parentOf(statement)
   ) {
-    const block = statement.__doctorParent;
+    const block = parentOf(statement);
     if (block?.type === "BlockStatement") prefixes.push([block.start, statement.start]);
   }
   return writes.every(
@@ -575,7 +575,7 @@ function walkFunctionBody(node: AnyNode, visit: (node: AnyNode) => void) {
     return;
   }
   if (typeof node.type === "string") visit(node);
-  if (node !== node.__doctorParent && FUNCTION_TYPES.has(node.type)) return;
+  if (node !== parentOf(node) && FUNCTION_TYPES.has(node.type)) return;
   for (const [key, value] of Object.entries(node)) {
     if (key === "__doctorParent") continue;
     if (Array.isArray(value)) {
@@ -630,7 +630,7 @@ function resolvesToBinding(
   owner: AnyNode,
   expectedDeclarator?: AnyNode,
 ) {
-  for (let current = node.__doctorParent; current; current = current.__doctorParent) {
+  for (let current = parentOf(node); current; current = parentOf(current)) {
     if (current === owner || current.type === "Program") return true;
     if (FUNCTION_TYPES.has(current.type)) {
       if (current.id?.name === name && current.type === "FunctionExpression") return false;
@@ -685,7 +685,7 @@ function declaresVar(body: AnyNode, name: string) {
   let found = false;
   walkScriptLocal(body, (node) => {
     if (found || node.type !== "VariableDeclaration" || node.kind !== "var") return;
-    if (nearestFunctionOrProgram(node) !== body.__doctorParent) return;
+    if (nearestFunctionOrProgram(node) !== parentOf(body)) return;
     found = node.declarations.some((item: AnyNode) => bindsName(item.id, name));
   });
   return found;
@@ -705,7 +705,7 @@ function bindsName(pattern: AnyNode, name: string): boolean {
 }
 
 function isValueReference(node: AnyNode) {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed)
     return false;
   if (parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand)

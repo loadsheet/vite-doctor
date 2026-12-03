@@ -5,6 +5,7 @@ import { getAsyncDataCall, getObjectPropertyValue, isFalseLiteral } from "./asyn
 import { FUNCTION_TYPES, isNonReference, propertyName } from "./nuxt-config-ast.js";
 import { type AnyNode, createRule, sourceForNode, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/fetch/cached-data-respects-refresh";
 const FACTORIES = new Map([
@@ -283,15 +284,14 @@ function resolveFunction(value: AnyNode, from: AnyNode): AnyNode {
   if (node?.type !== "Identifier") return null;
   const binding = resolveBinding(node, from);
   if (binding?.type === "FunctionDeclaration") return binding;
-  if (binding?.type !== "VariableDeclarator" || binding.__doctorParent?.kind !== "const")
-    return null;
+  if (binding?.type !== "VariableDeclarator" || parentOf(binding)?.kind !== "const") return null;
   const init = unwrap(binding.init);
   return FUNCTION_TYPES.has(init?.type) ? init : null;
 }
 
 /** Resolve lexical identity, including bindings that shadow a result or factory. */
 function resolveBinding(node: AnyNode, from: AnyNode = node): AnyNode {
-  for (let scope = from.__doctorParent; scope; scope = scope.__doctorParent) {
+  for (let scope = parentOf(from); scope; scope = parentOf(scope)) {
     if (FUNCTION_TYPES.has(scope.type)) {
       const param = (scope.params ?? []).find((param: AnyNode) =>
         patternNames(param).includes(node.name),
@@ -561,9 +561,9 @@ function refreshNuxtDataCall(ctx: RuleContext, key: string | undefined): AnyNode
 }
 
 function parentSkipping(node: AnyNode, ...types: string[]): AnyNode {
-  let parent = node.__doctorParent;
+  let parent = parentOf(node);
   while (parent && (WRAPPER_TYPES.has(parent.type) || types.includes(parent.type)))
-    parent = parent.__doctorParent;
+    parent = parentOf(parent);
   return parent;
 }
 

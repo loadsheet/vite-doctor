@@ -19,6 +19,7 @@ import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
 import { nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
 import type { AnyNode } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/state/no-diverging-usestate-init";
 const NUXT_SOURCE_RE = /^(?:#app|nuxt\/app|nuxt)$/;
@@ -251,7 +252,7 @@ function isNuxtAutoImport(name: string, nuxt: NuxtProjectInfo): boolean {
 export function nuxtStateInitializer(ctx: RuleContext, node: AnyNode) {
   const nuxt = ctx.project.nuxt;
   const initializer = nearestFunctionOrProgram(node);
-  const call = initializer?.__doctorParent;
+  const call = parentOf(initializer);
   const callee = call?.callee;
   if (
     !nuxt ||

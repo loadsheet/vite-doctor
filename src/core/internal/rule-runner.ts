@@ -6,6 +6,7 @@ import type {
 } from "../primitives.js";
 import { dispatchTemplate } from "./template.js";
 import { getNodeVisitorKeys } from "./visitor-keys.js";
+import { setParent } from "../ast.js";
 
 type AstNode = Record<string, unknown> & { type: string };
 type NodeHandler = (node: AstNode) => void;
@@ -106,7 +107,7 @@ function collectScriptNodes(
   if (!node || typeof node !== "object") return;
   const typed = node as AstNode;
   if (!typed.type) return;
-  if (parent) setDoctorParent(typed, parent);
+  if (parent) setParent(typed, parent);
   const index = nodes.push(typed) - 1;
   for (const key of getNodeVisitorKeys(typed)) {
     const value = typed[key];
@@ -117,17 +118,4 @@ function collectScriptNodes(
     }
   }
   if (subtreeEnds) subtreeEnds[index] = nodes.length;
-}
-
-function setDoctorParent(node: AstNode, parent: AstNode) {
-  if ((node as { __doctorParent?: unknown }).__doctorParent === parent) return;
-  try {
-    Object.defineProperty(node, "__doctorParent", {
-      value: parent,
-      configurable: true,
-      enumerable: false,
-    });
-  } catch {
-    // Some parser nodes may be frozen by future parser versions.
-  }
 }

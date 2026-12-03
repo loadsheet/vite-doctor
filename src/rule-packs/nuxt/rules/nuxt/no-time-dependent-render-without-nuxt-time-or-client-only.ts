@@ -19,6 +19,7 @@ import {
   report,
   rendersOnServer,
 } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export const noTimeDependentRenderWithoutNuxtTimeOrClientOnly = createRule({
   meta: {
@@ -72,13 +73,13 @@ function isInsideUseStateInitializer(
   ctx: { helpers: { isCall(node: AnyNode, name: string): boolean } },
   node: AnyNode,
 ): boolean {
-  let parent = node.__doctorParent;
+  let parent = parentOf(node);
   while (parent) {
     if (ctx.helpers.isCall(parent, "useState")) {
       const initializer = parent.arguments?.[1];
       return Boolean(initializer && node.start >= initializer.start && node.end <= initializer.end);
     }
-    parent = parent.__doctorParent;
+    parent = parentOf(parent);
   }
   return false;
 }

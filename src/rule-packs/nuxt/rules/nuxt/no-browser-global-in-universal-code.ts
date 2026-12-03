@@ -13,12 +13,13 @@ import { createNuxtRuntimeEvidence } from "./evidence.js";
 import { rendersOnlyInClientOnlyPages, requiresNuxtSsrProof } from "./browser-global-callers.js";
 import { hasClientPluginRegistrations } from "./client-only-files.js";
 import { blockRange, inRange, moduleScriptRange } from "./module-scope-state.js";
+import { parentOf } from "../../../../core/ast.js";
 
 function isModuleScopeRead(ctx: RuleContext, node: AnyNode) {
   if (nearestFunctionOrProgram(node)?.type !== "Program" || !inRange(node, moduleScriptRange(ctx)))
     return false;
-  for (let child = node; child.__doctorParent; child = child.__doctorParent) {
-    const parent = child.__doctorParent;
+  for (let child = node; parentOf(child); child = parentOf(child)) {
+    const parent = parentOf(child);
     if (
       (parent.type === "PropertyDefinition" || parent.type === "AccessorProperty") &&
       !parent.static &&

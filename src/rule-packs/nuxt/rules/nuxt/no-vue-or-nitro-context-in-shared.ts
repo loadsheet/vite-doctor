@@ -21,6 +21,7 @@ import {
   TEST_FILE,
   type BoundaryFile,
 } from "./import-boundaries.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/shared/no-vue-or-nitro-context-in-shared";
 const RUNTIME_PACKAGES = new Set(["vue", "nuxt", "nuxt/app", "h3", "nitropack"]);
@@ -346,7 +347,7 @@ function isProcessEnvMember(node: AnyNode) {
 function isProcessEnvRead(ctx: RuleContext, node: AnyNode) {
   if (!isProcessEnvMember(node)) return false;
   if (ctx.helpers.isTypeOnlyContext(node) || ctx.helpers.hasLocalBinding(node.object)) return false;
-  const parent = node.parent ?? node.__doctorParent;
+  const parent = node.parent ?? parentOf(node);
   const access = parent?.type === "MemberExpression" && parent.object === node ? parent : node;
   if (isWriteOnly(access)) return false;
   return (
@@ -355,7 +356,7 @@ function isProcessEnvRead(ctx: RuleContext, node: AnyNode) {
 }
 
 function isWriteOnly(node: AnyNode) {
-  const parent = node.parent ?? node.__doctorParent;
+  const parent = node.parent ?? parentOf(node);
   return (
     (parent?.type === "AssignmentExpression" && parent.left === node && parent.operator === "=") ||
     (parent?.type === "UnaryExpression" && parent.operator === "delete" && parent.argument === node)

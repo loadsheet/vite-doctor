@@ -2,6 +2,7 @@ import { codeForRuleId, diagnosticForCode, type RuleContext } from "../../../cor
 import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
 import type { AnyNode } from "../../../core/rule-authoring.js";
+import { parentOf } from "../../../core/ast.js";
 
 export type { AnyNode };
 
@@ -53,10 +54,6 @@ export function report(ctx: RuleContext, node: AnyNode, ruleId: string, why: str
     severity: ctx.severity,
     category: ruleId.split("/")[1] ?? "types",
   });
-}
-
-export function parentOf(node: AnyNode): AnyNode {
-  return node?.__doctorParent ?? node?.parent;
 }
 
 export function isTypeAssertion(node: AnyNode): boolean {

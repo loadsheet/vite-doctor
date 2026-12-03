@@ -34,6 +34,7 @@ import {
   readStaticConfigOptions,
 } from "../../nitro/rules/server-layout.js";
 import { diagnostics } from "../diagnostics.js";
+import { parentOf } from "../../../core/ast.js";
 
 function propertyName(property: AnyNode) {
   if (!property.computed && property.key?.type === "Identifier") return property.key.name;
@@ -523,7 +524,7 @@ function publicHandlerCalls(roots: AnyNode[]): AnyNode[] | undefined {
 function walkHandlerBody(node: AnyNode, functions: Set<AnyNode>, visit: (node: AnyNode) => void) {
   if (!node?.type) return;
   if (FUNCTION_TYPES.has(node.type)) {
-    if (node.__doctorParent?.type === "CallExpression") functions.add(node);
+    if (parentOf(node)?.type === "CallExpression") functions.add(node);
     return;
   }
   visit(node);

@@ -52,6 +52,7 @@ import {
 import { isVueUseClientCallbackRegistration } from "./vueuse-callback-evidence.js";
 import { initiallyInactiveTemplateBranches, isRenderedTemplateName } from "./execution-evidence.js";
 import { escapeRegExp } from "../../../../core/internal/utils.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const SOURCE_GLOB = "**/*.{vue,ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 const SOURCE_EXCLUDE = [...DEFAULT_EXCLUDE, "**/*.config.*", "**/{scripts,build}/**"];
@@ -205,11 +206,11 @@ export function topLevelFunctionHasCaller(ctx: RuleContext, node: AnyNode): bool
   if (ctx.file.isVueSfc || !ctx.file.scriptAst) return undefined;
   const fn = nearestFunctionOrProgram(node);
   if (!fn || fn.type === "Program") return undefined;
-  const declaration = fn.type === "FunctionDeclaration" ? fn : fn.__doctorParent?.__doctorParent;
-  const parent = declaration?.__doctorParent;
+  const declaration = fn.type === "FunctionDeclaration" ? fn : parentOf(parentOf(fn));
+  const parent = parentOf(declaration);
   if (
     parent?.type !== "Program" &&
-    !(parent?.type === "ExportNamedDeclaration" && parent.__doctorParent?.type === "Program")
+    !(parent?.type === "ExportNamedDeclaration" && parentOf(parent)?.type === "Program")
   )
     return undefined;
   const owner = functionOwner(fn);
@@ -334,7 +335,7 @@ export function hasOnlyClientCallers(ctx: RuleContext, node: AnyNode): boolean {
   let localUse = false;
   walk(source.program, (reference) => {
     if (reference.type !== "Identifier" || reference.name !== owner.name) return;
-    const parent = reference.__doctorParent;
+    const parent = parentOf(reference);
     if (
       reference !== declaration &&
       parent?.type !== "ExportSpecifier" &&
@@ -424,9 +425,9 @@ function outermostFunction(node: AnyNode): AnyNode {
   let fn = nearestFunctionOrProgram(node);
   if (!fn || fn.type === "Program") return null;
   for (
-    let outer = nearestFunctionOrProgram(fn.__doctorParent);
+    let outer = nearestFunctionOrProgram(parentOf(fn));
     outer && outer.type !== "Program";
-    outer = nearestFunctionOrProgram(outer.__doctorParent)
+    outer = nearestFunctionOrProgram(parentOf(outer))
   )
     fn = outer;
   return fn;
@@ -618,7 +619,7 @@ function* exportedFunctionConsumers(
 export function storageComposableCallSites(ctx: RuleContext, fn: AnyNode) {
   const owner =
     functionOwner(fn) ??
-    (fn.__doctorParent?.type === "ExportDefaultDeclaration"
+    (parentOf(fn)?.type === "ExportDefaultDeclaration"
       ? { name: "default", exports: ["default"] }
       : null);
   if (!owner?.exports.length || !ctx.file.scriptAst) return undefined;
@@ -648,7 +649,7 @@ export function storageComposableCallSites(ctx: RuleContext, fn: AnyNode) {
         )
           return;
         if ((evidence.binding(node)?.node ?? null) !== binding) return;
-        const parent = node.__doctorParent;
+        const parent = parentOf(node);
         if (caller.isModule || parent?.type !== "CallExpression" || parent.callee !== node) {
           partial = true;
           return;
@@ -785,8 +786,8 @@ function componentSetupBindings(source: Source): Set<string> {
   return new Set(
     topLevelDeclarations(source.program).flatMap((node) => {
       if (node?.type !== "Identifier") return [];
-      const specifier = node.__doctorParent;
-      const statement = specifier?.__doctorParent;
+      const specifier = parentOf(node);
+      const statement = parentOf(specifier);
       if (statement?.type === "ImportDeclaration")
         return statement.importKind !== "type" && specifier.importKind !== "type"
           ? [node.name]
@@ -953,7 +954,7 @@ function ssrCallSite(
     })
   )
     return null;
-  let fn = nearestFunctionOrProgram(node.__doctorParent);
+  let fn = nearestFunctionOrProgram(parentOf(node));
   if (prefetchRegistration && source.isModule && fn?.type === "Program") return undefined;
   while (fn && fn.type !== "Program") {
     if (positive && fn.generator) return undefined;
@@ -975,11 +976,11 @@ function ssrCallSite(
       return caller ? { ...caller, via: [site(), ...(caller.via ?? [])] } : null;
     }
     const holder = objectHolding(fn);
-    const parent = holder.__doctorParent;
+    const parent = parentOf(holder);
     if (positive) {
       let callee = fn;
-      while (expression(callee.__doctorParent, true) === fn) callee = callee.__doctorParent;
-      const invocation = callee.__doctorParent;
+      while (expression(parentOf(callee), true) === fn) callee = parentOf(callee);
+      const invocation = parentOf(callee);
       const directCall =
         (invocation?.type === "CallExpression" || invocation?.type === "NewExpression") &&
         invocation.callee === callee;
@@ -1033,7 +1034,7 @@ function ssrCallSite(
 }
 
 function serverPrefetchRegistration(callback: AnyNode, nuxt?: NuxtProjectInfo): AnyNode {
-  const call = callback.__doctorParent;
+  const call = parentOf(callback);
   return call?.type === "CallExpression" &&
     call.arguments[0] === callback &&
     isFrameworkApiReference(
@@ -1054,8 +1055,8 @@ function isSsrPluginSetup(
   nuxt?: NuxtProjectInfo,
 ) {
   if (!source.isModule || !isNuxtSsrEntryPath(ctx, source.file)) return false;
-  const call = holder.__doctorParent;
-  if (call?.type !== "CallExpression" || call.__doctorParent?.type !== "ExportDefaultDeclaration")
+  const call = parentOf(holder);
+  if (call?.type !== "CallExpression" || parentOf(call)?.type !== "ExportDefaultDeclaration")
     return false;
   if (call.arguments[0] !== holder || (fn !== holder && pluginProperty(holder, "setup") !== fn))
     return false;
@@ -1077,12 +1078,12 @@ function isSsrPluginSetup(
 function isSsrComponentSetup(fn: AnyNode, holder: AnyNode, nuxt?: NuxtProjectInfo) {
   if (fn === holder || !["setup", "data"].some((name) => pluginProperty(holder, name) === fn))
     return false;
-  const parent = holder.__doctorParent;
+  const parent = parentOf(holder);
   if (parent?.type === "ExportDefaultDeclaration") return true;
   return (
     parent?.type === "CallExpression" &&
     parent.arguments[0] === holder &&
-    parent.__doctorParent?.type === "ExportDefaultDeclaration" &&
+    parentOf(parent)?.type === "ExportDefaultDeclaration" &&
     (isFrameworkApiReference(
       parent.callee,
       "defineComponent",
@@ -1105,8 +1106,8 @@ function hasRenderedComputedGetter(
   nuxt?: NuxtProjectInfo,
 ) {
   if (source.file !== ctx.file.path || source.isModule) return false;
-  const call = fn.__doctorParent;
-  const declaration = call?.__doctorParent;
+  const call = parentOf(fn);
+  const declaration = parentOf(call);
   return (
     call?.type === "CallExpression" &&
     call.arguments[0] === fn &&
@@ -1124,8 +1125,8 @@ function hasRenderedComputedGetter(
     declaration?.type === "VariableDeclarator" &&
     declaration.init === call &&
     declaration.id?.type === "Identifier" &&
-    declaration.__doctorParent?.kind === "const" &&
-    declaration.__doctorParent.__doctorParent?.type === "Program" &&
+    parentOf(declaration)?.kind === "const" &&
+    parentOf(parentOf(declaration))?.type === "Program" &&
     isRenderedTemplateName(
       ctx,
       declaration.id.name,
@@ -1137,7 +1138,7 @@ function hasRenderedComputedGetter(
 
 function isRouterScrollBehavior(source: Source, fn: AnyNode): boolean {
   if (!/(?:^|\/)router\.options\.[cm]?[jt]s$/.test(source.file)) return false;
-  const property = fn.__doctorParent;
+  const property = parentOf(fn);
   if (
     property?.type !== "Property" ||
     property.kind !== "init" ||
@@ -1146,27 +1147,25 @@ function isRouterScrollBehavior(source: Source, fn: AnyNode): boolean {
     propertyName(property.key) !== "scrollBehavior"
   )
     return false;
-  let value = property.__doctorParent;
+  let value = parentOf(property);
   while (
-    ["TSAsExpression", "TSTypeAssertion", "TSSatisfiesExpression"].includes(
-      value?.__doctorParent?.type,
-    )
+    ["TSAsExpression", "TSTypeAssertion", "TSSatisfiesExpression"].includes(parentOf(value)?.type)
   )
-    value = value.__doctorParent;
-  return value?.__doctorParent?.type === "ExportDefaultDeclaration";
+    value = parentOf(value);
+  return parentOf(value)?.type === "ExportDefaultDeclaration";
 }
 
 /** The outermost object literal a function sits in as a property value, or the function. */
 function objectHolding(fn: AnyNode): AnyNode {
   let holder = fn;
   for (
-    let property = holder.__doctorParent;
+    let property = parentOf(holder);
     property?.type === "Property" &&
     property.value === holder &&
-    property.__doctorParent?.type === "ObjectExpression";
-    property = holder.__doctorParent
+    parentOf(property)?.type === "ObjectExpression";
+    property = parentOf(holder)
   )
-    holder = property.__doctorParent;
+    holder = parentOf(property);
   return holder;
 }
 
@@ -1175,18 +1174,18 @@ function functionOwner(fn: AnyNode): Owner | null {
   let target: AnyNode;
   if (fn.type === "FunctionDeclaration") target = fn.id;
   else if (fn.type === "ArrowFunctionExpression" || fn.type === "FunctionExpression") {
-    const declarator = fn.__doctorParent;
+    const declarator = parentOf(fn);
     if (declarator?.type !== "VariableDeclarator" || declarator.id?.type !== "Identifier")
       return null;
-    declaration = declarator.__doctorParent;
+    declaration = parentOf(declarator);
     if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") return null;
     target = declarator.id;
   }
   if (!target?.name) return null;
   const name = target.name;
-  const parent = declaration.__doctorParent;
-  if (parent?.type === "ExportNamedDeclaration" && parent.__doctorParent?.type === "Program")
-    return { name, target, exports: [name, ...exportNames(parent.__doctorParent, name)] };
+  const parent = parentOf(declaration);
+  if (parent?.type === "ExportNamedDeclaration" && parentOf(parent)?.type === "Program")
+    return { name, target, exports: [name, ...exportNames(parentOf(parent), name)] };
   if (parent?.type === "ExportDefaultDeclaration") return { name, target, exports: ["default"] };
   return { name, target, exports: parent?.type === "Program" ? exportNames(parent, name) : [] };
 }
@@ -1269,7 +1268,7 @@ export function localEvidence(program: AnyNode) {
 }
 
 function isReference(node: AnyNode): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   switch (parent?.type) {
     case "MemberExpression":
       return parent.object === node || parent.computed;
@@ -1301,7 +1300,7 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
   let value = expression;
   let path = root.path;
   for (;;) {
-    const parent = value.__doctorParent;
+    const parent = parentOf(value);
     if (parent?.type === "ChainExpression" || parent?.type === "TSNonNullExpression") {
       value = parent;
       continue;
@@ -1311,7 +1310,7 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
     value = parent;
     path = path.slice(1);
   }
-  const parent = value.__doctorParent;
+  const parent = parentOf(value);
   if (!path.length && isClientOnlyNuxtHookCallback(value, trace.ctx.project.nuxt)) return;
   if (!path.length && isVueUseClientCallbackRegistration(trace.ctx, source, value)) return;
   if ((parent?.type === "CallExpression" || parent?.type === "NewExpression") && parent) {
@@ -1342,7 +1341,7 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
     return;
   }
   if (parent?.type === "VariableDeclarator" && parent.init === value) {
-    const declaration = parent.__doctorParent;
+    const declaration = parentOf(parent);
     if (parent.id?.type === "Identifier") {
       if (declaration?.kind === "const")
         bindingUses(trace, source, { name: parent.id.name, path }, parent.id, uses);
@@ -1356,17 +1355,11 @@ function valueUses(trace: Trace, source: Source, expression: AnyNode, root: Root
     parent?.type === "Property" &&
     parent.value === value &&
     !parent.computed &&
-    parent.__doctorParent?.type === "ObjectExpression"
+    parentOf(parent)?.type === "ObjectExpression"
   ) {
     const key = propertyName(parent.key);
     if (key)
-      valueUses(
-        trace,
-        source,
-        parent.__doctorParent,
-        { name: root.name, path: [key, ...path] },
-        uses,
-      );
+      valueUses(trace, source, parentOf(parent), { name: root.name, path: [key, ...path] }, uses);
   }
 }
 
@@ -1432,12 +1425,12 @@ function injectionKey(ctx: RuleContext, source: Source, node: AnyNode, depth = 0
   const binding = localEvidence(source.program).binding(node);
   if (!binding || binding.written) return null;
   if (binding.kind === "const") return injectionKey(ctx, source, binding.init, depth + 1);
-  const specifier = binding.node.__doctorParent;
+  const specifier = parentOf(binding.node);
   if (specifier?.type !== "ImportSpecifier" && specifier?.type !== "ImportDefaultSpecifier")
     return null;
   const imported =
     specifier.type === "ImportDefaultSpecifier" ? "default" : propertyName(specifier.imported);
-  const target = resolveSourceImport(ctx, source, specifier.__doctorParent?.source?.value);
+  const target = resolveSourceImport(ctx, source, parentOf(specifier)?.source?.value);
   if (!target || !imported) return null;
   for (const statement of target.program.body ?? []) {
     if (statement.type === "ExportDefaultDeclaration" && imported === "default")
@@ -1776,8 +1769,8 @@ function resolveComponent(
   tag: string,
   local: AnyNode = declarationForTag(source.program, tag),
 ): Source | null {
-  const specifier = local?.__doctorParent;
-  const statement = specifier?.__doctorParent;
+  const specifier = parentOf(local);
+  const statement = parentOf(specifier);
   if (local && (statement?.type !== "ImportDeclaration" || statement.importKind === "type"))
     return null;
   const path = statement?.source?.value;
@@ -1872,8 +1865,8 @@ const NEVER_REF = new Set([
 
 /** Whether Vue compiles `local` as a constant setup binding, a possible ref or `let`, or neither is known. */
 function bindingKind(program: AnyNode, local: AnyNode): "constant" | "variable" | "unknown" {
-  const parent = local.__doctorParent;
-  const statement = parent?.__doctorParent;
+  const parent = parentOf(local);
+  const statement = parentOf(parent);
   if (statement?.type === "ImportDeclaration") {
     const source = String(statement.source?.value ?? "");
     const imported = parent.type === "ImportSpecifier" ? propertyName(parent.imported) : "default";
@@ -1893,16 +1886,15 @@ function bindingKind(program: AnyNode, local: AnyNode): "constant" | "variable" 
   // Vue recognizes `reactive` and `ref` only through their import from `vue`.
   const fromVue = topLevelDeclarations(program).find(
     (node: AnyNode) =>
-      node?.name === init.callee.name &&
-      node.__doctorParent?.__doctorParent?.source?.value === "vue",
+      node?.name === init.callee.name && parentOf(parentOf(node))?.source?.value === "vue",
   );
   if (!fromVue) return "unknown";
-  return propertyName(fromVue.__doctorParent.imported) === "reactive" ? "constant" : "variable";
+  return propertyName(parentOf(fromVue).imported) === "reactive" ? "constant" : "variable";
 }
 
 function isTypeImport(local: AnyNode) {
-  const specifier = local.__doctorParent;
-  return specifier?.importKind === "type" || specifier?.__doctorParent?.importKind === "type";
+  const specifier = parentOf(local);
+  return specifier?.importKind === "type" || parentOf(specifier)?.importKind === "type";
 }
 
 function rendersComponent(ctx: RuleContext, consumer: Source, element: AnyNode, file: string) {
@@ -1936,8 +1928,8 @@ function rendersDeclaration(
 ) {
   const child = resolveComponent(ctx, consumer, tag, local);
   if (child) return sameSource(ctx, child.file, file);
-  const specifier = local?.__doctorParent;
-  if (local && specifier?.__doctorParent?.source?.value !== "#components") return false;
+  const specifier = parentOf(local);
+  if (local && parentOf(specifier)?.source?.value !== "#components") return false;
   const name = local ? propertyName(specifier.imported) : tag;
   if (!name) return false;
   const registered = registeredComponentFiles(ctx, name);
@@ -2055,7 +2047,7 @@ function hasNamespaceReference(
           return localEvidence(source.program)
             .references(specifier.local)
             .some((node) => {
-              const parent = node.__doctorParent;
+              const parent = parentOf(node);
               if (parent?.type !== "MemberExpression" || parent.object !== node) return true;
               const member = staticMemberName(parent);
               return member === null || member === name;
@@ -2315,7 +2307,7 @@ function isServerFallbackSlot(element: AnyNode): boolean {
 }
 
 function declaredAtTopLevel(target: AnyNode): boolean {
-  for (let node = target.__doctorParent; node; node = node.__doctorParent) {
+  for (let node = parentOf(target); node; node = parentOf(node)) {
     if (node.type === "Program") return true;
     if (/Function/.test(node.type) && node.id !== target) return false;
   }
@@ -2425,7 +2417,7 @@ export function stateEmptyOnServer(ctx: RuleContext, file = ctx.file.path) {
 
 function nearestProgram(node: AnyNode): AnyNode {
   let current = node;
-  while (current?.__doctorParent) current = current.__doctorParent;
+  while (parentOf(current)) current = parentOf(current);
   return current?.type === "Program" ? current : null;
 }
 
@@ -2448,20 +2440,20 @@ function resolveSharedState(ctx: RuleContext, source: Source, ref: AnyNode): Sha
     if (
       !binding ||
       binding.kind !== "const" ||
-      binding.node.__doctorParent?.init?.type !== "CallExpression"
+      parentOf(binding.node)?.init?.type !== "CallExpression"
     )
       return null;
-    return composableState(ctx, source, binding.node.__doctorParent.init, key);
+    return composableState(ctx, source, parentOf(binding.node).init, key);
   }
   if (ref?.type !== "Identifier") return null;
   const binding = localEvidence(source.program).binding(ref);
   if (!binding || binding.kind !== "const") return null;
-  const declarator = binding.node.__doctorParent;
+  const declarator = parentOf(binding.node);
   if (declarator?.type === "VariableDeclarator" && declarator.id === binding.node)
     return localState(ctx, source, binding.node);
   const property = declarator?.type === "Property" ? declarator : null;
-  const pattern = property?.__doctorParent;
-  const outer = pattern?.__doctorParent;
+  const pattern = parentOf(property);
+  const outer = parentOf(pattern);
   if (
     !property ||
     property.computed ||
@@ -2477,7 +2469,7 @@ function resolveSharedState(ctx: RuleContext, source: Source, ref: AnyNode): Sha
 
 /** `const state = useState(...)`, returned or not by the composable that declares it. */
 function localState(ctx: RuleContext, source: Source, binding: AnyNode): SharedState | null {
-  const call = binding.__doctorParent.init;
+  const call = parentOf(binding).init;
   if (!isNuxtUseState(ctx, source, call)) return null;
   const fn = nearestFunctionOrProgram(binding);
   if (!fn || fn.type === "Program") return { source, binding, call };
@@ -2518,7 +2510,7 @@ function composableState(
       unknown = true;
     else binding = resolved.node;
   });
-  if (unknown || !binding || binding.__doctorParent?.id !== binding) return null;
+  if (unknown || !binding || parentOf(binding)?.id !== binding) return null;
   const state = localState(ctx, definition.source, binding);
   const composable = state?.composable;
   return composable && composable.fn === definition.fn && composable.key === key ? state : null;
@@ -2531,13 +2523,13 @@ function returnedKey(fn: AnyNode, binding: AnyNode): string | null | false {
   walk(fn.body, (node) => {
     if (node.type !== "Identifier" || node === binding || node.name !== binding.name) return;
     if (!isReference(node) || evidence.binding(node)?.node !== binding) return;
-    const property = node.__doctorParent;
-    const object = property?.__doctorParent;
+    const property = parentOf(node);
+    const object = parentOf(property);
     if (
       property?.type !== "Property" ||
       property.value !== node ||
       object?.type !== "ObjectExpression" ||
-      object.__doctorParent?.type !== "ReturnStatement"
+      parentOf(object)?.type !== "ReturnStatement"
     )
       return;
     const name = !property.computed && propertyName(property.key);
@@ -2555,11 +2547,11 @@ function composableDefinition(
   let target: Source | null = null;
   let name = callee.name;
   if (binding) {
-    const specifier = binding.node.__doctorParent;
+    const specifier = parentOf(binding.node);
     if (specifier?.type === "ImportSpecifier") {
       name = propertyName(specifier.imported);
-      target = resolveSourceImport(ctx, source, specifier.__doctorParent?.source?.value);
-    } else if (binding.node.__doctorParent?.type === "FunctionDeclaration") target = source;
+      target = resolveSourceImport(ctx, source, parentOf(specifier)?.source?.value);
+    } else if (parentOf(binding.node)?.type === "FunctionDeclaration") target = source;
   } else {
     const nuxt = callerNuxt(ctx, source.file);
     if (nuxt && !nuxt.autoImportEnabled) return null;
@@ -2585,7 +2577,7 @@ function composableDefinition(
 
 function composableFunction(program: AnyNode, name: string): AnyNode {
   const id = topLevelDeclarations(program).find((node: AnyNode) => node?.name === name);
-  const parent = id?.__doctorParent;
+  const parent = parentOf(id);
   const fn = parent?.type === "FunctionDeclaration" ? parent : parent?.init;
   if (!fn || !/Function/.test(fn.type)) return null;
   return functionOwner(fn)?.exports.includes(name) ? fn : null;
@@ -2619,11 +2611,11 @@ function stateKey(source: Source, call: AnyNode): string | null | undefined {
       !binding ||
       binding.kind !== "const" ||
       seen.has(binding.node) ||
-      binding.node.__doctorParent?.id !== binding.node
+      parentOf(binding.node)?.id !== binding.node
     )
       return undefined;
     seen.add(binding.node);
-    first = expression(binding.node.__doctorParent.init, true);
+    first = expression(parentOf(binding.node).init, true);
   }
   return staticRequestString(first);
 }
@@ -2694,7 +2686,7 @@ function onlyClientWrites(
   const calls = composableCalls(ctx, state.source, state.composable.name);
   if (!calls) return false;
   return calls.every(({ source, call }) => {
-    const declarator = call.__doctorParent;
+    const declarator = parentOf(call);
     if (declarator.id.type === "ObjectPattern") {
       const local = destructured(declarator.id, state.composable!.key);
       return (
@@ -2705,7 +2697,7 @@ function onlyClientWrites(
       );
     }
     return bindingReferences(source.program, declarator.id).every((ref) => {
-      const member = ref.__doctorParent;
+      const member = parentOf(ref);
       if (member?.type !== "MemberExpression" || member.object !== ref) return false;
       const name = staticMemberName(member);
       if (!name) return false;
@@ -2781,18 +2773,18 @@ function composableCalls(
         escaped = true;
       if (node.type !== "Identifier" || !locals.includes(node.name) || !isReference(node)) return;
       const binding = evidence.binding(node);
-      if (binding && binding.node.__doctorParent?.type !== "FunctionDeclaration") {
-        const specifier = binding.node.__doctorParent;
+      if (binding && parentOf(binding.node)?.type !== "FunctionDeclaration") {
+        const specifier = parentOf(binding.node);
         if (specifier?.type !== "ImportSpecifier") return;
       }
-      const call = node.__doctorParent;
-      const declarator = call?.__doctorParent;
+      const call = parentOf(node);
+      const declarator = parentOf(call);
       if (
         call?.type !== "CallExpression" ||
         call.callee !== node ||
         declarator?.type !== "VariableDeclarator" ||
         declarator.init !== call ||
-        declarator.__doctorParent?.kind !== "const" ||
+        parentOf(declarator)?.kind !== "const" ||
         !(
           declarator.id.type === "Identifier" ||
           (declarator.id.type === "ObjectPattern" &&
@@ -2818,14 +2810,14 @@ function clientWritesOnly(
   field: string | null,
   initialRender: boolean,
 ): boolean {
-  const value = ref.__doctorParent;
+  const value = parentOf(ref);
   if (value?.type === "Property" && value.value === ref && source === state.source)
-    return value.__doctorParent?.__doctorParent?.type === "ReturnStatement";
+    return parentOf(parentOf(value))?.type === "ReturnStatement";
   if (value?.type !== "MemberExpression" || value.object !== ref) return false;
   if (staticMemberName(value) !== "value") return false;
   let target = value;
   if (field !== null) {
-    const member = value.__doctorParent;
+    const member = parentOf(value);
     if (member?.type !== "MemberExpression" || member.object !== value)
       return member?.type === "SpreadElement";
     const name = staticMemberName(member);
@@ -2850,8 +2842,8 @@ function isAssigned(node: AnyNode): boolean {
 }
 
 function assignmentOf(node: AnyNode): AnyNode {
-  for (let child = node; child?.__doctorParent; child = child.__doctorParent) {
-    const parent = child.__doctorParent;
+  for (let child = node; parentOf(child); child = parentOf(child)) {
+    const parent = parentOf(child);
     switch (parent.type) {
       case "AssignmentExpression":
       case "ForInStatement":
@@ -2862,7 +2854,7 @@ function assignmentOf(node: AnyNode): AnyNode {
       case "UnaryExpression":
         return parent.operator === "delete" ? parent : null;
       case "Property":
-        if (parent.value !== child || parent.__doctorParent?.type !== "ObjectPattern") return null;
+        if (parent.value !== child || parentOf(parent)?.type !== "ObjectPattern") return null;
         break;
       case "AssignmentPattern":
         if (parent.left !== child) return null;
@@ -2887,7 +2879,7 @@ function writeHasNoSsrCaller(
 ): boolean {
   const fn = state.composable && source === state.source ? state.composable.fn : null;
   let command: AnyNode = null;
-  for (let node = write.__doctorParent; fn && node && node !== fn; node = node.__doctorParent)
+  for (let node = parentOf(write); fn && node && node !== fn; node = parentOf(node))
     if (/Function/.test(node.type)) command = node;
   if (!command || commandDeclarator(command, fn) === null)
     return (
@@ -2899,14 +2891,14 @@ function writeHasNoSsrCaller(
 
 /** The name a function declared directly in the composable's body is bound to. */
 function commandDeclarator(command: AnyNode, fn: AnyNode): AnyNode {
-  const holder = command.type === "FunctionDeclaration" ? command : command.__doctorParent;
+  const holder = command.type === "FunctionDeclaration" ? command : parentOf(command);
   const id = command.type === "FunctionDeclaration" ? command.id : holder?.id;
-  const statement = command.type === "FunctionDeclaration" ? command : holder?.__doctorParent;
+  const statement = command.type === "FunctionDeclaration" ? command : parentOf(holder);
   if (
     id?.type !== "Identifier" ||
     (command.type !== "FunctionDeclaration" &&
       (holder?.type !== "VariableDeclarator" || statement?.kind !== "const")) ||
-    statement?.__doctorParent !== fn.body
+    parentOf(statement) !== fn.body
   )
     return null;
   return id;
@@ -2930,10 +2922,10 @@ function commandHasNoSsrCaller(
   if (!id) return false;
   const exported = new Set<string>();
   for (const ref of bindingReferences(state.source.program, id, fn.body)) {
-    const parent = ref.__doctorParent;
+    const parent = parentOf(ref);
     if (parent?.type === "CallExpression" && parent.callee === ref) {
       let caller: AnyNode = null;
-      for (let node = parent.__doctorParent; node && node !== fn; node = node.__doctorParent)
+      for (let node = parentOf(parent); node && node !== fn; node = parentOf(node))
         if (/Function/.test(node.type)) caller = node;
       const ok =
         caller && commandDeclarator(caller, fn)
@@ -2946,13 +2938,13 @@ function commandHasNoSsrCaller(
       if (!ok) return false;
       continue;
     }
-    const object = parent?.__doctorParent;
+    const object = parentOf(parent);
     if (
       parent?.type !== "Property" ||
       parent.value !== ref ||
       parent.computed ||
       object?.type !== "ObjectExpression" ||
-      object.__doctorParent?.type !== "ReturnStatement"
+      parentOf(object)?.type !== "ReturnStatement"
     )
       return false;
     const key = propertyName(parent.key);

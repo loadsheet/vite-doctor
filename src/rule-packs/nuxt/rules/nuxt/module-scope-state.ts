@@ -5,6 +5,7 @@ import {
   unwrapExpression,
 } from "../../../../core/internal/request-values.js";
 import { findStatementBinding } from "../../../../core/internal/script-index.js";
+import { parentOf } from "../../../../core/ast.js";
 import { nearestFunctionOrProgram, type AnyNode } from "./shared.js";
 
 export interface SourceRange {
@@ -65,7 +66,7 @@ export function isRequestTimeWrite(ctx: RuleContext, node: AnyNode, setup: Sourc
 // An `if (import.meta.server) return` earlier in an enclosing block, including the blocks of
 // functions that register the callback holding the write.
 function followsServerReturn(ctx: RuleContext, node: AnyNode) {
-  for (let child = node, current = node.__doctorParent; current;) {
+  for (let child = node, current = parentOf(node); current;) {
     if (current.type === "BlockStatement" || current.type === "Program") {
       for (const statement of current.body) {
         if (statement === child) break;
@@ -73,7 +74,7 @@ function followsServerReturn(ctx: RuleContext, node: AnyNode) {
       }
     }
     child = current;
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return false;
 }
@@ -117,7 +118,7 @@ export function importedName(
   if (reference?.type !== "Identifier") return null;
   if (!resolvesToModuleBinding(reference, reference.name)) return null;
   let program = reference;
-  while (program.__doctorParent) program = program.__doctorParent;
+  while (parentOf(program)) program = parentOf(program);
   const nuxt = ctx.project.nuxt;
   const staleFallback = fallbackOnStaleAutoImports && !nuxt?.autoImportsAuthoritative;
   const registryName = (name: string) => {
@@ -133,13 +134,13 @@ export function importedName(
   const script = moduleScriptRange(ctx);
   const setupDeclaration = setupBinding(program, reference.name, setup);
   const binding = ctx.file.relativePath.endsWith(".vue")
-    ? ((inRange(reference, setup) || setupDeclaration?.__doctorParent?.type === "ImportDeclaration"
+    ? ((inRange(reference, setup) || parentOf(setupDeclaration)?.type === "ImportDeclaration"
         ? setupDeclaration
         : null) ?? (script ? bindingInRange(program, reference.name, script) : null))
     : findStatementBinding(program, reference.name);
   if (binding) {
     if (binding.type !== (namespace ? "ImportNamespaceSpecifier" : "ImportSpecifier")) return null;
-    const declaration = binding.__doctorParent;
+    const declaration = parentOf(binding);
     if (binding.importKind === "type" || declaration.importKind === "type") return null;
     const name = namespace
       ? staticMemberName(callee)

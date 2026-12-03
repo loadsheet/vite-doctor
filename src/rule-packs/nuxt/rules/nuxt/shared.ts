@@ -17,6 +17,7 @@ import {
   walkScriptLocal,
   type AnyNode,
 } from "../../../../core/rule-authoring.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export { createRule };
 export {
@@ -172,13 +173,13 @@ const CLASS_MEMBERS = new Set([
 ]);
 
 export function isObjectPropertyKey(node: AnyNode) {
-  const parent = node.parent ?? node.__doctorParent;
+  const parent = node.parent ?? parentOf(node);
   if (
     parent?.type === "Property" &&
     (parent.key === node || parent.value === node) &&
     !parent.computed
   ) {
-    const container = parent.parent ?? parent.__doctorParent;
+    const container = parent.parent ?? parentOf(parent);
     if (parent.shorthand && container?.type === "ObjectPattern") return true;
     return parent.key === node && !parent.shorthand;
   }
@@ -190,7 +191,7 @@ export function isObjectPropertyKey(node: AnyNode) {
 }
 
 export function isVueUseBrowserGlobalTarget(node: AnyNode) {
-  const parent = node.__doctorParent ?? node.parent;
+  const parent = parentOf(node) ?? node.parent;
   if (!parent || parent.type !== "CallExpression") return false;
   if (!parent.arguments?.includes(node)) return false;
   const callee = parent.callee?.name;
@@ -220,14 +221,14 @@ function outerExpression(node: AnyNode) {
     (node.__doctorParent.type === "ChainExpression" ||
       unwrapExpression(node.__doctorParent) !== node.__doctorParent)
   ) {
-    node = node.__doctorParent;
+    node = parentOf(node);
   }
   return node;
 }
 
 function memberAccess(object: AnyNode) {
   object = outerExpression(object);
-  const member = object.__doctorParent;
+  const member = parentOf(object);
   return member?.type === "MemberExpression" && member.object === object ? member : undefined;
 }
 
@@ -242,7 +243,7 @@ function isRequestUrlRead(node: AnyNode) {
   const property = staticMemberName(access);
   if (!property || !REQUEST_URL_PROPERTIES.has(property)) return false;
   let target = outerExpression(access);
-  for (let parent = target.__doctorParent; parent; parent = target.__doctorParent) {
+  for (let parent = parentOf(target); parent; parent = parentOf(target)) {
     if (
       parent.type === "AssignmentExpression" ||
       parent.type === "AssignmentPattern" ||
@@ -258,7 +259,7 @@ function isRequestUrlRead(node: AnyNode) {
       !(
         parent.type === "Property" &&
         parent.value === target &&
-        parent.__doctorParent?.type === "ObjectPattern"
+        parentOf(parent)?.type === "ObjectPattern"
       )
     )
       break;

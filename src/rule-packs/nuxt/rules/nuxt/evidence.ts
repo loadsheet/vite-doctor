@@ -34,6 +34,7 @@ import {
   type SsrCaller,
 } from "./browser-global-callers.js";
 import { isNuxtStoryPath } from "./file-classification.js";
+import { parentOf } from "../../../../core/ast.js";
 
 interface BrowserGlobalEvidence {
   caller?: SsrCaller;
@@ -150,20 +151,20 @@ function universalBrowserGlobalEvidence(
 }
 
 export function isNuxtUiShortcutCallback(ctx: RuleContext, node: AnyNode): boolean {
-  for (let ancestor = node.__doctorParent; ancestor; ancestor = ancestor.__doctorParent) {
+  for (let ancestor = parentOf(node); ancestor; ancestor = parentOf(ancestor)) {
     if (ancestor.type !== "ArrowFunctionExpression" && ancestor.type !== "FunctionExpression")
       continue;
-    const property = ancestor.__doctorParent;
+    const property = parentOf(ancestor);
     if (!isObjectValue(property, ancestor)) continue;
-    const object = property.__doctorParent;
+    const object = parentOf(property);
     if (object?.type !== "ObjectExpression") continue;
     if (isNuxtUiShortcutMap(ctx, object)) return true;
-    const entry = object.__doctorParent;
+    const entry = parentOf(object);
     if (
       !property.computed &&
       (property.key?.name ?? property.key?.value) === "handler" &&
       isObjectValue(entry, object) &&
-      isNuxtUiShortcutMap(ctx, entry.__doctorParent)
+      isNuxtUiShortcutMap(ctx, parentOf(entry))
     )
       return true;
   }
@@ -175,7 +176,7 @@ function isObjectValue(property: AnyNode, value: AnyNode) {
 }
 
 function isNuxtUiShortcutMap(ctx: RuleContext, object: AnyNode): boolean {
-  const call = object?.__doctorParent;
+  const call = parentOf(object);
   const callee = call?.callee;
   if (
     object?.type !== "ObjectExpression" ||

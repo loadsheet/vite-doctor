@@ -1,6 +1,7 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { isViteConfigFile, propertyName, staticString, type AnyNode } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const configParamIndex: Record<string, number> = { config: 0, configEnvironment: 1 };
 const viteModules =
@@ -52,7 +53,7 @@ export const noConfigHookArrayEcho = createRule({
       Property(node: AnyNode) {
         const hook = keyName(node);
         if (hook === null || !(hook in configParamIndex) || node.computed) return;
-        if (!isPluginObject(node.__doctorParent, viteCode)) return;
+        if (!isPluginObject(parentOf(node), viteCode)) return;
         const fn = hookFunction(node.value);
         const param = fn?.params[configParamIndex[hook]!];
         if (param?.type !== "Identifier") return;
@@ -248,7 +249,7 @@ function helperEchoesParam(helper: AnyNode, index: number): boolean {
 // The only same-file function with this name; an ambiguous name is not followed.
 function localFunction(from: AnyNode, name: string): AnyNode {
   let program = from;
-  while (program.__doctorParent) program = program.__doctorParent;
+  while (parentOf(program)) program = parentOf(program);
   const found: AnyNode[] = [];
   walkOwnBody(program, (node) => {
     if (node.type === "FunctionDeclaration" && node.id?.name === name) found.push(node);

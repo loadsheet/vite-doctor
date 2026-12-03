@@ -14,6 +14,7 @@ import {
   walkWhileLoading,
 } from "./nuxt-config-ast.js";
 import { type AnyNode, createRule, isNewDate } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/config/no-per-build-value-in-cache-key";
 // The top-level keys Nuxt drops before it hashes each local layer's config into the
@@ -185,16 +186,16 @@ function perRunMatcher(program: AnyNode, bindings: Map<string, AnyNode>): PerRun
 }
 
 function isPerRunDateUse(date: AnyNode): boolean {
-  const member = date.__doctorParent;
+  const member = parentOf(date);
   if (member?.type !== "MemberExpression" || member.object !== date) return true;
   const method = member.computed ? null : member.property?.name;
   if (!method || !PER_RUN_DATE_METHODS.has(method)) return false;
   // Only ISO strings have a known calendar prefix; other formats may start with time.
   if (method !== "toISOString" && method !== "toJSON") return true;
-  const call = member.__doctorParent;
-  const next = call?.type === "CallExpression" ? call.__doctorParent : null;
+  const call = parentOf(member);
+  const next = call?.type === "CallExpression" ? parentOf(call) : null;
   if (next?.type !== "MemberExpression" || next.object !== call || next.computed) return true;
-  const truncation = next.__doctorParent;
+  const truncation = parentOf(next);
   if (truncation?.type !== "CallExpression" || truncation.callee !== next) return true;
   const args = truncation.arguments ?? [];
   if (["slice", "substring", "substr"].includes(next.property?.name)) {
@@ -210,7 +211,7 @@ function isPerRunDateUse(date: AnyNode): boolean {
     );
   }
   if (next.property?.name === "split" && args.length === 1 && args[0]?.value === "T") {
-    const index = truncation.__doctorParent;
+    const index = parentOf(truncation);
     return !(
       index?.type === "MemberExpression" &&
       index.object === truncation &&

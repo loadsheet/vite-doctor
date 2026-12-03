@@ -7,6 +7,7 @@ import {
 import { templateExpressionReferences } from "../../../../core/rule-authoring.js";
 import type { AnyNode } from "./shared.js";
 import { memberName, unwrapTs } from "./vue-api.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export type PropertyPath = ReadonlyArray<string | undefined>;
 
@@ -103,7 +104,7 @@ function isDirectHandlerCall(id: AnyNode, body: AnyNode): boolean {
   let call = id.__doctorParent;
   while (call && unwrapTs(call) === id) call = call.__doctorParent;
   if (call?.type !== "CallExpression" || unwrapTs(call.callee) !== id) return false;
-  for (let node = call; node; node = node.__doctorParent) {
+  for (let node = call; node; node = parentOf(node)) {
     if (
       node.type === "ArrowFunctionExpression" ||
       node.type === "FunctionExpression" ||
@@ -120,7 +121,7 @@ function isDirectHandlerCall(id: AnyNode, body: AnyNode): boolean {
 function templateWrite(id: AnyNode, model: AnyNode): TemplateWrite | undefined {
   const path: (string | undefined)[] = [];
   let node = id;
-  for (let parent = node.__doctorParent; parent; parent = node.__doctorParent) {
+  for (let parent = parentOf(node); parent; parent = parentOf(node)) {
     if (unwrapTs(parent) === node) {
       node = parent;
       continue;
@@ -146,11 +147,11 @@ function templateWrite(id: AnyNode, model: AnyNode): TemplateWrite | undefined {
 
 function isPatternWrite(node: AnyNode): boolean {
   let inPattern = false;
-  for (let parent = node.__doctorParent; parent; parent = node.__doctorParent) {
+  for (let parent = parentOf(node); parent; parent = parentOf(node)) {
     if (
       (parent.type === "Property" &&
         parent.value === node &&
-        parent.__doctorParent?.type === "ObjectPattern") ||
+        parentOf(parent)?.type === "ObjectPattern") ||
       parent.type === "ObjectPattern" ||
       (parent.type === "ArrayPattern" && parent.elements.includes(node)) ||
       (parent.type === "AssignmentPattern" && parent.left === node) ||

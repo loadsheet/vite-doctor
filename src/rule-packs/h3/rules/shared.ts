@@ -13,6 +13,7 @@ import {
   isNitroServerFile,
 } from "../../../core/internal/server-files.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
+import { parentOf } from "../../../core/ast.js";
 
 export { createRule } from "../../../core/index.js";
 export {
@@ -481,10 +482,6 @@ export function isDiscardedExpression(node: AnyNode): boolean {
     } else if (!transparentParents.has(parent.type)) return false;
   }
   return false;
-}
-
-function parentOf(node: AnyNode): AnyNode {
-  return node?.__doctorParent ?? node?.parent;
 }
 
 /** The h3 runtime major version the file's package runs, when Doctor resolved it. */

@@ -130,7 +130,7 @@ const sfcGuardFacts = new WeakMap<
   ReturnType<ReturnType<typeof loadVueCompilerSfc>["parse"]>
 >();
 
-function guardSfc(program: DoctorParent | undefined, context: GuardContext) {
+function guardSfc(program: Node | undefined, context: GuardContext) {
   if (!program || !context.vueSfc) return;
   let facts = sfcGuardFacts.get(program);
   if (!facts) {
@@ -211,29 +211,23 @@ function hasClientGuard(node: unknown, context: GuardContext): boolean {
   );
 }
 
-function getDoctorParents(node: unknown): DoctorParent[] {
-  if (!node || typeof node !== "object") return [];
-  const object = node as { __doctorParent?: unknown };
-  const parent = object.__doctorParent;
-  const cached = doctorParentChains.get(object);
+function getDoctorParents(node: unknown): Node[] {
+  if (!isNode(node)) return [];
+  const parent = parentOf(node);
+  const cached = doctorParentChains.get(node);
   if (cached && cached.parent === parent) return cached.parents;
 
-  const parents: DoctorParent[] = [];
-  const seen = new Set<unknown>();
-  let current = parent;
-  while (current && typeof current === "object" && !seen.has(current)) {
+  const parents: Node[] = [];
+  const seen = new Set<Node>();
+  for (let current = parent; current && !seen.has(current); current = parentOf(current)) {
     seen.add(current);
-    const typed = current as DoctorParent;
-    parents.push(typed);
-    current = typed.__doctorParent;
+    parents.push(current);
   }
-  doctorParentChains.set(object, { parent, parents });
+  doctorParentChains.set(node, { parent, parents });
   return parents;
 }
 
-type DoctorParent = { type?: string; __doctorParent?: unknown };
-
-const doctorParentChains = new WeakMap<object, { parent: unknown; parents: DoctorParent[] }>();
+const doctorParentChains = new WeakMap<Node, { parent: Node | undefined; parents: Node[] }>();
 
 function isClientGuardAncestor(parent: unknown, node: unknown, context: GuardContext): boolean {
   const value = parent as any;
@@ -254,8 +248,7 @@ function isShortCircuitedByClientGuard(
 ): boolean {
   const value = parent as any;
   if (value?.type !== "LogicalExpression") return false;
-  if (node !== value.right && !isDescendantOf((node as any)?.__doctorParent, value.right))
-    return false;
+  if (node !== value.right && !isDescendantOf(parentOf(node as any), value.right)) return false;
   // `import.meta.client && x` and `import.meta.server || x` both evaluate x only on the client.
   if (value.operator === "||") return isTruthyOnServer(value.left, context);
   return value.operator === "&&" && isClientGuardTest(value.left, context);
@@ -390,10 +383,10 @@ function isRefFilledOnlyOnClient(identifier: any, init: any, context: GuardConte
     )
       return false;
   }
-  const declarator = init.__doctorParent;
+  const declarator = parentOf(init);
   if (
     declarator?.type !== "VariableDeclarator" ||
-    declarator.__doctorParent?.__doctorParent?.type === "ExportNamedDeclaration"
+    parentOf(parentOf(declarator))?.type === "ExportNamedDeclaration"
   )
     return false;
   const program = getDoctorParents(identifier).at(-1);
@@ -409,7 +402,7 @@ function isRefFilledOnlyOnClient(identifier: any, init: any, context: GuardConte
       reference === declarator.id
     )
       return;
-    const parent = reference.__doctorParent;
+    const parent = parentOf(reference);
     if (parent?.type === "MemberExpression" && parent.property === reference && !parent.computed)
       return;
     if (parent?.type === "Property" && parent.key === reference && !parent.shorthand) return;
@@ -430,11 +423,7 @@ function isRefFilledOnlyOnClient(identifier: any, init: any, context: GuardConte
   return filledOnClient && !filledOnServer;
 }
 
-function mayReferenceFromSfc(
-  name: string,
-  program: DoctorParent | undefined,
-  context: GuardContext,
-) {
+function mayReferenceFromSfc(name: string, program: Node | undefined, context: GuardContext) {
   if (!context.vueSfc) return false;
   const facts = guardSfc(program, context);
   if (!facts || facts.errors.length) return true;
@@ -458,7 +447,7 @@ export function computedSetterInvocations(
   functionNode: any,
   context: Pick<GuardContext, "source" | "nuxt" | "vueSfc">,
 ): { writes: any[]; mayEscape: boolean } | undefined {
-  const property = functionNode?.__doctorParent;
+  const property = parentOf(functionNode);
   if (
     property?.type !== "Property" ||
     property.kind !== "init" ||
@@ -467,8 +456,8 @@ export function computedSetterInvocations(
       "set"
   )
     return;
-  const options = property.__doctorParent;
-  const call = options?.__doctorParent;
+  const options = parentOf(property);
+  const call = parentOf(options);
   if (
     options?.type !== "ObjectExpression" ||
     call?.type !== "CallExpression" ||
@@ -476,8 +465,8 @@ export function computedSetterInvocations(
     !isVueCompositionCall(call, "computed", context.nuxt)
   )
     return;
-  const binding = call.__doctorParent;
-  const declaration = binding?.__doctorParent;
+  const binding = parentOf(call);
+  const declaration = parentOf(binding);
   if (
     binding?.type !== "VariableDeclarator" ||
     binding.init !== call ||
@@ -502,10 +491,10 @@ export function computedSetterInvocations(
   const aliases = new Set([binding]);
   for (const alias of aliases) {
     mayEscape ||=
-      alias.__doctorParent?.__doctorParent?.type === "ExportNamedDeclaration" ||
+      parentOf(parentOf(alias))?.type === "ExportNamedDeclaration" ||
       mayReferenceFromSfc(alias.id.name, program, context);
     for (const ref of references.get(alias.id.name) ?? []) {
-      const owner = ref.__doctorParent;
+      const owner = parentOf(ref);
       if (!isValueReference(ref) && !(owner?.type === "ExportSpecifier" && owner.local === ref))
         continue;
       if (constDeclarator(ref) !== alias) continue;
@@ -548,7 +537,7 @@ function isWriteTarget(node: any): boolean {
         if (parent.left !== child) return false;
         break;
       case "Property":
-        if (parent.value !== child || parent.__doctorParent?.type !== "ObjectPattern") return false;
+        if (parent.value !== child || parentOf(parent)?.type !== "ObjectPattern") return false;
         break;
       case "ObjectPattern":
       case "ArrayPattern":
@@ -565,7 +554,7 @@ function isWriteTarget(node: any): boolean {
 function isProvenClientWrite(node: any, context: GuardContext): boolean {
   return getDoctorParents(node).some((ancestor: any) => {
     if (isFunctionLike(ancestor) && isDescendantOf(node, ancestor.body)) {
-      const call = ancestor.__doctorParent;
+      const call = parentOf(ancestor);
       if (isProvenDeferredWatch(ancestor, context, true)) return true;
       return (
         call?.arguments?.[0] === ancestor &&
@@ -769,7 +758,7 @@ function constInitializer(identifier: any): any {
 }
 
 function constDeclarator(identifier: any): any {
-  for (let scope = identifier.__doctorParent; scope; scope = scope.__doctorParent) {
+  for (let scope = parentOf(identifier); scope; scope = parentOf(scope)) {
     if (!scopeBindings(scope).has(identifier.name)) continue;
     if (!Array.isArray(scope.body)) return null;
     for (let statement of scope.body) {
@@ -807,7 +796,7 @@ function isDescendantOf(node: unknown, ancestor: unknown): boolean {
   let current = node as any;
   while (current && typeof current === "object") {
     if (current === ancestor) return true;
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return false;
 }
@@ -832,7 +821,7 @@ function isFunctionLike(node: unknown): boolean {
 }
 
 function isClientOnlyCallback(functionNode: unknown, source: string): boolean {
-  const parent = (functionNode as any)?.__doctorParent;
+  const parent = parentOf(functionNode as any);
   if (!parent || parent.type !== "CallExpression") return false;
   const callee = getCalleeName(parent);
   if (!callee) return false;
@@ -845,7 +834,7 @@ function isClientOnlyCallback(functionNode: unknown, source: string): boolean {
 export function isClientOnlyNuxtHookCallback(value: unknown, nuxt?: NuxtProjectInfo): boolean {
   return (
     isNuxtClientHookProperty(value, nuxt) ||
-    isNuxtClientHookCallback(value, (value as any)?.__doctorParent, nuxt)
+    isNuxtClientHookCallback(value, parentOf(value as any), nuxt)
   );
 }
 
@@ -1029,15 +1018,12 @@ function hookReceiverEscapes(node: any): boolean {
   let parent = value.__doctorParent;
   while (parent && unwrapTsExpression(parent) === node) {
     value = parent;
-    parent = value.__doctorParent;
+    parent = parentOf(value);
   }
   if (parent?.type === "MemberExpression" && parent.object === value) return false;
   if (parent?.type === "VariableDeclarator" && parent.init === value) {
-    const declaration = parent.__doctorParent;
-    if (
-      declaration?.kind !== "const" ||
-      declaration.__doctorParent?.type === "ExportNamedDeclaration"
-    )
+    const declaration = parentOf(parent);
+    if (declaration?.kind !== "const" || parentOf(declaration)?.type === "ExportNamedDeclaration")
       return true;
     return (
       parent.id.type !== "Identifier" &&
@@ -1051,7 +1037,7 @@ function hookReceiverEscapes(node: any): boolean {
         ))
     );
   }
-  if (parent?.type === "Property" && parent.__doctorParent?.type === "ObjectPattern") return false;
+  if (parent?.type === "Property" && parentOf(parent)?.type === "ObjectPattern") return false;
   return true;
 }
 
@@ -1083,11 +1069,11 @@ function isNuxtAppValue(
     scope.params[0].name === node.name
   ) {
     if (isParameterReassigned(scope, node.name)) return false;
-    const parent = scope.__doctorParent;
+    const parent = parentOf(scope);
     if (isNuxtAppCall(parent, "defineNuxtPlugin", nuxt) && parent.arguments[0] === scope)
       return true;
-    const options = parent?.__doctorParent;
-    const call = options?.__doctorParent;
+    const options = parentOf(parent);
+    const call = parentOf(options);
     return (
       parent?.type === "Property" &&
       parent.kind === "init" &&
@@ -1141,7 +1127,7 @@ function isParameterReassigned(scope: any, name: string): boolean {
         for (const declarator of node.left.declarations) checkWrite(declarator.id);
       }
     }
-    if (node.type === "VariableDeclarator" && node.init && node.__doctorParent?.kind === "var")
+    if (node.type === "VariableDeclarator" && node.init && parentOf(node)?.kind === "var")
       checkWrite(node.id);
   });
   reassignedParameterCache.set(scope, reassigned);
@@ -1192,7 +1178,7 @@ const CLIENT_HOOK =
 
 // `defineNuxtPlugin({ hooks: { 'app:mounted'() {} } })`
 function isNuxtClientHookProperty(functionNode: unknown, nuxt?: NuxtProjectInfo): boolean {
-  const property = (functionNode as any)?.__doctorParent;
+  const property = parentOf(functionNode as any);
   if (
     property?.type !== "Property" ||
     property.kind !== "init" ||
@@ -1200,9 +1186,9 @@ function isNuxtClientHookProperty(functionNode: unknown, nuxt?: NuxtProjectInfo)
     property.computed
   )
     return false;
-  const hooks = property.__doctorParent?.__doctorParent;
-  const options = hooks?.__doctorParent;
-  const call = options?.__doctorParent;
+  const hooks = parentOf(parentOf(property));
+  const options = parentOf(hooks);
+  const call = parentOf(options);
   const event = String(property.key?.name ?? property.key?.value);
   return (
     hooks?.type === "Property" &&
@@ -1236,7 +1222,7 @@ function componentOptionPath(
   const path: string[] = [];
   let value = functionNode as any;
   for (let depth = 0; depth < 2; depth++) {
-    const property = value?.__doctorParent;
+    const property = parentOf(value);
     if (
       property?.type !== "Property" ||
       property.kind !== "init" ||
@@ -1247,7 +1233,7 @@ function componentOptionPath(
     const key = property.key?.name ?? property.key?.value;
     if (typeof key !== "string") return null;
     path.unshift(key);
-    const object = property.__doctorParent;
+    const object = parentOf(property);
     if (object?.type !== "ObjectExpression") return null;
     if (isComponentOptionsObject(object, source, nuxt)) return path;
     value = object;
@@ -1256,7 +1242,7 @@ function componentOptionPath(
 }
 
 function isComponentOptionsObject(object: any, source: string, nuxt?: NuxtProjectInfo): boolean {
-  const parent = object.__doctorParent;
+  const parent = parentOf(object);
   if (parent?.type === "ExportDefaultDeclaration")
     return [...source.matchAll(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi)].some(
       (match) =>
@@ -1327,7 +1313,7 @@ function isProvenDeferredWatch(
   context: GuardContext,
   includeVueWatch = false,
 ): boolean {
-  const call = (functionNode as any)?.__doctorParent;
+  const call = parentOf(functionNode as any);
   if (
     call?.arguments?.[1] !== functionNode ||
     call.arguments[0]?.type === "SpreadElement" ||
@@ -1369,7 +1355,7 @@ export function isDeferredVueWatcherCallback(
   source: string,
   nuxt?: NuxtProjectInfo,
 ): boolean {
-  const call = (argument as any)?.__doctorParent;
+  const call = parentOf(argument as any);
   if (call?.type !== "CallExpression") return false;
   const index = call.arguments?.indexOf(argument);
   if (index !== 0 && index !== 1) return false;
@@ -1434,14 +1420,14 @@ function isSsrComponentSetup(call: any, source: string): boolean {
         call.end <= match.index + match[0].lastIndexOf("</"),
     );
   }
-  const property = owner.__doctorParent;
+  const property = parentOf(owner);
   return (
     source.includes("<script") &&
     property?.type === "Property" &&
     property.value === owner &&
     !property.computed &&
     getNodeName(property.key) === "setup" &&
-    property.__doctorParent?.__doctorParent?.type === "ExportDefaultDeclaration"
+    parentOf(parentOf(property))?.type === "ExportDefaultDeclaration"
   );
 }
 
@@ -1456,7 +1442,7 @@ function isWatchedValueEmptyOnServer(
 ): boolean {
   for (const scope of getDoctorParents(identifier) as any[]) {
     if (!scopeBindings(scope).has(identifier.name)) continue;
-    const call = scope.__doctorParent;
+    const call = parentOf(scope);
     if (
       !isFunctionLike(scope) ||
       scope.params?.[0]?.type !== "Identifier" ||
@@ -1555,7 +1541,7 @@ function isOnlyCalledFromClientOnlyContextInner(
       calls.push(value);
     else if (isThisMemberReference(value, name)) calls.push(value);
     else if (isMethod && value?.type === "Literal" && value.value === name)
-      namedInString ||= value.__doctorParent?.type === "Property";
+      namedInString ||= parentOf(value)?.type === "Property";
   });
   if (namedInString) return false;
   const externalCalls = calls.filter(
@@ -1565,7 +1551,7 @@ function isOnlyCalledFromClientOnlyContextInner(
   return externalCalls.every((call) => {
     if (call.type === "Identifier" && isDeferredCallback(call, context)) return true;
     if (isClientOnlyExecutionContext(call, context, chain)) return true;
-    const parent = (call as any).__doctorParent;
+    const parent = parentOf(call as any);
     const callee = parent?.type === "CallExpression" ? getCalleeName(parent) : null;
     if (
       callee &&
@@ -1587,7 +1573,7 @@ function isOnlyCalledFromClientOnlyContextInner(
  * may call it. Calls, declarations, property names, module specifiers, and types are not.
  */
 function isValueReference(node: any): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (!parent || getDeclaredName(node) || isTypeOnlyContext(node)) return false;
   switch (parent.type) {
     case "CallExpression":
@@ -1617,7 +1603,7 @@ function getDeclaredName(node: unknown): string | null {
   if (value?.type === "FunctionDeclaration") return value.id?.name ?? null;
   if (value?.type === "VariableDeclarator" && value.id?.type === "Identifier") return value.id.name;
   if (value?.type === "Identifier") {
-    const parent = value.__doctorParent;
+    const parent = parentOf(value);
     if (parent?.type === "FunctionDeclaration" && parent.id === value) return value.name;
     if (parent?.type === "VariableDeclarator" && parent.id === value) return value.name;
   }
@@ -1628,8 +1614,8 @@ function isInsideDeclaration(node: unknown, declaration: unknown): boolean {
   let current = node as any;
   while (current && typeof current === "object") {
     if (current === declaration) return true;
-    if (current.__doctorParent === declaration) return true;
-    current = current.__doctorParent;
+    if (parentOf(current) === declaration) return true;
+    current = parentOf(current);
   }
   return false;
 }
@@ -1638,9 +1624,9 @@ function getFunctionDeclarationRange(declaration: unknown): { start: number; end
   const node = declaration as any;
   if (typeof node?.start === "number" && typeof node?.end === "number")
     return { start: node.start, end: node.end };
-  const parent = node?.__doctorParent;
+  const parent = parentOf(node);
   if (parent?.type === "VariableDeclarator") {
-    const statement = parent.__doctorParent;
+    const statement = parentOf(parent);
     if (typeof statement?.start === "number" && typeof statement?.end === "number")
       return { start: statement.start, end: statement.end };
   }
@@ -1685,7 +1671,7 @@ function getFunctionLikeName(functionNode: unknown): string | null {
   const node = functionNode as any;
   if (!node || typeof node !== "object") return null;
   if (node.type === "FunctionDeclaration" && node.id?.type === "Identifier") return node.id.name;
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (parent?.type === "VariableDeclarator" && parent.id?.type === "Identifier")
     return parent.id.name;
   if (
@@ -1697,7 +1683,7 @@ function getFunctionLikeName(functionNode: unknown): string | null {
 }
 
 function getObjectPropertyKeyName(functionNode: unknown): string | null {
-  const parent = (functionNode as any).__doctorParent;
+  const parent = parentOf(functionNode as any);
   if (
     parent?.type === "Property" &&
     (parent.key?.type === "Identifier" || parent.key?.type === "Literal")
@@ -1746,7 +1732,8 @@ function isTemplateRenderReference(source: string, name: string): boolean {
 
 function isTypeOnlyContext(node: unknown): boolean {
   return getDoctorParents(node).some((parent) => {
-    const type = parent?.type;
+    // Template expressions are linked too, so the chain can hold Babel node types.
+    const type: string = parent.type;
     if (
       (type === "ImportSpecifier" ||
         type === "ImportDefaultSpecifier" ||
@@ -1775,7 +1762,7 @@ function isTypeOnlyContext(node: unknown): boolean {
 function hasLocalBinding(node: unknown): boolean {
   const value = node as any;
   if (value?.type !== "Identifier" || typeof value.name !== "string") return false;
-  const parent = value.__doctorParent;
+  const parent = parentOf(value);
   // In an object expression shorthand (`({ document })`) the identifier is
   // shared by the key and value, but it is a reference to the global. Treat
   // the key as a binding only when the property belongs to an object pattern.
@@ -1783,11 +1770,11 @@ function hasLocalBinding(node: unknown): boolean {
     parent?.type === "Property" &&
     parent.key === value &&
     !parent.computed &&
-    (parent.parent ?? parent.__doctorParent)?.type === "ObjectPattern"
+    (parent.parent ?? parentOf(parent))?.type === "ObjectPattern"
   )
     return true;
   let child = value;
-  for (let scope = parent; scope; scope = scope.__doctorParent) {
+  for (let scope = parent; scope; scope = parentOf(scope)) {
     const bindingScope =
       scope.type === "Program" ? (vueModuleScopeForStatement(child) ?? scope) : scope;
     if (scopeBindings(bindingScope).has(value.name)) return true;
@@ -1937,7 +1924,7 @@ function addPatternNames(pattern: any, names: Set<string>) {
 }
 
 function isTypeofOperand(node: unknown): boolean {
-  const parent = (node as any)?.__doctorParent;
+  const parent = parentOf(node as any);
   return parent?.type === "UnaryExpression" && parent.operator === "typeof";
 }
 

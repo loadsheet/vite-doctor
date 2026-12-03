@@ -6,6 +6,7 @@ import {
   supportsNuxtDataFactories,
 } from "./data-factory-registration.js";
 import { createRule, nearestFunctionOrProgram, report, type AnyNode } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export const preferCreateUseFetch = createRule({
   meta: {
@@ -70,6 +71,6 @@ function mayHideFetchKey(options: AnyNode): boolean {
 }
 
 function returnsCallResult(fn: AnyNode, node: AnyNode): boolean {
-  const expression = node.__doctorParent?.type === "AwaitExpression" ? node.__doctorParent : node;
-  return fn.body === expression || expression.__doctorParent?.type === "ReturnStatement";
+  const expression = parentOf(node)?.type === "AwaitExpression" ? parentOf(node) : node;
+  return fn.body === expression || parentOf(expression)?.type === "ReturnStatement";
 }

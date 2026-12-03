@@ -6,6 +6,7 @@ import { parseScript } from "../../../../core/internal/script.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";
 import { createLocalEvidence, expression } from "../../../typescript/rules/local-evidence.js";
 import { type AnyNode, walkScriptLocal } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export async function nativeSetupContext(ctx: RuleContext) {
   const graph = await ctx.inventory.importGraph();
@@ -73,18 +74,18 @@ export async function nativeSetupContext(ctx: RuleContext) {
       results.set(fn, active);
       return active;
     }
-    const parent = fn.__doctorParent;
+    const parent = parentOf(fn);
     const binding =
       fn.type === "FunctionDeclaration"
         ? fn.id
         : parent?.type === "VariableDeclarator" &&
             parent.init === fn &&
-            parent.__doctorParent?.kind === "const"
+            parentOf(parent)?.kind === "const"
           ? parent.id
           : null;
     const exported =
-      (fn.type === "FunctionDeclaration" ? parent : parent?.__doctorParent?.__doctorParent)
-        ?.type === "ExportNamedDeclaration";
+      (fn.type === "FunctionDeclaration" ? parent : parentOf(parentOf(parent)))?.type ===
+      "ExportNamedDeclaration";
     let active = false;
     if (binding?.type === "Identifier") {
       const references = local.references(binding);
@@ -132,9 +133,9 @@ function managedEntry(ctx: RuleContext, fn: AnyNode): "plugin" | "middleware" | 
   const middleware = /^middleware\/[^/]+\.[cm]?[jt]s$/.test(path);
   if (!plugin && !middleware) return false;
   let entry = fn;
-  const property = fn.__doctorParent;
+  const property = parentOf(fn);
   if (plugin && property?.type === "Property" && property.value === fn) {
-    const options = property.__doctorParent;
+    const options = parentOf(property);
     if (options?.type !== "ObjectExpression") return false;
     const setup = options.properties.findLast(
       (item: AnyNode) =>
@@ -143,8 +144,8 @@ function managedEntry(ctx: RuleContext, fn: AnyNode): "plugin" | "middleware" | 
     if (setup !== property || property.kind !== "init" || property.computed) return false;
     entry = options;
   }
-  const call = entry.__doctorParent;
-  const declaration = call?.__doctorParent;
+  const call = parentOf(entry);
+  const declaration = parentOf(call);
   return declaration?.type === "ExportDefaultDeclaration" &&
     declaration.declaration === call &&
     call.arguments?.[0] === entry &&

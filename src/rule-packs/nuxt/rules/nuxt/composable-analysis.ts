@@ -4,6 +4,7 @@ import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-pa
 import { parseScriptResult } from "../../../../core/internal/script.js";
 import { nuxtAliasBase } from "./app-source-directory.js";
 import type { AnyNode } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export interface ExportedFunction {
   name: string;
@@ -896,7 +897,7 @@ function walk(
 
 function localNameNode(fn: AnyNode): AnyNode {
   if (fn.id) return fn.id;
-  const parent = fn.__doctorParent;
+  const parent = parentOf(fn);
   return parent?.type === "VariableDeclarator" ? parent.id : null;
 }
 

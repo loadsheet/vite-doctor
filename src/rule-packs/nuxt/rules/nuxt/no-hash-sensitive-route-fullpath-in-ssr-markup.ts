@@ -27,6 +27,7 @@ import {
   report,
   rendersOnServer,
   type AnyNode,
+import { parentOf } from "../../../../core/ast.js";
 } from "./shared.js";
 
 const RULE_ID = "nuxt/routing/no-hash-sensitive-route-fullpath-in-ssr-markup";
@@ -222,7 +223,7 @@ function usesFullPath(
     return (
       binding.type === "ImportSpecifier" &&
       binding.imported?.name === name &&
-      acceptsSource(binding.__doctorParent?.source?.value)
+      acceptsSource(parentOf(binding)?.source?.value)
     );
   };
 
@@ -285,11 +286,7 @@ function readsCallbackResult(callback: AnyNode, sources: RequestValueSources) {
   for (const node of scriptNodesOfType(body, "ReturnStatement")) {
     if (nearestFunctionOrProgram(node) !== callback) continue;
     if (holdsRequestValue(node.argument, sources)) return true;
-    for (
-      let parent = node.__doctorParent;
-      parent && parent !== callback;
-      parent = parent.__doctorParent
-    ) {
+    for (let parent = parentOf(node); parent && parent !== callback; parent = parentOf(parent)) {
       if (parent.type === "IfStatement") conditions.add(parent.test);
       if (parent.type === "SwitchStatement") {
         conditions.add(parent.discriminant);

@@ -28,6 +28,7 @@ import {
 } from "./module-scope-state.js";
 import { hasOnlyClientCallers } from "./browser-global-callers.js";
 import { isSkippedBySsrFlag } from "./execution-evidence.js";
+import { parentOf } from "../../../../core/ast.js";
 import { owningAppRendersOnServer } from "./file-classification.js";
 
 const RULE_ID = "nuxt/ssr/no-module-scope-request-state";
@@ -94,8 +95,8 @@ export const noModuleScopeRequestState = createRule({
           if (!value || !isRequestTimeWrite(ctx, node, setup)) return;
           if (!resolvesToModuleState(node, program, setup)) return;
           const key =
-            binding.kind === "collection" && node.__doctorParent?.property?.name === "set"
-              ? node.__doctorParent.__doctorParent.arguments[0]
+            binding.kind === "collection" && parentOf(node)?.property?.name === "set"
+              ? parentOf(parentOf(node)).arguments[0]
               : null;
           if (!isRequestScopedValue(value, setup, bindingOf, key)) return;
           if (hasOnlyClientCallers(ctx, node)) return;
@@ -148,11 +149,11 @@ function isCollectionConstruction(init: AnyNode) {
 }
 
 function writtenValue(node: AnyNode, binding: ModuleBinding): AnyNode {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (parent?.type === "AssignmentExpression" && parent.left === node) return parent.right;
   if (binding.kind === "variable") return null;
   if (parent?.type !== "MemberExpression" || parent.object !== node || parent.computed) return null;
-  const call = parent.__doctorParent;
+  const call = parentOf(parent);
   if (call?.type !== "CallExpression" || call.callee !== parent) return null;
   const method = parent.property?.name;
   if (method === "set") return call.arguments?.[1] ?? null;
@@ -211,7 +212,7 @@ function fetchesPublicUrl(node: AnyNode, bindingOf: BindingLookup, key: AnyNode)
     const binding = bindingOf(part);
     if (isConstBinding(binding)) return binding;
     if (binding?.type !== "Identifier") return null;
-    const fn = binding.__doctorParent;
+    const fn = parentOf(binding);
     if (!fn?.params?.includes(binding)) return null;
     for (const write of scriptNodesOfType(
       fn.body,
@@ -260,6 +261,6 @@ function isConstBinding(binding: AnyNode) {
   return (
     binding?.type === "VariableDeclarator" &&
     binding.id?.type === "Identifier" &&
-    binding.__doctorParent?.kind === "const"
+    parentOf(binding)?.kind === "const"
   );
 }

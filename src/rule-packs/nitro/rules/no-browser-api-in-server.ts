@@ -7,6 +7,7 @@ import {
   isObjectPropertyKey,
   report,
 } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 export const noBrowserApiInServer = createRule({
   meta: {
@@ -30,7 +31,7 @@ export const noBrowserApiInServer = createRule({
       Identifier(node: AnyNode) {
         if (!BROWSER_GLOBALS.has(node.name)) return;
         const expression = outerParentheses(node);
-        const parent = expression.__doctorParent;
+        const parent = parentOf(expression);
         const navigatorAccess =
           node.name === "navigator" &&
           parent?.type === "MemberExpression" &&
@@ -89,15 +90,11 @@ function unwrapParentheses(node: AnyNode): AnyNode {
 
 function hasOptionalContinuation(access: AnyNode): boolean {
   const expression = outerParentheses(access);
-  const first = expression.__doctorParent;
+  const first = parentOf(expression);
   if (first?.optional !== true || !continuesChain(first, expression)) return false;
 
   let chainEnded = false;
-  for (
-    let node = first, parent = node.__doctorParent;
-    parent;
-    node = parent, parent = node.__doctorParent
-  ) {
+  for (let node = first, parent = parentOf(node); parent; node = parent, parent = parentOf(node)) {
     if (continuesChain(parent, node)) {
       if (chainEnded && parent.optional !== true) return false;
       chainEnded = false;
@@ -179,9 +176,9 @@ function hasEnclosingGuard(node: AnyNode, proves: (test: AnyNode, truthy: boolea
   };
 
   for (
-    let child = node, parent = child.__doctorParent;
+    let child = node, parent = parentOf(child);
     parent;
-    child = parent, parent = child.__doctorParent
+    child = parent, parent = parentOf(child)
   ) {
     if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
       if (parent.consequent === child && implies(parent.test, true)) return true;

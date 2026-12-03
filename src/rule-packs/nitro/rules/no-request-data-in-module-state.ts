@@ -16,6 +16,7 @@ import {
   nearestFunctionOrProgram,
   report,
   walkScriptLocal,
+import { parentOf } from "../../../core/ast.js";
 } from "./shared.js";
 
 const RULE_ID = "nitro/state/no-request-data-in-module-state";
@@ -145,13 +146,13 @@ function moduleBindings(program: AnyNode) {
 // Writes under keys the code spells out. A key computed at runtime makes the binding a store
 // keyed per request, such as a rate limiter or a room registry, which is not shared state.
 function writtenValues(reference: AnyNode, shape: Shape): AnyNode[] {
-  const parent = reference.__doctorParent;
+  const parent = parentOf(reference);
   if (shape === "variable")
     return parent?.type === "AssignmentExpression" && parent.left === reference
       ? [parent.right]
       : [];
   if (shape === "map") {
-    const call = parent?.__doctorParent;
+    const call = parentOf(parent);
     return parent?.type === "MemberExpression" &&
       parent.object === reference &&
       !parent.computed &&
@@ -163,14 +164,11 @@ function writtenValues(reference: AnyNode, shape: Shape): AnyNode[] {
       : [];
   }
   let target = reference;
-  while (
-    target.__doctorParent?.type === "MemberExpression" &&
-    target.__doctorParent.object === target
-  ) {
-    target = target.__doctorParent;
+  while (parentOf(target)?.type === "MemberExpression" && parentOf(target).object === target) {
+    target = parentOf(target);
     if (target.computed && staticPropertyKey(target.property, true) === undefined) return [];
   }
-  const assignment = target.__doctorParent;
+  const assignment = parentOf(target);
   if (
     target !== reference &&
     assignment?.type === "AssignmentExpression" &&
@@ -284,8 +282,8 @@ function isLocalConst(binding: AnyNode) {
   return (
     binding?.type === "VariableDeclarator" &&
     binding.id?.type === "Identifier" &&
-    binding.__doctorParent?.kind === "const" &&
-    binding.__doctorParent.__doctorParent?.type !== "ExportNamedDeclaration"
+    parentOf(binding)?.kind === "const" &&
+    parentOf(parentOf(binding))?.type !== "ExportNamedDeclaration"
   );
 }
 
@@ -300,11 +298,11 @@ function keepsSourceSlots(
   if (depth > 5 || !isLocalConst(binding)) return false;
 
   let program = binding;
-  while (program.__doctorParent) program = program.__doctorParent;
+  while (parentOf(program)) program = parentOf(program);
   return scriptNodesOfType(program, "Identifier").every((node) => {
     if (node.name !== binding.id.name || node === binding.id) return true;
     const use = outerExpression(node);
-    const parent = use.__doctorParent;
+    const parent = parentOf(use);
     if (!parent?.computed && parent?.key === use && parent.value !== use) return true;
     if (parent?.type === "MemberExpression" && !parent.computed && parent.property === use)
       return true;
@@ -314,7 +312,7 @@ function keepsSourceSlots(
       return keepsSourceSlots(parent, object, snapshot, copyPath, allocation, depth + 1);
     if (parent?.type === "MemberExpression" && parent.object === use) {
       const member = outerExpression(parent);
-      const access = member.__doctorParent;
+      const access = parentOf(member);
       if (
         access?.type === "AssignmentExpression" &&
         access.left === member &&
@@ -324,7 +322,7 @@ function keepsSourceSlots(
       return !copyPath && isPlainPropertyRead(parent, access, object);
     }
     if (copyPath && !copyPath.includes(parent)) return false;
-    if (parent?.type === "SpreadElement") return parent.__doctorParent?.type === "ObjectExpression";
+    if (parent?.type === "SpreadElement") return parentOf(parent)?.type === "ObjectExpression";
     return (
       parent?.type === "CallExpression" &&
       isObjectAssign(parent.callee) &&
@@ -340,20 +338,19 @@ function outerExpression(node: AnyNode): AnyNode {
 }
 
 function isLaterStatement(write: AnyNode, snapshot: AnyNode, allocation: AnyNode) {
-  const statement = write.__doctorParent;
-  const block = allocation.__doctorParent?.__doctorParent;
+  const statement = parentOf(write);
+  const block = parentOf(parentOf(allocation));
   if (
     block?.type !== "BlockStatement" ||
     statement?.type !== "ExpressionStatement" ||
-    statement.__doctorParent !== block ||
+    parentOf(statement) !== block ||
     nearestFunctionOrProgram(write) !== nearestFunctionOrProgram(snapshot)
   )
     return false;
   let earlier = snapshot;
-  while (earlier.__doctorParent && earlier.__doctorParent !== block)
-    earlier = earlier.__doctorParent;
+  while (parentOf(earlier) && parentOf(earlier) !== block) earlier = parentOf(earlier);
   return (
-    earlier.__doctorParent === block &&
+    parentOf(earlier) === block &&
     (earlier.type === "ExpressionStatement" || earlier.type === "VariableDeclaration") &&
     (earlier.end ?? Infinity) <= (statement.start ?? -1)
   );
@@ -367,7 +364,7 @@ function isPlainPropertyRead(property: AnyNode, consumer: AnyNode, object: AnyNo
     (consumer.type === "UnaryExpression" && consumer.operator === "delete") ||
     (consumer.type === "CallExpression" && consumer.callee === member) ||
     (consumer.type === "TaggedTemplateExpression" && consumer.tag === member) ||
-    (consumer.type === "Property" && consumer.__doctorParent?.type === "ObjectPattern") ||
+    (consumer.type === "Property" && parentOf(consumer)?.type === "ObjectPattern") ||
     ["UpdateExpression", "AssignmentPattern", "RestElement", "ArrayPattern"].includes(
       consumer.type,
     ) ||
@@ -400,7 +397,7 @@ function staticPropertyKey(node: AnyNode, computed: boolean, depth = 0): string 
       if (
         binding?.type === "VariableDeclarator" &&
         binding.id?.type === "Identifier" &&
-        binding.__doctorParent?.kind === "const"
+        parentOf(binding)?.kind === "const"
       )
         return staticPropertyKey(binding.init, true, depth + 1);
     }
@@ -452,10 +449,10 @@ function holdsStoredRequestValue(value: AnyNode) {
 }
 
 function isHandlerCallback(fn: AnyNode) {
-  let owner = fn.__doctorParent;
+  let owner = parentOf(fn);
   // `defineEventHandler({ handler(event) {} })` and `{ handler: (event) => {} }`.
   if (owner?.type === "Property" && owner.value === fn && propertyName(owner) === "handler")
-    owner = owner.__doctorParent?.__doctorParent;
+    owner = parentOf(parentOf(owner));
   if (owner?.type !== "CallExpression") return false;
   const argument = unwrapExpression(owner.arguments?.[0]);
   if (argument !== fn && argument !== fn.__doctorParent?.__doctorParent) return false;

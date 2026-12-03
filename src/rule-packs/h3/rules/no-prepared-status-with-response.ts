@@ -11,6 +11,7 @@ import {
 } from "./shared.js";
 import type { RuleContext } from "../../../core/index.js";
 import { fileScriptScope, perFile } from "../../../core/internal/script-scope.js";
+import { parentOf } from "../../../core/ast.js";
 
 type Field = "status" | "statusText";
 
@@ -117,10 +118,6 @@ const functionTypes = new Set([
 
 function isName(node: AnyNode, name: string): boolean {
   return node?.type === "Identifier" && node.name === name;
-}
-
-function parentOf(node: AnyNode): AnyNode {
-  return node?.__doctorParent ?? node?.parent;
 }
 
 function unwrap(node: AnyNode): AnyNode {

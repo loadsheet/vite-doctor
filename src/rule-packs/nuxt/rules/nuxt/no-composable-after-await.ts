@@ -15,6 +15,7 @@ import {
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
 import { nativeSetupContext } from "./native-async-context.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const COMPONENT_SCOPED = new Set([
   "useAsyncData",
@@ -105,7 +106,7 @@ export const noComposableAfterAwait = createRule({
 });
 
 function contextWrapper(callback: AnyNode): AnyNode {
-  const call = callback?.__doctorParent;
+  const call = parentOf(callback);
   if (call?.type !== "CallExpression" || call.arguments[0] !== callback) return null;
   const method = call.callee;
   return method?.type === "MemberExpression" &&
@@ -120,7 +121,7 @@ function restoresNuxtApp(call: AnyNode): boolean {
   if (receiver?.type !== "Identifier") return false;
   const binding = resolveLexicalBinding(receiver);
   if (
-    binding?.__doctorParent?.kind !== "const" ||
+    parentOf(binding)?.kind !== "const" ||
     binding.id?.type !== "Identifier" ||
     binding.init?.type !== "CallExpression"
   )
@@ -132,7 +133,7 @@ function restoresNuxtApp(call: AnyNode): boolean {
   return (
     imported.type === "ImportSpecifier" &&
     imported.imported?.name === "useNuxtApp" &&
-    /^(?:#app(?:\/nuxt)?|#imports|nuxt\/app)$/.test(imported.__doctorParent?.source?.value)
+    /^(?:#app(?:\/nuxt)?|#imports|nuxt\/app)$/.test(parentOf(imported)?.source?.value)
   );
 }
 

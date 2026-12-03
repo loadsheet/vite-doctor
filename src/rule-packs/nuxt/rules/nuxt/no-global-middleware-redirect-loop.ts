@@ -3,6 +3,7 @@ import type { RuleContext } from "../../../../core/index.js";
 import { propertyName, unwrap } from "./nuxt-config-ast.js";
 import { type AnyNode, createRule, resolveSameFile, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/routing/no-global-middleware-redirect-loop";
 const NUXT_IMPORT_SOURCES = new Set(["#app", "#imports", "nuxt/app", "#app/composables/router"]);
@@ -332,7 +333,7 @@ function patternNames(pattern: AnyNode): string[] {
 }
 
 function isReference(node: AnyNode): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (parent?.type === "MemberExpression") return parent.object === node || parent.computed;
   if (parent?.type === "Property" || parent?.type === "MethodDefinition")
     return parent.key !== node || parent.computed || parent.shorthand;

@@ -1,6 +1,7 @@
 import type { RuleContext } from "../../../../core/index.js";
 import { nearestFunctionOrProgram, type AnyNode } from "../../../../core/rule-authoring.js";
 import { createLocalEvidence, expression } from "../../../typescript/rules/local-evidence.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const CALLBACKS = new Map([
   ["useRafFn", 0],
@@ -71,7 +72,7 @@ function callbackEvidence(
   template: () => string,
 ) {
   const local = createLocalEvidence(program);
-  const parent = (node: AnyNode): AnyNode => node?.__doctorParent;
+  const parent = (node: AnyNode): AnyNode => parentOf(node);
   const isDirectCall = (node: AnyNode) => {
     const call = parent(node);
     return call?.type === "CallExpression" && call.callee === node;

@@ -9,6 +9,7 @@ import {
 } from "../../../../core/internal/script-scope.js";
 import { AnyNode, createRule, namePattern, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/composables/require-use-prefix";
 
@@ -560,7 +561,7 @@ function exportedFunctions(program: AnyNode): ExportedFunction[] {
 
 function localNameNode(fn: AnyNode): AnyNode {
   if (fn.id) return fn.id;
-  const parent = fn.__doctorParent;
+  const parent = parentOf(fn);
   return parent?.type === "VariableDeclarator" ? parent.id : null;
 }
 

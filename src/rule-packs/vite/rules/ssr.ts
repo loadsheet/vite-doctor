@@ -1,6 +1,7 @@
 import { createRule } from "../../../core/index.js";
 import { globalReferenceStarts, isLikelySsrFile, staticString, type AnyNode } from "./shared.js";
 import { diagnostics } from "../../../diagnostics.js";
+import { parentOf } from "../../../core/ast.js";
 
 export const noBrowserGlobalInSsrEntry = createRule({
   meta: {
@@ -18,7 +19,7 @@ export const noBrowserGlobalInSsrEntry = createRule({
     return {
       Identifier(node: AnyNode) {
         if (!globalNames.has(node.name)) return;
-        const name = node.name === "globalThis" ? staticMemberName(node.__doctorParent) : node.name;
+        const name = node.name === "globalThis" ? staticMemberName(parentOf(node)) : node.name;
         if (!name || !browserGlobals.has(name)) return;
         if (globalReferences === undefined)
           globalReferences = globalReferenceStarts(ctx, globalNames);
@@ -26,7 +27,7 @@ export const noBrowserGlobalInSsrEntry = createRule({
           globalReferences?.has(node.start) === false ||
           ctx.helpers.isTypeOnlyContext(node) ||
           ctx.helpers.isTypeofOperand(node) ||
-          (node.name === "globalThis" && ctx.helpers.isTypeofOperand(node.__doctorParent)) ||
+          (node.name === "globalThis" && ctx.helpers.isTypeofOperand(parentOf(node))) ||
           isExcludedFromSsr(node)
         )
           return;
@@ -65,7 +66,7 @@ function staticMemberName(node: AnyNode): string | null {
 
 function isExcludedFromSsr(node: AnyNode): boolean {
   let child = node;
-  for (let parent = child.__doctorParent; parent; parent = child.__doctorParent) {
+  for (let parent = parentOf(child); parent; parent = parentOf(child)) {
     if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
       const condition = ssrBoolean(parent.test);
       if (child === parent.consequent && condition === false) return true;

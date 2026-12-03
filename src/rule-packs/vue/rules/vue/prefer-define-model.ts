@@ -2,6 +2,7 @@ import { AnyNode, createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
 import { literalStrings, localTypes, propertyKey, typeMembers } from "./macro-types.js";
+import { parentOf } from "../../../../core/ast.js";
 
 interface Options {
   allowDefaultModelValue?: boolean;
@@ -214,7 +215,7 @@ function staticProperties(object: AnyNode): AnyNode[] | undefined {
 }
 
 function hasDestructureDefault(call: AnyNode, name: string): boolean {
-  const binding = call.__doctorParent;
+  const binding = parentOf(call);
   return (
     binding?.type === "VariableDeclarator" &&
     binding.id?.type === "ObjectPattern" &&
@@ -232,7 +233,7 @@ function typeModelProps(
   types: Map<string, AnyNode[]>,
   text: (node: AnyNode) => string,
 ): ModelProp[] {
-  const parent = call.__doctorParent;
+  const parent = parentOf(call);
   const hasDefaults =
     parent?.type === "CallExpression" &&
     parent.callee?.name === "withDefaults" &&

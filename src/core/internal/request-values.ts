@@ -5,6 +5,7 @@ import {
   patternNames,
   scriptNodesOfType,
 } from "./script-index.js";
+import { parentOf } from "../ast.js";
 
 // Request-value flow over a Doctor script AST (nodes carry `__doctorParent`): does an expression
 // hold a value that only exists for one request? Rule Packs supply what counts as a source, such as
@@ -94,7 +95,7 @@ export function requestImportName(
   if (binding?.type !== "Identifier" || !resolvesToModuleBinding(binding, binding.name))
     return null;
   let program = binding;
-  while (program.__doctorParent) program = program.__doctorParent;
+  while (parentOf(program)) program = parentOf(program);
   for (const statement of program.body ?? []) {
     if (statement.type !== "ImportDeclaration") continue;
     for (const specifier of statement.specifiers ?? []) {
@@ -393,9 +394,9 @@ function setupMemberWrites(
   const possibleWrites = new Set<AnyNode>();
   const controls = new Set<AnyNode>();
   let program = reference;
-  while (program.__doctorParent) {
+  while (parentOf(program)) {
     if (FUNCTION_TYPES.has(program.type)) return { value: null, possibleWrites, controls };
-    program = program.__doctorParent;
+    program = parentOf(program);
   }
   const isObject = (expression: AnyNode) => {
     let base = unwrapExpression(expression);
@@ -576,7 +577,7 @@ function setupMemberWrites(
       operation.type === "AssignmentExpression" &&
       operation.operator === "=" &&
       statement?.type === "ExpressionStatement" &&
-      statement.__doctorParent === program &&
+      parentOf(statement) === program &&
       staticMemberName(target) === name &&
       isObject(target.object)
     ) {
@@ -597,17 +598,17 @@ function setupMemberWrites(
 }
 
 function enclosingWriteScope(operation: AnyNode): AnyNode {
-  let scope = operation.__doctorParent;
+  let scope = parentOf(operation);
   while (scope && scope.type !== "Program" && !FUNCTION_TYPES.has(scope.type))
-    scope = scope.__doctorParent;
+    scope = parentOf(scope);
   return scope;
 }
 
 function addWriteGuards(operation: AnyNode, controls: Set<AnyNode>) {
   for (
-    let child = operation, parent = child.__doctorParent;
+    let child = operation, parent = parentOf(child);
     parent && !FUNCTION_TYPES.has(parent.type);
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (
       ((parent.type === "IfStatement" || parent.type === "ConditionalExpression") &&
@@ -639,24 +640,20 @@ function addComputedKeys(input: AnyNode, controls: Set<AnyNode>) {
 function straightLineAwait(operation: AnyNode, fn: AnyNode): boolean {
   if (operation.type !== "AwaitExpression") return false;
   let expression = enclosingExpression(operation);
-  const parent = expression.__doctorParent;
+  const parent = parentOf(expression);
   if (
     parent?.type === "AssignmentExpression" &&
     parent.operator === "=" &&
     parent.right === expression
   )
     expression = enclosingExpression(parent);
-  const statement = expression.__doctorParent;
-  return statement?.type === "ExpressionStatement" && statement.__doctorParent === fn.body;
+  const statement = parentOf(expression);
+  return statement?.type === "ExpressionStatement" && parentOf(statement) === fn.body;
 }
 
 function skipsStaticBranch(node: AnyNode, scope: AnyNode, sources: RequestValueSources): boolean {
   let child = node;
-  for (
-    let parent = child.__doctorParent;
-    parent && parent !== scope;
-    parent = child.__doctorParent
-  ) {
+  for (let parent = parentOf(child); parent && parent !== scope; parent = parentOf(child)) {
     if (parent.type === "ConditionalExpression" || parent.type === "IfStatement") {
       const condition = staticValue(parent.test, sources.programBinding, 0);
       if (
@@ -711,7 +708,7 @@ function localFunction(
     if (
       binding.type !== "VariableDeclarator" ||
       binding.id.type !== "Identifier" ||
-      binding.__doctorParent?.kind !== "const"
+      parentOf(binding)?.kind !== "const"
     )
       return null;
     seen.add(binding);
@@ -726,11 +723,11 @@ function enclosingExpression(node: AnyNode): AnyNode {
 }
 
 function localHoldsRequestValue(node: AnyNode, sources: FlowSources, depth: number) {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed)
     return false;
   let child = node;
-  for (let current = parent; current; current = current.__doctorParent) {
+  for (let current = parent; current; current = parentOf(current)) {
     if (sources.parameter && FUNCTION_TYPES.has(current.type)) {
       const index = current.params.findIndex((param: AnyNode) =>
         patternNames(param).includes(node.name),
@@ -764,7 +761,7 @@ function traceInitializer(init: AnyNode, sources: FlowSources, depth: number): b
 /** Whether `node` refers to the program-scope binding `name` rather than a nearer declaration. */
 export function resolvesToModuleBinding(node: AnyNode, name: string) {
   let child = node;
-  for (let current = node.__doctorParent; current; current = current.__doctorParent) {
+  for (let current = parentOf(node); current; current = parentOf(current)) {
     if (current.type === "Program") return true;
     if (nearerBinding(current, child, name)) return false;
     child = current;
@@ -784,7 +781,7 @@ function resolveBinding(
   programBinding: NonNullable<RequestValueSources["programBinding"]>,
 ): AnyNode {
   let child = node;
-  for (let current = node.__doctorParent; current; current = current.__doctorParent) {
+  for (let current = parentOf(node); current; current = parentOf(current)) {
     if (current.type === "Program") return programBinding(current, node.name, node);
     const binding = nearerBinding(current, child, node.name);
     if (binding) return binding;
@@ -838,7 +835,7 @@ function constIdentifierBinding(
     : resolveLexicalBinding(node);
   return binding?.type === "VariableDeclarator" &&
     binding.id.type === "Identifier" &&
-    binding.__doctorParent?.kind === "const"
+    parentOf(binding)?.kind === "const"
     ? binding
     : null;
 }
@@ -865,7 +862,7 @@ const moduleNamesByProgram = new WeakMap<object, Set<string>>();
 /** Names that imports and top-level declarations bind in the program that contains `node`. */
 export function moduleNames(node: AnyNode) {
   let program = node;
-  while (program.__doctorParent) program = program.__doctorParent;
+  while (parentOf(program)) program = parentOf(program);
   let names = moduleNamesByProgram.get(program);
   if (names) return names;
   names = new Set<string>();
@@ -919,7 +916,7 @@ export function isInvoked(node: AnyNode) {
 }
 
 function isPropertyKey(node: AnyNode) {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   return parent?.type === "Property" && parent.key === node && !parent.computed;
 }
 

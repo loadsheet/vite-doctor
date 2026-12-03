@@ -1,6 +1,7 @@
 import type { RuleContext } from "../../../core/index.js";
 import { createTypeAliasResolver } from "./type-aliases.js";
-import { parentOf, scriptComments, type AnyNode, type ScriptComment } from "./shared.js";
+import { scriptComments, type AnyNode, type ScriptComment } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const commentOwners = new Set([
   "ExpressionStatement",

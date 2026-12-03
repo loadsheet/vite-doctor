@@ -13,6 +13,7 @@ import {
 } from "./nuxt-config-ast.js";
 import { type AnyNode, createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/config/no-runtime-env-in-build-options";
 const RUNTIME_ENV_PREFIXES = ["NUXT_", "NITRO_"];
@@ -264,7 +265,7 @@ function envReadsResolver(bindings: Map<string, AnyNode>) {
     const shadowed = FUNCTION_TYPES.has(root?.type) ? declaredNames(root) : new Set<string>();
     walkWhileLoading(root, (node) => {
       if (isProcessEnv(node)) {
-        const name = envMemberName(node.__doctorParent, node);
+        const name = envMemberName(parentOf(node), node);
         if (name) reads.names.add(name);
         else reads.opaque = true;
         return;

@@ -9,6 +9,7 @@ import type {
 } from "../../../../core/index.js";
 import { createRule, walkScriptLocal, type AnyNode } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/router/no-redirect-cycle";
 const MANIFEST_FILE = ".nuxt/doctor.manifest.json";
@@ -149,7 +150,7 @@ function routesArray(program: AnyNode, value: AnyNode): AnyNode {
     }
   });
   if (!declaration || references.size !== 1) return null;
-  const parent = (declaration as AnyNode).__doctorParent;
+  const parent = parentOf(declaration as AnyNode);
   if (parent?.type !== "VariableDeclaration" || parent.kind !== "const") return null;
   const init = unwrap((declaration as AnyNode).init);
   return init?.type === "ArrayExpression" ? init : null;
@@ -373,7 +374,7 @@ function unwrap(node: AnyNode): AnyNode {
 }
 
 function isReference(node: AnyNode): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (parent?.type === "MemberExpression") return parent.object === node || parent.computed;
   if (parent?.type === "Property")
     return parent.key !== node || parent.computed || parent.shorthand;

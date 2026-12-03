@@ -9,6 +9,7 @@ import { isFunctionNode } from "./async-data.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 import { unwrapExpression } from "../../../../core/internal/request-values.js";
 import { routingCalleeName } from "./routing-bindings.js";
+import { parentOf } from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
 
 export const noRouterNavigationInSetup = createRule({
@@ -92,7 +93,7 @@ function isInsideLaterCallback(ctx: RuleContext, node: AnyNode): boolean {
       }
     }
     child = parent;
-    parent = parent.__doctorParent;
+    parent = parentOf(parent);
   }
   return false;
 }

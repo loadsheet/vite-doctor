@@ -4,6 +4,7 @@ import { unwrapExpression } from "../../../../core/internal/request-values.js";
 import { isFunctionNode } from "./async-data.js";
 import { routingCalleeName, routingReferences } from "./routing-bindings.js";
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
+import { parentOf } from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
 
 const NUXT_IMPORT_SOURCES =
@@ -34,15 +35,15 @@ export const returnNavigateToInMiddleware = createRule({
         if (!ctx.helpers.isCall(node, "navigateTo")) return;
         const expression = navigationExpression(node);
         if (isReturned(expression)) return;
-        const statement = expression.__doctorParent;
+        const statement = parentOf(expression);
         const owner = nearestFunctionOrProgram(expression);
         handlers ??= middlewareHandlers(ctx);
         const inHandler = isFunctionNode(owner) && handlers.has(owner.start);
         let inCallback = false;
         for (
-          let ancestor = owner?.__doctorParent;
+          let ancestor = parentOf(owner);
           !inHandler && ancestor;
-          ancestor = ancestor.__doctorParent
+          ancestor = parentOf(ancestor)
         ) {
           if (isFunctionNode(ancestor) && handlers.has(ancestor.start)) {
             inCallback = true;
@@ -150,14 +151,14 @@ function navigationExpression(node: AnyNode): AnyNode {
       "TSSatisfiesExpression",
       "TSNonNullExpression",
       "TSTypeAssertion",
-    ].includes(current.__doctorParent?.type)
+    ].includes(parentOf(current)?.type)
   )
-    current = current.__doctorParent;
+    current = parentOf(current);
   return current;
 }
 
 function isReturned(node: AnyNode): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (!parent) return false;
   if (parent.type === "ReturnStatement" && parent.argument === node) return true;
   if (parent.type === "ArrowFunctionExpression" && parent.body === node) return true;

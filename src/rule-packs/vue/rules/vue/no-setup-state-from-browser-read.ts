@@ -3,6 +3,7 @@ import { renderTemplateReads } from "./template-reads.js";
 import { indexedScript, valueParent, vueApiCall } from "./vue-api.js";
 import { vueSsrEvidence } from "./ssr-evidence.js";
 import { createSsrValueTracer, unwrap, type SsrValue } from "./ssr-values.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/ssr/no-setup-state-from-browser-read";
 const STATE_APIS = new Set(["ref", "shallowRef", "reactive", "shallowReactive", "computed"]);
@@ -99,8 +100,8 @@ function describe(value: SsrValue): string {
  * `setup` of component options, or in a composable that setup calls.
  */
 function isSetupScope(ctx: { file: { isVueSfc: boolean; sfc?: any } }, node: AnyNode): boolean {
-  let fn = node.__doctorParent;
-  while (fn && !FUNCTION_TYPES.has(fn.type) && fn.type !== "Program") fn = fn.__doctorParent;
+  let fn = parentOf(node);
+  while (fn && !FUNCTION_TYPES.has(fn.type) && fn.type !== "Program") fn = parentOf(fn);
   if (!fn) return false;
   if (fn.type === "Program") return isInScriptSetup(ctx, node);
   if (isComposable(fn)) return true;
@@ -114,7 +115,7 @@ function isInScriptSetup(ctx: { file: { isVueSfc: boolean; sfc?: any } }, node: 
 }
 
 function isComposable(fn: AnyNode): boolean {
-  const parent = fn.__doctorParent;
+  const parent = parentOf(fn);
   const name =
     fn.id?.name ??
     (parent?.type === "VariableDeclarator" && parent.init === fn ? parent.id?.name : undefined);
@@ -122,12 +123,12 @@ function isComposable(fn: AnyNode): boolean {
 }
 
 function isSetupOption(fn: AnyNode): boolean {
-  const property = fn.__doctorParent;
+  const property = parentOf(fn);
   if (property?.type !== "Property" || property.value !== fn) return false;
   if ((property.key?.name ?? property.key?.value) !== "setup") return false;
-  const options = property.__doctorParent;
+  const options = parentOf(property);
   if (options?.type !== "ObjectExpression") return false;
-  const owner = options.__doctorParent;
+  const owner = parentOf(options);
   if (owner?.type === "ExportDefaultDeclaration") return true;
   const callee = owner?.type === "CallExpression" ? unwrap(owner.callee) : undefined;
   return callee?.type === "Identifier" && /^define(Component|NuxtComponent)$/.test(callee.name);
@@ -135,7 +136,7 @@ function isSetupOption(fn: AnyNode): boolean {
 
 function originalNode(node: AnyNode, start: number): AnyNode {
   let root = node;
-  while (root.__doctorParent) root = root.__doctorParent;
+  while (parentOf(root)) root = parentOf(root);
   function visit(current: AnyNode): AnyNode {
     if (!current || typeof current !== "object") return undefined;
     if (current.type === "Identifier" && current.start === start) return current;

@@ -2,6 +2,7 @@ import type { RuleContext } from "../../../../core/index.js";
 import {
   resolveLexicalBinding,
   unwrapExpression,
+import { parentOf } from "../../../../core/ast.js";
 } from "../../../../core/internal/request-values.js";
 import { importedName } from "./module-scope-state.js";
 import { type AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
@@ -71,7 +72,7 @@ function awaitsDataComposable(ctx: RuleContext, operand: AnyNode, wrapper: AnyNo
   return (
     declarator?.type === "VariableDeclarator" &&
     declarator.id?.type === "Identifier" &&
-    declarator.__doctorParent?.kind === "const" &&
+    parentOf(declarator)?.kind === "const" &&
     nearestFunctionOrProgram(declarator) === wrapper &&
     isDataComposableCall(ctx, declarator.init)
   );

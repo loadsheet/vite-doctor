@@ -1,12 +1,13 @@
 import type { RuleContext } from "../../../core/index.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
-import { parentOf, report, type AnyNode } from "./shared.js";
+import { report, type AnyNode } from "./shared.js";
 import { createLocalEvidence, expression } from "./local-evidence.js";
 import {
   isLibrary,
   isPackageRuntimeSource,
   owningPackage,
 } from "../../nitro/rules/nitro-package.js";
+import { parentOf } from "../../../core/ast.js";
 
 export type LocalEvidence = ReturnType<typeof createLocalEvidence>;
 export type Origin = "unknown parameter" | "callback result" | "loaded module";

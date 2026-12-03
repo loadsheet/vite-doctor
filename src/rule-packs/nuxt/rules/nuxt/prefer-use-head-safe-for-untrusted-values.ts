@@ -8,6 +8,7 @@ import {
 import { patternNames, scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
 import { importedName } from "./module-scope-state.js";
+import { parentOf } from "../../../../core/ast.js";
 import { AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
 
 const ROUTE_INPUTS = new Set(["params", "query", "fullPath", "hash"]);
@@ -494,7 +495,7 @@ function hasFixedReturns(callee: AnyNode): boolean {
     fn = binding?.type === "VariableDeclarator" ? unwrapExpression(binding.init) : binding;
     if (!fn || !binding.id || binding.id.type !== "Identifier") return false;
     let root = callee;
-    while (root.__doctorParent) root = root.__doctorParent;
+    while (parentOf(root)) root = parentOf(root);
     let evidence = localEvidence.get(root);
     if (!evidence) {
       evidence = createLocalEvidence(root);

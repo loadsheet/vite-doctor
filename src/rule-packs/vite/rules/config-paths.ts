@@ -7,6 +7,7 @@ import {
   staticString,
   type AnyNode,
 } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const nodeSideImports = new Set(["vite", "vite-plus", "vitest/config"]);
 const nodeUrlModules = new Set(["node:url", "url"]);
@@ -84,7 +85,7 @@ function isModuleFileUrlConst(node: AnyNode): boolean {
   const binding = findBinding(node, node.name);
   return (
     binding?.type === "VariableDeclarator" &&
-    binding.__doctorParent?.kind === "const" &&
+    parentOf(binding)?.kind === "const" &&
     binding.id.type === "Identifier" &&
     isModuleFileUrl(binding.init)
   );
@@ -92,7 +93,7 @@ function isModuleFileUrlConst(node: AnyNode): boolean {
 
 // The nearest declaration of `name` visible from `from`, or null for a global.
 function findBinding(from: AnyNode, name: string): AnyNode {
-  for (let current = from.__doctorParent; current; current = current.__doctorParent) {
+  for (let current = parentOf(from); current; current = parentOf(current)) {
     if (functionTypes.has(current.type)) {
       if (current.params.some((param: AnyNode) => bindsName(param, name))) return current;
       if (current.type === "FunctionExpression" && current.id?.name === name) return current;

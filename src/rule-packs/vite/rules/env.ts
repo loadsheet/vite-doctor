@@ -33,6 +33,7 @@ import {
   staticString,
   type AnyNode,
 } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 export const noUntypedEnv = createRule({
   meta: {
@@ -773,7 +774,7 @@ function staticStrings(node: AnyNode): string[] | null {
 }
 
 function isAssignmentTarget(node: AnyNode): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   return (
     (parent?.type === "AssignmentExpression" && parent.left === node) ||
     (parent?.type === "UpdateExpression" && parent.argument === node) ||

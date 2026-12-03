@@ -18,6 +18,7 @@ import {
   routeMethodSuffix,
   routePathWithMethodSuffix,
 } from "./request-helpers.js";
+import { parentOf } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/request/prefer-route-method-suffix";
 
@@ -118,7 +119,7 @@ function methodsFromChecks(checks: MethodCheck[]) {
 function wholeHandlerAllowed(ctx: RuleContext, node: AnyNode, checks: MethodCheck[]) {
   if (!checks.every((check) => check.isNegative) || !branchExits(node.consequent)) return false;
   const handler = nearestFunctionOrProgram(node);
-  const block = node.__doctorParent;
+  const block = parentOf(node);
   if (
     block?.type !== "BlockStatement" ||
     handler?.body !== block ||
@@ -151,9 +152,9 @@ function isSafeGuardPrefix(statement: AnyNode, event: AnyNode) {
 
 function selectsResponse(node: AnyNode, seen = new Set<AnyNode>()): boolean {
   let condition = node;
-  while (condition.__doctorParent && isConditionWrapper(condition.__doctorParent))
-    condition = condition.__doctorParent;
-  const parent = condition.__doctorParent;
+  while (parentOf(condition) && isConditionWrapper(parentOf(condition)))
+    condition = parentOf(condition);
+  const parent = parentOf(condition);
   if (parent?.type === "ConditionalExpression" && parent.test === condition)
     return isReturnedValue(parent, seen);
   if (parent?.type === "IfStatement" && parent.test === condition)
@@ -182,7 +183,7 @@ function isTypeExpressionWrapper(node: AnyNode) {
 }
 
 function isReturnedValue(node: AnyNode, seen: Set<AnyNode>): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (!parent) return false;
   if (
     parent.type === "ParenthesizedExpression" ||
@@ -195,7 +196,7 @@ function isReturnedValue(node: AnyNode, seen: Set<AnyNode>): boolean {
     return isReturnedValue(parent, seen);
   if (parent.type === "CallExpression" && parent.callee === node)
     return isReturnedValue(parent, seen);
-  if (isInvokedMember(parent, node)) return isReturnedValue(parent.__doctorParent, seen);
+  if (isInvokedMember(parent, node)) return isReturnedValue(parentOf(parent), seen);
   if (parent.type === "ReturnStatement") return true;
   if (parent.type === "VariableDeclarator" && parent.init === node)
     return someReference(parent, seen, (reference) => isReturnedValue(reference, seen));
@@ -206,8 +207,8 @@ function isInvokedMember(member: AnyNode, object: AnyNode) {
   return (
     (member.type === "MemberExpression" || member.type === "StaticMemberExpression") &&
     member.object === object &&
-    member.__doctorParent?.type === "CallExpression" &&
-    member.__doctorParent.callee === member
+    parentOf(member)?.type === "CallExpression" &&
+    parentOf(member).callee === member
   );
 }
 
@@ -216,7 +217,7 @@ function someReference(
   seen: Set<AnyNode>,
   predicate: (reference: AnyNode) => boolean,
 ): boolean {
-  const declaration = declarator.__doctorParent;
+  const declaration = parentOf(declarator);
   if (declarator.id?.type !== "Identifier" || declaration?.kind !== "const") return false;
   if (seen.has(declarator)) return false;
   seen.add(declarator);
@@ -240,7 +241,7 @@ function someReference(
 }
 
 function isValueReference(node: AnyNode) {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (
     (parent?.type === "MemberExpression" || parent?.type === "StaticMemberExpression") &&
     parent.property === node &&
@@ -251,8 +252,8 @@ function isValueReference(node: AnyNode) {
 }
 
 function resolvesTo(reference: AnyNode, declaration: AnyNode) {
-  const home = declaration.__doctorParent;
-  for (let scope = reference.__doctorParent; scope; scope = scope.__doctorParent) {
+  const home = parentOf(declaration);
+  for (let scope = parentOf(reference); scope; scope = parentOf(scope)) {
     if (scope === home) return true;
     if (scopeDeclares(scope, reference.name)) return false;
   }

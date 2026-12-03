@@ -1,5 +1,6 @@
 import { type AnyNode, createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export const noIgnoredCompatibilityConfig = createRule({
   meta: {
@@ -23,7 +24,7 @@ export const noIgnoredCompatibilityConfig = createRule({
       Property(node: AnyNode) {
         const key = propertyName(node);
         const parent = containingObjectProperty(node);
-        if (!parent || !isExportedNuxtConfigObject(parent.__doctorParent)) return;
+        if (!parent || !isExportedNuxtConfigObject(parentOf(parent))) return;
         const parentKey = propertyName(parent);
         const ignored =
           (parentKey === "unhead" && key === "legacy") ||
@@ -49,9 +50,9 @@ export const noIgnoredCompatibilityConfig = createRule({
 });
 
 function containingObjectProperty(node: AnyNode): AnyNode {
-  const object = node.__doctorParent;
+  const object = parentOf(node);
   if (object?.type !== "ObjectExpression") return null;
-  const property = object.__doctorParent;
+  const property = parentOf(object);
   return property?.type === "Property" ? property : null;
 }
 
@@ -70,7 +71,7 @@ function unwrapParent(node: AnyNode): AnyNode {
     current &&
     ["TSAsExpression", "TSSatisfiesExpression", "ParenthesizedExpression"].includes(current.type)
   ) {
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return current;
 }

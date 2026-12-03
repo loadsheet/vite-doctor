@@ -12,6 +12,7 @@ import {
   report,
   walkScriptLocal,
 } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export const forwardAuthHeadersSsr = createRule({
   meta: {
@@ -87,7 +88,7 @@ function runsDuringSsr(ctx: RuleContext, node: AnyNode, seen: Set<AnyNode>): boo
   if (!scope || seen.has(scope)) return false;
   if (scope.type === "Program") return true;
   seen.add(scope);
-  const parent = scope.__doctorParent;
+  const parent = parentOf(scope);
   if (parent?.type === "CallExpression" || parent?.type === "NewExpression") {
     if (parent.callee === scope) return runsDuringSsr(ctx, parent, seen);
     const callee = ctx.helpers.getCalleeName(parent) ?? "";
@@ -101,8 +102,8 @@ function runsDuringSsr(ctx: RuleContext, node: AnyNode, seen: Set<AnyNode>): boo
     !parent.computed &&
     (parent.key?.name ?? parent.key?.value) === "setup"
   ) {
-    const options = parent.__doctorParent;
-    const owner = options?.__doctorParent;
+    const options = parentOf(parent);
+    const owner = parentOf(options);
     if (owner?.type === "ExportDefaultDeclaration") return isSetupEntryFile(ctx);
     if (
       owner?.type !== "CallExpression" ||
@@ -115,10 +116,10 @@ function runsDuringSsr(ctx: RuleContext, node: AnyNode, seen: Set<AnyNode>): boo
   const name = functionName(scope);
   if (!name) return false;
   if (/^use[A-Z]/.test(name)) return true;
-  const declaration = scope.type === "FunctionDeclaration" ? scope : scope.__doctorParent;
+  const declaration = scope.type === "FunctionDeclaration" ? scope : parentOf(scope);
   return (references(ctx).get(name) ?? []).some((reference) => {
     if (resolveBinding(reference) !== declaration) return false;
-    const call = reference.__doctorParent;
+    const call = parentOf(reference);
     if (call.callee !== reference) {
       const callee = ctx.helpers.getCalleeName(call) ?? "";
       const runs = ASYNC_DATA_ENTRIES.has(callee)
@@ -144,7 +145,7 @@ function isSetupEntryFile(ctx: RuleContext): boolean {
 // Vue runs `watchEffect()` callbacks once during SSR setup. `watch()` callbacks count as
 // deferred in the shared classifier, so immediate watchers stay unreported.
 function onlyInSsrWatchers(node: AnyNode): boolean {
-  for (let current = node.__doctorParent; current; current = current.__doctorParent) {
+  for (let current = parentOf(node); current; current = parentOf(current)) {
     if (current.type !== "CallExpression") continue;
     const name = current.callee?.name ?? current.callee?.property?.name ?? "";
     if (DEFERRING_CALLS.has(name)) return false;
@@ -174,15 +175,14 @@ function resolveLocalObject(node: AnyNode): AnyNode {
   if (value?.type === "ObjectExpression") return value;
   if (value?.type !== "Identifier") return null;
   const binding = resolveBinding(value);
-  if (binding?.type !== "VariableDeclarator" || binding.__doctorParent?.kind !== "const")
-    return null;
+  if (binding?.type !== "VariableDeclarator" || parentOf(binding)?.kind !== "const") return null;
   if (binding.id?.type !== "Identifier") return null;
   const init = unwrapExpression(binding.init);
   return init?.type === "ObjectExpression" ? init : null;
 }
 
 function resolveBinding(identifier: AnyNode): AnyNode {
-  for (let scope = identifier.__doctorParent; scope; scope = scope.__doctorParent) {
+  for (let scope = parentOf(identifier); scope; scope = parentOf(scope)) {
     if (scope.params?.some((param: AnyNode) => patternNames(param).includes(identifier.name)))
       return null;
     const binding = findStatementBinding(scope, identifier.name);
@@ -193,7 +193,7 @@ function resolveBinding(identifier: AnyNode): AnyNode {
 
 function functionName(fn: AnyNode): string | undefined {
   if (fn.type === "FunctionDeclaration") return fn.id?.name;
-  const parent = fn.__doctorParent;
+  const parent = parentOf(fn);
   if (
     parent?.type === "VariableDeclarator" &&
     parent.init === fn &&
@@ -413,11 +413,7 @@ function hasHoistedBinding(node: AnyNode, name: string): boolean {
 
 function localInitializer(identifier: AnyNode, call: AnyNode, scopes?: AnyNode[]): AnyNode {
   let scope =
-    scopes?.[0] ??
-    identifier.__doctorParent ??
-    identifier.parent ??
-    call.__doctorParent ??
-    call.parent;
+    scopes?.[0] ?? parentOf(identifier) ?? identifier.parent ?? parentOf(call) ?? call.parent;
   let scopeIndex = 0;
   const anchorStart = identifier.start ?? identifier.range?.[0];
   while (scope) {
@@ -458,16 +454,16 @@ function localInitializer(identifier: AnyNode, call: AnyNode, scopes?: AnyNode[]
       scope.id?.name === identifier.name
     )
       return;
-    scope = scopes ? scopes[++scopeIndex] : (scope.__doctorParent ?? scope.parent);
+    scope = scopes ? scopes[++scopeIndex] : (parentOf(scope) ?? scope.parent);
   }
 }
 
 function lexicalAncestors(node: AnyNode): AnyNode[] {
   const ancestors: AnyNode[] = [];
   for (
-    let parent = node.__doctorParent ?? node.parent;
+    let parent = parentOf(node) ?? node.parent;
     parent;
-    parent = parent.__doctorParent ?? parent.parent
+    parent = parentOf(parent) ?? parent.parent
   ) {
     ancestors.push(parent);
   }
@@ -477,9 +473,9 @@ function lexicalAncestors(node: AnyNode): AnyNode[] {
 function unmodifiedInitializer(identifier: AnyNode, call: AnyNode): AnyNode {
   const initializer = localInitializer(identifier, call);
   if (!initializer) return;
-  let scope = initializer.__doctorParent ?? initializer.parent;
+  let scope = parentOf(initializer) ?? initializer.parent;
   while (scope && scope.type !== "Program" && scope.type !== "BlockStatement")
-    scope = scope.__doctorParent ?? scope.parent;
+    scope = parentOf(scope) ?? scope.parent;
   if (!scope) return;
   const callAncestors = lexicalAncestors(call);
   const callExecutionScope = callAncestors.find(

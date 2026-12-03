@@ -1,5 +1,6 @@
 import { nearestFunction, parentOf, propertyKey, unwrapExpression } from "./_errors-helpers.js";
 import { type AnyNode, createRule, handlerFor, isH3HandlerFile, report } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const ruleId = "h3/errors/no-throw-plain-object";
 const statusKeys = new Set(["status", "statusCode"]);

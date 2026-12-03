@@ -8,6 +8,7 @@ import {
   walkTemplateExpressions,
 } from "./template.js";
 import type { AnyNode } from "../rule-authoring.js";
+import { parentOf } from "../ast.js";
 
 /** Shared reactive state exported by a module, as other files import it. */
 export interface SharedStateBinding {
@@ -610,7 +611,6 @@ function templateWrites(
   scriptNames: ReadonlySet<string>,
 ): SharedStateWrite[] {
   const writes: SharedStateWrite[] = [];
-  const parentOf = (node: Node) => node.__doctorParent;
   walkTemplateExpressions(templateAstFromDescriptor(source.descriptor), (ast, locals, mode) => {
     const shadowed = mode === "handler" ? new Set([...locals, "$event"]) : locals;
     const references = templateExpressionReferences(ast).map(({ id }) => id);
