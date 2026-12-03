@@ -1926,14 +1926,21 @@ function hasAbruptClassPrefix(member: Node, node: Node): boolean {
   );
 }
 
-function isUnconditional(node: Node, dynamic: boolean): boolean {
+/**
+ * The awaited calls around an `import()` or `require()` call, such as `Promise.all([...])` or a
+ * `.then()` chain, or undefined when the call is not loaded on every path through them.
+ */
+function awaitedChain(
+  node: Node,
+  dynamic: boolean,
+): { calls: Set<Node>; immediate: boolean } | undefined {
   if (
     isOptionalChain(node) ||
     argumentsOf(node)
       .slice(1)
       .some((arg) => !isNonAbruptElement(arg))
   )
-    return false;
+    return undefined;
   let expression = node;
   while (true) {
     const parent = expression.parent;
@@ -1952,7 +1959,7 @@ function isUnconditional(node: Node, dynamic: boolean): boolean {
         expression = parent;
         continue;
       }
-      return false;
+      return undefined;
     }
     break;
   }
@@ -1960,7 +1967,8 @@ function isUnconditional(node: Node, dynamic: boolean): boolean {
   let awaitedImmediate = false;
   if (dynamic && expression.parent?.type === "ArrayExpression") {
     const elements = expression.parent.elements;
-    if (!elements.slice(0, elements.indexOf(expression)).every(isNonAbruptElement)) return false;
+    if (!elements.slice(0, elements.indexOf(expression)).every(isNonAbruptElement))
+      return undefined;
     let array = expression.parent;
     while (array.parent?.type === "ParenthesizedExpression") array = array.parent;
     const call = array.parent;
@@ -2015,12 +2023,12 @@ function isUnconditional(node: Node, dynamic: boolean): boolean {
       !(isFunctionExpression(immediate) || immediate?.type === "ArrowFunctionExpression") ||
       !isImmediateInvocation(immediate, node, true)
     )
-      return false;
+      return undefined;
     let callee = immediate;
     while (callee.parent?.type === "ParenthesizedExpression") callee = callee.parent;
     const invocation = callee.parent;
     if (invocation?.type !== "CallExpression" || invocation.parent?.type !== "AwaitExpression")
-      return false;
+      return undefined;
     awaitedCalls.add(invocation);
     awaitedImmediate = true;
   }
@@ -2037,54 +2045,64 @@ function isUnconditional(node: Node, dynamic: boolean): boolean {
       }
     }
   }
+  return { calls: awaitedCalls, immediate: awaitedImmediate };
+}
+
+/** Whether `parent` runs `node` only on some paths, such as a branch, a callback or a catch block. */
+function leavesNodeConditional(node: Node, parent: Node, dynamic: boolean): boolean {
+  return (
+    (isFunctionLike(parent) &&
+      !isDecoratorExpression(node, parent) &&
+      !isImmediateInvocation(parent, node, dynamic)) ||
+    (isPropertyDeclaration(parent) &&
+      !isDecoratorExpression(node, parent) &&
+      !isWithin(node, parent.key) &&
+      !parent.static &&
+      !isImmediateField(parent)) ||
+    ((isPropertyDeclaration(parent) || parent.type === "StaticBlock") &&
+      hasAbruptClassPrefix(parent, node)) ||
+    (parent.type === "IfStatement" && !isWithin(node, parent.test)) ||
+    (parent.type === "ConditionalExpression" && !isWithin(node, parent.test)) ||
+    (parent.type === "SwitchStatement" && !isWithin(node, parent.discriminant)) ||
+    (parent.type === "WhileStatement" && !isWithin(node, parent.test)) ||
+    (parent.type === "DoWhileStatement" &&
+      !isWithin(node, parent.body) &&
+      hasAbruptCompletion(parent.body)) ||
+    (parent.type === "ForStatement" &&
+      !isWithin(node, parent.init) &&
+      !isWithin(node, parent.test)) ||
+    ((parent.type === "ForInStatement" || parent.type === "ForOfStatement") &&
+      !isWithin(node, parent.right)) ||
+    (parent.type === "TryStatement" &&
+      ((parent.handler &&
+        (isWithin(node, parent.handler) ||
+          (isWithin(node, parent.block) &&
+            (!isRethrowingCatch(parent.handler.body) ||
+              parent.block.body
+                .slice(
+                  0,
+                  parent.block.body.findIndex((statement: Node) => isWithin(node, statement)),
+                )
+                .some((statement: Node) => !isNonAbruptStatement(statement)))))) ||
+        (parent.finalizer &&
+          !isWithin(node, parent.finalizer) &&
+          hasAbruptCompletion(parent.finalizer, false)))) ||
+    ((parent.type === "LogicalExpression" ||
+      (parent.type === "AssignmentExpression" &&
+        ["&&=", "||=", "??="].includes(parent.operator))) &&
+      isWithin(node, parent.right)) ||
+    (isOptionalChain(parent) &&
+      (parent.type === "CallExpression" || parent.computed) &&
+      !isWithin(node, parent.type === "CallExpression" ? parent.callee : parent.object))
+  );
+}
+
+function isUnconditional(node: Node, dynamic: boolean): boolean {
+  const awaited = awaitedChain(node, dynamic);
+  if (!awaited) return false;
   for (let parent = node.parent; parent; parent = parent.parent) {
     if (hasAbruptPredecessor(node, parent)) return false;
-    if (
-      (isFunctionLike(parent) &&
-        !isDecoratorExpression(node, parent) &&
-        !isImmediateInvocation(parent, node, dynamic)) ||
-      (isPropertyDeclaration(parent) &&
-        !isDecoratorExpression(node, parent) &&
-        !isWithin(node, parent.key) &&
-        !parent.static &&
-        !isImmediateField(parent)) ||
-      ((isPropertyDeclaration(parent) || parent.type === "StaticBlock") &&
-        hasAbruptClassPrefix(parent, node)) ||
-      (parent.type === "IfStatement" && !isWithin(node, parent.test)) ||
-      (parent.type === "ConditionalExpression" && !isWithin(node, parent.test)) ||
-      (parent.type === "SwitchStatement" && !isWithin(node, parent.discriminant)) ||
-      (parent.type === "WhileStatement" && !isWithin(node, parent.test)) ||
-      (parent.type === "DoWhileStatement" &&
-        !isWithin(node, parent.body) &&
-        hasAbruptCompletion(parent.body)) ||
-      (parent.type === "ForStatement" &&
-        !isWithin(node, parent.init) &&
-        !isWithin(node, parent.test)) ||
-      ((parent.type === "ForInStatement" || parent.type === "ForOfStatement") &&
-        !isWithin(node, parent.right)) ||
-      (parent.type === "TryStatement" &&
-        ((parent.handler &&
-          (isWithin(node, parent.handler) ||
-            (isWithin(node, parent.block) &&
-              (!isRethrowingCatch(parent.handler.body) ||
-                parent.block.body
-                  .slice(
-                    0,
-                    parent.block.body.findIndex((statement: Node) => isWithin(node, statement)),
-                  )
-                  .some((statement: Node) => !isNonAbruptStatement(statement)))))) ||
-          (parent.finalizer &&
-            !isWithin(node, parent.finalizer) &&
-            hasAbruptCompletion(parent.finalizer, false)))) ||
-      ((parent.type === "LogicalExpression" ||
-        (parent.type === "AssignmentExpression" &&
-          ["&&=", "||=", "??="].includes(parent.operator))) &&
-        isWithin(node, parent.right)) ||
-      (isOptionalChain(parent) &&
-        (parent.type === "CallExpression" || parent.computed) &&
-        !isWithin(node, parent.type === "CallExpression" ? parent.callee : parent.object))
-    )
-      return false;
+    if (leavesNodeConditional(node, parent, dynamic)) return false;
     if (
       parent.type === "BlockStatement" ||
       parent.type === "Program" ||
@@ -2093,7 +2111,7 @@ function isUnconditional(node: Node, dynamic: boolean): boolean {
       const statements = parent.body;
       const index = statements.findIndex((statement: Node) => isWithin(node, statement));
       if (
-        awaitedImmediate &&
+        awaited.immediate &&
         parent.type === "BlockStatement" &&
         isFunctionLike(parent.parent) &&
         statements.slice(0, index).some((statement: Node) => !isNonAbruptStatement(statement))
@@ -2112,7 +2130,7 @@ function isUnconditional(node: Node, dynamic: boolean): boolean {
     if (
       dynamic &&
       (parent.type === "CallExpression" || parent.type === "ImportExpression") &&
-      !awaitedCalls.has(parent)
+      !awaited.calls.has(parent)
     )
       return false;
   }
