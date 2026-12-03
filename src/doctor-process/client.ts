@@ -61,7 +61,11 @@ export async function runThroughDoctorProcess(
   cwd: string,
   options: DoctorProcessClientOptions = {},
 ): Promise<number | undefined> {
-  if (!options.entry && !options.start) return undefined;
+  const { entry } = options;
+  const start =
+    options.start ??
+    (entry ? (launch: DoctorProcessLaunch) => spawnDoctorProcess(entry, launch) : undefined);
+  if (!start) return undefined;
   if (options.interactive ?? (process.stdout.isTTY || process.stderr.isTTY)) return undefined;
   const root = doctorProcessRoot(args, cwd);
   if (!root) return undefined;
@@ -69,7 +73,6 @@ export async function runThroughDoctorProcess(
   if (!ensurePrivateDirectory(paths.directory)) return undefined;
   const key = options.identity ?? (await doctorProcessIdentity(root, options.entry));
   const launch: DoctorProcessLaunch = { root, key, paths, idleTimeoutMs: idleTimeout() };
-  const start = options.start ?? ((value) => spawnDoctorProcess(options.entry!, value));
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const state = await connectOrStart(launch, start, options.readyTimeoutMs ?? 20_000);
@@ -189,9 +192,10 @@ async function connectOrStart(
   const current = readDoctorProcessState(launch.paths);
   if (current && stateMatches(current, launch.key)) return current;
   if (current) await retire(current, launch.paths);
-  let exited = false;
+  // A cell rather than a `let`, so the check below sees what the callback writes later.
+  const launched = { exited: false };
   try {
-    void start(launch)?.exited?.then(() => (exited = true));
+    void start(launch)?.exited?.then(() => (launched.exited = true));
   } catch {
     return undefined;
   }
@@ -199,7 +203,7 @@ async function connectOrStart(
   for (let delay = 5; Date.now() < deadline; delay = Math.min(delay * 2, 50)) {
     const state = readDoctorProcessState(launch.paths);
     if (state && stateMatches(state, launch.key)) return state;
-    if (exited && !state) return undefined;
+    if (launched.exited && !state) return undefined;
     await sleep(delay);
   }
   return undefined;

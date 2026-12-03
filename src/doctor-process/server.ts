@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { lstatSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { errorCode, isRecord } from "../core/internal/utils.js";
 import { viteDoctorVersion } from "../version.js";
 import { captureRun, DoctorEngine } from "./engine.js";
 import {
@@ -34,22 +35,19 @@ export interface DoctorProcessServer {
 
 /** Reads the options a client passes to a Doctor process it starts. */
 export function parseServerOptions(text = ""): DoctorProcessServerOptions {
-  const value: unknown = JSON.parse(text);
-  const options = value as Partial<DoctorProcessServerOptions> | null;
-  const paths = options?.paths;
+  const options: unknown = JSON.parse(text);
+  if (!isRecord(options)) throw new Error("Invalid Doctor process options.");
+  const { root, key, paths, idleTimeoutMs } = options;
   if (
-    typeof options?.root !== "string" ||
-    typeof options.key !== "string" ||
-    typeof options.idleTimeoutMs !== "number" ||
-    !(options.idleTimeoutMs > 0) ||
-    !paths ||
-    !["directory", "socket", "state", "log"].every(
-      (name) => typeof paths[name as keyof DoctorProcessPaths] === "string",
-    )
+    typeof root !== "string" ||
+    typeof key !== "string" ||
+    typeof idleTimeoutMs !== "number" ||
+    !(idleTimeoutMs > 0) ||
+    !isDoctorProcessPaths(paths)
   ) {
     throw new Error("Invalid Doctor process options.");
   }
-  return { root: options.root, key: options.key, paths, idleTimeoutMs: options.idleTimeoutMs };
+  return { root, key, paths, idleTimeoutMs };
 }
 
 /**
@@ -97,20 +95,20 @@ export async function serveDoctorProcess(
   armIdleTimer();
 
   async function handle(socket: Socket): Promise<void> {
-    let request: DoctorProcessRequest;
+    let message: unknown;
     try {
-      request = (await receiveMessage(socket)) as DoctorProcessRequest;
+      message = await receiveMessage(socket);
     } catch {
       socket.destroy();
       return;
     }
-    if (!request || typeof request !== "object" || !sameToken(request.token, token)) {
+    if (!isRecord(message) || !sameToken(message.token, token)) {
       socket.destroy();
       return;
     }
     const reply = (response: DoctorProcessResponse) =>
       sendMessage(socket, response).finally(() => socket.end());
-    if (request.kind === "status") {
+    if (message.kind === "status") {
       const memory = process.memoryUsage();
       await reply({
         kind: "status",
@@ -125,18 +123,15 @@ export async function serveDoctorProcess(
       }).catch(() => {});
       return;
     }
-    if (request.kind === "stop") {
+    if (message.kind === "stop") {
       await reply({ kind: "stopping" }).catch(() => {});
       void stop();
       return;
     }
     // Enforced here as well as in the client: the Doctor process never runs an invocation that
     // loads executable config or host Doctor Extensions, whoever connects.
-    if (
-      request.kind !== "run" ||
-      !isRunRequest(request) ||
-      doctorProcessRoot(request.args, request.cwd) !== request.root
-    ) {
+    const request = runRequest(message);
+    if (!request || doctorProcessRoot(request.args, request.cwd) !== request.root) {
       await reply({
         kind: "error",
         message: "The Doctor process does not serve this request.",
@@ -195,7 +190,7 @@ async function listen(server: Server, path: string): Promise<boolean> {
     await listenOnce(server, path);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
+    if (errorCode(error) !== "EADDRINUSE") throw error;
   }
   try {
     (await connectSocket(path)).destroy();
@@ -208,7 +203,7 @@ async function listen(server: Server, path: string): Promise<boolean> {
     await listenOnce(server, path);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") return false;
+    if (errorCode(error) === "EADDRINUSE") return false;
     throw error;
   }
 }
@@ -234,15 +229,37 @@ function sameToken(value: unknown, token: string): boolean {
   return timingSafeEqual(Buffer.from(value), Buffer.from(token));
 }
 
-function isRunRequest(request: Extract<DoctorProcessRequest, { kind: "run" }>): boolean {
+function runRequest(
+  message: Record<string, unknown>,
+): Extract<DoctorProcessRequest, { kind: "run" }> | undefined {
+  const { kind, token, key, root, cwd, args, env } = message;
+  if (
+    kind !== "run" ||
+    typeof token !== "string" ||
+    typeof key !== "string" ||
+    typeof root !== "string" ||
+    typeof cwd !== "string" ||
+    !isStringArray(args) ||
+    !isStringRecord(env)
+  )
+    return undefined;
+  return { kind, token, key, root, cwd, args, env };
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((item) => typeof item === "string");
+}
+
+function isDoctorProcessPaths(value: unknown): value is DoctorProcessPaths {
   return (
-    typeof request.key === "string" &&
-    typeof request.root === "string" &&
-    typeof request.cwd === "string" &&
-    Array.isArray(request.args) &&
-    request.args.every((arg) => typeof arg === "string") &&
-    Boolean(request.env) &&
-    typeof request.env === "object" &&
-    Object.values(request.env).every((value) => typeof value === "string")
+    isRecord(value) &&
+    typeof value.directory === "string" &&
+    typeof value.socket === "string" &&
+    typeof value.state === "string" &&
+    typeof value.log === "string"
   );
 }

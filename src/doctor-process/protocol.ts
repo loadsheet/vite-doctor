@@ -4,6 +4,7 @@ import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { writeFileAtomic } from "../core/internal/atomic-write.js";
+import { isRecord } from "../core/internal/utils.js";
 
 export const DOCTOR_PROCESS_ENV = "VITE_DOCTOR_SERVER";
 export const DOCTOR_PROCESS_IDLE_ENV = "VITE_DOCTOR_SERVER_IDLE_MS";
@@ -110,13 +111,13 @@ const BOOLEAN_OPTIONS = new Set([
 export function doctorProcessRoot(args: readonly string[], cwd: string): string | undefined {
   let path: string | undefined;
   for (let index = 0; index < args.length; index++) {
-    const arg = args[index]!;
+    const arg = args[index];
     if (arg.startsWith("--")) {
       const equals = arg.indexOf("=");
       const name = arg.slice(2, equals === -1 ? undefined : equals);
       if (VALUE_OPTIONS.has(name)) {
         if (equals !== -1) continue;
-        const value = args[index + 1];
+        const value = args.at(index + 1);
         if (value === undefined || value.startsWith("-")) return undefined;
         index++;
         continue;
@@ -212,7 +213,7 @@ export function receiveMessage(socket: Socket): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let bytes = 0;
-    const finish = (error?: Error, value?: unknown) => {
+    const finish = (error?: unknown, value?: unknown) => {
       socket.off("data", onData);
       socket.off("end", onEnd);
       socket.off("close", onEnd);
@@ -232,7 +233,7 @@ export function receiveMessage(socket: Socket): Promise<unknown> {
       try {
         finish(undefined, JSON.parse(Buffer.concat(chunks).toString("utf8")));
       } catch (error) {
-        finish(error as Error);
+        finish(error);
       }
     };
     const onEnd = () => finish(new Error("Doctor process connection closed."));
@@ -263,16 +264,16 @@ export async function requestDoctorProcess(
   try {
     const response = receiveMessage(socket);
     await sendMessage(socket, request);
+    // The peer is this user's own Doctor process, found through its private state file.
     return (await response) as DoctorProcessResponse;
   } finally {
     socket.destroy();
   }
 }
 
-function isDoctorProcessState(value: unknown): value is DoctorProcessState {
-  if (!value || typeof value !== "object") return false;
-  const state = value as Record<string, unknown>;
+function isDoctorProcessState(state: unknown): state is DoctorProcessState {
   return (
+    isRecord(state) &&
     typeof state.protocol === "number" &&
     typeof state.pid === "number" &&
     typeof state.root === "string" &&
