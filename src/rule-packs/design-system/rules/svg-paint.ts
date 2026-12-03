@@ -1,8 +1,10 @@
 import type { SourceCode } from "eslint";
+import type { AST } from "vue-eslint-parser";
+import { isNode, isNodeOf, type NodeOf } from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
 import { TemplateNodeType, walkTemplate } from "../../../core/internal/template.js";
-import type { AnyNode } from "../../../core/rule-authoring.js";
 import { parseRgb, samePaint } from "./paint.js";
+import type { LintNode } from "./shadcn-lint.js";
 
 const svgPaint = /^(?:fill|stroke|color|stop-?color|flood-?color|lighting-?color)$/i;
 const noPaint = /^(?:none|transparent)$/i;
@@ -73,19 +75,67 @@ const fillableSvgTag = /^(?:circle|ellipse|path|polygon|polyline|rect|text|textp
 const svgContainerTag =
   /^(?:svg|g|a|switch|line|defs|mask|clippath|title|desc|metadata|lineargradient|radialgradient|stop)$/i;
 
+type SvgAttribute =
+  | AST.VAttribute
+  | AST.VDirective
+  | NodeOf<"JSXAttribute">
+  | NodeOf<"JSXSpreadAttribute">;
+
+function tagName(element: LintNode): string | undefined {
+  if (element.type === "VElement") return element.name;
+  if (element.type === "JSXElement" && element.openingElement.name.type === "JSXIdentifier")
+    return element.openingElement.name.name;
+  return undefined;
+}
+
+/**
+ * The attribute's static name. Undefined for a spread or a `v-bind` whose name is not static, and
+ * null for any other attribute without a plain name, such as `v-on` or `xlink:href` in JSX.
+ */
+function attributeName(attr: SvgAttribute): string | null | undefined {
+  if (attr.type === "JSXSpreadAttribute") return undefined;
+  if (attr.type === "JSXAttribute")
+    return attr.name.type === "JSXIdentifier" ? attr.name.name : null;
+  if (!attr.directive) return attr.key.name;
+  if (attr.key.name.name !== "bind") return null;
+  return attr.key.argument?.type === "VIdentifier" ? attr.key.argument.name : undefined;
+}
+
+function attributeValue(attr: SvgAttribute): string | undefined {
+  if (attr.type === "JSXSpreadAttribute") return undefined;
+  if (attr.type === "JSXAttribute")
+    return staticValue(
+      attr.value?.type === "JSXExpressionContainer" ? attr.value.expression : attr.value,
+    );
+  if (!attr.directive) return attr.value?.value;
+  return staticValue(attr.value?.expression ?? attr.value);
+}
+
+function staticValue(node: LintNode | null | undefined): string | undefined {
+  if (node?.type === "TemplateLiteral")
+    return node.expressions.length ? undefined : (node.quasis.at(0)?.value.cooked ?? undefined);
+  if (node?.type === "Literal" || node?.type === "VLiteral")
+    return typeof node.value === "string" ? node.value : undefined;
+  return undefined;
+}
+
+// ESLint parsers set `range` on every node; oxc's types mark it optional because oxc sets it only
+// when asked.
+function rangeOf(node: { range?: [number, number] }): [number, number] {
+  return node.range!;
+}
+
+function isLintNode(value: unknown): value is LintNode {
+  return isNode(value);
+}
+
 export function svgPaintsOf(
-  node: AnyNode,
+  node: LintNode | undefined,
   visitorKeys: SourceCode["visitorKeys"],
 ): SvgPaintEvidence | undefined {
-  const tag = (element: AnyNode): string | undefined => {
-    if (element.type === "VElement") return element.name;
-    if (element.type === "JSXElement" && element.openingElement?.name?.type === "JSXIdentifier")
-      return element.openingElement.name.name;
-    return undefined;
-  };
-  let svg: AnyNode;
+  let svg: LintNode | undefined;
   for (let parent = node?.parent; parent; parent = parent.parent) {
-    if (tag(parent) === "svg") svg = parent;
+    if (tagName(parent) === "svg") svg = parent;
   }
   if (!svg) return undefined;
   const cached = svgPaintCache.get(svg);
@@ -94,34 +144,25 @@ export function svgPaintsOf(
   const addPaint = (value: string) => {
     if (!noPaint.test(value) && parseRgb(value)?.[3] !== 0) evidence.values.add(value);
   };
-  const visit = (child: AnyNode, inheritedFill: string): void => {
+  const visit = (child: LintNode | null | undefined, inheritedFill: string): void => {
     if (!child) return;
-    const element = tag(child);
+    const element = tagName(child);
     if (element === "mask") return;
     let fill = inheritedFill;
     if (child.type === "VElement" || child.type === "JSXElement") {
       if (!element || (!fillableSvgTag.test(element) && !svgContainerTag.test(element)))
         evidence.unknown = true;
-      const attrs: AnyNode[] = (child.startTag ?? child.openingElement).attributes;
+      const attrs: SvgAttribute[] =
+        child.type === "VElement" ? child.startTag.attributes : child.openingElement.attributes;
       for (const attr of attrs) {
-        const name = attr.directive
-          ? attr.key.name.name === "bind" && attr.key.argument?.type === "VIdentifier"
-            ? attr.key.argument.name
-            : undefined
-          : (attr.name?.name ?? attr.key?.name);
+        const name = attributeName(attr);
         if (typeof name !== "string") {
-          if (attr.type === "JSXSpreadAttribute" || attr.key?.name?.name === "bind")
-            evidence.unknown = true;
+          if (name === undefined) evidence.unknown = true;
           continue;
         }
         if (/^(?:style|class|classname)$/i.test(name)) evidence.unknown = true;
         if (!svgPaint.test(name)) continue;
-        const literal = attr.value?.expression ?? attr.value;
-        const staticValue =
-          literal?.type === "TemplateLiteral" && !literal.expressions.length
-            ? literal.quasis[0].value.cooked
-            : literal?.value;
-        const value = typeof staticValue === "string" ? staticValue.trim() : undefined;
+        const value = attributeValue(attr)?.trim();
         if (!value || /^(?:url\(|var\(|initial$|unset$|revert)/i.test(value)) {
           evidence.unknown = true;
           continue;
@@ -129,20 +170,23 @@ export function svgPaintsOf(
         if (value.toLowerCase() === "inherit") continue;
         if (name.toLowerCase() === "fill") fill = value;
         else addPaint(value);
-        if (!noPaint.test(value) && parseRgb(value)?.[3] !== 0)
-          evidence.paints.push({ start: attr.range[0], end: attr.range[1], value });
+        if (!noPaint.test(value) && parseRgb(value)?.[3] !== 0) {
+          const [start, end] = rangeOf(attr);
+          evidence.paints.push({ start, end, value });
+        }
       }
       if (element && fillableSvgTag.test(element)) addPaint(fill);
-      for (const nested of child.children ?? []) visit(nested, fill);
+      for (const nested of child.children) visit(nested, fill);
       return;
     }
     if (child.type === "JSXExpressionContainer" || child.type === "VExpressionContainer")
       evidence.unknown = true;
-    const keys = visitorKeys[child.type] ?? [];
+    // The parser's keys can leave out node types it does not produce.
+    const keys = Object.hasOwn(visitorKeys, child.type) ? visitorKeys[child.type] : [];
     for (const key of keys) {
-      const children = child[key];
-      if (Array.isArray(children)) for (const nested of children) visit(nested, fill);
-      else visit(children, fill);
+      const children: unknown = Reflect.get(child, key);
+      for (const nested of Array.isArray(children) ? children : [children])
+        visit(isLintNode(nested) ? nested : undefined, fill);
     }
   };
   visit(svg, "black");
@@ -174,7 +218,8 @@ export function svgMasks(ctx: RuleContext): SourceSpan[] {
   const masks: SourceSpan[] = [];
   const gradients: SvgGradient[] = [];
   const references: (SourceSpan & { name: string; value: string; id?: string })[] = [];
-  let ambiguous = false;
+  // An object, so the closures' writes stay visible to the type checker.
+  const state = { ambiguous: false };
   const attribute = (
     name: string,
     source: string | undefined,
@@ -184,11 +229,12 @@ export function svgMasks(ctx: RuleContext): SourceSpan[] {
     if (name === "id" || !source) return;
     const value = bound ? /^`([^`\\]*)`$/.exec(source.trim())?.[1] : source;
     if (value === undefined) {
-      ambiguous ||= paintAttribute.test(name);
+      state.ambiguous ||= paintAttribute.test(name);
       return;
     }
-    if (/^(?:xlink:?)?href$/i.test(name) && value.includes("#")) ambiguous = true;
-    if (paintAttribute.test(name) && /[\\%]/.test(value) && /url|\\/i.test(value)) ambiguous = true;
+    if (/^(?:xlink:?)?href$/i.test(name) && value.includes("#")) state.ambiguous = true;
+    if (paintAttribute.test(name) && /[\\%]/.test(value) && /url|\\/i.test(value))
+      state.ambiguous = true;
     if (value.includes("#"))
       references.push({ name, value, id: fragmentUrl.exec(value)?.[2], ...span });
   };
@@ -204,72 +250,61 @@ export function svgMasks(ctx: RuleContext): SourceSpan[] {
         if (prop.type === TemplateNodeType.ATTRIBUTE) {
           if (prop.name === "id") id = prop.value?.content;
           attribute(prop.name, prop.value?.content, false, range);
-        } else if (prop.type === TemplateNodeType.DIRECTIVE && prop.name === "bind") {
-          if (!prop.arg?.isStatic) ambiguous = true;
+        } else if (prop.name === "bind") {
+          if (!prop.arg?.isStatic) state.ambiguous = true;
           else {
             if (prop.arg.content === "id") id = boundId(prop.exp?.content);
             attribute(prop.arg.content, prop.exp?.content, true, range);
           }
-        } else if (prop.type === TemplateNodeType.DIRECTIVE && prop.name === "html") {
-          ambiguous = true;
+        } else if (prop.name === "html") {
+          state.ambiguous = true;
         }
       }
       if (id && node.ns === 1 && gradientTags.has(node.tag)) gradients.push({ id, ...span });
     });
   } else {
-    type Node = {
-      type?: string;
-      start?: number;
-      end?: number;
-      openingElement?: {
-        name?: { type?: string; name?: string };
-        attributes?: {
-          type?: string;
-          start: number;
-          end: number;
-          name?: { name?: string; namespace?: { name: string } };
-          value?: { type?: string; value?: unknown; expression?: { start: number; end: number } };
-        }[];
-      };
-    };
     const visit = (node: unknown): void => {
       if (!node || typeof node !== "object") return;
       if (Array.isArray(node)) {
         for (const child of node) visit(child);
         return;
       }
-      const element = node as Node;
-      const name =
-        element.type === "JSXElement" && element.openingElement?.name?.type === "JSXIdentifier"
-          ? element.openingElement.name.name
-          : undefined;
-      if (name === "mask") masks.push({ start: element.start!, end: element.end! });
-      if (element.type === "JSXElement") {
+      if (isNodeOf(node, "JSXElement")) {
+        const { start, end } = node;
+        const name =
+          node.openingElement.name.type === "JSXIdentifier"
+            ? node.openingElement.name.name
+            : undefined;
+        if (name === "mask") masks.push({ start, end });
         let id: string | undefined;
-        for (const prop of element.openingElement?.attributes ?? []) {
-          const propName = prop.name?.namespace?.name === "xlink" ? "xlink:href" : prop.name?.name;
-          if (!propName || propName === "dangerouslySetInnerHTML") {
-            ambiguous = true;
+        for (const prop of node.openingElement.attributes) {
+          if (prop.type === "JSXSpreadAttribute") {
+            state.ambiguous = true;
             continue;
           }
-          const expression = prop.value?.expression;
+          const propName = jsxAttributeName(prop);
+          if (propName === "dangerouslySetInnerHTML") {
+            state.ambiguous = true;
+            continue;
+          }
+          const expression =
+            prop.value?.type === "JSXExpressionContainer" ? prop.value.expression : undefined;
           const source = expression
             ? text.slice(expression.start, expression.end)
-            : typeof prop.value?.value === "string"
+            : prop.value?.type === "Literal"
               ? prop.value.value
               : undefined;
           if (propName === "id") id = expression ? boundId(source) : source;
           attribute(propName, source, !!expression, { start: prop.start, end: prop.end });
         }
-        if (id && name && gradientTags.has(name))
-          gradients.push({ id, start: element.start!, end: element.end! });
+        if (id && name && gradientTags.has(name)) gradients.push({ id, start, end });
       }
       for (const [key, value] of Object.entries(node))
         if (key !== "parent" && value && typeof value === "object") visit(value);
     };
     visit(ctx.file.scriptAst);
   }
-  if (ambiguous || !masks.length || /<style[\s>]/i.test(text)) return masks;
+  if (state.ambiguous || !masks.length || /<style[\s>]/i.test(text)) return masks;
   const maskGradients: SourceSpan[] = [];
   for (const gradient of gradients) {
     const fragment = `#${gradient.id}`;
@@ -293,6 +328,15 @@ export function svgMasks(ctx: RuleContext): SourceSpan[] {
     if (!unaccounted) maskGradients.push(gradient);
   }
   return [...masks, ...maskGradients];
+}
+
+/** A JSX attribute's name as `svgMasks` reads it. Every `xlink:` attribute counts as `xlink:href`. */
+function jsxAttributeName(prop: NodeOf<"JSXAttribute">): string {
+  const { name } = prop;
+  if (name.type === "JSXIdentifier") return name.name;
+  return name.namespace.name === "xlink"
+    ? "xlink:href"
+    : `${name.namespace.name}:${name.name.name}`;
 }
 
 /** A bound id as `url(#...)` spells it: the body of a template literal, or `${expression}`. */
