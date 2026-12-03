@@ -15,5 +15,3 @@ export const piniaRulePack = defineRulePack({
     strict: piniaRules.map((rule) => rule.meta.id),
   },
 });
-
-export default piniaRulePack;

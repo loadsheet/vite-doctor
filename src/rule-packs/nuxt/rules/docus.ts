@@ -155,8 +155,6 @@ export const docusRulePack = defineRulePack({
   presets: { recommended: rules.map((rule) => rule.meta.id) },
 });
 
-export default docusRulePack;
-
 function isTrivialAppVue(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return true;

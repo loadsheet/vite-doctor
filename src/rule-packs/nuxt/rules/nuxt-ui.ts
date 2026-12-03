@@ -71,8 +71,6 @@ export const nuxtUiRulePack = defineRulePack({
   presets: { recommended: rules.map((rule) => rule.meta.id) },
 });
 
-export default nuxtUiRulePack;
-
 const NUXT_CONFIG_FILES = ["ts", "mts", "cts", "js", "mjs", "cjs"].map(
   (extension) => `nuxt.config.${extension}`,
 );

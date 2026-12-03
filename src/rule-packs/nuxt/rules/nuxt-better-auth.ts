@@ -317,5 +317,3 @@ export const nuxtBetterAuthRulePack = defineRulePack({
   rules,
   presets: { recommended: rules.map((rule) => rule.meta.id) },
 });
-
-export default nuxtBetterAuthRulePack;
