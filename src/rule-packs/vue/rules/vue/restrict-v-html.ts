@@ -116,7 +116,7 @@ function templateLocals(
       for (const name of prop.exp.content.match(NAMES) ?? [])
         (locals ??= new Map(outer)).set(name, { list: null, locals: outer });
   }
-  return locals as TemplateLocals | null;
+  return locals;
 }
 
 /** Property paths that a `v-model` in the template writes. */
