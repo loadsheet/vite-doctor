@@ -18,14 +18,13 @@ const ignoredFallbackKeys = new Set([
   "tokens",
 ]);
 
-export function getNodeVisitorKeys(
-  node: { type?: string } & Record<string, unknown>,
-): readonly string[] {
-  const keys = node.type ? parserVisitorKeys[node.type] : undefined;
+export function getNodeVisitorKeys(node: object): readonly string[] {
+  const type: unknown = Reflect.get(node, "type");
+  const keys = typeof type === "string" ? parserVisitorKeys[type] : undefined;
   if (keys) return keys;
-  return Object.keys(node).filter(
-    (key) => !ignoredFallbackKeys.has(key) && isTraversableChild(node[key]),
-  );
+  return Object.entries(node)
+    .filter(([key, value]) => !ignoredFallbackKeys.has(key) && isTraversableChild(value))
+    .map(([key]) => key);
 }
 
 function isVisitorKeyMap(value: unknown): value is VisitorKeyMap {

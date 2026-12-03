@@ -4,6 +4,7 @@ import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-pa
 import { parseScriptResult } from "../../../../core/internal/script.js";
 import { nuxtAliasBase } from "./app-source-directory.js";
 import type { AnyNode } from "./shared.js";
+import { parentOf, patternNames } from "../../../../core/ast.js";
 
 export interface ExportedFunction {
   name: string;
@@ -833,21 +834,6 @@ function lexicalBindings(root: AnyNode) {
   };
 }
 
-function patternNames(pattern: AnyNode): string[] {
-  if (!pattern) return [];
-  if (pattern.type === "Identifier") return [pattern.name];
-  if (pattern.type === "AssignmentPattern") return patternNames(pattern.left);
-  if (pattern.type === "RestElement") return patternNames(pattern.argument);
-  if (pattern.type === "TSParameterProperty") return patternNames(pattern.parameter);
-  if (pattern.type === "ObjectPattern")
-    return (pattern.properties ?? []).flatMap((property: AnyNode) =>
-      patternNames(property.value ?? property.argument),
-    );
-  if (pattern.type === "ArrayPattern")
-    return (pattern.elements ?? []).flatMap((element: AnyNode) => patternNames(element));
-  return [];
-}
-
 function isReference(parent: AnyNode, key: string | undefined) {
   if (!parent) return true;
   if (parent.type === "MemberExpression" && key === "property" && !parent.computed) return false;
@@ -896,7 +882,7 @@ function walk(
 
 function localNameNode(fn: AnyNode): AnyNode {
   if (fn.id) return fn.id;
-  const parent = fn.__doctorParent;
+  const parent = parentOf(fn);
   return parent?.type === "VariableDeclarator" ? parent.id : null;
 }
 

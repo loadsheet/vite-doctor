@@ -8,6 +8,7 @@ import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { htmlModuleScripts, importSites, type ImportSite } from "./html-module-scripts.js";
 import { memberPath, propertyName, type AnyNode } from "./shared.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 const RULE_ID = "vite/plugin/no-fragment-in-virtual-id";
 const UNKNOWN = Symbol("unknown");
@@ -30,14 +31,6 @@ type Value =
 const scriptExtensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 // An import whose specifier holds "#": the only imports whose resolved id can carry one by convention.
 const hashImportRe = /(?:\bfrom|\bimport)\s*\(?\s*["'`][^"'`\n]*#[^"'`\n]*["'`]/;
-const typeWrappers = new Set([
-  "TSAsExpression",
-  "TSTypeAssertion",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "ParenthesizedExpression",
-]);
-
 export const noFragmentInVirtualId = createRule({
   meta: {
     id: RULE_ID,
@@ -338,13 +331,8 @@ function clientMember(target: Value, key: string | null): Value {
   return UNKNOWN;
 }
 
-function unwrap(node: AnyNode): AnyNode {
-  while (node && typeWrappers.has(node.type)) node = node.expression;
-  return node;
-}
-
 function evaluate(input: AnyNode, scope: Scope): Value {
-  const node = unwrap(input);
+  const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (!node || scope.depth > 24) return UNKNOWN;
   switch (node.type) {
     case "Literal":
@@ -430,7 +418,7 @@ function evaluate(input: AnyNode, scope: Scope): Value {
 }
 
 function evaluateCall(node: AnyNode, scope: Scope): Value {
-  const callee = unwrap(node.callee);
+  const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
   if (callee?.type !== "MemberExpression" || node.optional) return UNKNOWN;
   const method = callee.computed ? null : propertyName(callee.property);
   const target = evaluate(callee.object, scope);
@@ -544,9 +532,10 @@ function viteApps(modules: ModuleReader, files: ReadonlySet<string>): ViteApp[] 
     const module = candidates.length === 1 ? modules.read(candidates[0]!) : null;
     if (!module) return app;
     const scope: Scope = { module, modules, locals: new Map(), depth: 0 };
-    let config = unwrap(
+    let config = unwrapExpression(
       module.program.body.find((node: AnyNode) => node.type === "ExportDefaultDeclaration")
         ?.declaration,
+      TYPE_AND_PARENS,
     );
     if (config?.type === "CallExpression" && config.callee.type === "Identifier") {
       const binding = module.imports.get(config.callee.name);
@@ -555,9 +544,10 @@ function viteApps(modules: ModuleReader, files: ReadonlySet<string>): ViteApp[] 
         binding.imported !== "defineConfig"
       )
         return app;
-      config = unwrap(config.arguments[0]);
+      config = unwrapExpression(config.arguments[0], TYPE_AND_PARENS);
     }
-    if (config?.type === "Identifier") config = unwrap(module.consts.get(config.name)?.init);
+    if (config?.type === "Identifier")
+      config = unwrapExpression(module.consts.get(config.name)?.init, TYPE_AND_PARENS);
     if (
       !staticObject(config) ||
       ["resolve", "environments", "experimental"].some((key) => filterProperty(config, key))
@@ -604,8 +594,9 @@ function storybookApps(modules: ModuleReader, files: ReadonlySet<string>): Story
     const exported = module.program.body.find(
       (node: AnyNode) => node.type === "ExportDefaultDeclaration",
     );
-    let config = unwrap(exported?.declaration);
-    if (config?.type === "Identifier") config = unwrap(module.consts.get(config.name)?.init);
+    let config = unwrapExpression(exported?.declaration, TYPE_AND_PARENS);
+    if (config?.type === "Identifier")
+      config = unwrapExpression(module.consts.get(config.name)?.init, TYPE_AND_PARENS);
     if (!staticObject(config)) continue;
     const scope: Scope = { module, modules, locals: new Map(), depth: 0 };
     const framework = filterProperty(config, "framework");
@@ -642,7 +633,9 @@ function storybookPreHooks(hook: AnyNode, scope: Scope): ResolveIdHook[] {
   const hooks: ResolveIdHook[] = [];
   for (const statement of statements.slice(0, -1)) {
     const expression =
-      statement.type === "ExpressionStatement" ? unwrap(statement.expression) : null;
+      statement.type === "ExpressionStatement"
+        ? unwrapExpression(statement.expression, TYPE_AND_PARENS)
+        : null;
     if (
       expression?.type === "AssignmentExpression" &&
       expression.operator === "??=" &&
@@ -745,7 +738,7 @@ function staticObject(node: AnyNode): boolean {
 }
 
 function collectPlugins(input: AnyNode, scope: Scope, hooks: ResolveIdHook[]): boolean {
-  const node = unwrap(input);
+  const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (!node || scope.depth > 24) return false;
   const next = { ...scope, depth: scope.depth + 1 };
   if (node.type === "ArrayExpression")
@@ -754,7 +747,7 @@ function collectPlugins(input: AnyNode, scope: Scope, hooks: ResolveIdHook[]): b
     );
   if (node.type === "CallExpression") {
     if (node.arguments.some((argument: AnyNode) => argument.type === "SpreadElement")) return false;
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
     if (callee?.type !== "Identifier") return false;
     const target = resolvePluginBinding(callee.name, scope);
     if (!target || !/Function/.test(target.node.type) || target.node.async || target.node.generator)
@@ -830,7 +823,11 @@ function resolvePluginBinding(
           (statement: AnyNode) => statement.type === "ExportDefaultDeclaration",
         )?.declaration
       : (scope.module.consts.get(name)?.init ?? scope.module.functions.get(name));
-  if (node) return { node: unwrap(node), scope: { ...scope, locals: new Map() } };
+  if (node)
+    return {
+      node: unwrapExpression(node, TYPE_AND_PARENS),
+      scope: { ...scope, locals: new Map() },
+    };
   const imported = scope.module.imports.get(name);
   if (!imported) return undefined;
   const file = scope.modules.resolveImport(scope.module.path, imported.source);
@@ -913,7 +910,7 @@ function filterProperty(filter: AnyNode, key: string): AnyNode {
   if (filter?.type !== "ObjectExpression") return null;
   for (const property of [...filter.properties].reverse()) {
     if (property.type === "Property" && !property.computed && propertyName(property.key) === key)
-      return unwrap(property.value);
+      return unwrapExpression(property.value, TYPE_AND_PARENS);
   }
   return null;
 }
@@ -1056,7 +1053,7 @@ function executeStatement(statement: AnyNode, scope: Scope): ExecutionResult {
 }
 
 function resolvedValue(input: AnyNode, scope: Scope): ResolvedValue | null | typeof UNKNOWN {
-  const node = unwrap(input);
+  const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (!node) return null;
   if (node.type === "AwaitExpression") return resolvedValue(node.argument, scope);
   if (node.type === "ConditionalExpression") {

@@ -7,6 +7,7 @@ import {
 } from "../../../core/index.js";
 import { staticString, type AnyNode } from "./shared.js";
 import { diagnostics } from "../../../diagnostics.js";
+import { parentOf } from "../../../core/ast.js";
 
 export const noPublicSrcImport = createRule({
   meta: {
@@ -220,7 +221,7 @@ function isStaticDataImport(source: string): boolean {
 }
 
 function isAssetUrlContext(node: AnyNode): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (parent?.type === "VariableDeclarator") {
     const name = parent.id?.name ?? "";
     return /(asset|image|img|icon|logo|sprite|src|source|media|font)/i.test(name);

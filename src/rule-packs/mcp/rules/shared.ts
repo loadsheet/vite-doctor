@@ -15,6 +15,7 @@ import { selectScanFiles } from "../../../core/internal/source-inventory.js";
 import { sha256 } from "../../../core/internal/utils.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
 import type { AnyNode } from "../../../core/rule-authoring.js";
+import { unwrapExpression, TYPE_AND_PARENS, staticString } from "../../../core/ast.js";
 
 export function definedToolFingerprint(
   ctx: RuleContext,
@@ -166,13 +167,6 @@ export const MCP_PACKAGES = [
 const SCRIPT_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const AUTO_IMPORT_UTIL = /(?:^|\/)(?:server|shared)\/utils\//;
 const TOOL_CALLEES = /\b(?:defineMcpTool|defineTool|registerTool)\b/;
-const TRANSPARENT_WRAPPERS = new Set([
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-]);
 const MAX_SPREAD_DEPTH = 4;
 
 function libraryForImport(source: string, imported: string): McpLibrary | undefined {
@@ -364,7 +358,7 @@ function findH3McpHandlers(module: ParsedModule): AnyNode[] {
   const calls: AnyNode[] = [];
   walk(module.program, (node) => {
     if (node.type !== "CallExpression") return;
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
     if (callee?.type !== "Identifier") return;
     const binding = importOf(module, callee);
     if (binding?.imported === "defineMcpHandler" && H3_MCP_IMPORT.test(binding.source))
@@ -384,11 +378,13 @@ function h3McpRegistrations(
   };
   for (const { module, call } of handlers) {
     const id = `h3-mcp:${module.displayPath}:${call.start}`;
-    const options = unwrap(call.arguments?.[0]);
+    const options = unwrapExpression(call.arguments?.[0], TYPE_AND_PARENS);
     const modern =
-      importOf(module, unwrap(call.callee))!.source.endsWith("/modern") ||
+      importOf(module, unwrapExpression(call.callee, TYPE_AND_PARENS))!.source.endsWith(
+        "/modern",
+      ) ||
       (options?.type === "ObjectExpression" &&
-        staticString(findProperty(options, "era")?.value) === "modern");
+        staticString(findProperty(options, "era")?.value, TYPE_AND_PARENS) === "modern");
     if (modern) registrations.modern.add(id);
     const tools = handlerTools(modules, module, options);
     if (!tools) {
@@ -410,14 +406,15 @@ function handlerTools(
   if (options?.type !== "ObjectExpression") return undefined;
   const option = findProperty(options, "tools");
   if (!option || option.kind !== "init" || option.method) return undefined;
-  let value = unwrap(option.value);
+  let value = unwrapExpression(option.value, TYPE_AND_PARENS);
   // `tools: () => tools` lists the same array on every request.
-  if (value?.type === "ArrowFunctionExpression" && value.expression) value = unwrap(value.body);
+  if (value?.type === "ArrowFunctionExpression" && value.expression)
+    value = unwrapExpression(value.body, TYPE_AND_PARENS);
   const list = resolvedValue(modules, module, value);
   if (list?.node.type !== "ArrayExpression") return undefined;
   const tools: AnyNode[] = [];
   for (const element of list.node.elements) {
-    const item = resolvedValue(modules, list.module, unwrap(element));
+    const item = resolvedValue(modules, list.module, unwrapExpression(element, TYPE_AND_PARENS));
     if (item?.node.type !== "CallExpression") return undefined;
     tools.push(item.node);
   }
@@ -431,7 +428,9 @@ function resolvedValue(
 ): { module: ParsedModule; node: AnyNode } | undefined {
   if (node?.type !== "Identifier") return node ? { module, node } : undefined;
   const target = resolveIdentifier(modules, module, node, false);
-  return "reason" in target ? undefined : { module: target.module, node: unwrap(target.node) };
+  return "reason" in target
+    ? undefined
+    : { module: target.module, node: unwrapExpression(target.node, TYPE_AND_PARENS) };
 }
 
 const H3_MCP_IMPORT = /^(?:h3-mcp|okmcp)(?:\/|$)/;
@@ -565,19 +564,19 @@ function findToolCalls(module: ParsedModule, autoImportsNuxtToolkit: boolean): T
   const defaultExportCalls = new Set<number>();
   for (const statement of module.program.body ?? []) {
     if (statement.type === "ExportDefaultDeclaration")
-      defaultExportCalls.add(unwrap(statement.declaration)?.start);
+      defaultExportCalls.add(unwrapExpression(statement.declaration, TYPE_AND_PARENS)?.start);
   }
   const calls: ToolCall[] = [];
   walk(module.program, (node) => {
     if (node.type !== "CallExpression") return;
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
     const binding = bindings.get(callee?.start);
     if (
       callee?.type === "Identifier" &&
       binding &&
       binding.library !== "@modelcontextprotocol/sdk"
     ) {
-      const options = unwrap(node.arguments?.[0]);
+      const options = unwrapExpression(node.arguments?.[0], TYPE_AND_PARENS);
       if (options?.type === "ObjectExpression")
         calls.push({
           call: node,
@@ -592,11 +591,11 @@ function findToolCalls(module: ParsedModule, autoImportsNuxtToolkit: boolean): T
       callee?.type === "MemberExpression" &&
       !callee.computed &&
       callee.property?.name === "registerTool" &&
-      unwrap(callee.object)?.type === "Identifier"
-        ? bindings.get(unwrap(callee.object)?.start)
+      unwrapExpression(callee.object, TYPE_AND_PARENS)?.type === "Identifier"
+        ? bindings.get(unwrapExpression(callee.object, TYPE_AND_PARENS)?.start)
         : undefined;
     if (server?.library === "@modelcontextprotocol/sdk") {
-      const options = unwrap(node.arguments?.[1]);
+      const options = unwrapExpression(node.arguments?.[1], TYPE_AND_PARENS);
       if (options?.type === "ObjectExpression")
         calls.push({
           call: node,
@@ -630,8 +629,11 @@ function bindingsByCalleeStart(
     }
     for (const definition of variable.defs) {
       if (definition.type === "Variable" && definition.parent.kind === "const") {
-        const init = unwrap(definition.node.init);
-        const constructor = init?.type === "NewExpression" ? unwrap(init.callee) : undefined;
+        const init = unwrapExpression<AnyNode>(definition.node.init, TYPE_AND_PARENS);
+        const constructor =
+          init?.type === "NewExpression"
+            ? unwrapExpression(init.callee, TYPE_AND_PARENS)
+            : undefined;
         const imported = scope.references.get(constructor)?.resolved;
         const sdkImport = imported?.defs.find(
           (item) =>
@@ -676,7 +678,7 @@ function readDefinition(
   const range = (node: AnyNode) =>
     modules.ctx.helpers.rangeFromOffsets(module.file, module.text, node.start, node.end);
   const property = (key: string) => findProperty(found.options, key);
-  const callee = range(unwrap(found.call.callee));
+  const callee = range(unwrapExpression(found.call.callee, TYPE_AND_PARENS));
   const fileName = basename(module.file).replace(SCRIPT_FILE, "");
   const toolPath = /(?:^|\/)mcp\/tools\/(.+)$/.exec(
     module.displayPath.replace(SCRIPT_FILE, ""),
@@ -691,19 +693,27 @@ function readDefinition(
     discovered && found.library === "@vite-hub/mcp"
       ? undefined
       : (found.nameNode ?? property("name")?.value);
-  const literalName = staticString(nameNode);
+  const literalName = staticString(nameNode, TYPE_AND_PARENS);
   const name: McpStaticValue | undefined =
     literalName !== undefined
-      ? { value: literalName, source: "literal", range: range(unwrap(nameNode)) }
+      ? {
+          value: literalName,
+          source: "literal",
+          range: range(unwrapExpression(nameNode, TYPE_AND_PARENS)),
+        }
       : !nameNode && discovered
         ? { value: fileToolName(found.library, fileName, toolPath), source: "file", range: callee }
         : undefined;
 
   const titleNode = property("title")?.value;
-  const literalTitle = staticString(titleNode);
+  const literalTitle = staticString(titleNode, TYPE_AND_PARENS);
   const title: McpStaticValue | undefined =
     literalTitle !== undefined
-      ? { value: literalTitle, source: "literal", range: range(unwrap(titleNode)) }
+      ? {
+          value: literalTitle,
+          source: "literal",
+          range: range(unwrapExpression(titleNode, TYPE_AND_PARENS)),
+        }
       : !titleNode && discovered && found.library !== "@vite-hub/mcp"
         ? { value: titleCase(fileName), source: "file", range: callee }
         : undefined;
@@ -734,7 +744,7 @@ function readDefinition(
       ? found.call.arguments?.[2]
       : outputProperty(found.options, "handler");
   const descriptionNode = property("description")?.value;
-  const literalDescription = staticString(descriptionNode);
+  const literalDescription = staticString(descriptionNode, TYPE_AND_PARENS);
   const optionsSpread = found.options.properties?.some(
     (item: AnyNode) => item.type === "SpreadElement",
   );
@@ -754,7 +764,11 @@ function readDefinition(
     title,
     description:
       literalDescription !== undefined
-        ? { value: literalDescription, source: "literal", range: range(unwrap(descriptionNode)) }
+        ? {
+            value: literalDescription,
+            source: "literal",
+            range: range(unwrapExpression(descriptionNode, TYPE_AND_PARENS)),
+          }
         : undefined,
     importSource: found.source,
     servers: toolServers(found, module, registrations, discovered),
@@ -895,7 +909,7 @@ function findIndentedJsonOutput(
     depth: number,
     anchor?: AnyNode,
   ) {
-    const fn = unwrap(node);
+    const fn = unwrapExpression(node, TYPE_AND_PARENS);
     if (!FUNCTION_TYPES.has(fn?.type) || fn.generator || !fn.body) return;
     if (fn.body.type !== "BlockStatement") {
       readValue(current, fn.body, position, depth, anchor);
@@ -911,7 +925,7 @@ function findIndentedJsonOutput(
     depth: number,
     anchor?: AnyNode,
   ) {
-    const node = unwrap(expression);
+    const node = unwrapExpression(expression, TYPE_AND_PARENS);
     const read = (child: AnyNode, next = position) =>
       readValue(current, child, next, depth, anchor);
     if (node?.type === "ConditionalExpression") {
@@ -943,7 +957,7 @@ function findIndentedJsonOutput(
     } else if (node?.type === "ArrayExpression" && position === "content") {
       for (const element of node.elements) read(element, "block");
     } else if (node?.type === "ObjectExpression" && position === "block") {
-      if (staticString(outputProperty(node, "type")) === "text")
+      if (staticString(outputProperty(node, "type"), TYPE_AND_PARENS) === "text")
         read(outputProperty(node, "text"), "text");
     }
 
@@ -953,7 +967,7 @@ function findIndentedJsonOutput(
         found.push({ anchor: anchor ?? node, module: current, node, source: "stringify" });
       return;
     }
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
     if (nuxtToolkit && position === "result" && isToolkitJsonResult(modules, current, callee)) {
       if (isPrettyJsonResult(node) && !isCompactJsonLiteral(node.arguments[0]))
         found.push({ anchor: anchor ?? node, module: current, node, source: "json-result" });
@@ -964,7 +978,7 @@ function findIndentedJsonOutput(
       library === "nitro-mcp-toolkit" &&
       isNitroToolResult(current, callee, tool.nuxtToolkit === true)
     ) {
-      const envelope = unwrap(node.arguments?.[0]);
+      const envelope = unwrapExpression(node.arguments?.[0], TYPE_AND_PARENS);
       if (envelope?.type === "ObjectExpression")
         read(outputProperty(envelope, "content"), "content");
       return;
@@ -975,7 +989,7 @@ function findIndentedJsonOutput(
       readFunction(target.module, target.node, position, depth + 1, anchor ?? node);
   }
 
-  const value = unwrap(handler);
+  const value = unwrapExpression(handler, TYPE_AND_PARENS);
   if (value?.type === "Identifier") {
     const target = resolveBinding(module, value);
     if (!("reason" in target)) readFunction(target.module, target.node, "result", 0, value);
@@ -1009,7 +1023,7 @@ function findObjectReturns(
   const visited = new Set<AnyNode>();
 
   function readFunction(current: ParsedModule, node: AnyNode, depth: number, anchor?: AnyNode) {
-    const fn = unwrap(node);
+    const fn = unwrapExpression(node, TYPE_AND_PARENS);
     if (!FUNCTION_TYPES.has(fn?.type) || fn.generator || !fn.body || visited.has(fn)) return;
     visited.add(fn);
     if (fn.body.type !== "BlockStatement") readValue(current, fn.body, depth, false, anchor);
@@ -1023,7 +1037,7 @@ function findObjectReturns(
     explicit: boolean,
     anchor?: AnyNode,
   ) {
-    const node = unwrap(expression);
+    const node = unwrapExpression(expression, TYPE_AND_PARENS);
     const read = (child: AnyNode, wrapped = explicit) =>
       readValue(current, child, depth, wrapped, anchor);
     switch (node?.type) {
@@ -1046,7 +1060,7 @@ function findObjectReturns(
         read(stableLocalInitializer(current, node));
         return;
       case "CallExpression": {
-        const callee = unwrap(node.callee);
+        const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
         if (
           library === "nitro-mcp-toolkit" &&
           isNitroToolResult(current, callee, tool.nuxtToolkit === true)
@@ -1062,7 +1076,7 @@ function findObjectReturns(
     }
   }
 
-  const value = unwrap(handler);
+  const value = unwrapExpression(handler, TYPE_AND_PARENS);
   if (value?.type === "Identifier") {
     const target = resolveBinding(module, value);
     if (!("reason" in target)) readFunction(target.module, target.node, 0, value);
@@ -1109,7 +1123,7 @@ function toolReturn(
 }
 
 function staticResultValue(module: ParsedModule, expression: AnyNode): { value: unknown } | null {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (node?.type === "Literal" && !node.regex) return { value: node.value };
   if (node?.type === "UnaryExpression" && node.operator === "void") return { value: undefined };
   if (
@@ -1122,7 +1136,7 @@ function staticResultValue(module: ParsedModule, expression: AnyNode): { value: 
 }
 
 function returnShape(module: ParsedModule, expression: AnyNode): McpReturnShape {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (node?.type === "ObjectExpression") return "object";
   if (node?.type === "TemplateLiteral") return "primitive";
   if (node?.type === "Literal") return node.regex ? "unknown" : "primitive";
@@ -1136,14 +1150,14 @@ function returnShape(module: ParsedModule, expression: AnyNode): McpReturnShape 
 
 /** The handler as a function in the tool's own file, inline or bound to a `const`. */
 function sameModuleFunction(module: ParsedModule, handler: AnyNode): AnyNode {
-  let value = unwrap(handler);
+  let value = unwrapExpression(handler, TYPE_AND_PARENS);
   if (value?.type === "Identifier") {
     const variable = module.references.get(value.start)?.resolved;
     const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
     if (definition?.type === "FunctionName" && module.stableFunctions.has(definition.node.range[0]))
       value = definition.node;
     else if (definition?.type === "Variable" && definition.parent.kind === "const")
-      value = unwrap(module.constants.get(definition.name.range[0]));
+      value = unwrapExpression(module.constants.get(definition.name.range[0]), TYPE_AND_PARENS);
     else return undefined;
   }
   return FUNCTION_TYPES.has(value?.type) && value.body ? value : undefined;
@@ -1161,7 +1175,7 @@ function firstParameterPattern(
     if (item.type === "RestElement") keys.push("...");
     else if (!item.computed && item.key?.type === "Identifier") keys.push(item.key.name);
     else {
-      const key = staticString(item.key);
+      const key = staticString(item.key, TYPE_AND_PARENS);
       keys.push(key ?? "[computed]");
     }
   }
@@ -1195,10 +1209,16 @@ function findHttpErrorThrows(
       return;
     }
     if (node.type === "ThrowStatement") {
-      const error = unwrap(node.argument);
-      if (error?.type === "CallExpression" && isH3(unwrap(error.callee), "createError"))
+      const error = unwrapExpression(node.argument, TYPE_AND_PARENS);
+      if (
+        error?.type === "CallExpression" &&
+        isH3(unwrapExpression(error.callee, TYPE_AND_PARENS), "createError")
+      )
         found.push({ node: error, kind: "createError" });
-      else if (error?.type === "NewExpression" && isH3(unwrap(error.callee), "HTTPError"))
+      else if (
+        error?.type === "NewExpression" &&
+        isH3(unwrapExpression(error.callee, TYPE_AND_PARENS), "HTTPError")
+      )
         found.push({ node: error, kind: "HTTPError" });
       return;
     }
@@ -1281,11 +1301,11 @@ function schemaVendor(source: string): McpSchemaVendor | undefined {
 
 /** A schema built by calling Zod, Valibot, or ArkType imported in the same module. */
 function readSchemaCall(module: ParsedModule, expression: AnyNode): SchemaCall | undefined {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (node?.type !== "CallExpression") return undefined;
-  const callee = unwrap(node.callee);
+  const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
   if (callee?.type === "MemberExpression" && !callee.computed) {
-    const receiver = unwrap(callee.object);
+    const receiver = unwrapExpression(callee.object, TYPE_AND_PARENS);
     const method = callee.property?.name;
     // `z.toJSONSchema(schema)` and `schema.toJsonSchema()` already return plain JSON Schema.
     if (JSON_SCHEMA_CONVERTERS.has(method)) return undefined;
@@ -1343,7 +1363,7 @@ function schemaFactory(
       if (inner?.vendor === "valibot" && inner.valibotObject)
         return { vendor, source, factory, shape, module, valibotObject: inner.valibotObject };
     } else if (base === "object") {
-      const entries = unwrap(call.arguments?.[0]);
+      const entries = unwrapExpression(call.arguments?.[0], TYPE_AND_PARENS);
       return {
         vendor,
         source,
@@ -1363,7 +1383,10 @@ function schemaFactory(
           : VALIBOT_PRIMITIVE.has(base)
             ? "primitive"
             : "unknown";
-  } else if (factory === "type" && unwrap(call.arguments?.[0])?.type === "ObjectExpression")
+  } else if (
+    factory === "type" &&
+    unwrapExpression(call.arguments?.[0], TYPE_AND_PARENS)?.type === "ObjectExpression"
+  )
     shape = "object";
   return { vendor, source, factory, shape, module };
 }
@@ -1376,7 +1399,7 @@ function readSchema(
   expression: AnyNode,
   definition?: { module: ParsedModule; node: AnyNode },
 ): McpSchema | undefined {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (!node) return undefined;
   const reference = node.type === "Identifier" ? module.references.get(node.start) : undefined;
   if (node.type === "Identifier" && node.name === "undefined" && reference && !reference.resolved)
@@ -1411,7 +1434,7 @@ function readSchema(
   }
   if (node.type === "ObjectExpression") {
     const type = outputProperty(node, "type");
-    const literal = staticString(type);
+    const literal = staticString(type, TYPE_AND_PARENS);
     if (literal !== undefined)
       return located({
         range,
@@ -1467,7 +1490,9 @@ function staticKeys(object: AnyNode): string[] | undefined {
   for (const item of object.properties ?? []) {
     if (item.type !== "Property") return undefined;
     const key =
-      !item.computed && item.key.type === "Identifier" ? item.key.name : staticString(item.key);
+      !item.computed && item.key.type === "Identifier"
+        ? item.key.name
+        : staticString(item.key, TYPE_AND_PARENS);
     if (key === undefined) return undefined;
     keys.push(key);
   }
@@ -1487,7 +1512,7 @@ function isPlainToolkitObject(module: ParsedModule, node: AnyNode, library: McpL
   if (
     library === "nitro-mcp-toolkit" &&
     keys.includes("resultType") &&
-    staticString(outputProperty(node, "resultType")) !== "complete"
+    staticString(outputProperty(node, "resultType"), TYPE_AND_PARENS) !== "complete"
   )
     return false;
   return (
@@ -1515,7 +1540,7 @@ function stableLocalInitializer(module: ParsedModule, identifier: AnyNode): AnyN
 type ValueShape = "array" | "empty-array" | "non-array" | "unknown";
 
 function valueShape(module: ParsedModule, expression: AnyNode): ValueShape {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   switch (node?.type) {
     case "ArrayExpression":
       return node.elements.length ? "array" : "empty-array";
@@ -1526,12 +1551,12 @@ function valueShape(module: ParsedModule, expression: AnyNode): ValueShape {
     case "Identifier":
       return valueShape(module, stableLocalInitializer(module, node));
     case "CallExpression": {
-      const callee = unwrap(node.callee);
+      const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
       if (
         callee?.type === "MemberExpression" &&
         !callee.computed &&
         ARRAY_RESULT_METHODS.has(callee.property?.name) &&
-        FUNCTION_TYPES.has(unwrap(node.arguments?.[0])?.type)
+        FUNCTION_TYPES.has(unwrapExpression(node.arguments?.[0], TYPE_AND_PARENS)?.type)
       ) {
         const receiver = valueShape(module, callee.object);
         if (receiver === "array" || receiver === "empty-array") return receiver;
@@ -1542,7 +1567,7 @@ function valueShape(module: ParsedModule, expression: AnyNode): ValueShape {
 }
 
 function isCompactJsonLiteral(expression: AnyNode): boolean {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   return (
     node?.type === "Literal" ||
     node?.type === "TemplateLiteral" ||
@@ -1608,7 +1633,7 @@ function isPrettyJsonResult(call: AnyNode): boolean {
   const args = call.arguments ?? [];
   if (!args.length || args.some((argument: AnyNode) => argument.type === "SpreadElement"))
     return false;
-  const pretty = unwrap(args[1]);
+  const pretty = unwrapExpression(args[1], TYPE_AND_PARENS);
   return pretty === undefined || (pretty.type === "Literal" && pretty.value === true);
 }
 
@@ -1631,17 +1656,19 @@ function isNitroToolResult(module: ParsedModule, callee: AnyNode, nuxtToolkit: b
 }
 
 function hasLiteralIndent(call: AnyNode): boolean {
-  const indent = unwrap(call.arguments?.[2]);
+  const indent = unwrapExpression(call.arguments?.[2], TYPE_AND_PARENS);
   return (
     indent?.type === "Literal" &&
-    (typeof indent.value === "number" ? indent.value >= 1 : !!staticString(indent)) &&
+    (typeof indent.value === "number"
+      ? indent.value >= 1
+      : !!staticString(indent, TYPE_AND_PARENS)) &&
     !call.arguments.slice(0, 3).some((argument: AnyNode) => argument.type === "SpreadElement")
   );
 }
 
 function isJsonStringify(module: ParsedModule, callee: AnyNode): boolean {
-  const value = unwrap(callee);
-  const receiver = unwrap(value?.object);
+  const value = unwrapExpression(callee, TYPE_AND_PARENS);
+  const receiver = unwrapExpression(value?.object, TYPE_AND_PARENS);
   const reference = module.references.get(receiver?.start);
   return (
     value?.type === "MemberExpression" &&
@@ -1672,7 +1699,9 @@ function outputProperty(object: AnyNode, key: string): AnyNode {
     const item = object.properties[index];
     if (item.type !== "Property") return undefined;
     const name =
-      !item.computed && item.key.type === "Identifier" ? item.key.name : staticString(item.key);
+      !item.computed && item.key.type === "Identifier"
+        ? item.key.name
+        : staticString(item.key, TYPE_AND_PARENS);
     if (name === undefined && item.computed) return undefined;
     if (name === key) return item.kind === "init" ? item.value : undefined;
   }
@@ -1689,7 +1718,7 @@ function resolveObject(
   node: AnyNode,
   depth: number,
 ): ResolvedObject {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   if (depth > MAX_SPREAD_DEPTH) return { reason: "The annotations spread objects too deeply." };
   if (value?.type === "Identifier") {
     const target = resolveIdentifier(modules, module, value);
@@ -1715,7 +1744,8 @@ function resolveObject(
     }
     if (item.type !== "Property" || item.computed)
       return { reason: "The annotations use a computed key." };
-    const key = item.key?.type === "Identifier" ? item.key.name : staticString(item.key);
+    const key =
+      item.key?.type === "Identifier" ? item.key.name : staticString(item.key, TYPE_AND_PARENS);
     if (key === undefined) return { reason: "The annotations use a key Doctor can't read." };
     values.set(
       key,
@@ -1733,9 +1763,9 @@ function resolveAnnotationValue(
   node: AnyNode,
   depth: number,
 ): AnnotationValue {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   if (!value || depth > MAX_SPREAD_DEPTH) return { state: "unknown" };
-  const string = staticString(value);
+  const string = staticString(value, TYPE_AND_PARENS);
   if (string !== undefined) return { state: "resolved", value: string };
   if (value.type === "Literal") return { state: "resolved", value: value.value };
   if (value.type === "UnaryExpression" && value.operator === "void")
@@ -1878,14 +1908,6 @@ function specifierName(node: AnyNode): string {
   return node?.type === "Identifier" ? node.name : node?.value;
 }
 
-function staticString(node: AnyNode): string | undefined {
-  const value = unwrap(node);
-  if (value?.type === "Literal" && typeof value.value === "string") return value.value;
-  if (value?.type === "TemplateLiteral" && value.expressions?.length === 0)
-    return value.quasis?.[0]?.value?.cooked ?? undefined;
-  return undefined;
-}
-
 // Same transforms @nuxtjs/mcp-toolkit applies to a definition's file name.
 function kebabCase(value: string) {
   return value
@@ -1899,12 +1921,6 @@ function titleCase(value: string) {
     .replace(/[-_]+/g, " ")
     .replace(/([a-z])([A-Z])/g, "$1 $2")
     .replace(/\b\w/g, (char) => char.toUpperCase());
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  let current = node;
-  while (current && TRANSPARENT_WRAPPERS.has(current.type)) current = current.expression;
-  return current;
 }
 
 function walk(node: AnyNode, visit: (node: AnyNode) => void) {

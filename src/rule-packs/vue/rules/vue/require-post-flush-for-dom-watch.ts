@@ -16,6 +16,7 @@ import {
 } from "../../../../core/rule-authoring.js";
 import { AnyNode, createRule, namePattern, report } from "./shared.js";
 import { unwrapTs } from "./vue-api.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const WATCH_NAMES = namePattern(["watch"]);
 
@@ -680,10 +681,10 @@ function templateRefsUnderVIf(ctx: RuleContext): Map<string, ConditionPaths> {
           if (mode === "w" || local.has(id.name)) continue;
           let member: AnyNode = id;
           while (
-            member.__doctorParent?.type === "MemberExpression" &&
-            member.__doctorParent.object === member
+            parentOf(member)?.type === "MemberExpression" &&
+            parentOf(member).object === member
           )
-            member = member.__doctorParent;
+            member = parentOf(member);
           const path = staticPath(member);
           if (path) scoped.set(pathKey(id.name, path.parts), { name: id.name, parts: path.parts });
         }

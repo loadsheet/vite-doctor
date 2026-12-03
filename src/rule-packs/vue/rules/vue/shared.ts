@@ -9,6 +9,7 @@ import {
 import { doctorInternalDiagnostics } from "../../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../../diagnostics.js";
 import type { AnyNode } from "../../../../core/rule-authoring.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export { createRule };
 
@@ -133,14 +134,14 @@ export function isAfterAwaitInWatcherCallback(node: AnyNode): boolean {
 }
 
 function isWatcherCallback(functionNode: AnyNode): boolean {
-  const call = functionNode.__doctorParent;
+  const call = parentOf(functionNode);
   if (call?.type !== "CallExpression") return false;
   const name = call.callee?.name ?? call.callee?.property?.name;
   return ["watch", "watchEffect", "watchPostEffect", "watchSyncEffect"].includes(name);
 }
 
 function nearestFunctionAncestor(node: AnyNode): AnyNode {
-  let current = node?.__doctorParent;
+  let current = parentOf(node);
   while (current) {
     if (
       ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
@@ -148,7 +149,7 @@ function nearestFunctionAncestor(node: AnyNode): AnyNode {
       )
     )
       return current;
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return null;
 }

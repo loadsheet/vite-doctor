@@ -2,10 +2,10 @@ import type { RuleContext } from "../../../../core/index.js";
 import {
   resolvesToModuleBinding,
   staticMemberName,
-  unwrapExpression,
 } from "../../../../core/internal/request-values.js";
 import { findStatementBinding } from "../../../../core/internal/script-index.js";
 import { nearestFunctionOrProgram, type AnyNode } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 export interface SourceRange {
   start: number;
@@ -65,7 +65,7 @@ export function isRequestTimeWrite(ctx: RuleContext, node: AnyNode, setup: Sourc
 // An `if (import.meta.server) return` earlier in an enclosing block, including the blocks of
 // functions that register the callback holding the write.
 function followsServerReturn(ctx: RuleContext, node: AnyNode) {
-  for (let child = node, current = node.__doctorParent; current;) {
+  for (let child = node, current = parentOf(node); current;) {
     if (current.type === "BlockStatement" || current.type === "Program") {
       for (const statement of current.body) {
         if (statement === child) break;
@@ -73,7 +73,7 @@ function followsServerReturn(ctx: RuleContext, node: AnyNode) {
       }
     }
     child = current;
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return false;
 }
@@ -84,14 +84,17 @@ function isServerReturnGuard(ctx: RuleContext, statement: AnyNode) {
     statement.consequent.type === "BlockStatement"
       ? statement.consequent.body[0]
       : statement.consequent;
-  return exit?.type === "ReturnStatement" && isServerTest(ctx, unwrapExpression(statement.test));
+  return (
+    exit?.type === "ReturnStatement" &&
+    isServerTest(ctx, unwrapExpression(statement.test, TYPE_AND_PARENS))
+  );
 }
 
 function isServerTest(ctx: RuleContext, test: AnyNode): boolean {
   if (test?.type === "LogicalExpression" && test.operator === "||")
     return (
-      isServerTest(ctx, unwrapExpression(test.left)) ||
-      isServerTest(ctx, unwrapExpression(test.right))
+      isServerTest(ctx, unwrapExpression(test.left, TYPE_AND_PARENS)) ||
+      isServerTest(ctx, unwrapExpression(test.right, TYPE_AND_PARENS))
     );
   const text = ctx.file.text.slice(test.start, test.end);
   return (
@@ -113,11 +116,11 @@ export function importedName(
   { fallbackOnStaleAutoImports = false } = {},
 ): string | null {
   const namespace = callee?.type === "MemberExpression";
-  const reference = namespace ? unwrapExpression(callee.object) : callee;
+  const reference = namespace ? unwrapExpression(callee.object, TYPE_AND_PARENS) : callee;
   if (reference?.type !== "Identifier") return null;
   if (!resolvesToModuleBinding(reference, reference.name)) return null;
   let program = reference;
-  while (program.__doctorParent) program = program.__doctorParent;
+  while (parentOf(program)) program = parentOf(program);
   const nuxt = ctx.project.nuxt;
   const staleFallback = fallbackOnStaleAutoImports && !nuxt?.autoImportsAuthoritative;
   const registryName = (name: string) => {
@@ -133,13 +136,13 @@ export function importedName(
   const script = moduleScriptRange(ctx);
   const setupDeclaration = setupBinding(program, reference.name, setup);
   const binding = ctx.file.relativePath.endsWith(".vue")
-    ? ((inRange(reference, setup) || setupDeclaration?.__doctorParent?.type === "ImportDeclaration"
+    ? ((inRange(reference, setup) || parentOf(setupDeclaration)?.type === "ImportDeclaration"
         ? setupDeclaration
         : null) ?? (script ? bindingInRange(program, reference.name, script) : null))
     : findStatementBinding(program, reference.name);
   if (binding) {
     if (binding.type !== (namespace ? "ImportNamespaceSpecifier" : "ImportSpecifier")) return null;
-    const declaration = binding.__doctorParent;
+    const declaration = parentOf(binding);
     if (binding.importKind === "type" || declaration.importKind === "type") return null;
     const name = namespace
       ? staticMemberName(callee)

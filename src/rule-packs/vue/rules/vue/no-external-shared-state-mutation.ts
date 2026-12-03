@@ -18,6 +18,7 @@ import {
 } from "../../../../core/internal/shared-state-writes.js";
 import { createRule, type AnyNode } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { unwrapExpression, TYPE_WRAPPERS } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/state/no-external-shared-state-mutation";
 const SCRIPT_RE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
@@ -193,7 +194,10 @@ function ownMutators(
 ): Mutator[] {
   const writers = new Set(local.map((write) => write.enclosingFunction));
   const mutators = functions.filter((fn) => writers.has(fn.node));
-  const literal = state.shape === "reactive" ? unwrap(state.init.arguments?.[0]) : undefined;
+  const literal =
+    state.shape === "reactive"
+      ? unwrapExpression(state.init.arguments?.[0], TYPE_WRAPPERS)
+      : undefined;
   if (literal?.type === "ObjectExpression") {
     const members = new Map<string, AnyNode>();
     for (const property of literal.properties) {
@@ -202,7 +206,7 @@ function ownMutators(
       else members.set(key, property);
     }
     for (const [key, property] of members) {
-      const node = unwrap(property.value);
+      const node = unwrapExpression(property.value, TYPE_WRAPPERS);
       if (property.kind !== "init" || !isFunction(node) || node.generator || !writers.has(node))
         continue;
       const exported = state.exportNames.find((name) => name !== "default");
@@ -231,8 +235,8 @@ function restoresInitialValue(
   text: string,
 ): boolean {
   const matches = (initial: AnyNode, value: AnyNode) => {
-    initial = unwrap(initial);
-    value = unwrap(value);
+    initial = unwrapExpression(initial, TYPE_WRAPPERS);
+    value = unwrapExpression(value, TYPE_WRAPPERS);
     return (
       !!initial &&
       !!value &&
@@ -260,7 +264,7 @@ function restoresInitialValue(
     node.type === "CallExpression" &&
     node.arguments[0] === targetNode &&
     node.arguments.slice(1).every((argument: AnyNode) => {
-      const source = unwrap(argument);
+      const source = unwrapExpression(argument, TYPE_WRAPPERS);
       return (
         source?.type === "ObjectExpression" &&
         source.properties.every((property: AnyNode) => {
@@ -278,7 +282,7 @@ function restoresInitialValue(
 }
 
 function literalValueAt(node: AnyNode, key: string): AnyNode {
-  node = unwrap(node);
+  node = unwrapExpression(node, TYPE_WRAPPERS);
   if (node?.type === "ArrayExpression" && /^(?:0|[1-9]\d*)$/.test(key)) {
     const index = Number(key);
     if (index >= node.elements.length) return undefined;
@@ -314,7 +318,8 @@ function assignedValue(
     } else return undefined;
   }
   for (const { key, array } of path.reverse()) {
-    if (array && unwrap(source)?.type !== "ArrayExpression") return undefined;
+    if (array && unwrapExpression(source, TYPE_WRAPPERS)?.type !== "ArrayExpression")
+      return undefined;
     source = literalValueAt(source, key);
   }
   return source;
@@ -353,7 +358,7 @@ function hasMatchingResetNodes(scope: ScriptScope, initial: AnyNode, value: AnyN
 }
 
 function memberRoot(node: AnyNode): AnyNode {
-  while (node?.type === "MemberExpression") node = unwrap(node.object);
+  while (node?.type === "MemberExpression") node = unwrapExpression(node.object, TYPE_WRAPPERS);
   return node;
 }
 
@@ -370,16 +375,16 @@ function constInitializer(variable: ScopeVariable): AnyNode {
     definition.node.id.type === "Identifier" &&
     !variable.references.some((reference) => reference.isWrite() && !reference.init)
   )
-    return unwrap(definition.node.init);
+    return unwrapExpression<AnyNode>(definition.node.init, TYPE_WRAPPERS);
 }
 
 function isStaticPrimitive(node: AnyNode): boolean {
-  node = unwrap(node);
+  node = unwrapExpression(node, TYPE_WRAPPERS);
   if (node?.type === "Literal") return !node.regex;
   if (node?.type === "TemplateLiteral") return node.expressions.length === 0;
   if (node?.type !== "UnaryExpression" || (node.operator !== "+" && node.operator !== "-"))
     return false;
-  const argument = unwrap(node.argument);
+  const argument = unwrapExpression(node.argument, TYPE_WRAPPERS);
   return (
     argument?.type === "Literal" &&
     (typeof argument.value === "number" ||
@@ -403,7 +408,7 @@ function hasOnlyLiteralMemberReads(scope: ScriptScope, variable: ScopeVariable):
         const key = memberName(parent);
         if (key === null) return false;
         value = literalValueAt(value, key);
-      } else if (unwrap(parent) === parent) break;
+      } else if (unwrapExpression(parent, TYPE_WRAPPERS) === parent) break;
       node = parent;
       parent = parentOf(node);
     }
@@ -417,7 +422,7 @@ function hasOnlyLiteralMemberReads(scope: ScriptScope, variable: ScopeVariable):
 }
 
 function actionKey(scope: ScriptScope, property: AnyNode): string | undefined {
-  let key = unwrap(property.key);
+  let key = unwrapExpression(property.key, TYPE_WRAPPERS);
   if (key?.type === "Identifier") {
     if (!property.computed) return key.name;
     const definitions = scope.references.get(key)?.resolved?.defs;
@@ -428,7 +433,7 @@ function actionKey(scope: ScriptScope, property: AnyNode): string | undefined {
       definition.node.id.type !== "Identifier"
     )
       return undefined;
-    key = unwrap(definition.node.init);
+    key = unwrapExpression<AnyNode>(definition.node.init, TYPE_WRAPPERS);
   }
   if (key?.type === "Literal" && (typeof key.value === "string" || typeof key.value === "number"))
     return String(key.value);
@@ -470,7 +475,7 @@ function exportedStates(scope: NonNullable<ReturnType<typeof analyzeScript>>): E
       if (declarator.id?.type !== "Identifier") continue;
       const names = exportNames.get(declarator.id.name);
       if (!names) continue;
-      const init = unwrap(declarator.init);
+      const init = unwrapExpression(declarator.init, TYPE_WRAPPERS);
       if (init?.type !== "CallExpression" || init.callee?.type !== "Identifier") continue;
       const shape = factoryShape(scope, init.callee);
       if (!shape) continue;
@@ -519,7 +524,7 @@ function exportedFunctions(program: AnyNode): Mutator[] {
     }
     if (declaration?.type === "VariableDeclaration" && declaration.kind === "const") {
       for (const declarator of declaration.declarations) {
-        const init = unwrap(declarator.init);
+        const init = unwrapExpression(declarator.init, TYPE_WRAPPERS);
         if (declarator.id?.type !== "Identifier" || !isFunction(init)) continue;
         locals.set(declarator.id.name, init);
         if (isExported) exported.push({ local: declarator.id.name, name: declarator.id.name });
@@ -535,7 +540,7 @@ function exportedFunctions(program: AnyNode): Mutator[] {
           if (specifier.exportKind !== "type" && specifier.local?.type === "Identifier")
             exported.push({ local: specifier.local.name, name: nameOf(specifier.exported) });
     } else if (statement.type === "ExportDefaultDeclaration") {
-      const declaration = unwrap(statement.declaration);
+      const declaration = unwrapExpression(statement.declaration, TYPE_WRAPPERS);
       if (isFunction(declaration)) {
         add("default", declaration, declaration.id?.name);
         collect(declaration, false);
@@ -558,17 +563,6 @@ function isFunction(node: AnyNode): boolean {
     node?.type === "FunctionExpression" ||
     node?.type === "ArrowFunctionExpression"
   );
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  while (
-    node &&
-    ["TSAsExpression", "TSSatisfiesExpression", "TSNonNullExpression", "TSTypeAssertion"].includes(
-      node.type,
-    )
-  )
-    node = node.expression;
-  return node;
 }
 
 function nameOf(node: AnyNode): string {

@@ -1,8 +1,8 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
-import { unwrapExpression } from "../../../core/internal/nuxt-module-inventory.js";
 import { diagnostics } from "../diagnostics.js";
 import { FUNCTION_TYPES, propertyName, walkWhileLoading } from "./nuxt/nuxt-config-ast.js";
 import type { AnyNode } from "../../../core/rule-authoring.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 const noRawThirdPartyScriptTag = createRule({
   meta: {
@@ -117,7 +117,7 @@ function hasScriptEntry(node: AnyNode, matches: (entry: AnyNode) => boolean): bo
 }
 
 function someValue(node: AnyNode, matches: (value: AnyNode) => boolean): boolean {
-  const value = unwrapExpression(node);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   if (!value) return matches(undefined);
   if (FUNCTION_TYPES.has(value.type)) {
     if (value.body.type !== "BlockStatement") return someValue(value.body, matches);
@@ -167,7 +167,7 @@ function entryProperty(entry: AnyNode, name: string): AnyNode {
   for (let index = entry.properties.length - 1; index >= 0; index--) {
     const property = entry.properties[index];
     if (property.type === "SpreadElement") {
-      const spread = unwrapExpression(property.argument);
+      const spread = unwrapExpression(property.argument, TYPE_AND_PARENS);
       if (spread.type === "Literal") continue;
       if (spread.type !== "ObjectExpression") return UNKNOWN_PROPERTY;
       const value = entryProperty(spread, name);
@@ -184,7 +184,7 @@ function entryProperty(entry: AnyNode, name: string): AnyNode {
 }
 
 function staticString(node: AnyNode, allowPrefix = false): string | null {
-  const value = unwrapExpression(node);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   if (value?.type === "Literal" && typeof value.value === "string") return value.value;
   if (value?.type === "TemplateLiteral") {
     let result = value.quasis[0].value.cooked;

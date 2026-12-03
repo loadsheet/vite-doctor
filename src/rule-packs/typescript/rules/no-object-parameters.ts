@@ -1,9 +1,10 @@
 import { createRule } from "../../../core/index.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
-import { parameterType, parentOf, report, type AnyNode } from "./shared.js";
+import { parameterType, report, type AnyNode } from "./shared.js";
 
 import { createLocalEvidence, expression } from "./local-evidence.js";
 import { createTypeAliasResolver } from "./type-aliases.js";
+import { parentOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/evidence/no-object-parameters";
 type LocalEvidence = ReturnType<typeof createLocalEvidence>;

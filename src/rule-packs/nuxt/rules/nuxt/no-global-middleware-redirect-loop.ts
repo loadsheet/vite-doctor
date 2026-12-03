@@ -3,6 +3,7 @@ import type { RuleContext } from "../../../../core/index.js";
 import { propertyName, unwrap } from "./nuxt-config-ast.js";
 import { type AnyNode, createRule, resolveSameFile, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { parentOf, patternNames } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/routing/no-global-middleware-redirect-loop";
 const NUXT_IMPORT_SOURCES = new Set(["#app", "#imports", "nuxt/app", "#app/composables/router"]);
@@ -309,30 +310,8 @@ function fileBindings(program: AnyNode): Bindings {
   return bindings;
 }
 
-function patternNames(pattern: AnyNode): string[] {
-  if (!pattern) return [];
-  switch (pattern.type) {
-    case "Identifier":
-      return [pattern.name];
-    case "ObjectPattern":
-      return pattern.properties.flatMap((property: AnyNode) =>
-        patternNames(property.type === "RestElement" ? property.argument : property.value),
-      );
-    case "ArrayPattern":
-      return pattern.elements.flatMap((element: AnyNode) => patternNames(element));
-    case "RestElement":
-      return patternNames(pattern.argument);
-    case "AssignmentPattern":
-      return patternNames(pattern.left);
-    case "TSParameterProperty":
-      return patternNames(pattern.parameter);
-    default:
-      return [];
-  }
-}
-
 function isReference(node: AnyNode): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (parent?.type === "MemberExpression") return parent.object === node || parent.computed;
   if (parent?.type === "Property" || parent?.type === "MethodDefinition")
     return parent.key !== node || parent.computed || parent.shorthand;

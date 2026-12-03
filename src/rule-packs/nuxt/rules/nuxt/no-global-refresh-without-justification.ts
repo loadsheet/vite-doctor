@@ -18,6 +18,7 @@ import {
   propertyKeyName,
   unwrapExpression,
 } from "./async-data.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export const noGlobalRefreshWithoutJustification = createRule({
   meta: {
@@ -164,7 +165,7 @@ function resolveLocalValue(input: AnyNode): AnyNode {
     if (
       binding?.type !== "VariableDeclarator" ||
       binding.id.type !== "Identifier" ||
-      binding.__doctorParent?.kind !== "const" ||
+      parentOf(binding)?.kind !== "const" ||
       seen.has(binding)
     ) {
       return null;
@@ -195,7 +196,7 @@ function registrationName(input: AnyNode): string | undefined {
   if (!binding) return REGISTRATION_NAMES.has(callee.name) ? callee.name : undefined;
   if (
     binding.type === "ImportSpecifier" &&
-    NUXT_SOURCES.has(binding.__doctorParent?.source?.value) &&
+    NUXT_SOURCES.has(parentOf(binding)?.source?.value) &&
     REGISTRATION_NAMES.has(binding.imported.name)
   ) {
     return binding.imported.name;

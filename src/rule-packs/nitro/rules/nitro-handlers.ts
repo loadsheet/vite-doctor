@@ -2,19 +2,12 @@ import type { RuleContext } from "../../../core/index.js";
 import type { ScriptScope } from "../../../core/internal/script-scope.js";
 import { type AnyNode, report } from "./shared.js";
 import { propertyKey } from "./server-layout.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 const FUNCTION_TYPES = new Set([
   "FunctionDeclaration",
   "FunctionExpression",
   "ArrowFunctionExpression",
-]);
-const WRAPPERS = new Set([
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-  "ChainExpression",
 ]);
 const HANDLER_FACTORIES = [
   "defineEventHandler",
@@ -41,11 +34,6 @@ const STORAGE_MODULES = new Set([
   "nitro/storage",
   "nitro/kv",
 ]);
-
-export function unwrapExpression(node: AnyNode): AnyNode {
-  while (node && WRAPPERS.has(node.type)) node = node.expression;
-  return node;
-}
 
 export function isFunction(node: AnyNode) {
   return FUNCTION_TYPES.has(node?.type);
@@ -96,9 +84,9 @@ export function memberName(member: AnyNode): string | undefined {
 }
 
 export function isStorageCall(scope: ScriptScope, node: AnyNode) {
-  const call = unwrapExpression(node);
+  const call = unwrapExpression(node, TYPE_PARENS_CHAIN);
   if (call?.type !== "CallExpression") return false;
-  const callee = unwrapExpression(call.callee);
+  const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
   return (
     resolvesToImport(scope, callee, "useStorage", STORAGE_MODULES) ||
     resolvesToImport(scope, callee, "useKV", STORAGE_MODULES)
@@ -120,7 +108,7 @@ export function constInitializer(scope: ScriptScope, identifier: AnyNode): AnyNo
 export function nitroHandlerFunction(scope: ScriptScope, expression: AnyNode): AnyNode {
   const seen = new Set<AnyNode>();
   const resolveHandler = (value: AnyNode): AnyNode => {
-    const node = unwrapExpression(value);
+    const node = unwrapExpression(value, TYPE_PARENS_CHAIN);
     if (!node || seen.has(node)) return;
     seen.add(node);
     if (isFunction(node)) return node;
@@ -132,10 +120,10 @@ export function nitroHandlerFunction(scope: ScriptScope, expression: AnyNode): A
       return resolveHandler(constInitializer(scope, node));
     }
     if (node.type !== "CallExpression") return;
-    const callee = unwrapExpression(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     if (!HANDLER_FACTORIES.some((name) => resolvesToImport(scope, callee, name, HANDLER_MODULES)))
       return;
-    const argument = unwrapExpression(node.arguments[0]);
+    const argument = unwrapExpression(node.arguments[0], TYPE_PARENS_CHAIN);
     if (argument?.type === "ObjectExpression") {
       const handler = argument.properties.findLast(
         (property: AnyNode) =>

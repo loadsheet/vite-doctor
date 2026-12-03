@@ -3,6 +3,7 @@ import type { Node, Program } from "oxc-parser";
 import type { RuleContext } from "../../../core/index.js";
 import { parseScriptSync } from "../../../core/internal/script.js";
 import { ownerRoot, ownerUses } from "./inventory.js";
+import { unwrapExpression, TYPE_WRAPPERS, staticString } from "../../../core/ast.js";
 
 const nuxtUiPackages = ["@nuxt/ui", "@nuxt/ui-pro"];
 
@@ -90,7 +91,7 @@ function themeColors(ctx: RuleContext, root: string): string[] {
       if (colors?.type !== "ArrayExpression" || !colors.elements.length) return defaultColors;
       const names: string[] = [];
       for (const item of colors.elements) {
-        const name = staticString(unwrap(item ?? undefined));
+        const name = staticString(unwrapExpression(item ?? undefined, TYPE_WRAPPERS));
         if (name === undefined || !/^[\w-]+$/.test(name)) return defaultColors;
         names.push(name);
       }
@@ -100,8 +101,9 @@ function themeColors(ctx: RuleContext, root: string): string[] {
 }
 
 function uiOptions(program: Program, nuxt: boolean): Node | undefined {
-  const exported = unwrap(
+  const exported = unwrapExpression(
     program.body.find((statement) => statement.type === "ExportDefaultDeclaration")?.declaration,
+    TYPE_WRAPPERS,
   );
   const helper = nuxt ? "defineNuxtConfig" : "defineConfig";
   const config = callArgument(exported, new Set([helper])) ?? exported;
@@ -123,23 +125,23 @@ function uiOptions(program: Program, nuxt: boolean): Node | undefined {
 }
 
 function callArgument(expression: Node | undefined, names: ReadonlySet<string>): Node | undefined {
-  const call = unwrap(expression);
+  const call = unwrapExpression(expression, TYPE_WRAPPERS);
   if (
     call?.type === "CallExpression" &&
     !call.optional &&
     call.callee.type === "Identifier" &&
     names.has(call.callee.name)
   )
-    return unwrap(call.arguments[0]);
+    return unwrapExpression(call.arguments[0], TYPE_WRAPPERS);
   return undefined;
 }
 
 function configProperty(expression: Node | undefined, name: string): Node | undefined {
-  const object = unwrap(expression);
+  const object = unwrapExpression(expression, TYPE_WRAPPERS);
   if (object?.type !== "ObjectExpression") return undefined;
   for (const property of object.properties.toReversed()) {
     if (property.type !== "Property") return undefined;
-    const key = unwrap(property.key);
+    const key = unwrapExpression(property.key, TYPE_WRAPPERS);
     const keyName =
       !property.computed && key?.type === "Identifier"
         ? key.name
@@ -147,26 +149,9 @@ function configProperty(expression: Node | undefined, name: string): Node | unde
           ? String(key.value)
           : staticString(key);
     if (keyName === undefined) return undefined;
-    if (keyName === name) return property.kind === "init" ? unwrap(property.value) : undefined;
+    if (keyName === name)
+      return property.kind === "init" ? unwrapExpression(property.value, TYPE_WRAPPERS) : undefined;
   }
-  return undefined;
-}
-
-function unwrap(node: Node | undefined): Node | undefined {
-  while (
-    node?.type === "TSAsExpression" ||
-    node?.type === "TSSatisfiesExpression" ||
-    node?.type === "TSTypeAssertion" ||
-    node?.type === "TSNonNullExpression"
-  )
-    node = node.expression;
-  return node;
-}
-
-function staticString(node: Node | undefined): string | undefined {
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
-    return node.quasis[0]?.value.cooked ?? undefined;
   return undefined;
 }
 

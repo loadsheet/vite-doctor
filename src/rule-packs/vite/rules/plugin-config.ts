@@ -1,6 +1,13 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { isViteConfigFile, propertyName, staticString, type AnyNode } from "./shared.js";
+import {
+  isViteConfigFile,
+  memberName,
+  propertyName,
+  staticString,
+  type AnyNode,
+} from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN_AWAIT } from "../../../core/ast.js";
 
 const configParamIndex: Record<string, number> = { config: 0, configEnvironment: 1 };
 const viteModules =
@@ -52,7 +59,7 @@ export const noConfigHookArrayEcho = createRule({
       Property(node: AnyNode) {
         const hook = keyName(node);
         if (hook === null || !(hook in configParamIndex) || node.computed) return;
-        if (!isPluginObject(node.__doctorParent, viteCode)) return;
+        if (!isPluginObject(parentOf(node), viteCode)) return;
         const fn = hookFunction(node.value);
         const param = fn?.params[configParamIndex[hook]!];
         if (param?.type !== "Identifier") return;
@@ -122,7 +129,7 @@ function findEchoes(fn: AnyNode, param: string): Echo[] {
     return keys !== null && keys.join(".") === path.join(".");
   };
   const arrayEchoes = (input: AnyNode, path: string[]): AnyNode[] => {
-    const node = unwrap(input);
+    const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
     if (node?.type === "ArrayExpression")
       return node.elements.flatMap((element: AnyNode) =>
         element?.type === "SpreadElement"
@@ -134,10 +141,13 @@ function findEchoes(fn: AnyNode, param: string): Echo[] {
     if (node?.type === "NewExpression" && node.callee.type === "Identifier")
       return node.callee.name === "Set" ? arrayEchoes(node.arguments[0], path) : [];
     if (node?.type !== "CallExpression") return [];
-    const callee = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT);
     if (callee?.type !== "MemberExpression") return [];
     const method = memberName(callee);
-    if (method === "from" && unwrap(callee.object)?.name === "Array")
+    if (
+      method === "from" &&
+      unwrapExpression(callee.object, TYPE_PARENS_CHAIN_AWAIT)?.name === "Array"
+    )
       return arrayEchoes(node.arguments[0], path);
     if (
       method === "concat" &&
@@ -147,9 +157,13 @@ function findEchoes(fn: AnyNode, param: string): Echo[] {
     return [];
   };
   const helperEchoes = (input: AnyNode, path: string[]): AnyNode[] => {
-    const node = unwrap(input);
-    if (node?.type !== "CallExpression" || unwrap(node.callee)?.type !== "Identifier") return [];
-    const helper = localFunction(fn, unwrap(node.callee).name);
+    const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
+    if (
+      node?.type !== "CallExpression" ||
+      unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT)?.type !== "Identifier"
+    )
+      return [];
+    const helper = localFunction(fn, unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT).name);
     if (!helper) return [];
     return node.arguments.some(
       (argument: AnyNode, index: number) =>
@@ -159,7 +173,7 @@ function findEchoes(fn: AnyNode, param: string): Echo[] {
       : [];
   };
   const visitValue = (input: AnyNode, path: string[]) => {
-    const node = unwrap(input);
+    const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
     if (!node || seen.has(node)) return;
     seen.add(node);
     if (node.type === "Identifier") {
@@ -182,7 +196,7 @@ function findEchoes(fn: AnyNode, param: string): Echo[] {
         if (property.type === "SpreadElement") {
           if (
             ["ObjectExpression", "ConditionalExpression", "Identifier"].includes(
-              unwrap(property.argument)?.type,
+              unwrapExpression(property.argument, TYPE_PARENS_CHAIN_AWAIT)?.type,
             )
           )
             visitValue(property.argument, path);
@@ -219,15 +233,18 @@ function helperEchoesParam(helper: AnyNode, index: number): boolean {
     });
   if (reassigned) return false;
   const spreadsParam = (input: AnyNode): boolean => {
-    const node = unwrap(input);
+    const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
     if (node?.type === "ConditionalExpression")
       return spreadsParam(node.consequent) || spreadsParam(node.alternate);
     if (node?.type === "NewExpression" && node.callee.type === "Identifier")
       return node.callee.name === "Set" && spreadsParam(node.arguments[0]);
     if (node?.type === "CallExpression") {
-      const callee = unwrap(node.callee);
+      const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT);
       if (callee?.type !== "MemberExpression") return false;
-      if (memberName(callee) === "from" && unwrap(callee.object)?.name === "Array")
+      if (
+        memberName(callee) === "from" &&
+        unwrapExpression(callee.object, TYPE_PARENS_CHAIN_AWAIT)?.name === "Array"
+      )
         return spreadsParam(node.arguments[0]);
       return memberName(callee) === "concat" && [callee.object, ...node.arguments].some(isParam);
     }
@@ -248,7 +265,7 @@ function helperEchoesParam(helper: AnyNode, index: number): boolean {
 // The only same-file function with this name; an ambiguous name is not followed.
 function localFunction(from: AnyNode, name: string): AnyNode {
   let program = from;
-  while (program.__doctorParent) program = program.__doctorParent;
+  while (parentOf(program)) program = parentOf(program);
   const found: AnyNode[] = [];
   walkOwnBody(program, (node) => {
     if (node.type === "FunctionDeclaration" && node.id?.name === name) found.push(node);
@@ -262,7 +279,7 @@ function localFunction(from: AnyNode, name: string): AnyNode {
       node.id.type === "Identifier" &&
       node.id.name === name
     )
-      found.push(unwrap(node.init));
+      found.push(unwrapExpression(node.init, TYPE_PARENS_CHAIN_AWAIT));
   });
   const [helper] = found;
   return found.length === 1 &&
@@ -299,13 +316,13 @@ function isPluginObject(node: AnyNode, viteCode: boolean): boolean {
 }
 
 function hookFunction(input: AnyNode): AnyNode {
-  const node = unwrap(input);
+  const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
   if (["ArrowFunctionExpression", "FunctionExpression"].includes(node?.type)) return node;
   if (node?.type !== "ObjectExpression") return undefined;
   const handler = node.properties.find(
     (property: AnyNode) => property.type === "Property" && keyName(property) === "handler",
   );
-  const value = unwrap(handler?.value);
+  const value = unwrapExpression(handler?.value, TYPE_PARENS_CHAIN_AWAIT);
   return ["ArrowFunctionExpression", "FunctionExpression"].includes(value?.type)
     ? value
     : undefined;
@@ -313,12 +330,12 @@ function hookFunction(input: AnyNode): AnyNode {
 
 function memberKeys(input: AnyNode): { root: string; keys: string[] } | null {
   const keys: string[] = [];
-  let node = unwrap(input);
+  let node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
   while (node?.type === "MemberExpression") {
     const key = memberName(node);
     if (key === null) return null;
     keys.unshift(key);
-    node = unwrap(node.object);
+    node = unwrapExpression(node.object, TYPE_PARENS_CHAIN_AWAIT);
   }
   return node?.type === "Identifier" ? { root: node.name, keys } : null;
 }
@@ -328,31 +345,10 @@ function keyName(property: AnyNode): string | null {
   return property.computed ? staticString(property.key) : propertyName(property.key);
 }
 
-function memberName(node: AnyNode): string | null {
-  return node.computed ? staticString(node.property) : propertyName(node.property);
-}
-
 function unwrapFallback(input: AnyNode): AnyNode {
-  let node = unwrap(input);
+  let node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
   while (node?.type === "LogicalExpression" && (node.operator === "??" || node.operator === "||"))
-    node = unwrap(node.left);
-  return node;
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  while (
-    node &&
-    [
-      "TSAsExpression",
-      "TSTypeAssertion",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "ParenthesizedExpression",
-      "ChainExpression",
-      "AwaitExpression",
-    ].includes(node.type)
-  )
-    node = node.expression ?? node.argument;
+    node = unwrapExpression(node.left, TYPE_PARENS_CHAIN_AWAIT);
   return node;
 }
 

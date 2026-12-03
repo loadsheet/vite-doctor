@@ -7,6 +7,7 @@ import {
   staticString,
   type AnyNode,
 } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 const nodeSideImports = new Set(["vite", "vite-plus", "vitest/config"]);
 const nodeUrlModules = new Set(["node:url", "url"]);
@@ -41,7 +42,7 @@ export const noUrlPathnameAsFsPath = createRule({
         if (!inScope) return;
         const property = node.computed ? staticString(node.property) : propertyName(node.property);
         if (property !== "pathname") return;
-        const object = unwrap(node.object);
+        const object = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
         if (!isModuleFileUrl(object) && !isModuleFileUrlConst(object)) return;
         ctx.report(
           diagnostics.VITE0027({
@@ -56,7 +57,7 @@ export const noUrlPathnameAsFsPath = createRule({
 });
 
 function isModuleFileUrl(input: AnyNode): boolean {
-  const node = unwrap(input);
+  const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
   if (node?.type !== "NewExpression" || node.callee.type !== "Identifier") return false;
   if (!isWhatwgUrl(node, node.callee.name)) return false;
   const base = node.arguments.length === 1 ? node.arguments[0] : node.arguments[1];
@@ -84,7 +85,7 @@ function isModuleFileUrlConst(node: AnyNode): boolean {
   const binding = findBinding(node, node.name);
   return (
     binding?.type === "VariableDeclarator" &&
-    binding.__doctorParent?.kind === "const" &&
+    parentOf(binding)?.kind === "const" &&
     binding.id.type === "Identifier" &&
     isModuleFileUrl(binding.init)
   );
@@ -92,7 +93,7 @@ function isModuleFileUrlConst(node: AnyNode): boolean {
 
 // The nearest declaration of `name` visible from `from`, or null for a global.
 function findBinding(from: AnyNode, name: string): AnyNode {
-  for (let current = from.__doctorParent; current; current = current.__doctorParent) {
+  for (let current = parentOf(from); current; current = parentOf(current)) {
     if (functionTypes.has(current.type)) {
       if (current.params.some((param: AnyNode) => bindsName(param, name))) return current;
       if (current.type === "FunctionExpression" && current.id?.name === name) return current;
@@ -175,20 +176,4 @@ function bindsName(pattern: AnyNode, name: string): boolean {
   if (pattern?.type === "ObjectPattern")
     return pattern.properties.some((item: AnyNode) => bindsName(item.value ?? item.argument, name));
   return false;
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  while (
-    node &&
-    [
-      "TSAsExpression",
-      "TSTypeAssertion",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "ParenthesizedExpression",
-      "ChainExpression",
-    ].includes(node.type)
-  )
-    node = node.expression;
-  return node;
 }

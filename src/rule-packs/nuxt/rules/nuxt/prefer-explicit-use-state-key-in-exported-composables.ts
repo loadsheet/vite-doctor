@@ -1,6 +1,7 @@
 import type { RuleContext } from "../../../../core/index.js";
 import { fileTextScope } from "../../../../core/internal/script-scope.js";
 import { AnyNode, createRule, isInsideExportedFunction, report } from "./shared.js";
+import { unwrapExpression, TYPE_WRAPPERS } from "../../../../core/ast.js";
 
 export const preferExplicitUseStateKeyInExportedComposables = createRule({
   meta: {
@@ -42,7 +43,7 @@ export const preferExplicitUseStateKeyInExportedComposables = createRule({
 // initializer is explicit even when its value is only known at runtime.
 function hasExplicitKey(first: AnyNode, second: AnyNode): boolean {
   if (first.type === "SpreadElement") return false;
-  const value = unwrap(first);
+  const value = unwrapExpression(first, TYPE_WRAPPERS);
   if (value.type === "ArrowFunctionExpression" || value.type === "FunctionExpression") return false;
   if (value.type === "TemplateLiteral") return true;
   if (value.type === "Literal") return typeof value.value === "string";
@@ -61,7 +62,7 @@ function stringKeys(ctx: RuleContext): Set<number> {
       if (node.type === "Literal" && typeof node.value === "string") return node.value;
       if (node.type === "TemplateLiteral" && node.expressions.length === 0)
         return node.quasis[0]?.value.cooked ?? undefined;
-      const expression = unwrap(node);
+      const expression = unwrapExpression(node, TYPE_WRAPPERS);
       if (expression !== node) return resolve(expression, seen);
       if (node.type === "BinaryExpression" && node.operator === "+") {
         const left = resolve(node.left, seen);
@@ -90,7 +91,7 @@ function stringKeys(ctx: RuleContext): Set<number> {
       if (!pattern || !initializer) return;
       if (pattern.type === "Identifier")
         return pattern.name === name ? resolve(initializer, seen) : undefined;
-      const value = unwrap(initializer);
+      const value = unwrapExpression(initializer, TYPE_WRAPPERS);
       if (pattern.type === "ArrayPattern" && value.type === "ArrayExpression") {
         if (value.elements.some((element: AnyNode) => element?.type === "SpreadElement")) return;
         for (const [index, element] of pattern.elements.entries()) {
@@ -120,7 +121,7 @@ function stringKeys(ctx: RuleContext): Set<number> {
     };
     const isString = (node: AnyNode, seen = new Set<unknown>()): boolean => {
       if (!node) return false;
-      const expression = unwrap(node);
+      const expression = unwrapExpression(node, TYPE_WRAPPERS);
       if (expression.type === "TemplateLiteral") return true;
       if (resolve(expression) !== undefined) return true;
       if (expression.type !== "Identifier") return false;
@@ -150,16 +151,6 @@ function stringKeys(ctx: RuleContext): Set<number> {
     return result;
   }
   return result;
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  while (
-    ["TSAsExpression", "TSTypeAssertion", "TSSatisfiesExpression", "TSNonNullExpression"].includes(
-      node.type,
-    )
-  )
-    node = node.expression;
-  return node;
 }
 
 function propertyName(

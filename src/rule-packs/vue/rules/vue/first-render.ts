@@ -1,15 +1,16 @@
 import type { RuleContext } from "../../../../core/index.js";
 import type { AnyNode } from "./shared.js";
 import { indexedScript, vueApiCall } from "./vue-api.js";
+import { parentOf } from "../../../../core/ast.js";
 
 /** Prove a render branch cannot run until a false ref is enabled after mount. */
 export function isPostMountBranch(ctx: RuleContext, node: AnyNode): boolean {
   const script = indexedScript(ctx);
   if (!script) return false;
   for (
-    let child = node, parent = node.__doctorParent;
+    let child = node, parent = parentOf(node);
     parent;
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (parent.type !== "ConditionalExpression" || parent.consequent !== child) continue;
     const test = parent.test;

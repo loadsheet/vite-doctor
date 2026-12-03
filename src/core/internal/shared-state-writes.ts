@@ -8,6 +8,7 @@ import {
   walkTemplateExpressions,
 } from "./template.js";
 import type { AnyNode } from "../rule-authoring.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../ast.js";
 
 /** Shared reactive state exported by a module, as other files import it. */
 export interface SharedStateBinding {
@@ -283,7 +284,10 @@ export function findLocalStateWrites(
   }
   if (shape !== "reactive") return writes;
   for (const definition of variable.defs) {
-    const literal = unwrap(unwrap((definition.node as Node)?.init)?.arguments?.[0]);
+    const literal = unwrapExpression(
+      unwrapExpression((definition.node as Node)?.init, TYPE_AND_PARENS)?.arguments?.[0],
+      TYPE_AND_PARENS,
+    );
     if (literal?.type !== "ObjectExpression") continue;
     for (const property of literal.properties) {
       if (property.type !== "Property" || property.value?.type !== "FunctionExpression") continue;
@@ -319,21 +323,15 @@ export function rebindsThis(node: Node): boolean {
   );
 }
 
-/** The expression inside TypeScript wrappers such as `as` and `satisfies`. */
-function unwrap(node: Node): Node {
-  while (node && WRAPPERS.has(node.type)) node = node.expression;
-  return node;
-}
-
 /** Only literal initializers and unshadowed collection constructors establish a receiver kind. */
 export function stateCollections(scope: ScriptScope, initialValue: Node): CollectionAt {
   return (path) => {
-    let value = unwrap(initialValue);
+    let value = unwrapExpression(initialValue, TYPE_AND_PARENS);
     for (const key of path) {
       if (key === null) return undefined;
       if (value?.type === "ArrayExpression" && /^(0|[1-9]\d*)$/.test(key)) {
         if (value.elements.some((item: Node) => item?.type === "SpreadElement")) return undefined;
-        value = unwrap(value.elements[Number(key)]);
+        value = unwrapExpression(value.elements[Number(key)], TYPE_AND_PARENS);
         continue;
       }
       if (value?.type !== "ObjectExpression") return undefined;
@@ -344,7 +342,7 @@ export function stateCollections(scope: ScriptScope, initialValue: Node): Collec
         if (name === null || name === key)
           propertyValue = name !== null && property.kind === "init" ? property.value : undefined;
       }
-      value = unwrap(propertyValue);
+      value = unwrapExpression(propertyValue, TYPE_AND_PARENS);
     }
     if (value?.type === "ArrayExpression") return "array";
     if (value?.type !== "NewExpression" || value.callee?.type !== "Identifier") return undefined;
@@ -420,7 +418,10 @@ function scanImports(
       forward(exportedName(parent.exported), namespace);
     let outer = parent;
     while (outer && WRAPPERS.has(outer.type)) outer = parentOf(outer);
-    if (outer?.type === "ExportDefaultDeclaration" && unwrap(outer.declaration) === id)
+    if (
+      outer?.type === "ExportDefaultDeclaration" &&
+      unwrapExpression(outer.declaration, TYPE_AND_PARENS) === id
+    )
       forward("default", namespace);
   };
   for (const scope of [script, setup]) {
@@ -610,7 +611,6 @@ function templateWrites(
   scriptNames: ReadonlySet<string>,
 ): SharedStateWrite[] {
   const writes: SharedStateWrite[] = [];
-  const parentOf = (node: Node) => node.__doctorParent;
   walkTemplateExpressions(templateAstFromDescriptor(source.descriptor), (ast, locals, mode) => {
     const shadowed = mode === "handler" ? new Set([...locals, "$event"]) : locals;
     const references = templateExpressionReferences(ast).map(({ id }) => id);
@@ -712,7 +712,7 @@ function classifyWrite(
         return {
           kind: "mutating-call",
           node: parent,
-          target: unwrap(node).object,
+          target: unwrapExpression(node, TYPE_AND_PARENS).object,
           path: path.slice(0, -1),
         };
     }
@@ -877,7 +877,7 @@ function propertyName(property: Node, computed: boolean): string | null {
 }
 
 function objectLiteralKeys(node: Node): string[] {
-  const object = unwrap(node);
+  const object = unwrapExpression(node, TYPE_AND_PARENS);
   if (object?.type !== "ObjectExpression") return [];
   return object.properties.flatMap((property: Node) => {
     if (property.type === "SpreadElement") return objectLiteralKeys(property.argument);

@@ -1,4 +1,5 @@
 import type { AnyNode } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const WRAPPER_TYPES = new Set([
   "TSAsExpression",
@@ -115,12 +116,12 @@ function patternNames(pattern: AnyNode, names: Set<string>) {
 }
 
 export function isCallee(node: AnyNode): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   return parent?.type === "CallExpression" && parent.callee === node;
 }
 
 export function isNonReference(node: AnyNode): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed) {
     return true;
   }

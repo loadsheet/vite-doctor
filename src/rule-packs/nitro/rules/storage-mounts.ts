@@ -14,14 +14,9 @@ import {
   nitroScanDirs,
   scannedNitroModuleDirs,
 } from "./nitro-config.js";
-import {
-  constInitializer,
-  isStorageCall,
-  memberName,
-  unwrapExpression,
-  walk,
-} from "./nitro-handlers.js";
+import { constInitializer, isStorageCall, memberName, walk } from "./nitro-handlers.js";
 import { literalValue, nitroServerDirs, propertyKey, unwrapConfig } from "./server-layout.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 interface NitroStorageMount {
   /** The mount base as unstorage normalizes it, without the trailing colon. */
@@ -373,9 +368,9 @@ function mayMountStorage(ctx: RuleContext, file: string, module = false): boolea
     )
       found = true;
     if (node.type !== "CallExpression") return;
-    const callee = unwrapExpression(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     if (memberName(callee) !== "mount") return;
-    const receiver = unwrapExpression(callee.object);
+    const receiver = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
     if (isStorageCall(scope, receiver) || isStorageCall(scope, constInitializer(scope, receiver)))
       found = true;
   });

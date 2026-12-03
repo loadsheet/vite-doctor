@@ -601,7 +601,7 @@ test("uses prepared routes across layers and Nuxt's effective layout registratio
         "<div>About</div>",
         "const path = 'path'; const target = '/team'; definePageMeta({ [path]: target })",
       ),
-      "app/pages/help.vue": template("<div>Help</div>"),
+      "app/pages/help.vue": template("<div>Help</div>", "definePageMeta({ name: 'help' })"),
       "app/pages/users.vue": template("<div>Users</div>"),
       "app/pages/users/[id].vue": template("<div>User</div>"),
       "app/pages/groups.vue": template("<div>Groups</div>"),

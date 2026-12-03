@@ -9,19 +9,12 @@ import type {
 } from "../../../../core/index.js";
 import { createRule, walkScriptLocal, type AnyNode } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/router/no-redirect-cycle";
 const MANIFEST_FILE = ".nuxt/doctor.manifest.json";
 // A path vue-router matches literally: no params, regexps, repeats, or query and hash.
 const STATIC_PATH_RE = /^\/[\w\-.~/]*$/;
-const WRAPPER_TYPES = new Set([
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSNonNullExpression",
-  "TSSatisfiesExpression",
-  "TSTypeAssertion",
-]);
-
 type Target = { path: string } | { name: string };
 
 interface RouteRecord {
@@ -55,7 +48,7 @@ export const noRedirectCycle = createRule({
     return {
       CallExpression(node: AnyNode) {
         if (node.callee?.type !== "Identifier" || node.callee.name !== createRouter) return;
-        const options = unwrap(node.arguments?.[0]);
+        const options = unwrapExpression(node.arguments?.[0], TYPE_AND_PARENS);
         if (options?.type !== "ObjectExpression") return;
         const routes = routesArray(program, effectiveRoutes(options));
         const records = routes && routeRecords(routes.elements, undefined);
@@ -135,7 +128,7 @@ function effectiveRoutes(options: AnyNode): AnyNode {
 
 // A routes const counts only when createRouter is the one place the file uses it.
 function routesArray(program: AnyNode, value: AnyNode): AnyNode {
-  const node = unwrap(value);
+  const node = unwrapExpression(value, TYPE_AND_PARENS);
   if (node?.type === "ArrayExpression") return node;
   if (node?.type !== "Identifier") return null;
   let declaration: AnyNode = null;
@@ -149,9 +142,9 @@ function routesArray(program: AnyNode, value: AnyNode): AnyNode {
     }
   });
   if (!declaration || references.size !== 1) return null;
-  const parent = (declaration as AnyNode).__doctorParent;
+  const parent = parentOf(declaration as AnyNode);
   if (parent?.type !== "VariableDeclaration" || parent.kind !== "const") return null;
-  const init = unwrap((declaration as AnyNode).init);
+  const init = unwrapExpression((declaration as AnyNode).init, TYPE_AND_PARENS);
   return init?.type === "ArrayExpression" ? init : null;
 }
 
@@ -159,7 +152,7 @@ function routesArray(program: AnyNode, value: AnyNode): AnyNode {
 function routeRecords(elements: AnyNode[], parentPath: string | undefined): RouteRecord[] | null {
   const records: RouteRecord[] = [];
   for (const element of elements) {
-    const node = unwrap(element);
+    const node = unwrapExpression(element, TYPE_AND_PARENS);
     if (node?.type !== "ObjectExpression") return null;
     const properties = new Map<string, AnyNode>();
     for (const property of node.properties) {
@@ -182,12 +175,14 @@ function routeRecords(elements: AnyNode[], parentPath: string | undefined): Rout
     records.push({
       path,
       name,
-      redirect: redirectProperty ? redirectTarget(unwrap(redirectProperty.value)) : undefined,
+      redirect: redirectProperty
+        ? redirectTarget(unwrapExpression(redirectProperty.value, TYPE_AND_PARENS))
+        : undefined,
       node: redirectProperty ?? node,
     });
     const children = properties.get("children");
     if (children) {
-      const array = unwrap(children.value);
+      const array = unwrapExpression(children.value, TYPE_AND_PARENS);
       if (array?.type !== "ArrayExpression") return null;
       const nested = routeRecords(array.elements, path);
       if (!nested) return null;
@@ -340,7 +335,7 @@ function definePageMetaRedirect(program: AnyNode): AnyNode {
   walkScriptLocal(program, (node) => {
     if (found || node.type !== "CallExpression") return;
     if (node.callee?.type !== "Identifier" || node.callee.name !== "definePageMeta") return;
-    const meta = unwrap(node.arguments?.[0]);
+    const meta = unwrapExpression(node.arguments?.[0], TYPE_AND_PARENS);
     found =
       meta?.type === "ObjectExpression"
         ? (meta.properties.find(
@@ -359,21 +354,15 @@ function keyName(property: AnyNode): string | null {
 }
 
 function stringValue(node: AnyNode): string | null {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   if (value?.type === "Literal" && typeof value.value === "string") return value.value;
   if (value?.type === "TemplateLiteral" && value.expressions.length === 0)
     return value.quasis[0]?.value.cooked ?? null;
   return null;
 }
 
-function unwrap(node: AnyNode): AnyNode {
-  let current = node;
-  while (current && WRAPPER_TYPES.has(current.type)) current = current.expression;
-  return current;
-}
-
 function isReference(node: AnyNode): boolean {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   if (parent?.type === "MemberExpression") return parent.object === node || parent.computed;
   if (parent?.type === "Property")
     return parent.key !== node || parent.computed || parent.shorthand;

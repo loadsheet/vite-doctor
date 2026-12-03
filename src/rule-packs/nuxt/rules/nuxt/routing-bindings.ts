@@ -1,4 +1,3 @@
-import { unwrapExpression } from "../../../../core/internal/request-values.js";
 import {
   fileScriptScope,
   perFile,
@@ -6,6 +5,7 @@ import {
 } from "../../../../core/internal/script-scope.js";
 import type { RuleContext } from "../../../../core/index.js";
 import type { AnyNode } from "./shared.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 export function routingReferences(ctx: RuleContext) {
   return perFile(ctx, "nuxt:routing:references", () => {
@@ -22,9 +22,9 @@ export function routingCalleeName(
   input: AnyNode,
   sources: RegExp,
 ): string | undefined {
-  const callee = unwrapExpression(input);
+  const callee = unwrapExpression(input, TYPE_AND_PARENS);
   const member = callee?.type === "MemberExpression";
-  const identifier = member ? unwrapExpression(callee.object) : callee;
+  const identifier = member ? unwrapExpression(callee.object, TYPE_AND_PARENS) : callee;
   if (identifier?.type !== "Identifier") return;
   const reference = routingReferences(ctx).get(identifier.start);
   if (!reference) return;

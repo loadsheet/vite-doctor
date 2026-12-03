@@ -1,5 +1,6 @@
 import { AnyNode, createRule, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { parentOf } from "../../../../core/ast.js";
 
 interface Options {
   allowReactiveObjectReturn?: boolean;
@@ -51,7 +52,7 @@ export const preferComposableRefReturn = createRule({
 });
 
 function nearestFunction(node: AnyNode): AnyNode {
-  let current = node.__doctorParent;
+  let current = parentOf(node);
   while (current) {
     if (
       current.type === "FunctionDeclaration" ||
@@ -59,7 +60,7 @@ function nearestFunction(node: AnyNode): AnyNode {
       current.type === "ArrowFunctionExpression"
     )
       return current;
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return null;
 }
@@ -67,19 +68,19 @@ function nearestFunction(node: AnyNode): AnyNode {
 function isExportedUseComposable(fn: AnyNode): boolean {
   const name = functionName(fn);
   if (!name || !/^use[A-Z0-9]/.test(name)) return false;
-  let current = fn.__doctorParent;
+  let current = parentOf(fn);
   while (current) {
     if (current.type === "ExportNamedDeclaration" || current.type === "ExportDefaultDeclaration")
       return true;
     if (current.type === "Program") return false;
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return false;
 }
 
 function functionName(fn: AnyNode): string | null {
   if (fn.id?.name) return fn.id.name;
-  const parent = fn.__doctorParent;
+  const parent = parentOf(fn);
   if (parent?.type === "VariableDeclarator" && parent.id?.type === "Identifier")
     return parent.id.name;
   return null;

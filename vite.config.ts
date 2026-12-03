@@ -63,6 +63,29 @@ export default defineConfig({
         files: ["src/rule-packs/nuxt/module.ts"],
         rules: { "no-restricted-imports": "off", "no-restricted-properties": "off" },
       },
+      {
+        // Typed AST code. A directory joins this list once it no longer uses `AnyNode`.
+        // A later override replaces an earlier rule's options: a rule-pack directory listed here
+        // keeps the ctx.fs import restrictions only if this entry repeats them.
+        files: ["src/core/ast.ts"],
+        rules: {
+          "typescript/no-explicit-any": "error",
+          "typescript/no-unnecessary-type-assertion": "error",
+          "typescript/no-unnecessary-condition": "error",
+          "no-restricted-imports": [
+            "error",
+            {
+              patterns: [
+                {
+                  group: ["**"],
+                  importNames: ["AnyNode"],
+                  message: "Use the oxc node types from core/ast.ts.",
+                },
+              ],
+            },
+          ],
+        },
+      },
     ],
   },
   run: {

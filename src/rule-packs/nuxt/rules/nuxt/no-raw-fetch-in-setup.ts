@@ -1,5 +1,6 @@
 import { isServerOnlyOgImageTemplate } from "./og-image-template.js";
 import { AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export const noRawFetchInSetup = createRule({
   meta: {
@@ -57,19 +58,19 @@ function isSetupScope(scope: AnyNode, node: AnyNode, sfc: AnyNode, scriptAst: An
       end <= setup.loc.end.offset
     );
   }
-  const owner = scope.__doctorParent;
+  const owner = parentOf(scope);
   if (owner?.type !== "Property" && owner?.type !== "MethodDefinition") return false;
   if (owner.value !== scope || owner.computed) return false;
   const key = owner.key;
   if ((key?.type === "Identifier" ? key.name : key?.value) !== "setup") return false;
-  return isComponentOptions(owner.__doctorParent, scriptAst);
+  return isComponentOptions(parentOf(owner), scriptAst);
 }
 
 const COMPONENT_DEFINERS = new Set(["defineComponent", "defineNuxtComponent"]);
 
 function isComponentOptions(object: AnyNode, scriptAst: AnyNode): boolean {
   if (object?.type !== "ObjectExpression") return false;
-  const parent = object.__doctorParent;
+  const parent = parentOf(object);
   if (parent?.type === "ExportDefaultDeclaration") return true;
   if (parent?.type !== "CallExpression" || parent.arguments?.[0] !== object) return false;
   return isComponentDefiner(parent.callee, scriptAst);

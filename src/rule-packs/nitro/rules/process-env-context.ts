@@ -3,13 +3,7 @@ import type { RuleContext } from "../../../core/index.js";
 import { namedImportSource } from "../../../core/internal/doctor-helpers.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
-import {
-  isFunction,
-  memberName,
-  resolvedVariable,
-  unwrapExpression,
-  walk,
-} from "./nitro-handlers.js";
+import { isFunction, memberName, resolvedVariable, walk } from "./nitro-handlers.js";
 import {
   readStaticConfigOptions,
   resolveStandaloneNitroDirectory,
@@ -18,6 +12,7 @@ import {
   staticOptionValue,
 } from "./server-layout.js";
 import { type AnyNode, isNitroServerFile } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 const STANDALONE_SERVER_SCRIPT = /^(?:api|routes|middleware|plugins|utils)\/.+\.[cm]?[jt]s$/;
 
@@ -111,7 +106,7 @@ export async function standaloneConsumers(ctx: RuleContext) {
     runtimeImport = true;
     walk(scope, scope.ast, (node) => {
       if (node.type !== "CallExpression") return;
-      const callee = unwrapExpression(node.callee);
+      const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
       if (callee?.type !== "Identifier") return;
       for (const definition of resolvedVariable(scope, callee)?.defs ?? []) {
         if (
@@ -145,8 +140,8 @@ export function onlyDevOrOutsideWorkerd(node: AnyNode) {
     excludedInMode(node, (test) => {
       if (test.type !== "BinaryExpression" || !["===", "!=="].includes(test.operator))
         return undefined;
-      const left = unwrapExpression(test.left);
-      const right = unwrapExpression(test.right);
+      const left = unwrapExpression(test.left, TYPE_PARENS_CHAIN);
+      const right = unwrapExpression(test.right, TYPE_PARENS_CHAIN);
       const [runtime, value] = left?.type === "Literal" ? [right, left] : [left, right];
       if (value?.type !== "Literal" || value.value !== "workerd") return undefined;
       if (namedImportSource(runtime, "runtime") !== "std-env") return undefined;
@@ -157,7 +152,7 @@ export function onlyDevOrOutsideWorkerd(node: AnyNode) {
 
 function excludedInMode(node: AnyNode, valueOf: (test: AnyNode) => boolean | undefined) {
   const evaluate = (input: AnyNode): boolean | undefined => {
-    const test = unwrapExpression(input);
+    const test = unwrapExpression(input, TYPE_PARENS_CHAIN);
     if (!test) return undefined;
     if (test.type === "UnaryExpression" && test.operator === "!") {
       const value = evaluate(test.argument);
@@ -173,9 +168,9 @@ function excludedInMode(node: AnyNode, valueOf: (test: AnyNode) => boolean | und
     return valueOf(test);
   };
   for (
-    let child = node, parent = node.__doctorParent;
+    let child = node, parent = parentOf(node);
     parent;
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (isFunction(parent)) return false;
     if (parent.type === "ConditionalExpression" || parent.type === "IfStatement") {

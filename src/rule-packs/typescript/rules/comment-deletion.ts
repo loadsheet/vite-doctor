@@ -1,5 +1,6 @@
 import type { FixEdit, TemplateCommentNode, TemplateParentNode } from "../../../core/index.js";
-import { parentOf, type AnyNode, type ScriptComment } from "./shared.js";
+import { type AnyNode, type ScriptComment } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 /**
  * A reported script comment or a JSX expression container that holds only comments.

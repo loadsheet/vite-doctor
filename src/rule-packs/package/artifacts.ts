@@ -6,6 +6,7 @@ import type { RuleContext, RuleFileSystem, SourceRange } from "../../core/primit
 import { RuleInputs } from "../../core/internal/rule-inputs.js";
 import { isRecord } from "../../core/internal/utils.js";
 import type { AnyNode } from "../../core/rule-authoring.js";
+import { unwrapExpression, PARENS } from "../../core/ast.js";
 
 export interface PackageManifest {
   name?: string;
@@ -1113,11 +1114,6 @@ function walk(root: Node, enter: (node: Node) => boolean | void): void {
   }
 }
 
-function unwrapParens(node: Node): Node {
-  while (node?.type === "ParenthesizedExpression") node = node.expression;
-  return node;
-}
-
 function isWithin(node: Node, ancestor: Node): boolean {
   if (!ancestor) return false;
   for (let current = node; current; current = current.parent) if (current === ancestor) return true;
@@ -1363,7 +1359,7 @@ function importEdges(
     probe: boolean | "commonjs" = false,
     resolutionOnly = false,
   ) {
-    literal = unwrapParens(literal);
+    literal = unwrapExpression(literal, PARENS);
     const specifier = stringLiteralText(literal);
     if (specifier === undefined) return;
     edges.push({
@@ -1402,7 +1398,7 @@ function importEdges(
       add(node.source, true, false);
     } else if (node.type === "ImportExpression") {
       add(node.source, false, isUnconditional(node, true));
-      if (edges.at(-1)?.start === unwrapParens(node.source).start)
+      if (edges.at(-1)?.start === unwrapExpression(node.source, PARENS).start)
         edges.at(-1)!.dynamic = { handlesAbsence: handlesAbsence(node) };
     } else if (node.type === "CallExpression") {
       const member = node.callee;
@@ -1616,7 +1612,7 @@ function isNonAbruptStatement(statement: Node): boolean {
 }
 
 function isValidClassHeritage(node: Node): boolean {
-  node = unwrapParens(node);
+  node = unwrapExpression(node, PARENS);
   return (
     isNullLiteral(node) ||
     (node.type === "ClassExpression" && !hasHeritage(node) && node.body.body.length === 0) ||
@@ -1653,7 +1649,7 @@ function hasAbruptPredecessor(node: Node, parent: Node): boolean {
       return (
         index >= 0 &&
         parent.expressions.slice(0, index).some((expression: Node) => {
-          expression = unwrapParens(expression);
+          expression = unwrapExpression(expression, PARENS);
           return (
             !isNonAbruptElement(expression) ||
             !(
@@ -1757,7 +1753,7 @@ function hasAbruptPredecessor(node: Node, parent: Node): boolean {
 }
 
 function isNonCallable(node: Node): boolean {
-  node = unwrapParens(node);
+  node = unwrapExpression(node, PARENS);
   return (
     isUndefined(node) ||
     isLiteralExpression(node) ||
@@ -2015,18 +2011,18 @@ function isUnconditional(node: Node, dynamic: boolean): boolean {
 function isDefinitelyAbrupt(statement: Node): boolean {
   switch (statement.type) {
     case "ExpressionStatement": {
-      const expression = unwrapParens(statement.expression);
+      const expression = unwrapExpression(statement.expression, PARENS);
       return (
         expression.type === "MemberExpression" &&
         !expression.computed &&
         !expression.optional &&
-        isNullLiteral(unwrapParens(expression.object))
+        isNullLiteral(unwrapExpression(expression.object, PARENS))
       );
     }
     case "WhileStatement":
     case "DoWhileStatement":
     case "ForStatement": {
-      const condition = unwrapParens(statement.test);
+      const condition = unwrapExpression(statement.test, PARENS);
       return (
         (!condition || isBooleanLiteral(condition, true)) && !hasAbruptCompletion(statement.body)
       );
@@ -2069,7 +2065,7 @@ function isRethrowingCatch(block: Node): boolean {
 }
 
 function literalTruthiness(node: Node): boolean | undefined {
-  node = unwrapParens(node);
+  node = unwrapExpression(node, PARENS);
   if (isBooleanLiteral(node, true)) return true;
   if (isBooleanLiteral(node, false) || isNullLiteral(node)) return false;
   const text = stringLiteralText(node);
@@ -2204,7 +2200,7 @@ function isImmediateInvocation(node: Node, load: Node, allowAwaitedAsync = false
   let args: Node[] = call.arguments;
   if (method === "call") args = args.slice(1);
   if (method === "apply") {
-    const list = unwrapParens(args[1]);
+    const list = unwrapExpression(args[1], PARENS);
     if (!list || isUndefined(list) || isNullLiteral(list)) args = [];
     else if (
       list.type === "ArrayExpression" &&
@@ -2226,7 +2222,7 @@ function isImmediateInvocation(node: Node, load: Node, allowAwaitedAsync = false
 
 function isUndefined(value: Node): boolean {
   if (!value) return true;
-  value = unwrapParens(value);
+  value = unwrapExpression(value, PARENS);
   return (
     (value.type === "UnaryExpression" &&
       value.operator === "void" &&
@@ -2236,7 +2232,7 @@ function isUndefined(value: Node): boolean {
 }
 
 function literalPropertyName(key: Node, computed: boolean): string | undefined {
-  if (computed) key = unwrapParens(key);
+  if (computed) key = unwrapExpression(key, PARENS);
   else if (key.type === "Identifier") return key.name;
   return key.type === "Literal" && (typeof key.value === "string" || typeof key.value === "number")
     ? String(key.value)
@@ -2249,7 +2245,7 @@ function bindingDefaultExecutes(binding: BindingParts, value: Node, load: Node):
     value = binding.initializer;
   }
   if (!value || binding.name.type === "Identifier") return false;
-  value = unwrapParens(value);
+  value = unwrapExpression(value, PARENS);
   if (binding.name.type === "ObjectPattern" && value.type === "ObjectExpression") {
     if (
       value.properties.some(

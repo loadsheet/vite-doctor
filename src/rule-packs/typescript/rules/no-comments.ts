@@ -16,13 +16,8 @@ import {
   touchesTemplateBoundaries,
 } from "./comment-deletion.js";
 import { safetyNoteComments } from "./safety-comment.js";
-import {
-  isTypeScriptSource,
-  parentOf,
-  scriptComments,
-  type AnyNode,
-  type ScriptComment,
-} from "./shared.js";
+import { isTypeScriptSource, scriptComments, type AnyNode, type ScriptComment } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/strict/no-comments";
 

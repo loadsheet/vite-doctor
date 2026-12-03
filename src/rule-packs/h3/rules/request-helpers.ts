@@ -1,6 +1,7 @@
 import { isBuiltin } from "node:module";
 import { fileTextScope, fileScriptScope, perFile } from "../../../core/internal/script-scope.js";
-import { constantValue, memberName, propertyKey, unwrap } from "./_migration-helpers.js";
+import { propertyKey } from "./_errors-helpers.js";
+import { constantValue, memberName } from "./_migration-helpers.js";
 import {
   type AnyNode,
   createRule,
@@ -14,10 +15,12 @@ import {
   report,
   resolveVariable,
   sourceForNode,
+  unwrap,
   walkScriptLocal,
 } from "./shared.js";
 
 import type { Confidence, RuleContext, DoctorSeverity } from "../../../core/index.js";
+import { parentOf } from "../../../core/ast.js";
 
 export interface RawInputMatch {
   node: AnyNode;
@@ -102,7 +105,7 @@ function canAwaitInBody(ctx: RuleContext, node: AnyNode) {
   const fn = nearestFunctionOrProgram(node);
   if (!fn || fn.type === "Program" || fn.generator) return false;
   let child = node;
-  for (let parent = child.__doctorParent; parent; parent = child.__doctorParent) {
+  for (let parent = parentOf(child); parent; parent = parentOf(child)) {
     if (parent === fn)
       return child === fn.body && (fn.async || handlerFor(ctx, fn)?.awaitsResult === true);
     if (
@@ -368,9 +371,8 @@ const INLINE_WRAPPERS = new Set([
 // `Schema.parse(await readBody(event))`: the raw read is the validator's argument.
 function validatedInline(ctx: RuleContext, read: AnyNode) {
   let input = read;
-  while (input.__doctorParent && INLINE_WRAPPERS.has(input.__doctorParent.type))
-    input = input.__doctorParent;
-  const call = input.__doctorParent;
+  while (parentOf(input) && INLINE_WRAPPERS.has(parentOf(input).type)) input = parentOf(input);
+  const call = parentOf(input);
   return call?.type === "CallExpression" && isValidatedInput(ctx, call, (arg) => arg === input);
 }
 
@@ -579,14 +581,14 @@ function isMethodAlias(anchor: AnyNode, name: string, source: string, seen: Set<
 
 function findVariableDeclarationBefore(anchor: AnyNode, name: string) {
   let child = anchor;
-  let scope = child.__doctorParent;
+  let scope = parentOf(child);
   while (scope) {
     if (scope.type === "BlockStatement" || scope.type === "Program") {
       const declaration = findDeclarationInScopeBefore(scope, child, name);
       if (declaration) return declaration;
     }
     child = scope;
-    scope = scope.__doctorParent;
+    scope = parentOf(scope);
   }
   return null;
 }

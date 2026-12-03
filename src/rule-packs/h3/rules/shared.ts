@@ -13,6 +13,7 @@ import {
   isNitroServerFile,
 } from "../../../core/internal/server-files.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
+import { parentOf } from "../../../core/ast.js";
 
 export { createRule } from "../../../core/index.js";
 export {
@@ -483,10 +484,6 @@ export function isDiscardedExpression(node: AnyNode): boolean {
   return false;
 }
 
-function parentOf(node: AnyNode): AnyNode {
-  return node?.__doctorParent ?? node?.parent;
-}
-
 /** The h3 runtime major version the file's package runs, when Doctor resolved it. */
 export function h3Major(ctx: RuleContext, binding?: AnyNode): number | undefined {
   const graph = ctx.project.runtimeGraph;
@@ -644,7 +641,7 @@ function propertyKey(property: AnyNode): string | null {
   return property.key?.type === "Literal" ? String(property.key.value) : null;
 }
 
-function unwrap(node: AnyNode): AnyNode {
+export function unwrap(node: AnyNode): AnyNode {
   let current = node;
   while (
     current &&

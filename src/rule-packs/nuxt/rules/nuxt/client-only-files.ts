@@ -7,9 +7,10 @@ import {
   readNuxtAppSourceDirectory,
   readNuxtConfigFile,
 } from "./app-source-directory.js";
+import { unwrapExpression, type WrapperSet } from "../../../../core/ast.js";
 
 const PLUGIN_EXTENSIONS = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue"];
-const WRAPPERS = new Set([
+const WRAPPERS: WrapperSet = new Set([
   "ParenthesizedExpression",
   "TSAsExpression",
   "TSSatisfiesExpression",
@@ -85,7 +86,7 @@ function readConfiguredPlugins(ctx: RuleContext): ConfiguredPlugins {
     const definiteRegistrations = new Set<string>();
     for (const element of plugins.elements ?? []) {
       if (!element) continue;
-      const entry = pluginEntry(unwrap(element));
+      const entry = pluginEntry(unwrapExpression(element, WRAPPERS));
       if (!entry) return { modes: new Map(), complete: false };
       const paths = resolvePluginSources(ctx, entry.src, root, srcDir, layer.aliases);
       if (!paths.length && !entry.allowsServerSuffix) complete = false;
@@ -117,7 +118,7 @@ function pluginEntry(entry: AnyNode): ({ src: string } & PluginModes) | null {
   const values = new Map<string, unknown>();
   for (const property of entry.properties ?? []) {
     if (property.type !== "Property" || property.kind !== "init" || property.computed) return null;
-    const value = unwrap(property.value);
+    const value = unwrapExpression(property.value, WRAPPERS);
     values.set(
       property.key?.name ?? property.key?.value,
       value?.type === "Literal" ? value.value : value,
@@ -151,10 +152,4 @@ function resolvePluginSources(
     `${path}.${extension}`,
     join(path, `index.${extension}`),
   ]).filter((candidate) => ctx.fs.stat(candidate)?.isFile());
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  let current = node;
-  while (WRAPPERS.has(current?.type)) current = current.expression;
-  return current;
 }

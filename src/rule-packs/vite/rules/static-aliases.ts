@@ -8,13 +8,8 @@ import {
 } from "../../../core/internal/script-scope.js";
 import { VITE_CONFIG_FILES } from "../../../core/internal/vite-config-file.js";
 import { memberPath, staticString, type AnyNode } from "./shared.js";
-import {
-  importBinding,
-  objectProperties,
-  resolveConst,
-  staticConfig,
-  unwrap,
-} from "./static-config.js";
+import { importBinding, objectProperties, resolveConst, staticConfig } from "./static-config.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 const PATH_MODULES = new Set(["path", "node:path"]);
 const URL_MODULES = new Set(["url", "node:url"]);
@@ -75,9 +70,9 @@ function aliasReplacement(scope: ScriptScope, node: AnyNode, file: string): stri
   const literal = staticString(expression);
   if (literal && isAbsolute(literal)) return literal;
   if (expression?.type !== "CallExpression") return;
-  const callee = unwrap(expression.callee);
+  const callee = unwrapExpression(expression.callee, TYPE_PARENS_CHAIN);
   const args: AnyNode[] = expression.arguments;
-  const first = unwrap(args[0]);
+  const first = unwrapExpression(args[0], TYPE_PARENS_CHAIN);
   const binding = importBinding(scope, callee);
   if (
     binding?.imported === "fileURLToPath" &&
@@ -87,7 +82,7 @@ function aliasReplacement(scope: ScriptScope, node: AnyNode, file: string): stri
     first.arguments.length === 2 &&
     memberPath(first.arguments[1]) === "import.meta.url"
   ) {
-    const constructor = unwrap(first.callee);
+    const constructor = unwrapExpression(first.callee, TYPE_PARENS_CHAIN);
     const imported = importBinding(scope, constructor);
     const url = staticString(resolveConst(scope, first.arguments[0], true));
     if (
@@ -111,10 +106,10 @@ function aliasReplacement(scope: ScriptScope, node: AnyNode, file: string): stri
   )
     return;
   if (callee?.type === "MemberExpression" && memberPath(callee)?.endsWith(".resolve")) {
-    const object = unwrap(callee.object);
+    const object = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
     const binding = importBinding(scope, object);
     const init = resolveConst(scope, object, true);
-    const requireCall = unwrap(init?.callee);
+    const requireCall = unwrapExpression(init?.callee, TYPE_PARENS_CHAIN);
     const source = staticString(init?.arguments?.[0]);
     if (
       !(binding && PATH_MODULES.has(binding.source)) &&

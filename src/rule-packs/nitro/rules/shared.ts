@@ -7,6 +7,7 @@ import {
 import type { AnyNode } from "../../../core/rule-authoring.js";
 import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
+import { parentOf } from "../../../core/ast.js";
 
 export { createRule };
 export {
@@ -57,13 +58,13 @@ const CLASS_MEMBERS = new Set([
 ]);
 
 export function isObjectPropertyKey(node: AnyNode) {
-  const parent = node.parent ?? node.__doctorParent;
+  const parent = node.parent ?? parentOf(node);
   if (
     parent?.type === "Property" &&
     (parent.key === node || parent.value === node) &&
     !parent.computed
   ) {
-    const container = parent.parent ?? parent.__doctorParent;
+    const container = parent.parent ?? parentOf(parent);
     if (parent.shorthand && container?.type === "ObjectPattern") return true;
     return parent.key === node && !parent.shorthand;
   }

@@ -3,7 +3,6 @@ import {
   holdsRequestValue,
   staticMemberName,
   staticRequestString,
-  unwrapExpression,
 } from "../../../../core/internal/request-values.js";
 import {
   hasRouteRulesEvidence,
@@ -31,6 +30,7 @@ import {
   walkScriptLocal,
 } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/ssr/no-request-state-in-cached-page";
 const NUXT_SOURCES = /^(?:#app(?:\/.*)?|#imports|nuxt\/app)$/;
@@ -193,11 +193,11 @@ function requestReads(ctx: RuleContext, program: AnyNode) {
     let read: Omit<RequestRead, "node" | "renderUnproven" | "visitorUnproven"> | null = null;
     let visitorUnproven = false;
     if (node.type === "CallExpression") {
-      const callee = unwrapExpression(node.callee);
+      const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
       const composable = importedName(ctx, callee, (source) => NUXT_SOURCES.test(source));
       const label = composable ? HEADER_COMPOSABLES.get(composable) : undefined;
       if (label) {
-        const argument = unwrapExpression(node.arguments?.[0]);
+        const argument = unwrapExpression(node.arguments?.[0], TYPE_AND_PARENS);
         const names =
           composable === "useRequestHeader"
             ? [staticRequestString(argument)]
@@ -296,16 +296,20 @@ function renderedBinding(
 function skipsSsrOperation(ctx: RuleContext, operation: AnyNode): boolean {
   if (isSkippedBySsrFlag(operation)) return true;
   for (
-    let child = operation, parent = child.__doctorParent;
+    let child = operation, parent = parentOf(child);
     parent;
-    child = parent, parent = child.__doctorParent
+    child = parent, parent = parentOf(child)
   ) {
     if (parent.type === "CallExpression") {
-      const callback = unwrapExpression(parent.arguments[0]);
+      const callback = unwrapExpression(parent.arguments[0], TYPE_AND_PARENS);
       if (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression")
         continue;
-      if (unwrapExpression(child) !== callback) continue;
-      const hook = importedName(ctx, unwrapExpression(parent.callee), (source) => source === "vue");
+      if (unwrapExpression(child, TYPE_AND_PARENS) !== callback) continue;
+      const hook = importedName(
+        ctx,
+        unwrapExpression(parent.callee, TYPE_AND_PARENS),
+        (source) => source === "vue",
+      );
       if (hook && CLIENT_LIFECYCLE_HOOKS.has(hook)) return true;
     }
   }
@@ -316,8 +320,9 @@ function sources(ctx: RuleContext, composable: string) {
   return {
     isSource: (node: AnyNode) =>
       node.type === "CallExpression" &&
-      importedName(ctx, unwrapExpression(node.callee), (source) => NUXT_SOURCES.test(source)) ===
-        composable,
+      importedName(ctx, unwrapExpression(node.callee, TYPE_AND_PARENS), (source) =>
+        NUXT_SOURCES.test(source),
+      ) === composable,
     programBinding: (program: AnyNode, name: string) => findStatementBinding(program, name),
   };
 }

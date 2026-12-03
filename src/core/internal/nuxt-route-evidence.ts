@@ -1,8 +1,8 @@
 import type { RuleContext } from "../primitives.js";
 import { walkAstFacts } from "./facts.js";
 import { parseScriptSync } from "./script.js";
-import { unwrapExpression } from "./nuxt-module-inventory.js";
 import type { AnyNode } from "../rule-authoring.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../ast.js";
 
 export function preservesNuxtRoutes(ctx: RuleContext, file: string): boolean {
   const text = ctx.fs.readText(file);
@@ -12,7 +12,7 @@ export function preservesNuxtRoutes(ctx: RuleContext, file: string): boolean {
   let options: AnyNode = null;
   for (const statement of program.body as AnyNode[]) {
     if (statement.type === "ExportDefaultDeclaration")
-      options = unwrapExpression(statement.declaration);
+      options = unwrapExpression(statement.declaration, TYPE_AND_PARENS);
     if (statement.type !== "ExportNamedDeclaration") continue;
     const defaultExport = statement.specifiers.find(
       (specifier: AnyNode) => (specifier.exported.name ?? specifier.exported.value) === "default",
@@ -29,7 +29,7 @@ export function preservesNuxtRoutes(ctx: RuleContext, file: string): boolean {
       if (declaration.type !== "VariableDeclaration") continue;
       for (const binding of declaration.declarations) {
         if (binding.id.type === "Identifier" && binding.id.name === name)
-          options = unwrapExpression(binding.init);
+          options = unwrapExpression(binding.init, TYPE_AND_PARENS);
       }
     }
   }

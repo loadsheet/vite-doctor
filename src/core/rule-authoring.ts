@@ -1,4 +1,5 @@
 import { nodeOffsets } from "./internal/utils.js";
+import { parentOf } from "./ast.js";
 
 export { namePattern } from "./internal/name-pattern.js";
 export {
@@ -21,10 +22,10 @@ const FN_OR_PROG_TYPES = new Set([
 ]);
 
 export function findAncestor(node: AnyNode, predicate: (current: AnyNode) => boolean) {
-  let current = node?.__doctorParent ?? node?.parent;
+  let current = parentOf(node) ?? node?.parent;
   while (current) {
     if (predicate(current)) return current;
-    current = current.__doctorParent ?? current.parent;
+    current = parentOf(current) ?? current.parent;
   }
   return null;
 }
@@ -33,7 +34,7 @@ export function nearestFunctionOrProgram(node: AnyNode): AnyNode {
   let current = node;
   while (current) {
     if (FN_OR_PROG_TYPES.has(current.type)) return current;
-    current = current.__doctorParent;
+    current = parentOf(current);
   }
   return null;
 }

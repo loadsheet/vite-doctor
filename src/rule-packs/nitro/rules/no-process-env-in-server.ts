@@ -1,12 +1,6 @@
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope } from "../../../core/internal/script-scope.js";
-import {
-  constInitializer,
-  isFunction,
-  memberName,
-  resolvesToImport,
-  unwrapExpression,
-} from "./nitro-handlers.js";
+import { constInitializer, isFunction, memberName, resolvesToImport } from "./nitro-handlers.js";
 import {
   isServerEnvFile,
   onlyDevOrOutsideWorkerd,
@@ -19,6 +13,7 @@ import {
   report,
   walkScriptLocal,
 } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 const RUNTIME_CONFIG_MODULES = new Set([
   "#imports",
@@ -64,7 +59,7 @@ export const noProcessEnvInServer = createRule({
     return {
       MemberExpression(node: AnyNode) {
         if (!isProcessEnv(node) || ctx.helpers.isTypeOnlyContext(node)) return;
-        const parent = node.__doctorParent;
+        const parent = parentOf(node);
         const access =
           parent?.type === "MemberExpression" && parent.object === node ? parent : node;
         if (isWriteOnly(access)) return;
@@ -77,7 +72,7 @@ export const noProcessEnvInServer = createRule({
           if (
             owner?.type === "Program" ||
             (owner?.type === "FunctionDeclaration" &&
-              owner.__doctorParent?.type === "ExportNamedDeclaration" &&
+              parentOf(owner)?.type === "ExportNamedDeclaration" &&
               standalone.has(owner.id?.name))
           )
             return;
@@ -115,9 +110,9 @@ function runtimeConfigReads(ctx: RuleContext) {
     ),
   );
   const isCall = (input: AnyNode) => {
-    const node = unwrapExpression(input);
+    const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
     if (!scope || node?.type !== "CallExpression") return false;
-    const callee = unwrapExpression(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     if (callee?.type !== "Identifier") return false;
     return resolvesToImport(
       scope,
@@ -127,7 +122,7 @@ function runtimeConfigReads(ctx: RuleContext) {
     );
   };
   const isProperty = (input: AnyNode, key: string) => {
-    const node = unwrapExpression(input);
+    const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
     const property = memberName(node);
     if (
       !scope ||
@@ -138,7 +133,7 @@ function runtimeConfigReads(ctx: RuleContext) {
         .toUpperCase() !== key
     )
       return false;
-    const object = unwrapExpression(node.object);
+    const object = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
     return isCall(object) || isCall(constInitializer(scope, identifiers.get(object.start)));
   };
   return isProperty;
@@ -151,14 +146,10 @@ function isRuntimeConfigFallback(
 ) {
   let returnsFallback = false;
   const owner = nearestFunctionOrProgram(access);
-  for (
-    let parent = access.__doctorParent;
-    parent && parent !== owner;
-    parent = parent.__doctorParent
-  ) {
+  for (let parent = parentOf(access); parent && parent !== owner; parent = parentOf(parent)) {
     if (parent.type === "ReturnStatement") returnsFallback = true;
     if (parent.type !== "CatchClause" || !returnsFallback) continue;
-    const tryBlock = parent.__doctorParent?.block;
+    const tryBlock = parentOf(parent)?.block;
     let readsSameSetting = false;
     walkScriptLocal(tryBlock, (node) => {
       if (
@@ -181,9 +172,9 @@ function isRuntimeConfigAlias(
 ) {
   if (!/^[A-Z][A-Z_0-9]+$/.test(key)) return false;
   for (
-    let child = access, parent = access.__doctorParent;
+    let child = access, parent = parentOf(access);
     parent;
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (isFunction(parent) || parent.type.endsWith("Statement")) return false;
     if (
@@ -192,7 +183,7 @@ function isRuntimeConfigAlias(
       !["||", "??"].includes(parent.operator)
     )
       continue;
-    const left = unwrapExpression(parent.left);
+    const left = unwrapExpression(parent.left, TYPE_PARENS_CHAIN);
     if (isConfigProperty(left, key)) return true;
     if (
       left.type === "BinaryExpression" &&
@@ -210,9 +201,9 @@ function seedsSameEnvKey(
   isProcessEnv: (node: AnyNode) => boolean,
 ) {
   if (!key) return false;
-  const negation = access.__doctorParent;
+  const negation = parentOf(access);
   if (negation?.type !== "UnaryExpression" || negation.operator !== "!") return false;
-  const guard = negation.__doctorParent;
+  const guard = parentOf(negation);
   if (guard?.type !== "IfStatement" || guard.test !== negation) return false;
   const branch = guard.consequent;
   const statement = branch.type === "BlockStatement" ? branch.body[0] : branch;
@@ -254,7 +245,7 @@ function importedProcessReferences(ctx: RuleContext): Set<number> {
 }
 
 function isWriteOnly(node: AnyNode): boolean {
-  const parent = node.parent ?? node.__doctorParent;
+  const parent = node.parent ?? parentOf(node);
   return (
     (parent?.type === "AssignmentExpression" && parent.left === node && parent.operator === "=") ||
     (parent?.type === "UnaryExpression" && parent.operator === "delete" && parent.argument === node)

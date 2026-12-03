@@ -1,6 +1,7 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { fileScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
-import { collectTypeIdentifiers, parentOf, report, type AnyNode } from "./shared.js";
+import { collectTypeIdentifiers, report, type AnyNode } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/evidence/no-caller-chosen-result-type";
 const functionTypes = new Set([

@@ -1,10 +1,8 @@
 import type { RuleContext } from "../../../../core/index.js";
-import {
-  resolveLexicalBinding,
-  unwrapExpression,
-} from "../../../../core/internal/request-values.js";
+import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
 import { importedName } from "./module-scope-state.js";
 import { type AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 const DATA_COMPOSABLES = new Set(["useFetch", "useAsyncData"]);
 const NUXT_SOURCES = /^(?:#app|nuxt\/(?:dist\/)?app)(?:\/|\.[cm]?[jt]s$|$)/;
@@ -44,19 +42,22 @@ export const noAwaitInsideCustomWrapper = createRule({
 function functionName(fn: AnyNode): string | null {
   if (fn?.type === "FunctionDeclaration") return fn.id?.name ?? null;
   if (fn?.type !== "FunctionExpression" && fn?.type !== "ArrowFunctionExpression") return null;
-  let parent = fn.__doctorParent;
-  while (parent && unwrapExpression(parent) === fn) parent = parent.__doctorParent;
-  if (parent?.type === "VariableDeclarator" && unwrapExpression(parent.init) === fn)
+  let parent = parentOf(fn);
+  while (parent && unwrapExpression(parent, TYPE_AND_PARENS) === fn) parent = parentOf(parent);
+  if (
+    parent?.type === "VariableDeclarator" &&
+    unwrapExpression(parent.init, TYPE_AND_PARENS) === fn
+  )
     return parent.id?.type === "Identifier" ? parent.id.name : null;
   return fn.id?.name ?? null;
 }
 
 function isDataComposableCall(ctx: RuleContext, expression: AnyNode) {
-  const node = unwrapExpression(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (node?.type !== "CallExpression") return false;
   const name = importedName(
     ctx,
-    unwrapExpression(node.callee),
+    unwrapExpression(node.callee, TYPE_AND_PARENS),
     (source) => NUXT_SOURCES.test(source.replace(/^(?:.*\/)?node_modules\//, "")),
     { fallbackOnStaleAutoImports: true },
   );
@@ -64,14 +65,14 @@ function isDataComposableCall(ctx: RuleContext, expression: AnyNode) {
 }
 
 function awaitsDataComposable(ctx: RuleContext, operand: AnyNode, wrapper: AnyNode) {
-  const argument = unwrapExpression(operand);
+  const argument = unwrapExpression(operand, TYPE_AND_PARENS);
   if (isDataComposableCall(ctx, argument)) return true;
   if (argument?.type !== "Identifier") return false;
   const declarator = resolveLexicalBinding(argument);
   return (
     declarator?.type === "VariableDeclarator" &&
     declarator.id?.type === "Identifier" &&
-    declarator.__doctorParent?.kind === "const" &&
+    parentOf(declarator)?.kind === "const" &&
     nearestFunctionOrProgram(declarator) === wrapper &&
     isDataComposableCall(ctx, declarator.init)
   );

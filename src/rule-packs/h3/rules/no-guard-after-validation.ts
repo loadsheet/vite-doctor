@@ -1,5 +1,5 @@
 import type { RuleContext } from "../../../core/index.js";
-import { propertyKey, unwrap } from "./_migration-helpers.js";
+import { propertyKey } from "./_errors-helpers.js";
 import {
   type AnyNode,
   createRule,
@@ -9,6 +9,7 @@ import {
   report,
   resolveVariable,
   sourceForNode,
+  unwrap,
 } from "./shared.js";
 
 const ruleId = "h3/security/no-guard-after-validation";

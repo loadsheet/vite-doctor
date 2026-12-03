@@ -10,9 +10,14 @@ import {
 import { workspaceViewRoot } from "../../../../core/internal/workspace-nuxt.js";
 import { diagnostics } from "../../diagnostics.js";
 import type { AnyNode } from "./shared.js";
+import { unwrapExpression, type WrapperSet } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/plugins/no-island-disabled-dependency";
-const WRAPPERS = new Set(["TSAsExpression", "TSSatisfiesExpression", "ParenthesizedExpression"]);
+const WRAPPERS: WrapperSet = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "ParenthesizedExpression",
+]);
 
 interface PluginMeta {
   file: string;
@@ -168,7 +173,7 @@ function explicitPluginCandidates(ctx: RuleContext, root: string, sources: Set<s
       break;
     }
     for (const element of plugins.elements ?? []) {
-      const entry = unwrap(element);
+      const entry = unwrapExpression(element, WRAPPERS);
       const src =
         entry?.type === "ObjectExpression"
           ? entry.properties.findLast(
@@ -178,7 +183,7 @@ function explicitPluginCandidates(ctx: RuleContext, root: string, sources: Set<s
                 (property.key.name ?? property.key.value) === "src",
             )?.value
           : entry;
-      const value = unwrap(src)?.value;
+      const value = unwrapExpression(src, WRAPPERS)?.value;
       const path =
         typeof value !== "string"
           ? undefined
@@ -202,9 +207,9 @@ function readPlugin(file: string, text: string): PluginMeta | undefined {
   const exported = program.body?.find(
     (statement: AnyNode) => statement.type === "ExportDefaultDeclaration",
   )?.declaration;
-  const call = unwrap(exported);
+  const call = unwrapExpression(exported, WRAPPERS);
   if (call?.type !== "CallExpression" || call.callee?.name !== "defineNuxtPlugin") return undefined;
-  const object = unwrap(call.arguments?.[0]);
+  const object = unwrapExpression(call.arguments?.[0], WRAPPERS);
   // A function plugin has no name, dependsOn or env.
   if (FUNCTION_TYPES.has(object?.type)) return undefined;
   if (object?.type !== "ObjectExpression") return unreadable;
@@ -212,7 +217,7 @@ function readPlugin(file: string, text: string): PluginMeta | undefined {
   for (const property of object.properties) {
     if (property.type !== "Property" || property.computed) return unreadable;
     const key = property.key.name ?? property.key.value;
-    const value = unwrap(property.value);
+    const value = unwrapExpression(property.value, WRAPPERS);
     if (key === "name") {
       if (typeof value?.value !== "string") return unreadable;
       plugin.name = value.value;
@@ -227,7 +232,7 @@ function readPlugin(file: string, text: string): PluginMeta | undefined {
       for (const option of value.properties) {
         if (option.type !== "Property" || option.computed) return unreadable;
         if ((option.key.name ?? option.key.value) !== "islands") continue;
-        const islands = unwrap(option.value);
+        const islands = unwrapExpression(option.value, WRAPPERS);
         if (typeof islands?.value !== "boolean") return unreadable;
         if (islands.value === false) plugin.islandsDisabled = { node: option };
       }
@@ -237,12 +242,6 @@ function readPlugin(file: string, text: string): PluginMeta | undefined {
 }
 
 const FUNCTION_TYPES = new Set(["FunctionExpression", "ArrowFunctionExpression"]);
-
-function unwrap(node: AnyNode): AnyNode {
-  let current = node;
-  while (WRAPPERS.has(current?.type)) current = current.expression;
-  return current;
-}
 
 /**
  * Whether island renders can happen: experimental.componentIslands is not turned off and the app

@@ -11,6 +11,7 @@ import {
   walkScriptLocal,
 } from "./shared.js";
 import { singleMethodCheck } from "./request-helpers.js";
+import { parentOf } from "../../../core/ast.js";
 
 export const preferAssertMethod = createRule({
   meta: {
@@ -60,8 +61,8 @@ export const preferAssertMethod = createRule({
 
 function isUnconditionalGuard(node: AnyNode): boolean {
   let current = node;
-  while (current.__doctorParent) {
-    const parent = current.__doctorParent;
+  while (parentOf(current)) {
+    const parent = parentOf(current);
     if (parent.type === "BlockStatement" || parent.type === "Program") {
       for (const statement of parent.body) {
         if (statement === current) break;
@@ -90,12 +91,12 @@ function isUnconditionalGuard(node: AnyNode): boolean {
 }
 
 function enclosingFunction(node: AnyNode): AnyNode {
-  let current = node.__doctorParent;
+  let current = parentOf(node);
   while (
     current &&
     !/^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpression)$/.test(current.type)
   )
-    current = current.__doctorParent;
+    current = parentOf(current);
   return current;
 }
 

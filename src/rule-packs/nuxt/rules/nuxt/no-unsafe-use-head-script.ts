@@ -2,11 +2,11 @@ import type { RuleContext } from "../../../../core/index.js";
 import {
   resolveLexicalBinding,
   staticMemberName,
-  unwrapExpression,
 } from "../../../../core/internal/request-values.js";
 import { nearestFunctionOrProgram, walkScriptLocal } from "../../../../core/rule-authoring.js";
 import { importedName } from "./module-scope-state.js";
 import { AnyNode, createRule, report } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 const SCRIPT_SOURCE_FIELDS = new Set(["src", "innerHTML", "textContent", "children"]);
 const VUE_VALUE_WRAPPERS = new Set([
@@ -169,7 +169,7 @@ function hasDynamicHeadScript(
       )) {
         if (plainStartupEntry && write.start >= call.end && write.end > refreshAt) {
           if (!retainsEntry || !key || value === UNKNOWN_VALUE) continue;
-          const direct = stored(value, write) ?? unwrapExpression(value);
+          const direct = stored(value, write) ?? unwrapExpression(value, TYPE_AND_PARENS);
           if (
             ["CallExpression", "ArrowFunctionExpression", "FunctionExpression"].includes(
               direct?.type,
@@ -287,7 +287,7 @@ function hasDynamicHeadScript(
 
   const projecting = new Set<AnyNode>();
   function stored(input: AnyNode, read: AnyNode): AnyNode {
-    const node = unwrapExpression(input);
+    const node = unwrapExpression(input, TYPE_AND_PARENS);
     if (!node || projecting.has(node)) return null;
     projecting.add(node);
     try {
@@ -343,7 +343,10 @@ function hasDynamicHeadScript(
   }
 
   for (const operation of precedingWrites(call, cache)) {
-    const target = unwrapExpression(operation.left ?? operation.argument ?? operation.callee);
+    const target = unwrapExpression(
+      operation.left ?? operation.argument ?? operation.callee,
+      TYPE_AND_PARENS,
+    );
     if (target?.type !== "MemberExpression") continue;
     const receiver = stored(target.object, operation);
     const key = writtenMemberName(target);
@@ -474,7 +477,8 @@ function startupErrorBoundaries(ctx: RuleContext, call: AnyNode): AnyNode[] {
   walkScriptLocal(setup.body, (node) => {
     if (node.start < call.end || nearestFunctionOrProgram(node) !== setup) return;
     const showError = node.type === "CallExpression" && ctx.helpers.isCall(node, "showError");
-    const awaited = node.type === "AwaitExpression" && unwrapExpression(node.argument);
+    const awaited =
+      node.type === "AwaitExpression" && unwrapExpression(node.argument, TYPE_AND_PARENS);
     const canReject =
       awaited && (awaited.type === "CallExpression" || awaited.type === "ImportExpression");
     if (!showError && node.type !== "ThrowStatement" && !canReject) return;
@@ -487,9 +491,9 @@ function startupErrorBoundaries(ctx: RuleContext, call: AnyNode): AnyNode[] {
 
 function caughtInside(node: AnyNode, setup: AnyNode): boolean {
   for (
-    let child = node, parent = child.__doctorParent;
+    let child = node, parent = parentOf(child);
     parent && parent !== setup;
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (parent.type === "TryStatement" && parent.block === child && parent.handler) return true;
   }
@@ -503,8 +507,8 @@ function isPrimitiveLiteral(node: AnyNode): boolean {
 function isPluginSetup(ctx: RuleContext, call: AnyNode): boolean {
   const setup = nearestFunctionOrProgram(call);
   if (setup.type !== "ArrowFunctionExpression" && setup.type !== "FunctionExpression") return false;
-  const parent = setup.__doctorParent;
-  const options = parent?.__doctorParent;
+  const parent = parentOf(setup);
+  const options = parentOf(parent);
   const input =
     parent?.type === "Property" &&
     parent.value === setup &&
@@ -513,7 +517,7 @@ function isPluginSetup(ctx: RuleContext, call: AnyNode): boolean {
     options?.type === "ObjectExpression"
       ? options
       : setup;
-  const registration = input.__doctorParent;
+  const registration = parentOf(input);
   return (
     registration?.type === "CallExpression" &&
     registration.arguments[0] === input &&
@@ -522,13 +526,13 @@ function isPluginSetup(ctx: RuleContext, call: AnyNode): boolean {
 }
 
 function isNuxtReadyCallback(ctx: RuleContext, call: AnyNode): boolean {
-  for (let node = call.__doctorParent; node; node = node.__doctorParent) {
-    const parent = node.__doctorParent;
+  for (let node = parentOf(call); node; node = parentOf(node)) {
+    const parent = parentOf(node);
     if (
       (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") &&
       parent?.type === "CallExpression" &&
       parent.arguments[0] === node &&
-      importedName(ctx, unwrapExpression(parent.callee), (source) =>
+      importedName(ctx, unwrapExpression(parent.callee, TYPE_AND_PARENS), (source) =>
         NUXT_READY_SOURCES.test(source),
       ) === "onNuxtReady"
     )
@@ -572,7 +576,7 @@ function mayChangeComputedDependencies(setter: AnyNode): boolean {
 }
 
 function writtenMemberName(node: AnyNode): string | undefined {
-  const property = unwrapExpression(node.property);
+  const property = unwrapExpression(node.property, TYPE_AND_PARENS);
   return node.computed && property?.type === "Literal" && typeof property.value === "number"
     ? String(property.value)
     : staticMemberName(node);
@@ -596,7 +600,7 @@ function unorderedEntries(entries: AnyNode[]): AnyNode {
 }
 
 function integerArgument(input: AnyNode): number | undefined {
-  const node = unwrapExpression(input);
+  const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (node?.type === "Literal" && Number.isSafeInteger(node.value)) return node.value;
   if (
     node?.type === "UnaryExpression" &&
@@ -639,7 +643,7 @@ function replayArrayWrite(
   }
   if (method === "splice") {
     if (value.length === 0) return entries;
-    const startNode = unwrapExpression(value[0]);
+    const startNode = unwrapExpression(value[0], TYPE_AND_PARENS);
     const atEnd = staticMemberName(startNode) === "length" && isReceiver(startNode.object);
     const start = atEnd && ordered ? entries.length : integerArgument(startNode);
     const count = integerArgument(value[1]);
@@ -738,7 +742,7 @@ function alternatives(previous: AnyNode, value: AnyNode): AnyNode {
 
 function precedingWrites(call: AnyNode, cache: WeakMap<object, AnyNode[]>): AnyNode[] {
   let program = call;
-  while (program.__doctorParent) program = program.__doctorParent;
+  while (parentOf(program)) program = parentOf(program);
   let writes = cache.get(program);
   if (!writes) {
     const collected: AnyNode[] = [];
@@ -771,7 +775,7 @@ function writeRelation(
     anchor = call;
   }
   const ancestors = new Set<AnyNode>();
-  for (let node = anchor; node; node = node.__doctorParent) {
+  for (let node = anchor; node; node = parentOf(node)) {
     ancestors.add(node);
     if (node === scope) break;
     if (nearestFunctionOrProgram(node) === node) anchor = node;
@@ -787,9 +791,9 @@ function writeRelation(
     )
   ) {
     for (
-      let child = call, parent = child.__doctorParent;
+      let child = call, parent = parentOf(child);
       parent;
-      child = parent, parent = parent.__doctorParent
+      child = parent, parent = parentOf(parent)
     ) {
       if (parent.type === "BlockStatement" || parent.type === "Program") {
         for (const statement of parent.body) {
@@ -807,9 +811,9 @@ function writeRelation(
     }
   }
   for (
-    let child = write, parent = child.__doctorParent;
+    let child = write, parent = parentOf(child);
     parent && parent !== scope;
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (ancestors.has(child)) return;
     if (ancestors.has(parent) && (parent.type === "BlockStatement" || parent.type === "Program"))
@@ -879,7 +883,7 @@ function expressionResults(
   visit: (node: AnyNode, kind: number) => boolean,
   bindings = new Set<AnyNode>(),
 ): boolean {
-  const node = unwrapExpression(input);
+  const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (
     !node ||
     node === MISSING_VALUE ||
@@ -1045,7 +1049,7 @@ function containsBreakToLabel(node: AnyNode, label: string | undefined): boolean
 }
 
 function staticTruthiness(input: AnyNode): boolean | null {
-  const node = unwrapExpression(input);
+  const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (
     [
       "ObjectExpression",
@@ -1182,7 +1186,7 @@ function isRuntimeSource(resolve: ResolveValue, node: AnyNode): boolean {
       return false;
     case "Identifier": {
       const binding = resolveLexicalBinding(node);
-      if (!binding || binding.__doctorParent?.type === "ImportDeclaration") return false;
+      if (!binding || parentOf(binding)?.type === "ImportDeclaration") return false;
       return !isConstant(binding);
     }
     case "TemplateLiteral":
@@ -1204,7 +1208,7 @@ function objectProperties(
     input: AnyNode,
     read?: AnyNode,
   ): { properties: Map<string, AnyNode>; opaque: boolean } => {
-    const value = unwrapExpression(input);
+    const value = unwrapExpression(input, TYPE_AND_PARENS);
     if (value?.type === "Identifier") {
       const binding = resolveLexicalBinding(value);
       if (isConstant(binding) && !seen.has(binding)) {
@@ -1247,7 +1251,7 @@ function isConstant(binding: AnyNode): boolean {
   return (
     binding?.type === "VariableDeclarator" &&
     binding.id.type === "Identifier" &&
-    binding.__doctorParent?.kind === "const"
+    parentOf(binding)?.kind === "const"
   );
 }
 

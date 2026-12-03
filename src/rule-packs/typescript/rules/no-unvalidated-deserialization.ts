@@ -13,6 +13,7 @@ import {
   unwrapExpression,
   type AnyNode,
 } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const ruleId = "typescript/boundaries/no-unvalidated-deserialization";
 const globalObjectNames = new Set(["globalThis", "window"]);
@@ -287,7 +288,7 @@ function memberPropertyName(node: AnyNode): string | null {
 }
 
 function containingFunction(node: AnyNode): AnyNode {
-  let current = node?.__doctorParent ?? node?.parent;
+  let current = parentOf(node) ?? node?.parent;
   while (current) {
     if (
       current.type === "ArrowFunctionExpression" ||
@@ -296,7 +297,7 @@ function containingFunction(node: AnyNode): AnyNode {
     ) {
       return current;
     }
-    current = current.__doctorParent ?? current.parent;
+    current = parentOf(current) ?? current.parent;
   }
   return null;
 }

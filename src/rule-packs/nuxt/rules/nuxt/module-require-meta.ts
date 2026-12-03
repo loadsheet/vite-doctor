@@ -4,9 +4,9 @@ import {
   findProperty,
   packageModuleEntry,
   staticStringValue,
-  unwrapExpression,
 } from "./module-authoring.js";
 import { diagnostics } from "../../diagnostics.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/module/require-meta";
 const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/;
@@ -28,7 +28,7 @@ export const moduleRequireMeta = createRule({
       Program(node: AnyNode) {
         const found = findDefaultNuxtModuleDefinition(node);
         if (!found) return;
-        const definition = unwrapExpression(found.definition);
+        const definition = unwrapExpression(found.definition, TYPE_AND_PARENS);
         const shape = readModuleShape(definition, found.typeArguments);
         if (!shape) return;
         const anchor = shape.metaProperty ?? found.call.callee;
@@ -87,7 +87,7 @@ function readModuleShape(definition: AnyNode, typeArguments: AnyNode): ModuleSha
   if (definition?.type !== "ObjectExpression") return null;
   if (definition.properties?.some((property: AnyNode) => property.type !== "Property")) return null;
   const metaProperty = findProperty(definition, "meta");
-  const meta = metaProperty ? unwrapExpression(metaProperty.value) : undefined;
+  const meta = metaProperty ? unwrapExpression(metaProperty.value, TYPE_AND_PARENS) : undefined;
   if (metaProperty && meta?.type !== "ObjectExpression") return null;
   if (meta?.properties?.some((property: AnyNode) => property.type !== "Property")) return null;
   const setup = findProperty(definition, "setup")?.value;

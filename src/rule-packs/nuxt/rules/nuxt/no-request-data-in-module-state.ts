@@ -1,5 +1,5 @@
 import type { RuleContext } from "../../../../core/index.js";
-import { holdsRequestValue, unwrapExpression } from "../../../../core/internal/request-values.js";
+import { holdsRequestValue } from "../../../../core/internal/request-values.js";
 import {
   blockRange,
   importedName,
@@ -19,6 +19,7 @@ import {
   report,
   walkScriptLocal,
 } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/ssr/no-request-data-in-module-state";
 const STATE_FACTORIES = new Map<string, Shape>([
@@ -128,7 +129,7 @@ function stateBindings(ctx: RuleContext, program: AnyNode) {
 
 // Map and Set state belongs to NUXT0084, which reports it with a broader notion of request data.
 function stateShape(ctx: RuleContext, input: AnyNode): Shape | null {
-  const init = unwrapExpression(input);
+  const init = unwrapExpression(input, TYPE_AND_PARENS);
   if (init?.type === "ObjectExpression" || init?.type === "ArrayExpression") return "object";
   if (init?.type !== "CallExpression") return null;
   const name = importedName(ctx, init.callee, (source) => VUE_SOURCES.test(source));
@@ -139,16 +140,13 @@ function stateShape(ctx: RuleContext, input: AnyNode): Shape | null {
 function writtenValues(reference: AnyNode, shape: Shape): AnyNode[] {
   const path: AnyNode[] = [];
   let target = reference;
-  while (
-    target.__doctorParent?.type === "MemberExpression" &&
-    target.__doctorParent.object === target
-  ) {
-    target = target.__doctorParent;
+  while (parentOf(target)?.type === "MemberExpression" && parentOf(target).object === target) {
+    target = parentOf(target);
     path.push(target);
   }
   const reachesState = (depth: number) =>
     shape === "object" || (depth >= 1 && !path[0].computed && path[0].property?.name === "value");
-  const parent = target.__doctorParent;
+  const parent = parentOf(target);
   if (parent?.type === "AssignmentExpression" && parent.left === target && path.length) {
     return reachesState(path.length) ? [parent.right] : [];
   }
@@ -163,7 +161,7 @@ function writtenValues(reference: AnyNode, shape: Shape): AnyNode[] {
     reachesState(path.length - 1)
   )
     return parent.arguments ?? [];
-  const call = target.__doctorParent;
+  const call = parentOf(target);
   if (
     call?.type === "CallExpression" &&
     call.arguments?.[0] === target &&
@@ -175,7 +173,7 @@ function writtenValues(reference: AnyNode, shape: Shape): AnyNode[] {
 }
 
 function isObjectAssign(callee: AnyNode) {
-  const node = unwrapExpression(callee);
+  const node = unwrapExpression(callee, TYPE_AND_PARENS);
   return (
     node?.type === "MemberExpression" &&
     !node.computed &&
@@ -196,20 +194,20 @@ function isServerWrite(ctx: RuleContext, node: AnyNode, setup: SourceRange | nul
 function runsDuringSsr(ctx: RuleContext, callback: AnyNode): boolean | undefined {
   if (callback?.type !== "FunctionExpression" && callback?.type !== "ArrowFunctionExpression")
     return;
-  const call = callback.__doctorParent;
+  const call = parentOf(callback);
   if (call?.type !== "CallExpression" || !call.arguments.includes(callback)) return;
-  const name = importedName(ctx, unwrapExpression(call.callee), (source) =>
+  const name = importedName(ctx, unwrapExpression(call.callee, TYPE_AND_PARENS), (source) =>
     VUE_SOURCES.test(source),
   );
   if (name === "watch") {
     if (call.arguments?.[1] !== callback) return false;
-    const options = unwrapExpression(call.arguments[2]);
+    const options = unwrapExpression(call.arguments[2], TYPE_AND_PARENS);
     return option(options, "immediate") === true;
   }
   if (name === "watchPostEffect") return false;
   if (name === "watchSyncEffect") return true;
   if (name === "watchEffect") {
-    const options = unwrapExpression(call.arguments?.[1]);
+    const options = unwrapExpression(call.arguments?.[1], TYPE_AND_PARENS);
     const flush = option(options, "flush");
     return flush === undefined || flush === "pre" || flush === "sync";
   }
@@ -226,7 +224,7 @@ function option(options: AnyNode, name: string): unknown {
   );
   if (!property) return undefined;
   return property.type === "Property" && !property.computed
-    ? (unwrapExpression(property.value)?.value ?? null)
+    ? (unwrapExpression(property.value, TYPE_AND_PARENS)?.value ?? null)
     : null;
 }
 
@@ -242,7 +240,7 @@ function requestSources(ctx: RuleContext, setup: SourceRange | null) {
 }
 
 function isRequestComposableCall(ctx: RuleContext, call: AnyNode) {
-  const callee = unwrapExpression(call.callee);
+  const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
   const name = importedName(
     ctx,
     callee,
@@ -253,11 +251,12 @@ function isRequestComposableCall(ctx: RuleContext, call: AnyNode) {
 }
 
 function isRouteMiddlewareCallback(ctx: RuleContext, fn: AnyNode) {
-  const call = fn.__doctorParent;
+  const call = parentOf(fn);
   return (
     call?.type === "CallExpression" &&
-    unwrapExpression(call.arguments?.[0]) === fn &&
-    importedName(ctx, unwrapExpression(call.callee), (source) => NUXT_SOURCES.test(source)) ===
-      "defineNuxtRouteMiddleware"
+    unwrapExpression(call.arguments?.[0], TYPE_AND_PARENS) === fn &&
+    importedName(ctx, unwrapExpression(call.callee, TYPE_AND_PARENS), (source) =>
+      NUXT_SOURCES.test(source),
+    ) === "defineNuxtRouteMiddleware"
   );
 }

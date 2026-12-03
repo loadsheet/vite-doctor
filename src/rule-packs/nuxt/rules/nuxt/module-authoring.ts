@@ -2,10 +2,7 @@ import { resolve } from "pathe";
 import type { NuxtModuleDefinition, RuleContext, RuleFileSystem } from "../../../../core/index.js";
 import { toPosixPath } from "./shared.js";
 
-export {
-  findDefaultNuxtModuleDefinition,
-  unwrapExpression,
-} from "../../../../core/internal/nuxt-module-inventory.js";
+export { findDefaultNuxtModuleDefinition } from "../../../../core/internal/nuxt-module-inventory.js";
 
 export const NUXT_KIT_SOURCES = new Set(["@nuxt/kit", "nuxt/kit"]);
 

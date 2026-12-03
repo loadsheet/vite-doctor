@@ -2,6 +2,7 @@ import { isPostMountBranch } from "./first-render.js";
 import { AnyNode, createRule, report } from "./shared.js";
 import { vueSsrEvidence } from "./ssr-evidence.js";
 import { createSsrValueTracer, unwrap, type SsrValue } from "./ssr-values.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/ssr/no-random-or-local-time-render";
 const FUNCTION_TYPES = new Set([
@@ -67,7 +68,7 @@ export const noRandomOrLocalTimeRender = createRule({
 function isSfcSetupValue(node: AnyNode): boolean {
   const fn = enclosingFunction(node);
   if (!fn) return true;
-  const call = fn.__doctorParent;
+  const call = parentOf(fn);
   return (
     call?.type === "CallExpression" &&
     call.arguments?.[0] === fn &&
@@ -79,7 +80,7 @@ function isSfcSetupValue(node: AnyNode): boolean {
 /** Whether `node` is evaluated while a render function builds vnodes. */
 function isRenderContext(node: AnyNode): boolean {
   let child = node;
-  for (let parent = node.__doctorParent; parent; child = parent, parent = parent.__doctorParent) {
+  for (let parent = parentOf(node); parent; child = parent, parent = parentOf(parent)) {
     if (parent.type === "JSXElement" || parent.type === "JSXFragment") return true;
     if (parent.type === "CallExpression" && parent.callee !== child && isH(parent)) return true;
     if (FUNCTION_TYPES.has(parent.type) && isRenderFunction(parent)) return true;
@@ -94,7 +95,7 @@ function isH(call: AnyNode): boolean {
 
 /** A `render` option, or the function a component's `setup` returns. */
 function isRenderFunction(fn: AnyNode): boolean {
-  const parent = fn.__doctorParent;
+  const parent = parentOf(fn);
   if (
     parent?.type === "Property" &&
     parent.value === fn &&
@@ -111,13 +112,13 @@ function isRenderFunction(fn: AnyNode): boolean {
 }
 
 function enclosingFunction(node: AnyNode): AnyNode {
-  let current = node.__doctorParent;
-  while (current && !FUNCTION_TYPES.has(current.type)) current = current.__doctorParent;
+  let current = parentOf(node);
+  while (current && !FUNCTION_TYPES.has(current.type)) current = parentOf(current);
   return current;
 }
 
 function isSetupFunction(fn: AnyNode): boolean {
-  const property = fn.__doctorParent;
+  const property = parentOf(fn);
   if (property?.type === "Property" && property.value === fn)
     return (property.key?.name ?? property.key?.value) === "setup";
   // defineComponent((props) => () => h(...))

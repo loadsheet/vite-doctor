@@ -5,6 +5,7 @@ import {
 } from "../../../core/internal/request-values.js";
 import { isHttpMethod } from "../../h3/rules/request-helpers.js";
 import type { AnyNode } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const H3_SOURCES = /^(?:h3|nitro\/h3|nitropack\/runtime(?:\/.*)?|#imports)$/;
 // `event.context` fields that describe the matched route rather than the visitor.
@@ -13,7 +14,7 @@ const ROUTE_CONTEXT = new Set(["params", "matchedRoute", "cache", "_nitro"]);
 export function isInIfStatementTest(node: AnyNode) {
   let current = node;
   while (current) {
-    const parent = current.__doctorParent;
+    const parent = parentOf(current);
     if (!parent) return false;
     if (parent.type === "IfStatement" && parent.test === current) return true;
     current = parent;
@@ -73,7 +74,7 @@ export function eventReaderDependency(name: string, args: AnyNode[]): EventReque
 }
 
 function nextMember(node: AnyNode) {
-  const parent = node?.__doctorParent;
+  const parent = parentOf(node);
   return parent?.type === "MemberExpression" && parent.object === node ? parent : undefined;
 }
 
@@ -95,7 +96,7 @@ export function eventMemberDependency(member: AnyNode): EventRequestRead | null 
   if (!headers) return null;
   const access = nextMember(headers);
   const property = staticMemberName(access);
-  const call = access?.__doctorParent;
+  const call = parentOf(access);
   const header =
     field === "headers"
       ? (property === "get" || property === "has") &&

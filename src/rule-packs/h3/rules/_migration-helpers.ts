@@ -4,7 +4,7 @@ import {
   perFile,
   type ScopeReference,
 } from "../../../core/internal/script-scope.js";
-import { type AnyNode, h3ExportName, isH3AppReceiver, isH3HandlerFile } from "./shared.js";
+import { type AnyNode, h3ExportName, isH3AppReceiver, isH3HandlerFile, unwrap } from "./shared.js";
 
 const h3SourcePattern = /["'](?:h3|nitro\/h3|h3\/[\w-]+)["']/;
 
@@ -17,12 +17,6 @@ export function mayReferenceH3App(ctx: RuleContext): boolean {
 }
 
 /** A property's static key: an identifier, or a string or number literal. */
-export function propertyKey(property: AnyNode): string | null {
-  if (property?.type !== "Property") return null;
-  if (!property.computed && property.key?.type === "Identifier") return property.key.name;
-  return property.key?.type === "Literal" ? String(property.key.value) : null;
-}
-
 /** A member expression's static property name, written as `a.b`, `a["b"]`, or ``a[`b`]``. */
 export function memberName(node: AnyNode): string | null {
   if (node?.type !== "MemberExpression") return null;
@@ -119,18 +113,4 @@ function referencesByOffset(ctx: RuleContext): Map<number, ScopeReference> | nul
       return null;
     }
   });
-}
-
-export function unwrap(node: AnyNode): AnyNode {
-  let current = node;
-  while (
-    current &&
-    (current.type === "ParenthesizedExpression" ||
-      current.type === "TSNonNullExpression" ||
-      current.type === "TSAsExpression" ||
-      current.type === "TSSatisfiesExpression" ||
-      current.type === "ChainExpression")
-  )
-    current = current.expression;
-  return current;
 }

@@ -8,9 +8,9 @@ import {
   moduleDefinitionScope,
   pathExistsFrom,
   staticStringValue,
-  unwrapExpression,
 } from "./module-authoring.js";
 import { diagnostics } from "../../diagnostics.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/module/resolve-runtime-paths";
 
@@ -174,10 +174,12 @@ function pathLiterals(
   argument: AnyNode,
   shape: PathArgument,
 ): Array<{ literal: AnyNode; option?: string }> {
-  const value = unwrapExpression(argument);
+  const value = unwrapExpression(argument, TYPE_AND_PARENS);
   if (!value) return [];
   const isArray = value.type === "ArrayExpression";
-  const items: AnyNode[] = isArray ? value.elements.map(unwrapExpression) : [value];
+  const items: AnyNode[] = isArray
+    ? value.elements.map((node: AnyNode) => unwrapExpression(node, TYPE_AND_PARENS))
+    : [value];
   const candidates = items.flatMap((item): Array<{ literal: AnyNode; option?: string }> => {
     if (shape.kind === "strings") return [{ literal: item }];
     if (shape.kind === "string-or-object" && item?.type !== "ObjectExpression") {
@@ -185,7 +187,9 @@ function pathLiterals(
     }
     if (shape.kind !== "objects" && isArray) return [];
     const property = findProperty(item, shape.key);
-    return property ? [{ literal: unwrapExpression(property.value), option: shape.key }] : [];
+    return property
+      ? [{ literal: unwrapExpression(property.value, TYPE_AND_PARENS), option: shape.key }]
+      : [];
   });
   return candidates.filter(({ literal }) => {
     const text = staticStringValue(literal);
@@ -197,7 +201,7 @@ function resolverBinding(
   declarator: AnyNode,
   createResolverNames: Set<string>,
 ): Omit<ResolverBinding, "scope"> | undefined {
-  const init = unwrapExpression(declarator.init);
+  const init = unwrapExpression(declarator.init, TYPE_AND_PARENS);
   if (
     init?.type !== "CallExpression" ||
     init.callee?.type !== "Identifier" ||

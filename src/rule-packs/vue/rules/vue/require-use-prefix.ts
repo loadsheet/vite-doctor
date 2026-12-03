@@ -9,6 +9,12 @@ import {
 } from "../../../../core/internal/script-scope.js";
 import { AnyNode, createRule, namePattern, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import {
+  parentOf,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  patternNames,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "vue/composables/require-use-prefix";
 
@@ -173,9 +179,12 @@ function maySignalSetupContext(
     }
   }
   const calleeNames = (call: AnyNode): unknown[] => {
-    const callee = unwrapExpression(call.callee);
+    const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
     if (callee?.type === "Identifier") return [callee.name, ...(imported.get(callee.name) ?? [])];
-    const object = callee?.type === "MemberExpression" ? unwrapExpression(callee.object) : null;
+    const object =
+      callee?.type === "MemberExpression"
+        ? unwrapExpression(callee.object, TYPE_PARENS_CHAIN)
+        : null;
     if (object?.type !== "Identifier" || !namespaces.has(object.name)) return [];
     return [callee.property?.name, callee.property?.value];
   };
@@ -298,7 +307,7 @@ function composableEvidence(ctx: RuleContext, current: ModuleAnalysis) {
   function callUsesVue(call: AnyNode, module: ModuleAnalysis): boolean {
     const api = callIdentity(call, module.bindings);
     if (!api) {
-      const callee = unwrapExpression(call.callee);
+      const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
       const fn = callee?.type === "Identifier" && localFunction(callee, module.bindings);
       return Boolean(fn) && usesVue(fn, module);
     }
@@ -389,7 +398,7 @@ function routerDefaultOptions(args: AnyNode[], bindings: Bindings): number {
       !bindings.get(offset(node))?.defs.length);
   const usesDefault = (index: number) => {
     if (args.slice(0, index + 1).some((arg) => arg.type === "SpreadElement")) return false;
-    const options = unwrapExpression(args[index]);
+    const options = unwrapExpression(args[index], TYPE_PARENS_CHAIN);
     if (!options || isUndefined(options)) return true;
     if (options.type !== "ObjectExpression") return false;
     const properties = new Map<string, AnyNode>();
@@ -400,7 +409,9 @@ function routerDefaultOptions(args: AnyNode[], bindings: Bindings): number {
       properties.set(String(key), property.value);
     }
     return ["route", "router"].some(
-      (key) => !properties.has(key) || isUndefined(unwrapExpression(properties.get(key))),
+      (key) =>
+        !properties.has(key) ||
+        isUndefined(unwrapExpression(properties.get(key), TYPE_PARENS_CHAIN)),
     );
   };
   return (usesDefault(1) ? 1 << 1 : 0) | (usesDefault(2) ? 1 << 2 : 0);
@@ -463,19 +474,6 @@ function declaredNames(declaration: AnyNode): string[] {
   );
 }
 
-// `export const [provideCounter, useCounter] = createInjectionState(...)` exports both names.
-function patternNames(pattern: AnyNode): string[] {
-  if (pattern?.type === "Identifier") return [pattern.name];
-  if (pattern?.type === "ArrayPattern") return (pattern.elements ?? []).flatMap(patternNames);
-  if (pattern?.type === "ObjectPattern")
-    return (pattern.properties ?? []).flatMap((property: AnyNode) =>
-      patternNames(property.type === "RestElement" ? property.argument : property.value),
-    );
-  if (pattern?.type === "AssignmentPattern") return patternNames(pattern.left);
-  if (pattern?.type === "RestElement") return patternNames(pattern.argument);
-  return [];
-}
-
 function moduleExportName(node: AnyNode): string {
   return node?.type === "Identifier" ? node.name : node?.value;
 }
@@ -484,7 +482,10 @@ function localFunction(identifier: AnyNode, bindings: Bindings): AnyNode {
   const variable = bindings.get(offset(identifier));
   for (const definition of variable?.defs ?? []) {
     if (definition.type === "FunctionName") return definition.node;
-    const init = definition.type === "Variable" ? unwrapExpression(definition.node.init) : null;
+    const init =
+      definition.type === "Variable"
+        ? unwrapExpression<AnyNode>(definition.node.init, TYPE_PARENS_CHAIN)
+        : null;
     if (isFunctionNode(init)) return init;
   }
   return undefined;
@@ -525,7 +526,7 @@ function exportedFunctions(program: AnyNode): ExportedFunction[] {
       locals.set(declaration.id.name, declaration);
     if (declaration?.type === "VariableDeclaration") {
       for (const declarator of declaration.declarations ?? []) {
-        const init = unwrapExpression(declarator.init);
+        const init = unwrapExpression(declarator.init, TYPE_PARENS_CHAIN);
         if (declarator.id?.type === "Identifier" && isFunctionNode(init))
           locals.set(declarator.id.name, init);
       }
@@ -540,7 +541,7 @@ function exportedFunctions(program: AnyNode): ExportedFunction[] {
       exported.push({ name: declaration.id.name, nameNode: declaration.id, fn: declaration });
     } else if (declaration?.type === "VariableDeclaration") {
       for (const declarator of declaration.declarations ?? []) {
-        const init = unwrapExpression(declarator.init);
+        const init = unwrapExpression(declarator.init, TYPE_PARENS_CHAIN);
         if (declarator.id?.type === "Identifier" && isFunctionNode(init))
           exported.push({ name: declarator.id.name, nameNode: declarator.id, fn: init });
       }
@@ -560,7 +561,7 @@ function exportedFunctions(program: AnyNode): ExportedFunction[] {
 
 function localNameNode(fn: AnyNode): AnyNode {
   if (fn.id) return fn.id;
-  const parent = fn.__doctorParent;
+  const parent = parentOf(fn);
   return parent?.type === "VariableDeclarator" ? parent.id : null;
 }
 
@@ -588,9 +589,9 @@ interface ApiIdentity {
 }
 
 function callIdentity(call: AnyNode, bindings: Bindings): ApiIdentity | null {
-  const callee = unwrapExpression(call.callee);
+  const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
   const member = callee?.type === "MemberExpression";
-  const identifier = member ? unwrapExpression(callee.object) : callee;
+  const identifier = member ? unwrapExpression(callee.object, TYPE_PARENS_CHAIN) : callee;
   if (identifier?.type !== "Identifier") return null;
   const variable = bindings.get(offset(identifier));
   if (!variable) return member ? null : { name: identifier.name };
@@ -624,7 +625,7 @@ function callIdentity(call: AnyNode, bindings: Bindings): ApiIdentity | null {
 }
 
 function guardName(node: AnyNode, bindings: Bindings): string | null {
-  const target = unwrapExpression(node);
+  const target = unwrapExpression(node, TYPE_PARENS_CHAIN);
   if (target?.type === "Identifier") {
     const variable = bindings.get(offset(target));
     if (
@@ -634,7 +635,7 @@ function guardName(node: AnyNode, bindings: Bindings): string | null {
       return null;
     const definition = variable.defs[0];
     if (definition?.type !== "Variable" || definition.parent.kind !== "const") return null;
-    const init = unwrapExpression(definition.node.init);
+    const init = unwrapExpression<AnyNode>(definition.node.init, TYPE_PARENS_CHAIN);
     if (init?.type !== "CallExpression") return null;
     return guardName(init, bindings);
   }
@@ -644,7 +645,7 @@ function guardName(node: AnyNode, bindings: Bindings): string | null {
 }
 
 function guaranteesContext(test: AnyNode, truth: boolean, bindings: Bindings): boolean {
-  const node = unwrapExpression(test);
+  const node = unwrapExpression(test, TYPE_PARENS_CHAIN);
   if (!node) return false;
   if (node.type === "UnaryExpression" && node.operator === "!")
     return guaranteesContext(node.argument, !truth, bindings);
@@ -803,21 +804,4 @@ function isFunctionNode(node: AnyNode) {
     node?.type === "FunctionExpression" ||
     node?.type === "ArrowFunctionExpression"
   );
-}
-
-function unwrapExpression(node: AnyNode): AnyNode {
-  let current = node;
-  while (
-    current &&
-    [
-      "TSAsExpression",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "TSTypeAssertion",
-      "ParenthesizedExpression",
-      "ChainExpression",
-    ].includes(current.type)
-  )
-    current = current.expression;
-  return current;
 }

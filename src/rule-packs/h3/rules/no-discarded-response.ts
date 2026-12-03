@@ -1,4 +1,4 @@
-import { parentOf, unwrapExpression } from "./_errors-helpers.js";
+import { unwrapExpression } from "./_errors-helpers.js";
 import {
   canUseNativeH3,
   type AnyNode,
@@ -12,6 +12,7 @@ import {
   report,
   sourceForNode,
 } from "./shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 // In h3 2.0.8 these return a response and write nothing to the event. serveStatic() is left out
 // because it sets response headers on the event itself.

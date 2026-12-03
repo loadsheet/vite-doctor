@@ -1,12 +1,12 @@
 import { isAbsolute, join, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
-import { unwrapExpression } from "../../../../core/internal/nuxt-module-inventory.js";
 import { autoRegisteredNuxtLayers } from "../../../../core/internal/runtime-graph.js";
 import { parseScriptResult } from "../../../../core/internal/script.js";
 import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { NUXT_CONFIG_FILES, inferNuxtAppSourceDirectory } from "./app-source-directory.js";
 import { NUXT_APP_DIRS, createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 export const preferAppDirectoryPlacement = createRule({
   meta: {
@@ -320,7 +320,10 @@ function layerRoots(ctx: RuleContext, root: string, options: Map<string, AnyNode
     const entries = value.type === "ArrayExpression" ? value.elements : [value];
     for (const entry of entries) {
       if (entry?.type === "ArrayExpression" && entry.elements.length > 1) return null;
-      const node = unwrapExpression(entry?.type === "ArrayExpression" ? entry.elements[0] : entry);
+      const node = unwrapExpression(
+        entry?.type === "ArrayExpression" ? entry.elements[0] : entry,
+        TYPE_AND_PARENS,
+      );
       if (!node || !isString(node) || !/^\.{1,2}\//.test(node.value)) return null;
       roots.push(resolve(root, node.value));
     }
@@ -358,8 +361,11 @@ function localModuleFiles(
   for (const list of config.moduleLists) {
     if (list?.type !== "ArrayExpression") return null;
     for (const element of list.elements) {
-      const entry = unwrapExpression(element);
-      const node = unwrapExpression(entry?.type === "ArrayExpression" ? entry.elements[0] : entry);
+      const entry = unwrapExpression(element, TYPE_AND_PARENS);
+      const node = unwrapExpression(
+        entry?.type === "ArrayExpression" ? entry.elements[0] : entry,
+        TYPE_AND_PARENS,
+      );
       if (!node || (node.type === "Literal" && !node.value)) continue;
       if (!isString(node)) return null;
       const specifier = node.value;
@@ -425,15 +431,16 @@ function readPlacementConfig(ctx: RuleContext, root: string): PlacementConfig | 
   result.text = text;
   const { ast, errors } = parseScriptResult(file, text);
   if (!ast || errors.length || !Array.isArray(ast.body)) return null;
-  let config = unwrapExpression(
+  let config = unwrapExpression<AnyNode>(
     ast.body.find((node) => node.type === "ExportDefaultDeclaration")?.declaration,
+    TYPE_AND_PARENS,
   );
   if (
     config?.type === "CallExpression" &&
     config.callee?.type === "Identifier" &&
     config.callee.name === "defineNuxtConfig"
   ) {
-    config = unwrapExpression(config.arguments[0]);
+    config = unwrapExpression(config.arguments[0], TYPE_AND_PARENS);
   }
   return config?.type === "ObjectExpression" && readOptions(config, result, 0) ? result : null;
 }
@@ -453,14 +460,14 @@ function readOptions(config: AnyNode, result: PlacementConfig, depth: number): b
       return false;
     const key = property.key.name ?? property.key.value;
     if (typeof key !== "string" || key === "__proto__") return false;
-    const value = unwrapExpression(property.value);
+    const value = unwrapExpression(property.value, TYPE_AND_PARENS);
     if (key === "$meta") continue;
     if (key.startsWith("$")) {
       if (depth > 0 || value?.type !== "ObjectExpression") return false;
       const blocks =
         key === "$env"
           ? value.properties.map((env: AnyNode) =>
-              env.type === "Property" ? unwrapExpression(env.value) : undefined,
+              env.type === "Property" ? unwrapExpression(env.value, TYPE_AND_PARENS) : undefined,
             )
           : [value];
       for (const block of blocks) {

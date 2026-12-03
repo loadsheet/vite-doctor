@@ -18,6 +18,7 @@ import { SFC_TEMPLATE_PARSE_OPTIONS } from "../../../../core/internal/template.j
 import { stateEmptyOnServer } from "../../../nuxt/rules/nuxt/browser-global-callers.js";
 import { renderTemplateReads, templateHandlerReads } from "./template-reads.js";
 import { type AnyNode, namePattern } from "./shared.js";
+import { setParent } from "../../../../core/ast.js";
 
 type ResourceKind = "interval" | "timeout" | "observer" | "socket" | "listener";
 
@@ -361,8 +362,7 @@ function createResourceEvidence(ctx: RuleContext, clientComponent: boolean) {
     if (!node || typeof node !== "object" || typeof node.type !== "string") return;
     if (parent) {
       parents.set(node, parent);
-      if (emptyOnServer)
-        Object.defineProperty(node, "__doctorParent", { value: parent, configurable: true });
+      if (emptyOnServer) setParent(node, parent);
     }
     if (node.range) {
       node.start = offset + node.range[0];

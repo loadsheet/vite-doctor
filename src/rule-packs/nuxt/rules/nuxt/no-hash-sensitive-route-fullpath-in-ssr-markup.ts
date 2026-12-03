@@ -9,7 +9,6 @@ import {
   holdsRequestValue,
   resolveLexicalBinding,
   staticMemberName,
-  unwrapExpression,
   type RequestValueSources,
 } from "../../../../core/internal/request-values.js";
 import { findStatementBinding, scriptNodesOfType } from "../../../../core/internal/script-index.js";
@@ -28,6 +27,7 @@ import {
   rendersOnServer,
   type AnyNode,
 } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/routing/no-hash-sensitive-route-fullpath-in-ssr-markup";
 const NO_LOCALS: ReadonlySet<string> = new Set();
@@ -183,8 +183,8 @@ export const noHashSensitiveRouteFullpathInSsrMarkup = createRule({
 });
 
 function isHandlerLookup(expression: ScriptAstNode) {
-  let node = unwrapExpression(expression);
-  if (node.type === "ChainExpression") node = unwrapExpression(node.expression);
+  let node = unwrapExpression(expression, TYPE_AND_PARENS);
+  if (node.type === "ChainExpression") node = unwrapExpression(node.expression, TYPE_AND_PARENS);
   return node.type === "MemberExpression" || node.type === "Identifier";
 }
 
@@ -222,7 +222,7 @@ function usesFullPath(
     return (
       binding.type === "ImportSpecifier" &&
       binding.imported?.name === name &&
-      acceptsSource(binding.__doctorParent?.source?.value)
+      acceptsSource(parentOf(binding)?.source?.value)
     );
   };
 
@@ -235,7 +235,7 @@ function usesFullPath(
     },
     isSource(node) {
       if (staticMemberName(node) === "fullPath") {
-        const object = unwrapExpression(node.object);
+        const object = unwrapExpression(node.object, TYPE_AND_PARENS);
         if (isCallTo(object, "useRoute", isRouterSource)) return true;
         if (object?.type !== "Identifier") return false;
         const binding = bindingOf(object);
@@ -251,9 +251,13 @@ function usesFullPath(
       }
       const binding = templateBinding(node);
       if (binding?.init) {
-        let parent = node.__doctorParent;
-        while (parent && unwrapExpression(parent) === node) parent = parent.__doctorParent;
-        if (parent?.type === "MemberExpression" && unwrapExpression(parent.object) === node)
+        let parent = parentOf(node);
+        while (parent && unwrapExpression(parent, TYPE_AND_PARENS) === node)
+          parent = parentOf(parent);
+        if (
+          parent?.type === "MemberExpression" &&
+          unwrapExpression(parent.object, TYPE_AND_PARENS) === node
+        )
           return false;
         return holdsRequestValue(binding.init, sources);
       }
@@ -285,11 +289,7 @@ function readsCallbackResult(callback: AnyNode, sources: RequestValueSources) {
   for (const node of scriptNodesOfType(body, "ReturnStatement")) {
     if (nearestFunctionOrProgram(node) !== callback) continue;
     if (holdsRequestValue(node.argument, sources)) return true;
-    for (
-      let parent = node.__doctorParent;
-      parent && parent !== callback;
-      parent = parent.__doctorParent
-    ) {
+    for (let parent = parentOf(node); parent && parent !== callback; parent = parentOf(parent)) {
       if (parent.type === "IfStatement") conditions.add(parent.test);
       if (parent.type === "SwitchStatement") {
         conditions.add(parent.discriminant);

@@ -10,6 +10,7 @@ import { templateExpressionText } from "../../../../core/internal/template.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { createRule, type AnyNode } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN, patternNames } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/template/no-dupe-v-else-if";
 
@@ -44,15 +45,6 @@ const PRIMITIVE_BINARY = new Set([
   ">>",
   ">>>",
 ]);
-const TRANSPARENT = new Set([
-  "ParenthesizedExpression",
-  "ChainExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-]);
-
 /**
  * How far a condition can be trusted to give the same result twice in one render: `PROVEN` when
  * it only reads primitive constants, `HEURISTIC` when it also reads refs, computed values, models
@@ -289,7 +281,7 @@ function setupReads(ctx: RuleContext): Reads {
       declaration.id.type === "Identifier" &&
       readable(declaration.id.name) &&
       declared.get(declaration.id.name) === 1 &&
-      isPrimitiveLiteral(unwrap(declaration.init))
+      isPrimitiveLiteral(unwrapExpression(declaration.init, TYPE_PARENS_CHAIN))
     ) {
       proven.add(declaration.id.name);
     }
@@ -359,7 +351,7 @@ function heuristicSetupReads(
   const names = new Set<string>();
   const propsObjects = new Set<string>();
   for (const declaration of declarators) {
-    const init = unwrap(declaration.init);
+    const init = unwrapExpression(declaration.init, TYPE_PARENS_CHAIN);
     const props = definePropsCall(init);
     if (props && declaration.id.type === "ObjectPattern") {
       for (const property of declaration.id.properties) {
@@ -425,7 +417,7 @@ function compileSetup(
     const compiled = sfc.compileScript(descriptor, options);
     for (const dep of compiled.deps ?? []) inputs.add(dep);
     if (!compiled.bindings) return null;
-    let propKeys = runtimePropKeys(unwrap(propsCall?.arguments[0]));
+    let propKeys = runtimePropKeys(unwrapExpression(propsCall?.arguments[0], TYPE_PARENS_CHAIN));
     if (propsCall?.typeArguments) {
       const setup = descriptor.scriptSetup!;
       const statements = compiled.scriptSetupAst ?? [];
@@ -498,7 +490,7 @@ function isRepeatableRef(init: AnyNode, vueImports: ReadonlyMap<string, string>)
     case "ref":
     case "shallowRef": {
       if (args.length === 0) return true;
-      const value = unwrap(args[0]);
+      const value = unwrapExpression(args[0], TYPE_PARENS_CHAIN);
       return (
         args.length === 1 &&
         (isPrimitiveLiteral(value) ||
@@ -507,7 +499,7 @@ function isRepeatableRef(init: AnyNode, vueImports: ReadonlyMap<string, string>)
       );
     }
     case "computed": {
-      const getter = unwrap(args[0]);
+      const getter = unwrapExpression(args[0], TYPE_PARENS_CHAIN);
       return (
         args.length === 1 &&
         (getter?.type === "ArrowFunctionExpression" || getter?.type === "FunctionExpression") &&
@@ -521,7 +513,7 @@ function isRepeatableRef(init: AnyNode, vueImports: ReadonlyMap<string, string>)
 }
 
 function isModelArgument(argument: AnyNode): boolean {
-  const node = unwrap(argument);
+  const node = unwrapExpression(argument, TYPE_PARENS_CHAIN);
   if (node?.type === "Literal") return typeof node.value === "string";
   return (
     node?.type === "ObjectExpression" &&
@@ -535,11 +527,11 @@ function isModelArgument(argument: AnyNode): boolean {
 }
 
 function definePropsCall(node: AnyNode): AnyNode {
-  node = unwrap(node);
+  node = unwrapExpression(node, TYPE_PARENS_CHAIN);
   if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") return undefined;
   if (node.callee.name === "defineProps") return node;
   if (node.callee.name !== "withDefaults") return undefined;
-  const inner = unwrap(node.arguments[0]);
+  const inner = unwrapExpression(node.arguments[0], TYPE_PARENS_CHAIN);
   if (
     inner?.type === "CallExpression" &&
     inner.callee.type === "Identifier" &&
@@ -592,25 +584,6 @@ function declaredNames(statement: AnyNode): string[] {
   }
 }
 
-function patternNames(pattern: AnyNode): string[] {
-  switch (pattern?.type) {
-    case "Identifier":
-      return [pattern.name];
-    case "ObjectPattern":
-      return pattern.properties.flatMap((property: AnyNode) =>
-        patternNames(property.type === "RestElement" ? property.argument : property.value),
-      );
-    case "ArrayPattern":
-      return pattern.elements.flatMap(patternNames);
-    case "RestElement":
-      return patternNames(pattern.argument);
-    case "AssignmentPattern":
-      return patternNames(pattern.left);
-    default:
-      return [];
-  }
-}
-
 function stableTest(ctx: RuleContext, directive: TemplateDirectiveNode, reads: Reads): Test | null {
   const node = directive.exp && ctx.helpers.parseTemplateExpression(directive.exp);
   if (!node) return null;
@@ -618,18 +591,13 @@ function stableTest(ctx: RuleContext, directive: TemplateDirectiveNode, reads: R
   return stability === UNKNOWN ? null : { node, stability };
 }
 
-function unwrap(node: AnyNode): AnyNode {
-  while (node && TRANSPARENT.has(node.type)) node = node.expression;
-  return node;
-}
-
 function isLogical(node: AnyNode, operator: "&&" | "||"): boolean {
-  const inner = unwrap(node);
+  const inner = unwrapExpression(node, TYPE_PARENS_CHAIN);
   return inner?.type === "LogicalExpression" && inner.operator === operator;
 }
 
 function split(node: AnyNode, operator: "&&" | "||"): AnyNode[] {
-  const inner = unwrap(node);
+  const inner = unwrapExpression(node, TYPE_PARENS_CHAIN);
   return isLogical(inner, operator)
     ? [...split(inner.left, operator), ...split(inner.right, operator)]
     : [node];
@@ -652,7 +620,7 @@ function all(...levels: Stability[]): Stability {
 }
 
 function stabilityOf(node: AnyNode, reads: Reads, requirePrimitive = false): Stability {
-  node = unwrap(node);
+  node = unwrapExpression(node, TYPE_PARENS_CHAIN);
   switch (node?.type) {
     case "Identifier":
       if (reads.proven.has(node.name)) return PROVEN;
@@ -673,7 +641,7 @@ function stabilityOf(node: AnyNode, reads: Reads, requirePrimitive = false): Sta
         !(
           ["==", "!="].includes(node.operator) &&
           [node.left, node.right].some((operand) => {
-            const value = unwrap(operand);
+            const value = unwrapExpression(operand, TYPE_PARENS_CHAIN);
             return value.type === "Literal" && value.value === null && value.bigint === undefined;
           })
         );
@@ -702,7 +670,7 @@ function stabilityOf(node: AnyNode, reads: Reads, requirePrimitive = false): Sta
 
 /** `props.key`, one level deep, on the object `defineProps()` returns. */
 function isPropsMember(node: AnyNode, reads: Reads): boolean {
-  const object = unwrap(node.object);
+  const object = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
   if (node.computed || node.property.type !== "Identifier" || object?.type !== "Identifier") {
     return false;
   }
@@ -713,13 +681,13 @@ function isPropsMember(node: AnyNode, reads: Reads): boolean {
 function readNames(tests: AnyNode[], reads: Reads): string[] {
   const names = new Set<string>();
   const visit = (node: AnyNode) => {
-    node = unwrap(node);
+    node = unwrapExpression(node, TYPE_PARENS_CHAIN);
     switch (node?.type) {
       case "Identifier":
         if (!reads.proven.has(node.name)) names.add(node.name);
         return;
       case "MemberExpression":
-        names.add(`${unwrap(node.object).name}.${node.property.name}`);
+        names.add(`${unwrapExpression(node.object, TYPE_PARENS_CHAIN).name}.${node.property.name}`);
         return;
       case "UnaryExpression":
         return visit(node.argument);
@@ -747,8 +715,8 @@ function listNames(names: string[]): string {
 }
 
 function isEqual(left: AnyNode, right: AnyNode, truthinessOnly = false): boolean {
-  const a = unwrap(left);
-  const b = unwrap(right);
+  const a = unwrapExpression(left, TYPE_PARENS_CHAIN);
+  const b = unwrapExpression(right, TYPE_PARENS_CHAIN);
   if (!a || !b || a.type !== b.type) return false;
   switch (a.type) {
     case "Identifier":

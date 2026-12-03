@@ -9,6 +9,7 @@ import {
   otherRouteOwners,
 } from "./docus-links.js";
 import type { AnyNode } from "../../../core/rule-authoring.js";
+import { parentOf } from "../../../core/ast.js";
 
 const ALLOWED_DOCUS_APP_CONFIG_KEYS = new Set([
   "docus",
@@ -172,8 +173,8 @@ function isTrivialAppVue(text: string): boolean {
 }
 
 function isTopLevelDefineAppConfigProperty(node: AnyNode): boolean {
-  const parent = node.__doctorParent;
-  const grandparent = parent?.__doctorParent;
+  const parent = parentOf(node);
+  const grandparent = parentOf(parent);
   return (
     parent?.type === "ObjectExpression" &&
     grandparent?.type === "CallExpression" &&

@@ -15,12 +15,12 @@ import {
   setupReturn,
   stateFactory,
   storeRange,
-  unwrap,
   vueApiCall,
   walk,
   type AnyNode,
   type CollectedStore,
 } from "./store-inventory.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 const RULE_ID = "pinia/stores/no-unreturned-setup-state";
 const MAX_LISTED_WRITES = 3;
@@ -63,7 +63,7 @@ export const noUnreturnedSetupState = createRule({
         const collection = await collectStores(ctx);
         for (const store of collection.stores) {
           if (store.inventory.kind !== "setup") continue;
-          const setup = unwrap(store.call.arguments[1]);
+          const setup = unwrapExpression(store.call.arguments[1], TYPE_AND_PARENS);
           if (setup?.body?.type !== "BlockStatement") continue;
           const candidates = unreturnedCandidates(ctx, store, setup);
           if (!candidates.length) continue;
@@ -82,7 +82,7 @@ export const noUnreturnedSetupState = createRule({
           const exposedValues = returnedRefValues(store.scope, returned.properties.values());
           const exposedBindings = new Set<ScopeVariable>();
           for (const property of returned.properties.values()) {
-            const value = unwrap(property.value);
+            const value = unwrapExpression(property.value, TYPE_AND_PARENS);
             if (property.kind !== "init" || value?.type !== "Identifier") continue;
             const binding = store.scope.references.get(value)?.resolved;
             if (binding) exposedBindings.add(binding);
@@ -126,7 +126,7 @@ function wrappedRefBindings(
   const { properties, complete } = readProperties(value);
   if (!complete) return bindings;
   for (const [name, property] of properties) {
-    const value = unwrap(property.value);
+    const value = unwrapExpression(property.value, TYPE_AND_PARENS);
     if (property.kind !== "init" || value?.type !== "Identifier") continue;
     const binding = store.scope.references.get(value)?.resolved;
     const definition = binding?.defs.length === 1 ? binding.defs[0] : undefined;
@@ -135,8 +135,12 @@ function wrappedRefBindings(
       definition?.type === "Variable" &&
       definition.parent.kind === "const" &&
       definition.node.id.type === "Identifier" &&
-      stateFactory(ctx, store.located.module.file, store.scope, unwrap(definition.node.init)) ===
-        "ref"
+      stateFactory(
+        ctx,
+        store.located.module.file,
+        store.scope,
+        unwrapExpression<AnyNode>(definition.node.init, TYPE_AND_PARENS),
+      ) === "ref"
     )
       bindings.set(name, binding);
   }
@@ -148,7 +152,7 @@ function wrappedRefBindings(
     }
     if (write.path.length > 1 || write.kind === "update") continue;
     const assignment = assignments.get(write.range.start);
-    const right = unwrap(assignment?.right);
+    const right = unwrapExpression(assignment?.right, TYPE_AND_PARENS);
     // Vue forwards non-ref assignments to the wrapped ref, but a new ref replaces the slot.
     if (
       write.kind !== "assignment" ||
@@ -166,13 +170,13 @@ function returnedRefValues(scope: CollectedStore["scope"], properties: Iterable<
   const declarations = new Set<AnyNode>();
   for (const property of properties) {
     if (property.kind !== "init") continue;
-    const value = unwrap(property.value);
+    const value = unwrapExpression(property.value, TYPE_AND_PARENS);
     if (
       value?.type !== "MemberExpression" ||
       (value.computed ? value.property.value : value.property.name) !== "value"
     )
       continue;
-    const object = unwrap(value.object);
+    const object = unwrapExpression(value.object, TYPE_AND_PARENS);
     if (object?.type !== "Identifier") continue;
     for (const id of scope.references.get(object)?.resolved?.identifiers ?? [])
       declarations.add(id);
@@ -203,7 +207,7 @@ function unreturnedCandidates(
     if (statement.type !== "VariableDeclaration" || statement.kind !== "const") continue;
     for (const declarator of statement.declarations) {
       if (declarator.id?.type !== "Identifier") continue;
-      const init = unwrap(declarator.init);
+      const init = unwrapExpression(declarator.init, TYPE_AND_PARENS);
       const shape = stateFactory(ctx, file, scope, init);
       if (!shape) continue;
       const [variable] = scope.scopeManager.getDeclaredVariables(declarator);
@@ -212,10 +216,10 @@ function unreturnedCandidates(
         .filter((reference) => !reference.init)
         .map((reference) => reference.identifier);
       if (!references.every((node) => containedUse(ctx, store, node, parents))) continue;
-      const value = unwrap(init.arguments[0]);
+      const value = unwrapExpression(init.arguments[0], TYPE_AND_PARENS);
       const api = vueApiCall(ctx, file, scope, init);
       const markedRaw = shape === "ref" && vueApiCall(ctx, file, scope, value) === "markRaw";
-      const payload = markedRaw ? unwrap(value.arguments[0]) : value;
+      const payload = markedRaw ? unwrapExpression(value.arguments[0], TYPE_AND_PARENS) : value;
       const collectionAt = stateCollections(scope, payload);
       const rawInitializer =
         shape === "ref" &&

@@ -26,6 +26,7 @@ import {
 import { isClientOnlyPath } from "./client-only-files.js";
 import { isVueUseClientCallbackExecution } from "./vueuse-callback-evidence.js";
 import { escapeRegExp } from "../../../../core/internal/utils.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export type NuxtExecutionEvidence =
   | "setup-time"
@@ -53,9 +54,9 @@ export { isClientOnlyPath };
 
 export function isSkippedBySsrFlag(operation: AnyNode): boolean {
   for (
-    let child = operation, parent = child.__doctorParent;
+    let child = operation, parent = parentOf(child);
     parent;
-    child = parent, parent = child.__doctorParent
+    child = parent, parent = parentOf(child)
   ) {
     if (parent.type === "IfStatement" || parent.type === "ConditionalExpression") {
       const onServer = ssrFlagValue(parent.test);
@@ -1722,7 +1723,7 @@ const renderedReferenceCache = new WeakMap<
 const templateContainers = new WeakMap<AnyNode, AnyNode>();
 
 function templateParent(node: AnyNode): AnyNode {
-  return node.__doctorParent ?? templateContainers.get(node);
+  return parentOf(node) ?? templateContainers.get(node);
 }
 
 /** Whether a rendered template expression reads the script binding `name`. */
@@ -3121,7 +3122,7 @@ function buildCallFlowEvidence(ctx: RuleContext) {
 
 function namedFunctionForNode(node: AnyNode) {
   if (node.type === "FunctionDeclaration" && node.id?.name) return node.id.name;
-  const parent = node.__doctorParent ?? node.parent;
+  const parent = parentOf(node) ?? node.parent;
   if (
     ["FunctionExpression", "ArrowFunctionExpression"].includes(node.type) &&
     parent?.type === "VariableDeclarator" &&
@@ -3270,11 +3271,11 @@ function isCommandLikeName(name: string) {
 }
 
 function nearestVariableDeclarator(node: AnyNode, parents?: WeakMap<AnyNode, AnyNode>) {
-  let current = parents?.get(node) ?? node.__doctorParent ?? node.parent;
+  let current = parents?.get(node) ?? parentOf(node) ?? node.parent;
   while (current) {
     if (current.type === "VariableDeclarator") return current;
     if (nearestFunctionOrProgram(current) === current) return null;
-    current = parents?.get(current) ?? current.__doctorParent ?? current.parent;
+    current = parents?.get(current) ?? parentOf(current) ?? current.parent;
   }
   return null;
 }

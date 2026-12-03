@@ -28,6 +28,7 @@ import {
 import { getRenderedReferences } from "./nuxt/execution-evidence.js";
 import { storageRendersOnServer } from "./nuxt/storage-render-context.js";
 import { isClientOnlyPath, isRenderedTemplateName, isRuntimeAppFile } from "./nuxt/shared.js";
+import { parentOf } from "../../../core/ast.js";
 
 const RULE_ID = "vueuse/ssr/require-init-on-mounted-storage";
 
@@ -171,7 +172,7 @@ function storageVisitor(
         if (isInsideCallback(call, DEFERRED_CALLBACKS)) continue;
         if (isInsideDeferredFunction(call, calls)) continue;
         const setup = ownerFunction(call);
-        const store = setup?.__doctorParent;
+        const store = parentOf(setup);
         const inPiniaSetup = store?.arguments?.[1] === setup && isPiniaCall(store, "defineStore");
         const storage = explicitBrowserStorage(ctx, call, composable);
         if (storage && !isClientGuardedExecution(call, guardContext, isVueUseClientFlag)) {
@@ -332,8 +333,8 @@ function returnedStorage(
       : [];
   const markedAt = calls.find(
     (candidate) =>
-      candidate.__doctorParent?.type === "ExpressionStatement" &&
-      candidate.__doctorParent.__doctorParent === setup.body &&
+      parentOf(candidate)?.type === "ExpressionStatement" &&
+      parentOf(parentOf(candidate)) === setup.body &&
       isPiniaCall(candidate, "skipHydrate") &&
       trace(candidate.arguments[0]) === "ref",
   )?.start;
@@ -369,11 +370,11 @@ async function storeKeysReachRender(
   store: AnyNode,
   keys: string[],
 ) {
-  const declaration = store.__doctorParent;
+  const declaration = parentOf(store);
   const exported =
     declaration?.type === "VariableDeclarator" &&
     declaration.id.type === "Identifier" &&
-    declaration.__doctorParent?.__doctorParent?.type === "ExportNamedDeclaration"
+    parentOf(parentOf(declaration))?.type === "ExportNamedDeclaration"
       ? declaration.id.name
       : undefined;
   if (!exported) return false;
@@ -514,7 +515,7 @@ function storageRenderEvidence(
   if (ctx.file.isVueSfc) {
     return { render: reachesRender(ctx, call, identifiers) ? "rendered" : "none", setupRead };
   }
-  const parent = call.__doctorParent;
+  const parent = parentOf(call);
   const assigned =
     parent?.type === "AssignmentExpression" &&
     parent.operator === "=" &&
@@ -598,17 +599,17 @@ function storageReferences(program: AnyNode, identifier: AnyNode) {
 function returnedField(node: AnyNode, owner: AnyNode): string | null | undefined {
   let result = node;
   let field: string | null | undefined = null;
-  const property = result.__doctorParent;
+  const property = parentOf(result);
   if (
     property?.type === "Property" &&
     property.value === result &&
-    property.__doctorParent?.type === "ObjectExpression"
+    parentOf(property)?.type === "ObjectExpression"
   ) {
     field = propertyName(property);
     if (field === undefined) return undefined;
-    result = property.__doctorParent;
+    result = parentOf(property);
   }
-  const parent = result.__doctorParent;
+  const parent = parentOf(result);
   if (
     parent?.type === "ReturnStatement" &&
     parent.argument === result &&
@@ -625,7 +626,7 @@ function resultReferences(
   field: string | null,
   templateNames: AnyNode[],
 ) {
-  const parent = call.__doctorParent;
+  const parent = parentOf(call);
   if (parent?.type === "ExpressionStatement") return { references: [], rendered: false };
   if (field !== null && memberOf(call, field)) return { references: [parent], rendered: false };
   if (parent?.type !== "VariableDeclarator" || parent.init !== call) return undefined;
@@ -650,25 +651,25 @@ function resultReferences(
   if (
     refs.some(
       (ref) =>
-        ref.__doctorParent?.type !== "MemberExpression" ||
-        ref.__doctorParent.object !== ref ||
-        ref.__doctorParent.computed,
+        parentOf(ref)?.type !== "MemberExpression" ||
+        parentOf(ref).object !== ref ||
+        parentOf(ref).computed,
     )
   )
     return undefined;
   return {
-    references: refs.filter((ref) => memberOf(ref, field)).map((ref) => ref.__doctorParent),
+    references: refs.filter((ref) => memberOf(ref, field)).map((ref) => parentOf(ref)),
     rendered: templateRefs.some(
       (ref) =>
         memberOf(ref, field) ||
-        ref.__doctorParent?.type !== "MemberExpression" ||
-        ref.__doctorParent.computed,
+        parentOf(ref)?.type !== "MemberExpression" ||
+        parentOf(ref).computed,
     ),
   };
 }
 
 function memberOf(node: AnyNode, name: string) {
-  const parent = node.__doctorParent;
+  const parent = parentOf(node);
   return (
     parent?.type === "MemberExpression" &&
     parent.object === node &&
@@ -683,7 +684,7 @@ function readsStorageInSetup(
   calls: AnyNode[],
   seen = new Set<AnyNode>(),
 ): boolean {
-  const read = node.__doctorParent;
+  const read = parentOf(node);
   const unwrapsRef =
     read?.type === "CallExpression" &&
     read.arguments[0] === node &&
@@ -707,7 +708,7 @@ function calledDuringSetup(
 ): boolean {
   if (!scope || seen.has(scope) || ownerFunction(scope) !== owner) return false;
   seen.add(scope);
-  const declaration = scope.__doctorParent;
+  const declaration = parentOf(scope);
   const name =
     scope.type === "FunctionDeclaration"
       ? scope.id?.name
@@ -727,8 +728,8 @@ function calledDuringSetup(
 }
 
 function isWriteOnly(node: AnyNode) {
-  const value = memberOf(node, "value") ? node.__doctorParent : node;
-  const parent = value.__doctorParent;
+  const value = memberOf(node, "value") ? parentOf(node) : node;
+  const parent = parentOf(value);
   return (
     parent?.type === "AssignmentExpression" && parent.operator === "=" && parent.left === value
   );
@@ -748,14 +749,13 @@ function isInsideDeferredFunction(
   calls: AnyNode[],
   seen = new Set<string>(),
 ): boolean {
-  for (let current = node.__doctorParent; current; current = current.__doctorParent) {
+  for (let current = parentOf(node); current; current = parentOf(current)) {
     if (!isFunction(current)) continue;
     const name =
       current.type === "FunctionDeclaration"
         ? current.id?.name
-        : current.__doctorParent?.type === "VariableDeclarator" &&
-            current.__doctorParent.init === current
-          ? current.__doctorParent.id?.name
+        : parentOf(current)?.type === "VariableDeclarator" && parentOf(current).init === current
+          ? parentOf(current).id?.name
           : undefined;
     if (!name) return false;
     if (seen.has(name)) return false;
@@ -787,16 +787,16 @@ function isInsideDeferredFunction(
 
 function isDiscarded(call: AnyNode) {
   let current = call;
-  while (WRAPPERS.has(current.__doctorParent?.type)) current = current.__doctorParent;
-  return current.__doctorParent?.type === "ExpressionStatement";
+  while (WRAPPERS.has(parentOf(current)?.type)) current = parentOf(current);
+  return parentOf(current)?.type === "ExpressionStatement";
 }
 
 function boundIdentifier(call: AnyNode): AnyNode {
   let current = call;
-  let parent = current.__doctorParent;
+  let parent = parentOf(current);
   while (parent && WRAPPERS.has(parent.type) && parent.test !== current) {
     current = parent;
-    parent = current.__doctorParent;
+    parent = parentOf(current);
   }
   if (parent?.type === "AwaitExpression") return null;
   return parent?.type === "VariableDeclarator" &&
@@ -813,17 +813,17 @@ function isRenderReference(
   identifiers: AnyNode[],
   depth: number,
 ) {
-  const parent = identifier.__doctorParent;
+  const parent = parentOf(identifier);
   if (
     parent?.type === "MemberExpression" &&
     parent.object === identifier &&
-    parent.__doctorParent?.type === "AssignmentExpression" &&
-    parent.__doctorParent.operator === "=" &&
-    parent.__doctorParent.left === parent
+    parentOf(parent)?.type === "AssignmentExpression" &&
+    parentOf(parent).operator === "=" &&
+    parentOf(parent).left === parent
   )
     return false;
   let child = identifier;
-  for (let current = parent; current && current !== owner; current = current.__doctorParent) {
+  for (let current = parent; current && current !== owner; current = parentOf(current)) {
     if (current.type === "CallExpression" && calleeName(current) === "watch") {
       if (current.arguments?.[0] === child) return false;
     }
@@ -849,12 +849,12 @@ function isConsoleCall(call: AnyNode) {
 }
 
 function computedCall(fn: AnyNode): AnyNode {
-  const parent = fn.__doctorParent;
+  const parent = parentOf(fn);
   if (parent?.type === "CallExpression" && parent.arguments?.[0] === fn)
     return RENDER_CALLBACKS.has(calleeName(parent)) ? parent : undefined;
   if (parent?.type === "Property" && propertyName(parent) === "get" && parent.value === fn) {
-    const object = parent.__doctorParent;
-    const call = object?.__doctorParent;
+    const object = parentOf(parent);
+    const call = parentOf(object);
     if (
       call?.type === "CallExpression" &&
       call.arguments?.[0] === object &&
@@ -866,7 +866,7 @@ function computedCall(fn: AnyNode): AnyNode {
 }
 
 function isRenderCallback(fn: AnyNode, ctx?: RuleContext, identifiers?: AnyNode[]) {
-  const parent = fn.__doctorParent;
+  const parent = parentOf(fn);
   return (
     parent?.type === "CallExpression" &&
     parent.arguments?.[0] === fn &&
@@ -891,8 +891,8 @@ function assignsState(fn: AnyNode, ctx?: RuleContext, identifiers: AnyNode[] = [
       const declaration = identifiers.find(
         (identifier) =>
           identifier.name === unwrapped.name &&
-          identifier.__doctorParent?.type === "VariableDeclarator" &&
-          identifier.__doctorParent.id === identifier,
+          parentOf(identifier)?.type === "VariableDeclarator" &&
+          parentOf(identifier).id === identifier,
       );
       if (declaration && !isWithin(declaration, fn)) assigns = true;
     }
@@ -945,9 +945,9 @@ function collectPatternBindings(
 }
 
 function isInsideCallback(node: AnyNode, names: Set<string>) {
-  for (let current = node.__doctorParent; current; current = current.__doctorParent) {
+  for (let current = parentOf(node); current; current = parentOf(current)) {
     if (!isFunction(current)) continue;
-    const parent = current.__doctorParent;
+    const parent = parentOf(current);
     if (parent?.type === "CallExpression" && parent.arguments?.includes(current)) {
       if (names.has(calleeName(parent))) return true;
       if (calleeName(parent) === "watch" && parent.arguments[0] !== current) return true;
@@ -957,7 +957,7 @@ function isInsideCallback(node: AnyNode, names: Set<string>) {
 }
 
 function isReference(identifier: AnyNode) {
-  const parent = identifier.__doctorParent;
+  const parent = parentOf(identifier);
   if (!parent) return false;
   if (parent.type === "MemberExpression" && parent.property === identifier && !parent.computed)
     return false;
@@ -974,14 +974,13 @@ function isReference(identifier: AnyNode) {
 }
 
 function ownerFunction(node: AnyNode): AnyNode {
-  let current = node.__doctorParent;
-  while (current && !isFunction(current) && current.type !== "Program")
-    current = current.__doctorParent;
+  let current = parentOf(node);
+  while (current && !isFunction(current) && current.type !== "Program") current = parentOf(current);
   return current;
 }
 
 function isWithin(node: AnyNode, ancestor: AnyNode) {
-  for (let current = node; current; current = current.__doctorParent)
+  for (let current = node; current; current = parentOf(current))
     if (current === ancestor) return true;
   return false;
 }

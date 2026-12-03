@@ -1,5 +1,6 @@
 import { diagnostics } from "../../diagnostics.js";
 import { AnyNode, createRule, report } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const SECRET_NAME = /(?:secret|password|passwd|private)$/i;
 const SECRET_KEY_NAME =
@@ -74,14 +75,14 @@ function publicConfigPath(node: AnyNode): string | undefined {
     if (current.type === "Property") {
       const key = staticKey(current);
       if (key === "public") {
-        let owner = current.__doctorParent?.__doctorParent;
-        while (isTypeWrapper(owner)) owner = owner.__doctorParent;
+        let owner = parentOf(parentOf(current));
+        while (isTypeWrapper(owner)) owner = parentOf(owner);
         if (owner?.type === "Property" && staticKey(owner) === "runtimeConfig")
           return path.join("");
       }
       path.unshift(formatPathSegment(current, key));
     }
-    const parent = current.__doctorParent;
+    const parent = parentOf(current);
     if (
       parent &&
       !["Property", "ObjectExpression", "ArrayExpression", "SpreadElement"].includes(parent.type) &&
@@ -142,7 +143,7 @@ function isPublicTokenName(key: string): boolean {
 
 function hasSiblingKeys(property: AnyNode, keys: string[]): boolean {
   const siblings = new Set(
-    (property.__doctorParent?.properties ?? []).map((item: AnyNode) => staticKey(item)),
+    (parentOf(property)?.properties ?? []).map((item: AnyNode) => staticKey(item)),
   );
   return keys.every((key) => siblings.has(key));
 }

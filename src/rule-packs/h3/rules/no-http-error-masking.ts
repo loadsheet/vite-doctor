@@ -8,6 +8,7 @@ import {
   walkScriptLocal,
   type AnyNode,
 } from "./shared.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 const ruleId = "h3/errors/no-http-error-masking";
 const analysisLimit = Symbol("HTTP error analysis limit");
@@ -51,13 +52,13 @@ export const noHttpErrorMasking = createRule({
       TryStatement(node: AnyNode) {
         if (!node.handler) return;
         let enclosing = node;
-        while (enclosing.__doctorParent && !isFunction(enclosing.__doctorParent))
-          enclosing = enclosing.__doctorParent;
-        const enclosingFunction = enclosing.__doctorParent;
-        const handlerCall = enclosingFunction?.__doctorParent;
+        while (parentOf(enclosing) && !isFunction(parentOf(enclosing)))
+          enclosing = parentOf(enclosing);
+        const enclosingFunction = parentOf(enclosing);
+        const handlerCall = parentOf(enclosingFunction);
         const conditions = stableConditions(enclosing);
         let root = node;
-        while (root.__doctorParent) root = root.__doctorParent;
+        while (parentOf(root)) root = parentOf(root);
         const lexical = lexicalBindings(root);
         const h3Major = h3RuntimeMajor(ctx);
         const autoImports = autoImportsH3(ctx);
@@ -76,7 +77,7 @@ export const noHttpErrorMasking = createRule({
               handlerCall.arguments.includes(enclosingFunction) &&
               ["defineEventHandler", "eventHandler"].some((name) =>
                 isH3Reference(
-                  unwrapExpression(handlerCall.callee),
+                  unwrapExpression(handlerCall.callee, TYPE_AND_PARENS),
                   name,
                   lexical.resolve,
                   autoImports,
@@ -215,7 +216,7 @@ function outcomes(
   return evaluateOutcomes(node, path, bindings, conditions, argumentValues, evaluatedArguments).map(
     (current) => {
       if (current.outcome !== "normal") return current;
-      const expression = unwrapExpression(node);
+      const expression = unwrapExpression(node, TYPE_AND_PARENS);
       const status = httpStatus(expression, current);
       if (status !== undefined)
         return {
@@ -275,7 +276,7 @@ function evaluateOutcomes(
       return [{ ...normal, value: { literal: undefined } }];
     return outcomes(expression, normal, bindings, conditions);
   }
-  if (unwrapExpression(node) !== node || node.type === "ExpressionStatement")
+  if (unwrapExpression(node, TYPE_AND_PARENS) !== node || node.type === "ExpressionStatement")
     return outcomes(node.expression, normal, bindings, conditions);
   if (node.type === "BlockStatement") {
     const locals = blockBindings(node);
@@ -375,7 +376,7 @@ function evaluateOutcomes(
     });
   }
   if (node.type === "ThrowStatement") {
-    const argument = unwrapExpression(node.argument);
+    const argument = unwrapExpression(node.argument, TYPE_AND_PARENS);
     if (argument?.type === "ConditionalExpression")
       return conditionPaths(argument.test, normal, bindings, conditions).flatMap(
         ({ path, value }) =>
@@ -485,7 +486,7 @@ function evaluateOutcomes(
             }
             if (declaration.id.type === "Identifier") {
               const name = declaration.id.name;
-              const initializer = unwrapExpression(declaration.init);
+              const initializer = unwrapExpression(declaration.init, TYPE_AND_PARENS);
               const fn = isLocalCallable(initializer)
                 ? initializer
                 : initializer?.type === "Identifier"
@@ -560,7 +561,7 @@ function evaluateOutcomes(
     let paths = outcomes(node.superClass, { ...normal, uninitialized }, bindings, conditions);
     paths = paths.map((current) => {
       if (current.outcome !== "normal" || !node.superClass) return current;
-      const base = unwrapExpression(node.superClass);
+      const base = unwrapExpression(node.superClass, TYPE_AND_PARENS);
       const resolved =
         base?.type === "Identifier" ? current.functions?.get(current.resolveBinding(base)) : base;
       if (resolved?.type !== "ClassDeclaration" && resolved?.type !== "ClassExpression")
@@ -604,7 +605,7 @@ function evaluateOutcomes(
       const functions = new Map(current.functions);
       if (node.type === "ClassDeclaration" && node.id)
         functions.set(
-          current.resolveBinding({ name: node.id.name } as AnyNode, node.__doctorParent) ??
+          current.resolveBinding({ name: node.id.name } as AnyNode, parentOf(node)) ??
             current.resolveBinding(node.id) ??
             node.id,
           node,
@@ -680,13 +681,13 @@ function evaluateOutcomes(
         if (skipped) return evaluated;
         if (evaluated.outcome !== "normal") return evaluated;
         if (isArrayIterator(assignment.left, target)) {
-          const iterator = unwrapExpression(assignment.right);
+          const iterator = unwrapExpression(assignment.right, TYPE_AND_PARENS);
           const elements =
             iterator?.generator && iterator.body?.type === "BlockStatement"
               ? iterator.body.body.map((statement: AnyNode) =>
                   statement.type === "ExpressionStatement" &&
                   statement.expression.type === "YieldExpression"
-                    ? unwrapExpression(statement.expression.argument)
+                    ? unwrapExpression(statement.expression.argument, TYPE_AND_PARENS)
                     : undefined,
                 )
               : undefined;
@@ -735,14 +736,11 @@ function evaluateOutcomes(
           const functions = new Map(evaluated.functions);
           const objects = new Map(evaluated.objects);
           const binding = evaluated.resolveBinding(assignment.left);
-          if (
-            binding?.__doctorParent?.type === "FunctionExpression" &&
-            binding.__doctorParent.id === binding
-          )
+          if (parentOf(binding)?.type === "FunctionExpression" && parentOf(binding).id === binding)
             return { ...evaluated, outcome: "throw" };
           functions.delete(binding);
           objects.delete(binding);
-          const source = unwrapExpression(assignment.right);
+          const source = unwrapExpression(assignment.right, TYPE_AND_PARENS);
           const fn = isLocalCallable(source)
             ? source
             : source?.type === "Identifier"
@@ -881,7 +879,7 @@ function evaluateOutcomes(
           leftValue &&
           "error" in leftValue &&
           leftValue.error.httpError === true &&
-          isHttpErrorClass(unwrapExpression(node.right), right)
+          isHttpErrorClass(unwrapExpression(node.right, TYPE_AND_PARENS), right)
         )
           value = { literal: true };
         if (leftValue && "literal" in leftValue && rightValue && "literal" in rightValue) {
@@ -1013,7 +1011,9 @@ function evaluateOutcomes(
     });
   }
   let call =
-    assignment.type === "AwaitExpression" ? unwrapExpression(assignment.argument) : assignment;
+    assignment.type === "AwaitExpression"
+      ? unwrapExpression(assignment.argument, TYPE_AND_PARENS)
+      : assignment;
   if (
     assignment.type === "AwaitExpression" &&
     call.type !== "CallExpression" &&
@@ -1076,7 +1076,7 @@ function evaluateOutcomes(
     );
   }
   if (!argumentValues && (call.type === "CallExpression" || call.type === "NewExpression")) {
-    const target = unwrapExpression(call.callee);
+    const target = unwrapExpression(call.callee, TYPE_AND_PARENS);
     const adoptingArguments =
       (assignment.type === "AwaitExpression" || path.adoptingAsync) &&
       target?.type === "MemberExpression" &&
@@ -1084,7 +1084,7 @@ function evaluateOutcomes(
       target.object.name === "Promise" &&
       !path.resolveBinding(target.object) &&
       (target.computed ? knownLiteral(target.property, path) : target.property.name) === "all" &&
-      unwrapExpression(call.arguments[0])?.type === "ArrayExpression";
+      unwrapExpression(call.arguments[0], TYPE_AND_PARENS)?.type === "ArrayExpression";
     let paths = outcomes(
       call.callee,
       { ...normal, adoptingAsync: false },
@@ -1106,7 +1106,9 @@ function evaluateOutcomes(
           if (state.outcome !== "normal")
             return [{ path: state, values: itemValues, arguments: items }];
           const operand =
-            item.type === "SpreadElement" ? unwrapExpression(item.argument) : undefined;
+            item.type === "SpreadElement"
+              ? unwrapExpression(item.argument, TYPE_AND_PARENS)
+              : undefined;
           if (operand?.type === "ArrayExpression" && state.arrayIteratorElements !== null) {
             const elements: AnyNode[] = state.arrayIteratorElements ?? operand.elements;
             return elements.reduce<typeof paths>(
@@ -1163,7 +1165,7 @@ function evaluateOutcomes(
     });
   }
   if (evaluatedArguments) call = { ...call, arguments: evaluatedArguments };
-  let callee = unwrapExpression(call.callee);
+  let callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
   if (
     (assignment.type === "AwaitExpression" || path.adoptingAsync) &&
     callee?.type === "MemberExpression" &&
@@ -1205,7 +1207,7 @@ function evaluateOutcomes(
         )
     ) {
       const property = properties[index];
-      if (property.kind === "init") callee = unwrapExpression(property.value);
+      if (property.kind === "init") callee = unwrapExpression(property.value, TYPE_AND_PARENS);
       if (callee?.type === "Identifier") callee = path.functions?.get(path.resolveBinding(callee));
     }
   }
@@ -1473,7 +1475,7 @@ function evaluateOutcomes(
   }
   if (!isFunction(node)) {
     if (node.type === "CallExpression" || node.type === "NewExpression") {
-      const target = unwrapExpression(node.callee);
+      const target = unwrapExpression(node.callee, TYPE_AND_PARENS);
       if (
         node.type === "CallExpression" &&
         target?.type === "MemberExpression" &&
@@ -1554,6 +1556,7 @@ function evaluateOutcomes(
         for (const argument of node.arguments) {
           const reference = unwrapExpression(
             argument.type === "SpreadElement" ? argument.argument : argument,
+            TYPE_AND_PARENS,
           );
           if (reference?.type !== "Identifier") continue;
           const object = objects.get(normal.resolveBinding(reference));
@@ -1569,7 +1572,7 @@ function evaluateOutcomes(
 }
 
 function knownLiteral(node: AnyNode, path: Path): unknown {
-  node = unwrapExpression(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   return node?.type === "Identifier"
     ? path.literals?.get(path.resolveBinding(node))?.literal
     : node?.type === "Literal"
@@ -1578,7 +1581,7 @@ function knownLiteral(node: AnyNode, path: Path): unknown {
 }
 
 function knownNullish(node: AnyNode, path: Path): boolean {
-  node = unwrapExpression(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   if (node?.type === "Literal") return node.value == null;
   if (node?.type !== "Identifier") return false;
   const binding = path.resolveBinding(node);
@@ -1588,7 +1591,7 @@ function knownNullish(node: AnyNode, path: Path): boolean {
 }
 
 function shortCircuitsChain(node: AnyNode, path: Path): boolean {
-  node = unwrapExpression(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   if (node.type === "MemberExpression")
     return (
       (node.optional && knownNullish(node.object, path)) || shortCircuitsChain(node.object, path)
@@ -1608,7 +1611,7 @@ function patternOutcomes(
   parameterSource?: Path,
 ): Path[] {
   if (path.outcome !== "normal" || !pattern) return [path];
-  source = unwrapExpression(source);
+  source = unwrapExpression(source, TYPE_AND_PARENS);
   if (pattern.type === "Identifier" && parameterSource) {
     const sourceBinding =
       source?.type === "Identifier" ? parameterSource.resolveBinding(source) : undefined;
@@ -1756,7 +1759,7 @@ function loopOutcomes(
       : node.type === "ForInStatement" || node.type === "ForOfStatement"
         ? outcomes(node.right, path, bindings, conditions)
         : [path];
-  const right = unwrapExpression(node.right);
+  const right = unwrapExpression(node.right, TYPE_AND_PARENS);
   const pending = initial.map((current) => ({
     current,
     index: 0,
@@ -1917,7 +1920,7 @@ function collectStableConditions(node: AnyNode): Set<string> {
       (child.type === "ForStatement" && child.test)
     ) {
       const record = (test: AnyNode): void => {
-        test = unwrapExpression(test);
+        test = unwrapExpression(test, TYPE_AND_PARENS);
         if (test.type === "UnaryExpression" && test.operator === "!") record(test.argument);
         else if (test.type === "LogicalExpression" && ["&&", "||"].includes(test.operator)) {
           record(test.left);
@@ -1977,7 +1980,7 @@ function conditionPaths(
   conditions: Set<string>,
 ): { path: Path; value: boolean }[] {
   if (--path.budget.remaining < 0) throw analysisLimit;
-  node = unwrapExpression(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   if (node.type === "UnaryExpression" && node.operator === "!")
     return conditionPaths(node.argument, path, bindings, conditions).map((result) => ({
       path: result.path,
@@ -1993,10 +1996,10 @@ function conditionPaths(
     if (current.outcome !== "normal") return [{ path: current, value: false }];
     let valueNode = node;
     while (valueNode.type === "AssignmentExpression" && valueNode.operator === "=")
-      valueNode = unwrapExpression(valueNode.right);
+      valueNode = unwrapExpression(valueNode.right, TYPE_AND_PARENS);
     const values = current.bindings ?? bindings;
-    const guard = unwrapExpression(valueNode.callee);
-    const guarded = unwrapExpression(valueNode.arguments?.[0]);
+    const guard = unwrapExpression(valueNode.callee, TYPE_AND_PARENS);
+    const guarded = unwrapExpression(valueNode.arguments?.[0], TYPE_AND_PARENS);
     const caught =
       valueNode.type === "CallExpression" &&
       (isH3Reference(guard, "isError", current.resolveBinding, current.autoImports) ||
@@ -2033,23 +2036,9 @@ function conditionPaths(
   });
 }
 
-function unwrapExpression(node: AnyNode): AnyNode {
-  while (
-    [
-      "ParenthesizedExpression",
-      "TSAsExpression",
-      "TSTypeAssertion",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-    ].includes(node?.type)
-  )
-    node = node.expression;
-  return node;
-}
-
 function isArrayIterator(node: AnyNode, path: Path): boolean {
   if (node?.type !== "MemberExpression" || !node.computed) return false;
-  const prototype = unwrapExpression(node.object);
+  const prototype = unwrapExpression(node.object, TYPE_AND_PARENS);
   return (
     prototype?.type === "MemberExpression" &&
     !prototype.computed &&
@@ -2075,8 +2064,8 @@ function isH3Reference(
   if (node?.type === "MemberExpression") {
     const key = node.computed ? node.property.value : node.property.name;
     if (key !== name || node.object.type !== "Identifier") return false;
-    const specifier = resolve(node.object)?.__doctorParent;
-    const declaration = specifier?.__doctorParent;
+    const specifier = parentOf(resolve(node.object));
+    const declaration = parentOf(specifier);
     return (
       specifier?.type === "ImportNamespaceSpecifier" &&
       declaration?.type === "ImportDeclaration" &&
@@ -2087,8 +2076,8 @@ function isH3Reference(
   if (node?.type !== "Identifier") return false;
   const binding = resolve(node);
   if (!binding) return autoImports && node.name === name;
-  const specifier = binding.__doctorParent;
-  const declaration = specifier?.__doctorParent;
+  const specifier = parentOf(binding);
+  const declaration = parentOf(specifier);
   return (
     specifier?.type === "ImportSpecifier" &&
     (specifier.imported.name ?? specifier.imported.value) === name &&
@@ -2117,13 +2106,13 @@ function isHttpErrorClass(node: AnyNode, path: Path): boolean {
 function isHttpErrorMember(node: AnyNode, name: string, path: Path): boolean {
   if (node?.type !== "MemberExpression") return false;
   const key = node.computed ? knownLiteral(node.property, path) : node.property.name;
-  return key === name && isHttpErrorClass(unwrapExpression(node.object), path);
+  return key === name && isHttpErrorClass(unwrapExpression(node.object, TYPE_AND_PARENS), path);
 }
 
 /** Which h3 API builds the HTTP error in a call: `createError`, or h3 v2's `HTTPError`. */
 function httpErrorFactory(node: AnyNode, path: Path): "createError" | "HTTPError" | undefined {
-  node = unwrapExpression(node);
-  const callee = unwrapExpression(node?.callee);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
+  const callee = unwrapExpression(node?.callee, TYPE_AND_PARENS);
   if (node?.type === "NewExpression")
     return isHttpErrorClass(callee, path) ? "HTTPError" : undefined;
   if (node?.type !== "CallExpression") return;
@@ -2154,7 +2143,7 @@ function numericStatus(
   path: Path,
   visited = new Set<AnyNode>(),
 ): number | undefined {
-  node = unwrapExpression(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   if (visited.has(node)) return;
   visited.add(node);
   const literal = knownLiteral(node, path);
@@ -2191,7 +2180,7 @@ function numericStatus(
 }
 
 function resolvedObject(node: AnyNode, path: Path): AnyNode {
-  node = unwrapExpression(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   const object = node?.type === "Identifier" ? path.objects?.get(path.resolveBinding(node)) : node;
   return object?.type === "ObjectExpression" ? object : undefined;
 }
@@ -2204,8 +2193,7 @@ function moduleBindings(
   const literals = new Map<AnyNode, { literal: unknown }>();
   const objects = new Map<AnyNode, AnyNode>();
   let containing = enclosingFunction;
-  while (containing?.__doctorParent && containing.__doctorParent !== root)
-    containing = containing.__doctorParent;
+  while (parentOf(containing) && parentOf(containing) !== root) containing = parentOf(containing);
   if (root.type !== "Program" || !containing) return { literals, objects };
   for (const statement of root.body.slice(0, root.body.indexOf(containing))) {
     const expression = statement.type === "ExpressionStatement" ? statement.expression : undefined;
@@ -2259,8 +2247,8 @@ function moduleBindings(
 }
 
 function httpStatus(node: AnyNode, path: Path): number | "server-error" | undefined {
-  node = unwrapExpression(node);
-  const callee = unwrapExpression(node?.callee);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
+  const callee = unwrapExpression(node?.callee, TYPE_AND_PARENS);
   if (
     ["NewExpression", "CallExpression"].includes(node?.type) &&
     callee?.type === "Identifier" &&
@@ -2285,7 +2273,7 @@ function httpStatus(node: AnyNode, path: Path): number | "server-error" | undefi
     return status ? sanitizedStatus(status) : undefined;
   }
   if (factory === "HTTPError" || (path.h3Major ?? 0) >= 2) return httpErrorStatus(node, path);
-  let options = unwrapExpression(node.arguments?.[0]);
+  let options = unwrapExpression(node.arguments?.[0], TYPE_AND_PARENS);
   if (options?.type === "Identifier") options = path.objects?.get(path.resolveBinding(options));
   if (!options || (options.type === "Literal" && typeof options.value === "string")) return 500;
   if (options.type !== "ObjectExpression") return;
@@ -2297,7 +2285,9 @@ function httpStatus(node: AnyNode, path: Path): number | "server-error" | undefi
 // new HTTPError(message?, details) and h3 v2's createError read `status || statusCode`, then the
 // cause's status, and sanitize anything outside 100-599 to 500.
 function httpErrorStatus(node: AnyNode, path: Path): number | undefined {
-  const [first, second] = (node.arguments ?? []).map(unwrapExpression);
+  const [first, second] = (node.arguments ?? []).map((node: AnyNode) =>
+    unwrapExpression(node, TYPE_AND_PARENS),
+  );
   if (first?.type === "SpreadElement" || second?.type === "SpreadElement") return;
   // The typed overloads take details second only after a string message.
   const message =
@@ -2342,7 +2332,7 @@ function optionStatuses(
   visited.add(options);
   for (const property of options.properties) {
     if (property.type === "SpreadElement") {
-      const source = unwrapExpression(property.argument);
+      const source = unwrapExpression(property.argument, TYPE_AND_PARENS);
       const object =
         source?.type === "Identifier" ? path.objects?.get(path.resolveBinding(source)) : source;
       if (object?.type === "ObjectExpression" && !visited.has(object)) {
@@ -2594,7 +2584,7 @@ function switchEntries(
 ): { path: Path; entry: number }[] {
   const cases: AnyNode[] = node.cases;
   const fallback = cases.findIndex((item) => !item.test);
-  const discriminant = unwrapExpression(node.discriminant);
+  const discriminant = unwrapExpression(node.discriminant, TYPE_AND_PARENS);
   return outcomes(discriminant, path, bindings, conditions).flatMap((evaluated) => {
     if (evaluated.outcome !== "normal") return [{ path: evaluated, entry: -1 }];
     const discriminantValue = evaluated.value;
@@ -2607,7 +2597,7 @@ function switchEntries(
     const seen = new Set<unknown>();
     for (const [index, item] of cases.entries()) {
       if (!item.test) continue;
-      const test = unwrapExpression(item.test);
+      const test = unwrapExpression(item.test, TYPE_AND_PARENS);
       const remaining: Path[] = [];
       for (const path of unmatched) {
         for (const current of outcomes(test, path, bindings, conditions)) {
@@ -2638,9 +2628,9 @@ function switchEntries(
 function enclosingPaths(node: AnyNode, initial: Path, conditions: Set<string>): Path[] {
   const prefixes: (AnyNode[] | ((path: Path) => Path[]))[] = [];
   for (
-    let child = node, parent = child.__doctorParent;
+    let child = node, parent = parentOf(child);
     parent;
-    child = parent, parent = parent.__doctorParent
+    child = parent, parent = parentOf(parent)
   ) {
     if (isFunction(parent)) break;
     if (parent.type === "BlockStatement" || parent.type === "Program") {
@@ -2653,7 +2643,7 @@ function enclosingPaths(node: AnyNode, initial: Path, conditions: Set<string>): 
         );
       }
     } else if (parent.type === "SwitchCase") {
-      const switchNode = parent.__doctorParent;
+      const switchNode = parentOf(parent);
       const target = switchNode.cases.indexOf(parent);
       const preceding = parent.consequent.slice(0, parent.consequent.indexOf(child));
       prefixes.unshift((path) =>
@@ -2687,7 +2677,7 @@ function enclosingPaths(node: AnyNode, initial: Path, conditions: Set<string>): 
       );
     } else if (parent.type === "CatchClause") {
       const handler = parent;
-      const protectedBlock = parent.__doctorParent.block;
+      const protectedBlock = parentOf(parent).block;
       prefixes.unshift((path) =>
         outcomes(protectedBlock, path, new Map(), conditions)
           .filter(
@@ -2724,7 +2714,7 @@ function enclosingPaths(node: AnyNode, initial: Path, conditions: Set<string>): 
       prefixes.unshift((path) =>
         outcomes(parent.right, path, new Map(), conditions).flatMap((current) => {
           if (current.outcome !== "normal") return [];
-          const right = unwrapExpression(parent.right);
+          const right = unwrapExpression(parent.right, TYPE_AND_PARENS);
           const elements =
             parent.type === "ForOfStatement" && current.arrayIteratorElements !== null
               ? (current.arrayIteratorElements ??
@@ -2738,7 +2728,7 @@ function enclosingPaths(node: AnyNode, initial: Path, conditions: Set<string>): 
             parent.left.type !== "VariableDeclaration" &&
             bindingNames(target).some((name) => {
               const binding = current.resolveBinding({ name } as AnyNode, target);
-              const declaration = binding?.__doctorParent?.__doctorParent;
+              const declaration = parentOf(parentOf(binding));
               return declaration?.type === "VariableDeclaration" && declaration.kind === "const";
             })
           )
@@ -2771,9 +2761,9 @@ function enclosingPaths(node: AnyNode, initial: Path, conditions: Set<string>): 
         const seen = new Set<string>();
         const labels = new Set<string>();
         for (
-          let ancestor = parent.__doctorParent;
+          let ancestor = parentOf(parent);
           ancestor?.type === "LabeledStatement";
-          ancestor = ancestor.__doctorParent
+          ancestor = parentOf(ancestor)
         )
           if (ancestor.body === parent || ancestor.body?.type === "LabeledStatement")
             labels.add(ancestor.label.name);

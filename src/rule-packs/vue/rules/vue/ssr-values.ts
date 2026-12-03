@@ -2,6 +2,7 @@ import { dirname, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import type { AnyNode } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 type PropertyPath = readonly (string | null)[];
 type Primitive = string | number | bigint | boolean | null;
@@ -446,7 +447,7 @@ export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
   function moduleOf(node: AnyNode): ScriptModule {
     if (current.program) return current;
     let root = node;
-    while (parentOf(root)) root = parentOf(root);
+    while (parentOrImported(root)) root = parentOrImported(root);
     current.program = root;
     return current;
   }
@@ -485,8 +486,8 @@ type Binding =
  * scopes are walked outward; imported modules are only resolved at their top level.
  */
 function resolveName(node: AnyNode, name: string, module: ScriptModule): Binding | undefined {
-  if (!parentOf(node)) return topLevelBinding(module.program, name);
-  for (let scope = parentOf(node); scope; scope = parentOf(scope)) {
+  if (!parentOrImported(node)) return topLevelBinding(module.program, name);
+  for (let scope = parentOrImported(node); scope; scope = parentOrImported(scope)) {
     if (FUNCTION_TYPES.has(scope.type)) {
       if (scope.id?.name === name && scope.type !== "FunctionDeclaration")
         return { kind: "function", node: scope };
@@ -591,10 +592,10 @@ function defaultValues(param: AnyNode): AnyNode[] {
 
 /** Right-hand sides assigned to a `let` or `var` binding in the function that declares it. */
 function reassignments(declarator: AnyNode, reference: AnyNode, module: ScriptModule): AnyNode[] {
-  if (parentOf(declarator)?.kind === "const") return [];
-  let scope = parentOf(declarator);
+  if (parentOrImported(declarator)?.kind === "const") return [];
+  let scope = parentOrImported(declarator);
   while (scope && !FUNCTION_TYPES.has(scope.type) && scope.type !== "Program")
-    scope = parentOf(scope);
+    scope = parentOrImported(scope);
   const values: AnyNode[] = [];
   walk(FUNCTION_TYPES.has(scope?.type) ? scope.body : scope, (child) => {
     if (FUNCTION_TYPES.has(child.type)) return false;
@@ -756,7 +757,11 @@ function isPrimitiveLiteral(node: AnyNode): boolean {
 function survivesServer(node: AnyNode): boolean {
   if (node.type === "MemberExpression") return true;
   let child = node;
-  for (let parent = parentOf(node); parent; child = parent, parent = parentOf(parent)) {
+  for (
+    let parent = parentOrImported(node);
+    parent;
+    child = parent, parent = parentOrImported(parent)
+  ) {
     if (
       (parent.type === "ConditionalExpression" || parent.type === "IfStatement") &&
       parent.test !== child &&
@@ -831,9 +836,9 @@ function exits(statement: AnyNode): boolean {
 function isVnodeContent(node: AnyNode, fn?: AnyNode): boolean {
   let child = node;
   for (
-    let parent = parentOf(node);
+    let parent = parentOrImported(node);
     parent && child !== fn;
-    child = parent, parent = parentOf(parent)
+    child = parent, parent = parentOrImported(parent)
   ) {
     if (parent.type === "JSXElement" || parent.type === "JSXFragment") return true;
     const callee = parent.type === "CallExpression" ? unwrap(parent.callee) : undefined;
@@ -849,7 +854,7 @@ function isVnodeContent(node: AnyNode, fn?: AnyNode): boolean {
 
 /** A callback passed to a method call, such as `items.find(...)`, that runs before it returns. */
 function isMethodCallback(fn: AnyNode): boolean {
-  const call = parentOf(fn);
+  const call = parentOrImported(fn);
   return (
     call?.type === "CallExpression" &&
     call.callee !== fn &&
@@ -876,7 +881,7 @@ function missingTimeZone(node: AnyNode): boolean {
 
 /** Whether an identifier reads a variable, rather than naming a property, key, or type. */
 function isReference(node: AnyNode): boolean {
-  const parent = parentOf(node);
+  const parent = parentOrImported(node);
   if (!parent) return true;
   if (parent.type === "MemberExpression" && parent.property === node && !parent.computed)
     return false;
@@ -901,10 +906,10 @@ function isReference(node: AnyNode): boolean {
 
 function isTypeofOperand(node: AnyNode): boolean {
   let child = node;
-  let parent = parentOf(node);
+  let parent = parentOrImported(node);
   while (WRAPPERS.has(parent?.type)) {
     child = parent;
-    parent = parentOf(parent);
+    parent = parentOrImported(parent);
   }
   return (
     parent?.type === "UnaryExpression" && parent.operator === "typeof" && parent.argument === child
@@ -919,8 +924,8 @@ export function unwrap(node: AnyNode): AnyNode {
 // Doctor links parents only in the file a Rule analyzes; imported modules get their own links.
 const importedParents = new WeakMap<object, AnyNode>();
 
-function parentOf(node: AnyNode): AnyNode {
-  return node?.__doctorParent ?? importedParents.get(node);
+function parentOrImported(node: AnyNode): AnyNode {
+  return parentOf(node) ?? importedParents.get(node);
 }
 
 function linkParents(program: AnyNode) {

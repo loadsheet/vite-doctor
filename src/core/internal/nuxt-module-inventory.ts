@@ -5,6 +5,7 @@ import type { NuxtModuleDefinition } from "../primitives.js";
 import { parseScript } from "./script.js";
 import type { AnyNode } from "../rule-authoring.js";
 import { isRecord } from "./utils.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../ast.js";
 
 const MODULE_EXTENSIONS = ["ts", "mts", "js", "mjs"];
 const NUXT_KIT_SOURCES = new Set(["@nuxt/kit", "nuxt/kit"]);
@@ -49,27 +50,11 @@ export function findDefaultNuxtModuleDefinition(program: AnyNode): NuxtModuleDef
   if (!locals.size) return null;
   const exported = body.find((statement) => statement.type === "ExportDefaultDeclaration");
   if (!exported) return null;
-  let expression = unwrapExpression(exported.declaration);
+  let expression = unwrapExpression(exported.declaration, TYPE_AND_PARENS);
   if (expression?.type === "Identifier") {
-    expression = unwrapExpression(findTopLevelInitializer(body, expression.name));
+    expression = unwrapExpression(findTopLevelInitializer(body, expression.name), TYPE_AND_PARENS);
   }
   return matchDefineNuxtModuleCall(expression, locals);
-}
-
-export function unwrapExpression(node: AnyNode): AnyNode {
-  let current = node;
-  while (
-    current &&
-    [
-      "ParenthesizedExpression",
-      "TSAsExpression",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "TSTypeAssertion",
-    ].includes(current.type)
-  )
-    current = current.expression;
-  return current;
 }
 
 function matchDefineNuxtModuleCall(

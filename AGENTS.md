@@ -68,10 +68,12 @@ These are defaults, not laws. If you think one should be ignored, say so loudly 
 
 ## Easy to break
 
-- Shared AST helpers live in `src/core/rule-authoring.ts`, small value helpers (`isRecord`, `escapeRegExp`, `sha256`) in `src/core/internal/utils.ts`, and pack helpers start in each pack's `shared.ts` under `rules/` (the package pack has none); some live beside the rules that use them, such as Nitro's `nitro-handlers.ts`.
-- Before writing `unwrap*`, `memberName`, `propertyName`, `isRecord` or `escapeRegExp`, search `rg -n "export function <name>" src`. Import an existing one when it handles the same nodes; same-named AST helpers can differ in which wrappers they see, and that changes what a rule reports.
+- New AST code imports node types and helpers from `src/core/ast.ts` (`Node`, `NodeOf`, `parentOf`, `unwrapExpression`, `staticString`, `patternNames` and others). `AnyNode` is being removed directory by directory; a finished directory is listed in the `src/core/ast.ts` lint override in `vite.config.ts` and must stay clean.
+- Read the parent link with `parentOf(node)` and set it with `setParent`; don't touch `__doctorParent` directly.
+- Other shared rule helpers live in `src/core/rule-authoring.ts`, small value helpers (`isRecord`, `escapeRegExp`, `sha256`) in `src/core/internal/utils.ts`, and pack helpers start in each pack's `shared.ts` under `rules/` (the package pack has none); some live beside the rules that use them, such as Nitro's `nitro-handlers.ts`.
+- Before writing `unwrap*`, `memberName`, `propertyName`, `isRecord` or `escapeRegExp`, check `src/core/ast.ts` and search `rg -n "export function <name>" src`. Import an existing one when it handles the same nodes; same-named AST helpers can differ in which wrappers they see, and that changes what a rule reports.
 - `AnyNode` is declared once, in `src/core/rule-authoring.ts`. Import it; don't declare another `type X = any`.
-- The `unwrapExpression` variants differ in which wrappers they strip; the TypeScript pack's also strips `await` and optional chains. Merging them changes what rules report.
+- `unwrapExpression(node, set)` strips only the wrappers in `set` (`TYPE_WRAPPERS`, `PARENS`, `CHAIN`, `AWAIT` and their unions). Local variants that strip other sets still exist; switching a rule to a different set changes what it reports.
 - `escapeRegExp` in `src/rule-packs/nuxt/module.ts` also escapes `-`; it is not the shared one.
 
 ## Quick checks

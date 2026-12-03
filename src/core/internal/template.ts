@@ -17,6 +17,7 @@ import type {
 } from "../primitives.js";
 import { parseScriptSync } from "./script.js";
 import { getNodeVisitorKeys } from "./visitor-keys.js";
+import { setParent } from "../ast.js";
 
 export const TemplateNodeType = {
   ROOT: 0,
@@ -371,13 +372,7 @@ function shiftAndLink(
 ) {
   if (typeof node.start === "number") node.start = fileOffset(node.start);
   if (typeof node.end === "number") node.end = fileOffset(node.end);
-  if (parent) {
-    Object.defineProperty(node, "__doctorParent", {
-      value: parent,
-      configurable: true,
-      enumerable: false,
-    });
-  }
+  if (parent) setParent(node, parent);
   for (const key of getNodeVisitorKeys(node as { type?: string } & Record<string, unknown>)) {
     const value = node[key];
     if (Array.isArray(value)) {

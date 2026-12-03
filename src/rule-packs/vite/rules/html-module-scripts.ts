@@ -1,6 +1,7 @@
 import { walkAstFacts } from "../../../core/internal/facts.js";
 import { parseSfcFile } from "../../../core/internal/sfc.js";
-import { unwrapTypeExpression, type AnyNode } from "./shared.js";
+import { type AnyNode } from "./shared.js";
+import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 export interface ImportSite {
   specifier: string;
@@ -34,7 +35,7 @@ export function importSites(program: AnyNode): ImportSite[] {
       add(statement.source);
   }
   walkAstFacts(program, (node: AnyNode) => {
-    if (node.type === "ImportExpression") add(unwrapTypeExpression(node.source));
+    if (node.type === "ImportExpression") add(unwrapExpression(node.source, TYPE_AND_PARENS));
   });
   return sites;
 }

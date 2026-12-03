@@ -7,9 +7,9 @@ import {
 } from "./shared.js";
 import { isFunctionNode } from "./async-data.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
-import { unwrapExpression } from "../../../../core/internal/request-values.js";
 import { routingCalleeName } from "./routing-bindings.js";
 import type { RuleContext } from "../../../../core/index.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 
 export const noRouterNavigationInSetup = createRule({
   meta: {
@@ -70,8 +70,11 @@ const VUEUSE_IMPORT_SOURCES =
   /^(?:.*\/node_modules\/)?@vueuse\/(?:core|shared)(?:\/dist\/index\.[cm]?[jt]s)?$/;
 
 function isInsideLaterCallback(ctx: RuleContext, node: AnyNode): boolean {
-  for (let child = node, parent = node.__doctorParent; parent;) {
-    if (parent.type === "CallExpression" && isFunctionNode(unwrapExpression(child))) {
+  for (let child = node, parent = parentOf(node); parent;) {
+    if (
+      parent.type === "CallExpression" &&
+      isFunctionNode(unwrapExpression(child, TYPE_AND_PARENS))
+    ) {
       const { arguments: args } = parent;
       if (args[0] === child || args[1] === child) {
         const name = routingCalleeName(ctx, parent.callee, VUEUSE_IMPORT_SOURCES);
@@ -92,13 +95,13 @@ function isInsideLaterCallback(ctx: RuleContext, node: AnyNode): boolean {
       }
     }
     child = parent;
-    parent = parent.__doctorParent;
+    parent = parentOf(parent);
   }
   return false;
 }
 
 function optionIsDisabled(argument: AnyNode, option: string): boolean {
-  const options = unwrapExpression(argument);
+  const options = unwrapExpression(argument, TYPE_AND_PARENS);
   if (!options) return true;
   if (options.type !== "ObjectExpression") return false;
   for (const property of [...options.properties].reverse()) {
@@ -111,7 +114,7 @@ function optionIsDisabled(argument: AnyNode, option: string): boolean {
           : undefined;
     if (key === undefined || key === "__proto__") return false;
     if (key === option) {
-      const value = unwrapExpression(property.value);
+      const value = unwrapExpression(property.value, TYPE_AND_PARENS);
       return property.kind === "init" && value?.type === "Literal" && value.value === false;
     }
   }

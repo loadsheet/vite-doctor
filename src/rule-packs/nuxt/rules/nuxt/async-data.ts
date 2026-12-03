@@ -14,6 +14,7 @@ import {
   walkScriptLocal,
   type AnyNode,
 } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 const ASYNC_DATA_COMPOSABLES = new Set([
   "useFetch",
@@ -278,7 +279,7 @@ export function hasGlobalRefreshIntentionalMarker(ctx: RuleContext, node: AnyNod
 }
 
 export function getDestructuredAsyncDataCommands(call: AnyNode): Set<string> {
-  const parent = call.__doctorParent ?? call.parent;
+  const parent = parentOf(call) ?? call.parent;
   if (parent?.type !== "VariableDeclarator" || parent.id?.type !== "ObjectPattern")
     return new Set();
   const names = new Set<string>();
@@ -790,14 +791,14 @@ function isInsideUninvokedNestedFunction(
   node: AnyNode,
   syncInvokedFunctions: Set<AnyNode>,
 ): boolean {
-  let current = node.__doctorParent ?? node.parent;
+  let current = parentOf(node) ?? node.parent;
   while (current && current !== root) {
     if (isFunctionNode(current)) {
-      const parent = current.__doctorParent ?? current.parent;
+      const parent = parentOf(current) ?? current.parent;
       if (parent?.type === "CallExpression" && parent.callee !== current) return true;
       return !syncInvokedFunctions.has(current);
     }
-    current = current.__doctorParent ?? current.parent;
+    current = parentOf(current) ?? current.parent;
   }
   return false;
 }
@@ -806,7 +807,7 @@ function isInsideDeferredCallback(root: AnyNode, node: AnyNode): boolean {
   return (
     findAncestor(node, (parent) => {
       if (parent === root || !isFunctionNode(parent)) return false;
-      const call = parent.__doctorParent ?? parent.parent;
+      const call = parentOf(parent) ?? parent.parent;
       return call?.type === "CallExpression" && call.callee !== parent;
     }) !== null
   );

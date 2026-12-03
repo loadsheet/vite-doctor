@@ -10,6 +10,7 @@ import { sha256 } from "../../../../core/internal/utils.js";
 import { isAnalyzableScript } from "./composable-analysis.js";
 import { isNuxtAppExport } from "./nuxt-app-binding.js";
 import type { AnyNode } from "./shared.js";
+import { parentOf } from "../../../../core/ast.js";
 
 export function supportsNuxtDataFactories(ctx: RuleContext): boolean {
   const nuxt = ctx.project.nuxt;
@@ -42,8 +43,8 @@ export function nuxtDataCallBinding(
 }
 
 export function dataFactoryExport(node: AnyNode) {
-  const expression = node.__doctorParent?.type === "ChainExpression" ? node.__doctorParent : node;
-  const declarator = expression.__doctorParent;
+  const expression = parentOf(node)?.type === "ChainExpression" ? parentOf(node) : node;
+  const declarator = parentOf(expression);
   if (declarator?.type === "ExportDefaultDeclaration")
     return { name: "default", exported: node.type === "CallExpression" };
   if (
@@ -69,9 +70,9 @@ function withoutExtension(path: string): string {
 }
 
 function isExported(declarator: AnyNode, name: string): boolean {
-  const declaration = declarator.__doctorParent;
+  const declaration = parentOf(declarator);
   if (declaration?.type !== "VariableDeclaration") return false;
-  const parent = declaration.__doctorParent;
+  const parent = parentOf(declaration);
   if (parent?.type === "ExportNamedDeclaration") return true;
   if (parent?.type !== "Program") return false;
   return parent.body.some(

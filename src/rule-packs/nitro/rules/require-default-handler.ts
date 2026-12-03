@@ -8,6 +8,7 @@ import {
   nitroRouteFile,
   runtimeMajor,
 } from "./server-layout.js";
+import { patternNames } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/routes/require-default-handler";
 interface RuntimeExport {
@@ -371,19 +372,6 @@ function declaredName(node: AnyNode): string | undefined {
   )
     return moduleExportName(node.id);
   return undefined;
-}
-
-function patternNames(pattern: AnyNode): string[] {
-  if (!pattern) return [];
-  if (pattern.type === "Identifier") return [pattern.name];
-  if (pattern.type === "ObjectPattern")
-    return pattern.properties.flatMap((property: AnyNode) =>
-      patternNames(property.type === "RestElement" ? property.argument : property.value),
-    );
-  if (pattern.type === "ArrayPattern") return pattern.elements.flatMap(patternNames);
-  if (pattern.type === "AssignmentPattern") return patternNames(pattern.left);
-  if (pattern.type === "RestElement") return patternNames(pattern.argument);
-  return [];
 }
 
 function moduleExportName(node: AnyNode): string | undefined {

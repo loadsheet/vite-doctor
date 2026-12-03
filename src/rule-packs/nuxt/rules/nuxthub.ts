@@ -34,6 +34,7 @@ import {
   readStaticConfigOptions,
 } from "../../nitro/rules/server-layout.js";
 import { diagnostics } from "../diagnostics.js";
+import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 
 function propertyName(property: AnyNode) {
   if (!property.computed && property.key?.type === "Identifier") return property.key.name;
@@ -43,11 +44,11 @@ function propertyName(property: AnyNode) {
 }
 
 function hasMeaningfulCacheControl(node: AnyNode, read: EventRequestRead) {
-  const options = unwrap(node.arguments?.[1]);
+  const options = unwrapExpression(node.arguments?.[1], TYPE_AND_PARENS);
   if (options?.type !== "ObjectExpression") return false;
   const controls = new Map<string, AnyNode>();
   const collect = (value: AnyNode) => {
-    value = unwrap(value);
+    value = unwrapExpression(value, TYPE_AND_PARENS);
     if (value?.type !== "ObjectExpression") {
       controls.clear();
       return;
@@ -61,7 +62,8 @@ function hasMeaningfulCacheControl(node: AnyNode, read: EventRequestRead) {
       const name = propertyName(property);
       if (name === undefined) controls.clear();
       else {
-        const value = property.kind === "init" ? unwrap(property.value) : undefined;
+        const value =
+          property.kind === "init" ? unwrapExpression(property.value, TYPE_AND_PARENS) : undefined;
         if (isUndefinedOption(value)) controls.delete(name);
         else controls.set(name, value);
       }
@@ -104,7 +106,7 @@ function hasMeaningfulCacheControl(node: AnyNode, read: EventRequestRead) {
     if (name !== "varies") return false;
     if (value?.type === "ArrayExpression")
       return value.elements.some((entry: AnyNode) => {
-        entry = unwrap(entry);
+        entry = unwrapExpression(entry, TYPE_AND_PARENS);
         if (allowCookies !== undefined && entry?.type === "Literal" && entry.value === "cookie")
           return false;
         return hasVaryHeader(entry);
@@ -119,9 +121,9 @@ function isUndefinedOption(node: AnyNode): boolean {
 
 function knownVariesHeaders(array: AnyNode): string[] {
   return array.elements.flatMap((element: AnyNode) => {
-    const value = unwrap(element);
+    const value = unwrapExpression(element, TYPE_AND_PARENS);
     if (value?.type === "SpreadElement") {
-      const spread = unwrap(value.argument);
+      const spread = unwrapExpression(value.argument, TYPE_AND_PARENS);
       return spread?.type === "ArrayExpression" ? knownVariesHeaders(spread) : [];
     }
     const header = staticRequestString(value);
@@ -138,7 +140,7 @@ function usesDefaultKey(callback: AnyNode): boolean {
     if (result.body.length !== 1 || result.body[0].type !== "ReturnStatement") return false;
     result = result.body[0].argument;
   }
-  result = unwrap(result);
+  result = unwrapExpression(result, TYPE_AND_PARENS);
   return (
     !result ||
     (result.type === "Literal" && !result.value) ||
@@ -151,7 +153,7 @@ function hasNonEmptyStringArray(node: AnyNode): boolean {
   return (
     node.elements.length > 0 &&
     node.elements.every((element: AnyNode) => {
-      element = unwrap(element);
+      element = unwrapExpression(element, TYPE_AND_PARENS);
       return (
         element?.type === "Literal" && typeof element.value === "string" && element.value.length > 0
       );
@@ -160,12 +162,12 @@ function hasNonEmptyStringArray(node: AnyNode): boolean {
 }
 
 function hasVaryHeader(node: AnyNode): boolean {
-  node = unwrap(node);
+  node = unwrapExpression(node, TYPE_AND_PARENS);
   if (node?.type === "Literal") return typeof node.value === "string" && node.value.length > 0;
   if (node?.type === "TemplateLiteral")
     return node.expressions.length > 0 || node.quasis.some((part: AnyNode) => part.value.cooked);
   if (node?.type === "SpreadElement") {
-    const value = unwrap(node.argument);
+    const value = unwrapExpression(node.argument, TYPE_AND_PARENS);
     return value?.type === "ArrayExpression"
       ? value.elements.some(hasVaryHeader)
       : isDynamicOption(value);
@@ -185,18 +187,6 @@ function isDynamicOption(node: AnyNode): boolean {
     "NewExpression",
     "TaggedTemplateExpression",
   ].includes(node?.type);
-}
-
-function unwrap(node: AnyNode): AnyNode {
-  return [
-    "ParenthesizedExpression",
-    "TSAsExpression",
-    "TSSatisfiesExpression",
-    "TSTypeAssertion",
-    "TSNonNullExpression",
-  ].includes(node?.type)
-    ? unwrap(node.expression)
-    : node;
 }
 
 export const noPersonalizedCachedHandler = createRule({
@@ -226,7 +216,7 @@ export const noPersonalizedCachedHandler = createRule({
         walkScriptLocal(program, (node) => {
           if (
             node.type !== "CallExpression" ||
-            !CACHED_HANDLERS.has(h3Name(unwrap(node.callee)) ?? "")
+            !CACHED_HANDLERS.has(h3Name(unwrapExpression(node.callee, TYPE_AND_PARENS)) ?? "")
           )
             return;
           wrapped = true;
@@ -320,7 +310,8 @@ function exportedEventHandler(program: AnyNode): AnyNode {
   for (const statement of program.body ?? []) {
     if (statement.type !== "ExportDefaultDeclaration") continue;
     const call = localValue(statement.declaration);
-    return call?.type === "CallExpression" && EVENT_HANDLERS.has(h3Name(unwrap(call.callee)) ?? "")
+    return call?.type === "CallExpression" &&
+      EVENT_HANDLERS.has(h3Name(unwrapExpression(call.callee, TYPE_AND_PARENS)) ?? "")
       ? call
       : null;
   }
@@ -328,17 +319,17 @@ function exportedEventHandler(program: AnyNode): AnyNode {
 }
 
 function localValue(expression: AnyNode): AnyNode {
-  const node = unwrap(expression);
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (node?.type !== "Identifier") return node;
   const binding = resolveLexicalBinding(node);
-  if (binding?.type === "VariableDeclarator" && binding.__doctorParent?.kind === "const")
-    return unwrap(binding.init);
+  if (binding?.type === "VariableDeclarator" && parentOf(binding)?.kind === "const")
+    return unwrapExpression(binding.init, TYPE_AND_PARENS);
   return binding;
 }
 
 /** The function an h3 handler factory receives, or its `{ handler }` option. */
 function handlerFunction(call: AnyNode): AnyNode {
-  const argument = unwrap(call.arguments?.[0]);
+  const argument = unwrapExpression(call.arguments?.[0], TYPE_AND_PARENS);
   if (argument?.type !== "ObjectExpression") return localValue(argument);
   const property = argument.properties.find(
     (entry: AnyNode) => entry.type === "Property" && propertyName(entry) === "handler",
@@ -347,7 +338,7 @@ function handlerFunction(call: AnyNode): AnyNode {
 }
 
 function personalReads(input: AnyNode): Array<EventRequestRead & { label: string }> {
-  const handler = unwrap(input);
+  const handler = unwrapExpression(input, TYPE_AND_PARENS);
   if (!FUNCTION_TYPES.has(handler?.type)) return [];
   const event: RequestValueSources = {
     isSource: () => false,
@@ -363,7 +354,7 @@ function personalReads(input: AnyNode): Array<EventRequestRead & { label: string
 
 function personalRead(node: AnyNode, event: RequestValueSources) {
   if (node.type === "CallExpression") {
-    const name = h3Name(unwrap(node.callee));
+    const name = h3Name(unwrapExpression(node.callee, TYPE_AND_PARENS));
     if (name && PERSONAL_READERS.has(name) && holdsRequestValue(node.arguments?.[0], event))
       return { ...eventReaderDependency(name, node.arguments), label: `${name}()` };
   } else {
@@ -403,7 +394,7 @@ export const preferCachedEventHandler = createRule({
         if (
           !calls.some((call) => {
             const name = requestImportName(
-              unwrap(call.callee),
+              unwrapExpression(call.callee, TYPE_AND_PARENS),
               (source) =>
                 source === "@nuxt/content/server" ||
                 source === "@nuxthub/core" ||
@@ -505,7 +496,7 @@ function publicHandlerCalls(roots: AnyNode[]): AnyNode[] | undefined {
   if (members.some((node) => personalRead(node, event))) return;
   if (
     calls.some((node) => {
-      const name = h3Name(unwrap(node.callee));
+      const name = h3Name(unwrapExpression(node.callee, TYPE_AND_PARENS));
       return (
         personalRead(node, event) ||
         BODY_READERS.has(name ?? "") ||
@@ -523,7 +514,7 @@ function publicHandlerCalls(roots: AnyNode[]): AnyNode[] | undefined {
 function walkHandlerBody(node: AnyNode, functions: Set<AnyNode>, visit: (node: AnyNode) => void) {
   if (!node?.type) return;
   if (FUNCTION_TYPES.has(node.type)) {
-    if (node.__doctorParent?.type === "CallExpression") functions.add(node);
+    if (parentOf(node)?.type === "CallExpression") functions.add(node);
     return;
   }
   visit(node);
