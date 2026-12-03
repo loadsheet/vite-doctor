@@ -1,4 +1,6 @@
-import { type AnyNode, createRule, report } from "./shared.js";
+import type { ExportSpecifier, ImportDeclarationSpecifier } from "oxc-parser";
+import { isTypeSpecifier, type ModuleReference } from "./nitro-package.js";
+import { createRule, report } from "./shared.js";
 
 export const noV2Imports = createRule({
   meta: {
@@ -20,14 +22,14 @@ export const noV2Imports = createRule({
     },
   },
   create(ctx) {
-    const visit = (node: AnyNode) => {
-      const source = node.source?.value;
-      if (typeof source !== "string") return;
+    const visit = (node: ModuleReference) => {
+      if (!node.source) return;
+      const source = node.source.value;
       const replacement = v3Replacement(source, node);
       if (!replacement) return;
       report(
         ctx,
-        node.source ?? node,
+        node.source,
         "nitro/migration/no-v2-imports",
         "error",
         "migration",
@@ -43,12 +45,25 @@ export const noV2Imports = createRule({
   },
 });
 
-function v3Replacement(source: string, node: AnyNode): string | null {
+/** The specifiers of an import or re-export; `export * from` has none. */
+function specifiersOf(
+  node: ModuleReference,
+): readonly (ImportDeclarationSpecifier | ExportSpecifier)[] | undefined {
+  return node.type === "ExportAllDeclaration" ? undefined : node.specifiers;
+}
+
+/** The imported name, or the local one when it is not an identifier: `"a" as b` gives `b`. */
+function specifierName(specifier: ImportDeclarationSpecifier | ExportSpecifier) {
+  if (specifier.type === "ImportSpecifier" && specifier.imported.type !== "Literal")
+    return specifier.imported.name;
+  return specifier.local.type === "Literal" ? undefined : specifier.local.name;
+}
+
+function v3Replacement(source: string, node: ModuleReference): string | null {
   if (source === "nitropack") return rootPackageReplacement(node);
   if (source === "nitropack/config") {
-    const importsDefineNitroConfig = node.specifiers?.some(
-      (specifier: AnyNode) =>
-        (specifier.imported?.name ?? specifier.local?.name) === "defineNitroConfig",
+    const importsDefineNitroConfig = specifiersOf(node)?.some(
+      (specifier) => specifierName(specifier) === "defineNitroConfig",
     );
     return importsDefineNitroConfig
       ? 'Replace defineNitroConfig with defineConfig and import it from "nitro".'
@@ -70,19 +85,14 @@ function v3Replacement(source: string, node: AnyNode): string | null {
   return null;
 }
 
-function rootPackageReplacement(node: AnyNode): string {
-  const typeOnlyDeclaration = (node.importKind ?? node.exportKind) === "type";
-  const typeImports =
-    typeOnlyDeclaration ||
-    node.specifiers?.some(
-      (specifier: AnyNode) => (specifier.importKind ?? specifier.exportKind) === "type",
-    );
+function rootPackageReplacement(node: ModuleReference): string {
+  const typeOnlyDeclaration =
+    (node.type === "ImportDeclaration" ? node.importKind : node.exportKind) === "type";
+  const specifiers = specifiersOf(node);
+  const typeImports = typeOnlyDeclaration || specifiers?.some(isTypeSpecifier);
   const valueImports =
     !typeOnlyDeclaration &&
-    (node.specifiers?.length === 0 ||
-      node.specifiers?.some(
-        (specifier: AnyNode) => (specifier.importKind ?? specifier.exportKind) !== "type",
-      ));
+    (specifiers?.length === 0 || specifiers?.some((specifier) => !isTypeSpecifier(specifier)));
 
   if (typeImports && valueImports) {
     return 'Import runtime values from "nitro" and types from "nitro/types".';

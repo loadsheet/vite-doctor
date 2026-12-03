@@ -1,6 +1,8 @@
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope } from "../../../core/internal/script-scope.js";
-import { AnyNode, createRule, isNitroServerFile, report } from "./shared.js";
+import { walk } from "./nitro-handlers.js";
+import { createRule, isNitroServerFile, report } from "./shared.js";
+import { scopeProgram, type Node } from "../../../core/ast.js";
 
 const clientComposables = new Set([
   "useRoute",
@@ -31,10 +33,10 @@ export const noClientComposablesInServer = createRule({
     if (!isNitroServerFile(ctx)) return;
     const calls = appComposableCalls(ctx);
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const name = calls
           ? calls.get(node.start)
-          : node.callee?.type === "Identifier" && clientComposables.has(node.callee.name)
+          : node.callee.type === "Identifier" && clientComposables.has(node.callee.name)
             ? node.callee.name
             : undefined;
         if (!name) return;
@@ -58,17 +60,19 @@ function appComposableCalls(ctx: RuleContext): Map<number, string> | undefined {
   const scope = fileTextScope(ctx);
   if (!scope) return undefined;
   try {
-    const { ast, references, visitorKeys } = scope;
-    const appName = (callee: AnyNode): string | undefined => {
-      const namespace = callee?.type === "MemberExpression";
+    const appName = (callee: Node): string | undefined => {
+      const namespace = callee.type === "MemberExpression";
       const target = namespace ? callee.object : callee;
-      if (target?.type !== "Identifier") return;
-      const name = namespace
-        ? callee.computed
-          ? callee.property.value
-          : callee.property.name
-        : target.name;
-      const variable = references.get(target)?.resolved;
+      if (target.type !== "Identifier") return;
+      const name = !namespace
+        ? target.name
+        : !callee.computed
+          ? callee.property.name
+          : callee.property.type === "Literal" && typeof callee.property.value === "string"
+            ? callee.property.value
+            : undefined;
+      if (name === undefined) return;
+      const variable = scope.references.get(target)?.resolved;
       if (!variable) return !namespace && names.has(name) ? name : undefined;
       for (const definition of variable.defs) {
         if (
@@ -90,19 +94,11 @@ function appComposableCalls(ctx: RuleContext): Map<number, string> | undefined {
         }
       }
     };
-    const visit = (node: AnyNode) => {
-      if (!node?.type) return;
-      if (node.type === "CallExpression") {
-        const name = appName(node.callee);
-        if (name) result.set(node.range[0], name);
-      }
-      for (const key of visitorKeys[node.type] ?? []) {
-        const child = node[key];
-        if (Array.isArray(child)) child.forEach(visit);
-        else visit(child);
-      }
-    };
-    visit(ast);
+    walk(scope, scopeProgram(scope), (node) => {
+      if (node.type !== "CallExpression") return;
+      const name = appName(node.callee);
+      if (name) result.set(node.start, name);
+    });
   } catch {
     return undefined;
   }

@@ -6,6 +6,7 @@ import {
   type ScriptScope,
 } from "../../../core/internal/script-scope.js";
 import {
+  isFunction,
   memberName,
   nitroHandlerFunction,
   nitroHandlerFunctions,
@@ -13,8 +14,16 @@ import {
   resolvedVariable,
   walk,
 } from "./nitro-handlers.js";
-import { type AnyNode, createRule, isNitroRouteFile, isNitroServerFile, report } from "./shared.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import { createRule, isNitroRouteFile, isNitroServerFile, report } from "./shared.js";
+import {
+  declaredVariables,
+  scopeNode,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
+import type { Function as FunctionNode, ParamPattern } from "oxc-parser";
 
 export const requireEventRuntimeConfigInServer = createRule({
   meta: {
@@ -42,11 +51,11 @@ export const requireEventRuntimeConfigInServer = createRule({
       isNitroRouteFile(ctx) || /^(?:(?:app\/)?server\/)?middleware\//.test(path);
     let requestScope: ReturnType<typeof collectRequestScope> | undefined;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!ctx.helpers.isCall(node, "useRuntimeConfig")) return;
-        if (node.callee?.type !== "Identifier" || node.arguments?.length) return;
+        if (node.callee.type !== "Identifier" || node.arguments.length) return;
         requestScope ??= collectRequestScope(ctx, isRouteOrMiddleware);
-        const advice = requestScope?.get(node.callee.start);
+        const advice = requestScope.get(node.callee.start);
         if (!advice) return;
         report(
           ctx,
@@ -72,7 +81,7 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
   const registered = isRouteOrMiddleware ? nitroHandlerFunctions(scope) : [];
   const handlers = new Set(registered);
   const pluginApps = new Set<ScopeVariable>();
-  const calls: AnyNode[] = [];
+  const calls: NodeOf<"CallExpression">[] = [];
   const names = new Set<string>();
   walk(scope, scope.ast, (node) => {
     if (node.type === "Identifier") names.add(node.name);
@@ -89,23 +98,26 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
       )
     )
       return;
-    const plugin = nitroHandlerFunction(scope, node.arguments[0]);
-    const app = parameterBinding(scope, plugin, plugin?.params[0]);
+    const plugin = nitroHandlerFunction(scope, node.arguments.at(0));
+    const app = plugin && parameterBinding(scope, plugin, plugin.params.at(0));
     if (app) pluginApps.add(app);
   });
   for (const call of calls) {
     const hook = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
-    const hooks = unwrapExpression(hook?.object, TYPE_PARENS_CHAIN);
-    const app = resolvedVariable(scope, unwrapExpression(hooks?.object, TYPE_PARENS_CHAIN));
+    if (hook.type !== "MemberExpression") continue;
+    const hooks = unwrapExpression(hook.object, TYPE_PARENS_CHAIN);
+    if (hooks.type !== "MemberExpression") continue;
+    const app = resolvedVariable(scope, unwrapExpression(hooks.object, TYPE_PARENS_CHAIN));
+    const event = call.arguments.at(0);
     if (
       app &&
       pluginApps.has(app) &&
       memberName(hook) === "hook" &&
       memberName(hooks) === "hooks" &&
-      call.arguments[0]?.type === "Literal" &&
-      call.arguments[0].value === "request"
+      event?.type === "Literal" &&
+      event.value === "request"
     ) {
-      const handler = nitroHandlerFunction(scope, call.arguments[1]);
+      const handler = nitroHandlerFunction(scope, call.arguments.at(1));
       if (handler) handlers.add(handler);
     }
   }
@@ -114,11 +126,7 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
 
   for (const call of calls) {
     const callee = call.callee;
-    if (
-      callee?.type !== "Identifier" ||
-      callee.name !== "useRuntimeConfig" ||
-      call.arguments.length
-    )
+    if (callee.type !== "Identifier" || callee.name !== "useRuntimeConfig" || call.arguments.length)
       continue;
     const reference = scope.references.get(callee);
     if (!reference || !resolvesToImport(scope, callee, "useRuntimeConfig", RUNTIME_CONFIG_MODULES))
@@ -128,31 +136,22 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
       lexical;
       lexical = lexical.upper
     ) {
-      const fn = lexical.block;
-      if (
-        (fn.type !== "FunctionDeclaration" &&
-          fn.type !== "FunctionExpression" &&
-          fn.type !== "ArrowFunctionExpression") ||
-        call.range[0] < fn.body.range[0]
-      )
-        continue;
+      const fn = scopeNode(lexical.block);
+      if (!isFunction(fn) || !fn.body || call.start < fn.body.start) continue;
       const handler = handlers.has(fn);
       const params = handler
         ? fn.params.slice(0, 1)
-        : fn.params.filter((param: AnyNode) => isH3EventParameter(scope, param));
+        : fn.params.filter((param) => isH3EventParameter(scope, param));
       const event = params
-        .map((param: AnyNode) => parameterBinding(scope, fn, param))
-        .find(
-          (param: ScopeVariable | undefined) =>
-            param && visibleValue(reference, param.name) === param,
-        );
+        .map((param) => parameterBinding(scope, fn, param))
+        .find((param) => param && visibleValue(reference, param.name) === param);
       if (event) {
-        advice.set(callee.range[0], `Use useRuntimeConfig(${event.name}).`);
+        advice.set(callee.start, `Use useRuntimeConfig(${event.name}).`);
         break;
       }
       if (handler && isRouteOrMiddleware && !fn.params.length) {
         advice.set(
-          callee.range[0],
+          callee.start,
           `Add ${newName} as a handler parameter and pass it to useRuntimeConfig(${newName}).`,
         );
         break;
@@ -162,16 +161,18 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
   return advice;
 }
 
-function parameterBinding(scope: ScriptScope, fn: AnyNode, param: AnyNode) {
+function parameterBinding(
+  scope: ScriptScope,
+  fn: FunctionNode | NodeOf<"ArrowFunctionExpression">,
+  param: Node | undefined,
+) {
   if (param?.type !== "Identifier") return;
-  const binding = scope.scopeManager
-    .getDeclaredVariables(fn)
-    .find(
-      (variable) =>
-        variable.defs.length === 1 &&
-        variable.defs[0]?.type === "Parameter" &&
-        variable.defs[0].name === param,
-    );
+  const binding = declaredVariables(scope, fn).find(
+    (variable) =>
+      variable.defs.length === 1 &&
+      variable.defs[0]?.type === "Parameter" &&
+      scopeNode(variable.defs[0].name) === param,
+  );
   return binding && !binding.references.some((reference) => reference.isWrite())
     ? binding
     : undefined;
@@ -188,10 +189,11 @@ function visibleValue(reference: ScopeReference, name: string) {
   }
 }
 
-function isH3EventParameter(scope: ScriptScope, param: AnyNode) {
-  const annotation = param?.typeAnnotation?.typeAnnotation;
-  const name = annotation?.typeName;
-  if (annotation?.type !== "TSTypeReference" || name?.type !== "Identifier") return false;
+function isH3EventParameter(scope: ScriptScope, param: ParamPattern) {
+  const annotation = param.type === "Identifier" ? param.typeAnnotation?.typeAnnotation : undefined;
+  if (annotation?.type !== "TSTypeReference") return false;
+  const name = annotation.typeName;
+  if (name.type !== "Identifier") return false;
   return resolvedVariable(scope, name)?.defs.some(
     (definition) =>
       definition.type === "ImportBinding" &&

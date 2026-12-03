@@ -2,15 +2,13 @@ import { join } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
-import { type AnyNode, createRule, report } from "./shared.js";
-import { parentOf } from "../../../core/ast.js";
+import type { ArrowFunctionExpression, Function as FunctionNode } from "oxc-parser";
+import { isFunction } from "./nitro-handlers.js";
+import { createRule, report } from "./shared.js";
+import { isRecord } from "../../../core/internal/utils.js";
+import { parentOf, staticString, type Node, type NodeOf } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cloudflare/no-unguarded-als-enterwith";
-const FUNCTION_TYPES = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-]);
 const CLOUDFLARE_PACKAGES = [
   "wrangler",
   "miniflare",
@@ -47,10 +45,10 @@ export const noUnguardedAlsEnterWith = createRule({
     if (TEST_FILE.test(ctx.file.relativePath.replace(/\\/g, "/"))) return;
     if (!ASYNC_LOCAL_STORAGE.test(ctx.file.text)) return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const callee = node.callee;
-        if (callee?.type !== "MemberExpression") return;
-        const property = callee.computed ? staticKey(callee.property) : callee.property?.name;
+        if (callee.type !== "MemberExpression") return;
+        const property = callee.computed ? staticString(callee.property) : callee.property.name;
         if (property !== "enterWith") return;
         if (isInsideTry(node) || !targetsCloudflare(ctx)) return;
         report(
@@ -67,9 +65,9 @@ export const noUnguardedAlsEnterWith = createRule({
   },
 });
 
-function isInsideTry(node: AnyNode) {
+function isInsideTry(node: Node) {
   for (let child = node, current = parentOf(node); current;) {
-    if (FUNCTION_TYPES.has(current.type) && !isInvokedInPlace(current)) return false;
+    if (isFunction(current) && !isInvokedInPlace(current)) return false;
     if (current.type === "TryStatement" && current.block === child && current.handler)
       return !alwaysThrows(current.handler);
     child = current;
@@ -79,9 +77,9 @@ function isInsideTry(node: AnyNode) {
 }
 
 // `(() => storage.enterWith(event))()` runs inside the surrounding try.
-function isInvokedInPlace(fn: AnyNode) {
+function isInvokedInPlace(fn: FunctionNode | ArrowFunctionExpression) {
   if (fn.async || fn.generator) return false;
-  let node = fn;
+  let node: Node = fn;
   let parent = parentOf(fn);
   while (parent?.type === "ParenthesizedExpression") {
     node = parent;
@@ -90,15 +88,15 @@ function isInvokedInPlace(fn: AnyNode) {
   return parent?.type === "CallExpression" && parent.callee === node;
 }
 
-function alwaysThrows(handler: AnyNode) {
-  return statementOutcomes(handler.body ?? handler).some((outcome) => outcome === OUTCOME_THROW);
+function alwaysThrows(handler: NodeOf<"CatchClause">) {
+  return statementOutcomes(handler.body).some((outcome) => outcome === OUTCOME_THROW);
 }
 
 const OUTCOME_NORMAL = 1;
 const OUTCOME_THROW = 2;
 const OUTCOME_OTHER = 4;
 
-function statementOutcomes(statement: AnyNode): number[] {
+function statementOutcomes(statement: Node): number[] {
   if (statement.type === "ThrowStatement") return [OUTCOME_THROW];
   if (
     statement.type === "ReturnStatement" ||
@@ -106,7 +104,7 @@ function statementOutcomes(statement: AnyNode): number[] {
     statement.type === "ContinueStatement"
   )
     return [OUTCOME_OTHER];
-  if (statement.type === "BlockStatement") return sequenceOutcomes(statement.body ?? []);
+  if (statement.type === "BlockStatement") return sequenceOutcomes(statement.body);
   if (statement.type === "IfStatement") {
     return [
       ...statementOutcomes(statement.consequent),
@@ -116,7 +114,7 @@ function statementOutcomes(statement: AnyNode): number[] {
   return [OUTCOME_NORMAL];
 }
 
-function sequenceOutcomes(statements: AnyNode[]): number[] {
+function sequenceOutcomes(statements: readonly Node[]): number[] {
   let outcomes = [OUTCOME_NORMAL];
   for (const statement of statements) {
     const next: number[] = [];
@@ -151,9 +149,8 @@ function hasCloudflareEvidence(ctx: RuleContext, root: string, packages: Record<
   if (CLOUDFLARE_PACKAGES.some((name) => name in packages)) return true;
   const directory = join(ctx.project.root, root);
   if (WRANGLER_CONFIGS.some((file) => ctx.fs.exists(join(directory, file)))) return true;
-  const manifest = ctx.fs.readJson(join(directory, "package.json")) as {
-    keywords?: unknown;
-  } | null;
+  const json = ctx.fs.readJson(join(directory, "package.json"));
+  const manifest = isRecord(json) ? json : undefined;
   if (
     Array.isArray(manifest?.keywords) &&
     manifest.keywords.some(
@@ -161,7 +158,9 @@ function hasCloudflareEvidence(ctx: RuleContext, root: string, packages: Record<
     )
   )
     return true;
-  const scripts = Object.values((manifest as { scripts?: unknown } | null)?.scripts ?? {});
+  const scriptsField = manifest?.scripts;
+  const scripts =
+    typeof scriptsField === "object" && scriptsField !== null ? Object.values(scriptsField) : [];
   if (scripts.some((script) => typeof script === "string" && CLOUDFLARE_PRESET_ENV.test(script)))
     return true;
   return HOST_CONFIGS.some((file) =>
@@ -171,11 +170,4 @@ function hasCloudflareEvidence(ctx: RuleContext, root: string, packages: Record<
 
 function stripComments(source: string) {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
-}
-
-function staticKey(node: AnyNode): string | undefined {
-  if (node?.type === "Literal") return node.value;
-  if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
-    return node.quasis[0]?.value?.cooked;
-  return undefined;
 }
