@@ -44,13 +44,14 @@ export function planCommentDeletions(
   const wholeLines: LineGroup[] = [];
   for (const members of sameLineGroups(source, deletions)) {
     const first = members[0];
-    const last = members.at(-1)!;
+    const last = members[members.length - 1];
     const lineStart = lineStartAt(source, first.start);
     const lineEnd = lineEndAt(source, last.end);
     const before = source.slice(lineStart, first.start);
     const after = source.slice(last.end, lineEnd);
     const codeBefore = before.trim() !== "";
     const codeAfter = after.trim() !== "";
+    // Both patterns match the empty string, so `exec` never returns null.
     const spaceBefore = /[ \t]*$/.exec(before)![0].length;
     const spaceAfter = /^[ \t]*/.exec(after)![0].length;
     if (!codeBefore && !codeAfter) {
@@ -147,6 +148,7 @@ export function dropJsxTextChanges(
       const removed = run.flatMap((node) => byStart.get(node.start) ?? []);
       if (
         removed.length > 1 ||
+        // byStart only holds deletions that have an edit.
         (removed.length === 1 && !keepsJsxText(source, run, edits.get(removed[0])!))
       )
         for (const deletion of removed) edits.delete(deletion);
@@ -161,7 +163,7 @@ function keepsJsxText(
   { range, text }: FixEdit,
 ): boolean {
   const start = run[0].start;
-  const end = run.at(-1)!.end;
+  const end = run[run.length - 1].end;
   if (range.start < start || range.end > end) return false;
   const after = source.slice(start, range.start) + text + source.slice(range.end, end);
   const before = run
@@ -221,7 +223,7 @@ function sameLineGroups(source: string, deletions: readonly CommentDeletion[]) {
       previous?.kind === deletion.kind &&
       /^[ \t]*$/.test(source.slice(previous.end, deletion.start))
     )
-      groups.at(-1)!.push(deletion);
+      groups[groups.length - 1].push(deletion);
     else groups.push([deletion]);
     previous = deletion;
   }
@@ -232,7 +234,7 @@ function lineRuns(source: string, groups: LineGroup[]) {
   const runs: LineGroup[][] = [];
   for (const group of groups) {
     const run = runs.at(-1);
-    if (run && source.slice(run.at(-1)!.end, group.start).trim() === "") run.push(group);
+    if (run && source.slice(run[run.length - 1].end, group.start).trim() === "") run.push(group);
     else runs.push([group]);
   }
   return runs;
@@ -248,7 +250,7 @@ function planRun(source: string, run: LineGroup[], edits: Map<CommentDeletion, F
     if (source.slice(previous, top).trim() !== "") break;
     top = previous;
   }
-  let bottom = run.at(-1)!.end;
+  let bottom = run[run.length - 1].end;
   while (bottom < source.length) {
     const next = nextLineStart(source, lineEndAt(source, bottom));
     if (source.slice(bottom, next).trim() !== "") break;
@@ -268,7 +270,7 @@ function planRun(source: string, run: LineGroup[], edits: Map<CommentDeletion, F
   if (!edge) {
     const kept = starts.findIndex((start, index) => start < run[index].start);
     if (kept !== -1) starts[kept] = nextLineStart(source, lineEndAt(source, starts[kept]));
-    else if (bottom > run.at(-1)!.end) end = lineStartAt(source, bottom - 1);
+    else if (bottom > run[run.length - 1].end) end = lineStartAt(source, bottom - 1);
   }
   run.forEach((group, index) =>
     partition(edits, group.members, starts[index], index === run.length - 1 ? end : group.end),

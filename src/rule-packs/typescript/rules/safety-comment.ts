@@ -74,6 +74,7 @@ function hasSafetyCommentBeforeOwner(
 // on that line before the assertion or the assertion sits in a loop body or `else` branch.
 function hasSafetyCommentAboveLine(source: string, comments: ScriptComment[], node: Node): boolean {
   const lineStart = source.lastIndexOf("\n", node.start - 1) + 1;
+  // The pattern matches the empty string, so `exec` never returns null.
   const lineCode =
     lineStart + /^[ \t]*(?:;[ \t]*)?/.exec(source.slice(lineStart, node.start))![0].length;
   if (!hasSafetyCommentBefore(source, comments, lineCode, plainGap, true)) return false;
@@ -167,6 +168,7 @@ export function safetyNoteComments(source: string, comments: ScriptComment[]): S
     const texts = comments.slice(runStart, index).map(commentText);
     let marker = -1;
     for (const match of texts.join("\n").matchAll(safetyMarkers)) {
+      // The `d` flag sets `indices`, and group 1 is not optional.
       marker = match.indices![1]![0];
     }
     if (marker >= 0) {
