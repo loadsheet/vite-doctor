@@ -1,33 +1,37 @@
-import type { AnyNode } from "../shared.js";
-import { snapshot } from "./branches.js";
+import { type NodeOf, isNode, isNodeOf } from "../../../../core/ast.js";
+import { recordThrow } from "./branches.js";
 import { captureDisposalState, restoreDisposalState } from "./disposal.js";
 import { inspect } from "./evaluate.js";
 import { drainMicrotasks } from "./promises.js";
-import { type EvaluationFrame, type InterpreterState, type Listener, UNHANDLED } from "./state.js";
+import {
+  type EvaluationFrame,
+  type EventKey,
+  type InterpreterState,
+  type Listener,
+  UNHANDLED,
+  type Value,
+} from "./state.js";
+import { eventObject, staticMember } from "./synthetic.js";
 import { effectiveProperties, identity, propertyKey, receiverIdentity } from "./values.js";
+
+function isFunctionValue(value: Value): boolean {
+  return (
+    isNode(value) &&
+    (value.type === "ArrowFunctionExpression" ||
+      value.type === "FunctionExpression" ||
+      value.type === "FunctionDeclaration")
+  );
+}
 
 export function fireListener(state: InterpreterState, listener: Listener) {
   if (state.cleaned.has(listener.value)) return;
   const parentPath = state.currentPath;
   state.currentPath = new Map([...parentPath, ...listener.path]);
-  const event = {
-    type: "ObjectExpression",
-    properties: [
-      {
-        type: "Property",
-        key: { type: "Identifier", name: "type" },
-        value: { type: "Literal", value: listener.event },
-        kind: "init",
-        computed: false,
-      },
-    ],
-  };
+  const event = eventObject(listener.event);
   const functionListener =
     state.callbacks.has(listener.handler) ||
     state.lexicalEnvironments.has(listener.handler) ||
-    ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
-      listener.handler?.type,
-    );
+    isFunctionValue(listener.handler);
   for (let firing = 0; firing < (listener.once ? 1 : 8); firing++) {
     if (state.cleaned.has(listener.value)) break;
     const beforeFiring = captureDisposalState(state);
@@ -54,16 +58,7 @@ export function fireListener(state: InterpreterState, listener: Listener) {
         : undefined;
     const handler = getter
       ? getter.value
-      : identity(
-          state,
-          {
-            type: "MemberExpression",
-            object: listener.handler,
-            property: { type: "Identifier", name: "handleEvent" },
-            computed: false,
-          },
-          state.values,
-        );
+      : identity(state, staticMember(listener.handler, "handleEvent"), state.values);
     if (!getter || getter.normal)
       inspect(
         state,
@@ -116,69 +111,77 @@ export function fireOrders(state: InterpreterState, remaining: Listener[]) {
   restoreDisposalState(state, before);
 }
 
-export function visitEventListenerCall(
+/** The event name an `addEventListener` call spells: a string, or the value of another literal. */
+function eventKey(value: Value): EventKey {
+  if (!isNode(value)) return value;
+  if (value.type === "TemplateLiteral" && value.expressions.length === 0)
+    return value.quasis[0].value.cooked;
+  return value.type === "Literal" ? (value.value ?? value) : value;
+}
+
+/** Runs the getter an options object defines for `name`, unless a plain property overrides it. */
+function readOptionGetter(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-  method: AnyNode,
-  replacedMethod: boolean | undefined,
-): boolean | undefined | typeof UNHANDLED {
-  const receiver =
-    node.callee.type === "Identifier"
-      ? (state.resolve(node.callee) ?? "window")
-      : receiverIdentity(state, node.callee.object, frame.environment);
-  const eventValue = identity(state, node.arguments[0], frame.environment);
-  const event =
-    eventValue?.type === "TemplateLiteral" && eventValue.expressions.length === 0
-      ? eventValue.quasis[0].value.cooked
-      : (eventValue?.value ?? eventValue);
-  const handler = receiverIdentity(state, node.arguments[1], frame.environment);
-  if (method === "addEventListener" && (handler === undefined || handler?.value === null))
-    return true;
-  const listenerOptions = identity(state, node.arguments[2], frame.environment);
-  const captureDescriptor = effectiveProperties(state, listenerOptions, frame.environment).get(
-    "capture",
-  );
-  const captureCompletion =
-    captureDescriptor?.accessor &&
-    captureDescriptor.property.kind === "get" &&
-    !state.properties.get(listenerOptions)?.has("capture")
+  options: Value,
+  name: string,
+) {
+  const descriptor = effectiveProperties(state, options, frame.environment).get(name);
+  const completion =
+    descriptor?.accessor &&
+    descriptor.property.kind === "get" &&
+    !state.properties.get(options)?.has(name)
       ? inspect(
           state,
-          captureDescriptor.property.value,
+          descriptor.property.value,
           [],
           frame.environment,
           frame.module,
-          captureDescriptor.receiver,
+          descriptor.receiver,
         )
       : undefined;
-  if (captureCompletion?.abrupt) {
-    frame.abrupt = true;
-    frame.exits.push(new Set(state.cleaned));
-    frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-    frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-  }
+  if (completion?.abrupt) recordThrow(state, frame);
+  return { descriptor, completion };
+}
+
+export function visitEventListenerCall(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: NodeOf<"CallExpression">,
+  method: "addEventListener" | "removeEventListener",
+  replacedMethod: boolean | undefined,
+): boolean | typeof UNHANDLED {
+  const receiver =
+    node.callee.type === "MemberExpression"
+      ? receiverIdentity(state, node.callee.object, frame.environment)
+      : (state.resolve(node.callee) ?? "window");
+  const event = eventKey(identity(state, node.arguments.at(0), frame.environment));
+  const handler = receiverIdentity(state, node.arguments.at(1), frame.environment);
+  if (
+    method === "addEventListener" &&
+    (handler === undefined || (isNodeOf(handler, "Literal") && handler.value === null))
+  )
+    return true;
+  const listenerOptions = identity(state, node.arguments.at(2), frame.environment);
+  const { descriptor: captureDescriptor, completion: captureCompletion } = readOptionGetter(
+    state,
+    frame,
+    listenerOptions,
+    "capture",
+  );
   if (captureCompletion && !captureCompletion.normal) return false;
   const captureValue = !listenerOptions
     ? undefined
-    : listenerOptions.type !== "ObjectExpression"
+    : !isNodeOf(listenerOptions, "ObjectExpression")
       ? listenerOptions
       : captureCompletion
         ? captureCompletion.value
         : captureDescriptor || state.properties.get(listenerOptions)?.has("capture")
-          ? identity(
-              state,
-              {
-                type: "MemberExpression",
-                object: listenerOptions,
-                property: { type: "Identifier", name: "capture" },
-                computed: false,
-              },
-              frame.environment,
-            )
+          ? identity(state, staticMember(listenerOptions, "capture"), frame.environment)
           : undefined;
-  const options =
-    captureValue?.type === "Literal" ? Boolean(captureValue.value) : (captureValue ?? false);
+  const options = isNodeOf(captureValue, "Literal")
+    ? Boolean(captureValue.value)
+    : (captureValue ?? false);
   if (method === "addEventListener") {
     const result = visitAddEventListener(
       state,
@@ -210,106 +213,37 @@ export function visitEventListenerCall(
 function visitAddEventListener(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-  receiver: AnyNode,
-  event: AnyNode,
-  handler: AnyNode,
-  listenerOptions: AnyNode,
-  options: AnyNode,
-): boolean | undefined | typeof UNHANDLED {
-  const descriptor = effectiveProperties(state, listenerOptions, frame.environment).get("once");
-  const onceCompletion =
-    descriptor?.accessor &&
-    descriptor.property.kind === "get" &&
-    !state.properties.get(listenerOptions)?.has("once")
-      ? inspect(
-          state,
-          descriptor.property.value,
-          [],
-          frame.environment,
-          frame.module,
-          descriptor.receiver,
-        )
-      : undefined;
-  if (onceCompletion?.abrupt) {
-    frame.abrupt = true;
-    frame.exits.push(new Set(state.cleaned));
-    frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-    frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-  }
+  node: NodeOf<"CallExpression">,
+  receiver: Value,
+  event: EventKey,
+  handler: Value,
+  listenerOptions: Value,
+  options: Listener["capture"],
+): boolean | typeof UNHANDLED {
+  const { completion: onceCompletion } = readOptionGetter(state, frame, listenerOptions, "once");
   if (onceCompletion && !onceCompletion.normal) return false;
   const once = onceCompletion
     ? onceCompletion.value
-    : identity(
-        state,
-        {
-          type: "MemberExpression",
-          object: listenerOptions,
-          property: { type: "Identifier", name: "once" },
-          computed: false,
-        },
-        frame.environment,
-      );
-  const passiveDescriptor = effectiveProperties(state, listenerOptions, frame.environment).get(
+    : identity(state, staticMember(listenerOptions, "once"), frame.environment);
+  const { completion: passiveCompletion } = readOptionGetter(
+    state,
+    frame,
+    listenerOptions,
     "passive",
   );
-  const passiveCompletion =
-    passiveDescriptor?.accessor &&
-    passiveDescriptor.property.kind === "get" &&
-    !state.properties.get(listenerOptions)?.has("passive")
-      ? inspect(
-          state,
-          passiveDescriptor.property.value,
-          [],
-          frame.environment,
-          frame.module,
-          passiveDescriptor.receiver,
-        )
-      : undefined;
-  if (passiveCompletion?.abrupt) {
-    frame.abrupt = true;
-    frame.exits.push(new Set(state.cleaned));
-    frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-    frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-  }
   if (passiveCompletion && !passiveCompletion.normal) return false;
-  const signalDescriptor = effectiveProperties(state, listenerOptions, frame.environment).get(
+  const { completion: signalCompletion } = readOptionGetter(
+    state,
+    frame,
+    listenerOptions,
     "signal",
   );
-  const signalCompletion =
-    signalDescriptor?.accessor &&
-    signalDescriptor.property.kind === "get" &&
-    !state.properties.get(listenerOptions)?.has("signal")
-      ? inspect(
-          state,
-          signalDescriptor.property.value,
-          [],
-          frame.environment,
-          frame.module,
-          signalDescriptor.receiver,
-        )
-      : undefined;
-  if (signalCompletion?.abrupt) {
-    frame.abrupt = true;
-    frame.exits.push(new Set(state.cleaned));
-    frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-    frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-  }
   if (signalCompletion && !signalCompletion.normal) return false;
   const signal = signalCompletion
     ? signalCompletion.value
-    : identity(
-        state,
-        {
-          type: "MemberExpression",
-          object: listenerOptions,
-          property: { type: "Identifier", name: "signal" },
-          computed: false,
-        },
-        frame.environment,
-      );
+    : identity(state, staticMember(listenerOptions, "signal"), frame.environment);
   const controller =
-    signal?.type === "MemberExpression" && propertyKey(state, signal) === "signal"
+    isNodeOf(signal, "MemberExpression") && propertyKey(state, signal) === "signal"
       ? identity(state, signal.object, frame.environment)
       : undefined;
   if (
@@ -328,7 +262,7 @@ function visitAddEventListener(
     capture: options,
     controller,
     value: node,
-    once: once?.type === "Literal" && Boolean(once.value),
+    once: isNodeOf(once, "Literal") && Boolean(once.value),
     path: new Map(state.currentPath),
   });
   state.resourcePaths.set(node, new Map(state.currentPath));

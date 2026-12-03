@@ -1,8 +1,21 @@
-import { type AnyNode, memberPath } from "../shared.js";
+import type { ObjectProperty } from "oxc-parser";
+import { isNodeOf, type Node, type NodeOf } from "../../../../core/ast.js";
+import { memberPath } from "../shared.js";
 import { unwrapResourceExpression } from "./scope.js";
-import type { InterpreterState } from "./state.js";
+import type { Environment, InterpreterState, Value } from "./state.js";
+import { identifier, unknownElements, withObject } from "./synthetic.js";
 
-export function knownTruthyResource(state: InterpreterState, value: AnyNode): boolean {
+const ARRAY_INDEX = /^(0|[1-9]\d*)$/;
+
+/** The `environment` slot of every name the module never declares, such as `x` in `x = 1`. */
+const UNDECLARED = {};
+
+/** The `environment` key of the binding `state.resolve` found, or the shared undeclared slot. */
+export function bindingKey(binding: Node | undefined): object {
+  return binding ?? UNDECLARED;
+}
+
+export function knownTruthyResource(state: InterpreterState, value: Value): boolean {
   return state.resources.some(
     (resource) =>
       resource.value === value &&
@@ -10,45 +23,65 @@ export function knownTruthyResource(state: InterpreterState, value: AnyNode): bo
   );
 }
 
-export function sameMapKey(left: AnyNode, right: AnyNode): boolean {
+export function sameMapKey(left: Value, right: Value): boolean {
   return (
     left === right ||
-    (left?.type === "Literal" && right?.type === "Literal" && Object.is(left.value, right.value))
+    (isNodeOf(left, "Literal") && isNodeOf(right, "Literal") && Object.is(left.value, right.value))
   );
+}
+
+/** What a literal holds, or a key name. */
+export type LiteralValue = NodeOf<"Literal">["value"] | undefined;
+
+/** A string or number key as text; any other value is not a usable key. */
+function keyText(key: unknown): string | undefined {
+  return typeof key === "string" || typeof key === "number" ? String(key) : undefined;
+}
+
+/** The name or value a non-computed property key spells: `a`, `"a"` or `1`. */
+export function keyValue(key: Node): LiteralValue {
+  if (isNodeOf(key, "Identifier")) return key.name;
+  return isNodeOf(key, "Literal") ? key.value : undefined;
 }
 
 export function propertyKey(
   state: InterpreterState,
-  node: AnyNode,
-  environment = state.values,
+  node: Value,
+  environment: Environment = state.values,
 ): string | undefined {
-  const property = node?.computed ? identity(state, node.property, environment) : node?.property;
-  const key = node?.computed ? property?.value : property?.name;
-  return typeof key === "string" || typeof key === "number" ? String(key) : undefined;
+  if (!isNodeOf(node, "MemberExpression")) return undefined;
+  if (!node.computed) return keyText(node.property.name);
+  const property = identity(state, node.property, environment);
+  return keyText(isNodeOf(property, "Literal") ? property.value : undefined);
 }
 
 export function definitionKey(
   state: InterpreterState,
-  node: AnyNode,
-  environment = state.values,
+  node: ObjectProperty,
+  environment: Environment = state.values,
 ): string | undefined {
-  const key = node.computed
-    ? identity(state, node.key, environment)?.value
-    : (node.key?.name ?? node.key?.value);
-  return typeof key === "string" || typeof key === "number" ? String(key) : undefined;
+  if (!node.computed) return keyText(keyValue(node.key));
+  const key = identity(state, node.key, environment);
+  return keyText(isNodeOf(key, "Literal") ? key.value : undefined);
 }
+
+type EffectiveProperty = {
+  property: ObjectProperty;
+  receiver: NodeOf<"ObjectExpression">;
+  accessor: boolean;
+};
 
 export function effectiveProperties(
   state: InterpreterState,
-  source: AnyNode,
-  environment: Map<AnyNode, AnyNode>,
-  seen = new Set<AnyNode>(),
-): Map<string, { property: AnyNode; receiver: AnyNode; accessor: boolean }> {
-  source = identity(state, source, environment);
-  const result = new Map<string, { property: AnyNode; receiver: AnyNode; accessor: boolean }>();
-  if (source?.type !== "ObjectExpression" || seen.has(source)) return result;
-  seen.add(source);
-  for (const property of source.properties) {
+  source: Value,
+  environment: Environment,
+  seen = new Set<Node>(),
+): Map<string, EffectiveProperty> {
+  const object = identity(state, source, environment);
+  const result = new Map<string, EffectiveProperty>();
+  if (!isNodeOf(object, "ObjectExpression") || seen.has(object)) return result;
+  seen.add(object);
+  for (const property of object.properties) {
     if (property.type === "SpreadElement") {
       for (const [key, descriptor] of effectiveProperties(
         state,
@@ -59,28 +92,29 @@ export function effectiveProperties(
         result.set(key, { ...descriptor, accessor: false });
     } else {
       const key = definitionKey(state, property, environment);
-      if (key !== undefined) result.set(key, { property, receiver: source, accessor: true });
+      if (key !== undefined) result.set(key, { property, receiver: object, accessor: true });
     }
   }
-  seen.delete(source);
+  seen.delete(object);
   return result;
 }
 
 export function arrayElements(
   state: InterpreterState,
-  array: AnyNode,
-  knownProperties = state.properties,
-): AnyNode[] {
+  array: NodeOf<"ArrayExpression">,
+  knownProperties: InterpreterState["properties"] = state.properties,
+): Value[] {
   const stored = knownProperties.get(array);
-  const length = stored?.get("length");
   if (!stored?.has("length")) return array.elements;
+  const length = stored.get("length");
   if (
-    length?.type !== "Literal" ||
+    !isNodeOf(length, "Literal") ||
+    typeof length.value !== "number" ||
     !Number.isSafeInteger(length.value) ||
     length.value < 0 ||
     length.value > array.elements.length + stored.size
   )
-    return [{ type: "SpreadElement", argument: {} }];
+    return [unknownElements()];
   return Array.from({ length: length.value }, (_, index) =>
     stored.has(String(index)) ? stored.get(String(index)) : array.elements[index],
   );
@@ -88,102 +122,101 @@ export function arrayElements(
 
 export function identity(
   state: InterpreterState,
-  node: AnyNode,
-  environment = state.values,
-): AnyNode {
-  node = unwrapResourceExpression(node);
-  if (node?.type === "AwaitExpression") {
+  input: Value,
+  environment: Environment = state.values,
+): Value {
+  const node = unwrapResourceExpression(input);
+  if (isNodeOf(node, "AwaitExpression")) {
     let value = identity(state, node.argument, environment);
     while (state.promises.has(value))
       value = identity(state, state.promises.get(value), environment);
     return value;
   }
-  if (node?.type === "ThisExpression") return environment.get(state.thisBinding);
+  if (isNodeOf(node, "ThisExpression")) return environment.get(state.thisBinding);
   if (state.returned.has(node)) return identity(state, state.returned.get(node), environment);
-  if (node?.type === "MemberExpression") {
-    const key = propertyKey(state, node, environment);
-    if (key !== undefined) {
-      const object = identity(state, node.object, environment);
-      const stored = state.properties.get(object);
-      if (stored?.has("__doctorUnknownOrder") && /^(0|[1-9]\d*)$/.test(key)) return node;
-      if (stored?.has(key)) return stored.get(key);
-      if (object?.type === "ArrayExpression" && /^(0|[1-9]\d*)$/.test(String(key))) {
-        if (
-          arrayElements(state, object)
-            .slice(0, Number(key) + 1)
-            .some((item: AnyNode) => item?.type === "SpreadElement")
-        )
-          return node;
-        return identity(state, arrayElements(state, object)[Number(key)], environment);
-      }
-      if (object?.type === "ObjectExpression") {
-        const seen = new Set<AnyNode>();
-        const read = (source: AnyNode): AnyNode => {
-          source = identity(state, source, environment);
-          if (source?.type !== "ObjectExpression" || seen.has(source)) return node;
-          seen.add(source);
-          if (state.properties.get(source)?.has(key)) return state.properties.get(source)!.get(key);
-          for (const item of [...source.properties].reverse()) {
-            if (item.type === "SpreadElement") {
-              const spread = read(item.argument);
-              if (spread !== undefined) return spread;
-            } else if (item.computed || (item.key?.name ?? item.key?.value) === "__proto__") {
-              return node;
-            } else if ((item.key?.name ?? item.key?.value) === key) {
-              return item.kind === "init" ? identity(state, item.value, environment) : node;
-            }
-          }
-          return undefined;
-        };
-        const value = read(object);
-        if (value !== undefined) return value;
-        if (
-          !(key in Object.prototype) &&
-          object.properties.every(
-            (item: AnyNode) =>
-              item.type !== "SpreadElement" &&
-              !item.computed &&
-              (item.key?.name ?? item.key?.value) !== "__proto__",
-          )
-        )
-          return undefined;
-      }
-      if (!state.members.has(object)) state.members.set(object, new Map());
-      const paths = state.members.get(object)!;
-      if (!paths.has(key)) paths.set(key, { ...node, object });
-      return paths.get(key);
-    }
-    return node;
-  }
+  if (isNodeOf(node, "MemberExpression")) return memberIdentity(state, node, environment);
   const binding = state.resolve(node);
-  return environment.has(binding)
-    ? state.returned.has(environment.get(binding))
-      ? identity(state, environment.get(binding), environment)
-      : environment.get(binding)
-    : (binding ?? memberPath(node) ?? node);
+  const slot = bindingKey(binding);
+  if (!environment.has(slot)) return binding ?? memberPath(node) ?? node;
+  const bound = environment.get(slot);
+  return state.returned.has(bound) ? identity(state, bound, environment) : bound;
+}
+
+/** The value of `object.key`, or a member node that stands for it when it cannot be known. */
+function memberIdentity(
+  state: InterpreterState,
+  node: NodeOf<"MemberExpression">,
+  environment: Environment,
+): Value {
+  const key = propertyKey(state, node, environment);
+  if (key === undefined) return node;
+  const object = identity(state, node.object, environment);
+  const stored = state.properties.get(object);
+  if (stored?.has("__doctorUnknownOrder") && ARRAY_INDEX.test(key)) return node;
+  if (stored?.has(key)) return stored.get(key);
+  if (isNodeOf(object, "ArrayExpression") && ARRAY_INDEX.test(key)) {
+    const elements = arrayElements(state, object);
+    if (elements.slice(0, Number(key) + 1).some((item) => isNodeOf(item, "SpreadElement")))
+      return node;
+    return identity(state, elements[Number(key)], environment);
+  }
+  if (isNodeOf(object, "ObjectExpression")) {
+    const seen = new Set<Node>();
+    const read = (input: Value): Value => {
+      const source = identity(state, input, environment);
+      if (!isNodeOf(source, "ObjectExpression") || seen.has(source)) return node;
+      seen.add(source);
+      const own = state.properties.get(source);
+      if (own?.has(key)) return own.get(key);
+      for (const item of source.properties.toReversed()) {
+        if (item.type === "SpreadElement") {
+          const spread = read(item.argument);
+          if (spread !== undefined) return spread;
+        } else if (item.computed || keyValue(item.key) === "__proto__") {
+          return node;
+        } else if (keyValue(item.key) === key) {
+          return item.kind === "init" ? identity(state, item.value, environment) : node;
+        }
+      }
+      return undefined;
+    };
+    const value = read(object);
+    if (value !== undefined) return value;
+    if (
+      !(key in Object.prototype) &&
+      object.properties.every(
+        (item) =>
+          item.type !== "SpreadElement" && !item.computed && keyValue(item.key) !== "__proto__",
+      )
+    )
+      return undefined;
+  }
+  const paths = state.members.get(object) ?? new Map<string, Value>();
+  state.members.set(object, paths);
+  if (!paths.has(key)) paths.set(key, withObject(node, object));
+  return paths.get(key);
 }
 
 export function expand(
   state: InterpreterState,
-  items: AnyNode[],
-  environment: Map<AnyNode, AnyNode>,
-  seen = new Set<AnyNode>(),
-): AnyNode[] {
+  items: readonly Value[],
+  environment: Environment,
+  seen = new Set<Node>(),
+): Value[] {
   return items.flatMap((item) => {
-    if (item?.type !== "SpreadElement") return [item];
+    if (!isNodeOf(item, "SpreadElement")) return [item];
     const spread = identity(state, item.argument, environment);
-    if (spread?.type !== "ArrayExpression" || seen.has(spread)) return [item];
+    if (!isNodeOf(spread, "ArrayExpression") || seen.has(spread)) return [item];
     return expand(state, arrayElements(state, spread), environment, new Set([...seen, spread])).map(
-      (value) => value ?? { type: "Identifier", name: "undefined" },
+      (value) => value ?? identifier("undefined"),
     );
   });
 }
 
 export function receiverIdentity(
   state: InterpreterState,
-  node: AnyNode,
-  environment: Map<AnyNode, AnyNode>,
-): AnyNode {
-  node = unwrapResourceExpression(node);
-  return identity(state, node, environment);
+  node: Value,
+  environment: Environment,
+): Value {
+  return identity(state, unwrapResourceExpression(node), environment);
 }

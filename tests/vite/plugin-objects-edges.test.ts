@@ -1,0 +1,176 @@
+import { expect, test } from "vite-plus/test";
+import { runProjectFixture } from "../../src/core/testkit.ts";
+import { preferTransformFilter, requirePluginName } from "../../src/rules.ts";
+
+async function pluginReports(files: Record<string, string>) {
+  const result = await runProjectFixture({
+    framework: "vite",
+    rules: [preferTransformFilter, requirePluginName],
+    files,
+  });
+  return result.diagnostics
+    .map(
+      ({ ruleId, file, range }) =>
+        `${ruleId.split("/").pop()} ${file.split("/").pop()}:${range?.line}`,
+    )
+    .sort();
+}
+
+test("hook functions are found through type assertions, satisfies and parentheses", async () => {
+  expect(
+    await pluginReports({
+      "packages/kit/src/wrapped.ts": `import type { Plugin } from 'vite'
+export const a: Plugin = { name: 'a', transform: ((code: string) => code) as Plugin['transform'] }
+export const b: Plugin = { name: 'b', transform: (((code: string, id: string) => code)) satisfies Plugin['transform'] }
+export const c: Plugin = { name: 'c', transform: <Plugin['transform']>((code: string) => code) }
+export const d: Plugin = { name: 'd', transform: ((code: string) => code)! }
+export const e: Plugin = { name: 'e', transform: { handler: ((code: string) => code) as any } }
+export const f: Plugin = { name: 'f', transform: { handler: (code: string, id: string) => id } }`,
+    }),
+  ).toMatchInlineSnapshot(`
+    [
+      "prefer-transform-filter wrapped.ts:2",
+      "prefer-transform-filter wrapped.ts:4",
+      "prefer-transform-filter wrapped.ts:5",
+      "prefer-transform-filter wrapped.ts:6",
+      "prefer-transform-filter wrapped.ts:7",
+    ]
+  `);
+});
+
+test("computed and template-literal keys name a property only as written", async () => {
+  expect(
+    await pluginReports({
+      "packages/kit/src/keys.ts": `import type { Plugin } from 'vite'
+const key = 'x'
+export const a: Plugin = { [key]: 'x', load() {} }
+export const b: Plugin = { ['name']: 'b', load() {} }
+export const c: Plugin = { [\`name\`]: 'c', load() {} }
+export const d: Plugin = { name: 'd', [\`transform\`](code: string) { return code } }
+export const e: Plugin = { name: 'e', ['transform'](code: string) { return code } }
+export const f: Plugin = { name: 'f', [key](code: string) { return code }, transform: undefined }
+export const g: Plugin = { 1: 'one', load() {} }`,
+      "packages/kit/src/evidence.ts": `import { loadEnv } from 'vite'
+const name = 'x'
+export const plain = { [name]: 'z', transform(code: string) { return code } }
+export const template = { [\`name\`]: 'z', transform(code: string) { return code } }
+console.log(loadEnv('', ''))`,
+    }),
+  ).toMatchInlineSnapshot(`
+    [
+      "prefer-transform-filter evidence.ts:3",
+      "prefer-transform-filter keys.ts:7",
+      "require-name keys.ts:3",
+      "require-name keys.ts:5",
+      "require-name keys.ts:9",
+    ]
+  `);
+});
+
+test("plugin positions follow wrappers and namespace imports", async () => {
+  expect(
+    await pluginReports({
+      "packages/kit/src/namespace.ts": `import * as vite from 'vite'
+export default vite.defineConfig({ plugins: [{ load() {} }] })`,
+      "packages/kit/src/aliased-define.ts": `import { defineConfig as define } from 'vite'
+export default define({ plugins: [{ load() {} }] })`,
+      "packages/kit/src/wrapped-config.ts": `import { defineConfig } from 'vite'
+export default (defineConfig({ plugins: [{ load() {} }] }) as unknown)`,
+      "packages/kit/src/computed-define.ts": `import * as vite from 'vite'
+export default vite['defineConfig']({ plugins: [{ load() {} }] })`,
+      "packages/kit/src/qualified.ts": `import type * as V from 'vite'
+export const a: V.Plugin = { load() {} }
+export const b: V.Plugin[] = [{ load() {} }]
+export const c = ({ load() {} }) as V.Plugin | undefined
+export function d(flag: boolean): V.PluginOption { return flag ? { load() {} } : null }
+export function e(flag: boolean): V.PluginOption { return flag && { load() {} } }
+export function f(): Promise<V.PluginOption> { return Promise.resolve({ load() {} }) }
+export const g: ReadonlyArray<V.Plugin> = [{ load() {} }]
+export const h: V.Plugins = { load() {} }`,
+      "packages/kit/src/alias-chain.ts": `import type { Plugin, UserConfig } from 'vite'
+type EnvPlugin = Plugin & { api: string }
+type Plugins = EnvPlugin[]
+type Config = UserConfig
+export const a: Plugins = [{ api: '', load() {} }]
+export const b: Config = { plugins: [{ load() {} }] }
+export const c = <Config>{ plugins: [{ load() {} }] }
+export const d = { plugins: [{ load() {} }] } satisfies Config`,
+      "packages/kit/src/import-type.ts": `export const a: import('rollup').Plugin = { load() {} }
+export const b: import('vite').UserConfig = { plugins: [{ load() {} }] }
+export const c: import('other').Plugin = { load() {} }`,
+    }),
+  ).toMatchInlineSnapshot(`
+    [
+      "require-name alias-chain.ts:5",
+      "require-name alias-chain.ts:6",
+      "require-name alias-chain.ts:7",
+      "require-name alias-chain.ts:8",
+      "require-name import-type.ts:1",
+      "require-name import-type.ts:2",
+      "require-name namespace.ts:2",
+      "require-name qualified.ts:2",
+      "require-name qualified.ts:3",
+      "require-name qualified.ts:4",
+      "require-name qualified.ts:5",
+      "require-name qualified.ts:6",
+      "require-name qualified.ts:8",
+      "require-name wrapped-config.ts:2",
+    ]
+  `);
+});
+
+test("shorthand hooks need a local function", async () => {
+  expect(
+    await pluginReports({
+      "packages/kit/src/shorthand.ts": `import { loadEnv } from 'vite'
+function transform(code: string) { return code }
+const load = function (id: string) { return id }
+let resolveId = (id: string) => id
+const writeBundle = ((id: string) => id) as any
+export const a = { name: 'a', transform }
+export const b = { name: 'b', load }
+export const c = { name: 'c', resolveId }
+export const d = { name: 'd', writeBundle }
+console.log(loadEnv('', ''))`,
+    }),
+  ).toMatchInlineSnapshot(`
+    [
+      "prefer-transform-filter shorthand.ts:6",
+    ]
+  `);
+});
+
+test("hook fragments spread into another plugin are not plugins themselves", async () => {
+  expect(
+    await pluginReports({
+      "packages/kit/src/fragments.ts": `import type { Plugin } from 'vite'
+export function plugin(flag: boolean): Plugin {
+  return {
+    name: 'p',
+    ...(flag ? { load() {} } : {}),
+    ...(flag && { resolveId() {} }),
+    ...({ generateBundle() {} }),
+    ...(flag ? {} : { writeBundle() {} }),
+    ...{ config() {} },
+  }
+}`,
+    }),
+  ).toMatchInlineSnapshot(`[]`);
+});
+
+test("a destructured transform in a Vite config file is filtered like a hook", async () => {
+  expect(
+    await pluginReports({
+      "vite.config.ts": `const { transform, load: renamed = (a: string, b: string) => a } = tools
+const { transform: other = (a: string, b: string) => a } = tools
+export default { plugins: [{ transform(code: string) { return code } }, { name: 'n', transform(code: string, id: string) { return id } }] }`,
+    }),
+  ).toMatchInlineSnapshot(`
+    [
+      "prefer-transform-filter vite.config.ts:1",
+      "prefer-transform-filter vite.config.ts:2",
+      "prefer-transform-filter vite.config.ts:3",
+      "require-name vite.config.ts:3",
+    ]
+  `);
+});

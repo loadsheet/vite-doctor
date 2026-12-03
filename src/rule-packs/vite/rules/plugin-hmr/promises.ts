@@ -1,16 +1,50 @@
-import type { AnyNode } from "../shared.js";
+import { isNodeOf, type NodeOf } from "../../../../core/ast.js";
 import { merge, restore, snapshot } from "./branches.js";
 import { walk } from "./control-flow.js";
 import { inspect } from "./evaluate.js";
+import type { Completion, EvaluationFrame, InterpreterState, Path, Value } from "./state.js";
 import {
-  type Completion,
-  type EvaluationFrame,
-  type InterpreterState,
-  UNHANDLED,
-} from "./state.js";
+  arrayExpression,
+  arrowFunction,
+  blockStatement,
+  callExpression,
+  identifier,
+  ifStatement,
+  initProperty,
+  literal,
+  objectExpression,
+  opaque,
+  returnStatement,
+  throwValue,
+} from "./synthetic.js";
 import { arrayElements, identity } from "./values.js";
 
-function enqueueReactions(state: InterpreterState, promise: AnyNode, completion: Completion) {
+type Combinator = "resolve" | "reject" | "all" | "allSettled" | "race" | "any";
+type Reaction = "then" | "catch" | "finally";
+
+/** What a reaction runs when its promise both fulfilled and rejected, depending on the branch taken. */
+function mixedSettlement(
+  reaction: { fulfilled?: Value; rejected?: Value },
+  value: Value,
+): NodeOf<"ArrowFunctionExpression"> {
+  const response = (callback: Value, fulfilled: boolean) =>
+    callback
+      ? returnStatement(callExpression(callback, [value]))
+      : fulfilled
+        ? returnStatement(value)
+        : throwValue(value);
+  return arrowFunction(
+    blockStatement([
+      ifStatement(
+        identifier("__doctorMixedPromiseSettlement"),
+        response(reaction.fulfilled, true),
+        response(reaction.rejected, false),
+      ),
+    ]),
+  );
+}
+
+function enqueueReactions(state: InterpreterState, promise: Value, completion: Completion) {
   for (const reaction of state.pendingPromiseReactions.get(promise) ?? []) {
     if (reaction.finally) {
       state.microtasks.push({
@@ -35,35 +69,8 @@ function enqueueReactions(state: InterpreterState, promise: AnyNode, completion:
       continue;
     }
     if (completion.normal && completion.abrupt) {
-      const response = (callback: AnyNode, fulfilled: boolean): AnyNode =>
-        callback
-          ? {
-              type: "ReturnStatement",
-              argument: {
-                type: "CallExpression",
-                callee: callback,
-                arguments: [completion.value],
-              },
-            }
-          : fulfilled
-            ? { type: "ReturnStatement", argument: completion.value }
-            : { type: "ThrowStatement", argument: completion.value };
       state.microtasks.push({
-        callback: {
-          type: "ArrowFunctionExpression",
-          params: [],
-          body: {
-            type: "BlockStatement",
-            body: [
-              {
-                type: "IfStatement",
-                test: { type: "Identifier", name: "__doctorMixedPromiseSettlement" },
-                consequent: response(reaction.fulfilled, true),
-                alternate: response(reaction.rejected, false),
-              },
-            ],
-          },
-        },
+        callback: mixedSettlement(reaction, completion.value),
         environment: reaction.environment,
         result: reaction.result,
         resumeAwait: reaction.resumeAwait,
@@ -94,7 +101,7 @@ function enqueueReactions(state: InterpreterState, promise: AnyNode, completion:
 
 export function adoptPromise(state: InterpreterState, completion: Completion): Completion {
   let settled = completion;
-  const seen = new Set<AnyNode>();
+  const seen = new Set<Value>();
   while (settled.normal && settled.value && !seen.has(settled.value)) {
     seen.add(settled.value);
     const choices = state.callbackChoices.get(settled.value);
@@ -115,13 +122,13 @@ export function adoptPromise(state: InterpreterState, completion: Completion): C
 }
 
 export function drainMicrotasks(state: InterpreterState) {
-  while (state.microtasks.length) {
-    const { callback, args, environment, result, resumeAwait, task } = state.microtasks.shift()!;
+  for (let next = state.microtasks.shift(); next; next = state.microtasks.shift()) {
+    const { callback, args, environment, result, resumeAwait, task } = next;
     if (task) {
       task();
       continue;
     }
-    const completion = adoptPromise(state, inspect(state, callback, args ?? [], environment, true));
+    const completion = adoptPromise(state, inspect(state, callback, args, environment, true));
     if (resumeAwait)
       for (const binding of state.values.keys()) {
         if (environment.has(binding)) state.values.set(binding, environment.get(binding));
@@ -137,29 +144,24 @@ export function drainMicrotasks(state: InterpreterState) {
 export function visitPromiseCombinator(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-  method: AnyNode,
-): boolean | undefined {
-  const promise = {};
+  node: NodeOf<"CallExpression">,
+  method: Combinator,
+): boolean {
+  const promise = opaque();
   const value = identity(state, node.arguments[0], frame.environment);
-  const aggregate = ["all", "allSettled", "race", "any"].includes(method!);
-  if (aggregate && value?.type !== "ArrayExpression") return true;
-  if (
-    aggregate &&
-    arrayElements(state, value).some((item: AnyNode) => item?.type === "SpreadElement")
-  )
-    return true;
-  if (aggregate) {
-    const items = arrayElements(state, value).map((item: AnyNode) =>
+  if (method !== "resolve" && method !== "reject") {
+    if (!isNodeOf(value, "ArrayExpression")) return true;
+    if (arrayElements(state, value).some((item) => isNodeOf(item, "SpreadElement"))) return true;
+    const items = arrayElements(state, value).map((item) =>
       identity(state, item, frame.environment),
     );
     const updateAggregate = () => {
-      const settled = (item: AnyNode) => {
+      const settled = (item: Value) => {
         const completion = state.promiseCompletions.get(item);
         return !completion || completion.normal || completion.abrupt;
       };
-      const canFulfill = (item: AnyNode) => state.promiseCompletions.get(item)?.normal !== false;
-      const canReject = (item: AnyNode) =>
+      const canFulfill = (item: Value) => state.promiseCompletions.get(item)?.normal !== false;
+      const canReject = (item: Value) =>
         state.promiseCompletions.get(item)?.abrupt ?? !state.promises.has(item);
       const firstSettledIndex = items.findIndex(settled);
       const firstCompletion = state.promiseCompletions.get(items[firstSettledIndex]);
@@ -175,43 +177,32 @@ export function visitPromiseCombinator(
           method === "allSettled"
             ? items.every(settled)
             : method === "all"
-              ? items.every((item: AnyNode) => settled(item) && canFulfill(item))
+              ? items.every((item) => settled(item) && canFulfill(item))
               : candidates.some(canFulfill),
         abrupt:
           method === "allSettled"
             ? false
             : method === "any"
-              ? items.every((item: AnyNode) => settled(item) && canReject(item))
+              ? items.every((item) => settled(item) && canReject(item))
               : candidates.some(canReject),
       };
       if (method === "all" || method === "allSettled")
-        state.promises.set(promise, {
-          type: "ArrayExpression",
-          elements: items.map((item: AnyNode) => {
-            const settled = state.promiseCompletions.get(item);
-            const result = state.promises.has(item) ? state.promises.get(item) : item;
-            if (method === "all") return result;
-            const fulfilled = settled?.normal !== false;
-            return {
-              type: "ObjectExpression",
-              properties: [
-                {
-                  type: "Property",
-                  kind: "init",
-                  key: { type: "Identifier", name: "status" },
-                  value: { type: "Literal", value: fulfilled ? "fulfilled" : "rejected" },
-                },
-                {
-                  type: "Property",
-                  kind: "init",
-                  key: { type: "Identifier", name: fulfilled ? "value" : "reason" },
-                  value: fulfilled ? result : settled?.value,
-                },
-              ],
-            };
-          }),
-        });
-      else if (method === "race" || method === "any") {
+        state.promises.set(
+          promise,
+          arrayExpression(
+            items.map((item) => {
+              const outcome = state.promiseCompletions.get(item);
+              const result = state.promises.has(item) ? state.promises.get(item) : item;
+              if (method === "all") return result;
+              const fulfilled = outcome?.normal !== false;
+              return objectExpression([
+                initProperty("status", literal(fulfilled ? "fulfilled" : "rejected")),
+                initProperty(fulfilled ? "value" : "reason", fulfilled ? result : outcome.value),
+              ]);
+            }),
+          ),
+        );
+      else {
         const winner = method === "any" ? candidates.find(canFulfill) : candidates[0];
         state.promises.set(promise, winner ? (state.promises.get(winner) ?? winner) : undefined);
       }
@@ -239,7 +230,7 @@ export function visitPromiseCombinator(
       });
       state.pendingPromiseReactions.set(item, reactions);
     }
-    if (items.some((item: AnyNode) => state.pendingUserPromises.has(item)))
+    if (items.some((item) => state.pendingUserPromises.has(item)))
       state.pendingUserPromises.add(promise);
     state.returned.set(node, promise);
     return true;
@@ -251,9 +242,9 @@ export function visitPromiseCombinator(
       ? (state.promiseCompletions.get(value) ?? {
           normal: true,
           abrupt:
-            value?.type !== "Literal" &&
-            value?.type !== "ObjectExpression" &&
-            value?.type !== "ArrayExpression" &&
+            !isNodeOf(value, "Literal") &&
+            !isNodeOf(value, "ObjectExpression") &&
+            !isNodeOf(value, "ArrayExpression") &&
             value !== undefined &&
             !state.resources.some((resource) => resource.value === value),
           value,
@@ -267,16 +258,18 @@ export function visitPromiseCombinator(
 export function visitPromiseReaction(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-  method: AnyNode,
-): boolean | undefined {
-  const promise = identity(state, node.callee.object, frame.environment);
+  node: NodeOf<"CallExpression">,
+  receiver: NodeOf<"MemberExpression">,
+  method: Reaction,
+): boolean {
+  const promise = identity(state, receiver.object, frame.environment);
+  // visitCallForwarding only calls this once `promiseCompletions` has the receiver.
   const previous = state.promiseCompletions.get(promise)!;
   const fulfilledHandler = method === "then" ? node.arguments[0] : undefined;
   const rejectedHandler =
     method === "then" ? node.arguments[1] : method === "catch" ? node.arguments[0] : undefined;
   const finallyHandler = method === "finally" ? node.arguments[0] : undefined;
-  const result = {};
+  const result = opaque();
   if (!previous.normal && !previous.abrupt) {
     const reactions = state.pendingPromiseReactions.get(promise) ?? [];
     reactions.push({
@@ -310,7 +303,7 @@ export function visitPromiseReaction(
       const mixed = previous.normal && previous.abrupt;
       const before = mixed ? snapshot(state, frame) : undefined;
       const parentPath = state.currentPath;
-      const settlement = {};
+      const settlement = opaque();
       const runFinally = (incoming: Completion | undefined): Completion | undefined => {
         if (!finallyHandler || !incoming) return incoming;
         const final = adoptPromise(
@@ -371,17 +364,17 @@ export function visitPromiseReaction(
 export function walkNewPromise(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-): boolean | typeof UNHANDLED {
+  node: NodeOf<"NewExpression">,
+): boolean {
   if (!walk(state, frame, node.arguments)) return false;
-  const promise = {};
+  const promise = opaque();
   state.pendingUserPromises.add(promise);
-  const resolve = {};
-  const reject = {};
+  const resolve = opaque();
+  const reject = opaque();
   let completion: Completion = { normal: false, abrupt: false };
-  const settledPaths: Map<object, boolean>[] = [];
+  const settledPaths: Path[] = [];
   const alreadySettled = () => {
-    const covers = (path: Map<object, boolean>): boolean => {
+    const covers = (path: Path): boolean => {
       if (
         settledPaths.some((settled) =>
           [...settled].every(([condition, value]) => path.get(condition) === value),
@@ -434,7 +427,11 @@ export function walkNewPromise(
   return true;
 }
 
-export function walkAwait(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+export function walkAwait(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: NodeOf<"AwaitExpression">,
+): boolean {
   if (!walk(state, frame, node.argument)) return false;
   const awaited = identity(state, node.argument, frame.environment);
   if (!frame.asyncFunction && state.microtasks.length) drainMicrotasks(state);
@@ -448,10 +445,11 @@ export function walkAwait(state: InterpreterState, frame: EvaluationFrame, node:
   )
     frame.pendingAwait = awaited;
   if (completion?.abrupt) {
+    const exit = new Set(state.cleaned);
     frame.abrupt = true;
-    frame.exits.push(new Set(state.cleaned));
-    frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-    frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+    frame.exits.push(exit);
+    frame.thrownExits.add(exit);
+    frame.throwStates.set(exit, snapshot(state, frame));
   }
   return !frame.pendingAwait && (completion?.normal ?? true);
 }

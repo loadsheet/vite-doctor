@@ -1,3 +1,4 @@
+import { parentOf } from "../../../core/ast.js";
 import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
 import { undisposedResource } from "./plugin-hmr/disposal.js";
@@ -6,13 +7,14 @@ import {
   isFixturePath,
   isHook,
   isPluginObject,
+  isPropertyNamed,
   isServerSidePath,
   isSpreadFragment,
   isTransformProperty,
   pluginSource,
+  scriptProgram,
   stripCommentsAndStrings,
 } from "./plugin-hmr/plugin-objects.js";
-import type { AnyNode } from "./shared.js";
 
 export const requirePluginName = createRule({
   meta: {
@@ -25,15 +27,14 @@ export const requirePluginName = createRule({
     requires: { script: true },
   },
   create(ctx) {
-    const origin = pluginSource(ctx.file.relativePath, ctx.file.scriptAst);
+    const program = scriptProgram(ctx.file.scriptAst);
+    if (!program) return;
+    const origin = pluginSource(ctx.file.relativePath, program);
     if (!origin) return;
     return {
-      ObjectExpression(node: AnyNode) {
-        if (!isPluginObject(node, origin, ctx.file.scriptAst) || isSpreadFragment(node)) return;
-        const hasName = (node.properties ?? []).some(
-          (property: AnyNode) => (property.key?.name ?? property.key?.value) === "name",
-        );
-        if (hasName) return;
+      ObjectExpression(node) {
+        if (!isPluginObject(node, origin, program) || isSpreadFragment(node)) return;
+        if (node.properties.some((property) => isPropertyNamed(property, "name"))) return;
         ctx.report(
           diagnostics.VITE0015({
             why: "Inline Vite plugin objects should declare a stable name.",
@@ -63,20 +64,21 @@ export const preferTransformFilter = createRule({
     requires: { script: true },
   },
   create(ctx) {
-    const origin = pluginSource(ctx.file.relativePath, ctx.file.scriptAst);
+    const program = scriptProgram(ctx.file.scriptAst);
+    if (!program) return;
+    const origin = pluginSource(ctx.file.relativePath, program);
     if (!origin) return;
     return {
-      Property(node: AnyNode) {
+      Property(node) {
         if (!isTransformProperty(node)) return;
         if (
           origin !== "path" &&
-          (!isHook(node.value, ctx.file.scriptAst) ||
-            !isPluginObject(node.__doctorParent, origin, ctx.file.scriptAst))
+          (!isHook(node.value, program) || !isPluginObject(parentOf(node), origin, program))
         )
           return;
-        const value = hookFunction(node.value, ctx.file.scriptAst) ?? node.value;
-        const source = ctx.file.text.slice(node.start ?? 0, node.end ?? 0);
-        if (value?.params?.length >= 2 || /\bfilter\s*:/.test(source)) return;
+        const hook = hookFunction(node.value, program);
+        const source = ctx.file.text.slice(node.start, node.end);
+        if ((hook && hook.params.length >= 2) || /\bfilter\s*:/.test(source)) return;
         ctx.report(
           diagnostics.VITE0014({
             why: "Vite plugin transform hooks should filter by module id.",
@@ -107,7 +109,7 @@ export const requireDisposeForSideEffects = createRule({
   },
   create(ctx) {
     return {
-      Program(node: AnyNode) {
+      Program(node) {
         if (isServerSidePath(ctx.file.relativePath) || isFixturePath(ctx.file.relativePath)) return;
         const text = stripCommentsAndStrings(ctx.file.text);
         if (!/import\.meta\.hot\.accept\s*\(/.test(text)) return;
