@@ -76,8 +76,6 @@ export const DATE_TEXT_METHODS = new Set([
 
 export const REF_FACTORIES = new Set(["ref", "shallowRef", "computed", "useState"]);
 
-export const FUNCTIONS = ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"];
-
 export const PROTOTYPE_NAMES = Object.getOwnPropertyNames(Object.prototype);
 
 // Properties an inherited Object.prototype function has. Reading any other property off it gives
