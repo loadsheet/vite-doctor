@@ -1,4 +1,4 @@
-import { checkMcpToolList } from "@loadsheet/mcp";
+import { checkMcpToolList } from "is-mcp-ok";
 import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
 import {
@@ -11,7 +11,7 @@ import {
 
 const SAFETY_BRIEF = "neither readOnlyHint nor destructiveHint is true";
 
-/** The fix `@loadsheet/mcp` gives a served tool with the same hints, so Doctor and loadsheet agree. */
+/** The fix `is-mcp-ok` gives a served tool with the same hints, so Doctor and is-mcp-ok agree. */
 function hintFix(readOnlyHint: unknown, destructiveHint: unknown): string {
   const [found] = checkMcpToolList(
     [{ name: "tool", annotations: { readOnlyHint, destructiveHint } }],

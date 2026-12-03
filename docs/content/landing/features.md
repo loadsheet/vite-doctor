@@ -24,7 +24,7 @@ Based on: `README.md`, `package.json` (v0.3.1 exports and bins), `docs/content/*
 
 - Vite+ (`vp run check:doctor` task) (README)
 - comark-linter: a published Doctor extension for Comark Markdown (README)
-- loadsheet: took over running MCP servers (`npx loadsheet mcp <url>`) (README "Running MCP servers moved to loadsheet")
+- is-mcp-ok: took over running MCP servers (`npx is-mcp-ok <url>`) (README "Running MCP servers moved to is-mcp-ok")
 
 ## Removed (decided 2026-12-01)
 

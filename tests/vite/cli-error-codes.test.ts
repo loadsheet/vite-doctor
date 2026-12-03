@@ -100,7 +100,7 @@ test.each(["mcp/clients/no-excluded-tool", "mcp/clients/*"])(
     const output = await report(fixture(), "json", ["--rules", rule]);
     expect(output.status).toBe("failed");
     expect(output.error.message).toContain(rule);
-    expect(output.error.message).toContain("loadsheet mcp <url>");
+    expect(output.error.message).toContain("is-mcp-ok <url>");
   },
 );
 
@@ -109,7 +109,7 @@ test("fails a configuration that enables a retired MCP Rule", async () => {
   const output = await report(fixture(JSON.stringify({ rules: { [rule]: "error" } })), "json");
   expect(output.error).toMatchObject({ kind: "config", code: "DOC0020" });
   expect(output.error.message).toContain(rule);
-  expect(output.error.message).toContain("loadsheet mcp <url>");
+  expect(output.error.message).toContain("is-mcp-ok <url>");
 });
 
 for (const format of ["json", "agent", "sarif"]) {
