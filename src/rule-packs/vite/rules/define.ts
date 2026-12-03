@@ -390,391 +390,680 @@ function readAliasInitializers(source: string) {
     calls: [],
     getters: new Set(),
   };
-  function resolveImmutable(node: AnyNode, seen = new Set<AnyNode>()): AnyNode {
-    if (!node || node.type !== "Identifier" || seen.has(node)) return node;
-    seen.add(node);
+  aliasCollectMutations(state, parsed.ast);
+  aliasReadBindingKeys(state);
+  aliasReadReferences(state);
+  aliasCollect(state, parsed.ast);
+  aliasMaterializeObjects(state);
+  for (const reference of state.references.values()) aliasResolve(state, reference.identifier);
+  aliasReadSerializationHooks(state);
+  aliasReadLocalCalls(state);
+  aliasReadMemberReturns(state);
+  return {
+    initializers: state.initializers,
+    bindingKeys: state.bindingKeys,
+    serializationHooks: state.serializationHooks,
+    memberReturns: state.memberReturns,
+    configHelpers: state.configHelpers,
+    mergeHelpers: state.mergeHelpers,
+    shadowedPromises: state.shadowedPromises,
+    localCalls: state.localCalls,
+    source: state.source,
+  };
+}
+
+function aliasResolveImmutable(
+  state: AliasState,
+  node: AnyNode,
+  seen = new Set<AnyNode>(),
+): AnyNode {
+  if (!node || node.type !== "Identifier" || seen.has(node)) return node;
+  seen.add(node);
+  const reference = state.references.get(node.range[0]);
+  const definition = reference?.resolved?.defs[0];
+  if (
+    reference?.resolved?.defs.length === 1 &&
+    definition?.type === "Variable" &&
+    definition.parent.kind === "const" &&
+    definition.node.id.type === "Identifier" &&
+    definition.node.init
+  )
+    return aliasResolveImmutable(state, definition.node.init, seen);
+  if (
+    reference?.resolved?.defs.length === 1 &&
+    definition?.type === "Variable" &&
+    definition.parent.kind === "const" &&
+    definition.node.init
+  ) {
+    const project = (pattern: AnyNode, input: AnyNode): AnyNode => {
+      input = aliasResolveImmutable(state, input, new Set(seen));
+      if (pattern.type === "Identifier") return pattern.name === node.name ? input : undefined;
+      if (pattern.type === "AssignmentPattern") {
+        const value = project(pattern.left, input);
+        return value?.type === "Identifier" && value.name === "undefined"
+          ? pattern.right
+          : (value ?? project(pattern.left, pattern.right));
+      }
+      if (pattern.type === "ArrayPattern" && input?.type === "ArrayExpression") {
+        for (const [index, element] of pattern.elements.entries()) {
+          if (!element) continue;
+          const value = project(element, input.elements[index]);
+          if (value) return value;
+        }
+      }
+      if (pattern.type === "ObjectPattern" && input?.type === "ObjectExpression") {
+        for (const property of pattern.properties) {
+          if (property.type !== "Property") continue;
+          const key = propertyName(property.key);
+          const match = input.properties.findLast(
+            (item: AnyNode) => item.type === "Property" && propertyName(item.key) === key,
+          );
+          const value = project(property.value, match?.value);
+          if (value) return value;
+        }
+      }
+    };
+    const value = project(definition.node.id, definition.node.init);
+    if (value) return aliasResolveImmutable(state, value, seen);
+  }
+  return node;
+}
+
+function aliasRecordArrayMutation(
+  state: AliasState,
+  node: AnyNode,
+  memberWrite = false,
+  mutation?: AnyNode,
+  executionPosition?: number,
+  argumentsByBinding?: Map<number, AnyNode>,
+) {
+  if (!node) return;
+  const member = memberWrite && node.type === "MemberExpression" ? node : undefined;
+  while (memberWrite && node.type === "MemberExpression") node = node.object;
+  const value = aliasResolveImmutable(state, node);
+  if (value.type !== "ArrayExpression") return;
+  const events = state.arrayMutations.get(value) ?? [];
+  const executionRange =
+    executionPosition === undefined ? undefined : state.executionRanges.get(executionPosition);
+  const localArray =
+    executionRange && value.range[0] >= executionRange[0] && value.range[1] <= executionRange[1];
+  events.push({
+    position: localArray
+      ? (mutation?.range[1] ?? node.range[1])
+      : (executionPosition ?? mutation?.range[1] ?? node.range[1]),
+    member,
+    mutation,
+    argumentsByBinding,
+  });
+  state.arrayMutations.set(value, events);
+}
+
+function aliasArrayElementsAt(state: AliasState, value: AnyNode, position: number) {
+  const events = state.arrayMutations.get(value);
+  if (!events) return;
+  const elements: Array<[number, number] | undefined> = value.elements.map(
+    (element: AnyNode) => element?.range,
+  );
+  let changed = false;
+  for (const { position: writePosition, member, mutation, argumentsByBinding } of events.toSorted(
+    (left, right) => left.position - right.position,
+  )) {
+    const argumentValue = (argument: AnyNode) => {
+      const binding =
+        argument?.type === "Identifier"
+          ? state.references.get(argument.range[0])?.resolved?.identifiers[0]?.range[0]
+          : undefined;
+      return (binding !== undefined && argumentsByBinding?.get(binding)) || argument;
+    };
+    if (writePosition > position) break;
+    if (
+      member &&
+      mutation?.type === "AssignmentExpression" &&
+      mutation.operator === "=" &&
+      member.computed &&
+      member.property.type === "Literal" &&
+      Number.isInteger(member.property.value) &&
+      member.property.value >= 0
+    ) {
+      elements[member.property.value] = argumentValue(mutation.right).range;
+      changed = true;
+    } else if (mutation?.type === "CallExpression" && mutation.callee.property?.name === "push") {
+      elements.push(
+        ...mutation.arguments.flatMap((argument: AnyNode) =>
+          aliasExpandMutationArgument(state, argumentValue(argument)),
+        ),
+      );
+      changed = true;
+    } else if (
+      mutation?.type === "CallExpression" &&
+      mutation.callee.property?.name === "unshift"
+    ) {
+      elements.unshift(
+        ...mutation.arguments.flatMap((argument: AnyNode) =>
+          aliasExpandMutationArgument(state, argumentValue(argument)),
+        ),
+      );
+      changed = true;
+    } else if (mutation?.type === "CallExpression" && mutation.callee.property?.name === "pop") {
+      elements.pop();
+      changed = true;
+    } else if (mutation?.type === "CallExpression" && mutation.callee.property?.name === "shift") {
+      elements.shift();
+      changed = true;
+    } else if (
+      mutation?.type === "CallExpression" &&
+      mutation.callee.property?.name === "splice" &&
+      mutation.arguments.length >= 2 &&
+      mutation.arguments.slice(0, 2).every((argument: AnyNode) => argument.type === "Literal") &&
+      mutation.arguments.slice(0, 2).every((argument: AnyNode) => Number.isInteger(argument.value))
+    ) {
+      elements.splice(
+        mutation.arguments[0].value,
+        mutation.arguments[1].value,
+        ...mutation.arguments
+          .slice(2)
+          .flatMap((argument: AnyNode) =>
+            aliasExpandMutationArgument(state, argumentValue(argument)),
+          ),
+      );
+      changed = true;
+    } else if (mutation?.type === "CallExpression" && mutation.callee.property?.name === "fill") {
+      const bounds = mutation.arguments.slice(1).map((argument: AnyNode) => {
+        const resolved = aliasResolveImmutable(state, argument);
+        if (resolved.type === "Literal") return resolved.value;
+        if (
+          resolved.type === "UnaryExpression" &&
+          ["+", "-"].includes(resolved.operator) &&
+          resolved.argument.type === "Literal" &&
+          typeof resolved.argument.value === "number"
+        )
+          return resolved.operator === "-" ? -resolved.argument.value : +resolved.argument.value;
+      });
+      if (
+        mutation.arguments.length < 1 ||
+        mutation.arguments.length > 3 ||
+        !bounds.every((bound: unknown) => Number.isInteger(bound))
+      )
+        return null;
+      elements.fill(
+        argumentValue(mutation.arguments[0]).range,
+        bounds[0] as number | undefined,
+        bounds[1] as number | undefined,
+      );
+      changed = true;
+    } else if (mutation?.type !== "CallExpression" || !member) {
+      return null;
+    }
+  }
+  return changed ? elements.filter((range) => range != null) : [value.range];
+}
+
+function aliasExpandMutationArgument(
+  state: AliasState,
+  argument: AnyNode,
+  seen = new Set<AnyNode>(),
+): [number, number][] {
+  if (argument.type !== "SpreadElement") return [argument.range];
+  const value = aliasResolveImmutable(state, argument.argument);
+  if (value.type !== "ArrayExpression" || seen.has(value)) return [];
+  return value.elements.flatMap((element: AnyNode) =>
+    element ? aliasExpandMutationArgument(state, element, new Set([...seen, value])) : [],
+  );
+}
+
+function aliasVisitMutation(
+  state: AliasState,
+  node: AnyNode,
+  executionPosition?: number,
+  argumentsByBinding?: Map<number, AnyNode>,
+) {
+  if (node.type === "AssignmentExpression") {
+    aliasRecordArrayMutation(state, node.left, true, node, executionPosition, argumentsByBinding);
+    if (node.operator === "=" && node.left.type === "MemberExpression") {
+      const object = aliasResolveImmutable(state, node.left.object);
+      const key = node.left.computed
+        ? node.left.property.type === "Literal"
+          ? String(node.left.property.value)
+          : undefined
+        : node.left.property.name;
+      if (object.type === "ObjectExpression" && key !== undefined) {
+        const writes = state.objectMutations.get(object) ?? [];
+        writes.push({ position: executionPosition ?? node.range[1], key, value: node.right });
+        state.objectMutations.set(object, writes);
+      }
+    }
+  } else if (
+    node.type === "UpdateExpression" ||
+    (node.type === "UnaryExpression" && node.operator === "delete")
+  )
+    aliasRecordArrayMutation(
+      state,
+      node.argument,
+      true,
+      node,
+      executionPosition,
+      argumentsByBinding,
+    );
+  else if (node.type === "CallExpression") {
+    if (node.callee.type === "MemberExpression")
+      aliasRecordArrayMutation(
+        state,
+        node.callee,
+        true,
+        node,
+        executionPosition,
+        argumentsByBinding,
+      );
+    const serializesArray =
+      memberPath(node.callee) === "JSON.stringify" &&
+      !state.references.get(node.callee.object.range[0])?.resolved;
+    if (!serializesArray)
+      for (const argument of node.arguments)
+        if (argument.type !== "SpreadElement")
+          aliasRecordArrayMutation(
+            state,
+            argument,
+            false,
+            node,
+            executionPosition,
+            argumentsByBinding,
+          );
+  }
+}
+
+function aliasCalledFunction(state: AliasState, node: AnyNode): AnyNode {
+  if (["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type))
+    return node;
+  if (node.type !== "Identifier") return;
+  const definition = state.references.get(node.range[0])?.resolved?.defs[0];
+  if (definition?.type === "FunctionName") return definition.node;
+  const value = aliasResolveImmutable(state, node);
+  if (["FunctionExpression", "ArrowFunctionExpression"].includes(value.type)) return value;
+}
+
+function aliasIsConfigHelper(state: AliasState, node: AnyNode) {
+  node = aliasResolveImmutable(state, node);
+  const identifier = node.type === "MemberExpression" ? node.object : node;
+  if (identifier.type !== "Identifier") return false;
+  const definition = state.references.get(identifier.range[0])?.resolved?.defs[0];
+  if (
+    definition?.type === "Variable" &&
+    definition.parent.kind === "const" &&
+    definition.node.init?.type === "CallExpression" &&
+    definition.node.init.callee.type === "Identifier" &&
+    definition.node.init.callee.name === "require" &&
+    !state.references.get(definition.node.init.callee.range[0])?.resolved &&
+    definition.node.init.arguments[0]?.type === "Literal" &&
+    VITE_CONFIG_MODULES.includes(definition.node.init.arguments[0].value as string)
+  ) {
+    if (node.type === "MemberExpression")
+      return !node.computed && node.property.name === "defineConfig";
+    if (definition.node.id.type === "ObjectPattern")
+      return definition.node.id.properties.some(
+        (property: AnyNode) =>
+          property.type === "Property" &&
+          propertyName(property.key) === "defineConfig" &&
+          property.value.name === identifier.name,
+      );
+  }
+  if (
+    definition?.type !== "ImportBinding" ||
+    definition.parent.type !== "ImportDeclaration" ||
+    !VITE_CONFIG_MODULES.includes(definition.parent.source.value as string)
+  )
+    return false;
+  if (node.type === "MemberExpression")
+    return (
+      (definition.node.type === "ImportNamespaceSpecifier" ||
+        definition.node.type === "ImportDefaultSpecifier") &&
+      !node.computed &&
+      node.property.name === "defineConfig"
+    );
+  return (
+    definition.node.type === "ImportSpecifier" &&
+    propertyName(definition.node.imported) === "defineConfig"
+  );
+}
+
+function aliasCollectExecutedFunction(
+  state: AliasState,
+  node?: AnyNode,
+  position?: number,
+  args: AnyNode[] = [],
+  callSite = position,
+) {
+  if (!node) return;
+  const invocation = `${position}:${callSite}`;
+  if (state.executedFunctions.get(node)?.has(invocation)) return;
+  const invocations = state.executedFunctions.get(node) ?? new Set<string>();
+  invocations.add(invocation);
+  state.executedFunctions.set(node, invocations);
+  if (position !== undefined && !state.executionRanges.has(position))
+    state.executionRanges.set(position, node.range);
+  const previous = state.activeBindings;
+  state.activeBindings = new Map(previous);
+  node.params?.forEach((parameter: AnyNode, index: number) => {
+    const identifier = parameter.type === "AssignmentPattern" ? parameter.left : parameter;
+    const argument = args[index];
+    const missing =
+      !argument ||
+      (argument.type === "Identifier" &&
+        argument.name === "undefined" &&
+        !state.references.get(argument.range[0])?.resolved) ||
+      (argument.type === "UnaryExpression" && argument.operator === "void");
+    const value = parameter.type === "AssignmentPattern" && missing ? parameter.right : argument;
+    if (identifier.type === "Identifier" && value)
+      state.activeBindings!.set(identifier.range[0], value);
+  });
+  aliasCollectMutations(
+    state,
+    node.body,
+    position !== undefined && (position < node.range[0] || position > node.range[1])
+      ? position
+      : undefined,
+  );
+  state.activeBindings = previous;
+}
+
+function aliasCollectMutations(state: AliasState, node: AnyNode, executionPosition?: number) {
+  if (!node) return;
+  if (["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type))
+    return;
+  if (node.type === "BlockStatement" || node.type === "Program") {
+    for (const statement of node.body) {
+      aliasCollectMutations(state, statement, executionPosition);
+      if (visitReturnValues(statement, () => {})) break;
+    }
+    return;
+  }
+  if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
+    const condition = staticBoolean(node.test);
+    aliasCollectMutations(state, node.test, executionPosition);
+    if (condition !== false) aliasCollectMutations(state, node.consequent, executionPosition);
+    if (condition !== true) aliasCollectMutations(state, node.alternate, executionPosition);
+    return;
+  }
+  if (node.type === "LogicalExpression") {
+    const left = aliasResolveImmutable(state, node.left);
+    const condition =
+      node.operator === "??"
+        ? left.type === "Literal"
+          ? left.value == null
+          : isDefinitelyNonNullish(left)
+            ? false
+            : undefined
+        : staticBoolean(left);
+    aliasCollectMutations(state, node.left, executionPosition);
+    if (
+      condition === undefined ||
+      (node.operator === "&&" ? condition : node.operator === "??" ? condition : !condition)
+    )
+      aliasCollectMutations(state, node.right, executionPosition);
+    return;
+  }
+  if (node.type === "ExportDefaultDeclaration")
+    aliasCollectExecutedFunction(
+      state,
+      aliasCalledFunction(state, node.declaration),
+      node.range[0],
+    );
+  if (node.type === "CallExpression") {
+    aliasCollectExecutedFunction(
+      state,
+      aliasCalledFunction(state, node.callee),
+      executionPosition ?? node.range[0],
+      node.arguments,
+      node.range[0],
+    );
+    if (aliasIsConfigHelper(state, node.callee))
+      aliasCollectExecutedFunction(
+        state,
+        aliasCalledFunction(state, node.arguments[0]),
+        executionPosition ?? node.range[0],
+        [],
+        node.range[0],
+      );
+  }
+  aliasVisitMutation(state, node, executionPosition, state.activeBindings);
+  for (const key of state.parsed.visitorKeys[node.type] ?? []) {
+    const child = node[key];
+    if (Array.isArray(child))
+      child.forEach((item: AnyNode) => aliasCollectMutations(state, item, executionPosition));
+    else if (child) aliasCollectMutations(state, child, executionPosition);
+  }
+}
+
+function aliasCollect(state: AliasState, node: AnyNode) {
+  if (!node) return;
+  if (node.type !== "TemplateElement") state.nodesByRange.set(node.range.join(":"), node);
+  if (node.type === "MemberExpression") state.members.push(node);
+  if (node.type === "CallExpression") state.calls.push(node);
+  for (const key of state.parsed.visitorKeys[node.type] ?? []) {
+    const child = node[key];
+    if (Array.isArray(child)) child.forEach((item: AnyNode) => aliasCollect(state, item));
+    else if (child) aliasCollect(state, child);
+  }
+}
+
+function aliasObjectValueAt(
+  state: AliasState,
+  value: AnyNode,
+  position: number,
+): [number, number] | undefined {
+  const writes = state.objectMutations.get(value)?.filter((write) => write.position <= position);
+  if (!writes?.length) return;
+  const start = state.source.length;
+  const append = (range: [number, number]) => {
+    const offset = state.source.length - range[0];
+    const fragment = state.source.slice(...range);
+    for (const map of [
+      state.bindingKeys,
+      state.initializers,
+      state.memberReturns,
+      state.serializationHooks,
+    ]) {
+      for (const [key, entry] of map)
+        if (key >= range[0] && key < range[1])
+          (map as Map<number, unknown>).set(key + offset, entry);
+    }
+    state.source += fragment;
+  };
+  append([value.range[0], value.range[1] - 1]);
+  if (!state.source.slice(start).trimEnd().endsWith("{") && !state.source.trimEnd().endsWith(","))
+    state.source += ",";
+  for (const [index, write] of writes.entries()) {
+    if (index) state.source += ",";
+    state.source += `${JSON.stringify(write.key)}:`;
+    append(write.value.range);
+  }
+  state.source += "}";
+  state.syntheticObjects.push([start, state.source.length]);
+  return [start, state.source.length];
+}
+
+function aliasStaticKey(
+  state: AliasState,
+  property: AnyNode,
+  seen = new Set<AnyNode>(),
+): string | null {
+  if (!property.computed) return propertyName(property.key);
+  const key = aliasResolve(state, property.key, new Set(seen));
+  if (key?.type === "TemplateLiteral" && key.expressions.length === 0)
+    return key.quasis[0].value.cooked;
+  return key?.type === "Literal" ? String(key.value) : null;
+}
+
+function aliasArrayElements(state: AliasState, value: AnyNode, seen: Set<AnyNode>): AnyNode[] {
+  if (seen.has(value)) return [];
+  return value.elements.flatMap((element: AnyNode) => {
+    if (element?.type !== "SpreadElement") return [element];
+    const spread = aliasResolve(state, element.argument, new Set(seen));
+    return spread?.type === "ArrayExpression"
+      ? aliasArrayElements(state, spread, new Set([...seen, value]))
+      : [element];
+  });
+}
+
+function aliasProjectBinding(
+  state: AliasState,
+  pattern: AnyNode,
+  input: AnyNode,
+  name: string,
+  seen: Set<AnyNode>,
+): AnyNode[] {
+  const value = aliasResolve(state, input, new Set(seen));
+  if (pattern.type === "AssignmentPattern") {
+    const missing =
+      !value ||
+      (value.type === "Identifier" &&
+        value.name === "undefined" &&
+        !state.references.get(value.range[0])?.resolved) ||
+      (value.type === "UnaryExpression" && value.operator === "void");
+    return aliasProjectBinding(state, pattern.left, missing ? pattern.right : value, name, seen);
+  }
+  if (pattern.type === "Identifier") return pattern.name === name && value ? [value] : [];
+  if (pattern.type === "ObjectPattern" && value?.type === "ObjectExpression") {
+    return pattern.properties.flatMap((property: AnyNode) => {
+      if (property.type !== "Property") return [];
+      const key = aliasStaticKey(state, property, seen);
+      if (key === null) return [];
+      const match = aliasReadProperties(state, value, new Set(seen)).findLast(
+        (item) => item.type === "Property" && aliasStaticKey(state, item, seen) === key,
+      );
+      if (match?.kind === "get") {
+        const values: AnyNode[] = [];
+        const terminates = visitReturnValues(
+          match.value.body,
+          (returned) =>
+            values.push(...aliasProjectBinding(state, property.value, returned, name, seen)),
+          () => values.push(...aliasProjectBinding(state, property.value, undefined, name, seen)),
+        );
+        if (!terminates)
+          values.push(...aliasProjectBinding(state, property.value, undefined, name, seen));
+        return values;
+      }
+      if (match && match.kind !== "init") return [];
+      return aliasProjectBinding(state, property.value, match?.value, name, seen);
+    });
+  }
+  if (pattern.type === "ArrayPattern" && value?.type === "ArrayExpression") {
+    const elements = aliasArrayElements(state, value, new Set(seen));
+    const firstSpread = elements.findIndex((element) => element?.type === "SpreadElement");
+    return pattern.elements.flatMap((element: AnyNode, index: number) => {
+      if (!element) return [];
+      const start = firstSpread >= 0 ? Math.min(index, firstSpread) : index;
+      if (element.type === "RestElement" && firstSpread < 0) {
+        if (index === 0) return aliasProjectBinding(state, element.argument, value, name, seen);
+        const remainder = elements.slice(index);
+        if (!remainder.length) return [];
+        const originalStart = remainder[0].range[0];
+        const originalEnd = remainder.at(-1).range[1];
+        const arrayStart = state.source.length;
+        state.source += `[${state.source.slice(originalStart, originalEnd)}]`;
+        const shift = arrayStart + 1 - originalStart;
+        for (const map of [
+          state.initializers,
+          state.bindingKeys,
+          state.memberReturns,
+          state.serializationHooks,
+        ])
+          for (const [position, entry] of map)
+            if (position >= originalStart && position < originalEnd)
+              (map as Map<number, unknown>).set(position + shift, entry);
+        const expression = parseScriptScope(`(${state.source.slice(arrayStart)})`).ast
+          .body[0] as AnyNode;
+        const rest = expression.expression;
+        function moveRanges(node: AnyNode) {
+          if (!node) return;
+          node.range = [node.range[0] + arrayStart - 1, node.range[1] + arrayStart - 1];
+          state.nodesByRange.set(node.range.join(":"), node);
+          for (const key of state.parsed.visitorKeys[node.type] ?? []) {
+            const child = node[key];
+            if (Array.isArray(child)) child.forEach(moveRanges);
+            else if (child) moveRanges(child);
+          }
+        }
+        moveRanges(rest);
+        return aliasProjectBinding(state, element.argument, rest, name, seen);
+      }
+      const candidates =
+        element.type === "RestElement" || (firstSpread >= 0 && index >= firstSpread)
+          ? [...elements.slice(start), undefined]
+          : [elements[index]];
+      return candidates.flatMap((candidate) =>
+        aliasProjectBinding(
+          state,
+          element.type === "RestElement" ? element.argument : element,
+          candidate?.type === "SpreadElement" ? candidate.argument : candidate,
+          name,
+          seen,
+        ),
+      );
+    });
+  }
+  return [];
+}
+
+function aliasResolve(state: AliasState, node: AnyNode, seen = new Set<AnyNode>()): AnyNode {
+  if (!node || seen.has(node)) return;
+  seen.add(node);
+  if (node.type === "Identifier") {
+    const ranges = state.initializers.get(node.range[0]);
+    if (ranges?.length === 1)
+      return aliasResolve(state, state.nodesByRange.get(ranges[0]!.join(":")), seen);
     const reference = state.references.get(node.range[0]);
     const definition = reference?.resolved?.defs[0];
     if (
       reference?.resolved?.defs.length === 1 &&
       definition?.type === "Variable" &&
       definition.parent.kind === "const" &&
-      definition.node.id.type === "Identifier" &&
-      definition.node.init
-    )
-      return resolveImmutable(definition.node.init, seen);
-    if (
-      reference?.resolved?.defs.length === 1 &&
-      definition?.type === "Variable" &&
-      definition.parent.kind === "const" &&
-      definition.node.init
+      ["ObjectPattern", "ArrayPattern"].includes(definition.node.id.type)
     ) {
-      const project = (pattern: AnyNode, input: AnyNode): AnyNode => {
-        input = resolveImmutable(input, new Set(seen));
-        if (pattern.type === "Identifier") return pattern.name === node.name ? input : undefined;
-        if (pattern.type === "AssignmentPattern") {
-          const value = project(pattern.left, input);
-          return value?.type === "Identifier" && value.name === "undefined"
-            ? pattern.right
-            : (value ?? project(pattern.left, pattern.right));
-        }
-        if (pattern.type === "ArrayPattern" && input?.type === "ArrayExpression") {
-          for (const [index, element] of pattern.elements.entries()) {
-            if (!element) continue;
-            const value = project(element, input.elements[index]);
-            if (value) return value;
-          }
-        }
-        if (pattern.type === "ObjectPattern" && input?.type === "ObjectExpression") {
-          for (const property of pattern.properties) {
-            if (property.type !== "Property") continue;
-            const key = propertyName(property.key);
-            const match = input.properties.findLast(
-              (item: AnyNode) => item.type === "Property" && propertyName(item.key) === key,
-            );
-            const value = project(property.value, match?.value);
-            if (value) return value;
-          }
-        }
-      };
-      const value = project(definition.node.id, definition.node.init);
-      if (value) return resolveImmutable(value, seen);
-    }
-    return node;
-  }
-  function recordArrayMutation(
-    node: AnyNode,
-    memberWrite = false,
-    mutation?: AnyNode,
-    executionPosition?: number,
-    argumentsByBinding?: Map<number, AnyNode>,
-  ) {
-    if (!node) return;
-    const member = memberWrite && node.type === "MemberExpression" ? node : undefined;
-    while (memberWrite && node.type === "MemberExpression") node = node.object;
-    const value = resolveImmutable(node);
-    if (value.type !== "ArrayExpression") return;
-    const events = state.arrayMutations.get(value) ?? [];
-    const executionRange =
-      executionPosition === undefined ? undefined : state.executionRanges.get(executionPosition);
-    const localArray =
-      executionRange && value.range[0] >= executionRange[0] && value.range[1] <= executionRange[1];
-    events.push({
-      position: localArray
-        ? (mutation?.range[1] ?? node.range[1])
-        : (executionPosition ?? mutation?.range[1] ?? node.range[1]),
-      member,
-      mutation,
-      argumentsByBinding,
-    });
-    state.arrayMutations.set(value, events);
-  }
-  function arrayElementsAt(value: AnyNode, position: number) {
-    const events = state.arrayMutations.get(value);
-    if (!events) return;
-    const elements: Array<[number, number] | undefined> = value.elements.map(
-      (element: AnyNode) => element?.range,
-    );
-    let changed = false;
-    for (const { position: writePosition, member, mutation, argumentsByBinding } of events.toSorted(
-      (left, right) => left.position - right.position,
-    )) {
-      const argumentValue = (argument: AnyNode) => {
-        const binding =
-          argument?.type === "Identifier"
-            ? state.references.get(argument.range[0])?.resolved?.identifiers[0]?.range[0]
-            : undefined;
-        return (binding !== undefined && argumentsByBinding?.get(binding)) || argument;
-      };
-      if (writePosition > position) break;
-      if (
-        member &&
-        mutation?.type === "AssignmentExpression" &&
-        mutation.operator === "=" &&
-        member.computed &&
-        member.property.type === "Literal" &&
-        Number.isInteger(member.property.value) &&
-        member.property.value >= 0
-      ) {
-        elements[member.property.value] = argumentValue(mutation.right).range;
-        changed = true;
-      } else if (mutation?.type === "CallExpression" && mutation.callee.property?.name === "push") {
-        elements.push(
-          ...mutation.arguments.flatMap((argument: AnyNode) =>
-            expandMutationArgument(argumentValue(argument)),
-          ),
-        );
-        changed = true;
-      } else if (
-        mutation?.type === "CallExpression" &&
-        mutation.callee.property?.name === "unshift"
-      ) {
-        elements.unshift(
-          ...mutation.arguments.flatMap((argument: AnyNode) =>
-            expandMutationArgument(argumentValue(argument)),
-          ),
-        );
-        changed = true;
-      } else if (mutation?.type === "CallExpression" && mutation.callee.property?.name === "pop") {
-        elements.pop();
-        changed = true;
-      } else if (
-        mutation?.type === "CallExpression" &&
-        mutation.callee.property?.name === "shift"
-      ) {
-        elements.shift();
-        changed = true;
-      } else if (
-        mutation?.type === "CallExpression" &&
-        mutation.callee.property?.name === "splice" &&
-        mutation.arguments.length >= 2 &&
-        mutation.arguments.slice(0, 2).every((argument: AnyNode) => argument.type === "Literal") &&
-        mutation.arguments
-          .slice(0, 2)
-          .every((argument: AnyNode) => Number.isInteger(argument.value))
-      ) {
-        elements.splice(
-          mutation.arguments[0].value,
-          mutation.arguments[1].value,
-          ...mutation.arguments
-            .slice(2)
-            .flatMap((argument: AnyNode) => expandMutationArgument(argumentValue(argument))),
-        );
-        changed = true;
-      } else if (mutation?.type === "CallExpression" && mutation.callee.property?.name === "fill") {
-        const bounds = mutation.arguments.slice(1).map((argument: AnyNode) => {
-          const resolved = resolveImmutable(argument);
-          if (resolved.type === "Literal") return resolved.value;
-          if (
-            resolved.type === "UnaryExpression" &&
-            ["+", "-"].includes(resolved.operator) &&
-            resolved.argument.type === "Literal" &&
-            typeof resolved.argument.value === "number"
-          )
-            return resolved.operator === "-" ? -resolved.argument.value : +resolved.argument.value;
-        });
-        if (
-          mutation.arguments.length < 1 ||
-          mutation.arguments.length > 3 ||
-          !bounds.every((bound: unknown) => Number.isInteger(bound))
-        )
-          return null;
-        elements.fill(
-          argumentValue(mutation.arguments[0]).range,
-          bounds[0] as number | undefined,
-          bounds[1] as number | undefined,
-        );
-        changed = true;
-      } else if (mutation?.type !== "CallExpression" || !member) {
-        return null;
-      }
-    }
-    return changed ? elements.filter((range) => range != null) : [value.range];
-  }
-  function expandMutationArgument(
-    argument: AnyNode,
-    seen = new Set<AnyNode>(),
-  ): [number, number][] {
-    if (argument.type !== "SpreadElement") return [argument.range];
-    const value = resolveImmutable(argument.argument);
-    if (value.type !== "ArrayExpression" || seen.has(value)) return [];
-    return value.elements.flatMap((element: AnyNode) =>
-      element ? expandMutationArgument(element, new Set([...seen, value])) : [],
-    );
-  }
-  const visitMutation = (
-    node: AnyNode,
-    executionPosition?: number,
-    argumentsByBinding?: Map<number, AnyNode>,
-  ) => {
-    if (node.type === "AssignmentExpression") {
-      recordArrayMutation(node.left, true, node, executionPosition, argumentsByBinding);
-      if (node.operator === "=" && node.left.type === "MemberExpression") {
-        const object = resolveImmutable(node.left.object);
-        const key = node.left.computed
-          ? node.left.property.type === "Literal"
-            ? String(node.left.property.value)
-            : undefined
-          : node.left.property.name;
-        if (object.type === "ObjectExpression" && key !== undefined) {
-          const writes = state.objectMutations.get(object) ?? [];
-          writes.push({ position: executionPosition ?? node.range[1], key, value: node.right });
-          state.objectMutations.set(object, writes);
-        }
-      }
-    } else if (
-      node.type === "UpdateExpression" ||
-      (node.type === "UnaryExpression" && node.operator === "delete")
-    )
-      recordArrayMutation(node.argument, true, node, executionPosition, argumentsByBinding);
-    else if (node.type === "CallExpression") {
-      if (node.callee.type === "MemberExpression")
-        recordArrayMutation(node.callee, true, node, executionPosition, argumentsByBinding);
-      const serializesArray =
-        memberPath(node.callee) === "JSON.stringify" &&
-        !state.references.get(node.callee.object.range[0])?.resolved;
-      if (!serializesArray)
-        for (const argument of node.arguments)
-          if (argument.type !== "SpreadElement")
-            recordArrayMutation(argument, false, node, executionPosition, argumentsByBinding);
-    }
-  };
-  function calledFunction(node: AnyNode): AnyNode {
-    if (
-      ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
-    )
-      return node;
-    if (node.type !== "Identifier") return;
-    const definition = state.references.get(node.range[0])?.resolved?.defs[0];
-    if (definition?.type === "FunctionName") return definition.node;
-    const value = resolveImmutable(node);
-    if (["FunctionExpression", "ArrowFunctionExpression"].includes(value.type)) return value;
-  }
-  function isConfigHelper(node: AnyNode) {
-    node = resolveImmutable(node);
-    const identifier = node.type === "MemberExpression" ? node.object : node;
-    if (identifier.type !== "Identifier") return false;
-    const definition = state.references.get(identifier.range[0])?.resolved?.defs[0];
-    if (
-      definition?.type === "Variable" &&
-      definition.parent.kind === "const" &&
-      definition.node.init?.type === "CallExpression" &&
-      definition.node.init.callee.type === "Identifier" &&
-      definition.node.init.callee.name === "require" &&
-      !state.references.get(definition.node.init.callee.range[0])?.resolved &&
-      definition.node.init.arguments[0]?.type === "Literal" &&
-      VITE_CONFIG_MODULES.includes(definition.node.init.arguments[0].value as string)
-    ) {
-      if (node.type === "MemberExpression")
-        return !node.computed && node.property.name === "defineConfig";
-      if (definition.node.id.type === "ObjectPattern")
-        return definition.node.id.properties.some(
-          (property: AnyNode) =>
-            property.type === "Property" &&
-            propertyName(property.key) === "defineConfig" &&
-            property.value.name === identifier.name,
-        );
-    }
-    if (
-      definition?.type !== "ImportBinding" ||
-      definition.parent.type !== "ImportDeclaration" ||
-      !VITE_CONFIG_MODULES.includes(definition.parent.source.value as string)
-    )
-      return false;
-    if (node.type === "MemberExpression")
-      return (
-        (definition.node.type === "ImportNamespaceSpecifier" ||
-          definition.node.type === "ImportDefaultSpecifier") &&
-        !node.computed &&
-        node.property.name === "defineConfig"
+      const values = aliasProjectBinding(
+        state,
+        definition.node.id,
+        definition.node.init,
+        node.name,
+        seen,
       );
-    return (
-      definition.node.type === "ImportSpecifier" &&
-      propertyName(scopeNode(definition.node.imported)) === "defineConfig"
-    );
-  }
-  function collectExecutedFunction(
-    node?: AnyNode,
-    position?: number,
-    args: AnyNode[] = [],
-    callSite = position,
-  ) {
-    if (!node) return;
-    const invocation = `${position}:${callSite}`;
-    if (state.executedFunctions.get(node)?.has(invocation)) return;
-    const invocations = state.executedFunctions.get(node) ?? new Set<string>();
-    invocations.add(invocation);
-    state.executedFunctions.set(node, invocations);
-    if (position !== undefined && !state.executionRanges.has(position))
-      state.executionRanges.set(position, node.range);
-    const previous = state.activeBindings;
-    state.activeBindings = new Map(previous);
-    node.params?.forEach((parameter: AnyNode, index: number) => {
-      const identifier = parameter.type === "AssignmentPattern" ? parameter.left : parameter;
-      const argument = args[index];
-      const missing =
-        !argument ||
-        (argument.type === "Identifier" &&
-          argument.name === "undefined" &&
-          !state.references.get(argument.range[0])?.resolved) ||
-        (argument.type === "UnaryExpression" && argument.operator === "void");
-      const value = parameter.type === "AssignmentPattern" && missing ? parameter.right : argument;
-      if (identifier.type === "Identifier" && value)
-        state.activeBindings!.set(identifier.range[0], value);
-    });
-    collectMutations(
-      node.body,
-      position !== undefined && (position < node.range[0] || position > node.range[1])
-        ? position
-        : undefined,
-    );
-    state.activeBindings = previous;
-  }
-  function collectMutations(node: AnyNode, executionPosition?: number) {
-    if (!node) return;
-    if (
-      ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
-    )
-      return;
-    if (node.type === "BlockStatement" || node.type === "Program") {
-      for (const statement of node.body) {
-        collectMutations(statement, executionPosition);
-        if (visitReturnValues(statement, () => {})) break;
-      }
-      return;
-    }
-    if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
-      const condition = staticBoolean(node.test);
-      collectMutations(node.test, executionPosition);
-      if (condition !== false) collectMutations(node.consequent, executionPosition);
-      if (condition !== true) collectMutations(node.alternate, executionPosition);
-      return;
-    }
-    if (node.type === "LogicalExpression") {
-      const left = resolveImmutable(node.left);
-      const condition =
-        node.operator === "??"
-          ? left.type === "Literal"
-            ? left.value == null
-            : isDefinitelyNonNullish(left)
-              ? false
-              : undefined
-          : staticBoolean(left);
-      collectMutations(node.left, executionPosition);
-      if (
-        condition === undefined ||
-        (node.operator === "&&" ? condition : node.operator === "??" ? condition : !condition)
-      )
-        collectMutations(node.right, executionPosition);
-      return;
-    }
-    if (node.type === "ExportDefaultDeclaration")
-      collectExecutedFunction(calledFunction(node.declaration), node.range[0]);
-    if (node.type === "CallExpression") {
-      collectExecutedFunction(
-        calledFunction(node.callee),
-        executionPosition ?? node.range[0],
-        node.arguments,
-        node.range[0],
-      );
-      if (isConfigHelper(node.callee))
-        collectExecutedFunction(
-          calledFunction(node.arguments[0]),
-          executionPosition ?? node.range[0],
-          [],
+      if (values.length) {
+        state.initializers.set(
           node.range[0],
+          values.map((value) => value.range),
         );
-    }
-    visitMutation(node, executionPosition, state.activeBindings);
-    for (const key of state.parsed.visitorKeys[node.type] ?? []) {
-      const child = node[key];
-      if (Array.isArray(child))
-        child.forEach((item: AnyNode) => collectMutations(item, executionPosition));
-      else if (child) collectMutations(child, executionPosition);
+        if (values.length === 1) return values[0];
+      }
     }
   }
-  collectMutations(state.parsed.ast);
-  for (const scope of scopeManager.scopes) {
+  if (node.type === "MemberExpression") {
+    const object = aliasResolve(state, node.object, seen);
+    const key = node.computed ? aliasResolve(state, node.property, seen) : node.property;
+    const name = key?.type === "Literal" ? String(key.value) : !node.computed ? key?.name : null;
+    if (object?.type === "ObjectExpression" && name !== null) {
+      const property = aliasReadProperties(state, object, new Set(seen)).findLast(
+        (property: AnyNode) =>
+          property.type === "Property" && aliasStaticKey(state, property, seen) === name,
+      );
+      if (property) {
+        if (property.kind === "get") state.getters.add(property.value);
+        return aliasResolve(state, property.value, seen);
+      }
+    }
+  }
+  return node;
+}
+
+function aliasReadProperties(state: AliasState, object: AnyNode, seen: Set<AnyNode>): AnyNode[] {
+  return object.properties.flatMap((property: AnyNode) => {
+    if (property.type !== "SpreadElement") return [property];
+    const spread = aliasResolve(state, property.argument, new Set(seen));
+    if (spread?.type !== "ObjectExpression" || seen.has(spread)) return [];
+    return aliasReadProperties(state, spread, new Set([...seen, spread]));
+  });
+}
+
+function aliasReadBindingKeys(state: AliasState) {
+  for (const scope of state.parsed.scopeManager.scopes) {
     for (const reference of scope.references) {
       const definition = reference.resolved?.defs[0];
       state.bindingKeys.set(
@@ -794,7 +1083,10 @@ function readAliasInitializers(source: string) {
         state.bindingKeys.set(reference.identifier.range[0], "global:process");
     }
   }
-  for (const scope of scopeManager.scopes) {
+}
+
+function aliasReadReferences(state: AliasState) {
+  for (const scope of state.parsed.scopeManager.scopes) {
     for (const reference of scope.references) {
       const definition = reference.resolved?.defs[0];
       if (
@@ -837,7 +1129,9 @@ function readAliasInitializers(source: string) {
         continue;
       const { id } = definition.node;
       const init =
-        id.type === "ObjectPattern" ? resolveImmutable(definition.node.init) : definition.node.init;
+        id.type === "ObjectPattern"
+          ? aliasResolveImmutable(state, definition.node.init)
+          : definition.node.init;
       if (
         init.type === "CallExpression" &&
         init.callee.type === "Identifier" &&
@@ -863,12 +1157,24 @@ function readAliasInitializers(source: string) {
       const projectedArray =
         id.type === "Identifier"
           ? undefined
-          : arrayElementsAt(resolveImmutable(reference.identifier), reference.identifier.range[0]);
+          : aliasArrayElementsAt(
+              state,
+              aliasResolveImmutable(state, reference.identifier),
+              reference.identifier.range[0],
+            );
       if (id.type === "Identifier") {
-        const effective = arrayElementsAt(resolveImmutable(init), reference.identifier.range[0]);
+        const effective = aliasArrayElementsAt(
+          state,
+          aliasResolveImmutable(state, init),
+          reference.identifier.range[0],
+        );
         if (effective === undefined)
           state.initializers.set(reference.identifier.range[0], [
-            objectValueAt(resolveImmutable(init), reference.identifier.range[0]) ?? init.range,
+            aliasObjectValueAt(
+              state,
+              aliasResolveImmutable(state, init),
+              reference.identifier.range[0],
+            ) ?? init.range,
           ]);
         else if (effective) state.initializers.set(reference.identifier.range[0], effective);
       } else if (projectedArray) {
@@ -894,7 +1200,7 @@ function readAliasInitializers(source: string) {
         const key =
           property?.type === "Property"
             ? property.computed
-              ? resolveImmutable(property.key)
+              ? aliasResolveImmutable(state, property.key)
               : property.key
             : undefined;
         if (
@@ -913,49 +1219,9 @@ function readAliasInitializers(source: string) {
       }
     }
   }
-  function collect(node: AnyNode) {
-    if (!node) return;
-    if (node.type !== "TemplateElement") state.nodesByRange.set(node.range.join(":"), node);
-    if (node.type === "MemberExpression") state.members.push(node);
-    if (node.type === "CallExpression") state.calls.push(node);
-    for (const key of state.parsed.visitorKeys[node.type] ?? []) {
-      const child = node[key];
-      if (Array.isArray(child)) child.forEach(collect);
-      else if (child) collect(child);
-    }
-  }
-  collect(state.parsed.ast);
-  function objectValueAt(value: AnyNode, position: number): [number, number] | undefined {
-    const writes = state.objectMutations.get(value)?.filter((write) => write.position <= position);
-    if (!writes?.length) return;
-    const start = state.source.length;
-    const append = (range: [number, number]) => {
-      const offset = state.source.length - range[0];
-      const fragment = state.source.slice(...range);
-      for (const map of [
-        state.bindingKeys,
-        state.initializers,
-        state.memberReturns,
-        state.serializationHooks,
-      ]) {
-        for (const [key, entry] of map)
-          if (key >= range[0] && key < range[1])
-            (map as Map<number, unknown>).set(key + offset, entry);
-      }
-      state.source += fragment;
-    };
-    append([value.range[0], value.range[1] - 1]);
-    if (!state.source.slice(start).trimEnd().endsWith("{") && !state.source.trimEnd().endsWith(","))
-      state.source += ",";
-    for (const [index, write] of writes.entries()) {
-      if (index) state.source += ",";
-      state.source += `${JSON.stringify(write.key)}:`;
-      append(write.value.range);
-    }
-    state.source += "}";
-    state.syntheticObjects.push([start, state.source.length]);
-    return [start, state.source.length];
-  }
+}
+
+function aliasMaterializeObjects(state: AliasState) {
   for (const [start, end] of state.syntheticObjects) {
     const expression = parseScriptScope(`(${state.source.slice(start, end)})`).ast
       .body[0] as AnyNode;
@@ -971,173 +1237,15 @@ function readAliasInitializers(source: string) {
     };
     move(expression.expression);
   }
-  function staticKey(property: AnyNode, seen = new Set<AnyNode>()): string | null {
-    if (!property.computed) return propertyName(property.key);
-    const key = resolve(property.key, new Set(seen));
-    if (key?.type === "TemplateLiteral" && key.expressions.length === 0)
-      return key.quasis[0].value.cooked;
-    return key?.type === "Literal" ? String(key.value) : null;
-  }
-  function arrayElements(value: AnyNode, seen: Set<AnyNode>): AnyNode[] {
-    if (seen.has(value)) return [];
-    return value.elements.flatMap((element: AnyNode) => {
-      if (element?.type !== "SpreadElement") return [element];
-      const spread = resolve(element.argument, new Set(seen));
-      return spread?.type === "ArrayExpression"
-        ? arrayElements(spread, new Set([...seen, value]))
-        : [element];
-    });
-  }
-  function projectBinding(
-    pattern: AnyNode,
-    input: AnyNode,
-    name: string,
-    seen: Set<AnyNode>,
-  ): AnyNode[] {
-    const value = resolve(input, new Set(seen));
-    if (pattern.type === "AssignmentPattern") {
-      const missing =
-        !value ||
-        (value.type === "Identifier" &&
-          value.name === "undefined" &&
-          !state.references.get(value.range[0])?.resolved) ||
-        (value.type === "UnaryExpression" && value.operator === "void");
-      return projectBinding(pattern.left, missing ? pattern.right : value, name, seen);
-    }
-    if (pattern.type === "Identifier") return pattern.name === name && value ? [value] : [];
-    if (pattern.type === "ObjectPattern" && value?.type === "ObjectExpression") {
-      return pattern.properties.flatMap((property: AnyNode) => {
-        if (property.type !== "Property") return [];
-        const key = staticKey(property, seen);
-        if (key === null) return [];
-        const match = readProperties(value, new Set(seen)).findLast(
-          (item) => item.type === "Property" && staticKey(item, seen) === key,
-        );
-        if (match?.kind === "get") {
-          const values: AnyNode[] = [];
-          const terminates = visitReturnValues(
-            match.value.body,
-            (returned) => values.push(...projectBinding(property.value, returned, name, seen)),
-            () => values.push(...projectBinding(property.value, undefined, name, seen)),
-          );
-          if (!terminates) values.push(...projectBinding(property.value, undefined, name, seen));
-          return values;
-        }
-        if (match && match.kind !== "init") return [];
-        return projectBinding(property.value, match?.value, name, seen);
-      });
-    }
-    if (pattern.type === "ArrayPattern" && value?.type === "ArrayExpression") {
-      const elements = arrayElements(value, new Set(seen));
-      const firstSpread = elements.findIndex((element) => element?.type === "SpreadElement");
-      return pattern.elements.flatMap((element: AnyNode, index: number) => {
-        if (!element) return [];
-        const start = firstSpread >= 0 ? Math.min(index, firstSpread) : index;
-        if (element.type === "RestElement" && firstSpread < 0) {
-          if (index === 0) return projectBinding(element.argument, value, name, seen);
-          const remainder = elements.slice(index);
-          if (!remainder.length) return [];
-          const originalStart = remainder[0].range[0];
-          const originalEnd = remainder.at(-1).range[1];
-          const arrayStart = state.source.length;
-          state.source += `[${state.source.slice(originalStart, originalEnd)}]`;
-          const shift = arrayStart + 1 - originalStart;
-          for (const map of [
-            state.initializers,
-            state.bindingKeys,
-            state.memberReturns,
-            state.serializationHooks,
-          ])
-            for (const [position, entry] of map)
-              if (position >= originalStart && position < originalEnd)
-                (map as Map<number, unknown>).set(position + shift, entry);
-          const expression = parseScriptScope(`(${state.source.slice(arrayStart)})`).ast
-            .body[0] as AnyNode;
-          const rest = expression.expression;
-          function moveRanges(node: AnyNode) {
-            if (!node) return;
-            node.range = [node.range[0] + arrayStart - 1, node.range[1] + arrayStart - 1];
-            state.nodesByRange.set(node.range.join(":"), node);
-            for (const key of state.parsed.visitorKeys[node.type] ?? []) {
-              const child = node[key];
-              if (Array.isArray(child)) child.forEach(moveRanges);
-              else if (child) moveRanges(child);
-            }
-          }
-          moveRanges(rest);
-          return projectBinding(element.argument, rest, name, seen);
-        }
-        const candidates =
-          element.type === "RestElement" || (firstSpread >= 0 && index >= firstSpread)
-            ? [...elements.slice(start), undefined]
-            : [elements[index]];
-        return candidates.flatMap((candidate) =>
-          projectBinding(
-            element.type === "RestElement" ? element.argument : element,
-            candidate?.type === "SpreadElement" ? candidate.argument : candidate,
-            name,
-            seen,
-          ),
-        );
-      });
-    }
-    return [];
-  }
-  function resolve(node: AnyNode, seen = new Set<AnyNode>()): AnyNode {
-    if (!node || seen.has(node)) return;
-    seen.add(node);
-    if (node.type === "Identifier") {
-      const ranges = state.initializers.get(node.range[0]);
-      if (ranges?.length === 1) return resolve(state.nodesByRange.get(ranges[0]!.join(":")), seen);
-      const reference = state.references.get(node.range[0]);
-      const definition = reference?.resolved?.defs[0];
-      if (
-        reference?.resolved?.defs.length === 1 &&
-        definition?.type === "Variable" &&
-        definition.parent.kind === "const" &&
-        ["ObjectPattern", "ArrayPattern"].includes(definition.node.id.type)
-      ) {
-        const values = projectBinding(definition.node.id, definition.node.init, node.name, seen);
-        if (values.length) {
-          state.initializers.set(
-            node.range[0],
-            values.map((value) => value.range),
-          );
-          if (values.length === 1) return values[0];
-        }
-      }
-    }
-    if (node.type === "MemberExpression") {
-      const object = resolve(node.object, seen);
-      const key = node.computed ? resolve(node.property, seen) : node.property;
-      const name = key?.type === "Literal" ? String(key.value) : !node.computed ? key?.name : null;
-      if (object?.type === "ObjectExpression" && name !== null) {
-        const property = readProperties(object, new Set(seen)).findLast(
-          (property: AnyNode) => property.type === "Property" && staticKey(property, seen) === name,
-        );
-        if (property) {
-          if (property.kind === "get") state.getters.add(property.value);
-          return resolve(property.value, seen);
-        }
-      }
-    }
-    return node;
-  }
-  function readProperties(object: AnyNode, seen: Set<AnyNode>): AnyNode[] {
-    return object.properties.flatMap((property: AnyNode) => {
-      if (property.type !== "SpreadElement") return [property];
-      const spread = resolve(property.argument, new Set(seen));
-      if (spread?.type !== "ObjectExpression" || seen.has(spread)) return [];
-      return readProperties(spread, new Set([...seen, spread]));
-    });
-  }
-  for (const reference of state.references.values()) resolve(reference.identifier);
+}
+
+function aliasReadSerializationHooks(state: AliasState) {
   for (const object of state.nodesByRange.values()) {
     if (object.type !== "ObjectExpression") continue;
-    const hook = readProperties(object, new Set([object])).findLast(
-      (property) => property.type === "Property" && staticKey(property) === "toJSON",
+    const hook = aliasReadProperties(state, object, new Set([object])).findLast(
+      (property) => property.type === "Property" && aliasStaticKey(state, property) === "toJSON",
     );
-    const value = hook && ["init", "get"].includes(hook.kind) && resolve(hook.value);
+    const value = hook && ["init", "get"].includes(hook.kind) && aliasResolve(state, hook.value);
     if (
       !value ||
       !["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(value.type)
@@ -1153,8 +1261,11 @@ function readAliasInitializers(source: string) {
       getter: hook.kind === "get",
     });
   }
+}
+
+function aliasReadLocalCalls(state: AliasState) {
   for (const call of state.calls) {
-    const callee = resolve(call.callee);
+    const callee = aliasResolve(state, call.callee);
     if (
       ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
         callee?.type,
@@ -1162,13 +1273,16 @@ function readAliasInitializers(source: string) {
     )
       state.localCalls.add(call.range[0]);
   }
+}
+
+function aliasReadMemberReturns(state: AliasState) {
   for (const member of state.members) {
     if (state.namespaces.has(member.object.range[0])) {
       const name = member.computed ? member.property.value : member.property.name;
       if (name === "defineConfig") state.configHelpers.add(member.range[0]);
       if (name === "mergeConfig") state.mergeHelpers.add(member.range[0]);
     }
-    const value = resolve(member);
+    const value = aliasResolve(state, member);
     if (
       !["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
         value?.type,
@@ -1186,17 +1300,6 @@ function readAliasInitializers(source: string) {
       prefix,
     });
   }
-  return {
-    initializers: state.initializers,
-    bindingKeys: state.bindingKeys,
-    serializationHooks: state.serializationHooks,
-    memberReturns: state.memberReturns,
-    configHelpers: state.configHelpers,
-    mergeHelpers: state.mergeHelpers,
-    shadowedPromises: state.shadowedPromises,
-    localCalls: state.localCalls,
-    source: state.source,
-  };
 }
 
 function resolvesSecretAlias(
