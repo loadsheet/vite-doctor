@@ -1,11 +1,13 @@
+import type { Program } from "oxc-parser";
+import type { Node } from "../../../../../core/ast.js";
 import type { RuleContext } from "../../../../../core/index.js";
 import { walkScriptLocal } from "../../../../../core/rule-authoring.js";
-import { propertyName, memberPath, type AnyNode } from "../../shared.js";
+import { propertyName, memberPath } from "../../shared.js";
 import { readAliasInitializers } from "../aliases/index.js";
 import type { EntriesState } from "./state.js";
 import { entriesReadConfig } from "./config.js";
 
-export function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unknown) {
+export function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: Program) {
   const text = ctx.file.text;
   const state: EntriesState = {
     ctx,
@@ -16,10 +18,10 @@ export function readDefineEntriesFromCurrentFile(ctx: RuleContext, program: unkn
     mergedNodes: new Set(),
     seen: new Set(),
   };
-  walkScriptLocal(program, (node) => {
+  walkScriptLocal(program, (node: Node) => {
     if (node.type !== "TemplateElement") state.nodesByRange.set(`${node.start}:${node.end}`, node);
   });
-  for (const statement of (program as AnyNode).body) {
+  for (const statement of program.body) {
     if (statement.type === "ExportDefaultDeclaration")
       state.entries.push(
         ...entriesReadConfig(state, statement.declaration).flatMap(
