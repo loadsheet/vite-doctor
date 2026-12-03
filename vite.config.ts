@@ -107,7 +107,7 @@ export default defineConfig({
         // Typed core code that is not a Rule: the same ratchet without the ctx.fs import limits.
         files: [
           "src/core/{diagnostic-code-map,diagnostic-constants,diagnostic-metadata,diagnostic-registry,diagnostics,internal-diagnostic-handles}.ts",
-          "src/core/internal/{atomic-write,cache-store,diagnostic-policy,diagnostics}.ts",
+          "src/core/internal/{atomic-write,cache-directory,cache-store,cache-store-format,diagnostic-policy,diagnostics,fix-application,unused-suppressions}.ts",
           "src/doctor-process/**/*.ts",
         ],
         rules: {
