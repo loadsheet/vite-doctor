@@ -1,10 +1,33 @@
-import { type AnyNode, memberPath } from "../shared.js";
+import type { Statement } from "oxc-parser";
+import {
+  isNode,
+  isNodeOf,
+  type Node,
+  type NodeOf,
+  type NodeType,
+  parentOf,
+} from "../../../../core/ast.js";
+import { memberPath } from "../shared.js";
 import { branch, merge, restore, snapshot } from "./branches.js";
 import { visit } from "./calls.js";
 import { walkClass, walkNew, walkObject } from "./classes.js";
 import { bindResource, inspect, resumeExpression } from "./evaluate.js";
 import { walkAwait } from "./promises.js";
-import { type EvaluationFrame, type InterpreterState, type Snapshot, UNHANDLED } from "./state.js";
+import {
+  type EvaluationFrame,
+  type InterpreterState,
+  type Snapshot,
+  UNHANDLED,
+  type Value,
+} from "./state.js";
+import {
+  arrayExpression,
+  arrowFunction,
+  blockStatement,
+  opaque,
+  throwValue,
+  undefinedLiteral,
+} from "./synthetic.js";
 import {
   arrayElements,
   effectiveProperties,
@@ -13,24 +36,31 @@ import {
   propertyKey,
 } from "./values.js";
 
-export function walk(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+/**
+ * What `walk` takes: a node, the list of nodes some nodes hold (`arguments`, `consequent`), or a
+ * `Value` that is not a node. The nodes the interpreter builds hold Values in their child slots,
+ * so a walk can reach a member path string or an opaque value, and those have nothing to walk.
+ */
+type Walkable = Value | readonly (Node | null)[];
+
+export function walk(state: InterpreterState, frame: EvaluationFrame, node: Walkable): boolean {
   const continues = walkNode(state, frame, node);
-  if (continues && !frame.pendingAwait && node?.type && node.type !== "BlockStatement")
+  if (continues && !frame.pendingAwait && isNode(node) && node.type !== "BlockStatement")
     frame.completed.add(node);
   return continues;
 }
 
-type WalkHandler = (
+type WalkHandler<T extends NodeType> = (
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
+  node: NodeOf<T>,
 ) => boolean | typeof UNHANDLED;
 
-function walkNode(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
-  if (!node || typeof node !== "object") return true;
-  if (Array.isArray(node)) return node.every((child: AnyNode) => walk(state, frame, child));
-  if (typeof node.type !== "string") return true;
-  const handler = WALK_HANDLERS.get(node.type);
+function walkNode(state: InterpreterState, frame: EvaluationFrame, node: Walkable): boolean {
+  if (!node) return true;
+  if (!isNode(node))
+    return !Array.isArray(node) || node.every((child) => walk(state, frame, child));
+  const handler: WalkHandler<NodeType> | undefined = WALK_HANDLERS[node.type];
   if (handler) {
     const result = handler(state, frame, node);
     if (result !== UNHANDLED) return result;
@@ -42,11 +72,7 @@ function walkNode(state: InterpreterState, frame: EvaluationFrame, node: AnyNode
     node.type === "NewExpression";
   if (!bindsValue && visit(state, frame, node) === false) return false;
   for (const [key, child] of Object.entries(node)) {
-    if (
-      key !== "__doctorParent" &&
-      !(node.type === "NewExpression" && key === "callee") &&
-      !walk(state, frame, child)
-    )
+    if (!(node.type === "NewExpression" && key === "callee") && !walkChildSlot(state, frame, child))
       return false;
   }
   if (bindsValue && visit(state, frame, node) === false) return false;
@@ -56,24 +82,74 @@ function walkNode(state: InterpreterState, frame: EvaluationFrame, node: AnyNode
     state.returned.set(node, identity(state, node.expressions.at(-1), frame.environment));
   if (node.type === "ReturnStatement" || node.type === "ThrowStatement") {
     if (frame.module) frame.exitedDisposers.push(...state.disposers);
-    frame.exits.push(new Set(state.cleaned));
     if (node.type === "ReturnStatement") {
+      frame.exits.push(new Set(state.cleaned));
       frame.normal = true;
       frame.returns.push(identity(state, node.argument, frame.environment));
       frame.returnPaths.push(new Map(state.currentPath));
-    } else {
-      frame.abrupt = true;
-      frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-      frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-    }
+    } else throwOut(state, frame);
     return false;
   }
   return true;
 }
 
-function walkFunction(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+/** A child slot of a node: a node, a list of them, or data that holds none (`raw`, `regex`). */
+function walkChildSlot(state: InterpreterState, frame: EvaluationFrame, child: unknown): boolean {
+  if (isNode(child)) return walk(state, frame, child);
+  if (Array.isArray(child))
+    return child.every((item: unknown) => walkChildSlot(state, frame, item));
+  return true;
+}
+
+/** Leaves the body on a throw: records the exit, and the state the enclosing `catch` restores. */
+function throwOut(state: InterpreterState, frame: EvaluationFrame) {
+  const exit = new Set(state.cleaned);
+  frame.abrupt = true;
+  frame.exits.push(exit);
+  frame.thrownExits.add(exit);
+  frame.throwStates.set(exit, snapshot(state, frame));
+}
+
+/**
+ * The value a logical operator or logical assignment reads from its left side, when the
+ * interpreter knows it: a literal, `undefined`, or a resource that is truthy. Nullish values
+ * count only for assignments, which read an unset binding.
+ */
+function knownLeft(
+  state: InterpreterState,
+  left: Value,
+  nullish: boolean,
+): { value: unknown } | undefined {
+  if (knownTruthyResource(state, left)) return { value: true };
+  if (isNodeOf(left, "Literal")) return { value: left.value };
+  if (left === "undefined" || (nullish && left == null)) return { value: undefined };
+  return undefined;
+}
+
+/** Whether `a ?? b`, `a || b`, `a && b` and their assignments evaluate the right side, given the left value. */
+function evaluatesRight(
+  operator: NodeOf<"LogicalExpression" | "AssignmentExpression">["operator"],
+  left: unknown,
+): boolean {
+  switch (operator) {
+    case "&&":
+    case "&&=":
+      return Boolean(left);
+    case "||":
+    case "||=":
+      return !left;
+    default:
+      return left == null;
+  }
+}
+
+function walkFunction(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: NodeOf<"ArrowFunctionExpression" | "FunctionExpression" | "FunctionDeclaration">,
+): boolean {
   if (node.type !== "FunctionDeclaration" || frame.environment !== state.values) {
-    const closure = {};
+    const closure = opaque();
     state.lexicalEnvironments.set(closure, frame.environment);
     if (node.type === "ArrowFunctionExpression")
       state.lexicalReceivers.set(closure, frame.environment.get(state.thisBinding));
@@ -88,18 +164,23 @@ function walkFunction(state: InterpreterState, frame: EvaluationFrame, node: Any
 function walkPropertyDefinition(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
+  node: NodeOf<"PropertyDefinition">,
 ): boolean | typeof UNHANDLED {
   if (node.static) return UNHANDLED;
   return !node.computed || walk(state, frame, node.key);
 }
 
-function walkLabeled(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
-  const breaks: { exit: Set<AnyNode>; state: Snapshot }[] = [];
+function walkLabeled(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: NodeOf<"LabeledStatement">,
+): boolean {
+  const breaks: { exit: Set<Value>; state: Snapshot }[] = [];
   frame.labels.set(node.label.name, breaks);
   const continues = walk(state, frame, node.body);
   frame.labels.delete(node.label.name);
-  if (!continues && breaks.length) restore(state, frame, breaks[0].state);
+  const first = breaks.at(0);
+  if (!continues && first) restore(state, frame, first.state);
   for (const item of breaks) {
     merge(state, frame, snapshot(state, frame), item.state);
     frame.exits.splice(frame.exits.indexOf(item.exit), 1);
@@ -110,18 +191,15 @@ function walkLabeled(state: InterpreterState, frame: EvaluationFrame, node: AnyN
 function walkAssignment(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
+  node: NodeOf<"AssignmentExpression">,
 ): boolean | typeof UNHANDLED {
-  if (["||=", "&&=", "??="].includes(node.operator)) {
+  if (node.operator === "||=" || node.operator === "&&=" || node.operator === "??=") {
     if (!walk(state, frame, node.left)) return false;
     const left = identity(state, node.left, frame.environment);
-    const resource = knownTruthyResource(state, left);
-    const known = resource || left?.type === "Literal" || left == null || left === "undefined";
-    const assignment = { ...node, operator: "=" };
+    const known = knownLeft(state, left, true);
+    const assignment: NodeOf<"AssignmentExpression"> = { ...node, operator: "=" };
     if (!known) return branch(state, frame, assignment, null);
-    const value = resource ? true : left?.value;
-    const useRight =
-      node.operator === "&&=" ? Boolean(value) : node.operator === "||=" ? !value : value == null;
+    const useRight = evaluatesRight(node.operator, known.value);
     if (useRight && !walk(state, frame, assignment)) return false;
     state.returned.set(node, useRight ? identity(state, node.right, frame.environment) : left);
     return true;
@@ -139,13 +217,13 @@ function walkAssignment(
 function walkTaggedTemplate(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
+  node: NodeOf<"TaggedTemplateExpression">,
 ): boolean {
   if (!walk(state, frame, node.tag) || !walk(state, frame, node.quasi)) return false;
   const completion = inspect(
     state,
     node.tag,
-    [{ type: "ArrayExpression", elements: [] }, ...node.quasi.expressions],
+    [arrayExpression([]), ...node.quasi.expressions],
     frame.environment,
     frame.module,
   );
@@ -153,45 +231,56 @@ function walkTaggedTemplate(
   return completion.normal;
 }
 
-function walkForOfOrLoop(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+function walkForOfOrLoop(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: NodeOf<"ForOfStatement">,
+): boolean {
   const result = walkForOf(state, frame, node);
   return result !== UNHANDLED ? result : walkLoop(state, frame, node);
 }
 
-/** The node types whose evaluation differs from walking their children; a handler may return UNHANDLED to fall back to that. */
-const WALK_HANDLERS = new Map<string, WalkHandler>([
-  ["Program", walkBlock],
-  ["BlockStatement", walkBlock],
-  ["ArrowFunctionExpression", walkFunction],
-  ["FunctionExpression", walkFunction],
-  ["FunctionDeclaration", walkFunction],
-  ["ClassDeclaration", walkClass],
-  ["ClassExpression", walkClass],
-  ["ObjectExpression", walkObject],
-  ["NewExpression", walkNew],
-  ["PropertyDefinition", walkPropertyDefinition],
-  ["IfStatement", walkConditional],
-  ["ConditionalExpression", walkConditional],
-  ["LabeledStatement", walkLabeled],
-  ["AssignmentExpression", walkAssignment],
-  ["LogicalExpression", walkLogical],
-  ["TryStatement", walkTry],
-  ["ForOfStatement", walkForOfOrLoop],
-  ["ForStatement", walkLoop],
-  ["ForInStatement", walkLoop],
-  ["WhileStatement", walkLoop],
-  ["DoWhileStatement", walkLoop],
-  ["SwitchStatement", walkLoop],
-  ["BreakStatement", walkJump],
-  ["ContinueStatement", walkJump],
-  ["ChainExpression", walkMemberChain],
-  ["CallExpression", walkMemberChain],
-  ["MemberExpression", walkMemberChain],
-  ["AwaitExpression", walkAwait],
-  ["TaggedTemplateExpression", walkTaggedTemplate],
-]);
+/**
+ * The node types whose evaluation differs from walking their children; a handler may return
+ * UNHANDLED to fall back to that. Each handler takes the node type its key names.
+ */
+const WALK_HANDLERS: { [T in NodeType]?: WalkHandler<T> } = {
+  Program: walkBlock,
+  BlockStatement: walkBlock,
+  ArrowFunctionExpression: walkFunction,
+  FunctionExpression: walkFunction,
+  FunctionDeclaration: walkFunction,
+  ClassDeclaration: walkClass,
+  ClassExpression: walkClass,
+  ObjectExpression: walkObject,
+  NewExpression: walkNew,
+  PropertyDefinition: walkPropertyDefinition,
+  IfStatement: walkConditional,
+  ConditionalExpression: walkConditional,
+  LabeledStatement: walkLabeled,
+  AssignmentExpression: walkAssignment,
+  LogicalExpression: walkLogical,
+  TryStatement: walkTry,
+  ForOfStatement: walkForOfOrLoop,
+  ForStatement: walkLoop,
+  ForInStatement: walkLoop,
+  WhileStatement: walkLoop,
+  DoWhileStatement: walkLoop,
+  SwitchStatement: walkLoop,
+  BreakStatement: walkJump,
+  ContinueStatement: walkJump,
+  ChainExpression: walkMemberChain,
+  CallExpression: walkMemberChain,
+  MemberExpression: walkMemberChain,
+  AwaitExpression: walkAwait,
+  TaggedTemplateExpression: walkTaggedTemplate,
+};
 
-function walkBlock(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+function walkBlock(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: NodeOf<"Program" | "BlockStatement">,
+): boolean {
   for (const [index, statement] of node.body.entries()) {
     const continues = walk(state, frame, statement);
     if (frame.pendingAwait) {
@@ -200,23 +289,22 @@ function walkBlock(state: InterpreterState, frame: EvaluationFrame, node: AnyNod
       frame.suspendedAwait = awaited;
       if (!continues || index + 1 < node.body.length || frame.resultPromise) {
         const captured = new Map(frame.environment);
-        const callback = {
-          type: "ArrowFunctionExpression",
-          params: [],
-          body: {
-            type: "BlockStatement",
-            body: [
-              ...(!continues ? [resumeExpression(state, frame, statement, captured)] : []),
-              ...node.body.slice(index + 1),
-            ],
-          },
-        };
+        const callback = arrowFunction(
+          blockStatement([
+            // A copy of a statement is a statement: resuming replaces only awaits and finished
+            // expressions inside it, and the statement that suspended is neither.
+            ...(!continues
+              ? [resumeExpression(state, frame, statement, captured) as Statement]
+              : []),
+            ...node.body.slice(index + 1),
+          ]),
+        );
         if (state.pendingUserPromises.has(awaited)) {
           const reactions = state.pendingPromiseReactions.get(awaited) ?? [];
           reactions.push({
             fulfilled: callback,
             environment: captured,
-            result: frame.resultPromise ?? {},
+            result: frame.resultPromise ?? opaque(),
             resumeAwait: true,
           });
           state.pendingPromiseReactions.set(awaited, reactions);
@@ -229,16 +317,20 @@ function walkBlock(state: InterpreterState, frame: EvaluationFrame, node: AnyNod
   return true;
 }
 
-function walkConditional(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+function walkConditional(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: NodeOf<"IfStatement" | "ConditionalExpression">,
+): boolean {
   if (!walk(state, frame, node.test)) return false;
   const test = identity(state, node.test, frame.environment);
-  const constant = (expression: AnyNode): unknown => {
+  const constant = (expression: Value): unknown => {
     const value = identity(state, expression, frame.environment);
-    if (value?.type === "Literal") return value.value;
+    if (isNodeOf(value, "Literal")) return value.value;
     if (knownTruthyResource(state, value)) return true;
-    if (value?.type === "UnaryExpression" && value.operator === "typeof") {
+    if (isNodeOf(value, "UnaryExpression") && value.operator === "typeof") {
       const argument = identity(state, value.argument, frame.environment);
-      if (argument?.type === "Literal") return typeof argument.value;
+      if (isNodeOf(argument, "Literal")) return typeof argument.value;
       if (knownTruthyResource(state, argument))
         return state.resources.some(
           (resource) =>
@@ -247,11 +339,11 @@ function walkConditional(state: InterpreterState, frame: EvaluationFrame, node: 
           ? "number"
           : "object";
     }
-    if (value?.type === "UnaryExpression" && value.operator === "!") {
+    if (isNodeOf(value, "UnaryExpression") && value.operator === "!") {
       const argument = constant(value.argument);
       if (argument !== undefined) return !argument;
     }
-    if (value?.type === "BinaryExpression") {
+    if (isNodeOf(value, "BinaryExpression")) {
       const left = constant(value.left);
       const right = constant(value.right);
       if (left === undefined || right === undefined) {
@@ -296,21 +388,18 @@ function walkConditional(state: InterpreterState, frame: EvaluationFrame, node: 
   );
 }
 
-function walkLogical(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+function walkLogical(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: NodeOf<"LogicalExpression">,
+): boolean {
   if (!walk(state, frame, node.left)) return false;
   if (memberPath(node.left) === "import.meta.hot" && node.operator === "&&")
     return walk(state, frame, node.right);
   const left = identity(state, node.left, frame.environment);
-  const known =
-    left?.type === "Literal" || left === "undefined" || knownTruthyResource(state, left);
+  const known = knownLeft(state, left, false);
   if (known) {
-    const value = knownTruthyResource(state, left)
-      ? true
-      : left === "undefined"
-        ? undefined
-        : left.value;
-    const useRight =
-      node.operator === "&&" ? Boolean(value) : node.operator === "||" ? !value : value == null;
+    const useRight = evaluatesRight(node.operator, known.value);
     if (useRight && !walk(state, frame, node.right)) return false;
     state.returned.set(node, useRight ? identity(state, node.right, frame.environment) : left);
     return true;
@@ -327,7 +416,11 @@ function walkLogical(state: InterpreterState, frame: EvaluationFrame, node: AnyN
   );
 }
 
-function walkTry(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+function walkTry(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: NodeOf<"TryStatement">,
+): boolean {
   const priorAwait = frame.suspendedAwait;
   frame.suspendedAwait = undefined;
   const firstExit = frame.exits.length;
@@ -335,24 +428,21 @@ function walkTry(state: InterpreterState, frame: EvaluationFrame, node: AnyNode)
     state,
     frame,
     node.block,
-    node.handler?.body ?? { type: "ThrowStatement" },
+    node.handler?.body ?? throwValue(undefined),
     undefined,
     true,
     Boolean(node.handler),
   );
-  if (frame.suspendedAwait && node.handler && state.pendingUserPromises.has(frame.suspendedAwait)) {
-    const reactions = state.pendingPromiseReactions.get(frame.suspendedAwait) ?? [];
+  const suspended = suspendedAwait(frame);
+  if (suspended && node.handler && state.pendingUserPromises.has(suspended)) {
+    const reactions = state.pendingPromiseReactions.get(suspended) ?? [];
     reactions.push({
-      rejected: {
-        type: "ArrowFunctionExpression",
-        params: [],
-        body: node.handler.body,
-      },
+      rejected: arrowFunction(node.handler.body),
       environment: new Map(frame.environment),
-      result: {},
+      result: opaque(),
       resumeAwait: true,
     });
-    state.pendingPromiseReactions.set(frame.suspendedAwait, reactions);
+    state.pendingPromiseReactions.set(suspended, reactions);
   }
   frame.suspendedAwait = priorAwait;
   if (!node.finalizer) return continues;
@@ -365,23 +455,26 @@ function walkTry(state: InterpreterState, frame: EvaluationFrame, node: AnyNode)
   return continues && finallyContinues;
 }
 
+/** `frame.suspendedAwait` after `branch` ran: reading it through a function keeps the reset in `walkTry` from narrowing it to `undefined`. */
+function suspendedAwait(frame: EvaluationFrame): Value {
+  return frame.suspendedAwait;
+}
+
+type Control = EvaluationFrame["controls"][number];
+
 function walkForOf(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
+  node: NodeOf<"ForOfStatement">,
 ): boolean | typeof UNHANDLED {
   if (!walk(state, frame, node.right)) return false;
   const iterable = identity(state, node.right, frame.environment);
   if (
-    iterable?.type === "ArrayExpression" &&
-    !arrayElements(state, iterable).some((item: AnyNode) => item?.type === "SpreadElement")
+    isNodeOf(iterable, "ArrayExpression") &&
+    !arrayElements(state, iterable).some((item) => isNodeOf(item, "SpreadElement"))
   ) {
-    const control = {
-      node,
-      loop: true,
-      continues: [] as Snapshot[],
-      breaks: [] as Snapshot[],
-    };
+    const breaks: Snapshot[] = [];
+    const control: Control = { node, loop: true, continues: [], breaks };
     frame.controls.push(control);
     let continues = true;
     for (const element of arrayElements(state, iterable)) {
@@ -405,7 +498,7 @@ function walkForOf(
     }
     frame.controls.pop();
     let combined = continues ? snapshot(state, frame) : undefined;
-    for (const checkpoint of control.breaks) {
+    for (const checkpoint of breaks) {
       if (combined) merge(state, frame, combined, checkpoint);
       else restore(state, frame, checkpoint);
       combined = snapshot(state, frame);
@@ -415,148 +508,158 @@ function walkForOf(
   return UNHANDLED;
 }
 
-function walkLoop(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+type Loop = NodeOf<
+  | "ForStatement"
+  | "ForInStatement"
+  | "ForOfStatement"
+  | "WhileStatement"
+  | "DoWhileStatement"
+  | "SwitchStatement"
+>;
+
+function walkLoop(state: InterpreterState, frame: EvaluationFrame, node: Loop): boolean {
   const pretest = node.type === "WhileStatement" || node.type === "ForStatement";
-  let testResources: AnyNode[] = [];
+  let testResources: Value[] = [];
   let mandatory = node.type === "DoWhileStatement";
-  if (pretest) {
-    if (!walk(state, frame, node.init)) return false;
+  if (node.type === "WhileStatement" || node.type === "ForStatement") {
+    if (!walk(state, frame, node.type === "ForStatement" ? node.init : null)) return false;
     const resourceStart = state.resources.length;
     if (!walk(state, frame, node.test)) return false;
     const test = identity(state, node.test, frame.environment);
-    if (test?.type === "Literal" && !test.value) return true;
-    mandatory = !node.test || (test?.type === "Literal" && !!test.value);
+    if (isNodeOf(test, "Literal") && !test.value) return true;
+    mandatory = !node.test || (isNodeOf(test, "Literal") && !!test.value);
     testResources = state.resources.slice(resourceStart).map((resource) => resource.value);
   }
   const loop = node.type !== "SwitchStatement";
-  const control = { node, loop, continues: [] as Snapshot[] };
+  const control: Control = { node, loop, continues: [] };
   frame.controls.push(control);
   const nontermination = new Set(state.cleaned);
   if (loop) {
     frame.exits.push(nontermination);
     frame.abrupt = true;
   }
-  {
-    const before = snapshot(state, frame);
-    const resourceStart = state.resources.length;
-    const firstExit = frame.exits.length;
-    let bodyStopped = false;
-    const repeats =
-      node.type !== "DoWhileStatement" || node.test?.type !== "Literal" || Boolean(node.test.value);
-    if (loop && repeats) state.loopDepth++;
-    if (node.type === "ForStatement" || node.type === "DoWhileStatement") {
-      const continues = walk(state, frame, node.body);
-      bodyStopped = !continues && !control.continues.length;
-      let updateState = continues ? snapshot(state, frame) : undefined;
-      for (const checkpoint of control.continues) {
-        if (updateState) merge(state, frame, updateState, checkpoint);
-        else restore(state, frame, checkpoint);
-        updateState = snapshot(state, frame);
-      }
+  const before = snapshot(state, frame);
+  const resourceStart = state.resources.length;
+  const firstExit = frame.exits.length;
+  let bodyStopped = false;
+  const repeats =
+    node.type !== "DoWhileStatement" || node.test.type !== "Literal" || Boolean(node.test.value);
+  if (loop && repeats) state.loopDepth++;
+  if (node.type === "ForStatement" || node.type === "DoWhileStatement") {
+    const continues = walk(state, frame, node.body);
+    bodyStopped = !continues && !control.continues.length;
+    let updateState = continues ? snapshot(state, frame) : undefined;
+    for (const checkpoint of control.continues) {
+      if (updateState) merge(state, frame, updateState, checkpoint);
+      else restore(state, frame, checkpoint);
+      updateState = snapshot(state, frame);
+    }
+    if (updateState && !walk(state, frame, node.type === "ForStatement" ? node.update : node.test))
+      bodyStopped = true;
+  } else if (node.type !== "SwitchStatement") {
+    for (const [key, child] of Object.entries(node)) {
       if (
-        updateState &&
-        !walk(state, frame, node.type === "ForStatement" ? node.update : node.test)
+        !(node.type === "ForOfStatement" && key === "right") &&
+        !(pretest && ["init", "test"].includes(key))
       )
-        bodyStopped = true;
-    } else if (loop) {
-      for (const [key, child] of Object.entries(node)) {
-        if (
-          key !== "__doctorParent" &&
-          !(node.type === "ForOfStatement" && key === "right") &&
-          !(pretest && ["init", "test"].includes(key))
-        )
-          if (!walk(state, frame, child) && key === "body") bodyStopped = !control.continues.length;
+        if (!walkChildSlot(state, frame, child) && key === "body")
+          bodyStopped = !control.continues.length;
+    }
+  } else {
+    if (!walk(state, frame, node.discriminant)) {
+      frame.controls.pop();
+      return false;
+    }
+    const discriminant = identity(state, node.discriminant, frame.environment);
+    const entries: { index: number; state: Snapshot }[] = [];
+    let unmatched = true;
+    for (const [index, item] of node.cases.entries()) {
+      if (!item.test) continue;
+      if (!walk(state, frame, item.test)) {
+        unmatched = false;
+        break;
       }
-    } else {
-      if (!walk(state, frame, node.discriminant)) {
-        frame.controls.pop();
-        return false;
-      }
-      const discriminant = identity(state, node.discriminant, frame.environment);
-      const entries: { index: number; state: Snapshot }[] = [];
-      let unmatched = true;
-      for (const [index, item] of node.cases.entries()) {
-        if (!item.test) continue;
-        if (!walk(state, frame, item.test)) {
-          unmatched = false;
-          break;
-        }
-        const test = identity(state, item.test, frame.environment);
-        const known = discriminant?.type === "Literal" && test?.type === "Literal";
-        if (!known || discriminant.value === test.value)
-          entries.push({ index, state: snapshot(state, frame) });
-        if (known && discriminant.value === test.value) {
-          unmatched = false;
-          break;
-        }
-      }
-      if (unmatched)
-        entries.push({
-          index: node.cases.findIndex((item: AnyNode) => !item.test),
-          state: snapshot(state, frame),
-        });
-      let combined: Snapshot | undefined;
-      for (const { index, state: checkpoint } of entries) {
-        restore(state, frame, checkpoint);
-        if (index >= 0)
-          walk(
-            state,
-            frame,
-            node.cases.slice(index).flatMap((item: AnyNode) => item.consequent),
-          );
-        if (combined) merge(state, frame, combined, snapshot(state, frame));
-        combined = snapshot(state, frame);
+      const test = identity(state, item.test, frame.environment);
+      const known = isNodeOf(discriminant, "Literal") && isNodeOf(test, "Literal");
+      if (!known || discriminant.value === test.value)
+        entries.push({ index, state: snapshot(state, frame) });
+      if (known && discriminant.value === test.value) {
+        unmatched = false;
+        break;
       }
     }
-    if (loop && repeats) state.loopDepth--;
-    if (!bodyStopped) {
-      for (const value of testResources) state.repeated.add(value);
+    if (unmatched)
+      entries.push({
+        index: node.cases.findIndex((item) => !item.test),
+        state: snapshot(state, frame),
+      });
+    let combined: Snapshot | undefined;
+    for (const { index, state: checkpoint } of entries) {
+      restore(state, frame, checkpoint);
+      if (index >= 0)
+        walk(
+          state,
+          frame,
+          node.cases.slice(index).flatMap((item) => item.consequent),
+        );
+      if (combined) merge(state, frame, combined, snapshot(state, frame));
+      combined = snapshot(state, frame);
     }
-    frame.controls.pop();
-    const iterationCleaned = state.resources
-      .slice(resourceStart)
-      .filter(
-        (resource) =>
-          state.cleaned.has(resource.value) &&
-          frame.exits.slice(firstExit).every((exit) => exit.has(resource.value)),
-      );
-    if (bodyStopped) frame.exits.splice(frame.exits.indexOf(nontermination), 1);
-    if (loop && !mandatory) merge(state, frame, before, snapshot(state, frame));
-    if (mandatory && !bodyStopped) {
-      nontermination.clear();
-      for (const value of state.cleaned) nontermination.add(value);
-    }
-    if (loop) {
-      for (const resource of iterationCleaned) {
-        state.repeated.delete(resource.value);
-        state.cleaned.add(resource.value);
-        for (const exit of frame.exits) exit.add(resource.value);
-      }
+  }
+  if (loop && repeats) state.loopDepth--;
+  if (!bodyStopped) {
+    for (const value of testResources) state.repeated.add(value);
+  }
+  frame.controls.pop();
+  const iterationCleaned = state.resources
+    .slice(resourceStart)
+    .filter(
+      (resource) =>
+        state.cleaned.has(resource.value) &&
+        frame.exits.slice(firstExit).every((exit) => exit.has(resource.value)),
+    );
+  if (bodyStopped) frame.exits.splice(frame.exits.indexOf(nontermination), 1);
+  if (loop && !mandatory) merge(state, frame, before, snapshot(state, frame));
+  if (mandatory && !bodyStopped) {
+    nontermination.clear();
+    for (const value of state.cleaned) nontermination.add(value);
+  }
+  if (loop) {
+    for (const resource of iterationCleaned) {
+      state.repeated.delete(resource.value);
+      state.cleaned.add(resource.value);
+      for (const exit of frame.exits) exit.add(resource.value);
     }
   }
   return true;
 }
 
-function walkJump(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
-  const target = node.type === "BreakStatement" && frame.labels.get(node.label?.name);
+function walkJump(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: NodeOf<"BreakStatement" | "ContinueStatement">,
+): boolean {
+  const target =
+    node.type === "BreakStatement" && node.label ? frame.labels.get(node.label.name) : undefined;
   if (target) {
     const exit = new Set(state.cleaned);
     frame.exits.push(exit);
     target.push({ exit, state: snapshot(state, frame) });
     return false;
   }
-  if (node.type === "BreakStatement" && !node.label && frame.controls.at(-1)?.breaks) {
-    frame.controls.at(-1)!.breaks!.push(snapshot(state, frame));
+  const breaks = frame.controls.at(-1)?.breaks;
+  if (node.type === "BreakStatement" && !node.label && breaks) {
+    breaks.push(snapshot(state, frame));
     return false;
   }
   if (node.type === "ContinueStatement") {
-    const control = frame.controls.findLast(
-      (item) =>
-        item.loop &&
-        (!node.label ||
-          (item.node.__doctorParent?.type === "LabeledStatement" &&
-            item.node.__doctorParent.label.name === node.label.name)),
-    );
+    const label = node.label?.name;
+    const control = frame.controls.findLast((item) => {
+      if (!item.loop) return false;
+      if (label === undefined) return true;
+      const parent = parentOf(item.node);
+      return parent?.type === "LabeledStatement" && parent.label.name === label;
+    });
     control?.continues.push(snapshot(state, frame));
     if (control?.breaks) return false;
   }
@@ -565,7 +668,27 @@ function walkJump(state: InterpreterState, frame: EvaluationFrame, node: AnyNode
   return false;
 }
 
-function walkMemberChain(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+/** The getter a read of `object[key]` runs: a class getter, or an object literal's `get` accessor. */
+function memberGetter(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  object: Value,
+  key: string,
+): { callee: Value; receiver?: Value } | undefined {
+  if (state.properties.get(object)?.has(key)) return undefined;
+  const classGetter = state.classGetters.get(object)?.get(key);
+  if (classGetter) return { callee: classGetter, receiver: object };
+  if (!isNodeOf(object, "ObjectExpression")) return undefined;
+  const descriptor = effectiveProperties(state, object, frame.environment).get(key);
+  if (!descriptor?.accessor || descriptor.property.kind !== "get") return undefined;
+  return { callee: descriptor.property.value, receiver: descriptor.receiver };
+}
+
+function walkMemberChain(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: NodeOf<"ChainExpression" | "CallExpression" | "MemberExpression">,
+): boolean {
   if (state.optionalSkipped.delete(node)) state.returned.delete(node);
   const base =
     node.type === "ChainExpression"
@@ -576,12 +699,13 @@ function walkMemberChain(state: InterpreterState, frame: EvaluationFrame, node: 
   if (!walk(state, frame, base)) return false;
   const value = identity(state, base, frame.environment);
   if (
-    (node.optional &&
-      (value === undefined || (value?.type === "Literal" && value.value == null))) ||
+    (node.type !== "ChainExpression" &&
+      node.optional &&
+      (value === undefined || (isNodeOf(value, "Literal") && value.value == null))) ||
     state.optionalSkipped.has(base)
   ) {
     if (node.type !== "ChainExpression") state.optionalSkipped.add(node);
-    state.returned.set(node, { type: "Literal", value: undefined });
+    state.returned.set(node, undefinedLiteral());
     return true;
   }
   if (node.type === "ChainExpression") {
@@ -592,45 +716,19 @@ function walkMemberChain(state: InterpreterState, frame: EvaluationFrame, node: 
     if (node.computed && !walk(state, frame, node.property)) return false;
     const object = identity(state, node.object, frame.environment);
     const key = propertyKey(state, node, frame.environment);
-    const classGetter = state.classGetters.get(object)?.get(key!);
-    if (classGetter && !state.properties.get(object)?.has(key!)) {
-      const completion = inspect(state, classGetter, [], frame.environment, frame.module, object);
-      state.returned.set(node, completion.value);
-      if (completion.abrupt) {
-        frame.abrupt = true;
-        frame.exits.push(new Set(state.cleaned));
-        frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-        frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-      }
-      return completion.normal;
-    }
-    if (object?.type === "ObjectExpression" && key !== undefined) {
-      const descriptor = effectiveProperties(state, object, frame.environment).get(key);
-      const property = descriptor?.property;
-      if (
-        descriptor?.accessor &&
-        property?.kind === "get" &&
-        !state.properties.get(object)?.has(key)
-      ) {
-        const completion = inspect(
-          state,
-          property.value,
-          [],
-          frame.environment,
-          frame.module,
-          descriptor!.receiver,
-        );
-        state.returned.set(node, completion.value);
-        if (completion.abrupt) {
-          frame.abrupt = true;
-          frame.exits.push(new Set(state.cleaned));
-          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-        }
-        return completion.normal;
-      }
-    }
-    return true;
+    const getter = key === undefined ? undefined : memberGetter(state, frame, object, key);
+    if (!getter) return true;
+    const completion = inspect(
+      state,
+      getter.callee,
+      [],
+      frame.environment,
+      frame.module,
+      getter.receiver,
+    );
+    state.returned.set(node, completion.value);
+    if (completion.abrupt) throwOut(state, frame);
+    return completion.normal;
   }
   if (!walk(state, frame, node.arguments)) return false;
   return visit(state, frame, node) !== false;

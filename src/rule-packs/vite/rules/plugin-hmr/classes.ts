@@ -1,13 +1,16 @@
-import type { AnyNode } from "../shared.js";
+import { isNode, isNodeOf, type NodeOf } from "../../../../core/ast.js";
 import { walk } from "./control-flow.js";
 import { evaluate, inspect } from "./evaluate.js";
 import { walkNewPromise } from "./promises.js";
 import {
   type Completion,
+  type Environment,
   type EvaluationFrame,
   type InterpreterState,
   UNHANDLED,
+  type Value,
 } from "./state.js";
+import { arrayExpression, opaque } from "./synthetic.js";
 import {
   arrayElements,
   definitionKey,
@@ -18,84 +21,122 @@ import {
   sameMapKey,
 } from "./values.js";
 
-export function walkClass(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
-  if (node.id) frame.environment.set(state.resolve(node.id), node);
-  if (!state.properties.has(node)) state.properties.set(node, new Map());
-  for (const field of node.body.body) {
+type Class = NodeOf<"ClassDeclaration" | "ClassExpression">;
+type Constructable = NodeOf<
+  "ClassDeclaration" | "ClassExpression" | "FunctionDeclaration" | "FunctionExpression"
+>;
+type ClassMember = Class["body"]["body"][number];
+type Keyed = Extract<ClassMember, { key: unknown }>;
+type KeyedMaps = Map<Value, Map<string, Value>>;
+
+const PRIMITIVE_TYPES = [
+  "Literal",
+  "UnaryExpression",
+  "TemplateLiteral",
+  "BinaryExpression",
+  "UpdateExpression",
+];
+const GLOBAL_OBJECTS = ["window", "globalThis", "self"];
+const BUILT_IN_RESOURCES = ["WebSocket", "EventSource"];
+
+function isClassNode(node: Value): node is Class {
+  return isNode(node) && (node.type === "ClassDeclaration" || node.type === "ClassExpression");
+}
+
+/** A class, or a plain function that is neither async nor a generator. */
+function isConstructable(value: Value): value is Constructable {
+  if (isClassNode(value)) return true;
+  return (
+    isNode(value) &&
+    (value.type === "FunctionDeclaration" || value.type === "FunctionExpression") &&
+    !value.async &&
+    !value.generator
+  );
+}
+
+/** The map `owner` has in `maps`, made empty when it has none yet. */
+function mapFor(maps: KeyedMaps, owner: Value): Map<string, Value> {
+  let own = maps.get(owner);
+  if (!own) {
+    own = new Map();
+    maps.set(owner, own);
+  }
+  return own;
+}
+
+/** The name a class member defines, as text. A computed key must evaluate to a literal. */
+function memberKey(state: InterpreterState, member: Keyed, environment: Environment) {
+  const key = member.key;
+  let name: string | number | bigint | boolean | RegExp | null | undefined;
+  if (member.computed) {
+    const value = identity(state, key, environment);
+    name = isNodeOf(value, "Literal") ? value.value : undefined;
+  } else if (key.type === "Identifier" || key.type === "PrivateIdentifier") name = key.name;
+  else if (key.type === "Literal") name = key.value;
+  return name === undefined ? undefined : String(name);
+}
+
+export function walkClass(state: InterpreterState, frame: EvaluationFrame, node: Class): boolean {
+  const binding = node.id && state.resolve(node.id);
+  if (binding) frame.environment.set(binding, node);
+  mapFor(state.properties, node);
+  for (const member of node.body.body) {
     if (
-      field.static &&
-      field.type === "MethodDefinition" &&
-      ["method", "get", "set"].includes(field.kind)
+      member.type === "MethodDefinition" &&
+      member.static &&
+      (member.kind === "method" || member.kind === "get" || member.kind === "set")
     ) {
-      const key = field.computed
-        ? identity(state, field.key, frame.environment)?.value
-        : (field.key?.name ?? field.key?.value);
+      const key = memberKey(state, member, frame.environment);
       if (key !== undefined) {
-        if (field.kind === "get" || field.kind === "set") {
-          const accessors = field.kind === "get" ? state.classGetters : state.classSetters;
-          if (!accessors.has(node)) accessors.set(node, new Map());
-          accessors.get(node)!.set(String(key), field.value);
-        } else state.properties.get(node)!.set(String(key), field.value);
+        if (member.kind === "get" || member.kind === "set")
+          mapFor(member.kind === "get" ? state.classGetters : state.classSetters, node).set(
+            key,
+            member.value,
+          );
+        else mapFor(state.properties, node).set(key, member.value);
       }
     }
   }
   if (!walk(state, frame, node.superClass)) return false;
   const superclass = identity(state, node.superClass, frame.environment);
+  const inherits = (key: string) =>
+    !mapFor(state.properties, node).has(key) &&
+    !state.classGetters.get(node)?.has(key) &&
+    !state.classSetters.get(node)?.has(key);
   for (const [key, value] of state.properties.get(superclass) ?? []) {
-    if (
-      !state.properties.get(node)!.has(key) &&
-      !state.classGetters.get(node)?.has(key) &&
-      !state.classSetters.get(node)?.has(key)
-    )
-      state.properties.get(node)!.set(key, value);
+    if (inherits(key)) mapFor(state.properties, node).set(key, value);
   }
   for (const [key, getter] of state.classGetters.get(superclass) ?? []) {
-    if (
-      !state.properties.get(node)!.has(key) &&
-      !state.classGetters.get(node)?.has(key) &&
-      !state.classSetters.get(node)?.has(key)
-    ) {
-      if (!state.classGetters.has(node)) state.classGetters.set(node, new Map());
-      state.classGetters.get(node)!.set(key, getter);
-    }
+    if (inherits(key)) mapFor(state.classGetters, node).set(key, getter);
   }
   for (const [key, setter] of state.classSetters.get(superclass) ?? []) {
-    if (
-      !state.properties.get(node)!.has(key) &&
-      !state.classGetters.get(node)?.has(key) &&
-      !state.classSetters.get(node)?.has(key)
-    ) {
-      if (!state.classSetters.has(node)) state.classSetters.set(node, new Map());
-      state.classSetters.get(node)!.set(key, setter);
-    }
+    if (inherits(key)) mapFor(state.classSetters, node).set(key, setter);
   }
-  const walkStatic = (field: AnyNode, key?: string): boolean => {
+  const walkStatic = (
+    member: NodeOf<"StaticBlock"> | NodeOf<"PropertyDefinition">,
+    key?: string,
+  ): boolean => {
     const hadReceiver = frame.environment.has(state.thisBinding);
     const receiver = frame.environment.get(state.thisBinding);
     frame.environment.set(state.thisBinding, node);
     try {
-      if (field.type === "PropertyDefinition") {
-        if (!walk(state, frame, field.value)) return false;
+      if (member.type === "PropertyDefinition") {
+        if (!walk(state, frame, member.value)) return false;
         if (key !== undefined)
-          state.properties
-            .get(node)!
-            .set(String(key), identity(state, field.value, frame.environment));
+          mapFor(state.properties, node).set(key, identity(state, member.value, frame.environment));
         return true;
       }
-      return walk(state, frame, field);
+      return walk(state, frame, member);
     } finally {
       if (hadReceiver) frame.environment.set(state.thisBinding, receiver);
       else frame.environment.delete(state.thisBinding);
     }
   };
-  for (const field of node.body.body) {
-    if (field.computed && !walk(state, frame, field.key)) return false;
-    if (field.type === "PropertyDefinition" && field.static) {
-      const key = field.computed
-        ? identity(state, field.key, frame.environment)?.value
-        : (field.key?.name ?? field.key?.value);
-      if (!walkStatic(field, key)) return false;
-    } else if (field.type === "StaticBlock" && !walkStatic(field)) return false;
+  for (const member of node.body.body) {
+    if ("computed" in member && member.computed && !walk(state, frame, member.key)) return false;
+    if (member.type === "PropertyDefinition" && member.static) {
+      if (!walkStatic(member, memberKey(state, member, frame.environment))) return false;
+    } else if (member.type === "StaticBlock" && !walkStatic(member)) return false;
   }
   return true;
 }
@@ -103,9 +144,9 @@ export function walkClass(state: InterpreterState, frame: EvaluationFrame, node:
 export function walkObject(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
+  node: NodeOf<"ObjectExpression">,
 ): boolean {
-  const spreadGetters = (source: AnyNode): boolean => {
+  const spreadGetters = (source: Value): boolean => {
     for (const [key, { property, receiver, accessor }] of effectiveProperties(
       state,
       source,
@@ -121,8 +162,7 @@ export function walkObject(
         receiver,
       );
       if (!completion.normal) return false;
-      if (!state.properties.has(node)) state.properties.set(node, new Map());
-      state.properties.get(node)!.set(key, completion.value);
+      mapFor(state.properties, node).set(key, completion.value);
     }
     return true;
   };
@@ -131,8 +171,9 @@ export function walkObject(
     if (property.type === "SpreadElement" && !spreadGetters(property.argument)) return false;
     if (property.type === "Property") {
       const key = definitionKey(state, property, frame.environment);
-      if (key !== undefined && state.properties.get(node)?.has(key))
-        state.properties.get(node)!.set(key, identity(state, property.value, frame.environment));
+      const own = state.properties.get(node);
+      if (key !== undefined && own?.has(key))
+        own.set(key, identity(state, property.value, frame.environment));
     }
   }
   return true;
@@ -141,7 +182,7 @@ export function walkObject(
 export function walkNew(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
+  node: NodeOf<"NewExpression">,
 ): boolean | typeof UNHANDLED {
   if (!walk(state, frame, node.callee)) return false;
   const value = identity(state, node.callee, frame.environment);
@@ -149,38 +190,32 @@ export function walkNew(
   if (value === "Map" && !state.resolve(node.callee)) {
     if (!walk(state, frame, node.arguments)) return false;
     const source = identity(state, node.arguments[0], frame.environment);
-    if (!source || source?.type === "ArrayExpression") {
-      const entries: AnyNode[] = [];
-      for (const entry of source
+    if (!source || isNodeOf(source, "ArrayExpression")) {
+      const entries: NodeOf<"ArrayExpression">[] = [];
+      for (const entry of isNodeOf(source, "ArrayExpression")
         ? expand(state, arrayElements(state, source), frame.environment)
         : []) {
         const known = identity(state, entry, frame.environment);
-        if (known?.type !== "ArrayExpression") return true;
+        if (!isNodeOf(known, "ArrayExpression")) return true;
         const [key, item] = arrayElements(state, known);
         const index = entries.findIndex((existing) =>
           sameMapKey(arrayElements(state, existing)[0], identity(state, key, frame.environment)),
         );
-        const updated = {
-          type: "ArrayExpression",
-          elements: [
-            identity(state, key, frame.environment),
-            identity(state, item, frame.environment),
-          ],
-        };
+        const updated = arrayExpression([
+          identity(state, key, frame.environment),
+          identity(state, item, frame.environment),
+        ]);
         if (index < 0) entries.push(updated);
         else entries[index] = updated;
       }
-      const collection = {
-        type: "ArrayExpression",
-        elements: entries,
-      };
+      const collection = arrayExpression(entries);
       state.mapCollections.add(collection);
       state.returned.set(node, collection);
     }
     return true;
   }
   if (value === "Set" && !state.resolve(node.callee) && !node.arguments[0]) {
-    const collection = { type: "ArrayExpression", elements: [] };
+    const collection = arrayExpression([]);
     state.setCollections.add(collection);
     state.returned.set(node, collection);
     return true;
@@ -188,94 +223,90 @@ export function walkNew(
   if (value === "Set" && !state.resolve(node.callee)) {
     if (!walk(state, frame, node.arguments)) return false;
     const source = identity(state, node.arguments[0], frame.environment);
-    if (source?.type === "ArrayExpression") {
-      const collection = {
-        type: "ArrayExpression",
-        elements: expand(state, arrayElements(state, source), frame.environment)
-          .map((element: AnyNode) => identity(state, element, frame.environment))
+    if (isNodeOf(source, "ArrayExpression")) {
+      const collection = arrayExpression(
+        expand(state, arrayElements(state, source), frame.environment)
+          .map((element) => identity(state, element, frame.environment))
           .filter(
-            (element: AnyNode, index: number, elements: AnyNode[]) =>
+            (element, index, elements) =>
               elements.findIndex((other) => sameMapKey(element, other)) === index,
           ),
-      };
+      );
       state.setCollections.add(collection);
       state.returned.set(node, collection);
     }
     return true;
   }
-  if (
-    value === "Promise" ||
-    (value?.type === "MemberExpression" &&
-      propertyKey(state, value) === "Promise" &&
-      ["window", "globalThis", "self"].includes(identity(state, value.object, frame.environment)))
-  ) {
+  if (value === "Promise" || isGlobalPromiseMember(state, frame.environment, value)) {
     return walkNewPromise(state, frame, node);
   }
-  if (
-    ["ClassDeclaration", "ClassExpression", "FunctionDeclaration", "FunctionExpression"].includes(
-      target?.type,
-    ) &&
-    !target.async &&
-    !target.generator
-  ) {
-    return walkNewFunction(state, frame, node, target);
-  }
+  if (isConstructable(target)) return walkNewFunction(state, frame, node, target);
   return UNHANDLED;
+}
+
+/** `window.Promise`, `globalThis.Promise` or `self.Promise`. */
+function isGlobalPromiseMember(
+  state: InterpreterState,
+  environment: Environment,
+  value: Value,
+): boolean {
+  if (!isNodeOf(value, "MemberExpression") || propertyKey(state, value) !== "Promise") return false;
+  const object = identity(state, value.object, environment);
+  return typeof object === "string" && GLOBAL_OBJECTS.includes(object);
 }
 
 function walkNewFunction(
   state: InterpreterState,
   frame: EvaluationFrame,
-  node: AnyNode,
-  target: AnyNode,
+  node: NodeOf<"NewExpression">,
+  target: Constructable,
 ): boolean | typeof UNHANDLED {
   if (!walk(state, frame, node.arguments)) return false;
-  const constructing = new Set<AnyNode>();
-  const construct = (target: AnyNode, args: AnyNode[], allocated: AnyNode = {}): Completion => {
-    if (constructing.has(target)) return { normal: false, abrupt: true };
-    constructing.add(target);
-    let instance: AnyNode = allocated;
+  const constructing = new Set<Constructable>();
+  const construct = (
+    constructed: Constructable,
+    args: readonly Value[],
+    allocated: Value = opaque(),
+  ): Completion => {
+    if (constructing.has(constructed)) return { normal: false, abrupt: true };
+    constructing.add(constructed);
+    let instance: Value = allocated;
     state.properties.set(instance, new Map());
     const local = new Map(frame.environment);
     local.set(state.thisBinding, instance);
-    const fields = ["ClassDeclaration", "ClassExpression"].includes(target.type)
-      ? target.body.body
-      : [];
+    const fields = isClassNode(constructed) ? constructed.body.body : [];
     const initialize = (): Completion => {
       for (const field of fields) {
-        if (field.static) continue;
-        const key = field.computed
-          ? identity(state, field.key, local)?.value
-          : (field.key?.name ?? field.key?.value);
+        if (field.type === "StaticBlock" || field.type === "TSIndexSignature" || field.static)
+          continue;
+        const key = memberKey(state, field, local);
         if (field.type === "PropertyDefinition") {
           if (field.value) {
             const completion = evaluate(state, field.value, local, frame.module);
             if (!completion.normal) return completion;
           }
           if (key !== undefined)
-            state.properties.get(instance)!.set(key, identity(state, field.value, local));
-        } else if (key !== undefined && ["get", "set"].includes(field.kind)) {
-          const accessors = field.kind === "get" ? state.classGetters : state.classSetters;
-          if (!accessors.has(instance)) accessors.set(instance, new Map());
-          accessors.get(instance)!.set(String(key), field.value);
-        } else if (key !== undefined && field.kind !== "constructor") {
-          state.properties.get(instance)!.set(key, field.value);
+            mapFor(state.properties, instance).set(key, identity(state, field.value, local));
+        } else {
+          const kind = field.type === "MethodDefinition" ? field.kind : undefined;
+          if (key !== undefined && (kind === "get" || kind === "set"))
+            mapFor(kind === "get" ? state.classGetters : state.classSetters, instance).set(
+              key,
+              field.value,
+            );
+          else if (key !== undefined && kind !== "constructor")
+            mapFor(state.properties, instance).set(key, field.value);
         }
       }
       return { normal: true, abrupt: false };
     };
-    const baseValue = identity(state, target.superClass, frame.environment);
+    const superClass = isClassNode(constructed) ? constructed.superClass : undefined;
+    const baseValue = identity(state, superClass, frame.environment);
     const base = state.callbacks.get(baseValue) ?? baseValue;
-    const derived = Boolean(target.superClass);
-    const constructableBase =
-      ["ClassDeclaration", "ClassExpression", "FunctionDeclaration", "FunctionExpression"].includes(
-        base?.type,
-      ) &&
-      !base.async &&
-      !base.generator;
-    const builtInResource = !constructableBase && ["WebSocket", "EventSource"].includes(base);
-    const initializeBase = (baseArgs: AnyNode[]): Completion => {
-      const completion = constructableBase
+    const builtInResource =
+      typeof base === "string" && BUILT_IN_RESOURCES.includes(base) ? base : undefined;
+    const initializeBase = (baseArgs: readonly Value[]): Completion => {
+      const completion = isConstructable(base)
         ? construct(base, baseArgs, instance)
         : { normal: true, abrupt: false };
       if (!completion.normal) return completion;
@@ -283,7 +314,7 @@ function walkNewFunction(
         state.resourcePaths.set(instance, new Map(state.currentPath));
         state.resources.push({
           value: instance,
-          kind: base,
+          kind: builtInResource,
           cleanup: "close",
           method: true,
         });
@@ -291,39 +322,36 @@ function walkNewFunction(
       if (completion.value) {
         instance = completion.value;
         local.set(state.thisBinding, instance);
-        if (!state.properties.has(instance)) state.properties.set(instance, new Map());
+        mapFor(state.properties, instance);
       }
       const initialized = initialize();
       return initialized.normal ? completion : initialized;
     };
     const constructor =
-      fields.find((field: AnyNode) => field.kind === "constructor")?.value ??
-      (["FunctionDeclaration", "FunctionExpression"].includes(target.type) ? target : undefined);
+      fields.find(
+        (field): field is NodeOf<"MethodDefinition"> =>
+          field.type === "MethodDefinition" && field.kind === "constructor",
+      )?.value ?? (isClassNode(constructed) ? undefined : constructed);
     let completion: Completion = { normal: true, abrupt: false };
-    if (derived) {
+    if (superClass) {
       if (constructor) state.superConstructors.set(instance, initializeBase);
       else completion = initializeBase(args);
     } else completion = initialize();
     if (constructor && completion.normal)
       completion = inspect(state, constructor, args, frame.environment, frame.module, instance);
     state.superConstructors.delete(allocated);
-    constructing.delete(target);
+    constructing.delete(constructed);
     const replacement = completion.value;
     const returnsUndefined =
       replacement == null ||
       replacement === "undefined" ||
-      (replacement.type === "UnaryExpression" && replacement.operator === "void");
+      (isNodeOf(replacement, "UnaryExpression") && replacement.operator === "void");
     const primitive =
       !returnsUndefined &&
-      !replacement.regex &&
-      [
-        "Literal",
-        "UnaryExpression",
-        "TemplateLiteral",
-        "BinaryExpression",
-        "UpdateExpression",
-      ].includes(replacement.type);
-    if (derived && primitive) return { normal: false, abrupt: true };
+      isNode(replacement) &&
+      !("regex" in replacement) &&
+      PRIMITIVE_TYPES.includes(replacement.type);
+    if (superClass && primitive) return { normal: false, abrupt: true };
     if (!returnsUndefined && !primitive) instance = replacement;
     return { ...completion, value: instance };
   };
