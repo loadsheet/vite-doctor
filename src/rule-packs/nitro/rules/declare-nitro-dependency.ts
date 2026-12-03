@@ -1,21 +1,27 @@
+import type { ExportSpecifier, ImportDeclarationSpecifier } from "oxc-parser";
 import { relative, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
-import { parseScript } from "../../../core/internal/script.js";
+import { parseScriptResult } from "../../../core/internal/script.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import { diagnostics } from "../diagnostics.js";
 import {
   declaredIn,
   isLibrary,
   isPackageRuntimeSource,
+  isModuleReference,
   isTypeOnlyModuleReference,
+  isTypeSpecifier,
+  moduleExportName,
   moduleServerRuntime,
   owningPackage,
   runtimeDeclaration,
+  type ModuleReference,
   type OwningPackage,
 } from "./nitro-package.js";
-import { hasViteNitroPlugin } from "./server-layout.js";
-import { type AnyNode, createRule } from "./shared.js";
+import { hasViteNitroPlugin } from "./nitro-static-config.js";
+import { createRule } from "./shared.js";
+import { isNodeOf, type Node } from "../../../core/ast.js";
 import { isViteServerRuntime } from "./vite-server-runtime.js";
 
 const RULE_ID = "nitro/dependencies/declare-nitro";
@@ -62,12 +68,13 @@ export const declareNitroDependency = createRule({
     )
       return;
     const moduleRuntime = installedIn ? moduleServerRuntime(ctx, owner) : undefined;
+    const program = ctx.file.scriptAst;
     const hasHostRuntime =
-      installedIn && ((ctx.file.scriptAst?.body ?? []) as AnyNode[]).some(isHostRuntimeReference);
+      installedIn && isNodeOf(program, "Program") && program.body.some(isHostRuntimeReference);
     let reported = false;
-    const visit = (node: AnyNode) => {
+    const visit = (node: ModuleReference) => {
       const source = node.source;
-      if (reported || typeof source?.value !== "string") return;
+      if (reported || !source) return;
       if (!NITRO_SPECIFIER.test(source.value)) return;
       if (isTypeOnlyModuleReference(node)) return;
       if (installedIn) {
@@ -108,19 +115,22 @@ export const declareNitroDependency = createRule({
   },
 });
 
-function isHostRuntimeReference(node: AnyNode): boolean {
-  if (!node.source?.value || isTypeOnlyModuleReference(node)) return false;
-  if (HOST_RUNTIME_SPECIFIER.test(node.source.value)) return true;
-  if (node.source.value !== "nitro") return false;
-  return (node.specifiers ?? []).some((specifier: AnyNode) => {
-    if ((specifier.importKind ?? specifier.exportKind) === "type") return false;
+function isHostRuntimeReference(node: Node): boolean {
+  if (!isModuleReference(node)) return false;
+  const source = node.source?.value;
+  if (!source || isTypeOnlyModuleReference(node)) return false;
+  if (HOST_RUNTIME_SPECIFIER.test(source)) return true;
+  if (source !== "nitro" || node.type === "ExportAllDeclaration") return false;
+  const specifiers: (ImportDeclarationSpecifier | ExportSpecifier)[] = node.specifiers;
+  return specifiers.some((specifier) => {
+    if (isTypeSpecifier(specifier)) return false;
     const name =
       specifier.type === "ImportSpecifier"
         ? specifier.imported
         : specifier.type === "ExportSpecifier"
           ? specifier.local
           : undefined;
-    return HOST_RUNTIME_EXPORTS.has(name?.name ?? name?.value);
+    return name !== undefined && HOST_RUNTIME_EXPORTS.has(moduleExportName(name));
   });
 }
 
@@ -137,7 +147,7 @@ function ownsNitro(ctx: RuleContext, owner: OwningPackage): boolean {
     ctx.fs.glob("nitro.config.{ts,mts,cts,js,mjs,cjs}", { cwd: owner.dir }).length > 0 ||
     ctx.fs.glob("vite.config.{ts,mts,cts,js,mjs,cjs}", { cwd: owner.dir }).some((file) => {
       const text = ctx.fs.readText(file);
-      const ast = text?.includes("nitro/vite") ? parseScript(file, text) : null;
+      const ast = text?.includes("nitro/vite") ? parseScriptResult(file, text).ast : null;
       return ast !== null && hasViteNitroPlugin(ast);
     }) ||
     ctx.fs

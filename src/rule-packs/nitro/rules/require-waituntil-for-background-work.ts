@@ -1,17 +1,29 @@
 import type { RuleContext } from "../../../core/index.js";
-import { fileTextScope, type ScriptScope } from "../../../core/internal/script-scope.js";
-import { isDevRoute, isNitroHandlerFile, nitroDeployPreset, nitroMajor } from "./nitro-config.js";
+import {
+  fileTextScope,
+  type ScopeVariable,
+  type ScriptScope,
+} from "../../../core/internal/script-scope.js";
+import { isDevRoute, nitroDeployPreset, nitroMajor } from "./nitro-config.js";
 import {
   isStorageCall,
   nitroHandlerFunctions,
-  reportNode,
   resolvedVariable,
   resolvesToImport,
   walk,
   walkOwnBody,
 } from "./nitro-handlers.js";
-import { type AnyNode, createRule } from "./shared.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import { isServerRuntimeFile } from "./no-runtime-config-in-response.js";
+import { createRule, report } from "./shared.js";
+import {
+  scopeProgram,
+  declaredVariables,
+  scopeNode,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 
 const RULE_ID = "nitro/handler/require-waituntil-for-background-work";
 
@@ -46,7 +58,6 @@ const STORAGE_METHODS = new Set([
   "dispose",
 ]);
 const PROMISE_CHAIN = new Set(["then", "catch", "finally"]);
-const TEST_FILE = /(?:^|\/)(?:tests?|__tests__)\/|\.(?:spec|test)\.[cm]?[jt]sx?$/;
 
 export const requireWaitUntilForBackgroundWork = createRule({
   meta: {
@@ -69,7 +80,7 @@ export const requireWaitUntilForBackgroundWork = createRule({
         const scope = fileTextScope(ctx);
         if (!scope) return;
         for (const { statement, callee } of floatingPromises(scope, major)) {
-          reportNode(
+          report(
             ctx,
             statement,
             RULE_ID,
@@ -84,12 +95,6 @@ export const requireWaitUntilForBackgroundWork = createRule({
   },
 });
 
-function isServerRuntimeFile(ctx: RuleContext) {
-  const path = ctx.file.relativePath.replace(/\\/g, "/");
-  if (TEST_FILE.test(path) || /\.d\.[cm]?ts$/.test(path)) return false;
-  return isNitroHandlerFile(ctx, ctx.file.path);
-}
-
 function forwardsWaitUntil(ctx: RuleContext) {
   const preset = nitroDeployPreset(ctx);
   if (!preset) return false;
@@ -99,11 +104,12 @@ function forwardsWaitUntil(ctx: RuleContext) {
 }
 
 function floatingPromises(scope: ScriptScope, major: number | undefined) {
-  const found: Array<{ statement: AnyNode; callee: string }> = [];
+  const found: Array<{ statement: Node; callee: string }> = [];
   const storages = storageBindings(scope);
   for (const handler of nitroHandlerFunctions(scope)) {
     if (handler.body?.type !== "BlockStatement") continue;
-    const event = handler.params[0]?.type === "Identifier" ? handler.params[0] : undefined;
+    const first = handler.params.at(0);
+    const event = first?.type === "Identifier" ? first : undefined;
     walkOwnBody(scope, handler, (node) => {
       if (node.type !== "ExpressionStatement") return;
       const callee = promiseCallee(scope, node.expression, event, storages, major);
@@ -115,13 +121,12 @@ function floatingPromises(scope: ScriptScope, major: number | undefined) {
 
 // `const storage = useStorage('data')` anywhere in the file; scope resolution picks the binding.
 function storageBindings(scope: ScriptScope) {
-  const variables = new Set<unknown>();
-  walk(scope, scope.ast, (node) => {
+  const variables = new Set<ScopeVariable>();
+  walk(scope, scopeProgram(scope), (node) => {
     if (node.type !== "VariableDeclaration" || node.kind !== "const") return;
     for (const declarator of node.declarations) {
-      if (declarator.id?.type !== "Identifier" || !isStorageCall(scope, declarator.init)) continue;
-      for (const variable of scope.scopeManager.getDeclaredVariables(declarator))
-        variables.add(variable);
+      if (declarator.id.type !== "Identifier" || !isStorageCall(scope, declarator.init)) continue;
+      for (const variable of declaredVariables(scope, declarator)) variables.add(variable);
     }
   });
   return variables;
@@ -130,30 +135,30 @@ function storageBindings(scope: ScriptScope) {
 /** The name of the promise-returning call the expression statement starts, if it is one. */
 function promiseCallee(
   scope: ScriptScope,
-  expression: AnyNode,
-  event: AnyNode,
-  storages: Set<unknown>,
+  expression: Node,
+  event: NodeOf<"Identifier"> | undefined,
+  storages: Set<ScopeVariable>,
   major: number | undefined,
 ): string | undefined {
   let node = unwrapExpression(expression, TYPE_PARENS_CHAIN);
-  if (node?.type === "UnaryExpression" && node.operator === "void")
+  if (node.type === "UnaryExpression" && node.operator === "void")
     node = unwrapExpression(node.argument, TYPE_PARENS_CHAIN);
-  while (node?.type === "CallExpression") {
+  while (node.type === "CallExpression") {
     const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     if (
-      callee?.type === "MemberExpression" &&
+      callee.type === "MemberExpression" &&
       !callee.computed &&
-      PROMISE_CHAIN.has(callee.property?.name) &&
-      unwrapExpression(callee.object, TYPE_PARENS_CHAIN)?.type === "CallExpression"
+      PROMISE_CHAIN.has(callee.property.name) &&
+      unwrapExpression(callee.object, TYPE_PARENS_CHAIN).type === "CallExpression"
     ) {
       node = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
       continue;
     }
     break;
   }
-  if (node?.type !== "CallExpression") return undefined;
+  if (node.type !== "CallExpression") return undefined;
   const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
-  if (callee?.type === "Identifier") {
+  if (callee.type === "Identifier") {
     if (
       resolvesToImport(scope, callee, "$fetch", FETCH_MODULES) ||
       resolvesToImport(scope, callee, "ofetch", FETCH_MODULES)
@@ -169,13 +174,13 @@ function promiseCallee(
       return callee.name;
     return undefined;
   }
-  if (callee?.type !== "MemberExpression" || callee.computed) return undefined;
-  const method = callee.property?.name;
+  if (callee.type !== "MemberExpression" || callee.computed) return undefined;
+  const method = callee.property.name;
   const object = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
   // $fetch.raw() is the same request with the raw response.
   if (
     method === "raw" &&
-    object?.type === "Identifier" &&
+    object.type === "Identifier" &&
     resolvesToImport(scope, object, "$fetch", FETCH_MODULES)
   )
     return "$fetch.raw";
@@ -183,13 +188,13 @@ function promiseCallee(
     major === 2 &&
     (method === "fetch" || method === "$fetch") &&
     event &&
-    object?.type === "Identifier" &&
-    resolvedVariable(scope, object)?.defs.some((definition: any) => definition.name === event)
+    object.type === "Identifier" &&
+    resolvedVariable(scope, object)?.defs.some((definition) => scopeNode(definition.name) === event)
   )
     return `${object.name}.${method}`;
   if (!STORAGE_METHODS.has(method)) return undefined;
   if (isStorageCall(scope, object)) return `useStorage().${method}`;
-  if (object?.type === "Identifier") {
+  if (object.type === "Identifier") {
     const variable = resolvedVariable(scope, object);
     if (variable && storages.has(variable)) return `${object.name}.${method}`;
   }

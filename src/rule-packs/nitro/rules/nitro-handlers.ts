@@ -1,14 +1,18 @@
-import type { RuleContext } from "../../../core/index.js";
-import type { ScriptScope } from "../../../core/internal/script-scope.js";
-import { type AnyNode, report } from "./shared.js";
-import { propertyKey } from "./server-layout.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import type { ObjectProperty } from "oxc-parser";
+import type { ScopeVariable, ScriptScope } from "../../../core/internal/script-scope.js";
+import {
+  scopeProgram,
+  isNode,
+  memberName as staticMemberName,
+  propertyKey,
+  scopeNode,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  type Node,
+  type FunctionNode,
+  isFunctionNode,
+} from "../../../core/ast.js";
 
-const FUNCTION_TYPES = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-]);
 const HANDLER_FACTORIES = [
   "defineEventHandler",
   "eventHandler",
@@ -35,17 +39,13 @@ const STORAGE_MODULES = new Set([
   "nitro/kv",
 ]);
 
-export function isFunction(node: AnyNode) {
-  return FUNCTION_TYPES.has(node?.type);
-}
-
 /**
  * Whether the identifier names `name`: a global or auto-import of that name, or an import of
  * `name` from one of `modules`. Local bindings and imports from elsewhere are not it.
  */
 export function resolvesToImport(
   scope: ScriptScope,
-  identifier: AnyNode,
+  identifier: Node | null | undefined,
   name: string,
   modules: ReadonlySet<string>,
 ): boolean {
@@ -54,10 +54,10 @@ export function resolvesToImport(
   if (!reference) return false;
   const variable = reference.resolved;
   if (!variable) return identifier.name === name;
-  return variable.defs.some((definition: any) => {
+  return variable.defs.some((definition) => {
     if (
       definition.type !== "ImportBinding" ||
-      definition.parent?.type !== "ImportDeclaration" ||
+      definition.parent.type !== "ImportDeclaration" ||
       definition.parent.importKind === "type" ||
       !modules.has(String(definition.parent.source.value))
     )
@@ -73,17 +73,24 @@ export function resolvesToImport(
 }
 
 /** The variable an identifier reads, or undefined for globals and unresolved names. */
-export function resolvedVariable(scope: ScriptScope, identifier: AnyNode) {
+export function resolvedVariable(
+  scope: ScriptScope,
+  identifier: Node | null | undefined,
+): ScopeVariable | undefined {
   return scope.references.get(identifier)?.resolved ?? undefined;
 }
 
-export function memberName(member: AnyNode): string | undefined {
+/**
+ * Like core `memberName`, but a computed key names a member only when it is a literal: `a[`b`]`
+ * has no name here.
+ */
+export function memberName(member: Node | null | undefined): string | undefined {
   if (member?.type !== "MemberExpression") return undefined;
-  if (member.computed && member.property?.type !== "Literal") return undefined;
-  return propertyKey(member.property) ?? undefined;
+  if (member.computed && member.property.type !== "Literal") return undefined;
+  return staticMemberName(member);
 }
 
-export function isStorageCall(scope: ScriptScope, node: AnyNode) {
+export function isStorageCall(scope: ScriptScope, node: Node | null | undefined) {
   const call = unwrapExpression(node, TYPE_PARENS_CHAIN);
   if (call?.type !== "CallExpression") return false;
   const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
@@ -93,46 +100,58 @@ export function isStorageCall(scope: ScriptScope, node: AnyNode) {
   );
 }
 
-export function constInitializer(scope: ScriptScope, identifier: AnyNode): AnyNode {
+export function constInitializer(
+  scope: ScriptScope,
+  identifier: Node | null | undefined,
+): Node | undefined {
   if (identifier?.type !== "Identifier") return undefined;
   const defs = resolvedVariable(scope, identifier)?.defs;
   const definition = defs?.length === 1 ? defs[0] : undefined;
   if (
     definition?.type === "Variable" &&
-    definition.parent?.kind === "const" &&
+    definition.parent.kind === "const" &&
     definition.node.id.type === "Identifier"
   )
-    return definition.node.init;
+    return scopeNode(definition.node.init);
+  return undefined;
 }
 
-export function nitroHandlerFunction(scope: ScriptScope, expression: AnyNode): AnyNode {
-  const seen = new Set<AnyNode>();
-  const resolveHandler = (value: AnyNode): AnyNode => {
+function isHandlerProperty(property: Node): property is ObjectProperty {
+  return (
+    property.type === "Property" &&
+    !property.computed &&
+    propertyKey(property.key, false) === "handler"
+  );
+}
+
+export function nitroHandlerFunction(
+  scope: ScriptScope,
+  expression: Node | null | undefined,
+): FunctionNode | undefined {
+  const seen = new Set<Node>();
+  const resolveHandler = (value: Node | null | undefined): FunctionNode | undefined => {
     const node = unwrapExpression(value, TYPE_PARENS_CHAIN);
-    if (!node || seen.has(node)) return;
+    if (!node || seen.has(node)) return undefined;
     seen.add(node);
-    if (isFunction(node)) return node;
+    if (isFunctionNode(node)) return node;
     if (node.type === "Identifier") {
       const defs = resolvedVariable(scope, node)?.defs;
-      if (defs?.length !== 1) return;
-      const definition = defs[0]!;
-      if (definition.type === "FunctionName") return definition.node;
+      if (defs?.length !== 1) return undefined;
+      const definition = defs[0];
+      if (definition.type === "FunctionName") {
+        // A function name is defined by a function declaration or expression, or `declare function`.
+        const fn = scopeNode(definition.node);
+        return fn.type === "TSDeclareFunction" || isFunctionNode(fn) ? fn : undefined;
+      }
       return resolveHandler(constInitializer(scope, node));
     }
-    if (node.type !== "CallExpression") return;
+    if (node.type !== "CallExpression") return undefined;
     const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     if (!HANDLER_FACTORIES.some((name) => resolvesToImport(scope, callee, name, HANDLER_MODULES)))
-      return;
-    const argument = unwrapExpression(node.arguments[0], TYPE_PARENS_CHAIN);
-    if (argument?.type === "ObjectExpression") {
-      const handler = argument.properties.findLast(
-        (property: AnyNode) =>
-          property.type === "Property" &&
-          !property.computed &&
-          propertyKey(property.key) === "handler",
-      );
-      return resolveHandler(handler?.value);
-    }
+      return undefined;
+    const argument = unwrapExpression(node.arguments.at(0), TYPE_PARENS_CHAIN);
+    if (argument?.type === "ObjectExpression")
+      return resolveHandler(argument.properties.findLast(isHandlerProperty)?.value);
     return resolveHandler(argument);
   };
   return resolveHandler(expression);
@@ -141,14 +160,14 @@ export function nitroHandlerFunction(scope: ScriptScope, expression: AnyNode): A
 /**
  * Follow a registered file's default export to its function or factory callback.
  */
-export function nitroHandlerFunctions(scope: ScriptScope): AnyNode[] {
-  for (const statement of scope.ast.body) {
+export function nitroHandlerFunctions(scope: ScriptScope): FunctionNode[] {
+  for (const statement of scopeProgram(scope).body) {
     const exported =
       statement.type === "ExportDefaultDeclaration"
         ? statement.declaration
         : statement.type === "ExportNamedDeclaration" && !statement.source
           ? statement.specifiers.find(
-              (specifier: AnyNode) => propertyKey(specifier.exported) === "default",
+              (specifier) => propertyKey(specifier.exported, false) === "default",
             )?.local
           : undefined;
     if (exported) {
@@ -159,15 +178,27 @@ export function nitroHandlerFunctions(scope: ScriptScope): AnyNode[] {
   return [];
 }
 
-/** Visits every node under `node` in source order. */
-export function walk(scope: ScriptScope, node: AnyNode, visit: (node: AnyNode) => void) {
-  if (!node || typeof node.type !== "string") return;
-  visit(node);
+/**
+ * Calls `visit` on each child node of `node`, in the scope's visitor-key order. Local instead of
+ * core `walk`: the scope AST is walked with scope-manager's visitor keys, not oxc's.
+ */
+function visitChildren(scope: ScriptScope, node: Node, visit: (child: Node, parent: Node) => void) {
   for (const key of scope.visitorKeys[node.type] ?? []) {
-    const child = node[key];
-    if (Array.isArray(child)) for (const item of child) walk(scope, item, visit);
-    else walk(scope, child, visit);
+    const value: unknown = Reflect.get(node, key);
+    const children: unknown[] = Array.isArray(value) ? value : [value];
+    for (const child of children) if (isNode(child)) visit(child, node);
   }
+}
+
+/** Visits every node under `node` in source order. */
+export function walk(
+  scope: ScriptScope,
+  node: Node | null | undefined,
+  visit: (node: Node) => void,
+) {
+  if (!node) return;
+  visit(node);
+  visitChildren(scope, node, (child) => walk(scope, child, visit));
 }
 
 /**
@@ -176,30 +207,12 @@ export function walk(scope: ScriptScope, node: AnyNode, visit: (node: AnyNode) =
  */
 export function walkOwnBody(
   scope: ScriptScope,
-  fn: AnyNode,
-  visit: (node: AnyNode, parent: AnyNode) => void,
+  fn: FunctionNode,
+  visit: (node: Node, parent: Node) => void,
 ) {
-  const visitNode = (node: AnyNode, parent: AnyNode) => {
-    if (!node || typeof node.type !== "string") return;
+  const visitNode = (node: Node, parent: Node) => {
     visit(node, parent);
-    if (isFunction(node)) return;
-    for (const key of scope.visitorKeys[node.type] ?? []) {
-      const child = node[key];
-      if (Array.isArray(child)) for (const item of child) visitNode(item, node);
-      else visitNode(child, node);
-    }
+    if (!isFunctionNode(node)) visitChildren(scope, node, visitNode);
   };
-  visitNode(fn.body, fn);
-}
-
-export function reportNode(
-  ctx: RuleContext,
-  node: AnyNode,
-  ruleId: string,
-  severity: "error" | "warn",
-  category: string,
-  why: string,
-  fix: string,
-) {
-  report(ctx, { start: node.range[0], end: node.range[1] }, ruleId, severity, category, why, fix);
+  if (fn.body) visitNode(fn.body, fn);
 }

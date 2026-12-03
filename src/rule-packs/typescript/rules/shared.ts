@@ -132,13 +132,7 @@ export function parameterType(parameter: Node | null | undefined): TSType | null
 // interface, so this is wider than the three types `isFunctionNode` accepts.
 export type FunctionNode = Function | ArrowFunctionExpression;
 
-export function isFunctionNode(node: Node | null | undefined): node is FunctionNode {
-  return (
-    node?.type === "FunctionDeclaration" ||
-    node?.type === "FunctionExpression" ||
-    node?.type === "ArrowFunctionExpression"
-  );
-}
+export { isFunctionNode } from "../../../core/ast.js";
 
 /** The name `import { a as b }` or `import { "a" as b }` imports. */
 export function importedName(specifier: NodeOf<"ImportSpecifier">): string {

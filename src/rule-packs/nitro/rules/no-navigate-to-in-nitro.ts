@@ -1,4 +1,4 @@
-import { AnyNode, createRule, isNitroServerFile, report } from "./shared.js";
+import { createRule, isNitroServerFile, report } from "./shared.js";
 
 export const noNavigateToInNitro = createRule({
   meta: {
@@ -19,7 +19,7 @@ export const noNavigateToInNitro = createRule({
   create(ctx) {
     if (!isNitroServerFile(ctx)) return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (ctx.helpers.isCall(node, "navigateTo")) {
           const h3 = ctx.project.runtimeGraph?.packages.h3;
           const replacement =

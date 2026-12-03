@@ -1,4 +1,4 @@
-import { type AnyNode, createRule, isNitroServerFile, report } from "./shared.js";
+import { createRule, isNitroServerFile, report } from "./shared.js";
 
 export const noEventRuntimeConfigInServer = createRule({
   meta: {
@@ -22,8 +22,8 @@ export const noEventRuntimeConfigInServer = createRule({
   create(ctx) {
     if (!isNitroServerFile(ctx)) return;
     return {
-      CallExpression(node: AnyNode) {
-        if (!ctx.helpers.isCall(node, "useRuntimeConfig") || !node.arguments?.length) return;
+      CallExpression(node) {
+        if (!ctx.helpers.isCall(node, "useRuntimeConfig") || node.arguments.length === 0) return;
         report(
           ctx,
           node,

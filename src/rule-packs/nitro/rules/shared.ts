@@ -1,20 +1,20 @@
+import type { AccessorProperty, MethodDefinition, PropertyDefinition, Span } from "oxc-parser";
 import {
   codeForRuleId,
   createRule,
   diagnosticForCode,
+  type DoctorSeverity,
   type RuleContext,
 } from "../../../core/index.js";
-import type { AnyNode } from "../../../core/rule-authoring.js";
 import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
-import { parentOf } from "../../../core/ast.js";
+import { parentOf, type Node } from "../../../core/ast.js";
 
 export { createRule };
 export {
   nearestFunctionOrProgram,
   sourceForNode,
   walkScriptLocal,
-  type AnyNode,
 } from "../../../core/rule-authoring.js";
 export { isNitroRouteFile, isNitroServerFile } from "../../../core/internal/server-files.js";
 
@@ -31,9 +31,9 @@ export const BROWSER_GLOBALS = new Set([
 
 export function report(
   ctx: RuleContext,
-  node: AnyNode,
+  node: Span,
   ruleId: string,
-  severity: any,
+  severity: DoctorSeverity,
   category: string,
   message: string,
   suggestion: string,
@@ -49,15 +49,23 @@ export function report(
   });
 }
 
-const CLASS_MEMBERS = new Set([
-  "PropertyDefinition",
-  "MethodDefinition",
-  "AccessorProperty",
-  "TSAbstractPropertyDefinition",
-  "TSAbstractMethodDefinition",
-]);
+/** Class members whose key names a member, not a value: abstract accessors are left out. */
+function isClassMember(
+  node: Node | null | undefined,
+): node is PropertyDefinition | MethodDefinition | AccessorProperty {
+  switch (node?.type) {
+    case "PropertyDefinition":
+    case "MethodDefinition":
+    case "AccessorProperty":
+    case "TSAbstractPropertyDefinition":
+    case "TSAbstractMethodDefinition":
+      return true;
+    default:
+      return false;
+  }
+}
 
-export function isObjectPropertyKey(node: AnyNode) {
+export function isObjectPropertyKey(node: Node) {
   const parent = node.parent ?? parentOf(node);
   if (
     parent?.type === "Property" &&
@@ -69,8 +77,7 @@ export function isObjectPropertyKey(node: AnyNode) {
     return parent.key === node && !parent.shorthand;
   }
   return (
-    (CLASS_MEMBERS.has(parent?.type) && parent.key === node && !parent.computed) ||
-    (parent?.type === "MemberExpression" && parent.property === node && !parent.computed) ||
-    (parent?.type === "StaticMemberExpression" && parent.property === node)
+    (isClassMember(parent) && parent.key === node && !parent.computed) ||
+    (parent?.type === "MemberExpression" && parent.property === node && !parent.computed)
   );
 }

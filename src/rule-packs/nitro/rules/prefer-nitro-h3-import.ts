@@ -7,13 +7,17 @@ import {
   moduleServerRuntime,
   isPackageRuntimeSource,
   isTypeOnlyModuleReference,
+  isTypeSpecifier,
+  moduleExportName,
   owningPackage,
   runtimeDeclaration,
+  type ModuleReference,
   type NitroH3Exports,
   type OwningPackage,
 } from "./nitro-package.js";
+import type { ExportSpecifier, ImportDeclarationSpecifier } from "oxc-parser";
 import { nitroServerFile } from "./server-layout.js";
-import { type AnyNode, createRule, isNitroServerFile } from "./shared.js";
+import { createRule, isNitroServerFile } from "./shared.js";
 import type { RuleContext } from "../../../core/index.js";
 
 const RULE_ID = "nitro/h3/prefer-nitro-h3";
@@ -44,7 +48,7 @@ export const preferNitroH3Import = createRule({
     if (ctx.project.runtimeGraph?.nuxtH3MayBeShimmed) return;
     const scope = nitroCodeScope(ctx);
     if (!scope) return;
-    const visit = (node: AnyNode) => {
+    const visit = (node: ModuleReference) => {
       const source = node.source;
       if (source?.value !== "h3" || isTypeOnlyModuleReference(node)) return;
       const exports = installedNitroH3Exports(ctx, scope.dir);
@@ -129,9 +133,10 @@ function isOwnServerFile(owner: OwningPackage | undefined) {
   );
 }
 
-function reexportsEveryName(node: AnyNode, exports: NitroH3Exports): boolean {
+function reexportsEveryName(node: ModuleReference, exports: NitroH3Exports): boolean {
   if (node.type === "ExportAllDeclaration") return exports.reexportsH3;
-  for (const specifier of (node.specifiers ?? []) as AnyNode[]) {
+  const specifiers: readonly (ImportDeclarationSpecifier | ExportSpecifier)[] = node.specifiers;
+  for (const specifier of specifiers) {
     if (specifier.type === "ImportNamespaceSpecifier") {
       if (!exports.reexportsH3) return false;
       continue;
@@ -139,11 +144,10 @@ function reexportsEveryName(node: AnyNode, exports: NitroH3Exports): boolean {
     const name =
       specifier.type === "ImportDefaultSpecifier"
         ? "default"
-        : node.type === "ExportNamedDeclaration"
-          ? (specifier.local?.name ?? specifier.local?.value)
-          : (specifier.imported?.name ?? specifier.imported?.value);
-    const typeOnly = (specifier.importKind ?? specifier.exportKind) === "type";
-    if (exports.names.has(name) || (typeOnly && exports.reexportsH3)) continue;
+        : specifier.type === "ExportSpecifier"
+          ? moduleExportName(specifier.local)
+          : moduleExportName(specifier.imported);
+    if (exports.names.has(name) || (isTypeSpecifier(specifier) && exports.reexportsH3)) continue;
     return false;
   }
   return true;

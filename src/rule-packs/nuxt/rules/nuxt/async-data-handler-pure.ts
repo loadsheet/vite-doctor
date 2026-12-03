@@ -1,4 +1,4 @@
-import { requestHandlerWrites } from "../../../nitro/rules/handler-writes.js";
+import { requestHandlerWrites } from "../../../nitro/rules/handler-writes/index.js";
 import { AnyNode, createRule, report } from "./shared.js";
 import {
   type SideEffectMatch,

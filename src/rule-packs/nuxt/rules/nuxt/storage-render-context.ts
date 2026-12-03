@@ -4,7 +4,7 @@ import type { RuleContext } from "../../../../core/index.js";
 import { pageNeverRendersOnServer } from "../../../../core/internal/route-rules.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import { walkScriptLocal, type AnyNode } from "../../../../core/rule-authoring.js";
-import { unwrapConfig } from "../../../nitro/rules/server-layout.js";
+import { unwrapConfig } from "../../../nitro/rules/nitro-static-config.js";
 import { readNuxtConfigFile } from "./app-source-directory.js";
 import { componentOnlyRendersOnClient } from "./browser-global-callers.js";
 import { conventionalPagesDirectory, isScannedNuxtFile } from "./page-structure.js";

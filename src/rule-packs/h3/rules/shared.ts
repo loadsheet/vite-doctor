@@ -11,6 +11,7 @@ import {
   parentOf,
   unwrapExpression,
   type FunctionNode,
+  isFunctionNode,
   type Node,
   type NodeOf,
   type WrapperSet,
@@ -81,13 +82,7 @@ export function unwrapAwaited<T extends Node | null | undefined>(node: T) {
   return unwrapExpression(node, H3_WRAPPERS_AWAITED);
 }
 
-export function isFunctionNode(node: Node | null | undefined): node is FunctionNode {
-  return (
-    node?.type === "ArrowFunctionExpression" ||
-    node?.type === "FunctionExpression" ||
-    node?.type === "FunctionDeclaration"
-  );
-}
+export { isFunctionNode };
 
 // Core's nearestFunctionOrProgram returns `any`; this gives its result the node types.
 export function nearestFunctionOrProgram(node: Node): FunctionNode | Program | null {

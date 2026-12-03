@@ -211,3 +211,38 @@ export default defineEventHandler((event) => event.context.user = 1)
     ).toEqual([]);
   });
 });
+
+describe("NITRO0030 handler and return shapes", () => {
+  test.each([
+    [
+      "a quoted handler key",
+      `defineEventHandler({ "handler": (event) => event.context.a = 1 })`,
+      1,
+    ],
+    [
+      "a return in a nested block",
+      "defineEventHandler((event) => {\n  if (event.path) {\n    return event.context.a = 1\n  }\n})",
+      3,
+    ],
+  ])("reports %s", async (_name, handler, line) => {
+    expect(await codes({ "server/middleware/context.ts": `export default ${handler}\n` })).toEqual([
+      `NITRO0030:${line}`,
+    ]);
+  });
+
+  test.each([
+    [
+      "a return in a nested class method",
+      "defineEventHandler((event) => {\n  class A { m() { return event.context.a = 1 } }\n  new A()\n})",
+    ],
+    [
+      "a return in a nested function",
+      "defineEventHandler((event) => {\n  function set() { return event.context.a = 1 }\n  set()\n})",
+    ],
+    ["a numeric handler key", "defineEventHandler({ 1: (event) => event.context.a = 1 })"],
+  ])("does not report %s", async (_name, handler) => {
+    expect(await codes({ "server/middleware/context.ts": `export default ${handler}\n` })).toEqual(
+      [],
+    );
+  });
+});

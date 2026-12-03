@@ -1,13 +1,12 @@
 import { memberName } from "./nitro-handlers.js";
 import {
-  AnyNode,
   BROWSER_GLOBALS,
   createRule,
   isNitroServerFile,
   isObjectPropertyKey,
   report,
 } from "./shared.js";
-import { parentOf, unwrapExpression, PARENS } from "../../../core/ast.js";
+import { parentOf, unwrapExpression, PARENS, type Node, type NodeOf } from "../../../core/ast.js";
 
 export const noBrowserApiInServer = createRule({
   meta: {
@@ -28,7 +27,7 @@ export const noBrowserApiInServer = createRule({
   create(ctx) {
     if (!isNitroServerFile(ctx)) return;
     return {
-      Identifier(node: AnyNode) {
+      Identifier(node) {
         if (!BROWSER_GLOBALS.has(node.name)) return;
         const expression = outerParentheses(node);
         const parent = parentOf(expression);
@@ -46,7 +45,7 @@ export const noBrowserApiInServer = createRule({
           ctx.helpers.hasLocalBinding(node)
         )
           return;
-        const isSameGlobal = (identifier: AnyNode) =>
+        const isSameGlobal = (identifier: Node | null | undefined) =>
           identifier?.type === "Identifier" &&
           identifier.name === node.name &&
           !ctx.helpers.hasLocalBinding(identifier);
@@ -78,46 +77,63 @@ export const noBrowserApiInServer = createRule({
   },
 });
 
-function outerParentheses(node: AnyNode): AnyNode {
-  while (parentOf(node)?.type === "ParenthesizedExpression") node = parentOf(node);
+function outerParentheses(node: Node): Node {
+  for (
+    let parent = parentOf(node);
+    parent?.type === "ParenthesizedExpression";
+    parent = parentOf(node)
+  )
+    node = parent;
   return node;
 }
 
-function hasOptionalContinuation(access: AnyNode): boolean {
+/** The expression inside a parenthesis or type wrapper, which leaves an optional chain going. */
+function wrappedExpression(node: Node): Node | undefined {
+  switch (node.type) {
+    case "ParenthesizedExpression":
+    case "TSAsExpression":
+    case "TSInstantiationExpression":
+    case "TSNonNullExpression":
+    case "TSSatisfiesExpression":
+    case "TSTypeAssertion":
+      return node.expression;
+    default:
+      return undefined;
+  }
+}
+
+function hasOptionalContinuation(access: Node): boolean {
   const expression = outerParentheses(access);
   const first = parentOf(expression);
-  if (first?.optional !== true || !continuesChain(first, expression)) return false;
+  if (!first || !continuesChain(first, expression) || !first.optional) return false;
 
   let chainEnded = false;
-  for (let node = first, parent = parentOf(node); parent; node = parent, parent = parentOf(node)) {
+  for (
+    let node: Node = first, parent = parentOf(node);
+    parent;
+    node = parent, parent = parentOf(node)
+  ) {
     if (continuesChain(parent, node)) {
-      if (chainEnded && parent.optional !== true) return false;
+      if (chainEnded && !parent.optional) return false;
       chainEnded = false;
-    } else if (parent.expression === node && parent.type === "ChainExpression") {
+    } else if (parent.type === "ChainExpression" && parent.expression === node) {
       chainEnded = true;
     } else if (
       (parent.type === "NewExpression" && parent.callee === node) ||
       (parent.type === "TaggedTemplateExpression" && parent.tag === node)
     ) {
       return false;
-    } else if (
-      parent.expression !== node ||
-      ![
-        "ParenthesizedExpression",
-        "TSAsExpression",
-        "TSInstantiationExpression",
-        "TSNonNullExpression",
-        "TSSatisfiesExpression",
-        "TSTypeAssertion",
-      ].includes(parent.type)
-    ) {
+    } else if (wrappedExpression(parent) !== node) {
       break;
     }
   }
   return true;
 }
 
-function continuesChain(operation: AnyNode, value: AnyNode): boolean {
+function continuesChain(
+  operation: Node,
+  value: Node,
+): operation is NodeOf<"MemberExpression" | "CallExpression"> {
   return (
     (operation.type === "MemberExpression" && operation.object === value) ||
     (operation.type === "CallExpression" && operation.callee === value)
@@ -125,42 +141,41 @@ function continuesChain(operation: AnyNode, value: AnyNode): boolean {
 }
 
 function testsMemberPresence(
-  test: AnyNode,
+  test: Node,
   member: string,
-  isSameGlobal: (node: AnyNode) => boolean,
+  isSameGlobal: (node: Node) => boolean,
 ): boolean {
   if (test.type !== "BinaryExpression" || test.operator !== "in") return false;
   const key = unwrapExpression(test.left, PARENS);
   return (
-    key?.type === "Literal" &&
+    key.type === "Literal" &&
     key.value === member &&
     isSameGlobal(unwrapExpression(test.right, PARENS))
   );
 }
 
 function provesDefined(
-  test: AnyNode,
+  test: Node,
   truthy: boolean,
-  isSameGlobal: (node: AnyNode) => boolean,
+  isSameGlobal: (node: Node) => boolean,
 ): boolean {
   if (test.type !== "BinaryExpression") return false;
   if (!(truthy ? ["!=", "!=="] : ["==", "==="]).includes(test.operator)) return false;
   const left = unwrapExpression(test.left, PARENS);
   const right = unwrapExpression(test.right, PARENS);
-  const [operand, kind] = left?.type === "UnaryExpression" ? [left, right] : [right, left];
+  const [operand, kind] = left.type === "UnaryExpression" ? [left, right] : [right, left];
   return (
-    operand?.type === "UnaryExpression" &&
+    operand.type === "UnaryExpression" &&
     operand.operator === "typeof" &&
     isSameGlobal(unwrapExpression(operand.argument, PARENS)) &&
-    kind?.type === "Literal" &&
+    kind.type === "Literal" &&
     kind.value === "undefined"
   );
 }
 
-function hasEnclosingGuard(node: AnyNode, proves: (test: AnyNode, truthy: boolean) => boolean) {
-  const implies = (test: AnyNode, truthy: boolean): boolean => {
-    test = unwrapExpression(test, PARENS);
-    if (!test) return false;
+function hasEnclosingGuard(node: Node, proves: (test: Node, truthy: boolean) => boolean) {
+  const implies = (expression: Node, truthy: boolean): boolean => {
+    const test = unwrapExpression(expression, PARENS);
     if (test.type === "UnaryExpression" && test.operator === "!")
       return implies(test.argument, !truthy);
     if (test.type === "LogicalExpression") {
@@ -173,7 +188,7 @@ function hasEnclosingGuard(node: AnyNode, proves: (test: AnyNode, truthy: boolea
   };
 
   for (
-    let child = node, parent = parentOf(child);
+    let child: Node = node, parent = parentOf(child);
     parent;
     child = parent, parent = parentOf(child)
   ) {

@@ -1,18 +1,26 @@
+import type { Expression } from "oxc-parser";
 import { relative, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { namedImportSource } from "../../../core/internal/doctor-helpers.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
+import { isRecord } from "../../../core/internal/utils.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
-import { isFunction, memberName, resolvedVariable, walk } from "./nitro-handlers.js";
+import { memberName, resolvedVariable, walk } from "./nitro-handlers.js";
 import {
-  readStaticConfigOptions,
   resolveStandaloneNitroDirectory,
   runtimeMajor,
   standaloneNitroDirectoryOption,
-  staticOptionValue,
 } from "./server-layout.js";
-import { type AnyNode, isNitroServerFile } from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import { readStaticConfigOptions, staticOptionValue } from "./nitro-static-config.js";
+import { isNitroServerFile } from "./shared.js";
+import {
+  scopeProgram,
+  parentOf,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  type Node,
+  isFunctionNode,
+} from "../../../core/ast.js";
 
 const STANDALONE_SERVER_SCRIPT = /^(?:api|routes|middleware|plugins|utils)\/.+\.[cm]?[jt]s$/;
 
@@ -64,13 +72,12 @@ function standaloneEntrypoints(ctx: RuleContext) {
   const cacheKey = `nitro:standalone-entrypoints:${root}`;
   let entries = ctx.cache.get<Set<string>>(cacheKey);
   if (entries) return entries;
-  const manifest = ctx.fs.readJson(resolve(root, "package.json")) as {
-    scripts?: Record<string, unknown>;
-  } | null;
+  const manifest = ctx.fs.readJson(resolve(root, "package.json"));
+  const scripts = isRecord(manifest) ? manifest.scripts : undefined;
   entries = new Set(
-    Object.values(manifest?.scripts ?? {}).flatMap((script) =>
+    Object.values(isRecord(scripts) ? scripts : {}).flatMap((script) =>
       typeof script === "string"
-        ? [...script.matchAll(SCRIPT_ENTRY)].map(([, path]) => resolve(root, path ?? ""))
+        ? [...script.matchAll(SCRIPT_ENTRY)].map(([, path]) => resolve(root, path))
         : [],
     ),
   );
@@ -92,22 +99,26 @@ export async function standaloneConsumers(ctx: RuleContext) {
     if (!source) continue;
     const scope = analyzeScript(source, scopeDialect(edge.from));
     if (!scope) continue;
+    const program = scopeProgram(scope);
     if (
-      !scope.ast.body.some(
-        (node: AnyNode) =>
+      !program.body.some(
+        (node) =>
           node.type === "ImportDeclaration" &&
           node.source.value === edge.specifier &&
           node.importKind !== "type" &&
           (!node.specifiers.length ||
-            node.specifiers.some((specifier: AnyNode) => specifier.importKind !== "type")),
+            node.specifiers.some(
+              (specifier) =>
+                specifier.type !== "ImportSpecifier" || specifier.importKind !== "type",
+            )),
       )
     )
       continue;
     runtimeImport = true;
-    walk(scope, scope.ast, (node) => {
+    walk(scope, program, (node) => {
       if (node.type !== "CallExpression") return;
       const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
-      if (callee?.type !== "Identifier") return;
+      if (callee.type !== "Identifier") return;
       for (const definition of resolvedVariable(scope, callee)?.defs ?? []) {
         if (
           definition.type === "ImportBinding" &&
@@ -127,11 +138,12 @@ export async function standaloneConsumers(ctx: RuleContext) {
   return runtimeImport ? calledExports : undefined;
 }
 
-export function onlyDevOrOutsideWorkerd(node: AnyNode) {
+export function onlyDevOrOutsideWorkerd(node: Node) {
   return (
     excludedInMode(node, (test) =>
+      test.type === "MemberExpression" &&
       memberName(test) === "dev" &&
-      test.object?.type === "MetaProperty" &&
+      test.object.type === "MetaProperty" &&
       test.object.meta.name === "import" &&
       test.object.property.name === "meta"
         ? false
@@ -142,18 +154,17 @@ export function onlyDevOrOutsideWorkerd(node: AnyNode) {
         return undefined;
       const left = unwrapExpression(test.left, TYPE_PARENS_CHAIN);
       const right = unwrapExpression(test.right, TYPE_PARENS_CHAIN);
-      const [runtime, value] = left?.type === "Literal" ? [right, left] : [left, right];
-      if (value?.type !== "Literal" || value.value !== "workerd") return undefined;
+      const [runtime, value] = left.type === "Literal" ? [right, left] : [left, right];
+      if (value.type !== "Literal" || value.value !== "workerd") return undefined;
       if (namedImportSource(runtime, "runtime") !== "std-env") return undefined;
       return test.operator === "===";
     })
   );
 }
 
-function excludedInMode(node: AnyNode, valueOf: (test: AnyNode) => boolean | undefined) {
-  const evaluate = (input: AnyNode): boolean | undefined => {
+function excludedInMode(node: Node, valueOf: (test: Expression) => boolean | undefined) {
+  const evaluate = (input: Expression): boolean | undefined => {
     const test = unwrapExpression(input, TYPE_PARENS_CHAIN);
-    if (!test) return undefined;
     if (test.type === "UnaryExpression" && test.operator === "!") {
       const value = evaluate(test.argument);
       return value === undefined ? undefined : !value;
@@ -172,7 +183,7 @@ function excludedInMode(node: AnyNode, valueOf: (test: AnyNode) => boolean | und
     parent;
     child = parent, parent = parentOf(parent)
   ) {
-    if (isFunction(parent)) return false;
+    if (isFunctionNode(parent)) return false;
     if (parent.type === "ConditionalExpression" || parent.type === "IfStatement") {
       const value = evaluate(parent.test);
       if (parent.consequent === child && value === false) return true;
@@ -199,7 +210,7 @@ function excludedInMode(node: AnyNode, valueOf: (test: AnyNode) => boolean | und
   return false;
 }
 
-function exits(statement: AnyNode): boolean {
+function exits(statement: Node | null): boolean {
   if (statement?.type === "BlockStatement") return statement.body.some(exits);
   return statement?.type === "ReturnStatement" || statement?.type === "ThrowStatement";
 }

@@ -2,6 +2,8 @@
 // writing a local copy over `AnyNode`.
 import type { CallExpression, Expression, NewExpression, Node } from "oxc-parser";
 import { getNodeVisitorKeys } from "./internal/visitor-keys.js";
+import type { ExportDefaultDeclarationKind, Program } from "oxc-parser";
+import type { ScopeVariable, ScriptScope } from "./internal/script-scope.js";
 
 export type { Node };
 export type NodeType = Node["type"];
@@ -234,4 +236,43 @@ function addPatternNames(pattern: Node | null | undefined, names: string[]): str
       break;
   }
   return names;
+}
+
+/** What `export default` exports in `program`: a declaration or an expression. */
+export function defaultExportOf(program: Program): ExportDefaultDeclarationKind | undefined {
+  for (const statement of program.body)
+    if (statement.type === "ExportDefaultDeclaration") return statement.declaration;
+  return undefined;
+}
+
+/** The variables that `node`, a declarator, function, parameter list owner or import, declares. */
+export function declaredVariables(scope: ScriptScope, node: Node): ScopeVariable[] {
+  // Boundary: scope-manager types its input as TS-ESTree; it analyzed these same oxc nodes.
+  return scope.scopeManager.getDeclaredVariables(node as never);
+}
+
+/** A scope's program. oxc parsed it, so it has the oxc node types. */
+export function scopeProgram(scope: ScriptScope): Program {
+  // Boundary: ScriptScope types `ast` as any.
+  const program: Program = scope.ast;
+  return program;
+}
+
+/**
+ * The identifier a member's property spells, computed or not: `b` in `a.b`, `a[b]` and `a.#b`.
+ * Unlike `memberName`, `a["b"]` has none.
+ */
+export function propertyIdentifier(member: NodeOf<"MemberExpression">): string | undefined {
+  const { property } = member;
+  return property.type === "Identifier" || property.type === "PrivateIdentifier"
+    ? property.name
+    : undefined;
+}
+
+export function isFunctionNode(node: Node | null | undefined): node is FunctionNode {
+  return (
+    node?.type === "FunctionDeclaration" ||
+    node?.type === "FunctionExpression" ||
+    node?.type === "ArrowFunctionExpression"
+  );
 }

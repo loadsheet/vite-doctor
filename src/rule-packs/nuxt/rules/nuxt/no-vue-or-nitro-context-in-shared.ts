@@ -6,7 +6,10 @@ import { isTransformedAppFile, runtimeReads } from "../../../../core/internal/au
 import { analyzeScript, scopeDialect } from "../../../../core/internal/script-scope.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { createVueScriptForParsing } from "../../../../core/internal/sfc.js";
-import { readStaticConfigOptions, staticOptionValue } from "../../../nitro/rules/server-layout.js";
+import {
+  readStaticConfigOptions,
+  staticOptionValue,
+} from "../../../nitro/rules/nitro-static-config.js";
 import { excludesRuntime, scriptParents } from "./runtime-branches.js";
 import { AnyNode, NUXT_AUTO_IMPORTS, createRule, namePattern, report } from "./shared.js";
 import {

@@ -6,17 +6,28 @@ import {
   resolvesToModuleBinding,
   type RequestValueSources,
 } from "../../../core/internal/request-values.js";
+import type {
+  ArrowFunctionExpression,
+  BindingIdentifier,
+  Function,
+  MemberExpression,
+  ObjectExpression,
+  ParamPattern,
+  Program,
+  VariableDeclarator,
+} from "oxc-parser";
 import { scriptNodesOfType } from "../../../core/internal/script-index.js";
 import { h3Name } from "./request-helpers.js";
 import { isNitroRuntimeFile } from "./server-layout.js";
+import { createRule, nearestFunctionOrProgram, report, walkScriptLocal } from "./shared.js";
 import {
-  type AnyNode,
-  createRule,
-  nearestFunctionOrProgram,
-  report,
-  walkScriptLocal,
-} from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+  parentOf,
+  propertyKey,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 
 const RULE_ID = "nitro/state/no-request-data-in-module-state";
 // h3 utilities that read the incoming request. Nitro auto-imports every h3 export.
@@ -66,12 +77,13 @@ const HANDLER_FACTORIES = new Set([
 ]);
 
 type Shape = "variable" | "object" | "map";
+type ConstDeclarator = VariableDeclarator & { id: BindingIdentifier };
 
 interface StateBinding {
   name: string;
   shapes: Shape[];
-  declarator: AnyNode;
-  write?: AnyNode;
+  id: BindingIdentifier;
+  write?: Node;
 }
 
 export const noRequestDataInModuleState = createRule({
@@ -88,12 +100,12 @@ export const noRequestDataInModuleState = createRule({
   create(ctx) {
     if (!isNitroRuntimeFile(ctx)) return;
     return {
-      Program(program: AnyNode) {
+      Program(program) {
         for (const binding of requestStateBindings(program)) {
           const line = ctx.range(binding.write)?.line;
           report(
             ctx,
-            binding.declarator.id,
+            binding.id,
             RULE_ID,
             "warn",
             "state",
@@ -107,13 +119,13 @@ export const noRequestDataInModuleState = createRule({
 });
 
 /** Module bindings that server code writes request data into, each with its first such write. */
-function requestStateBindings(program: AnyNode): StateBinding[] {
-  const bindings = moduleBindings(program);
+function requestStateBindings(program: Program): StateBinding[] {
+  const bindings = stateBindings(program);
   if (!bindings.size) return [];
-  walkScriptLocal(program, (node) => {
+  walkScriptLocal(program, (node: Node) => {
     if (node.type !== "Identifier") return;
     const binding = bindings.get(node.name);
-    if (!binding || binding.write || node === binding.declarator.id) return;
+    if (!binding || binding.write || node === binding.id) return;
     if (nearestFunctionOrProgram(node)?.type === "Program") return;
     if (!resolvesToModuleBinding(node, binding.name)) return;
     const values = binding.shapes.flatMap((shape) => writtenValues(node, shape));
@@ -122,21 +134,21 @@ function requestStateBindings(program: AnyNode): StateBinding[] {
   return [...bindings.values()].filter((binding) => binding.write);
 }
 
-function moduleBindings(program: AnyNode) {
+function stateBindings(program: Program) {
   const bindings = new Map<string, StateBinding>();
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
     if (declaration?.type !== "VariableDeclaration") continue;
     for (const declarator of declaration.declarations) {
-      if (declarator.id?.type !== "Identifier") continue;
+      if (declarator.id.type !== "Identifier") continue;
       const shapes: Shape[] = declaration.kind === "const" ? [] : ["variable"];
       const init = unwrapExpression(declarator.init, TYPE_AND_PARENS);
       if (init?.type === "ObjectExpression" || init?.type === "ArrayExpression")
         shapes.push("object");
       else if (isNewMap(init)) shapes.push("map");
       if (shapes.length)
-        bindings.set(declarator.id.name, { name: declarator.id.name, shapes, declarator });
+        bindings.set(declarator.id.name, { name: declarator.id.name, shapes, id: declarator.id });
     }
   }
   return bindings;
@@ -144,7 +156,7 @@ function moduleBindings(program: AnyNode) {
 
 // Writes under keys the code spells out. A key computed at runtime makes the binding a store
 // keyed per request, such as a rate limiter or a room registry, which is not shared state.
-function writtenValues(reference: AnyNode, shape: Shape): AnyNode[] {
+function writtenValues(reference: Node, shape: Shape): Node[] {
   const parent = parentOf(reference);
   if (shape === "variable")
     return parent?.type === "AssignmentExpression" && parent.left === reference
@@ -155,17 +167,21 @@ function writtenValues(reference: AnyNode, shape: Shape): AnyNode[] {
     return parent?.type === "MemberExpression" &&
       parent.object === reference &&
       !parent.computed &&
-      parent.property?.name === "set" &&
+      parent.property.name === "set" &&
       call?.type === "CallExpression" &&
       call.callee === parent &&
-      staticPropertyKey(call.arguments?.[0], true) !== undefined
+      staticPropertyKey(call.arguments.at(0), true) !== undefined
       ? call.arguments.slice(1, 2)
       : [];
   }
   let target = reference;
-  while (parentOf(target)?.type === "MemberExpression" && parentOf(target).object === target) {
-    target = parentOf(target);
-    if (target.computed && staticPropertyKey(target.property, true) === undefined) return [];
+  for (
+    let member = parentOf(target);
+    member?.type === "MemberExpression" && member.object === target;
+    member = parentOf(target)
+  ) {
+    target = member;
+    if (member.computed && staticPropertyKey(member.property, true) === undefined) return [];
   }
   const assignment = parentOf(target);
   if (
@@ -177,10 +193,10 @@ function writtenValues(reference: AnyNode, shape: Shape): AnyNode[] {
   if (
     target === reference &&
     parent?.type === "CallExpression" &&
-    parent.arguments?.[0] === reference &&
+    parent.arguments[0] === reference &&
     isObjectAssign(parent.callee)
   ) {
-    const slots = new Map<string, AnyNode>();
+    const slots = new Map<string, Node>();
     for (const source of parent.arguments.slice(1)) collectFixedProperties(source, slots, [parent]);
     return [...slots.values()];
   }
@@ -188,16 +204,16 @@ function writtenValues(reference: AnyNode, shape: Shape): AnyNode[] {
 }
 
 function collectFixedProperties(
-  source: AnyNode,
-  slots: Map<string, AnyNode>,
-  copyPath: AnyNode[],
+  source: Node,
+  slots: Map<string, Node>,
+  copyPath: Node[],
   depth = 0,
   evidence: "inline" | "fresh" | "scalar" = "inline",
 ): void {
-  let object = unwrapExpression(source, TYPE_AND_PARENS);
-  let declaration: AnyNode;
+  let object: Node | null = unwrapExpression(source, TYPE_AND_PARENS);
+  let declaration: ConstDeclarator | undefined;
   while (depth <= 5 && object?.type === "Identifier") {
-    const binding = resolveLexicalBinding(object);
+    const binding = lexicalBinding(object);
     if (!isLocalConst(binding)) break;
     declaration = binding;
     object = unwrapExpression(binding.init, TYPE_AND_PARENS);
@@ -241,10 +257,10 @@ function collectFixedProperties(
   }
 }
 
-function isScalarCopyValue(input: AnyNode, depth = 0): boolean {
+function isScalarCopyValue(input: Node | null, depth = 0): boolean {
   const value = unwrapExpression(input, TYPE_AND_PARENS);
   if (!value || depth > 5) return false;
-  if (value.type === "Literal") return !value.regex;
+  if (value.type === "Literal") return !("regex" in value);
   if (value.type === "TemplateLiteral") return true;
   if (value.type === "LogicalExpression")
     return (
@@ -256,21 +272,19 @@ function isScalarCopyValue(input: AnyNode, depth = 0): boolean {
       h3Name(unwrapExpression(value.callee, TYPE_AND_PARENS)) ?? "",
     );
   if (value.type !== "Identifier") return false;
-  const binding = resolveLexicalBinding(value);
+  const binding = lexicalBinding(value);
   return isLocalConst(binding) && isScalarCopyValue(binding.init, depth + 1);
 }
 
-function isFreshCopyValue(input: AnyNode, depth = 0): boolean {
+function isFreshCopyValue(input: Node, depth = 0): boolean {
   if (depth > 5) return false;
   if (isScalarCopyValue(input)) return true;
   const value = unwrapExpression(input, TYPE_AND_PARENS);
-  if (value?.type === "ArrayExpression")
-    return value.elements.every(
-      (element: AnyNode) => !element || isFreshCopyValue(element, depth + 1),
-    );
-  if (value?.type !== "ObjectExpression") return false;
+  if (value.type === "ArrayExpression")
+    return value.elements.every((element) => !element || isFreshCopyValue(element, depth + 1));
+  if (value.type !== "ObjectExpression") return false;
   const keys = new Set<string>();
-  return value.properties.every((property: AnyNode) => {
+  return value.properties.every((property) => {
     if (property.type !== "Property" || property.kind !== "init") return false;
     const key = staticPropertyKey(property.key, property.computed);
     if (key === undefined || key === "__proto__" || keys.has(key)) return false;
@@ -279,35 +293,44 @@ function isFreshCopyValue(input: AnyNode, depth = 0): boolean {
   });
 }
 
-function isLocalConst(binding: AnyNode) {
+/** The declaration `node` resolves to in its own scope, or null for globals. */
+function lexicalBinding(node: Node): Node | null | undefined {
+  return resolveLexicalBinding(node);
+}
+
+function isConstDeclarator(binding: Node | null | undefined): binding is ConstDeclarator {
+  if (binding?.type !== "VariableDeclarator" || binding.id.type !== "Identifier") return false;
+  const declaration = parentOf(binding);
+  return declaration?.type === "VariableDeclaration" && declaration.kind === "const";
+}
+
+function isLocalConst(binding: Node | null | undefined): binding is ConstDeclarator {
   return (
-    binding?.type === "VariableDeclarator" &&
-    binding.id?.type === "Identifier" &&
-    parentOf(binding)?.kind === "const" &&
-    parentOf(parentOf(binding))?.type !== "ExportNamedDeclaration"
+    isConstDeclarator(binding) && parentOf(parentOf(binding))?.type !== "ExportNamedDeclaration"
   );
 }
 
 function keepsSourceSlots(
-  binding: AnyNode,
-  object: AnyNode,
-  snapshot: AnyNode,
-  copyPath?: AnyNode[],
-  allocation = binding,
+  binding: Node,
+  object: ObjectExpression,
+  snapshot: Node,
+  copyPath?: Node[],
+  allocation: Node = binding,
   depth = 0,
 ): boolean {
   if (depth > 5 || !isLocalConst(binding)) return false;
 
-  let program = binding;
-  while (parentOf(program)) program = parentOf(program);
-  return scriptNodesOfType(program, "Identifier").every((node) => {
-    if (node.name !== binding.id.name || node === binding.id) return true;
+  let program: Node = binding;
+  for (let parent = parentOf(program); parent; parent = parentOf(program)) program = parent;
+  const name = binding.id.name;
+  return scriptNodesOfType(program, "Identifier").every((node: NodeOf<"Identifier">) => {
+    if (node.name !== name || node === binding.id) return true;
     const use = outerExpression(node);
     const parent = parentOf(use);
-    if (!parent?.computed && parent?.key === use && parent.value !== use) return true;
+    if (isStaticKeyOf(parent, use)) return true;
     if (parent?.type === "MemberExpression" && !parent.computed && parent.property === use)
       return true;
-    if (resolveLexicalBinding(node) !== binding) return true;
+    if (lexicalBinding(node) !== binding) return true;
 
     if (parent?.type === "VariableDeclarator" && parent.init === use)
       return keepsSourceSlots(parent, object, snapshot, copyPath, allocation, depth + 1);
@@ -322,23 +345,40 @@ function keepsSourceSlots(
         return true;
       return !copyPath && isPlainPropertyRead(parent, access, object);
     }
-    if (copyPath && !copyPath.includes(parent)) return false;
+    if (copyPath && (!parent || !copyPath.includes(parent))) return false;
     if (parent?.type === "SpreadElement") return parentOf(parent)?.type === "ObjectExpression";
     return (
       parent?.type === "CallExpression" &&
       isObjectAssign(parent.callee) &&
-      parent.arguments.indexOf(use) > 0
+      parent.arguments.some((argument, index) => index > 0 && argument === use)
     );
   });
 }
 
-function outerExpression(node: AnyNode): AnyNode {
+/** Whether `use` is the key of `parent`, a property, class member or type member, not computed. */
+function isStaticKeyOf(parent: Node | undefined, use: Node) {
+  return (
+    !!parent &&
+    "key" in parent &&
+    parent.key === use &&
+    !("computed" in parent && parent.computed) &&
+    !("value" in parent && parent.value === use)
+  );
+}
+
+// Unlike require-absolute-generated-paths' copy, stops at a parent that does not unwrap to `node`.
+function outerExpression(node: Node): Node {
   let outer = node;
-  while (unwrapExpression(parentOf(outer), TYPE_AND_PARENS) === node) outer = parentOf(outer);
+  for (
+    let parent = parentOf(outer);
+    parent && unwrapExpression(parent, TYPE_AND_PARENS) === node;
+    parent = parentOf(outer)
+  )
+    outer = parent;
   return outer;
 }
 
-function isLaterStatement(write: AnyNode, snapshot: AnyNode, allocation: AnyNode) {
+function isLaterStatement(write: Node, snapshot: Node, allocation: Node) {
   const statement = parentOf(write);
   const block = parentOf(parentOf(allocation));
   if (
@@ -349,15 +389,20 @@ function isLaterStatement(write: AnyNode, snapshot: AnyNode, allocation: AnyNode
   )
     return false;
   let earlier = snapshot;
-  while (parentOf(earlier) && parentOf(earlier) !== block) earlier = parentOf(earlier);
+  for (let parent = parentOf(earlier); parent && parent !== block; parent = parentOf(earlier))
+    earlier = parent;
   return (
     parentOf(earlier) === block &&
     (earlier.type === "ExpressionStatement" || earlier.type === "VariableDeclaration") &&
-    (earlier.end ?? Infinity) <= (statement.start ?? -1)
+    earlier.end <= statement.start
   );
 }
 
-function isPlainPropertyRead(property: AnyNode, consumer: AnyNode, object: AnyNode) {
+function isPlainPropertyRead(
+  property: MemberExpression,
+  consumer: Node | undefined,
+  object: ObjectExpression,
+) {
   const member = outerExpression(property);
   if (
     !consumer ||
@@ -389,93 +434,104 @@ function isPlainPropertyRead(property: AnyNode, consumer: AnyNode, object: AnyNo
   return false;
 }
 
-function staticPropertyKey(node: AnyNode, computed: boolean, depth = 0): string | undefined {
+// Unlike core `propertyKey`, a computed identifier key resolves through a local const, and number,
+// null and boolean literal keys have names.
+function staticPropertyKey(
+  node: Node | null | undefined,
+  computed: boolean,
+  depth = 0,
+): string | undefined {
   const key = unwrapExpression(node, TYPE_AND_PARENS);
   if (key?.type === "Identifier") {
     if (!computed) return key.name;
     if (depth < 5) {
-      const binding = resolveLexicalBinding(key);
-      if (
-        binding?.type === "VariableDeclarator" &&
-        binding.id?.type === "Identifier" &&
-        parentOf(binding)?.kind === "const"
-      )
-        return staticPropertyKey(binding.init, true, depth + 1);
+      const binding = lexicalBinding(key);
+      if (isConstDeclarator(binding)) return staticPropertyKey(binding.init, true, depth + 1);
     }
   }
   if (key?.type === "TemplateLiteral" && !key.expressions.length)
     return key.quasis[0]?.value.cooked ?? undefined;
-  if (
-    (key?.type === "Literal" && !key.regex) ||
-    key?.type === "StringLiteral" ||
-    key?.type === "NumericLiteral"
-  )
-    return String(key.bigint ?? key.value);
+  if (key?.type === "Literal" && !("regex" in key))
+    return String("bigint" in key ? key.bigint : key.value);
+  return undefined;
 }
 
-function isNewMap(node: AnyNode) {
+function isNewMap(node: Node | null | undefined) {
   return (
     node?.type === "NewExpression" &&
-    node.callee?.type === "Identifier" &&
+    node.callee.type === "Identifier" &&
     node.callee.name === "Map" &&
     !moduleNames(node).has("Map")
   );
 }
 
-function isObjectAssign(callee: AnyNode) {
+// Takes the callee and resolves `Object` lexically; no-implicit-middleware-response's copy takes
+// the call and resolves through scope analysis.
+function isObjectAssign(callee: Node) {
   const node = unwrapExpression(callee, TYPE_AND_PARENS);
   return (
-    node?.type === "MemberExpression" &&
+    node.type === "MemberExpression" &&
     !node.computed &&
-    node.object?.type === "Identifier" &&
+    node.object.type === "Identifier" &&
     node.object.name === "Object" &&
-    !resolveLexicalBinding(node.object) &&
-    node.property?.name === "assign"
+    !lexicalBinding(node.object) &&
+    node.property.name === "assign"
   );
 }
 
-function holdsStoredRequestValue(value: AnyNode) {
+function holdsStoredRequestValue(value: Node) {
   const stored = unwrapExpression(value, TYPE_AND_PARENS);
   const sources: RequestValueSources = {
-    isSource: (node) =>
+    isSource: (node: Node) =>
       node.type === "CallExpression" &&
       REQUEST_READERS.has(h3Name(unwrapExpression(node.callee, TYPE_AND_PARENS)) ?? ""),
     // The event a handler receives, or a parameter typed H3Event, except when it is only passed on
     // to another call: what that call returns is not known to depend on the request.
-    parameter: (fn, index, reference) =>
+    parameter: (fn: Function | ArrowFunctionExpression, index: number, reference: Node) =>
       (isTypedEvent(fn.params[index]) || (index === 0 && isHandlerCallback(fn))) &&
       (reference === stored || !isCallArgument(reference)),
   };
   return holdsRequestValue(value, sources);
 }
 
-function isHandlerCallback(fn: AnyNode) {
+function isHandlerCallback(fn: Node) {
   let owner = parentOf(fn);
-  // `defineEventHandler({ handler(event) {} })` and `{ handler: (event) => {} }`.
-  if (owner?.type === "Property" && owner.value === fn && propertyName(owner) === "handler")
+  // `defineEventHandler({ handler(event) {} })` and `{ handler: (event) => {} }`. A computed
+  // `["handler"]` key does not count here.
+  if (
+    owner?.type === "Property" &&
+    owner.value === fn &&
+    !owner.computed &&
+    propertyKey(owner.key, false) === "handler"
+  )
     owner = parentOf(parentOf(owner));
   if (owner?.type !== "CallExpression") return false;
-  const argument = unwrapExpression(owner.arguments?.[0], TYPE_AND_PARENS);
+  const argument = unwrapExpression(owner.arguments.at(0), TYPE_AND_PARENS);
   if (argument !== fn && argument !== parentOf(parentOf(fn))) return false;
   return HANDLER_FACTORIES.has(h3Name(unwrapExpression(owner.callee, TYPE_AND_PARENS)) ?? "");
 }
 
-function propertyName(property: AnyNode) {
-  return property.computed ? null : (property.key?.name ?? property.key?.value);
+function isTypedEvent(param: ParamPattern | undefined) {
+  const type =
+    param && "typeAnnotation" in param ? param.typeAnnotation?.typeAnnotation : undefined;
+  return (
+    type?.type === "TSTypeReference" &&
+    type.typeName.type === "Identifier" &&
+    type.typeName.name === "H3Event"
+  );
 }
 
-function isTypedEvent(param: AnyNode) {
-  const type = param?.typeAnnotation?.typeAnnotation;
-  return type?.type === "TSTypeReference" && type.typeName?.name === "H3Event";
-}
-
-function isCallArgument(reference: AnyNode) {
+function isCallArgument(reference: Node) {
   let node = reference;
-  while (parentOf(node) && unwrapExpression(parentOf(node), TYPE_AND_PARENS) !== parentOf(node))
-    node = parentOf(node);
+  for (
+    let parent = parentOf(node);
+    parent && unwrapExpression(parent, TYPE_AND_PARENS) !== parent;
+    parent = parentOf(node)
+  )
+    node = parent;
   const parent = parentOf(node);
   return (
     (parent?.type === "CallExpression" || parent?.type === "NewExpression") &&
-    parent.arguments?.includes(node)
+    parent.arguments.some((argument) => argument === node)
   );
 }

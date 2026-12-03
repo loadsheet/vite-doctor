@@ -69,6 +69,7 @@ export default defineConfig({
           "src/core/ast.ts",
           "src/rule-packs/h3/**/*.ts",
           "src/rule-packs/mcp/**/*.ts",
+          "src/rule-packs/nitro/**/*.ts",
           "src/rule-packs/pinia/**/*.ts",
           "src/rule-packs/typescript/**/*.ts",
           "src/rule-packs/vite/rules/plugin-hmr.ts",

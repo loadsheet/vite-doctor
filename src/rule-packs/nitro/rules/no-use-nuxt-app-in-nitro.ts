@@ -1,4 +1,4 @@
-import { AnyNode, createRule, isNitroServerFile, report } from "./shared.js";
+import { createRule, isNitroServerFile, report } from "./shared.js";
 
 export const noUseNuxtAppInNitro = createRule({
   meta: {
@@ -18,7 +18,7 @@ export const noUseNuxtAppInNitro = createRule({
   create(ctx) {
     if (!isNitroServerFile(ctx)) return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (ctx.helpers.isCall(node, "useNuxtApp"))
           report(
             ctx,

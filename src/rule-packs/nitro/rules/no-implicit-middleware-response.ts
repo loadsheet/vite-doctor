@@ -1,8 +1,19 @@
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope, type ScriptScope } from "../../../core/internal/script-scope.js";
-import { type AnyNode, createRule, report } from "./shared.js";
+import { walkOwnBody } from "./nitro-handlers.js";
+import { createRule, report } from "./shared.js";
 import { hasCustomScanIgnore, nitroScannedFile } from "./server-layout.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import {
+  defaultExportOf,
+  propertyName,
+  scopeProgram,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+  type FunctionNode,
+  isFunctionNode,
+} from "../../../core/ast.js";
 
 const RULE_ID = "nitro/middleware/no-implicit-response";
 const MIDDLEWARE_DIRS = new Set(["middleware"]);
@@ -13,11 +24,6 @@ const HANDLER_FACTORIES = new Set([
   "defineMiddleware",
 ]);
 const HANDLER_SOURCES = new Set(["h3", "nitro", "nitro/h3", "#imports"]);
-const FUNCTION_TYPES = new Set([
-  "ArrowFunctionExpression",
-  "FunctionExpression",
-  "FunctionDeclaration",
-]);
 export const noImplicitMiddlewareResponse = createRule({
   meta: {
     id: RULE_ID,
@@ -43,7 +49,7 @@ export const noImplicitMiddlewareResponse = createRule({
   },
 });
 
-function reportImplicitResponse(ctx: RuleContext, node: AnyNode) {
+function reportImplicitResponse(ctx: RuleContext, node: Node) {
   report(
     ctx,
     node,
@@ -58,54 +64,53 @@ function reportImplicitResponse(ctx: RuleContext, node: AnyNode) {
 }
 
 /** The function the middleware file's default export registers. */
-function middlewareHandler(scope: ScriptScope): AnyNode {
-  const declaration = scope.ast.body?.find(
-    (statement: AnyNode) => statement.type === "ExportDefaultDeclaration",
-  )?.declaration;
-  const call = unwrapExpression(declaration, TYPE_AND_PARENS);
-  if (FUNCTION_TYPES.has(call?.type)) return call;
-  if (call?.type !== "CallExpression" || call.callee?.type !== "Identifier") return undefined;
+function middlewareHandler(scope: ScriptScope): FunctionNode | undefined {
+  const call = unwrapExpression(defaultExportOf(scopeProgram(scope)), TYPE_AND_PARENS);
+  if (isFunctionNode(call)) return call;
+  if (call?.type !== "CallExpression" || call.callee.type !== "Identifier") return undefined;
   if (!HANDLER_FACTORIES.has(call.callee.name) || !isHandlerFactory(scope, call.callee))
     return undefined;
-  const input = unwrapExpression(call.arguments?.[0], TYPE_AND_PARENS);
-  if (FUNCTION_TYPES.has(input?.type)) return input;
+  const input = unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS);
+  if (isFunctionNode(input)) return input;
   if (input?.type !== "ObjectExpression") return undefined;
   for (const property of [...input.properties].reverse()) {
     if (property.type !== "Property" || property.computed) return undefined;
-    if (propertyName(property.key) !== "handler") continue;
+    if (propertyName(property) !== "handler") continue;
     const handler = unwrapExpression(property.value, TYPE_AND_PARENS);
-    return property.kind === "init" && FUNCTION_TYPES.has(handler?.type) ? handler : undefined;
+    return property.kind === "init" && isFunctionNode(handler) ? handler : undefined;
   }
   return undefined;
 }
 
-function isHandlerFactory(scope: ScriptScope, callee: AnyNode) {
+function isHandlerFactory(scope: ScriptScope, callee: NodeOf<"Identifier">) {
   const variable = scope.references.get(callee)?.resolved;
   if (!variable) return true;
-  const def = variable.defs.length === 1 ? (variable.defs[0] as AnyNode) : undefined;
+  const def = variable.defs.length === 1 ? variable.defs.at(0) : undefined;
   if (
     def?.type !== "ImportBinding" ||
-    def.parent?.type !== "ImportDeclaration" ||
+    def.parent.type !== "ImportDeclaration" ||
     def.node.type !== "ImportSpecifier"
   )
     return false;
-  const imported = def.node.imported?.name ?? def.node.imported?.value;
-  return imported === callee.name && HANDLER_SOURCES.has(String(def.parent.source.value));
+  const imported = def.node.imported;
+  const name = imported.type === "Identifier" ? imported.name : imported.value;
+  return name === callee.name && HANDLER_SOURCES.has(String(def.parent.source.value));
 }
 
-function implicitResponses(scope: ScriptScope, handler: AnyNode): AnyNode[] {
-  if (handler.generator) return [];
-  if (handler.expression || handler.body?.type !== "BlockStatement")
-    return returnsAssignedValue(scope, handler.body) ? [handler.body] : [];
-  const found: AnyNode[] = [];
-  visitOwnStatements(scope, handler.body, (node) => {
+function implicitResponses(scope: ScriptScope, handler: FunctionNode): Node[] {
+  const body = handler.body;
+  if (handler.generator || !body) return [];
+  if (body.type !== "BlockStatement") return returnsAssignedValue(scope, body) ? [body] : [];
+  const found: Node[] = [];
+  // A return inside a nested function or class does not end the middleware.
+  walkOwnBody(scope, handler, (node) => {
     if (node.type === "ReturnStatement" && returnsAssignedValue(scope, node.argument))
       found.push(node);
   });
   return found;
 }
 
-function returnsAssignedValue(scope: ScriptScope, node: AnyNode): boolean {
+function returnsAssignedValue(scope: ScriptScope, node: Node | null | undefined): boolean {
   node = unwrapExpression(node, TYPE_AND_PARENS);
   if (node?.type === "SequenceExpression")
     return returnsAssignedValue(scope, node.expressions.at(-1));
@@ -114,46 +119,31 @@ function returnsAssignedValue(scope: ScriptScope, node: AnyNode): boolean {
   return isObjectAssign(scope, node);
 }
 
-function isObjectAssign(scope: ScriptScope, node: AnyNode) {
+// Takes the call and resolves `Object` through scope analysis; no-request-data-in-module-state's
+// copy takes the callee and resolves lexically.
+function isObjectAssign(scope: ScriptScope, node: Node | null | undefined) {
   if (node?.type !== "CallExpression") return false;
   const callee = node.callee;
   return (
-    callee?.type === "MemberExpression" &&
+    callee.type === "MemberExpression" &&
     !callee.computed &&
-    callee.object?.type === "Identifier" &&
+    callee.object.type === "Identifier" &&
     callee.object.name === "Object" &&
     isGlobal(scope, callee.object) &&
-    callee.property?.name === "assign"
+    callee.property.name === "assign"
   );
 }
 
-function isUndefined(scope: ScriptScope, node: AnyNode) {
-  node = unwrapExpression(node, TYPE_AND_PARENS);
-  if (node?.type === "UnaryExpression" && node.operator === "void") return true;
-  return node?.type === "Identifier" && node.name === "undefined" && isGlobal(scope, node);
+function isUndefined(scope: ScriptScope, expression: Node) {
+  const node = unwrapExpression(expression, TYPE_AND_PARENS);
+  if (node.type === "UnaryExpression" && node.operator === "void") return true;
+  return node.type === "Identifier" && node.name === "undefined" && isGlobal(scope, node);
 }
 
-/** Unbound, or bound only to a TypeScript lib global such as `Object` or `undefined`. */
-function isGlobal(scope: ScriptScope, identifier: AnyNode) {
+/**
+ * Unbound, or bound only to a TypeScript lib global such as `Object` or `undefined`. Unlike
+ * no-runtime-config-in-response's copy, a lib-global binding still counts.
+ */
+function isGlobal(scope: ScriptScope, identifier: Node) {
   return !scope.references.get(identifier)?.resolved?.defs.length;
-}
-
-/** Visits the handler's statements without entering nested functions or classes. */
-function visitOwnStatements(scope: ScriptScope, node: AnyNode, callback: (node: AnyNode) => void) {
-  if (!node?.type) return;
-  callback(node);
-  for (const key of scope.visitorKeys[node.type] ?? []) {
-    const child = node[key];
-    for (const item of Array.isArray(child) ? child : [child]) {
-      if (!item?.type || FUNCTION_TYPES.has(item.type) || item.type === "FunctionDeclaration")
-        continue;
-      if (item.type === "ClassDeclaration" || item.type === "ClassExpression") continue;
-      visitOwnStatements(scope, item, callback);
-    }
-  }
-}
-
-function propertyName(node: AnyNode): string | undefined {
-  if (node?.type === "Identifier") return node.name;
-  return node?.type === "Literal" && typeof node.value === "string" ? node.value : undefined;
 }

@@ -1,17 +1,12 @@
 import mime from "mime";
-import { parseSync } from "oxc-parser";
 import { isAbsolute, relative, resolve } from "pathe";
-import type { ProjectInfo, RuleContext, RuleFileSystem } from "../../../core/index.js";
-
-export interface StaticConfigOption {
-  path: string[];
-  value: string | boolean | null;
-  strings?: string[];
-  dates?: Record<string, string | null>;
-  routes?: { handler: string; method: string }[];
-  routeRules?: Record<string, unknown>;
-  prerenderRoutes?: { paths?: string[] };
-}
+import type { ProjectInfo, RuleContext } from "../../../core/index.js";
+import { isRecord } from "../../../core/internal/utils.js";
+import {
+  readStaticConfigOptions,
+  staticOptionValue,
+  type StaticConfigOption,
+} from "./nitro-static-config.js";
 
 export interface NitroServerFile {
   serverDir: string;
@@ -19,9 +14,6 @@ export interface NitroServerFile {
   dir: string;
 }
 
-const NITRO_CONFIG_FILES = configFiles("nitro.config");
-const VITE_CONFIG_FILES = configFiles("vite.config");
-const NUXT_CONFIG_FILES = configFiles("nuxt.config");
 const ROUTE_DIRS = new Set(["api", "routes"]);
 const SCANNED_SCRIPT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const DECLARATION_FILE = /\.d\.[cm]?ts$/;
@@ -30,6 +22,7 @@ const METHOD_OR_ENV_SUFFIX =
 const TEST_FILE = /\.(?:spec|test)\.[cm]?[jt]sx?$/;
 const TEST_DIRECTORY = /(?:^|\/)(?:tests?|__tests__)\//;
 const SCAN_IGNORE_OPTIONS = new Set(["ignore", "ignorePrefix", "ignoreOptions"]);
+const CUSTOM_DIR_OPTIONS = new Set(["scanDirs", "apiDir", "routesDir", "middlewareDir"]);
 const NITRO3_METHODS = new Set([
   "connect",
   "delete",
@@ -62,12 +55,16 @@ export function nitroServerFile(ctx: RuleContext, file: string): NitroServerFile
     const path = relative(serverDir, file);
     if (!path || path.startsWith("../") || isAbsolute(path)) continue;
     if (match && match.serverDir.length >= serverDir.length) continue;
-    match = { serverDir, path, dir: path.split("/")[0]! };
+    match = { serverDir, path, dir: path.split("/")[0] };
   }
   return match;
 }
 
-/** A file under a Nitro server directory that runs in the server bundle: not a test, type declaration, or config. */
+/**
+ * The current file is under a Nitro server directory and runs in the server bundle: not a test,
+ * type declaration, or config. nitro-config's `isNitroRuntimeFile` instead checks any file against
+ * the scan directories.
+ */
 export function isNitroRuntimeFile(ctx: RuleContext) {
   const path = ctx.file.relativePath.replace(/\\/g, "/");
   if (TEST_DIRECTORY.test(path) || TEST_FILE.test(path) || DECLARATION_FILE.test(path))
@@ -108,13 +105,7 @@ export function nitroScannedFile(
 ): NitroServerFile | null {
   const project = ctx.project;
   const options = readStaticConfigOptions(ctx, project.framework === "nuxt" ? "nuxt" : "nitro");
-  if (
-    options.some(
-      ({ path }) =>
-        path.length === 0 ||
-        ["scanDirs", "apiDir", "routesDir", "middlewareDir"].includes(path.at(-1)!),
-    )
-  )
+  if (options.some(({ path }) => path.length === 0 || CUSTOM_DIR_OPTIONS.has(path.at(-1) ?? "")))
     return null;
   const serverFile = nitroServerFile(ctx, file);
   if (!serverFile || !dirs.has(serverFile.dir) || !serverFile.path.includes("/")) return null;
@@ -244,7 +235,7 @@ export function hasCustomScanIgnore(ctx: RuleContext): boolean {
   const options = readStaticConfigOptions(ctx, nuxt ? "nuxt" : "nitro");
   if (
     hasUnresolvedNitroConfig(ctx, options) ||
-    options.some(({ path }) => SCAN_IGNORE_OPTIONS.has(path.at(-1)!))
+    options.some(({ path }) => SCAN_IGNORE_OPTIONS.has(path.at(-1) ?? ""))
   )
     return true;
   return nuxt && ctx.fs.exists(resolve(ctx.project.root, ".nuxtignore"));
@@ -264,37 +255,6 @@ export function hasUnresolvedNitroConfig(ctx: RuleContext, options: StaticConfig
   );
 }
 
-export function readStaticConfigOptions(
-  ctx: RuleContext,
-  kind: "nitro" | "nuxt" | "nitro-file",
-  root = ctx.project.root,
-): StaticConfigOption[] {
-  const key = `nitro:static-config-options:${kind}:${root}`;
-  let options = ctx.cache.get<StaticConfigOption[]>(key);
-  if (!options) {
-    if (kind === "nitro-file") {
-      const files = NITRO_CONFIG_FILES.filter((file) => ctx.fs.stat(resolve(root, file))?.isFile());
-      options =
-        files.length > 1
-          ? [{ path: [], value: null }]
-          : files.flatMap((file) => configOptions(ctx.fs, resolve(root, file), ["nitro"]));
-    } else {
-      const files =
-        kind === "nuxt" ? NUXT_CONFIG_FILES : [...NITRO_CONFIG_FILES, ...VITE_CONFIG_FILES];
-      options = files.flatMap((file) => configOptions(ctx.fs, resolve(root, file)));
-    }
-    ctx.cache.set(key, options);
-  }
-  return options;
-}
-
-export function staticOptionValue(
-  options: StaticConfigOption[],
-  matches: (path: string[]) => boolean,
-): string | boolean | null | undefined {
-  return options.findLast((option) => matches(option.path))?.value;
-}
-
 export function runtimeMajor(project: ProjectInfo, runtime: "nitro" | "nuxt"): number | undefined {
   const version = project.runtimeGraph?.packages[runtime]?.version;
   const major = version ? Number.parseInt(version, 10) : Number.NaN;
@@ -303,7 +263,8 @@ export function runtimeMajor(project: ProjectInfo, runtime: "nitro" | "nuxt"): n
     const declared = Number.parseInt(project.nuxtVersion ?? "", 10);
     return Number.isFinite(declared) ? declared : undefined;
   }
-  const packages = (project.inventory?.packages ?? {}) as Record<string, unknown>;
+  const packages = project.inventory?.packages;
+  if (!isRecord(packages)) return undefined;
   if (packages.nitro) return 3;
   if (packages.nitropack) return 2;
   return undefined;
@@ -370,444 +331,6 @@ export function resolveStandaloneNitroDirectory(
 }
 
 function isIgnoredByNuxtDefaults(path: string) {
-  const name = path.split("/").at(-1)!;
+  const name = path.slice(path.lastIndexOf("/") + 1);
   return name.startsWith("-") || /\.stories\.[cm]?[jt]sx?$/.test(name) || TEST_FILE.test(name);
-}
-
-export function configFiles(base: string) {
-  return ["ts", "mts", "cts", "js", "mjs", "cjs"].map((extension) => `${base}.${extension}`);
-}
-
-function configOptions(
-  fs: RuleFileSystem,
-  file: string,
-  path: string[] = [],
-): StaticConfigOption[] {
-  const text = fs.readText(file);
-  if (text === undefined) return path.length ? [{ path: [], value: null }] : [];
-  let program: unknown;
-  try {
-    const parsed = parseSync(file, text, { sourceType: "module", lang: "ts" });
-    if (parsed.errors.length) return [{ path: [], value: null }];
-    program = parsed.program;
-  } catch {
-    return [{ path: [], value: null }];
-  }
-  if (file.includes("vite.config.")) return viteConfigOptions(program);
-  const options: StaticConfigOption[] = [];
-  const expression = (program as any).body.find(
-    (statement: any) => statement.type === "ExportDefaultDeclaration",
-  )?.declaration;
-  const config = unwrapConfig(expression);
-  if (!config) return [{ path: [], value: null }];
-  collectOptions(config, path, options);
-  return options;
-}
-
-function viteConfigOptions(program: any): StaticConfigOption[] {
-  const config = viteNitroConfig(program);
-  if (!config) return [];
-  const { properties, pluginsProperty, pluginNames, namespaceNames } = config;
-  const nitroProperty = properties.findLast(
-    (property: any) => vitePropertyKey(property) === "nitro",
-  );
-  const options: StaticConfigOption[] = [];
-  for (const property of properties) {
-    const key = vitePropertyKey(property);
-    if (key === "nitro" && property === nitroProperty) {
-      const nested = unwrapConfig(property.value);
-      if (nested) collectOptions(nested, ["nitro"], options);
-      else options.push({ path: [], value: null });
-    }
-    if (key !== "plugins" || property !== pluginsProperty) continue;
-    collectNitroPluginOptions(property.value, pluginNames, namespaceNames, options);
-  }
-  const earliestConfig = Math.min(
-    properties.indexOf(nitroProperty),
-    properties.indexOf(pluginsProperty),
-  );
-  if (
-    properties.slice(earliestConfig + 1).some((property: any) => vitePropertyKey(property) === null)
-  )
-    options.push({ path: ["nitro", "scanSuffixes"], value: null });
-  return options;
-}
-
-/**
- * The Nitro option objects of a vite.config program that registers the nitro() plugin: the
- * top-level `nitro` key and each nitro() call's argument. `null` stands for options Doctor cannot
- * read statically. Undefined when the config does not register the plugin.
- */
-export function viteNitroOptionObjects(program: any): Array<any | null> | undefined {
-  const config = viteNitroConfig(program);
-  if (!config) return undefined;
-  const { properties, pluginsProperty, pluginNames, namespaceNames } = config;
-  const objects: Array<any | null> = [];
-  for (const property of properties) {
-    if (property.type !== "Property" || property.computed) {
-      objects.push(null);
-      continue;
-    }
-    const key = propertyKey(property.key);
-    if (key === "nitro") objects.push(unwrapConfig(property.value) ?? null);
-    if (key !== "plugins" || property !== pluginsProperty) continue;
-    const visit = (node: any) => {
-      if (node?.type === "TSAsExpression" || node?.type === "TSSatisfiesExpression")
-        return visit(node.expression);
-      if (node?.type === "ArrayExpression") return node.elements.forEach(visit);
-      if (node?.type !== "CallExpression") return;
-      if (!isNitroPluginCallee(node.callee, pluginNames, namespaceNames)) return;
-      objects.push(
-        node.arguments.length === 0
-          ? { type: "ObjectExpression", properties: [] }
-          : node.arguments.length === 1
-            ? (unwrapConfig(node.arguments[0]) ?? null)
-            : null,
-      );
-    };
-    visit(property.value);
-  }
-  return objects;
-}
-
-function vitePropertyKey(property: any): string | null {
-  if (property.type !== "Property") return null;
-  if (property.computed && property.key.type !== "Literal") return null;
-  return propertyKey(property.key);
-}
-
-export function hasViteNitroPlugin(program: Record<string, unknown>): boolean {
-  return viteNitroConfig(program) !== undefined;
-}
-
-function viteNitroConfig(program: any) {
-  const pluginNames = new Set<string>();
-  const namespaceNames = new Set<string>();
-  for (const statement of program.body) {
-    if (
-      statement.type !== "ImportDeclaration" ||
-      statement.source.value !== "nitro/vite" ||
-      statement.importKind === "type"
-    )
-      continue;
-    for (const specifier of statement.specifiers) {
-      if (
-        specifier.type === "ImportSpecifier" &&
-        specifier.importKind !== "type" &&
-        propertyKey(specifier.imported) === "nitro"
-      )
-        pluginNames.add(specifier.local.name);
-      if (specifier.type === "ImportNamespaceSpecifier") namespaceNames.add(specifier.local.name);
-    }
-  }
-  const expression = program.body.find(
-    (statement: any) => statement.type === "ExportDefaultDeclaration",
-  )?.declaration;
-  const config = unwrapConfig(expression);
-  if (!config) return undefined;
-  const pluginsProperty = config.properties.findLast(
-    (property: any) => vitePropertyKey(property) === "plugins",
-  );
-  const plugins = pluginsProperty?.value;
-  if (!hasNitroPlugin(plugins, pluginNames, namespaceNames)) return undefined;
-  return { properties: config.properties, pluginsProperty, pluginNames, namespaceNames };
-}
-
-function hasNitroPlugin(node: any, names: Set<string>, namespaces: Set<string>): boolean {
-  if (!node) return false;
-  if (node.type === "TSAsExpression" || node.type === "TSSatisfiesExpression")
-    return hasNitroPlugin(node.expression, names, namespaces);
-  if (node.type === "ArrayExpression")
-    return node.elements.some((element: any) => hasNitroPlugin(element, names, namespaces));
-  if (node.type !== "CallExpression") return false;
-  return isNitroPluginCallee(node.callee, names, namespaces);
-}
-
-function collectNitroPluginOptions(
-  node: any,
-  names: Set<string>,
-  namespaces: Set<string>,
-  options: StaticConfigOption[],
-) {
-  if (!node) return;
-  if (node.type === "TSAsExpression" || node.type === "TSSatisfiesExpression") {
-    collectNitroPluginOptions(node.expression, names, namespaces, options);
-    return;
-  }
-  if (node.type === "ArrayExpression") {
-    for (const element of node.elements)
-      collectNitroPluginOptions(element, names, namespaces, options);
-    return;
-  }
-  if (node.type !== "CallExpression" || !isNitroPluginCallee(node.callee, names, namespaces))
-    return;
-  const nested =
-    node.arguments.length === 1
-      ? unwrapConfig(node.arguments[0])
-      : node.arguments.length === 0
-        ? { type: "ObjectExpression", properties: [] }
-        : undefined;
-  if (nested) collectOptions(nested, ["nitro"], options);
-  else options.push({ path: [], value: null });
-}
-
-function isNitroPluginCallee(node: any, names: Set<string>, namespaces: Set<string>): boolean {
-  if (node?.type === "Identifier") return names.has(node.name);
-  return (
-    node?.type === "MemberExpression" &&
-    !node.computed &&
-    node.object?.type === "Identifier" &&
-    namespaces.has(node.object.name) &&
-    propertyKey(node.property) === "nitro"
-  );
-}
-
-export function unwrapConfig(node: any): any {
-  while (node?.type === "TSAsExpression" || node?.type === "TSSatisfiesExpression")
-    node = node.expression;
-  if (
-    node?.type === "CallExpression" &&
-    ["defineConfig", "defineNitroConfig", "defineNuxtConfig"].includes(node.callee?.name) &&
-    node.arguments.length === 1
-  )
-    return unwrapConfig(node.arguments[0]);
-  return node?.type === "ObjectExpression" ? node : undefined;
-}
-
-function collectOptions(node: any, path: string[], options: StaticConfigOption[]) {
-  if (node?.type !== "ObjectExpression") return;
-  const cloudflare = path[0] === "nitro" && path[1] === "cloudflare";
-  for (const property of node.properties) {
-    if (property.type !== "Property" || property.computed) {
-      options.push({ path: cloudflare ? path : [], value: null });
-      continue;
-    }
-    const key = propertyKey(property.key);
-    if (!key) continue;
-    if (key === "extends" || key.startsWith("$")) {
-      options.push({ path: [...path, key], value: null });
-      continue;
-    }
-    const configPath = [...path, key];
-    switch (configPath.join(".")) {
-      case "nitro.cloudflare.wrangler.compatibility_flags":
-        options.push({
-          path: configPath,
-          value: null,
-          strings: literalStringArray(property.value),
-        });
-        continue;
-      case "compatibilityDate":
-      case "nitro.compatibilityDate":
-        options.push({
-          path: configPath,
-          value: literalValue(property.value),
-          dates: literalDateMap(property.value),
-        });
-        continue;
-      case "nitro.preset":
-      case "nitro.rootDir":
-      case "nitro.cloudflare.deployConfig":
-      case "nitro.cloudflare.wrangler.compatibility_date":
-        options.push({ path: configPath, value: literalValue(property.value) });
-        continue;
-      case "nitro.cloudflare":
-      case "nitro.cloudflare.wrangler": {
-        const nested = unwrapConfig(property.value);
-        if (nested) collectOptions(nested, configPath, options);
-        else options.push({ path: configPath, value: null });
-        continue;
-      }
-    }
-    if (key === "imports" || key === "experimental" || key === "dir") {
-      const nestedKey =
-        key === "imports" ? "autoImport" : key === "dir" ? "shared" : "nitroAutoImports";
-      const nested = unwrapConfig(property.value);
-      if (nested) {
-        for (const option of nested.properties) {
-          if (option.type !== "Property" || option.computed) continue;
-          const name = propertyKey(option.key);
-          if (name === nestedKey)
-            options.push({ path: [...path, key, name], value: literalValue(option.value) });
-          if (key === "imports" && name === "dirs")
-            options.push({
-              path: [...path, key, name],
-              value: null,
-              strings: literalStringArray(option.value),
-            });
-        }
-      }
-    }
-    if (
-      ![
-        "rootDir",
-        "srcDir",
-        "serverDir",
-        "scanDirs",
-        "apiDir",
-        "routesDir",
-        "routes",
-        "routeRules",
-        "prerender",
-        "handlers",
-        "devHandlers",
-        "serverHandlers",
-        "devServerHandlers",
-        "middlewareDir",
-        "modules",
-        "baseURL",
-        "scanSuffixes",
-        "nitro",
-        "imports",
-        "cache",
-        "ignore",
-        "ignorePrefix",
-        "ignoreOptions",
-      ].includes(key)
-    )
-      continue;
-    const next = [...path, key];
-    const option: StaticConfigOption = { path: next, value: literalValue(property.value) };
-    if ((key === "scanSuffixes" || key === "scanDirs") && property.kind === "init") {
-      const strings = literalStringArray(property.value);
-      if (strings) option.strings = strings;
-    }
-    if (key === "routes" && property.kind === "init") {
-      const routes = staticRoutes(property.value);
-      if (routes) option.routes = routes;
-    }
-    if (key === "routeRules") option.routeRules = staticRouteRules(property.value);
-    if (key === "prerender" && (path.length === 0 || path.join(".") === "nitro")) {
-      const prerender = unwrapConfig(property.value);
-      const routes = prerender?.properties.findLast(
-        (entry: any) =>
-          entry.computed || entry.type !== "Property" || propertyKey(entry.key) === "routes",
-      );
-      if (!prerender || routes)
-        option.prerenderRoutes = {
-          paths:
-            routes?.type === "Property" && !routes.computed
-              ? literalStringArray(routes.value)
-              : undefined,
-        };
-    }
-    options.push(option);
-    if (key === "nitro") {
-      const nested = unwrapConfig(property.value);
-      if (nested) collectOptions(nested, next, options);
-      else options.push({ path: [], value: null });
-    }
-  }
-}
-
-function staticRouteRules(node: unknown): Record<string, Record<string, unknown>> | undefined {
-  const config = unwrapConfig(node);
-  if (!config) return undefined;
-  const unknown = { cache: false, swr: false, isr: false, prerender: false };
-  const rules = new Map<string, Record<string, unknown>>();
-  for (const property of config.properties) {
-    if (property.type === "SpreadElement") {
-      const spread = staticRouteRules(property.argument);
-      if (!spread) return undefined;
-      for (const [path, options] of Object.entries(spread)) rules.set(path, options);
-      continue;
-    }
-    const path = property.type === "Property" && !property.computed && propertyKey(property.key);
-    if (!path) return undefined;
-    const options = unwrapConfig(property.value);
-    const known: Record<string, unknown> = {};
-    for (const item of options?.properties ?? []) {
-      const name = item.type === "Property" && !item.computed && propertyKey(item.key);
-      if (!name) {
-        Object.assign(known, unknown);
-        continue;
-      }
-      if (!Object.hasOwn(unknown, name)) continue;
-      const literal = literalValue(item.value);
-      if (typeof literal === "boolean") known[name] = name === "cache" && literal ? {} : literal;
-      else if (item.value.type === "Literal" && typeof item.value.value === "number")
-        known[name] = item.value.value;
-      else if (item.value.type === "ObjectExpression") known[name] = {};
-      else known[name] = false;
-    }
-    rules.set(path, options ? known : unknown);
-  }
-  return Object.fromEntries(rules);
-}
-
-function staticRoutes(node: any): StaticConfigOption["routes"] {
-  const config = unwrapConfig(node);
-  if (!config) return undefined;
-  const routes = new Map<string, NonNullable<StaticConfigOption["routes"]>[number]>();
-  for (const route of config.properties) {
-    const key = vitePropertyKey(route);
-    if (key === null || route.kind !== "init") return undefined;
-    const options = unwrapConfig(route.value);
-    if (options?.properties.some((property: any) => vitePropertyKey(property) === null))
-      return undefined;
-    const handler = literalValue(
-      options
-        ? options.properties.findLast((property: any) => vitePropertyKey(property) === "handler")
-            ?.value
-        : route.value,
-    );
-    const methodOption = options?.properties.findLast(
-      (property: any) => vitePropertyKey(property) === "method",
-    );
-    const method = methodOption ? literalValue(methodOption.value) : "";
-    if (
-      typeof handler !== "string" ||
-      (!handler.startsWith("./") && !isAbsolute(handler)) ||
-      typeof method !== "string"
-    )
-      return undefined;
-    routes.set(key, { handler, method: method.toLowerCase() });
-  }
-  return [...routes.values()];
-}
-
-export function propertyKey(node: any): string | null {
-  if (node?.type === "Identifier") return node.name;
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  return null;
-}
-
-export function literalValue(node: any): string | boolean | null {
-  while (node?.type === "TSAsExpression" || node?.type === "TSSatisfiesExpression")
-    node = node.expression;
-  if (
-    node?.type === "Literal" &&
-    (typeof node.value === "string" || typeof node.value === "boolean")
-  )
-    return node.value;
-  if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
-    return node.quasis[0]?.value?.cooked ?? null;
-  return null;
-}
-
-function literalDateMap(node: any): Record<string, string | null> | undefined {
-  const config = unwrapConfig(node);
-  if (!config) return;
-  const dates: Array<[string, string | null]> = [];
-  for (const property of config.properties) {
-    if (property.type !== "Property" || property.computed) return;
-    const key = propertyKey(property.key);
-    if (key === null) return;
-    const date = literalValue(property.value);
-    dates.push([key, typeof date === "string" && date ? date : null]);
-  }
-  return Object.fromEntries(dates);
-}
-
-function literalStringArray(node: any): string[] | undefined {
-  while (node?.type === "TSAsExpression" || node?.type === "TSSatisfiesExpression")
-    node = node.expression;
-  if (node?.type !== "ArrayExpression") return undefined;
-  const values: string[] = [];
-  for (const element of node.elements) {
-    const value = literalValue(element);
-    if (typeof value !== "string") return undefined;
-    values.push(value);
-  }
-  return values;
 }

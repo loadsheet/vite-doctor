@@ -1,50 +1,41 @@
+import type {
+  BindingIdentifier,
+  IfStatement,
+  Program,
+  ReturnStatement,
+  Statement,
+  VariableDeclarator,
+} from "oxc-parser";
 import { fileTextScope, type ScopeReference } from "../../../core/internal/script-scope.js";
-import {
-  type AnyNode,
-  createRule,
-  nearestFunctionOrProgram,
-  report,
-  walkScriptLocal,
-} from "./shared.js";
+import { createRule, nearestFunctionOrProgram, report, walkScriptLocal } from "./shared.js";
 import { isNitroRuntimeFile } from "./server-layout.js";
-import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import {
+  isNode,
+  parentOf,
+  propertyIdentifier,
+  propertyName,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  type Node,
+  type NodeOf,
+  type FunctionNode,
+  isFunctionNode,
+} from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cache/no-module-scope-response-cache";
-const FUNCTION_TYPES = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-]);
-const LOOP_TYPES = new Set([
-  "ForStatement",
-  "ForOfStatement",
-  "ForInStatement",
-  "WhileStatement",
-  "DoWhileStatement",
-]);
-const BLOCK_TYPES = new Set([
-  "BlockStatement",
-  "ForStatement",
-  "ForOfStatement",
-  "ForInStatement",
-  "SwitchCase",
-  "StaticBlock",
-]);
-const WRAPPERS = new Set([
-  "ChainExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-  "ParenthesizedExpression",
-]);
+const WRAPPERS: ReadonlySet<string> = TYPE_PARENS_CHAIN;
 const RELATIONAL = new Set(["<", "<=", ">", ">="]);
 const CLOCK_CALLS = new Set(["Date.now", "performance.now"]);
+
+type Identifier = NodeOf<"Identifier">;
+type Loop = NodeOf<
+  "ForStatement" | "ForOfStatement" | "ForInStatement" | "WhileStatement" | "DoWhileStatement"
+>;
 
 interface CacheBinding {
   name: string;
   kind: "variable" | "map";
-  declarator: AnyNode;
+  id: BindingIdentifier;
   reads: boolean;
   writes: boolean;
   expires: boolean;
@@ -65,8 +56,8 @@ export const noModuleScopeResponseCache = createRule({
     if (!/\b(?:Date|performance)\.now\b|\.getTime\b/.test(ctx.file.text)) return;
     if (!isNitroRuntimeFile(ctx)) return;
     return {
-      Program(program: AnyNode) {
-        const bindings = moduleBindings(program);
+      Program(program) {
+        const bindings = cacheBindings(program);
         if (!bindings.size) return;
         const helpers = cacheHelpers(program);
         let references: Map<number, ScopeReference> | undefined;
@@ -77,13 +68,12 @@ export const noModuleScopeResponseCache = createRule({
               (reference) => [reference.identifier.range[0], reference] as const,
             ),
           ));
-        walkScriptLocal(program, (node) => {
+        walkScriptLocal(program, (node: Node) => {
           if (node.type !== "Identifier") return;
           const binding = bindings.get(node.name);
-          if (!binding || node === binding.declarator.id) return;
-          const owner = nearestFunctionOrProgram(node);
-          if (!owner || owner.type === "Program" || !resolvesToModuleBinding(node, node.name))
-            return;
+          if (!binding || node === binding.id) return;
+          const owner: Node | null = nearestFunctionOrProgram(node);
+          if (!isFunctionNode(owner) || !resolvesToModuleBinding(node, node.name)) return;
           const access = bindingAccess(node, binding, helpers);
           binding.reads ||= access.reads;
           // Filling the cache from async code is what makes it a response cache rather than,
@@ -98,7 +88,7 @@ export const noModuleScopeResponseCache = createRule({
           if (!binding.reads || !binding.writes || !binding.expires) continue;
           report(
             ctx,
-            binding.declarator.id,
+            binding.id,
             RULE_ID,
             "warn",
             "cache",
@@ -111,14 +101,14 @@ export const noModuleScopeResponseCache = createRule({
   },
 });
 
-function moduleBindings(program: AnyNode) {
+function cacheBindings(program: Program) {
   const bindings = new Map<string, CacheBinding>();
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
     if (declaration?.type !== "VariableDeclaration") continue;
     for (const declarator of declaration.declarations) {
-      if (declarator.id?.type !== "Identifier") continue;
+      if (declarator.id.type !== "Identifier") continue;
       const kind = isNew(declarator.init, "Map")
         ? "map"
         : declaration.kind === "const"
@@ -128,7 +118,7 @@ function moduleBindings(program: AnyNode) {
       bindings.set(declarator.id.name, {
         name: declarator.id.name,
         kind,
-        declarator,
+        id: declarator.id,
         reads: false,
         writes: false,
         expires: false,
@@ -145,31 +135,19 @@ interface CacheHelper {
 }
 
 // Caches often go through small read/write helpers that take the Map as a parameter.
-function cacheHelpers(program: AnyNode) {
+function cacheHelpers(program: Program) {
   const helpers = new Map<string, CacheHelper>();
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-    const fn =
-      declaration?.type === "FunctionDeclaration"
-        ? declaration
-        : declaration?.type === "VariableDeclaration" &&
-            declaration.declarations.length === 1 &&
-            FUNCTION_TYPES.has(
-              unwrapExpression(declaration.declarations[0].init, TYPE_PARENS_CHAIN)?.type,
-            )
-          ? unwrapExpression(declaration.declarations[0].init, TYPE_PARENS_CHAIN)
-          : null;
-    const name =
-      declaration?.type === "FunctionDeclaration"
-        ? declaration.id?.name
-        : declaration?.declarations?.[0]?.id?.name;
-    if (!fn || !name) continue;
+    const named = namedFunction(declaration);
+    if (!named) continue;
+    const { name, fn } = named;
     const helper: CacheHelper = { reads: new Set(), writes: new Set(), expires: new Set() };
-    fn.params.forEach((param: AnyNode, index: number) => {
+    fn.params.forEach((param, index) => {
       if (param.type !== "Identifier") return;
-      const references: AnyNode[] = [];
-      walkScriptLocal(fn.body, (node) => {
+      const references: Identifier[] = [];
+      walkScriptLocal(fn.body, (node: Node) => {
         if (
           node.type === "Identifier" &&
           node.name === param.name &&
@@ -191,7 +169,20 @@ function cacheHelpers(program: AnyNode) {
   return helpers;
 }
 
-function bindingAccess(node: AnyNode, binding: CacheBinding, helpers: Map<string, CacheHelper>) {
+/** `function name() {}` or `const name = () => {}` as the only declarator. */
+function namedFunction(declaration: Node | null): { name: string; fn: FunctionNode } | undefined {
+  if (declaration?.type === "FunctionDeclaration")
+    return declaration.id ? { name: declaration.id.name, fn: declaration } : undefined;
+  if (declaration?.type !== "VariableDeclaration" || declaration.declarations.length !== 1)
+    return undefined;
+  const declarator = declaration.declarations.at(0);
+  const fn = unwrapExpression(declarator?.init, TYPE_PARENS_CHAIN);
+  return isFunctionNode(fn) && declarator?.id.type === "Identifier"
+    ? { name: declarator.id.name, fn }
+    : undefined;
+}
+
+function bindingAccess(node: Identifier, binding: CacheBinding, helpers: Map<string, CacheHelper>) {
   const access = { reads: false, writes: false, expires: false };
   const parent = parentOf(node);
   if (binding.kind === "variable") {
@@ -202,9 +193,9 @@ function bindingAccess(node: AnyNode, binding: CacheBinding, helpers: Map<string
   const method = mapMethod(node);
   if (method === "get" || method === "has") access.reads = true;
   if (method === "set") access.writes = true;
-  if (parent?.type === "CallExpression" && parent.callee?.type === "Identifier") {
+  if (parent?.type === "CallExpression" && parent.callee.type === "Identifier") {
     const helper = helpers.get(parent.callee.name);
-    const index = parent.arguments.indexOf(node);
+    const index = parent.arguments.findIndex((argument) => argument === node);
     if (helper && index >= 0) {
       access.reads = helper.reads.has(index);
       access.writes = helper.writes.has(index);
@@ -215,33 +206,34 @@ function bindingAccess(node: AnyNode, binding: CacheBinding, helpers: Map<string
 }
 
 // The function, or a function it is nested in, is async or a promise continuation.
-function isAsyncCode(fn: AnyNode) {
-  for (let current = fn; current; current = parentOf(current)) {
-    if (!FUNCTION_TYPES.has(current.type)) continue;
+function isAsyncCode(fn: Node) {
+  for (let current: Node | undefined = fn; current; current = parentOf(current)) {
+    if (!isFunctionNode(current)) continue;
     if (current.async) return true;
     const call = parentOf(current);
-    const callee =
-      call?.type === "CallExpression" ? unwrapExpression(call.callee, TYPE_PARENS_CHAIN) : null;
+    if (call?.type !== "CallExpression") continue;
+    const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
+    const fnNode = current;
     if (
-      callee?.type === "MemberExpression" &&
-      call.arguments.includes(current) &&
-      ["then", "catch", "finally"].includes(callee.property?.name)
+      callee.type === "MemberExpression" &&
+      call.arguments.some((argument) => argument === fnNode) &&
+      ["then", "catch", "finally"].includes(propertyIdentifier(callee) ?? "")
     )
       return true;
   }
   return false;
 }
 
-function mapMethod(node: AnyNode) {
+function mapMethod(node: Node) {
   const member = parentOf(node);
   if (member?.type !== "MemberExpression" || member.object !== node || member.computed) return null;
   const call = parentOf(member);
   if (call?.type !== "CallExpression" || call.callee !== member) return null;
-  return member.property?.name ?? null;
+  return member.property.name;
 }
 
 // The entry read from the cache, such as `cached` in `const cached = cache.get(key)`.
-function cachedEntryOf(node: AnyNode, references: AnyNode[]) {
+function cachedEntryOf(node: Node, references: Node[]) {
   if (references.includes(node)) return true;
   if (node.type !== "Identifier") return false;
   return references.some((reference) => {
@@ -250,7 +242,7 @@ function cachedEntryOf(node: AnyNode, references: AnyNode[]) {
     return (
       declarator?.type === "VariableDeclarator" &&
       unwrapExpression(declarator.init, TYPE_PARENS_CHAIN) === call &&
-      declarator.id?.type === "Identifier" &&
+      declarator.id.type === "Identifier" &&
       declarator.id.name === node.name &&
       resolvesToBinding(node, node.name, nearestFunctionOrProgram(declarator), declarator)
     );
@@ -259,31 +251,42 @@ function cachedEntryOf(node: AnyNode, references: AnyNode[]) {
 
 // A relational comparison between a clock reading and a value derived from the cache, such as
 // `cached.expiresAt > Date.now()`, in the function that owns the cache access.
-function comparesWithClock(fn: AnyNode, isCacheValue: (node: AnyNode) => boolean) {
+function comparesWithClock(fn: FunctionNode, isCacheValue: (node: Node) => boolean) {
   return clockComparisons(fn).expirySides.some((side) =>
     mentions(side, (node) => isCacheValue(node) && readsEntryField(node)),
   );
 }
 
 // `entry.expiresAt`, not `lastCall` or `hits.get(ip)`: the expiry is a field of the cached entry.
-function readsEntryField(node: AnyNode) {
+function readsEntryField(node: Node): boolean {
   let current = node;
-  while (parentOf(current) && WRAPPERS.has(parentOf(current).type)) current = parentOf(current);
+  for (
+    let parent = parentOf(current);
+    parent && WRAPPERS.has(parent.type);
+    parent = parentOf(current)
+  )
+    current = parent;
   const member = parentOf(current);
   if (member?.type !== "MemberExpression" || member.object !== current) return false;
-  if (member.property?.name === "get" && parentOf(member)?.callee === member)
-    return readsEntryField(parentOf(member));
-  return !["get", "has", "size"].includes(member.property?.name);
+  const name = propertyIdentifier(member);
+  const call = parentOf(member);
+  if (
+    name === "get" &&
+    (call?.type === "CallExpression" || call?.type === "NewExpression") &&
+    call.callee === member
+  )
+    return readsEntryField(call);
+  return !["get", "has", "size"].includes(name ?? "");
 }
 
 interface ClockComparisons {
-  expirySides: AnyNode[];
-  ages: { comparison: AnyNode; timestamp: AnyNode; freshWhenTrue: boolean }[];
+  expirySides: Node[];
+  ages: { comparison: NodeOf<"BinaryExpression">; timestamp: Node; freshWhenTrue: boolean }[];
 }
 
-const comparisonsByFunction = new WeakMap<object, ClockComparisons>();
+const comparisonsByFunction = new WeakMap<FunctionNode, ClockComparisons>();
 
-function clockComparisons(fn: AnyNode): ClockComparisons {
+function clockComparisons(fn: FunctionNode): ClockComparisons {
   const cached = comparisonsByFunction.get(fn);
   if (cached) return cached;
   const found: ClockComparisons = { expirySides: [], ages: [] };
@@ -295,7 +298,7 @@ function clockComparisons(fn: AnyNode): ClockComparisons {
     const clockSide = unwrapExpression(leftClock ? node.left : node.right, TYPE_PARENS_CHAIN);
     found.expirySides.push(leftClock ? node.right : node.left);
     if (
-      clockSide?.type === "BinaryExpression" &&
+      clockSide.type === "BinaryExpression" &&
       clockSide.operator === "-" &&
       readsClock(clockSide.left, clocks) &&
       !readsClock(clockSide.right, clocks)
@@ -314,22 +317,22 @@ function clockComparisons(fn: AnyNode): ClockComparisons {
 type ScopeReferences = () => Map<number, ScopeReference>;
 
 function ageControlsReuse(
-  fn: AnyNode,
-  reference: AnyNode,
+  fn: FunctionNode,
+  reference: Identifier,
   binding: CacheBinding,
   scopeReferences: ScopeReferences,
 ) {
   if (binding.kind === "map" && mapMethod(reference) !== "get") return false;
   return clockComparisons(fn).ages.some(({ comparison, timestamp, freshWhenTrue }) => {
-    const timestampField = fieldName(timestamp);
-    const entry = unwrapExpression(timestamp?.object, TYPE_PARENS_CHAIN);
-    if (!timestampField || !entry || !cachedEntryOf(entry, [reference])) return false;
+    const timestampField = fieldOf(timestamp);
+    if (!timestampField || !cachedEntryOf(timestampField.object, [reference])) return false;
     const paths = freshnessPaths(comparison, freshWhenTrue);
     if (!paths) return false;
     const payload = unwrapExpression(straightLineReturn(paths.hit)?.argument, TYPE_PARENS_CHAIN);
-    const field = fieldName(payload);
-    const returnedEntry = unwrapExpression(payload?.object, TYPE_PARENS_CHAIN);
-    if (!field || field === timestampField || returnedEntry?.type !== "Identifier") return false;
+    const field = fieldOf(payload);
+    const returnedEntry = field?.object;
+    if (!field || field.name === timestampField.name || returnedEntry?.type !== "Identifier")
+      return false;
     if (
       binding.kind === "map"
         ? !cachedEntryOf(returnedEntry, [reference])
@@ -337,29 +340,36 @@ function ageControlsReuse(
           !resolvesToModuleBinding(returnedEntry, binding.name)
     )
       return false;
-    const key = binding.kind === "map" ? parentOf(parentOf(reference)).arguments[0] : null;
+    const lookup = parentOf(parentOf(reference));
+    const key =
+      binding.kind === "map" && lookup?.type === "CallExpression" ? lookup.arguments.at(0) : null;
     return refreshesPayload(
       fn,
       paths.refresh,
       binding,
       (writeKey) => sameKey(fn, key, writeKey, paths.guard, scopeReferences),
-      field,
+      field.name,
       paths.mustReturn,
     );
   });
 }
 
-function fieldName(node: AnyNode): string | undefined {
-  return node?.type === "MemberExpression" && !node.computed ? node.property?.name : undefined;
+/** `entry.field` without a computed key: the field name and the unwrapped object. */
+function fieldOf(node: Node | null | undefined) {
+  if (node?.type !== "MemberExpression" || node.computed) return undefined;
+  return { name: node.property.name, object: unwrapExpression(node.object, TYPE_PARENS_CHAIN) };
 }
 
-function freshnessPaths(comparison: AnyNode, freshWhenTrue: boolean) {
+function freshnessPaths(
+  comparison: Node,
+  freshWhenTrue: boolean,
+): { guard: IfStatement; hit: Statement[]; refresh: Statement[]; mustReturn: boolean } | null {
   let current = comparison;
   for (let parent = parentOf(current); parent; parent = parentOf(current)) {
     if (parent.type === "IfStatement" && parent.test === current) {
       const branch = branchStatements(parent.consequent);
       const block = parentOf(parent);
-      const other = parent.alternate
+      const other: Statement[] = parent.alternate
         ? branchStatements(parent.alternate)
         : block?.type === "BlockStatement"
           ? block.body.slice(block.body.indexOf(parent) + 1)
@@ -383,19 +393,19 @@ function freshnessPaths(comparison: AnyNode, freshWhenTrue: boolean) {
   return null;
 }
 
-function branchStatements(branch: AnyNode): AnyNode[] {
+function branchStatements(branch: Statement): Statement[] {
   return branch.type === "BlockStatement" ? branch.body : [branch];
 }
 
-function isStraightLine(statement: AnyNode) {
+function isStraightLine(statement: Statement) {
   return (
     statement.type === "VariableDeclaration" ||
     (statement.type === "ExpressionStatement" &&
-      unwrapExpression(statement.expression, TYPE_PARENS_CHAIN)?.type === "CallExpression")
+      unwrapExpression(statement.expression, TYPE_PARENS_CHAIN).type === "CallExpression")
   );
 }
 
-function straightLineReturn(statements: AnyNode[]) {
+function straightLineReturn(statements: Statement[]): ReturnStatement | null {
   for (const statement of statements) {
     if (statement.type === "ReturnStatement") return statement;
     if (!isStraightLine(statement)) break;
@@ -404,16 +414,15 @@ function straightLineReturn(statements: AnyNode[]) {
 }
 
 function refreshesPayload(
-  fn: AnyNode,
-  statements: AnyNode[],
+  fn: FunctionNode,
+  statements: Statement[],
   binding: CacheBinding,
-  matchesKey: (writeKey: AnyNode) => boolean,
+  matchesKey: (writeKey: Node | undefined) => boolean,
   field: string,
   mustReturn: boolean,
 ) {
-  const locals: AnyNode[] = [];
-  for (let index = 0; index < statements.length; index++) {
-    const statement = statements[index];
+  const locals: VariableDeclarator[] = [];
+  for (const [index, statement] of statements.entries()) {
     if (statement.type === "VariableDeclaration") {
       if (statement.kind === "const") locals.push(...statement.declarations);
       continue;
@@ -422,10 +431,16 @@ function refreshesPayload(
       statement.type === "ExpressionStatement"
         ? unwrapExpression(statement.expression, TYPE_PARENS_CHAIN)
         : null;
+    // Other writes cannot pass the checks below: a `new` call has no `set` method parent, and a
+    // binary or logical `left` is never a plain assignment, so only these two shapes are read.
     const target =
       binding.kind === "map"
-        ? unwrapExpression(write?.callee, TYPE_PARENS_CHAIN)?.object
-        : write?.left;
+        ? write?.type === "CallExpression"
+          ? memberObject(unwrapExpression(write.callee, TYPE_PARENS_CHAIN))
+          : undefined
+        : write?.type === "AssignmentExpression"
+          ? write.left
+          : undefined;
     if (
       target?.type !== "Identifier" ||
       target.name !== binding.name ||
@@ -434,21 +449,16 @@ function refreshesPayload(
       if (isStraightLine(statement)) continue;
       return false;
     }
-    const entry =
-      binding.kind === "map"
-        ? mapMethod(target) === "set" &&
-          matchesKey(write.arguments[0]) &&
-          unwrapExpression(write.arguments[1], TYPE_PARENS_CHAIN)
-        : write.type === "AssignmentExpression" &&
-          write.operator === "=" &&
-          unwrapExpression(write.right, TYPE_PARENS_CHAIN);
+    let entry: Node | undefined;
+    if (write?.type === "CallExpression") {
+      if (mapMethod(target) === "set" && matchesKey(write.arguments.at(0)))
+        entry = unwrapExpression(write.arguments.at(1), TYPE_PARENS_CHAIN);
+    } else if (write?.type === "AssignmentExpression" && write.operator === "=") {
+      entry = unwrapExpression(write.right, TYPE_PARENS_CHAIN);
+    }
     if (entry?.type !== "ObjectExpression") return false;
     const property = entry.properties.findLast(
-      (item: AnyNode) =>
-        item.type === "SpreadElement" ||
-        item.computed ||
-        item.key?.name === field ||
-        item.key?.value === field,
+      (item) => item.type === "SpreadElement" || item.computed || propertyName(item) === field,
     );
     const stored =
       property?.type === "Property" && !property.computed
@@ -459,7 +469,7 @@ function refreshesPayload(
         ? unwrapExpression(
             locals.findLast(
               (local) =>
-                local.id?.type === "Identifier" &&
+                local.id.type === "Identifier" &&
                 local.id.name === stored.name &&
                 resolvesToBinding(stored, stored.name, fn, local),
             )?.init,
@@ -468,23 +478,33 @@ function refreshesPayload(
         : stored;
     return (
       value?.type === "AwaitExpression" &&
-      unwrapExpression(value.argument, TYPE_PARENS_CHAIN)?.type === "CallExpression" &&
+      unwrapExpression(value.argument, TYPE_PARENS_CHAIN).type === "CallExpression" &&
       (!mustReturn || straightLineReturn(statements.slice(index + 1)) !== null)
     );
   }
   return false;
 }
 
+function memberObject(node: Node | null | undefined) {
+  return node?.type === "MemberExpression" ? node.object : undefined;
+}
+
 function sameKey(
-  fn: AnyNode,
-  read: AnyNode,
-  write: AnyNode,
-  guard: AnyNode,
+  fn: FunctionNode,
+  read: Node | null | undefined,
+  write: Node | undefined,
+  guard: IfStatement,
   scopeReferences: ScopeReferences,
 ) {
   const first = unwrapExpression(read, TYPE_PARENS_CHAIN);
   const second = unwrapExpression(write, TYPE_PARENS_CHAIN);
-  if (first?.type === "Identifier" && second?.type === "Identifier" && first.name === second.name) {
+  if (
+    read &&
+    write &&
+    first?.type === "Identifier" &&
+    second?.type === "Identifier" &&
+    first.name === second.name
+  ) {
     const references = scopeReferences();
     const variable = references.get(first.start)?.resolved;
     if (!variable || variable !== references.get(second.start)?.resolved) return false;
@@ -492,7 +512,7 @@ function sameKey(
     const writes = variable.references.filter((reference) => reference.isWrite());
     if (!writes.length) return true;
     if (hasInterveningLoopKeyWrite(fn, read, write, guard, writes)) return false;
-    const [definition] = variable.defs;
+    const definition = variable.defs.at(0);
     if (
       variable.defs.length === 1 &&
       definition?.type === "Variable" &&
@@ -509,10 +529,10 @@ function sameKey(
 }
 
 function hasInterveningLoopKeyWrite(
-  fn: AnyNode,
-  read: AnyNode,
-  write: AnyNode,
-  guard: AnyNode,
+  fn: FunctionNode,
+  read: Node,
+  write: Node,
+  guard: IfStatement,
   writes: ScopeReference[],
 ) {
   const declaration = parentOf(parentOf(parentOf(read)));
@@ -523,10 +543,10 @@ function hasInterveningLoopKeyWrite(
     declaration.end <= guard.start &&
     declaration.end <= write.start &&
     Math.max(guard.end, write.end) <= block.end;
-  const loops = new Set<AnyNode>();
+  const loops = new Set<Loop>();
   for (const access of [read, write]) {
     for (let node = parentOf(access); node && node !== fn; node = parentOf(node)) {
-      if (LOOP_TYPES.has(node.type)) loops.add(node);
+      if (isLoop(node)) loops.add(node);
     }
   }
   return [...loops].some((loop) => {
@@ -549,7 +569,20 @@ function hasInterveningLoopKeyWrite(
   });
 }
 
-function writesBeforeLookup(fn: AnyNode, read: AnyNode, write: AnyNode, writes: ScopeReference[]) {
+function isLoop(node: Node): node is Loop {
+  switch (node.type) {
+    case "ForStatement":
+    case "ForOfStatement":
+    case "ForInStatement":
+    case "WhileStatement":
+    case "DoWhileStatement":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function writesBeforeLookup(fn: FunctionNode, read: Node, write: Node, writes: ScopeReference[]) {
   const declarator = parentOf(parentOf(read));
   const declaration = parentOf(declarator);
   const lookupBlock = parentOf(declaration);
@@ -564,7 +597,7 @@ function writesBeforeLookup(fn: AnyNode, read: AnyNode, write: AnyNode, writes: 
 
   const prefixes: [number, number][] = [[declaration.start, declarator.start]];
   for (
-    let statement = declaration;
+    let statement: Node | undefined = declaration;
     statement && statement !== fn;
     statement = parentOf(statement)
   ) {
@@ -581,30 +614,27 @@ function writesBeforeLookup(fn: AnyNode, read: AnyNode, write: AnyNode, writes: 
   );
 }
 
-function walkFunctionBody(node: AnyNode, visit: (node: AnyNode) => void) {
+/** Visits every node under `node` without entering the functions it declares. */
+function walkFunctionBody(node: unknown, visit: (node: Node) => void) {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
     for (const child of node) walkFunctionBody(child, visit);
     return;
   }
-  if (typeof node.type === "string") visit(node);
-  if (node !== parentOf(node) && FUNCTION_TYPES.has(node.type)) return;
-  for (const [key, value] of Object.entries(node)) {
-    if (key === "__doctorParent") continue;
-    if (Array.isArray(value)) {
-      for (const child of value) walkFunctionBody(child, visit);
-    } else if (value && typeof value === "object") {
-      walkFunctionBody(value, visit);
-    }
+  if (isNode(node)) {
+    visit(node);
+    if (isFunctionNode(node)) return;
   }
+  // The parent link is non-enumerable, so `Object.entries` only yields children.
+  for (const value of Object.values(node)) walkFunctionBody(value, visit);
 }
 
-function clockLocals(fn: AnyNode) {
+function clockLocals(fn: FunctionNode) {
   const names = new Set<string>();
   walkFunctionBody(fn.body, (node) => {
     if (
       node.type === "VariableDeclarator" &&
-      node.id?.type === "Identifier" &&
+      node.id.type === "Identifier" &&
       nearestFunctionOrProgram(node) === fn &&
       readsClock(node.init, names)
     )
@@ -613,53 +643,51 @@ function clockLocals(fn: AnyNode) {
   return names;
 }
 
-function readsClock(node: AnyNode, locals: Set<string>) {
+function readsClock(node: Node | null | undefined, locals: Set<string>) {
   return mentions(node, (item) => {
     if (item.type === "Identifier" && locals.has(item.name) && isValueReference(item)) return true;
     if (item.type !== "CallExpression") return false;
     const callee = unwrapExpression(item.callee, TYPE_PARENS_CHAIN);
-    if (CLOCK_CALLS.has(memberName(callee))) return true;
-    return memberName(callee) === "getTime" && isNew(callee.object, "Date");
+    if (CLOCK_CALLS.has(calleePath(callee))) return true;
+    return (
+      callee.type === "MemberExpression" &&
+      calleePath(callee) === "getTime" &&
+      isNew(callee.object, "Date")
+    );
   });
 }
 
-function mentions(node: AnyNode, predicate: (node: AnyNode) => boolean) {
+function mentions(node: Node | null | undefined, predicate: (node: Node) => boolean) {
   let found = false;
-  walkScriptLocal(node, (item) => {
+  walkScriptLocal(node, (item: Node) => {
     if (!found && predicate(item)) found = true;
   });
   return found;
 }
 
-function resolvesToModuleBinding(node: AnyNode, name: string) {
+function resolvesToModuleBinding(node: Node, name: string) {
   return resolvesToBinding(node, name, null);
 }
 
 // `node` refers to the `name` bound by `owner` (a function's parameter), or by the module when
 // `owner` is null, rather than to a nearer declaration.
 function resolvesToBinding(
-  node: AnyNode,
+  node: Node,
   name: string,
-  owner: AnyNode,
-  expectedDeclarator?: AnyNode,
+  owner: Node | null,
+  expectedDeclarator?: Node,
 ) {
   for (let current = parentOf(node); current; current = parentOf(current)) {
     if (current === owner || current.type === "Program") return true;
-    if (FUNCTION_TYPES.has(current.type)) {
-      if (current.id?.name === name && current.type === "FunctionExpression") return false;
-      if (current.params?.some((param: AnyNode) => bindsName(param, name))) return false;
+    if (isFunctionNode(current)) {
+      if (current.type === "FunctionExpression" && current.id?.name === name) return false;
+      if (current.params.some((param) => bindsName(param, name))) return false;
       if (declaresVar(current.body, name)) return false;
-    } else if (BLOCK_TYPES.has(current.type) || current.type === "CatchClause") {
+    } else {
       if (current.type === "CatchClause" && bindsName(current.param, name)) return false;
-      const statements =
-        current.type === "BlockStatement" || current.type === "StaticBlock"
-          ? current.body
-          : current.type === "SwitchCase"
-            ? current.consequent
-            : [current.init ?? current.left];
       if (
-        statements.some(
-          (statement: AnyNode) =>
+        lexicalStatements(current).some(
+          (statement) =>
             declaresLexical(statement, name) && !containsNode(statement, expectedDeclarator),
         )
       )
@@ -669,55 +697,73 @@ function resolvesToBinding(
   return false;
 }
 
-function containsNode(root: AnyNode, target?: AnyNode): boolean {
-  if (!target) return false;
-  if (root === target) return true;
-  for (const [key, value] of Object.entries(root)) {
-    if (key === "__doctorParent") continue;
-    if (Array.isArray(value)) {
-      if (value.some((child) => child && typeof child === "object" && containsNode(child, target)))
-        return true;
-    } else if (value && typeof value === "object" && containsNode(value, target)) {
-      return true;
-    }
+/** The statements of a block or loop head whose lexical declarations scope to it. */
+function lexicalStatements(node: Node): readonly (Node | null)[] {
+  switch (node.type) {
+    case "BlockStatement":
+    case "StaticBlock":
+      return node.body;
+    case "SwitchCase":
+      return node.consequent;
+    case "ForStatement":
+      return [node.init];
+    case "ForOfStatement":
+    case "ForInStatement":
+      return [node.left];
+    default:
+      return [];
   }
-  return false;
 }
 
-function declaresLexical(statement: AnyNode, name: string): boolean {
+function containsNode(root: Node | null, target?: Node): boolean {
+  if (!target || !root) return false;
+  return containsValue(root, target);
+}
+
+function containsValue(value: unknown, target: Node): boolean {
+  if (value === target) return true;
+  if (!value || typeof value !== "object") return false;
+  // The parent link is non-enumerable, so `Object.values` only yields children.
+  return Object.values(value).some((child: unknown) => containsValue(child, target));
+}
+
+function declaresLexical(statement: Node | null, name: string): boolean {
   if (!statement) return false;
   if (statement.type === "VariableDeclaration")
-    return statement.declarations.some((item: AnyNode) => bindsName(item.id, name));
+    return statement.declarations.some((item) => bindsName(item.id, name));
   return (
     (statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration") &&
     statement.id?.name === name
   );
 }
 
-function declaresVar(body: AnyNode, name: string) {
+function declaresVar(body: Node | null, name: string) {
   let found = false;
-  walkScriptLocal(body, (node) => {
+  walkScriptLocal(body, (node: Node) => {
     if (found || node.type !== "VariableDeclaration" || node.kind !== "var") return;
     if (nearestFunctionOrProgram(node) !== parentOf(body)) return;
-    found = node.declarations.some((item: AnyNode) => bindsName(item.id, name));
+    found = node.declarations.some((item) => bindsName(item.id, name));
   });
   return found;
 }
 
-function bindsName(pattern: AnyNode, name: string): boolean {
+function bindsName(pattern: Node | null, name: string): boolean {
   if (!pattern) return false;
   if (pattern.type === "Identifier") return pattern.name === name;
   if (pattern.type === "AssignmentPattern") return bindsName(pattern.left, name);
   if (pattern.type === "RestElement") return bindsName(pattern.argument, name);
   if (pattern.type === "ArrayPattern")
-    return pattern.elements.some((item: AnyNode) => bindsName(item, name));
+    return pattern.elements.some((item) => bindsName(item, name));
   if (pattern.type === "ObjectPattern")
-    return pattern.properties.some((item: AnyNode) => bindsName(item.value ?? item.argument, name));
+    return pattern.properties.some((item) =>
+      bindsName(item.type === "RestElement" ? item.argument : item.value, name),
+    );
   if (pattern.type === "TSParameterProperty") return bindsName(pattern.parameter, name);
   return false;
 }
 
-function isValueReference(node: AnyNode) {
+// Unlike prefer-route-method-suffix's copy, a declarator id is no reference and a computed key is.
+function isValueReference(node: Node) {
   const parent = parentOf(node);
   if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed)
     return false;
@@ -726,20 +772,21 @@ function isValueReference(node: AnyNode) {
   return !(parent?.type === "VariableDeclarator" && parent.id === node);
 }
 
-function memberName(node: AnyNode): string {
-  if (node?.type === "Identifier") return node.name;
-  if (node?.type === "MemberExpression" && !node.computed)
-    return node.object?.type === "Identifier"
-      ? `${node.object.name}.${node.property?.name}`
-      : (node.property?.name ?? "");
+/** `now` for `now()`, `Date.now` for `Date.now()`, `getTime` for `x.y.getTime()`. */
+function calleePath(node: Node): string {
+  if (node.type === "Identifier") return node.name;
+  if (node.type === "MemberExpression" && !node.computed)
+    return node.object.type === "Identifier"
+      ? `${node.object.name}.${node.property.name}`
+      : node.property.name;
   return "";
 }
 
-function isNew(node: AnyNode, name: string) {
+function isNew(node: Node | null | undefined, name: string) {
   const value = unwrapExpression(node, TYPE_PARENS_CHAIN);
   return (
     value?.type === "NewExpression" &&
-    value.callee?.type === "Identifier" &&
+    value.callee.type === "Identifier" &&
     value.callee.name === name
   );
 }

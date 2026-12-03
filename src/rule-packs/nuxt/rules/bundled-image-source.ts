@@ -1,7 +1,7 @@
 import { basename, isAbsolute, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
-import { configFiles } from "../../nitro/rules/server-layout.js";
+import { configFiles } from "../../nitro/rules/nitro-static-config.js";
 import { staticString } from "./nuxt/import-boundaries.js";
 import {
   exportedConfigObject,

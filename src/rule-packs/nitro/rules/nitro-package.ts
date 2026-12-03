@@ -8,11 +8,34 @@ import {
   findDefaultNuxtModuleDefinition,
   packageModuleCandidates,
 } from "../../../core/internal/nuxt-module-inventory.js";
-import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
-import { parseScript } from "../../../core/internal/script.js";
+import {
+  analyzeScript,
+  scopeDialect,
+  type ScriptScope,
+} from "../../../core/internal/script-scope.js";
+import { parseScript, parseScriptResult } from "../../../core/internal/script.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
-import type { AnyNode } from "./shared.js";
 import { isRecord } from "../../../core/internal/utils.js";
+import {
+  scopeProgram,
+  memberName,
+  propertyKey,
+  propertyName,
+  scopeNode,
+  staticString,
+  walk,
+  type Node,
+} from "../../../core/ast.js";
+import type {
+  Declaration,
+  ExportAllDeclaration,
+  ExportNamedDeclaration,
+  ExportSpecifier,
+  Expression,
+  ImportDeclaration,
+  ImportDeclarationSpecifier,
+  ModuleExportName,
+} from "oxc-parser";
 
 export interface PackageManifest {
   name?: string;
@@ -54,7 +77,7 @@ export function owningPackage(ctx: RuleContext): OwningPackage | undefined {
     dir,
     path: root === "." ? relativePath : relativePath.slice(root.length + 1),
     framework: packages.find((item) => item.root === root)?.framework ?? ctx.project.framework,
-    manifest: manifest as PackageManifest,
+    manifest,
   };
 }
 
@@ -175,178 +198,207 @@ interface RegisteredServerFiles {
   unselected: Set<string>;
 }
 
-function registeredServerFiles(ctx: RuleContext, entry: string): RegisteredServerFiles {
-  const key = `nitro:module-server-files:${entry}`;
+/** The module entry being read and the scope references of its source. */
+interface ModuleEntry {
+  ctx: RuleContext;
+  file: string;
+  references: ScriptScope["references"];
+}
+
+function registeredServerFiles(ctx: RuleContext, file: string): RegisteredServerFiles {
+  const key = `nitro:module-server-files:${file}`;
   const cached = ctx.cache.get<RegisteredServerFiles>(key);
   if (cached) return cached;
-  const text = ctx.fs.readText(entry);
+  const text = ctx.fs.readText(file);
   const scope =
     text && /\badd(?:(?:Dev)?ServerHandler|(?:Nitro|Server)Plugin)\b/.test(text)
-      ? analyzeScript(text, scopeDialect(entry))
+      ? analyzeScript(text, scopeDialect(file))
       : null;
   const files: RegisteredServerFiles = { selected: new Set(), unselected: new Set() };
   if (scope) {
-    const { ast, references } = scope;
-    const binding = (node: AnyNode) => {
-      const defs = references.get(node)?.resolved?.defs;
-      return defs?.length === 1 ? defs[0] : undefined;
-    };
-    const imported = (node: AnyNode, sources: string[]): string | undefined => {
-      const identifier = node?.type === "MemberExpression" ? node.object : node;
-      const def = binding(identifier);
-      if (
-        def?.type !== "ImportBinding" ||
-        def.parent.type !== "ImportDeclaration" ||
-        !sources.includes(def.parent.source.value)
-      )
-        return;
-      if (def.parent.importKind === "type") return;
-      if (
-        node === identifier &&
-        def.node.type === "ImportSpecifier" &&
-        def.node.importKind !== "type"
-      )
-        return propertyName(def.node.imported);
-      if (node !== identifier && !node.computed && def.node.type === "ImportNamespaceSpecifier")
-        return propertyName(node.property);
-    };
-    const kit = (node: AnyNode) => imported(node, ["@nuxt/kit", "nuxt/kit"]);
-    const url = (node: AnyNode): URL | undefined => {
-      if (
-        node?.type === "MemberExpression" &&
-        !node.computed &&
-        node.property?.name === "url" &&
-        node.object?.type === "MetaProperty" &&
-        node.object.meta?.name === "import" &&
-        node.object.property?.name === "meta"
-      )
-        return pathToFileURL(entry);
-      if (
-        node?.type !== "NewExpression" ||
-        node.callee?.name !== "URL" ||
-        references.get(node.callee)?.resolved?.defs.length ||
-        node.arguments?.length !== 2
-      )
-        return;
-      const base = url(node.arguments[1]);
-      const path = stringLiteral(node.arguments[0]);
-      if (base && path !== undefined) return new URL(path, base);
-    };
-    const urlPath = (node: AnyNode) => {
-      try {
-        const value = url(node);
-        return value?.protocol === "file:" ? normalize(fileURLToPath(value)) : undefined;
-      } catch {
-        return undefined;
-      }
-    };
-    const toPath = (node: AnyNode) =>
-      node?.type === "CallExpression" &&
-      imported(node.callee, ["node:url", "url"]) === "fileURLToPath" &&
-      node.arguments?.length === 1;
-    const resolverBase = (node: AnyNode) => {
-      if (
-        node?.type !== "CallExpression" ||
-        kit(node.callee) !== "createResolver" ||
-        node.arguments?.length !== 1
-      )
-        return;
-      const argument = node.arguments[0];
-      if (toPath(argument)) return urlPath(argument.arguments[0]);
-      const path = urlPath(argument);
-      return path && dirname(path);
-    };
-    const target = (node: AnyNode): string | undefined => {
-      if (node?.type !== "CallExpression") return urlPath(node);
-      if (toPath(node)) return urlPath(node.arguments[0]);
-      const callee = node.callee;
-      const resolverObject =
-        callee?.type === "MemberExpression" &&
-        !callee.computed &&
-        callee.property?.name === "resolve";
-      const receiver = resolverObject ? callee.object : callee;
-      const directBase = resolverObject && resolverBase(receiver);
-      const def = binding(receiver);
-      const declarator =
-        def?.type === "Variable" && def.parent?.kind === "const" ? def.node : undefined;
-      const destructured =
-        declarator?.id.type === "ObjectPattern" &&
-        declarator.id.properties.some(
-          (property: AnyNode) =>
-            property.type === "Property" &&
-            !property.computed &&
-            propertyName(property.key) === "resolve" &&
-            property.value === def?.name,
-        );
-      const base =
-        directBase ||
-        ((resolverObject ? declarator?.id.type === "Identifier" : destructured)
-          ? resolverBase(declarator?.init)
-          : undefined);
-      const paths = (node.arguments as AnyNode[]).map(stringLiteral);
-      if (base && paths.length && paths.every((path) => path !== undefined))
-        return resolve(base, ...paths);
-    };
-    const add = (value: AnyNode, into: Set<string>) => {
-      const path = target(value);
-      const file = path && sourceFile(ctx, path);
-      if (file) into.add(file);
-    };
-    const addRegistration = (value: AnyNode, precedence: string[]) => {
-      if (value?.type !== "ObjectExpression") {
-        add(value, files.selected);
-        return;
-      }
-      if (
-        value.properties.some(
-          (property: AnyNode) =>
-            property.type !== "Property" ||
-            property.computed ||
-            !precedence.includes(propertyName(property.key) ?? ""),
-        )
-      )
-        return;
-      const [selected, ...unselected] = precedence
-        .map((name) => objectProperty(value, name))
-        .filter(Boolean);
-      add(selected, files.selected);
-      for (const variant of unselected) add(variant, files.unselected);
-    };
-    walk(ast, (node) => {
+    const program = scopeProgram(scope);
+    const entry: ModuleEntry = { ctx, file, references: scope.references };
+    walk(program, (node) => {
       if (node.type !== "CallExpression") return;
-      const name = kit(node.callee);
+      const name = kitImport(entry, node.callee);
       if (!name) return;
-      const argument = node.arguments?.[0];
-      if (SERVER_PLUGINS.has(name)) addRegistration(argument, NITRO_PLUGIN_VARIANTS);
+      const argument = node.arguments.at(0);
+      if (SERVER_PLUGINS.has(name)) addRegistration(entry, files, argument, NITRO_PLUGIN_VARIANTS);
       if (SERVER_HANDLERS.has(name))
-        addRegistration(objectProperty(argument, "handler"), NITRO_HANDLER_VARIANTS);
+        addRegistration(entry, files, objectProperty(argument, "handler"), NITRO_HANDLER_VARIANTS);
     });
   }
   ctx.cache.set(key, files);
   return files;
 }
 
-function propertyName(node: AnyNode): string | undefined {
-  return node?.type === "Identifier" ? node.name : stringLiteral(node);
+function singleDefinition(entry: ModuleEntry, node: Node | undefined) {
+  const defs = entry.references.get(node)?.resolved?.defs;
+  return defs?.length === 1 ? defs.at(0) : undefined;
 }
 
-export function objectProperty(node: AnyNode, name: string): AnyNode {
+/** The name `node` imports from one of `sources`: `name` or `namespace.name`. */
+function importedNameFrom(
+  entry: ModuleEntry,
+  node: Node | undefined,
+  sources: string[],
+): string | undefined {
+  const member = node?.type === "MemberExpression" ? node : undefined;
+  const def = singleDefinition(entry, member ? member.object : node);
+  if (
+    def?.type !== "ImportBinding" ||
+    def.parent.type !== "ImportDeclaration" ||
+    !sources.includes(def.parent.source.value) ||
+    def.parent.importKind === "type"
+  )
+    return;
+  if (!member)
+    return def.node.type === "ImportSpecifier" && def.node.importKind !== "type"
+      ? propertyKey(scopeNode(def.node.imported), false)
+      : undefined;
+  if (!member.computed && def.node.type === "ImportNamespaceSpecifier") return memberName(member);
+}
+
+function kitImport(entry: ModuleEntry, node: Node | undefined) {
+  return importedNameFrom(entry, node, ["@nuxt/kit", "nuxt/kit"]);
+}
+
+/** The URL `import.meta.url` or `new URL("path", base)` evaluates to in the module entry. */
+function staticUrl(entry: ModuleEntry, node: Node | undefined): URL | undefined {
+  if (
+    node?.type === "MemberExpression" &&
+    !node.computed &&
+    node.property.name === "url" &&
+    node.object.type === "MetaProperty" &&
+    node.object.meta.name === "import" &&
+    node.object.property.name === "meta"
+  )
+    return pathToFileURL(entry.file);
+  if (
+    node?.type !== "NewExpression" ||
+    node.callee.type !== "Identifier" ||
+    node.callee.name !== "URL" ||
+    entry.references.get(node.callee)?.resolved?.defs.length ||
+    node.arguments.length !== 2
+  )
+    return;
+  const base = staticUrl(entry, node.arguments.at(1));
+  const path = staticString(node.arguments.at(0));
+  if (base && path !== undefined) return new URL(path, base);
+}
+
+function urlPath(entry: ModuleEntry, node: Node | undefined) {
+  try {
+    const value = staticUrl(entry, node);
+    return value?.protocol === "file:" ? normalize(fileURLToPath(value)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The `url` of `fileURLToPath(url)`, imported from `node:url`. */
+function fileUrlToPathArgument(entry: ModuleEntry, node: Node | undefined): Node | undefined {
+  if (
+    node?.type === "CallExpression" &&
+    importedNameFrom(entry, node.callee, ["node:url", "url"]) === "fileURLToPath" &&
+    node.arguments.length === 1
+  )
+    return node.arguments.at(0);
+}
+
+/** The directory `createResolver(...)` resolves from. */
+function resolverBase(entry: ModuleEntry, node: Node | null | undefined) {
+  if (
+    node?.type !== "CallExpression" ||
+    kitImport(entry, node.callee) !== "createResolver" ||
+    node.arguments.length !== 1
+  )
+    return;
+  const argument = node.arguments.at(0);
+  const fileUrl = fileUrlToPathArgument(entry, argument);
+  if (fileUrl) return urlPath(entry, fileUrl);
+  const path = urlPath(entry, argument);
+  return path && dirname(path);
+}
+
+/** The path a registration names: a URL, or a `resolve(...)` call of a `createResolver` result. */
+function registeredPath(entry: ModuleEntry, node: Node | undefined): string | undefined {
+  if (node?.type !== "CallExpression") return urlPath(entry, node);
+  const fileUrl = fileUrlToPathArgument(entry, node);
+  if (fileUrl) return urlPath(entry, fileUrl);
+  const callee = node.callee;
+  const resolveCall =
+    callee.type === "MemberExpression" && !callee.computed && callee.property.name === "resolve"
+      ? callee
+      : undefined;
+  const receiver = resolveCall ? resolveCall.object : callee;
+  const directBase = resolveCall && resolverBase(entry, receiver);
+  const def = singleDefinition(entry, receiver);
+  const variable = def?.type === "Variable" && def.parent.kind === "const" ? def : undefined;
+  const declarator = variable && scopeNode(variable.node);
+  const declared = declarator?.type === "VariableDeclarator" ? declarator : undefined;
+  const destructured =
+    declared?.id.type === "ObjectPattern" &&
+    declared.id.properties.some(
+      (property) =>
+        property.type === "Property" &&
+        !property.computed &&
+        propertyName(property) === "resolve" &&
+        property.value === scopeNode(variable?.name),
+    );
+  const base =
+    directBase ||
+    ((resolveCall ? declared?.id.type === "Identifier" : destructured)
+      ? resolverBase(entry, declared?.init)
+      : undefined);
+  const paths = node.arguments.map((argument) => staticString(argument));
+  if (base && paths.length && paths.every((path) => path !== undefined))
+    return resolve(base, ...paths);
+}
+
+function addRegisteredFile(entry: ModuleEntry, value: Node | undefined, into: Set<string>) {
+  const path = registeredPath(entry, value);
+  const file = path && sourceFile(entry.ctx, path);
+  if (file) into.add(file);
+}
+
+/** A path, or an object of per-runtime variants where the first of `precedence` wins. */
+function addRegistration(
+  entry: ModuleEntry,
+  files: RegisteredServerFiles,
+  value: Node | undefined,
+  precedence: string[],
+) {
+  if (value?.type !== "ObjectExpression") {
+    addRegisteredFile(entry, value, files.selected);
+    return;
+  }
+  if (
+    value.properties.some(
+      (property) =>
+        property.type !== "Property" ||
+        property.computed ||
+        !precedence.includes(propertyName(property) ?? ""),
+    )
+  )
+    return;
+  const [selected, ...unselected] = precedence
+    .map((name) => objectProperty(value, name))
+    .filter((variant) => variant !== undefined);
+  addRegisteredFile(entry, selected, files.selected);
+  for (const variant of unselected) addRegisteredFile(entry, variant, files.unselected);
+}
+
+export function objectProperty(
+  node: Node | null | undefined,
+  name: string,
+): Expression | undefined {
   if (node?.type !== "ObjectExpression") return undefined;
   const property = node.properties.findLast(
-    (property: AnyNode) =>
-      property.type === "SpreadElement" || property.computed || propertyName(property.key) === name,
+    (property) =>
+      property.type === "SpreadElement" || property.computed || propertyName(property) === name,
   );
   return property?.type === "Property" && !property.computed ? property.value : undefined;
-}
-
-function stringLiteral(node: AnyNode): string | undefined {
-  const value =
-    node?.type === "Literal" || node?.type === "StringLiteral"
-      ? node.value
-      : node?.type === "TemplateLiteral" && !node.expressions?.length
-        ? node.quasis?.[0]?.value?.cooked
-        : undefined;
-  return typeof value === "string" ? value : undefined;
 }
 
 /** The source file a registered path names; the module builder emits `.js` for `.ts` sources. */
@@ -360,17 +412,8 @@ export function sourceFile(ctx: RuleContext, path: string): string | undefined {
   return candidates.find((candidate) => ctx.fs.stat(candidate)?.isFile());
 }
 
-export function walk(node: AnyNode, visit: (node: AnyNode) => void) {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const item of node) walk(item, visit);
-    return;
-  }
-  if (typeof node.type === "string") visit(node);
-  for (const [key, value] of Object.entries(node))
-    if (key !== "parent" && value && typeof value === "object") walk(value, visit);
-}
-
+// Unlike the `relative`-based copies in nitro-config and require-absolute-generated-paths, this
+// compares the raw prefix, so `dir` must already be normalized.
 function isInside(dir: string, file: string) {
   return file.startsWith(`${dir}/`);
 }
@@ -434,27 +477,24 @@ interface ModuleExports {
 
 function moduleExports(ctx: RuleContext, file: string, depth: number): ModuleExports | undefined {
   const text = ctx.fs.readText(file);
-  const ast = text === undefined ? null : parseScript(file, text);
+  const ast = text === undefined ? null : parseScriptResult(file, text).ast;
   if (!ast || depth > 3) return undefined;
   const names = new Set<string>();
   const starSources = new Set<string>();
-  for (const statement of (ast.body ?? []) as AnyNode[]) {
+  for (const statement of ast.body) {
     if (statement.type === "ExportDefaultDeclaration") names.add("default");
     if (statement.type === "ExportNamedDeclaration") {
       if (statement.exportKind === "type") continue;
-      for (const specifier of statement.specifiers ?? []) {
+      for (const specifier of statement.specifiers) {
         if (specifier.exportKind === "type") continue;
-        const exported = specifier.exported?.name ?? specifier.exported?.value;
-        if (typeof exported === "string") names.add(exported);
+        names.add(moduleExportName(specifier.exported));
       }
       for (const name of declarationNames(statement.declaration)) names.add(name);
     }
     if (statement.type !== "ExportAllDeclaration" || statement.exportKind === "type") continue;
-    const source = statement.source?.value;
-    if (typeof source !== "string") return undefined;
+    const source = statement.source.value;
     if (statement.exported) {
-      const exported = statement.exported.name ?? statement.exported.value;
-      if (typeof exported === "string") names.add(exported);
+      names.add(moduleExportName(statement.exported));
       continue;
     }
     let target: string | undefined;
@@ -473,12 +513,19 @@ function moduleExports(ctx: RuleContext, file: string, depth: number): ModuleExp
   return { names, starSources };
 }
 
-function declarationNames(declaration: AnyNode): string[] {
+/** The name an import or export specifier spells: `a` or `"a"`. */
+export function moduleExportName(name: ModuleExportName): string {
+  return name.type === "Literal" ? name.value : name.name;
+}
+
+// Unlike require-default-handler's copy, destructured `export const { a } = x` names are skipped.
+function declarationNames(declaration: Declaration | null): string[] {
   if (!declaration) return [];
-  if (declaration.id?.name) return [declaration.id.name];
-  return (declaration.declarations ?? []).flatMap((item: AnyNode) =>
-    item.id?.type === "Identifier" ? [item.id.name] : [],
-  );
+  if (declaration.type === "VariableDeclaration")
+    return declaration.declarations.flatMap((item) =>
+      item.id.type === "Identifier" ? [item.id.name] : [],
+    );
+  return declaration.id?.type === "Identifier" ? [declaration.id.name] : [];
 }
 
 /** Node resolution of `name/package.json` from `from`, through the run's tracked file system. */
@@ -508,14 +555,29 @@ function packageEntry(manifest: Record<string, unknown>, subpath: string): strin
   return typeof target === "string" ? target : undefined;
 }
 
-/** An import or re-export that loads no runtime value: `import type`, or only `type` specifiers. */
-export function isTypeOnlyModuleReference(node: AnyNode): boolean {
-  if ((node.importKind ?? node.exportKind) === "type") return true;
-  if (node.type === "ExportAllDeclaration") return false;
-  const specifiers: AnyNode[] = node.specifiers ?? [];
-  // `export {} from "h3"` and `import "h3"` still load the module.
+export type ModuleReference = ImportDeclaration | ExportNamedDeclaration | ExportAllDeclaration;
+
+/** The import and re-export declarations: the statements that name a module `source`. */
+export function isModuleReference(node: Node): node is ModuleReference {
   return (
-    specifiers.length > 0 &&
-    specifiers.every((specifier) => (specifier.importKind ?? specifier.exportKind) === "type")
+    node.type === "ImportDeclaration" ||
+    node.type === "ExportNamedDeclaration" ||
+    node.type === "ExportAllDeclaration"
   );
+}
+
+/** A specifier written `type a` inside the braces. */
+export function isTypeSpecifier(specifier: ImportDeclarationSpecifier | ExportSpecifier): boolean {
+  if (specifier.type === "ImportSpecifier") return specifier.importKind === "type";
+  return specifier.type === "ExportSpecifier" && specifier.exportKind === "type";
+}
+
+/** An import or re-export that loads no runtime value: `import type`, or only `type` specifiers. */
+export function isTypeOnlyModuleReference(node: ModuleReference): boolean {
+  if ((node.type === "ImportDeclaration" ? node.importKind : node.exportKind) === "type")
+    return true;
+  if (node.type === "ExportAllDeclaration") return false;
+  const specifiers: (ImportDeclarationSpecifier | ExportSpecifier)[] = node.specifiers;
+  // `export {} from "h3"` and `import "h3"` still load the module.
+  return specifiers.length > 0 && specifiers.every(isTypeSpecifier);
 }

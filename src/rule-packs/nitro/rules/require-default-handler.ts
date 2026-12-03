@@ -1,23 +1,36 @@
+import type { Declaration, ParamPattern, Program } from "oxc-parser";
 import { relative } from "pathe";
 import type { ProjectInfo, RuleContext } from "../../../core/index.js";
+import { isRecord } from "../../../core/internal/utils.js";
 import { diagnostics } from "../diagnostics.js";
-import { type AnyNode, createRule } from "./shared.js";
+import { createRule } from "./shared.js";
+import { formatList } from "./format-list.js";
 import {
   nitroFileRoutePath,
   type NitroServerFile,
   nitroRouteFile,
   runtimeMajor,
 } from "./server-layout.js";
-import { patternNames } from "../../../core/ast.js";
+import {
+  PARENS,
+  patternNames,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+  type WrapperSet,
+} from "../../../core/ast.js";
 
 const RULE_ID = "nitro/routes/require-default-handler";
+// Unlike TYPE_AND_PARENS, a `<T>value` assertion is not looked through.
+const DEFAULT_EXPORT_WRAPPERS: WrapperSet = new Set([
+  ...PARENS,
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+]);
 interface RuntimeExport {
-  node: AnyNode;
+  node: Node;
   names: string[];
-}
-
-interface RequireDefaultHandlerOptions {
-  allowedExports?: string[];
 }
 
 const NON_EVENT_TYPE_KEYWORDS = new Set([
@@ -49,8 +62,8 @@ export const requireDefaultHandler = createRule({
     if (!route) return;
     const allowedExports = new Set(allowedExportsOption(ctx.options));
     return {
-      Program(node: AnyNode) {
-        const { defaultExport, defaultLocal, defaultValue, runtimeExports } = moduleExports(node);
+      Program(node) {
+        const { defaultExport, defaultLocal, defaultValue, runtimeExports } = routeExports(node);
         if (!defaultExport) {
           if (hasCommonJsDefault(node)) return;
           reportMissingHandler(ctx, route, runtimeExports);
@@ -98,7 +111,7 @@ function reportMissingHandler(
       ruleId: RULE_ID,
       severity: "error",
       category: "routing",
-      range: ctx.range(runtimeExports[0]?.node ?? 0),
+      range: ctx.range(runtimeExports.at(0)?.node ?? 0),
     },
   );
 }
@@ -106,7 +119,7 @@ function reportMissingHandler(
 function reportNonHandlerDefault(
   ctx: RuleContext,
   route: NitroServerFile,
-  node: AnyNode,
+  node: Node,
   description: { label: string; name?: string },
 ) {
   const handler =
@@ -124,12 +137,7 @@ function reportNonHandlerDefault(
   );
 }
 
-function reportExtraExports(
-  ctx: RuleContext,
-  route: NitroServerFile,
-  node: AnyNode,
-  names: string[],
-) {
+function reportExtraExports(ctx: RuleContext, route: NitroServerFile, node: Node, names: string[]) {
   ctx.helpers.report(
     ctx,
     node,
@@ -141,12 +149,12 @@ function reportExtraExports(
   );
 }
 
-function moduleExports(program: AnyNode) {
+function routeExports(program: Program) {
   let defaultExport = false;
   let defaultLocal: string | undefined;
-  let defaultValue: AnyNode;
+  let defaultValue: Node | undefined;
   const runtimeExports: RuntimeExport[] = [];
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     if (statement.type === "ExportDefaultDeclaration") {
       defaultExport = true;
       defaultLocal = declaredName(statement.declaration);
@@ -155,12 +163,12 @@ function moduleExports(program: AnyNode) {
       defaultExport = true;
     } else if (statement.type === "ExportAllDeclaration") {
       if (statement.exportKind === "type") continue;
-      const exported = moduleExportName(statement.exported);
+      const exported = nameOf(statement.exported);
       if (exported === "default") defaultExport = true;
       else
         runtimeExports.push({
           node: statement,
-          names: [exported ?? `* from "${statement.source?.value}"`],
+          names: [exported ?? `* from "${statement.source.value}"`],
         });
     } else if (statement.type === "ExportNamedDeclaration") {
       if (statement.exportKind === "type") continue;
@@ -169,13 +177,13 @@ function moduleExports(program: AnyNode) {
         if (!isTypeOnlyDeclaration(statement.declaration))
           names.push(...declarationNames(statement.declaration));
       }
-      for (const specifier of statement.specifiers ?? []) {
+      for (const specifier of statement.specifiers) {
         if (specifier.exportKind === "type") continue;
-        const exported = moduleExportName(specifier.exported);
+        const exported = nameOf(specifier.exported);
         if (exported === "default") {
           defaultExport = true;
           if (!statement.source) {
-            defaultLocal = moduleExportName(specifier.local);
+            defaultLocal = nameOf(specifier.local);
             defaultValue = specifier.local;
           }
         } else if (exported) names.push(exported);
@@ -187,60 +195,50 @@ function moduleExports(program: AnyNode) {
 }
 
 function allowedExportsOption(options: unknown): string[] {
-  const allowed = (options as RequireDefaultHandlerOptions | undefined)?.allowedExports;
-  return Array.isArray(allowed) ? allowed.filter((name) => typeof name === "string") : [];
+  const allowed = isRecord(options) ? options.allowedExports : undefined;
+  return Array.isArray(allowed)
+    ? allowed.filter((name): name is string => typeof name === "string")
+    : [];
 }
 
 // Unknown calls and imports may produce handlers, so only shapes that can never serve an event count.
 function nonHandlerDescription(
-  node: AnyNode,
-  program: AnyNode,
+  node: Node,
+  program: Program,
   resolved = false,
 ): { label: string; name?: string } | undefined {
-  const value = unwrapExpression(node);
-  if (value?.type === "Identifier") {
+  const value = unwrapExpression(node, DEFAULT_EXPORT_WRAPPERS);
+  if (value.type === "Identifier") {
     if (resolved) return undefined;
     const binding = localBinding(program, value.name);
     const description = binding && nonHandlerDescription(binding, program, true);
     return description && { ...description, name: description.name ?? value.name };
   }
   if (
-    value?.type === "FunctionDeclaration" ||
-    value?.type === "FunctionExpression" ||
-    value?.type === "ArrowFunctionExpression"
+    value.type === "FunctionDeclaration" ||
+    value.type === "FunctionExpression" ||
+    value.type === "ArrowFunctionExpression"
   ) {
-    if (!hasNonEventParameters(value.params ?? [])) return undefined;
-    const name = moduleExportName(value.id);
-    const params = (value.params ?? []).flatMap(patternNames).join(", ");
+    if (!hasNonEventParameters(value.params)) return undefined;
+    const name = nameOf(value.id);
+    const params = value.params.flatMap((param) => patternNames(param)).join(", ");
     return { label: `${name ? `${name}(), ` : ""}a function that takes (${params})`, name };
   }
-  if (value?.type === "ClassDeclaration" || value?.type === "ClassExpression") {
-    const name = moduleExportName(value.id);
+  if (value.type === "ClassDeclaration" || value.type === "ClassExpression") {
+    const name = nameOf(value.id);
     return { label: name ? `the class ${name}` : "a class", name };
   }
-  if (value?.type === "ObjectExpression") {
+  if (value.type === "ObjectExpression") {
     return isHandlerObject(value, program) ? undefined : { label: "a plain object" };
   }
-  if (value?.type === "ArrayExpression") return { label: "an array" };
-  if (value?.type === "Literal" || value?.type === "TemplateLiteral")
+  if (value.type === "ArrayExpression") return { label: "an array" };
+  if (value.type === "Literal" || value.type === "TemplateLiteral")
     return { label: "a constant value" };
   return undefined;
 }
 
-function unwrapExpression(node: AnyNode): AnyNode {
-  let current = node;
-  while (
-    current?.type === "ParenthesizedExpression" ||
-    current?.type === "TSAsExpression" ||
-    current?.type === "TSSatisfiesExpression" ||
-    current?.type === "TSNonNullExpression"
-  )
-    current = current.expression;
-  return current;
-}
-
-function localBinding(program: AnyNode, name: string): AnyNode {
-  for (const statement of program.body ?? []) {
+function localBinding(program: Program, name: string): Node | undefined {
+  for (const statement of program.body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
     if (
@@ -249,8 +247,8 @@ function localBinding(program: AnyNode, name: string): AnyNode {
     )
       return declaration;
     if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") continue;
-    for (const declarator of declaration.declarations ?? []) {
-      if (declarator.id?.type === "Identifier" && declarator.id.name === name)
+    for (const declarator of declaration.declarations) {
+      if (declarator.id.type === "Identifier" && declarator.id.name === name)
         return declarator.init ?? undefined;
     }
   }
@@ -258,37 +256,40 @@ function localBinding(program: AnyNode, name: string): AnyNode {
 }
 
 // Nitro calls a route handler with the event alone, so a second required parameter is never filled.
-function hasNonEventParameters(params: AnyNode[]) {
-  const [first, second] = params;
+function hasNonEventParameters(params: ParamPattern[]) {
+  const first = params.at(0);
+  const second = params.at(1);
   if (second && isRequiredParameter(second)) return true;
   if (!first) return false;
   if (first.type === "ArrayPattern") return true;
-  const type = first.typeAnnotation?.typeAnnotation;
+  const type = "typeAnnotation" in first ? first.typeAnnotation?.typeAnnotation : undefined;
   if (!type) return false;
   if (NON_EVENT_TYPE_KEYWORDS.has(type.type)) return true;
   return (
     type.type === "TSTypeReference" &&
-    type.typeName?.type === "Identifier" &&
+    type.typeName.type === "Identifier" &&
     NON_EVENT_TYPE_NAMES.has(type.typeName.name)
   );
 }
 
-function isRequiredParameter(param: AnyNode) {
+function isRequiredParameter(param: ParamPattern) {
   if (param.type === "AssignmentPattern" || param.type === "RestElement") return false;
   if (param.type === "TSParameterProperty") return false;
-  return param.optional !== true;
+  // oxc types a binding's `optional` as `false`, but `b?: T` parses with `optional: true`.
+  const optional: unknown = param.optional;
+  return optional !== true;
 }
 
-function isHandlerObject(node: AnyNode, program?: AnyNode) {
+function isHandlerObject(node: NodeOf<"ObjectExpression">, program?: Program) {
   let hasUnknown = false;
   let hasCallable = false;
   let hasNonCallable = false;
-  for (const property of node.properties ?? []) {
+  for (const property of node.properties) {
     if (property.type !== "Property") {
       hasUnknown = true;
       continue;
     }
-    const key = property.computed ? undefined : moduleExportName(property.key);
+    const key = property.computed ? undefined : nameOf(property.key);
     if (key === undefined) {
       hasUnknown = true;
       continue;
@@ -300,9 +301,8 @@ function isHandlerObject(node: AnyNode, program?: AnyNode) {
   return hasCallable || (hasUnknown && !hasNonCallable);
 }
 
-function isPlausiblyCallable(node: AnyNode, program?: AnyNode): boolean {
-  const value = unwrapExpression(node);
-  if (!value) return true;
+function isPlausiblyCallable(node: Node, program?: Program): boolean {
+  const value = unwrapExpression(node, DEFAULT_EXPORT_WRAPPERS);
   if (
     value.type === "FunctionExpression" ||
     value.type === "ArrowFunctionExpression" ||
@@ -325,56 +325,52 @@ function isPlausiblyCallable(node: AnyNode, program?: AnyNode): boolean {
   return true;
 }
 
-function hasCommonJsDefault(program: AnyNode) {
-  return (program.body ?? []).some((statement: AnyNode) => {
+function hasCommonJsDefault(program: Program) {
+  return program.body.some((statement) => {
     const expression = statement.type === "ExpressionStatement" ? statement.expression : undefined;
     if (expression?.type !== "AssignmentExpression") return false;
     const left = expression.left;
-    if (left?.type !== "MemberExpression" || left.computed) return false;
+    if (left.type !== "MemberExpression" || left.computed) return false;
     const object = left.object;
     const property = left.property;
     return (
-      (object?.type === "Identifier" &&
+      (object.type === "Identifier" &&
         object.name === "module" &&
-        property?.type === "Identifier" &&
+        property.type === "Identifier" &&
         property.name === "exports") ||
-      (object?.type === "Identifier" &&
+      (object.type === "Identifier" &&
         object.name === "exports" &&
-        property?.type === "Identifier" &&
+        property.type === "Identifier" &&
         property.name === "default")
     );
   });
 }
 
-function isTypeOnlyDeclaration(declaration: AnyNode) {
+function isTypeOnlyDeclaration(declaration: Declaration) {
   return (
-    declaration.declare === true ||
+    ("declare" in declaration && declaration.declare === true) ||
     declaration.type === "TSTypeAliasDeclaration" ||
     declaration.type === "TSInterfaceDeclaration" ||
     (declaration.type === "TSEnumDeclaration" && declaration.const === true)
   );
 }
 
-function declarationNames(declaration: AnyNode): string[] {
+// Unlike nitro-package's copy, this names destructured bindings too.
+function declarationNames(declaration: Declaration): string[] {
   if (declaration.type === "VariableDeclaration")
-    return declaration.declarations.flatMap((item: AnyNode) => patternNames(item.id));
-  const name = declaredName(declaration) ?? moduleExportName(declaration.id);
+    return declaration.declarations.flatMap((item) => patternNames(item.id));
+  const name = nameOf(declaration.id);
   return name ? [name] : [];
 }
 
-function declaredName(node: AnyNode): string | undefined {
-  if (node?.type === "Identifier") return node.name;
-  if (
-    node?.type === "FunctionDeclaration" ||
-    node?.type === "ClassDeclaration" ||
-    node?.type === "TSEnumDeclaration" ||
-    node?.type === "TSModuleDeclaration"
-  )
-    return moduleExportName(node.id);
+function declaredName(node: Node): string | undefined {
+  if (node.type === "Identifier") return node.name;
+  if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration")
+    return nameOf(node.id);
   return undefined;
 }
 
-function moduleExportName(node: AnyNode): string | undefined {
+function nameOf(node: Node | null | undefined): string | undefined {
   if (node?.type === "Identifier") return node.name;
   if (node?.type === "Literal" && typeof node.value === "string") return node.value;
   return undefined;
@@ -386,7 +382,5 @@ function utilsDir(project: ProjectInfo, route: NitroServerFile) {
 }
 
 function formatNames(names: string[]) {
-  const quoted = names.map((name) => (name.startsWith("* from") ? `export ${name}` : name));
-  if (quoted.length <= 1) return quoted[0] ?? "";
-  return `${quoted.slice(0, -1).join(", ")} and ${quoted.at(-1)}`;
+  return formatList(names.map((name) => (name.startsWith("* from") ? `export ${name}` : name)));
 }

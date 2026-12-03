@@ -3,14 +3,22 @@ import { fileTextScope, type ScriptScope } from "../../../core/internal/script-s
 import { isNitroHandlerFile } from "./nitro-config.js";
 import {
   nitroHandlerFunctions,
-  reportNode,
   resolvedVariable,
   resolvesToImport,
   walk,
   walkOwnBody,
 } from "./nitro-handlers.js";
-import { type AnyNode, createRule } from "./shared.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import { createRule, report } from "./shared.js";
+import {
+  scopeProgram,
+  declaredVariables,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  TYPE_PARENS_CHAIN_AWAIT,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
+import type { ObjectPropertyKind } from "oxc-parser";
 
 const RULE_ID = "nitro/runtime/no-runtime-config-in-response";
 const RUNTIME_CONFIG_MODULES = new Set([
@@ -41,7 +49,7 @@ export const noRuntimeConfigInResponse = createRule({
         const scope = fileTextScope(ctx);
         if (!scope) return;
         for (const node of leakedConfigs(scope)) {
-          reportNode(
+          report(
             ctx,
             node,
             RULE_ID,
@@ -56,14 +64,15 @@ export const noRuntimeConfigInResponse = createRule({
   },
 });
 
-function isServerRuntimeFile(ctx: RuleContext) {
+/** A Nitro handler file that is not a test or a declaration file. */
+export function isServerRuntimeFile(ctx: RuleContext) {
   const path = ctx.file.relativePath.replace(/\\/g, "/");
   if (TEST_FILE.test(path) || /\.d\.[cm]?ts$/.test(path)) return false;
   return isNitroHandlerFile(ctx, ctx.file.path);
 }
 
-function leakedConfigs(scope: ScriptScope): AnyNode[] {
-  const isConfigCall = (node: AnyNode) =>
+function leakedConfigs(scope: ScriptScope): Node[] {
+  const isConfigCall = (node: Node | null | undefined) =>
     node?.type === "CallExpression" &&
     resolvesToImport(
       scope,
@@ -73,22 +82,21 @@ function leakedConfigs(scope: ScriptScope): AnyNode[] {
     );
   // A `const` bound to the whole config. `let` bindings can be reassigned to something safe.
   const configs = new Set<unknown>();
-  walk(scope, scope.ast, (node) => {
+  walk(scope, scopeProgram(scope), (node) => {
     if (node.type !== "VariableDeclaration" || node.kind !== "const") return;
     for (const declarator of node.declarations) {
-      if (declarator.id?.type !== "Identifier" || !isConfigCall(stripAwait(declarator.init)))
+      if (declarator.id.type !== "Identifier" || !isConfigCall(stripAwait(declarator.init)))
         continue;
-      for (const variable of scope.scopeManager.getDeclaredVariables(declarator))
-        configs.add(variable);
+      for (const variable of declaredVariables(scope, declarator)) configs.add(variable);
     }
   });
-  const isWholeConfig = (node: AnyNode) =>
+  const isWholeConfig = (node: Node | null | undefined) =>
     isConfigCall(node) ||
     (node?.type === "Identifier" && configs.has(resolvedVariable(scope, node)));
-  const leaks: AnyNode[] = [];
+  const leaks: Node[] = [];
   // A config spread has unknown keys, so any later property could overwrite one.
-  const leakFromObject = (object: AnyNode) => {
-    object.properties.forEach((property: AnyNode, index: number) => {
+  const leakFromObject = (object: NodeOf<"ObjectExpression">) => {
+    object.properties.forEach((property, index) => {
       if (property.type === "SpreadElement") {
         if (index === object.properties.length - 1 && isWholeConfig(stripAwait(property.argument)))
           leaks.push(property.argument);
@@ -98,24 +106,24 @@ function leakedConfigs(scope: ScriptScope): AnyNode[] {
       const key = staticKey(property);
       const later = object.properties.slice(index + 1);
       const kept = later.every(
-        (next: AnyNode) => next.type !== "SpreadElement" && (staticKey(next) ?? key) !== key,
+        (next) => next.type !== "SpreadElement" && (staticKey(next) ?? key) !== key,
       );
       if (key !== undefined && kept) leaks.push(property.value);
     });
   };
-  const leak = (value: AnyNode) => {
+  const leak = (value: Node | null | undefined) => {
     let node = stripAwait(value);
     // new Response(object) sends "[object Object]"; only a stringified config leaks through it.
     if (node?.type === "NewExpression" && isGlobal(scope, node.callee, "Response")) {
-      node = stripAwait(node.arguments[0]);
+      node = stripAwait(node.arguments.at(0));
       if (node?.type !== "CallExpression" || !isStringify(scope, node)) return;
     }
     if (
       node?.type === "CallExpression" &&
       (isStringify(scope, node) || isGlobalMethod(scope, node, "Response", "json"))
     )
-      node = stripAwait(node.arguments[0]);
-    if (isWholeConfig(node)) leaks.push(node);
+      node = stripAwait(node.arguments.at(0));
+    if (node && isWholeConfig(node)) leaks.push(node);
     else if (node?.type === "ObjectExpression") leakFromObject(node);
   };
   for (const handler of nitroHandlerFunctions(scope)) {
@@ -130,7 +138,13 @@ function leakedConfigs(scope: ScriptScope): AnyNode[] {
   return leaks;
 }
 
-function staticKey(property: AnyNode): string | undefined {
+/**
+ * Unlike core `propertyKey`, this looks through wrappers and also names number, boolean, null and
+ * bigint literal keys, since `{ 1: a }` overwrites `{ "1": b }`.
+ */
+function staticKey(
+  property: Exclude<ObjectPropertyKind, NodeOf<"SpreadElement">>,
+): string | undefined {
   const key = unwrapExpression(property.key, TYPE_PARENS_CHAIN);
   if (!property.computed && key.type === "Identifier") return key.name;
   if (key.type === "TemplateLiteral" && !key.expressions.length)
@@ -148,8 +162,8 @@ function staticKey(property: AnyNode): string | undefined {
   return undefined;
 }
 
-function isStringify(scope: ScriptScope, call: AnyNode) {
-  const replacer = unwrapExpression(call.arguments[1], TYPE_PARENS_CHAIN);
+function isStringify(scope: ScriptScope, call: NodeOf<"CallExpression">) {
+  const replacer = unwrapExpression(call.arguments.at(1), TYPE_PARENS_CHAIN);
   const unfiltered =
     !replacer ||
     (replacer.type === "Literal" && replacer.value === null) ||
@@ -157,23 +171,26 @@ function isStringify(scope: ScriptScope, call: AnyNode) {
   return unfiltered && isGlobalMethod(scope, call, "JSON", "stringify");
 }
 
-function isGlobalMethod(scope: ScriptScope, call: AnyNode, object: string, method: string) {
+function isGlobalMethod(
+  scope: ScriptScope,
+  call: NodeOf<"CallExpression">,
+  object: string,
+  method: string,
+) {
   const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
   return (
-    callee?.type === "MemberExpression" &&
+    callee.type === "MemberExpression" &&
     !callee.computed &&
-    callee.property?.name === method &&
+    callee.property.name === method &&
     isGlobal(scope, callee.object, object)
   );
 }
 
-function isGlobal(scope: ScriptScope, node: AnyNode, name: string) {
+// Unlike no-implicit-middleware-response's copy, checks the name and requires no binding at all.
+function isGlobal(scope: ScriptScope, node: Node | null | undefined, name: string) {
   return node?.type === "Identifier" && node.name === name && !resolvedVariable(scope, node);
 }
 
-function stripAwait(node: AnyNode): AnyNode {
-  let current = unwrapExpression(node, TYPE_PARENS_CHAIN);
-  while (current?.type === "AwaitExpression")
-    current = unwrapExpression(current.argument, TYPE_PARENS_CHAIN);
-  return current;
+function stripAwait(node: Node | null | undefined) {
+  return unwrapExpression(node, TYPE_PARENS_CHAIN_AWAIT);
 }

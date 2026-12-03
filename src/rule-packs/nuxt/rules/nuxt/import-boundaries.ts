@@ -1,10 +1,10 @@
 import { dirname, isAbsolute, relative, resolve } from "pathe";
 import type { ProjectInfo, RuleContext } from "../../../../core/index.js";
+import { runtimeMajor } from "../../../nitro/rules/server-layout.js";
 import {
   readStaticConfigOptions,
-  runtimeMajor,
   staticOptionValue,
-} from "../../../nitro/rules/server-layout.js";
+} from "../../../nitro/rules/nitro-static-config.js";
 import { inferNuxtAppSourceDirectory } from "./app-source-directory.js";
 import { AnyNode, NUXT_APP_DIRS, toPosixPath } from "./shared.js";
 

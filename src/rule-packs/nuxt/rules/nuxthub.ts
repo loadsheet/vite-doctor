@@ -28,11 +28,8 @@ import {
   routeMethodSuffix,
   variesOnHeaders,
 } from "../../nitro/rules/request-helpers.js";
-import {
-  nitroFileRoutePath,
-  nitroRouteFile,
-  readStaticConfigOptions,
-} from "../../nitro/rules/server-layout.js";
+import { nitroFileRoutePath, nitroRouteFile } from "../../nitro/rules/server-layout.js";
+import { readStaticConfigOptions } from "../../nitro/rules/nitro-static-config.js";
 import { diagnostics } from "../diagnostics.js";
 import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 

@@ -1,19 +1,21 @@
+import type { MemberExpression } from "oxc-parser";
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope } from "../../../core/internal/script-scope.js";
-import { constInitializer, isFunction, memberName, resolvesToImport } from "./nitro-handlers.js";
+import { constInitializer, memberName, resolvesToImport } from "./nitro-handlers.js";
 import {
   isServerEnvFile,
   onlyDevOrOutsideWorkerd,
   standaloneConsumers,
 } from "./process-env-context.js";
+import { createRule, nearestFunctionOrProgram, report, walkScriptLocal } from "./shared.js";
 import {
-  type AnyNode,
-  createRule,
-  nearestFunctionOrProgram,
-  report,
-  walkScriptLocal,
-} from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+  parentOf,
+  scopeNode,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  type Node,
+  isFunctionNode,
+} from "../../../core/ast.js";
 
 const RUNTIME_CONFIG_MODULES = new Set([
   "#imports",
@@ -24,6 +26,8 @@ const RUNTIME_CONFIG_MODULES = new Set([
 ]);
 const PLATFORM_ENV_KEYS = new Set(["NODE_ENV", "VERCEL_ENV"]);
 const RULE_ID = "nitro/runtime/no-process-env-in-server";
+
+type ConfigPropertyTest = (node: Node, key: string) => boolean;
 
 export const noProcessEnvInServer = createRule({
   meta: {
@@ -48,16 +52,17 @@ export const noProcessEnvInServer = createRule({
     const standalone = await standaloneConsumers(ctx);
 
     let processImports: Set<number> | undefined;
-    const isProcessEnv = (node: AnyNode) =>
+    const isProcessEnv = (node: Node) =>
+      node.type === "MemberExpression" &&
       memberName(node) === "env" &&
-      node.object?.type === "Identifier" &&
+      node.object.type === "Identifier" &&
       node.object.name === "process" &&
       (!ctx.helpers.hasLocalBinding(node.object) ||
         (processImports ??= importedProcessReferences(ctx)).has(node.object.start));
 
-    let configReads: ReturnType<typeof runtimeConfigReads> | undefined;
+    let configReads: ConfigPropertyTest | undefined;
     return {
-      MemberExpression(node: AnyNode) {
+      MemberExpression(node) {
         if (!isProcessEnv(node) || ctx.helpers.isTypeOnlyContext(node)) return;
         const parent = parentOf(node);
         const access =
@@ -68,12 +73,13 @@ export const noProcessEnvInServer = createRule({
         if (onlyDevOrOutsideWorkerd(access) || seedsSameEnvKey(access, key, isProcessEnv)) return;
 
         if (standalone) {
-          const owner = nearestFunctionOrProgram(access);
+          const owner: Node | null = nearestFunctionOrProgram(access);
           if (
             owner?.type === "Program" ||
             (owner?.type === "FunctionDeclaration" &&
               parentOf(owner)?.type === "ExportNamedDeclaration" &&
-              standalone.has(owner.id?.name))
+              owner.id !== null &&
+              standalone.has(owner.id.name))
           )
             return;
         }
@@ -101,31 +107,36 @@ export const noProcessEnvInServer = createRule({
   },
 });
 
-function runtimeConfigReads(ctx: RuleContext) {
+/**
+ * Whether a node reads the runtime config property for an env key. The scope is parsed apart from
+ * the rule's AST, so its identifiers are looked up by offset.
+ */
+function runtimeConfigReads(ctx: RuleContext): ConfigPropertyTest {
   const scope = fileTextScope(ctx);
+  if (!scope) return () => false;
   const identifiers = new Map(
     Array.from(
-      scope?.references.values() ?? [],
-      ({ identifier }) => [identifier.range[0], identifier] as const,
+      scope.references.values(),
+      ({ identifier }) => [identifier.range[0], scopeNode(identifier)] as const,
     ),
   );
-  const isCall = (input: AnyNode) => {
+  const isCall = (input: Node | undefined) => {
     const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
-    if (!scope || node?.type !== "CallExpression") return false;
+    if (node?.type !== "CallExpression") return false;
     const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
-    if (callee?.type !== "Identifier") return false;
+    if (callee.type !== "Identifier") return false;
     return resolvesToImport(
       scope,
-      identifiers.get(callee.start ?? callee.range?.[0]),
+      identifiers.get(callee.start),
       "useRuntimeConfig",
       RUNTIME_CONFIG_MODULES,
     );
   };
-  const isProperty = (input: AnyNode, key: string) => {
+  return (input, key) => {
     const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
+    if (node.type !== "MemberExpression") return false;
     const property = memberName(node);
     if (
-      !scope ||
       !property ||
       property
         .replace(/([a-z\d])([A-Z])/g, "$1_$2")
@@ -136,47 +147,46 @@ function runtimeConfigReads(ctx: RuleContext) {
     const object = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
     return isCall(object) || isCall(constInitializer(scope, identifiers.get(object.start)));
   };
-  return isProperty;
 }
 
 function isRuntimeConfigFallback(
-  access: AnyNode,
+  access: MemberExpression,
   key: string,
-  isConfigProperty: (node: AnyNode, key: string) => boolean,
+  isConfigProperty: ConfigPropertyTest,
 ) {
   let returnsFallback = false;
-  const owner = nearestFunctionOrProgram(access);
+  const owner: Node | null = nearestFunctionOrProgram(access);
   for (let parent = parentOf(access); parent && parent !== owner; parent = parentOf(parent)) {
     if (parent.type === "ReturnStatement") returnsFallback = true;
     if (parent.type !== "CatchClause" || !returnsFallback) continue;
-    const tryBlock = parentOf(parent)?.block;
-    let readsSameSetting = false;
-    walkScriptLocal(tryBlock, (node) => {
+    const tryStatement = parentOf(parent);
+    if (tryStatement?.type !== "TryStatement") continue;
+    const reads: MemberExpression[] = [];
+    walkScriptLocal(tryStatement.block, (node: Node) => {
       if (
-        !readsSameSetting &&
         node.type === "MemberExpression" &&
         nearestFunctionOrProgram(node) === owner &&
         !isWriteOnly(node)
       )
-        readsSameSetting = isConfigProperty(node, key);
+        reads.push(node);
     });
-    if (readsSameSetting) return true;
+    if (reads.some((read) => isConfigProperty(read, key))) return true;
   }
   return false;
 }
 
 function isRuntimeConfigAlias(
-  access: AnyNode,
+  access: MemberExpression,
   key: string,
-  isConfigProperty: (node: AnyNode, key: string) => boolean,
+  isConfigProperty: ConfigPropertyTest,
 ) {
   if (!/^[A-Z][A-Z_0-9]+$/.test(key)) return false;
   for (
-    let child = access, parent = parentOf(access);
+    let child: Node = access, parent = parentOf(access);
     parent;
     child = parent, parent = parentOf(parent)
   ) {
-    if (isFunction(parent) || parent.type.endsWith("Statement")) return false;
+    if (isFunctionNode(parent) || parent.type.endsWith("Statement")) return false;
     if (
       parent.type !== "LogicalExpression" ||
       parent.right !== child ||
@@ -196,9 +206,9 @@ function isRuntimeConfigAlias(
 }
 
 function seedsSameEnvKey(
-  access: AnyNode,
+  access: MemberExpression,
   key: string | undefined,
-  isProcessEnv: (node: AnyNode) => boolean,
+  isProcessEnv: (node: Node) => boolean,
 ) {
   if (!key) return false;
   const negation = parentOf(access);
@@ -206,12 +216,13 @@ function seedsSameEnvKey(
   const guard = parentOf(negation);
   if (guard?.type !== "IfStatement" || guard.test !== negation) return false;
   const branch = guard.consequent;
-  const statement = branch.type === "BlockStatement" ? branch.body[0] : branch;
+  const statement = branch.type === "BlockStatement" ? branch.body.at(0) : branch;
   if (statement?.type !== "ExpressionStatement") return false;
   const write = statement.expression;
   return (
     write.type === "AssignmentExpression" &&
     write.operator === "=" &&
+    write.left.type === "MemberExpression" &&
     memberName(write.left) === key &&
     isProcessEnv(write.left.object)
   );
@@ -244,7 +255,7 @@ function importedProcessReferences(ctx: RuleContext): Set<number> {
   return result;
 }
 
-function isWriteOnly(node: AnyNode): boolean {
+function isWriteOnly(node: Node): boolean {
   const parent = node.parent ?? parentOf(node);
   return (
     (parent?.type === "AssignmentExpression" && parent.left === node && parent.operator === "=") ||
