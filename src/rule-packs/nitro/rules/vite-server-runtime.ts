@@ -1,4 +1,24 @@
 import { dirname, normalize, relative, resolve } from "pathe";
+import type {
+  ArrowFunctionExpression,
+  CallExpression,
+  Expression,
+  Function,
+  FunctionBody,
+  MemberExpression,
+  ObjectExpression,
+  Program,
+  VariableDeclarator,
+} from "oxc-parser";
+import {
+  propertyName,
+  scopeNode,
+  TYPE_PARENS_CHAIN,
+  unwrapExpression,
+  walk,
+  type Node,
+  type WrapperSet,
+} from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
 import { projectWorkspacePackages } from "../../../core/internal/applicability.js";
 import {
@@ -6,17 +26,17 @@ import {
   scopeDialect,
   type ScriptScope,
 } from "../../../core/internal/script-scope.js";
-import { parseScript, parseScriptResult } from "../../../core/internal/script.js";
+import { parseScriptResult } from "../../../core/internal/script.js";
+import { isRecord } from "../../../core/internal/utils.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
 import {
+  isModuleReference,
   isPackageRuntimeSource,
   isTypeOnlyModuleReference,
   objectProperty,
   sourceFile,
-  walk,
   type OwningPackage,
 } from "./nitro-package.js";
-import type { AnyNode } from "./shared.js";
 
 const SCRIPT_GLOB = "**/*.{ts,mts,cts,js,mjs,cjs,tsx,jsx}";
 const SOURCE_EXCLUDE = ["**/node_modules/**", "**/dist/**", "**/.output/**", "**/.nitro/**"];
@@ -24,15 +44,7 @@ const FS_MODULES = /^(?:node:)?fs(?:\/promises)?$/;
 const HOOKS = ["config", "configResolved"];
 const INTERPOLATION = "__doctor_unknown_interpolation__";
 const CONFIG_RUNTIME_KEYS = new Set(["nitro", "__proto__", "constructor", "prototype"]);
-const CALLEE_WRAPPERS = new Set([
-  "ChainExpression",
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSInstantiationExpression",
-  "TSNonNullExpression",
-  "TSSatisfiesExpression",
-  "TSTypeAssertion",
-]);
+const CALLEE_WRAPPERS: WrapperSet = new Set([...TYPE_PARENS_CHAIN, "TSInstantiationExpression"]);
 
 export function isViteServerRuntime(ctx: RuleContext, owner: OwningPackage): boolean {
   const key = `nitro:vite-server-runtime:${owner.dir}`;
@@ -67,11 +79,12 @@ export function isViteServerRuntime(ctx: RuleContext, owner: OwningPackage): boo
     if (runtime.has(file) || !isOwnedSource(file)) continue;
     runtime.add(file);
     const text = ctx.fs.readText(file);
-    const ast = text && parseScript(file, text);
+    const ast = text ? parseScriptResult(file, text).ast : null;
     if (!ast) continue;
-    for (const node of ast.body as AnyNode[]) {
+    for (const node of ast.body) {
+      if (!isModuleReference(node) || isTypeOnlyModuleReference(node)) continue;
       const specifier = node.source?.value;
-      if (typeof specifier !== "string" || isTypeOnlyModuleReference(node)) continue;
+      if (specifier === undefined) continue;
       const next = specifier.startsWith(".")
         ? sourceFile(ctx, resolve(dirname(file), specifier))
         : selfExportSource(ctx, owner, specifier);
@@ -84,8 +97,15 @@ export function isViteServerRuntime(ctx: RuleContext, owner: OwningPackage): boo
 
 type HandlerPath = string | object;
 type ValueState = "unknown" | "nullish" | "falsy" | "truthy";
+type References = ScriptScope["references"];
+/** A function `trace` runs: a Vite hook, or a helper the hook calls. */
+type TracedFunction = Function | ArrowFunctionExpression;
 
-function valueState(node: AnyNode): ValueState {
+/** Member names from the outside in: `config.nitro` and `config.nitro.handlers`. */
+const NITRO_PATH = ["nitro"];
+const HANDLERS_PATH = ["handlers", "nitro"];
+
+function valueState(node: Node | null | undefined): ValueState {
   switch (node?.type) {
     case "ObjectExpression":
     case "ArrayExpression":
@@ -112,295 +132,427 @@ function logicalAssignment(operator: string, current: ValueState): boolean | und
   }
 }
 
-function generatedHandlerImports({ ast, references }: ScriptScope): Set<string> {
+/** The file's scope and the module specifiers its generated handler files import. */
+interface Analysis {
+  references: References;
+  imports: Set<string>;
+}
+
+/**
+ * The modules that handler files written by a Vite plugin's `config` or `configResolved` hook
+ * import, when the hook registers those files in `config.nitro.handlers`.
+ */
+function generatedHandlerImports(scope: ScriptScope): Set<string> {
+  const program: Program = scope.ast;
   const imports = new Set<string>();
   if (
-    !ast?.body.some(
-      (node: AnyNode) => node.type === "ImportDeclaration" && node.source.value === "vite",
-    )
+    !program.body.some((node) => node.type === "ImportDeclaration" && node.source.value === "vite")
   )
     return imports;
-  const binding = (node: AnyNode) => {
-    const variable = references.get(node)?.resolved;
-    if (
-      variable?.defs.length === 1 &&
-      !variable.references.some((ref) => ref.isWrite() && !ref.init)
-    )
-      return variable.defs[0];
-  };
-  const constant = (node: AnyNode) => {
-    const def = binding(node);
-    if (
-      def?.type === "Variable" &&
-      def.parent.kind === "const" &&
-      def.node.id.type === "Identifier"
-    )
-      return def.node;
-  };
-  const literal = (node: AnyNode): string | undefined => {
-    if (typeof node?.value === "string") return node.value;
-    if (node?.type === "TemplateLiteral")
-      return node.quasis.map((part: AnyNode) => part.value.cooked).join(INTERPOLATION);
-    const declaration = constant(node);
-    if (declaration && declaration.range[0] < node.range[0]) return literal(declaration.init);
-  };
-  const writer = (callee: AnyNode): string | undefined => {
-    const def = binding(callee?.type === "MemberExpression" ? callee.object : callee);
-    if (
-      def?.type !== "ImportBinding" ||
-      def.parent.type !== "ImportDeclaration" ||
-      def.parent.importKind === "type" ||
-      !FS_MODULES.test(def.parent.source.value)
-    )
-      return;
-    if (def.node.type === "ImportSpecifier" && callee.type === "Identifier")
-      return def.node.importKind !== "type"
-        ? def.node.imported.type === "Identifier"
-          ? def.node.imported.name
-          : def.node.imported.value
-        : undefined;
-    if (
-      callee.type === "MemberExpression" &&
-      !callee.computed &&
-      (def.node.type === "ImportNamespaceSpecifier" || def.node.type === "ImportDefaultSpecifier")
-    )
-      return callee.property.name;
-  };
-
-  function trace(
-    callback: AnyNode,
-    writes: Map<HandlerPath, string | undefined>,
-    values: Map<AnyNode, HandlerPath>,
-    active: Set<AnyNode>,
-    hook?: string,
-  ): HandlerPath | undefined {
-    if (!callback?.body || callback.generator || active.has(callback)) return;
-    active.add(callback);
-
-    const path = (node: AnyNode): HandlerPath | undefined => {
-      const def = binding(node);
-      if (def?.type === "Parameter") return values.get(def.name);
-      const declaration = constant(node);
-      if (declaration && values.has(declaration.id)) return values.get(declaration.id);
-      const text = literal(node);
-      if (text !== undefined && !text.includes(INTERPOLATION) && text.length)
-        return normalize(text);
-    };
-    const registered = new Set<HandlerPath>();
-    const returned = new Set<HandlerPath>();
-    const modeledConfigReads = new Set<AnyNode>();
-    let configMayEscape = false;
-    let nitroState: ValueState = "unknown";
-    let handlersState: ValueState = "unknown";
-    const register = (handlers: AnyNode[], paths = registered) => {
-      for (const handler of handlers) {
-        const target = path(objectProperty(handler, "handler"));
-        if (target !== undefined) paths.add(target);
-      }
-    };
-    const registerArray = (node: AnyNode, paths = registered) => {
-      if (node?.type === "ArrayExpression") register(node.elements, paths);
-    };
-    const replaceHandlers = (node: AnyNode, state = valueState(node)) => {
-      handlersState = state;
-      registered.clear();
-      registerArray(node);
-    };
-    const replaceNitroOptions = (node: AnyNode) => {
-      nitroState = valueState(node);
-      if (node?.type !== "ObjectExpression") {
-        replaceHandlers(undefined);
-        return;
-      }
-      const property = node.properties.findLast((entry: AnyNode) => {
-        if (entry.type === "SpreadElement" || entry.computed) return true;
-        const name = entry.key?.name ?? entry.key?.value;
-        return name === "handlers" || name === "__proto__";
-      });
-      if (!property) replaceHandlers(undefined, "nullish");
-      else if (
-        property.type === "Property" &&
-        !property.computed &&
-        property.kind === "init" &&
-        (property.key.name ?? property.key.value) === "handlers"
-      )
-        replaceHandlers(property.value);
-      else replaceHandlers(undefined);
-    };
-    const config = (node: AnyNode) => {
-      const def = binding(node);
-      return hook && def?.type === "Parameter" && def.name === callback.params[0];
-    };
-    const nitro = (node: AnyNode) => isMember(node, "nitro") && config(node.object);
-    const handlers = (node: AnyNode) => isMember(node, "handlers") && nitro(node.object);
-    const mutationTarget = (node: AnyNode) => {
-      if (node?.type === "AssignmentExpression") return node.left;
-      if (
-        node?.type === "UpdateExpression" ||
-        (node?.type === "UnaryExpression" && node.operator === "delete")
-      )
-        return node.argument;
-    };
-    const checkConfigUses = (statement: AnyNode) => {
-      if (!hook || configMayEscape) return;
-      walk(statement, (node) => {
-        if (configMayEscape) return;
-        if (config(callReceiver(node))) {
-          configMayEscape = true;
-          return;
-        }
-        if (node.type === "MemberExpression") {
-          const key = staticKey(node.property, node.computed);
-          if (key !== undefined && !CONFIG_RUNTIME_KEYS.has(key))
-            modeledConfigReads.add(node.object);
-        }
-        if (
-          node.type === "VariableDeclarator" &&
-          node.id.type === "ObjectPattern" &&
-          node.id.properties.every((property: AnyNode) => {
-            if (property.type !== "Property") return false;
-            const key = staticKey(property.key, property.computed);
-            return key !== undefined && !CONFIG_RUNTIME_KEYS.has(key);
-          })
-        )
-          modeledConfigReads.add(node.init);
-        if (node.type !== "Identifier" || modeledConfigReads.has(node)) return;
-        const defs = references.get(node)?.resolved?.defs;
-        if (defs?.some((def) => def.type === "Parameter" && def.name === callback.params[0]))
-          configMayEscape = true;
-      });
-      modeledConfigReads.clear();
-    };
-
-    const evaluate = (
-      node: AnyNode,
-      awaited = false,
-      discarded = false,
-    ): HandlerPath | undefined => {
-      if (node?.type === "AwaitExpression") return evaluate(node.argument, true, discarded);
-      if (node?.type === "CallExpression") {
-        const [target, content] = node.arguments;
-        const method = writer(node.callee);
-        if (method === "writeFileSync" || (method === "writeFile" && awaited)) {
-          const dest = path(target);
-          if (dest !== undefined) writes.set(dest, literal(content));
-        } else if (
-          (isMember(node.callee, "push") || isMember(node.callee, "unshift")) &&
-          handlers(node.callee.object)
-        ) {
-          modeledConfigReads.add(node.callee.object.object.object);
-          register(node.arguments);
-        } else {
-          const def = binding(node.callee);
-          const helper = def?.type === "FunctionName" ? def.node : constant(node.callee)?.init;
-          if (
-            (helper?.type === "FunctionDeclaration" ||
-              helper?.type === "FunctionExpression" ||
-              helper?.type === "ArrowFunctionExpression") &&
-            (!helper.async || awaited)
-          ) {
-            const args = new Map(values);
-            for (const [index, parameter] of (helper.params as AnyNode[]).entries()) {
-              const value = path(node.arguments[index]);
-              if (parameter.type === "Identifier" && value !== undefined)
-                args.set(parameter, value);
-            }
-            return trace(helper, writes, args, active);
-          }
-        }
-      } else if (discarded) {
-        const target = mutationTarget(node);
-        const replacesNitro = nitro(target);
-        if (!configMayEscape && (replacesNitro || handlers(target))) {
-          modeledConfigReads.add(replacesNitro ? target.object : target.object.object);
-          const taken =
-            node.type !== "AssignmentExpression"
-              ? undefined
-              : node.operator === "="
-                ? true
-                : logicalAssignment(node.operator, replacesNitro ? nitroState : handlersState);
-          if (taken === false) return;
-          const replacement = taken === true ? node.right : undefined;
-          if (replacesNitro) replaceNitroOptions(replacement);
-          else replaceHandlers(replacement);
-        }
-      }
-      return path(node);
-    };
-    const result = (node: AnyNode) => {
-      if (hook === "config")
-        registerArray(objectProperty(objectProperty(node, "nitro"), "handlers"), returned);
-      const value = evaluate(node);
-      checkConfigUses(node);
-      return value;
-    };
-    const run = (body: AnyNode): HandlerPath | undefined => {
-      if (body.type !== "BlockStatement") return result(body);
-      for (const statement of body.body as AnyNode[]) {
-        if (statement.type === "ReturnStatement") return result(statement.argument);
-        if (statement.type === "ExpressionStatement") evaluate(statement.expression, false, true);
-        if (statement.type === "VariableDeclaration") {
-          for (const declaration of statement.declarations as AnyNode[]) {
-            const value = evaluate(declaration.init);
-            if (statement.kind === "const" && declaration.id.type === "Identifier")
-              values.set(declaration.id, value ?? {});
-          }
-        }
-        checkConfigUses(statement);
-      }
-    };
-
-    const value = run(callback.body);
-    active.delete(callback);
-    if (!configMayEscape) {
-      for (const target of registered) returned.add(target);
-    }
-    for (const target of returned) {
-      const generated = writes.get(target);
-      if (!generated) continue;
-      const parsed = parseScriptResult("generated.ts", generated);
-      const body = (parsed.ast?.body ?? []) as AnyNode[];
-      if (parsed.errors.length || !body.some((node) => node.type === "ExportDefaultDeclaration"))
-        continue;
-      for (const node of body) {
-        const specifier = node.source?.value;
-        if (
-          typeof specifier === "string" &&
-          !specifier.includes(INTERPOLATION) &&
-          !isTypeOnlyModuleReference(node)
-        )
-          imports.add(specifier);
-      }
-    }
-    return value;
-  }
-
-  walk(ast, (node) => {
+  const analysis: Analysis = { references: scope.references, imports };
+  walk(program, (node) => {
     if (node.type !== "ObjectExpression") return;
     for (const hook of HOOKS) {
       const callback = objectProperty(node, hook);
       if (callback?.type === "FunctionExpression" || callback?.type === "ArrowFunctionExpression")
-        trace(callback, new Map(), new Map(), new Set(), hook);
+        trace(analysis, callback, new Map(), new Map(), new Set(), hook);
     }
   });
   return imports;
 }
 
-function isMember(node: AnyNode, name: string): boolean {
+/** The only definition of a binding that is never reassigned. */
+function binding(references: References, node: Node | null | undefined) {
+  const variable = references.get(node)?.resolved;
+  if (variable?.defs.length === 1 && !variable.references.some((ref) => ref.isWrite() && !ref.init))
+    return variable.defs[0];
+}
+
+function constant(
+  references: References,
+  node: Node | null | undefined,
+): VariableDeclarator | undefined {
+  const def = binding(references, node);
+  if (def?.type !== "Variable" || def.parent.kind !== "const") return;
+  const declarator = scopeNode(def.node);
+  return declarator.type === "VariableDeclarator" && declarator.id.type === "Identifier"
+    ? declarator
+    : undefined;
+}
+
+/** A string the node spells, with `INTERPOLATION` for each template expression. */
+function literal(references: References, node: Node | null | undefined): string | undefined {
+  if (!node) return;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral")
+    return node.quasis.map((part) => part.value.cooked ?? "").join(INTERPOLATION);
+  const declaration = constant(references, node);
+  if (declaration && declaration.start < node.start) return literal(references, declaration.init);
+}
+
+/** The `fs` function a callee names: `writeFileSync` or `fs.writeFile`. */
+function fsFunction(references: References, callee: Expression): string | undefined {
+  const def = binding(references, callee.type === "MemberExpression" ? callee.object : callee);
+  if (
+    def?.type !== "ImportBinding" ||
+    def.parent.type !== "ImportDeclaration" ||
+    def.parent.importKind === "type" ||
+    !FS_MODULES.test(def.parent.source.value)
+  )
+    return;
+  if (def.node.type === "ImportSpecifier" && callee.type === "Identifier")
+    return def.node.importKind !== "type"
+      ? def.node.imported.type === "Identifier"
+        ? def.node.imported.name
+        : def.node.imported.value
+      : undefined;
+  if (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    (def.node.type === "ImportNamespaceSpecifier" || def.node.type === "ImportDefaultSpecifier")
+  )
+    return callee.property.name;
+}
+
+/** What one `trace` call models while it runs a hook or helper body. */
+interface TraceState {
+  analysis: Analysis;
+  callback: TracedFunction;
+  /** The hook `callback` is, or undefined for a helper. */
+  hook: string | undefined;
+  /** Contents written to each path, or undefined when not a static string. */
+  writes: Map<HandlerPath, string | undefined>;
+  /** The path each parameter or const holds. */
+  values: Map<Node, HandlerPath>;
+  /** Functions being traced, so recursion stops. */
+  active: Set<Node>;
+  /** Handler paths in `config.nitro.handlers`. */
+  registered: Set<HandlerPath>;
+  /** Handler paths in the `nitro.handlers` of the config the hook returns. */
+  returned: Set<HandlerPath>;
+  /** Config reads that the trace models, so they do not let the config escape. */
+  modeledConfigReads: Set<Node>;
+  /** The config reaches code the trace does not model. */
+  configMayEscape: boolean;
+  nitroState: ValueState;
+  handlersState: ValueState;
+}
+
+/**
+ * Runs a hook or helper body over the statements it models and returns the path its call
+ * evaluates to. Adds the imports of each generated file the hook registers to `analysis.imports`.
+ */
+function trace(
+  analysis: Analysis,
+  callback: TracedFunction,
+  writes: Map<HandlerPath, string | undefined>,
+  values: Map<Node, HandlerPath>,
+  active: Set<Node>,
+  hook?: string,
+): HandlerPath | undefined {
+  if (!callback.body || callback.generator || active.has(callback)) return;
+  active.add(callback);
+  const state: TraceState = {
+    analysis,
+    callback,
+    hook,
+    writes,
+    values,
+    active,
+    registered: new Set(),
+    returned: new Set(),
+    modeledConfigReads: new Set(),
+    configMayEscape: false,
+    nitroState: "unknown",
+    handlersState: "unknown",
+  };
+  const value = run(state, callback.body);
+  active.delete(callback);
+  if (!state.configMayEscape) {
+    for (const target of state.registered) state.returned.add(target);
+  }
+  addGeneratedImports(state);
+  return value;
+}
+
+function addGeneratedImports(state: TraceState) {
+  for (const target of state.returned) {
+    const generated = state.writes.get(target);
+    if (!generated) continue;
+    const parsed = parseScriptResult("generated.ts", generated);
+    const body = parsed.ast?.body;
+    if (
+      !body ||
+      parsed.errors.length ||
+      !body.some((node) => node.type === "ExportDefaultDeclaration")
+    )
+      continue;
+    for (const node of body) {
+      if (!isModuleReference(node) || isTypeOnlyModuleReference(node)) continue;
+      const specifier = node.source?.value;
+      if (specifier !== undefined && !specifier.includes(INTERPOLATION))
+        state.analysis.imports.add(specifier);
+    }
+  }
+}
+
+function handlerPath(state: TraceState, node: Node | null | undefined): HandlerPath | undefined {
+  const { references } = state.analysis;
+  const def = binding(references, node);
+  if (def?.type === "Parameter") return state.values.get(scopeNode(def.name));
+  const declaration = constant(references, node);
+  if (declaration && state.values.has(declaration.id)) return state.values.get(declaration.id);
+  const text = literal(references, node);
+  if (text !== undefined && !text.includes(INTERPOLATION) && text.length) return normalize(text);
+}
+
+function register(state: TraceState, handlers: readonly (Node | null)[], paths = state.registered) {
+  for (const handler of handlers) {
+    const target = handlerPath(state, objectProperty(handler, "handler"));
+    if (target !== undefined) paths.add(target);
+  }
+}
+
+function registerArray(state: TraceState, node: Node | undefined, paths = state.registered) {
+  if (node?.type === "ArrayExpression") register(state, node.elements, paths);
+}
+
+function replaceHandlers(state: TraceState, node: Node | undefined, value = valueState(node)) {
+  state.handlersState = value;
+  state.registered.clear();
+  registerArray(state, node);
+}
+
+function replaceNitroOptions(state: TraceState, node: Node | undefined) {
+  state.nitroState = valueState(node);
+  if (node?.type !== "ObjectExpression") {
+    replaceHandlers(state, undefined);
+    return;
+  }
+  const property = lastHandlersProperty(node);
+  if (!property) replaceHandlers(state, undefined, "nullish");
+  else if (
+    property.type === "Property" &&
+    !property.computed &&
+    property.kind === "init" &&
+    propertyName(property) === "handlers"
+  )
+    replaceHandlers(state, property.value);
+  else replaceHandlers(state, undefined);
+}
+
+/** The last entry that may set `handlers`: a `handlers` or `__proto__` key, a spread or a computed key. */
+function lastHandlersProperty(node: ObjectExpression) {
+  return node.properties.findLast((entry) => {
+    if (entry.type === "SpreadElement" || entry.computed) return true;
+    const name = propertyName(entry);
+    return name === "handlers" || name === "__proto__";
+  });
+}
+
+/** Whether `node` reads the hook's first parameter, the Vite config. */
+function isConfig(state: TraceState, node: Node | null | undefined): boolean {
+  if (!state.hook) return false;
+  const def = binding(state.analysis.references, node);
+  return def?.type === "Parameter" && scopeNode(def.name) === state.callback.params.at(0);
+}
+
+/** The config node `node` reads `names` (outside in) from, as `config.nitro.handlers`. */
+function configBase(
+  state: TraceState,
+  node: Node | null | undefined,
+  names: readonly string[],
+): Node | undefined {
+  let current = node;
+  for (const name of names) {
+    if (!isMember(current, name)) return;
+    current = current.object;
+  }
+  return current && isConfig(state, current) ? current : undefined;
+}
+
+function mutationTarget(node: Node) {
+  if (node.type === "AssignmentExpression") return node.left;
+  if (
+    node.type === "UpdateExpression" ||
+    (node.type === "UnaryExpression" && node.operator === "delete")
+  )
+    return node.argument;
+}
+
+/** Sets `configMayEscape` when the statement uses the config in a way the trace does not model. */
+function checkConfigUses(state: TraceState, statement: Node | null | undefined) {
+  if (!state.hook || state.configMayEscape || !statement) return;
+  const { references } = state.analysis;
+  walk(statement, (node) => {
+    if (state.configMayEscape) return;
+    if (isConfig(state, callReceiver(node))) {
+      state.configMayEscape = true;
+      return;
+    }
+    if (node.type === "MemberExpression") {
+      const key = staticKey(node.property, node.computed);
+      if (key !== undefined && !CONFIG_RUNTIME_KEYS.has(key))
+        state.modeledConfigReads.add(node.object);
+    }
+    if (
+      node.type === "VariableDeclarator" &&
+      node.init &&
+      node.id.type === "ObjectPattern" &&
+      node.id.properties.every((property) => {
+        if (property.type !== "Property") return false;
+        const key = staticKey(property.key, property.computed);
+        return key !== undefined && !CONFIG_RUNTIME_KEYS.has(key);
+      })
+    )
+      state.modeledConfigReads.add(node.init);
+    if (node.type !== "Identifier" || state.modeledConfigReads.has(node)) return;
+    const defs = references.get(node)?.resolved?.defs;
+    const firstParameter = state.callback.params.at(0);
+    if (defs?.some((def) => def.type === "Parameter" && scopeNode(def.name) === firstParameter))
+      state.configMayEscape = true;
+  });
+  state.modeledConfigReads.clear();
+}
+
+function evaluate(
+  state: TraceState,
+  node: Node | null | undefined,
+  awaited = false,
+  discarded = false,
+): HandlerPath | undefined {
+  if (node?.type === "AwaitExpression") return evaluate(state, node.argument, true, discarded);
+  if (node?.type === "CallExpression") {
+    if (!recordWriteOrRegistration(state, node, awaited)) {
+      const helper = calledHelper(state, node, awaited);
+      if (helper) return traceHelper(state, node, helper);
+    }
+  } else if (discarded && node && !applyConfigMutation(state, node)) return;
+  return handlerPath(state, node);
+}
+
+/** Records an `fs` write or a `config.nitro.handlers.push(...)`; false for any other call. */
+function recordWriteOrRegistration(
+  state: TraceState,
+  node: CallExpression,
+  awaited: boolean,
+): boolean {
+  const { references } = state.analysis;
+  const method = fsFunction(references, node.callee);
+  if (method === "writeFileSync" || (method === "writeFile" && awaited)) {
+    const dest = handlerPath(state, node.arguments.at(0));
+    if (dest !== undefined) state.writes.set(dest, literal(references, node.arguments.at(1)));
+    return true;
+  }
+  const callee = node.callee;
+  const config =
+    isMember(callee, "push") || isMember(callee, "unshift")
+      ? configBase(state, callee.object, HANDLERS_PATH)
+      : undefined;
+  if (!config) return false;
+  state.modeledConfigReads.add(config);
+  register(state, node.arguments);
+  return true;
+}
+
+/** The function a call runs, when the trace can follow it. */
+function calledHelper(
+  state: TraceState,
+  node: CallExpression,
+  awaited: boolean,
+): TracedFunction | undefined {
+  const { references } = state.analysis;
+  const def = binding(references, node.callee);
+  const helper =
+    def?.type === "FunctionName" ? scopeNode(def.node) : constant(references, node.callee)?.init;
+  if (
+    (helper?.type === "FunctionDeclaration" ||
+      helper?.type === "FunctionExpression" ||
+      helper?.type === "ArrowFunctionExpression") &&
+    (!helper.async || awaited)
+  )
+    return helper;
+}
+
+function traceHelper(state: TraceState, node: CallExpression, helper: TracedFunction) {
+  const args = new Map(state.values);
+  for (const [index, parameter] of helper.params.entries()) {
+    const value = handlerPath(state, node.arguments.at(index));
+    if (parameter.type === "Identifier" && value !== undefined) args.set(parameter, value);
+  }
+  return trace(state.analysis, helper, state.writes, args, state.active);
+}
+
+/**
+ * Applies an assignment, update or `delete` of `config.nitro` or `config.nitro.handlers`.
+ * False when a logical assignment is known to be skipped.
+ */
+function applyConfigMutation(state: TraceState, node: Node): boolean {
+  if (state.configMayEscape) return true;
+  const target = mutationTarget(node);
+  const nitroConfig = configBase(state, target, NITRO_PATH);
+  const config = nitroConfig ?? configBase(state, target, HANDLERS_PATH);
+  if (!config) return true;
+  state.modeledConfigReads.add(config);
+  let replacement: Expression | undefined;
+  if (node.type === "AssignmentExpression") {
+    const taken =
+      node.operator === "="
+        ? true
+        : logicalAssignment(node.operator, nitroConfig ? state.nitroState : state.handlersState);
+    if (taken === false) return false;
+    if (taken) replacement = node.right;
+  }
+  if (nitroConfig) replaceNitroOptions(state, replacement);
+  else replaceHandlers(state, replacement);
+  return true;
+}
+
+function result(state: TraceState, node: Expression | null) {
+  if (state.hook === "config")
+    registerArray(state, objectProperty(objectProperty(node, "nitro"), "handlers"), state.returned);
+  const value = evaluate(state, node);
+  checkConfigUses(state, node);
+  return value;
+}
+
+function run(state: TraceState, body: FunctionBody | Expression): HandlerPath | undefined {
+  if (body.type !== "BlockStatement") return result(state, body);
+  for (const statement of body.body) {
+    if (statement.type === "ReturnStatement") return result(state, statement.argument);
+    if (statement.type === "ExpressionStatement")
+      evaluate(state, statement.expression, false, true);
+    if (statement.type === "VariableDeclaration") {
+      for (const declaration of statement.declarations) {
+        const value = evaluate(state, declaration.init);
+        if (statement.kind === "const" && declaration.id.type === "Identifier")
+          state.values.set(declaration.id, value ?? {});
+      }
+    }
+    checkConfigUses(state, statement);
+  }
+}
+
+function isMember(node: Node | null | undefined, name: string): node is MemberExpression {
   return node?.type === "MemberExpression" && staticKey(node.property, node.computed) === name;
 }
 
-function callReceiver(node: AnyNode): AnyNode {
-  let callee;
-  if (node.type === "CallExpression") callee = node.callee;
-  else if (node.type === "TaggedTemplateExpression") callee = node.tag;
-  while (CALLEE_WRAPPERS.has(callee?.type)) callee = callee.expression;
-  if (callee?.type === "MemberExpression") return callee.object;
+function callReceiver(node: Node): Expression | undefined {
+  const callee =
+    node.type === "CallExpression"
+      ? node.callee
+      : node.type === "TaggedTemplateExpression"
+        ? node.tag
+        : undefined;
+  const unwrapped = unwrapExpression(callee, CALLEE_WRAPPERS);
+  return unwrapped?.type === "MemberExpression" ? unwrapped.object : undefined;
 }
 
-function staticKey(node: AnyNode, computed: boolean): string | undefined {
-  if (!computed && node?.type === "Identifier") return node.name;
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
+// Kept local: unlike core `propertyKey`, a computed template literal (`` [`nitro`] ``) is no static
+// key here.
+function staticKey(node: Node, computed: boolean): string | undefined {
+  if (!computed && node.type === "Identifier") return node.name;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
 }
 
 function esmExportTarget(target: unknown): string | null | undefined {
@@ -423,10 +575,8 @@ function selfExportSource(
   const prefix = `${owner.manifest.name}/`;
   if (!specifier.startsWith(prefix)) return;
   const exports = owner.manifest.exports;
-  if (!exports || typeof exports !== "object" || Array.isArray(exports)) return;
-  const target = esmExportTarget(
-    (exports as Record<string, unknown>)[`./${specifier.slice(prefix.length)}`],
-  );
+  if (!isRecord(exports)) return;
+  const target = esmExportTarget(exports[`./${specifier.slice(prefix.length)}`]);
   if (typeof target !== "string" || !target.startsWith("./")) return;
   const built = target.match(/^\.\/dist\/(.+)\.[cm]?js$/)?.[1];
   return sourceFile(ctx, resolve(owner.dir, built ? `src/${built}.js` : target));
