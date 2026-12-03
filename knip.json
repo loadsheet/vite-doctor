@@ -1,45 +1,19 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": [
-    "src/bin.ts",
-    "src/cli.ts",
-    "src/component-contract.ts",
-    "src/config.ts",
-    "src/doctor-process.ts",
-    "src/extension.ts",
-    "src/file-rules-worker.ts",
-    "src/index.ts",
-    "src/nuxt-cli.ts",
-    "src/nuxt.ts",
-    "src/plugin.ts",
-    "src/plugin-worker.ts",
-    "src/rule-packs/design-system/index.ts",
-    "src/rule-packs/h3/index.ts",
-    "src/rule-packs/mcp/index.ts",
-    "src/rule-packs/nitro/index.ts",
-    "src/rule-packs/nitro/rules.ts",
-    "src/rule-packs/nuxt/index.ts",
-    "src/rule-packs/nuxt/module.ts",
-    "src/rule-packs/nuxt/rules/index.ts",
-    "src/rule-packs/package/index.ts",
-    "src/rule-packs/pinia/index.ts",
-    "src/rule-packs/typescript/index.ts",
-    "src/rule-packs/typescript/rules/index.ts",
-    "src/rule-packs/vite/index.ts",
-    "src/rule-packs/vite/rules/index.ts",
-    "src/rule-packs/vue/index.ts",
-    "src/rule-packs/vue/rules.ts",
-    "src/rules.ts",
-    "src/testkit.ts",
-    "tests/**/*.test.ts",
-    "perf/**/*.ts"
-  ],
-  "project": ["src/**/*.ts", "!src/**/*.d.ts"],
-  "ignoreWorkspaces": ["docs"],
-  "ignoreBinaries": ["wrangler"],
+  "workspaces": {
+    ".": {
+      "entry": ["tests/**/*.test.ts", "perf/*.mjs"],
+      "project": ["src/**/*.ts", "!src/**/*.d.ts"]
+    },
+    "docs": {
+      "entry": ["rules/**/*.ts", "app/**/*.test.ts"],
+      "project": ["rules/**/*.ts", "app/**/*.test.ts"]
+    }
+  },
   "ignoreDependencies": ["@rollup/plugin-node-resolve"],
   "ignoreIssues": {
-    "src/rule-packs/nuxt/rules/nuxt/composable-analysis.ts": ["exports"]
-  },
-  "exclude": ["catalog"]
+    "src/rule-packs/nuxt/rules/nuxt/composable-analysis.ts": ["exports"],
+    "docs/package.json": ["dependencies", "devDependencies"],
+    "docs/server/**": ["unlisted"]
+  }
 }
