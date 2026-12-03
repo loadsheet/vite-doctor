@@ -117,7 +117,7 @@ allowBuilds:
   vue-demi: true
   workerd: true
 minimumReleaseAgeExclude:
-  - "@loadsheet/mcp"
+  - "is-mcp-ok"
   - "@cloudflare/workers-types@5.20260804.1"
   - nostics@1.2.0
   - readerly@0.1.0

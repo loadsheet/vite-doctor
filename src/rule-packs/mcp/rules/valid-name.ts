@@ -1,4 +1,4 @@
-import { nameProblems } from "@loadsheet/mcp";
+import { nameProblems } from "is-mcp-ok";
 import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
 import { collectMcpTools, definedToolFingerprint, type McpToolDefinition } from "./shared.js";

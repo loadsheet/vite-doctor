@@ -66,7 +66,7 @@ const DEFAULT_CONFIG: DoctorConfig = {
 };
 
 const retiredRuleIds = new Set(Object.values(RETIRED_DIAGNOSTIC_CODES).map(({ ruleId }) => ruleId));
-const retiredRuleReason = "the retired MCP Rules moved to `npx loadsheet mcp <url>`";
+const retiredRuleReason = "the retired MCP Rules moved to `npx is-mcp-ok <url>`";
 
 interface RuleRegistry {
   packs: RulePack[];

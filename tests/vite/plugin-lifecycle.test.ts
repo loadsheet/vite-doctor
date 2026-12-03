@@ -147,7 +147,7 @@ async function installFixtureVue(root: string) {
 
 test("rejects the retired MCP option from an untyped Vite config", () => {
   const options = { mode: "error" as const, mcp: [{ url: "http://localhost:3000/mcp" }] };
-  expect(() => doctor(options)).toThrow(/loadsheet mcp <url>/);
+  expect(() => doctor(options)).toThrow(/is-mcp-ok <url>/);
 });
 
 test("a reused Plugin Surface diagnoses each resolved Vite build", async () => {
