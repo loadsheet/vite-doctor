@@ -7,6 +7,7 @@ import {
   type RuleContext,
 } from "../../../core/index.js";
 import type { Linter } from "eslint";
+import type { DoctorDiagnosticHandle } from "../../../core/diagnostics.js";
 import { doctorInternalDiagnostics } from "../../../core/internal-diagnostic-handles.js";
 import { diagnosticCodesByRuleId, diagnostics } from "../diagnostics.js";
 import {
@@ -20,13 +21,13 @@ import { ownerUses } from "./inventory.js";
 import { readScale, tailwindVersion } from "./scale.js";
 import { isUiKitFile } from "../contracts.js";
 import { isNuxtUiColorClass, isNuxtUiStyle, nuxtUiColors, nuxtUiColorUtility } from "./nuxt-ui.js";
-import { packageLayers } from "./layers.js";
+import { packageLayers, type PackageLayers } from "./layers.js";
 import { parseRgb, samePaint } from "./paint.js";
 import { recordedReports, type RecordedReport } from "./report-recording.js";
 import { addEvidenceGap, lintRange, lintShadcnRule, loadShadcnLint } from "./shadcn-lint.js";
 import { styleBlockColors, type StyleColor } from "./style-blocks.js";
 import { baseUtility, colorUtility, splitVariants } from "./tailwind.js";
-import { attributeFix, opacityPercent, svgMasks } from "./svg-paint.js";
+import { attributeFix, opacityPercent, svgMasks, type SourceSpan } from "./svg-paint.js";
 
 // Upstream ESLint rule names keep the `shadcn/` plugin key, so `eslint-disable shadcn/...` comments still apply.
 const ruleName = (id: string) => `shadcn/${id.slice("design-system/".length)}`;
@@ -34,7 +35,7 @@ const ruleName = (id: string) => `shadcn/${id.slice("design-system/".length)}`;
 // Nuxt UI tokens are real classes, so only Rules about unknown or undeclared tokens accept them.
 const nuxtUiTokenRules = new Set(["no-raw-colors", "no-unknown-classes"]);
 
-export function createDesignSystemRule(options: {
+interface DesignSystemRuleOptions {
   id: string;
   title: string;
   description: string;
@@ -44,7 +45,25 @@ export function createDesignSystemRule(options: {
   confidence: Confidence;
   /** Also reports color literals in Vue SFC `<style>` blocks. */
   styleBlocks?: boolean;
-}): DoctorRule {
+}
+
+/** What one file's run of a design-system Rule reads to filter and report its findings. */
+interface FileRun {
+  ctx: RuleContext;
+  options: DesignSystemRuleOptions;
+  diagnostic: DoctorDiagnosticHandle;
+  templates: Record<string, string>;
+  bomOffset: number;
+  nuxtUi: ReturnType<typeof nuxtUiColors>;
+  classEvidence: ReadonlySet<string> | undefined;
+  /** A mask's colors set its luminance, which is never painted. */
+  masks: SourceSpan[];
+  layers: PackageLayers | undefined;
+  semanticColors: ReadonlySet<string>;
+  version: ReturnType<typeof tailwindVersion>;
+}
+
+export function createDesignSystemRule(options: DesignSystemRuleOptions): DoctorRule {
   return createRule({
     meta: {
       id: options.id,
@@ -78,132 +97,148 @@ export function createDesignSystemRule(options: {
       // Linting in create() instead of node visitors avoids a full Doctor AST walk per file.
       const linted = await lintShadcnRule(ctx, ruleName(options.id));
       if (!linted.length && !styleColors.length) return;
-      const classEvidence =
-        options.rule === "no-unknown-classes" && linted.length
-          ? await projectClassEvidence(ctx)
-          : undefined;
-      const code = codeForRuleId(diagnosticCodesByRuleId, options.id);
-      const diagnostic = diagnosticForCode(diagnostics, code);
-      if (!code || !diagnostic) throw doctorInternalDiagnostics.DOC0013({ ruleId: options.id });
-      const lint = await loadShadcnLint();
-      const templates = lint.templates[options.rule] ?? {};
-      const bomOffset = ctx.file.text.startsWith("\uFEFF") ? 1 : 0;
-      // A mask's colors set its luminance, which is never painted.
-      const masks = options.rule === "no-raw-colors" ? svgMasks(ctx) : [];
-      const layers = options.rule === "no-raw-colors" ? packageLayers(ctx) : undefined;
-      const semanticColors =
-        options.rule === "no-raw-colors"
-          ? new Set([...(lint.colorTokensFor(ctx.file.path) ?? []), ...(layers?.colors ?? [])])
-          : new Set<string>();
-      const version = options.rule === "no-arbitrary-values" ? tailwindVersion(ctx) : undefined;
+      const run = await fileRun(ctx, options, nuxtUi, linted.length > 0);
       const read =
         options.rule === "no-arbitrary-values"
-          ? linted.map((message) => rescaled(ctx, version, message, templates))
+          ? linted.map((message) => rescaled(ctx, run.version, message, run.templates))
           : linted;
-      const messages = read.filter((message) => {
-        if (masks.length) {
-          const { start } = lintRange(ctx.file.text, message, bomOffset);
-          if (masks.some((mask) => start >= mask.start && start < mask.end)) return false;
-        }
-        const report = recordedReports.get(message);
-        if (report?.styleCall && isNuxtUiStyle(ctx, report.styleCall)) return false;
-        const className = (report?.data ?? findingData(message, templates)?.data)?.className;
-        if (typeof className !== "string" || !className) return true;
-        if (classEvidence?.has(className)) return false;
-        if (layers && undeclaredIds.has(message.messageId ?? "") && layers.declares(className))
-          return false;
-        if (
-          report?.defaultArbitraryPolicy &&
-          (isCustomArbitraryUtility(className, version?.major) || isThemeVariableUtility(className))
-        )
-          return false;
-        // Nuxt UI generates its color tokens at build time, where @shadcn/lint cannot read them.
-        return (
-          !nuxtUi || !nuxtUiTokenRules.has(options.rule) || !isNuxtUiColorClass(className, nuxtUi)
-        );
-      });
-      for (const color of styleColors)
-        ctx.report(
-          diagnostic({
-            why: `The <style> block hardcodes the color ${color.text} in "${color.property}". ${fixedColorConsequence}`,
-            fix: styleColorFix(color, styleColors),
-          }),
-          {
-            ruleId: options.id,
-            severity: ctx.severity,
-            category: "ui",
-            file: ctx.file.path,
-            range: ctx.helpers.rangeFromOffsets(
-              ctx.file.path,
-              ctx.file.text,
-              color.start,
-              color.end,
-            ),
-            // A theme can also switch through selectors or variants this scan does not know.
-            confidence: "heuristic-medium",
-            fix: null,
-            tags: ["design-system", "vue-style-block"],
-          },
-        );
-      for (const message of messages) {
-        const report = recordedReports.get(message);
-        const partial =
-          layers?.unread.length && undeclaredIds.has(message.messageId ?? "")
-            ? layers.unread
-            : undefined;
-        const suggested =
-          options.rule === "no-unknown-classes" &&
-          suggestsZeroLineHeight(report?.data.className, report?.data.suggestion)
-            ? undefined
-            : message.suggestions?.[0];
-        const editable =
-          !partial &&
-          suggested &&
-          preservesSource(
-            ctx,
-            suggested.fix.range[0] + bomOffset,
-            suggested.fix.range[1] + bomOffset,
-          );
-        const copy = designSystemCopy(options.rule, message, templates, options.docsUrl, report, {
-          unreadLayers: partial,
-          darkMode: darkModeOf(report, semanticColors, nuxtUi),
-          attributeFix:
-            options.rule === "no-raw-colors" && message.messageId?.startsWith("rawColorAttribute")
-              ? attributeFix(
-                  ctx,
-                  findingData(message, templates)?.data,
-                  report?.svgPaints,
-                  lintRange(ctx.file.text, message, bomOffset).start - bomOffset,
-                  bomOffset,
-                )
-              : undefined,
-        });
-        ctx.report(diagnostic(copy), {
-          ruleId: options.id,
-          severity: ctx.severity,
-          category: "ui",
-          file: ctx.file.path,
-          range: lintRange(ctx.file.text, message, bomOffset),
-          ...(partial && { confidence: "heuristic-low" as const }),
-          fix: editable
-            ? {
-                kind: "suggestion",
-                message: suggested.desc,
-                edits: [
-                  {
-                    range: {
-                      start: suggested.fix.range[0] + bomOffset,
-                      end: suggested.fix.range[1] + bomOffset,
-                    },
-                    text: suggested.fix.text,
-                  },
-                ],
-              }
-            : null,
-          tags: ["design-system", "@shadcn/lint"],
-        });
-      }
+      const messages = read.filter((message) => keepsFinding(run, message));
+      for (const color of styleColors) reportStyleColor(run, color, styleColors);
+      for (const message of messages) reportFinding(run, message);
     },
+  });
+}
+
+async function fileRun(
+  ctx: RuleContext,
+  options: DesignSystemRuleOptions,
+  nuxtUi: ReturnType<typeof nuxtUiColors>,
+  linted: boolean,
+): Promise<FileRun> {
+  const classEvidence =
+    options.rule === "no-unknown-classes" && linted ? await projectClassEvidence(ctx) : undefined;
+  const code = codeForRuleId(diagnosticCodesByRuleId, options.id);
+  const diagnostic = diagnosticForCode(diagnostics, code);
+  if (!code || !diagnostic) throw doctorInternalDiagnostics.DOC0013({ ruleId: options.id });
+  const lint = await loadShadcnLint();
+  const rawColors = options.rule === "no-raw-colors";
+  const masks = rawColors ? svgMasks(ctx) : [];
+  const layers = rawColors ? packageLayers(ctx) : undefined;
+  return {
+    ctx,
+    options,
+    diagnostic,
+    templates: lint.templates[options.rule] ?? {},
+    bomOffset: ctx.file.text.startsWith("\uFEFF") ? 1 : 0,
+    nuxtUi,
+    classEvidence,
+    masks,
+    layers,
+    semanticColors: rawColors
+      ? new Set([...(lint.colorTokensFor(ctx.file.path) ?? []), ...(layers?.colors ?? [])])
+      : new Set<string>(),
+    version: options.rule === "no-arbitrary-values" ? tailwindVersion(ctx) : undefined,
+  };
+}
+
+function keepsFinding(run: FileRun, message: Linter.LintMessage): boolean {
+  const { ctx, options, layers, version } = run;
+  if (run.masks.length) {
+    const { start } = lintRange(ctx.file.text, message, run.bomOffset);
+    if (run.masks.some((mask) => start >= mask.start && start < mask.end)) return false;
+  }
+  const report = recordedReports.get(message);
+  if (report?.styleCall && isNuxtUiStyle(ctx, report.styleCall)) return false;
+  const className = (report?.data ?? findingData(message, run.templates)?.data)?.className;
+  if (typeof className !== "string" || !className) return true;
+  if (run.classEvidence?.has(className)) return false;
+  if (layers && undeclaredIds.has(message.messageId ?? "") && layers.declares(className))
+    return false;
+  if (
+    report?.defaultArbitraryPolicy &&
+    (isCustomArbitraryUtility(className, version?.major) || isThemeVariableUtility(className))
+  )
+    return false;
+  // Nuxt UI generates its color tokens at build time, where @shadcn/lint cannot read them.
+  return (
+    !run.nuxtUi || !nuxtUiTokenRules.has(options.rule) || !isNuxtUiColorClass(className, run.nuxtUi)
+  );
+}
+
+function reportStyleColor(run: FileRun, color: StyleColor, styleColors: readonly StyleColor[]) {
+  const { ctx } = run;
+  ctx.report(
+    run.diagnostic({
+      why: `The <style> block hardcodes the color ${color.text} in "${color.property}". ${fixedColorConsequence}`,
+      fix: styleColorFix(color, styleColors),
+    }),
+    {
+      ruleId: run.options.id,
+      severity: ctx.severity,
+      category: "ui",
+      file: ctx.file.path,
+      range: ctx.helpers.rangeFromOffsets(ctx.file.path, ctx.file.text, color.start, color.end),
+      // A theme can also switch through selectors or variants this scan does not know.
+      confidence: "heuristic-medium",
+      fix: null,
+      tags: ["design-system", "vue-style-block"],
+    },
+  );
+}
+
+function reportFinding(run: FileRun, message: Linter.LintMessage) {
+  const { ctx, options, templates, bomOffset } = run;
+  const report = recordedReports.get(message);
+  const partial =
+    run.layers?.unread.length && undeclaredIds.has(message.messageId ?? "")
+      ? run.layers.unread
+      : undefined;
+  const suggested =
+    options.rule === "no-unknown-classes" &&
+    suggestsZeroLineHeight(report?.data.className, report?.data.suggestion)
+      ? undefined
+      : message.suggestions?.[0];
+  const editable =
+    !partial &&
+    suggested &&
+    preservesSource(ctx, suggested.fix.range[0] + bomOffset, suggested.fix.range[1] + bomOffset);
+  const copy = designSystemCopy(options.rule, message, templates, options.docsUrl, report, {
+    unreadLayers: partial,
+    darkMode: darkModeOf(report, run.semanticColors, run.nuxtUi),
+    attributeFix:
+      options.rule === "no-raw-colors" && message.messageId?.startsWith("rawColorAttribute")
+        ? attributeFix(
+            ctx,
+            findingData(message, templates)?.data,
+            report?.svgPaints,
+            lintRange(ctx.file.text, message, bomOffset).start - bomOffset,
+            bomOffset,
+          )
+        : undefined,
+  });
+  ctx.report(run.diagnostic(copy), {
+    ruleId: options.id,
+    severity: ctx.severity,
+    category: "ui",
+    file: ctx.file.path,
+    range: lintRange(ctx.file.text, message, bomOffset),
+    ...(partial && { confidence: "heuristic-low" as const }),
+    fix: editable
+      ? {
+          kind: "suggestion",
+          message: suggested.desc,
+          edits: [
+            {
+              range: {
+                start: suggested.fix.range[0] + bomOffset,
+                end: suggested.fix.range[1] + bomOffset,
+              },
+              text: suggested.fix.text,
+            },
+          ],
+        }
+      : null,
+    tags: ["design-system", "@shadcn/lint"],
   });
 }
 
@@ -298,13 +333,14 @@ function darkModeOf(
   if (!report?.classList || typeof className !== "string") return undefined;
   const color = (token: string) => {
     const variants = splitVariants(token);
+    // splitVariants always ends with the base utility, so pop has a value.
     const base = variants.pop()!.replace(/^!|!$/g, "");
     const match = paletteColorClass.exec(base);
     const value = match?.[2];
     const semanticBase = base.replace(/\/[\w.%[\]]+$/, "");
     const utility =
       value && (!value.startsWith("[") || arbitraryColor.test(value.slice(1, -1)))
-        ? match?.[1]
+        ? match[1]
         : (colorUtility(semanticBase, semanticColors)?.utility ??
           (nuxtUi && nuxtUiColorUtility(semanticBase, nuxtUi)));
     if (!utility) return undefined;
