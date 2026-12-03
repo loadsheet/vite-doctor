@@ -70,7 +70,7 @@ export function collectTemplateNames(root: TemplateRootNode | null | undefined):
   walkTemplateExpressions(root, (ast, locals, mode, event, statementBody) => {
     const eventExpression = mode === "handler" && !statementBody ? unwrapTs(ast) : undefined;
     const eventBody = statementBody ?? eventExpression;
-    for (const { id, mode: access } of templateExpressionReferences(ast)) {
+    for (const { id, mode: access, inBindingDefault } of templateExpressionReferences(ast)) {
       if (locals.has(id.name)) continue;
       let events = useEvents.get(id.name);
       if (!events) useEvents.set(id.name, (events = new Set()));
@@ -79,7 +79,7 @@ export function collectTemplateNames(root: TemplateRootNode | null | undefined):
           ? event
           : undefined,
       );
-      if (access !== "w" && mode !== "parameter")
+      if (access !== "w" && !(mode === "parameter" && inBindingDefault))
         (mode === "handler" ? handlerReads : reads).add(id.name);
       const write =
         templateWrite(id, mode === "model" ? unwrapTs(ast) : undefined) ??

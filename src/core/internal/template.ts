@@ -445,6 +445,7 @@ export interface TemplateExpressionReference {
   id: ScriptAstNode & { type: "Identifier"; name: string };
   /** `w` for a plain assignment target, `rw` for compound assignments and updates. */
   mode: "r" | "w" | "rw";
+  inBindingDefault?: true;
 }
 
 /** Identifiers in a parsed template expression that refer to names declared outside it. */
@@ -501,7 +502,7 @@ function visitReferences(
       if (node.id?.name) scope.add(node.id.name);
       for (const param of node.params ?? []) collectPatternNames(param, scope);
       const inner = [...scopes, scope];
-      for (const param of node.params ?? []) visitPatternDefaults(param, inner, references);
+      for (const param of node.params ?? []) visitPatternReferences(param, inner, references);
       collectDeclaredNames(node.body, scope);
       visitReferences(node.body, inner, references);
       return;
@@ -522,7 +523,7 @@ function visitReferences(
       const scope = new Set<string>();
       if (node.param) collectPatternNames(node.param, scope);
       const inner = [...scopes, scope];
-      visitPatternDefaults(node.param, inner, references);
+      visitPatternReferences(node.param, inner, references);
       visitReferences(node.body, inner, references);
       return;
     }
@@ -552,7 +553,7 @@ function visitReferences(
       return;
     }
     case "VariableDeclarator":
-      visitPatternDefaults(node.id, scopes, references);
+      visitPatternReferences(node.id, scopes, references);
       visitReferences(node.init, scopes, references);
       return;
     case "LabeledStatement":
@@ -608,23 +609,29 @@ function visitTarget(
   }
 }
 
-function visitPatternDefaults(
+function visitPatternReferences(
   pattern: AnyEstree | null | undefined,
   scopes: Set<string>[],
   references: TemplateExpressionReference[],
 ) {
   if (!pattern) return;
   if (pattern.type === "AssignmentPattern") {
-    visitPatternDefaults(pattern.left, scopes, references);
+    visitPatternReferences(pattern.left, scopes, references);
+    const start = references.length;
     visitReferences(pattern.right, scopes, references);
+    for (let index = start; index < references.length; index++)
+      references[index]!.inBindingDefault = true;
   } else if (pattern.type === "ObjectPattern") {
     for (const property of pattern.properties ?? []) {
       if (property.type === "RestElement") continue;
       if (property.computed) visitReferences(property.key, scopes, references);
-      visitPatternDefaults(property.value, scopes, references);
+      visitPatternReferences(property.value, scopes, references);
     }
   } else if (pattern.type === "ArrayPattern") {
-    for (const element of pattern.elements ?? []) visitPatternDefaults(element, scopes, references);
+    for (const element of pattern.elements ?? [])
+      visitPatternReferences(element, scopes, references);
+  } else if (pattern.type === "RestElement") {
+    visitPatternReferences(pattern.argument, scopes, references);
   }
 }
 
