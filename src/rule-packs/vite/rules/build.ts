@@ -1,5 +1,4 @@
 import { isBuiltin } from "node:module";
-import { relative } from "pathe";
 import {
   createRule,
   type DiagnosticEvidence,
@@ -15,6 +14,7 @@ import {
   type ViteBuildEnvironment,
   type ViteBuildEvidence,
 } from "./build-evidence.js";
+import { projectRelative } from "./shared.js";
 
 // A literal so docs/rules/source.ts can read the Rule id; it must match BUILD_EVIDENCE_RULE.
 const RULE_ID = "vite/build/no-node-builtin-in-client-chunk";
@@ -50,7 +50,7 @@ export const noNodeBuiltinInClientChunk = createRule({
         const modules = clientStubReaders(evidence);
         if (!modules.length) return;
         const graph = await ctx.inventory.importGraph();
-        const path = (file: string) => relative(ctx.project.root, file);
+        const path = projectRelative(ctx);
         for (const module of modules) {
           const builtins = graph
             .importsOf(module.file)
@@ -62,7 +62,7 @@ export const noNodeBuiltinInClientChunk = createRule({
                   (read) => read.specifier === edge.specifier && read.start === edge.range?.start,
                 ),
             );
-          const first = builtins[0];
+          const first = builtins.at(0);
           if (!first) continue;
           const names = [...new Set(builtins.map((edge) => edge.specifier))];
           const list = names.map((name) => `'${name}'`).join(", ");
@@ -146,8 +146,8 @@ function chainLocations(
 ) {
   const locations: Array<{ file: string; range?: ImportGraphEdge["range"]; message: string }> = [];
   for (let index = 0; index < chain.length - 1; index++) {
-    const from = buildModuleFile(evidence, chain[index]!);
-    const to = buildModuleFile(evidence, chain[index + 1]!);
+    const from = buildModuleFile(evidence, chain[index]);
+    const to = buildModuleFile(evidence, chain[index + 1]);
     if (!from || !to) continue;
     const edge = graph.importsOf(from).find((item) => item.to === to);
     locations.push({

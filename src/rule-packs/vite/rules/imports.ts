@@ -1,7 +1,7 @@
 import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { memberPath, staticString, type AnyNode } from "./shared.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import { memberPath, staticString } from "./shared.js";
+import { unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
 
 export const requireStaticGlobPattern = createRule({
   meta: {
@@ -15,19 +15,19 @@ export const requireStaticGlobPattern = createRule({
   },
   create(ctx) {
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const callee = node.callee;
         if (
-          callee?.type !== "MemberExpression" ||
+          callee.type !== "MemberExpression" ||
           callee.computed ||
           memberPath(callee) !== "import.meta.glob"
         )
           return;
-        const pattern = unwrapExpression(node.arguments[0], TYPE_AND_PARENS);
+        const pattern = unwrapExpression(node.arguments.at(0), TYPE_AND_PARENS);
         if (isLiteralPattern(pattern)) return;
         if (
           pattern?.type === "ArrayExpression" &&
-          pattern.elements.every((element: AnyNode) => !element || isLiteralPattern(element))
+          pattern.elements.every((element) => !element || isLiteralPattern(element))
         )
           return;
         ctx.report(
@@ -48,6 +48,6 @@ export const requireStaticGlobPattern = createRule({
   },
 });
 
-function isLiteralPattern(node: AnyNode): boolean {
-  return staticString(unwrapExpression(node, TYPE_AND_PARENS)) !== null;
+function isLiteralPattern(node: Node | undefined): boolean {
+  return staticString(node) !== null;
 }

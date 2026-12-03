@@ -2,7 +2,8 @@ import { createRule, type RuleContext } from "../../../core/index.js";
 import { fileScriptScope, type ScriptScope } from "../../../core/internal/script-scope.js";
 import { walkScriptLocal } from "../../../core/rule-authoring.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { isViteConfigFile, staticString, type AnyNode } from "./shared.js";
+import { isFunction, isViteConfigFile, staticString } from "./shared.js";
+import type { Node, NodeOf } from "../../../core/ast.js";
 import {
   importBinding,
   propertyKey,
@@ -39,11 +40,11 @@ export const noUnreachableHook = createRule({
       Program() {
         const scope = fileScriptScope(ctx);
         if (!scope) return;
-        const plugins = new Set<AnyNode>();
+        const plugins = new Set<Node>();
         if (isViteConfigFile(ctx.file.relativePath))
           readPlugins(scope, staticConfig(scope)?.get("plugins"), plugins);
-        walkScriptLocal(scope.ast, (node) => {
-          if (!isPluginType(scope, node.returnType?.typeAnnotation)) return;
+        walkScriptLocal(scope.ast, (node: unknown) => {
+          if (!isFunction(node) || !isPluginType(scope, node.returnType?.typeAnnotation)) return;
           readPlugins(scope, simpleReturn(node.body), plugins);
         });
         for (const plugin of plugins) reportHooks(ctx, plugin);
@@ -52,7 +53,7 @@ export const noUnreachableHook = createRule({
   },
 });
 
-function readPlugins(scope: ScriptScope, input: AnyNode, plugins: Set<AnyNode>) {
+function readPlugins(scope: ScriptScope, input: Node | null | undefined, plugins: Set<Node>) {
   const node = resolveConst(scope, input);
   if (node?.type === "ArrayExpression") {
     for (const element of node.elements) readPlugins(scope, element, plugins);
@@ -61,17 +62,18 @@ function readPlugins(scope: ScriptScope, input: AnyNode, plugins: Set<AnyNode>) 
   }
 }
 
-function isPluginType(scope: ScriptScope, node: AnyNode): boolean {
+function isPluginType(scope: ScriptScope, node: Node | undefined): boolean {
   const name = node?.type === "TSTypeReference" ? node.typeName : undefined;
   const binding = name?.type === "Identifier" ? importBinding(scope, name) : undefined;
   return !!binding && binding.imported === "Plugin" && VITE_MODULES.has(binding.source);
 }
 
-function reportHooks(ctx: RuleContext, node: AnyNode) {
-  const properties = new Map<string, AnyNode>();
+function reportHooks(ctx: RuleContext, node: Node) {
+  if (node.type !== "ObjectExpression") return;
+  const properties = new Map<string, NodeOf<"Property">>();
   for (const property of node.properties) {
     const key = propertyKey(property);
-    if (key === null || key === "__proto__") return;
+    if (key === null || key === "__proto__" || property.type !== "Property") return;
     properties.set(key, property);
   }
   const apply = properties.get("apply");
@@ -95,14 +97,16 @@ function reportHooks(ctx: RuleContext, node: AnyNode) {
   }
 }
 
-function isHook(value: AnyNode): boolean {
-  if (["FunctionExpression", "ArrowFunctionExpression"].includes(value?.type)) return true;
+function isHook(value: Node): boolean {
+  if (value.type === "FunctionExpression" || value.type === "ArrowFunctionExpression") return true;
   return (
-    value?.type === "ObjectExpression" &&
+    value.type === "ObjectExpression" &&
     value.properties.some(
-      (property: AnyNode) =>
+      (property) =>
+        property.type === "Property" &&
         propertyKey(property) === "handler" &&
-        ["FunctionExpression", "ArrowFunctionExpression"].includes(property.value?.type),
+        (property.value.type === "FunctionExpression" ||
+          property.value.type === "ArrowFunctionExpression"),
     )
   );
 }

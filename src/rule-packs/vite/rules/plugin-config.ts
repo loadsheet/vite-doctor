@@ -1,13 +1,21 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
 import {
+  isFunction,
+  isIdentifierNamed,
   isViteConfigFile,
   memberName,
   propertyName,
   staticString,
-  type AnyNode,
 } from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN_AWAIT } from "../../../core/ast.js";
+import {
+  isNode,
+  parentOf,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN_AWAIT,
+  type FunctionNode,
+  type Node,
+} from "../../../core/ast.js";
 
 const configParamIndex: Record<string, number> = { config: 0, configEnvironment: 1 };
 const viteModules =
@@ -48,20 +56,21 @@ export const noConfigHookArrayEcho = createRule({
   create(ctx) {
     let viteCode = isViteConfigFile(ctx.file.relativePath);
     return {
-      Program(program: AnyNode) {
+      Program(program) {
         viteCode ||= program.body.some(
-          (statement: AnyNode) =>
+          (statement) =>
             statement.type === "ImportDeclaration" &&
             viteModules.test(String(statement.source.value)),
         );
         viteCode ||= viteRequire.test(stripComments(ctx.file.text));
       },
-      Property(node: AnyNode) {
+      Property(node) {
         const hook = keyName(node);
         if (hook === null || !(hook in configParamIndex) || node.computed) return;
         if (!isPluginObject(parentOf(node), viteCode)) return;
         const fn = hookFunction(node.value);
-        const param = fn?.params[configParamIndex[hook]!];
+        if (!fn) return;
+        const param = fn.params.at(configParamIndex[hook]);
         if (param?.type !== "Identifier") return;
         for (const echo of findEchoes(fn, param.name)) report(ctx, hook, echo);
       },
@@ -70,7 +79,7 @@ export const noConfigHookArrayEcho = createRule({
 });
 
 interface Echo {
-  node: AnyNode;
+  node: Node;
   path: string;
 }
 
@@ -84,13 +93,14 @@ function report(ctx: RuleContext, hook: string, echo: Echo) {
   );
 }
 
-function findEchoes(fn: AnyNode, param: string): Echo[] {
-  const locals = new Map<string, AnyNode>();
+function findEchoes(fn: FunctionNode, param: string): Echo[] {
+  const locals = new Map<string, Node>();
   // A name declared twice, as in a shadowing block, or reassigned is not traced.
   const declared = new Set<string>();
   const reassigned = new Set<string>();
-  const assignments: Array<{ target: string; path: string[]; value: AnyNode }> = [];
-  const returns: AnyNode[] = [];
+  const assignments: Array<{ target: string; path: string[]; value: Node }> = [];
+  const returns: Node[] = [];
+  if (!fn.body) return [];
   if (fn.body.type !== "BlockStatement") returns.push(fn.body);
   else
     walkOwnBody(fn.body, (node) => {
@@ -112,10 +122,10 @@ function findEchoes(fn: AnyNode, param: string): Echo[] {
   for (const name of reassigned) locals.delete(name);
 
   const echoes: Echo[] = [];
-  const seen = new Set<AnyNode>();
-  const incomingPath = (input: AnyNode, resolving = new Set<string>()): string[] | null => {
+  const seen = new Set<Node>();
+  const incomingPath = (input: Node, resolving = new Set<string>()): string[] | null => {
     const node = unwrapFallback(input);
-    if (node?.type === "Identifier" && node.name !== param) {
+    if (node.type === "Identifier" && node.name !== param) {
       const local = locals.get(node.name);
       if (!local || resolving.has(node.name)) return null;
       resolving.add(node.name);
@@ -124,14 +134,14 @@ function findEchoes(fn: AnyNode, param: string): Echo[] {
     const member = memberKeys(node);
     return member?.root === param && member.keys.length > 0 ? member.keys : null;
   };
-  const isPath = (input: AnyNode, path: string[]) => {
+  const isPath = (input: Node, path: string[]) => {
     const keys = incomingPath(input);
     return keys !== null && keys.join(".") === path.join(".");
   };
-  const arrayEchoes = (input: AnyNode, path: string[]): AnyNode[] => {
+  const arrayEchoes = (input: Node | undefined, path: string[]): Node[] => {
     const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
     if (node?.type === "ArrayExpression")
-      return node.elements.flatMap((element: AnyNode) =>
+      return node.elements.flatMap((element) =>
         element?.type === "SpreadElement"
           ? isPath(element.argument, path)
             ? [element]
@@ -139,42 +149,39 @@ function findEchoes(fn: AnyNode, param: string): Echo[] {
           : [],
       );
     if (node?.type === "NewExpression" && node.callee.type === "Identifier")
-      return node.callee.name === "Set" ? arrayEchoes(node.arguments[0], path) : [];
+      return node.callee.name === "Set" ? arrayEchoes(node.arguments.at(0), path) : [];
     if (node?.type !== "CallExpression") return [];
     const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT);
-    if (callee?.type !== "MemberExpression") return [];
+    if (callee.type !== "MemberExpression") return [];
     const method = memberName(callee);
     if (
       method === "from" &&
-      unwrapExpression(callee.object, TYPE_PARENS_CHAIN_AWAIT)?.name === "Array"
+      isIdentifierNamed(unwrapExpression(callee.object, TYPE_PARENS_CHAIN_AWAIT), "Array")
     )
-      return arrayEchoes(node.arguments[0], path);
+      return arrayEchoes(node.arguments.at(0), path);
     if (
       method === "concat" &&
-      [callee.object, ...node.arguments].some((item: AnyNode) => isPath(item, path))
+      [callee.object, ...node.arguments].some((item) => isPath(item, path))
     )
       return [node];
     return [];
   };
-  const helperEchoes = (input: AnyNode, path: string[]): AnyNode[] => {
+  const helperEchoes = (input: Node, path: string[]): Node[] => {
     const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
-    if (
-      node?.type !== "CallExpression" ||
-      unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT)?.type !== "Identifier"
-    )
-      return [];
-    const helper = localFunction(fn, unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT).name);
+    if (node.type !== "CallExpression") return [];
+    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT);
+    if (callee.type !== "Identifier") return [];
+    const helper = localFunction(fn, callee.name);
     if (!helper) return [];
     return node.arguments.some(
-      (argument: AnyNode, index: number) =>
-        isPath(argument, path) && helperEchoesParam(helper, index),
+      (argument, index) => isPath(argument, path) && helperEchoesParam(helper, index),
     )
       ? [node]
       : [];
   };
-  const visitValue = (input: AnyNode, path: string[]) => {
+  const visitValue = (input: Node, path: string[]) => {
     const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
-    if (!node || seen.has(node)) return;
+    if (seen.has(node)) return;
     seen.add(node);
     if (node.type === "Identifier") {
       // Vite only merges a result that is not the incoming config object itself.
@@ -194,10 +201,11 @@ function findEchoes(fn: AnyNode, param: string): Echo[] {
     if (node.type === "ObjectExpression") {
       for (const property of node.properties) {
         if (property.type === "SpreadElement") {
+          const spread = unwrapExpression(property.argument, TYPE_PARENS_CHAIN_AWAIT);
           if (
-            ["ObjectExpression", "ConditionalExpression", "Identifier"].includes(
-              unwrapExpression(property.argument, TYPE_PARENS_CHAIN_AWAIT)?.type,
-            )
+            spread.type === "ObjectExpression" ||
+            spread.type === "ConditionalExpression" ||
+            spread.type === "Identifier"
           )
             visitValue(property.argument, path);
           continue;
@@ -216,62 +224,64 @@ function findEchoes(fn: AnyNode, param: string): Echo[] {
   return echoes;
 }
 
-function helperEchoesParam(helper: AnyNode, index: number): boolean {
-  const param = helper.params[index];
-  if (param?.type !== "Identifier") return false;
-  const returns: AnyNode[] = [];
-  let reassigned = false;
+function helperEchoesParam(helper: FunctionNode, index: number): boolean {
+  const param = helper.params.at(index);
+  if (param?.type !== "Identifier" || !helper.body) return false;
+  const returns: Node[] = [];
+  const written: string[] = [];
   if (helper.body.type !== "BlockStatement") returns.push(helper.body);
   else
     walkOwnBody(helper.body, (node) => {
       if (node.type === "ReturnStatement" && node.argument) returns.push(node.argument);
-      if (
-        (node.type === "AssignmentExpression" && node.left.type === "Identifier") ||
-        node.type === "VariableDeclarator"
-      )
-        reassigned ||= (node.left ?? node.id)?.name === param.name;
+      const target =
+        node.type === "AssignmentExpression"
+          ? node.left
+          : node.type === "VariableDeclarator"
+            ? node.id
+            : undefined;
+      if (target?.type === "Identifier") written.push(target.name);
     });
-  if (reassigned) return false;
-  const spreadsParam = (input: AnyNode): boolean => {
+  if (written.includes(param.name)) return false;
+  const spreadsParam = (input: Node | undefined): boolean => {
     const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
     if (node?.type === "ConditionalExpression")
       return spreadsParam(node.consequent) || spreadsParam(node.alternate);
     if (node?.type === "NewExpression" && node.callee.type === "Identifier")
-      return node.callee.name === "Set" && spreadsParam(node.arguments[0]);
+      return node.callee.name === "Set" && spreadsParam(node.arguments.at(0));
     if (node?.type === "CallExpression") {
       const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN_AWAIT);
-      if (callee?.type !== "MemberExpression") return false;
+      if (callee.type !== "MemberExpression") return false;
       if (
         memberName(callee) === "from" &&
-        unwrapExpression(callee.object, TYPE_PARENS_CHAIN_AWAIT)?.name === "Array"
+        isIdentifierNamed(unwrapExpression(callee.object, TYPE_PARENS_CHAIN_AWAIT), "Array")
       )
-        return spreadsParam(node.arguments[0]);
+        return spreadsParam(node.arguments.at(0));
       return memberName(callee) === "concat" && [callee.object, ...node.arguments].some(isParam);
     }
     if (node?.type !== "ArrayExpression") return false;
     return node.elements.some(
-      (element: AnyNode) =>
+      (element) =>
         element?.type === "SpreadElement" &&
         (isParam(element.argument) || spreadsParam(element.argument)),
     );
   };
-  const isParam = (input: AnyNode) => {
+  const isParam = (input: Node) => {
     const node = unwrapFallback(input);
-    return node?.type === "Identifier" && node.name === param.name;
+    return node.type === "Identifier" && node.name === param.name;
   };
   return returns.some(spreadsParam);
 }
 
 // The only same-file function with this name; an ambiguous name is not followed.
-function localFunction(from: AnyNode, name: string): AnyNode {
+function localFunction(from: Node, name: string): FunctionNode | undefined {
   let program = from;
-  while (parentOf(program)) program = parentOf(program);
-  const found: AnyNode[] = [];
+  for (let parent = parentOf(program); parent; parent = parentOf(parent)) program = parent;
+  const found: Array<Node | null> = [];
   walkOwnBody(program, (node) => {
     if (node.type === "FunctionDeclaration" && node.id?.name === name) found.push(node);
     if (
       node.type === "ImportDeclaration" &&
-      node.specifiers.some((specifier: AnyNode) => specifier.local?.name === name)
+      node.specifiers.some((specifier) => specifier.local.name === name)
     )
       found.push(node);
     if (
@@ -281,93 +291,85 @@ function localFunction(from: AnyNode, name: string): AnyNode {
     )
       found.push(unwrapExpression(node.init, TYPE_PARENS_CHAIN_AWAIT));
   });
-  const [helper] = found;
-  return found.length === 1 &&
-    ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(helper?.type)
-    ? helper
-    : undefined;
+  const helper = found.at(0);
+  return found.length === 1 && isFunction(helper) ? helper : undefined;
 }
 
-function isPluginObject(node: AnyNode, viteCode: boolean): boolean {
-  const properties = node?.type === "ObjectExpression" ? node.properties : [];
-  const nameProperty = properties.find((property: AnyNode) => keyName(property) === "name");
-  const name = nameProperty ? staticString(nameProperty.value) : null;
+function isPluginObject(node: Node | undefined, viteCode: boolean): boolean {
+  if (node?.type !== "ObjectExpression") return false;
+  const properties = node.properties;
+  const nameProperty = properties.find((property) => keyName(property) === "name");
+  const name = nameProperty?.type === "Property" ? staticString(nameProperty.value) : null;
   const keys = new Set(
-    properties
-      .map((property: AnyNode) => keyName(property))
-      .filter((key: string | null): key is string => key !== null),
+    properties.map((property) => keyName(property)).filter((key): key is string => key !== null),
   );
-  return (
-    node?.type === "ObjectExpression" &&
-    properties.some((property: AnyNode) => {
-      const key = keyName(property);
-      return (
-        key !== null &&
-        (pluginKeys.has(key) ||
-          (viteCode && genericPluginKeys.has(key)) ||
-          ((keys.has("config") || keys.has("configEnvironment")) &&
-            keys.has("name") &&
-            (keys.has("transform") ||
-              [...genericPluginKeys].filter((candidate) => keys.has(candidate)).length >= 2) &&
-            /plugin/i.test(name ?? "")))
-      );
-    })
-  );
+  return properties.some((property) => {
+    const key = keyName(property);
+    return (
+      key !== null &&
+      (pluginKeys.has(key) ||
+        (viteCode && genericPluginKeys.has(key)) ||
+        ((keys.has("config") || keys.has("configEnvironment")) &&
+          keys.has("name") &&
+          (keys.has("transform") ||
+            [...genericPluginKeys].filter((candidate) => keys.has(candidate)).length >= 2) &&
+          /plugin/i.test(name ?? "")))
+    );
+  });
 }
 
-function hookFunction(input: AnyNode): AnyNode {
+function hookFunction(input: Node): FunctionNode | undefined {
   const node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
-  if (["ArrowFunctionExpression", "FunctionExpression"].includes(node?.type)) return node;
-  if (node?.type !== "ObjectExpression") return undefined;
-  const handler = node.properties.find(
-    (property: AnyNode) => property.type === "Property" && keyName(property) === "handler",
+  if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") return node;
+  if (node.type !== "ObjectExpression") return undefined;
+  const handler = node.properties.find((property) => keyName(property) === "handler");
+  const value = unwrapExpression(
+    handler?.type === "Property" ? handler.value : undefined,
+    TYPE_PARENS_CHAIN_AWAIT,
   );
-  const value = unwrapExpression(handler?.value, TYPE_PARENS_CHAIN_AWAIT);
-  return ["ArrowFunctionExpression", "FunctionExpression"].includes(value?.type)
+  return value?.type === "ArrowFunctionExpression" || value?.type === "FunctionExpression"
     ? value
     : undefined;
 }
 
-function memberKeys(input: AnyNode): { root: string; keys: string[] } | null {
+function memberKeys(input: Node): { root: string; keys: string[] } | null {
   const keys: string[] = [];
   let node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
-  while (node?.type === "MemberExpression") {
+  while (node.type === "MemberExpression") {
     const key = memberName(node);
     if (key === null) return null;
     keys.unshift(key);
     node = unwrapExpression(node.object, TYPE_PARENS_CHAIN_AWAIT);
   }
-  return node?.type === "Identifier" ? { root: node.name, keys } : null;
+  return node.type === "Identifier" ? { root: node.name, keys } : null;
 }
 
-function keyName(property: AnyNode): string | null {
-  if (property?.type !== "Property") return null;
+function keyName(property: Node): string | null {
+  if (property.type !== "Property") return null;
   return property.computed ? staticString(property.key) : propertyName(property.key);
 }
 
-function unwrapFallback(input: AnyNode): AnyNode {
+function unwrapFallback(input: Node): Node {
   let node = unwrapExpression(input, TYPE_PARENS_CHAIN_AWAIT);
-  while (node?.type === "LogicalExpression" && (node.operator === "??" || node.operator === "||"))
+  while (node.type === "LogicalExpression" && (node.operator === "??" || node.operator === "||"))
     node = unwrapExpression(node.left, TYPE_PARENS_CHAIN_AWAIT);
   return node;
 }
 
-function walkOwnBody(node: AnyNode, visit: (node: AnyNode) => void, root = node): void {
-  if (!node || typeof node !== "object") return;
+function walkOwnBody(root: Node, visit: (node: Node) => void): void {
+  walkOwn(root, visit, root);
+}
+
+function walkOwn(node: unknown, visit: (node: Node) => void, root: Node): void {
   if (Array.isArray(node)) {
-    for (const child of node) walkOwnBody(child, visit, root);
+    for (const child of node) walkOwn(child, visit, root);
     return;
   }
-  if (typeof node.type !== "string") return;
-  if (
-    node !== root &&
-    root.type !== "Program" &&
-    ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(node.type)
-  )
-    return;
+  if (!isNode(node)) return;
+  if (node !== root && root.type !== "Program" && isFunction(node)) return;
   visit(node);
   for (const [key, child] of Object.entries(node)) {
-    if (key !== "__doctorParent") walkOwnBody(child, visit, root);
+    if (key !== "__doctorParent") walkOwn(child, visit, root);
   }
 }
 
@@ -375,7 +377,7 @@ function stripComments(source: string) {
   let result = "";
   let state: "code" | "single" | "double" | "template" | "line" | "block" = "code";
   for (let index = 0; index < source.length; index++) {
-    const char = source[index]!;
+    const char = source[index];
     const next = source[index + 1];
     if (state === "line") {
       if (char === "\n") {
@@ -394,7 +396,7 @@ function stripComments(source: string) {
     }
     if (state !== "code") {
       result += char;
-      if (char === "\\" && next !== undefined) {
+      if (char === "\\" && index + 1 < source.length) {
         result += next;
         index++;
       } else if (

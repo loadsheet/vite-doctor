@@ -1,7 +1,7 @@
 import { walkAstFacts } from "../../../core/internal/facts.js";
 import { parseSfcFile } from "../../../core/internal/sfc.js";
-import { type AnyNode } from "./shared.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
+import type { Program } from "oxc-parser";
+import { isNodeOf, unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
 
 export interface ImportSite {
   specifier: string;
@@ -9,33 +9,37 @@ export interface ImportSite {
   end: number;
 }
 
-export function importSites(program: AnyNode): ImportSite[] {
+export function importSites(program: Program): ImportSite[] {
   const sites: ImportSite[] = [];
-  const add = (source: AnyNode) => {
-    if (typeof source?.value === "string")
+  const add = (source: Node) => {
+    if (source.type === "Literal" && typeof source.value === "string")
       sites.push({ specifier: source.value, start: source.start, end: source.end });
   };
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     if (statement.type === "ImportDeclaration") {
       const typeOnly =
         statement.importKind === "type" ||
-        (statement.specifiers?.length > 0 &&
-          statement.specifiers.every((item: AnyNode) => item.importKind === "type"));
+        (statement.specifiers.length > 0 &&
+          statement.specifiers.every(
+            (item) => item.type === "ImportSpecifier" && item.importKind === "type",
+          ));
       if (!typeOnly) add(statement.source);
     }
+    if (statement.type === "ExportAllDeclaration" && statement.exportKind !== "type")
+      add(statement.source);
     if (
-      (statement.type === "ExportNamedDeclaration" || statement.type === "ExportAllDeclaration") &&
+      statement.type === "ExportNamedDeclaration" &&
       statement.source &&
       statement.exportKind !== "type" &&
       !(
-        statement.specifiers?.length > 0 &&
-        statement.specifiers.every((item: AnyNode) => item.exportKind === "type")
+        statement.specifiers.length > 0 &&
+        statement.specifiers.every((item) => item.exportKind === "type")
       )
     )
       add(statement.source);
   }
-  walkAstFacts(program, (node: AnyNode) => {
-    if (node.type === "ImportExpression") add(unwrapExpression(node.source, TYPE_AND_PARENS));
+  walkAstFacts(program, (node) => {
+    if (isNodeOf(node, "ImportExpression")) add(unwrapExpression(node.source, TYPE_AND_PARENS));
   });
   return sites;
 }
@@ -77,7 +81,7 @@ export async function htmlModuleScripts(page: string, html: string) {
       if (src.value?.content) scripts.push({ src: src.value.content });
       return;
     }
-    const inline = node.children[0];
+    const inline = node.children.at(0);
     if (inline?.type === 2)
       scripts.push({ text: inline.loc.source, offset: inline.loc.start.offset - prefix.length });
   };

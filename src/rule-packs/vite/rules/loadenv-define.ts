@@ -1,7 +1,7 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { fileTextScope, perFile, type ScriptScope } from "../../../core/internal/script-scope.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { isViteConfigFile, propertyName, staticString, type AnyNode } from "./shared.js";
+import { isViteConfigFile, memberName, staticString } from "./shared.js";
 import {
   clientDefineObjects,
   importBinding,
@@ -11,7 +11,7 @@ import {
   staticConfig,
   VITE_MODULES,
 } from "./static-config.js";
-import { unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import { unwrapExpression, TYPE_PARENS_CHAIN, type Node, type NodeOf } from "../../../core/ast.js";
 
 const PROCESS_MODULES = new Set(["process", "node:process"]);
 
@@ -77,7 +77,7 @@ export function wholeEnvDefineLeaks(ctx: RuleContext): Leak[] {
 }
 
 export interface Leak {
-  node: AnyNode;
+  node: Node;
   entry: string;
 }
 
@@ -99,13 +99,14 @@ function report(ctx: RuleContext, leak: Leak) {
 
 const unknownKeys = Symbol("unknown keys");
 
-function readDefine(scope: ScriptScope, input: AnyNode): Map<string | symbol, AnyNode> | null {
+function readDefine(scope: ScriptScope, input: Node): Map<string | symbol, Node> | null {
   const define = resolveConst(scope, input);
   if (define?.type !== "ObjectExpression") return null;
-  const entries = new Map<string | symbol, AnyNode>();
+  const entries = new Map<string | symbol, Node>();
+  // Callers only test for the `unknownKeys` key; its value is never read.
   const addUnknown = () => {
     entries.clear();
-    entries.set(unknownKeys, undefined);
+    entries.set(unknownKeys, define);
   };
   for (const entry of define.properties) {
     if (entry.type === "SpreadElement") {
@@ -130,7 +131,7 @@ function readDefine(scope: ScriptScope, input: AnyNode): Map<string | symbol, An
   return entries;
 }
 
-function retainsDefineValue(scope: ScriptScope, override: AnyNode, previous: "object" | "string") {
+function retainsDefineValue(scope: ScriptScope, override: Node, previous: "object" | "string") {
   const node = resolveConst(scope, override);
   if (isNullish(scope, node) || node?.type === "ArrayExpression") return true;
   if (previous !== "object" || node?.type !== "ObjectExpression") return false;
@@ -138,29 +139,32 @@ function retainsDefineValue(scope: ScriptScope, override: AnyNode, previous: "ob
   return properties !== null && !properties.has("toJSON");
 }
 
-function leakingValueKind(scope: ScriptScope, input: AnyNode): "object" | "string" | undefined {
+function leakingValueKind(scope: ScriptScope, input: Node): "object" | "string" | undefined {
   const node = resolveConst(scope, input);
   if (wholeEnv(scope, node)) return "object";
+  const callee =
+    node?.type === "CallExpression" ? unwrapExpression(node.callee, TYPE_PARENS_CHAIN) : undefined;
   if (
     node?.type === "CallExpression" &&
-    memberName(node.callee, "JSON", "stringify") &&
-    isGlobal(scope, unwrapExpression(node.callee, TYPE_PARENS_CHAIN).object) &&
-    !node.arguments.some((argument: AnyNode) => argument.type === "SpreadElement") &&
-    nonFilteringReplacer(scope, node.arguments[1]) &&
-    wholeEnv(scope, node.arguments[0])
+    callee?.type === "MemberExpression" &&
+    isMember(callee, "JSON", "stringify") &&
+    isGlobal(scope, callee.object) &&
+    !node.arguments.some((argument) => argument.type === "SpreadElement") &&
+    nonFilteringReplacer(scope, node.arguments.at(1)) &&
+    wholeEnv(scope, node.arguments.at(0))
   )
     return "string";
   if (
     node?.type === "ObjectExpression" &&
     node === unwrapExpression(input, TYPE_PARENS_CHAIN) &&
     node.properties.some(
-      (entry: AnyNode) => entry.type === "SpreadElement" && wholeEnv(scope, entry.argument),
+      (entry) => entry.type === "SpreadElement" && wholeEnv(scope, entry.argument),
     )
   )
     return "object";
 }
 
-function nonFilteringReplacer(scope: ScriptScope, input: AnyNode): boolean {
+function nonFilteringReplacer(scope: ScriptScope, input: Node | undefined): boolean {
   if (!input) return true;
   const node = resolveConst(scope, input);
   return (
@@ -169,7 +173,7 @@ function nonFilteringReplacer(scope: ScriptScope, input: AnyNode): boolean {
   );
 }
 
-function isNullish(scope: ScriptScope, input: AnyNode): boolean {
+function isNullish(scope: ScriptScope, input: Node | null | undefined): boolean {
   const node = resolveConst(scope, input);
   return (
     (node?.type === "Literal" && node.value === null) ||
@@ -179,28 +183,28 @@ function isNullish(scope: ScriptScope, input: AnyNode): boolean {
 }
 
 /** Whether the value is every variable loadEnv read with an empty prefix, or process.env. */
-function wholeEnv(scope: ScriptScope, input: AnyNode): boolean {
+function wholeEnv(scope: ScriptScope, input: Node | null | undefined): boolean {
   const node = resolveConst(scope, input, true);
   if (!node) return false;
   if (node.type === "CallExpression") return isLoadEnv(scope, node.callee) && loadsAll(node);
-  if (node.type === "MemberExpression" && memberName(node, undefined, "env"))
+  if (node.type === "MemberExpression" && isMember(node, undefined, "env"))
     return isProcess(scope, unwrapExpression(node.object, TYPE_PARENS_CHAIN));
   return false;
 }
 
-function loadsAll(call: AnyNode): boolean {
-  const prefixes = unwrapExpression(call.arguments[2], TYPE_PARENS_CHAIN);
+function loadsAll(call: NodeOf<"CallExpression">): boolean {
+  const prefixes = unwrapExpression(call.arguments.at(2), TYPE_PARENS_CHAIN);
   if (!prefixes) return false;
   if (staticString(prefixes) === "") return true;
   return (
     prefixes.type === "ArrayExpression" &&
-    prefixes.elements.some((element: AnyNode) => staticString(element) === "")
+    prefixes.elements.some((element) => staticString(element) === "")
   );
 }
 
-function isLoadEnv(scope: ScriptScope, input: AnyNode): boolean {
+function isLoadEnv(scope: ScriptScope, input: Node): boolean {
   const callee = unwrapExpression(input, TYPE_PARENS_CHAIN);
-  if (callee?.type === "Identifier") {
+  if (callee.type === "Identifier") {
     const binding = importBinding(scope, callee);
     return (
       binding?.type === "ImportSpecifier" &&
@@ -209,10 +213,9 @@ function isLoadEnv(scope: ScriptScope, input: AnyNode): boolean {
       binding.imported === "loadEnv"
     );
   }
-  if (callee?.type !== "MemberExpression" || !memberName(callee, undefined, "loadEnv"))
-    return false;
+  if (callee.type !== "MemberExpression" || !isMember(callee, undefined, "loadEnv")) return false;
   const object = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
-  const binding = object?.type === "Identifier" ? importBinding(scope, object) : undefined;
+  const binding = object.type === "Identifier" ? importBinding(scope, object) : undefined;
   return (
     binding?.type === "ImportNamespaceSpecifier" &&
     !binding.typeOnly &&
@@ -220,28 +223,33 @@ function isLoadEnv(scope: ScriptScope, input: AnyNode): boolean {
   );
 }
 
-function isProcess(scope: ScriptScope, node: AnyNode): boolean {
-  if (node?.type !== "Identifier") return false;
+function isProcess(scope: ScriptScope, node: Node): boolean {
+  if (node.type !== "Identifier") return false;
   if (node.name === "process" && isGlobal(scope, node)) return true;
   const binding = importBinding(scope, node);
   return (
-    PROCESS_MODULES.has(binding?.source ?? "") &&
-    !binding!.typeOnly &&
-    (binding!.type === "ImportDefaultSpecifier" ||
-      binding!.type === "ImportNamespaceSpecifier" ||
-      binding!.imported === "default")
+    binding !== undefined &&
+    PROCESS_MODULES.has(binding.source) &&
+    !binding.typeOnly &&
+    (binding.type === "ImportDefaultSpecifier" ||
+      binding.type === "ImportNamespaceSpecifier" ||
+      binding.imported === "default")
   );
 }
 
-function isGlobal(scope: ScriptScope, node: AnyNode): boolean {
+function isGlobal(scope: ScriptScope, node: Node): boolean {
   const reference = scope.references.get(node);
   return !!reference && !reference.resolved;
 }
 
-function memberName(input: AnyNode, object: string | undefined, property: string): boolean {
-  const node = unwrapExpression(input, TYPE_PARENS_CHAIN);
-  if (node?.type !== "MemberExpression") return false;
-  const key = node.computed ? staticString(node.property) : propertyName(node.property);
-  if (key !== property) return false;
-  return object === undefined || unwrapExpression(node.object, TYPE_PARENS_CHAIN)?.name === object;
+/** Whether `node` is `object.property`, or `<anything>.property` when `object` is undefined. */
+function isMember(
+  node: NodeOf<"MemberExpression">,
+  object: string | undefined,
+  property: string,
+): boolean {
+  if (memberName(node) !== property) return false;
+  if (object === undefined) return true;
+  const owner = unwrapExpression(node.object, TYPE_PARENS_CHAIN);
+  return owner.type === "Identifier" && owner.name === object;
 }
