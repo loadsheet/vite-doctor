@@ -36,6 +36,8 @@ export type { FunctionNode };
 
 export { createRule } from "../../../core/index.js";
 export { sourceForNode, walkScriptLocal } from "../../../core/rule-authoring.js";
+// oxlint-disable-next-line no-restricted-imports -- tests/rule-packs/h3/shared-resolvers.test.ts imports `AnyNode` from here; no h3 source uses it.
+export type { AnyNode } from "../../../core/rule-authoring.js";
 export { isNitroRouteFile, isNitroServerFile };
 
 type Definition = ScopeVariable["defs"][number];
