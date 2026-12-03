@@ -129,6 +129,8 @@ export const requireDisposeForSideEffects = createRule({
   },
 });
 
+/** Returned by a handler that did not handle the node, so the caller keeps going. */
+const UNHANDLED = Symbol("unhandled");
 type Resource = { value: AnyNode; kind: string; cleanup: string; method: boolean };
 type Listener = {
   receiver: AnyNode;
@@ -1021,42 +1023,7 @@ function inspect(
     propertyKey(state, target.callee) === "bind" &&
     !state.visited.has(target)
   ) {
-    state.visited.add(target);
-    const bound = target.callee.object;
-    const boundArgs = [...target.arguments.slice(1), ...args];
-    let completion: Completion = { normal: true, abrupt: false };
-    if (bound.type === "MemberExpression") {
-      if (
-        identity(state, bound.object, environment) ===
-        identity(state, target.arguments[0], environment)
-      )
-        completion = evaluate(
-          state,
-          { type: "CallExpression", callee: bound, arguments: boundArgs },
-          environment,
-          module,
-        );
-    } else {
-      const callable = identity(state, bound, environment);
-      if (callable === "setInterval" || callable === "setTimeout")
-        completion = evaluate(
-          state,
-          { type: "CallExpression", callee: bound, arguments: boundArgs },
-          environment,
-          module,
-        );
-      else
-        completion = inspect(
-          state,
-          bound,
-          boundArgs,
-          environment,
-          module,
-          identity(state, target.arguments[0], environment),
-        );
-    }
-    state.visited.delete(target);
-    return completion;
+    return inspectBoundCall(state, target, args, environment, module);
   }
   if (state.visited.has(target)) return { normal: false, abrupt: true };
   if (
@@ -1107,6 +1074,51 @@ function inspect(
     state.promiseCompletions.set(promise, settled);
     return { normal: true, abrupt: false, value: promise };
   }
+  return completion;
+}
+
+function inspectBoundCall(
+  state: InterpreterState,
+  target: AnyNode,
+  args: AnyNode[],
+  environment: Map<any, any>,
+  module: boolean,
+): Completion {
+  state.visited.add(target);
+  const bound = target.callee.object;
+  const boundArgs = [...target.arguments.slice(1), ...args];
+  let completion: Completion = { normal: true, abrupt: false };
+  if (bound.type === "MemberExpression") {
+    if (
+      identity(state, bound.object, environment) ===
+      identity(state, target.arguments[0], environment)
+    )
+      completion = evaluate(
+        state,
+        { type: "CallExpression", callee: bound, arguments: boundArgs },
+        environment,
+        module,
+      );
+  } else {
+    const callable = identity(state, bound, environment);
+    if (callable === "setInterval" || callable === "setTimeout")
+      completion = evaluate(
+        state,
+        { type: "CallExpression", callee: bound, arguments: boundArgs },
+        environment,
+        module,
+      );
+    else
+      completion = inspect(
+        state,
+        bound,
+        boundArgs,
+        environment,
+        module,
+        identity(state, target.arguments[0], environment),
+      );
+  }
+  state.visited.delete(target);
   return completion;
 }
 
@@ -1405,110 +1417,12 @@ function visit(
   receiver?: AnyNode,
 ): boolean | undefined {
   if (node.type === "CallExpression") {
-    if (
-      identity(state, node.callee, frame.environment) === "queueMicrotask" &&
-      node.arguments[0] &&
-      (node.callee.type !== "Identifier" || !state.resolve(node.callee))
-    ) {
-      state.microtasks.push({
-        callback: identity(state, node.arguments[0], frame.environment),
-        environment: frame.environment,
-      });
-      return true;
-    }
-    if (node.arguments.some((argument: AnyNode) => argument?.type === "SpreadElement")) {
-      const expanded = expand(state, node.arguments, frame.environment);
-      if (!expanded.some((argument: AnyNode) => argument?.type === "SpreadElement")) {
-        const call = { ...node, arguments: expanded };
-        const normal = visit(state, frame, call, receiver);
-        state.returned.set(node, state.returned.get(call));
-        return normal;
-      }
-    }
-    const target = identity(state, node.callee, frame.environment);
-    if (state.promiseSettlers.has(target)) {
-      state.promiseSettlers.get(target)!(identity(state, node.arguments[0], frame.environment));
-      return true;
-    }
-    if (
-      target?.type === "MemberExpression" &&
-      ["call", "apply"].includes(propertyKey(state, target)!)
-    ) {
-      const args = node.arguments.map((argument: AnyNode) =>
-        identity(state, argument, frame.environment),
-      );
-      const forwarded = args[1];
-      if (
-        propertyKey(state, target) === "apply" &&
-        forwarded !== undefined &&
-        forwarded?.type !== "ArrayExpression" &&
-        !(forwarded?.type === "Literal" && forwarded.value == null)
-      )
-        return true;
-      const call = {
-        type: "CallExpression",
-        callee: target.object,
-        arguments:
-          propertyKey(state, target) === "call"
-            ? args.slice(1)
-            : forwarded?.type === "ArrayExpression"
-              ? arrayElements(state, forwarded)
-              : [],
-      };
-      const continues = visit(state, frame, call, args[0]);
-      if (state.returned.has(call)) state.returned.set(node, state.returned.get(call));
-      return continues;
-    }
+    const result = visitCallForwarding(state, frame, node, receiver);
+    if (result !== UNHANDLED) return result;
   }
   if (node.type === "AssignmentExpression" && node.left.type === "MemberExpression") {
-    const key = propertyKey(state, node.left, frame.environment);
-    if (key !== undefined) {
-      const object = identity(state, node.left.object, frame.environment);
-      const descriptor = effectiveProperties(state, object, frame.environment).get(key);
-      const classSetter = state.classSetters.get(object)?.get(key);
-      if (classSetter && !state.properties.get(object)?.has(key)) {
-        const completion = inspect(
-          state,
-          classSetter,
-          [node.right],
-          frame.environment,
-          frame.module,
-          object,
-        );
-        if (completion.abrupt) {
-          frame.abrupt = true;
-          frame.exits.push(new Set(state.cleaned));
-          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-        }
-        return completion.normal;
-      }
-      if (
-        descriptor?.accessor &&
-        descriptor.property.kind === "set" &&
-        !state.properties.get(object)?.has(key)
-      ) {
-        const completion = inspect(
-          state,
-          descriptor.property.value,
-          [node.right],
-          frame.environment,
-          frame.module,
-          descriptor.receiver,
-        );
-        if (completion.abrupt) {
-          frame.abrupt = true;
-          frame.exits.push(new Set(state.cleaned));
-          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-        }
-        return completion.normal;
-      }
-      if (!state.properties.has(object)) state.properties.set(object, new Map());
-      state.properties
-        .get(object)!
-        .set(key, node.operator === "=" ? identity(state, node.right, frame.environment) : node);
-    }
+    const result = visitMemberAssignment(state, frame, node);
+    if (result !== UNHANDLED) return result;
   }
   if (node.type === "UnaryExpression" && node.operator === "delete") {
     const target = node.argument;
@@ -1557,90 +1471,17 @@ function visit(
       frame.environment.set(binding, undefined);
     }
   }
-  {
-    const path = memberPath(node.callee);
-    const target = identity(state, node.callee, frame.environment);
-    const callees = (state.callbackChoices.get(target) ?? [target]).map((choice) => {
-      const global = identity(state, choice?.object ?? node.callee?.object, frame.environment);
-      return typeof choice === "string"
-        ? choice
-        : ["window", "globalThis", "self"].includes(global)
-          ? propertyKey(state, choice)
-          : undefined;
-    });
-    const kinds = new Set(
-      callees.map((callee) =>
-        node.type === "CallExpression" && callee === "setInterval"
-          ? "interval"
-          : node.type === "CallExpression" && callee === "setTimeout"
-            ? "timeout"
-            : node.type === "NewExpression" && ["WebSocket", "EventSource"].includes(callee ?? "")
-              ? callee!
-              : node.type === "CallExpression" && path?.endsWith(".subscribe")
-                ? "subscription"
-                : null,
-      ),
-    );
-    const created = [];
-    for (const kind of kinds) {
-      if (!kind) continue;
-      const value = {};
-      created.push(value);
-      if (state.loopDepth) state.repeated.add(value);
-      state.resourcePaths.set(value, new Map(state.currentPath));
-      state.resources.push({
-        value,
-        kind,
-        cleanup:
-          kind === "interval"
-            ? "clearInterval"
-            : kind === "timeout"
-              ? "clearTimeout"
-              : kind === "subscription"
-                ? "unsubscribe"
-                : "close",
-        method: !["interval", "timeout"].includes(kind),
-      });
-    }
-    if (created.length === 1) state.returned.set(node, created[0]);
-    else if (created.length) {
-      const value = {};
-      state.alternatives.set(value, created);
-      state.returned.set(node, value);
-    }
-    if (frame.module && kinds.has("subscription") && node.arguments[0])
-      state.subscriptions.push({
-        callback: identity(state, node.arguments[0], frame.environment),
-        environment: frame.environment,
-      });
-    if (
-      (frame.module || state.timerSimulationDepth === 1) &&
-      (kinds.has("timeout") || kinds.has("interval")) &&
-      node.arguments[0]
-    ) {
-      const callback = identity(state, node.arguments[0], frame.environment);
-      if (
-        state.lexicalEnvironments.has(callback) ||
-        state.callbacks.has(callback) ||
-        ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
-          callback?.type,
-        )
-      ) {
-        const timeout = created[0];
-        if (timeout)
-          state.pendingTimeouts.push({
-            timeout,
-            callback,
-            args: node.arguments
-              .slice(2)
-              .map((argument: AnyNode) => identity(state, argument, frame.environment)),
-            environment: frame.environment,
-            delay: identity(state, node.arguments[1], frame.environment),
-          });
-      }
-    }
-  }
+  visitResourceCreation(state, frame, node);
   if (node.type !== "CallExpression") return;
+  return visitCall(state, frame, node, receiver);
+}
+
+function visitCall(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  receiver: AnyNode,
+): boolean | undefined {
   const calleeValue = identity(state, node.callee, frame.environment);
   const calleeGlobal = identity(
     state,
@@ -1688,68 +1529,7 @@ function visit(
     identity(state, node.callee.object, frame.environment) === "Object" &&
     !replacedMethod
   ) {
-    const target = identity(state, node.arguments[0], frame.environment);
-    for (const argument of node.arguments.slice(1)) {
-      const source = identity(state, argument, frame.environment);
-      const descriptors = effectiveProperties(state, source, frame.environment);
-      for (const key of new Set([
-        ...descriptors.keys(),
-        ...(state.properties.get(source)?.keys() ?? []),
-      ])) {
-        const descriptor = descriptors.get(key);
-        let value: AnyNode;
-        if (
-          !state.properties.get(source)?.has(key) &&
-          descriptor?.accessor &&
-          descriptor.property.kind === "get"
-        ) {
-          const completion = inspect(
-            state,
-            descriptor.property.value,
-            [],
-            frame.environment,
-            frame.module,
-            descriptor.receiver,
-          );
-          if (completion.abrupt) {
-            frame.abrupt = true;
-            frame.exits.push(new Set(state.cleaned));
-            frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-            frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-          }
-          if (!completion.normal) return false;
-          value = completion.value;
-        } else if (!state.properties.get(source)?.has(key) && descriptor?.property.kind !== "init")
-          continue;
-        else
-          value = identity(
-            state,
-            {
-              type: "MemberExpression",
-              object: source,
-              property: { type: "Literal", value: key },
-              computed: true,
-            },
-            frame.environment,
-          );
-        if (
-          visit(state, frame, {
-            type: "AssignmentExpression",
-            operator: "=",
-            left: {
-              type: "MemberExpression",
-              object: target,
-              property: { type: "Literal", value: key },
-              computed: true,
-            },
-            right: value,
-          }) === false
-        )
-          return false;
-      }
-    }
-    state.returned.set(node, target);
-    return true;
+    return visitObjectAssign(state, frame, node);
   }
   if (
     ["resolve", "reject", "all", "allSettled", "race", "any"].includes(method!) &&
@@ -1757,128 +1537,7 @@ function visit(
     identity(state, node.callee.object, frame.environment) === "Promise" &&
     !replacedMethod
   ) {
-    const promise = {};
-    const value = identity(state, node.arguments[0], frame.environment);
-    const aggregate = ["all", "allSettled", "race", "any"].includes(method!);
-    if (aggregate && value?.type !== "ArrayExpression") return true;
-    if (
-      aggregate &&
-      arrayElements(state, value).some((item: AnyNode) => item?.type === "SpreadElement")
-    )
-      return true;
-    if (aggregate) {
-      const items = arrayElements(state, value).map((item: AnyNode) =>
-        identity(state, item, frame.environment),
-      );
-      const updateAggregate = () => {
-        const settled = (item: AnyNode) => {
-          const completion = state.promiseCompletions.get(item);
-          return !completion || completion.normal || completion.abrupt;
-        };
-        const canFulfill = (item: AnyNode) => state.promiseCompletions.get(item)?.normal !== false;
-        const canReject = (item: AnyNode) =>
-          state.promiseCompletions.get(item)?.abrupt ?? !state.promises.has(item);
-        const firstSettledIndex = items.findIndex(settled);
-        const firstCompletion = state.promiseCompletions.get(items[firstSettledIndex]);
-        const firstSettled =
-          method === "race" &&
-          firstSettledIndex >= 0 &&
-          (!firstCompletion || firstCompletion.normal !== firstCompletion.abrupt);
-        const candidates = firstSettled
-          ? items.slice(firstSettledIndex, firstSettledIndex + 1)
-          : items.filter(settled);
-        const completion = {
-          normal:
-            method === "allSettled"
-              ? items.every(settled)
-              : method === "all"
-                ? items.every((item: AnyNode) => settled(item) && canFulfill(item))
-                : candidates.some(canFulfill),
-          abrupt:
-            method === "allSettled"
-              ? false
-              : method === "any"
-                ? items.every((item: AnyNode) => settled(item) && canReject(item))
-                : candidates.some(canReject),
-        };
-        if (method === "all" || method === "allSettled")
-          state.promises.set(promise, {
-            type: "ArrayExpression",
-            elements: items.map((item: AnyNode) => {
-              const settled = state.promiseCompletions.get(item);
-              const result = state.promises.has(item) ? state.promises.get(item) : item;
-              if (method === "all") return result;
-              const fulfilled = settled?.normal !== false;
-              return {
-                type: "ObjectExpression",
-                properties: [
-                  {
-                    type: "Property",
-                    kind: "init",
-                    key: { type: "Identifier", name: "status" },
-                    value: { type: "Literal", value: fulfilled ? "fulfilled" : "rejected" },
-                  },
-                  {
-                    type: "Property",
-                    kind: "init",
-                    key: { type: "Identifier", name: fulfilled ? "value" : "reason" },
-                    value: fulfilled ? result : settled?.value,
-                  },
-                ],
-              };
-            }),
-          });
-        else if (method === "race" || method === "any") {
-          const winner = method === "any" ? candidates.find(canFulfill) : candidates[0];
-          state.promises.set(promise, winner ? (state.promises.get(winner) ?? winner) : undefined);
-        }
-        if (method === "any" && !items.length) completion.abrupt = true;
-        const previous = state.promiseCompletions.get(promise);
-        const next = {
-          ...completion,
-          value: method === "race" && !completion.normal ? firstCompletion?.value : undefined,
-        };
-        state.promiseCompletions.set(promise, next);
-        if ((next.normal || next.abrupt) && !previous?.normal && !previous?.abrupt)
-          enqueueReactions(state, promise, {
-            ...next,
-            value: next.normal ? state.promises.get(promise) : next.value,
-          });
-      };
-      updateAggregate();
-      for (const item of new Set(items)) {
-        if (!state.pendingUserPromises.has(item)) continue;
-        const reactions = state.pendingPromiseReactions.get(item) ?? [];
-        reactions.push({
-          environment: frame.environment,
-          result: promise,
-          settled: updateAggregate,
-        });
-        state.pendingPromiseReactions.set(item, reactions);
-      }
-      if (items.some((item: AnyNode) => state.pendingUserPromises.has(item)))
-        state.pendingUserPromises.add(promise);
-      state.returned.set(node, promise);
-      return true;
-    }
-    if (method === "resolve") state.promises.set(promise, state.promises.get(value) ?? value);
-    state.promiseCompletions.set(
-      promise,
-      method === "resolve"
-        ? (state.promiseCompletions.get(value) ?? {
-            normal: true,
-            abrupt:
-              value?.type !== "Literal" &&
-              value?.type !== "ObjectExpression" &&
-              value?.type !== "ArrayExpression" &&
-              value !== undefined &&
-              !state.resources.some((resource) => resource.value === value),
-            value,
-          })
-        : { normal: false, abrupt: true, value },
-    );
-    state.returned.set(node, promise);
-    return true;
+    return visitPromiseCombinator(state, frame, node, method);
   }
   if (
     node.type === "CallExpression" &&
@@ -1896,102 +1555,7 @@ function visit(
     !replacedMethod &&
     state.promiseCompletions.has(identity(state, node.callee.object, frame.environment))
   ) {
-    const promise = identity(state, node.callee.object, frame.environment);
-    const previous = state.promiseCompletions.get(promise)!;
-    const fulfilledHandler = method === "then" ? node.arguments[0] : undefined;
-    const rejectedHandler =
-      method === "then" ? node.arguments[1] : method === "catch" ? node.arguments[0] : undefined;
-    const finallyHandler = method === "finally" ? node.arguments[0] : undefined;
-    const result = {};
-    if (!previous.normal && !previous.abrupt) {
-      const reactions = state.pendingPromiseReactions.get(promise) ?? [];
-      reactions.push({
-        fulfilled: fulfilledHandler ?? finallyHandler,
-        rejected: rejectedHandler ?? finallyHandler,
-        finally: finallyHandler,
-        environment: frame.environment,
-        result,
-      });
-      state.pendingPromiseReactions.set(promise, reactions);
-      state.pendingUserPromises.add(result);
-      state.promiseCompletions.set(result, { normal: false, abrupt: false });
-      state.returned.set(node, result);
-      return true;
-    }
-    if (state.pendingFetchPromises.has(promise)) {
-      for (const callback of [
-        previous.normal ? fulfilledHandler : undefined,
-        previous.abrupt ? rejectedHandler : undefined,
-        previous.normal || previous.abrupt ? finallyHandler : undefined,
-      ]) {
-        if (callback)
-          state.lateReactions.push({ callback, args: [], environment: frame.environment });
-      }
-    }
-    state.promiseCompletions.set(result, { normal: false, abrupt: false });
-    state.returned.set(node, result);
-    state.microtasks.push({
-      environment: frame.environment,
-      task: () => {
-        const mixed = previous.normal && previous.abrupt;
-        const before = mixed ? snapshot(state, frame) : undefined;
-        const parentPath = state.currentPath;
-        const settlement = {};
-        const runFinally = (incoming: Completion | undefined): Completion | undefined => {
-          if (!finallyHandler || !incoming) return incoming;
-          const final = adoptPromise(
-            state,
-            inspect(state, finallyHandler, [], frame.environment, frame.module),
-          );
-          return final.abrupt
-            ? {
-                normal: incoming.normal && final.normal,
-                abrupt: true,
-                value: final.value,
-              }
-            : incoming;
-        };
-        if (mixed) state.currentPath = new Map(parentPath).set(settlement, true);
-        const fulfilled = runFinally(
-          previous.normal
-            ? fulfilledHandler
-              ? inspect(
-                  state,
-                  fulfilledHandler,
-                  [state.promises.get(promise)],
-                  frame.environment,
-                  frame.module,
-                )
-              : { normal: true, abrupt: false, value: state.promises.get(promise) }
-            : undefined,
-        );
-        const afterFulfilled = mixed ? snapshot(state, frame) : undefined;
-        if (before) {
-          restore(state, frame, before);
-          state.currentPath = new Map(parentPath).set(settlement, false);
-        }
-        const rejected = runFinally(
-          previous.abrupt
-            ? rejectedHandler
-              ? inspect(state, rejectedHandler, [previous.value], frame.environment, frame.module)
-              : { normal: false, abrupt: true, value: previous.value }
-            : undefined,
-        );
-        if (afterFulfilled) merge(state, frame, afterFulfilled, snapshot(state, frame));
-        state.currentPath = parentPath;
-        const completion: Completion = {
-          normal: Boolean(fulfilled?.normal || rejected?.normal),
-          abrupt: Boolean(fulfilled?.abrupt || rejected?.abrupt),
-          value: fulfilled?.value ?? rejected?.value,
-        };
-        const settled = adoptPromise(state, completion);
-        if (state.pendingFetchPromises.has(promise)) state.pendingFetchPromises.add(result);
-        if (settled.normal) state.promises.set(result, settled.value);
-        state.promiseCompletions.set(result, settled);
-        enqueueReactions(state, result, settled);
-      },
-    });
-    return true;
+    return visitPromiseReaction(state, frame, node, method);
   }
   if (
     method === "from" &&
@@ -1999,227 +1563,15 @@ function visit(
     identity(state, node.callee.object, frame.environment) === "Array" &&
     !replacedMethod
   ) {
-    const input = identity(state, node.arguments[0], frame.environment);
-    if (input?.type === "ArrayExpression") {
-      const elements = expand(state, arrayElements(state, input), frame.environment);
-      if (node.arguments[1]) {
-        const mapped: AnyNode[] = [];
-        for (const [index, element] of elements.entries()) {
-          const call = {
-            type: "CallExpression",
-            callee: identity(state, node.arguments[1], frame.environment),
-            arguments: [
-              identity(state, element, frame.environment),
-              { type: "Literal", value: index },
-            ],
-          };
-          if (
-            visit(state, frame, call, identity(state, node.arguments[2], frame.environment)) ===
-            false
-          )
-            return false;
-          mapped.push(state.returned.get(call));
-        }
-        state.returned.set(node, { type: "ArrayExpression", elements: mapped });
-      } else state.returned.set(node, { type: "ArrayExpression", elements });
-      return true;
-    }
+    const result = visitArrayFrom(state, frame, node);
+    if (result !== UNHANDLED) return result;
   }
   if (
     (method === "addEventListener" || method === "removeEventListener") &&
     !(node.callee.type === "Identifier" && state.resolve(node.callee))
   ) {
-    const receiver =
-      node.callee.type === "Identifier"
-        ? (state.resolve(node.callee) ?? "window")
-        : receiverIdentity(state, node.callee.object, frame.environment);
-    const eventValue = identity(state, node.arguments[0], frame.environment);
-    const event =
-      eventValue?.type === "TemplateLiteral" && eventValue.expressions.length === 0
-        ? eventValue.quasis[0].value.cooked
-        : (eventValue?.value ?? eventValue);
-    const handler = receiverIdentity(state, node.arguments[1], frame.environment);
-    if (method === "addEventListener" && (handler === undefined || handler?.value === null))
-      return true;
-    const listenerOptions = identity(state, node.arguments[2], frame.environment);
-    const captureDescriptor = effectiveProperties(state, listenerOptions, frame.environment).get(
-      "capture",
-    );
-    const captureCompletion =
-      captureDescriptor?.accessor &&
-      captureDescriptor.property.kind === "get" &&
-      !state.properties.get(listenerOptions)?.has("capture")
-        ? inspect(
-            state,
-            captureDescriptor.property.value,
-            [],
-            frame.environment,
-            frame.module,
-            captureDescriptor.receiver,
-          )
-        : undefined;
-    if (captureCompletion?.abrupt) {
-      frame.abrupt = true;
-      frame.exits.push(new Set(state.cleaned));
-      frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-      frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-    }
-    if (captureCompletion && !captureCompletion.normal) return false;
-    const captureValue = !listenerOptions
-      ? undefined
-      : listenerOptions.type !== "ObjectExpression"
-        ? listenerOptions
-        : captureCompletion
-          ? captureCompletion.value
-          : captureDescriptor || state.properties.get(listenerOptions)?.has("capture")
-            ? identity(
-                state,
-                {
-                  type: "MemberExpression",
-                  object: listenerOptions,
-                  property: { type: "Identifier", name: "capture" },
-                  computed: false,
-                },
-                frame.environment,
-              )
-            : undefined;
-    const options =
-      captureValue?.type === "Literal" ? Boolean(captureValue.value) : (captureValue ?? false);
-    if (method === "addEventListener") {
-      const descriptor = effectiveProperties(state, listenerOptions, frame.environment).get("once");
-      const onceCompletion =
-        descriptor?.accessor &&
-        descriptor.property.kind === "get" &&
-        !state.properties.get(listenerOptions)?.has("once")
-          ? inspect(
-              state,
-              descriptor.property.value,
-              [],
-              frame.environment,
-              frame.module,
-              descriptor.receiver,
-            )
-          : undefined;
-      if (onceCompletion?.abrupt) {
-        frame.abrupt = true;
-        frame.exits.push(new Set(state.cleaned));
-        frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-        frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-      }
-      if (onceCompletion && !onceCompletion.normal) return false;
-      const once = onceCompletion
-        ? onceCompletion.value
-        : identity(
-            state,
-            {
-              type: "MemberExpression",
-              object: listenerOptions,
-              property: { type: "Identifier", name: "once" },
-              computed: false,
-            },
-            frame.environment,
-          );
-      const passiveDescriptor = effectiveProperties(state, listenerOptions, frame.environment).get(
-        "passive",
-      );
-      const passiveCompletion =
-        passiveDescriptor?.accessor &&
-        passiveDescriptor.property.kind === "get" &&
-        !state.properties.get(listenerOptions)?.has("passive")
-          ? inspect(
-              state,
-              passiveDescriptor.property.value,
-              [],
-              frame.environment,
-              frame.module,
-              passiveDescriptor.receiver,
-            )
-          : undefined;
-      if (passiveCompletion?.abrupt) {
-        frame.abrupt = true;
-        frame.exits.push(new Set(state.cleaned));
-        frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-        frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-      }
-      if (passiveCompletion && !passiveCompletion.normal) return false;
-      const signalDescriptor = effectiveProperties(state, listenerOptions, frame.environment).get(
-        "signal",
-      );
-      const signalCompletion =
-        signalDescriptor?.accessor &&
-        signalDescriptor.property.kind === "get" &&
-        !state.properties.get(listenerOptions)?.has("signal")
-          ? inspect(
-              state,
-              signalDescriptor.property.value,
-              [],
-              frame.environment,
-              frame.module,
-              signalDescriptor.receiver,
-            )
-          : undefined;
-      if (signalCompletion?.abrupt) {
-        frame.abrupt = true;
-        frame.exits.push(new Set(state.cleaned));
-        frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-        frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-      }
-      if (signalCompletion && !signalCompletion.normal) return false;
-      const signal = signalCompletion
-        ? signalCompletion.value
-        : identity(
-            state,
-            {
-              type: "MemberExpression",
-              object: listenerOptions,
-              property: { type: "Identifier", name: "signal" },
-              computed: false,
-            },
-            frame.environment,
-          );
-      const controller =
-        signal?.type === "MemberExpression" && propertyKey(state, signal) === "signal"
-          ? identity(state, signal.object, frame.environment)
-          : undefined;
-      if (
-        controller &&
-        state.abortedControllers
-          .get(controller)
-          ?.some((path) =>
-            [...path].every(([condition, side]) => state.currentPath.get(condition) === side),
-          )
-      )
-        return true;
-      state.listeners.push({
-        receiver,
-        event,
-        handler,
-        capture: options,
-        controller,
-        value: node,
-        once: once?.type === "Literal" && Boolean(once.value),
-        path: new Map(state.currentPath),
-      });
-      state.resourcePaths.set(node, new Map(state.currentPath));
-      state.resources.push({
-        value: node,
-        kind: "listener",
-        cleanup: "removeEventListener",
-        method: true,
-      });
-    }
-    if (method === "removeEventListener" && !replacedMethod) {
-      for (const listener of state.listeners) {
-        if (
-          receiver === listener.receiver &&
-          event === listener.event &&
-          handler &&
-          handler === listener.handler &&
-          options === listener.capture
-        )
-          state.cleaned.add(listener.value);
-      }
-    }
+    const result = visitEventListenerCall(state, frame, node, method, replacedMethod);
+    if (result !== UNHANDLED) return result;
   }
   if (method === "abort" && !replacedMethod) {
     const controller = identity(state, node.callee.object, frame.environment);
@@ -2232,6 +1584,76 @@ function visit(
         state.cleaned.add(listener.value);
     }
   }
+  visitResourceCleanup(state, frame, node, calleeValue, globalAlias, callee, replacedMethod);
+  const result = visitArrayCall(state, frame, node, receiver, method, replacedMethod);
+  if (result !== UNHANDLED) return result;
+  const completion =
+    node.callee.type === "Super"
+      ? (state.superConstructors.get(frame.environment.get(state.thisBinding))?.(
+          node.arguments.map((arg: AnyNode) => identity(state, arg, frame.environment)),
+        ) ?? { normal: true, abrupt: false })
+      : inspectEvaluatedCall(
+          state,
+          node.callee,
+          node.arguments,
+          frame.environment,
+          frame.module,
+          receiver,
+        );
+  if (completion.value) {
+    state.returned.set(node, completion.value);
+    if (node.callee.type === "Super") frame.environment.set(state.thisBinding, completion.value);
+  }
+  if (completion.abrupt) {
+    frame.abrupt = true;
+    frame.exits.push(new Set(state.cleaned));
+    frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+    frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+  }
+  return completion.normal;
+}
+
+function visitArrayFrom(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+): boolean | undefined | typeof UNHANDLED {
+  const input = identity(state, node.arguments[0], frame.environment);
+  if (input?.type === "ArrayExpression") {
+    const elements = expand(state, arrayElements(state, input), frame.environment);
+    if (node.arguments[1]) {
+      const mapped: AnyNode[] = [];
+      for (const [index, element] of elements.entries()) {
+        const call = {
+          type: "CallExpression",
+          callee: identity(state, node.arguments[1], frame.environment),
+          arguments: [
+            identity(state, element, frame.environment),
+            { type: "Literal", value: index },
+          ],
+        };
+        if (
+          visit(state, frame, call, identity(state, node.arguments[2], frame.environment)) === false
+        )
+          return false;
+        mapped.push(state.returned.get(call));
+      }
+      state.returned.set(node, { type: "ArrayExpression", elements: mapped });
+    } else state.returned.set(node, { type: "ArrayExpression", elements });
+    return true;
+  }
+  return UNHANDLED;
+}
+
+function visitResourceCleanup(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  calleeValue: AnyNode,
+  globalAlias: boolean,
+  callee: string | null,
+  replacedMethod: boolean | undefined,
+): void {
   for (const resource of state.resources) {
     if (resource.kind === "listener") continue;
     const receiver = resource.method ? node.callee.object : node.arguments[0];
@@ -2263,170 +1685,27 @@ function visit(
     )
       state.cleaned.add(resource.value);
   }
+}
+
+function visitArrayCall(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  receiver: AnyNode,
+  method: AnyNode,
+  replacedMethod: boolean | undefined,
+): boolean | undefined | typeof UNHANDLED {
   const array =
     node.callee.type === "MemberExpression"
       ? identity(state, node.callee.object, frame.environment)
       : undefined;
   if (state.mapCollections.has(array) && !replacedMethod) {
-    const entries = arrayElements(state, array);
-    if (method === "get") {
-      const key = identity(state, node.arguments[0], frame.environment);
-      const entry = entries.find(
-        (item: AnyNode) => item && sameMapKey(arrayElements(state, item)[0], key),
-      );
-      state.returned.set(node, entry ? arrayElements(state, entry)[1] : undefined);
-      return true;
-    }
-    if (method === "set") {
-      const key = identity(state, node.arguments[0], frame.environment);
-      const value = identity(state, node.arguments[1], frame.environment);
-      const index = entries.findIndex(
-        (entry: AnyNode) => entry && sameMapKey(arrayElements(state, entry)[0], key),
-      );
-      const stored = state.properties.get(array) ?? new Map<string, AnyNode>();
-      stored.set(String(index < 0 ? entries.length : index), {
-        type: "ArrayExpression",
-        elements: [key, value],
-      });
-      stored.set("length", {
-        type: "Literal",
-        value: index < 0 ? entries.length + 1 : entries.length,
-      });
-      state.properties.set(array, stored);
-      state.returned.set(node, array);
-      return true;
-    }
-    if (method === "clear" || method === "delete") {
-      const key = identity(state, node.arguments[0], frame.environment);
-      const deleted = entries.some(
-        (entry: AnyNode) => entry && sameMapKey(arrayElements(state, entry)[0], key),
-      );
-      const stored = new Map<string, AnyNode>();
-      entries.forEach((entry: AnyNode, index: number) =>
-        stored.set(
-          String(index),
-          method === "clear" || (entry && sameMapKey(arrayElements(state, entry)[0], key))
-            ? null
-            : entry,
-        ),
-      );
-      stored.set("length", { type: "Literal", value: entries.length });
-      state.properties.set(array, stored);
-      if (method === "delete") state.returned.set(node, { type: "Literal", value: deleted });
-      return true;
-    }
-    if (method === "forEach") {
-      const iterationLimit = Math.max(2048, entries.length);
-      for (let position = 0; position < arrayElements(state, array).length; position++) {
-        if (position >= iterationLimit) {
-          state.truncatedSetIteration ||= arrayElements(state, array)
-            .slice(position)
-            .some(
-              (entry: AnyNode) =>
-                entry &&
-                state.resources.some(
-                  (resource) =>
-                    resource.value === arrayElements(state, entry)[1] &&
-                    !state.cleaned.has(resource.value),
-                ),
-            );
-          break;
-        }
-        const entry = arrayElements(state, array)[position];
-        if (!entry) continue;
-        const [key, value] = arrayElements(state, entry);
-        if (
-          visit(
-            state,
-            frame,
-            {
-              type: "CallExpression",
-              callee: identity(state, node.arguments[0], frame.environment),
-              arguments: [value, key, array],
-            },
-            identity(state, node.arguments[1], frame.environment),
-          ) === false
-        )
-          return false;
-      }
-      return true;
-    }
+    const result = visitMapCall(state, frame, node, method, array);
+    if (result !== UNHANDLED) return result;
   }
   if (state.setCollections.has(array) && !replacedMethod) {
-    const elements = arrayElements(state, array);
-    if (method === "add") {
-      const value = identity(state, node.arguments[0], frame.environment);
-      if (!elements.includes(value)) {
-        const stored = state.properties.get(array) ?? new Map();
-        stored.set(String(elements.length), value);
-        stored.set("length", { type: "Literal", value: elements.length + 1 });
-        state.properties.set(array, stored);
-        for (const iteration of state.setIterations.get(array) ?? []) iteration.push(value);
-      }
-      state.returned.set(node, array);
-      return true;
-    }
-    if (method === "delete") {
-      const value = identity(state, node.arguments[0], frame.environment);
-      const index = elements.findIndex(
-        (element: AnyNode) =>
-          element === value ||
-          (state.resolve(node.arguments[0]) &&
-            state.resolve(element) === state.resolve(node.arguments[0])),
-      );
-      if (index !== -1) {
-        const remaining = elements.filter((_, position) => position !== index);
-        const stored = new Map<string, AnyNode>();
-        remaining.forEach((element, position) => stored.set(String(position), element));
-        stored.set("length", { type: "Literal", value: remaining.length });
-        state.properties.set(array, stored);
-        for (const iteration of state.setIterations.get(array) ?? []) {
-          for (let position = 0; position < iteration.length; position++)
-            if (iteration[position] === value) iteration[position] = null;
-        }
-      }
-      state.returned.set(node, { type: "Literal", value: index !== -1 });
-      return true;
-    }
-    if (method === "clear") {
-      state.properties.set(array, new Map([["length", { type: "Literal", value: 0 }]]));
-      for (const iteration of state.setIterations.get(array) ?? []) iteration.fill(null);
-      return true;
-    }
-    if (method === "forEach") {
-      const iteration: AnyNode[] = [...elements];
-      const iterationLimit = Math.max(2048, iteration.length);
-      const active = state.setIterations.get(array) ?? [];
-      active.push(iteration);
-      state.setIterations.set(array, active);
-      for (let position = 0; position < iteration.length; position++) {
-        if (position >= iterationLimit) {
-          state.truncatedSetIteration ||= iteration
-            .slice(position)
-            .some((value) =>
-              state.resources.some(
-                (resource) => resource.value === value && !state.cleaned.has(value),
-              ),
-            );
-          break;
-        }
-        const element = iteration[position];
-        if (element === null) continue;
-        const call = {
-          type: "CallExpression",
-          callee: identity(state, node.arguments[0], frame.environment),
-          arguments: [element, element, array],
-        };
-        if (
-          visit(state, frame, call, identity(state, node.arguments[1], frame.environment)) === false
-        ) {
-          active.pop();
-          return false;
-        }
-      }
-      active.pop();
-      return true;
-    }
+    const result = visitSetCall(state, frame, node, method, array);
+    if (result !== UNHANDLED) return result;
   }
   if (
     array?.type === "ArrayExpression" &&
@@ -2498,63 +1777,7 @@ function visit(
     !replacedMethod &&
     ["pop", "shift", "splice", "unshift", "reverse", "sort", "fill", "copyWithin"].includes(method!)
   ) {
-    const elements = [...arrayElements(state, array)];
-    const args = node.arguments.map((argument: AnyNode) =>
-      identity(state, argument, frame.environment),
-    );
-    let result: AnyNode;
-    if (method === "pop") result = elements.pop();
-    else if (method === "shift") result = elements.shift();
-    else if (method === "unshift") result = { type: "Literal", value: elements.unshift(...args) };
-    else if (method === "reverse") {
-      elements.reverse();
-      result = array;
-    } else if (method === "sort") {
-      const sortable = elements.filter(
-        (element) =>
-          element &&
-          identity(state, element, frame.environment) !== "undefined" &&
-          !(element.type === "Literal" && element.value === undefined),
-      );
-      if (sortable.length > 1 && args[0]) {
-        const resourceStart = state.resources.length;
-        state.loopDepth++;
-        const completion = inspect(state, args[0], [{}, {}], frame.environment, frame.module);
-        state.loopDepth--;
-        for (const resource of state.resources.slice(resourceStart))
-          if (state.cleaned.has(resource.value)) state.repeated.delete(resource.value);
-        if (completion.abrupt) {
-          frame.abrupt = true;
-          frame.exits.push(new Set(state.cleaned));
-          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-        }
-        if (!completion.normal) return false;
-      }
-      result = array;
-    } else if (
-      method === "splice" &&
-      args
-        .slice(0, 2)
-        .every((arg: AnyNode) => arg?.type === "Literal" && typeof arg.value === "number")
-    ) {
-      const removed =
-        args.length === 0
-          ? []
-          : args.length === 1
-            ? elements.splice(args[0].value)
-            : elements.splice(args[0].value, args[1].value, ...args.slice(2));
-      result = { type: "ArrayExpression", elements: removed };
-    } else {
-      elements.splice(0, elements.length, { type: "SpreadElement", argument: {} });
-      result = {};
-    }
-    const stored = new Map(elements.map((element, index) => [String(index), element]));
-    stored.set("length", { type: "Literal", value: elements.length });
-    if (method === "sort" && elements.length > 1) stored.set("__doctorUnknownOrder", true);
-    state.properties.set(array, stored);
-    state.returned.set(node, result);
-    return true;
+    return visitArrayMutation(state, frame, node, method, array);
   }
   if (array?.type === "ArrayExpression" && !replacedMethod && method === "push") {
     const elements = arrayElements(state, array);
@@ -2590,107 +1813,1072 @@ function visit(
       "reduceRight",
     ].includes(method!)
   ) {
-    const elements: AnyNode[] = [];
-    let knownSelection = true;
-    let accumulator = identity(state, node.arguments[1], frame.environment);
-    let hasAccumulator = node.arguments.length > 1;
-    const searching = ["find", "findIndex", "findLast", "findLastIndex"].includes(method!);
-    let selected: AnyNode = {
-      type: "Literal",
-      value: method?.endsWith("Index") ? -1 : undefined,
-    };
-    const reducing = method === "reduce" || method === "reduceRight";
-    const entries = [...expand(state, arrayElements(state, array), frame.environment).entries()];
-    if (["reduceRight", "findLast", "findLastIndex"].includes(method!)) entries.reverse();
-    let optionalTail: Snapshot | undefined;
-    for (const [index] of entries) {
-      const current = arrayElements(state, array);
-      const element = current.some((item) => item?.type === "SpreadElement")
-        ? expand(state, current, frame.environment)[index]
-        : current[index];
-      if ((!element && !searching) || element?.type === "SpreadElement") continue;
-      if (reducing && !hasAccumulator) {
-        accumulator = identity(state, element, frame.environment);
-        hasAccumulator = true;
-        continue;
-      }
-      const call = {
-        type: "CallExpression",
-        callee: identity(state, node.arguments[0], frame.environment),
-        arguments: [
-          identity(state, element ?? undefined, frame.environment),
-          { type: "Literal", value: index },
-          array,
-        ],
-      };
-      if (reducing) call.arguments.unshift(accumulator);
-      if (
-        visit(
-          state,
-          frame,
-          call,
-          reducing ? undefined : identity(state, node.arguments[1], frame.environment),
-        ) === false
-      )
-        return false;
-      const result = state.returned.get(call);
-      if (reducing) accumulator = result;
-      if (["some", "every", "find", "findIndex", "findLast", "findLastIndex"].includes(method!)) {
-        const known = result?.type === "Literal" || state.promises.has(result);
-        const truthy = state.promises.has(result) || Boolean(result?.value);
-        if (known && (method === "every" ? !truthy : truthy)) {
-          if (searching)
-            selected = optionalTail
-              ? {}
-              : method?.endsWith("Index")
-                ? { type: "Literal", value: index }
-                : identity(state, element, frame.environment);
-          break;
-        }
-        if (!known) {
-          if (optionalTail) merge(state, frame, optionalTail, snapshot(state, frame));
-          optionalTail = snapshot(state, frame);
-        }
-      }
-      if (method === "filter") {
-        if (result?.type === "Literal") {
-          if (result.value) elements.push(identity(state, element, frame.environment));
-        } else knownSelection = false;
-      } else if (method === "flatMap" && result?.type === "ArrayExpression") {
-        elements.push(...arrayElements(state, result).filter((element) => element != null));
-      } else elements.push(result);
-    }
-    if (optionalTail) merge(state, frame, optionalTail, snapshot(state, frame));
-    if (searching) state.returned.set(node, optionalTail ? {} : selected);
-    if (reducing) state.returned.set(node, accumulator);
-    if (method === "map" || method === "flatMap" || (method === "filter" && knownSelection))
-      state.returned.set(node, { type: "ArrayExpression", elements });
+    return visitArrayIteration(state, frame, node, method, array);
+  }
+  return UNHANDLED;
+}
+
+function visitCallForwarding(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  receiver: AnyNode,
+): boolean | undefined | typeof UNHANDLED {
+  if (
+    identity(state, node.callee, frame.environment) === "queueMicrotask" &&
+    node.arguments[0] &&
+    (node.callee.type !== "Identifier" || !state.resolve(node.callee))
+  ) {
+    state.microtasks.push({
+      callback: identity(state, node.arguments[0], frame.environment),
+      environment: frame.environment,
+    });
     return true;
   }
-  const completion =
-    node.callee.type === "Super"
-      ? (state.superConstructors.get(frame.environment.get(state.thisBinding))?.(
-          node.arguments.map((arg: AnyNode) => identity(state, arg, frame.environment)),
-        ) ?? { normal: true, abrupt: false })
-      : inspectEvaluatedCall(
+  if (node.arguments.some((argument: AnyNode) => argument?.type === "SpreadElement")) {
+    const expanded = expand(state, node.arguments, frame.environment);
+    if (!expanded.some((argument: AnyNode) => argument?.type === "SpreadElement")) {
+      const call = { ...node, arguments: expanded };
+      const normal = visit(state, frame, call, receiver);
+      state.returned.set(node, state.returned.get(call));
+      return normal;
+    }
+  }
+  const target = identity(state, node.callee, frame.environment);
+  if (state.promiseSettlers.has(target)) {
+    state.promiseSettlers.get(target)!(identity(state, node.arguments[0], frame.environment));
+    return true;
+  }
+  if (
+    target?.type === "MemberExpression" &&
+    ["call", "apply"].includes(propertyKey(state, target)!)
+  ) {
+    const args = node.arguments.map((argument: AnyNode) =>
+      identity(state, argument, frame.environment),
+    );
+    const forwarded = args[1];
+    if (
+      propertyKey(state, target) === "apply" &&
+      forwarded !== undefined &&
+      forwarded?.type !== "ArrayExpression" &&
+      !(forwarded?.type === "Literal" && forwarded.value == null)
+    )
+      return true;
+    const call = {
+      type: "CallExpression",
+      callee: target.object,
+      arguments:
+        propertyKey(state, target) === "call"
+          ? args.slice(1)
+          : forwarded?.type === "ArrayExpression"
+            ? arrayElements(state, forwarded)
+            : [],
+    };
+    const continues = visit(state, frame, call, args[0]);
+    if (state.returned.has(call)) state.returned.set(node, state.returned.get(call));
+    return continues;
+  }
+  return UNHANDLED;
+}
+
+function visitMemberAssignment(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+): boolean | undefined | typeof UNHANDLED {
+  const key = propertyKey(state, node.left, frame.environment);
+  if (key !== undefined) {
+    const object = identity(state, node.left.object, frame.environment);
+    const descriptor = effectiveProperties(state, object, frame.environment).get(key);
+    const classSetter = state.classSetters.get(object)?.get(key);
+    if (classSetter && !state.properties.get(object)?.has(key)) {
+      const completion = inspect(
+        state,
+        classSetter,
+        [node.right],
+        frame.environment,
+        frame.module,
+        object,
+      );
+      if (completion.abrupt) {
+        frame.abrupt = true;
+        frame.exits.push(new Set(state.cleaned));
+        frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+        frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+      }
+      return completion.normal;
+    }
+    if (
+      descriptor?.accessor &&
+      descriptor.property.kind === "set" &&
+      !state.properties.get(object)?.has(key)
+    ) {
+      const completion = inspect(
+        state,
+        descriptor.property.value,
+        [node.right],
+        frame.environment,
+        frame.module,
+        descriptor.receiver,
+      );
+      if (completion.abrupt) {
+        frame.abrupt = true;
+        frame.exits.push(new Set(state.cleaned));
+        frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+        frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+      }
+      return completion.normal;
+    }
+    if (!state.properties.has(object)) state.properties.set(object, new Map());
+    state.properties
+      .get(object)!
+      .set(key, node.operator === "=" ? identity(state, node.right, frame.environment) : node);
+  }
+  return UNHANDLED;
+}
+
+function visitResourceCreation(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+): void {
+  const path = memberPath(node.callee);
+  const target = identity(state, node.callee, frame.environment);
+  const callees = (state.callbackChoices.get(target) ?? [target]).map((choice) => {
+    const global = identity(state, choice?.object ?? node.callee?.object, frame.environment);
+    return typeof choice === "string"
+      ? choice
+      : ["window", "globalThis", "self"].includes(global)
+        ? propertyKey(state, choice)
+        : undefined;
+  });
+  const kinds = new Set(
+    callees.map((callee) =>
+      node.type === "CallExpression" && callee === "setInterval"
+        ? "interval"
+        : node.type === "CallExpression" && callee === "setTimeout"
+          ? "timeout"
+          : node.type === "NewExpression" && ["WebSocket", "EventSource"].includes(callee ?? "")
+            ? callee!
+            : node.type === "CallExpression" && path?.endsWith(".subscribe")
+              ? "subscription"
+              : null,
+    ),
+  );
+  const created = [];
+  for (const kind of kinds) {
+    if (!kind) continue;
+    const value = {};
+    created.push(value);
+    if (state.loopDepth) state.repeated.add(value);
+    state.resourcePaths.set(value, new Map(state.currentPath));
+    state.resources.push({
+      value,
+      kind,
+      cleanup:
+        kind === "interval"
+          ? "clearInterval"
+          : kind === "timeout"
+            ? "clearTimeout"
+            : kind === "subscription"
+              ? "unsubscribe"
+              : "close",
+      method: !["interval", "timeout"].includes(kind),
+    });
+  }
+  if (created.length === 1) state.returned.set(node, created[0]);
+  else if (created.length) {
+    const value = {};
+    state.alternatives.set(value, created);
+    state.returned.set(node, value);
+  }
+  if (frame.module && kinds.has("subscription") && node.arguments[0])
+    state.subscriptions.push({
+      callback: identity(state, node.arguments[0], frame.environment),
+      environment: frame.environment,
+    });
+  if (
+    (frame.module || state.timerSimulationDepth === 1) &&
+    (kinds.has("timeout") || kinds.has("interval")) &&
+    node.arguments[0]
+  ) {
+    const callback = identity(state, node.arguments[0], frame.environment);
+    if (
+      state.lexicalEnvironments.has(callback) ||
+      state.callbacks.has(callback) ||
+      ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
+        callback?.type,
+      )
+    ) {
+      const timeout = created[0];
+      if (timeout)
+        state.pendingTimeouts.push({
+          timeout,
+          callback,
+          args: node.arguments
+            .slice(2)
+            .map((argument: AnyNode) => identity(state, argument, frame.environment)),
+          environment: frame.environment,
+          delay: identity(state, node.arguments[1], frame.environment),
+        });
+    }
+  }
+}
+
+function visitObjectAssign(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+): boolean | undefined {
+  const target = identity(state, node.arguments[0], frame.environment);
+  for (const argument of node.arguments.slice(1)) {
+    const source = identity(state, argument, frame.environment);
+    const descriptors = effectiveProperties(state, source, frame.environment);
+    for (const key of new Set([
+      ...descriptors.keys(),
+      ...(state.properties.get(source)?.keys() ?? []),
+    ])) {
+      const descriptor = descriptors.get(key);
+      let value: AnyNode;
+      if (
+        !state.properties.get(source)?.has(key) &&
+        descriptor?.accessor &&
+        descriptor.property.kind === "get"
+      ) {
+        const completion = inspect(
           state,
-          node.callee,
-          node.arguments,
+          descriptor.property.value,
+          [],
           frame.environment,
           frame.module,
-          receiver,
+          descriptor.receiver,
         );
-  if (completion.value) {
-    state.returned.set(node, completion.value);
-    if (node.callee.type === "Super") frame.environment.set(state.thisBinding, completion.value);
+        if (completion.abrupt) {
+          frame.abrupt = true;
+          frame.exits.push(new Set(state.cleaned));
+          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+        }
+        if (!completion.normal) return false;
+        value = completion.value;
+      } else if (!state.properties.get(source)?.has(key) && descriptor?.property.kind !== "init")
+        continue;
+      else
+        value = identity(
+          state,
+          {
+            type: "MemberExpression",
+            object: source,
+            property: { type: "Literal", value: key },
+            computed: true,
+          },
+          frame.environment,
+        );
+      if (
+        visit(state, frame, {
+          type: "AssignmentExpression",
+          operator: "=",
+          left: {
+            type: "MemberExpression",
+            object: target,
+            property: { type: "Literal", value: key },
+            computed: true,
+          },
+          right: value,
+        }) === false
+      )
+        return false;
+    }
   }
-  if (completion.abrupt) {
+  state.returned.set(node, target);
+  return true;
+}
+
+function visitPromiseCombinator(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  method: AnyNode,
+): boolean | undefined {
+  const promise = {};
+  const value = identity(state, node.arguments[0], frame.environment);
+  const aggregate = ["all", "allSettled", "race", "any"].includes(method!);
+  if (aggregate && value?.type !== "ArrayExpression") return true;
+  if (
+    aggregate &&
+    arrayElements(state, value).some((item: AnyNode) => item?.type === "SpreadElement")
+  )
+    return true;
+  if (aggregate) {
+    const items = arrayElements(state, value).map((item: AnyNode) =>
+      identity(state, item, frame.environment),
+    );
+    const updateAggregate = () => {
+      const settled = (item: AnyNode) => {
+        const completion = state.promiseCompletions.get(item);
+        return !completion || completion.normal || completion.abrupt;
+      };
+      const canFulfill = (item: AnyNode) => state.promiseCompletions.get(item)?.normal !== false;
+      const canReject = (item: AnyNode) =>
+        state.promiseCompletions.get(item)?.abrupt ?? !state.promises.has(item);
+      const firstSettledIndex = items.findIndex(settled);
+      const firstCompletion = state.promiseCompletions.get(items[firstSettledIndex]);
+      const firstSettled =
+        method === "race" &&
+        firstSettledIndex >= 0 &&
+        (!firstCompletion || firstCompletion.normal !== firstCompletion.abrupt);
+      const candidates = firstSettled
+        ? items.slice(firstSettledIndex, firstSettledIndex + 1)
+        : items.filter(settled);
+      const completion = {
+        normal:
+          method === "allSettled"
+            ? items.every(settled)
+            : method === "all"
+              ? items.every((item: AnyNode) => settled(item) && canFulfill(item))
+              : candidates.some(canFulfill),
+        abrupt:
+          method === "allSettled"
+            ? false
+            : method === "any"
+              ? items.every((item: AnyNode) => settled(item) && canReject(item))
+              : candidates.some(canReject),
+      };
+      if (method === "all" || method === "allSettled")
+        state.promises.set(promise, {
+          type: "ArrayExpression",
+          elements: items.map((item: AnyNode) => {
+            const settled = state.promiseCompletions.get(item);
+            const result = state.promises.has(item) ? state.promises.get(item) : item;
+            if (method === "all") return result;
+            const fulfilled = settled?.normal !== false;
+            return {
+              type: "ObjectExpression",
+              properties: [
+                {
+                  type: "Property",
+                  kind: "init",
+                  key: { type: "Identifier", name: "status" },
+                  value: { type: "Literal", value: fulfilled ? "fulfilled" : "rejected" },
+                },
+                {
+                  type: "Property",
+                  kind: "init",
+                  key: { type: "Identifier", name: fulfilled ? "value" : "reason" },
+                  value: fulfilled ? result : settled?.value,
+                },
+              ],
+            };
+          }),
+        });
+      else if (method === "race" || method === "any") {
+        const winner = method === "any" ? candidates.find(canFulfill) : candidates[0];
+        state.promises.set(promise, winner ? (state.promises.get(winner) ?? winner) : undefined);
+      }
+      if (method === "any" && !items.length) completion.abrupt = true;
+      const previous = state.promiseCompletions.get(promise);
+      const next = {
+        ...completion,
+        value: method === "race" && !completion.normal ? firstCompletion?.value : undefined,
+      };
+      state.promiseCompletions.set(promise, next);
+      if ((next.normal || next.abrupt) && !previous?.normal && !previous?.abrupt)
+        enqueueReactions(state, promise, {
+          ...next,
+          value: next.normal ? state.promises.get(promise) : next.value,
+        });
+    };
+    updateAggregate();
+    for (const item of new Set(items)) {
+      if (!state.pendingUserPromises.has(item)) continue;
+      const reactions = state.pendingPromiseReactions.get(item) ?? [];
+      reactions.push({
+        environment: frame.environment,
+        result: promise,
+        settled: updateAggregate,
+      });
+      state.pendingPromiseReactions.set(item, reactions);
+    }
+    if (items.some((item: AnyNode) => state.pendingUserPromises.has(item)))
+      state.pendingUserPromises.add(promise);
+    state.returned.set(node, promise);
+    return true;
+  }
+  if (method === "resolve") state.promises.set(promise, state.promises.get(value) ?? value);
+  state.promiseCompletions.set(
+    promise,
+    method === "resolve"
+      ? (state.promiseCompletions.get(value) ?? {
+          normal: true,
+          abrupt:
+            value?.type !== "Literal" &&
+            value?.type !== "ObjectExpression" &&
+            value?.type !== "ArrayExpression" &&
+            value !== undefined &&
+            !state.resources.some((resource) => resource.value === value),
+          value,
+        })
+      : { normal: false, abrupt: true, value },
+  );
+  state.returned.set(node, promise);
+  return true;
+}
+
+function visitPromiseReaction(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  method: AnyNode,
+): boolean | undefined {
+  const promise = identity(state, node.callee.object, frame.environment);
+  const previous = state.promiseCompletions.get(promise)!;
+  const fulfilledHandler = method === "then" ? node.arguments[0] : undefined;
+  const rejectedHandler =
+    method === "then" ? node.arguments[1] : method === "catch" ? node.arguments[0] : undefined;
+  const finallyHandler = method === "finally" ? node.arguments[0] : undefined;
+  const result = {};
+  if (!previous.normal && !previous.abrupt) {
+    const reactions = state.pendingPromiseReactions.get(promise) ?? [];
+    reactions.push({
+      fulfilled: fulfilledHandler ?? finallyHandler,
+      rejected: rejectedHandler ?? finallyHandler,
+      finally: finallyHandler,
+      environment: frame.environment,
+      result,
+    });
+    state.pendingPromiseReactions.set(promise, reactions);
+    state.pendingUserPromises.add(result);
+    state.promiseCompletions.set(result, { normal: false, abrupt: false });
+    state.returned.set(node, result);
+    return true;
+  }
+  if (state.pendingFetchPromises.has(promise)) {
+    for (const callback of [
+      previous.normal ? fulfilledHandler : undefined,
+      previous.abrupt ? rejectedHandler : undefined,
+      previous.normal || previous.abrupt ? finallyHandler : undefined,
+    ]) {
+      if (callback)
+        state.lateReactions.push({ callback, args: [], environment: frame.environment });
+    }
+  }
+  state.promiseCompletions.set(result, { normal: false, abrupt: false });
+  state.returned.set(node, result);
+  state.microtasks.push({
+    environment: frame.environment,
+    task: () => {
+      const mixed = previous.normal && previous.abrupt;
+      const before = mixed ? snapshot(state, frame) : undefined;
+      const parentPath = state.currentPath;
+      const settlement = {};
+      const runFinally = (incoming: Completion | undefined): Completion | undefined => {
+        if (!finallyHandler || !incoming) return incoming;
+        const final = adoptPromise(
+          state,
+          inspect(state, finallyHandler, [], frame.environment, frame.module),
+        );
+        return final.abrupt
+          ? {
+              normal: incoming.normal && final.normal,
+              abrupt: true,
+              value: final.value,
+            }
+          : incoming;
+      };
+      if (mixed) state.currentPath = new Map(parentPath).set(settlement, true);
+      const fulfilled = runFinally(
+        previous.normal
+          ? fulfilledHandler
+            ? inspect(
+                state,
+                fulfilledHandler,
+                [state.promises.get(promise)],
+                frame.environment,
+                frame.module,
+              )
+            : { normal: true, abrupt: false, value: state.promises.get(promise) }
+          : undefined,
+      );
+      const afterFulfilled = mixed ? snapshot(state, frame) : undefined;
+      if (before) {
+        restore(state, frame, before);
+        state.currentPath = new Map(parentPath).set(settlement, false);
+      }
+      const rejected = runFinally(
+        previous.abrupt
+          ? rejectedHandler
+            ? inspect(state, rejectedHandler, [previous.value], frame.environment, frame.module)
+            : { normal: false, abrupt: true, value: previous.value }
+          : undefined,
+      );
+      if (afterFulfilled) merge(state, frame, afterFulfilled, snapshot(state, frame));
+      state.currentPath = parentPath;
+      const completion: Completion = {
+        normal: Boolean(fulfilled?.normal || rejected?.normal),
+        abrupt: Boolean(fulfilled?.abrupt || rejected?.abrupt),
+        value: fulfilled?.value ?? rejected?.value,
+      };
+      const settled = adoptPromise(state, completion);
+      if (state.pendingFetchPromises.has(promise)) state.pendingFetchPromises.add(result);
+      if (settled.normal) state.promises.set(result, settled.value);
+      state.promiseCompletions.set(result, settled);
+      enqueueReactions(state, result, settled);
+    },
+  });
+  return true;
+}
+
+function visitEventListenerCall(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  method: AnyNode,
+  replacedMethod: boolean | undefined,
+): boolean | undefined | typeof UNHANDLED {
+  const receiver =
+    node.callee.type === "Identifier"
+      ? (state.resolve(node.callee) ?? "window")
+      : receiverIdentity(state, node.callee.object, frame.environment);
+  const eventValue = identity(state, node.arguments[0], frame.environment);
+  const event =
+    eventValue?.type === "TemplateLiteral" && eventValue.expressions.length === 0
+      ? eventValue.quasis[0].value.cooked
+      : (eventValue?.value ?? eventValue);
+  const handler = receiverIdentity(state, node.arguments[1], frame.environment);
+  if (method === "addEventListener" && (handler === undefined || handler?.value === null))
+    return true;
+  const listenerOptions = identity(state, node.arguments[2], frame.environment);
+  const captureDescriptor = effectiveProperties(state, listenerOptions, frame.environment).get(
+    "capture",
+  );
+  const captureCompletion =
+    captureDescriptor?.accessor &&
+    captureDescriptor.property.kind === "get" &&
+    !state.properties.get(listenerOptions)?.has("capture")
+      ? inspect(
+          state,
+          captureDescriptor.property.value,
+          [],
+          frame.environment,
+          frame.module,
+          captureDescriptor.receiver,
+        )
+      : undefined;
+  if (captureCompletion?.abrupt) {
     frame.abrupt = true;
     frame.exits.push(new Set(state.cleaned));
     frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
     frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
   }
-  return completion.normal;
+  if (captureCompletion && !captureCompletion.normal) return false;
+  const captureValue = !listenerOptions
+    ? undefined
+    : listenerOptions.type !== "ObjectExpression"
+      ? listenerOptions
+      : captureCompletion
+        ? captureCompletion.value
+        : captureDescriptor || state.properties.get(listenerOptions)?.has("capture")
+          ? identity(
+              state,
+              {
+                type: "MemberExpression",
+                object: listenerOptions,
+                property: { type: "Identifier", name: "capture" },
+                computed: false,
+              },
+              frame.environment,
+            )
+          : undefined;
+  const options =
+    captureValue?.type === "Literal" ? Boolean(captureValue.value) : (captureValue ?? false);
+  if (method === "addEventListener") {
+    const result = visitAddEventListener(
+      state,
+      frame,
+      node,
+      receiver,
+      event,
+      handler,
+      listenerOptions,
+      options,
+    );
+    if (result !== UNHANDLED) return result;
+  }
+  if (method === "removeEventListener" && !replacedMethod) {
+    for (const listener of state.listeners) {
+      if (
+        receiver === listener.receiver &&
+        event === listener.event &&
+        handler &&
+        handler === listener.handler &&
+        options === listener.capture
+      )
+        state.cleaned.add(listener.value);
+    }
+  }
+  return UNHANDLED;
+}
+
+function visitAddEventListener(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  receiver: AnyNode,
+  event: AnyNode,
+  handler: AnyNode,
+  listenerOptions: AnyNode,
+  options: AnyNode,
+): boolean | undefined | typeof UNHANDLED {
+  const descriptor = effectiveProperties(state, listenerOptions, frame.environment).get("once");
+  const onceCompletion =
+    descriptor?.accessor &&
+    descriptor.property.kind === "get" &&
+    !state.properties.get(listenerOptions)?.has("once")
+      ? inspect(
+          state,
+          descriptor.property.value,
+          [],
+          frame.environment,
+          frame.module,
+          descriptor.receiver,
+        )
+      : undefined;
+  if (onceCompletion?.abrupt) {
+    frame.abrupt = true;
+    frame.exits.push(new Set(state.cleaned));
+    frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+    frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+  }
+  if (onceCompletion && !onceCompletion.normal) return false;
+  const once = onceCompletion
+    ? onceCompletion.value
+    : identity(
+        state,
+        {
+          type: "MemberExpression",
+          object: listenerOptions,
+          property: { type: "Identifier", name: "once" },
+          computed: false,
+        },
+        frame.environment,
+      );
+  const passiveDescriptor = effectiveProperties(state, listenerOptions, frame.environment).get(
+    "passive",
+  );
+  const passiveCompletion =
+    passiveDescriptor?.accessor &&
+    passiveDescriptor.property.kind === "get" &&
+    !state.properties.get(listenerOptions)?.has("passive")
+      ? inspect(
+          state,
+          passiveDescriptor.property.value,
+          [],
+          frame.environment,
+          frame.module,
+          passiveDescriptor.receiver,
+        )
+      : undefined;
+  if (passiveCompletion?.abrupt) {
+    frame.abrupt = true;
+    frame.exits.push(new Set(state.cleaned));
+    frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+    frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+  }
+  if (passiveCompletion && !passiveCompletion.normal) return false;
+  const signalDescriptor = effectiveProperties(state, listenerOptions, frame.environment).get(
+    "signal",
+  );
+  const signalCompletion =
+    signalDescriptor?.accessor &&
+    signalDescriptor.property.kind === "get" &&
+    !state.properties.get(listenerOptions)?.has("signal")
+      ? inspect(
+          state,
+          signalDescriptor.property.value,
+          [],
+          frame.environment,
+          frame.module,
+          signalDescriptor.receiver,
+        )
+      : undefined;
+  if (signalCompletion?.abrupt) {
+    frame.abrupt = true;
+    frame.exits.push(new Set(state.cleaned));
+    frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+    frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+  }
+  if (signalCompletion && !signalCompletion.normal) return false;
+  const signal = signalCompletion
+    ? signalCompletion.value
+    : identity(
+        state,
+        {
+          type: "MemberExpression",
+          object: listenerOptions,
+          property: { type: "Identifier", name: "signal" },
+          computed: false,
+        },
+        frame.environment,
+      );
+  const controller =
+    signal?.type === "MemberExpression" && propertyKey(state, signal) === "signal"
+      ? identity(state, signal.object, frame.environment)
+      : undefined;
+  if (
+    controller &&
+    state.abortedControllers
+      .get(controller)
+      ?.some((path) =>
+        [...path].every(([condition, side]) => state.currentPath.get(condition) === side),
+      )
+  )
+    return true;
+  state.listeners.push({
+    receiver,
+    event,
+    handler,
+    capture: options,
+    controller,
+    value: node,
+    once: once?.type === "Literal" && Boolean(once.value),
+    path: new Map(state.currentPath),
+  });
+  state.resourcePaths.set(node, new Map(state.currentPath));
+  state.resources.push({
+    value: node,
+    kind: "listener",
+    cleanup: "removeEventListener",
+    method: true,
+  });
+  return UNHANDLED;
+}
+
+function visitMapCall(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  method: AnyNode,
+  array: AnyNode,
+): boolean | undefined | typeof UNHANDLED {
+  const entries = arrayElements(state, array);
+  if (method === "get") {
+    const key = identity(state, node.arguments[0], frame.environment);
+    const entry = entries.find(
+      (item: AnyNode) => item && sameMapKey(arrayElements(state, item)[0], key),
+    );
+    state.returned.set(node, entry ? arrayElements(state, entry)[1] : undefined);
+    return true;
+  }
+  if (method === "set") {
+    const key = identity(state, node.arguments[0], frame.environment);
+    const value = identity(state, node.arguments[1], frame.environment);
+    const index = entries.findIndex(
+      (entry: AnyNode) => entry && sameMapKey(arrayElements(state, entry)[0], key),
+    );
+    const stored = state.properties.get(array) ?? new Map<string, AnyNode>();
+    stored.set(String(index < 0 ? entries.length : index), {
+      type: "ArrayExpression",
+      elements: [key, value],
+    });
+    stored.set("length", {
+      type: "Literal",
+      value: index < 0 ? entries.length + 1 : entries.length,
+    });
+    state.properties.set(array, stored);
+    state.returned.set(node, array);
+    return true;
+  }
+  if (method === "clear" || method === "delete") {
+    const key = identity(state, node.arguments[0], frame.environment);
+    const deleted = entries.some(
+      (entry: AnyNode) => entry && sameMapKey(arrayElements(state, entry)[0], key),
+    );
+    const stored = new Map<string, AnyNode>();
+    entries.forEach((entry: AnyNode, index: number) =>
+      stored.set(
+        String(index),
+        method === "clear" || (entry && sameMapKey(arrayElements(state, entry)[0], key))
+          ? null
+          : entry,
+      ),
+    );
+    stored.set("length", { type: "Literal", value: entries.length });
+    state.properties.set(array, stored);
+    if (method === "delete") state.returned.set(node, { type: "Literal", value: deleted });
+    return true;
+  }
+  if (method === "forEach") {
+    const iterationLimit = Math.max(2048, entries.length);
+    for (let position = 0; position < arrayElements(state, array).length; position++) {
+      if (position >= iterationLimit) {
+        state.truncatedSetIteration ||= arrayElements(state, array)
+          .slice(position)
+          .some(
+            (entry: AnyNode) =>
+              entry &&
+              state.resources.some(
+                (resource) =>
+                  resource.value === arrayElements(state, entry)[1] &&
+                  !state.cleaned.has(resource.value),
+              ),
+          );
+        break;
+      }
+      const entry = arrayElements(state, array)[position];
+      if (!entry) continue;
+      const [key, value] = arrayElements(state, entry);
+      if (
+        visit(
+          state,
+          frame,
+          {
+            type: "CallExpression",
+            callee: identity(state, node.arguments[0], frame.environment),
+            arguments: [value, key, array],
+          },
+          identity(state, node.arguments[1], frame.environment),
+        ) === false
+      )
+        return false;
+    }
+    return true;
+  }
+  return UNHANDLED;
+}
+
+function visitSetCall(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  method: AnyNode,
+  array: AnyNode,
+): boolean | undefined | typeof UNHANDLED {
+  const elements = arrayElements(state, array);
+  if (method === "add") {
+    const value = identity(state, node.arguments[0], frame.environment);
+    if (!elements.includes(value)) {
+      const stored = state.properties.get(array) ?? new Map();
+      stored.set(String(elements.length), value);
+      stored.set("length", { type: "Literal", value: elements.length + 1 });
+      state.properties.set(array, stored);
+      for (const iteration of state.setIterations.get(array) ?? []) iteration.push(value);
+    }
+    state.returned.set(node, array);
+    return true;
+  }
+  if (method === "delete") {
+    const value = identity(state, node.arguments[0], frame.environment);
+    const index = elements.findIndex(
+      (element: AnyNode) =>
+        element === value ||
+        (state.resolve(node.arguments[0]) &&
+          state.resolve(element) === state.resolve(node.arguments[0])),
+    );
+    if (index !== -1) {
+      const remaining = elements.filter((_, position) => position !== index);
+      const stored = new Map<string, AnyNode>();
+      remaining.forEach((element, position) => stored.set(String(position), element));
+      stored.set("length", { type: "Literal", value: remaining.length });
+      state.properties.set(array, stored);
+      for (const iteration of state.setIterations.get(array) ?? []) {
+        for (let position = 0; position < iteration.length; position++)
+          if (iteration[position] === value) iteration[position] = null;
+      }
+    }
+    state.returned.set(node, { type: "Literal", value: index !== -1 });
+    return true;
+  }
+  if (method === "clear") {
+    state.properties.set(array, new Map([["length", { type: "Literal", value: 0 }]]));
+    for (const iteration of state.setIterations.get(array) ?? []) iteration.fill(null);
+    return true;
+  }
+  if (method === "forEach") {
+    const iteration: AnyNode[] = [...elements];
+    const iterationLimit = Math.max(2048, iteration.length);
+    const active = state.setIterations.get(array) ?? [];
+    active.push(iteration);
+    state.setIterations.set(array, active);
+    for (let position = 0; position < iteration.length; position++) {
+      if (position >= iterationLimit) {
+        state.truncatedSetIteration ||= iteration
+          .slice(position)
+          .some((value) =>
+            state.resources.some(
+              (resource) => resource.value === value && !state.cleaned.has(value),
+            ),
+          );
+        break;
+      }
+      const element = iteration[position];
+      if (element === null) continue;
+      const call = {
+        type: "CallExpression",
+        callee: identity(state, node.arguments[0], frame.environment),
+        arguments: [element, element, array],
+      };
+      if (
+        visit(state, frame, call, identity(state, node.arguments[1], frame.environment)) === false
+      ) {
+        active.pop();
+        return false;
+      }
+    }
+    active.pop();
+    return true;
+  }
+  return UNHANDLED;
+}
+
+function visitArrayMutation(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  method: AnyNode,
+  array: AnyNode,
+): boolean | undefined {
+  const elements = [...arrayElements(state, array)];
+  const args = node.arguments.map((argument: AnyNode) =>
+    identity(state, argument, frame.environment),
+  );
+  let result: AnyNode;
+  if (method === "pop") result = elements.pop();
+  else if (method === "shift") result = elements.shift();
+  else if (method === "unshift") result = { type: "Literal", value: elements.unshift(...args) };
+  else if (method === "reverse") {
+    elements.reverse();
+    result = array;
+  } else if (method === "sort") {
+    const sortable = elements.filter(
+      (element) =>
+        element &&
+        identity(state, element, frame.environment) !== "undefined" &&
+        !(element.type === "Literal" && element.value === undefined),
+    );
+    if (sortable.length > 1 && args[0]) {
+      const resourceStart = state.resources.length;
+      state.loopDepth++;
+      const completion = inspect(state, args[0], [{}, {}], frame.environment, frame.module);
+      state.loopDepth--;
+      for (const resource of state.resources.slice(resourceStart))
+        if (state.cleaned.has(resource.value)) state.repeated.delete(resource.value);
+      if (completion.abrupt) {
+        frame.abrupt = true;
+        frame.exits.push(new Set(state.cleaned));
+        frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+        frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+      }
+      if (!completion.normal) return false;
+    }
+    result = array;
+  } else if (
+    method === "splice" &&
+    args
+      .slice(0, 2)
+      .every((arg: AnyNode) => arg?.type === "Literal" && typeof arg.value === "number")
+  ) {
+    const removed =
+      args.length === 0
+        ? []
+        : args.length === 1
+          ? elements.splice(args[0].value)
+          : elements.splice(args[0].value, args[1].value, ...args.slice(2));
+    result = { type: "ArrayExpression", elements: removed };
+  } else {
+    elements.splice(0, elements.length, { type: "SpreadElement", argument: {} });
+    result = {};
+  }
+  const stored = new Map(elements.map((element, index) => [String(index), element]));
+  stored.set("length", { type: "Literal", value: elements.length });
+  if (method === "sort" && elements.length > 1) stored.set("__doctorUnknownOrder", true);
+  state.properties.set(array, stored);
+  state.returned.set(node, result);
+  return true;
+}
+
+function visitArrayIteration(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  method: AnyNode,
+  array: AnyNode,
+): boolean | undefined {
+  const elements: AnyNode[] = [];
+  let knownSelection = true;
+  let accumulator = identity(state, node.arguments[1], frame.environment);
+  let hasAccumulator = node.arguments.length > 1;
+  const searching = ["find", "findIndex", "findLast", "findLastIndex"].includes(method!);
+  let selected: AnyNode = {
+    type: "Literal",
+    value: method?.endsWith("Index") ? -1 : undefined,
+  };
+  const reducing = method === "reduce" || method === "reduceRight";
+  const entries = [...expand(state, arrayElements(state, array), frame.environment).entries()];
+  if (["reduceRight", "findLast", "findLastIndex"].includes(method!)) entries.reverse();
+  let optionalTail: Snapshot | undefined;
+  for (const [index] of entries) {
+    const current = arrayElements(state, array);
+    const element = current.some((item) => item?.type === "SpreadElement")
+      ? expand(state, current, frame.environment)[index]
+      : current[index];
+    if ((!element && !searching) || element?.type === "SpreadElement") continue;
+    if (reducing && !hasAccumulator) {
+      accumulator = identity(state, element, frame.environment);
+      hasAccumulator = true;
+      continue;
+    }
+    const call = {
+      type: "CallExpression",
+      callee: identity(state, node.arguments[0], frame.environment),
+      arguments: [
+        identity(state, element ?? undefined, frame.environment),
+        { type: "Literal", value: index },
+        array,
+      ],
+    };
+    if (reducing) call.arguments.unshift(accumulator);
+    if (
+      visit(
+        state,
+        frame,
+        call,
+        reducing ? undefined : identity(state, node.arguments[1], frame.environment),
+      ) === false
+    )
+      return false;
+    const result = state.returned.get(call);
+    if (reducing) accumulator = result;
+    if (["some", "every", "find", "findIndex", "findLast", "findLastIndex"].includes(method!)) {
+      const known = result?.type === "Literal" || state.promises.has(result);
+      const truthy = state.promises.has(result) || Boolean(result?.value);
+      if (known && (method === "every" ? !truthy : truthy)) {
+        if (searching)
+          selected = optionalTail
+            ? {}
+            : method?.endsWith("Index")
+              ? { type: "Literal", value: index }
+              : identity(state, element, frame.environment);
+        break;
+      }
+      if (!known) {
+        if (optionalTail) merge(state, frame, optionalTail, snapshot(state, frame));
+        optionalTail = snapshot(state, frame);
+      }
+    }
+    if (method === "filter") {
+      if (result?.type === "Literal") {
+        if (result.value) elements.push(identity(state, element, frame.environment));
+      } else knownSelection = false;
+    } else if (method === "flatMap" && result?.type === "ArrayExpression") {
+      elements.push(...arrayElements(state, result).filter((element) => element != null));
+    } else elements.push(result);
+  }
+  if (optionalTail) merge(state, frame, optionalTail, snapshot(state, frame));
+  if (searching) state.returned.set(node, optionalTail ? {} : selected);
+  if (reducing) state.returned.set(node, accumulator);
+  if (method === "map" || method === "flatMap" || (method === "filter" && knownSelection))
+    state.returned.set(node, { type: "ArrayExpression", elements });
+  return true;
 }
 
 function snapshot(state: InterpreterState, frame: EvaluationFrame) {
@@ -2993,41 +3181,7 @@ function walkNode(state: InterpreterState, frame: EvaluationFrame, node: AnyNode
   if (Array.isArray(node)) return node.every((child: AnyNode) => walk(state, frame, child));
   if (typeof node.type !== "string") return true;
   if (node.type === "Program" || node.type === "BlockStatement") {
-    for (const [index, statement] of node.body.entries()) {
-      const continues = walk(state, frame, statement);
-      if (frame.pendingAwait) {
-        const awaited = frame.pendingAwait;
-        frame.pendingAwait = undefined;
-        frame.suspendedAwait = awaited;
-        if (!continues || index + 1 < node.body.length || frame.resultPromise) {
-          const captured = new Map(frame.environment);
-          const callback = {
-            type: "ArrowFunctionExpression",
-            params: [],
-            body: {
-              type: "BlockStatement",
-              body: [
-                ...(!continues ? [resumeExpression(state, frame, statement, captured)] : []),
-                ...node.body.slice(index + 1),
-              ],
-            },
-          };
-          if (state.pendingUserPromises.has(awaited)) {
-            const reactions = state.pendingPromiseReactions.get(awaited) ?? [];
-            reactions.push({
-              fulfilled: callback,
-              environment: captured,
-              result: frame.resultPromise ?? {},
-              resumeAwait: true,
-            });
-            state.pendingPromiseReactions.set(awaited, reactions);
-          } else state.lateReactions.push({ callback, args: [], environment: captured });
-        }
-        return true;
-      }
-      if (!continues) return false;
-    }
-    return true;
+    return walkBlock(state, frame, node);
   }
   if (
     ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(node.type)
@@ -3045,433 +3199,19 @@ function walkNode(state: InterpreterState, frame: EvaluationFrame, node: AnyNode
     return true;
   }
   if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
-    if (node.id) frame.environment.set(state.resolve(node.id), node);
-    if (!state.properties.has(node)) state.properties.set(node, new Map());
-    for (const field of node.body.body) {
-      if (
-        field.static &&
-        field.type === "MethodDefinition" &&
-        ["method", "get", "set"].includes(field.kind)
-      ) {
-        const key = field.computed
-          ? identity(state, field.key, frame.environment)?.value
-          : (field.key?.name ?? field.key?.value);
-        if (key !== undefined) {
-          if (field.kind === "get" || field.kind === "set") {
-            const accessors = field.kind === "get" ? state.classGetters : state.classSetters;
-            if (!accessors.has(node)) accessors.set(node, new Map());
-            accessors.get(node)!.set(String(key), field.value);
-          } else state.properties.get(node)!.set(String(key), field.value);
-        }
-      }
-    }
-    if (!walk(state, frame, node.superClass)) return false;
-    const superclass = identity(state, node.superClass, frame.environment);
-    for (const [key, value] of state.properties.get(superclass) ?? []) {
-      if (
-        !state.properties.get(node)!.has(key) &&
-        !state.classGetters.get(node)?.has(key) &&
-        !state.classSetters.get(node)?.has(key)
-      )
-        state.properties.get(node)!.set(key, value);
-    }
-    for (const [key, getter] of state.classGetters.get(superclass) ?? []) {
-      if (
-        !state.properties.get(node)!.has(key) &&
-        !state.classGetters.get(node)?.has(key) &&
-        !state.classSetters.get(node)?.has(key)
-      ) {
-        if (!state.classGetters.has(node)) state.classGetters.set(node, new Map());
-        state.classGetters.get(node)!.set(key, getter);
-      }
-    }
-    for (const [key, setter] of state.classSetters.get(superclass) ?? []) {
-      if (
-        !state.properties.get(node)!.has(key) &&
-        !state.classGetters.get(node)?.has(key) &&
-        !state.classSetters.get(node)?.has(key)
-      ) {
-        if (!state.classSetters.has(node)) state.classSetters.set(node, new Map());
-        state.classSetters.get(node)!.set(key, setter);
-      }
-    }
-    const walkStatic = (field: AnyNode, key?: string): boolean => {
-      const hadReceiver = frame.environment.has(state.thisBinding);
-      const receiver = frame.environment.get(state.thisBinding);
-      frame.environment.set(state.thisBinding, node);
-      try {
-        if (field.type === "PropertyDefinition") {
-          if (!walk(state, frame, field.value)) return false;
-          if (key !== undefined)
-            state.properties
-              .get(node)!
-              .set(String(key), identity(state, field.value, frame.environment));
-          return true;
-        }
-        return walk(state, frame, field);
-      } finally {
-        if (hadReceiver) frame.environment.set(state.thisBinding, receiver);
-        else frame.environment.delete(state.thisBinding);
-      }
-    };
-    for (const field of node.body.body) {
-      if (field.computed && !walk(state, frame, field.key)) return false;
-      if (field.type === "PropertyDefinition" && field.static) {
-        const key = field.computed
-          ? identity(state, field.key, frame.environment)?.value
-          : (field.key?.name ?? field.key?.value);
-        if (!walkStatic(field, key)) return false;
-      } else if (field.type === "StaticBlock" && !walkStatic(field)) return false;
-    }
-    return true;
+    return walkClass(state, frame, node);
   }
   if (node.type === "ObjectExpression") {
-    const spreadGetters = (source: AnyNode): boolean => {
-      for (const [key, { property, receiver, accessor }] of effectiveProperties(
-        state,
-        source,
-        frame.environment,
-      )) {
-        if (!accessor || property.kind !== "get") continue;
-        const completion = inspect(
-          state,
-          property.value,
-          [],
-          frame.environment,
-          frame.module,
-          receiver,
-        );
-        if (!completion.normal) return false;
-        if (!state.properties.has(node)) state.properties.set(node, new Map());
-        state.properties.get(node)!.set(key, completion.value);
-      }
-      return true;
-    };
-    for (const property of node.properties) {
-      if (!walk(state, frame, property)) return false;
-      if (property.type === "SpreadElement" && !spreadGetters(property.argument)) return false;
-      if (property.type === "Property") {
-        const key = definitionKey(state, property, frame.environment);
-        if (key !== undefined && state.properties.get(node)?.has(key))
-          state.properties.get(node)!.set(key, identity(state, property.value, frame.environment));
-      }
-    }
-    return true;
+    return walkObject(state, frame, node);
   }
   if (node.type === "NewExpression") {
-    if (!walk(state, frame, node.callee)) return false;
-    const value = identity(state, node.callee, frame.environment);
-    const target = state.callbacks.get(value) ?? value;
-    if (value === "Map" && !state.resolve(node.callee)) {
-      if (!walk(state, frame, node.arguments)) return false;
-      const source = identity(state, node.arguments[0], frame.environment);
-      if (!source || source?.type === "ArrayExpression") {
-        const entries: AnyNode[] = [];
-        for (const entry of source
-          ? expand(state, arrayElements(state, source), frame.environment)
-          : []) {
-          const known = identity(state, entry, frame.environment);
-          if (known?.type !== "ArrayExpression") return true;
-          const [key, item] = arrayElements(state, known);
-          const index = entries.findIndex((existing) =>
-            sameMapKey(arrayElements(state, existing)[0], identity(state, key, frame.environment)),
-          );
-          const updated = {
-            type: "ArrayExpression",
-            elements: [
-              identity(state, key, frame.environment),
-              identity(state, item, frame.environment),
-            ],
-          };
-          if (index < 0) entries.push(updated);
-          else entries[index] = updated;
-        }
-        const collection = {
-          type: "ArrayExpression",
-          elements: entries,
-        };
-        state.mapCollections.add(collection);
-        state.returned.set(node, collection);
-      }
-      return true;
-    }
-    if (value === "Set" && !state.resolve(node.callee) && !node.arguments[0]) {
-      const collection = { type: "ArrayExpression", elements: [] };
-      state.setCollections.add(collection);
-      state.returned.set(node, collection);
-      return true;
-    }
-    if (value === "Set" && !state.resolve(node.callee)) {
-      if (!walk(state, frame, node.arguments)) return false;
-      const source = identity(state, node.arguments[0], frame.environment);
-      if (source?.type === "ArrayExpression") {
-        const collection = {
-          type: "ArrayExpression",
-          elements: expand(state, arrayElements(state, source), frame.environment)
-            .map((element: AnyNode) => identity(state, element, frame.environment))
-            .filter(
-              (element: AnyNode, index: number, elements: AnyNode[]) =>
-                elements.findIndex((other) => sameMapKey(element, other)) === index,
-            ),
-        };
-        state.setCollections.add(collection);
-        state.returned.set(node, collection);
-      }
-      return true;
-    }
-    if (
-      value === "Promise" ||
-      (value?.type === "MemberExpression" &&
-        propertyKey(state, value) === "Promise" &&
-        ["window", "globalThis", "self"].includes(identity(state, value.object, frame.environment)))
-    ) {
-      if (!walk(state, frame, node.arguments)) return false;
-      const promise = {};
-      state.pendingUserPromises.add(promise);
-      const resolve = {};
-      const reject = {};
-      let completion: Completion = { normal: false, abrupt: false };
-      const settledPaths: Map<object, boolean>[] = [];
-      const alreadySettled = () => {
-        const covers = (path: Map<object, boolean>): boolean => {
-          if (
-            settledPaths.some((settled) =>
-              [...settled].every(([condition, value]) => path.get(condition) === value),
-            )
-          )
-            return true;
-          const choice = settledPaths
-            .flatMap((settled) => [...settled.keys()])
-            .find((condition) => !path.has(condition));
-          return (
-            choice !== undefined &&
-            covers(new Map(path).set(choice, true)) &&
-            covers(new Map(path).set(choice, false))
-          );
-        };
-        return covers(state.currentPath);
-      };
-      state.promiseSettlers.set(resolve, (value) => {
-        if (alreadySettled()) return;
-        settledPaths.push(new Map(state.currentPath));
-        const adopted = adoptPromise(state, { normal: true, abrupt: false, value });
-        completion = {
-          ...completion,
-          normal: completion.normal || adopted.normal,
-          abrupt: completion.abrupt || adopted.abrupt,
-          value: adopted.value,
-        };
-        state.promiseCompletions.set(promise, completion);
-        if (completion.normal) state.promises.set(promise, completion.value);
-        enqueueReactions(state, promise, completion);
-      });
-      state.promiseSettlers.set(reject, (value) => {
-        if (alreadySettled()) return;
-        settledPaths.push(new Map(state.currentPath));
-        completion = { ...completion, abrupt: true, value };
-        state.promiseCompletions.set(promise, completion);
-        enqueueReactions(state, promise, completion);
-      });
-      const executor = inspect(
-        state,
-        node.arguments[0],
-        [resolve, reject],
-        frame.environment,
-        frame.module,
-      );
-      if (executor.abrupt && !alreadySettled()) completion.abrupt = true;
-      state.promiseCompletions.set(promise, completion);
-      if (completion.normal) state.promises.set(promise, completion.value);
-      state.returned.set(node, promise);
-      return true;
-    }
-    if (
-      ["ClassDeclaration", "ClassExpression", "FunctionDeclaration", "FunctionExpression"].includes(
-        target?.type,
-      ) &&
-      !target.async &&
-      !target.generator
-    ) {
-      if (!walk(state, frame, node.arguments)) return false;
-      const constructing = new Set<AnyNode>();
-      const construct = (target: AnyNode, args: AnyNode[], allocated: AnyNode = {}): Completion => {
-        if (constructing.has(target)) return { normal: false, abrupt: true };
-        constructing.add(target);
-        let instance: AnyNode = allocated;
-        state.properties.set(instance, new Map());
-        const local = new Map(frame.environment);
-        local.set(state.thisBinding, instance);
-        const fields = ["ClassDeclaration", "ClassExpression"].includes(target.type)
-          ? target.body.body
-          : [];
-        const initialize = (): Completion => {
-          for (const field of fields) {
-            if (field.static) continue;
-            const key = field.computed
-              ? identity(state, field.key, local)?.value
-              : (field.key?.name ?? field.key?.value);
-            if (field.type === "PropertyDefinition") {
-              if (field.value) {
-                const completion = evaluate(state, field.value, local, frame.module);
-                if (!completion.normal) return completion;
-              }
-              if (key !== undefined)
-                state.properties.get(instance)!.set(key, identity(state, field.value, local));
-            } else if (key !== undefined && ["get", "set"].includes(field.kind)) {
-              const accessors = field.kind === "get" ? state.classGetters : state.classSetters;
-              if (!accessors.has(instance)) accessors.set(instance, new Map());
-              accessors.get(instance)!.set(String(key), field.value);
-            } else if (key !== undefined && field.kind !== "constructor") {
-              state.properties.get(instance)!.set(key, field.value);
-            }
-          }
-          return { normal: true, abrupt: false };
-        };
-        const baseValue = identity(state, target.superClass, frame.environment);
-        const base = state.callbacks.get(baseValue) ?? baseValue;
-        const derived = Boolean(target.superClass);
-        const constructableBase =
-          [
-            "ClassDeclaration",
-            "ClassExpression",
-            "FunctionDeclaration",
-            "FunctionExpression",
-          ].includes(base?.type) &&
-          !base.async &&
-          !base.generator;
-        const builtInResource = !constructableBase && ["WebSocket", "EventSource"].includes(base);
-        const initializeBase = (baseArgs: AnyNode[]): Completion => {
-          const completion = constructableBase
-            ? construct(base, baseArgs, instance)
-            : { normal: true, abrupt: false };
-          if (!completion.normal) return completion;
-          if (builtInResource) {
-            state.resourcePaths.set(instance, new Map(state.currentPath));
-            state.resources.push({
-              value: instance,
-              kind: base,
-              cleanup: "close",
-              method: true,
-            });
-          }
-          if (completion.value) {
-            instance = completion.value;
-            local.set(state.thisBinding, instance);
-            if (!state.properties.has(instance)) state.properties.set(instance, new Map());
-          }
-          const initialized = initialize();
-          return initialized.normal ? completion : initialized;
-        };
-        const constructor =
-          fields.find((field: AnyNode) => field.kind === "constructor")?.value ??
-          (["FunctionDeclaration", "FunctionExpression"].includes(target.type)
-            ? target
-            : undefined);
-        let completion: Completion = { normal: true, abrupt: false };
-        if (derived) {
-          if (constructor) state.superConstructors.set(instance, initializeBase);
-          else completion = initializeBase(args);
-        } else completion = initialize();
-        if (constructor && completion.normal)
-          completion = inspect(state, constructor, args, frame.environment, frame.module, instance);
-        state.superConstructors.delete(allocated);
-        constructing.delete(target);
-        const replacement = completion.value;
-        const returnsUndefined =
-          replacement == null ||
-          replacement === "undefined" ||
-          (replacement.type === "UnaryExpression" && replacement.operator === "void");
-        const primitive =
-          !returnsUndefined &&
-          !replacement.regex &&
-          [
-            "Literal",
-            "UnaryExpression",
-            "TemplateLiteral",
-            "BinaryExpression",
-            "UpdateExpression",
-          ].includes(replacement.type);
-        if (derived && primitive) return { normal: false, abrupt: true };
-        if (!returnsUndefined && !primitive) instance = replacement;
-        return { ...completion, value: instance };
-      };
-      const completion = construct(target, node.arguments);
-      state.returned.set(node, completion.value);
-      if (completion.abrupt) {
-        frame.abrupt = true;
-        frame.exits.push(new Set(state.cleaned));
-        if (frame.module) frame.exitedDisposers.push(...state.disposers);
-      }
-      return completion.normal;
-    }
+    const result = walkNew(state, frame, node);
+    if (result !== UNHANDLED) return result;
   }
   if (node.type === "PropertyDefinition" && !node.static)
     return !node.computed || walk(state, frame, node.key);
   if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
-    if (!walk(state, frame, node.test)) return false;
-    const test = identity(state, node.test, frame.environment);
-    const constant = (expression: AnyNode): unknown => {
-      const value = identity(state, expression, frame.environment);
-      if (value?.type === "Literal") return value.value;
-      if (knownTruthyResource(state, value)) return true;
-      if (value?.type === "UnaryExpression" && value.operator === "typeof") {
-        const argument = identity(state, value.argument, frame.environment);
-        if (argument?.type === "Literal") return typeof argument.value;
-        if (knownTruthyResource(state, argument))
-          return state.resources.some(
-            (resource) =>
-              resource.value === argument && ["interval", "timeout"].includes(resource.kind),
-          )
-            ? "number"
-            : "object";
-      }
-      if (value?.type === "UnaryExpression" && value.operator === "!") {
-        const argument = constant(value.argument);
-        if (argument !== undefined) return !argument;
-      }
-      if (value?.type === "BinaryExpression") {
-        const left = constant(value.left);
-        const right = constant(value.right);
-        if (left === undefined || right === undefined) {
-          if (
-            ["===", "!==", "==", "!="].includes(value.operator) &&
-            ((knownTruthyResource(state, identity(state, value.left, frame.environment)) &&
-              right === null) ||
-              (knownTruthyResource(state, identity(state, value.right, frame.environment)) &&
-                left === null))
-          )
-            return value.operator === "!==" || value.operator === "!=";
-          return undefined;
-        }
-        if (value.operator === "===") return left === right;
-        if (value.operator === "!==") return left !== right;
-        if (value.operator === "==") return left == right;
-        if (value.operator === "!=") return left != right;
-      }
-      return undefined;
-    };
-    const known = constant(node.test);
-    if (
-      known !== undefined ||
-      memberPath(node.test) === "import.meta.hot" ||
-      knownTruthyResource(state, test)
-    ) {
-      const selected = known !== undefined && !known ? node.alternate : node.consequent;
-      const continues = walk(state, frame, selected);
-      if (node.type === "ConditionalExpression")
-        state.returned.set(node, identity(state, selected, frame.environment));
-      return continues;
-    }
-    return branch(
-      state,
-      frame,
-      node.consequent,
-      node.alternate,
-      node.type === "ConditionalExpression" ? node : undefined,
-      false,
-      false,
-      node.test,
-    );
+    return walkConditional(state, frame, node);
   }
   if (node.type === "LabeledStatement") {
     const breaks: { exit: Set<AnyNode>; state: Snapshot }[] = [];
@@ -3500,119 +3240,14 @@ function walkNode(state: InterpreterState, frame: EvaluationFrame, node: AnyNode
     return true;
   }
   if (node.type === "LogicalExpression") {
-    if (!walk(state, frame, node.left)) return false;
-    if (memberPath(node.left) === "import.meta.hot" && node.operator === "&&")
-      return walk(state, frame, node.right);
-    const left = identity(state, node.left, frame.environment);
-    const known =
-      left?.type === "Literal" || left === "undefined" || knownTruthyResource(state, left);
-    if (known) {
-      const value = knownTruthyResource(state, left)
-        ? true
-        : left === "undefined"
-          ? undefined
-          : left.value;
-      const useRight =
-        node.operator === "&&" ? Boolean(value) : node.operator === "||" ? !value : value == null;
-      if (useRight && !walk(state, frame, node.right)) return false;
-      state.returned.set(node, useRight ? identity(state, node.right, frame.environment) : left);
-      return true;
-    }
-    return branch(
-      state,
-      frame,
-      node.operator === "||" ? null : node.right,
-      node.operator === "||" ? node.right : null,
-      node,
-      false,
-      false,
-      node.operator === "??" ? undefined : node.left,
-    );
+    return walkLogical(state, frame, node);
   }
   if (node.type === "TryStatement") {
-    const priorAwait = frame.suspendedAwait;
-    frame.suspendedAwait = undefined;
-    const firstExit = frame.exits.length;
-    const continues = branch(
-      state,
-      frame,
-      node.block,
-      node.handler?.body ?? { type: "ThrowStatement" },
-      undefined,
-      true,
-      Boolean(node.handler),
-    );
-    if (
-      frame.suspendedAwait &&
-      node.handler &&
-      state.pendingUserPromises.has(frame.suspendedAwait)
-    ) {
-      const reactions = state.pendingPromiseReactions.get(frame.suspendedAwait) ?? [];
-      reactions.push({
-        rejected: {
-          type: "ArrowFunctionExpression",
-          params: [],
-          body: node.handler.body,
-        },
-        environment: new Map(frame.environment),
-        result: {},
-        resumeAwait: true,
-      });
-      state.pendingPromiseReactions.set(frame.suspendedAwait, reactions);
-    }
-    frame.suspendedAwait = priorAwait;
-    if (!node.finalizer) return continues;
-    const beforeFinally = new Set(state.cleaned);
-    const finalizerExit = frame.exits.length;
-    const finallyContinues = walk(state, frame, node.finalizer);
-    for (const exit of frame.exits.slice(firstExit, finalizerExit)) {
-      for (const value of state.cleaned) if (!beforeFinally.has(value)) exit.add(value);
-    }
-    return continues && finallyContinues;
+    return walkTry(state, frame, node);
   }
   if (node.type === "ForOfStatement") {
-    if (!walk(state, frame, node.right)) return false;
-    const iterable = identity(state, node.right, frame.environment);
-    if (
-      iterable?.type === "ArrayExpression" &&
-      !arrayElements(state, iterable).some((item: AnyNode) => item?.type === "SpreadElement")
-    ) {
-      const control = {
-        node,
-        loop: true,
-        continues: [] as Snapshot[],
-        breaks: [] as Snapshot[],
-      };
-      frame.controls.push(control);
-      let continues = true;
-      for (const element of arrayElements(state, iterable)) {
-        bindResource(
-          state,
-          node.left.type === "VariableDeclaration" ? node.left.declarations[0].id : node.left,
-          identity(state, element, frame.environment),
-          frame.environment,
-          frame.module,
-        );
-        control.continues = [];
-        continues = walk(state, frame, node.body);
-        let next = continues ? snapshot(state, frame) : undefined;
-        for (const checkpoint of control.continues) {
-          if (next) merge(state, frame, next, checkpoint);
-          else restore(state, frame, checkpoint);
-          next = snapshot(state, frame);
-        }
-        if (!next) break;
-        continues = true;
-      }
-      frame.controls.pop();
-      let combined = continues ? snapshot(state, frame) : undefined;
-      for (const checkpoint of control.breaks) {
-        if (combined) merge(state, frame, combined, checkpoint);
-        else restore(state, frame, checkpoint);
-        combined = snapshot(state, frame);
-      }
-      return Boolean(combined);
-    }
+    const result = walkForOf(state, frame, node);
+    if (result !== UNHANDLED) return result;
   }
   if (
     [
@@ -3624,250 +3259,20 @@ function walkNode(state: InterpreterState, frame: EvaluationFrame, node: AnyNode
       "SwitchStatement",
     ].includes(node.type)
   ) {
-    const pretest = node.type === "WhileStatement" || node.type === "ForStatement";
-    let testResources: AnyNode[] = [];
-    let mandatory = node.type === "DoWhileStatement";
-    if (pretest) {
-      if (!walk(state, frame, node.init)) return false;
-      const resourceStart = state.resources.length;
-      if (!walk(state, frame, node.test)) return false;
-      const test = identity(state, node.test, frame.environment);
-      if (test?.type === "Literal" && !test.value) return true;
-      mandatory = !node.test || (test?.type === "Literal" && !!test.value);
-      testResources = state.resources.slice(resourceStart).map((resource) => resource.value);
-    }
-    const loop = node.type !== "SwitchStatement";
-    const control = { node, loop, continues: [] as Snapshot[] };
-    frame.controls.push(control);
-    const nontermination = new Set(state.cleaned);
-    if (loop) {
-      frame.exits.push(nontermination);
-      frame.abrupt = true;
-    }
-    {
-      const before = snapshot(state, frame);
-      const resourceStart = state.resources.length;
-      const firstExit = frame.exits.length;
-      let bodyStopped = false;
-      const repeats =
-        node.type !== "DoWhileStatement" ||
-        node.test?.type !== "Literal" ||
-        Boolean(node.test.value);
-      if (loop && repeats) state.loopDepth++;
-      if (node.type === "ForStatement" || node.type === "DoWhileStatement") {
-        const continues = walk(state, frame, node.body);
-        bodyStopped = !continues && !control.continues.length;
-        let updateState = continues ? snapshot(state, frame) : undefined;
-        for (const checkpoint of control.continues) {
-          if (updateState) merge(state, frame, updateState, checkpoint);
-          else restore(state, frame, checkpoint);
-          updateState = snapshot(state, frame);
-        }
-        if (
-          updateState &&
-          !walk(state, frame, node.type === "ForStatement" ? node.update : node.test)
-        )
-          bodyStopped = true;
-      } else if (loop) {
-        for (const [key, child] of Object.entries(node)) {
-          if (
-            key !== "__doctorParent" &&
-            !(node.type === "ForOfStatement" && key === "right") &&
-            !(pretest && ["init", "test"].includes(key))
-          )
-            if (!walk(state, frame, child) && key === "body")
-              bodyStopped = !control.continues.length;
-        }
-      } else {
-        if (!walk(state, frame, node.discriminant)) {
-          frame.controls.pop();
-          return false;
-        }
-        const discriminant = identity(state, node.discriminant, frame.environment);
-        const entries: { index: number; state: Snapshot }[] = [];
-        let unmatched = true;
-        for (const [index, item] of node.cases.entries()) {
-          if (!item.test) continue;
-          if (!walk(state, frame, item.test)) {
-            unmatched = false;
-            break;
-          }
-          const test = identity(state, item.test, frame.environment);
-          const known = discriminant?.type === "Literal" && test?.type === "Literal";
-          if (!known || discriminant.value === test.value)
-            entries.push({ index, state: snapshot(state, frame) });
-          if (known && discriminant.value === test.value) {
-            unmatched = false;
-            break;
-          }
-        }
-        if (unmatched)
-          entries.push({
-            index: node.cases.findIndex((item: AnyNode) => !item.test),
-            state: snapshot(state, frame),
-          });
-        let combined: Snapshot | undefined;
-        for (const { index, state: checkpoint } of entries) {
-          restore(state, frame, checkpoint);
-          if (index >= 0)
-            walk(
-              state,
-              frame,
-              node.cases.slice(index).flatMap((item: AnyNode) => item.consequent),
-            );
-          if (combined) merge(state, frame, combined, snapshot(state, frame));
-          combined = snapshot(state, frame);
-        }
-      }
-      if (loop && repeats) state.loopDepth--;
-      if (!bodyStopped) {
-        for (const value of testResources) state.repeated.add(value);
-      }
-      frame.controls.pop();
-      const iterationCleaned = state.resources
-        .slice(resourceStart)
-        .filter(
-          (resource) =>
-            state.cleaned.has(resource.value) &&
-            frame.exits.slice(firstExit).every((exit) => exit.has(resource.value)),
-        );
-      if (bodyStopped) frame.exits.splice(frame.exits.indexOf(nontermination), 1);
-      if (loop && !mandatory) merge(state, frame, before, snapshot(state, frame));
-      if (mandatory && !bodyStopped) {
-        nontermination.clear();
-        for (const value of state.cleaned) nontermination.add(value);
-      }
-      if (loop) {
-        for (const resource of iterationCleaned) {
-          state.repeated.delete(resource.value);
-          state.cleaned.add(resource.value);
-          for (const exit of frame.exits) exit.add(resource.value);
-        }
-      }
-    }
-    return true;
+    return walkLoop(state, frame, node);
   }
   if (node.type === "BreakStatement" || node.type === "ContinueStatement") {
-    const target = node.type === "BreakStatement" && frame.labels.get(node.label?.name);
-    if (target) {
-      const exit = new Set(state.cleaned);
-      frame.exits.push(exit);
-      target.push({ exit, state: snapshot(state, frame) });
-      return false;
-    }
-    if (node.type === "BreakStatement" && !node.label && frame.controls.at(-1)?.breaks) {
-      frame.controls.at(-1)!.breaks!.push(snapshot(state, frame));
-      return false;
-    }
-    if (node.type === "ContinueStatement") {
-      const control = frame.controls.findLast(
-        (item) =>
-          item.loop &&
-          (!node.label ||
-            (item.node.__doctorParent?.type === "LabeledStatement" &&
-              item.node.__doctorParent.label.name === node.label.name)),
-      );
-      control?.continues.push(snapshot(state, frame));
-      if (control?.breaks) return false;
-    }
-    if (frame.controls.at(-1)?.loop || node.type === "ContinueStatement" || node.label)
-      frame.exits.push(new Set(state.cleaned));
-    return false;
+    return walkJump(state, frame, node);
   }
   if (
     node.type === "ChainExpression" ||
     node.type === "CallExpression" ||
     node.type === "MemberExpression"
   ) {
-    if (state.optionalSkipped.delete(node)) state.returned.delete(node);
-    const base =
-      node.type === "ChainExpression"
-        ? node.expression
-        : node.type === "CallExpression"
-          ? node.callee
-          : node.object;
-    if (!walk(state, frame, base)) return false;
-    const value = identity(state, base, frame.environment);
-    if (
-      (node.optional &&
-        (value === undefined || (value?.type === "Literal" && value.value == null))) ||
-      state.optionalSkipped.has(base)
-    ) {
-      if (node.type !== "ChainExpression") state.optionalSkipped.add(node);
-      state.returned.set(node, { type: "Literal", value: undefined });
-      return true;
-    }
-    if (node.type === "ChainExpression") {
-      state.returned.set(node, value);
-      return true;
-    }
-    if (node.type === "MemberExpression") {
-      if (node.computed && !walk(state, frame, node.property)) return false;
-      const object = identity(state, node.object, frame.environment);
-      const key = propertyKey(state, node, frame.environment);
-      const classGetter = state.classGetters.get(object)?.get(key!);
-      if (classGetter && !state.properties.get(object)?.has(key!)) {
-        const completion = inspect(state, classGetter, [], frame.environment, frame.module, object);
-        state.returned.set(node, completion.value);
-        if (completion.abrupt) {
-          frame.abrupt = true;
-          frame.exits.push(new Set(state.cleaned));
-          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-        }
-        return completion.normal;
-      }
-      if (object?.type === "ObjectExpression" && key !== undefined) {
-        const descriptor = effectiveProperties(state, object, frame.environment).get(key);
-        const property = descriptor?.property;
-        if (
-          descriptor?.accessor &&
-          property?.kind === "get" &&
-          !state.properties.get(object)?.has(key)
-        ) {
-          const completion = inspect(
-            state,
-            property.value,
-            [],
-            frame.environment,
-            frame.module,
-            descriptor!.receiver,
-          );
-          state.returned.set(node, completion.value);
-          if (completion.abrupt) {
-            frame.abrupt = true;
-            frame.exits.push(new Set(state.cleaned));
-            frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-            frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-          }
-          return completion.normal;
-        }
-      }
-      return true;
-    }
-    if (!walk(state, frame, node.arguments)) return false;
-    return visit(state, frame, node) !== false;
+    return walkMemberChain(state, frame, node);
   }
   if (node.type === "AwaitExpression") {
-    if (!walk(state, frame, node.argument)) return false;
-    const awaited = identity(state, node.argument, frame.environment);
-    if (!frame.asyncFunction && state.microtasks.length) drainMicrotasks(state);
-    const completion = state.promiseCompletions.get(awaited);
-    if (
-      frame.asyncFunction &&
-      (state.pendingFetchPromises.has(awaited) ||
-        completion?.normal ||
-        (state.pendingUserPromises.has(awaited) && !completion?.abrupt) ||
-        !completion)
-    )
-      frame.pendingAwait = awaited;
-    if (completion?.abrupt) {
-      frame.abrupt = true;
-      frame.exits.push(new Set(state.cleaned));
-      frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
-      frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
-    }
-    return !frame.pendingAwait && (completion?.normal ?? true);
+    return walkAwait(state, frame, node);
   }
   if (node.type === "TaggedTemplateExpression") {
     if (!walk(state, frame, node.tag) || !walk(state, frame, node.quasi)) return false;
@@ -3926,6 +3331,854 @@ function walkNode(state: InterpreterState, frame: EvaluationFrame, node: AnyNode
     return false;
   }
   return true;
+}
+
+function walkBlock(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  for (const [index, statement] of node.body.entries()) {
+    const continues = walk(state, frame, statement);
+    if (frame.pendingAwait) {
+      const awaited = frame.pendingAwait;
+      frame.pendingAwait = undefined;
+      frame.suspendedAwait = awaited;
+      if (!continues || index + 1 < node.body.length || frame.resultPromise) {
+        const captured = new Map(frame.environment);
+        const callback = {
+          type: "ArrowFunctionExpression",
+          params: [],
+          body: {
+            type: "BlockStatement",
+            body: [
+              ...(!continues ? [resumeExpression(state, frame, statement, captured)] : []),
+              ...node.body.slice(index + 1),
+            ],
+          },
+        };
+        if (state.pendingUserPromises.has(awaited)) {
+          const reactions = state.pendingPromiseReactions.get(awaited) ?? [];
+          reactions.push({
+            fulfilled: callback,
+            environment: captured,
+            result: frame.resultPromise ?? {},
+            resumeAwait: true,
+          });
+          state.pendingPromiseReactions.set(awaited, reactions);
+        } else state.lateReactions.push({ callback, args: [], environment: captured });
+      }
+      return true;
+    }
+    if (!continues) return false;
+  }
+  return true;
+}
+
+function walkClass(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  if (node.id) frame.environment.set(state.resolve(node.id), node);
+  if (!state.properties.has(node)) state.properties.set(node, new Map());
+  for (const field of node.body.body) {
+    if (
+      field.static &&
+      field.type === "MethodDefinition" &&
+      ["method", "get", "set"].includes(field.kind)
+    ) {
+      const key = field.computed
+        ? identity(state, field.key, frame.environment)?.value
+        : (field.key?.name ?? field.key?.value);
+      if (key !== undefined) {
+        if (field.kind === "get" || field.kind === "set") {
+          const accessors = field.kind === "get" ? state.classGetters : state.classSetters;
+          if (!accessors.has(node)) accessors.set(node, new Map());
+          accessors.get(node)!.set(String(key), field.value);
+        } else state.properties.get(node)!.set(String(key), field.value);
+      }
+    }
+  }
+  if (!walk(state, frame, node.superClass)) return false;
+  const superclass = identity(state, node.superClass, frame.environment);
+  for (const [key, value] of state.properties.get(superclass) ?? []) {
+    if (
+      !state.properties.get(node)!.has(key) &&
+      !state.classGetters.get(node)?.has(key) &&
+      !state.classSetters.get(node)?.has(key)
+    )
+      state.properties.get(node)!.set(key, value);
+  }
+  for (const [key, getter] of state.classGetters.get(superclass) ?? []) {
+    if (
+      !state.properties.get(node)!.has(key) &&
+      !state.classGetters.get(node)?.has(key) &&
+      !state.classSetters.get(node)?.has(key)
+    ) {
+      if (!state.classGetters.has(node)) state.classGetters.set(node, new Map());
+      state.classGetters.get(node)!.set(key, getter);
+    }
+  }
+  for (const [key, setter] of state.classSetters.get(superclass) ?? []) {
+    if (
+      !state.properties.get(node)!.has(key) &&
+      !state.classGetters.get(node)?.has(key) &&
+      !state.classSetters.get(node)?.has(key)
+    ) {
+      if (!state.classSetters.has(node)) state.classSetters.set(node, new Map());
+      state.classSetters.get(node)!.set(key, setter);
+    }
+  }
+  const walkStatic = (field: AnyNode, key?: string): boolean => {
+    const hadReceiver = frame.environment.has(state.thisBinding);
+    const receiver = frame.environment.get(state.thisBinding);
+    frame.environment.set(state.thisBinding, node);
+    try {
+      if (field.type === "PropertyDefinition") {
+        if (!walk(state, frame, field.value)) return false;
+        if (key !== undefined)
+          state.properties
+            .get(node)!
+            .set(String(key), identity(state, field.value, frame.environment));
+        return true;
+      }
+      return walk(state, frame, field);
+    } finally {
+      if (hadReceiver) frame.environment.set(state.thisBinding, receiver);
+      else frame.environment.delete(state.thisBinding);
+    }
+  };
+  for (const field of node.body.body) {
+    if (field.computed && !walk(state, frame, field.key)) return false;
+    if (field.type === "PropertyDefinition" && field.static) {
+      const key = field.computed
+        ? identity(state, field.key, frame.environment)?.value
+        : (field.key?.name ?? field.key?.value);
+      if (!walkStatic(field, key)) return false;
+    } else if (field.type === "StaticBlock" && !walkStatic(field)) return false;
+  }
+  return true;
+}
+
+function walkObject(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  const spreadGetters = (source: AnyNode): boolean => {
+    for (const [key, { property, receiver, accessor }] of effectiveProperties(
+      state,
+      source,
+      frame.environment,
+    )) {
+      if (!accessor || property.kind !== "get") continue;
+      const completion = inspect(
+        state,
+        property.value,
+        [],
+        frame.environment,
+        frame.module,
+        receiver,
+      );
+      if (!completion.normal) return false;
+      if (!state.properties.has(node)) state.properties.set(node, new Map());
+      state.properties.get(node)!.set(key, completion.value);
+    }
+    return true;
+  };
+  for (const property of node.properties) {
+    if (!walk(state, frame, property)) return false;
+    if (property.type === "SpreadElement" && !spreadGetters(property.argument)) return false;
+    if (property.type === "Property") {
+      const key = definitionKey(state, property, frame.environment);
+      if (key !== undefined && state.properties.get(node)?.has(key))
+        state.properties.get(node)!.set(key, identity(state, property.value, frame.environment));
+    }
+  }
+  return true;
+}
+
+function walkNew(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+): boolean | typeof UNHANDLED {
+  if (!walk(state, frame, node.callee)) return false;
+  const value = identity(state, node.callee, frame.environment);
+  const target = state.callbacks.get(value) ?? value;
+  if (value === "Map" && !state.resolve(node.callee)) {
+    if (!walk(state, frame, node.arguments)) return false;
+    const source = identity(state, node.arguments[0], frame.environment);
+    if (!source || source?.type === "ArrayExpression") {
+      const entries: AnyNode[] = [];
+      for (const entry of source
+        ? expand(state, arrayElements(state, source), frame.environment)
+        : []) {
+        const known = identity(state, entry, frame.environment);
+        if (known?.type !== "ArrayExpression") return true;
+        const [key, item] = arrayElements(state, known);
+        const index = entries.findIndex((existing) =>
+          sameMapKey(arrayElements(state, existing)[0], identity(state, key, frame.environment)),
+        );
+        const updated = {
+          type: "ArrayExpression",
+          elements: [
+            identity(state, key, frame.environment),
+            identity(state, item, frame.environment),
+          ],
+        };
+        if (index < 0) entries.push(updated);
+        else entries[index] = updated;
+      }
+      const collection = {
+        type: "ArrayExpression",
+        elements: entries,
+      };
+      state.mapCollections.add(collection);
+      state.returned.set(node, collection);
+    }
+    return true;
+  }
+  if (value === "Set" && !state.resolve(node.callee) && !node.arguments[0]) {
+    const collection = { type: "ArrayExpression", elements: [] };
+    state.setCollections.add(collection);
+    state.returned.set(node, collection);
+    return true;
+  }
+  if (value === "Set" && !state.resolve(node.callee)) {
+    if (!walk(state, frame, node.arguments)) return false;
+    const source = identity(state, node.arguments[0], frame.environment);
+    if (source?.type === "ArrayExpression") {
+      const collection = {
+        type: "ArrayExpression",
+        elements: expand(state, arrayElements(state, source), frame.environment)
+          .map((element: AnyNode) => identity(state, element, frame.environment))
+          .filter(
+            (element: AnyNode, index: number, elements: AnyNode[]) =>
+              elements.findIndex((other) => sameMapKey(element, other)) === index,
+          ),
+      };
+      state.setCollections.add(collection);
+      state.returned.set(node, collection);
+    }
+    return true;
+  }
+  if (
+    value === "Promise" ||
+    (value?.type === "MemberExpression" &&
+      propertyKey(state, value) === "Promise" &&
+      ["window", "globalThis", "self"].includes(identity(state, value.object, frame.environment)))
+  ) {
+    return walkNewPromise(state, frame, node);
+  }
+  if (
+    ["ClassDeclaration", "ClassExpression", "FunctionDeclaration", "FunctionExpression"].includes(
+      target?.type,
+    ) &&
+    !target.async &&
+    !target.generator
+  ) {
+    return walkNewFunction(state, frame, node, target);
+  }
+  return UNHANDLED;
+}
+
+function walkNewPromise(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+): boolean | typeof UNHANDLED {
+  if (!walk(state, frame, node.arguments)) return false;
+  const promise = {};
+  state.pendingUserPromises.add(promise);
+  const resolve = {};
+  const reject = {};
+  let completion: Completion = { normal: false, abrupt: false };
+  const settledPaths: Map<object, boolean>[] = [];
+  const alreadySettled = () => {
+    const covers = (path: Map<object, boolean>): boolean => {
+      if (
+        settledPaths.some((settled) =>
+          [...settled].every(([condition, value]) => path.get(condition) === value),
+        )
+      )
+        return true;
+      const choice = settledPaths
+        .flatMap((settled) => [...settled.keys()])
+        .find((condition) => !path.has(condition));
+      return (
+        choice !== undefined &&
+        covers(new Map(path).set(choice, true)) &&
+        covers(new Map(path).set(choice, false))
+      );
+    };
+    return covers(state.currentPath);
+  };
+  state.promiseSettlers.set(resolve, (value) => {
+    if (alreadySettled()) return;
+    settledPaths.push(new Map(state.currentPath));
+    const adopted = adoptPromise(state, { normal: true, abrupt: false, value });
+    completion = {
+      ...completion,
+      normal: completion.normal || adopted.normal,
+      abrupt: completion.abrupt || adopted.abrupt,
+      value: adopted.value,
+    };
+    state.promiseCompletions.set(promise, completion);
+    if (completion.normal) state.promises.set(promise, completion.value);
+    enqueueReactions(state, promise, completion);
+  });
+  state.promiseSettlers.set(reject, (value) => {
+    if (alreadySettled()) return;
+    settledPaths.push(new Map(state.currentPath));
+    completion = { ...completion, abrupt: true, value };
+    state.promiseCompletions.set(promise, completion);
+    enqueueReactions(state, promise, completion);
+  });
+  const executor = inspect(
+    state,
+    node.arguments[0],
+    [resolve, reject],
+    frame.environment,
+    frame.module,
+  );
+  if (executor.abrupt && !alreadySettled()) completion.abrupt = true;
+  state.promiseCompletions.set(promise, completion);
+  if (completion.normal) state.promises.set(promise, completion.value);
+  state.returned.set(node, promise);
+  return true;
+}
+
+function walkNewFunction(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+  target: AnyNode,
+): boolean | typeof UNHANDLED {
+  if (!walk(state, frame, node.arguments)) return false;
+  const constructing = new Set<AnyNode>();
+  const construct = (target: AnyNode, args: AnyNode[], allocated: AnyNode = {}): Completion => {
+    if (constructing.has(target)) return { normal: false, abrupt: true };
+    constructing.add(target);
+    let instance: AnyNode = allocated;
+    state.properties.set(instance, new Map());
+    const local = new Map(frame.environment);
+    local.set(state.thisBinding, instance);
+    const fields = ["ClassDeclaration", "ClassExpression"].includes(target.type)
+      ? target.body.body
+      : [];
+    const initialize = (): Completion => {
+      for (const field of fields) {
+        if (field.static) continue;
+        const key = field.computed
+          ? identity(state, field.key, local)?.value
+          : (field.key?.name ?? field.key?.value);
+        if (field.type === "PropertyDefinition") {
+          if (field.value) {
+            const completion = evaluate(state, field.value, local, frame.module);
+            if (!completion.normal) return completion;
+          }
+          if (key !== undefined)
+            state.properties.get(instance)!.set(key, identity(state, field.value, local));
+        } else if (key !== undefined && ["get", "set"].includes(field.kind)) {
+          const accessors = field.kind === "get" ? state.classGetters : state.classSetters;
+          if (!accessors.has(instance)) accessors.set(instance, new Map());
+          accessors.get(instance)!.set(String(key), field.value);
+        } else if (key !== undefined && field.kind !== "constructor") {
+          state.properties.get(instance)!.set(key, field.value);
+        }
+      }
+      return { normal: true, abrupt: false };
+    };
+    const baseValue = identity(state, target.superClass, frame.environment);
+    const base = state.callbacks.get(baseValue) ?? baseValue;
+    const derived = Boolean(target.superClass);
+    const constructableBase =
+      ["ClassDeclaration", "ClassExpression", "FunctionDeclaration", "FunctionExpression"].includes(
+        base?.type,
+      ) &&
+      !base.async &&
+      !base.generator;
+    const builtInResource = !constructableBase && ["WebSocket", "EventSource"].includes(base);
+    const initializeBase = (baseArgs: AnyNode[]): Completion => {
+      const completion = constructableBase
+        ? construct(base, baseArgs, instance)
+        : { normal: true, abrupt: false };
+      if (!completion.normal) return completion;
+      if (builtInResource) {
+        state.resourcePaths.set(instance, new Map(state.currentPath));
+        state.resources.push({
+          value: instance,
+          kind: base,
+          cleanup: "close",
+          method: true,
+        });
+      }
+      if (completion.value) {
+        instance = completion.value;
+        local.set(state.thisBinding, instance);
+        if (!state.properties.has(instance)) state.properties.set(instance, new Map());
+      }
+      const initialized = initialize();
+      return initialized.normal ? completion : initialized;
+    };
+    const constructor =
+      fields.find((field: AnyNode) => field.kind === "constructor")?.value ??
+      (["FunctionDeclaration", "FunctionExpression"].includes(target.type) ? target : undefined);
+    let completion: Completion = { normal: true, abrupt: false };
+    if (derived) {
+      if (constructor) state.superConstructors.set(instance, initializeBase);
+      else completion = initializeBase(args);
+    } else completion = initialize();
+    if (constructor && completion.normal)
+      completion = inspect(state, constructor, args, frame.environment, frame.module, instance);
+    state.superConstructors.delete(allocated);
+    constructing.delete(target);
+    const replacement = completion.value;
+    const returnsUndefined =
+      replacement == null ||
+      replacement === "undefined" ||
+      (replacement.type === "UnaryExpression" && replacement.operator === "void");
+    const primitive =
+      !returnsUndefined &&
+      !replacement.regex &&
+      [
+        "Literal",
+        "UnaryExpression",
+        "TemplateLiteral",
+        "BinaryExpression",
+        "UpdateExpression",
+      ].includes(replacement.type);
+    if (derived && primitive) return { normal: false, abrupt: true };
+    if (!returnsUndefined && !primitive) instance = replacement;
+    return { ...completion, value: instance };
+  };
+  const completion = construct(target, node.arguments);
+  state.returned.set(node, completion.value);
+  if (completion.abrupt) {
+    frame.abrupt = true;
+    frame.exits.push(new Set(state.cleaned));
+    if (frame.module) frame.exitedDisposers.push(...state.disposers);
+  }
+  return completion.normal;
+}
+
+function walkConditional(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  if (!walk(state, frame, node.test)) return false;
+  const test = identity(state, node.test, frame.environment);
+  const constant = (expression: AnyNode): unknown => {
+    const value = identity(state, expression, frame.environment);
+    if (value?.type === "Literal") return value.value;
+    if (knownTruthyResource(state, value)) return true;
+    if (value?.type === "UnaryExpression" && value.operator === "typeof") {
+      const argument = identity(state, value.argument, frame.environment);
+      if (argument?.type === "Literal") return typeof argument.value;
+      if (knownTruthyResource(state, argument))
+        return state.resources.some(
+          (resource) =>
+            resource.value === argument && ["interval", "timeout"].includes(resource.kind),
+        )
+          ? "number"
+          : "object";
+    }
+    if (value?.type === "UnaryExpression" && value.operator === "!") {
+      const argument = constant(value.argument);
+      if (argument !== undefined) return !argument;
+    }
+    if (value?.type === "BinaryExpression") {
+      const left = constant(value.left);
+      const right = constant(value.right);
+      if (left === undefined || right === undefined) {
+        if (
+          ["===", "!==", "==", "!="].includes(value.operator) &&
+          ((knownTruthyResource(state, identity(state, value.left, frame.environment)) &&
+            right === null) ||
+            (knownTruthyResource(state, identity(state, value.right, frame.environment)) &&
+              left === null))
+        )
+          return value.operator === "!==" || value.operator === "!=";
+        return undefined;
+      }
+      if (value.operator === "===") return left === right;
+      if (value.operator === "!==") return left !== right;
+      if (value.operator === "==") return left == right;
+      if (value.operator === "!=") return left != right;
+    }
+    return undefined;
+  };
+  const known = constant(node.test);
+  if (
+    known !== undefined ||
+    memberPath(node.test) === "import.meta.hot" ||
+    knownTruthyResource(state, test)
+  ) {
+    const selected = known !== undefined && !known ? node.alternate : node.consequent;
+    const continues = walk(state, frame, selected);
+    if (node.type === "ConditionalExpression")
+      state.returned.set(node, identity(state, selected, frame.environment));
+    return continues;
+  }
+  return branch(
+    state,
+    frame,
+    node.consequent,
+    node.alternate,
+    node.type === "ConditionalExpression" ? node : undefined,
+    false,
+    false,
+    node.test,
+  );
+}
+
+function walkLogical(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  if (!walk(state, frame, node.left)) return false;
+  if (memberPath(node.left) === "import.meta.hot" && node.operator === "&&")
+    return walk(state, frame, node.right);
+  const left = identity(state, node.left, frame.environment);
+  const known =
+    left?.type === "Literal" || left === "undefined" || knownTruthyResource(state, left);
+  if (known) {
+    const value = knownTruthyResource(state, left)
+      ? true
+      : left === "undefined"
+        ? undefined
+        : left.value;
+    const useRight =
+      node.operator === "&&" ? Boolean(value) : node.operator === "||" ? !value : value == null;
+    if (useRight && !walk(state, frame, node.right)) return false;
+    state.returned.set(node, useRight ? identity(state, node.right, frame.environment) : left);
+    return true;
+  }
+  return branch(
+    state,
+    frame,
+    node.operator === "||" ? null : node.right,
+    node.operator === "||" ? node.right : null,
+    node,
+    false,
+    false,
+    node.operator === "??" ? undefined : node.left,
+  );
+}
+
+function walkTry(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  const priorAwait = frame.suspendedAwait;
+  frame.suspendedAwait = undefined;
+  const firstExit = frame.exits.length;
+  const continues = branch(
+    state,
+    frame,
+    node.block,
+    node.handler?.body ?? { type: "ThrowStatement" },
+    undefined,
+    true,
+    Boolean(node.handler),
+  );
+  if (frame.suspendedAwait && node.handler && state.pendingUserPromises.has(frame.suspendedAwait)) {
+    const reactions = state.pendingPromiseReactions.get(frame.suspendedAwait) ?? [];
+    reactions.push({
+      rejected: {
+        type: "ArrowFunctionExpression",
+        params: [],
+        body: node.handler.body,
+      },
+      environment: new Map(frame.environment),
+      result: {},
+      resumeAwait: true,
+    });
+    state.pendingPromiseReactions.set(frame.suspendedAwait, reactions);
+  }
+  frame.suspendedAwait = priorAwait;
+  if (!node.finalizer) return continues;
+  const beforeFinally = new Set(state.cleaned);
+  const finalizerExit = frame.exits.length;
+  const finallyContinues = walk(state, frame, node.finalizer);
+  for (const exit of frame.exits.slice(firstExit, finalizerExit)) {
+    for (const value of state.cleaned) if (!beforeFinally.has(value)) exit.add(value);
+  }
+  return continues && finallyContinues;
+}
+
+function walkForOf(
+  state: InterpreterState,
+  frame: EvaluationFrame,
+  node: AnyNode,
+): boolean | typeof UNHANDLED {
+  if (!walk(state, frame, node.right)) return false;
+  const iterable = identity(state, node.right, frame.environment);
+  if (
+    iterable?.type === "ArrayExpression" &&
+    !arrayElements(state, iterable).some((item: AnyNode) => item?.type === "SpreadElement")
+  ) {
+    const control = {
+      node,
+      loop: true,
+      continues: [] as Snapshot[],
+      breaks: [] as Snapshot[],
+    };
+    frame.controls.push(control);
+    let continues = true;
+    for (const element of arrayElements(state, iterable)) {
+      bindResource(
+        state,
+        node.left.type === "VariableDeclaration" ? node.left.declarations[0].id : node.left,
+        identity(state, element, frame.environment),
+        frame.environment,
+        frame.module,
+      );
+      control.continues = [];
+      continues = walk(state, frame, node.body);
+      let next = continues ? snapshot(state, frame) : undefined;
+      for (const checkpoint of control.continues) {
+        if (next) merge(state, frame, next, checkpoint);
+        else restore(state, frame, checkpoint);
+        next = snapshot(state, frame);
+      }
+      if (!next) break;
+      continues = true;
+    }
+    frame.controls.pop();
+    let combined = continues ? snapshot(state, frame) : undefined;
+    for (const checkpoint of control.breaks) {
+      if (combined) merge(state, frame, combined, checkpoint);
+      else restore(state, frame, checkpoint);
+      combined = snapshot(state, frame);
+    }
+    return Boolean(combined);
+  }
+  return UNHANDLED;
+}
+
+function walkLoop(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  const pretest = node.type === "WhileStatement" || node.type === "ForStatement";
+  let testResources: AnyNode[] = [];
+  let mandatory = node.type === "DoWhileStatement";
+  if (pretest) {
+    if (!walk(state, frame, node.init)) return false;
+    const resourceStart = state.resources.length;
+    if (!walk(state, frame, node.test)) return false;
+    const test = identity(state, node.test, frame.environment);
+    if (test?.type === "Literal" && !test.value) return true;
+    mandatory = !node.test || (test?.type === "Literal" && !!test.value);
+    testResources = state.resources.slice(resourceStart).map((resource) => resource.value);
+  }
+  const loop = node.type !== "SwitchStatement";
+  const control = { node, loop, continues: [] as Snapshot[] };
+  frame.controls.push(control);
+  const nontermination = new Set(state.cleaned);
+  if (loop) {
+    frame.exits.push(nontermination);
+    frame.abrupt = true;
+  }
+  {
+    const before = snapshot(state, frame);
+    const resourceStart = state.resources.length;
+    const firstExit = frame.exits.length;
+    let bodyStopped = false;
+    const repeats =
+      node.type !== "DoWhileStatement" || node.test?.type !== "Literal" || Boolean(node.test.value);
+    if (loop && repeats) state.loopDepth++;
+    if (node.type === "ForStatement" || node.type === "DoWhileStatement") {
+      const continues = walk(state, frame, node.body);
+      bodyStopped = !continues && !control.continues.length;
+      let updateState = continues ? snapshot(state, frame) : undefined;
+      for (const checkpoint of control.continues) {
+        if (updateState) merge(state, frame, updateState, checkpoint);
+        else restore(state, frame, checkpoint);
+        updateState = snapshot(state, frame);
+      }
+      if (
+        updateState &&
+        !walk(state, frame, node.type === "ForStatement" ? node.update : node.test)
+      )
+        bodyStopped = true;
+    } else if (loop) {
+      for (const [key, child] of Object.entries(node)) {
+        if (
+          key !== "__doctorParent" &&
+          !(node.type === "ForOfStatement" && key === "right") &&
+          !(pretest && ["init", "test"].includes(key))
+        )
+          if (!walk(state, frame, child) && key === "body") bodyStopped = !control.continues.length;
+      }
+    } else {
+      if (!walk(state, frame, node.discriminant)) {
+        frame.controls.pop();
+        return false;
+      }
+      const discriminant = identity(state, node.discriminant, frame.environment);
+      const entries: { index: number; state: Snapshot }[] = [];
+      let unmatched = true;
+      for (const [index, item] of node.cases.entries()) {
+        if (!item.test) continue;
+        if (!walk(state, frame, item.test)) {
+          unmatched = false;
+          break;
+        }
+        const test = identity(state, item.test, frame.environment);
+        const known = discriminant?.type === "Literal" && test?.type === "Literal";
+        if (!known || discriminant.value === test.value)
+          entries.push({ index, state: snapshot(state, frame) });
+        if (known && discriminant.value === test.value) {
+          unmatched = false;
+          break;
+        }
+      }
+      if (unmatched)
+        entries.push({
+          index: node.cases.findIndex((item: AnyNode) => !item.test),
+          state: snapshot(state, frame),
+        });
+      let combined: Snapshot | undefined;
+      for (const { index, state: checkpoint } of entries) {
+        restore(state, frame, checkpoint);
+        if (index >= 0)
+          walk(
+            state,
+            frame,
+            node.cases.slice(index).flatMap((item: AnyNode) => item.consequent),
+          );
+        if (combined) merge(state, frame, combined, snapshot(state, frame));
+        combined = snapshot(state, frame);
+      }
+    }
+    if (loop && repeats) state.loopDepth--;
+    if (!bodyStopped) {
+      for (const value of testResources) state.repeated.add(value);
+    }
+    frame.controls.pop();
+    const iterationCleaned = state.resources
+      .slice(resourceStart)
+      .filter(
+        (resource) =>
+          state.cleaned.has(resource.value) &&
+          frame.exits.slice(firstExit).every((exit) => exit.has(resource.value)),
+      );
+    if (bodyStopped) frame.exits.splice(frame.exits.indexOf(nontermination), 1);
+    if (loop && !mandatory) merge(state, frame, before, snapshot(state, frame));
+    if (mandatory && !bodyStopped) {
+      nontermination.clear();
+      for (const value of state.cleaned) nontermination.add(value);
+    }
+    if (loop) {
+      for (const resource of iterationCleaned) {
+        state.repeated.delete(resource.value);
+        state.cleaned.add(resource.value);
+        for (const exit of frame.exits) exit.add(resource.value);
+      }
+    }
+  }
+  return true;
+}
+
+function walkJump(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  const target = node.type === "BreakStatement" && frame.labels.get(node.label?.name);
+  if (target) {
+    const exit = new Set(state.cleaned);
+    frame.exits.push(exit);
+    target.push({ exit, state: snapshot(state, frame) });
+    return false;
+  }
+  if (node.type === "BreakStatement" && !node.label && frame.controls.at(-1)?.breaks) {
+    frame.controls.at(-1)!.breaks!.push(snapshot(state, frame));
+    return false;
+  }
+  if (node.type === "ContinueStatement") {
+    const control = frame.controls.findLast(
+      (item) =>
+        item.loop &&
+        (!node.label ||
+          (item.node.__doctorParent?.type === "LabeledStatement" &&
+            item.node.__doctorParent.label.name === node.label.name)),
+    );
+    control?.continues.push(snapshot(state, frame));
+    if (control?.breaks) return false;
+  }
+  if (frame.controls.at(-1)?.loop || node.type === "ContinueStatement" || node.label)
+    frame.exits.push(new Set(state.cleaned));
+  return false;
+}
+
+function walkMemberChain(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  if (state.optionalSkipped.delete(node)) state.returned.delete(node);
+  const base =
+    node.type === "ChainExpression"
+      ? node.expression
+      : node.type === "CallExpression"
+        ? node.callee
+        : node.object;
+  if (!walk(state, frame, base)) return false;
+  const value = identity(state, base, frame.environment);
+  if (
+    (node.optional &&
+      (value === undefined || (value?.type === "Literal" && value.value == null))) ||
+    state.optionalSkipped.has(base)
+  ) {
+    if (node.type !== "ChainExpression") state.optionalSkipped.add(node);
+    state.returned.set(node, { type: "Literal", value: undefined });
+    return true;
+  }
+  if (node.type === "ChainExpression") {
+    state.returned.set(node, value);
+    return true;
+  }
+  if (node.type === "MemberExpression") {
+    if (node.computed && !walk(state, frame, node.property)) return false;
+    const object = identity(state, node.object, frame.environment);
+    const key = propertyKey(state, node, frame.environment);
+    const classGetter = state.classGetters.get(object)?.get(key!);
+    if (classGetter && !state.properties.get(object)?.has(key!)) {
+      const completion = inspect(state, classGetter, [], frame.environment, frame.module, object);
+      state.returned.set(node, completion.value);
+      if (completion.abrupt) {
+        frame.abrupt = true;
+        frame.exits.push(new Set(state.cleaned));
+        frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+        frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+      }
+      return completion.normal;
+    }
+    if (object?.type === "ObjectExpression" && key !== undefined) {
+      const descriptor = effectiveProperties(state, object, frame.environment).get(key);
+      const property = descriptor?.property;
+      if (
+        descriptor?.accessor &&
+        property?.kind === "get" &&
+        !state.properties.get(object)?.has(key)
+      ) {
+        const completion = inspect(
+          state,
+          property.value,
+          [],
+          frame.environment,
+          frame.module,
+          descriptor!.receiver,
+        );
+        state.returned.set(node, completion.value);
+        if (completion.abrupt) {
+          frame.abrupt = true;
+          frame.exits.push(new Set(state.cleaned));
+          frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+          frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+        }
+        return completion.normal;
+      }
+    }
+    return true;
+  }
+  if (!walk(state, frame, node.arguments)) return false;
+  return visit(state, frame, node) !== false;
+}
+
+function walkAwait(state: InterpreterState, frame: EvaluationFrame, node: AnyNode): boolean {
+  if (!walk(state, frame, node.argument)) return false;
+  const awaited = identity(state, node.argument, frame.environment);
+  if (!frame.asyncFunction && state.microtasks.length) drainMicrotasks(state);
+  const completion = state.promiseCompletions.get(awaited);
+  if (
+    frame.asyncFunction &&
+    (state.pendingFetchPromises.has(awaited) ||
+      completion?.normal ||
+      (state.pendingUserPromises.has(awaited) && !completion?.abrupt) ||
+      !completion)
+  )
+    frame.pendingAwait = awaited;
+  if (completion?.abrupt) {
+    frame.abrupt = true;
+    frame.exits.push(new Set(state.cleaned));
+    frame.thrownExits.add(frame.exits[frame.exits.length - 1]);
+    frame.throwStates.set(frame.exits[frame.exits.length - 1], snapshot(state, frame));
+  }
+  return !frame.pendingAwait && (completion?.normal ?? true);
 }
 
 function unwrapResourceExpression(node: AnyNode): AnyNode {
