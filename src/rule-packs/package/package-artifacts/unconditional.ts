@@ -1,4 +1,4 @@
-import { unwrapExpression, PARENS } from "../../../core/ast.js";
+import { unwrapExpression, PARENS, TYPE_AND_PARENS } from "../../../core/ast.js";
 import {
   isImmediateInvocation,
   isUndefined,
@@ -6,7 +6,6 @@ import {
   shadowsName,
 } from "./bindings.js";
 import {
-  wrapperTypes,
   childNodes,
   isWithin,
   isFunctionLike,
@@ -30,6 +29,9 @@ import {
   isAssignmentTarget,
   type Node,
 } from "./nodes.js";
+
+// Widened to string so a lookup takes any node type.
+const wrapperTypes: ReadonlySet<string> = TYPE_AND_PARENS;
 
 export function hasAncestor(node: Node, predicate: (node: Node) => boolean): boolean {
   for (let current = node; current; current = current.parent) if (predicate(current)) return true;

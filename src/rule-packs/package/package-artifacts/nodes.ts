@@ -1,15 +1,8 @@
+import { isNode } from "../../../core/ast.js";
 import type { AnyNode } from "../../../core/rule-authoring.js";
 
 // oxc ESTree node, linked to its parent with TypeScript-shaped ancestry (see linkParents).
 export type Node = AnyNode;
-
-export const wrapperTypes = new Set([
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-]);
 
 const signatureTypes = new Set([
   "TSMethodSignature",
@@ -26,10 +19,6 @@ const propertyDeclarationTypes = new Set([
   "TSAbstractPropertyDefinition",
   "TSAbstractAccessorProperty",
 ]);
-
-export function isNode(value: unknown): value is Node {
-  return value !== null && typeof value === "object" && typeof (value as Node).type === "string";
-}
 
 export function childNodes(node: Node): Node[] {
   const children: Node[] = [];

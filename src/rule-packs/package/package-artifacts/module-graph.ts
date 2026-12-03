@@ -1,8 +1,7 @@
 import { parseSync } from "oxc-parser";
-import { unwrapExpression, PARENS } from "../../../core/ast.js";
+import { isNode, unwrapExpression, PARENS } from "../../../core/ast.js";
 import { shadowsName } from "./bindings.js";
 import {
-  isNode,
   walk,
   isFunctionLike,
   accessName,
