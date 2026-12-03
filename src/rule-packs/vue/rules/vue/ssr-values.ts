@@ -72,6 +72,15 @@ interface ScriptModule {
   program: AnyNode;
 }
 
+/** What an SSR value tracer caches across the expressions it traces. */
+interface TracerState {
+  ctx: RuleContext;
+  kind: SsrValueKind;
+  summaries: Map<AnyNode, Map<string, SsrValue[]>>;
+  modules: Map<string, ScriptModule | null>;
+  current: ScriptModule;
+}
+
 /**
  * Finds SSR-varying values that an expression evaluates synchronously: directly, through local
  * variables, and through functions declared in the same file or imported from a relative path.
@@ -79,12 +88,16 @@ interface ScriptModule {
  * call leaves that argument out.
  */
 export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
-  const summaries = new Map<AnyNode, Map<string, SsrValue[]>>();
-  const modules = new Map<string, ScriptModule | null>();
-  const current: ScriptModule = { file: ctx.file.path, program: undefined };
+  const state: TracerState = {
+    ctx,
+    kind,
+    summaries: new Map(),
+    modules: new Map(),
+    current: { file: ctx.file.path, program: undefined },
+  };
 
   function direct(node: AnyNode, module: ScriptModule): string | undefined {
-    if (kind === "browser") return browserRead(node, module);
+    if (state.kind === "browser") return browserRead(node, module);
     return renderVariance(node, module);
   }
 
@@ -222,7 +235,11 @@ export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
             found.push({ ...value, node: child });
         return false;
       }
-      if (kind === "browser" && child.type === "MemberExpression" && !browserRead(child, module)) {
+      if (
+        state.kind === "browser" &&
+        child.type === "MemberExpression" &&
+        !browserRead(child, module)
+      ) {
         found.push(...expression(child.object, module, seen, depth, [memberKey(child)]));
         return false;
       }
@@ -232,13 +249,13 @@ export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
           label,
           node: child,
           via: [],
-          ...(kind === "browser" && survivesServer(child) ? { guarded: true } : {}),
+          ...(state.kind === "browser" && survivesServer(child) ? { guarded: true } : {}),
         });
       if (child.type === "CallExpression" || child.type === "NewExpression") {
         const target = callTarget(child, module);
         for (const value of callValues(child, module, seen, depth, [], target))
           found.push({ ...value, node: child });
-        if (kind === "browser" && target) return false;
+        if (state.kind === "browser" && target) return false;
       }
       if (child.type === "Identifier" && isReference(child)) {
         for (const value of bindingValues(child, module, seen, depth))
@@ -261,7 +278,7 @@ export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
     if (!binding || seen.has(binding.node)) return [];
     if (binding.kind === "param") {
       const pattern = binding.node.type === "AssignmentPattern" ? binding.node.left : binding.node;
-      if (kind === "browser" && pattern.type !== "Identifier") return [];
+      if (state.kind === "browser" && pattern.type !== "Identifier") return [];
       return [
         {
           label: "",
@@ -272,11 +289,11 @@ export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
       ];
     }
     if (binding.kind !== "variable") return [];
-    if (kind === "browser" && binding.node.id.type !== "Identifier") return [];
+    if (state.kind === "browser" && binding.node.id.type !== "Identifier") return [];
     const next = new Set(seen).add(binding.node);
     const init = unwrap(binding.node.init);
     // Reactive state reports where it is created, not again in state derived from it.
-    if (kind === "browser" && isStateCall(init, module)) return [];
+    if (state.kind === "browser" && isStateCall(init, module)) return [];
     const sources = [
       ...(init && !FUNCTION_TYPES.has(init.type) ? [init] : []),
       ...reassignments(binding.node, identifier, module),
@@ -319,7 +336,7 @@ export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
               substitute(item, new Set(defaults).add(param.index)),
             ),
           )
-        : kind === "browser"
+        : state.kind === "browser"
           ? expression(argument, module, seen, depth + 1, param.path)
           : [];
       return inputs.map((input) => ({ ...input, via: [...value.via, ...input.via] }));
@@ -328,7 +345,7 @@ export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
       summary(fn, calleeModule, depth + 1, path)
         .flatMap((value) => substitute(value, new Set()))
         // A helper that renders the value into its own vnodes reports it there, once.
-        .filter((value) => kind !== "render" || !isVnodeContent(value.node, fn))
+        .filter((value) => state.kind !== "render" || !isVnodeContent(value.node, fn))
         .map((value) => ({
           ...value,
           via: [`${unwrap(call.callee).name}()`, ...value.via],
@@ -343,8 +360,8 @@ export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
     depth: number,
     path: PropertyPath,
   ): SsrValue[] {
-    let bySelection = summaries.get(fn);
-    if (!bySelection) summaries.set(fn, (bySelection = new Map()));
+    let bySelection = state.summaries.get(fn);
+    if (!bySelection) state.summaries.set(fn, (bySelection = new Map()));
     const key = JSON.stringify([depth, path]);
     const cached = bySelection.get(key);
     if (cached) return cached;
@@ -431,25 +448,25 @@ export function createSsrValueTracer(ctx: RuleContext, kind: SsrValueKind) {
       ...SOURCE_EXTENSIONS.map((extension) => `${base}/index${extension}`),
     ];
     for (const file of candidates) {
-      if (modules.has(file)) return modules.get(file)!;
+      if (state.modules.has(file)) return state.modules.get(file)!;
       if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
-      const text = ctx.fs.readText(file);
+      const text = state.ctx.fs.readText(file);
       if (text === undefined) continue;
       const program = parseScript(file, text);
       if (program) linkParents(program);
       const module = program ? { file, program } : null;
-      modules.set(file, module);
+      state.modules.set(file, module);
       return module;
     }
     return null;
   }
 
   function moduleOf(node: AnyNode): ScriptModule {
-    if (current.program) return current;
+    if (state.current.program) return state.current;
     let root = node;
     while (parentOrImported(root)) root = parentOrImported(root);
-    current.program = root;
-    return current;
+    state.current.program = root;
+    return state.current;
   }
 
   return {
