@@ -28,7 +28,7 @@ export const doctorInternalDiagnostics = defineDiagnostics({
     DOC0016: {
       why: (params: { entry: string; override?: boolean } & Partial<PresetSuggestion>) =>
         params.rulePack
-          ? presetSuggestion(params as PresetSuggestion)
+          ? presetSuggestion(params.entry, params.rulePack, params.presets)
           : `Invalid Config Extends entry "${params.entry}". Use "pack/preset"${params.override ? "." : ', "auto", or "strict".'}`,
       fix: (params: { override?: boolean }) =>
         params.override
@@ -40,7 +40,7 @@ export const doctorInternalDiagnostics = defineDiagnostics({
         params: { entry: string; pack: string; installed?: string } & Partial<PresetSuggestion>,
       ) =>
         params.rulePack
-          ? presetSuggestion(params as PresetSuggestion)
+          ? presetSuggestion(params.entry, params.rulePack, params.presets)
           : `Unknown Rule Pack "${params.pack}" in Config Extends entry "${params.entry}".${params.installed ? ` Installed Rule Packs: ${params.installed}.` : ""}`,
       fix: "Use an installed Rule Pack name or remove the Config Extends entry.",
     },
@@ -139,8 +139,8 @@ interface PresetSuggestion {
   presets: string;
 }
 
-function presetSuggestion(params: PresetSuggestion): string {
-  return `Config Extends entry "${params.entry}" names Rule Pack "${params.rulePack}" without a Preset. Use "${params.entry}/recommended" (Presets: ${params.presets}).`;
+function presetSuggestion(entry: string, rulePack: string, presets: string | undefined): string {
+  return `Config Extends entry "${entry}" names Rule Pack "${rulePack}" without a Preset. Use "${entry}/recommended" (Presets: ${presets}).`;
 }
 
 interface UnknownRuleHook {
