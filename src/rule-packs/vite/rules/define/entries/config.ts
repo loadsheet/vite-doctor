@@ -381,7 +381,7 @@ function entriesReadObject(state: EntriesState, node: ObjectExpression): ConfigA
   if (values?.type !== "ObjectExpression") return entriesEmpty();
   const expandedValues = entriesExpandSpread(state, values);
   if (expandedValues) {
-    const replace = (value: Node) => ({
+    const withOptionValue = (value: Node) => ({
       ...node,
       properties: [propertyWithValue(option, value)],
     });
@@ -389,8 +389,8 @@ function entriesReadObject(state: EntriesState, node: ObjectExpression): ConfigA
       state,
       withBranches(
         expandedValues,
-        replace(expandedValues.consequent),
-        replace(expandedValues.alternate),
+        withOptionValue(expandedValues.consequent),
+        withOptionValue(expandedValues.alternate),
       ),
     );
   }

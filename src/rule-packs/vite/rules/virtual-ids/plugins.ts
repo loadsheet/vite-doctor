@@ -6,13 +6,14 @@ import {
   unwrapExpression,
   walk,
   TYPE_AND_PARENS,
+  defaultExportOf,
   type FunctionNode,
   type Node,
   type NodeOf,
 } from "../../../../core/ast.js";
 import { memberPath } from "../shared.js";
 import { evaluate, type Scope, type Value } from "./evaluate.js";
-import { defaultExport, scriptExtensions, within, type ModuleReader } from "./modules.js";
+import { scriptExtensions, within, type ModuleReader } from "./modules.js";
 
 export interface ResolveIdHook {
   scope: Scope;
@@ -67,7 +68,7 @@ function viteApp(modules: ModuleReader, directory: string, pattern: RegExp): Vit
   if (!module) return app;
   const scope: Scope = { module, modules, locals: new Map(), depth: 0 };
   let config: Node | null | undefined = unwrapExpression(
-    defaultExport(module.program),
+    defaultExportOf(module.program),
     TYPE_AND_PARENS,
   );
   if (config?.type === "CallExpression" && config.callee.type === "Identifier") {
@@ -123,7 +124,7 @@ export function storybookApps(modules: ModuleReader, files: ReadonlySet<string>)
     const module = modules.read(configFile);
     if (!module) continue;
     let config: Node | null | undefined = unwrapExpression(
-      defaultExport(module.program),
+      defaultExportOf(module.program),
       TYPE_AND_PARENS,
     );
     if (config?.type === "Identifier")
@@ -359,7 +360,7 @@ function resolvePluginBinding(
   if (scope.depth > 24 || scope.locals.has(name)) return undefined;
   const node =
     name === "*default*"
-      ? defaultExport(scope.module.program)
+      ? defaultExportOf(scope.module.program)
       : (scope.module.consts.get(name)?.init ?? scope.module.functions.get(name));
   if (node)
     return {

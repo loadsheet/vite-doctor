@@ -179,10 +179,3 @@ export function within(root: string, file: string) {
   const path = relative(root, file);
   return path !== ".." && !path.startsWith("../") && !isAbsolute(path);
 }
-
-/** What `export default` exports in `program`. */
-export function defaultExport(program: Program) {
-  for (const statement of program.body)
-    if (statement.type === "ExportDefaultDeclaration") return statement.declaration;
-  return undefined;
-}

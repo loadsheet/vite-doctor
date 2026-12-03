@@ -456,7 +456,7 @@ export function entriesExpandSpread(
     if (property.type !== "SpreadElement") continue;
     const branch = entriesConditional(state, property.argument);
     if (!branch) continue;
-    const replace = (argument: Expression) => ({
+    const withSpreadArgument = (argument: Expression) => ({
       ...node,
       properties: properties.map((item, offset) =>
         offset === index ? { ...property, argument } : item,
@@ -464,8 +464,8 @@ export function entriesExpandSpread(
     });
     return {
       ...branch,
-      consequent: replace(branch.consequent),
-      alternate: replace(branch.alternate),
+      consequent: withSpreadArgument(branch.consequent),
+      alternate: withSpreadArgument(branch.alternate),
     };
   }
   return undefined;
