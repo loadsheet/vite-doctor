@@ -98,7 +98,7 @@ function isPluginPosition(node: Node, program: Program): boolean {
     if (parent.type === "VariableDeclarator")
       return parent.init === current && isVitePluginType(parent.id.typeAnnotation, program);
     if (parent.type === "ReturnStatement")
-      return isVitePluginType(enclosingFunction(parent)?.returnType, program);
+      return isVitePluginType(returnTypeAround(parent), program);
     if (parent.type === "ArrowFunctionExpression")
       return parent.body === current && isVitePluginType(parent.returnType, program);
     if (parent.type === "Property") {
@@ -132,7 +132,7 @@ function isViteConfigPosition(node: Node, program: Program): boolean {
     if (parent.type === "VariableDeclarator")
       return parent.init === current && isViteConfigType(parent.id.typeAnnotation, program);
     if (parent.type === "ReturnStatement")
-      return isViteConfigType(enclosingFunction(parent)?.returnType, program);
+      return isViteConfigType(returnTypeAround(parent), program);
     if (parent.type === "ArrowFunctionExpression")
       return parent.body === current && isViteConfigType(parent.returnType, program);
     if (parent.type === "CallExpression") {
@@ -232,10 +232,11 @@ function importedName(specifier: Node): string | undefined {
   }
 }
 
-function enclosingFunction(node: Node): FunctionNode | undefined {
+/** The declared return type of the function a `return` statement belongs to. */
+function returnTypeAround(node: NodeOf<"ReturnStatement">) {
   let current = parentOf(node);
   while (current && !isFunctionNode(current)) current = parentOf(current);
-  return current;
+  return current?.returnType;
 }
 
 const PLUGIN_TYPE_SOURCES = /^(?:vite|rollup|rolldown)$/;
