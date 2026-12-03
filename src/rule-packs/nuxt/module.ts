@@ -982,9 +982,18 @@ async function dynamicRouteFields(file: string, source: string): Promise<string[
         return;
       }
       for (const property of meta.properties) {
-        if (property.type !== "Property" || property.computed) continue;
-        const key = property.key.name ?? property.key.value;
-        if (routeFields.has(key) && !isSerializablePageMeta(property.value)) dynamic.add(key);
+        if (property.type !== "Property") {
+          for (const key of routeFields) dynamic.add(key);
+          continue;
+        }
+        const key = unwrapExpression(property.key);
+        if (property.computed && key?.type !== "Literal") {
+          for (const field of routeFields) dynamic.add(field);
+          continue;
+        }
+        const name = key?.name ?? key?.value;
+        if (routeFields.has(name) && (property.computed || !isSerializablePageMeta(property.value)))
+          dynamic.add(name);
       }
     });
     return [...dynamic];
@@ -1071,10 +1080,7 @@ function serializeRoutes(
       parentPath === undefined || own.startsWith("/")
         ? own
         : parentPath + (own && (parentPath.endsWith("/") ? "" : "/") + own);
-    const legacyDynamic = page?.meta?.__nuxt_dynamic_meta_key;
-    const dynamic = new Set<string>(
-      legacyDynamic instanceof Set ? [...legacyDynamic].map(String) : [],
-    );
+    let dynamic: string[] = [];
     const alias = (Array.isArray(page?.alias) ? page.alias : [page?.alias]).filter(Boolean);
     const route: NuxtResolvedRoute = { path, parentFiles };
     if (typeof page?.name === "string") route.name = page.name;
@@ -1082,11 +1088,11 @@ function serializeRoutes(
       route.file = resolve(rootDir, page.file);
       const source = sources.get(route.file);
       route.sourceHash = source?.hash;
-      for (const key of source?.dynamic ?? []) dynamic.add(key);
+      dynamic = source?.dynamic ?? [];
     }
     if (page?.redirect !== undefined) route.redirect = page.redirect;
     if (alias.length) route.alias = alias;
-    if (dynamic.size) route.dynamic = [...dynamic];
+    if (dynamic.length) route.dynamic = [...dynamic];
     const ancestors = route.file ? [...parentFiles, route.file] : parentFiles;
     return [route, ...serializeRoutes(rootDir, toArray(page?.children), sources, path, ancestors)];
   });
