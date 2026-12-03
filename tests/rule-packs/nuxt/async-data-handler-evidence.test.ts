@@ -285,6 +285,45 @@ test.each([
 
 test.each([
   [
+    "a computed `as const` key",
+    handler(
+      `const services = { ["storage" as const]: useStorage('data') }; return services["storage" as const].setItem('key', 'value')`,
+    ),
+    "useStorage().setItem()",
+  ],
+  [
+    "a template-literal method key",
+    handler("return useStorage('data')[`setItem`]('key', 'value')"),
+    "useStorage().setItem()",
+  ],
+  [
+    "a `satisfies` fetch method",
+    handler("return $fetch('/api/draft', { method: 'DELETE' satisfies string })"),
+    "a DELETE $fetch()",
+  ],
+  [
+    "a computed template-literal header",
+    handler("setResponseHeaders(event, { [`set-cookie`]: 'session=value' })"),
+    "setResponseHeaders()",
+  ],
+  [
+    "a quoted handler key",
+    "export default defineEventHandler({ 'handler': async () => useStorage('data').setItem('key', 'value') })",
+    "useStorage().setItem()",
+  ],
+  [
+    "an optional-chained storage call",
+    handler("return useStorage('data')?.setItem('key', 'value')"),
+    "useStorage().setItem()",
+  ],
+])("recognizes a write through %s", async (_, source, label) => {
+  expect(await findings({ ...preview, "server/api/render.post.ts": source })).toEqual([
+    expect.objectContaining({ severity: "error", message: expect.stringContaining(label) }),
+  ]);
+});
+
+test.each([
+  [
     "static proxy rules",
     {
       "nuxt.config.ts":
