@@ -5,7 +5,7 @@ import type { Expression, JsonSourceFile } from "typescript";
 import { loadTypeScript } from "../../core/internal/lazy-parsers.js";
 import type { RuleContext, SourceRange } from "../../core/primitives.js";
 import { isRecord } from "../../core/internal/utils.js";
-import { parsePackageManifest, type PackageManifest } from "./artifacts.js";
+import { parsePackageManifest, type PackageManifest } from "./package-artifacts/manifest.js";
 
 export type DependencyField =
   | "dependencies"

@@ -1,5 +1,6 @@
 import { createRule } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
+import { optionalPeer } from "../package-artifacts/manifest.js";
 
 const toolPackages = new Set([
   "vite",
@@ -57,8 +58,8 @@ export const optionalPeerImportInTry = createRule({
   create(ctx) {
     return {
       async onProjectStart() {
-        const { chainLabeler, describeChain, optionalPeer, packageArtifacts } =
-          await import("../artifacts.js");
+        const { chainLabeler, describeChain, packageArtifacts } =
+          await import("../package-artifacts/index.js");
         for (const artifacts of packageArtifacts(ctx)) {
           const manifest = artifacts.manifest;
           const optional = (name: string) =>

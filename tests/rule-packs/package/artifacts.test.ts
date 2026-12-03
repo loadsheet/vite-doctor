@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "pathe";
 import { expect, test } from "vite-plus/test";
-import { readPackageArtifacts } from "../../../src/rule-packs/package/artifacts.js";
+import { readPackageArtifacts } from "../../../src/rule-packs/package/package-artifacts/index.js";
 
 function inventory(manifest: unknown, files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), "doctor-artifacts-"));
