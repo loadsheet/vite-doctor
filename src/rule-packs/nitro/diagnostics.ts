@@ -1,6 +1,6 @@
 import { defineDoctorDiagnostics } from "../../core/diagnostics.js";
 
-const nitroDiagnosticRegistry = defineDoctorDiagnostics([
+export const nitroDiagnosticEntries = [
   { code: "NITRO0001", ruleId: "nitro/context/no-navigateto-in-nitro" },
   { code: "NITRO0002", ruleId: "nitro/context/no-usenuxtapp-in-nitro" },
   { code: "NITRO0008", ruleId: "nitro/runtime/require-event-runtime-config-in-server" },
@@ -27,7 +27,9 @@ const nitroDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "NITRO0033", ruleId: "nitro/handler/require-waituntil-for-background-work" },
   { code: "NITRO0034", ruleId: "nitro/storage/no-undeclared-mount" },
   { code: "NITRO0035", ruleId: "nitro/state/no-request-data-in-module-state" },
-]);
+] as const;
+
+const nitroDiagnosticRegistry = defineDoctorDiagnostics(nitroDiagnosticEntries);
 
 export const diagnostics = nitroDiagnosticRegistry.diagnostics;
 export const diagnosticCodesByRuleId = nitroDiagnosticRegistry.codesByRuleId;

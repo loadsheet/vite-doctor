@@ -1,6 +1,6 @@
 import { defineDoctorDiagnostics } from "../../core/diagnostics.js";
 
-const packageDiagnosticRegistry = defineDoctorDiagnostics([
+export const packageDiagnosticEntries = [
   { code: "PKG0001", ruleId: "package/no-phantom-dependencies" },
   { code: "PKG0002", ruleId: "package/no-phantom-dependencies" },
   { code: "PKG0003", ruleId: "package/no-required-optional-peer" },
@@ -10,6 +10,8 @@ const packageDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "PKG0007", ruleId: "package/no-unforwarded-peer" },
   { code: "PKG0008", ruleId: "package/no-duplicate-singleton" },
   { code: "PKG0009", ruleId: "package/no-condition-after-default" },
-]);
+] as const;
+
+const packageDiagnosticRegistry = defineDoctorDiagnostics(packageDiagnosticEntries);
 
 export const diagnostics = packageDiagnosticRegistry.diagnostics;
