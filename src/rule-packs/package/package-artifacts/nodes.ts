@@ -33,13 +33,30 @@ export function childNodes(node: Node): Node[] {
 }
 
 export function walk(root: Node, enter: (node: Node) => boolean | void): void {
+  someNode(
+    root,
+    () => false,
+    (node) => enter(node) !== false,
+  );
+}
+
+/**
+ * Whether `test` holds for `root` or a node below it, searched in `walk` order. `enter` returning
+ * false skips the children of that node.
+ */
+export function someNode(
+  root: Node,
+  test: (node: Node) => boolean,
+  enter: (node: Node) => boolean = () => true,
+): boolean {
   const stack = [root];
-  while (stack.length) {
-    const node = stack.pop();
-    if (enter(node) === false) continue;
+  for (let node = stack.pop(); node; node = stack.pop()) {
+    if (test(node)) return true;
+    if (!enter(node)) continue;
     const children = childNodes(node);
     for (let index = children.length - 1; index >= 0; index--) stack.push(children[index]);
   }
+  return false;
 }
 
 export function isWithin(node: Node, ancestor: Node): boolean {

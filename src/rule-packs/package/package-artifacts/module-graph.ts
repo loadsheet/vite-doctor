@@ -2,6 +2,7 @@ import { parseSync } from "oxc-parser";
 import { isNode, unwrapExpression, PARENS } from "../../../core/ast.js";
 import { shadowsName } from "./bindings.js";
 import {
+  someNode,
   walk,
   isFunctionLike,
   accessName,
@@ -113,18 +114,15 @@ function unchain(node: Node): Node {
 }
 
 export function hasRuntimeModuleSyntax(program: Node): boolean {
-  let esmSyntax = false;
-  walk(program, (node) => {
-    if (esmSyntax) return false;
-    if (
-      (node.type === "MetaProperty" && node.meta.name === "import") ||
-      (node.type === "AwaitExpression" && !hasAncestor(node, isFunctionLike))
-    ) {
-      esmSyntax = true;
-      return false;
-    }
-  });
-  if (esmSyntax) return true;
+  if (
+    someNode(
+      program,
+      (node) =>
+        (node.type === "MetaProperty" && node.meta.name === "import") ||
+        (node.type === "AwaitExpression" && !hasAncestor(node, isFunctionLike)),
+    )
+  )
+    return true;
   return program.body.some((statement: Node) => {
     switch (statement.type) {
       case "ImportDeclaration":

@@ -1,6 +1,6 @@
 import { unwrapExpression, PARENS } from "../../../core/ast.js";
 import {
-  walk,
+  someNode,
   isWithin,
   isFunctionLike,
   isFunctionExpression,
@@ -231,43 +231,49 @@ export function shadowsName(node: Node, identifier: string): boolean {
       scope.type !== "StaticBlock"
     )
       continue;
-    let found = false;
     const program = scope.type === "Program";
-    walk(scope, (child) => {
-      if (found) return false;
-      if (child === scope) return;
-      if (
-        (child.type === "VariableDeclarator" &&
-          binds(child.id, identifier) &&
-          bindingContains(child, node) &&
-          !(
-            (identifier === "require" || identifier === "module") &&
-            program &&
-            !child.init &&
-            child.parent.kind === "var"
-          ) &&
-          !child.parent.declare) ||
-        ((child.type === "FunctionDeclaration" ||
-          child.type === "TSDeclareFunction" ||
-          child.type === "ClassDeclaration") &&
-          !child.declare &&
-          child.id?.name === identifier &&
-          isWithin(node, child.parent)) ||
-        ((child.type === "ImportDefaultSpecifier" || child.type === "ImportNamespaceSpecifier") &&
-          child.parent.importKind !== "type" &&
-          child.local.name === identifier) ||
-        (child.type === "ImportSpecifier" &&
-          child.importKind !== "type" &&
-          child.parent.importKind !== "type" &&
-          child.local.name === identifier) ||
-        (child.type === "TSImportEqualsDeclaration" &&
-          child.importKind !== "type" &&
-          child.id.name === identifier)
+    if (
+      someNode(
+        scope,
+        (child) => child !== scope && declaresName(child, identifier, node, program),
+        (child) =>
+          child === scope ||
+          !(child.type === "TSModuleBlock" || isFunctionLike(child) || isClass(child)),
       )
-        found = true;
-      if (child.type === "TSModuleBlock" || isFunctionLike(child) || isClass(child)) return false;
-    });
-    if (found) return true;
+    )
+      return true;
   }
   return false;
+}
+
+/** Whether `child`, a node in the scope that holds `node`, declares a value named `identifier`. */
+function declaresName(child: Node, identifier: string, node: Node, program: boolean): boolean {
+  return (
+    (child.type === "VariableDeclarator" &&
+      binds(child.id, identifier) &&
+      bindingContains(child, node) &&
+      !(
+        (identifier === "require" || identifier === "module") &&
+        program &&
+        !child.init &&
+        child.parent.kind === "var"
+      ) &&
+      !child.parent.declare) ||
+    ((child.type === "FunctionDeclaration" ||
+      child.type === "TSDeclareFunction" ||
+      child.type === "ClassDeclaration") &&
+      !child.declare &&
+      child.id?.name === identifier &&
+      isWithin(node, child.parent)) ||
+    ((child.type === "ImportDefaultSpecifier" || child.type === "ImportNamespaceSpecifier") &&
+      child.parent.importKind !== "type" &&
+      child.local.name === identifier) ||
+    (child.type === "ImportSpecifier" &&
+      child.importKind !== "type" &&
+      child.parent.importKind !== "type" &&
+      child.local.name === identifier) ||
+    (child.type === "TSImportEqualsDeclaration" &&
+      child.importKind !== "type" &&
+      child.id.name === identifier)
+  );
 }
