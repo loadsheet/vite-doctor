@@ -1,44 +1,50 @@
+import type { Program } from "oxc-parser";
+import { scopeNode, type Node, type NodeOf } from "../../../../../core/ast.js";
 import { parseScriptScope, type ScriptScope } from "../../../../../core/internal/script-scope.js";
-import { propertyName, type AnyNode } from "../../shared.js";
-import { VITE_CONFIG_MODULES, type AliasState } from "./state.js";
+import { propertyName } from "../../shared.js";
 import { aliasResolveImmutable, aliasArrayElementsAt, aliasCollectMutations } from "./mutations.js";
 import {
+  aliasAddFragment,
   aliasCollect,
   aliasObjectValueAt,
   aliasStaticKey,
   aliasResolve,
   aliasReadProperties,
 } from "./resolve.js";
+import {
+  aliasFunctionPrefix,
+  aliasMemberKey,
+  isFunctionNode,
+  isViteConfigModule,
+  type AliasResult,
+  type AliasState,
+  type Range,
+} from "./state.js";
 
-export function readAliasInitializers(source: string) {
+export function readAliasInitializers(source: string): AliasResult {
   let parsed: ScriptScope;
   try {
     parsed = parseScriptScope(source, { sourceType: "module" });
   } catch {
+    // Source that does not parse has no aliases to trace.
     return {
-      initializers: new Map<number, [number, number][]>(),
-      bindingKeys: new Map<number, string>(),
-      serializationHooks: new Map<
-        number,
-        { range: [number, number]; prefix: string; getter?: boolean }
-      >(),
-      memberReturns: new Map<
-        number,
-        { range: [number, number]; getter: boolean; prefix: string }
-      >(),
-      configHelpers: new Set<number>(),
-      mergeHelpers: new Set<number>(),
-      shadowedPromises: new Set<number>(),
-      localCalls: new Set<number>(),
+      initializers: new Map(),
+      bindingKeys: new Map(),
+      serializationHooks: new Map(),
+      memberReturns: new Map(),
+      configHelpers: new Set(),
+      mergeHelpers: new Set(),
+      shadowedPromises: new Set(),
+      localCalls: new Set(),
       source,
     };
   }
-  const { scopeManager } = parsed;
+  const program: Program = parsed.ast;
   const state: AliasState = {
     source,
     parsed,
     references: new Map(
-      scopeManager.scopes.flatMap((scope) =>
+      parsed.scopeManager.scopes.flatMap((scope) =>
         scope.references.map((reference) => [reference.identifier.range[0], reference] as const),
       ),
     ),
@@ -62,12 +68,13 @@ export function readAliasInitializers(source: string) {
     calls: [],
     getters: new Set(),
   };
-  aliasCollectMutations(state, parsed.ast);
+  aliasCollectMutations(state, program);
   aliasReadBindingKeys(state);
   aliasReadReferences(state);
-  aliasCollect(state, parsed.ast);
+  aliasCollect(state, program);
   aliasMaterializeObjects(state);
-  for (const reference of state.references.values()) aliasResolve(state, reference.identifier);
+  for (const reference of state.references.values())
+    aliasResolve(state, scopeNode(reference.identifier));
   aliasReadSerializationHooks(state);
   aliasReadLocalCalls(state);
   aliasReadMemberReturns(state);
@@ -91,13 +98,13 @@ function aliasReadBindingKeys(state: AliasState) {
       state.bindingKeys.set(
         reference.identifier.range[0],
         reference.resolved?.defs.length
-          ? `binding:${reference.resolved.identifiers[0]?.range[0]}`
+          ? `binding:${reference.resolved.identifiers.at(0)?.range[0]}`
           : `global:${reference.identifier.name}`,
       );
       if (
         definition?.type === "ImportBinding" &&
         definition.parent.type === "ImportDeclaration" &&
-        ["node:process", "process"].includes(definition.parent.source.value as string) &&
+        ["node:process", "process"].includes(definition.parent.source.value) &&
         (["ImportDefaultSpecifier", "ImportNamespaceSpecifier"].includes(definition.node.type) ||
           (definition.node.type === "ImportSpecifier" &&
             propertyName(definition.node.imported) === "default"))
@@ -111,33 +118,32 @@ function aliasReadReferences(state: AliasState) {
   for (const scope of state.parsed.scopeManager.scopes) {
     for (const reference of scope.references) {
       const definition = reference.resolved?.defs[0];
+      const at = reference.identifier.range[0];
       if (
         definition?.type === "ImportBinding" &&
         definition.parent.type === "ImportDeclaration" &&
-        VITE_CONFIG_MODULES.includes(definition.parent.source.value as string) &&
+        isViteConfigModule(definition.parent.source.value) &&
         definition.node.type === "ImportNamespaceSpecifier"
       )
-        state.namespaces.add(reference.identifier.range[0]);
-      if (reference.identifier.name === "Promise" && definition)
-        state.shadowedPromises.add(reference.identifier.range[0]);
+        state.namespaces.add(at);
+      if (reference.identifier.name === "Promise" && definition) state.shadowedPromises.add(at);
       if (
         definition?.type === "ImportBinding" &&
         definition.parent.type === "ImportDeclaration" &&
-        VITE_CONFIG_MODULES.includes(definition.parent.source.value as string) &&
-        definition.node.type === "ImportSpecifier" &&
-        ["defineConfig", "mergeConfig"].includes(propertyName(definition.node.imported) ?? "")
-      )
-        (propertyName(definition.node.imported) === "mergeConfig"
-          ? state.mergeHelpers
-          : state.configHelpers
-        ).add(reference.identifier.range[0]);
+        isViteConfigModule(definition.parent.source.value) &&
+        definition.node.type === "ImportSpecifier"
+      ) {
+        const imported = propertyName(definition.node.imported);
+        if (imported === "mergeConfig") state.mergeHelpers.add(at);
+        else if (imported === "defineConfig") state.configHelpers.add(at);
+      }
       if (
         reference.resolved?.defs.length === 1 &&
         definition?.type === "FunctionName" &&
         definition.node.type === "FunctionDeclaration" &&
         !reference.resolved.references.some((item) => item.isWrite())
       ) {
-        state.initializers.set(reference.identifier.range[0], [definition.node.range]);
+        state.initializers.set(at, [[definition.node.range[0], definition.node.range[1]]]);
         continue;
       }
       if (
@@ -147,177 +153,141 @@ function aliasReadReferences(state: AliasState) {
         !definition.node.init
       )
         continue;
-      const { id } = definition.node;
-      const init =
-        id.type === "ObjectPattern"
-          ? aliasResolveImmutable(state, definition.node.init)
-          : definition.node.init;
-      if (
-        init.type === "CallExpression" &&
-        init.callee.type === "Identifier" &&
-        init.callee.name === "require" &&
-        !state.references.get(init.callee.range[0])?.resolved &&
-        init.arguments.length === 1 &&
-        init.arguments[0]?.type === "Literal" &&
-        VITE_CONFIG_MODULES.includes(init.arguments[0].value as string)
-      ) {
-        if (id.type === "Identifier") state.namespaces.add(reference.identifier.range[0]);
-        if (id.type === "ObjectPattern") {
-          const property = id.properties.find(
-            (item) =>
-              item.type === "Property" &&
-              item.value.type === "Identifier" &&
-              item.value.name === reference.identifier.name,
-          );
-          const name = property?.type === "Property" ? propertyName(property.key) : null;
-          if (name === "defineConfig") state.configHelpers.add(reference.identifier.range[0]);
-          if (name === "mergeConfig") state.mergeHelpers.add(reference.identifier.range[0]);
-        }
-      }
-      const projectedArray =
-        id.type === "Identifier"
-          ? undefined
-          : aliasArrayElementsAt(
-              state,
-              aliasResolveImmutable(state, reference.identifier),
-              reference.identifier.range[0],
-            );
+      const id = scopeNode(definition.node.id);
+      const declared = scopeNode(definition.node.init);
+      const init = id.type === "ObjectPattern" ? aliasResolveImmutable(state, declared) : declared;
+      aliasReadRequireHelpers(state, reference.identifier.name, at, id, init);
       if (id.type === "Identifier") {
-        const effective = aliasArrayElementsAt(
-          state,
-          aliasResolveImmutable(state, init),
-          reference.identifier.range[0],
-        );
+        const resolved = aliasResolveImmutable(state, init);
+        const effective = aliasArrayElementsAt(state, resolved, at);
         if (effective === undefined)
-          state.initializers.set(reference.identifier.range[0], [
-            aliasObjectValueAt(
-              state,
-              aliasResolveImmutable(state, init),
-              reference.identifier.range[0],
-            ) ?? init.range,
+          state.initializers.set(at, [
+            aliasObjectValueAt(state, resolved, at) ?? [init.start, init.end],
           ]);
-        else if (effective) state.initializers.set(reference.identifier.range[0], effective);
-      } else if (projectedArray) {
-        state.initializers.set(reference.identifier.range[0], projectedArray);
-      } else if (
-        id.type === "ObjectPattern" &&
-        init.type === "MemberExpression" &&
-        !init.computed &&
-        init.property.type === "Identifier" &&
-        init.property.name === "env" &&
-        ((init.object.type === "Identifier" &&
-          state.bindingKeys.get(init.object.range[0]) === "global:process") ||
-          (init.object.type === "MetaProperty" &&
-            init.object.meta.name === "import" &&
-            init.object.property.name === "meta"))
-      ) {
-        const property = id.properties.find((property) => {
-          if (property.type !== "Property") return false;
-          const binding =
-            property.value.type === "AssignmentPattern" ? property.value.left : property.value;
-          return binding.type === "Identifier" && binding.name === reference.identifier.name;
-        });
-        const key =
-          property?.type === "Property"
-            ? property.computed
-              ? aliasResolveImmutable(state, property.key)
-              : property.key
-            : undefined;
-        if (
-          property?.type === "Property" &&
-          key &&
-          ((!property.computed && key.type === "Identifier") ||
-            (key.type === "Literal" && typeof key.value === "string") ||
-            (key.type === "TemplateLiteral" && key.expressions.length === 0))
-        ) {
-          const ranges = [key.range];
-          if (property.value.type === "AssignmentPattern") {
-            ranges.push(property.value.right.range);
-          }
-          state.initializers.set(reference.identifier.range[0], ranges);
-        }
+        else if (effective) state.initializers.set(at, effective);
+        continue;
       }
+      const projectedArray = aliasArrayElementsAt(
+        state,
+        aliasResolveImmutable(state, scopeNode(reference.identifier)),
+        at,
+      );
+      if (projectedArray) state.initializers.set(at, projectedArray);
+      else if (id.type === "ObjectPattern" && isEnvObject(state, init))
+        aliasReadEnvProperty(state, reference.identifier.name, at, id);
     }
   }
 }
 
-function aliasMaterializeObjects(state: AliasState) {
-  for (const [start, end] of state.syntheticObjects) {
-    const expression = parseScriptScope(`(${state.source.slice(start, end)})`).ast
-      .body[0] as AnyNode;
-    const move = (node: AnyNode) => {
-      if (!node || typeof node !== "object") return;
-      node.range = [node.range[0] + start - 1, node.range[1] + start - 1];
-      state.nodesByRange.set(node.range.join(":"), node);
-      for (const key of state.parsed.visitorKeys[node.type] ?? []) {
-        const child = node[key];
-        if (Array.isArray(child)) child.forEach(move);
-        else if (child) move(child);
-      }
-    };
-    move(expression.expression);
+/** Records `require("vite")` namespaces and destructured `defineConfig` and `mergeConfig`. */
+function aliasReadRequireHelpers(
+  state: AliasState,
+  name: string,
+  at: number,
+  id: Node,
+  init: Node,
+) {
+  if (
+    init.type !== "CallExpression" ||
+    init.callee.type !== "Identifier" ||
+    init.callee.name !== "require" ||
+    state.references.get(init.callee.start)?.resolved ||
+    init.arguments.length !== 1 ||
+    init.arguments[0].type !== "Literal" ||
+    !isViteConfigModule(init.arguments[0].value)
+  )
+    return;
+  if (id.type === "Identifier") state.namespaces.add(at);
+  if (id.type !== "ObjectPattern") return;
+  const property = id.properties.find(
+    (item) =>
+      item.type === "Property" && item.value.type === "Identifier" && item.value.name === name,
+  );
+  const key = property?.type === "Property" ? propertyName(property.key) : null;
+  if (key === "defineConfig") state.configHelpers.add(at);
+  if (key === "mergeConfig") state.mergeHelpers.add(at);
+}
+
+/** Whether `init` is `process.env` or `import.meta.env`. */
+function isEnvObject(state: AliasState, init: Node): boolean {
+  return (
+    init.type === "MemberExpression" &&
+    !init.computed &&
+    init.property.type === "Identifier" &&
+    init.property.name === "env" &&
+    ((init.object.type === "Identifier" &&
+      state.bindingKeys.get(init.object.start) === "global:process") ||
+      (init.object.type === "MetaProperty" &&
+        init.object.meta.name === "import" &&
+        init.object.property.name === "meta"))
+  );
+}
+
+/** Records the env key, and its default, that `const { KEY = "x" } = process.env` binds. */
+function aliasReadEnvProperty(
+  state: AliasState,
+  name: string,
+  at: number,
+  id: NodeOf<"ObjectPattern">,
+) {
+  const property = id.properties.find((item) => {
+    if (item.type !== "Property") return false;
+    const binding = item.value.type === "AssignmentPattern" ? item.value.left : item.value;
+    return binding.type === "Identifier" && binding.name === name;
+  });
+  if (property?.type !== "Property") return;
+  const key = property.computed ? aliasResolveImmutable(state, property.key) : property.key;
+  if (
+    (!property.computed && key.type === "Identifier") ||
+    (key.type === "Literal" && typeof key.value === "string") ||
+    (key.type === "TemplateLiteral" && key.expressions.length === 0)
+  ) {
+    const ranges: Range[] = [[key.start, key.end]];
+    if (property.value.type === "AssignmentPattern")
+      ranges.push([property.value.right.start, property.value.right.end]);
+    state.initializers.set(at, ranges);
   }
+}
+
+function aliasMaterializeObjects(state: AliasState) {
+  for (const [start, end] of state.syntheticObjects) aliasAddFragment(state, start, end);
 }
 
 function aliasReadSerializationHooks(state: AliasState) {
   for (const object of state.nodesByRange.values()) {
     if (object.type !== "ObjectExpression") continue;
-    const hook = aliasReadProperties(state, object, new Set([object])).findLast(
-      (property) => property.type === "Property" && aliasStaticKey(state, property) === "toJSON",
+    const hook = aliasReadProperties(state, object, new Set<Node>([object])).findLast(
+      (property) => aliasStaticKey(state, property) === "toJSON",
     );
-    const value = hook && ["init", "get"].includes(hook.kind) && aliasResolve(state, hook.value);
-    if (
-      !value ||
-      !["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(value.type)
-    )
-      continue;
-    const prefix =
-      value.type === "FunctionExpression" && state.source[value.range[0]] === "("
-        ? `${value.async ? "async " : ""}function${value.generator ? "*" : ""}`
-        : "";
-    state.serializationHooks.set(object.range[0], {
-      range: value.range,
-      prefix,
+    if (!hook || (hook.kind !== "init" && hook.kind !== "get")) continue;
+    const value = aliasResolve(state, hook.value);
+    if (!isFunctionNode(value)) continue;
+    state.serializationHooks.set(object.start, {
+      range: [value.start, value.end],
+      prefix: aliasFunctionPrefix(state, value),
       getter: hook.kind === "get",
     });
   }
 }
 
 function aliasReadLocalCalls(state: AliasState) {
-  for (const call of state.calls) {
-    const callee = aliasResolve(state, call.callee);
-    if (
-      ["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
-        callee?.type,
-      )
-    )
-      state.localCalls.add(call.range[0]);
-  }
+  for (const call of state.calls)
+    if (isFunctionNode(aliasResolve(state, call.callee))) state.localCalls.add(call.start);
 }
 
 function aliasReadMemberReturns(state: AliasState) {
   for (const member of state.members) {
-    if (state.namespaces.has(member.object.range[0])) {
-      const name = member.computed ? member.property.value : member.property.name;
-      if (name === "defineConfig") state.configHelpers.add(member.range[0]);
-      if (name === "mergeConfig") state.mergeHelpers.add(member.range[0]);
+    if (state.namespaces.has(member.object.start)) {
+      const name = aliasMemberKey(member);
+      if (name === "defineConfig") state.configHelpers.add(member.start);
+      if (name === "mergeConfig") state.mergeHelpers.add(member.start);
     }
     const value = aliasResolve(state, member);
-    if (
-      !["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(
-        value?.type,
-      )
-    )
-      continue;
-    // Method ranges omit the function keyword; restore it for expression parsing.
-    const prefix =
-      value.type === "FunctionExpression" && state.source[value.range[0]] === "("
-        ? `${value.async ? "async " : ""}function${value.generator ? "*" : ""}`
-        : "";
-    state.memberReturns.set(member.range[0], {
-      range: value.range,
+    if (!isFunctionNode(value)) continue;
+    state.memberReturns.set(member.start, {
+      range: [value.start, value.end],
       getter: state.getters.has(value),
-      prefix,
+      prefix: aliasFunctionPrefix(state, value),
     });
   }
 }
