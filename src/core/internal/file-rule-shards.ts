@@ -3,7 +3,13 @@ import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import type { DoctorConfig, DoctorRunOptions } from "../config.js";
-import type { Diagnostic, DoctorExtensionInput, DoctorRule, ProjectInfo } from "../primitives.js";
+import type {
+  Diagnostic,
+  DoctorExtension,
+  DoctorExtensionInput,
+  DoctorRule,
+  ProjectInfo,
+} from "../primitives.js";
 import { DoctorCache, serializeDiagnostics, type StoredDiagnostic } from "./cache-store.js";
 import { createHelpers } from "./doctor-helpers.js";
 import { parseSourceFiles } from "./facts.js";
@@ -35,6 +41,19 @@ const FILES_PER_WORKER = 150;
 const MAX_WORKERS = 4;
 
 const workerUrl = new URL("./file-rules-worker.mjs", import.meta.url);
+const builtinRules = new WeakSet<DoctorRule>();
+const builtinInventoryWriters = new Set([
+  "nuxt/routing/no-global-middleware-redirect-loop",
+  "nuxt/ssr/no-request-state-in-cached-page",
+  "nuxthub/no-personalized-cached-handler",
+  "vue/ssr/no-invalid-root-nesting",
+]);
+
+export function registerBuiltinFileRules(extensions: readonly DoctorExtension[]): void {
+  for (const extension of extensions)
+    for (const pack of extension.rulePacks ?? [])
+      for (const rule of pack.rules) builtinRules.add(rule);
+}
 
 export interface FileRuleWorkerPlan {
   root: string;
@@ -55,7 +74,10 @@ export interface FileRuleWorkerPlan {
 }
 
 /** A Rule's result on one file, or `null` when the main thread has to compute it itself. */
-export type FileRuleWorkerResult = { diagnostics: StoredDiagnostic[]; inputs: string[] } | null;
+export type FileRuleWorkerResult = {
+  diagnostics: StoredDiagnostic[];
+  inputs: Array<[id: string, value: string]>;
+} | null;
 
 export interface FileRuleWorkerFile {
   path: string;
@@ -87,7 +109,12 @@ export function startFileRuleWorkers(session: ScanSession): FileRuleWorkers | un
   const files = [...session.files, ...session.testFiles];
   const count = workerCount(session.options.workers, files.length);
   if (count === 0 || !existsSync(fileURLToPath(workerUrl))) return undefined;
-  const keys = session.enabledRules.flatMap((rule) => {
+  const fileRules = session.enabledRules.filter(
+    (rule) => (rule.meta.execution ?? "file") === "file",
+  );
+  const needsOriginalRuleOrder = fileRules.some((rule) => !builtinRules.has(rule));
+  if (needsOriginalRuleOrder) return undefined;
+  const keys = fileRules.flatMap((rule) => {
     const key = session.ruleKeys.get(rule);
     return key && offloadable(rule) ? [key] : [];
   });
@@ -194,7 +221,7 @@ function workerCount(option: DoctorRunOptions["workers"], files: number): number
  */
 function offloadable(rule: DoctorRule): boolean {
   return (
-    (rule.meta.execution ?? "file") === "file" &&
+    !builtinInventoryWriters.has(rule.meta.id) &&
     rule.meta.cacheScope !== "none" &&
     (rule.meta.determinism ?? "deterministic") === "deterministic" &&
     !rule.meta.requires?.crossFile &&
@@ -262,6 +289,7 @@ export async function runFileRuleShard(
     ruleTimings: new Map(),
     fileRuleRuns: new Map(),
   };
+  cache.bindInputs(session.ruleInputs, () => undefined);
   await parseSourceFiles(session);
   await runFileRules(session);
   send({
@@ -289,7 +317,13 @@ class CapturingCache extends DoctorCache {
     inputs: readonly string[],
   ): void {
     const stored = serializeDiagnostics(diagnostics);
-    this.capture(scope, ruleKey, stored ? { diagnostics: stored, inputs: [...inputs] } : null);
+    this.capture(
+      scope,
+      ruleKey,
+      stored
+        ? { diagnostics: stored, inputs: inputs.map((id) => [id, this.ruleInputValue(id)]) }
+        : null,
+    );
   }
 
   override recordUncacheable(scope?: string, ruleKey?: string): void {

@@ -212,6 +212,10 @@ export class DoctorCache implements SourceInventoryMemo {
       ruleInputValue(id, inputs, (path) => sourceHash(path) ?? this.textHash(path, inputs));
   }
 
+  ruleInputValue(id: string): string {
+    return this.inputValue(id);
+  }
+
   selected(key: string): readonly string[] | undefined {
     const files = this.loaded?.walks?.[key];
     if (!Array.isArray(files)) return undefined;

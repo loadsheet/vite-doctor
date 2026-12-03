@@ -174,8 +174,8 @@ export async function runFileRules(session: ScanSession): Promise<void> {
 }
 
 /**
- * Runs the selected file Rules on every file. Results a worker computed for the file's current
- * content are replayed like cache hits; the rest run here.
+ * Runs the selected file Rules on every file. Worker results with matching content and inputs
+ * are replayed like cache hits; the rest run here.
  */
 async function runFileRulePass(
   session: ScanSession,
@@ -219,10 +219,19 @@ async function runFileRulePass(
         continue;
       }
       const result = key ? fromWorker?.[key] : undefined;
-      if (result) {
+      if (
+        key &&
+        result &&
+        result.inputs.every(([id, value]) => session.cache.ruleInputValue(id) === value)
+      ) {
         const diagnostics = result.diagnostics.map(reviveDiagnostic);
         reported[index]!.push(...diagnostics);
-        session.cache.recordRuleResult(file.path, key!, diagnostics, result.inputs);
+        session.cache.recordRuleResult(
+          file.path,
+          key,
+          diagnostics,
+          result.inputs.map(([id]) => id),
+        );
         continue;
       }
       // The prefilter only reads this file's facts and text, so a skip caches as an empty result.

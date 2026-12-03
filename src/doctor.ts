@@ -17,6 +17,7 @@ import {
   resolveExtensionRegistrations,
   resolveProjectDoctorConfig,
 } from "./core/internal/scan-session.js";
+import { registerBuiltinFileRules } from "./core/internal/file-rule-shards.js";
 import {
   detectWorkspacePackages,
   nuxtInventoryOwner,
@@ -114,11 +115,13 @@ export async function viteDoctorExtensions(
       defineDoctorExtension({ name: "vite-doctor/builtin-h3", rulePacks: [h3RulePack] }),
     );
   }
-  return extensions.map((extension) => ({
+  const versioned = extensions.map((extension) => ({
     ...extension,
     version: extension.version ?? viteDoctorVersion,
     rulePacks: extension.rulePacks?.map(withDistributionVersion),
   }));
+  registerBuiltinFileRules(versioned);
+  return versioned;
 }
 
 export async function runViteDoctor(options: DoctorRunOptions) {
