@@ -71,7 +71,7 @@ export const noBrokenInternalToLink = createRule({
   },
 });
 
-export const noEmptyAppVueShadow = createRule({
+const noEmptyAppVueShadow = createRule({
   meta: {
     id: "docus/layers/no-empty-app-vue-shadow",
     title: "Do not shadow Docus app.vue with an empty app shell",
@@ -104,7 +104,7 @@ export const noEmptyAppVueShadow = createRule({
   },
 });
 
-export const noUnknownAppConfigKey = createRule({
+const noUnknownAppConfigKey = createRule({
   meta: {
     id: "docus/appconfig/no-unknown-key",
     title: "Use app.config keys read by Docus",
@@ -141,13 +141,9 @@ export const noUnknownAppConfigKey = createRule({
   },
 });
 
-export const rules: DoctorRule[] = [
-  noBrokenInternalToLink,
-  noEmptyAppVueShadow,
-  noUnknownAppConfigKey,
-];
+const rules: DoctorRule[] = [noBrokenInternalToLink, noEmptyAppVueShadow, noUnknownAppConfigKey];
 
-export const docusRulePack = defineRulePack({
+const docusRulePack = defineRulePack({
   name: "vite-doctor/docus",
   version: "0.0.0",
   activation: { nuxt: ">=4", packages: ["docus"], modules: ["docus"] },

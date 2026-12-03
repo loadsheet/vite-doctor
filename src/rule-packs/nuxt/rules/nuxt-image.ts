@@ -272,7 +272,7 @@ export const preferNuxtPictureForFormats = createRule({
   },
 });
 
-export const rules: DoctorRule[] = [
+const rules: DoctorRule[] = [
   preferNuxtImg,
   requireImageAlt,
   preferResponsiveDimensions,
@@ -286,5 +286,3 @@ export const nuxtImageRulePack = defineRulePack({
   rules,
   presets: { recommended: rules.map((rule) => rule.meta.id) },
 });
-
-export default nuxtImageRulePack;

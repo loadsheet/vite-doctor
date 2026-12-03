@@ -25,7 +25,7 @@ import type { RuleInputs } from "./rule-inputs.js";
 import type { SourceInventoryMemo } from "./source-inventory.js";
 import { isRecord, sha256 } from "./utils.js";
 
-export const CACHE_STORE_FILE = "store.json";
+const CACHE_STORE_FILE = "store.json";
 const CACHE_STORE_VERSION = 9;
 // A file modified within one timestamp tick of when Doctor recorded its signature can change again
 // without changing its signature, so such a signature is not trusted. File systems that keep
@@ -1095,7 +1095,7 @@ export function reviveDiagnostic(stored: StoredDiagnostic): Diagnostic {
 let engine: string | undefined;
 
 /** Identifies the analysis code, so a store written by another build or dependency set is ignored. */
-export function engineIdentity(): string {
+function engineIdentity(): string {
   if (engine) return engine;
   const require = createRequire(import.meta.url);
   const versions = ANALYSIS_PACKAGES.map((name) => `${name}@${packageVersion(require, name)}`);

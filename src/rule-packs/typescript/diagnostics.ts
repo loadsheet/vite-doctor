@@ -22,6 +22,6 @@ export const typescriptDiagnosticEntries = [
   { code: "TS0017", ruleId: "typescript/strict/no-comments" },
 ] as const;
 
-export const typescriptDiagnosticRegistry = defineDoctorDiagnostics(typescriptDiagnosticEntries);
+const typescriptDiagnosticRegistry = defineDoctorDiagnostics(typescriptDiagnosticEntries);
 export const diagnostics = typescriptDiagnosticRegistry.diagnostics;
 export const diagnosticCodesByRuleId = typescriptDiagnosticRegistry.codesByRuleId;

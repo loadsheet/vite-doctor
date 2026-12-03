@@ -62,7 +62,6 @@ export function createDoctorDiagnosticsHost(): DoctorDiagnosticsHost {
 }
 
 export const doctorDiagnosticsHost = createDoctorDiagnosticsHost();
-export const defineDiagnostics = defineDoctorDiagnostics;
 
 export function codeForRuleId(
   codesByRuleId: Readonly<Partial<Record<string, string>>>,

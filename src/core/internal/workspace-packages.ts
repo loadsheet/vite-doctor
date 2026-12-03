@@ -362,7 +362,7 @@ function shipsNuxtModule(
   return isRecord(exports) && "./nuxt" in exports;
 }
 
-export function hasConfig(directory: string, basename: string): boolean {
+function hasConfig(directory: string, basename: string): boolean {
   return [".ts", ".mts", ".js", ".mjs", ".cjs"].some((extension) =>
     existsSync(join(directory, basename + extension)),
   );

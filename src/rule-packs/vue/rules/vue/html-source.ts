@@ -37,7 +37,7 @@ export type HtmlSource =
   | { trust: "unknown"; source: string; via?: string; escaped?: "text" | "fragment" };
 
 /** A template-local name: a `v-for` alias traced through its list, or a slot prop (`list: null`). */
-export interface TemplateLocal {
+interface TemplateLocal {
   list: AnyNode;
   locals: TemplateLocals;
 }

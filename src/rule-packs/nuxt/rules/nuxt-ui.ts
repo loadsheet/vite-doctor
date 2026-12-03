@@ -61,7 +61,7 @@ export const requireUAppRoot = createRule({
   },
 });
 
-export const rules: DoctorRule[] = [requireUAppRoot];
+const rules: DoctorRule[] = [requireUAppRoot];
 
 export const nuxtUiRulePack = defineRulePack({
   name: "vite-doctor/nuxt-ui",
@@ -70,8 +70,6 @@ export const nuxtUiRulePack = defineRulePack({
   rules,
   presets: { recommended: rules.map((rule) => rule.meta.id) },
 });
-
-export default nuxtUiRulePack;
 
 const NUXT_CONFIG_FILES = ["ts", "mts", "cts", "js", "mjs", "cjs"].map(
   (extension) => `nuxt.config.${extension}`,

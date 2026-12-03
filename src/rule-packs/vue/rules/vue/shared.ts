@@ -26,7 +26,7 @@ export const BROWSER_GLOBALS = new Set([
 
 type DelegatedText = string | ((eslintMessage: string) => string);
 
-export const delegatedMessages: Record<string, DelegatedText> = {
+const delegatedMessages: Record<string, DelegatedText> = {
   "vue/reactivity/no-ref-as-operand": "Refs used as script operands must be unwrapped with .value.",
 
   "vue/props/no-unused-props": (message) =>
@@ -44,7 +44,7 @@ export const delegatedMessages: Record<string, DelegatedText> = {
     'A prop that is required and also has a default contradicts itself. Parents that omit it get a type error with type-based props and Vue\'s "Missing required prop" warning in development, yet the default still fills the value at runtime, so the declared contract and the actual behavior disagree.',
 };
 
-export const delegatedSuggestions: Record<string, DelegatedText> = {
+const delegatedSuggestions: Record<string, DelegatedText> = {
   "vue/reactivity/no-ref-as-operand": "Use .value in script expressions.",
 
   "vue/props/no-unused-props": (message) =>
@@ -132,14 +132,14 @@ export function isAfterAwaitInWatcherCallback(node: AnyNode): boolean {
   return seenAwait;
 }
 
-export function isWatcherCallback(functionNode: AnyNode): boolean {
+function isWatcherCallback(functionNode: AnyNode): boolean {
   const call = functionNode.__doctorParent;
   if (call?.type !== "CallExpression") return false;
   const name = call.callee?.name ?? call.callee?.property?.name;
   return ["watch", "watchEffect", "watchPostEffect", "watchSyncEffect"].includes(name);
 }
 
-export function nearestFunctionAncestor(node: AnyNode): AnyNode {
+function nearestFunctionAncestor(node: AnyNode): AnyNode {
   let current = node?.__doctorParent;
   while (current) {
     if (

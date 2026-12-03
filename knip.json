@@ -1,0 +1,20 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      "entry": ["tests/**/*.test.ts", "perf/*.mjs"],
+      "project": ["src/**/*.ts", "!src/**/*.d.ts"]
+    },
+    "docs": {
+      "entry": ["rules/**/*.ts", "app/**/*.test.ts"],
+      "project": ["rules/**/*.ts", "app/**/*.test.ts"]
+    }
+  },
+  "ignoreDependencies": ["@rollup/plugin-node-resolve"],
+  "ignoreIssues": {
+    "src/rule-packs/nuxt/rules/vueuse.ts": ["duplicates"],
+    "src/rule-packs/nuxt/rules/nuxt/composable-analysis.ts": ["exports"],
+    "docs/package.json": ["dependencies", "devDependencies"],
+    "docs/server/**": ["unlisted"]
+  }
+}

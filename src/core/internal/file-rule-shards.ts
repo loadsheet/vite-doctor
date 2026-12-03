@@ -74,7 +74,7 @@ export interface FileRuleWorkerPlan {
 }
 
 /** A Rule's result on one file, or `null` when the main thread has to compute it itself. */
-export type FileRuleWorkerResult = {
+type FileRuleWorkerResult = {
   diagnostics: StoredDiagnostic[];
   inputs: Array<[id: string, value: string]>;
 } | null;

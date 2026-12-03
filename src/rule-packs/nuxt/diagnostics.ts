@@ -1,6 +1,6 @@
 import { defineDoctorDiagnostics } from "../../core/diagnostics.js";
 
-export const nuxtDiagnosticRegistry = defineDoctorDiagnostics([
+const nuxtDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "NUXT0001", ruleId: "docus/appconfig/no-unknown-key" },
   { code: "NUXT0002", ruleId: "docus/layers/no-empty-app-vue-shadow" },
   { code: "NUXT0003", ruleId: "nuxt-better-auth/require-standard-auth-handler-mount" },

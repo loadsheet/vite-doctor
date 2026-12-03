@@ -151,7 +151,7 @@ export function isNitroRuntimeFile(ctx: RuleContext, file: string): boolean {
   return nitroScanDirs(ctx).some((dir) => isInside(dir, file));
 }
 
-export function isNitroRouteFile(ctx: RuleContext, file: string): boolean {
+function isNitroRouteFile(ctx: RuleContext, file: string): boolean {
   const sources = nitroConfigSources(ctx);
   const subdirs = ["apiDir", "routesDir"].flatMap((key) => {
     const values = sources.map(({ nitro }) => findProperty(nitro, key)).filter(Boolean);

@@ -688,7 +688,7 @@ function isScheduledSnapshot(script: IndexedScript, call: AnyNode, callback: Any
   return false;
 }
 
-export const rules: DoctorRule[] = [
+const rules: DoctorRule[] = [
   preferUseWindowSize,
   preferUseBreakpoints,
   preferUseClipboard,
