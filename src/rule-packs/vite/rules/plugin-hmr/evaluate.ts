@@ -247,7 +247,7 @@ function inspectBoundCall(
   state: InterpreterState,
   target: AnyNode,
   args: AnyNode[],
-  environment: Map<any, any>,
+  environment: Map<AnyNode, AnyNode>,
   module: boolean,
 ): Completion {
   state.visited.add(target);
@@ -319,8 +319,8 @@ export function evaluate(
     resultPromise,
     exits: [],
     exitedDisposers: [],
-    thrownExits: new Set<Set<AnyNode>>(),
-    throwStates: new Map<Set<AnyNode>, Snapshot>(),
+    thrownExits: new Set(),
+    throwStates: new Map(),
     normal: false,
     abrupt: false,
     returns: [],
@@ -328,8 +328,8 @@ export function evaluate(
     pendingAwait: undefined,
     suspendedAwait: undefined,
     controls: [],
-    labels: new Map<string, { exit: Set<AnyNode>; state: Snapshot }[]>(),
-    completed: new Set<AnyNode>(),
+    labels: new Map(),
+    completed: new Set(),
   };
   walkEvaluation(root, (node) => {
     if (node.type === "FunctionDeclaration" && node.id) state.callbacks.set(node.id, node);

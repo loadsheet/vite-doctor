@@ -78,10 +78,10 @@ export function visit(
   }
   visitResourceCreation(state, frame, node);
   if (node.type !== "CallExpression") return;
-  return visitCall(state, frame, node, receiver);
+  return visitCallExpression(state, frame, node, receiver);
 }
 
-function visitCall(
+function visitCallExpression(
   state: InterpreterState,
   frame: EvaluationFrame,
   node: AnyNode,
