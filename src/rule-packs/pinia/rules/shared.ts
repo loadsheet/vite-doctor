@@ -1,13 +1,25 @@
 import { relative, resolve } from "pathe";
 import type { NuxtProjectInfo, RuleContext } from "../../../core/index.js";
-import { parseScript } from "../../../core/internal/script.js";
+import type { ArrowFunctionExpression, Function, Node, Program } from "oxc-parser";
+import { parseScriptResult } from "../../../core/internal/script.js";
 import { parseScriptScope, type ScopeReference } from "../../../core/internal/script-scope.js";
-import { parseSfcFile, parseVueScripts } from "../../../core/internal/sfc.js";
+import { parseSfcFile, parseVueScriptsResult } from "../../../core/internal/sfc.js";
 // oxlint-disable-next-line no-restricted-imports -- walks the project tree, so the Rules that call it declare cacheScope "none".
 import { selectScanFiles } from "../../../core/internal/source-inventory.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
-import type { AnyNode } from "../../../core/rule-authoring.js";
-import { unwrapExpression, TYPE_AND_PARENS, staticString } from "../../../core/ast.js";
+import {
+  isNode,
+  memberName,
+  type NodeOf,
+  propertyKey,
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  staticString,
+} from "../../../core/ast.js";
+
+/** A function a setup store or watcher may run: `function () {}` or `() => {}`. */
+export type FunctionNode = Function | ArrowFunctionExpression;
 
 export interface StoreDefinition {
   id: string;
@@ -15,7 +27,7 @@ export interface StoreDefinition {
   idEnd: number;
   binding?: { name: string; start: number; end: number };
   /** The setup function of a setup store; option stores have none. */
-  setup?: AnyNode;
+  setup?: FunctionNode;
 }
 
 /** A `useXStore()` call at the top level of a setup function, and its top-level reads. */
@@ -49,7 +61,7 @@ export interface StoreModule {
   file: string;
   displayPath: string;
   text: string;
-  program: AnyNode;
+  program: Program | null;
 }
 
 export interface LocatedStore<S extends StoreDefinition = StoreDefinition> {
@@ -57,19 +69,13 @@ export interface LocatedStore<S extends StoreDefinition = StoreDefinition> {
   module: StoreModule;
 }
 
-const TRANSPARENT_WRAPPERS = new Set([
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-  "TSTypeAssertion",
-]);
-
-const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression"]);
+function isFunctionExpression(node: Node | null | undefined): node is FunctionNode {
+  return node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression";
+}
 
 const UNKNOWN_OPTION = Symbol("unknown Vue watcher option");
 
-const EARLY_STORE_PROPERTIES = new Set([
+const EARLY_STORE_PROPERTIES: ReadonlySet<string> = new Set([
   "$id",
   "$patch",
   "$reset",
@@ -79,7 +85,7 @@ const EARLY_STORE_PROPERTIES = new Set([
 ]);
 
 // Code in these nodes runs later than the setup function body, or not at all.
-const DEFERRED_SCOPES = new Set([
+const DEFERRED_SCOPES: ReadonlySet<string> = new Set([
   "ArrowFunctionExpression",
   "FunctionExpression",
   "FunctionDeclaration",
@@ -87,7 +93,7 @@ const DEFERRED_SCOPES = new Set([
   "ClassExpression",
 ]);
 
-export function findStoreDefinitions(program: AnyNode, source: string): StoreDefinition[] {
+export function findStoreDefinitions(program: Program | null, source: string): StoreDefinition[] {
   return analyzeStoreScript(program, source).definitions;
 }
 
@@ -97,7 +103,7 @@ export function findStoreDefinitions(program: AnyNode, source: string): StoreDef
  * their result that also run before the setup function returns.
  */
 export function findStoreUses(
-  program: AnyNode,
+  program: Program | null,
   source: string,
   nuxt?: NuxtProjectInfo,
 ): StoreWithUses[] {
@@ -127,8 +133,8 @@ export async function collectStoreModules(
     const text = ctx.fs.readText(file);
     if (!text || !mentionsFactory(file, text)) continue;
     const program = file.endsWith(".vue")
-      ? parseVueScripts(file, (await parseSfcFile(file, text)).descriptor, text)
-      : parseScript(file, text);
+      ? parseVueScriptsResult(file, (await parseSfcFile(file, text)).descriptor, text).ast
+      : parseScriptResult(file, text).ast;
     modules.push({ file, displayPath: relative(ctx.project.root, file), text, program });
   }
   return modules;
@@ -141,8 +147,8 @@ export function expectedStoreName(id: string): string {
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean);
   if (words.at(-1)?.toLowerCase() === "store") words.pop();
-  if (words.length > 1 && words[0]!.toLowerCase() === "use") words.shift();
-  return `use${words.map((word) => word[0]!.toUpperCase() + word.slice(1)).join("")}Store`;
+  if (words.length > 1 && words[0].toLowerCase() === "use") words.shift();
+  return `use${words.map((word) => word[0].toUpperCase() + word.slice(1)).join("")}Store`;
 }
 
 export function isConventionalStoreName(name: string, id: string): boolean {
@@ -154,10 +160,10 @@ function normalizeName(name: string) {
 }
 
 function analyzeStoreScript(
-  program: AnyNode,
+  program: Program | null,
   source: string,
 ): { definitions: StoreDefinition[]; references: Map<number, ScopeReference> } {
-  if (program?.type !== "Program") return { definitions: [], references: new Map() };
+  if (!program) return { definitions: [], references: new Map() };
   const references = scopeReferences(program, source);
   const definitions: StoreDefinition[] = [];
   walk(program, [], (node, ancestors) => {
@@ -166,7 +172,7 @@ function analyzeStoreScript(
     if (
       importedCallee(callee, references, "pinia") !== "defineStore" &&
       !(
-        callee?.type === "Identifier" &&
+        callee.type === "Identifier" &&
         callee.name === "defineStore" &&
         references.get(callee.start)?.resolved === null
       )
@@ -179,23 +185,19 @@ function analyzeStoreScript(
 }
 
 /** Scope references keyed by identifier offset, or none when the script cannot be analyzed. */
-function scopeReferences(program: AnyNode, source: string): Map<number, ScopeReference> {
+function scopeReferences(program: Program, source: string): Map<number, ScopeReference> {
   const references = new Map<number, ScopeReference>();
   // Preserve offsets while excluding SFC markup outside the parsed script statements.
   const script: string[] = source
     .split("")
     .map((char) => (/^[\n\r\u2028\u2029]$/.test(char) ? char : " "));
-  for (const statement of program.body ?? []) {
+  for (const statement of program.body) {
     for (let offset = statement.start; offset < statement.end; offset++)
       script[offset] = source[offset]!;
   }
-  let jsx = false;
-  walk(program, [], (node) => {
-    if (node.type === "JSXElement" || node.type === "JSXFragment") jsx = true;
-  });
   try {
     const { scopeManager } = parseScriptScope(script.join(""), {
-      dialect: jsx ? "tsx" : "ts",
+      dialect: containsJsx(program) ? "tsx" : "ts",
       sourceType: "module",
     });
     for (const scope of scopeManager.scopes) {
@@ -208,8 +210,17 @@ function scopeReferences(program: AnyNode, source: string): Map<number, ScopeRef
   return references;
 }
 
+function containsJsx(root: Node): boolean {
+  let found = false;
+  walk(root, [], (node) => {
+    if (node.type === "JSXElement" || node.type === "JSXFragment") found = true;
+    return !found;
+  });
+  return found;
+}
+
 function importedCallee(
-  node: AnyNode,
+  node: Node,
   references: Map<number, ScopeReference>,
   source: string,
 ): string | undefined {
@@ -218,7 +229,7 @@ function importedCallee(
 }
 
 function calleeImport(
-  node: AnyNode,
+  node: Node,
   references: Map<number, ScopeReference>,
   nuxt?: NuxtProjectInfo,
 ): { from: string; name: string } | undefined {
@@ -226,21 +237,21 @@ function calleeImport(
 }
 
 export function resolvedCalleeImport(
-  node: AnyNode,
-  referenceOf: (identifier: AnyNode) => ScopeReference | undefined,
+  node: Node,
+  referenceOf: (identifier: NodeOf<"Identifier">) => ScopeReference | undefined,
   nuxt?: NuxtProjectInfo,
 ): { from: string; name: string } | undefined {
   const callee = unwrapExpression(node, TYPE_AND_PARENS);
-  const member = callee?.type === "MemberExpression";
+  const member = callee.type === "MemberExpression";
   const identifier = member ? unwrapExpression(callee.object, TYPE_AND_PARENS) : callee;
-  if (identifier?.type !== "Identifier") return undefined;
+  if (identifier.type !== "Identifier") return undefined;
   const reference = referenceOf(identifier);
   if (!reference?.isValueReference) return undefined;
   if (!reference.resolved && !member && nuxt?.autoImportEnabled)
     return nuxtValueImport(nuxt, identifier.name);
   const definitions = reference.resolved?.defs;
   if (definitions?.length !== 1) return undefined;
-  const definition = definitions[0]!;
+  const definition = definitions[0];
   if (
     definition.type !== "ImportBinding" ||
     definition.parent.type !== "ImportDeclaration" ||
@@ -252,7 +263,7 @@ export function resolvedCalleeImport(
     member && binding.type === "ImportNamespaceSpecifier"
       ? memberName(callee)
       : !member && binding.type === "ImportSpecifier" && binding.importKind !== "type"
-        ? importedName(binding)
+        ? moduleExportName(binding.imported)
         : undefined;
   if (name === undefined) return undefined;
   const from = String(definition.parent.source.value);
@@ -264,11 +275,7 @@ function nuxtValueImport(nuxt: NuxtProjectInfo | undefined, name: string) {
   return entry && !entry.type ? entry : undefined;
 }
 
-function isRefHelper(
-  node: AnyNode,
-  references: Map<number, ScopeReference>,
-  nuxt?: NuxtProjectInfo,
-) {
+function isRefHelper(node: Node, references: Map<number, ScopeReference>, nuxt?: NuxtProjectInfo) {
   const binding = calleeImport(node, references, nuxt);
   if (!binding) return false;
   const from = binding.from.replaceAll("\\", "/");
@@ -288,19 +295,19 @@ export function isPiniaSource(source: string): boolean {
 }
 
 function setupUses(
-  setup: AnyNode,
+  setup: FunctionNode,
   references: Map<number, ScopeReference>,
   localStores: Set<number>,
   nuxt?: NuxtProjectInfo,
 ): SetupStoreUse[] {
   const uses: SetupStoreUse[] = [];
   const bindings = new Map<unknown, SetupStoreUse>();
-  const identifiers: Array<{ node: AnyNode; ancestors: AnyNode[] }> = [];
+  const identifiers: Array<{ node: Node; ancestors: Node[] }> = [];
   walkSynchronous(setup.body, references, (node, ancestors) => {
     if (node.type === "Identifier") identifiers.push({ node, ancestors: [...ancestors] });
     if (node.type !== "CallExpression") return;
     const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
-    if (callee?.type !== "Identifier") return;
+    if (callee.type !== "Identifier") return;
     const target = storeUseTarget(references.get(callee.start), callee.name, localStores);
     if (!target) return;
     const runtimes = executionRuntimes(node, ancestors);
@@ -318,7 +325,7 @@ function setupUses(
     if (
       parent?.type === "VariableDeclarator" &&
       parent.init === expression &&
-      parent.id?.type === "Identifier"
+      parent.id.type === "Identifier"
     ) {
       const variable = references.get(parent.id.start)?.resolved;
       if (variable) bindings.set(variable, use);
@@ -346,7 +353,7 @@ function storeUseTarget(
   const variable = reference.resolved;
   if (!variable) return { kind: "auto-import", name };
   if (variable.defs.length !== 1) return undefined;
-  const definition = variable.defs[0]!;
+  const definition = variable.defs[0];
   if (
     definition.type === "ImportBinding" &&
     definition.parent.type === "ImportDeclaration" &&
@@ -356,7 +363,7 @@ function storeUseTarget(
   )
     return {
       kind: "import",
-      name: importedName(definition.node),
+      name: moduleExportName(definition.node.imported),
       source: String(definition.parent.source.value),
     };
   if (definition.type === "Variable" && localStores.has(definition.name.range[0]))
@@ -370,9 +377,9 @@ function storeUseTarget(
  * `storeToRefs()` and `toRefs()`.
  */
 function readOf(
-  expression: AnyNode,
-  parent: AnyNode,
-  ancestors: AnyNode[],
+  expression: Node,
+  parent: Node | undefined,
+  ancestors: Node[],
   references: Map<number, ScopeReference>,
   nuxt?: NuxtProjectInfo,
 ): { start: number; end: number } | undefined {
@@ -392,16 +399,16 @@ function readOf(
   if (
     (parent.type === "VariableDeclarator" &&
       parent.init === expression &&
-      parent.id?.type === "ObjectPattern") ||
+      parent.id.type === "ObjectPattern") ||
     (parent.type === "AssignmentExpression" &&
       parent.right === expression &&
-      parent.left?.type === "ObjectPattern")
+      parent.left.type === "ObjectPattern")
   )
     return { start: parent.start, end: parent.end };
   if (parent.type === "SpreadElement") return { start: parent.start, end: parent.end };
   if (
     parent.type === "CallExpression" &&
-    parent.arguments?.[0] === expression &&
+    parent.arguments.at(0) === expression &&
     isRefHelper(parent.callee, references, nuxt)
   )
     return { start: parent.start, end: parent.end };
@@ -409,64 +416,73 @@ function readOf(
 }
 
 /** The outermost transparent wrapper around `node` and the node that contains it. */
-function enclosing(node: AnyNode, ancestors: AnyNode[]): { expression: AnyNode; parent: AnyNode } {
+export function enclosing(
+  node: Node,
+  ancestors: readonly Node[],
+): { expression: Node; parent: Node | undefined } {
   let expression = node;
   let index = ancestors.length - 1;
-  while (index >= 0 && TRANSPARENT_WRAPPERS.has(ancestors[index].type))
-    expression = ancestors[index--];
-  return { expression, parent: ancestors[index] };
+  for (let ancestor = ancestors.at(index); ancestor && isTypeOrParens(ancestor);) {
+    expression = ancestor;
+    ancestor = ancestors.at(--index);
+  }
+  return { expression, parent: ancestors.at(index) };
+}
+
+function isTypeOrParens(node: Node): boolean {
+  const wrappers: ReadonlySet<string> = TYPE_AND_PARENS;
+  return wrappers.has(node.type);
 }
 
 export function readStoreDefinition(
-  call: AnyNode,
-  ancestors: AnyNode[],
+  call: NodeOf<"CallExpression">,
+  ancestors: readonly Node[],
 ): StoreDefinition | undefined {
   const id = readStoreId(call);
   return id && { ...id, binding: readBinding(call, ancestors), setup: readSetup(call) };
 }
 
-export function readStoreId(call: AnyNode): Omit<StoreDefinition, "binding" | "setup"> | undefined {
-  const first = call.arguments?.[0];
-  const firstNode = unwrapExpression(first, TYPE_AND_PARENS);
+export function readStoreId(
+  call: NodeOf<"CallExpression">,
+): Omit<StoreDefinition, "binding" | "setup"> | undefined {
+  const firstNode = unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS);
   if (firstNode?.type === "ObjectExpression") {
-    const property = firstNode.properties?.find(
-      (item: AnyNode) =>
-        item.type === "Property" &&
-        !item.computed &&
-        (item.key?.name === "id" || item.key?.value === "id"),
+    const property = firstNode.properties.find(
+      (item) => item.type === "Property" && !item.computed && propertyName(item) === "id",
     );
-    const id = staticString(property?.value, TYPE_AND_PARENS);
-    if (id === undefined) return undefined;
-    return { id, idStart: property.value.start, idEnd: property.value.end };
+    const value = property?.type === "Property" ? property.value : undefined;
+    const id = staticString(value, TYPE_AND_PARENS);
+    if (id === undefined || !value) return undefined;
+    return { id, idStart: value.start, idEnd: value.end };
   }
   const id = staticString(firstNode, TYPE_AND_PARENS);
-  if (id === undefined) return undefined;
+  if (id === undefined || !firstNode) return undefined;
   return { id, idStart: firstNode.start, idEnd: firstNode.end };
 }
 
-function readSetup(call: AnyNode): AnyNode | undefined {
-  if (unwrapExpression(call.arguments?.[0], TYPE_AND_PARENS)?.type === "ObjectExpression")
+function readSetup(call: NodeOf<"CallExpression">): FunctionNode | undefined {
+  if (unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS)?.type === "ObjectExpression")
     return undefined;
-  const setup = unwrapExpression(call.arguments?.[1], TYPE_AND_PARENS);
-  return FUNCTIONS.has(setup?.type) ? setup : undefined;
+  const setup = unwrapExpression(call.arguments.at(1), TYPE_AND_PARENS);
+  return isFunctionExpression(setup) ? setup : undefined;
 }
 
-function importedName(specifier: AnyNode): string {
-  return specifier.imported.type === "Identifier"
-    ? specifier.imported.name
-    : specifier.imported.value;
+/** The name an import or export specifier spells: `a` in `{ a }` and in `{ "a" as b }`. */
+export function moduleExportName(
+  node: { type: "Identifier"; name: string } | { type: "Literal"; value: string },
+): string {
+  return node.type === "Literal" ? node.value : node.name;
 }
 
-function memberName(node: AnyNode): string | undefined {
-  return node.computed ? staticString(node.property, TYPE_AND_PARENS) : node.property?.name;
-}
-
-function readBinding(call: AnyNode, ancestors: AnyNode[]): StoreDefinition["binding"] {
+function readBinding(
+  call: NodeOf<"CallExpression">,
+  ancestors: readonly Node[],
+): StoreDefinition["binding"] {
   const { expression, parent } = enclosing(call, ancestors);
   if (
     parent?.type !== "VariableDeclarator" ||
     parent.init !== expression ||
-    parent.id?.type !== "Identifier"
+    parent.id.type !== "Identifier"
   )
     return undefined;
   return { name: parent.id.name, start: parent.id.start, end: parent.id.end };
@@ -474,22 +490,23 @@ function readBinding(call: AnyNode, ancestors: AnyNode[]): StoreDefinition["bind
 
 /** Walks the code that runs when `body` runs, skipping nested functions and classes. */
 function walkSynchronous(
-  body: AnyNode,
+  body: Node | null,
   references: Map<number, ScopeReference>,
-  visit: (node: AnyNode, ancestors: AnyNode[]) => void,
+  visit: (node: Node, ancestors: Node[]) => void,
 ) {
+  if (!body) return;
   walk(body, [], (node, ancestors) => {
     visit(node, ancestors);
     return (
       !DEFERRED_SCOPES.has(node.type) ||
-      (FUNCTIONS.has(node.type) && eagerlyInvoked(node, ancestors, references))
+      (isFunctionExpression(node) && eagerlyInvoked(node, ancestors, references))
     );
   });
 }
 
 function eagerlyInvoked(
-  node: AnyNode,
-  ancestors: AnyNode[],
+  node: FunctionNode,
+  ancestors: Node[],
   references: Map<number, ScopeReference>,
 ) {
   const { expression, parent } = enclosing(node, ancestors);
@@ -510,21 +527,21 @@ function eagerlyInvoked(
   );
 }
 
-function optionValue(options: AnyNode, name: string): unknown {
+function optionValue(options: Node | undefined, name: string): unknown {
   if (!options) return undefined;
   const object = unwrapExpression(options, TYPE_AND_PARENS);
-  if (object?.type !== "ObjectExpression") return UNKNOWN_OPTION;
+  if (object.type !== "ObjectExpression") return UNKNOWN_OPTION;
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const property = object.properties[index];
     if (property.type !== "Property" || property.computed) return UNKNOWN_OPTION;
-    if ((property.key.name ?? property.key.value) !== name) continue;
+    if (propertyKey(property.key, false) !== name) continue;
     const value = unwrapExpression(property.value, TYPE_AND_PARENS);
-    return value?.type === "Literal" ? value.value : UNKNOWN_OPTION;
+    return value.type === "Literal" ? value.value : UNKNOWN_OPTION;
   }
   return undefined;
 }
 
-function executionRuntimes(node: AnyNode, ancestors: AnyNode[]): number {
+function executionRuntimes(node: Node, ancestors: Node[]): number {
   let runtimes = CLIENT | SERVER;
   let child = node;
   for (let index = ancestors.length - 1; index >= 0; index--) {
@@ -542,43 +559,44 @@ function executionRuntimes(node: AnyNode, ancestors: AnyNode[]): number {
   return runtimes;
 }
 
-function conditionRuntimes(node: AnyNode, truthy: boolean): number {
+function conditionRuntimes(node: Node, truthy: boolean): number {
   const test = unwrapExpression(node, TYPE_AND_PARENS);
-  if (test?.type === "UnaryExpression" && test.operator === "!")
+  if (test.type === "UnaryExpression" && test.operator === "!")
     return conditionRuntimes(test.argument, !truthy);
-  if (test?.type === "Literal" && typeof test.value === "boolean")
+  if (test.type === "Literal" && typeof test.value === "boolean")
     return test.value === truthy ? CLIENT | SERVER : 0;
-  if (test?.type === "LogicalExpression" && test.operator !== "??") {
+  if (test.type === "LogicalExpression" && test.operator !== "??") {
     const left = conditionRuntimes(test.left, truthy);
     const right = conditionRuntimes(test.right, truthy);
     return (test.operator === "&&") === truthy ? left & right : left | right;
   }
-  const object = unwrapExpression(test?.object, TYPE_AND_PARENS);
+  if (test.type !== "MemberExpression" || memberName(test) !== "SSR") return 0;
+  const object = unwrapExpression(test.object, TYPE_AND_PARENS);
   if (
-    test?.type === "MemberExpression" &&
-    memberName(test) === "SSR" &&
-    object?.type === "MemberExpression" &&
+    object.type === "MemberExpression" &&
     memberName(object) === "env" &&
-    object.object?.type === "MetaProperty" &&
-    object.object.meta?.name === "import" &&
-    object.object.property?.name === "meta"
+    object.object.type === "MetaProperty" &&
+    object.object.meta.name === "import" &&
+    object.object.property.name === "meta"
   )
     return truthy ? SERVER : CLIENT;
   return 0;
 }
 
+// Not core/ast.ts `walk`: this one passes the whole ancestor stack and visits children in
+// visitor-key order rather than source order.
 function walk(
-  node: AnyNode,
-  ancestors: AnyNode[],
-  visit: (node: AnyNode, ancestors: AnyNode[]) => boolean | void,
+  node: Node,
+  ancestors: Node[],
+  visit: (node: Node, ancestors: Node[]) => boolean | void,
 ) {
-  if (!node || typeof node !== "object" || typeof node.type !== "string") return;
   if (visit(node, ancestors) === false) return;
   ancestors.push(node);
   for (const key of getNodeVisitorKeys(node)) {
-    const value = node[key];
-    if (Array.isArray(value)) for (const child of value) walk(child, ancestors, visit);
-    else walk(value, ancestors, visit);
+    const value: unknown = Reflect.get(node, key);
+    if (Array.isArray(value)) {
+      for (const child of value) if (isNode(child)) walk(child, ancestors, visit);
+    } else if (isNode(value)) walk(value, ancestors, visit);
   }
   ancestors.pop();
 }

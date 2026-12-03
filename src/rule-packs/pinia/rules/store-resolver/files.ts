@@ -42,7 +42,7 @@ function extensionFile<S extends StoreDefinition>(
   });
   if (!candidates?.length) return undefined;
   if (candidates.length > 1) return null;
-  const candidate = candidates[0]!.name;
+  const candidate = candidates[0].name;
   return extensions.includes(candidate.slice(filename.length)) ? resolve(dir, candidate) : null;
 }
 
@@ -106,7 +106,7 @@ export function moduleFile<S extends StoreDefinition>(
   const own = packageRoot(state.ctx, from);
   const framework = state.frameworks.get(own) ?? state.ctx.project.framework;
   const defaults = framework === "nuxt" ? NUXT_EXTENSIONS : VITE_EXTENSIONS;
-  const bare = source.split("?")[0]!;
+  const bare = source.split("?")[0];
   const guessedAlias = /^(?:~~?|@@?)\//.test(bare);
   if (orders.length && orders.every(({ aliases }) => aliases !== undefined)) {
     const files = orders.map(({ aliases, extensions }) => {
@@ -149,7 +149,7 @@ export function isRelativeImport(specifier: string): boolean {
 }
 
 function importBases(ctx: RuleContext, from: string, specifier: string): string[] {
-  const bare = specifier.split("?")[0]!;
+  const bare = specifier.split("?")[0];
   const root = ctx.project.root;
   if (isAbsolute(bare)) return [bare];
   if (isRelativeImport(bare)) return [resolve(dirname(from), bare)];

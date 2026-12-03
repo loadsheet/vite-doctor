@@ -1,8 +1,14 @@
 import { resolve } from "pathe";
 import type { NuxtProjectInfo, RuleContext } from "../../../../core/index.js";
-import { parseScript } from "../../../../core/internal/script.js";
-import type { AnyNode } from "../../../../core/rule-authoring.js";
-import { unwrapExpression, TYPE_AND_PARENS, staticString } from "../../../../core/ast.js";
+import type { Expression } from "oxc-parser";
+import { parseScriptResult } from "../../../../core/internal/script.js";
+import {
+  isNodeOf,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  staticString,
+  type Node,
+} from "../../../../core/ast.js";
 import { setupRuntimes } from "../shared.js";
 
 interface ImportAlias {
@@ -79,15 +85,15 @@ export function configCompanionExtensions(ctx: RuleContext, root: string, nuxt?:
         const file = resolve(directory, `${name}.config.${extension}`);
         if (!ctx.fs.stat(file)?.isFile()) continue;
         const text = ctx.fs.readText(file);
-        const body = text ? (parseScript(file, text)?.body as AnyNode[] | undefined) : undefined;
-        const exported = body?.find((node) => node.type === "ExportDefaultDeclaration");
-        let config = unwrapExpression(exported?.declaration, TYPE_AND_PARENS);
+        const body = text ? parseScriptResult(file, text).ast?.body : undefined;
+        const exported = body?.find((node) => isNodeOf(node, "ExportDefaultDeclaration"));
+        let config: Node | undefined = unwrapExpression(exported?.declaration, TYPE_AND_PARENS);
         if (
           config?.type === "CallExpression" &&
-          config.callee?.type === "Identifier" &&
+          config.callee.type === "Identifier" &&
           config.callee.name === (name === "nuxt" ? "defineNuxtConfig" : "defineConfig")
         )
-          config = unwrapExpression(config.arguments[0], TYPE_AND_PARENS);
+          config = unwrapExpression(config.arguments.at(0), TYPE_AND_PARENS);
         if (name === "nuxt" && configOption(config, "extends") !== undefined) return null;
         const vite = name === "nuxt" ? configOption(config, "vite") : config;
         if (vite === undefined && name === "nuxt") continue;
@@ -108,13 +114,14 @@ export function configCompanionExtensions(ctx: RuleContext, root: string, nuxt?:
   return suffixes;
 }
 
-function configOption(node: AnyNode, name: string): AnyNode {
+/** The option's value; `undefined` when it is absent, `null` when it cannot be read statically. */
+function configOption(node: Node | null | undefined, name: string): Expression | null | undefined {
   const object = unwrapExpression(node, TYPE_AND_PARENS);
   if (object?.type !== "ObjectExpression") return null;
   for (const property of [...object.properties].reverse()) {
     if (property.type !== "Property") return null;
     const key =
-      !property.computed && property.key?.type === "Identifier"
+      !property.computed && property.key.type === "Identifier"
         ? property.key.name
         : staticString(property.key, TYPE_AND_PARENS);
     if (key === undefined) return null;

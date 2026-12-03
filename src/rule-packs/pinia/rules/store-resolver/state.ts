@@ -1,3 +1,4 @@
+import type { Program } from "oxc-parser";
 import type {
   AutoImportEntry,
   DoctorFramework,
@@ -5,7 +6,7 @@ import type {
   RuleContext,
 } from "../../../../core/index.js";
 import type { HostImportResolver } from "../../../../core/internal/host-imports.js";
-import type { LocatedStore, StoreDefinition, StoreModule } from "../shared.js";
+import type { LocatedStore, StoreDefinition } from "../shared.js";
 import type { EnvironmentResolution } from "./environment.js";
 
 export type Registrations = Array<[string, AutoImportEntry]>;
@@ -17,7 +18,7 @@ export interface ResolverState<S extends StoreDefinition> {
   ctx: RuleContext;
   useHostImports: boolean;
   byFile: Map<string, LocatedStore<S>[]>;
-  programs: Map<string, StoreModule["program"]>;
+  programs: Map<string, Program | null | undefined>;
   companionExtensions: Map<string, Set<string> | null>;
   resolutions: EnvironmentResolution[];
   resolveImport: HostImportResolver | undefined;

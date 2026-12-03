@@ -90,22 +90,21 @@ async function prepareUse<S extends StoreDefinition>(
       continue;
     for (const statement of program(state, file)?.body ?? []) {
       if (
-        (statement.type === "ExportNamedDeclaration" ||
-          statement.type === "ExportAllDeclaration" ||
-          statement.type === "ImportDeclaration") &&
-        statement.exportKind !== "type" &&
-        statement.importKind !== "type" &&
-        typeof statement.source?.value === "string"
-      ) {
+        statement.type !== "ExportNamedDeclaration" &&
+        statement.type !== "ExportAllDeclaration" &&
+        statement.type !== "ImportDeclaration"
+      )
+        continue;
+      const kind =
+        statement.type === "ImportDeclaration" ? statement.importKind : statement.exportKind;
+      if (kind !== "type" && statement.source)
         pending.push({ from: file, source: statement.source.value });
-      }
     }
   }
 }
 
 function resolveUse<S extends StoreDefinition>(
   state: ResolverState<S>,
-
   file: string,
   target: SetupStoreUseTarget,
 ): { store: LocatedStore<S>; byName: boolean } | undefined {
@@ -140,7 +139,7 @@ function resolveUse<S extends StoreDefinition>(
     (store) => packageRoot(state.ctx, store.module.file) === ownPackage,
   );
   const candidates = samePackage.length ? samePackage : named;
-  return candidates.length === 1 ? { store: candidates[0]!, byName: true } : undefined;
+  return candidates.length === 1 ? { store: candidates[0], byName: true } : undefined;
 }
 
 function registeredStore<S extends StoreDefinition>(

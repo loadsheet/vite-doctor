@@ -1,19 +1,23 @@
-import { parseScript } from "../../../../core/internal/script.js";
-import type { AnyNode } from "../../../../core/rule-authoring.js";
-import { unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import type { Program, VariableDeclaration } from "oxc-parser";
+import { parseScriptResult } from "../../../../core/internal/script.js";
+import { patternNames, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 import {
+  moduleExportName,
   readStoreId,
   type LocatedStore,
   type StoreDefinition,
-  type StoreModule,
 } from "../shared.js";
 import { moduleFile } from "./files.js";
 import type { ResolverState } from "./state.js";
 
-export function program<S extends StoreDefinition>(state: ResolverState<S>, file: string) {
+export function program<S extends StoreDefinition>(
+  state: ResolverState<S>,
+  file: string,
+): Program | null | undefined {
   if (!state.programs.has(file)) {
     const text = state.ctx.fs.readText(file);
-    state.programs.set(file, text && !file.endsWith(".vue") ? parseScript(file, text) : undefined);
+    const parsed = text && !file.endsWith(".vue") ? parseScriptResult(file, text).ast : undefined;
+    state.programs.set(file, parsed);
   }
   return state.programs.get(file);
 }
@@ -21,11 +25,11 @@ export function program<S extends StoreDefinition>(state: ResolverState<S>, file
 function declarationStore<S extends StoreDefinition>(
   state: ResolverState<S>,
   file: string,
-  declaration: StoreModule["program"],
+  declaration: VariableDeclaration,
   name: string,
 ) {
-  const binding = declaration?.declarations?.find(
-    (entry: StoreModule["program"]) => entry.id?.type === "Identifier" && entry.id.name === name,
+  const binding = declaration.declarations.find(
+    (entry) => entry.id.type === "Identifier" && entry.id.name === name,
   )?.id;
   return (
     binding &&
@@ -35,26 +39,29 @@ function declarationStore<S extends StoreDefinition>(
 
 function localExport<S extends StoreDefinition>(
   state: ResolverState<S>,
-
   file: string,
-  body: AnyNode[],
+  body: Program["body"],
   local: string,
   seen: Set<string>,
   immutable = false,
 ) {
   for (const statement of body) {
-    const declaration = statement.declaration ?? statement;
-    if (!immutable || declaration.kind === "const") {
+    const declaration =
+      statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    if (
+      declaration?.type === "VariableDeclaration" &&
+      (!immutable || declaration.kind === "const")
+    ) {
       const store = declarationStore(state, file, declaration, local);
       if (store) return store;
     }
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    const imported = statement.specifiers.find((entry: AnyNode) => entry.local.name === local);
+    const imported = statement.specifiers.find((entry) => entry.local.name === local);
     const name =
       imported?.type === "ImportDefaultSpecifier"
         ? "default"
         : imported?.type === "ImportSpecifier" && imported.importKind !== "type"
-          ? exportName(imported.imported)
+          ? moduleExportName(imported.imported)
           : undefined;
     if (!name) continue;
     const target = moduleFile(state, file, statement.source.value);
@@ -66,7 +73,6 @@ function localExport<S extends StoreDefinition>(
 // `null` means the export might exist but cannot be proven to be a store; `undefined` means absent.
 export function exported<S extends StoreDefinition>(
   state: ResolverState<S>,
-
   file: string,
   name: string,
   seen = new Set<string>(),
@@ -79,27 +85,31 @@ export function exported<S extends StoreDefinition>(
   for (const statement of body) {
     if (name === "default" && statement.type === "ExportDefaultDeclaration") {
       const declaration = unwrapExpression(statement.declaration, TYPE_AND_PARENS);
-      if (declaration?.type === "Identifier")
+      if (declaration.type === "Identifier")
         return localExport(state, file, body, declaration.name, path, true);
-      const id = declaration?.type === "CallExpression" ? readStoreId(declaration) : undefined;
+      const id = declaration.type === "CallExpression" ? readStoreId(declaration) : undefined;
       return (
         (id && state.byFile.get(file)?.find((entry) => entry.store.idStart === id.idStart)) || null
       );
     }
     if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") continue;
     const declaration = statement.declaration;
-    if (declaration?.id?.name === name) return null;
+    if (
+      declaration &&
+      "id" in declaration &&
+      declaration.id?.type === "Identifier" &&
+      declaration.id.name === name
+    )
+      return null;
     if (declaration?.type === "VariableDeclaration") {
       const store = declarationStore(state, file, declaration, name);
       if (store) return store;
-      if (
-        declaration.declarations.some((entry: StoreModule["program"]) => bindsName(entry.id, name))
-      )
+      if (declaration.declarations.some((entry) => patternNames(entry.id).includes(name)))
         return null;
     }
-    for (const item of statement.specifiers ?? []) {
-      if (item.exportKind === "type" || exportName(item.exported) !== name) continue;
-      const local = exportName(item.local);
+    for (const item of statement.specifiers) {
+      if (item.exportKind === "type" || moduleExportName(item.exported) !== name) continue;
+      const local = moduleExportName(item.local);
       if (!local) return null;
       if (statement.source) {
         const target = moduleFile(state, file, statement.source.value);
@@ -113,7 +123,7 @@ export function exported<S extends StoreDefinition>(
   for (const statement of body) {
     if (statement.type !== "ExportAllDeclaration" || statement.exportKind === "type") continue;
     if (statement.exported) {
-      if (exportName(statement.exported) === name) return null;
+      if (moduleExportName(statement.exported) === name) return null;
       continue;
     }
     const target = moduleFile(state, file, statement.source.value);
@@ -123,27 +133,4 @@ export function exported<S extends StoreDefinition>(
     match ??= store;
   }
   return match;
-}
-
-function exportName(node: StoreModule["program"]): string {
-  return node?.name ?? node?.value;
-}
-
-function bindsName(pattern: StoreModule["program"], name: string): boolean {
-  switch (pattern?.type) {
-    case "Identifier":
-      return pattern.name === name;
-    case "RestElement":
-      return bindsName(pattern.argument, name);
-    case "AssignmentPattern":
-      return bindsName(pattern.left, name);
-    case "ArrayPattern":
-      return pattern.elements.some((element: StoreModule["program"]) => bindsName(element, name));
-    case "ObjectPattern":
-      return pattern.properties.some((property: StoreModule["program"]) =>
-        bindsName(property.value ?? property.argument, name),
-      );
-    default:
-      return false;
-  }
 }
