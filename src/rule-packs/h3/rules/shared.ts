@@ -641,7 +641,7 @@ function propertyKey(property: AnyNode): string | null {
   return property.key?.type === "Literal" ? String(property.key.value) : null;
 }
 
-function unwrap(node: AnyNode): AnyNode {
+export function unwrap(node: AnyNode): AnyNode {
   let current = node;
   while (
     current &&

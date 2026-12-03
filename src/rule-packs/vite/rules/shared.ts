@@ -123,6 +123,11 @@ export function propertyName(node: AnyNode): string | null {
   return null;
 }
 
+/** The static property name of `a.b` or `a["b"]`. */
+export function memberName(node: AnyNode): string | null {
+  return node.computed ? staticString(node.property) : propertyName(node.property);
+}
+
 export function memberPath(node: AnyNode): string | null {
   node = unwrapExpression(node, TYPE_AND_PARENS);
   if (!node) return null;

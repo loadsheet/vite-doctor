@@ -1,6 +1,7 @@
 import { isBuiltin } from "node:module";
 import { fileTextScope, fileScriptScope, perFile } from "../../../core/internal/script-scope.js";
-import { constantValue, memberName, propertyKey, unwrap } from "./_migration-helpers.js";
+import { propertyKey } from "./_errors-helpers.js";
+import { constantValue, memberName } from "./_migration-helpers.js";
 import {
   type AnyNode,
   createRule,
@@ -14,6 +15,7 @@ import {
   report,
   resolveVariable,
   sourceForNode,
+  unwrap,
   walkScriptLocal,
 } from "./shared.js";
 

@@ -1,6 +1,6 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { propertyName, staticString, type AnyNode } from "./shared.js";
+import { memberName, type AnyNode } from "./shared.js";
 import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
 
 export const noLossySetCookieBridge = createRule({
@@ -134,10 +134,6 @@ function forOfKeyName(left: AnyNode): string | null {
   const pattern = left?.type === "VariableDeclaration" ? left.declarations[0]?.id : left;
   const key = pattern?.type === "ArrayPattern" ? pattern.elements[0] : undefined;
   return key?.type === "Identifier" ? key.name : null;
-}
-
-function memberName(node: AnyNode): string | null {
-  return node.computed ? staticString(node.property) : propertyName(node.property);
 }
 
 function enclosingFunction(node: AnyNode): AnyNode {

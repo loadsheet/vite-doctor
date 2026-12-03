@@ -1,6 +1,13 @@
 import { createRule } from "../../../core/index.js";
-import { propertyKey, unwrap } from "./_migration-helpers.js";
-import { type AnyNode, canUseNativeH3, h3ExportName, isH3HandlerFile, report } from "./shared.js";
+import { propertyKey } from "./_errors-helpers.js";
+import {
+  type AnyNode,
+  canUseNativeH3,
+  h3ExportName,
+  isH3HandlerFile,
+  report,
+  unwrap,
+} from "./shared.js";
 
 const ruleId = "h3/migration/no-ignored-hooks";
 

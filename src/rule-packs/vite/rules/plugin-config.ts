@@ -1,6 +1,12 @@
 import { createRule, type RuleContext } from "../../../core/index.js";
 import { diagnostics } from "../../../diagnostics.js";
-import { isViteConfigFile, propertyName, staticString, type AnyNode } from "./shared.js";
+import {
+  isViteConfigFile,
+  memberName,
+  propertyName,
+  staticString,
+  type AnyNode,
+} from "./shared.js";
 import { parentOf, unwrapExpression, TYPE_PARENS_CHAIN_AWAIT } from "../../../core/ast.js";
 
 const configParamIndex: Record<string, number> = { config: 0, configEnvironment: 1 };
@@ -337,10 +343,6 @@ function memberKeys(input: AnyNode): { root: string; keys: string[] } | null {
 function keyName(property: AnyNode): string | null {
   if (property?.type !== "Property") return null;
   return property.computed ? staticString(property.key) : propertyName(property.key);
-}
-
-function memberName(node: AnyNode): string | null {
-  return node.computed ? staticString(node.property) : propertyName(node.property);
 }
 
 function unwrapFallback(input: AnyNode): AnyNode {
