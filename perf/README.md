@@ -30,7 +30,7 @@ pnpm perf trace --corpus medium       # parse count and time per parser
 ```
 
 To measure another checkout without copying the lab, pass its package root:
-`node scripts/perf-lab/lab.mjs run --doctor ../other-worktree --label other`.
+`node perf/lab.mjs run --doctor ../other-worktree --label other`.
 
 Options:
 
