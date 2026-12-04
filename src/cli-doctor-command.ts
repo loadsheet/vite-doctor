@@ -63,7 +63,7 @@ export function splitEvidenceSourceArgs(
       builtin.push(arg);
       continue;
     }
-    const next = args[index + 1];
+    const next = args.at(index + 1);
     const value =
       equals !== -1
         ? arg.slice(equals + 1)

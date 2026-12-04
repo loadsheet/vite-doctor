@@ -2,6 +2,7 @@ import { isAbsolute } from "pathe";
 import { isBuiltin } from "node:module";
 import type { HostImportResolver } from "./core/internal/host-imports.js";
 import type { HookContext, HookParameters, PluginState } from "./plugin-build.js";
+import { hookEnvironment } from "./plugin-surface.js";
 
 export type CachedResolution = { id: string; external: boolean | "absolute" | "relative" };
 export type BuildImports = Map<string, Map<string, string | CachedResolution | undefined>>;
@@ -88,7 +89,7 @@ export async function resolveId(
   context: HookContext<"resolveId">,
   ...[source, importer, resolveContext]: HookParameters<"resolveId">
 ) {
-  const env = context.environment;
+  const env = hookEnvironment(context);
   const key = env ?? state.config;
   const imports = key && state.buildImports.get(key);
   const observeImport =
@@ -107,7 +108,7 @@ export async function resolveId(
     isBuiltin(source);
   if (!importer || (!observeImport && !inspectStub)) return;
   const resolution = await context.resolve(source, importer, { ...resolveContext, skipSelf: true });
-  if (observeImport && imports) {
+  if (observeImport) {
     let sources = imports.get(importer);
     if (!sources) imports.set(importer, (sources = new Map()));
     const id = resolution && !resolution.external ? resolution.id : undefined;
@@ -118,7 +119,7 @@ export async function resolveId(
       sources.set(source, undefined);
     }
   }
-  if (inspectStub && env && resolution && !resolution.external) {
+  if (inspectStub && resolution && !resolution.external) {
     let resolutions = state.stubResolutions.get(env);
     if (!resolutions) state.stubResolutions.set(env, (resolutions = new Map()));
     resolutions.set(`${importer}\0${source}`, resolution.id);

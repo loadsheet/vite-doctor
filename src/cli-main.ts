@@ -41,7 +41,7 @@ async function runCommand(
     return 0;
   }
 
-  const [command] = args;
+  const command = args.at(0);
   if (command !== undefined && removedCommands.has(command)) {
     const replacement =
       command === "scan" || command === "check"
@@ -73,7 +73,7 @@ async function runCommand(
     evidenceArgs = { reserved, source };
     cli.parse(["node", "vite-doctor", ...builtin], { run: false });
     delete cli.options.doctorSourceArgument;
-    const [unknown] = source.keys();
+    const unknown = [...source.keys()].at(0);
     if (cli.matchedCommand && !cli.matchedCommand.isDefaultCommand && unknown !== undefined) {
       throw unknownOption(unknown);
     }

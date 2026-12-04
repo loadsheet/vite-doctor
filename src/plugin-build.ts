@@ -1,5 +1,5 @@
 import { relative } from "pathe";
-import type { HookHandler, Plugin, ResolvedConfig, ViteBuilder } from "vite";
+import type { HookHandler, Plugin, ViteBuilder } from "vite";
 import type { ViteDoctorSurfaceOptions } from "./plugin.js";
 import type { HostImportResolver } from "./core/internal/host-imports.js";
 import {
@@ -11,12 +11,14 @@ import type { SurfaceRunOutcome } from "./plugin-run.js";
 import type { ServeDoctorRun } from "./plugin-serve.js";
 import {
   captureNuxtAppSource,
+  hookEnvironment,
   shouldRun,
   surfaceExtensions,
   surfaceRoot,
   surfaceRunInput,
   withHostPresentation,
   type BuildTarget,
+  type HookConfig,
 } from "./plugin-surface.js";
 import {
   buildDiagnosticFingerprint,
@@ -26,7 +28,7 @@ import {
 export interface PluginState {
   readonly options: ViteDoctorSurfaceOptions;
   readonly inspectBuild: boolean;
-  config: ResolvedConfig | undefined;
+  config: HookConfig | undefined;
   ran: boolean;
   serveRun: ServeDoctorRun | undefined;
   buildReports: BuildReports;
@@ -52,16 +54,16 @@ type Hook<Name extends keyof Plugin> = HookHandler<NonNullable<Plugin[Name]>>;
 export type HookContext<Name extends keyof Plugin> = ThisParameterType<Hook<Name>>;
 export type HookParameters<Name extends keyof Plugin> = Parameters<Hook<Name>>;
 
-function sessionPlugin(state: PluginState, resolved: ResolvedConfig) {
+function sessionPlugin(state: PluginState, resolved: HookConfig) {
   return (
     resolved.environments &&
-    resolved.plugins.find((candidate) => state.warningBudgets.has(candidate))
+    resolved.plugins?.find((candidate) => state.warningBudgets.has(candidate))
   );
 }
 
 async function runBuild(
   state: PluginState,
-  resolved: ResolvedConfig,
+  resolved: HookConfig,
   targets?: BuildTarget[],
   resolveImport?: HostImportResolver,
 ) {
@@ -75,7 +77,7 @@ async function runBuild(
 
 function reportBuild(
   state: PluginState,
-  resolved: ResolvedConfig,
+  resolved: HookConfig,
   outcome: SurfaceRunOutcome,
   fail: (message: string) => never,
   warnings?: Set<string>,
@@ -123,7 +125,7 @@ export async function buildAppHandler(
   for (const target of targets) state.checkedTargets.add(target);
 }
 
-export async function configResolved(state: PluginState, resolved: ResolvedConfig, plugin: Plugin) {
+export async function configResolved(state: PluginState, resolved: HookConfig, plugin: Plugin) {
   const { options } = state;
   state.config = resolved;
   await captureNuxtAppSource(resolved);
@@ -132,20 +134,25 @@ export async function configResolved(state: PluginState, resolved: ResolvedConfi
   state.privateMaps = new WeakSet();
   state.stubResolutions = new WeakMap();
   state.buildImports = new WeakMap();
-  if (resolved.command !== "build" || options.maxWarnings === undefined || !resolved.environments)
+  const { plugins } = resolved;
+  if (
+    resolved.command !== "build" ||
+    options.maxWarnings === undefined ||
+    !resolved.environments ||
+    !plugins
+  )
     return;
-  // Vite types the resolved plugins readonly; the build reads this array, so the swap must be in place.
-  const plugins = resolved.plugins as Plugin[];
   const index = plugins.indexOf(plugin);
   if (index < 0) return;
   const session: Plugin = { ...plugin };
   state.warningBudgets.set(session, new Set());
-  plugins[index] = session;
+  // Vite types the resolved plugins readonly; the build reads this array, so the swap must be in place.
+  (plugins as Plugin[])[index] = session;
 }
 
 export async function buildStart(state: PluginState, context: HookContext<"buildStart">) {
   const { options } = state;
-  const target = context.environment;
+  const target = hookEnvironment(context);
   if (options.enabled === false) return;
   const resolved = target?.getTopLevelConfig() ?? state.config;
   if (!resolved || !shouldRun(options.run ?? "build", resolved.command)) return;
@@ -176,7 +183,7 @@ export async function buildEnd(
   context: BuildContext,
   error: Error | undefined,
 ) {
-  const target = context.environment;
+  const target = hookEnvironment(context);
   const resolved = target?.getTopLevelConfig() ?? state.config;
   if (resolved?.command !== "build") return;
   const key = target ?? resolved;
@@ -205,7 +212,7 @@ export function outputOptions(
   output: HookParameters<"outputOptions">[0],
   plugin: Plugin,
 ): ReturnType<Hook<"outputOptions">> {
-  const env = context.environment;
+  const env = hookEnvironment(context);
   if (
     !state.inspectBuild ||
     !context.meta.rolldownVersion ||
@@ -230,7 +237,7 @@ export async function generateBundle(
 ) {
   const { options } = state;
   if (!state.inspectBuild || !context.meta.rolldownVersion) return;
-  const env = context.environment;
+  const env = hookEnvironment(context);
   if (env?.config.consumer !== "client") return;
   const resolved = env.getTopLevelConfig();
   const { collectBuildEnvironment } = await import("./plugin-build-evidence.js");

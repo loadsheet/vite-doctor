@@ -82,8 +82,7 @@ export function declarativeConfig(
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error("doctor.config.json must contain a JSON object.");
     }
-    // The Doctor Run validates the config's keys; here it is only known to be a JSON object.
-    return { file: jsonFile, config: value as DoctorConfig };
+    return { file: jsonFile, config: value };
   } catch (error) {
     throw createCliConfigError(jsonFile, error);
   }

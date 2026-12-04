@@ -22,6 +22,7 @@ import type {
 } from "./plugin-run.js";
 import { RuntimeDiagnosticReports } from "./plugin-runtime-diagnostics.js";
 import {
+  devEnvironments,
   surfaceConfig,
   surfaceExtensions,
   surfaceRoot,
@@ -110,6 +111,11 @@ export class ServeDoctorRun {
     );
   }
 
+  /** A method, not a field read, so the check after an await sees a timer set meanwhile. */
+  private isScheduled() {
+    return this.timer !== undefined;
+  }
+
   /** Queues a rerun of `file`, or of the whole project without one. */
   private schedule(file: string | undefined) {
     if (file) this.pending.files.add(file);
@@ -132,7 +138,7 @@ export class ServeDoctorRun {
     this.timer = undefined;
     // A main-thread run cannot be interrupted, so the next run waits for it instead of stacking.
     if (this.active) await this.active.done;
-    if (this.closed || this.timer || this.active) return;
+    if (this.closed || this.isScheduled() || this.active) return;
     const { files, full, changed, reported } = this.pending;
     this.pending = emptyChanges();
     // A Git-scoped run cannot prove a Diagnostic disappeared by checking only saved files.
@@ -158,7 +164,7 @@ export class ServeDoctorRun {
     input.frameworkDiagnostics = this.runtimeDiagnostics.list();
     const extensions = surfaceExtensions(config, this.options);
     const resolveImport: HostImportResolver = async (source, importer) => {
-      const environments = Object.values(this.server.environments ?? {});
+      const environments = devEnvironments(this.server);
       if (environments.length === 0) {
         const result = await this.server.pluginContainer.resolveId(source, importer);
         return result && !result.external ? result.id : undefined;
@@ -183,6 +189,8 @@ export class ServeDoctorRun {
         void run.worker?.terminate();
       },
     };
+    // A function, not a field read, so checks after an await see a stop() that ran meanwhile.
+    const stale = () => run.stale;
     this.active = run;
     let outcome: SurfaceRunOutcome | undefined;
     try {
@@ -192,7 +200,7 @@ export class ServeDoctorRun {
         outcome = await this.runInWorker(reportInput, run, resolveImport);
       } else {
         const { runSurfaceDoctor } = await import("./plugin-run.js");
-        if (!run.stale) outcome = await runSurfaceDoctor(reportInput, extensions, resolveImport);
+        if (!stale()) outcome = await runSurfaceDoctor(reportInput, extensions, resolveImport);
       }
     } catch (error) {
       if (!run.stale && !this.closed) {

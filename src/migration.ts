@@ -534,9 +534,9 @@ function dependencyChanges(
         kind: "dependency",
         package: runtimeName,
         ...(file ? { file } : {}),
-        from: current?.version,
+        from: current.version,
         to: `${runtimeName}@${targetMajor}`,
-        instruction: `Update ${current?.name ?? runtimeName}${current?.version ? ` from ${current.version}` : ""} to ${runtimeName}@${targetMajor}${file ? ` in ${file}` : ""}.`,
+        instruction: `Update ${current.name ?? runtimeName}${current.version ? ` from ${current.version}` : ""} to ${runtimeName}@${targetMajor}${file ? ` in ${file}` : ""}.`,
       });
     }
   }

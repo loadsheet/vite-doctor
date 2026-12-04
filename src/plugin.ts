@@ -17,7 +17,7 @@ import {
 } from "./plugin-build.js";
 import { resolveId, type CachedResolution } from "./plugin-build-imports.js";
 import { ServeDoctorRun } from "./plugin-serve.js";
-import { shouldRun } from "./plugin-surface.js";
+import { hookEnvironment, shouldRun } from "./plugin-surface.js";
 import { wantsBuildEvidence } from "./rule-packs/vite/rules/build-evidence.js";
 
 export interface ViteDoctorSurfaceOptions {
@@ -117,7 +117,7 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
       id: string;
       resolvedSources?: Record<string, CachedResolution>;
     }) {
-      const key = this.environment ?? state.config;
+      const key = hookEnvironment(this) ?? state.config;
       const imports = key && state.buildImports.get(key);
       if (imports && resolvedSources) imports.set(id, new Map(Object.entries(resolvedSources)));
     },
@@ -143,7 +143,8 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
     closeBundle() {
       if (
         state.serveRun &&
-        (this.environment?.getTopLevelConfig() ?? state.config) === state.serveRun.server.config
+        (hookEnvironment(this)?.getTopLevelConfig() ?? state.config) ===
+          state.serveRun.server.config
       ) {
         state.serveRun.cancel();
         state.serveRun = undefined;

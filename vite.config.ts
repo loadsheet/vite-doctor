@@ -124,6 +124,7 @@ export default defineConfig({
           "src/core/internal/{atomic-write,cache-directory,cache-store,cache-store-format,diagnostic-policy,diagnostics,fix-application,unused-suppressions}.ts",
           "src/core/internal/{nuxt-config,project,project-files,project-source,runtime-call-site,runtime-diagnostics,runtime-graph,runtime-packages,scan-rule-config,scan-session,source-inventory,workspace-dependencies,workspace-graph,workspace-graph-index,workspace-nuxt,workspace-packages}.ts",
           "src/doctor-process/**/*.ts",
+          "src/*.ts",
         ],
         rules: {
           "typescript/no-explicit-any": "error",

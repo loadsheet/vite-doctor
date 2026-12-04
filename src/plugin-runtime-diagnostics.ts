@@ -132,8 +132,8 @@ async function locate(
   const transform = module.transformResult;
   const map = transform?.map;
   const timestamp = Number(VITE_HMR_TIMESTAMP.exec(url)?.[1] ?? 0);
-  const hmrTimestamp = module.lastHMRTimestamp ?? 0;
-  const invalidationTimestamp = module.lastInvalidationTimestamp ?? 0;
+  const hmrTimestamp = module.lastHMRTimestamp;
+  const invalidationTimestamp = module.lastInvalidationTimestamp;
   if (
     (transform && invalidatedTransforms.has(transform)) ||
     timestamp !== hmrTimestamp ||
@@ -159,7 +159,12 @@ async function locate(
   return partial(notMapped);
 }
 
-function clientGraph(server: ViteDevServer) {
+/** Vite before 6 has no dev server environments, only the mixed module graph. */
+function clientGraph(
+  server: Pick<ViteDevServer, "moduleGraph"> & {
+    environments?: Partial<ViteDevServer["environments"]>;
+  },
+) {
   return server.environments?.client?.moduleGraph ?? server.moduleGraph;
 }
 

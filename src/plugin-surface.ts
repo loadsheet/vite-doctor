@@ -1,5 +1,11 @@
 import { isAbsolute, resolve } from "pathe";
-import type { BuildEnvironment, ResolvedConfig } from "vite";
+import type {
+  BuildEnvironment,
+  DevEnvironment,
+  Environment,
+  ResolvedConfig,
+  ViteDevServer,
+} from "vite";
 import type { DoctorConfig, DoctorExtensionInput, DoctorPluginApi } from "./core/index.js";
 import { selectDoctorPresentation } from "./core/internal/agent-runtime.js";
 import type { ViteDoctorSurfaceOptions } from "./plugin.js";
@@ -8,26 +14,52 @@ import type { ViteBuildEvidence } from "./rule-packs/vite/rules/build-evidence.j
 
 export type BuildTarget = Pick<BuildEnvironment, "name" | "config">;
 
-const nuxtAppSources = new WeakMap<ResolvedConfig, { root: string; appDir: string }>();
+/**
+ * The Vite config as the hooks may receive it. Vite before 6 resolves no `environments`, and a host
+ * that calls the hooks itself may pass little more than `root`, `command`, and `logger`.
+ */
+export type HookConfig = Pick<ResolvedConfig, "root" | "command" | "logger"> &
+  Partial<ResolvedConfig>;
+
+/** The hook context's environment, which Vite before 6 does not set. */
+export function hookEnvironment(context: { environment?: Environment }): Environment | undefined {
+  return context.environment;
+}
+
+/** The dev server's environments, which Vite before 6 does not have. */
+export function devEnvironments(server: {
+  environments?: ViteDevServer["environments"];
+}): DevEnvironment[] {
+  return Object.values(server.environments ?? {});
+}
+
+function environmentOptions(
+  config: HookConfig,
+  name: string,
+): ResolvedConfig["environments"][string] | undefined {
+  return config.environments?.[name];
+}
+
+const nuxtAppSources = new WeakMap<HookConfig, { root: string; appDir: string }>();
 
 export async function withHostPresentation(input: SurfaceRunInput): Promise<SurfaceReportInput> {
   const { format, reader } = selectDoctorPresentation(input.options.format);
   return { ...input, presentation: { format, reader } };
 }
 
-export function surfaceRoot(config: ResolvedConfig, options: ViteDoctorSurfaceOptions) {
+export function surfaceRoot(config: HookConfig, options: ViteDoctorSurfaceOptions) {
   return options.root ? resolve(config.root, options.root) : config.root;
 }
 
 export function surfaceConfig(
-  config: ResolvedConfig,
+  config: HookConfig,
   options: ViteDoctorSurfaceOptions,
 ): DoctorConfig | undefined {
   return options.config ?? config.doctor;
 }
 
 export function surfaceRunInput(
-  config: ResolvedConfig,
+  config: HookConfig,
   options: ViteDoctorSurfaceOptions,
   targets?: BuildTarget[],
   build?: ViteBuildEvidence,
@@ -55,13 +87,13 @@ export function surfaceRunInput(
 }
 
 export function surfaceExtensions(
-  config: ResolvedConfig,
+  config: HookConfig,
   options: ViteDoctorSurfaceOptions,
 ): DoctorExtensionInput[] {
   return [...(options.extensions ?? []), ...hostPluginExtensions(config)];
 }
 
-function hostPluginExtensions(config: ResolvedConfig): DoctorExtensionInput[] {
+function hostPluginExtensions(config: HookConfig): DoctorExtensionInput[] {
   return (config.plugins ?? []).flatMap((plugin) => {
     // Vite types a plugin's api as any; other plugins may expose a Doctor API there.
     const api = (plugin.api as { doctor?: Partial<DoctorPluginApi> } | undefined)?.doctor;
@@ -69,7 +101,7 @@ function hostPluginExtensions(config: ResolvedConfig): DoctorExtensionInput[] {
   });
 }
 
-function viteInventory(config: ResolvedConfig) {
+function viteInventory(config: HookConfig) {
   return {
     root: config.root,
     command: config.command,
@@ -82,7 +114,7 @@ function viteInventory(config: ResolvedConfig) {
   };
 }
 
-export async function captureNuxtAppSource(config: ResolvedConfig) {
+export async function captureNuxtAppSource(config: HookConfig) {
   if (!config.plugins?.some(({ name }) => name === "nuxt:environments")) return;
   try {
     const { tryUseNuxt } = await import("nuxt/kit");
@@ -98,12 +130,14 @@ export async function captureNuxtAppSource(config: ResolvedConfig) {
   }
 }
 
-function viteRuntimeEvidence(config: ResolvedConfig, targets?: BuildTarget[]) {
+function viteRuntimeEvidence(config: HookConfig, targets?: BuildTarget[]) {
   const prefixes = config.envPrefix ?? "VITE_";
   const namedEnvironments = Object.entries(config.environments ?? {});
   const environments = namedEnvironments.map(([, environment]) => environment);
-  const hasResolvedConsumers = environments.every(
-    ({ consumer }) => consumer === "client" || consumer === "server",
+  // Another plugin can clear an environment's resolved consumer; exposure evidence then stays off.
+  const consumers: Array<string | undefined> = environments.map(({ consumer }) => consumer);
+  const hasResolvedConsumers = consumers.every(
+    (consumer) => consumer === "client" || consumer === "server",
   );
   const defineKeys = [
     ...new Set([
@@ -136,8 +170,8 @@ function viteRuntimeEvidence(config: ResolvedConfig, targets?: BuildTarget[]) {
     nuxtAppSource: nuxtAppSources.get(config),
     clientEnvAvailable:
       !config.build?.ssr ||
-      (config.environments?.client?.consumer === "client" &&
-        config.environments.client.build?.ssr === false),
+      (environmentOptions(config, "client")?.consumer === "client" &&
+        environmentOptions(config, "client")?.build.ssr === false),
     clientHmr:
       config.command === "serve" && config.server
         ? { root: config.root, enabled: config.server.hmr !== false }
@@ -147,7 +181,7 @@ function viteRuntimeEvidence(config: ResolvedConfig, targets?: BuildTarget[]) {
     importResolution: {
       root: config.root,
       environments: importResolution,
-      aliases: config.resolve?.alias?.map(({ find, replacement, customResolver }) => ({
+      aliases: config.resolve?.alias.map(({ find, replacement, customResolver }) => ({
         find: typeof find === "string" ? find : { source: find.source, flags: find.flags },
         replacement: customResolver ? undefined : replacement,
       })),
