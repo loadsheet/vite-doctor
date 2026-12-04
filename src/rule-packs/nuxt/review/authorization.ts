@@ -6,8 +6,10 @@ import {
   createRule,
   defineDoctorExtension,
   defineRulePack,
+  type RuleContext,
   type RuleFileSystem,
 } from "../../../core/index.js";
+import type { NuxtProjectInfo } from "../../../core/project-info.js";
 import { diagnostics } from "../diagnostics.js";
 import { autoRegisteredNuxtLayers } from "../../../core/internal/nuxt-config.js";
 import {
@@ -37,6 +39,14 @@ export interface AuthorizationReviewResult {
 export type AuthorizationReviewer = (
   candidate: AuthorizationReviewCandidate,
 ) => Promise<AuthorizationReviewResult>;
+
+/** What one project review reads: the rule context, the model reviewer and the Nuxt project. */
+interface ReviewState {
+  ctx: RuleContext;
+  reviewer: AuthorizationReviewer;
+  root: string;
+  nuxt: NuxtProjectInfo;
+}
 
 const ruleId = "nuxt/review/api-authorization-coverage";
 const sensitivePath =
@@ -72,11 +82,12 @@ export function createNuxtAuthorizationReviewExtension(reviewer: AuthorizationRe
       requires: { nuxt: true, crossFile: true },
     },
     create(ctx) {
-      if (!ctx.project.nuxt) return;
+      const nuxt = ctx.project.nuxt;
+      if (!nuxt) return;
+      const state: ReviewState = { ctx, reviewer, root: ctx.project.root, nuxt };
       return {
         async onProjectEnd() {
-          const root = ctx.project.root;
-          const nuxt = ctx.project.nuxt!;
+          const { ctx, reviewer, root, nuxt } = state;
           if (nuxt.manifest?.hasManifest && !nuxt.manifest.isCurrent) {
             ctx.project.evidenceGaps = [
               ...(ctx.project.evidenceGaps ?? []),
