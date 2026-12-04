@@ -11,6 +11,7 @@ import {
   TYPE_AND_PARENS,
   type WrapperSet,
 } from "../../../../../core/ast.js";
+import { type PathKey, pathKey } from "./path-key.js";
 import { type Parents, resolveLocalBinding, UNBOUNDED_REFERENCE } from "./bindings.js";
 import { memoizeAnalysis, scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { hasPriorAliasWrite } from "./returns.js";
@@ -297,9 +298,9 @@ function computeLocalValue(
       if (write.start >= node.start) continue;
       let target: Node = unwrapExpression(write.left, VALUE_WRAPPERS);
       if (target.type !== "MemberExpression") continue;
-      const writtenPath: (string | undefined)[] = [];
+      const writtenPath: (PathKey | undefined)[] = [];
       while (target.type === "MemberExpression") {
-        const key = coercedPropertyKey(target.property, target.computed);
+        const key = pathKey(target.property, target.computed, parents);
         writtenPath.unshift(key);
         target = unwrapExpression(target.object, VALUE_WRAPPERS);
       }

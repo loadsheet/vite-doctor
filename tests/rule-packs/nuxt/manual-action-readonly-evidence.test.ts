@@ -112,6 +112,23 @@ test.each([
   expect(await diagnose(script, ["/api/kpis"])).toEqual(severities);
 });
 
+test("does not infer an HTTP verb from a private field name", async () => {
+  const result = await runProjectFixture({
+    framework: "nuxt",
+    rules: [postFetchRequiresReadonlyMarker],
+    files: {
+      "app/pages/jobs.vue": `<script setup lang="ts">
+class Requests {
+  static #POST = 'GET' as const
+  static trigger() { return useFetch('/api/jobs/trigger', { method: Requests.#POST }) }
+}
+Requests.trigger()
+</script>`,
+    },
+  });
+  expect(result.diagnostics).toEqual([]);
+});
+
 test("write-like POST guidance names the rule option that holds readonlyPaths", async () => {
   const result = await runProjectFixture({
     framework: "nuxt",

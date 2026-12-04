@@ -5,9 +5,9 @@ import {
   isFunctionNode,
   type Node,
   type NodeOf,
-  coercedPropertyKey,
   unwrapExpression,
 } from "../../../../../core/ast.js";
+import { type PathKey, pathKey } from "./path-key.js";
 import { expressionBranchIsInactive } from "./async-results.js";
 import { resolveLocalValue, VALUE_WRAPPERS } from "./values.js";
 import {
@@ -264,11 +264,11 @@ function computePriorAliasWrite(
 ): boolean {
   const name = aliasName(reference, binding);
   const ownerFunction = functionOf(owner);
-  const storedPath: string[] = [];
+  const storedPath: PathKey[] = [];
   if (source.type === "AssignmentExpression") {
     let target: Node = source.left;
     while (target.type === "MemberExpression") {
-      const key = coercedPropertyKey(target.property, target.computed);
+      const key = pathKey(target.property, target.computed, parents);
       if (key === undefined) break;
       storedPath.unshift(key);
       target = unwrapExpression(target.object, VALUE_WRAPPERS);
@@ -330,10 +330,10 @@ function computePriorAliasWrite(
     if (effectiveWrite.start >= reference.start || effectiveWrite.start <= source.start) return;
     let replacesMember = false;
     if (memberWrite) {
-      const writtenPath: string[] = [];
+      const writtenPath: PathKey[] = [];
       let object: Node = target;
       while (object.type === "MemberExpression") {
-        const key = coercedPropertyKey(object.property, object.computed);
+        const key = pathKey(object.property, object.computed, parents);
         if (key === undefined) break;
         writtenPath.unshift(key);
         object = unwrapExpression(object.object, VALUE_WRAPPERS);

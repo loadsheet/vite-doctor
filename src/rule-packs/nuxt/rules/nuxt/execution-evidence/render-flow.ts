@@ -8,7 +8,6 @@ import {
   type Node,
   type NodeOf,
   memberName,
-  coercedPropertyKey,
   unwrapExpression,
 } from "../../../../../core/ast.js";
 import {
@@ -47,6 +46,7 @@ import {
   resultAliases,
 } from "./async-results.js";
 import { patternPath, projectionIncludes } from "./projection.js";
+import { type PathKey, pathKey } from "./path-key.js";
 import { scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { invocationMethod, resultCallbackCall } from "./callbacks.js";
 import { rootOf } from "./flow-nodes.js";
@@ -237,7 +237,7 @@ type FlowToTemplate = Script & {
   getter: boolean;
   method: NodeOf<"MethodDefinition"> | null;
   binding: Node;
-  memberPath: string[];
+  memberPath: PathKey[];
   nativeInvocations: WeakSet<Node>;
   capturedReferences: WeakMap<Node, Node>;
 };
@@ -368,8 +368,8 @@ function functionMemberPath(
   fn: FunctionNode,
   binding: Node,
   parents: Parents,
-): string[] | undefined {
-  const memberPath: string[] = [];
+): PathKey[] | undefined {
+  const memberPath: PathKey[] = [];
   for (
     let current: Node | undefined = fn;
     current && current !== binding;
@@ -377,7 +377,7 @@ function functionMemberPath(
   ) {
     const parent = parents.get(current);
     if (parent?.type !== "Property" && parent?.type !== "MethodDefinition") continue;
-    const key = coercedPropertyKey(parent.key, parent.computed);
+    const key = pathKey(parent.key, parent.computed, parents);
     if (key === undefined) return undefined;
     memberPath.unshift(key);
   }
@@ -385,7 +385,7 @@ function functionMemberPath(
   if (assigned?.type === "AssignmentExpression") {
     let target: Node = assigned.left;
     while (target.type === "MemberExpression") {
-      const key = coercedPropertyKey(target.property, target.computed);
+      const key = pathKey(target.property, target.computed, parents);
       if (key === undefined) return undefined;
       memberPath.unshift(key);
       target = target.object;
@@ -435,7 +435,7 @@ function instanceMethodShadowed(
     )
   )
     return true;
-  const methodName = coercedPropertyKey(method.key, method.computed);
+  const methodName = pathKey(method.key, method.computed, parents);
   const root = rootOf(instance, parents);
   return scriptNodesOfType(root, "AssignmentExpression").some((write) => {
     if (write.start >= original.start) return false;
@@ -446,7 +446,7 @@ function instanceMethodShadowed(
     const owner = unwrapExpression(prototype.object, VALUE_WRAPPERS);
     return (
       methodName !== undefined &&
-      coercedPropertyKey(member.property, member.computed) === methodName &&
+      pathKey(member.property, member.computed, parents) === methodName &&
       memberName(prototype) === "prototype" &&
       owner.type === "Identifier" &&
       resolveLocalBinding(write, owner.name, parents) === binding &&
@@ -496,7 +496,7 @@ function matchesCallee(state: FlowToTemplate, original: Node): boolean {
   while (callee) {
     callee = unwrapExpression(callee, VALUE_WRAPPERS);
     if (callee.type === "MemberExpression") {
-      if (!path.length || coercedPropertyKey(callee.property, callee.computed) !== path.pop())
+      if (!path.length || pathKey(callee.property, callee.computed, parents) !== path.pop())
         return false;
       callee = callee.object;
       continue;
@@ -568,7 +568,7 @@ function replacedBefore(
   const callee =
     call.type === "CallExpression" || call.type === "NewExpression" ? call.callee : undefined;
   const assignment = parents.get(fn);
-  const invokedPath: (string | null)[] =
+  const invokedPath: (PathKey | null)[] =
     callee && nativeInvocations.has(callee) && callee.type === "MemberExpression"
       ? [...memberPath, invocationMethod(callee)]
       : memberPath;
@@ -581,9 +581,9 @@ function replacedBefore(
     )
       return false;
     let target: Node = write.left;
-    const path: string[] = [];
+    const path: PathKey[] = [];
     while (target.type === "MemberExpression") {
-      const key = coercedPropertyKey(target.property, target.computed);
+      const key = pathKey(target.property, target.computed, parents);
       if (key === undefined) return false;
       path.unshift(key);
       target = target.object;

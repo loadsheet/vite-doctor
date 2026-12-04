@@ -14,6 +14,7 @@ import { constructorWrite } from "./render-flow.js";
 import { scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { contributesToReturn } from "./returns.js";
 import { templateParent } from "./template.js";
+import { type PathKey, pathKey } from "./path-key.js";
 
 export function projectionIncludes(
   node: Node,
@@ -21,7 +22,7 @@ export function projectionIncludes(
   reference: Node,
   parents: Parents,
   returnedSource?: [Node, Node],
-  sourcePath: (string | null)[] = [],
+  sourcePath: (PathKey | null)[] = [],
   bindingPrefix: string[] = [],
 ): boolean {
   const path = [...sourcePath];
@@ -106,9 +107,9 @@ export function projectionIncludes(
         parent === constructorWrite(start, end, parents)
       ) {
         let target: Node = parent.left;
-        const instancePath: (string | null)[] = [];
+        const instancePath: (PathKey | null)[] = [];
         while (target.type === "MemberExpression") {
-          const key = coercedPropertyKey(target.property, target.computed);
+          const key = pathKey(target.property, target.computed, parents);
           instancePath.unshift(key === undefined ? null : key);
           target = unwrapExpression(target.object, VALUE_WRAPPERS);
         }
@@ -134,7 +135,7 @@ function thenCallbackIncludes(
   chain: NodeOf<"CallExpression">,
   callback: FunctionNode,
   parameter: Node,
-  path: (string | null)[],
+  path: (PathKey | null)[],
   variable: Node,
   reference: Node,
   parents: Parents,
@@ -158,7 +159,7 @@ function thenCallbackIncludes(
       while (remainingPath.length) {
         const member = parents.get(selected);
         if (member?.type !== "MemberExpression" || member.object !== selected) break;
-        const key = coercedPropertyKey(member.property, member.computed);
+        const key = pathKey(member.property, member.computed, parents);
         if (key === undefined) break;
         const projected = remainingPath.shift();
         if (projected !== null && projected !== key) return;
@@ -175,7 +176,7 @@ function thenCallbackIncludes(
 
 // Whether the projected `path` that `variable` stores is the one `reference` reads.
 function bindingProjectionIncludes(
-  path: (string | null)[],
+  path: (PathKey | null)[],
   variable: Node,
   reference: Node,
   parents: Parents,
@@ -185,9 +186,9 @@ function bindingProjectionIncludes(
   let bindingPath: string[] | null = [];
   if (variable.type === "AssignmentExpression") {
     let target: Node = variable.left;
-    const storedPath: string[] = [];
+    const storedPath: PathKey[] = [];
     while (target.type === "MemberExpression") {
-      const key = coercedPropertyKey(target.property, target.computed);
+      const key = pathKey(target.property, target.computed, parents);
       if (key === undefined) return false;
       storedPath.unshift(key);
       target = unwrapExpression(target.object, VALUE_WRAPPERS);
@@ -210,7 +211,7 @@ function bindingProjectionIncludes(
     const member: ReturnType<typeof templateParent> =
       parents.get(current) ?? templateParent(current);
     if (member?.type !== "MemberExpression" || member.object !== current) return true;
-    const accessed = coercedPropertyKey(member.property, member.computed);
+    const accessed = pathKey(member.property, member.computed, parents);
     if (accessed === undefined) return true;
     if (key === null && accessed === "length") return false;
     if (key !== null && accessed !== key) return false;

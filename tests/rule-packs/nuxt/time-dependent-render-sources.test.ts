@@ -45,6 +45,38 @@ const time = Clock.render()
 });
 
 test.each([
+  ["time", "Clock.time"],
+  ["['#time']", "Clock['#time']"],
+])("does not project a private static field write onto %s", async (key, read) => {
+  expect(
+    await reportedLines(`<script setup lang="ts">
+class Clock {
+  static #time: number
+  static ${key} = 0
+  static render() { Clock.#time = Date.now(); return ${read} }
+}
+const time = Clock.render()
+</script><template>{{ time }}</template>`),
+  ).toEqual([]);
+});
+
+test.each(["read", "#read"])(
+  "does not resolve a public %s call to a private method",
+  async (key) => {
+    expect(
+      await reportedLines(`<script setup lang="ts">
+class Clock {
+  static #read() { return Date.now() }
+  static ['${key}']() { return 0 }
+  static render() { return Clock['${key}']() }
+}
+const time = Clock.render()
+</script><template>{{ time }}</template>`),
+    ).toEqual([]);
+  },
+);
+
+test.each([
   ["new Date(value.year, value.month - 1, 1)"],
   ["new Date(value)"],
   ["new Date(now.value - 844 * 1_000)"],

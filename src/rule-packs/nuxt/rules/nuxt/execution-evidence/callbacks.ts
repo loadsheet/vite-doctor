@@ -4,9 +4,9 @@ import {
   type Node,
   type NodeOf,
   memberName,
-  coercedPropertyKey,
   unwrapExpression,
 } from "../../../../../core/ast.js";
+import { type PathKey, pathKey } from "./path-key.js";
 import {
   arrayElementCount,
   isOneOf,
@@ -212,7 +212,7 @@ function arrayLiteralCount(
     );
     if (target.type !== "MemberExpression" || resolveLocalValue(target.object, parents) !== value)
       continue;
-    const key = coercedPropertyKey(target.property, target.computed);
+    const key = pathKey(target.property, target.computed, parents);
     const dominates = writeDominatesReference(write, call, scope, parents);
     const lengthValue =
       write.type === "AssignmentExpression" && write.right.type === "Literal"
@@ -250,7 +250,7 @@ function arrayLiteralCount(
     } else if (
       key === "length" ||
       key === undefined ||
-      /^\d+$/.test(key) ||
+      (typeof key === "string" && /^\d+$/.test(key)) ||
       (write.type === "CallExpression" &&
         isOneOf(key, ["push", "unshift", "pop", "shift", "splice", "fill", "copyWithin"]))
     ) {
@@ -275,7 +275,7 @@ function iterationMethodReplaced(
       if (target.type !== "MemberExpression") return false;
       const object = unwrapExpression(target.object, VALUE_WRAPPERS);
       if (object.type !== "Identifier") return false;
-      const key = coercedPropertyKey(target.property, target.computed);
+      const key = pathKey(target.property, target.computed, parents);
       return (
         (key === undefined || key === method) &&
         resolveLocalBinding(write, object.name, parents) === binding &&
@@ -327,7 +327,7 @@ export function parameterContributesToReturn(
   parents: Parents,
   seen = new Set<Node>(),
   argumentSource?: [Node, Node],
-  sourcePath: (string | null)[] = [],
+  sourcePath: (PathKey | null)[] = [],
 ): boolean {
   const parameter = fn.params.at(index) ?? fn.params.find((param) => param.type === "RestElement");
   if (!parameter) return false;
