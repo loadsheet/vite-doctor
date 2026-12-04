@@ -1,6 +1,13 @@
 import { dirname, relative, resolve } from "pathe";
 import { type NuxtProjectInfo, type RuleContext } from "../../../../../core/index.js";
-import { type Node, isFunctionNode } from "../../../../../core/ast.js";
+import {
+  type Node,
+  calleeName,
+  isFunctionNode,
+  staticString,
+  TYPE_PARENS_CHAIN_AWAIT,
+  unwrapExpression,
+} from "../../../../../core/ast.js";
 // oxlint-disable-next-line no-restricted-imports -- walks the project tree, so the Rule declares cacheScope "none".
 import { selectScanFiles } from "../../../../../core/internal/source-inventory.js";
 import { exportedFunctions } from "../composable-analysis.js";
@@ -39,7 +46,6 @@ import {
   writtenNames,
 } from "./server-walk.js";
 import {
-  calleeName,
   defaultExportBody,
   functionLocals,
   insideClientOnly,
@@ -49,8 +55,6 @@ import {
   parseVue,
   property,
   setupStatements,
-  staticString,
-  unwrap,
   withoutExtension,
 } from "./source.js";
 import { reportSharedKeys } from "./report.js";
@@ -178,11 +182,11 @@ export class SharedKeyAnalysis {
 
   private collectFactories(file: SourceFile) {
     for (const [name, { init }] of file.moduleBindings) {
-      const call = unwrap(init);
+      const call = unwrapExpression(init, TYPE_PARENS_CHAIN_AWAIT);
       if (call?.type !== "CallExpression") continue;
       const callee = calleeName(call);
       if (!callee || !FACTORY_CALLS.has(callee) || !this.isNuxt(file, callee)) continue;
-      const options = unwrap(call.arguments.at(0));
+      const options = unwrapExpression(call.arguments.at(0), TYPE_PARENS_CHAIN_AWAIT);
       const param = isFunctionNode(options) ? options.params.at(0) : undefined;
       this.factories.set(`${withoutExtension(file.path)}#${name}`, {
         kind: callee === "createUseFetch" ? "fetch" : "asyncData",
@@ -238,7 +242,7 @@ export class SharedKeyAnalysis {
     let optionsNode: Node | undefined;
     if (kind === "fetch") {
       optionsNode = args.at(1);
-      const options = unwrap(optionsNode);
+      const options = unwrapExpression(optionsNode, TYPE_PARENS_CHAIN_AWAIT);
       if (options && options.type !== "ObjectExpression") return null;
       keyNode = property(options, "key");
       if (!keyNode) {
@@ -250,7 +254,7 @@ export class SharedKeyAnalysis {
         if (factory && !factoryKeepsKey(factory)) return null;
       } else if (!constant(keyNode)) return null;
     } else {
-      const first = unwrap(args.at(0));
+      const first = unwrapExpression(args.at(0), TYPE_PARENS_CHAIN_AWAIT);
       if (isFunctionNode(first)) {
         optionsNode = args.at(1);
       } else {
@@ -259,9 +263,9 @@ export class SharedKeyAnalysis {
         optionsNode = args.at(2);
       }
     }
-    const literal = keyNode ? staticString(keyNode) : null;
+    const literal = keyNode ? staticString(keyNode, TYPE_PARENS_CHAIN_AWAIT) : undefined;
     const groupKey =
-      literal !== null ? `key:${literal}` : `call:${file.path}:${node.start}:${node.end}`;
+      literal !== undefined ? `key:${literal}` : `call:${file.path}:${node.start}:${node.end}`;
     const keyLabel = keyNode
       ? `key ${file.text.slice(keyNode.start, keyNode.end)}`
       : `with the key Nuxt generates for ${callee}() here`;
@@ -271,7 +275,11 @@ export class SharedKeyAnalysis {
       file,
       node,
       callee,
-      verdict: optionVerdict(file.text, unwrap(optionsNode), factory),
+      verdict: optionVerdict(
+        file.text,
+        unwrapExpression(optionsNode, TYPE_PARENS_CHAIN_AWAIT),
+        factory,
+      ),
       factory,
     };
   }
@@ -330,7 +338,7 @@ export class SharedKeyAnalysis {
         const direct = this.fetchCall(
           file,
           node,
-          (expression) => staticString(expression) !== null,
+          (expression) => staticString(expression, TYPE_PARENS_CHAIN_AWAIT) !== undefined,
         );
         if (direct?.groupKey.startsWith("key:")) {
           this.calls.push(direct);
@@ -344,28 +352,33 @@ export class SharedKeyAnalysis {
     const inline: Array<Node | null> = [];
     const meta: PageMeta = { layout: undefined, middleware: [] };
     for (const statement of statements) {
-      const call = unwrap(statement.type === "ExpressionStatement" ? statement.expression : null);
+      const call = unwrapExpression(
+        statement.type === "ExpressionStatement" ? statement.expression : null,
+        TYPE_PARENS_CHAIN_AWAIT,
+      );
       if (call?.type !== "CallExpression" || calleeName(call) !== "definePageMeta") continue;
-      const options = unwrap(call.arguments.at(0));
+      const options = unwrapExpression(call.arguments.at(0), TYPE_PARENS_CHAIN_AWAIT);
       if (options?.type !== "ObjectExpression") {
         meta.layout = null;
         continue;
       }
       const layout = property(options, "layout");
       if (layout) {
-        const value = unwrap(layout);
+        const value = unwrapExpression(layout, TYPE_PARENS_CHAIN_AWAIT);
         meta.layout =
-          value.type === "Literal" && value.value === false ? false : staticString(value);
+          value.type === "Literal" && value.value === false
+            ? false
+            : (staticString(value, TYPE_PARENS_CHAIN_AWAIT) ?? null);
       } else if (options.properties.some((item) => item.type === "SpreadElement")) {
         meta.layout = null;
       }
-      const middleware = unwrap(property(options, "middleware"));
+      const middleware = unwrapExpression(property(options, "middleware"), TYPE_PARENS_CHAIN_AWAIT);
       for (const item of middleware?.type === "ArrayExpression"
         ? middleware.elements
         : [middleware]) {
-        const value = unwrap(item);
+        const value = unwrapExpression(item, TYPE_PARENS_CHAIN_AWAIT);
         if (isFunctionNode(value)) inline.push(value.body);
-        const name = value ? staticString(value) : null;
+        const name = value ? staticString(value, TYPE_PARENS_CHAIN_AWAIT) : null;
         if (name) meta.middleware.push(name);
       }
     }
