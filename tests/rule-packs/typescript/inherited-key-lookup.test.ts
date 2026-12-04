@@ -650,3 +650,11 @@ test("ignores JavaScript files", async () => {
     await run("export function f(values, key) { return key in values }", "src/index.js"),
   ).toEqual([]);
 });
+
+test("accepts an own-key guard that exits the loop before an effect-free declaration", async () => {
+  expect(
+    await run(
+      "type Member = { key: string }\nexport function walk(members: Member[], from: Record<string, unknown>, to: Record<string, unknown>) { for (const member of members) { if (!Object.hasOwn(to, member.key)) continue; const before = Object.hasOwn(from, member.key) ? from[member.key] : undefined; use(before, to[member.key]) } }\ndeclare function use(...values: unknown[]): void",
+    ),
+  ).toEqual([]);
+});

@@ -162,9 +162,35 @@ function implies(
   return !!test && match(test, truth);
 }
 
+// `member.key`: a dotted read of a local value, used as data rather than called.
+function plainPath(node: MaybeNode): boolean {
+  const value = expression(node, true);
+  return (
+    value?.type === "Identifier" ||
+    (value?.type === "MemberExpression" && !value.computed && plainPath(value.object))
+  );
+}
+
 export function canCarryGuard(node: MaybeNode): boolean {
   const value = expression(node, true);
   if (value?.type === "Literal" || value?.type === "Identifier") return true;
+  // `record[key]` indexes data; a named member such as `.consume` may be a getter with effects.
+  if (value?.type === "MemberExpression")
+    return (
+      value.computed &&
+      expression(value.object, true).type === "Identifier" &&
+      (canCarryGuard(value.property) || plainPath(value.property))
+    );
+  if (value?.type === "CallExpression")
+    return (
+      !value.optional &&
+      calleeText(value.callee) === "Object.hasOwn" &&
+      value.arguments.every((argument) => canCarryGuard(argument) || plainPath(argument))
+    );
+  if (value?.type === "ConditionalExpression")
+    return (
+      canCarryGuard(value.test) && canCarryGuard(value.consequent) && canCarryGuard(value.alternate)
+    );
   if (value?.type === "UnaryExpression" && ["!", "typeof"].includes(value.operator))
     return canCarryGuard(value.argument);
   return (
@@ -187,9 +213,7 @@ function exits(node: MaybeNode): boolean {
 
 function canCarryGuardPastDeclarator(declaration: NodeOf<"VariableDeclarator">): boolean {
   return (
-    declaration.id.type === "Identifier" &&
-    (!declaration.init ||
-      ["Literal", "Identifier"].includes(expression(declaration.init, true).type))
+    declaration.id.type === "Identifier" && (!declaration.init || canCarryGuard(declaration.init))
   );
 }
 
