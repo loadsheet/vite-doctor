@@ -6,10 +6,9 @@ import type {
 } from "../primitives.js";
 import { dispatchTemplate } from "./template.js";
 import { getNodeVisitorKeys } from "./visitor-keys.js";
-import { setParent } from "../ast.js";
+import { isNode, type Node, setParent } from "../ast.js";
 
-type AstNode = Record<string, unknown> & { type: string };
-type NodeHandler = (node: AstNode) => void;
+type NodeHandler = (node: Node) => void;
 type HandlerTable = Map<string, NodeHandler[]>;
 
 const NON_SCRIPT_KEYS = new Set<string>([
@@ -55,12 +54,12 @@ function scriptHandlers(visitors: readonly RuleVisitor[]) {
   for (const visitor of visitors) {
     for (const key in visitor) {
       if (!isScriptVisitorKey(key)) continue;
-      const handler = (visitor as Record<string, unknown>)[key];
+      const handler: unknown = Reflect.get(visitor, key);
       if (typeof handler !== "function") continue;
       const isExit = key.endsWith(":exit");
       const table = isExit ? (exit ??= new Map()) : (enter ??= new Map());
       const type = isExit ? key.slice(0, -5) : key;
-      const bound = (node: AstNode) => handler.call(visitor, node);
+      const bound = (node: Node) => handler.call(visitor, node);
       const list = table.get(type);
       if (list) list.push(bound);
       else table.set(type, [bound]);
@@ -69,52 +68,55 @@ function scriptHandlers(visitors: readonly RuleVisitor[]) {
   return enter || exit ? { enter, exit } : undefined;
 }
 
-function dispatchScript(root: unknown, enter?: HandlerTable, exit?: HandlerTable) {
+function dispatchScript(
+  root: unknown,
+  enter: HandlerTable | undefined,
+  exit: HandlerTable | undefined,
+) {
+  if (!isNode(root)) return;
   // Linking every parent before any visitor runs lets rules walk up from nodes the walk has not
   // reached yet, which they could rely on before only because earlier rules had already walked.
-  const nodes: AstNode[] = [];
-  const subtreeEnds: number[] | undefined = exit ? [] : undefined;
-  collectScriptNodes(root, undefined, nodes, subtreeEnds);
-  if (!subtreeEnds) {
-    for (const node of nodes) {
-      const handlers = enter!.get(node.type);
-      if (handlers) for (const handler of handlers) handler(node);
-    }
+  const nodes: Node[] = [];
+  if (!exit) {
+    collectScriptNodes(root, undefined, nodes, undefined);
+    for (const node of nodes) runHandlers(enter, node);
     return;
   }
-  const open: number[] = [];
-  for (let index = 0; index < nodes.length; index++) {
-    while (open.length > 0 && subtreeEnds[open.at(-1)!]! <= index) runExit(nodes[open.pop()!]!);
-    const node = nodes[index]!;
-    const handlers = enter?.get(node.type);
-    if (handlers) for (const handler of handlers) handler(node);
-    open.push(index);
-  }
-  while (open.length > 0) runExit(nodes[open.pop()!]!);
+  const subtreeEnds: number[] = [];
+  collectScriptNodes(root, undefined, nodes, subtreeEnds);
+  // Each open entry is a node whose exit handlers wait for the end of its subtree.
+  const open: { node: Node; end: number }[] = [];
+  nodes.forEach((node, index) => {
+    for (let top = open.at(-1); top && top.end <= index; top = open.at(-1)) {
+      open.pop();
+      runHandlers(exit, top.node);
+    }
+    runHandlers(enter, node);
+    open.push({ node, end: subtreeEnds[index] });
+  });
+  for (let top = open.pop(); top; top = open.pop()) runHandlers(exit, top.node);
+}
 
-  function runExit(node: AstNode) {
-    const handlers = exit!.get(node.type);
-    if (handlers) for (const handler of handlers) handler(node);
-  }
+function runHandlers(table: HandlerTable | undefined, node: Node) {
+  const handlers = table?.get(node.type);
+  if (handlers) for (const handler of handlers) handler(node);
 }
 
 function collectScriptNodes(
-  node: unknown,
-  parent: AstNode | undefined,
-  nodes: AstNode[],
+  node: Node,
+  parent: Node | undefined,
+  nodes: Node[],
   subtreeEnds: number[] | undefined,
 ) {
-  if (!node || typeof node !== "object") return;
-  const typed = node as AstNode;
-  if (!typed.type) return;
-  if (parent) setParent(typed, parent);
-  const index = nodes.push(typed) - 1;
-  for (const key of getNodeVisitorKeys(typed)) {
-    const value = typed[key];
+  if (parent) setParent(node, parent);
+  const index = nodes.push(node) - 1;
+  for (const key of getNodeVisitorKeys(node)) {
+    const value: unknown = Reflect.get(node, key);
     if (Array.isArray(value)) {
-      for (const child of value) collectScriptNodes(child, typed, nodes, subtreeEnds);
-    } else if (value && typeof value === "object" && typeof (value as any).type === "string") {
-      collectScriptNodes(value, typed, nodes, subtreeEnds);
+      for (const child of value)
+        if (isNode(child)) collectScriptNodes(child, node, nodes, subtreeEnds);
+    } else if (isNode(value)) {
+      collectScriptNodes(value, node, nodes, subtreeEnds);
     }
   }
   if (subtreeEnds) subtreeEnds[index] = nodes.length;

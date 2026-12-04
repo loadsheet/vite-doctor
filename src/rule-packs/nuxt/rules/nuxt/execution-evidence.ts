@@ -1,4 +1,4 @@
-import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
+import { namedImportSource } from "../../../../core/internal/doctor-helpers/framework-calls.js";
 import type {
   RuleContext,
   TemplateElementNode,
@@ -26,7 +26,7 @@ import {
 import { isClientOnlyPath } from "./client-only-files.js";
 import { isVueUseClientCallbackExecution } from "./vueuse-callback-evidence.js";
 import { escapeRegExp } from "../../../../core/internal/utils.js";
-import { parentOf } from "../../../../core/ast.js";
+import { type Node, parentOf } from "../../../../core/ast.js";
 
 export type NuxtExecutionEvidence =
   | "setup-time"
@@ -569,10 +569,14 @@ function functionFlowsToTemplate(
         write.start >= reference.start
       )
         return;
-      let target = write.left;
+      let target: Node = write.left;
       const path: string[] = [];
-      while (target?.type === "MemberExpression") {
-        const key = target.computed ? target.property?.value : target.property?.name;
+      while (target.type === "MemberExpression") {
+        const key = target.computed
+          ? target.property.type === "Literal"
+            ? target.property.value
+            : undefined
+          : target.property.name;
         if (key === undefined) return;
         path.unshift(String(key));
         target = target.object;

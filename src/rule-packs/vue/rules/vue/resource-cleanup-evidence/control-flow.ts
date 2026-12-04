@@ -1,5 +1,5 @@
 import { isFunctionNode, type Node, type NodeOf, scopeNode } from "../../../../../core/ast.js";
-import { isClientGuardedExecution } from "../../../../../core/internal/doctor-helpers.js";
+import { isClientGuardedExecution } from "../../../../../core/internal/doctor-helpers/guard-context.js";
 import {
   type Acquisition,
   bodyOf,

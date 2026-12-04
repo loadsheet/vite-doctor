@@ -253,9 +253,7 @@ export function declaredVariables(scope: ScriptScope, node: Node): ScopeVariable
 
 /** A scope's program. oxc parsed it, so it has the oxc node types. */
 export function scopeProgram(scope: ScriptScope): Program {
-  // Boundary: ScriptScope types `ast` as any.
-  const program: Program = scope.ast;
-  return program;
+  return scope.ast;
 }
 
 /**
@@ -289,3 +287,19 @@ export function literalValueOf(
 ): NodeOf<"Literal">["value"] | undefined {
   return node?.type === "Literal" ? node.value : undefined;
 }
+
+/** Whether `predicate` holds for `root` or any node below it, in `walk` order. */
+export function hasNode(root: Node, predicate: (node: Node) => boolean): boolean {
+  let found = false;
+  walk(root, (node) => {
+    if (!found) found = predicate(node);
+    return !found;
+  });
+  return found;
+}
+
+/**
+ * `R` for a typed argument `T`. An untyped (`AnyNode`) argument keeps `any`, so code that still
+ * uses `AnyNode` keeps compiling until its directory is typed.
+ */
+export type TypedOr<T, R> = 0 extends 1 & T ? T : R;

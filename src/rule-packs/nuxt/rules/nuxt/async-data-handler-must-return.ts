@@ -1,3 +1,4 @@
+import { isFunctionNode } from "../../../../core/ast.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { fileScriptScope } from "../../../../core/internal/script-scope.js";
 import { diagnostics } from "../../diagnostics.js";
@@ -66,7 +67,9 @@ export const asyncDataHandlerMustReturn = createRule({
           const handler = call.arguments[handlerIndex];
           const options = call.arguments[handlerIndex + 1];
           if (
-            !FUNCTION_TYPES.has(handler?.type) ||
+            !isFunctionNode(handler) ||
+            // oxc types a function's body as nullable for `declare function`; an argument has one.
+            !handler.body ||
             handler.generator ||
             !runsDuringSsrWithoutFallback(options) ||
             returnsValue(handler) ||
@@ -95,8 +98,8 @@ export const asyncDataHandlerMustReturn = createRule({
               range: ctx.helpers.rangeFromOffsets(
                 ctx.file.path,
                 ctx.file.text,
-                handler.range[0],
-                handler.body.range[0],
+                handler.start,
+                handler.body.start,
               ),
               confidence: "proven",
             },

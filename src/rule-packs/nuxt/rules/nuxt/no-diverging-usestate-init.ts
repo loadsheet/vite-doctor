@@ -16,7 +16,7 @@ import { parseSfcFile } from "../../../../core/internal/sfc.js";
 import { workspaceViewRoot } from "../../../../core/internal/workspace-nuxt.js";
 import { diagnostics } from "../../diagnostics.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
-import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
+import { namedImportSource } from "../../../../core/internal/doctor-helpers/framework-calls.js";
 import { nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
 import type { AnyNode } from "./shared.js";
 import { parentOf } from "../../../../core/ast.js";

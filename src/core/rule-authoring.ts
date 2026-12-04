@@ -1,5 +1,13 @@
 import { nodeOffsets } from "./internal/utils.js";
-import { parentOf } from "./ast.js";
+import type { Program } from "oxc-parser";
+import {
+  type FunctionNode,
+  isFunctionNode,
+  isNode,
+  type Node,
+  parentOf,
+  type TypedOr,
+} from "./ast.js";
 
 export { namePattern } from "./internal/name-pattern.js";
 export {
@@ -14,14 +22,14 @@ export {
 
 export type AnyNode = any;
 
-const FN_OR_PROG_TYPES = new Set([
-  "Program",
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-]);
-
-export function findAncestor(node: AnyNode, predicate: (current: AnyNode) => boolean) {
+export function findAncestor<T extends Node | null | undefined>(
+  node: T,
+  predicate: (current: TypedOr<T, Node>) => boolean,
+): TypedOr<T, Node | null>;
+export function findAncestor(
+  node: Node | null | undefined,
+  predicate: (current: Node) => boolean,
+): Node | null {
   let current = parentOf(node) ?? node?.parent;
   while (current) {
     if (predicate(current)) return current;
@@ -30,33 +38,34 @@ export function findAncestor(node: AnyNode, predicate: (current: AnyNode) => boo
   return null;
 }
 
-export function nearestFunctionOrProgram(node: AnyNode): AnyNode {
-  let current = node;
-  while (current) {
-    if (FN_OR_PROG_TYPES.has(current.type)) return current;
-    current = parentOf(current);
+export function nearestFunctionOrProgram<T extends Node | null | undefined>(
+  node: T,
+): TypedOr<T, FunctionNode | Program | null>;
+export function nearestFunctionOrProgram(
+  node: Node | null | undefined,
+): FunctionNode | Program | null {
+  for (let current = node; current; current = parentOf(current)) {
+    if (current.type === "Program" || isFunctionNode(current)) return current;
   }
   return null;
 }
 
-export function walkScriptLocal(node: AnyNode, visit: (node: AnyNode) => void) {
+/** Visits every node in `node`, through every own field rather than the parser's child keys. */
+export function walkScriptLocal<T>(node: T, visit: (node: TypedOr<T, Node>) => void): void;
+export function walkScriptLocal(node: unknown, visit: (node: Node) => void): void {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
     for (const child of node) walkScriptLocal(child, visit);
     return;
   }
-  if (typeof node.type === "string") visit(node);
+  if (isNode(node)) visit(node);
   for (const [key, value] of Object.entries(node)) {
-    if (key === "__doctorParent") continue;
-    if (Array.isArray(value)) {
-      for (const child of value) walkScriptLocal(child, visit);
-    } else if (value && typeof value === "object") {
-      walkScriptLocal(value, visit);
-    }
+    if (key !== "__doctorParent") walkScriptLocal(value, visit);
   }
 }
 
-export function sourceForNode(node: AnyNode, source: string) {
+/** The source text of a script or template node, or "" when it has no offsets. */
+export function sourceForNode(node: unknown, source: string) {
   const offsets = nodeOffsets(node);
   return offsets ? source.slice(offsets.start, offsets.end) : "";
 }

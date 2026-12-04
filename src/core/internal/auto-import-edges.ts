@@ -259,7 +259,7 @@ async function collect(
         for (const specifier of node.specifiers) {
           if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
           const imported = specifier.imported;
-          const name = imported.name ?? imported.value;
+          const name = "name" in imported ? imported.name : imported.value;
           if (!owned.has(name)) continue;
           const [start, end] = imported.range as [number, number];
           const local = specifier.local.name;

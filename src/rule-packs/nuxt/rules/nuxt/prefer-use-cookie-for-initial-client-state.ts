@@ -8,7 +8,7 @@ import {
 } from "./shared.js";
 import { hasNoSsrCaller, isNuxtUiShortcutCallback } from "./evidence.js";
 import { nuxtStateInitializer } from "./no-diverging-usestate-init.js";
-import { returnsDefinedOnServer } from "../../../../core/internal/doctor-helpers.js";
+import { returnsDefinedOnServer } from "../../../../core/internal/doctor-helpers/server-values.js";
 
 export const preferUseCookieForInitialClientState = createRule({
   meta: {

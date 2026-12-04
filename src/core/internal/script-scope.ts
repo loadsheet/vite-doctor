@@ -19,7 +19,7 @@ export type ScopeDialect = "ts" | "tsx" | "jsx";
 
 export interface ScriptScope {
   /** A TS-ESTree Program: nodes carry `range`, and parentheses produce no nodes. */
-  ast: any;
+  ast: Program;
   readonly scopeManager: ScopeManager;
   readonly visitorKeys: ScopeVisitorKeys;
   /** The scope reference for each identifier node in `ast`. */
@@ -36,14 +36,10 @@ let scopeTools:
 
 // Deferred so that registering Rule Packs does not load scope analysis on every run.
 function loadScopeTools() {
-  return (scopeTools ??= {
-    analyze: (
-      require("@typescript-eslint/scope-manager") as typeof import("@typescript-eslint/scope-manager")
-    ).analyze,
-    visitorKeys: (
-      require("@typescript-eslint/visitor-keys") as typeof import("@typescript-eslint/visitor-keys")
-    ).visitorKeys,
-  });
+  if (scopeTools) return scopeTools;
+  const scopeManager: typeof import("@typescript-eslint/scope-manager") = require("@typescript-eslint/scope-manager");
+  const visitorKeys: typeof import("@typescript-eslint/visitor-keys") = require("@typescript-eslint/visitor-keys");
+  return (scopeTools = { analyze: scopeManager.analyze, visitorKeys: visitorKeys.visitorKeys });
 }
 
 export function analyzeScriptProgram(
@@ -51,7 +47,9 @@ export function analyzeScriptProgram(
   sourceType: "module" | "script",
 ): ScopeManager {
   return loadScopeTools().analyze(
-    program as unknown as Parameters<typeof import("@typescript-eslint/scope-manager").analyze>[0],
+    // Boundary: scope-manager types its input as a TS-ESTree Program. oxc parses with
+    // `astType: "ts"` into that shape, but its own types do not say so.
+    program as never,
     // Rules read an unresolved reference as a global. Since scope-manager 8.74, the default lib
     // declares value globals such as `JSON` and `Map`, so their references resolve instead.
     { sourceType, lib: [] },
@@ -196,6 +194,7 @@ function fileMemo(file: SourceFileHandle): FileMemo {
 export function perFile<T>(ctx: RuleContext, key: string, compute: () => T): T {
   const values = fileMemo(ctx.file).values;
   if (!values.has(key)) values.set(key, compute());
+  // Each key is computed by one caller, so the stored value has that caller's type.
   return values.get(key) as T;
 }
 
@@ -249,6 +248,7 @@ export function fileScriptScope(ctx: RuleContext): ScriptScope | null {
 
 /** Whether the script source could spell a name matched by `pattern` (see `namePattern`). */
 export function scriptMayName(ctx: RuleContext, pattern: RegExp): boolean {
+  // SfcHandle types `descriptor` as unknown; the SFC loader stores a compiler-sfc descriptor there.
   const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
   if (!descriptor) return pattern.test(ctx.file.text);
   return [descriptor.script, descriptor.scriptSetup].some(
