@@ -8,10 +8,8 @@ import {
 import { inferNuxtAppSourceDirectory } from "./app-source-directory.js";
 import type { Expression } from "oxc-parser";
 import type { Node, NodeOf } from "../../../../core/ast.js";
-import { isInside } from "./file-classification.js";
+import { isInside } from "../../../../core/project-paths.js";
 import { NUXT_APP_DIRS, toPosixPath } from "./shared.js";
-
-export { isInside };
 
 const ROOT_RELATIVE_ALIASES = new Set(["~~", "@@"]);
 const SRC_RELATIVE_ALIASES = new Set(["~", "@"]);

@@ -20,13 +20,13 @@ import {
 } from "../../../../core/ast.js";
 import { BROWSER_GLOBALS, toPosixPath } from "./shared.js";
 import {
-  isInside,
   layerFor,
   resolveSpecifier,
   sideOf,
   type BoundaryFile,
   type LayerDirs,
 } from "./import-boundaries.js";
+import { isInside } from "../../../../core/project-paths.js";
 
 /** What makes an app module unusable in the server bundle, and the import chain that reaches it. */
 export interface AppOnlyUse {

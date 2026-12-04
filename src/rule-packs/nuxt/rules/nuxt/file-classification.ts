@@ -6,6 +6,7 @@ import { selectScanFiles } from "../../../../core/internal/source-inventory.js";
 import { walkScriptLocal } from "../../../../core/rule-authoring.js";
 import type { Program } from "oxc-parser";
 import { isNodeOf } from "../../../../core/ast.js";
+import { isInside } from "../../../../core/project-paths.js";
 import { dirname, join, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { projectWorkspacePackages } from "../../../../core/internal/applicability.js";
@@ -366,10 +367,6 @@ function isRuntimeAppPath(source: NuxtAppSource, file: string, appPath: string) 
   if (appPath.startsWith("app/") || /^(app|error)\.vue$/.test(appPath)) return true;
   const [first] = appPath.split("/");
   return !!first && NUXT_APP_DIRS.has(first);
-}
-
-export function isInside(file: string, dir: string) {
-  return file === dir || file.startsWith(`${dir}/`);
 }
 
 function isContentDocsPath(relativePath: string, sourceKind: string | undefined) {

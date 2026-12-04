@@ -7,13 +7,13 @@ import {
   type ScriptScope,
 } from "../../../../core/internal/script-scope.js";
 import {
-  isInside,
   layerFor,
   resolveSpecifier,
   type BoundaryFile,
   type ImportNode,
   type LayerDirs,
 } from "./import-boundaries.js";
+import { isInside } from "../../../../core/project-paths.js";
 import { existingModule } from "./app-only-evidence.js";
 
 const MAX_LOOKUPS = 200;
