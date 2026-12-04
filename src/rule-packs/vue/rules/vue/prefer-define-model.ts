@@ -120,7 +120,13 @@ function vModelDefaultValueProp(
       options.type === "ObjectExpression" &&
       options.properties.every((option) => {
         const name = propertyName(option);
-        return name !== undefined && name !== "defaultValue" && name !== "__proto__";
+        return (
+          option.type === "Property" &&
+          !option.computed &&
+          name !== undefined &&
+          name !== "defaultValue" &&
+          name !== "__proto__"
+        );
       })
     )
       return null;
@@ -148,7 +154,9 @@ function isVueUseModelCallee(
 
 function defineModelCall(prop: ModelProp): string {
   const args = [
-    ...(prop.name === "modelValue" ? [] : [`'${prop.name}'`]),
+    ...(prop.name === "modelValue"
+      ? []
+      : [`'${JSON.stringify(prop.name).slice(1, -1).replaceAll("'", "\\'")}'`]),
     ...(prop.options ? [prop.options] : []),
   ];
   return `defineModel${prop.typeArgument ? `<${prop.typeArgument}>` : ""}(${args.join(", ")})`;
@@ -190,7 +198,7 @@ function declaredModelProps(
       if (
         options.some((option) => {
           const key = propertyName(option);
-          return key === "get" || key === "set";
+          return option.type !== "Property" || option.computed || key === "get" || key === "set";
         })
       )
         return [];
@@ -261,7 +269,14 @@ function typeModelProps(
     parent.callee.name === "withDefaults" &&
     parent.arguments.at(0) === call;
   const defaults = hasDefaults ? staticProperties(parent.arguments.at(1)) : [];
-  if (!defaults) return [];
+  if (
+    !defaults ||
+    defaults.some(
+      (property) =>
+        property.type !== "Property" || (property.computed && property.key.type !== "Literal"),
+    )
+  )
+    return [];
   const defaultProperties = new Map(defaults.map((property) => [propertyName(property), property]));
   return (typeMembers(type, types, new Set()) ?? []).flatMap((member: Node): ModelProp[] => {
     if (member.type !== "TSPropertySignature") return [];

@@ -62,11 +62,7 @@ test.each([
     "useVModel(props, 'modelValue', emit, { defaultValue: 1 } satisfies object)",
     [],
   ],
-  [
-    "a computed option key",
-    "useVModel(props, 'modelValue', emit, { ['passive']: true })",
-    ["Use defineModel({ type: String })."],
-  ],
+  ["a computed option key", "useVModel(props, 'modelValue', emit, { ['passive']: true })", []],
   ["a spread option", "useVModel(props, 'modelValue', emit, { ...options })", []],
 ])("VUE0014 reads %s", async (_, call, expected) => {
   const result = await suggestions(
@@ -98,6 +94,11 @@ test.each([
     ["Use defineModel({ type: String })."],
   ],
   [
+    "a quoted model name",
+    `defineProps({ ["display'name"]: String })\ndefineEmits(["update:display'name"])`,
+    ["Use defineModel('display\\'name', { type: String })."],
+  ],
+  [
     "a getter option",
     "defineProps({ modelValue: { type: String, get() {} } })\ndefineEmits(['update:modelValue'])",
     [],
@@ -114,6 +115,27 @@ test.each([
   ],
 ])("VUE0014 reads %s", async (_, script, expected) => {
   expect(await suggestions(`const events = []\n${script}`)).toEqual(expected);
+});
+
+test("VUE0014 does not move computed prop options into defineModel", async () => {
+  const result = await runVueSfcRuleFixture(
+    preferDefineModel,
+    `<script>function makeValidator() { return () => true }</script>
+<script setup>
+defineProps({ modelValue: { ['type']: String, validator: makeValidator() } })
+defineEmits(['update:modelValue'])
+</script>`,
+  );
+  expect(result.diagnostics).toEqual([]);
+});
+
+test("VUE0014 does not replace a VueUse ref with cloned deep updates", async () => {
+  expect(
+    await suggestions(`import { useVModel } from '@vueuse/core'
+const props = defineProps({ modelValue: Object })
+const emit = defineEmits(['update:modelValue'])
+useVModel(props, 'modelValue', emit, { ['passive']: true, deep: true, clone: true })`),
+  ).toEqual([]);
 });
 
 test.each([
@@ -141,6 +163,16 @@ test.each([
     "a getter default",
     "withDefaults(defineProps<{ modelValue?: string }>(), { get modelValue() { return 'a' } })\ndefineEmits<{ 'update:modelValue': [string] }>()",
     [],
+  ],
+  [
+    "a computed template default Vue cannot resolve",
+    "withDefaults(defineProps<{value?: string}>(), {[`value`]: 'abc'})\ndefineEmits(['update:value'])",
+    [],
+  ],
+  [
+    "a computed string default Vue resolves",
+    "withDefaults(defineProps<{value?: string}>(), {['value']: 'abc'})\ndefineEmits(['update:value'])",
+    ["Use defineModel<string>('value', { default: 'abc' })."],
   ],
 ])("VUE0014 reads %s", async (_, script, expected) => {
   const result = await runVueSfcRuleFixture(

@@ -8,10 +8,9 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
-  walk,
 } from "../../../../../core/ast.js";
 import { type ScriptModule } from "./index.js";
-import { parentOrImported, SSR_WRAPPERS } from "./syntax.js";
+import { parentOrImported, SSR_WRAPPERS, walkRuntime } from "./syntax.js";
 
 type Declarator = NodeOf<"VariableDeclarator">;
 
@@ -113,7 +112,7 @@ export function moduleName(name: ModuleExportName): string {
 export function defaultValues(param: Node | undefined): Node[] {
   const values: Node[] = [];
   if (param)
-    walk(param, (child) => {
+    walkRuntime(param, (child) => {
       if (child.type === "AssignmentPattern") values.push(child.right);
       return !isFunctionNode(child);
     });
@@ -134,7 +133,7 @@ export function reassignments(
   const values: Node[] = [];
   const body = isFunctionNode(scope) ? scope.body : scope;
   if (body)
-    walk(body, (child) => {
+    walkRuntime(body, (child) => {
       if (isFunctionNode(child)) return false;
       if (child.type === "AssignmentExpression") {
         const left = unwrapExpression(child.left, SSR_WRAPPERS);

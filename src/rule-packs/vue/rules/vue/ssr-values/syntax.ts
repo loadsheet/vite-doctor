@@ -2,6 +2,7 @@ import {
   isNode,
   parentOf,
   unwrapExpression,
+  walk,
   type Node,
   type WrapperSet,
 } from "../../../../../core/ast.js";
@@ -17,6 +18,22 @@ export const SSR_WRAPPERS: WrapperSet = new Set([
   "ChainExpression",
 ]);
 const WRAPPER_TYPES: ReadonlySet<string> = SSR_WRAPPERS;
+
+export function walkRuntime(root: Node, visit: (node: Node) => boolean | void): void {
+  walk(root, (node, parent) => {
+    if (
+      node.type === "TSInterfaceDeclaration" ||
+      node.type === "TSTypeAliasDeclaration" ||
+      (parent &&
+        (("typeAnnotation" in parent && parent.typeAnnotation === node) ||
+          ("returnType" in parent && parent.returnType === node) ||
+          ("typeParameters" in parent && parent.typeParameters === node) ||
+          ("typeArguments" in parent && parent.typeArguments === node)))
+    )
+      return false;
+    return visit(node);
+  });
+}
 
 /** Whether `node` is part of an `h()` call or JSX inside `fn`. */
 export function isVnodeContent(node: Node, fn?: Node): boolean {

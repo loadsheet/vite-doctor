@@ -7,7 +7,6 @@ import {
   type NodeOf,
   memberName,
   propertyKeyOrIndex,
-  walk,
 } from "../../../../../core/ast.js";
 import { parseScriptResult } from "../../../../../core/internal/script.js";
 import {
@@ -34,6 +33,7 @@ import {
   isVnodeContent,
   linkParents,
   SSR_WRAPPERS,
+  walkRuntime,
 } from "./syntax.js";
 
 export type PropertyPath = readonly (string | null)[];
@@ -69,7 +69,7 @@ export function expression(
     const projected = projectedExpression(state, root, module, seen, depth, path);
     if (projected) return projected;
   }
-  walk(root, (child) => {
+  walkRuntime(root, (child) => {
     if (child !== root && isFunctionNode(child)) {
       if (isMethodCallback(child))
         for (const value of returnedValues(state, child, module, seen, depth))
@@ -298,7 +298,7 @@ export function returnedValues(
   if (fn.body?.type !== "BlockStatement")
     return expression(state, fn.body, module, seen, depth, path);
   const returned: Node[] = [];
-  walk(fn.body, (child) => {
+  walkRuntime(fn.body, (child) => {
     if (isFunctionNode(child) || child.type === "ClassBody") return false;
     if (child.type === "ReturnStatement" && child.argument) returned.push(child.argument);
     return true;

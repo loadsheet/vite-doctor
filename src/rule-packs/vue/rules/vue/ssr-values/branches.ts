@@ -4,11 +4,10 @@ import {
   unwrapExpression,
   type Node,
   type NodeOf,
-  walk,
 } from "../../../../../core/ast.js";
 import { objectProperty } from "./bindings.js";
 import { BROWSER_READS, type SsrValue } from "./index.js";
-import { isMethodCallback, parentOrImported, SSR_WRAPPERS } from "./syntax.js";
+import { isMethodCallback, parentOrImported, SSR_WRAPPERS, walkRuntime } from "./syntax.js";
 import { type PropertyPath } from "./trace.js";
 
 type Declarator = NodeOf<"VariableDeclarator">;
@@ -173,7 +172,7 @@ export function survivesServer(node: Node): boolean {
 /** Whether an expression tests the runtime: `typeof window`, `import.meta.client`, `isClient`. */
 function hasEnvironmentGuard(test: Node): boolean {
   let found = false;
-  walk(test, (node) => {
+  walkRuntime(test, (node) => {
     if (found || isFunctionNode(node)) return false;
     if (node.type === "UnaryExpression" && node.operator === "typeof") {
       const argument = unwrapExpression(node.argument, SSR_WRAPPERS);

@@ -465,6 +465,28 @@ test(`the ${ssrRules} Rules keep running in a single-package Vue SSR project`, a
   ).toEqual(["src/clock.ts"]);
 });
 
+test("uses runtime values and guards, not erased TypeScript, as SSR evidence", async () => {
+  const file = "packages/ui/src/RuntimeEvidence.vue";
+  const root = libraryWorkspace({
+    [file]: `<script setup lang="ts">
+import { ref } from 'vue'
+type isClient = boolean
+function identity<T>(value: T) { return value }
+const assertion = ref([{} as { [globalThis.window.Symbol.iterator]?: never }])
+const instantiation = ref([identity<{ [globalThis.window.Symbol.iterator]?: never }>])
+const erasedGuard = ref((false as isClient) ? window.innerWidth : 0)
+const runtimeRead = ref([(globalThis.window.innerWidth as number)])
+const runtimeGuard = ref((typeof window !== 'undefined') ? window.innerWidth as number : 0)
+</script>
+<template><div>{{ [assertion, instantiation, erasedGuard, runtimeRead, runtimeGuard] }}</div></template>`,
+  });
+
+  expect(await ssrDiagnostics(root)).toEqual([
+    `vue/ssr/no-setup-state-from-browser-read:${file}:8`,
+    `vue/ssr/no-setup-state-from-browser-read:${file}:9`,
+  ]);
+});
+
 test("tracks first-render values by binding, selected property and execution", async () => {
   const root = libraryWorkspace({
     "packages/ui/src/provenance.ts": `import { defineComponent, h, ref as vueRef, onMounted, computed, watch as ref } from "vue";
