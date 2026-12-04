@@ -114,6 +114,23 @@ function vueScriptOwner(id: string) {
   if (query.has("vue") && query.get("type") === "script" && !query.has("src")) return file;
 }
 
+interface PluginState {
+  readonly options: ViteDoctorSurfaceOptions;
+  readonly inspectBuild: boolean;
+  config: ResolvedConfig | undefined;
+  ran: boolean;
+  serveRun: ServeDoctorRun | undefined;
+  buildReports: BuildReports;
+  readonly watchReports: WeakMap<BuildTarget, BuildReports>;
+  privateMaps: WeakSet<object>;
+  stubResolutions: WeakMap<object, Map<string, string>>;
+  buildImports: WeakMap<object, BuildImports>;
+  readonly checkedTargets: WeakSet<BuildTarget>;
+  readonly warningBudgets: WeakMap<Plugin, Set<string>>;
+}
+
+type BuildReports = ReturnType<typeof newBuildReports>;
+
 function newBuildReports() {
   return {
     pending: Promise.resolve(),
@@ -168,24 +185,28 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
       "The Vite Doctor plugin's mcp option was removed. Remove it from doctor() and run `npx is-mcp-ok <url>` to check a running MCP server.",
     );
   }
-  let config: ResolvedConfig | undefined;
-  let ran = false;
-  let serveRun: ServeDoctorRun | undefined;
-  let buildReports = newBuildReports();
-  const watchReports = new WeakMap<BuildTarget, ReturnType<typeof newBuildReports>>();
-  let privateMaps = new WeakSet<object>();
-  let stubResolutions = new WeakMap<object, Map<string, string>>();
-  let buildImports = new WeakMap<object, BuildImports>();
-  const inspectBuild =
-    options.enabled !== false &&
-    shouldRun(options.run ?? "build", "build") &&
-    wantsBuildEvidence(options.rules);
-  const checkedTargets = new WeakSet<BuildTarget>();
-  const warningBudgets = new WeakMap<Plugin, Set<string>>();
+  const state: PluginState = {
+    options,
+    inspectBuild:
+      options.enabled !== false &&
+      shouldRun(options.run ?? "build", "build") &&
+      wantsBuildEvidence(options.rules),
+    config: undefined,
+    ran: false,
+    serveRun: undefined,
+    buildReports: newBuildReports(),
+    watchReports: new WeakMap(),
+    privateMaps: new WeakSet(),
+    stubResolutions: new WeakMap(),
+    buildImports: new WeakMap(),
+    checkedTargets: new WeakSet(),
+    warningBudgets: new WeakMap(),
+  };
 
   function sessionPlugin(resolved: ResolvedConfig) {
     return (
-      resolved.environments && resolved.plugins.find((candidate) => warningBudgets.has(candidate))
+      resolved.environments &&
+      resolved.plugins.find((candidate) => state.warningBudgets.has(candidate))
     );
   }
 
@@ -210,7 +231,7 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
   ) {
     const maxWarnings = options.maxWarnings;
     const session = maxWarnings === undefined ? undefined : sessionPlugin(resolved);
-    const sessionWarnings = warnings ?? (session && warningBudgets.get(session));
+    const sessionWarnings = warnings ?? (session && state.warningBudgets.get(session));
     if (sessionWarnings) for (const warning of outcome.warningKeys) sessionWarnings.add(warning);
     const overBudget =
       sessionWarnings && maxWarnings !== undefined && sessionWarnings.size > maxWarnings;
@@ -242,7 +263,7 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
       const outcome = await runBuild(builder.config, targets);
       if (outcome.needsHostImportResolution) return;
       reportBuild(builder.config, outcome, (message) => this.error(message));
-      for (const target of targets) checkedTargets.add(target);
+      for (const target of targets) state.checkedTargets.add(target);
     },
   } satisfies NonNullable<Plugin["buildApp"]>;
 
@@ -250,13 +271,13 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
     name: "vite-doctor",
     sharedDuringBuild: options.maxWarnings !== undefined,
     async configResolved(resolved) {
-      config = resolved;
+      state.config = resolved;
       await captureNuxtAppSource(resolved);
-      ran = false;
-      buildReports = newBuildReports();
-      privateMaps = new WeakSet();
-      stubResolutions = new WeakMap();
-      buildImports = new WeakMap();
+      state.ran = false;
+      state.buildReports = newBuildReports();
+      state.privateMaps = new WeakSet();
+      state.stubResolutions = new WeakMap();
+      state.buildImports = new WeakMap();
       if (
         resolved.command !== "build" ||
         options.maxWarnings === undefined ||
@@ -270,50 +291,50 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
         Object.getPrototypeOf(plugin),
         Object.getOwnPropertyDescriptors(plugin),
       ) as Plugin;
-      warningBudgets.set(session, new Set());
+      state.warningBudgets.set(session, new Set());
       plugins[index] = session;
     },
     configureServer(server) {
       if (options.enabled === false || !shouldRun(options.run ?? "build", "serve")) return;
       // Nuxt's serial dev builds pair the client dev server with an SSR-only companion server.
       if (server.config.build.ssr) return;
-      serveRun?.cancel();
-      serveRun = new ServeDoctorRun(server, options);
+      state.serveRun?.cancel();
+      state.serveRun = new ServeDoctorRun(server, options);
     },
     async buildStart() {
       const target = this.environment;
       if (options.enabled === false) return;
-      const resolved = target?.getTopLevelConfig() ?? config;
+      const resolved = target?.getTopLevelConfig() ?? state.config;
       if (!resolved || !shouldRun(options.run ?? "build", resolved.command)) return;
 
       if (resolved.command === "serve") {
-        const run = serveRun;
-        if (ran || run?.server.config !== resolved) return;
-        ran = true;
+        const run = state.serveRun;
+        if (state.ran || run?.server.config !== resolved) return;
+        state.ran = true;
         run.startAfterListening();
         return;
       }
       const watch = target && this.meta.watchMode ? newBuildReports() : undefined;
-      if (target && watch) watchReports.set(target, watch);
-      if (!watch && (target ? checkedTargets.has(target) : ran)) return;
+      if (target && watch) state.watchReports.set(target, watch);
+      if (!watch && (target ? state.checkedTargets.has(target) : state.ran)) return;
       const outcome = await runBuild(resolved, target ? [target] : undefined);
       if (outcome.needsHostImportResolution && typeof this.getModuleInfo === "function") {
-        buildImports.set(target ?? resolved, new Map());
+        state.buildImports.set(target ?? resolved, new Map());
       } else {
         reportBuild(resolved, outcome, (message) => this.error(message), watch?.warnings);
       }
       if (watch) return;
-      if (target) checkedTargets.add(target);
-      else ran = true;
+      if (target) state.checkedTargets.add(target);
+      else state.ran = true;
     },
     async buildEnd(error) {
       const target = this.environment;
-      const resolved = target?.getTopLevelConfig() ?? config;
+      const resolved = target?.getTopLevelConfig() ?? state.config;
       if (resolved?.command !== "build") return;
       const key = target ?? resolved;
-      const imports = buildImports.get(key);
+      const imports = state.buildImports.get(key);
       if (!imports) return;
-      buildImports.delete(key);
+      state.buildImports.delete(key);
       if (error) return;
       const outcome = await runBuild(
         resolved,
@@ -324,7 +345,7 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
         resolved,
         outcome,
         (message) => this.error(message),
-        target && watchReports.get(target)?.warnings,
+        target && state.watchReports.get(target)?.warnings,
       );
     },
     shouldTransformCachedModule({
@@ -334,16 +355,16 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
       id: string;
       resolvedSources?: Record<string, CachedResolution>;
     }) {
-      const key = this.environment ?? config;
-      const imports = key && buildImports.get(key);
+      const key = this.environment ?? state.config;
+      const imports = key && state.buildImports.get(key);
       if (imports && resolvedSources) imports.set(id, new Map(Object.entries(resolvedSources)));
     },
     resolveId: {
       order: "pre",
       async handler(source, importer, context) {
         const env = this.environment;
-        const key = env ?? config;
-        const imports = key && buildImports.get(key);
+        const key = env ?? state.config;
+        const imports = key && state.buildImports.get(key);
         const observeImport =
           imports &&
           importer &&
@@ -352,7 +373,7 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
           !importer.split("/").includes("node_modules") &&
           (!("kind" in context) || context.kind === "import-statement");
         const inspectStub =
-          inspectBuild &&
+          state.inspectBuild &&
           this.meta.rolldownVersion &&
           env?.config.consumer === "client" &&
           env.config.command === "build" &&
@@ -372,8 +393,8 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
           }
         }
         if (inspectStub && env && resolution && !resolution.external) {
-          let resolutions = stubResolutions.get(env);
-          if (!resolutions) stubResolutions.set(env, (resolutions = new Map()));
+          let resolutions = state.stubResolutions.get(env);
+          if (!resolutions) state.stubResolutions.set(env, (resolutions = new Map()));
           resolutions.set(`${importer}\0${source}`, resolution.id);
         }
         return resolution;
@@ -384,7 +405,7 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
       handler(output) {
         const env = this.environment;
         if (
-          !inspectBuild ||
+          !state.inspectBuild ||
           !this.meta.rolldownVersion ||
           this.meta.watchMode ||
           env?.config.consumer !== "client" ||
@@ -396,14 +417,14 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
           )?.outputOptions !== plugin.outputOptions
         )
           return;
-        privateMaps.add(env);
+        state.privateMaps.add(env);
         return { ...output, sourcemap: "hidden" };
       },
     },
     generateBundle: {
       order: "post",
       async handler(output, bundle) {
-        if (!inspectBuild || !this.meta.rolldownVersion) return;
+        if (!state.inspectBuild || !this.meta.rolldownVersion) return;
         const env = this.environment;
         if (env?.config.consumer !== "client") return;
         const resolved = env.getTopLevelConfig();
@@ -414,13 +435,13 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
           bundle,
           resolved.root,
           env.name,
-          privateMaps.delete(env) && output.sourcemap === "hidden",
-          stubResolutions.get(env),
+          state.privateMaps.delete(env) && output.sourcemap === "hidden",
+          state.stubResolutions.get(env),
         );
         if (!environment.browserStubReads.length && !missingMapIds.size) return;
 
-        const watch = watchReports.get(env);
-        const reports = watch ?? buildReports;
+        const watch = state.watchReports.get(env);
+        const reports = watch ?? state.buildReports;
         return (reports.pending = reports.pending.then(async () => {
           const evidence = { root: resolved.root, environments: [environment] };
           const extensions = surfaceExtensions(resolved, options);
@@ -463,11 +484,11 @@ export function doctor(options: ViteDoctorSurfaceOptions = {}): Plugin {
     buildApp,
     closeBundle() {
       if (
-        serveRun &&
-        (this.environment?.getTopLevelConfig() ?? config) === serveRun.server.config
+        state.serveRun &&
+        (this.environment?.getTopLevelConfig() ?? state.config) === state.serveRun.server.config
       ) {
-        serveRun.cancel();
-        serveRun = undefined;
+        state.serveRun.cancel();
+        state.serveRun = undefined;
       }
     },
   };
