@@ -364,12 +364,6 @@ function callbackResultFlowsToTemplate(
   return false;
 }
 
-// The key a property or method definition spells, with private names as their name.
-function definitionKey(definition: NodeOf<"Property" | "MethodDefinition">) {
-  const { key } = definition;
-  return key.type === "PrivateIdentifier" ? key.name : coercedPropertyKey(key, definition.computed);
-}
-
 function functionMemberPath(
   fn: FunctionNode,
   binding: Node,
@@ -383,7 +377,7 @@ function functionMemberPath(
   ) {
     const parent = parents.get(current);
     if (parent?.type !== "Property" && parent?.type !== "MethodDefinition") continue;
-    const key = definitionKey(parent);
+    const key = coercedPropertyKey(parent.key, parent.computed);
     if (key === undefined) return undefined;
     memberPath.unshift(key);
   }
@@ -441,7 +435,7 @@ function instanceMethodShadowed(
     )
   )
     return true;
-  const methodName = definitionKey(method);
+  const methodName = coercedPropertyKey(method.key, method.computed);
   const root = rootOf(instance, parents);
   return scriptNodesOfType(root, "AssignmentExpression").some((write) => {
     if (write.start >= original.start) return false;

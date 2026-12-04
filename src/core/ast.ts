@@ -180,13 +180,14 @@ export function propertyKeyOrIndex(
   return propertyKey(key, computed, wrappers);
 }
 
-/** A static property key with literal keys coerced to strings as in JavaScript. */
+/** A static key with literals coerced to strings, and private identifiers read by name. */
 export function coercedPropertyKey(
   key: Node | null | undefined,
   computed: boolean,
   wrappers?: WrapperSet,
 ): string | undefined {
   const value = wrappers ? unwrapExpression(key, wrappers) : key;
+  if (!computed && value?.type === "PrivateIdentifier") return value.name;
   return value?.type === "Literal" ? String(value.value) : propertyKey(value, computed);
 }
 

@@ -33,6 +33,18 @@ const time = Clock[true]()
 });
 
 test.each([
+  ["field", "static #time: number", "Clock.#time = Date.now(); return Clock.#time"],
+  ["method", "static #read() { return Date.now() }", "return Clock.#read()"],
+])("follows a private static %s into rendered output", async (_kind, member, body) => {
+  expect(
+    await reportedLines(`<script setup lang="ts">
+class Clock { ${member}; static render() { ${body} } }
+const time = Clock.render()
+</script><template>{{ time }}</template>`),
+  ).toEqual([2]);
+});
+
+test.each([
   ["new Date(value.year, value.month - 1, 1)"],
   ["new Date(value)"],
   ["new Date(now.value - 844 * 1_000)"],
