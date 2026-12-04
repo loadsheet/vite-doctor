@@ -233,7 +233,7 @@ function usesFullPath(
     isSkippedOperation(node) {
       return node.type === "Identifier" && isPatternDeclarator(bindingOf(node));
     },
-    isSource(node) {
+    isSource(node: AnyNode) {
       if (staticMemberName(node) === "fullPath") {
         const object = unwrapExpression(node.object, TYPE_AND_PARENS);
         if (isCallTo(object, "useRoute", isRouterSource)) return true;
