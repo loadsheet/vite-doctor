@@ -1,8 +1,15 @@
 import type { RuleContext } from "../../../../core/index.js";
 import { resolveLexicalBinding } from "../../../../core/internal/request-values.js";
 import { importedName } from "./module-scope-state.js";
-import { type AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import { createRule, nearestFunctionOrProgram, report } from "./shared.js";
+import {
+  parentOf,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type FunctionNode,
+  type Node,
+} from "../../../../core/ast.js";
+import type { Program } from "oxc-parser";
 
 const DATA_COMPOSABLES = new Set(["useFetch", "useAsyncData"]);
 const NUXT_SOURCES = /^(?:#app|nuxt\/(?:dist\/)?app)(?:\/|\.[cm]?[jt]s$|$)/;
@@ -21,7 +28,7 @@ export const noAwaitInsideCustomWrapper = createRule({
   },
   create(ctx) {
     return {
-      AwaitExpression(node: AnyNode) {
+      AwaitExpression(node) {
         const wrapper = nearestFunctionOrProgram(node);
         if (!WRAPPER_NAME.test(functionName(wrapper) ?? "")) return;
         if (!awaitsDataComposable(ctx, node.argument, wrapper)) return;
@@ -39,7 +46,7 @@ export const noAwaitInsideCustomWrapper = createRule({
   },
 });
 
-function functionName(fn: AnyNode): string | null {
+function functionName(fn: FunctionNode | Program | null): string | null {
   if (fn?.type === "FunctionDeclaration") return fn.id?.name ?? null;
   if (fn?.type !== "FunctionExpression" && fn?.type !== "ArrowFunctionExpression") return null;
   let parent = parentOf(fn);
@@ -48,11 +55,11 @@ function functionName(fn: AnyNode): string | null {
     parent?.type === "VariableDeclarator" &&
     unwrapExpression(parent.init, TYPE_AND_PARENS) === fn
   )
-    return parent.id?.type === "Identifier" ? parent.id.name : null;
+    return parent.id.type === "Identifier" ? parent.id.name : null;
   return fn.id?.name ?? null;
 }
 
-function isDataComposableCall(ctx: RuleContext, expression: AnyNode) {
+function isDataComposableCall(ctx: RuleContext, expression: Node | null | undefined) {
   const node = unwrapExpression(expression, TYPE_AND_PARENS);
   if (node?.type !== "CallExpression") return false;
   const name = importedName(
@@ -64,15 +71,21 @@ function isDataComposableCall(ctx: RuleContext, expression: AnyNode) {
   return name !== null && DATA_COMPOSABLES.has(name);
 }
 
-function awaitsDataComposable(ctx: RuleContext, operand: AnyNode, wrapper: AnyNode) {
+function awaitsDataComposable(
+  ctx: RuleContext,
+  operand: Node,
+  wrapper: FunctionNode | Program | null,
+) {
   const argument = unwrapExpression(operand, TYPE_AND_PARENS);
   if (isDataComposableCall(ctx, argument)) return true;
-  if (argument?.type !== "Identifier") return false;
+  if (argument.type !== "Identifier") return false;
   const declarator = resolveLexicalBinding(argument);
+  const declaration = parentOf(declarator);
   return (
     declarator?.type === "VariableDeclarator" &&
-    declarator.id?.type === "Identifier" &&
-    parentOf(declarator)?.kind === "const" &&
+    declarator.id.type === "Identifier" &&
+    declaration?.type === "VariableDeclaration" &&
+    declaration.kind === "const" &&
     nearestFunctionOrProgram(declarator) === wrapper &&
     isDataComposableCall(ctx, declarator.init)
   );

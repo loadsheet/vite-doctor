@@ -1,5 +1,4 @@
 import {
-  AnyNode,
   createRule,
   isClientOnlyPath,
   isNuxtRuntimeFile,
@@ -26,7 +25,7 @@ export const preferUseCookieForInitialClientState = createRule({
     if (!isNuxtRuntimeFile(ctx) || isClientOnlyPath(ctx.file.relativePath) || !rendersOnServer(ctx))
       return;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (
           !ctx.helpers.isCall(node) ||
           !["localStorage.getItem", "sessionStorage.getItem"].includes(
