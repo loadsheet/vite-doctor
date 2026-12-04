@@ -1,11 +1,33 @@
 import type { RuleContext, RuleFileSystem } from "../../../../core/primitives.js";
+import type {
+  Argument,
+  Directive,
+  Expression,
+  ObjectExpression,
+  ObjectPropertyKind,
+  Program,
+  Statement,
+} from "oxc-parser";
 import { dirname, extname, join, relative, resolve } from "pathe";
+import {
+  defaultExportOf,
+  isFunctionNode,
+  isNode,
+  isNodeOf,
+  literalValueOf,
+  propertyName,
+  scopeNode,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { parseScriptSync } from "../../../../core/internal/script.js";
 import {
   analyzeScriptProgram,
   type ScopeReference,
 } from "../../../../core/internal/script-scope.js";
-import { AnyNode, createRule, toPosixPath, walkScriptLocal } from "./shared.js";
+import { exportedName } from "../../../../core/internal/shared-state-sources.js";
+import { createRule, toPosixPath, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
   // oxlint-disable-next-line no-restricted-imports -- compares config mtimes, so the Rule declares cacheScope "none".
@@ -53,9 +75,9 @@ export const noRouteMiddlewareApiSecurity = createRule({
           return;
         }
         const rootAppDir = rootConfig ? resolve(ctx.project.root, rootConfig.srcDir) : nuxt.appDir;
-        const rootMiddlewareDir = configurationCurrent
-          ? undefined
-          : resolve(rootAppDir, rootConfig!.middleware);
+        const rootMiddlewareDir = rootConfig
+          ? resolve(rootAppDir, rootConfig.middleware)
+          : undefined;
         const layers = configurationCurrent
           ? nuxt.layers
           : autoRegisteredNuxtLayers(ctx.project.root, ctx.fs).map((name) => {
@@ -179,49 +201,52 @@ export function rootMiddlewareConfiguration(
     .find((file) => fs.exists(file));
   const parsed = config ? parseScriptSync(config, fs.readText(config) ?? "") : undefined;
   if (parsed?.errors.length) return null;
-  const exported: AnyNode = parsed?.program.body.find(
-    (statement: AnyNode) => statement.type === "ExportDefaultDeclaration",
-  );
-  const value = exported?.declaration;
-  const options = value?.type === "CallExpression" ? value.arguments[0] : value;
+  const value = parsed ? defaultExportOf(parsed.program) : undefined;
+  const options = value?.type === "CallExpression" ? value.arguments.at(0) : value;
   if (config && options?.type !== "ObjectExpression") return null;
-  const property = (object: AnyNode, name: string): AnyNode =>
-    object?.type === "ObjectExpression"
-      ? object.properties.find(
-          (entry: AnyNode) =>
-            entry.type === "Property" &&
-            !entry.computed &&
-            (entry.key.name ?? entry.key.value) === name,
-        )?.value
-      : undefined;
-  const srcDir = property(options, "srcDir");
-  const directory = property(options, "dir");
-  const middleware = property(directory, "middleware");
-  const nitro = property(options, "nitro");
+  const srcDir = configProperty(options, "srcDir");
+  const directory = configProperty(options, "dir");
+  const middleware = configProperty(directory, "middleware");
+  const nitro = configProperty(options, "nitro");
+  const srcDirValue = literalValueOf(srcDir);
+  const middlewareValue = literalValueOf(middleware);
   if (
-    property(options, "serverDir") ||
-    property(options, "extends") ||
-    (srcDir && (srcDir.type !== "Literal" || typeof srcDir.value !== "string")) ||
+    configProperty(options, "serverDir") ||
+    configProperty(options, "extends") ||
+    (srcDir && typeof srcDirValue !== "string") ||
     (directory && directory.type !== "ObjectExpression") ||
-    (middleware && (middleware.type !== "Literal" || typeof middleware.value !== "string"))
+    (middleware && typeof middlewareValue !== "string")
   )
     return null;
+  const middlewareName = typeof middlewareValue === "string" ? middlewareValue : "middleware";
   return {
-    srcDir: srcDir?.value ?? defaultSourceDirectory(fs, root, middleware?.value ?? "middleware"),
-    middleware: middleware?.value ?? "middleware",
+    srcDir:
+      typeof srcDirValue === "string"
+        ? srcDirValue
+        : defaultSourceDirectory(fs, root, middlewareName),
+    middleware: middlewareName,
     customServerRegistration: Boolean(
       (nitro &&
         (nitro.type !== "ObjectExpression" ||
           nitro.properties.some(
-            (entry: AnyNode) =>
+            (entry) =>
               entry.type !== "Property" ||
               entry.computed ||
-              ["handlers", "scanDirs", "routes"].includes(entry.key.name ?? entry.key.value),
+              ["handlers", "scanDirs", "routes"].includes(propertyName(entry) ?? ""),
           ))) ||
-      property(options, "serverHandlers") ||
-      property(options, "devServerHandlers"),
+      configProperty(options, "serverHandlers") ||
+      configProperty(options, "devServerHandlers"),
     ),
   };
+}
+
+// The value of the first non-computed property `name` in an object literal config.
+function configProperty(object: Node | null | undefined, name: string): Expression | undefined {
+  if (object?.type !== "ObjectExpression") return undefined;
+  for (const entry of object.properties)
+    if (entry.type === "Property" && !entry.computed && propertyName(entry) === name)
+      return entry.value;
+  return undefined;
 }
 
 function defaultSourceDirectory(fs: RuleFileSystem, root: string, middleware: string): string {
@@ -360,17 +385,18 @@ const CALLER_READER = /session|cookie|token|bearer|authoriz|auth|currentUser/i;
 const CALLER_HEADER = /^(?:authorization|cookie|x-api-key)$/i;
 const CREDENTIAL_NAME = /authorization|cookie|token|credential|apikey|api_key|bearer/i;
 
-function staticPropertyName(node: AnyNode): string {
+function staticPropertyName(node: Node): string {
+  if (node.type !== "MemberExpression" && node.type !== "Property") return "";
   const key = node.type === "MemberExpression" ? node.property : node.key;
-  if (!node.computed && key?.type === "Identifier") return key.name;
-  return key?.type === "Literal" && typeof key.value === "string" ? key.value : "";
+  if (!node.computed && key.type === "Identifier") return key.name;
+  return key.type === "Literal" && typeof key.value === "string" ? key.value : "";
 }
 
 type ScriptReferences = Map<unknown, ScopeReference>;
 
 const referencesByProgram = new WeakMap<object, ScriptReferences>();
 
-function scriptReferences(program: AnyNode): ScriptReferences {
+function scriptReferences(program: Program): ScriptReferences {
   let references = referencesByProgram.get(program);
   if (!references) {
     references = new Map(
@@ -385,14 +411,14 @@ function scriptReferences(program: AnyNode): ScriptReferences {
 
 function serverImportName(
   references: ScriptReferences,
-  callee: AnyNode,
+  callee: Node | null | undefined,
   sources: string[],
 ): string | undefined {
   if (callee?.type !== "Identifier") return;
   const reference = references.get(callee);
   if (!reference) return;
   if (!reference.resolved) return callee.name;
-  const definition = reference.resolved.defs[0];
+  const definition = reference.resolved.defs.at(0);
   if (
     definition?.type === "ImportBinding" &&
     definition.node.type === "ImportSpecifier" &&
@@ -406,10 +432,15 @@ function serverImportName(
   }
 }
 
-function localConst(references: ScriptReferences, node: AnyNode): AnyNode {
+function localConst(
+  references: ScriptReferences,
+  node: Node | null | undefined,
+): NodeOf<"VariableDeclarator"> | undefined {
   if (node?.type !== "Identifier") return;
-  const definition = references.get(node)?.resolved?.defs[0];
-  if (definition?.type === "Variable" && definition.parent.kind === "const") return definition.node;
+  const definition = references.get(node)?.resolved?.defs.at(0);
+  if (definition?.type !== "Variable" || definition.parent.kind !== "const") return;
+  const declarator = scopeNode(definition.node);
+  return declarator.type === "VariableDeclarator" ? declarator : undefined;
 }
 
 function readsCaller(ctx: RuleContext, file: string): boolean {
@@ -418,19 +449,20 @@ function readsCaller(ctx: RuleContext, file: string): boolean {
     range: true,
   });
   if (parsed.errors.length) return true;
-  const readsFrom = (node: AnyNode, property: string) =>
+  const readsFrom = (node: Node | null | undefined, property: string) =>
     node?.type === "MemberExpression" && staticPropertyName(node) === property;
-  const readsHeaders = (node: AnyNode): boolean => {
+  const readsHeaders = (node: Node | null | undefined): boolean => {
     if (readsFrom(node, "headers")) return true;
-    if (!node || !["Identifier", "CallExpression"].includes(node.type)) return false;
+    if (node?.type !== "Identifier" && node?.type !== "CallExpression") return false;
     const references = scriptReferences(parsed.program);
+    let call: Node | null | undefined = node;
     if (node.type === "Identifier") {
       const declaration = localConst(references, node);
       if (declaration?.id.type !== "Identifier") return false;
-      node = declaration.init;
+      call = declaration.init;
     }
-    if (node?.type !== "CallExpression" || node.arguments.length !== 1) return false;
-    const name = serverImportName(references, node.callee, ["h3", "#imports"]);
+    if (call?.type !== "CallExpression" || call.arguments.length !== 1) return false;
+    const name = serverImportName(references, call.callee, ["h3", "#imports"]);
     return name === "getRequestHeaders" || name === "getHeaders";
   };
   let found = false;
@@ -450,7 +482,7 @@ function readsCaller(ctx: RuleContext, file: string): boolean {
       found = Boolean(
         fields &&
         node.id.properties.some(
-          (entry: AnyNode) => entry.type === "Property" && fields.test(staticPropertyName(entry)),
+          (entry) => entry.type === "Property" && fields.test(staticPropertyName(entry)),
         ),
       );
     } else if (node.type === "CallExpression") {
@@ -477,7 +509,7 @@ function isMarkedPublic(
       if (index > 0) return true;
       let before = comment.start - 1;
       while (source[before] === " " || source[before] === "\t") before--;
-      return before < 0 || LINE_BREAK.test(source[before]!);
+      return before < 0 || LINE_BREAK.test(source.charAt(before));
     }),
   );
 }
@@ -505,10 +537,7 @@ function isAuthProviderHandler(ctx: RuleContext, file: string, route?: string): 
     const parsed = parseScriptSync(file, readProjectFile(ctx.fs, file));
     if (parsed.errors.length) return false;
     if (isPackageAuthMount(ctx, file, parsed.program)) return true;
-    const declaration: AnyNode = parsed.program.body.find(
-      (node) => node.type === "ExportDefaultDeclaration",
-    );
-    const factory = declaration?.declaration;
+    const factory = defaultExportOf(parsed.program);
     if (
       factory?.type !== "CallExpression" ||
       factory.callee.type !== "Identifier" ||
@@ -517,93 +546,99 @@ function isAuthProviderHandler(ctx: RuleContext, file: string, route?: string): 
         !hasFrameworkEventHandlerBinding(parsed.program, factory.callee.name))
     )
       return false;
-    const callback = factory.arguments[0];
+    const callback = factory.arguments.at(0);
     if (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression")
       return false;
-    const event = callback.params[0];
+    const event = callback.params.at(0);
     if (event?.type !== "Identifier" || callback.params.length !== 1) return false;
-    let body = callback.body;
-    if (body.type === "BlockStatement") {
+    let body: Node | null | undefined = callback.body;
+    if (body?.type === "BlockStatement") {
+      const last = body.body.at(-1);
       if (
-        !body.body.length ||
         !body.body
           .slice(0, -1)
-          .every((statement: AnyNode) =>
+          .every((statement) =>
             ["ExpressionStatement", "VariableDeclaration"].includes(statement.type),
           ) ||
-        body.body.at(-1)?.type !== "ReturnStatement"
+        last?.type !== "ReturnStatement"
       )
         return false;
-      body = body.body.at(-1).argument;
+      body = last.argument;
     }
     if (body?.type === "AwaitExpression") body = body.argument;
+    if (body?.type !== "CallExpression") return false;
+    const { callee, arguments: args } = body;
+    if (
+      callee.type !== "MemberExpression" ||
+      callee.computed ||
+      callee.object.type !== "Identifier" ||
+      callee.property.type !== "Identifier" ||
+      callee.property.name !== "handler"
+    )
+      return false;
+    const provider = callee.object.name;
+    const statements = callback.body?.type === "BlockStatement" ? callback.body.body : [];
+    const declares = (name: string) =>
+      statements.some(
+        (statement) =>
+          statement.type === "VariableDeclaration" &&
+          statement.declarations.some((declaration) => bindsName(declaration.id, name)),
+      );
+    const request = args.at(0);
     return (
-      body?.type === "CallExpression" &&
-      body.callee.type === "MemberExpression" &&
-      !body.callee.computed &&
-      body.callee.object.type === "Identifier" &&
-      body.callee.property.type === "Identifier" &&
-      body.callee.property.name === "handler" &&
-      body.callee.object.name !== event.name &&
-      callback.id?.name !== body.callee.object.name &&
-      !callback.body.body?.some(
-        (statement: AnyNode) =>
-          statement.type === "VariableDeclaration" &&
-          statement.declarations.some((declaration: AnyNode) =>
-            bindsName(declaration.id, body.callee.object.name),
-          ),
-      ) &&
-      isProviderBinding(ctx, file, parsed.program, body.callee.object.name) &&
-      body.arguments.length === 1 &&
-      isCurrentRequest(body.arguments[0], event.name) &&
-      event.name !== body.arguments[0].callee.name &&
-      callback.id?.name !== body.arguments[0].callee.name &&
-      !callback.body.body?.some(
-        (statement: AnyNode) =>
-          statement.type === "VariableDeclaration" &&
-          statement.declarations.some((declaration: AnyNode) =>
-            bindsName(declaration.id, body.arguments[0].callee.name),
-          ),
-      ) &&
-      hasSupportedRequestConverter(parsed.program, body.arguments[0].callee.name)
+      provider !== event.name &&
+      callback.id?.name !== provider &&
+      !declares(provider) &&
+      isProviderBinding(ctx, file, parsed.program, provider) &&
+      args.length === 1 &&
+      isCurrentRequest(request, event.name) &&
+      event.name !== request.callee.name &&
+      callback.id?.name !== request.callee.name &&
+      !declares(request.callee.name) &&
+      hasSupportedRequestConverter(parsed.program, request.callee.name)
     );
   } catch {
     return false;
   }
 }
 
+// `import type` and `export type` statements bind nothing at runtime.
+function isTypeOnlyStatement(statement: Directive | Statement): boolean {
+  return (
+    (statement.type === "ExportNamedDeclaration" && statement.exportKind === "type") ||
+    (statement.type === "ImportDeclaration" && statement.importKind === "type")
+  );
+}
+
 // `export { default } from "vite-hub/auth/server"`: a framework module's Better Auth mount. Count it
 // only when the specifier names an auth entry and the installed package depends on Better Auth.
-function isPackageAuthMount(ctx: RuleContext, file: string, program: AnyNode): boolean {
-  const statements = program.body.filter(
-    (statement: AnyNode) =>
-      !(
-        (statement.type === "ExportNamedDeclaration" || statement.type === "ImportDeclaration") &&
-        (statement.exportKind === "type" || statement.importKind === "type")
-      ),
-  );
-  const [statement] = statements;
+function isPackageAuthMount(ctx: RuleContext, file: string, program: Program): boolean {
+  const statements = program.body.filter((statement) => !isTypeOnlyStatement(statement));
+  const statement = statements.at(0);
   if (
     statements.length !== 1 ||
-    statement.type !== "ExportNamedDeclaration" ||
+    statement?.type !== "ExportNamedDeclaration" ||
     !statement.source ||
     statement.specifiers.length !== 1
   )
     return false;
   const [specifier] = statement.specifiers;
-  if (
-    (specifier.local.name ?? specifier.local.value) !== "default" ||
-    (specifier.exported.name ?? specifier.exported.value) !== "default"
-  )
+  if (exportedName(specifier.local) !== "default" || exportedName(specifier.exported) !== "default")
     return false;
-  const source = String(statement.source.value);
+  const source = statement.source.value;
   const match = source.match(/^((?:@[^/]+\/)?[^/.#~@][^/]*)(\/.*)?$/);
-  if (!match || !/(?:^|[/@-])(?:auth|better-auth)(?:$|[/-])/.test(source)) return false;
-  const manifest = installedPackageManifest(ctx, dirname(file), match[1]!);
+  const packageName = match?.[1];
+  if (!packageName || !/(?:^|[/@-])(?:auth|better-auth)(?:$|[/-])/.test(source)) return false;
+  const manifest = installedPackageManifest(ctx, dirname(file), packageName);
   if (!manifest) return false;
   if (manifest.name === "better-auth" || dependsOn(manifest.json, "better-auth")) return true;
   // One hop for umbrella packages, such as vite-hub re-exporting @vite-hub/auth.
-  return Object.keys({ ...manifest.json.dependencies, ...manifest.json.peerDependencies })
+  return [
+    ...new Set([
+      ...dependencyNames(manifest.json.dependencies),
+      ...dependencyNames(manifest.json.peerDependencies),
+    ]),
+  ]
     .filter((name) => /(?:^|[/@-])auth(?:$|[/-])/.test(name))
     .some((name) => {
       const dependency = installedPackageManifest(ctx, dirname(manifest.path), name);
@@ -611,8 +646,18 @@ function isPackageAuthMount(ctx: RuleContext, file: string, program: AnyNode): b
     });
 }
 
-function dependsOn(json: AnyNode, name: string): boolean {
-  return [json?.dependencies, json?.peerDependencies].some(
+interface PackageJson {
+  name?: unknown;
+  dependencies?: unknown;
+  peerDependencies?: unknown;
+}
+
+function dependencyNames(dependencies: unknown): string[] {
+  return dependencies === undefined || dependencies === null ? [] : Object.keys(dependencies);
+}
+
+function dependsOn(json: PackageJson, name: string): boolean {
+  return [json.dependencies, json.peerDependencies].some(
     (dependencies) => dependencies && typeof dependencies === "object" && name in dependencies,
   );
 }
@@ -621,128 +666,109 @@ function installedPackageManifest(
   ctx: RuleContext,
   from: string,
   name: string,
-): { name: string; path: string; json: AnyNode } | undefined {
+): { name: string; path: string; json: PackageJson } | undefined {
   for (let directory = from; ; directory = dirname(directory)) {
     const candidate = join(directory, "node_modules", name, "package.json");
     if (ctx.fs.exists(candidate)) {
       const path = ctx.fs.realpath(candidate) ?? candidate;
-      const json = ctx.fs.readJson(path) as AnyNode;
-      return json && typeof json === "object"
-        ? { name: typeof json.name === "string" ? json.name : name, path, json }
-        : undefined;
+      const json: unknown = ctx.fs.readJson(path);
+      if (!json || typeof json !== "object") return undefined;
+      const manifest: PackageJson = json;
+      return {
+        name: typeof manifest.name === "string" ? manifest.name : name,
+        path,
+        json: manifest,
+      };
     }
     if (dirname(directory) === directory) return undefined;
   }
 }
 
-function hasFrameworkEventHandlerBinding(program: AnyNode, name: string): boolean {
-  const hasHoistedBinding = (node: AnyNode): boolean => {
-    if (!node || typeof node !== "object") return false;
-    if (
-      [
-        "FunctionDeclaration",
-        "FunctionExpression",
-        "ArrowFunctionExpression",
-        "ClassDeclaration",
-        "ClassExpression",
-      ].includes(node.type)
-    )
-      return false;
+const HOISTING_BOUNDARIES = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ClassDeclaration",
+  "ClassExpression",
+]);
+
+// Whether a `var` outside any function or class binds `name`, so it shadows a module binding.
+function hasHoistedVar(node: unknown, name: string): boolean {
+  if (!node || typeof node !== "object") return false;
+  if (isNode(node)) {
+    if (HOISTING_BOUNDARIES.has(node.type)) return false;
     if (
       node.type === "VariableDeclaration" &&
       node.kind === "var" &&
-      node.declarations.some((item: AnyNode) => bindsName(item.id, name))
+      node.declarations.some((item) => bindsName(item.id, name))
     )
       return true;
-    return Object.values(node).some((value) =>
-      Array.isArray(value) ? value.some(hasHoistedBinding) : hasHoistedBinding(value),
-    );
-  };
-  if (hasHoistedBinding(program)) return false;
-  return program.body.every((statement: AnyNode) => {
+  }
+  return Object.values(node).some((value) =>
+    Array.isArray(value)
+      ? value.some((item) => hasHoistedVar(item, name))
+      : hasHoistedVar(value, name),
+  );
+}
+
+// The binding a statement declares at module scope: a function, class or other named declaration.
+function declaredId(node: Node | null | undefined): Node | null | undefined {
+  return node && "id" in node ? node.id : undefined;
+}
+
+function hasFrameworkEventHandlerBinding(program: Program, name: string): boolean {
+  if (hasHoistedVar(program, name)) return false;
+  return program.body.every((statement) => {
     if (statement.type === "ImportDeclaration")
       return statement.specifiers.every(
-        (specifier: AnyNode) =>
+        (specifier) =>
           specifier.local.name !== name ||
           (specifier.type === "ImportSpecifier" &&
+            specifier.imported.type === "Identifier" &&
             specifier.imported.name === "eventHandler" &&
             ["h3", "#imports"].includes(statement.source.value)),
       );
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
     if (declaration?.type === "VariableDeclaration")
-      return declaration.declarations.every((item: AnyNode) => !bindsName(item.id, name));
-    return !bindsName(declaration?.id, name);
+      return declaration.declarations.every((item) => !bindsName(item.id, name));
+    return !bindsName(declaredId(declaration), name);
   });
 }
 
-function bindsName(pattern: AnyNode, name: string): boolean {
+function bindsName(pattern: Node | null | undefined, name: string): boolean {
   if (!pattern) return false;
   if (pattern.type === "Identifier") return pattern.name === name;
   if (pattern.type === "ObjectPattern")
-    return pattern.properties.some((item: AnyNode) =>
+    return pattern.properties.some((item) =>
       bindsName(item.type === "RestElement" ? item.argument : item.value, name),
     );
   if (pattern.type === "ArrayPattern")
-    return pattern.elements.some((item: AnyNode) => bindsName(item, name));
+    return pattern.elements.some((item) => bindsName(item, name));
   if (pattern.type === "AssignmentPattern") return bindsName(pattern.left, name);
   if (pattern.type === "RestElement") return bindsName(pattern.argument, name);
   return false;
 }
 
-function isCurrentRequest(node: AnyNode, event: string): boolean {
-  return (
-    node?.type === "CallExpression" &&
-    node.callee.type === "Identifier" &&
-    node.arguments.length === 1 &&
-    node.arguments[0].type === "Identifier" &&
-    node.arguments[0].name === event
-  );
+type RequestCall = NodeOf<"CallExpression"> & { callee: NodeOf<"Identifier"> };
+
+// `toWebRequest(event)`: a call of an identifier with the event as its only argument.
+function isCurrentRequest(node: Node | null | undefined, event: string): node is RequestCall {
+  if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") return false;
+  const argument = node.arguments.at(0);
+  return node.arguments.length === 1 && argument?.type === "Identifier" && argument.name === event;
 }
 
-function hasSupportedRequestConverter(program: AnyNode, converter: string): boolean {
-  const bindsConverter = (pattern: AnyNode): boolean => {
-    if (!pattern) return false;
-    if (pattern.type === "Identifier") return pattern.name === converter;
-    if (pattern.type === "ObjectPattern")
-      return pattern.properties.some((item: AnyNode) =>
-        bindsConverter(item.type === "RestElement" ? item.argument : item.value),
-      );
-    if (pattern.type === "ArrayPattern") return pattern.elements.some(bindsConverter);
-    if (pattern.type === "AssignmentPattern") return bindsConverter(pattern.left);
-    if (pattern.type === "RestElement") return bindsConverter(pattern.argument);
-    return false;
-  };
-  const hasHoistedConverter = (node: AnyNode): boolean => {
-    if (!node || typeof node !== "object") return false;
-    if (
-      [
-        "FunctionDeclaration",
-        "FunctionExpression",
-        "ArrowFunctionExpression",
-        "ClassDeclaration",
-        "ClassExpression",
-      ].includes(node.type)
-    )
-      return false;
-    if (
-      node.type === "VariableDeclaration" &&
-      node.kind === "var" &&
-      node.declarations.some((item: AnyNode) => bindsConverter(item.id))
-    )
-      return true;
-    return Object.values(node).some((value) =>
-      Array.isArray(value) ? value.some(hasHoistedConverter) : hasHoistedConverter(value),
-    );
-  };
-  if (hasHoistedConverter(program)) return false;
+function hasSupportedRequestConverter(program: Program, converter: string): boolean {
+  if (hasHoistedVar(program, converter)) return false;
   let imported = false;
-  const validBindings = program.body.every((statement: AnyNode) => {
+  const validBindings = program.body.every((statement) => {
     if (statement.type === "ImportDeclaration") {
-      return statement.specifiers.every((item: AnyNode) => {
+      return statement.specifiers.every((item) => {
         if (item.local.name !== converter) return true;
         const supported =
           item.type === "ImportSpecifier" &&
+          item.imported.type === "Identifier" &&
           item.imported.name === "toWebRequest" &&
           ["h3", "#imports"].includes(statement.source.value);
         imported ||= supported;
@@ -754,24 +780,25 @@ function hasSupportedRequestConverter(program: AnyNode, converter: string): bool
         ? statement.declaration
         : statement;
     if (declaration?.type === "VariableDeclaration")
-      return declaration.declarations.every((item: AnyNode) => !bindsConverter(item.id));
-    return !bindsConverter(declaration?.id);
+      return declaration.declarations.every((item) => !bindsName(item.id, converter));
+    return !bindsName(declaredId(declaration), converter);
   });
   return validBindings && (converter === "toWebRequest" || imported);
 }
 
-function createsProvider(program: AnyNode, name: string, exported = false): boolean {
-  const factories = program.body.flatMap((node: AnyNode) =>
+function createsProvider(program: Program, name: string, exported = false): boolean {
+  const factories = program.body.flatMap((node) =>
     node.type === "ImportDeclaration" && node.source.value === "better-auth"
-      ? node.specifiers
-          .filter(
-            (item: AnyNode) =>
-              item.type === "ImportSpecifier" && item.imported.name === "betterAuth",
-          )
-          .map((item: AnyNode) => item.local.name)
+      ? node.specifiers.flatMap((item) =>
+          item.type === "ImportSpecifier" &&
+          item.imported.type === "Identifier" &&
+          item.imported.name === "betterAuth"
+            ? [item.local.name]
+            : [],
+        )
       : [],
   );
-  return program.body.some((statement: AnyNode) => {
+  return program.body.some((statement) => {
     if (exported && name === "default" && statement.type === "ExportDefaultDeclaration") {
       const value = statement.declaration;
       return value.type === "Identifier"
@@ -786,9 +813,10 @@ function createsProvider(program: AnyNode, name: string, exported = false): bool
       !statement.source &&
       statement.exportKind !== "type" &&
       statement.specifiers.some(
-        (specifier: AnyNode) =>
+        (specifier) =>
           specifier.exportKind !== "type" &&
-          (specifier.exported.name ?? specifier.exported.value) === name &&
+          exportedName(specifier.exported) === name &&
+          specifier.local.type === "Identifier" &&
           createsProvider(program, specifier.local.name),
       )
     )
@@ -800,7 +828,7 @@ function createsProvider(program: AnyNode, name: string, exported = false): bool
       declaration?.type === "VariableDeclaration" &&
       declaration.kind === "const" &&
       declaration.declarations.some(
-        (item: AnyNode) =>
+        (item) =>
           item.id.type === "Identifier" &&
           item.id.name === name &&
           item.init?.type === "CallExpression" &&
@@ -814,7 +842,7 @@ function createsProvider(program: AnyNode, name: string, exported = false): bool
 function isProviderBinding(
   ctx: RuleContext,
   file: string,
-  program: AnyNode,
+  program: Program,
   name: string,
   visited = new Set<string>(),
   exported = false,
@@ -822,65 +850,40 @@ function isProviderBinding(
   if (visited.has(`${file}:${name}`)) return false;
   visited.add(`${file}:${name}`);
   if (createsProvider(program, name, exported)) return true;
-  const exportedImports = exported
-    ? new Set(
-        program.body.flatMap((statement: AnyNode) =>
+  const exportedImports = new Set(
+    exported
+      ? program.body.flatMap((statement) =>
           statement.type === "ExportNamedDeclaration" &&
           !statement.source &&
           statement.exportKind !== "type"
-            ? statement.specifiers
-                .filter(
-                  (specifier: AnyNode) =>
-                    specifier.exportKind !== "type" &&
-                    (specifier.exported.name ?? specifier.exported.value) === name,
-                )
-                .map((specifier: AnyNode) => specifier.local.name)
+            ? statement.specifiers.flatMap((specifier) =>
+                specifier.exportKind !== "type" &&
+                exportedName(specifier.exported) === name &&
+                specifier.local.type === "Identifier"
+                  ? [specifier.local.name]
+                  : [],
+              )
             : [],
-        ),
-      )
-    : undefined;
+        )
+      : [],
+  );
   for (const node of program.body) {
-    if (
-      exported &&
-      node.type !== "ExportNamedDeclaration" &&
-      node.type !== "ExportAllDeclaration" &&
-      node.type !== "ImportDeclaration"
-    )
-      continue;
     if (
       node.type !== "ImportDeclaration" &&
       node.type !== "ExportNamedDeclaration" &&
       node.type !== "ExportAllDeclaration"
     )
       continue;
-    if (node.type === "ExportNamedDeclaration" && (!node.source || node.exportKind === "type"))
+    if (!node.source || (node.type === "ExportNamedDeclaration" && node.exportKind === "type"))
       continue;
     if (node.type === "ExportAllDeclaration" && (!exported || node.exported || name === "default"))
       continue;
-    const binding =
-      node.type === "ExportAllDeclaration"
-        ? undefined
-        : node.specifiers.find((item: AnyNode) =>
-            node.type === "ImportDeclaration"
-              ? ["ImportSpecifier", "ImportDefaultSpecifier"].includes(item.type) &&
-                (exported ? exportedImports!.has(item.local.name) : item.local.name === name)
-              : item.type === "ExportSpecifier" &&
-                item.exportKind !== "type" &&
-                (item.exported.name ?? item.exported.value) === name,
-          );
-    if (node.type !== "ExportAllDeclaration" && !binding) continue;
-    const target = resolveProjectModule(ctx, file, node.source.value as string);
+    const targetName = reexportedName(node, name, exported, exportedImports);
+    if (targetName === undefined) continue;
+    const target = resolveProjectModule(ctx, file, node.source.value);
     if (!target) continue;
     const parsed = parseScriptSync(target, readProjectFile(ctx.fs, target));
     if (parsed.errors.length) continue;
-    const targetName =
-      node.type === "ExportAllDeclaration"
-        ? name
-        : node.type === "ImportDeclaration" && binding.type === "ImportDefaultSpecifier"
-          ? "default"
-          : node.type === "ImportDeclaration"
-            ? binding.imported.name
-            : binding.local.name;
     if (
       createsProvider(parsed.program, targetName, true) ||
       isProviderBinding(ctx, target, parsed.program, targetName, visited, true)
@@ -890,6 +893,31 @@ function isProviderBinding(
   return false;
 }
 
+// The name `node` imports or re-exports for `name`, or undefined when it binds nothing for it.
+// A string-literal name (`import { "a" as b }`) can never lead to a provider, so it gives none.
+function reexportedName(
+  node: NodeOf<"ImportDeclaration" | "ExportNamedDeclaration" | "ExportAllDeclaration">,
+  name: string,
+  exported: boolean,
+  exportedImports: Set<string>,
+): string | undefined {
+  if (node.type === "ExportAllDeclaration") return name;
+  if (node.type === "ImportDeclaration") {
+    const binding = node.specifiers.find(
+      (item) =>
+        (item.type === "ImportSpecifier" || item.type === "ImportDefaultSpecifier") &&
+        (exported ? exportedImports.has(item.local.name) : item.local.name === name),
+    );
+    if (binding?.type === "ImportDefaultSpecifier") return "default";
+    return binding?.type === "ImportSpecifier" && binding.imported.type === "Identifier"
+      ? binding.imported.name
+      : undefined;
+  }
+  const binding = node.specifiers.find(
+    (item) => item.exportKind !== "type" && exportedName(item.exported) === name,
+  );
+  return binding?.local.type === "Identifier" ? binding.local.name : undefined;
+}
 const BUILT_IN_GUARDS = new Set([
   "requireUserSession",
   "requireMcpAdminToken",
@@ -940,12 +968,15 @@ interface RouteSecurityOptions {
 
 interface ParsedModule {
   file: string;
-  program: AnyNode;
+  program: Program;
 }
+
+// A function that may guard, or an `onRequest(...)` middleware bound to a const.
+type GuardFn = FunctionNode | NodeOf<"CallExpression">;
 
 interface GuardFunction {
   module: ParsedModule;
-  fn: AnyNode;
+  fn: GuardFn;
 }
 
 interface GuardResolver {
@@ -998,64 +1029,70 @@ function runtimeMajor(ctx: RuleContext, runtime: "h3" | "nitro"): number | undef
 }
 
 interface RouteDefinition {
-  argument: AnyNode;
+  argument: Argument | undefined;
   endpoint: boolean;
   middleware: boolean;
 }
 
 function routeDefinition(
   ctx: RuleContext,
-  program: AnyNode,
-  factory: AnyNode,
+  program: Program,
+  factory: Node | null | undefined,
 ): RouteDefinition | undefined {
   if (factory?.type !== "CallExpression" || factory.callee.type !== "Identifier") return undefined;
+  const callee = factory.callee;
   const references = scriptReferences(program);
-  if (serverImportName(references, factory.callee, ENDPOINT_SOURCES) === "defineEndpoint")
-    return { argument: factory.arguments[0], endpoint: true, middleware: true };
+  if (serverImportName(references, callee, ENDPOINT_SOURCES) === "defineEndpoint")
+    return { argument: factory.arguments.at(0), endpoint: true, middleware: true };
   const imported = program.body
-    .filter((node: AnyNode) => node.type === "ImportDeclaration")
-    .flatMap((node: AnyNode) =>
-      node.specifiers.map((specifier: AnyNode) => ({ source: node.source.value, specifier })),
+    .flatMap((node) =>
+      node.type === "ImportDeclaration"
+        ? node.specifiers.map((specifier) => ({ source: node.source.value, specifier }))
+        : [],
     )
-    .find(({ specifier }: AnyNode) => specifier.local.name === factory.callee.name);
+    .find(({ specifier }) => specifier.local.name === callee.name);
+  const named =
+    imported?.specifier.type === "ImportSpecifier"
+      ? { source: imported.source, name: exportedName(imported.specifier.imported) }
+      : undefined;
   const directFrameworkImport =
-    imported?.specifier.type === "ImportSpecifier" &&
-    HANDLER_FACTORY_SOURCES.includes(imported.source);
-  const generatedImport =
-    imported?.specifier.type === "ImportSpecifier" && imported.source === "#imports";
+    named !== undefined && HANDLER_FACTORY_SOURCES.includes(named.source);
   const name =
-    directFrameworkImport || generatedImport
-      ? (imported.specifier.imported.name ?? imported.specifier.imported.value)
-      : factory.callee.name;
+    named && (directFrameworkImport || named.source === "#imports") ? named.name : callee.name;
   if (!(directFrameworkImport ? ALL_HANDLER_FACTORIES : handlerFactories(ctx)).has(name))
     return undefined;
-  const nativeName = serverImportName(references, factory.callee, ON_REQUEST_SOURCES);
+  const nativeName = serverImportName(references, callee, ON_REQUEST_SOURCES);
   const middleware =
     nativeName !== undefined &&
     (H3_V1_HANDLER_FACTORIES.includes(nativeName) ||
       H3_V2_HANDLER_FACTORIES.includes(nativeName)) &&
     (runtimeMajor(ctx, "h3") ?? 0) >= 2 &&
     (!ctx.project.runtimeGraph?.nuxtH3MayBeShimmed || imported?.source === "nitro/h3");
-  return { argument: factory.arguments[0], endpoint: false, middleware };
+  return { argument: factory.arguments.at(0), endpoint: false, middleware };
 }
 
-function handlerFromFactory(ctx: RuleContext, program: AnyNode, factory: AnyNode): AnyNode {
+function handlerFromFactory(
+  ctx: RuleContext,
+  program: Program,
+  factory: Node | null | undefined,
+): Argument | undefined {
   const argument = routeDefinition(ctx, program, factory)?.argument;
   if (argument?.type !== "ObjectExpression") return argument;
   // Object form: defineHandler({ handler }), defineValidatedHandler({ validate, handler }).
   return objectProperty(argument, "handler");
 }
 
-function objectProperty(object: AnyNode, name: string): AnyNode {
+function objectProperty(object: ObjectExpression, name: string): Expression | undefined {
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const property = object.properties[index];
     if (unknownProperty(property)) return undefined;
     if (property.type === "Property" && staticPropertyName(property) === name)
       return property.kind === "init" ? property.value : undefined;
   }
+  return undefined;
 }
 
-function unknownProperty(property: AnyNode): boolean {
+function unknownProperty(property: ObjectPropertyKind): boolean {
   return property.type === "SpreadElement" || (property.computed && !staticPropertyName(property));
 }
 
@@ -1076,7 +1113,7 @@ function isGuardedByMiddleware(
   return (
     operations.length > 0 &&
     operations.every(
-      (value: AnyNode) =>
+      (value) =>
         value.type === "ObjectExpression" &&
         (hasGuardMiddleware(resolver, module, value) ||
           isGuardedHandler(resolver, module, objectProperty(value, "handler"))),
@@ -1084,11 +1121,15 @@ function isGuardedByMiddleware(
   );
 }
 
-function hasGuardMiddleware(resolver: GuardResolver, module: ParsedModule, options: AnyNode) {
+function hasGuardMiddleware(
+  resolver: GuardResolver,
+  module: ParsedModule,
+  options: ObjectExpression,
+): boolean {
   const middleware = objectProperty(options, "middleware");
   return (
     middleware?.type === "ArrayExpression" &&
-    middleware.elements.some((layer: AnyNode) => isGuardLayer(resolver, module, layer, new Set()))
+    middleware.elements.some((layer) => isGuardLayer(resolver, module, layer, new Set()))
   );
 }
 
@@ -1097,21 +1138,27 @@ function hasGuardMiddleware(resolver: GuardResolver, module: ParsedModule, optio
 function isGuardLayer(
   resolver: GuardResolver,
   module: ParsedModule,
-  layer: AnyNode,
+  layer: Node | null | undefined,
   visited: Set<string>,
   allowReturn = true,
 ): boolean {
-  if (["ArrowFunctionExpression", "FunctionExpression"].includes(layer?.type))
+  if (layer?.type === "ArrowFunctionExpression" || layer?.type === "FunctionExpression")
     return guardFunctionVerdict(resolver, { module, fn: layer }, allowReturn) !== null;
   const references = scriptReferences(module.program);
   if (layer?.type === "CallExpression") {
     const factory = serverImportName(references, layer.callee, GUARD_MIDDLEWARE_SOURCES);
-    if (allowReturn && factory && GUARD_MIDDLEWARE_FACTORIES.has(factory))
+    // serverImportName names only identifier callees.
+    if (
+      allowReturn &&
+      factory &&
+      GUARD_MIDDLEWARE_FACTORIES.has(factory) &&
+      layer.callee.type === "Identifier"
+    )
       return !serverUtilExports(resolver).has(layer.callee.name);
     return (
       serverImportName(references, layer.callee, ON_REQUEST_SOURCES) === "onRequest" &&
       !serverUtilExports(resolver).has("onRequest") &&
-      isGuardLayer(resolver, module, layer.arguments[0], visited, false)
+      isGuardLayer(resolver, module, layer.arguments.at(0), visited, false)
     );
   }
   if (layer?.type !== "Identifier" || visited.has(layer.name)) return false;
@@ -1120,7 +1167,11 @@ function isGuardLayer(
   return isGuardLayer(resolver, module, localConst(references, layer)?.init, visited, allowReturn);
 }
 
-function isGuardedHandler(resolver: GuardResolver, module: ParsedModule, handler: AnyNode) {
+function isGuardedHandler(
+  resolver: GuardResolver,
+  module: ParsedModule,
+  handler: Node | null | undefined,
+): boolean {
   if (handler?.type === "Identifier")
     return guardVerdict(resolver, module, handler.name, true) !== null;
   return isGuardedFunction(resolver, module, handler, { inlineSession: true });
@@ -1136,18 +1187,17 @@ function hasGuardOrPublicMarker(ctx: RuleContext, file: string, { route = false 
     if (route && isMarkedPublic(source, parsed.comments)) return true;
     const resolver = guardResolver(ctx);
     const module = { file, program: parsed.program };
-    const declaration: AnyNode = parsed.program.body.find(
-      (node) => node.type === "ExportDefaultDeclaration",
-    );
-    let factory = declaration?.declaration;
+    let factory: Node | null | undefined = defaultExportOf(parsed.program);
     const visited = new Set<string>();
     while (factory?.type === "Identifier") {
-      if (visited.has(factory.name)) return false;
-      visited.add(factory.name);
+      const name: string = factory.name;
+      if (visited.has(name)) return false;
+      visited.add(name);
       const binding = parsed.program.body
-        .filter((node) => node.type === "VariableDeclaration" && node.kind === "const")
-        .flatMap((node: AnyNode) => node.declarations)
-        .find((node: AnyNode) => node.id.type === "Identifier" && node.id.name === factory.name);
+        .flatMap((node) =>
+          node.type === "VariableDeclaration" && node.kind === "const" ? node.declarations : [],
+        )
+        .find((node) => node.id.type === "Identifier" && node.id.name === name);
       factory = binding?.init;
     }
     const definition = routeDefinition(ctx, parsed.program, factory);
@@ -1177,14 +1227,17 @@ function isGuardedRouteHelper(
   name: string,
 ): boolean {
   const helper = findGuardFunction(resolver, module, name);
-  if (!helper?.fn.params || helper.fn.async || helper.fn.generator) return false;
-  const params = helper.fn.params.map((param: AnyNode) =>
-    param.type === "AssignmentPattern" ? param.left : param,
-  );
-  if (params.some((param: AnyNode) => param.type !== "Identifier")) return false;
-  const names: string[] = params.map((param: AnyNode) => param.name);
-  let returned = helper.fn.body;
-  if (returned.type === "BlockStatement") {
+  if (!helper || helper.fn.type === "CallExpression" || helper.fn.async || helper.fn.generator)
+    return false;
+  const fn = helper.fn;
+  const names: string[] = [];
+  for (const param of fn.params) {
+    const binding = param.type === "AssignmentPattern" ? param.left : param;
+    if (binding.type !== "Identifier") return false;
+    names.push(binding.name);
+  }
+  let returned: Node | null | undefined = fn.body;
+  if (returned?.type === "BlockStatement") {
     const last = returned.body.at(-1);
     const prefix = returned.body.slice(0, -1);
     if (last?.type !== "ReturnStatement" || containsReturn(prefix) || references(prefix, names))
@@ -1194,58 +1247,62 @@ function isGuardedRouteHelper(
   if (
     returned?.type !== "CallExpression" ||
     returned.callee.type !== "Identifier" ||
-    hasFunctionBinding(helper.fn, returned.callee.name) ||
+    hasFunctionBinding(fn, returned.callee.name) ||
     references(returned.arguments.slice(1), names)
   )
     return false;
   const handler = handlerFromFactory(resolver.ctx, helper.module.program, returned);
-  if (!["ArrowFunctionExpression", "FunctionExpression"].includes(handler?.type)) return false;
-  const event = handler.params[0];
+  if (handler?.type !== "ArrowFunctionExpression" && handler?.type !== "FunctionExpression")
+    return false;
+  const event = handler.params.at(0);
   if (event?.type !== "Identifier" || hasHandlerBinding(handler, event.name)) return false;
-  const guardsFirst = (fn: AnyNode, enclosing: AnyNode[]): boolean => {
-    if (fn.body.type !== "BlockStatement") return false;
-    const index = guardStatement(resolver, helper.module, fn, event.name, enclosing);
-    return index >= 0 && !references(fn.body.body.slice(0, index + 1), names);
+  const guardsFirst = (scope: FunctionNode, enclosing: FunctionNode[]): boolean => {
+    if (scope.body?.type !== "BlockStatement") return false;
+    const index = guardStatement(resolver, helper.module, scope, event.name, enclosing);
+    return index >= 0 && !references(scope.body.body.slice(0, index + 1), names);
   };
-  if (guardsFirst(handler, [helper.fn])) return true;
-  let body = handler.body;
-  if (body.type === "BlockStatement") {
-    if (body.body.length !== 1 || body.body[0].type !== "ReturnStatement") return false;
-    body = body.body[0].argument;
+  if (guardsFirst(handler, [fn])) return true;
+  let body: Node | null | undefined = handler.body;
+  if (body?.type === "BlockStatement") {
+    const only = body.body.at(0);
+    if (body.body.length !== 1 || only?.type !== "ReturnStatement") return false;
+    body = only.argument;
   }
   if (body?.type === "AwaitExpression") body = body.argument;
+  if (body?.type !== "CallExpression" || body.callee.type !== "Identifier") return false;
+  const call = body;
+  const wrapper = body.callee.name;
   if (
-    body?.type !== "CallExpression" ||
-    body.callee.type !== "Identifier" ||
-    [helper.fn, handler].some((fn) => hasFunctionBinding(fn, body.callee.name)) ||
-    body.arguments.some((argument: AnyNode) => argument.type === "SpreadElement")
+    [fn, handler].some((scope) => hasFunctionBinding(scope, wrapper)) ||
+    call.arguments.some((argument) => argument.type === "SpreadElement")
   )
     return false;
-  const callbacks = body.arguments.filter((argument: AnyNode) =>
-    ["ArrowFunctionExpression", "FunctionExpression"].includes(argument.type),
-  );
+  // An argument is never a declaration, so this keeps arrow and function expressions.
+  const callbacks = call.arguments.filter(isFunctionNode);
+  const callback = callbacks.at(0);
   return (
     callbacks.length === 1 &&
-    body.arguments.every(
-      (argument: AnyNode) => argument === callbacks[0] || !references(argument, names),
-    ) &&
-    !hasFunctionBinding(callbacks[0], event.name) &&
-    guardsFirst(callbacks[0], [handler, helper.fn]) &&
-    returnsWrapperCallback(
-      resolver,
-      helper.module,
-      body.callee.name,
-      body.arguments.indexOf(callbacks[0]),
-    )
+    callback !== undefined &&
+    call.arguments.every((argument) => argument === callback || !references(argument, names)) &&
+    !hasFunctionBinding(callback, event.name) &&
+    guardsFirst(callback, [handler, fn]) &&
+    returnsWrapperCallback(resolver, helper.module, wrapper, call.arguments.indexOf(callback))
   );
 }
 
-function containsReturn(node: AnyNode): boolean {
+const FUNCTION_TYPES = new Set([
+  "ArrowFunctionExpression",
+  "FunctionExpression",
+  "FunctionDeclaration",
+]);
+
+function containsReturn(node: unknown): boolean {
   if (!node || typeof node !== "object") return false;
   if (Array.isArray(node)) return node.some(containsReturn);
-  if (node.type === "ReturnStatement") return true;
-  if (["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(node.type))
-    return false;
+  if (isNode(node)) {
+    if (node.type === "ReturnStatement") return true;
+    if (FUNCTION_TYPES.has(node.type)) return false;
+  }
   return Object.entries(node).some(([key, value]) => key !== "parent" && containsReturn(value));
 }
 
@@ -1258,13 +1315,15 @@ function returnsWrapperCallback(
   const wrapper = findGuardFunction(resolver, module, name)?.fn;
   if (
     !wrapper ||
+    wrapper.type === "CallExpression" ||
     wrapper.generator ||
-    wrapper.params.some((param: AnyNode) => param.type !== "Identifier")
+    wrapper.params.some((param) => param.type !== "Identifier")
   )
     return false;
-  const action = wrapper.params[index]?.name;
+  const param = wrapper.params.at(index);
+  const action = param?.type === "Identifier" ? param.name : undefined;
   if (!action || hasHandlerBinding(wrapper, action)) return false;
-  const returnsAction = (node: AnyNode): boolean => {
+  const returnsAction = (node: Node | null | undefined): boolean => {
     if (node?.type === "BlockStatement") {
       const prefix = node.body.slice(0, -1);
       const last = node.body.at(-1);
@@ -1289,12 +1348,14 @@ function returnsWrapperCallback(
   return returnsAction(wrapper.body);
 }
 
-function references(node: AnyNode, names: string[]): boolean {
+function references(node: unknown, names: string[]): boolean {
   if (!node || typeof node !== "object") return false;
   if (Array.isArray(node)) return node.some((item) => references(item, names));
-  if (node.type === "Identifier") return names.includes(node.name);
-  if (node.type === "MemberExpression" && !node.computed) return references(node.object, names);
-  if (node.type === "Property" && !node.computed) return references(node.value, names);
+  if (isNode(node)) {
+    if (node.type === "Identifier") return names.includes(node.name);
+    if (node.type === "MemberExpression" && !node.computed) return references(node.object, names);
+    if (node.type === "Property" && !node.computed) return references(node.value, names);
+  }
   return Object.entries(node).some(
     ([key, value]) =>
       key !== "parent" && value && typeof value === "object" && references(value, names),
@@ -1305,12 +1366,11 @@ function references(node: AnyNode, names: string[]): boolean {
 function isGuardedFunction(
   resolver: GuardResolver,
   module: ParsedModule,
-  fn: AnyNode,
+  fn: Node | null | undefined,
   { inlineSession = false, allowReturn = true } = {},
 ): boolean {
-  if (!["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(fn?.type))
-    return false;
-  const event = fn.params[0];
+  if (!isFunctionNode(fn)) return false;
+  const event = fn.params.at(0);
   return (
     event?.type === "Identifier" &&
     guardStatement(resolver, module, fn, event.name, [], inlineSession, allowReturn) >= 0
@@ -1321,69 +1381,67 @@ function isGuardedFunction(
 function guardStatement(
   resolver: GuardResolver,
   module: ParsedModule,
-  fn: AnyNode,
+  fn: FunctionNode,
   event: string,
-  enclosing: AnyNode[] = [],
+  enclosing: FunctionNode[] = [],
   inlineSession = false,
   allowReturn = true,
 ): number {
-  const isGuard = (expression: AnyNode, mustSettle: boolean): boolean => {
-    const awaited = expression?.type === "AwaitExpression";
-    if (awaited) expression = expression.argument;
-    if (
-      expression?.type !== "CallExpression" ||
-      expression.callee.type !== "Identifier" ||
-      expression.arguments[0]?.type !== "Identifier" ||
-      expression.arguments[0].name !== event
-    )
+  const isGuard = (node: Node | null | undefined, mustSettle: boolean): boolean => {
+    const awaited = node?.type === "AwaitExpression";
+    const expression = node?.type === "AwaitExpression" ? node.argument : node;
+    if (expression?.type !== "CallExpression" || expression.callee.type !== "Identifier")
       return false;
+    const argument = expression.arguments.at(0);
+    if (argument?.type !== "Identifier" || argument.name !== event) return false;
+    const name = expression.callee.name;
     // A declaration in the handler can shadow an imported or auto-imported guard.
     // Conservatively reject the call when the handler contains any same-named binding.
-    if ([fn, ...enclosing].some((scope) => hasFunctionBinding(scope, expression.callee.name)))
-      return false;
-    const verdict = guardVerdict(
-      resolver,
-      module,
-      expression.callee.name,
-      !mustSettle && allowReturn,
-    );
+    if ([fn, ...enclosing].some((scope) => hasFunctionBinding(scope, name))) return false;
+    const verdict = guardVerdict(resolver, module, name, !mustSettle && allowReturn);
     return verdict !== null && (!mustSettle || awaited || verdict.sync);
   };
   // The user bindings (`const { user } = ...`) and whole-session bindings (`const session = ...`) a session read declares.
-  const sessionRead = (declarator: AnyNode) => {
-    let read = declarator.init;
-    if (read?.type === "AwaitExpression") read = read.argument;
+  const sessionRead = (declarator: NodeOf<"VariableDeclarator">) => {
+    const init = declarator.init;
+    const read = init?.type === "AwaitExpression" ? init.argument : init;
     if (
       read?.type !== "CallExpression" ||
       read.callee.type !== "Identifier" ||
-      !CALLER_READER.test(read.callee.name) ||
-      read.arguments[0]?.type !== "Identifier" ||
-      read.arguments[0].name !== event ||
-      !read.arguments.every(isPure) ||
-      [fn, ...enclosing].some((scope) => hasFunctionBinding(scope, read.callee.name))
+      !CALLER_READER.test(read.callee.name)
     )
       return null;
-    if (declarator.id.type === "Identifier") return { users: [], sessions: [declarator.id.name] };
-    if (declarator.id.type !== "ObjectPattern") return { users: [], sessions: [] };
-    const users = declarator.id.properties.flatMap((property: AnyNode) =>
+    const reader = read.callee.name;
+    const argument = read.arguments.at(0);
+    if (
+      argument?.type !== "Identifier" ||
+      argument.name !== event ||
+      !read.arguments.every(isPure) ||
+      [fn, ...enclosing].some((scope) => hasFunctionBinding(scope, reader))
+    )
+      return null;
+    const id = declarator.id;
+    if (id.type === "Identifier") return { users: [], sessions: [id.name] };
+    if (id.type !== "ObjectPattern") return { users: [], sessions: [] };
+    const users = id.properties.flatMap((property) =>
       property.type === "Property" &&
       !property.computed &&
-      SESSION_USER_FIELD.test(property.key.name ?? property.key.value) &&
+      SESSION_USER_FIELD.test(propertyName(property) ?? "") &&
       property.value.type === "Identifier"
         ? [property.value.name]
         : [],
     );
     return { users, sessions: [] };
   };
-  const isExit = (statement: AnyNode, allowReturn: boolean): boolean => {
-    const throwing = statement?.type === "ThrowStatement";
+  const isExit = (statement: Node | null | undefined, allowReturn: boolean): boolean => {
     if (
-      !throwing &&
+      statement?.type !== "ThrowStatement" &&
       (!allowReturn || statement?.type !== "ReturnStatement" || returnsEmpty(statement))
     )
       return false;
+    const throwing = statement.type === "ThrowStatement";
     const value = statement.argument;
-    if (isPure(value)) return true;
+    if (value === null || isPure(value)) return true;
     if (
       !throwing &&
       value.type === "NewExpression" &&
@@ -1402,32 +1460,34 @@ function guardStatement(
       ![fn, ...enclosing].some((scope) => hasFunctionBinding(scope, name))
     );
   };
-  const exits = (node: AnyNode, allowReturn: boolean): boolean => {
-    const statements = node.type === "BlockStatement" ? node.body : [node];
+  const exits = (node: Node, allowReturn: boolean): boolean => {
+    const statements: Node[] = node.type === "BlockStatement" ? node.body : [node];
     if (!isExit(statements.at(-1), allowReturn)) return false;
     return statements
       .slice(0, -1)
       .every(
-        (statement: AnyNode) =>
+        (statement) =>
           statement.type === "EmptyStatement" ||
           (statement.type === "VariableDeclaration" &&
             statement.declarations.every(
-              (item: AnyNode) => item.id.type === "Identifier" && isPure(item.init),
+              (item) => item.id.type === "Identifier" && isPure(item.init),
             )),
       );
   };
   const identity: SessionIdentity = { users: new Set(), sessions: new Set() };
   // A request can already have written something by the time an inline check rejects it.
   let effects = false;
-  if (fn.body.type !== "BlockStatement") return isGuard(fn.body, false) ? 0 : -1;
-  for (const [index, statement] of fn.body.body.entries()) {
+  const body = fn.body;
+  if (!body) return -1;
+  if (body.type !== "BlockStatement") return isGuard(body, false) ? 0 : -1;
+  for (const [index, statement] of body.body.entries()) {
     if (statement.type === "ReturnStatement")
       return isGuard(statement.argument, false) ? index : -1;
     if (statement.type === "ExpressionStatement") {
       if (isGuard(statement.expression, true)) return index;
       effects = true;
     } else if (statement.type === "VariableDeclaration") {
-      if (statement.declarations.some((item: AnyNode) => isGuard(item.init, true))) return index;
+      if (statement.declarations.some((item) => isGuard(item.init, true))) return index;
       for (const declarator of statement.declarations) {
         const read = sessionRead(declarator);
         for (const name of read?.users ?? []) identity.users.add(name);
@@ -1462,7 +1522,7 @@ function guardVerdict(
   allowReturn = false,
 ): GuardVerdict | null {
   const key = `${module.file}\0${name}\0${allowReturn}`;
-  if (resolver.verdicts.has(key)) return resolver.verdicts.get(key)!;
+  if (resolver.verdicts.has(key)) return resolver.verdicts.get(key) ?? null;
   resolver.verdicts.set(key, null);
   const guard = findGuardFunction(resolver, module, name);
   const proven = guard ? guardFunctionVerdict(resolver, guard, allowReturn) : null;
@@ -1475,17 +1535,17 @@ function isKnownGuard(resolver: GuardResolver, module: ParsedModule, name: strin
   const configured = resolver.configured.has(name);
   for (const statement of module.program.body) {
     if (statement.type !== "ImportDeclaration") continue;
-    const specifier = statement.specifiers.find((item: AnyNode) => item.local.name === name);
+    const specifier = statement.specifiers.find((item) => item.local.name === name);
     if (!specifier) continue;
     if (
       statement.importKind === "type" ||
-      specifier.importKind === "type" ||
+      (specifier.type === "ImportSpecifier" && specifier.importKind === "type") ||
       specifier.type === "ImportNamespaceSpecifier"
     )
       return false;
     if (configured) return true;
     if (specifier.type !== "ImportSpecifier") return false;
-    const imported = specifier.imported.name ?? specifier.imported.value;
+    const imported = exportedName(specifier.imported);
     if (statement.source.value === "@vite-hub/auth/server") return imported === "requireAuth";
     return (
       statement.source.value === "#imports" &&
@@ -1511,37 +1571,42 @@ function guardFunctionVerdict(
   const { module, fn } = guard;
   if (fn.type === "CallExpression")
     return isGuardLayer(resolver, module, fn, new Set(), false) ? { sync: false } : null;
-  if (fn.generator || fn.params[0]?.type !== "Identifier") return null;
-  if (fn.body.type !== "BlockStatement")
+  const event = fn.params.at(0);
+  if (fn.generator || event?.type !== "Identifier") return null;
+  const body = fn.body;
+  if (body?.type !== "BlockStatement")
     return isGuardedFunction(resolver, module, fn, { allowReturn }) ? { sync: false } : null;
-  if (returnsEmpty(fn.body))
+  if (returnsEmpty(body))
     return isGuardedFunction(resolver, module, fn, { allowReturn }) ? { sync: false } : null;
-  if (throwsAuthError(fn.body.body) || rejectsWrongRuntimeCredential(guard))
+  if (throwsAuthError(body.body) || rejectsWrongRuntimeCredential(module, event, body.body))
     return { sync: !fn.async };
   return isGuardedFunction(resolver, module, fn, { inlineSession: true, allowReturn })
     ? { sync: false }
     : null;
 }
 
-function rejectsWrongRuntimeCredential({ module, fn }: GuardFunction): boolean {
-  if (fn.generator) return false;
-  const statements: AnyNode[] = fn.body.body;
-  const declarations = new Set<AnyNode>();
+// `event` is the guard's first parameter and `statements` its body; the caller rules out generators.
+function rejectsWrongRuntimeCredential(
+  module: ParsedModule,
+  event: NodeOf<"Identifier">,
+  statements: Statement[],
+): boolean {
+  const declarations = new Set<NodeOf<"VariableDeclarator">>();
   const required = new Set<string>();
-  const isRuntimeConfig = (references: ScriptReferences, node: AnyNode): boolean =>
-    isCurrentRequest(node, fn.params[0].name) &&
+  const isRuntimeConfig = (references: ScriptReferences, node: Node | null | undefined): boolean =>
+    isCurrentRequest(node, event.name) &&
     serverImportName(references, node.callee, ["#imports", "#app", "nuxt/app"]) ===
       "useRuntimeConfig";
   const isPrivateKey = (key: string) => key !== "" && key !== "app" && key !== "public";
-  const isPrivateConfig = (references: ScriptReferences, node: AnyNode): boolean => {
+  const isPrivateConfig = (references: ScriptReferences, node: NodeOf<"Identifier">): boolean => {
     const declaration = localConst(references, node);
-    if (!declarations.has(declaration)) return false;
+    if (!declaration || !declarations.has(declaration)) return false;
     const { id, init } = declaration;
     if (id.type === "ObjectPattern") {
       return (
         isRuntimeConfig(references, init) &&
         id.properties.some(
-          (entry: AnyNode) =>
+          (entry) =>
             entry.type === "Property" &&
             entry.value.type === "Identifier" &&
             entry.value.name === node.name &&
@@ -1553,6 +1618,7 @@ function rejectsWrongRuntimeCredential({ module, fn }: GuardFunction): boolean {
     if (isRuntimeConfig(references, init.object)) return true;
     const config = localConst(references, init.object);
     return (
+      config !== undefined &&
       declarations.has(config) &&
       config.id.type === "Identifier" &&
       config.start < declaration.start &&
@@ -1560,20 +1626,25 @@ function rejectsWrongRuntimeCredential({ module, fn }: GuardFunction): boolean {
       references.get(init.object)?.resolved?.references.filter((ref) => ref.isRead()).length === 1
     );
   };
-  const isRequestCredential = (references: ScriptReferences, node: AnyNode): boolean => {
+  const isRequestCredential = (
+    references: ScriptReferences,
+    node: Node | null | undefined,
+  ): boolean => {
     const declaration = localConst(references, node);
-    if (declarations.has(declaration) && declaration.id.type === "Identifier")
-      node = declaration.init;
-    if (node?.type !== "CallExpression" || node.arguments.length !== 2) return false;
-    const [event, field] = node.arguments;
-    const eventBinding = references.get(event)?.resolved;
+    const value =
+      declaration && declarations.has(declaration) && declaration.id.type === "Identifier"
+        ? declaration.init
+        : node;
+    if (value?.type !== "CallExpression" || value.arguments.length !== 2) return false;
+    const [request, field] = value.arguments;
+    const eventBinding = references.get(request)?.resolved;
     if (
-      eventBinding?.defs[0]?.name !== fn.params[0] ||
+      scopeNode(eventBinding?.defs.at(0)?.name) !== event ||
       eventBinding?.references.some((ref) => ref.isWrite())
     )
       return false;
     if (field.type !== "Literal" || typeof field.value !== "string") return false;
-    const name = serverImportName(references, node.callee, ["h3", "#imports"]);
+    const name = serverImportName(references, value.callee, ["h3", "#imports"]);
     return (
       name === "getCookie" ||
       ((name === "getRequestHeader" || name === "getHeader") && CALLER_HEADER.test(field.value))
@@ -1595,14 +1666,15 @@ function rejectsWrongRuntimeCredential({ module, fn }: GuardFunction): boolean {
     const test = statement.test;
     if (test.type === "UnaryExpression" && test.operator === "!") {
       const references = scriptReferences(module.program);
-      if (isPrivateConfig(references, test.argument)) required.add(test.argument.name);
+      if (test.argument.type === "Identifier" && isPrivateConfig(references, test.argument))
+        required.add(test.argument.name);
     } else if (
       test.type === "BinaryExpression" &&
       test.operator === "!==" &&
       isAuthHttpError(failure.argument)
     ) {
       const references = scriptReferences(module.program);
-      const matches = (credential: AnyNode, secret: AnyNode) =>
+      const matches = (credential: Node, secret: Node) =>
         secret.type === "Identifier" &&
         required.has(secret.name) &&
         isRequestCredential(references, credential);
@@ -1612,12 +1684,11 @@ function rejectsWrongRuntimeCredential({ module, fn }: GuardFunction): boolean {
   return false;
 }
 
-function throwsAuthError(statements: AnyNode[]): boolean {
-  for (let index = 0; index < statements.length; index++) {
-    const statement = statements[index];
-    if (statement?.type === "ThrowStatement" && isAuthHttpError(statement.argument)) return true;
-    if (statement?.type === "BlockStatement" && throwsAuthError(statement.body)) return true;
-    if (statement?.type !== "IfStatement") continue;
+function throwsAuthError(statements: Node[]): boolean {
+  for (const [index, statement] of statements.entries()) {
+    if (statement.type === "ThrowStatement" && isAuthHttpError(statement.argument)) return true;
+    if (statement.type === "BlockStatement" && throwsAuthError(statement.body)) return true;
+    if (statement.type !== "IfStatement") continue;
     if (isMissingIdentityCondition(statement.test)) {
       if (throwsAuthError([statement.consequent])) return true;
       continue;
@@ -1637,17 +1708,17 @@ function throwsAuthError(statements: AnyNode[]): boolean {
 // An early return only proves authentication when it returns the identity being
 // checked. Arbitrary truthy values (for example `{ public: true }`) must not
 // suppress the route diagnostic.
-function containsIdentityReturn(node: AnyNode): boolean {
+function containsIdentityReturn(node: unknown): boolean {
   if (!node || typeof node !== "object") return false;
-  if (node.type === "ReturnStatement") return mentionsIdentity(node.argument);
-  if (["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type))
-    return false;
+  if (isNode(node)) {
+    if (node.type === "ReturnStatement") return mentionsIdentity(node.argument);
+    if (FUNCTION_TYPES.has(node.type)) return false;
+  }
   return Object.entries(node).some(
     ([key, value]) =>
       key !== "parent" && value && typeof value === "object" && containsIdentityReturn(value),
   );
 }
-
 const SESSION_USER_FIELD = /^(?:user|userId|identity)$/;
 
 interface SessionIdentity {
@@ -1660,46 +1731,51 @@ interface SessionIdentity {
 // `!user`, `user == null`, or a disjunction whose operands all read only the session's user, such
 // as `!user || user.role !== "admin"`. Each form is true whenever the session has no user; a strict
 // `user === null` is not, because a session without a user leaves it undefined.
-function isMissingSessionUser(node: AnyNode, identity: SessionIdentity): boolean {
-  if (node?.type === "LogicalExpression" && node.operator === "||") {
+function isMissingSessionUser(node: Node, identity: SessionIdentity): boolean {
+  if (node.type === "LogicalExpression" && node.operator === "||") {
     const operands = disjuncts(node);
     return (
       operands.some((operand) => isMissingSessionUser(operand, identity)) &&
       operands.every((operand) => readsOnlySessionUser(operand, identity))
     );
   }
-  if (node?.type === "UnaryExpression" && node.operator === "!")
+  if (node.type === "UnaryExpression" && node.operator === "!")
     return isSessionUser(node.argument, identity);
-  if (node?.type !== "BinaryExpression" || node.operator !== "==") return false;
-  const isNullish = (value: AnyNode) =>
-    (value?.type === "Literal" && value.value === null) ||
-    (value?.type === "Identifier" && value.name === "undefined");
+  if (node.type !== "BinaryExpression" || node.operator !== "==") return false;
   return (
     (isNullish(node.right) && isSessionUser(node.left, identity)) ||
     (isNullish(node.left) && isSessionUser(node.right, identity))
   );
 }
 
-function disjuncts(node: AnyNode): AnyNode[] {
-  return node?.type === "LogicalExpression" && node.operator === "||"
+// `null` or `undefined`, read literally.
+function isNullish(value: Node): boolean {
+  return (
+    (value.type === "Literal" && value.value === null) ||
+    (value.type === "Identifier" && value.name === "undefined")
+  );
+}
+
+function disjuncts(node: Node): Node[] {
+  return node.type === "LogicalExpression" && node.operator === "||"
     ? [...disjuncts(node.left), ...disjuncts(node.right)]
     : [node];
 }
 
-function isSessionUser(node: AnyNode, identity: SessionIdentity): boolean {
-  if (node?.type === "ChainExpression") return isSessionUser(node.expression, identity);
-  if (node?.type === "Identifier") return identity.users.has(node.name);
+function isSessionUser(node: Node, identity: SessionIdentity): boolean {
+  if (node.type === "ChainExpression") return isSessionUser(node.expression, identity);
+  if (node.type === "Identifier") return identity.users.has(node.name);
   return (
-    node?.type === "MemberExpression" &&
+    node.type === "MemberExpression" &&
     node.object.type === "Identifier" &&
     identity.sessions.has(node.object.name) &&
-    SESSION_USER_FIELD.test(staticPropertyName(node) ?? "")
+    SESSION_USER_FIELD.test(staticPropertyName(node))
   );
 }
 
-function readsOnlySessionUser(node: AnyNode, identity: SessionIdentity): boolean {
+function readsOnlySessionUser(node: Node, identity: SessionIdentity): boolean {
   if (isSessionUser(node, identity)) return true;
-  switch (node?.type) {
+  switch (node.type) {
     case "Literal":
       return true;
     case "ChainExpression":
@@ -1719,18 +1795,18 @@ function readsOnlySessionUser(node: AnyNode, identity: SessionIdentity): boolean
   }
 }
 
-function isPureBinding(node: AnyNode): boolean {
-  switch (node?.type) {
+function isPureBinding(node: Node): boolean {
+  switch (node.type) {
     case "Identifier":
       return true;
     case "ObjectPattern":
-      return node.properties.every((property: AnyNode) =>
+      return node.properties.every((property) =>
         property.type === "RestElement"
           ? isPureBinding(property.argument)
           : (!property.computed || isPure(property.key)) && isPureBinding(property.value),
       );
     case "ArrayPattern":
-      return node.elements.every((element: AnyNode) => !element || isPureBinding(element));
+      return node.elements.every((element) => !element || isPureBinding(element));
     case "RestElement":
       return isPureBinding(node.argument);
     case "AssignmentPattern":
@@ -1740,7 +1816,7 @@ function isPureBinding(node: AnyNode): boolean {
   }
 }
 
-function readsConfigFlag(node: AnyNode): boolean {
+function readsConfigFlag(node: Node): boolean {
   if (node.type === "UnaryExpression" && node.operator === "!") node = node.argument;
   if (node.type !== "MemberExpression" || node.computed) return false;
   const call = node.object;
@@ -1755,7 +1831,7 @@ function readsConfigFlag(node: AnyNode): boolean {
 }
 
 // Values whose evaluation cannot write anything, so a declaration of one is not an earlier effect.
-function isPure(node: AnyNode): boolean {
+function isPure(node: Node | null | undefined): boolean {
   switch (node?.type) {
     case undefined:
     case "Literal":
@@ -1769,7 +1845,7 @@ function isPure(node: AnyNode): boolean {
       return node.elements.every(isPure);
     case "ObjectExpression":
       return node.properties.every(
-        (property: AnyNode) =>
+        (property) =>
           property.type === "Property" &&
           (!property.computed || isPure(property.key)) &&
           isPure(property.value),
@@ -1790,8 +1866,7 @@ function isPure(node: AnyNode): boolean {
   }
 }
 
-function isMissingIdentityCondition(node: AnyNode): boolean {
-  if (!node || typeof node !== "object") return false;
+function isMissingIdentityCondition(node: Node): boolean {
   // `!user || user.role !== "admin"` still fails whenever the identity is missing.
   if (node.type === "LogicalExpression")
     return (
@@ -1803,15 +1878,12 @@ function isMissingIdentityCondition(node: AnyNode): boolean {
   if (node.type === "BinaryExpression") {
     const left = node.left;
     const right = node.right;
-    const isNullish = (value: AnyNode) =>
-      (value?.type === "Literal" && value.value === null) ||
-      (value?.type === "Identifier" && value.name === "undefined");
     if (isNullish(left) || isNullish(right))
       return (
         ["===", "=="].includes(node.operator) && isIdentityRead(isNullish(left) ? right : left)
       );
-    const isExpectedSecret = (value: AnyNode) =>
-      value?.type === "Literal" && typeof value.value === "string" && value.value.length > 0;
+    const isExpectedSecret = (value: Node) =>
+      value.type === "Literal" && typeof value.value === "string" && value.value.length > 0;
     return (
       (node.operator === "!==" || node.operator === "!=") &&
       ((isCredentialRead(left) && isExpectedSecret(right)) ||
@@ -1821,19 +1893,19 @@ function isMissingIdentityCondition(node: AnyNode): boolean {
   return false;
 }
 
-function isIdentityRead(node: AnyNode): boolean {
+function isIdentityRead(node: Node): boolean {
   if (isCredentialRead(node)) return true;
   const identity = /^(?:user|users|identity|who|session|auth)$/i;
-  if (node?.type === "ChainExpression") return isIdentityRead(node.expression);
-  if (node?.type === "Identifier") return identity.test(node.name);
-  if (node?.type === "MemberExpression")
+  if (node.type === "ChainExpression") return isIdentityRead(node.expression);
+  if (node.type === "Identifier") return identity.test(node.name);
+  if (node.type === "MemberExpression")
     return identity.test(staticPropertyName(node)) || isIdentityRead(node.object);
   return false;
 }
 
-function mentionsIdentity(node: AnyNode): boolean {
+function mentionsIdentity(node: unknown): boolean {
   if (!node || typeof node !== "object") return false;
-  if (node.type === "Identifier")
+  if (isNodeOf(node, "Identifier"))
     return /^(?:user|users|identity|who|session|auth)$/i.test(node.name);
   return Object.entries(node).some(
     ([key, value]) =>
@@ -1841,54 +1913,56 @@ function mentionsIdentity(node: AnyNode): boolean {
   );
 }
 
-function isCredentialRead(node: AnyNode): boolean {
-  if (node?.type === "ChainExpression") return isCredentialRead(node.expression);
-  if (node?.type === "Identifier") return CREDENTIAL_NAME.test(node.name);
-  if (node?.type === "MemberExpression") return CREDENTIAL_NAME.test(staticPropertyName(node));
-  if (node?.type !== "CallExpression") return false;
+function isCredentialRead(node: Node): boolean {
+  if (node.type === "ChainExpression") return isCredentialRead(node.expression);
+  if (node.type === "Identifier") return CREDENTIAL_NAME.test(node.name);
+  if (node.type === "MemberExpression") return CREDENTIAL_NAME.test(staticPropertyName(node));
+  if (node.type !== "CallExpression") return false;
   const { callee, arguments: args } = node;
   if (callee.type === "Identifier") {
+    const header = args.at(1);
     return (
       /^(?:getCookie|getToken)$/i.test(callee.name) ||
       (/^(?:getHeader|getRequestHeader)$/i.test(callee.name) &&
-        args[1]?.type === "Literal" &&
-        CALLER_HEADER.test(args[1].value))
+        header?.type === "Literal" &&
+        CALLER_HEADER.test(String(header.value)))
     );
   }
+  const header = args.at(0);
   return (
     callee.type === "MemberExpression" &&
     staticPropertyName(callee) === "get" &&
     callee.object.type === "MemberExpression" &&
     staticPropertyName(callee.object) === "headers" &&
-    args[0]?.type === "Literal" &&
-    CALLER_HEADER.test(args[0].value)
+    header?.type === "Literal" &&
+    CALLER_HEADER.test(String(header.value))
   );
 }
 
-function hasFunctionBinding(fn: AnyNode, name: string): boolean {
+function hasFunctionBinding(fn: FunctionNode, name: string): boolean {
   return (
     fn.id?.name === name ||
-    fn.params.some((param: AnyNode) => bindsName(param, name)) ||
+    fn.params.some((param) => bindsName(param, name)) ||
     hasHandlerBinding(fn, name)
   );
 }
 
-function hasHandlerBinding(fn: AnyNode, name: string): boolean {
-  const visit = (node: AnyNode): boolean => {
+function hasHandlerBinding(fn: FunctionNode, name: string): boolean {
+  const visit = (node: unknown): boolean => {
     if (!node || typeof node !== "object") return false;
     if (Array.isArray(node)) return node.some(visit);
-    if (node.type === "VariableDeclarator" && bindsName(node.id, name)) return true;
-    if (["FunctionDeclaration", "ClassDeclaration"].includes(node.type) && node.id?.name === name)
-      return true;
-    if (node.type === "CatchClause" && bindsName(node.param, name)) return true;
-    if (
-      ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
-    )
-      return (
-        node.params?.some((param: AnyNode) => bindsName(param, name)) ||
-        (node.body && visit(node.body))
-      );
-    if (node.type === "BlockStatement" || node.type === "Program") return node.body.some(visit);
+    if (isNode(node)) {
+      if (node.type === "VariableDeclarator" && bindsName(node.id, name)) return true;
+      if (
+        (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") &&
+        node.id?.name === name
+      )
+        return true;
+      if (node.type === "CatchClause" && bindsName(node.param, name)) return true;
+      if (isFunctionNode(node))
+        return node.params.some((param) => bindsName(param, name)) || visit(node.body);
+      if (node.type === "BlockStatement" || node.type === "Program") return node.body.some(visit);
+    }
     return Object.entries(node).some(
       ([key, value]) => key !== "parent" && value && typeof value === "object" && visit(value),
     );
@@ -1896,16 +1970,16 @@ function hasHandlerBinding(fn: AnyNode, name: string): boolean {
   return visit(fn.body);
 }
 
-function isAuthHttpError(node: AnyNode): boolean {
-  const isAuthStatus = (value: AnyNode) =>
+function isAuthHttpError(node: Node | null | undefined): boolean {
+  const isAuthStatus = (value: Node | null | undefined) =>
     value?.type === "Literal" && (value.value === 401 || value.value === 403);
-  const hasAuthStatus = (argument: AnyNode) =>
+  const hasAuthStatus = (argument: Node | undefined) =>
     argument?.type === "ObjectExpression" &&
     argument.properties.some(
-      (property: AnyNode) =>
+      (property) =>
         property.type === "Property" &&
         !property.computed &&
-        ["status", "statusCode"].includes(property.key.name ?? property.key.value) &&
+        ["status", "statusCode"].includes(propertyName(property) ?? "") &&
         isAuthStatus(property.value),
     );
   if (node?.type === "NewExpression" && node.callee.type === "Identifier")
@@ -1914,37 +1988,32 @@ function isAuthHttpError(node: AnyNode): boolean {
     );
   if (node?.type !== "CallExpression") return false;
   if (node.callee.type === "Identifier")
-    return node.callee.name === "createError" && hasAuthStatus(node.arguments[0]);
+    return node.callee.name === "createError" && hasAuthStatus(node.arguments.at(0));
   return (
     node.callee.type === "MemberExpression" &&
     !node.callee.computed &&
     node.callee.object.type === "Identifier" &&
     node.callee.object.name === "HTTPError" &&
     node.callee.property.name === "status" &&
-    isAuthStatus(node.arguments[0])
+    isAuthStatus(node.arguments.at(0))
   );
 }
 
-function returnsEmpty(node: AnyNode): boolean {
+const SCOPE_TYPES = new Set([...FUNCTION_TYPES, "ClassDeclaration", "ClassExpression"]);
+
+function returnsEmpty(node: unknown): boolean {
   if (!node || typeof node !== "object") return false;
   if (Array.isArray(node)) return node.some(returnsEmpty);
-  if (
-    [
-      "FunctionDeclaration",
-      "FunctionExpression",
-      "ArrowFunctionExpression",
-      "ClassDeclaration",
-      "ClassExpression",
-    ].includes(node.type)
-  )
-    return false;
-  if (node.type === "ReturnStatement") {
-    const value = node.argument;
-    return (
-      !value ||
-      (value.type === "Literal" && (value.value === null || value.value === false)) ||
-      (value.type === "Identifier" && value.name === "undefined")
-    );
+  if (isNode(node)) {
+    if (SCOPE_TYPES.has(node.type)) return false;
+    if (node.type === "ReturnStatement") {
+      const value = node.argument;
+      return (
+        !value ||
+        (value.type === "Literal" && (value.value === null || value.value === false)) ||
+        (value.type === "Identifier" && value.name === "undefined")
+      );
+    }
   }
   return Object.entries(node).some(
     ([key, value]) => key !== "parent" && value && typeof value === "object" && returnsEmpty(value),
@@ -1952,7 +2021,7 @@ function returnsEmpty(node: AnyNode): boolean {
 }
 
 function parseModule(resolver: GuardResolver, file: string): ParsedModule | null {
-  if (resolver.modules.has(file)) return resolver.modules.get(file)!;
+  if (resolver.modules.has(file)) return resolver.modules.get(file) ?? null;
   let module: ParsedModule | null = null;
   try {
     const parsed = parseScriptSync(file, readProjectFile(resolver.ctx.fs, file), {
@@ -1976,14 +2045,15 @@ function findGuardFunction(
   if (local !== undefined) return local ?? undefined;
   for (const statement of module.program.body) {
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
-    const specifier = statement.specifiers.find((item: AnyNode) => item.local.name === name);
+    const specifier = statement.specifiers.find((item) => item.local.name === name);
     if (!specifier) continue;
-    if (specifier.type === "ImportNamespaceSpecifier" || specifier.importKind === "type")
+    if (
+      specifier.type === "ImportNamespaceSpecifier" ||
+      (specifier.type === "ImportSpecifier" && specifier.importKind === "type")
+    )
       return undefined;
     const exportName =
-      specifier.type === "ImportDefaultSpecifier"
-        ? "default"
-        : (specifier.imported.name ?? specifier.imported.value);
+      specifier.type === "ImportDefaultSpecifier" ? "default" : exportedName(specifier.imported);
     if (statement.source.value === "#imports") {
       const candidates = serverUtilExports(resolver).get(exportName) ?? [];
       return candidates.length === 1 ? candidates[0] : undefined;
@@ -2002,26 +2072,28 @@ function findGuardFunction(
 function localFunction(
   module: ParsedModule,
   name: string,
-  statements: AnyNode[] = module.program.body,
+  statements: (Directive | Statement)[] = module.program.body,
 ): GuardFunction | null | undefined {
-  for (let statement of statements) {
-    if (statement.type === "ExportNamedDeclaration" && statement.declaration)
-      statement = statement.declaration;
+  for (const item of statements) {
+    const statement =
+      item.type === "ExportNamedDeclaration" && item.declaration ? item.declaration : item;
     if (statement.type === "FunctionDeclaration" && statement.id?.name === name)
       return statement.body ? { module, fn: statement } : null;
     if (statement.type === "ClassDeclaration" && statement.id?.name === name) return null;
     if (statement.type !== "VariableDeclaration") continue;
     for (const declarator of statement.declarations) {
       if (!bindsName(declarator.id, name)) continue;
-      const fn = declarator.init;
-      const wrapper =
-        fn?.type === "CallExpression" &&
-        serverImportName(scriptReferences(module.program), fn.callee, ON_REQUEST_SOURCES) ===
-          "onRequest";
-      return statement.kind === "const" &&
-        declarator.id.type === "Identifier" &&
-        (wrapper || ["ArrowFunctionExpression", "FunctionExpression"].includes(fn?.type))
-        ? { module, fn }
+      const init = declarator.init;
+      const guard =
+        init?.type === "ArrowFunctionExpression" ||
+        init?.type === "FunctionExpression" ||
+        (init?.type === "CallExpression" &&
+          serverImportName(scriptReferences(module.program), init.callee, ON_REQUEST_SOURCES) ===
+            "onRequest")
+          ? init
+          : undefined;
+      return statement.kind === "const" && declarator.id.type === "Identifier" && guard
+        ? { module, fn: guard }
         : null;
     }
   }
@@ -2040,12 +2112,7 @@ function exportedFunction(
   for (const statement of module.program.body) {
     if (name === "default" && statement.type === "ExportDefaultDeclaration") {
       const value = statement.declaration;
-      if (
-        ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
-          value.type,
-        )
-      )
-        return value.body ? { module, fn: value } : undefined;
+      if (isFunctionNode(value)) return value.body ? { module, fn: value } : undefined;
       return value.type === "Identifier"
         ? (localFunction(module, value.name) ?? undefined)
         : undefined;
@@ -2057,11 +2124,10 @@ function exportedFunction(
       continue;
     }
     const specifier = statement.specifiers.find(
-      (item: AnyNode) =>
-        item.exportKind !== "type" && (item.exported.name ?? item.exported.value) === name,
+      (item) => item.exportKind !== "type" && exportedName(item.exported) === name,
     );
     if (!specifier) continue;
-    const local = specifier.local.name ?? specifier.local.value;
+    const local = exportedName(specifier.local);
     if (!statement.source) return findGuardFunction(resolver, module, local);
     const target = resolveProjectModule(resolver.ctx, module.file, statement.source.value);
     const reexported = target ? parseModule(resolver, target) : null;
@@ -2093,7 +2159,9 @@ function serverUtilExports(resolver: GuardResolver): Map<string, GuardFunction[]
           declaration.type === "FunctionDeclaration"
             ? [declaration.id?.name]
             : declaration.type === "VariableDeclaration"
-              ? declaration.declarations.map((item: AnyNode) => item.id.name)
+              ? declaration.declarations.map((item) =>
+                  item.id.type === "Identifier" ? item.id.name : undefined,
+                )
               : [];
         for (const name of names) {
           const fn = name && localFunction(module, name);
@@ -2108,19 +2176,23 @@ function serverUtilExports(resolver: GuardResolver): Map<string, GuardFunction[]
 }
 
 function resolveProjectModule(ctx: RuleContext, file: string, source: string): string | undefined {
-  const layer = [...ctx.project.nuxt!.layers]
+  // The rule requires a Nuxt project, so every caller has one.
+  const nuxt = ctx.project.nuxt;
+  if (!nuxt) return undefined;
+  const layer = [...nuxt.layers]
     .filter((layer) => {
       const root = resolve(ctx.project.root, layer.root);
       return root !== ctx.project.root && file.startsWith(`${root}/`);
     })
-    .sort((a, b) => b.root.length - a.root.length)[0];
+    .sort((a, b) => b.root.length - a.root.length)
+    .at(0);
   const aliases: Record<string, string> = {
     "~~": ctx.project.root,
     "@@": ctx.project.root,
-    "~": ctx.project.nuxt!.appDir,
-    "@": ctx.project.nuxt!.appDir,
-    ...(ctx.project.nuxt?.manifest?.isCurrent ? ctx.project.nuxt.manifest.aliases : {}),
-    ...(layer && ctx.project.nuxt!.localLayerAliases === true
+    "~": nuxt.appDir,
+    "@": nuxt.appDir,
+    ...(nuxt.manifest?.isCurrent ? nuxt.manifest.aliases : {}),
+    ...(layer && nuxt.localLayerAliases === true
       ? {
           "~~": resolve(ctx.project.root, layer.root),
           "@@": resolve(ctx.project.root, layer.root),
@@ -2135,7 +2207,7 @@ function resolveProjectModule(ctx: RuleContext, file: string, source: string): s
   const base = source.startsWith(".")
     ? resolve(dirname(file), source)
     : alias
-      ? resolve(ctx.project.root, aliases[alias]!, source.slice(alias.length + 1))
+      ? resolve(ctx.project.root, aliases[alias], source.slice(alias.length + 1))
       : undefined;
   if (!base) return undefined;
   const candidates = extname(base)
