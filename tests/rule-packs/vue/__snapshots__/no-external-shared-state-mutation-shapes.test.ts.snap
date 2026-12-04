@@ -1,0 +1,619 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`function shape: arrow 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: async 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: declared after 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: default anonymous 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports the default export to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: default arrow 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports the default export to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: default class 1`] = `[]`;
+
+exports[`function shape: default function 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports the default export to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: default identifier 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports the default export to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: default plus named 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() and the default export to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: default wrapped 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports the default export to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: export alias 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports bump() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: export alias string 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports bump it() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: export list 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: export list const 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: export of a missing local 1`] = `[]`;
+
+exports[`function shape: function declaration 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: function expression 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: generator 1`] = `[]`;
+
+exports[`function shape: let arrow 1`] = `[]`;
+
+exports[`function shape: nested function 1`] = `[]`;
+
+exports[`function shape: not exported 1`] = `[]`;
+
+exports[`function shape: three names 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports a(), b() and c() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: two names 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() and down() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: two names, same function 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() and bump() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`function shape: type export list 1`] = `[]`;
+
+exports[`function shape: wrapped arrow 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: arrow 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store.up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: class this 1`] = `[]`;
+
+exports[`member shape: computed clears members 1`] = `[]`;
+
+exports[`member shape: computed const key 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store.up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: computed let key 1`] = `[]`;
+
+exports[`member shape: computed string key 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store.up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: computed template key 1`] = `[]`;
+
+exports[`member shape: computed unknown key 1`] = `[]`;
+
+exports[`member shape: dollar key 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store.$up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: duplicate member 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store.up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: duplicate member, last non-writer 1`] = `[]`;
+
+exports[`member shape: function value 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store.up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: generator 1`] = `[]`;
+
+exports[`member shape: getter 1`] = `[]`;
+
+exports[`member shape: leading digit key 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store["1a"]() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: method 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store.up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: nested arrow this 1`] = `[]`;
+
+exports[`member shape: nested function this 1`] = `[]`;
+
+exports[`member shape: numeric key 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store["1"]() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: reset method 1`] = `[]`;
+
+exports[`member shape: reset method that is not a reset 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store.reset() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: resetAll method 1`] = `[]`;
+
+exports[`member shape: setter 1`] = `[]`;
+
+exports[`member shape: spread before members 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store.up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: spread clears members 1`] = `[]`;
+
+exports[`member shape: string key 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store["up-now"]() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: unicode key 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store["ü"]() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: wrapped initializer 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports store.up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`member shape: wrapped value 1`] = `[]`;
+
+exports[`ref shape: ref 1`] = `
+[
+  ""store" is shared ref() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.value); src/b.ts (store.value). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`ref shape: ref members are not actions 1`] = `
+[
+  ""store" is shared ref() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.value); src/b.ts (store.value). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`ref shape: ref reset 1`] = `[]`;
+
+exports[`ref shape: ref reset of an object 1`] = `[]`;
+
+exports[`reset shape: a reset plus another write 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: array element 1`] = `[]`;
+
+exports[`reset shape: array element after a spread 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: array element past the end 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: array hole 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: array pattern over an array 1`] = `[]`;
+
+exports[`reset shape: array pattern over an object 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: array pattern with a hole 1`] = `[]`;
+
+exports[`reset shape: compound assignment 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: computed initial key 1`] = `[]`;
+
+exports[`reset shape: computed initial key after 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: computed path 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: const defaults, bigint 1`] = `[]`;
+
+exports[`reset shape: const defaults, called 1`] = `[]`;
+
+exports[`reset shape: const defaults, computed key 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: const defaults, deleted 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: const defaults, destructured 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: const defaults, exported 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: const defaults, member of a read 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: const defaults, nested 1`] = `[]`;
+
+exports[`reset shape: const defaults, no initializer 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: const defaults, object value 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: const defaults, other binding 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: const defaults, regex 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: const defaults, string key 1`] = `[]`;
+
+exports[`reset shape: const defaults, string negation 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: const defaults, typed 1`] = `[]`;
+
+exports[`reset shape: const defaults, updated 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: delete 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: destructuring default 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: duplicate initial keys 1`] = `[]`;
+
+exports[`reset shape: function parameter 1`] = `[]`;
+
+exports[`reset shape: global name 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: initial getter 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: initial proto key 1`] = `[]`;
+
+exports[`reset shape: initial spread 1`] = `[]`;
+
+exports[`reset shape: nested array destructuring 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: nested object path 1`] = `[]`;
+
+exports[`reset shape: nested object path, other value 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: object assign from another target 1`] = `[]`;
+
+exports[`reset shape: object assign with a computed key 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: object assign with a getter 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: object assign with a method 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: object assign with a non-object source 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: object assign with a proto key 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: object assign with a spread 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: object assign without a source 1`] = `[]`;
+
+exports[`reset shape: object destructuring 1`] = `[]`;
+
+exports[`reset shape: object destructuring, computed string key 1`] = `[]`;
+
+exports[`reset shape: object destructuring, unknown key 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: parenthesized value 1`] = `[]`;
+
+exports[`reset shape: regex literal 1`] = `[]`;
+
+exports[`reset shape: reset suffix 1`] = `[]`;
+
+exports[`reset shape: reset with a digit 1`] = `[]`;
+
+exports[`reset shape: reset with a lowercase continuation 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetter() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: reset with an underscore 1`] = `[]`;
+
+exports[`reset shape: rest destructuring 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: shadowed undefined 1`] = `[]`;
+
+exports[`reset shape: template literal 1`] = `[]`;
+
+exports[`reset shape: template literal with expression 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: type wrappers on both sides 1`] = `[]`;
+
+exports[`reset shape: undefined 1`] = `[]`;
+
+exports[`reset shape: unresolved name 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`reset shape: update expression 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports resetCount() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`state shape: aliased import 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`state shape: declaration export of a destructure 1`] = `[]`;
+
+exports[`state shape: default import 1`] = `[]`;
+
+exports[`state shape: exported as a string 1`] = `[]`;
+
+exports[`state shape: exported by default 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`state shape: exported later 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`state shape: exported twice 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`state shape: imports-virtual 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`state shape: let state 1`] = `[]`;
+
+exports[`state shape: local factory 1`] = `[]`;
+
+exports[`state shape: member callee 1`] = `[]`;
+
+exports[`state shape: namespace import 1`] = `[]`;
+
+exports[`state shape: other import 1`] = `[]`;
+
+exports[`state shape: re-exported source 1`] = `[]`;
+
+exports[`state shape: reactivity import 1`] = `
+[
+  ""store" is shared ref() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.value); src/b.ts (store.value). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`state shape: ref state 1`] = `[]`;
+
+exports[`state shape: ref state, other writer 1`] = `
+[
+  ""store" is shared ref() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.value); src/b.ts (store.value). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`state shape: string-named import 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`state shape: type export 1`] = `[]`;
+
+exports[`state shape: type import 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
+
+exports[`state shape: unexported state 1`] = `[]`;
+
+exports[`state shape: wrapped call 1`] = `
+[
+  ""store" is shared reactive() state exported from src/store.ts, which also exports up() to change it, yet 2 other files write it directly (2 writes): src/a.ts (store.count); src/b.ts (store.count). Vue's state management guide recommends keeping the actions that mutate shared state in the module that owns it, so every change can be found and traced from one place. Writes scattered across components bypass those actions, along with any rule they enforce.",
+]
+`;
