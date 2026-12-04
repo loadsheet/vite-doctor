@@ -55,7 +55,6 @@ export type NitroOptions = {
   scanDirs?: string[];
   plugins?: string[];
   experimental?: { tasks?: boolean };
-  tasks?: Record<string, { handler?: string }>;
   virtual?: Record<string, unknown>;
   storage?: Record<string, unknown>;
   kv?: Record<string, unknown>;
@@ -70,12 +69,22 @@ export type NitroOptions = {
       });
 };
 
+export type NitroRollupConfig = {
+  plugins?: unknown[];
+};
+
 // The part of the `nitro:init` instance Doctor reads. `unimport` is only on Nitro 2.
 export type NitroInstanceView = {
   meta?: { majorVersion?: number };
   options: NitroOptions;
   scannedHandlers: Array<Partial<NitroHandler>>;
-  hooks: { hook(name: string, callback: () => Promise<void>): unknown };
+  hooks: {
+    hook(
+      name: "rollup:before",
+      callback: (nitro: NitroInstanceView, config?: NitroRollupConfig) => Promise<void>,
+    ): unknown;
+    hook(name: string, callback: () => Promise<void>): unknown;
+  };
   unimport?: unknown;
 };
 
@@ -109,6 +118,7 @@ export type NuxtDoctorEvidence = {
   autoImportContext?: NuxtAutoImportContext;
   autoImportEntries?: Import[];
   nitroAutoImports?: NitroAutoImportEvidence;
+  nitroTaskHandlers?: string[];
   composableScan?: { dirs: string; entries: Promise<Import[]> };
   moduleSources?: NuxtModuleSource[];
   extensions?: string[];

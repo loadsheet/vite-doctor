@@ -309,6 +309,7 @@ async function withNitroManifest(
       tasks?: Record<string, { handler: string }>;
       alias?: Record<string, string>;
       virtual?: Record<string, string>;
+      unenv?: Array<{ alias: Record<string, string> }>;
     };
     imports?: Record<string, unknown>;
     appImports?: Record<string, string | { name: string; file: string }>;
@@ -432,19 +433,28 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
     );
     const nitroHooks = new Map<string, () => Promise<void>>();
     if (options.nitroTaskConfig) {
-      const { createNitro } = await import(
+      const { build, createNitro, prepare } = await import(
         pathToFileURL(join(dirname(nitroPackage), "dist/core/index.mjs")).href
       );
+      writeFixture(root, {
+        "task-entry.ts": "export { tasks } from '#nitro-internal-virtual/tasks'\n",
+      });
       const nitro = await createNitro({
         rootDir: root,
         srcDir: join(root, "server"),
+        entry: join(root, "task-entry.ts"),
+        compatibilityDate: "2026-01-01",
+        logLevel: 0,
         imports,
         experimental: { tasks: true },
         ...options.nitroTaskConfig(root),
       });
       try {
         await hooks.get("nitro:init")!(nitro);
-        await check(root, () => nitro.hooks.callHook("compiled"));
+        await check(root, async () => {
+          await prepare(nitro);
+          await build(nitro);
+        });
       } finally {
         await nitro.close();
       }
@@ -649,7 +659,11 @@ test("enabled Nitro tasks and their dependencies can drop explicit imports", () 
       "server/utils/task-helper.ts":
         "import { useA } from './a'\nexport const useTaskHelper = () => useA()\n",
     },
-    async (root) => {
+    async (root, buildNitro) => {
+      expect(
+        JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8")),
+      ).not.toHaveProperty("nitroTaskHandlers");
+      await buildNitro();
       const result = await runViteDoctor({
         root,
         framework: "nuxt",
@@ -679,10 +693,23 @@ test("task specifiers do not make shadowed filesystem modules eligible for impor
         "import { useA } from '../../utils/a'\nexport default () => useA()\n",
       "server/jobs/defaults/special/direct.ts": task,
       "server/jobs/overrides/refresh.ts": "export default () => 'override'\n",
+      "server/jobs/unenv.ts": "import { useA } from '../utils/a'\nexport default () => useA()\n",
+      "server/jobs/unenv-replacement.ts": "export default () => 'unenv replacement'\n",
+      "server/jobs/symlink-target.ts":
+        "import { useA } from '../utils/a'\nexport default () => useA()\n",
       "server/tasks/shadowed.ts":
         "import { useA } from '../utils/a'\nexport default () => useA()\n",
     },
-    async (root) => {
+    async (root, buildNitro) => {
+      await buildNitro();
+      const { nitroTaskHandlers } = JSON.parse(
+        readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"),
+      );
+      expect(nitroTaskHandlers.map((file: string) => relative(root, file))).toEqual([
+        "server/jobs/defaults/special/direct.ts",
+        "server/jobs/overrides/refresh.ts",
+        "server/jobs/unenv-replacement.ts",
+      ]);
       const result = await runViteDoctor({
         root,
         framework: "nuxt",
@@ -694,11 +721,15 @@ test("task specifiers do not make shadowed filesystem modules eligible for impor
       ]);
     },
     {
+      beforeInit: (root) =>
+        symlinkSync(join(root, "server/jobs/symlink-target.ts"), join(root, "server/jobs/link.ts")),
       nitroTaskConfig: (root) => ({
         tasks: {
           refresh: { handler: "#jobs/./special/refresh.ts" },
           virtual: { handler: "#jobs/virtual.ts" },
           direct: { handler: join(root, "server/jobs/defaults/special/direct.ts") },
+          unenv: { handler: join(root, "server/jobs/unenv.ts") },
+          symlink: { handler: join(root, "server/jobs/link.ts") },
         },
         alias: {
           "#jobs": join(root, "server/jobs/defaults"),
@@ -706,8 +737,16 @@ test("task specifiers do not make shadowed filesystem modules eligible for impor
         },
         virtual: {
           "#jobs/virtual.ts": "export default () => 'virtual'",
+          [join(root, "server/jobs/symlink-target.ts")]: "export default () => 'virtual symlink'",
           [`${root}/server/tasks/./shadowed.ts`]: "export default () => 'shadowed'",
         },
+        unenv: [
+          {
+            alias: {
+              [join(root, "server/jobs/unenv.ts")]: join(root, "server/jobs/unenv-replacement.ts"),
+            },
+          },
+        ],
       }),
     },
   );

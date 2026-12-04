@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { posix } from "node:path";
 import { createIsIgnored } from "nuxt/kit";
@@ -15,7 +15,7 @@ import {
 } from "../../../core/internal/nitro-auto-import-scan.js";
 import { resolveRuntimeGraph } from "../../../core/internal/runtime-graph.js";
 import { langFromFile, parseScriptSync } from "../../../core/internal/script.js";
-import { isRecord } from "../../../core/internal/utils.js";
+import { isRecord, sha256 } from "../../../core/internal/utils.js";
 import { normalizeAutoImports } from "./auto-imports.js";
 import type {
   NitroAutoImportEvidence,
@@ -157,27 +157,42 @@ export function createNitroRegistrationResolver(rootDir: string) {
   };
 }
 
-export function nitroTaskHandlers(evidence: NuxtDoctorEvidence | undefined): string[] | undefined {
-  if (!evidence) return;
-  const { nitroOptions: options } = evidence;
-  if (!options?.experimental?.tasks || !options.tasks) return;
-  const virtualPaths = new Set(Object.keys(options.virtual ?? {}).map((id) => resolve(id)));
-  const aliases = Object.keys(options.alias ?? {});
-  const files = new Set<string>();
-  for (const { handler } of Object.values(options.tasks)) {
-    if (!handler) continue;
-    const path = normalize(handler);
-    if (!isAbsolute(path) || virtualPaths.has(path)) continue;
-    if (aliases.some((alias) => path === alias || path.startsWith(`${alias}/`))) continue;
-    try {
-      if (!statSync(path, { throwIfNoEntry: false })?.isFile()) continue;
-      const file = evidence.resolveNitroRegistration?.(path);
-      if (file) files.add(file);
-    } catch {
-      continue;
-    }
-  }
-  return [...files].sort();
+type NitroRollupModuleInfo = {
+  dynamicallyImportedIds: readonly string[];
+  isIncluded: boolean | null;
+  meta: Record<string, unknown>;
+};
+
+export function nitroTaskEvidencePlugin(evidence: NuxtDoctorEvidence) {
+  const taskRegistryId = "\0virtual:#nitro-internal-virtual/tasks";
+  const sourceHashKey = "doctor:nitro-task-source-hash";
+  return {
+    name: "doctor:nitro-task-evidence",
+    transform: {
+      order: "pre" as const,
+      handler(source: string, id: string) {
+        if (isAbsolute(id) && !id.includes("\0")) {
+          return { meta: { [sourceHashKey]: sha256(source) } };
+        }
+      },
+    },
+    generateBundle(this: { getModuleInfo(id: string): NitroRollupModuleInfo | null }) {
+      const taskRegistry = this.getModuleInfo(taskRegistryId);
+      const files = new Set<string>();
+      for (const id of taskRegistry?.isIncluded ? taskRegistry.dynamicallyImportedIds : []) {
+        if (!isAbsolute(id) || id.includes("\0")) continue;
+        const module = this.getModuleInfo(id);
+        const hash = module?.meta[sourceHashKey];
+        if (!module?.isIncluded || typeof hash !== "string") continue;
+        try {
+          if (sha256(readFileSync(id, "utf8")) === hash) files.add(normalize(id));
+        } catch {
+          continue;
+        }
+      }
+      evidence.nitroTaskHandlers = [...files].sort();
+    },
+  };
 }
 
 export function nitroPluginEvidence(
