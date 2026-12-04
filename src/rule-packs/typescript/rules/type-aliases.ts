@@ -1,7 +1,7 @@
 import type { TSType } from "oxc-parser";
-import { isNode, type Node, type NodeOf } from "../../../core/ast.js";
+import { importedName, isNode, type Node, type NodeOf } from "../../../core/ast.js";
 import { getNodeVisitorKeys } from "../../../core/internal/visitor-keys.js";
-import { importedName, type Namespace, typeParameters } from "./shared.js";
+import { type Namespace, typeParameters } from "./shared.js";
 
 type Declaration = Node | Namespace;
 type Scope = { parent?: Scope; bindings: Map<string, Declaration[]> };
