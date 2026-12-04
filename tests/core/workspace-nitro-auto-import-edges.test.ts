@@ -26,6 +26,7 @@ interface ManifestOptions {
   serverDir?: string;
   nitroAutoImportEnabled?: boolean;
   nitroAutoImports?: ((root: string) => unknown[]) | false;
+  resolvedServerHandlers?: Array<{ file: string; route: string }>;
 }
 
 async function manifestFor(root: string, options: ManifestOptions) {
@@ -75,6 +76,7 @@ async function manifestFor(root: string, options: ManifestOptions) {
     layers: [{ root, priority: 0, serverDir }],
     routeRules: {},
     serverHandlers: [],
+    resolvedServerHandlers: options.resolvedServerHandlers,
     modules: [],
     moduleSources: [],
   });
@@ -299,6 +301,8 @@ async function withNitroManifest(
     extraScanDir?: boolean;
     extraImportDirs?: string[];
     handler?: string;
+    apiDir?: string;
+    nitroPlugins?: string[];
     imports?: Record<string, unknown>;
     appImports?: Record<string, string | { name: string; file: string }>;
     appPlugins?: Array<{ file: string; mode: "server" | "all" }>;
@@ -362,7 +366,8 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
     const projectRequire = createRequire(join(root, "package.json"));
     const nuxtRequire = createRequire(projectRequire.resolve("nuxt/package.json"));
     const serverRequire = createRequire(nuxtRequire.resolve("@nuxt/nitro-server/package.json"));
-    const nitroRequire = createRequire(serverRequire.resolve("nitropack/package.json"));
+    const nitroPackage = serverRequire.resolve("nitropack/package.json");
+    const nitroRequire = createRequire(nitroPackage);
     const { createUnimport: createNitroUnimport }: typeof import("unimport") = await import(
       pathToFileURL(nitroRequire.resolve("unimport")).href
     );
@@ -423,10 +428,13 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
       ? vi.spyOn(process, "cwd").mockReturnValue(root)
       : undefined;
     try {
-      await hooks.get("nitro:init")!({
+      const nitro = {
         options: {
           imports,
           scanDirs,
+          apiDir: options.apiDir,
+          ignore: [],
+          plugins: (options.nitroPlugins ?? []).map((file) => join(root, file)),
           alias: { "#server": join(root, "server") },
           buildDir: join(root, ".nuxt"),
           handlers: options.handler
@@ -438,7 +446,14 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
         hooks: {
           hook: (name: string, callback: () => Promise<void>) => nitroHooks.set(name, callback),
         },
-      });
+      };
+      if (options.serverBuilder) {
+        const { scanHandlers } = await import(
+          pathToFileURL(join(dirname(nitroPackage), "dist/core/index.mjs")).href
+        );
+        await scanHandlers(nitro);
+      }
+      await hooks.get("nitro:init")!(nitro);
     } finally {
       cwd?.mockRestore();
     }
@@ -561,6 +576,76 @@ test("a server file outside Nitro's scanned directories keeps its explicit impor
     },
     { serverBuilder: true },
   ));
+
+test("only registered Nitro entries and their dependencies can drop explicit imports", () =>
+  withNitroManifest(
+    {
+      "server/api/legacy.ts":
+        "import '../collections/legacy'\nimport { useA } from '../utils/a'\nexport default () => useA()\n",
+      "server/collections/legacy.ts":
+        "import { useA } from '../utils/a'\nexport const legacy = () => useA()\n",
+      "server/tasks/disabled.ts":
+        "import { useA } from '../utils/a'\nexport default () => useA()\n",
+      "server/http/value.ts":
+        "import { useA } from '../utils/a'\nexport default () => [useA(), useRegisteredUtility()]\n",
+      "server/utils/registered.ts":
+        "import { useA } from './a'\nexport const useRegisteredUtility = () => useA()\n",
+      "server/utils/unused.ts": "import { useA } from './a'\nexport const unused = () => useA()\n",
+      "server/startup/init.ts":
+        "import { useA } from '../utils/a'\nimport { start } from './helper'\nexport default () => start(useA())\n",
+      "server/startup/helper.ts":
+        "import { useB } from '../utils/b'\nexport const start = (value: number) => useB(value)\n",
+    },
+    async (root) => {
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        rules: "nuxt/imports/no-explicit-auto-import",
+        cache: false,
+      });
+      expect(result.diagnostics.map((item) => relative(root, item.file)).sort()).toEqual([
+        "server/http/value.ts",
+        "server/startup/helper.ts",
+        "server/startup/init.ts",
+        "server/utils/registered.ts",
+      ]);
+    },
+    { serverBuilder: true, apiDir: "http", nitroPlugins: ["server/startup/init.ts"] },
+  ));
+
+test("a workspace scan uses each Nuxt app's Nitro entries", async () => {
+  const root = mkdtempSync(join(tmpdir(), "doctor-nitro-auto-import-workspace-"));
+  try {
+    writeFixture(root, { "package.json": JSON.stringify({ workspaces: ["apps/*"] }) });
+    for (const app of ["alpha", "beta"]) {
+      const appRoot = join(root, "apps", app);
+      const file = "server/api/value.ts";
+      writeFixture(appRoot, {
+        "package.json": JSON.stringify({ name: app, dependencies: { nuxt: "4.4.6" } }),
+        "nuxt.config.ts": "export default defineNuxtConfig({})\n",
+        [file]: "import { useA } from '../utils/a'\nexport default () => useA()\n",
+        "server/utils/a.ts": "export const useA = () => 1\n",
+      });
+      const manifest = await manifestFor(appRoot, {
+        resolvedServerHandlers: [{ file, route: "/api/value" }],
+      });
+      writeFixture(appRoot, { ".nuxt/doctor.manifest.json": manifest });
+    }
+    const result = await runViteDoctor({
+      root,
+      framework: "nuxt",
+      rules: "nuxt/imports/no-explicit-auto-import",
+      cache: false,
+    });
+    const diagnostics = result.diagnostics.filter((item) => item.code === "NUXT0036");
+    expect(diagnostics.map((item) => relative(root, item.file)).sort()).toEqual([
+      "apps/alpha/server/api/value.ts",
+      "apps/beta/server/api/value.ts",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("server files that tests or jiti-loaded config files also load keep their explicit imports", () =>
   withNitroManifest(
