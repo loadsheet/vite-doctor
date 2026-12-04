@@ -11,7 +11,7 @@ export type TemplateSlot =
 /** A parent lookup that may leave the script AST for a template slot. */
 export type ParentLookup = (node: Node) => Node | TemplateSlot | undefined;
 
-export function isScriptNode(node: Node | TemplateSlot | undefined): node is Node {
+function isScriptNode(node: Node | TemplateSlot | undefined): node is Node {
   return (
     node !== undefined && node.type !== "VExpressionContainer" && node.type !== "VForExpression"
   );
