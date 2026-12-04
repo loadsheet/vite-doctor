@@ -2,13 +2,14 @@ import { lt, major, valid } from "semver";
 import type { DiagnosticEvidence, RuleContext } from "../../../../core/index.js";
 import { findFunctionVar, findStatementBinding } from "../../../../core/internal/script-index.js";
 import { getAsyncDataCall, getObjectPropertyValue, isFalseLiteral } from "./async-data.js";
-import { isNonReference, propertyName } from "./nuxt-config-ast.js";
+import { isNonReference } from "./nuxt-config-ast.js";
 import { createRule, sourceForNode, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import {
   isFunctionNode,
   memberName,
   parentOf,
+  propertyName,
   staticString,
   unwrapExpression,
   walk,
@@ -470,7 +471,7 @@ function refreshCommand(ctx: RuleContext, call: CallNode): { name: string; node:
   if (declarator?.type !== "VariableDeclarator") return null;
   if (declarator.id.type === "ObjectPattern") {
     for (const property of declarator.id.properties) {
-      const name = property.type === "Property" ? propertyName(property) : null;
+      const name = propertyName(property);
       if (name === "refresh" || name === "execute") return { name, node: property };
     }
     return null;

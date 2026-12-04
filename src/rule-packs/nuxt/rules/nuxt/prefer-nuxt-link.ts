@@ -1,4 +1,5 @@
 import mime from "mime";
+import { propertyName, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
 import { join, resolve } from "pathe";
 import { createRouter } from "radix3";
 import type {
@@ -11,13 +12,7 @@ import { resolvedRouteRulesForPath } from "../../../../core/internal/route-rules
 import { parseScript } from "../../../../core/internal/script.js";
 import { createRule, isNuxtRoutedAppFile } from "./shared.js";
 import { nuxtAppSources, nuxtInventoryRoot } from "./file-classification.js";
-import {
-  exportedConfigObject,
-  objectExpression,
-  propertyName,
-  topLevelBindings,
-  unwrap,
-} from "./nuxt-config-ast.js";
+import { exportedConfigObject, objectExpression, topLevelBindings } from "./nuxt-config-ast.js";
 import { isScannedNuxtFile } from "./page-structure.js";
 import { diagnostics } from "../../diagnostics.js";
 
@@ -255,10 +250,11 @@ function readLinkConfig(ctx: RuleContext, root: string) {
   const bindings = program ? topLevelBindings(program) : new Map();
   const options = program ? exportedConfigObject(program, bindings) : undefined;
   const value = (object: typeof options, key: string) =>
-    unwrap(
+    unwrapExpression(
       object?.properties?.findLast(
         (property: Parameters<typeof propertyName>[0]) => propertyName(property) === key,
       )?.value,
+      TYPE_AND_PARENS,
     );
   const stringValue = (object: typeof options, key: string): string | undefined => {
     const node = value(object, key);

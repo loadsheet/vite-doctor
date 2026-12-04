@@ -1,9 +1,15 @@
 import type { Declaration, ExportSpecifier, ImportDeclarationSpecifier, Program } from "oxc-parser";
 import type { TemplateRootNode } from "../../../../../core/index.js";
 import { TemplateNodeType, walkTemplate } from "../../../../../core/internal/template.js";
-import { isNonReference, unwrap } from "../nuxt-config-ast.js";
+import { isNonReference } from "../nuxt-config-ast.js";
 import { walkScriptLocal } from "../shared.js";
-import { staticString, type Node, moduleExportName } from "../../../../../core/ast.js";
+import {
+  staticString,
+  type Node,
+  moduleExportName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+} from "../../../../../core/ast.js";
 
 export const ALL_EXPORTS = "*";
 
@@ -92,9 +98,9 @@ export async function moduleExports(
   let opaque = false;
   for (const statement of body) {
     if (statement.type === "ExportDefaultDeclaration") {
-      const declaration = unwrap(statement.declaration);
-      if (declaration?.type === "TSInterfaceDeclaration") continue;
-      if (declaration?.type === "Identifier" && types.has(declaration.name)) continue;
+      const declaration = unwrapExpression(statement.declaration, TYPE_AND_PARENS);
+      if (declaration.type === "TSInterfaceDeclaration") continue;
+      if (declaration.type === "Identifier" && types.has(declaration.name)) continue;
       values.add("default");
     } else if (statement.type === "TSExportAssignment") {
       values.add("default");

@@ -1,3 +1,4 @@
+import { propertyName, unwrapExpression, TYPE_AND_PARENS, memberName } from "../../core/ast.js";
 import { basename, join } from "pathe";
 import type { RuleContext, TemplateAstNode, TemplateExpressionNode } from "../../core/index.js";
 import type { Node, NodeOf } from "../../core/ast.js";
@@ -11,7 +12,6 @@ import { parseScript, parseScriptResult } from "../../core/internal/script.js";
 import { TemplateNodeType, templateDirectiveBindings } from "../../core/internal/template.js";
 import { walkScriptLocal } from "../../core/rule-authoring.js";
 import type { NuxtAppSource } from "../nuxt/rules/nuxt/file-classification.js";
-import { propertyName, unwrap } from "../nuxt/rules/nuxt/nuxt-config-ast.js";
 import { nuxtLayerSources, type PageRoute, readSfc } from "../nuxt/rules/nuxt/page-structure.js";
 
 /** Where the app may pick a layout at runtime, outside `definePageMeta`. */
@@ -201,28 +201,29 @@ function referencesLayoutApi(
   if (!namespaces.size) return false;
   walkScriptLocal(ast, (node: Node) => {
     if (node.type === "MemberExpression") {
-      const member = propertyName({ key: node.property, computed: node.computed });
-      if (member !== null && member !== LAYOUT_API) namespaces.delete(unwrap(node.object));
+      const member = memberName(node);
+      if (member !== undefined && member !== LAYOUT_API)
+        namespaces.delete(unwrapExpression(node.object, TYPE_AND_PARENS));
     } else if (node.type === "VariableDeclarator") {
       clearDestructure(node.id, node.init);
     } else if (node.type === "ExpressionStatement") {
-      const expression: Node | null = unwrap(node.expression);
-      if (expression?.type === "AssignmentExpression" && expression.operator === "=")
+      const expression = unwrapExpression(node.expression, TYPE_AND_PARENS);
+      if (expression.type === "AssignmentExpression" && expression.operator === "=")
         clearDestructure(expression.left, expression.right);
     }
   });
   return namespaces.size > 0;
 
-  function clearDestructure(pattern: unknown, source: unknown) {
-    const read = unwrap(source);
+  function clearDestructure(pattern: Node, source: Node | null | undefined) {
+    const read = unwrapExpression(source, TYPE_AND_PARENS);
     if (!namespaces.has(read)) return;
-    const target: Node | null | undefined = unwrap(pattern);
+    const target = unwrapExpression(pattern, TYPE_AND_PARENS);
     if (
-      target?.type === "ObjectPattern" &&
+      target.type === "ObjectPattern" &&
       target.properties.every((property) => {
         if (property.type !== "Property") return false;
         const member = propertyName(property);
-        return member !== null && member !== LAYOUT_API;
+        return member !== undefined && member !== LAYOUT_API;
       })
     )
       namespaces.delete(read);
@@ -237,19 +238,23 @@ function hasProperty(ast: unknown, name: string): boolean {
   return found;
 }
 
-function maySetRouteLayout(argument: unknown): boolean {
-  const value: Node | null | undefined = unwrap(argument);
+function maySetRouteLayout(argument: Node | null | undefined): boolean {
+  const value: Node | null | undefined = unwrapExpression(argument, TYPE_AND_PARENS);
   return (
     value?.type !== "ObjectExpression" ||
     value.properties.some((property) => {
       if (property.type !== "Property") return true;
       const key = propertyName(property);
-      return key === null || key === "appLayout";
+      return key === undefined || key === "appLayout";
     })
   );
 }
 
-function callsApi(ast: unknown, name: string, matches?: (argument: unknown) => boolean): boolean {
+function callsApi(
+  ast: unknown,
+  name: string,
+  matches?: (argument: Node | undefined) => boolean,
+): boolean {
   let found = false;
   const names = new Set([name]);
   walkScriptLocal(ast, (node: Node) => {
@@ -262,11 +267,11 @@ function callsApi(ast: unknown, name: string, matches?: (argument: unknown) => b
   });
   walkScriptLocal(ast, (node: Node) => {
     if (found || node.type !== "CallExpression") return;
-    const callee: Node | null = unwrap(node.callee);
+    const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
     const invoked =
-      callee?.type === "Identifier"
+      callee.type === "Identifier"
         ? names.has(callee.name)
-        : callee?.type === "MemberExpression" &&
+        : callee.type === "MemberExpression" &&
           (callee.computed
             ? callee.property.type === "Literal" && callee.property.value === name
             : callee.property.name === name);

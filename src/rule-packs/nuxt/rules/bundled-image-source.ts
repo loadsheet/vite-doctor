@@ -1,3 +1,4 @@
+import { propertyName, unwrapExpression, TYPE_AND_PARENS } from "../../../core/ast.js";
 import { basename, isAbsolute, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
@@ -6,10 +7,8 @@ import { staticString } from "./nuxt/import-boundaries.js";
 import {
   exportedConfigObject,
   objectExpression,
-  propertyName,
   propertyValue,
   topLevelBindings,
-  unwrap,
 } from "./nuxt/nuxt-config-ast.js";
 import type { Node } from "../../../core/ast.js";
 
@@ -63,12 +62,18 @@ function readImageAssetPaths(ctx: RuleContext): ImageAssetPaths {
   const vite = objectExpression(propertyValue(config, "vite"), bindings);
   const vue = objectExpression(propertyValue(vite, "vue"), bindings);
   const template = objectExpression(propertyValue(vue, "template"), bindings);
-  const transformAssetUrls = unwrap(propertyValue(template, "transformAssetUrls"));
+  const transformAssetUrls = unwrapExpression(
+    propertyValue(template, "transformAssetUrls"),
+    TYPE_AND_PARENS,
+  );
   const srcDir =
-    (manifest && nuxt?.appDir) ?? staticString(unwrap(propertyValue(config, "srcDir")));
+    (manifest && nuxt?.appDir) ??
+    staticString(unwrapExpression(propertyValue(config, "srcDir"), TYPE_AND_PARENS));
   const app = srcDir ? resolve(root, srcDir) : (nuxt?.appDir ?? root);
-  const assets = staticString(unwrap(propertyValue(dir, "assets"))) || "assets";
-  const shared = staticString(unwrap(propertyValue(dir, "shared"))) || "shared";
+  const assets =
+    staticString(unwrapExpression(propertyValue(dir, "assets"), TYPE_AND_PARENS)) || "assets";
+  const shared =
+    staticString(unwrapExpression(propertyValue(dir, "shared"), TYPE_AND_PARENS)) || "shared";
   const alias = objectExpression(propertyValue(config, "alias"), bindings);
   const aliases = new Map([
     [basename(assets), resolve(app, assets)],
@@ -77,13 +82,13 @@ function readImageAssetPaths(ctx: RuleContext): ImageAssetPaths {
   for (const property of alias?.properties ?? []) {
     if (property.type !== "Property") continue;
     const name = propertyName(property);
-    const target = literalAliasPath(unwrap(property.value), root);
+    const target = literalAliasPath(unwrapExpression(property.value, TYPE_AND_PARENS), root);
     if (name && target) aliases.set(name, target);
   }
   for (const [name, target] of Object.entries(manifest?.aliases ?? {})) {
     if (isAbsolute(target)) aliases.set(name, target);
   }
-  const viteRoot = staticString(unwrap(propertyValue(vite, "root")));
+  const viteRoot = staticString(unwrapExpression(propertyValue(vite, "root"), TYPE_AND_PARENS));
   return {
     viteRoot: viteRoot ? resolve(root, viteRoot) : app,
     aliases: [...aliases].sort(([left], [right]) => right.length - left.length),

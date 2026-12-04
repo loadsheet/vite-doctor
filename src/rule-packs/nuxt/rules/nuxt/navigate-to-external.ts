@@ -8,10 +8,16 @@ import {
   walkTemplateExpressions,
 } from "../../../../core/internal/template.js";
 import { diagnostics } from "../../diagnostics.js";
-import { unwrap } from "./nuxt-config-ast.js";
 import { createRule, isRuntimeAppFile } from "./shared.js";
 import type { Argument, CallExpression, Program } from "oxc-parser";
-import { defaultExportOf, parentOf, propertyName, type Node } from "../../../../core/ast.js";
+import {
+  defaultExportOf,
+  parentOf,
+  propertyName,
+  type Node,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+} from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/routing/navigate-to-external";
 // ufo's hasProtocol(toPath, { acceptRelative: true }), which navigateTo uses to spot external URLs.
@@ -105,7 +111,7 @@ const STATIC_OPTIONS = new Set([
 const BINDING_OPTIONS = new Set(["props", "methods", "computed", "inject"]);
 
 function classicInstanceBindings(ast: Program): Set<string> | undefined {
-  const options = objectEntries(unwrap(defaultExportOf(ast)));
+  const options = objectEntries(unwrapExpression(defaultExportOf(ast), TYPE_AND_PARENS));
   if (!options) return undefined;
   const names = new Set<string>();
   for (const [key, value] of options) {
@@ -125,7 +131,7 @@ function classicInstanceBindings(ast: Program): Set<string> | undefined {
   return names;
 }
 
-function objectEntries(node: Node | null): Array<[string, Node | null]> | undefined {
+function objectEntries(node: Node | null | undefined): Array<[string, Node | null]> | undefined {
   if (node?.type !== "ObjectExpression") return undefined;
   const entries: Array<[string, Node | null]> = [];
   for (const property of node.properties) {
@@ -133,7 +139,7 @@ function objectEntries(node: Node | null): Array<[string, Node | null]> | undefi
       return undefined;
     const name = propertyName(property);
     if (name === undefined || name === "__proto__") return undefined;
-    entries.push([name, unwrap(property.value)]);
+    entries.push([name, unwrapExpression(property.value, TYPE_AND_PARENS)]);
   }
   return entries;
 }

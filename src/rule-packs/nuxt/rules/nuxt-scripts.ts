@@ -1,8 +1,10 @@
 import { createRule, defineRulePack, type DoctorRule } from "../../../core/index.js";
 import { diagnostics } from "../diagnostics.js";
-import { propertyName, walkWhileLoading } from "./nuxt/nuxt-config-ast.js";
+import { walkWhileLoading } from "./nuxt/nuxt-config-ast.js";
 import {
   isFunctionNode,
+  memberName,
+  propertyName,
   staticString,
   unwrapExpression,
   TYPE_AND_PARENS,
@@ -118,7 +120,7 @@ function hasScriptEntry(node: Value, matches: ValueMatcher): boolean {
     const callee = value.callee;
     return (
       callee.type === "MemberExpression" &&
-      propertyName({ key: callee.property, computed: callee.computed }) === "map" &&
+      memberName(callee) === "map" &&
       someValue(value.arguments.at(0), matches)
     );
   });

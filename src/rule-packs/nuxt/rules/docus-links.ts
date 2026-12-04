@@ -1,3 +1,4 @@
+import { propertyName } from "../../../core/ast.js";
 import { defu } from "defu";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { pathToRegexp } from "path-to-regexp";
@@ -9,7 +10,6 @@ import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope
 import {
   exportedConfigObject,
   objectExpression,
-  propertyName,
   topLevelBindings,
 } from "./nuxt/nuxt-config-ast.js";
 
@@ -293,7 +293,7 @@ function properties(object: ObjectExpression | null): Map<string, Expression> | 
   for (const property of object.properties) {
     if (property.type !== "Property") return null;
     const name = propertyName(property);
-    if (name === null) return null;
+    if (name === undefined) return null;
     entries.set(name, property.value);
   }
   return entries;

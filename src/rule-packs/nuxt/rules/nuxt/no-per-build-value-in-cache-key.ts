@@ -10,9 +10,7 @@ import {
   isCallee,
   isNonReference,
   objectExpression,
-  propertyName,
   topLevelBindings,
-  unwrap,
   walkWhileLoading,
 } from "./nuxt-config-ast.js";
 import { createRule, isNewDate } from "./shared.js";
@@ -22,6 +20,9 @@ import {
   parentOf,
   type Node,
   moduleExportName,
+  propertyName,
+  unwrapExpression,
+  TYPE_AND_PARENS,
 } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/config/no-per-build-value-in-cache-key";
@@ -151,7 +152,7 @@ function* hashedValue(
   bindings: Bindings,
   path: string[],
 ): Generator<{ path: string[]; value: Node }> {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   // Nuxt hashes a function by its source text, so a value it computes when called is not hashed.
   if (!node || !value || FUNCTION_TYPES.has(value.type)) return;
   if (value.type === "ObjectExpression") {
@@ -160,7 +161,7 @@ function* hashedValue(
     for (const element of value.elements) {
       if (element?.type !== "SpreadElement") yield* hashedValue(element, bindings, path);
       else if (element.argument.type === "Identifier") {
-        const spread = unwrap(bindings.get(element.argument.name));
+        const spread = unwrapExpression(bindings.get(element.argument.name), TYPE_AND_PARENS);
         if (spread?.type === "ArrayExpression") yield* hashedValue(spread, bindings, path);
       }
     }
@@ -187,8 +188,8 @@ function perRunMatcher(program: Program, bindings: Bindings): PerRunMatcher {
   return (node, shadowed): node is PerRunSource => {
     if (isNewDate(node)) return isGlobal("Date", shadowed) && isPerRunDateUse(node);
     if (node.type !== "CallExpression") return false;
-    const callee = unwrap(node.callee);
-    if (callee?.type === "Identifier") {
+    const callee = unwrapExpression(node.callee, TYPE_AND_PARENS);
+    if (callee.type === "Identifier") {
       return randomUUIDNames.has(callee.name) && !shadowed.has(callee.name);
     }
     const name = memberChain(callee);
@@ -237,7 +238,7 @@ function isPerRunDateUse(date: Node): boolean {
 function memberChain(node: Node | null): string | null {
   if (node?.type === "Identifier") return node.name;
   if (node?.type !== "MemberExpression" || node.computed) return null;
-  const object = memberChain(unwrap(node.object));
+  const object = memberChain(unwrapExpression(node.object, TYPE_AND_PARENS));
   return object && node.property.type === "Identifier" ? `${object}.${node.property.name}` : null;
 }
 
@@ -270,7 +271,11 @@ function perRunResolver(bindings: Bindings, isPerRun: PerRunMatcher) {
       if (node.type !== "Identifier" || !bindings.has(node.name) || isNonReference(node)) return;
       if (shadowed.has(node.name)) return;
       // A function passed as a value runs later, so only a call made while config loads counts.
-      if (isFunctionNode(unwrap(bindings.get(node.name))) && !isCallee(node)) return;
+      if (
+        isFunctionNode(unwrapExpression(bindings.get(node.name), TYPE_AND_PARENS)) &&
+        !isCallee(node)
+      )
+        return;
       found = bindingSource(node.name);
     });
     return found;
@@ -292,7 +297,7 @@ function perRunResolver(bindings: Bindings, isPerRun: PerRunMatcher) {
 
 function describe(source: PerRunSource): string {
   if (source.type === "NewExpression") return "new Date()";
-  return `${memberChain(unwrap(source.callee)) ?? "randomUUID"}()`;
+  return `${memberChain(unwrapExpression(source.callee, TYPE_AND_PARENS)) ?? "randomUUID"}()`;
 }
 
 function fixFor(path: string[]): string {
