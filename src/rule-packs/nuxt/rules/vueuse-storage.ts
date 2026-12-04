@@ -4,7 +4,7 @@ import {
   type RuleContext,
   type RuleVisitor,
 } from "../../../core/index.js";
-import { isClientGuardedExecution } from "../../../core/internal/doctor-helpers.js";
+import { isClientGuardedExecution } from "../../../core/internal/doctor-helpers/guard-context.js";
 import { runVisitors } from "../../../core/internal/rule-runner.js";
 import {
   analyzeScript,

@@ -1,6 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import type { ScriptAstNodeOf, SourceFileHandle } from "../../src/core/primitives.ts";
-import { createHelpers } from "../../src/core/internal/doctor-helpers.ts";
+import { createHelpers } from "../../src/core/internal/doctor-helpers/index.ts";
 import { parseScript } from "../../src/core/internal/script.ts";
 import { runVisitor } from "../../src/core/internal/rule-runner.ts";
 

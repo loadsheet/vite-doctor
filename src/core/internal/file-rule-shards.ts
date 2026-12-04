@@ -11,7 +11,7 @@ import type {
   ProjectInfo,
 } from "../primitives.js";
 import { DoctorCache, serializeDiagnostics, type StoredDiagnostic } from "./cache-store.js";
-import { createHelpers } from "./doctor-helpers.js";
+import { createHelpers } from "./doctor-helpers/index.js";
 import { parseSourceFiles } from "./facts.js";
 import { RuleInputs } from "./rule-inputs.js";
 import { runFileRules } from "./rule-execution.js";

@@ -1,4 +1,4 @@
-import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
+import { namedImportSource } from "../../../../core/internal/doctor-helpers/framework-calls.js";
 import type {
   RuleContext,
   TemplateElementNode,
