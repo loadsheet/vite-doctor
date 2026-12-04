@@ -9,7 +9,7 @@ import {
   type RuleContext,
   type RuleFileSystem,
 } from "../../../core/index.js";
-import type { NuxtProjectInfo } from "../../../core/project-info.js";
+import type { NuxtDoctorManifest, NuxtProjectInfo } from "../../../core/project-info.js";
 import { diagnostics } from "../diagnostics.js";
 import { autoRegisteredNuxtLayers } from "../../../core/internal/nuxt-config.js";
 import {
@@ -101,56 +101,57 @@ export function createNuxtAuthorizationReviewExtension(reviewer: AuthorizationRe
   });
 }
 
+type ServerHandlers = NonNullable<NuxtDoctorManifest["serverHandlers"]>;
+
+/** The sources one project review sends with each handler, collected once. */
+interface ReviewInputs {
+  middleware: AuthorizationReviewSource[];
+  serverMiddleware: AuthorizationReviewSource[];
+  handlers: AuthorizationReviewSource[];
+  resolvedHandlers: ServerHandlers | undefined;
+}
+
 async function reviewProject(state: ReviewState): Promise<void> {
-  const { ctx, reviewer, root, nuxt } = state;
+  const inputs = reviewInputs(state);
+  if (!inputs) return;
+  for (const handler of inputs.handlers) await reviewHandler(state, inputs, handler);
+}
+
+function addReviewGap(ctx: RuleContext, message: string, files: string[]): void {
+  ctx.project.evidenceGaps = [
+    ...(ctx.project.evidenceGaps ?? []),
+    { source: "vite-doctor/nuxt-authorization-review", message, files },
+  ];
+}
+
+function projectPath(root: string, file: string): string {
+  return relative(root, file).replaceAll("\\", "/");
+}
+
+// Collects the auth-like app middleware, the active server middleware and the auth-sensitive
+// handlers. Returns undefined after recording the evidence gap that stops the review.
+function reviewInputs(state: ReviewState): ReviewInputs | undefined {
+  const { ctx, root, nuxt } = state;
   if (nuxt.manifest?.hasManifest && !nuxt.manifest.isCurrent) {
-    ctx.project.evidenceGaps = [
-      ...(ctx.project.evidenceGaps ?? []),
-      {
-        source: "vite-doctor/nuxt-authorization-review",
-        message:
-          "Authorization review requires current Nuxt middleware configuration. Regenerate the Doctor manifest before reviewing handlers.",
-        files: [".nuxt/doctor.manifest.json"],
-      },
-    ];
+    addReviewGap(
+      ctx,
+      "Authorization review requires current Nuxt middleware configuration. Regenerate the Doctor manifest before reviewing handlers.",
+      [".nuxt/doctor.manifest.json"],
+    );
     return;
   }
   const fallbackRoots = !nuxt.manifest?.isCurrent
     ? [root, ...autoRegisteredNuxtLayers(root, ctx.fs).map((name) => resolve(root, "layers", name))]
     : [];
-  const fallbackConfig = fallbackRoots.map((layerRoot) => ({
-    layerRoot,
-    config: rootMiddlewareConfiguration(ctx.fs, layerRoot),
-  }));
-  if (fallbackConfig.some(({ config }) => !config || config.customServerRegistration)) {
-    ctx.project.evidenceGaps = [
-      ...(ctx.project.evidenceGaps ?? []),
-      {
-        source: "vite-doctor/nuxt-authorization-review",
-        message:
-          "Authorization review cannot resolve Nuxt middleware, server directories, or custom server registrations without a current Doctor manifest.",
-        files: [".nuxt/doctor.manifest.json"],
-      },
-    ];
+  const middlewareDirs = appMiddlewareDirectories(state, fallbackRoots);
+  if (!middlewareDirs) {
+    addReviewGap(
+      ctx,
+      "Authorization review cannot resolve Nuxt middleware, server directories, or custom server registrations without a current Doctor manifest.",
+      [".nuxt/doctor.manifest.json"],
+    );
     return;
   }
-  const middlewareDirs = nuxt.manifest?.isCurrent
-    ? nuxt.layers.map((layer) =>
-        resolve(
-          root,
-          layer.appMiddlewareDir ??
-            resolve(
-              root,
-              layer.srcDir ?? (resolve(root, layer.root) === root ? nuxt.appDir : layer.root),
-              "middleware",
-            ),
-        ),
-      )
-    : fallbackConfig.map(({ layerRoot, config }) =>
-        resolve(layerRoot, config!.srcDir, config!.middleware),
-      );
-  if (nuxt.manifest?.isCurrent && !nuxt.layers.some((layer) => resolve(root, layer.root) === root))
-    middlewareDirs.push(resolve(nuxt.appDir, "middleware"));
   const middlewareFiles = appMiddlewareFiles(ctx.fs, middlewareDirs).filter((file) =>
     middlewareDirs.some(
       (directory) =>
@@ -161,15 +162,11 @@ async function reviewProject(state: ReviewState): Promise<void> {
   const collectedMiddleware = new Set(middleware.map((source) => resolve(root, source.path)));
   const omittedMiddleware = middlewareFiles.filter((file) => !collectedMiddleware.has(file));
   if (omittedMiddleware.length) {
-    ctx.project.evidenceGaps = [
-      ...(ctx.project.evidenceGaps ?? []),
-      {
-        source: "vite-doctor/nuxt-authorization-review",
-        message:
-          "Authorization review requires all auth-like app middleware. Some files exceed 16 KB or cannot be collected; no handlers were reviewed.",
-        files: omittedMiddleware.map((file) => relative(root, file).replaceAll("\\", "/")),
-      },
-    ];
+    addReviewGap(
+      ctx,
+      "Authorization review requires all auth-like app middleware. Some files exceed 16 KB or cannot be collected; no handlers were reviewed.",
+      omittedMiddleware.map((file) => projectPath(root, file)),
+    );
     return;
   }
   if (!middleware.length) return;
@@ -177,49 +174,116 @@ async function reviewProject(state: ReviewState): Promise<void> {
     ? nuxt.manifest.resolvedServerHandlers
     : undefined;
   if (nuxt.manifest?.isCurrent && !resolvedHandlers) {
-    ctx.project.evidenceGaps = [
-      ...(ctx.project.evidenceGaps ?? []),
-      {
-        source: "vite-doctor/nuxt-authorization-review",
-        message:
-          "Authorization review requires resolved Nitro handlers. Regenerate the Doctor manifest before reviewing handlers.",
-        files: [".nuxt/doctor.manifest.json"],
-      },
-    ];
+    addReviewGap(
+      ctx,
+      "Authorization review requires resolved Nitro handlers. Regenerate the Doctor manifest before reviewing handlers.",
+      [".nuxt/doctor.manifest.json"],
+    );
     return;
   }
-  const serverMiddlewareFiles = resolvedHandlers
-    ? [
-        ...new Set(
-          resolvedHandlers
-            .filter((entry) => entry.middleware)
-            .map((entry) => resolve(root, entry.file)),
-        ),
-      ]
-    : [
-        ...nuxt.serverDirs.middleware,
-        ...fallbackRoots
-          .slice(1)
-          .flatMap((layerRoot) =>
-            appMiddlewareFiles(ctx.fs, [resolve(layerRoot, "server", "middleware")]),
-          ),
-      ];
+  const serverMiddlewareFiles = activeServerMiddlewareFiles(state, resolvedHandlers, fallbackRoots);
   const serverMiddleware = projectSources(ctx.fs, root, serverMiddlewareFiles);
   if (serverMiddleware.length !== serverMiddlewareFiles.length) {
     const collected = new Set(serverMiddleware.map((source) => resolve(root, source.path)));
-    ctx.project.evidenceGaps = [
-      ...(ctx.project.evidenceGaps ?? []),
-      {
-        source: "vite-doctor/nuxt-authorization-review",
-        message:
-          "Authorization review requires all active server middleware. Some files exceed 16 KB or cannot be collected; no handlers were reviewed.",
-        files: serverMiddlewareFiles
-          .filter((file) => !collected.has(resolve(root, file)))
-          .map((file) => relative(root, file).replaceAll("\\", "/")),
-      },
-    ];
+    addReviewGap(
+      ctx,
+      "Authorization review requires all active server middleware. Some files exceed 16 KB or cannot be collected; no handlers were reviewed.",
+      serverMiddlewareFiles
+        .filter((file) => !collected.has(resolve(root, file)))
+        .map((file) => projectPath(root, file)),
+    );
     return;
   }
+  const handlerFiles = sensitiveHandlerFiles(state, resolvedHandlers, fallbackRoots);
+  const handlers = projectSources(ctx.fs, root, handlerFiles);
+  const collectedHandlers = new Set(handlers.map((source) => resolve(root, source.path)));
+  const omittedHandlers = handlerFiles.filter((file) => !collectedHandlers.has(file));
+  if (omittedHandlers.length) {
+    addReviewGap(
+      ctx,
+      "Some auth-sensitive server handlers exceed 16 KB or cannot be collected and were not reviewed.",
+      omittedHandlers.map((file) => projectPath(root, file)),
+    );
+  }
+  return { middleware, serverMiddleware, handlers, resolvedHandlers };
+}
+
+// The app middleware directory of every layer. Without a current manifest they come from each
+// layer's config; undefined when a config cannot be read or registers server handlers itself.
+function appMiddlewareDirectories(
+  { ctx, root, nuxt }: ReviewState,
+  fallbackRoots: string[],
+): string[] | undefined {
+  if (!nuxt.manifest?.isCurrent) {
+    const configs = fallbackRoots.map((layerRoot) => ({
+      layerRoot,
+      config: rootMiddlewareConfiguration(ctx.fs, layerRoot),
+    }));
+    const directories: string[] = [];
+    for (const { layerRoot, config } of configs) {
+      if (!config || config.customServerRegistration) return undefined;
+      directories.push(resolve(layerRoot, config.srcDir, config.middleware));
+    }
+    return directories;
+  }
+  const directories = nuxt.layers.map((layer) =>
+    resolve(
+      root,
+      layer.appMiddlewareDir ??
+        resolve(
+          root,
+          layer.srcDir ?? (resolve(root, layer.root) === root ? nuxt.appDir : layer.root),
+          "middleware",
+        ),
+    ),
+  );
+  if (!nuxt.layers.some((layer) => resolve(root, layer.root) === root))
+    directories.push(resolve(nuxt.appDir, "middleware"));
+  return directories;
+}
+
+function activeServerMiddlewareFiles(
+  { ctx, root, nuxt }: ReviewState,
+  resolvedHandlers: ServerHandlers | undefined,
+  fallbackRoots: string[],
+): string[] {
+  if (resolvedHandlers)
+    return [
+      ...new Set(
+        resolvedHandlers
+          .filter((entry) => entry.middleware)
+          .map((entry) => resolve(root, entry.file)),
+      ),
+    ];
+  return [
+    ...nuxt.serverDirs.middleware,
+    ...fallbackRoots
+      .slice(1)
+      .flatMap((layerRoot) =>
+        appMiddlewareFiles(ctx.fs, [resolve(layerRoot, "server", "middleware")]),
+      ),
+  ];
+}
+
+function isSensitiveRoute(entry: ServerHandlers[number]): boolean {
+  return (
+    !entry.middleware &&
+    sensitivePath.test(entry.route ?? "") &&
+    !isPublicAuthOperation(entry.route ?? "", entry.method)
+  );
+}
+
+function sensitiveHandlerFiles(
+  { ctx, root, nuxt }: ReviewState,
+  resolvedHandlers: ServerHandlers | undefined,
+  fallbackRoots: string[],
+): string[] {
+  if (resolvedHandlers)
+    return [
+      ...new Set(
+        resolvedHandlers.filter(isSensitiveRoute).map((entry) => resolve(root, entry.file)),
+      ),
+    ];
   const fallbackHandlerDirs = fallbackRoots.flatMap((layerRoot) => [
     resolve(layerRoot, "server", "api"),
     resolve(layerRoot, "server", "routes"),
@@ -228,191 +292,170 @@ async function reviewProject(state: ReviewState): Promise<void> {
     fallbackHandlerDirs.push(resolve(root, "app", "server", "api"));
     fallbackHandlerDirs.push(resolve(root, "app", "server", "routes"));
   }
-  const handlerFiles = resolvedHandlers
-    ? [
-        ...new Set(
-          resolvedHandlers
-            .filter(
-              (entry) =>
-                !entry.middleware &&
-                sensitivePath.test(entry.route ?? "") &&
-                !isPublicAuthOperation(entry.route ?? "", entry.method),
-            )
-            .map((entry) => resolve(root, entry.file)),
+  return [
+    ...new Set([
+      ...nuxt.serverDirs.api,
+      ...nuxt.serverDirs.routes,
+      ...fallbackRoots
+        .slice(1)
+        .flatMap((layerRoot) =>
+          appMiddlewareFiles(ctx.fs, [
+            resolve(layerRoot, "server", "api"),
+            resolve(layerRoot, "server", "routes"),
+          ]),
         ),
-      ]
-    : [
-        ...new Set([
-          ...nuxt.serverDirs.api,
-          ...nuxt.serverDirs.routes,
-          ...fallbackRoots
-            .slice(1)
-            .flatMap((layerRoot) =>
-              appMiddlewareFiles(ctx.fs, [
-                resolve(layerRoot, "server", "api"),
-                resolve(layerRoot, "server", "routes"),
-              ]),
-            ),
-        ]),
-      ].filter((file) =>
-        fallbackHandlerDirs.some((directory) => {
-          if (!isWithin(directory, file)) return false;
-          const path = relative(directory, file);
-          const route = `${directory.endsWith("/api") ? "/api" : ""}/${path}`;
-          return sensitivePath.test(`/${path}`) && !isPublicAuthOperation(route);
-        }),
-      );
-  const handlers = projectSources(ctx.fs, root, handlerFiles);
-  const collectedHandlers = new Set(handlers.map((source) => resolve(root, source.path)));
-  const omittedHandlers = handlerFiles.filter((file) => !collectedHandlers.has(file));
-  if (omittedHandlers.length) {
-    ctx.project.evidenceGaps = [
-      ...(ctx.project.evidenceGaps ?? []),
-      {
-        source: "vite-doctor/nuxt-authorization-review",
-        message:
-          "Some auth-sensitive server handlers exceed 16 KB or cannot be collected and were not reviewed.",
-        files: omittedHandlers.map((file) => relative(root, file).replaceAll("\\", "/")),
-      },
-    ];
-  }
-  for (const handler of handlers) {
-    const imports = localImports(
-      ctx.fs,
-      root,
-      [handler, ...middleware, ...serverMiddleware],
-      (source) => {
-        const layer = [...nuxt.layers]
-          .filter(
-            (layer) =>
-              resolve(root, layer.root) !== root &&
-              isWithin(resolve(root, layer.root), resolve(root, source.path)),
-          )
-          .sort((a, b) => b.root.length - a.root.length)[0];
-        return {
-          aliases: {
-            "~~": root,
-            "@@": root,
-            "~": nuxt.appDir,
-            "@": nuxt.appDir,
-            ...(nuxt.manifest?.isCurrent ? nuxt.manifest.aliases : {}),
-            ...(layer && nuxt.localLayerAliases === true
-              ? {
-                  "~~": resolve(root, layer.root),
-                  "@@": resolve(root, layer.root),
-                  "~": resolve(root, layer.srcDir ?? layer.root),
-                  "@": resolve(root, layer.srcDir ?? layer.root),
-                }
-              : {}),
-          },
-          autoImports:
-            nuxt.autoImportsAuthoritative && nuxt.autoImportEnabled
-              ? new Map(
-                  [...nuxt.autoImports]
-                    .filter(([, entry]) => !entry.type)
-                    .map(([name, entry]) => [name, entry.from]),
-                )
-              : new Map<string, string>(),
-          unknownLayerAliases: Boolean(layer && nuxt.localLayerAliases === undefined),
-        };
-      },
+    ]),
+  ].filter((file) =>
+    fallbackHandlerDirs.some((directory) => {
+      if (!isWithin(directory, file)) return false;
+      const path = relative(directory, file);
+      const route = `${directory.endsWith("/api") ? "/api" : ""}/${path}`;
+      return sensitivePath.test(`/${path}`) && !isPublicAuthOperation(route);
+    }),
+  );
+}
+
+async function reviewHandler(
+  state: ReviewState,
+  { middleware, serverMiddleware, resolvedHandlers }: ReviewInputs,
+  handler: AuthorizationReviewSource,
+): Promise<void> {
+  const { ctx, root } = state;
+  const imports = localImports(
+    ctx.fs,
+    root,
+    [handler, ...middleware, ...serverMiddleware],
+    (source) => importScope(state, source),
+  );
+  if (imports.omitted.length) {
+    addReviewGap(
+      ctx,
+      `Authorization review for ${handler.path} could not collect all local imports; the handler was not reviewed.`,
+      imports.omitted,
     );
-    if (imports.omitted.length) {
-      ctx.project.evidenceGaps = [
-        ...(ctx.project.evidenceGaps ?? []),
-        {
-          source: "vite-doctor/nuxt-authorization-review",
-          message: `Authorization review for ${handler.path} could not collect all local imports; the handler was not reviewed.`,
-          files: imports.omitted,
-        },
-      ];
-      continue;
-    }
-    const sources = [...middleware, ...serverMiddleware, ...imports.sources];
-    const handlerRoutes = resolvedHandlers
-      ?.filter(
-        (entry) =>
-          !entry.middleware &&
-          resolve(root, entry.file) === resolve(root, handler.path) &&
-          sensitivePath.test(entry.route ?? "") &&
-          !isPublicAuthOperation(entry.route ?? "", entry.method),
-      )
-      .map(({ route, method }) => ({ route, method }));
-    for (const handlerRoute of handlerRoutes ?? [undefined]) {
-      const candidate: AuthorizationReviewCandidate = {
-        handler,
-        sources,
-        handlerRoutes: handlerRoute ? [handlerRoute] : undefined,
-        serverMiddlewareRoutes: resolvedHandlers
-          ?.filter((entry) => entry.middleware)
-          .map(({ file, route, method }) => ({
-            path: relative(root, resolve(root, file)).replaceAll("\\", "/"),
-            route,
-            method,
-          })),
-      };
-      let review: AuthorizationReviewResult;
-      try {
-        review = parseReviewResult(await reviewer(candidate));
-      } catch {
-        review = {
-          status: "unknown",
-          reason: `Authorization review failed for ${handler.path}; the handler was not reviewed.`,
-          incomplete: true,
-          citations: [],
-        };
-      }
-      if (review.incomplete) {
-        ctx.project.evidenceGaps = [
-          ...(ctx.project.evidenceGaps ?? []),
-          {
-            source: "vite-doctor/nuxt-authorization-review",
-            message: review.reason,
-            files: [handler.path],
-          },
-        ];
-        continue;
-      }
-      const citations = validCitations(candidate, review.citations);
-      const handlerCitation = citations.find((citation) => citation.path === handler.path);
-      if (
-        review.status !== "report" ||
-        !handlerCitation ||
-        !citations.some((citation) => citation.path !== handler.path)
-      )
-        continue;
-      const range = citationRange(handler.text, handlerCitation.line);
-      ctx.report(
-        diagnostics.NUXT0074({
-          why: `This auth-sensitive server route${handlerRoute?.route ? ` (${handlerRoute.route}${handlerRoute.method ? ` ${handlerRoute.method}` : ""})` : ""} may rely on app route middleware for authorization. ${review.reason.trim().slice(0, 300)}`,
-          fix: "Verify its server-side guard, then enforce authorization in a server handler or server middleware.",
-        }),
-        {
-          ruleId,
-          severity: "warn",
-          category: "middleware",
-          file: resolve(root, handler.path),
-          range,
-          confidence: "heuristic-low",
-          related: citations
-            .filter((citation) => citation.path !== handler.path)
-            .map((citation) => ({
-              file: resolve(root, citation.path),
-              message: `Review evidence at line ${citation.line}`,
-              range: citationRange(
-                sources.find((source) => source.path === citation.path)!.text,
-                citation.line,
-              ),
-            })),
-          evidence: citations.map((citation) => ({
-            kind: "facts",
-            file: resolve(root, citation.path),
-            summary: `Model review cited ${citation.path}:${citation.line}.`,
-          })),
-        },
-      );
-    }
+    return;
   }
+  const sources = [...middleware, ...serverMiddleware, ...imports.sources];
+  const handlerRoutes = resolvedHandlers
+    ?.filter(
+      (entry) =>
+        isSensitiveRoute(entry) && resolve(root, entry.file) === resolve(root, handler.path),
+    )
+    .map(({ route, method }) => ({ route, method }));
+  for (const handlerRoute of handlerRoutes ?? [undefined]) {
+    const candidate: AuthorizationReviewCandidate = {
+      handler,
+      sources,
+      handlerRoutes: handlerRoute ? [handlerRoute] : undefined,
+      serverMiddlewareRoutes: resolvedHandlers
+        ?.filter((entry) => entry.middleware)
+        .map(({ file, route, method }) => ({
+          path: projectPath(root, resolve(root, file)),
+          route,
+          method,
+        })),
+    };
+    await reviewCandidate(state, candidate, handlerRoute);
+  }
+}
+
+// How imports in `source` resolve: Nuxt's aliases (a layer's own when it has local aliases) and
+// the auto-imports Doctor can trust.
+function importScope({ root, nuxt }: ReviewState, source: AuthorizationReviewSource): ImportScope {
+  const layer = [...nuxt.layers]
+    .filter(
+      (layer) =>
+        resolve(root, layer.root) !== root &&
+        isWithin(resolve(root, layer.root), resolve(root, source.path)),
+    )
+    .sort((a, b) => b.root.length - a.root.length)[0];
+  return {
+    aliases: {
+      "~~": root,
+      "@@": root,
+      "~": nuxt.appDir,
+      "@": nuxt.appDir,
+      ...(nuxt.manifest?.isCurrent ? nuxt.manifest.aliases : {}),
+      ...(layer && nuxt.localLayerAliases === true
+        ? {
+            "~~": resolve(root, layer.root),
+            "@@": resolve(root, layer.root),
+            "~": resolve(root, layer.srcDir ?? layer.root),
+            "@": resolve(root, layer.srcDir ?? layer.root),
+          }
+        : {}),
+    },
+    autoImports:
+      nuxt.autoImportsAuthoritative && nuxt.autoImportEnabled
+        ? new Map(
+            [...nuxt.autoImports]
+              .filter(([, entry]) => !entry.type)
+              .map(([name, entry]) => [name, entry.from]),
+          )
+        : new Map<string, string>(),
+    unknownLayerAliases: Boolean(layer && nuxt.localLayerAliases === undefined),
+  };
+}
+
+async function reviewCandidate(
+  { ctx, reviewer, root }: ReviewState,
+  candidate: AuthorizationReviewCandidate,
+  handlerRoute: { route?: string; method?: string } | undefined,
+): Promise<void> {
+  const { handler, sources } = candidate;
+  let review: AuthorizationReviewResult;
+  try {
+    review = parseReviewResult(await reviewer(candidate));
+  } catch {
+    review = {
+      status: "unknown",
+      reason: `Authorization review failed for ${handler.path}; the handler was not reviewed.`,
+      incomplete: true,
+      citations: [],
+    };
+  }
+  if (review.incomplete) {
+    addReviewGap(ctx, review.reason, [handler.path]);
+    return;
+  }
+  const citations = validCitations(candidate, review.citations);
+  const handlerCitation = citations.find((citation) => citation.path === handler.path);
+  if (
+    review.status !== "report" ||
+    !handlerCitation ||
+    !citations.some((citation) => citation.path !== handler.path)
+  )
+    return;
+  const range = citationRange(handler.text, handlerCitation.line);
+  ctx.report(
+    diagnostics.NUXT0074({
+      why: `This auth-sensitive server route${handlerRoute?.route ? ` (${handlerRoute.route}${handlerRoute.method ? ` ${handlerRoute.method}` : ""})` : ""} may rely on app route middleware for authorization. ${review.reason.trim().slice(0, 300)}`,
+      fix: "Verify its server-side guard, then enforce authorization in a server handler or server middleware.",
+    }),
+    {
+      ruleId,
+      severity: "warn",
+      category: "middleware",
+      file: resolve(root, handler.path),
+      range,
+      confidence: "heuristic-low",
+      related: citations
+        .filter((citation) => citation.path !== handler.path)
+        .map((citation) => ({
+          file: resolve(root, citation.path),
+          message: `Review evidence at line ${citation.line}`,
+          range: citationRange(
+            sources.find((source) => source.path === citation.path)!.text,
+            citation.line,
+          ),
+        })),
+      evidence: citations.map((citation) => ({
+        kind: "facts",
+        file: resolve(root, citation.path),
+        summary: `Model review cited ${citation.path}:${citation.line}.`,
+      })),
+    },
+  );
 }
 
 function citationRange(text: string, line: number) {
@@ -543,15 +586,17 @@ function appMiddlewareFiles(fs: RuleFileSystem, directories: string[]): string[]
   return [...new Set(files)];
 }
 
+interface ImportScope {
+  aliases: Record<string, string>;
+  autoImports: Map<string, string>;
+  unknownLayerAliases: boolean;
+}
+
 function localImports(
   fs: RuleFileSystem,
   root: string,
   seeds: AuthorizationReviewSource[],
-  resolveAliases: (source: AuthorizationReviewSource) => {
-    aliases: Record<string, string>;
-    autoImports: Map<string, string>;
-    unknownLayerAliases: boolean;
-  },
+  resolveAliases: (source: AuthorizationReviewSource) => ImportScope,
 ): { sources: AuthorizationReviewSource[]; omitted: string[] } {
   const queue = [...seeds];
   const sources: AuthorizationReviewSource[] = [];
