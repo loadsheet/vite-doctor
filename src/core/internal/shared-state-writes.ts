@@ -3,11 +3,14 @@ import {
   declaredVariables,
   isFunctionNode,
   isNode,
+  memberName,
   parentOf as linkedParentOf,
+  propertyKeyOrIndex,
   scopeNode,
   TYPE_AND_PARENS,
   unwrapExpression,
   type FunctionNode,
+  type IsGlobal,
   type Node,
   type NodeOf,
 } from "../ast.js";
@@ -87,8 +90,6 @@ export interface LocalStateWrite extends SharedStateWrite {
 
 export type PropertyPath = readonly (string | null)[];
 type CollectionAt = (path: PropertyPath) => "array" | "map" | "set" | undefined;
-type Identifier = NodeOf<"Identifier">;
-type IsGlobal = (id: Identifier) => boolean;
 
 const ARRAY_MUTATORS = new Set([
   "push",
@@ -345,8 +346,10 @@ export function stateCollections(
       let propertyValue: Node | undefined;
       for (const property of value.properties) {
         const name =
-          property.type === "Property" ? propertyName(property.key, property.computed) : null;
-        if (property.type !== "Property" || name === null) propertyValue = undefined;
+          property.type === "Property"
+            ? propertyKeyOrIndex(property.key, property.computed)
+            : undefined;
+        if (property.type !== "Property" || name === undefined) propertyValue = undefined;
         else if (name === key)
           propertyValue = property.kind === "init" ? property.value : undefined;
       }
@@ -517,7 +520,7 @@ function classifyWrite(
       parent = parents(node);
     }
     if (parent?.type !== "MemberExpression" || parent.object !== node) break;
-    segments.push(memberName(parent));
+    segments.push(propertyKeyOrIndex(parent.property, parent.computed) ?? null);
     lastMember = parent;
     node = parent;
   }
@@ -694,24 +697,6 @@ function isObjectAssign(callee: Node, isGlobal: IsGlobal): boolean {
   );
 }
 
-/**
- * The name a member access spells, such as `b` for `a.b`, `a["b"]` and `a[0]` (as `"0"`). Unlike
- * core/ast `memberName`, a number key has a name and a template literal key does not.
- */
-export function memberName(node: Node): string | null {
-  return node.type === "MemberExpression" ? propertyName(node.property, node.computed) : null;
-}
-
-function propertyName(property: Node, computed: boolean): string | null {
-  if (!computed && property.type === "Identifier") return property.name;
-  if (
-    property.type === "Literal" &&
-    (typeof property.value === "string" || typeof property.value === "number")
-  )
-    return String(property.value);
-  return null;
-}
-
 function objectLiteralKeys(node: Node): string[] {
   const object = unwrapExpression(node, TYPE_AND_PARENS);
   if (object.type !== "ObjectExpression") return [];
@@ -724,7 +709,7 @@ function objectLiteralKeys(node: Node): string[] {
 
 export function ownPropertyName(property: Node): string | null {
   if (property.type !== "Property") return null;
-  const name = propertyName(property.key, property.computed);
+  const name = propertyKeyOrIndex(property.key, property.computed) ?? null;
   if (
     name === "__proto__" &&
     !property.computed &&

@@ -5,7 +5,13 @@ import { loadTypeScript } from "./lazy-parsers.js";
 import { lineColumnAt } from "./line-index.js";
 import { parseScriptSync } from "./script.js";
 import { analyzeScriptProgram, type ScopeReference } from "./script-scope.js";
-import { unwrapExpression, TYPE_AND_PARENS, type FunctionNode } from "../ast.js";
+import {
+  moduleExportName,
+  propertyKeyOrIndex,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type FunctionNode,
+} from "../ast.js";
 
 class ViteConfigDoctorError extends Error {}
 
@@ -44,7 +50,7 @@ export function readViteConfigDoctor(
     if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
     for (const specifier of statement.specifiers) {
       if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
-      const imported = propertyName(specifier.imported);
+      const imported = moduleExportName(specifier.imported);
       const module = statement.source.value;
       if (imported === "defineConfig" && viteConfigModules.has(module)) {
         viteHelpers.add(specifier);
@@ -85,7 +91,10 @@ export function readViteConfigDoctor(
   }
 
   const property = config.properties.findLast((item) => {
-    const name = item.type === "Property" ? propertyName(item.key, item.computed) : undefined;
+    const name =
+      item.type === "Property"
+        ? propertyKeyOrIndex(item.key, item.computed, TYPE_AND_PARENS)
+        : undefined;
     if (
       name === undefined ||
       (name === "__proto__" && item.type === "Property" && !item.computed)
@@ -120,7 +129,7 @@ const viteConfigModules = new Set(["vite", "vite-plus", "vitest/config"]);
 function namesDoctorKey(program: Program): boolean {
   let found = false;
   const checkKey = (key: Node, computed: boolean) => {
-    found ||= propertyName(key, computed) === "doctor";
+    found ||= propertyKeyOrIndex(key, computed, TYPE_AND_PARENS) === "doctor";
   };
   new Visitor({
     Property: (node) => checkKey(node.key, node.computed),
@@ -228,7 +237,7 @@ function commonJsExport(
       ForOfStatement: (node) => markMutation(node.left),
       MemberExpression: (node) => {
         if (!modules.has(node.object) || mutations.has(node)) return;
-        const key = propertyName(node.property, node.computed);
+        const key = propertyKeyOrIndex(node.property, node.computed, TYPE_AND_PARENS);
         if (key !== undefined && commonJsMetadata.has(key)) modules.delete(node.object);
       },
     }).visit(program);
@@ -242,7 +251,7 @@ function commonJsExport(
     if (
       left.type === "MemberExpression" &&
       modules.has(left.object) &&
-      propertyName(left.property, left.computed) === "exports"
+      propertyKeyOrIndex(left.property, left.computed, TYPE_AND_PARENS) === "exports"
     )
       return assignment.right;
   }
@@ -253,7 +262,7 @@ function defaultExport(body: Node[]): Node | undefined {
     if (statement.type === "ExportDefaultDeclaration") return statement.declaration;
     if (statement.type !== "ExportNamedDeclaration" || statement.source) continue;
     const specifier = statement.specifiers.find(
-      (item) => propertyName(item.exported) === "default",
+      (item) => moduleExportName(item.exported) === "default",
     );
     if (specifier?.local.type === "Identifier") return specifier.local;
   }
@@ -330,16 +339,6 @@ function configObject(node: Node): ObjectExpression | undefined {
   return node.type === "ObjectExpression" ? node : undefined;
 }
 
-function propertyName(key: Node, computed = false): string | undefined {
-  if (computed) key = unwrapExpression(key, TYPE_AND_PARENS);
-  if (!computed && key.type === "Identifier") return key.name;
-  if (key.type === "Literal" && (typeof key.value === "string" || typeof key.value === "number"))
-    return String(key.value);
-  if (key.type === "TemplateLiteral" && !key.expressions.length)
-    return key.quasis[0]?.value.cooked ?? undefined;
-  return undefined;
-}
-
 function toLiteral(node: Node, source: string): unknown {
   node = unwrapExpression(node, TYPE_AND_PARENS);
   switch (node.type) {
@@ -370,7 +369,7 @@ function toLiteral(node: Node, source: string): unknown {
           !property.method &&
           !property.shorthand &&
           property.kind === "init"
-            ? propertyName(property.key)
+            ? propertyKeyOrIndex(property.key, false)
             : undefined;
         if (property.type !== "Property" || name === undefined)
           throw notLiteral(source, property, "must use plain keys, without spreads");

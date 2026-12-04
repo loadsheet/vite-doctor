@@ -2,6 +2,7 @@
 import {
   type FunctionNode,
   isFunctionNode,
+  isUndefined,
   type Node,
   type NodeOf,
   parentOf,
@@ -173,8 +174,7 @@ function isRefFilledOnlyOnClient(
       arg &&
       !(
         (arg.type === "Literal" && isFalsyLiteralValue(arg)) ||
-        (arg.type === "UnaryExpression" && arg.operator === "void") ||
-        (arg.type === "Identifier" && arg.name === "undefined" && !hasLocalBinding(arg))
+        isUndefined(arg, (identifier) => !hasLocalBinding(identifier))
       )
     )
       return false;

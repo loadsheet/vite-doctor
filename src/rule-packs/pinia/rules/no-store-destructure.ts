@@ -5,7 +5,6 @@ import {
   findLocalStateWrites,
   findSharedStateWrites,
   findThisWrites,
-  memberName,
   ownPropertyName,
   rebindsThis,
   type SharedStateWrite,
@@ -25,7 +24,13 @@ import {
   type StoreCollection,
   type StoreKey,
 } from "./store-inventory.js";
-import { scopeNode, unwrapExpression, TYPE_AND_PARENS, type Node } from "../../../core/ast.js";
+import {
+  propertyKeyOrIndex,
+  scopeNode,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+} from "../../../core/ast.js";
 
 type DestructuringPattern = ObjectPattern | ObjectAssignmentTarget;
 
@@ -298,7 +303,7 @@ function recordReplacement(
     member = parentOf(receiver);
   }
   if (member?.type !== "MemberExpression" || member.object !== receiver) return;
-  const name = memberName(member);
+  const name = propertyKeyOrIndex(member.property, member.computed) ?? null;
   let expression: Node = member;
   let parent = parentOf(expression);
   while (parent && unwrapExpression(parent, TYPE_AND_PARENS) === expression) {
