@@ -1,6 +1,19 @@
 import { isBuiltin } from "node:module";
 import type { Program } from "oxc-parser";
-import { AWAIT, parentOf, TYPE_AND_PARENS, type Node, type NodeOf } from "../../../core/ast.js";
+import {
+  AWAIT,
+  calleeName,
+  importedName,
+  memberName,
+  parentOf,
+  propertyName,
+  staticString,
+  TYPE_AND_PARENS,
+  TYPE_PARENS_CHAIN,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 import type { Confidence, DoctorSeverity, RuleContext } from "../../../core/index.js";
 import {
   fileScriptScope,
@@ -8,26 +21,23 @@ import {
   perFile,
   type ScopeVariable,
 } from "../../../core/internal/script-scope.js";
-import { constantValue, memberName } from "./_migration-helpers.js";
+import { constantValue } from "./_migration-helpers.js";
 import {
   createRule,
   handlerEventParam,
   handlerFor,
   h3ExportName,
-  importedName as specifierName,
   isFunctionNode,
   isH3Call,
   isH3HandlerFile,
   isH3Source,
   nearestFunctionOrProgram,
-  propertyKey,
   report,
   resolveVariable,
   scopeChildren,
   scopeNode,
   soleDefinition,
   sourceForNode,
-  unwrap,
   walkScriptLocal,
   type FunctionNode,
 } from "./shared.js";
@@ -169,18 +179,20 @@ export function isIpHeaderRead(ctx: RuleContext, node: NodeOf<"CallExpression">)
     : isRequestHeadersGet(ctx, node.callee)
       ? node.arguments.at(0)
       : undefined;
-  const header = argument && staticString(argument, ctx.file.text)?.toLowerCase();
+  const header = argument && staticString(argument)?.toLowerCase();
   return Boolean(header && ipHeaders.has(header));
 }
 
 function isRequestHeadersGet(ctx: RuleContext, callee: Node) {
-  if (callee.type !== "MemberExpression" || memberName(callee) !== "get") return false;
+  if (callee.type !== "MemberExpression" || memberName(callee, TYPE_PARENS_CHAIN) !== "get")
+    return false;
   const headers = callee.object;
-  if (headers.type !== "MemberExpression" || memberName(headers) !== "headers") return false;
-  const receiver = unwrap(headers.object);
+  if (headers.type !== "MemberExpression" || memberName(headers, TYPE_PARENS_CHAIN) !== "headers")
+    return false;
+  const receiver = unwrapExpression(headers.object, TYPE_PARENS_CHAIN);
   const event =
-    receiver.type === "MemberExpression" && memberName(receiver) === "req"
-      ? unwrap(receiver.object)
+    receiver.type === "MemberExpression" && memberName(receiver, TYPE_PARENS_CHAIN) === "req"
+      ? unwrapExpression(receiver.object, TYPE_PARENS_CHAIN)
       : receiver;
   if (event.type !== "Identifier") return false;
 
@@ -197,7 +209,7 @@ function isRequestHeadersGet(ctx: RuleContext, callee: Node) {
     binding &&
     binding.parent.type === "ImportDeclaration" &&
     isH3Source(binding.parent.source.value) &&
-    importedName(binding.node) === "H3Event",
+    bindingImportedName(binding.node) === "H3Event",
   );
 }
 
@@ -209,13 +221,14 @@ export function isRequestSensitiveUse(ctx: RuleContext, node: Node) {
 }
 
 function requestSensitiveCall(callee: Node): boolean {
-  const name = callee.type === "Identifier" ? callee.name : memberName(callee);
+  const name = callee.type === "Identifier" ? callee.name : memberName(callee, TYPE_PARENS_CHAIN);
   if (name && requestSensitivePattern.test(name)) return true;
   // An identifier has no receiver, so it never matches the receiver pattern below.
   if (!name || !/^(?:limit|consume|check)$/.test(name) || callee.type !== "MemberExpression")
     return false;
-  const receiver = unwrap(callee.object);
-  const receiverName = receiver.type === "Identifier" ? receiver.name : memberName(receiver);
+  const receiver = unwrapExpression(callee.object, TYPE_PARENS_CHAIN);
+  const receiverName =
+    receiver.type === "Identifier" ? receiver.name : memberName(receiver, TYPE_PARENS_CHAIN);
   return /^(?:rateLimit(?:er)?|ipLimit(?:er)?)$/i.test(receiverName ?? "");
 }
 
@@ -239,7 +252,10 @@ function requestSensitiveReads(ctx: RuleContext): ReadonlySet<number> {
         returned = undefined;
       } else if (node.type === "ReturnStatement" && node.argument) {
         returned?.push(node.argument);
-      } else if (node.type === "CallExpression" && requestSensitiveCall(unwrap(node.callee))) {
+      } else if (
+        node.type === "CallExpression" &&
+        requestSensitiveCall(unwrapExpression(node.callee, TYPE_PARENS_CHAIN))
+      ) {
         argumentsToTrace.push(...node.arguments);
       }
       for (const child of scopeChildren(scope, node)) visit(child, returned);
@@ -257,7 +273,7 @@ function requestSensitiveReads(ctx: RuleContext): ReadonlySet<number> {
     };
     const seen = new Set<Node>();
     while (argumentsToTrace.length) {
-      const value = unwrap(argumentsToTrace.pop());
+      const value = unwrapExpression(argumentsToTrace.pop(), TYPE_PARENS_CHAIN);
       if (!value || seen.has(value)) continue;
       seen.add(value);
       if (value.type === "Identifier") {
@@ -303,7 +319,7 @@ export function singleMethodCheck(
     return null;
   const leftMethod = methodExpressionName(node.left, source, anchor);
   const rightMethod = methodExpressionName(node.right, source, anchor);
-  const method = staticString(node.left, source) ?? staticString(node.right, source);
+  const method = staticString(node.left) ?? staticString(node.right);
   if (!method || (!leftMethod && !rightMethod)) return null;
   const normalized = method.toUpperCase();
   if (!isHttpMethod(normalized)) return null;
@@ -326,7 +342,7 @@ function rawInputVariable(
   rawUtilities: string[],
 ) {
   if (node.id.type !== "Identifier") return null;
-  const read = replaceableRawRead(ctx, unwrapAwait(node.init), rawUtilities);
+  const read = replaceableRawRead(ctx, unwrapExpression(node.init, AWAIT), rawUtilities);
   return read ? { variable: node.id.name, read } : null;
 }
 
@@ -341,13 +357,13 @@ function replaceableRawRead(
   if (node.arguments.at(0)?.type === "SpreadElement") return null;
   const options = node.arguments.at(1);
   if (!options) return node;
-  const value = unwrap(options);
+  const value = unwrapExpression(options, TYPE_PARENS_CHAIN);
   const strict =
     value.type === "ObjectExpression" && value.properties.length === 1
       ? value.properties[0]
       : undefined;
   return strict?.type === "Property" &&
-    propertyKey(strict) === "strict" &&
+    propertyName(strict) === "strict" &&
     strict.kind === "init" &&
     strict.value.type === "Literal" &&
     strict.value.value === true
@@ -431,25 +447,28 @@ function importBinding(ctx: RuleContext, identifier: Node | null | undefined) {
   return resolveVariable(ctx, identifier)?.defs.find(isImportBinding);
 }
 
-// Local: unlike the shared importedName, a default or namespace import has no imported name here.
-function importedName(node: ImportBindingDefinition["node"]) {
-  return node.type === "ImportSpecifier" ? specifierName(scopeNode(node)) : null;
+// A namespace import has no imported name.
+function bindingImportedName(node: ImportBindingDefinition["node"]) {
+  return node.type === "ImportNamespaceSpecifier" ? undefined : importedName(scopeNode(node));
 }
 
 function isZodSchema(ctx: RuleContext, receiver: Node) {
   let value = constantValue(ctx, receiver);
   while (value?.type === "CallExpression") {
-    const callee = unwrap(value.callee);
-    const object = callee.type === "MemberExpression" ? unwrap(callee.object) : null;
+    const callee = unwrapExpression(value.callee, TYPE_PARENS_CHAIN);
+    const object =
+      callee.type === "MemberExpression"
+        ? unwrapExpression(callee.object, TYPE_PARENS_CHAIN)
+        : null;
     const definition = importBinding(ctx, object ?? callee);
     const source =
       definition?.parent.type === "ImportDeclaration" ? definition.parent.source.value : null;
     if (definition && typeof source === "string" && zodSource.test(source)) {
-      const name = importedName(definition.node);
-      const factory = object ? memberName(callee) : name;
+      const name = bindingImportedName(definition.node);
+      const factory = object ? memberName(callee, TYPE_PARENS_CHAIN) : name;
       return Boolean(factory && (!object || !name || name === "z") && zodFactory.test(factory));
     }
-    const method = memberName(callee);
+    const method = memberName(callee, TYPE_PARENS_CHAIN);
     if (!method || !zodSchemaMethod.test(method)) return false;
     value = object;
   }
@@ -463,10 +482,15 @@ function isValidatedInput(
 ): boolean {
   const first = node.arguments.at(0);
   const second = node.arguments.at(1);
-  const callee = unwrap(node.callee);
-  const receiver = callee.type === "MemberExpression" ? unwrap(callee.object) : null;
+  const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
+  const receiver =
+    callee.type === "MemberExpression" ? unwrapExpression(callee.object, TYPE_PARENS_CHAIN) : null;
   const identifier = receiver ?? callee;
-  const name = receiver ? memberName(callee) : callee.type === "Identifier" ? callee.name : null;
+  const name = receiver
+    ? memberName(callee, TYPE_PARENS_CHAIN)
+    : callee.type === "Identifier"
+      ? callee.name
+      : null;
   if (!name || !first || first.type === "SpreadElement") return false;
   const inputFirst = isInput(first);
   const inputSecond = second !== undefined && isInput(second);
@@ -483,7 +507,7 @@ function isValidatedInput(
     typeof source === "string" &&
     (source === "valibot" || zodSource.test(source))
   ) {
-    const imported = importedName(definition.node);
+    const imported = bindingImportedName(definition.node);
     if (receiver && imported && !(zodSource.test(source) && imported === "z")) return false;
     const validator = receiver ? name : imported;
     return Boolean(
@@ -498,7 +522,8 @@ function isValidatedInput(
   if (!inputFirst) return false;
   if (/^(?:validate|validator|assert|check)\w*$/i.test(name)) return true;
   if (receiver) {
-    const receiverName = receiver.type === "Identifier" ? receiver.name : memberName(receiver);
+    const receiverName =
+      receiver.type === "Identifier" ? receiver.name : memberName(receiver, TYPE_PARENS_CHAIN);
     return Boolean(
       parseMethod.test(name) &&
       ((receiverName &&
@@ -548,33 +573,6 @@ function methodExpressionName(
   )
     return node.name;
   return null;
-}
-
-// Local: unlike core staticString, falls back to the quoted source text and to a template's raw text.
-function staticString(node: Node, source: string) {
-  if (node.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
-    const value = node.quasis.at(0)?.value;
-    return value?.cooked ?? value?.raw ?? null;
-  }
-  const text = sourceForNode(node, source);
-  return text.match(/^["'`]([^"'`]+)["'`]$/)?.[1] ?? null;
-}
-
-// Local: strips one `await`, where core unwrapExpression strips every wrapper of the set.
-function unwrapAwait(node: Node | null | undefined) {
-  return node?.type === "AwaitExpression" ? node.argument : node;
-}
-
-// Local: reads `a[b]` and `a.#b` as `b`, and not `a["b"]`, where core calleeName does the opposite.
-function calleeName(node: NodeOf<"CallExpression">) {
-  const { callee } = node;
-  if (callee.type === "Identifier") return callee.name;
-  if (callee.type !== "MemberExpression") return null;
-  const { property } = callee;
-  return property.type === "Identifier" || property.type === "PrivateIdentifier"
-    ? property.name
-    : null;
 }
 
 function isMemberMethodRead(node: Node, source: string, anchor: Node, seen: Set<string>) {

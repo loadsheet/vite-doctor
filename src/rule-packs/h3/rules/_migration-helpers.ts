@@ -1,13 +1,8 @@
-import {
-  memberName as coreMemberName,
-  staticString as coreStaticString,
-  type Node,
-} from "../../../core/ast.js";
+import { memberName, TYPE_PARENS_CHAIN, unwrapExpression, type Node } from "../../../core/ast.js";
 import type { RuleContext, ScriptVisitor } from "../../../core/index.js";
 import {
   canUseNativeH3,
   canUseNativeH3Source,
-  H3_WRAPPERS,
   h3ExportName,
   isFunctionNode,
   isH3AppReceiver,
@@ -16,7 +11,6 @@ import {
   referencesByOffset,
   scopeNode,
   soleDefinition,
-  unwrap,
 } from "./shared.js";
 
 const h3SourcePattern = /["'](?:h3|nitro\/h3|h3\/[\w-]+)["']/;
@@ -29,27 +23,11 @@ export function mayReferenceH3App(ctx: RuleContext): boolean {
   return isH3HandlerFile(ctx) || h3SourcePattern.test(ctx.file.text);
 }
 
-/**
- * A member expression's static property name, written as `a.b`, `a["b"]`, or ``a[`b`]``.
- * Local: also looks through wrappers around the computed key, as in `a[("b" as string)]`, which
- * core memberName does not.
- */
-export function memberName(node: Node | null | undefined): string | undefined {
-  return node?.type === "MemberExpression" && node.computed
-    ? coreStaticString(node.property, H3_WRAPPERS)
-    : coreMemberName(node);
-}
-
-/** The value of a string literal or of a template literal without expressions. */
-export function staticString(node: Node | null | undefined): string | undefined {
-  return coreStaticString(node, H3_WRAPPERS);
-}
-
 /** The method `node` calls when it calls a method on an h3 app or router. */
 export function h3AppMethod(ctx: RuleContext, node: Node): string | null {
   if (node.type !== "CallExpression") return null;
-  const callee = unwrap(node.callee);
-  const method = memberName(callee);
+  const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
+  const method = memberName(callee, TYPE_PARENS_CHAIN);
   return method && callee.type === "MemberExpression" && isH3AppReceiver(ctx, callee.object, true)
     ? method
     : null;
@@ -63,7 +41,7 @@ export function constantValue(
   ctx: RuleContext,
   node: Node | null | undefined,
 ): Node | null | undefined {
-  const expression = unwrap(node);
+  const expression = unwrapExpression(node, TYPE_PARENS_CHAIN);
   if (expression?.type !== "Identifier") return expression;
   const variable = referencesByOffset(ctx)?.get(expression.start)?.resolved;
   const definition = soleDefinition(variable);
@@ -72,7 +50,9 @@ export function constantValue(
     return null;
   const writes = variable.references.filter((reference) => reference.isWrite());
   const init = definition.node.init;
-  return writes.length <= 1 ? unwrap(init && scopeNode<Node>(init)) : null;
+  return writes.length <= 1
+    ? unwrapExpression(init && scopeNode<Node>(init), TYPE_PARENS_CHAIN)
+    : null;
 }
 
 const middlewareFactories = new Set([

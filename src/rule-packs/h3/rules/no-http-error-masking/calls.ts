@@ -16,7 +16,7 @@ import {
 import { knownLiteral, outcomes } from "./evaluate.js";
 import {
   httpErrorFactory,
-  memberKey,
+  memberKeyValue,
   numericStatus,
   objectPropertyKey,
   resolvedObject,
@@ -86,7 +86,7 @@ export function callOutcomes(evaluation: Evaluation): Path[] {
     callee.object.type === "Identifier" &&
     callee.object.name === "Promise" &&
     !path.resolveBinding(callee.object) &&
-    memberKey(callee, path) === "reject"
+    memberKeyValue(callee, path) === "reject"
   ) {
     const rejection = argumentValues?.[0];
     return [
@@ -103,7 +103,7 @@ export function callOutcomes(evaluation: Evaluation): Path[] {
   if (callee.type === "Identifier") callee = path.functions?.get(path.resolveBinding(callee));
   if (callee?.type === "MemberExpression" && callee.object.type === "Identifier") {
     const object = path.objects?.get(path.resolveBinding(callee.object));
-    const key = memberKey(callee, path);
+    const key = memberKeyValue(callee, path);
     const properties = object?.properties ?? [];
     const index = properties.findLastIndex(
       (item) => item.type !== "SpreadElement" && objectPropertyKey(item, path) === key,
@@ -255,7 +255,7 @@ function argumentOutcomes(evaluation: Evaluation, call: Invocation): Path[] {
     target.object.type === "Identifier" &&
     target.object.name === "Promise" &&
     !path.resolveBinding(target.object) &&
-    memberKey(target, path) === "all" &&
+    memberKeyValue(target, path) === "all" &&
     unwrapExpression(call.arguments.at(0), TYPE_AND_PARENS)?.type === "ArrayExpression";
   let paths = outcomes(call.callee, { ...normal, adoptingAsync: false }, bindings, conditions).map(
     (current): ArgumentState => ({ path: current, values: [], arguments: [] }),
@@ -309,7 +309,7 @@ function argumentOutcomes(evaluation: Evaluation, call: Invocation): Path[] {
       call.type === "CallExpression" &&
       target.type === "MemberExpression" &&
       !call.arguments.length &&
-      memberKey(target, current) === "then" &&
+      memberKeyValue(target, current) === "then" &&
       current.value &&
       "promise" in current.value
     )
@@ -578,7 +578,7 @@ function opaqueOutcomes(evaluation: Evaluation): Path[] {
       target.object.type === "Identifier" &&
       target.object.name === "Object" &&
       !path.resolveBinding(target.object) &&
-      memberKey(target, path) === "assign" &&
+      memberKeyValue(target, path) === "assign" &&
       first?.type === "Identifier"
     ) {
       const error = bindings.get(path.resolveBinding(first));

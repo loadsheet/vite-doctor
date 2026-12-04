@@ -1,10 +1,9 @@
 import {
   isNode,
   parentOf,
+  TYPE_PARENS_CHAIN_AWAIT,
   unwrapExpression,
   type Node,
-  type WrapperSet,
-  type WrapperType,
 } from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
 import { fileScriptScope, perFile } from "../../../core/internal/script-scope.js";
@@ -40,9 +39,9 @@ function reportLost(ctx: RuleContext, node: Node, lost: Field[]) {
  * undefined when the value is something else or its init can't be read.
  */
 function responseInit(ctx: RuleContext, node: Node | null | undefined): Set<string> | undefined {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, TYPE_PARENS_CHAIN_AWAIT);
   if (value?.type !== "NewExpression" && value?.type !== "CallExpression") return;
-  const callee = unwrap(value.callee);
+  const callee = unwrapExpression(value.callee, TYPE_PARENS_CHAIN_AWAIT);
   const isConstructor = value.type === "NewExpression" && isName(callee, "Response");
   const isJson =
     value.type === "CallExpression" &&
@@ -52,7 +51,7 @@ function responseInit(ctx: RuleContext, node: Node | null | undefined): Set<stri
     isName(callee.property, "json");
   if (!isConstructor && !isJson) return;
   if (responseShadowed(ctx)) return;
-  const init = unwrap(value.arguments.at(1));
+  const init = unwrapExpression(value.arguments.at(1), TYPE_PARENS_CHAIN_AWAIT);
   if (!init) return new Set();
   if (init.type !== "ObjectExpression") return;
   const keys = new Set<string>();
@@ -79,13 +78,13 @@ function responseShadowed(ctx: RuleContext): boolean {
 /** The status fields a statement prepares on the handler's event, or null if it prepares none. */
 function preparedFields(ctx: RuleContext, statement: Node): Field[] | null {
   if (statement.type !== "ExpressionStatement") return null;
-  const expression = unwrap(statement.expression);
+  const expression = unwrapExpression(statement.expression, TYPE_PARENS_CHAIN_AWAIT);
   if (expression.type === "AssignmentExpression") {
-    const target = unwrap(expression.left);
+    const target = unwrapExpression(expression.left, TYPE_PARENS_CHAIN_AWAIT);
     if (target.type !== "MemberExpression" || target.computed) return null;
     const field = target.property.name;
     if (field !== "status" && field !== "statusText") return null;
-    const res = unwrap(target.object);
+    const res = unwrapExpression(target.object, TYPE_PARENS_CHAIN_AWAIT);
     if (res.type !== "MemberExpression" || res.computed || res.property.name !== "res") return null;
     if (!isHandlerEvent(ctx, res.object)) return null;
     return field === "status" && isDefaultStatus(expression.right) ? [] : [field];
@@ -108,7 +107,7 @@ function preparedFields(ctx: RuleContext, statement: Node): Field[] | null {
 
 // A Response already defaults to 200, so preparing 200 loses nothing.
 function isDefaultStatus(node: Node): boolean {
-  const value = unwrap(node);
+  const value = unwrapExpression(node, TYPE_PARENS_CHAIN_AWAIT);
   return value.type === "Literal" && value.value === 200;
 }
 
@@ -128,19 +127,6 @@ function containsReturn(node: unknown): boolean {
 
 function isName(node: Node | null | undefined, name: string): boolean {
   return node?.type === "Identifier" && node.name === name;
-}
-
-// Local: unlike the shared unwrap, this looks through `await` and leaves optional chains alone.
-const PREPARED_WRAPPERS: WrapperSet = new Set<WrapperType>([
-  "AwaitExpression",
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-]);
-
-function unwrap<T extends Node | null | undefined>(node: T) {
-  return unwrapExpression(node, PREPARED_WRAPPERS);
 }
 
 export const noPreparedStatusWithResponse = createRule({

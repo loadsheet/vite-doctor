@@ -1,13 +1,13 @@
-import { parentOf, type Node } from "../../../core/ast.js";
-import { constantValue, mayReferenceH3App, h3AppMethod, memberName } from "./_migration-helpers.js";
 import {
-  createRule,
-  h3ExportName,
-  isH3AppReceiver,
-  propertyKey,
-  report,
-  unwrap,
-} from "./shared.js";
+  memberName,
+  parentOf,
+  propertyName,
+  TYPE_PARENS_CHAIN,
+  unwrapExpression,
+  type Node,
+} from "../../../core/ast.js";
+import { constantValue, mayReferenceH3App, h3AppMethod } from "./_migration-helpers.js";
+import { createRule, h3ExportName, isH3AppReceiver, report } from "./shared.js";
 
 const ruleId = "h3/migration/no-removed-router-api";
 
@@ -55,17 +55,17 @@ export const noRemovedRouterApi = createRule({
       report(ctx, node, ruleId, "error", "migration", message, fix);
     const checkUse = (args: Node[]) => {
       for (const argument of args.slice(0, 2)) {
-        if (unwrap(argument).type === "ArrayExpression")
+        if (unwrapExpression(argument, TYPE_PARENS_CHAIN).type === "ArrayExpression")
           reportAt(
             argument,
             "H3 v2 app.use() no longer accepts an array of paths or handlers; requests it matches fail with a 500.",
             "Call app.use() once for each path and handler.",
           );
       }
-      const first = unwrap(args.at(0));
+      const first = unwrapExpression(args.at(0), TYPE_PARENS_CHAIN);
       if (
         first?.type === "ObjectExpression" &&
-        first.properties.some((item) => propertyKey(item) === "handler")
+        first.properties.some((item) => propertyName(item) === "handler")
       ) {
         reportAt(
           first,
@@ -76,9 +76,9 @@ export const noRemovedRouterApi = createRule({
       }
       if (args.some(isLazyLoader)) return;
       for (const argument of args.slice(1)) {
-        const options = unwrap(argument);
+        const options = unwrapExpression(argument, TYPE_PARENS_CHAIN);
         if (options.type !== "ObjectExpression") continue;
-        const lazy = options.properties.find((item) => propertyKey(item) === "lazy");
+        const lazy = options.properties.find((item) => propertyName(item) === "lazy");
         if (lazy?.type !== "Property" || isFalse(lazy.value)) continue;
         reportAt(
           lazy,
@@ -95,7 +95,7 @@ export const noRemovedRouterApi = createRule({
     };
     return {
       MemberExpression(node) {
-        const name = memberName(node);
+        const name = memberName(node, TYPE_PARENS_CHAIN);
         const removed = name && Object.hasOwn(removedMembers, name) ? removedMembers[name] : null;
         if (!removed || isAssignmentTarget(node) || !isH3AppReceiver(ctx, node.object, true))
           return;

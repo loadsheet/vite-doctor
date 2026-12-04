@@ -1,7 +1,15 @@
-import { isNode, type Node, type NodeOf } from "../../../core/ast.js";
+import {
+  isNode,
+  memberName,
+  propertyName,
+  TYPE_PARENS_CHAIN_AWAIT,
+  unwrapExpression,
+  type Node,
+  type NodeOf,
+} from "../../../core/ast.js";
 import type { RuleContext } from "../../../core/index.js";
 import type { ScopeVariable } from "../../../core/internal/script-scope.js";
-import { isNeverReassigned, memberName, nearestFunction } from "./_errors-helpers.js";
+import { isNeverReassigned, nearestFunction } from "./_errors-helpers.js";
 import {
   createRule,
   handlerFor,
@@ -10,10 +18,8 @@ import {
   isFunctionNode,
   isH3HandlerFile,
   isHandlerEvent,
-  propertyKey,
   report,
   resolveVariable,
-  unwrapAwaited,
 } from "./shared.js";
 
 const ruleId = "h3/body/no-double-body-read";
@@ -146,11 +152,11 @@ function bodyUse(ctx: RuleContext, call: NodeOf<"CallExpression">): BodyUse | un
     if (proxy && !forwardsIncomingBody(call.arguments.at(2))) return undefined;
     return { node: call, event, label: `${name}()`, proxy };
   }
-  const callee = unwrapAwaited(call.callee);
+  const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN_AWAIT);
   const method = memberName(callee);
   // A method name implies a member expression; the check narrows the type.
   if (!method || !requestReads.has(method) || callee.type !== "MemberExpression") return undefined;
-  const request = unwrapAwaited(callee.object);
+  const request = unwrapExpression(callee.object, TYPE_PARENS_CHAIN_AWAIT);
   if (
     ((ctx.project.runtimeGraph?.nuxtH3MayBeShimmed ||
       ctx.project.runtimeGraph?.nuxtServerAutoImports !== undefined) &&
@@ -160,7 +166,7 @@ function bodyUse(ctx: RuleContext, call: NodeOf<"CallExpression">): BodyUse | un
     !isHandlerEvent(ctx, request.object)
   )
     return undefined;
-  const eventNode = unwrapAwaited(request.object);
+  const eventNode = unwrapExpression(request.object, TYPE_PARENS_CHAIN_AWAIT);
   const event = eventBinding(ctx, eventNode);
   // A bound event is an identifier, so the second check only narrows the type.
   if (!event || eventNode.type !== "Identifier") return undefined;
@@ -168,24 +174,24 @@ function bodyUse(ctx: RuleContext, call: NodeOf<"CallExpression">): BodyUse | un
 }
 
 function eventBinding(ctx: RuleContext, node: Node | null | undefined): ScopeVariable | undefined {
-  const variable = resolveVariable(ctx, unwrapAwaited(node));
+  const variable = resolveVariable(ctx, unwrapExpression(node, TYPE_PARENS_CHAIN_AWAIT));
   return variable && isNeverReassigned(variable) ? variable : undefined;
 }
 
 /** Whether `proxyRequest()` options leave the incoming body as the one it forwards. */
 function forwardsIncomingBody(options: Node | undefined): boolean {
-  const value = unwrapAwaited(options);
+  const value = unwrapExpression(options, TYPE_PARENS_CHAIN_AWAIT);
   if (!value) return true;
   if (value.type !== "ObjectExpression") return false;
   for (const property of value.properties) {
-    const key = propertyKey(property);
-    // propertyKey is null for anything but a property, so the second check only narrows the type.
+    const key = propertyName(property);
+    // propertyName has no name for a spread, so the second check only narrows the type.
     if (!key || property.type !== "Property") return false;
     if (key !== "fetchOptions") continue;
-    const fetchOptions = unwrapAwaited(property.value);
+    const fetchOptions = unwrapExpression(property.value, TYPE_PARENS_CHAIN_AWAIT);
     if (fetchOptions.type !== "ObjectExpression") return false;
     for (const option of fetchOptions.properties) {
-      const name = propertyKey(option);
+      const name = propertyName(option);
       if (!name || name === "body" || name === "method") return false;
     }
   }
