@@ -14,12 +14,21 @@ import type { ViteBuildEvidence } from "./rule-packs/vite/rules/build-evidence.j
 
 export type BuildTarget = Pick<BuildEnvironment, "name" | "config">;
 
+type HookEnvironmentOptions = Pick<BuildTarget["config"], "consumer" | "define"> & {
+  resolve: Pick<BuildTarget["config"]["resolve"], "extensions">;
+  build?: Partial<Pick<BuildTarget["config"]["build"], "ssr">>;
+};
+
 /**
  * The Vite config as the hooks may receive it. Vite before 6 resolves no `environments`, and a host
  * that calls the hooks itself may pass little more than `root`, `command`, and `logger`.
  */
 export type HookConfig = Pick<ResolvedConfig, "root" | "command" | "logger"> &
-  Partial<ResolvedConfig>;
+  Partial<Omit<ResolvedConfig, "resolve" | "build" | "environments">> & {
+    resolve?: Partial<Pick<ResolvedConfig["resolve"], "alias" | "extensions">>;
+    build?: Partial<Pick<ResolvedConfig["build"], "ssr">>;
+    environments?: Record<string, HookEnvironmentOptions>;
+  };
 
 /** The hook context's environment, which Vite before 6 does not set. */
 export function hookEnvironment(context: { environment?: Environment }): Environment | undefined {
@@ -33,10 +42,7 @@ export function devEnvironments(server: {
   return Object.values(server.environments ?? {});
 }
 
-function environmentOptions(
-  config: HookConfig,
-  name: string,
-): ResolvedConfig["environments"][string] | undefined {
+function environmentOptions(config: HookConfig, name: string): HookEnvironmentOptions | undefined {
   return config.environments?.[name];
 }
 
@@ -165,13 +171,12 @@ function viteRuntimeEvidence(config: HookConfig, targets?: BuildTarget[]) {
       importResolution.ssr = { consumer: "server", extensions };
     }
   }
+  const client = environmentOptions(config, "client");
   return {
     buildSsr: Boolean(config.build?.ssr),
     nuxtAppSource: nuxtAppSources.get(config),
     clientEnvAvailable:
-      !config.build?.ssr ||
-      (environmentOptions(config, "client")?.consumer === "client" &&
-        environmentOptions(config, "client")?.build.ssr === false),
+      !config.build?.ssr || (client?.consumer === "client" && client.build?.ssr === false),
     clientHmr:
       config.command === "serve" && config.server
         ? { root: config.root, enabled: config.server.hmr !== false }
@@ -181,7 +186,7 @@ function viteRuntimeEvidence(config: HookConfig, targets?: BuildTarget[]) {
     importResolution: {
       root: config.root,
       environments: importResolution,
-      aliases: config.resolve?.alias.map(({ find, replacement, customResolver }) => ({
+      aliases: config.resolve?.alias?.map(({ find, replacement, customResolver }) => ({
         find: typeof find === "string" ? find : { source: find.source, flags: find.flags },
         replacement: customResolver ? undefined : replacement,
       })),
