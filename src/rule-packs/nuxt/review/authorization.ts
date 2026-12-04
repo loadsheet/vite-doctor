@@ -368,7 +368,8 @@ function importScope({ root, nuxt }: ReviewState, source: AuthorizationReviewSou
         resolve(root, layer.root) !== root &&
         isWithin(resolve(root, layer.root), resolve(root, source.path)),
     )
-    .sort((a, b) => b.root.length - a.root.length)[0];
+    .sort((a, b) => b.root.length - a.root.length)
+    .at(0);
   return {
     aliases: {
       "~~": root,
@@ -461,7 +462,7 @@ async function reviewCandidate(
 function citationRange(text: string, line: number) {
   const lines = text.split("\n");
   const start = lines.slice(0, line - 1).reduce((offset, value) => offset + value.length + 1, 0);
-  return { start, end: start + lines[line - 1]!.replace(/\r$/, "").length, line, column: 1 };
+  return { start, end: start + lines[line - 1].replace(/\r$/, "").length, line, column: 1 };
 }
 
 export interface OpenAICompatibleAuthorizationReviewerOptions {
@@ -523,6 +524,7 @@ export function createOpenAICompatibleAuthorizationReviewer(
 
 function parseReviewResult(value: unknown): AuthorizationReviewResult {
   if (!value || typeof value !== "object") throw new Error("Invalid authorization review result");
+  // Boundary: JSON from the review model; every field is checked below before use.
   const result = value as Record<string, unknown>;
   if (!(["report", "suppress", "unknown"] as unknown[]).includes(result.status))
     throw new Error("Invalid authorization review status");
@@ -543,9 +545,10 @@ function parseReviewResult(value: unknown): AuthorizationReviewResult {
   if (citations.length !== result.citations.length)
     throw new Error("Invalid authorization review citations");
   return {
+    // The includes() check above proved it is one of the three statuses.
     status: result.status as AuthorizationReviewResult["status"],
     reason: result.reason,
-    incomplete: result.incomplete as boolean | undefined,
+    incomplete: result.incomplete,
     citations,
   };
 }
@@ -638,7 +641,9 @@ function localImports(
         (node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration") &&
         node.specifiers.length > 0 &&
         node.specifiers.every(
-          (specifier: any) => specifier.importKind === "type" || specifier.exportKind === "type",
+          (specifier) =>
+            ("importKind" in specifier && specifier.importKind === "type") ||
+            ("exportKind" in specifier && specifier.exportKind === "type"),
         )
       )
         return;
@@ -676,7 +681,7 @@ function localImports(
       const base = specifier.startsWith(".")
         ? resolve(dirname(file), specifier)
         : alias
-          ? resolve(root, aliases[alias]!, specifier.slice(alias.length).replace(/^\//, ""))
+          ? resolve(root, aliases[alias], specifier.slice(alias.length).replace(/^\//, ""))
           : specifier.startsWith("/") || /^[A-Z]:[/\\]/i.test(specifier)
             ? resolve(specifier)
             : undefined;
