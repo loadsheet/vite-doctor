@@ -1,5 +1,10 @@
 import type { RuleContext } from "../../../../core/index.js";
-import { propertyName, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  coercedPropertyKey,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { scriptMayName } from "../../../../core/internal/script-scope.js";
 import { createRule, namePattern, report } from "./shared.js";
 import {
@@ -139,7 +144,7 @@ function watchesDeep(call: NodeOf<"CallExpression">): boolean {
   if (options.type !== "ObjectExpression") return true;
   return options.properties.some((property) => {
     if (property.type !== "Property") return true;
-    const name = propertyName(property);
-    return name === undefined ? property.computed : name === "deep";
+    const name = coercedPropertyKey(property.key, property.computed, TYPE_AND_PARENS);
+    return name === undefined || name === "deep";
   });
 }

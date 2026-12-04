@@ -150,6 +150,12 @@ const rows: Row[] = [
   ["S3 watch option [`deep`] is deep", attrs("{ [`deep`]: true }"), []],
   ["S3 watch option ['immediate'] is not deep", attrs("{ ['immediate']: true }"), ["VUE0032"]],
   [
+    "S3 watch option ['immediate' as const] is not deep",
+    attrs("{ ['immediate' as const]: true }"),
+    ["VUE0032"],
+  ],
+  ["S3 watch option [0] is not deep", attrs("{ [0]: true }"), ["VUE0032"]],
+  [
     "S4 plugin key [name] is not name",
     plugin(`import { name } from './keys'\nexport default () => ({ [name]: 'x', transform() {} })`),
     [],
