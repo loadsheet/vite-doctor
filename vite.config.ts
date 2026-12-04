@@ -58,7 +58,7 @@ export default defineConfig({
       },
       {
         // The Nuxt module runs inside the Nuxt host and writes the Doctor manifest; it is not a Rule.
-        files: ["src/rule-packs/nuxt/module.ts"],
+        files: ["src/rule-packs/nuxt/module.ts", "src/rule-packs/nuxt/module/*.ts"],
         rules: { "no-restricted-imports": "off", "no-restricted-properties": "off" },
       },
       {
