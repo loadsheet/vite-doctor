@@ -2,16 +2,16 @@ import type { Expression } from "oxc-parser";
 import {
   type FunctionNode,
   isFunctionNode,
+  isUndefined,
+  type IsGlobal,
+  unwrapExpression,
   type Node,
   type NodeOf,
+  memberName,
+  propertyKeyOrIndex,
+  TYPE_AND_PARENS,
 } from "../../../../../core/ast.js";
-import {
-  memberKeyValue,
-  type Parents,
-  propertyKeyValue,
-  resolveLocalBinding,
-  UNBOUNDED_REFERENCE,
-} from "./bindings.js";
+import { type Parents, resolveLocalBinding, UNBOUNDED_REFERENCE } from "./bindings.js";
 import { memoizeAnalysis, scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { hasPriorAliasWrite } from "./returns.js";
 import { patternPath } from "./projection.js";
@@ -20,24 +20,28 @@ type LiteralValue = NodeOf<"Literal">["value"] | undefined;
 // A call or `new` expression: parameter values read only its callee and arguments.
 type Invocation = NodeOf<"CallExpression" | "NewExpression">;
 
-export function isUndefinedValue(
-  node: Node | null | undefined,
-  parents: Parents,
-  scope: Node | null | undefined = node,
-): boolean {
-  return (
-    !node ||
-    (node.type === "Identifier" &&
-      node.name === "undefined" &&
-      !resolveLocalBinding(parents.has(node) ? node : scope, "undefined", parents)) ||
-    (node.type === "UnaryExpression" && node.operator === "void")
-  );
+/** `unwrapExpression` with `TYPE_AND_PARENS`, and also through `f<T>`, which is still `f`. */
+export function unwrapInstantiation<T extends Node | null | undefined>(node: T): T | Expression {
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
+  return value?.type === "TSInstantiationExpression"
+    ? unwrapInstantiation(value.expression)
+    : value;
+}
+
+/** An `IsGlobal` that resolves through `parents`, from `scope` for a node outside them. */
+export function unshadowedIn(parents: Parents, scope?: Node): IsGlobal {
+  return (identifier) =>
+    !resolveLocalBinding(
+      parents.has(identifier) || !scope ? identifier : scope,
+      identifier.name,
+      parents,
+    );
 }
 
 export function constructorReturnsPrimitive(value: Node, parents: Parents): boolean {
-  if (isUndefinedValue(value, parents)) return true;
+  if (isUndefined(value, unshadowedIn(parents))) return true;
   if (value.type === "BinaryExpression" && value.operator === "in") {
-    const right = unwrapExpression(value.right);
+    const right = unwrapInstantiation(value.right);
     if (right.type === "Literal" && !("regex" in right)) return false;
   }
   if (
@@ -89,8 +93,8 @@ function staticPrimitiveValue(
   node: Node,
   parents: Parents,
 ): { known: boolean; value: LiteralValue } {
-  const value = unwrapExpression(node);
-  if (isUndefinedValue(value, parents)) return { known: true, value: undefined };
+  const value = unwrapInstantiation(node);
+  if (isUndefined(value, unshadowedIn(parents))) return { known: true, value: undefined };
   if (value.type === "Literal" && !("regex" in value)) return { known: true, value: value.value };
   return { known: false, value: undefined };
 }
@@ -133,7 +137,7 @@ export function parameterValue(
     const value = parameterValue(parent, fn, call, parents, method, callback);
     return value === undefined
       ? undefined
-      : isUndefinedValue(value, parents)
+      : value === null || isUndefined(value, unshadowedIn(parents))
         ? parent.right
         : value;
   }
@@ -141,13 +145,13 @@ export function parameterValue(
     const objectPattern = parents.get(parent);
     const value =
       objectPattern && parameterValue(objectPattern, fn, call, parents, method, callback);
-    const key = propertyKeyValue(parent);
+    const key = propertyKeyOrIndex(parent.key, parent.computed);
     if (value?.type !== "ObjectExpression" || key === undefined) return undefined;
     for (const property of [...value.properties].reverse()) {
       if (property.type === "SpreadElement") return undefined;
-      const propertyKey = propertyKeyValue(property);
+      const propertyKey = propertyKeyOrIndex(property.key, property.computed);
       if (propertyKey === undefined) return undefined;
-      if (String(propertyKey) === String(key)) return property.value;
+      if (propertyKey === key) return property.value;
     }
     return null;
   }
@@ -172,7 +176,7 @@ function callbackParameterValue(
   parents: Parents,
 ): Node | null | undefined {
   const { callee } = call;
-  const key = callee.type === "MemberExpression" ? memberKeyValue(callee) : undefined;
+  const key = callee.type === "MemberExpression" ? memberName(callee) : undefined;
   const method = typeof key === "string" ? key : undefined;
   if (
     method === "from" &&
@@ -189,7 +193,7 @@ function callbackParameterValue(
       : callee.type === "MemberExpression"
         ? callee.object
         : undefined;
-  const receiver = unwrapExpression(input);
+  const receiver = unwrapInstantiation(input);
   const array =
     receiver?.type === "ArrayExpression" ? receiver : resolveLocalValue(receiver, parents);
   if (
@@ -206,7 +210,7 @@ function callbackParameterValue(
         call.arguments.length > 1
           ? call.arguments.at(1)
           : elements.at(method === "reduce" ? 0 : elements.length - 1);
-      if (isUndefinedValue(initial, parents)) return null;
+      if (!initial || isUndefined(initial, unshadowedIn(parents))) return null;
       if (elements.length > (call.arguments.length > 1 ? 1 : 2)) return undefined;
       return initial;
     }
@@ -215,7 +219,9 @@ function callbackParameterValue(
         call.arguments.length > 1
           ? elements
           : elements.slice(method === "reduce" ? 1 : 0, method === "reduceRight" ? -1 : undefined);
-      return values.some((element) => isUndefinedValue(element, parents)) ? null : values.at(0);
+      return values.some((element) => !element || isUndefined(element, unshadowedIn(parents)))
+        ? null
+        : values.at(0);
     }
     if (index === 2) return zeroLiteral();
     if (index === 3) return array;
@@ -223,12 +229,16 @@ function callbackParameterValue(
   }
   if (isOneOf(method, ["sort", "toSorted"])) {
     if (index > 1) return null;
-    return elements.find((element) => !isUndefinedValue(element, parents));
+    return elements.find(
+      (element) => element !== null && !isUndefined(element, unshadowedIn(parents)),
+    );
   }
   if (index === 1) return zeroLiteral();
   if (index === 2 && method !== "from") return array;
   if (index !== 0) return null;
-  return elements.some((element) => isUndefinedValue(element, parents)) ? null : elements.at(0);
+  return elements.some((element) => !element || isUndefined(element, unshadowedIn(parents)))
+    ? null
+    : elements.at(0);
 }
 
 export function arrayElementCount(array: NodeOf<"ArrayExpression">, includeHoles: boolean): number {
@@ -240,32 +250,6 @@ export function arrayElementCount(array: NodeOf<"ArrayExpression">, includeHoles
     } else if (element || includeHoles) count++;
   }
   return count;
-}
-
-type Wrapper = NodeOf<
-  | "ParenthesizedExpression"
-  | "TSAsExpression"
-  | "TSSatisfiesExpression"
-  | "TSNonNullExpression"
-  | "TSTypeAssertion"
-  | "TSInstantiationExpression"
->;
-
-function isWrapper(node: Node): node is Wrapper {
-  return (
-    node.type === "ParenthesizedExpression" ||
-    node.type === "TSAsExpression" ||
-    node.type === "TSSatisfiesExpression" ||
-    node.type === "TSNonNullExpression" ||
-    node.type === "TSTypeAssertion" ||
-    node.type === "TSInstantiationExpression"
-  );
-}
-
-export function unwrapExpression<T extends Node | null | undefined>(node: T): T | Expression {
-  let current: T | Expression = node;
-  while (current && isWrapper(current)) current = current.expression;
-  return current;
 }
 
 const localValues = new WeakMap<object, Map<unknown, unknown>>();
@@ -290,7 +274,7 @@ function computeLocalValue(
   path: string[],
   referenceScope: Node | null | undefined,
 ): Node | null {
-  const node = unwrapExpression(input);
+  const node = unwrapInstantiation(input);
   if (!node || seen.has(node)) return null;
   seen.add(node);
   if (node.type === "Identifier") {
@@ -313,13 +297,13 @@ function computeLocalValue(
     let memberWritten = false;
     for (const write of scriptNodesOfType(scope, "AssignmentExpression")) {
       if (write.start >= node.start) continue;
-      let target: Node = unwrapExpression(write.left);
+      let target: Node = unwrapInstantiation(write.left);
       if (target.type !== "MemberExpression") continue;
       const writtenPath: (string | undefined)[] = [];
       while (target.type === "MemberExpression") {
-        const key = memberKeyValue(target);
-        writtenPath.unshift(key === undefined ? undefined : String(key));
-        target = unwrapExpression(target.object);
+        const key = propertyKeyOrIndex(target.property, target.computed);
+        writtenPath.unshift(key);
+        target = unwrapInstantiation(target.object);
       }
       if (
         target.type === "Identifier" &&
@@ -348,12 +332,12 @@ function computeLocalValue(
     return resolveLocalValue(only.argument, parents, seen);
   }
   if (node.type === "MemberExpression") {
-    const key = memberKeyValue(node);
+    const key = propertyKeyOrIndex(node.property, node.computed);
     return key === undefined
       ? null
       : localObjectProperty(
-          resolveLocalValue(node.object, parents, seen, [String(key), ...path], referenceScope),
-          String(key),
+          resolveLocalValue(node.object, parents, seen, [key, ...path], referenceScope),
+          key,
         );
   }
   return node;
@@ -363,10 +347,9 @@ export function localObjectProperty(value: Node | null | undefined, key: string)
   if (value?.type !== "ObjectExpression") return null;
   for (const property of value.properties.toReversed()) {
     if (property.type === "SpreadElement") return null;
-    const name = propertyKeyValue(property);
+    const name = propertyKeyOrIndex(property.key, property.computed);
     if (name === undefined) return null;
-    if (String(name) === key)
-      return property.kind === "get" ? null : unwrapExpression(property.value);
+    if (name === key) return property.kind === "get" ? null : unwrapInstantiation(property.value);
   }
   return null;
 }

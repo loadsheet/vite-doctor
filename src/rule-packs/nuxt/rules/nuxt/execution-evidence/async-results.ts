@@ -3,16 +3,13 @@ import { scriptNodesOfType } from "../../../../../core/internal/script-index.js"
 import {
   type FunctionNode,
   isFunctionNode,
+  isUndefined,
   type Node,
   type NodeOf,
+  memberName,
 } from "../../../../../core/ast.js";
-import {
-  containingFunction,
-  memberKeyValue,
-  type Parents,
-  resolveLocalBinding,
-} from "./bindings.js";
-import { isOneOf, isUndefinedValue, resolveLocalValue, unwrapExpression } from "./values.js";
+import { containingFunction, type Parents, resolveLocalBinding } from "./bindings.js";
+import { isOneOf, unshadowedIn, resolveLocalValue, unwrapInstantiation } from "./values.js";
 import { contributesToReturn, hasPriorAliasWrite, writeDominatesReference } from "./returns.js";
 import { patternPath } from "./projection.js";
 import { parameterContributesToReturn, returnIsOverridden } from "./callbacks.js";
@@ -187,7 +184,7 @@ function yieldCount(
   if (!node) return [0, 0];
   if (node.type === "YieldExpression") {
     if (!node.delegate) return [1, 1];
-    const argument = unwrapExpression(node.argument);
+    const argument = unwrapInstantiation(node.argument);
     if (argument?.type === "ArrayExpression")
       return [
         argument.elements.filter((element) => element?.type !== "SpreadElement").length,
@@ -202,7 +199,7 @@ function yieldCount(
   }
   if (node.type === "ExpressionStatement") return yieldCount(node.expression, parents, seen);
   if (node.type === "IfStatement") {
-    const test = unwrapExpression(node.test);
+    const test = unwrapInstantiation(node.test);
     if (test.type === "Literal")
       return yieldCount(test.value ? node.consequent : node.alternate, parents, seen);
     const left = yieldCount(node.consequent, parents, new Set(seen));
@@ -240,12 +237,12 @@ export function reachesFirstYield(source: Node, fn: FunctionNode, parents: Paren
 
 export function expressionBranchIsInactive(parent: Node | undefined, current: Node): boolean {
   if (parent?.type === "ConditionalExpression" || parent?.type === "IfStatement") {
-    const selector = unwrapExpression(parent.test);
+    const selector = unwrapInstantiation(parent.test);
     if (selector.type !== "Literal") return false;
     return current === (selector.value ? parent.alternate : parent.consequent);
   }
   if (parent?.type !== "LogicalExpression") return false;
-  const selector = unwrapExpression(parent.left);
+  const selector = unwrapInstantiation(parent.left);
   return (
     selector.type === "Literal" &&
     current === parent.right &&
@@ -262,7 +259,7 @@ function thenCallbackKeepsResult(
   root: Node,
   callbackParents: Parents,
 ): boolean {
-  let callback: Node | null | undefined = unwrapExpression(handler);
+  let callback: Node | null | undefined = unwrapInstantiation(handler);
   const bindings = new Set<Node>();
   while (callback?.type === "Identifier") {
     const binding = resolveLocalBinding(callback, callback.name, callbackParents);
@@ -270,7 +267,7 @@ function thenCallbackKeepsResult(
     bindings.add(binding);
     const scope = containingFunction(chain, callbackParents) ?? root;
     if (hasPriorAliasWrite(chain, binding, scope, callbackParents)) return false;
-    callback = unwrapExpression(binding.type === "VariableDeclarator" ? binding.init : binding);
+    callback = unwrapInstantiation(binding.type === "VariableDeclarator" ? binding.init : binding);
   }
   if (!isFunctionNode(callback)) return false;
   return parameterContributesToReturn(callback, 0, callbackParents);
@@ -291,7 +288,7 @@ export function asyncResultIsConsumed(
     if (!awaited) {
       if (parent.type === "MemberExpression" && parent.object === current) {
         const chain = parentOf(parent);
-        const method = memberKeyValue(parent);
+        const method = memberName(parent);
         if (
           chain?.type !== "CallExpression" ||
           chain.callee !== parent ||
@@ -303,7 +300,7 @@ export function asyncResultIsConsumed(
           const root = scriptRootOf(chain, parentOf);
           const callbackParents = collectParents(root, parentOf);
           if (
-            !isUndefinedValue(unwrapExpression(handler), callbackParents) &&
+            !isUndefined(unwrapInstantiation(handler), unshadowedIn(callbackParents)) &&
             !thenCallbackKeepsResult(chain, handler, root, callbackParents)
           )
             return false;
@@ -378,12 +375,12 @@ export function isConsumedIterator(
   if (
     parent?.type === "MemberExpression" &&
     parent.object === node &&
-    memberKeyValue(parent) === "next" &&
+    memberName(parent) === "next" &&
     nextCall?.type === "CallExpression" &&
     nextCall.callee === parent &&
     value?.type === "MemberExpression" &&
     value.object === nextCall &&
-    memberKeyValue(value) === "value"
+    memberName(value) === "value"
   )
     return reachesFirst();
   return (

@@ -10,8 +10,7 @@ import {
   templateExpressionReferences,
   TemplateNodeType,
 } from "../../../../../core/rule-authoring.js";
-import { type Node, type NodeOf, parentOf } from "../../../../../core/ast.js";
-import { memberKeyValue } from "./bindings.js";
+import { type Node, type NodeOf, parentOf, memberName } from "../../../../../core/ast.js";
 import { EMPTY_BRANCHES } from "./initial-values.js";
 
 const TEMPLATE_DIRECTIVE_RE_G = /[@:]\w+(?:\.[\w.]+)?\s*=\s*["']([^"']+)["']/g;
@@ -62,7 +61,7 @@ export function isRenderedTemplateName(
     return (
       parent?.type === "MemberExpression" &&
       parent.object === reference &&
-      memberKeyValue(parent) === member
+      memberName(parent) === member
     );
   });
 }

@@ -9,17 +9,16 @@ import {
   TemplateNodeType,
   walkTemplate,
 } from "../../../../../core/rule-authoring.js";
-import { isNode, type Node, type NodeOf } from "../../../../../core/ast.js";
+import { isNode, type Node, type NodeOf, memberName } from "../../../../../core/ast.js";
+import { unwrapInstantiation } from "./values.js";
 import {
   containingFunction,
   functionBinding,
   getScriptParents,
-  memberKeyValue,
   type Parents,
   resolveLocalBinding,
 } from "./bindings.js";
 import { scriptNodesOfType } from "../../../../../core/internal/script-index.js";
-import { unwrapExpression } from "./values.js";
 import { escapeRegExp } from "../../../../../core/internal/utils.js";
 import { namedImportSource } from "../../../../../core/internal/doctor-helpers/framework-calls.js";
 
@@ -111,7 +110,7 @@ function initialTemplateValues(ctx: RuleContext) {
     if (parents.get(statement) !== root || statement.kind !== "const") continue;
     for (const binding of statement.declarations) {
       if (binding.id.type !== "Identifier") continue;
-      const init = unwrapExpression(binding.init);
+      const init = unwrapInstantiation(binding.init);
       if (init?.type !== "CallExpression") continue;
       const name = binding.id.name;
       let value: InitialValue | undefined;
@@ -261,7 +260,7 @@ function outerExpression(state: InitialValueScan, node: Node) {
     parent && "expression" in parent && parent.expression === node;
     parent = parents.get(node)
   ) {
-    if (unwrapExpression(parent) === parent) break;
+    if (unwrapInstantiation(parent) === parent) break;
     node = parent;
   }
   return node;
@@ -282,7 +281,7 @@ function stableRef(
       access?.type !== "MemberExpression" ||
       access.object !== ref ||
       access.computed ||
-      memberKeyValue(access) !== "value"
+      memberName(access) !== "value"
     )
       return false;
     const expression = outerExpression(state, access);
@@ -299,7 +298,7 @@ function stableRef(
       use?.type !== "MemberExpression" ||
       use.object !== expression ||
       use.computed ||
-      memberKeyValue(use) !== "length"
+      memberName(use) !== "length"
     )
       return false;
     const lengthUse = parents.get(outerExpression(state, use));
@@ -324,7 +323,7 @@ function initialValue(
   read: (name: string) => InitialValue | undefined,
   inScript = false,
 ): InitialValue | undefined {
-  const value = unwrapExpression(node);
+  const value = unwrapInstantiation(node);
   if (value?.type === "Literal") {
     if (value.value === false) return "false";
     if (value.value === null) return "null";
@@ -332,7 +331,7 @@ function initialValue(
   if (value?.type === "ArrayExpression" && !value.elements.length) return "empty-array";
   if (value?.type === "Identifier" && !inScript) return read(value.name);
   if (value?.type === "MemberExpression" && !value.computed && value.object.type === "Identifier") {
-    const key = memberKeyValue(value);
+    const key = memberName(value);
     if (inScript && key === "value") return read(value.object.name);
     if (!inScript && key === "length" && read(value.object.name) === "empty-array") return "false";
   }

@@ -3,22 +3,18 @@ import {
   type FunctionNode,
   type Node,
   type NodeOf,
+  memberName,
+  propertyKeyOrIndex,
 } from "../../../../../core/ast.js";
 import {
   arrayElementCount,
   isOneOf,
   localObjectProperty,
   resolveLocalValue,
-  unwrapExpression,
+  unwrapInstantiation,
 } from "./values.js";
 import { asyncResultIsConsumed, isInactivePath } from "./async-results.js";
-import {
-  containingFunction,
-  memberKeyValue,
-  type Parents,
-  patternBinds,
-  resolveLocalBinding,
-} from "./bindings.js";
+import { containingFunction, type Parents, patternBinds, resolveLocalBinding } from "./bindings.js";
 import { contributesToReturn, hasPriorAliasWrite, writeDominatesReference } from "./returns.js";
 import { scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { projectionIncludes } from "./projection.js";
@@ -92,7 +88,7 @@ export function resultCallbackCall(
       : null;
   }
   if (call.callee.type === "MemberExpression") {
-    const method = memberKeyValue(call.callee);
+    const method = memberName(call.callee);
     if (
       typeof method === "string" &&
       (ITERATION_METHODS.includes(method) || (includeEffects && method === "forEach"))
@@ -110,14 +106,14 @@ function arrayIterationCall(
   parents: Parents,
 ): CallNode | null {
   const bindings = new Set<Node>();
-  let value: Node | null | undefined = unwrapExpression(callee.object);
+  let value: Node | null | undefined = unwrapInstantiation(callee.object);
   const scope = containingFunction(call, parents) ?? rootOf(call, parents);
   while (value?.type === "Identifier") {
     const binding = resolveLocalBinding(value, value.name, parents);
     if (!binding || bindings.has(binding) || hasPriorAliasWrite(call, binding, scope, parents))
       return null;
     bindings.add(binding);
-    value = unwrapExpression(binding.type === "VariableDeclarator" ? binding.init : undefined);
+    value = unwrapInstantiation(binding.type === "VariableDeclarator" ? binding.init : undefined);
   }
   if (value?.type !== "ArrayExpression") return null;
   const minimum =
@@ -133,7 +129,7 @@ function arrayIterationCall(
 // Whether an async callback of `map` or `flatMap` feeds a consumed `Promise.all`.
 function asyncIterationResultIsConsumed(call: CallNode, parents: Parents): boolean {
   const aggregate = parents.get(call);
-  const method = call.callee.type === "MemberExpression" ? memberKeyValue(call.callee) : undefined;
+  const method = call.callee.type === "MemberExpression" ? memberName(call.callee) : undefined;
   return (
     isOneOf(method, ["map", "flatMap"]) &&
     aggregate?.type === "CallExpression" &&
@@ -202,7 +198,7 @@ function arrayLiteralCount(
       isInactivePath(write, scope, parents)
     )
       continue;
-    const target = unwrapExpression(
+    const target = unwrapInstantiation(
       write.type === "AssignmentExpression"
         ? write.left
         : write.type === "UpdateExpression"
@@ -211,7 +207,7 @@ function arrayLiteralCount(
     );
     if (target.type !== "MemberExpression" || resolveLocalValue(target.object, parents) !== value)
       continue;
-    const key = memberKeyValue(target);
+    const key = propertyKeyOrIndex(target.property, target.computed);
     const dominates = writeDominatesReference(write, call, scope, parents);
     const lengthValue =
       write.type === "AssignmentExpression" && write.right.type === "Literal"
@@ -249,7 +245,7 @@ function arrayLiteralCount(
     } else if (
       key === "length" ||
       key === undefined ||
-      /^\d+$/.test(String(key)) ||
+      /^\d+$/.test(key) ||
       (write.type === "CallExpression" &&
         isOneOf(key, ["push", "unshift", "pop", "shift", "splice", "fill", "copyWithin"]))
     ) {
@@ -269,14 +265,14 @@ function iterationMethodReplaced(
 ): boolean {
   return [...bindings].some((binding) =>
     scriptNodesOfType(scopeBody(scope), "AssignmentExpression").some((write) => {
-      const target = unwrapExpression(write.left);
+      const target = unwrapInstantiation(write.left);
       if (write.start <= binding.start || write.start >= call.start) return false;
       if (target.type !== "MemberExpression") return false;
-      const object = unwrapExpression(target.object);
+      const object = unwrapInstantiation(target.object);
       if (object.type !== "Identifier") return false;
-      const key = memberKeyValue(target);
+      const key = propertyKeyOrIndex(target.property, target.computed);
       return (
-        (key === undefined || String(key) === method) &&
+        (key === undefined || key === method) &&
         resolveLocalBinding(write, object.name, parents) === binding &&
         writeDominatesReference(write, call, scope, parents)
       );
@@ -351,6 +347,6 @@ export function parameterContributesToReturn(
 
 export function invocationMethod(callee: Node): "call" | "apply" | null {
   if (callee.type !== "MemberExpression") return null;
-  const method = memberKeyValue(callee);
+  const method = memberName(callee);
   return method === "call" || method === "apply" ? method : null;
 }
