@@ -16,11 +16,12 @@ import {
   scopeNode,
   staticString,
   TYPE_PARENS_CHAIN,
+  unwrapExpression,
   type Node,
   type NodeOf,
 } from "../../../../core/ast.js";
 import { createRule, report } from "./shared.js";
-import { getObjectPropertyValue, isFunctionNode, unwrapExpression } from "./async-data.js";
+import { getObjectPropertyValue, isFunctionNode } from "./async-data.js";
 import { isNuxtAppExport, isNuxtAppSource } from "./nuxt-app-binding.js";
 
 const RULE_ID = "nuxt/async-data-explicit-key-for-refreshable";
@@ -136,7 +137,7 @@ function reportUnreachedKeys(ctx: RuleContext, index: DataKeyIndex, node: CallNo
 }
 
 function consumerKeys(node: CallNode): string[] {
-  const first = unwrapExpression(node.arguments.at(0));
+  const first = unwrapExpression(node.arguments.at(0), TYPE_PARENS_CHAIN);
   const elements = first?.type === "ArrayExpression" ? first.elements : [first];
   const keys = new Set<string>();
   for (const element of elements) {
@@ -227,10 +228,10 @@ function collectProducers(
   if (!nuxt) return;
   const calls = new Map<Node, CallNode>();
   for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
-    const callee = unwrapExpression(call.callee);
-    if (callee?.type === "Identifier") calls.set(callee, call);
+    const callee = unwrapExpression(call.callee, TYPE_PARENS_CHAIN);
+    if (callee.type === "Identifier") calls.set(callee, call);
     if (
-      callee?.type === "MemberExpression" &&
+      callee.type === "MemberExpression" &&
       PRODUCERS.has(memberName(callee, TYPE_PARENS_CHAIN) ?? "")
     ) {
       index.incomplete = true;
@@ -239,7 +240,7 @@ function collectProducers(
   }
   const members = new Map<Node | null, NodeOf<"MemberExpression">>();
   for (const member of scriptNodesOfType(scope.ast, "MemberExpression")) {
-    members.set(unwrapExpression(member.object), member);
+    members.set(unwrapExpression(member.object, TYPE_PARENS_CHAIN), member);
   }
   for (const reference of scope.references.values()) {
     if (!reference.isValueReference || !reference.isRead()) continue;
@@ -319,8 +320,8 @@ function collectProducerCall(
     return;
   }
   if (ASYNC_DATA_CALLS.has(name)) {
-    const first = unwrapExpression(node.arguments.at(0));
-    const second = unwrapExpression(node.arguments.at(1));
+    const first = unwrapExpression(node.arguments.at(0), TYPE_PARENS_CHAIN);
+    const second = unwrapExpression(node.arguments.at(1), TYPE_PARENS_CHAIN);
     const handlerOnly =
       node.arguments.length <= 2 &&
       isFunctionNode(localArgumentValue(scope, first)) &&
@@ -328,7 +329,7 @@ function collectProducerCall(
     if (first && !handlerOnly) collectKey(index, first);
     return;
   }
-  const options = unwrapExpression(node.arguments.at(1));
+  const options = unwrapExpression(node.arguments.at(1), TYPE_PARENS_CHAIN);
   if (
     (options && options.type !== "ObjectExpression") ||
     options?.properties.some((property) => property.type !== "Property" || property.computed)
@@ -353,7 +354,7 @@ function collectProducerCall(
   index.candidates.set(url, list);
 }
 
-function localArgumentValue(scope: ScriptScope, node: Node | null): Node | null {
+function localArgumentValue(scope: ScriptScope, node: Node | undefined): Node | undefined {
   if (node?.type !== "Identifier") return node;
   const binding = scope.references.get(node)?.resolved;
   if (binding?.defs.length !== 1 || binding.references.some((ref) => ref.isWrite() && !ref.init))
@@ -361,7 +362,7 @@ function localArgumentValue(scope: ScriptScope, node: Node | null): Node | null 
   const definition = binding.defs[0];
   if (definition.type === "FunctionName") return scopeNode(definition.node);
   if (definition.type === "Variable" && definition.node.id.type === "Identifier")
-    return unwrapExpression(definition.node.init);
+    return unwrapExpression(scopeNode(definition.node.init), TYPE_PARENS_CHAIN);
   return node;
 }
 
@@ -398,8 +399,8 @@ async function parseProducerScope(file: string, text: string): Promise<ScriptSco
 
 /** A template key can produce any value its fixed parts allow, so it covers consumers that fit. */
 function templatePattern(node: Node): RegExp | null {
-  const value = unwrapExpression(node);
-  if (value?.type !== "TemplateLiteral") return null;
+  const value = unwrapExpression(node, TYPE_PARENS_CHAIN);
+  if (value.type !== "TemplateLiteral") return null;
   const parts = value.quasis.map((quasi) =>
     (quasi.value.cooked ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   );

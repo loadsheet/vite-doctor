@@ -1,5 +1,11 @@
 import type { RuleContext } from "../../../../../core/index.js";
-import { isFunctionNode as isFunction, parentOf, type Node } from "../../../../../core/ast.js";
+import {
+  isFunctionNode as isFunction,
+  parentOf,
+  TYPE_PARENS_CHAIN,
+  unwrapExpression,
+  type Node,
+} from "../../../../../core/ast.js";
 import { findAncestor, walkScriptLocal } from "../shared.js";
 import {
   asyncDataRuleOptions,
@@ -14,7 +20,6 @@ import {
   objectExpression,
   resolveHttpMethod,
   resolveRequestPath,
-  unwrapExpression,
 } from "./syntax.js";
 
 export interface SideEffectMatch {
@@ -137,7 +142,7 @@ function collectLocalStoreIdentifiers(ctx: RuleContext): Set<string> {
   const names = new Set<string>();
   walkScriptLocal(ctx.file.scriptAst, (node) => {
     if (node.type !== "VariableDeclarator" || node.id.type !== "Identifier") return;
-    const init = unwrapExpression(node.init);
+    const init = unwrapExpression(node.init, TYPE_PARENS_CHAIN);
     const callee = ctx.helpers.getCalleeName(init) ?? "";
     if (/^use[A-Z]\w*Store$/.test(callee)) names.add(node.id.name);
   });

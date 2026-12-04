@@ -4,12 +4,15 @@ import {
   isFunctionNode,
   isUndefined,
   memberName,
+  propertyName,
   scopeNode,
+  staticString,
   TYPE_PARENS_CHAIN,
+  unwrapExpression,
   type IsGlobal,
   type Node,
 } from "../../../../core/ast.js";
-import { getStaticString, propertyKeyName, unwrapExpression } from "./async-data.js";
+
 import { createRule, isNewDate, report } from "./shared.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 
@@ -29,7 +32,7 @@ export const requireStableAsyncDataKey = createRule({
     const evidence = createNuxtRuntimeEvidence(ctx);
     let references: Map<number, ScopeReference> | undefined;
     const resolve = (argument: Node | null | undefined, singleRead = false): Node | null => {
-      let value = unwrapExpression(argument);
+      let value = unwrapExpression(argument, TYPE_PARENS_CHAIN);
       const seen = new Set<number>();
       while (value?.type === "Identifier") {
         references ??= new Map(
@@ -54,15 +57,15 @@ export const requireStableAsyncDataKey = createRule({
           (singleRead && variable.references.some((ref) => ref !== reference && ref.isRead()))
         )
           break;
-        value = unwrapExpression(definition.node.init);
+        value = unwrapExpression(scopeNode(definition.node.init), TYPE_PARENS_CHAIN);
       }
-      return value;
+      return value ?? null;
     };
     const isGlobal: IsGlobal = (identifier) => references?.get(identifier.start)?.resolved === null;
 
     const isFallback = (value: Node | null) =>
       (value?.type === "Literal" && !("regex" in value) && !value.value) ||
-      (value?.type === "TemplateLiteral" && getStaticString(value) === "") ||
+      (value?.type === "TemplateLiteral" && staticString(value) === "") ||
       isUndefined(value, isGlobal);
 
     return {
@@ -148,14 +151,14 @@ function fetchKeyOption(object: Node | null): Node | null | undefined {
   for (let index = object.properties.length - 1; index >= 0; index--) {
     const property = object.properties[index];
     if (property.type === "SpreadElement") {
-      const spread = unwrapExpression(property.argument);
-      if (spread?.type !== "ObjectExpression") return null;
+      const spread = unwrapExpression(property.argument, TYPE_PARENS_CHAIN);
+      if (spread.type !== "ObjectExpression") return null;
       const key = fetchKeyOption(spread);
       if (key !== undefined) return key;
       continue;
     }
-    const name = propertyKeyName(property);
-    if (name === null) return null;
+    const name = propertyName(property);
+    if (name === undefined) return null;
     if (name === "key") return property.kind === "set" ? null : property.value;
   }
   return undefined;
@@ -177,9 +180,9 @@ function isUnstableKey(input: Node | null): boolean {
 function isUnstableValue(node: Node): boolean {
   if (isNewDate(node)) return true;
   if (node.type === "CallExpression") {
-    const callee = unwrapExpression(node.callee);
-    if (callee?.type === "Identifier" && callee.name === "randomUUID") return true;
-    if (callee?.type === "MemberExpression") {
+    const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
+    if (callee.type === "Identifier" && callee.name === "randomUUID") return true;
+    if (callee.type === "MemberExpression") {
       const member = memberName(callee, TYPE_PARENS_CHAIN);
       const object = builtinReceiverName(callee.object);
       if (
@@ -194,11 +197,11 @@ function isUnstableValue(node: Node): boolean {
 }
 
 function builtinReceiverName(node: Node): string | null {
-  const receiver = unwrapExpression(node);
-  if (receiver?.type === "Identifier") return receiver.name;
-  if (receiver?.type !== "MemberExpression") return null;
-  const object = unwrapExpression(receiver.object);
-  return object?.type === "Identifier" && object.name === "globalThis"
+  const receiver = unwrapExpression(node, TYPE_PARENS_CHAIN);
+  if (receiver.type === "Identifier") return receiver.name;
+  if (receiver.type !== "MemberExpression") return null;
+  const object = unwrapExpression(receiver.object, TYPE_PARENS_CHAIN);
+  return object.type === "Identifier" && object.name === "globalThis"
     ? (memberName(receiver, TYPE_PARENS_CHAIN) ?? null)
     : null;
 }
