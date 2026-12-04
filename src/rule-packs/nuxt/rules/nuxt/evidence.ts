@@ -18,7 +18,6 @@ import {
   isNuxtRuntimeFile,
   isObjectPropertyKey,
   isVueUseBrowserGlobalTarget,
-  type AnyNode,
   type NuxtExecutionEvidence,
   type NuxtFileClass,
 } from "./shared.js";
@@ -32,7 +31,8 @@ import {
   type SsrCaller,
 } from "./browser-global-callers.js";
 import { isNuxtStoryPath } from "./file-classification.js";
-import { parentOf } from "../../../../core/ast.js";
+import { parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
+import { propertyName } from "./browser-global-callers/syntax.js";
 
 interface BrowserGlobalEvidence {
   caller?: SsrCaller;
@@ -41,18 +41,18 @@ interface BrowserGlobalEvidence {
 
 export interface NuxtRuntimeEvidence {
   fileClass: NuxtFileClass;
-  executionFor(node: AnyNode): NuxtExecutionEvidence;
+  executionFor(node: Node): NuxtExecutionEvidence;
   isRuntimeAppFile(): boolean;
   isServerRuntimeFile(): boolean;
   isContentDocsFile(): boolean;
   isConfigBuildFile(): boolean;
-  isSsrExecuted(node: AnyNode): boolean;
-  isClientCallable(node: AnyNode): boolean;
-  isPayloadSerialized(node: AnyNode): boolean;
-  isReusableDataComposable(node: AnyNode): boolean;
-  isSourceOnlyExecution(node: AnyNode): boolean;
-  universalBrowserGlobalEvidence(node: AnyNode): BrowserGlobalEvidence | undefined;
-  universalBrowserGlobalSeverity(node: AnyNode): "error" | "warn";
+  isSsrExecuted(node: Node): boolean;
+  isClientCallable(node: Node): boolean;
+  isPayloadSerialized(node: Node): boolean;
+  isReusableDataComposable(node: Node): boolean;
+  isSourceOnlyExecution(node: Node): boolean;
+  universalBrowserGlobalEvidence(node: NodeOf<"Identifier">): BrowserGlobalEvidence | undefined;
+  universalBrowserGlobalSeverity(node: Node): "error" | "warn";
 }
 
 export function createNuxtRuntimeEvidence(
@@ -102,7 +102,7 @@ export function createNuxtRuntimeEvidence(
 
 function universalBrowserGlobalEvidence(
   ctx: RuleContext,
-  node: AnyNode,
+  node: NodeOf<"Identifier">,
   graph?: ImportGraph,
 ): BrowserGlobalEvidence | undefined {
   if (
@@ -124,11 +124,14 @@ function universalBrowserGlobalEvidence(
     })
   )
     return;
-  const setter = computedSetterInvocations(nearestFunctionOrProgram(node), {
-    source: ctx.file.text,
-    nuxt: ctx.project.nuxt,
-    vueSfc: ctx.file.isVueSfc,
-  });
+  const scope = nearestFunctionOrProgram(node);
+  const setter =
+    scope &&
+    computedSetterInvocations(scope, {
+      source: ctx.file.text,
+      nuxt: ctx.project.nuxt,
+      vueSfc: ctx.file.isVueSfc,
+    });
   if (setter) {
     for (const write of setter.writes) {
       const caller = provenBrowserGlobalSsrCaller(ctx, write, graph);
@@ -148,7 +151,7 @@ function universalBrowserGlobalEvidence(
   if (!isModuleScope && !isNuxtStoryPath(ctx.file.relativePath)) return {};
 }
 
-export function isNuxtUiShortcutCallback(ctx: RuleContext, node: AnyNode): boolean {
+export function isNuxtUiShortcutCallback(ctx: RuleContext, node: Node): boolean {
   for (let ancestor = parentOf(node); ancestor; ancestor = parentOf(ancestor)) {
     if (ancestor.type !== "ArrowFunctionExpression" && ancestor.type !== "FunctionExpression")
       continue;
@@ -160,7 +163,7 @@ export function isNuxtUiShortcutCallback(ctx: RuleContext, node: AnyNode): boole
     const entry = parentOf(object);
     if (
       !property.computed &&
-      (property.key?.name ?? property.key?.value) === "handler" &&
+      propertyName(property.key) === "handler" &&
       isObjectValue(entry, object) &&
       isNuxtUiShortcutMap(ctx, parentOf(entry))
     )
@@ -169,20 +172,20 @@ export function isNuxtUiShortcutCallback(ctx: RuleContext, node: AnyNode): boole
   return false;
 }
 
-function isObjectValue(property: AnyNode, value: AnyNode) {
+function isObjectValue(property: Node | undefined, value: Node): property is NodeOf<"Property"> {
   return property?.type === "Property" && property.kind === "init" && property.value === value;
 }
 
-function isNuxtUiShortcutMap(ctx: RuleContext, object: AnyNode): boolean {
+function isNuxtUiShortcutMap(ctx: RuleContext, object: Node | undefined): boolean {
   const call = parentOf(object);
-  const callee = call?.callee;
   if (
     object?.type !== "ObjectExpression" ||
     call?.type !== "CallExpression" ||
-    call.arguments[0] !== object ||
-    callee?.type !== "Identifier"
+    call.arguments.at(0) !== object ||
+    call.callee.type !== "Identifier"
   )
     return false;
+  const callee = call.callee;
   const source = namedImportSource(callee, "defineShortcuts");
   if (source && isNuxtUiShortcutSource(source)) return true;
   const nuxt = ctx.project.nuxt;
@@ -201,10 +204,10 @@ function isNuxtUiShortcutSource(source: string) {
   );
 }
 
-const ssrCallers = new WeakMap<AnyNode, SsrCaller | null | undefined>();
+const ssrCallers = new WeakMap<Node, SsrCaller | null | undefined>();
 
 /** The code holding this node runs only through calls, and none of them runs during SSR. */
-export function hasNoSsrCaller(ctx: RuleContext, node: AnyNode, initialRender = false): boolean {
+export function hasNoSsrCaller(ctx: RuleContext, node: Node, initialRender = false): boolean {
   return (
     (initialRender
       ? browserGlobalSsrCaller(ctx, node, undefined, true)
@@ -213,7 +216,7 @@ export function hasNoSsrCaller(ctx: RuleContext, node: AnyNode, initialRender = 
 }
 
 // Only an empty, resolved trace proves there is no SSR caller.
-export function ssrCallerOf(ctx: RuleContext, node: AnyNode): SsrCaller | null | undefined {
+export function ssrCallerOf(ctx: RuleContext, node: Node): SsrCaller | null | undefined {
   if (ssrCallers.has(node)) return ssrCallers.get(node);
   const caller = browserGlobalSsrCaller(ctx, node);
   ssrCallers.set(node, caller);

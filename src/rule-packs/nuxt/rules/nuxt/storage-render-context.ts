@@ -1,12 +1,15 @@
 import { dirname, join, relative, resolve } from "pathe";
 import { createRouter, toRouteMatcher } from "radix3";
+import type { Program } from "oxc-parser";
+import { defaultExportOf, isNodeOf, type Node, type NodeOf } from "../../../../core/ast.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { pageNeverRendersOnServer } from "../../../../core/internal/route-rules.js";
 import { parseScript } from "../../../../core/internal/script.js";
-import { walkScriptLocal, type AnyNode } from "../../../../core/rule-authoring.js";
+import { walkScriptLocal } from "../../../../core/rule-authoring.js";
 import { unwrapConfig } from "../../../nitro/rules/nitro-static-config.js";
 import { readNuxtConfigFile } from "./app-source-directory.js";
 import { componentOnlyRendersOnClient } from "./browser-global-callers.js";
+import { propertyName } from "./browser-global-callers/syntax.js";
 import { conventionalPagesDirectory, isScannedNuxtFile } from "./page-structure.js";
 
 export function storageRendersOnServer(ctx: RuleContext, file: string) {
@@ -24,7 +27,7 @@ export function storageRendersOnServer(ctx: RuleContext, file: string) {
   return renders;
 }
 
-function staticClientOnlyPage(ctx: RuleContext, file: string, program: AnyNode) {
+function staticClientOnlyPage(ctx: RuleContext, file: string, program: Program) {
   const matcher = staticSsrRules(ctx);
   if (!matcher) return false;
   const directory = conventionalPagesDirectory(ctx);
@@ -36,14 +39,14 @@ function staticClientOnlyPage(ctx: RuleContext, file: string, program: AnyNode) 
   const pageStem = stem.slice(0, -".vue".length);
   if (ctx.fs.glob(`${pageStem}/**/*`, { cwd: directory }).some(isScannedNuxtFile)) return false;
   const route = `/${pageStem}`.replace(/\/index$/, "") || "/";
-  const meta: AnyNode[] = [];
-  let hasInlineRules = false;
+  const meta: (Node | undefined)[] = [];
+  const inlineRules: Node[] = [];
   walkScriptLocal(program, (node) => {
-    if (node.type !== "CallExpression") return;
-    if (node.callee?.name === "defineRouteRules") hasInlineRules = true;
-    if (node.callee?.name === "definePageMeta") meta.push(node.arguments[0]);
+    if (node.type !== "CallExpression" || node.callee.type !== "Identifier") return;
+    if (node.callee.name === "defineRouteRules") inlineRules.push(node);
+    if (node.callee.name === "definePageMeta") meta.push(node.arguments.at(0));
   });
-  if (hasInlineRules) return false;
+  if (inlineRules.length) return false;
   if (meta.some((argument) => !propertiesAreStatic(argument))) return false;
   if (meta.some((argument) => property(argument, "path"))) return false;
   const paths = [route];
@@ -85,9 +88,7 @@ function staticSsrRules(ctx: RuleContext) {
   ) {
     const program = parseScript(source.file, source.text);
     const config = unwrapConfig(
-      (program?.body as AnyNode[] | undefined)?.find(
-        (statement) => statement.type === "ExportDefaultDeclaration",
-      )?.declaration,
+      isNodeOf(program, "Program") ? defaultExportOf(program) : undefined,
     );
     const nitro = property(config, "nitro");
     if (
@@ -104,17 +105,18 @@ function staticSsrRules(ctx: RuleContext) {
       if (propertiesAreStatic(rules) && !(topRules && nitroRules)) {
         const routes: Record<string, { ssr: boolean }> = {};
         for (const option of rules.properties) {
-          if (!propertiesAreStatic(option.value)) {
+          // `propertiesAreStatic(rules)` makes every option a `Property`; the check narrows it.
+          if (option.type !== "Property" || !propertiesAreStatic(option.value)) {
             ctx.cache.set(key, null);
             return null;
           }
           const ssr = property(option.value, "ssr");
           if (!ssr) continue;
-          const path = option.key.name ?? option.key.value;
+          const path = propertyName(option.key);
           if (
             ssr.type !== "Literal" ||
             typeof ssr.value !== "boolean" ||
-            typeof path !== "string" ||
+            path === null ||
             !/^\/(?:[\w*-]+\/)*[\w*-]*$/.test(path) ||
             Object.hasOwn(routes, normalizeRoute(path))
           ) {
@@ -131,18 +133,19 @@ function staticSsrRules(ctx: RuleContext) {
   return matcher;
 }
 
-function propertiesAreStatic(node: AnyNode) {
+function propertiesAreStatic(node: Node | null | undefined): node is NodeOf<"ObjectExpression"> {
   return (
     node?.type === "ObjectExpression" &&
     node.properties.every(
-      (option: AnyNode) => option.type === "Property" && !option.computed && option.kind === "init",
+      (option) => option.type === "Property" && !option.computed && option.kind === "init",
     )
   );
 }
 
-function property(node: AnyNode, name: string): AnyNode {
+function property(node: Node | null | undefined, name: string): Node | undefined {
   if (node?.type !== "ObjectExpression") return undefined;
-  return node.properties.findLast(
-    (option: AnyNode) => (option.key?.name ?? option.key?.value) === name,
-  )?.value;
+  const option = node.properties.findLast(
+    (option) => option.type === "Property" && propertyName(option.key) === name,
+  );
+  return option?.type === "Property" ? option.value : undefined;
 }
