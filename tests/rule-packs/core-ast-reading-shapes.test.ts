@@ -146,8 +146,15 @@ const rows: Row[] = [
     ["NUXT0075"],
   ],
   ["S2 app.payload['data'] with refresh", cachedData, ["NUXT0092"]],
-  ["S3 watch option [deep] is not deep", attrs("{ [deep]: true }"), ["VUE0032"]],
+  ["S3 watch option [deep] may be deep", attrs("{ [deep]: true }"), []],
   ["S3 watch option [`deep`] is deep", attrs("{ [`deep`]: true }"), []],
+  ["S3 watch option ['immediate'] is not deep", attrs("{ ['immediate']: true }"), ["VUE0032"]],
+  [
+    "S3 watch option ['immediate' as const] is not deep",
+    attrs("{ ['immediate' as const]: true }"),
+    ["VUE0032"],
+  ],
+  ["S3 watch option [0] is not deep", attrs("{ [0]: true }"), ["VUE0032"]],
   [
     "S4 plugin key [name] is not name",
     plugin(`import { name } from './keys'\nexport default () => ({ [name]: 'x', transform() {} })`),

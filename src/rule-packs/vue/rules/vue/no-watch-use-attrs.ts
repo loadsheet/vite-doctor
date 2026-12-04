@@ -1,5 +1,10 @@
 import type { RuleContext } from "../../../../core/index.js";
-import { propertyName, type Node, type NodeOf } from "../../../../core/ast.js";
+import {
+  coercedPropertyKey,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import { scriptMayName } from "../../../../core/internal/script-scope.js";
 import { createRule, namePattern, report } from "./shared.js";
 import {
@@ -129,12 +134,17 @@ function attrsReferences(
     .map((reference) => reference.identifier);
 }
 
-/** Deep watchers traverse their source, which reads every attribute and so tracks them. */
+/**
+ * Deep watchers traverse their source, which reads every attribute and so tracks them. Options
+ * that are not a literal object, a spread, or a computed key with no static name may set `deep`.
+ */
 function watchesDeep(call: NodeOf<"CallExpression">): boolean {
   const options = unwrapTs(call.arguments.at(2));
   if (!options) return false;
   if (options.type !== "ObjectExpression") return true;
-  return options.properties.some(
-    (property) => property.type !== "Property" || propertyName(property) === "deep",
-  );
+  return options.properties.some((property) => {
+    if (property.type !== "Property") return true;
+    const name = coercedPropertyKey(property.key, property.computed, TYPE_AND_PARENS);
+    return name === undefined || name === "deep";
+  });
 }
