@@ -268,116 +268,13 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: Nuxt) {
     nuxtRuntimeUrl: import.meta.resolve("nuxt"),
     callHook: nuxt.callHook,
   };
-  const { host, evidence, resolvedPageSources, nuxtRuntimeUrl } = state;
+  const { host, evidence } = state;
   host.options.doctor = options;
 
   // Nuxt removes every hook when it starts closing, so the final manifest write cannot call them.
-  host.hook?.("modules:done", async () => {
-    evidence.clientOnlyRouteInputs = clientOnlyRouteInputs(host);
-    evidence.moduleSources = await collectModuleSources(host);
-    evidence.extensions = await collectExtensionEntries(host);
-  });
+  host.hook?.("modules:done", () => captureModuleInputs(state));
 
-  host.hook?.("nitro:init", async (nitro: NitroInstanceView) => {
-    evidence.nitroOptions = nitro.options;
-    evidence.resolveNitroRegistration = createNitroRegistrationResolver(nuxt.options.rootDir);
-    if (!evidence.routeRulePageMtimes) capturePageInputs(host, evidence);
-    evidence.nitroAutoImports = await captureNitroAutoImports(nitro, nuxt);
-    const captureHandlers = async () => {
-      evidence.nitroHandlerResolutionIncomplete = false;
-      const environments = new Set<string | undefined>([
-        nitro.options.dev ? "dev" : "prod",
-        nitro.options.preset,
-        ...(nitro.options.preset === "nitro-prerender" ? ["prerender"] : []),
-      ]);
-      evidence.serverDispatchCaptured =
-        (nitro.meta?.majorVersion ?? 2) < 3 &&
-        (!nitro.options.baseURL || nitro.options.baseURL === "/") &&
-        !Object.keys(nitro.options.routes ?? {}).length &&
-        (!nitro.options.dev || !toArray(nitro.options.devHandlers).length);
-      evidence.resolvedServerHandlers = [...nitro.scannedHandlers, ...nitro.options.handlers]
-        .filter((handler): handler is NitroHandler => {
-          if (handler.handler === undefined) return false;
-          const environmentsForHandler = [handler.env].flat().filter(Boolean);
-          return (
-            !environmentsForHandler.length ||
-            environmentsForHandler.some((env) => environments.has(env))
-          );
-        })
-        .map((handler) => {
-          const path = resolveNitroAlias(handler.handler, nitro.options.alias ?? {});
-          const file = evidence.resolveNitroRegistration?.(path);
-          if (!file && isAbsolute(path)) evidence.nitroHandlerResolutionIncomplete = true;
-          return {
-            file: relative(nuxt.options.rootDir, file ?? handler.handler),
-            route: handler.route,
-            method: handler.method,
-            middleware: handler.middleware,
-          };
-        });
-      // Nitro expands wildcard handlers for cached route rules in its virtual handlers module.
-      const rules = Object.entries(nitro.options.routeRules ?? {});
-      const wildcard = /\/\*\*.*$/;
-      for (const [path, rule] of rules) {
-        if (
-          !rule.cache &&
-          !rules.some(
-            ([route, parent]) =>
-              parent.cache &&
-              wildcard.test(route) &&
-              path.startsWith(`${route.replace(wildcard, "")}/`),
-          )
-        )
-          continue;
-        if (
-          evidence.resolvedServerHandlers.some(
-            (handler) => !handler.middleware && handler.route === path,
-          )
-        )
-          continue;
-        const matching = evidence.resolvedServerHandlers
-          .map((handler, index) => ({ handler, index }))
-          .find(
-            ({ handler }) =>
-              !handler.middleware &&
-              handler.route &&
-              wildcard.test(handler.route) &&
-              path.startsWith(`${handler.route.replace(wildcard, "")}/`),
-          );
-        if (matching)
-          evidence.resolvedServerHandlers.splice(matching.index, 0, {
-            ...matching.handler,
-            route: path,
-            synthetic: true,
-          });
-      }
-      const directories = new Set<string>([
-        resolve(nuxt.options.rootDir, host.options.serverDir ?? "server"),
-        ...(host.options._layers ? getLayerDirectories(nuxt).map((layer) => layer.server) : []),
-        ...toArray(nitro.options.scanDirs).map((directory) => resolve(String(directory))),
-        ...evidence.resolvedServerHandlers.map((handler) =>
-          resolve(nuxt.options.rootDir, handler.file, ".."),
-        ),
-      ]);
-      evidence.serverHandlerMtimes = Object.fromEntries(
-        evidence.resolvedServerHandlers.flatMap((handler) => {
-          const file = resolve(nuxt.options.rootDir, handler.file);
-          return existsSync(file) ? [[file, statSync(file).mtimeMs]] : [];
-        }),
-      );
-      evidence.serverInventory = Object.fromEntries(
-        [...directories].map((directory) => [directory, nuxtServerInventory(directory)]),
-      );
-      await writeManifest(nuxt, evidence);
-    };
-    await captureHandlers();
-    // Nitro 3 renamed `rollup:before` to `build:config`, and skips the old name for builders other than Rollup and Vite.
-    nitro.hooks.hook(
-      (nitro.meta?.majorVersion ?? 2) >= 3 ? "build:config" : "rollup:before",
-      captureHandlers,
-    );
-    nitro.hooks.hook("compiled", captureHandlers);
-  });
+  host.hook?.("nitro:init", (nitro: NitroInstanceView) => captureNitroInit(state, nitro));
 
   host.hook?.("imports:context", (context) => {
     evidence.autoImportContext = context;
@@ -389,39 +286,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: Nuxt) {
     evidence.composableScan = undefined;
   });
 
-  host.hook?.("pages:resolved", async (pages) => {
-    evidence.pages = flattenPages(pages).map((page) => ({
-      path: page.path,
-      file: page.file,
-      name: page.name,
-      mode: page.mode,
-    }));
-    capturePageInputs(host, evidence);
-    if (!nuxt.options.experimental.scanPageMeta) return;
-    const rootDir = nuxt.options.rootDir;
-    const inputs = captureRouteDiscoveryInputs(nuxt, evidence.pages);
-    const sources = new Map<string, ResolvedPageSource>();
-    const scans: Promise<void>[] = [];
-    for (const page of evidence.pages) {
-      if (typeof page.file !== "string") continue;
-      const file = resolve(rootDir, page.file);
-      if (sources.has(file)) continue;
-      try {
-        const source = readFileSync(file, "utf8");
-        const entry: ResolvedPageSource = { hash: sha256(source), dynamic: [] };
-        sources.set(file, entry);
-        scans.push(
-          dynamicRouteFields(file, nuxt.vfs[file] ?? source).then((fields) => {
-            entry.dynamic = fields;
-          }),
-        );
-      } catch {
-        continue;
-      }
-    }
-    await Promise.all(scans);
-    resolvedPageSources.set(pages, { sources, inputs });
-  });
+  host.hook?.("pages:resolved", (pages) => capturePagesResolved(state, pages));
 
   host.hook?.("app:templates", (app) => {
     evidence.app = app;
@@ -449,42 +314,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: Nuxt) {
     };
   });
 
-  if (host.callHook) {
-    Object.defineProperty(nuxt, "callHook", {
-      configurable: true,
-      enumerable: true,
-      get() {
-        // Bind at Nuxt's method lookup, before decorators can add frames or await.
-        // Public callers (including nested hooks) still receive the current delegate.
-        const delegate = state.callHook;
-        if (getCallSites(2, { sourceMap: false }).at(1)?.scriptName !== nuxtRuntimeUrl)
-          return delegate;
-        return async function (this: unknown, name: string, ...args: unknown[]) {
-          const result: unknown = await Reflect.apply(delegate, this, [name, ...args]);
-          if (name === "imports:dirs")
-            evidence.importDirs = Array.isArray(args[0]) ? [...args[0]] : [];
-          if (name === "app:templates") {
-            // Nuxt calls this hook with the app it is about to template; the wrapper only sees `unknown[]`.
-            const pages = (args.at(0) as NuxtApp | undefined)?.pages;
-            const resolution = pages && resolvedPageSources.get(pages);
-            if (resolution !== state.publishedPageResolution) {
-              evidence.routes =
-                pages && resolution
-                  ? serializeRoutes(nuxt.options.rootDir, pages, resolution.sources)
-                  : undefined;
-              evidence.routeDiscoveryInputs = resolution?.inputs;
-              state.publishedPageResolution = resolution;
-              await writeManifest(nuxt, evidence);
-            }
-          }
-          return result;
-        };
-      },
-      set(delegate) {
-        state.callHook = delegate;
-      },
-    });
-  }
+  if (host.callHook) installCallHookWrapper(state);
 
   host.hook?.("components:dirs", (dirs) => {
     evidence.componentDirs = dirs;
@@ -500,87 +330,295 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: Nuxt) {
     await writeManifest(nuxt, evidence);
   });
 
-  host.hook?.("app:templatesGenerated", async (app) => {
-    const pagesResolved =
-      Array.isArray(app.pages) ||
-      nuxt.options.pages === false ||
-      (typeof nuxt.options.pages === "object" && nuxt.options.pages.enabled === false);
-    evidence.pages = pagesResolved ? await flattenResolvedPages(app.pages, nuxt) : undefined;
-    evidence.resolvedApp = {
-      mainComponent: app.mainComponent ?? undefined,
-      layouts: Object.fromEntries(
-        Object.entries(app.layouts).map(([name, layout]) => [name, layout.file]),
-      ),
-      pagesResolved,
-    };
-    const layers = getLayerDirectories(nuxt);
-    const root = nuxt.options.rootDir;
-    const extensionPattern = `**/*{${nuxt.options.extensions.join(",")}}`;
-    const pagePatterns = pageDiscoveryPatterns(nuxt);
-    const ignore = {
-      roots: layers.map((layer) => relative(root, layer.root)),
-      patterns: resolveIgnorePatterns(),
-      options: nuxt.options.ignoreOptions,
-    };
-    const ignoreFiles = layers.map((layer) => join(layer.root, ".nuxtignore"));
-    const entryCandidates = (...names: string[]) =>
-      layers.flatMap((layer) =>
-        names.flatMap((name) =>
-          nuxt.options.extensions.map((extension) => join(layer.app, name + extension)),
-        ),
-      );
-    const capture = (
-      candidates: (string | undefined)[],
-      directories: NuxtAppInventoryInputs["directories"] = [],
-    ) => {
-      const files = [...new Set([...ignoreFiles, ...candidates])]
-        .filter((file): file is string => typeof file === "string" && isAbsolute(file))
-        .map((file) => relative(root, file));
-      const inputs = { directories, files, ignore };
-      const signature = nuxtAppInputSignature(root, inputs);
-      return signature ? { ...inputs, signature } : undefined;
-    };
-    evidence.resolvedApp.inputs = {
-      pages: capture(
-        [...(evidence.pages?.map((page) => page.file) ?? []), ...entryCandidates("router.options")],
-        layers.map((layer) => ({
-          directory: relative(root, layer.appPages),
-          patterns: pagePatterns,
-        })),
-      ),
-      layouts: capture(
-        Object.values(evidence.resolvedApp.layouts),
-        layers.map((layer) => ({
-          directory: relative(root, layer.appLayouts),
-          patterns: [extensionPattern],
-        })),
-      ),
-      mainComponent: capture([app.mainComponent ?? undefined, ...entryCandidates("App", "app")]),
-    };
-    Object.assign(evidence, await appRegistration(nuxt, evidence.componentDirs));
-    const moduleExtensions = `{${nuxt.options.extensions.join(",")}}`;
-    evidence.pluginRegistrationInputs = capture(
-      [
-        ...layers.map((layer) => join(layer.root, ".nuxtrc")),
-        ...(host.options._installedModules ?? []).map(({ entryPath }) => entryPath),
-      ],
-      nuxt.options._layers.map(({ config }) => ({
-        directory: relative(
-          root,
-          resolve(
-            config.srcDir,
-            (config.rootDir === root ? host.options.dir : config.dir)?.modules || "modules",
-          ),
-        ),
-        patterns: [`*${moduleExtensions}`, `*/index${moduleExtensions}`],
-      })),
-    );
-    await writeManifest(nuxt, evidence);
-  });
+  host.hook?.("app:templatesGenerated", (app) => captureGeneratedApp(state, app));
 
   host.hook?.("close", async () => {
     await writeManifest(nuxt, evidence);
   });
+}
+
+async function captureModuleInputs(state: SetupState) {
+  const { host, evidence } = state;
+  evidence.clientOnlyRouteInputs = clientOnlyRouteInputs(host);
+  evidence.moduleSources = await collectModuleSources(host);
+  evidence.extensions = await collectExtensionEntries(host);
+}
+
+async function captureNitroInit(state: SetupState, nitro: NitroInstanceView) {
+  const { nuxt, host, evidence } = state;
+  evidence.nitroOptions = nitro.options;
+  evidence.resolveNitroRegistration = createNitroRegistrationResolver(nuxt.options.rootDir);
+  if (!evidence.routeRulePageMtimes) capturePageInputs(host, evidence);
+  evidence.nitroAutoImports = await captureNitroAutoImports(nitro, nuxt);
+  const captureHandlers = () => captureNitroHandlers(state, nitro);
+  await captureHandlers();
+  // Nitro 3 renamed `rollup:before` to `build:config`, and skips the old name for builders other than Rollup and Vite.
+  nitro.hooks.hook(
+    (nitro.meta?.majorVersion ?? 2) >= 3 ? "build:config" : "rollup:before",
+    captureHandlers,
+  );
+  nitro.hooks.hook("compiled", captureHandlers);
+}
+
+async function captureNitroHandlers(state: SetupState, nitro: NitroInstanceView) {
+  const { nuxt, host, evidence } = state;
+  evidence.nitroHandlerResolutionIncomplete = false;
+  const environments = new Set<string | undefined>([
+    nitro.options.dev ? "dev" : "prod",
+    nitro.options.preset,
+    ...(nitro.options.preset === "nitro-prerender" ? ["prerender"] : []),
+  ]);
+  evidence.serverDispatchCaptured =
+    (nitro.meta?.majorVersion ?? 2) < 3 &&
+    (!nitro.options.baseURL || nitro.options.baseURL === "/") &&
+    !Object.keys(nitro.options.routes ?? {}).length &&
+    (!nitro.options.dev || !toArray(nitro.options.devHandlers).length);
+  evidence.resolvedServerHandlers = [...nitro.scannedHandlers, ...nitro.options.handlers]
+    .filter((handler): handler is NitroHandler => {
+      if (handler.handler === undefined) return false;
+      const environmentsForHandler = [handler.env].flat().filter(Boolean);
+      return (
+        !environmentsForHandler.length ||
+        environmentsForHandler.some((env) => environments.has(env))
+      );
+    })
+    .map((handler) => {
+      const path = resolveNitroAlias(handler.handler, nitro.options.alias ?? {});
+      const file = evidence.resolveNitroRegistration?.(path);
+      if (!file && isAbsolute(path)) evidence.nitroHandlerResolutionIncomplete = true;
+      return {
+        file: relative(nuxt.options.rootDir, file ?? handler.handler),
+        route: handler.route,
+        method: handler.method,
+        middleware: handler.middleware,
+      };
+    });
+  // Nitro expands wildcard handlers for cached route rules in its virtual handlers module.
+  const rules = Object.entries(nitro.options.routeRules ?? {});
+  const wildcard = /\/\*\*.*$/;
+  for (const [path, rule] of rules) {
+    if (
+      !rule.cache &&
+      !rules.some(
+        ([route, parent]) =>
+          parent.cache &&
+          wildcard.test(route) &&
+          path.startsWith(`${route.replace(wildcard, "")}/`),
+      )
+    )
+      continue;
+    if (
+      evidence.resolvedServerHandlers.some(
+        (handler) => !handler.middleware && handler.route === path,
+      )
+    )
+      continue;
+    const matching = evidence.resolvedServerHandlers
+      .map((handler, index) => ({ handler, index }))
+      .find(
+        ({ handler }) =>
+          !handler.middleware &&
+          handler.route &&
+          wildcard.test(handler.route) &&
+          path.startsWith(`${handler.route.replace(wildcard, "")}/`),
+      );
+    if (matching)
+      evidence.resolvedServerHandlers.splice(matching.index, 0, {
+        ...matching.handler,
+        route: path,
+        synthetic: true,
+      });
+  }
+  const directories = new Set<string>([
+    resolve(nuxt.options.rootDir, host.options.serverDir ?? "server"),
+    ...(host.options._layers ? getLayerDirectories(nuxt).map((layer) => layer.server) : []),
+    ...toArray(nitro.options.scanDirs).map((directory) => resolve(String(directory))),
+    ...evidence.resolvedServerHandlers.map((handler) =>
+      resolve(nuxt.options.rootDir, handler.file, ".."),
+    ),
+  ]);
+  evidence.serverHandlerMtimes = Object.fromEntries(
+    evidence.resolvedServerHandlers.flatMap((handler) => {
+      const file = resolve(nuxt.options.rootDir, handler.file);
+      return existsSync(file) ? [[file, statSync(file).mtimeMs]] : [];
+    }),
+  );
+  evidence.serverInventory = Object.fromEntries(
+    [...directories].map((directory) => [directory, nuxtServerInventory(directory)]),
+  );
+  await writeManifest(nuxt, evidence);
+}
+
+async function capturePagesResolved(state: SetupState, pages: NuxtPage[]) {
+  const { nuxt, host, evidence, resolvedPageSources } = state;
+  evidence.pages = flattenPages(pages).map((page) => ({
+    path: page.path,
+    file: page.file,
+    name: page.name,
+    mode: page.mode,
+  }));
+  capturePageInputs(host, evidence);
+  if (!nuxt.options.experimental.scanPageMeta) return;
+  const rootDir = nuxt.options.rootDir;
+  const inputs = captureRouteDiscoveryInputs(nuxt, evidence.pages);
+  const sources = new Map<string, ResolvedPageSource>();
+  const scans: Promise<void>[] = [];
+  for (const page of evidence.pages) {
+    if (typeof page.file !== "string") continue;
+    const file = resolve(rootDir, page.file);
+    if (sources.has(file)) continue;
+    try {
+      const source = readFileSync(file, "utf8");
+      const entry: ResolvedPageSource = { hash: sha256(source), dynamic: [] };
+      sources.set(file, entry);
+      scans.push(
+        dynamicRouteFields(file, nuxt.vfs[file] ?? source).then((fields) => {
+          entry.dynamic = fields;
+        }),
+      );
+    } catch {
+      continue;
+    }
+  }
+  await Promise.all(scans);
+  resolvedPageSources.set(pages, { sources, inputs });
+}
+
+function installCallHookWrapper(state: SetupState) {
+  const { nuxt, evidence, resolvedPageSources, nuxtRuntimeUrl } = state;
+  Object.defineProperty(nuxt, "callHook", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      // Bind at Nuxt's method lookup, before decorators can add frames or await.
+      // Public callers (including nested hooks) still receive the current delegate.
+      const delegate = state.callHook;
+      if (getCallSites(2, { sourceMap: false }).at(1)?.scriptName !== nuxtRuntimeUrl)
+        return delegate;
+      return async function (this: unknown, name: string, ...args: unknown[]) {
+        const result: unknown = await Reflect.apply(delegate, this, [name, ...args]);
+        if (name === "imports:dirs")
+          evidence.importDirs = Array.isArray(args[0]) ? [...args[0]] : [];
+        if (name === "app:templates") {
+          // Nuxt calls this hook with the app it is about to template; the wrapper only sees `unknown[]`.
+          const pages = (args.at(0) as NuxtApp | undefined)?.pages;
+          const resolution = pages && resolvedPageSources.get(pages);
+          if (resolution !== state.publishedPageResolution) {
+            evidence.routes =
+              pages && resolution
+                ? serializeRoutes(nuxt.options.rootDir, pages, resolution.sources)
+                : undefined;
+            evidence.routeDiscoveryInputs = resolution?.inputs;
+            state.publishedPageResolution = resolution;
+            await writeManifest(nuxt, evidence);
+          }
+        }
+        return result;
+      };
+    },
+    set(delegate) {
+      state.callHook = delegate;
+    },
+  });
+}
+
+async function captureGeneratedApp(state: SetupState, app: NuxtApp) {
+  const { nuxt, host, evidence } = state;
+  const pagesResolved =
+    Array.isArray(app.pages) ||
+    nuxt.options.pages === false ||
+    (typeof nuxt.options.pages === "object" && nuxt.options.pages.enabled === false);
+  evidence.pages = pagesResolved ? await flattenResolvedPages(app.pages, nuxt) : undefined;
+  evidence.resolvedApp = {
+    mainComponent: app.mainComponent ?? undefined,
+    layouts: Object.fromEntries(
+      Object.entries(app.layouts).map(([name, layout]) => [name, layout.file]),
+    ),
+    pagesResolved,
+  };
+  const layers = getLayerDirectories(nuxt);
+  const root = nuxt.options.rootDir;
+  const extensionPattern = `**/*{${nuxt.options.extensions.join(",")}}`;
+  const pagePatterns = pageDiscoveryPatterns(nuxt);
+  const ignore = {
+    roots: layers.map((layer) => relative(root, layer.root)),
+    patterns: resolveIgnorePatterns(),
+    options: nuxt.options.ignoreOptions,
+  };
+  const ignoreFiles = layers.map((layer) => join(layer.root, ".nuxtignore"));
+  const capture = (
+    candidates: (string | undefined)[],
+    directories: NuxtAppInventoryInputs["directories"] = [],
+  ) => captureAppInventory(root, ignore, ignoreFiles, candidates, directories);
+  evidence.resolvedApp.inputs = {
+    pages: capture(
+      [
+        ...(evidence.pages?.map((page) => page.file) ?? []),
+        ...entryCandidates(nuxt, layers, "router.options"),
+      ],
+      layers.map((layer) => ({
+        directory: relative(root, layer.appPages),
+        patterns: pagePatterns,
+      })),
+    ),
+    layouts: capture(
+      Object.values(evidence.resolvedApp.layouts),
+      layers.map((layer) => ({
+        directory: relative(root, layer.appLayouts),
+        patterns: [extensionPattern],
+      })),
+    ),
+    mainComponent: capture([
+      app.mainComponent ?? undefined,
+      ...entryCandidates(nuxt, layers, "App", "app"),
+    ]),
+  };
+  Object.assign(evidence, await appRegistration(nuxt, evidence.componentDirs));
+  const moduleExtensions = `{${nuxt.options.extensions.join(",")}}`;
+  evidence.pluginRegistrationInputs = capture(
+    [
+      ...layers.map((layer) => join(layer.root, ".nuxtrc")),
+      ...(host.options._installedModules ?? []).map(({ entryPath }) => entryPath),
+    ],
+    nuxt.options._layers.map(({ config }) => ({
+      directory: relative(
+        root,
+        resolve(
+          config.srcDir,
+          (config.rootDir === root ? host.options.dir : config.dir)?.modules || "modules",
+        ),
+      ),
+      patterns: [`*${moduleExtensions}`, `*/index${moduleExtensions}`],
+    })),
+  );
+  await writeManifest(nuxt, evidence);
+}
+
+function entryCandidates(
+  nuxt: Nuxt,
+  layers: ReturnType<typeof getLayerDirectories>,
+  ...names: string[]
+) {
+  return layers.flatMap((layer) =>
+    names.flatMap((name) =>
+      nuxt.options.extensions.map((extension) => join(layer.app, name + extension)),
+    ),
+  );
+}
+
+function captureAppInventory(
+  root: string,
+  ignore: NuxtAppInventoryInputs["ignore"],
+  ignoreFiles: string[],
+  candidates: (string | undefined)[],
+  directories: NuxtAppInventoryInputs["directories"],
+) {
+  const files = [...new Set([...ignoreFiles, ...candidates])]
+    .filter((file): file is string => typeof file === "string" && isAbsolute(file))
+    .map((file) => relative(root, file));
+  const inputs = { directories, files, ignore };
+  const signature = nuxtAppInputSignature(root, inputs);
+  return signature ? { ...inputs, signature } : undefined;
 }
 
 const nuxtDoctorModule: NuxtModule<NuxtDoctorModuleOptions> = defineNuxtModule({
@@ -595,6 +633,16 @@ const nuxtDoctorModule: NuxtModule<NuxtDoctorModuleOptions> = defineNuxtModule({
 
 export default nuxtDoctorModule;
 
+// What each manifest section reads: the host, the evidence, and the directories every section shares.
+type ManifestContext = {
+  nuxt: NuxtManifestHost;
+  evidence: NuxtDoctorEvidence | undefined;
+  rootDir: string;
+  srcDir: string;
+  buildDir: string;
+  app: NonNullable<NuxtManifestHost["apps"]>["default"] | undefined;
+};
+
 export async function writeManifest(
   nuxt: NuxtManifestHost,
   evidence?: NuxtDoctorEvidence,
@@ -602,22 +650,72 @@ export async function writeManifest(
   const rootDir = resolve(nuxt.options.rootDir ?? process.cwd());
   const buildDir = resolve(rootDir, nuxt.options.buildDir ?? ".nuxt");
   const srcDir = resolve(rootDir, nuxt.options.srcDir ?? ".");
-  const appDir = srcDir;
-  const app = nuxt.apps?.default;
-  const componentIslands = nuxt.options.experimental?.componentIslands;
+  const context: ManifestContext = {
+    nuxt,
+    evidence,
+    rootDir,
+    srcDir,
+    buildDir,
+    app: nuxt.apps?.default,
+  };
   const moduleSources = evidence?.moduleSources ?? (await collectModuleSources(nuxt));
   const extensions = evidence?.extensions ?? (await collectExtensionEntries(nuxt));
-  const modules = toArray(nuxt.options.modules).map((entry) => ({
-    name:
-      typeof entry === "string"
-        ? entry
-        : (readText(readKey(entry, "meta"), "name") ??
-          readText(entry, "name") ??
-          "anonymous-module"),
-    version: readText(readKey(entry, "meta"), "version"),
-    doctorPlugin: readText(readKey(entry, "doctor"), "plugin"),
-  }));
-  const installedModules = nuxt.options._installedModules;
+  // The sections run in the order of the manifest's keys, so the written JSON keeps its key order.
+  const manifest: NuxtDoctorManifest = {
+    ...environmentSection(context),
+    ...(await autoImportSection(context)),
+    ...componentSection(context),
+    ...layerSection(context),
+    ...routeRuleSection(context),
+    ...serverHandlerSection(context),
+    ...pageSection(context),
+    ...moduleSection(context, moduleSources, extensions),
+    ...(await registrationSection(context)),
+  };
+  await nuxt.callHook?.("doctor:context", { nuxt: asNuxt(nuxt), manifest });
+  return persistManifest(buildDir, manifest);
+}
+
+// Writes the manifest unless the last write already holds the same content, then returns it
+// stamped with the time of the write that holds it.
+function persistManifest(buildDir: string, manifest: NuxtDoctorManifest): NuxtDoctorManifest {
+  const manifestPath = join(buildDir, "doctor.manifest.json");
+  const signature = JSON.stringify(manifest);
+  if (
+    !existsSync(manifestPath) ||
+    lastManifestWrite.path !== manifestPath ||
+    lastManifestWrite.signature !== signature
+  ) {
+    manifest.generatedAt = new Date().toISOString();
+    const serialized = `${JSON.stringify(manifest, null, 2)}\n`;
+    mkdirSync(buildDir, { recursive: true });
+    writeFileSync(manifestPath, serialized);
+    lastManifestWrite.path = manifestPath;
+    lastManifestWrite.signature = signature;
+    lastManifestWrite.generatedAt = manifest.generatedAt;
+  } else {
+    manifest.generatedAt = lastManifestWrite.generatedAt;
+  }
+  return manifest;
+}
+
+function environmentSection({ nuxt, rootDir, srcDir, buildDir }: ManifestContext) {
+  return {
+    nuxtConfigMtimeMs: nuxtConfigModifiedAt(rootDir),
+    autoRegisteredLayers: autoRegisteredNuxtLayers(rootDir),
+    nuxtVersion: nuxt._version ?? "4",
+    vueVersion: nuxt.options.vue?.version ?? "3.5",
+    compatibilityVersion: nuxt.options.future?.compatibilityVersion,
+    rootDir,
+    srcDir,
+    appDir: srcDir,
+    buildDir,
+    compilerScan: nuxt.options.compiler?.scan !== false,
+  };
+}
+
+async function autoImportSection(context: ManifestContext) {
+  const { nuxt, evidence, rootDir, srcDir } = context;
   const resolvedAutoImports = evidence?.autoImportContext?.getImports
     ? await evidence.autoImportContext.getImports()
     : toArray(nuxt.options.imports?.imports);
@@ -626,8 +724,6 @@ export async function writeManifest(
     normalizeAutoImports(resolvedAutoImports),
     normalizeAutoImports(evidence?.autoImportEntries ?? []),
   );
-  const layerDirectories = nuxt.options._layers ? getLayerDirectories(asNuxt(nuxt)) : [];
-  const nitroImports = nuxt.options.nitro?.imports;
   const composableScanRoots = new Set<string>(
     nuxt.options.imports?.scan === false
       ? []
@@ -637,34 +733,8 @@ export async function writeManifest(
             : [],
         ),
   );
-  let scannedAutoImportEntries: Import[] | undefined;
-  if (evidence?.autoImportContext) {
-    scannedAutoImportEntries = [];
-    if (composableScanRoots.size && evidence.importDirs?.length) {
-      const dirs = evidence.importDirs.map(String);
-      const key = JSON.stringify(dirs);
-      if (evidence.composableScan?.dirs !== key)
-        evidence.composableScan = { dirs: key, entries: scanImportDirs(nuxt, dirs) };
-      const scan = evidence.composableScan;
-      try {
-        scannedAutoImportEntries = await scan.entries;
-      } catch (error) {
-        if (evidence.composableScan === scan) evidence.composableScan = undefined;
-        throw error;
-      }
-    }
-  }
-  const manifest: NuxtDoctorManifest = {
-    nuxtConfigMtimeMs: nuxtConfigModifiedAt(rootDir),
-    autoRegisteredLayers: autoRegisteredNuxtLayers(rootDir),
-    nuxtVersion: nuxt._version ?? "4",
-    vueVersion: nuxt.options.vue?.version ?? "3.5",
-    compatibilityVersion: nuxt.options.future?.compatibilityVersion,
-    rootDir,
-    srcDir,
-    appDir,
-    buildDir,
-    compilerScan: nuxt.options.compiler?.scan !== false,
+  const scannedAutoImportEntries = await scanComposableEntries(context, composableScanRoots);
+  return {
     autoImportEnabled: nuxt.options.imports?.autoImport !== false,
     autoImportCommentsDisable: nuxt.options.imports?.commentsDisable ?? [
       "@unimport-disable",
@@ -694,6 +764,50 @@ export async function writeManifest(
     runtimeAutoImports: evidence?.autoImportContext?.getImportMap
       ? normalizeAutoImports([...(await evidence.autoImportContext.getImportMap()).values()])
       : undefined,
+  };
+}
+
+// Scans the composable directories once per set of import directories, and shares the scan with
+// the writes that follow it.
+async function scanComposableEntries(
+  { nuxt, evidence }: ManifestContext,
+  composableScanRoots: Set<string>,
+): Promise<Import[] | undefined> {
+  if (!evidence?.autoImportContext) return undefined;
+  let scannedAutoImportEntries: Import[] = [];
+  if (composableScanRoots.size && evidence.importDirs?.length) {
+    const dirs = evidence.importDirs.map(String);
+    const key = JSON.stringify(dirs);
+    if (evidence.composableScan?.dirs !== key)
+      evidence.composableScan = { dirs: key, entries: scanImportDirs(nuxt, dirs) };
+    const scan = evidence.composableScan;
+    try {
+      scannedAutoImportEntries = await scan.entries;
+    } catch (error) {
+      if (evidence.composableScan === scan) evidence.composableScan = undefined;
+      throw error;
+    }
+  }
+  return scannedAutoImportEntries;
+}
+
+function componentSection({
+  nuxt,
+  evidence,
+  srcDir,
+  app,
+}: ManifestContext): Pick<
+  NuxtDoctorManifest,
+  | "appRegistration"
+  | "appRegistrationIgnore"
+  | "pluginRegistrationInputs"
+  | "hasServerPageIslands"
+  | "components"
+  | "resolvedComponents"
+  | "componentIslands"
+> {
+  const componentIslands = nuxt.options.experimental?.componentIslands;
+  return {
     appRegistration: evidence?.appRegistration,
     appRegistrationIgnore: evidence?.appRegistrationIgnore,
     pluginRegistrationInputs: evidence?.pluginRegistrationInputs,
@@ -721,6 +835,12 @@ export async function writeManifest(
       componentIslands === undefined || componentIslands === "auto"
         ? componentIslands
         : Boolean(componentIslands),
+  };
+}
+
+function layerSection({ nuxt, rootDir, srcDir }: ManifestContext) {
+  const layerDirectories = nuxt.options._layers ? getLayerDirectories(asNuxt(nuxt)) : [];
+  return {
     layers: (nuxt.options._layers ?? [{ cwd: rootDir }]).map((layer, index) => {
       const directories = layerDirectories.at(index);
       return {
@@ -754,6 +874,11 @@ export async function writeManifest(
     aliases: Object.fromEntries(
       Object.entries(nuxt.options.alias ?? {}).map(([key, value]) => [key, String(value)]),
     ),
+  };
+}
+
+function routeRuleSection({ nuxt, evidence, rootDir }: ManifestContext) {
+  return {
     routeRules: nuxt.options.routeRules ?? {},
     // Nitro's options merge nuxt.config, `nitro.routeRules`, Nuxt's own rules and inline
     // `defineRouteRules`, normalized the way Nitro's runtime matches them.
@@ -779,6 +904,11 @@ export async function writeManifest(
             inputs: nitroStorageInputs(rootDir),
           }
         : undefined,
+  };
+}
+
+function serverHandlerSection({ nuxt, evidence, rootDir }: ManifestContext) {
+  return {
     ssr: nuxt.options.ssr !== false,
     serverHandlers: toArray(nuxt.options.serverHandlers).map((handler) => ({
       route: handler.route,
@@ -790,6 +920,11 @@ export async function writeManifest(
     serverDispatchCaptured: evidence?.serverDispatchCaptured,
     serverInventory: evidence?.serverInventory,
     serverHandlerMtimes: evidence?.serverHandlerMtimes,
+  };
+}
+
+function pageSection({ nuxt, evidence, rootDir, srcDir, app }: ManifestContext) {
+  return {
     pages: evidence?.resolvedApp?.pagesResolved
       ? (evidence.pages ?? [])
       : Array.isArray(app?.pages)
@@ -821,14 +956,39 @@ export async function writeManifest(
       ]),
     ].sort(),
     buildManifest: evidence?.buildManifest ?? { hasBuildManifest: false, chunks: [] },
+  };
+}
+
+function moduleSection(
+  { nuxt }: ManifestContext,
+  moduleSources: NuxtModuleSource[],
+  extensions: string[],
+) {
+  const modules = toArray(nuxt.options.modules).map((entry) => ({
+    name:
+      typeof entry === "string"
+        ? entry
+        : (readText(readKey(entry, "meta"), "name") ??
+          readText(entry, "name") ??
+          "anonymous-module"),
+    version: readText(readKey(entry, "meta"), "version"),
+    doctorPlugin: readText(readKey(entry, "doctor"), "plugin"),
+  }));
+  return {
     modules,
-    installedModules: installedModules?.flatMap(({ meta }) =>
+    installedModules: nuxt.options._installedModules?.flatMap(({ meta }) =>
       !meta?.disabled && meta?.name ? [meta.name] : [],
     ),
     moduleSources: moduleSources.map(normalizeModuleSource),
     extensions: extensions.length ? extensions : undefined,
     doctorConfig: serializableDoctorConfig(nuxt.options.doctor),
     runtimeConfig: redactRuntimeConfig(nuxt.options.runtimeConfig),
+  };
+}
+
+async function registrationSection({ nuxt, evidence, rootDir, srcDir, app }: ManifestContext) {
+  const nitroImports = nuxt.options.nitro?.imports;
+  return {
     keyedComposables: await serializeKeyedComposables(nuxt, rootDir),
     importsDirs: normalizeDirs(rootDir, [
       ...toArray(nuxt.options.imports?.dirs),
@@ -844,32 +1004,13 @@ export async function writeManifest(
         )
       : undefined,
     resolvedMiddleware: app?.middleware?.map(({ path }) => resolve(rootDir, path ?? "")),
-    appScanRoots: [appDir],
+    appScanRoots: [srcDir],
     sharedScanRoots: [
       resolve(rootDir, "shared/utils"),
       resolve(rootDir, "shared/types"),
       ...normalizeDirs(rootDir, toArray(nitroImports ? nitroImports.dirs : undefined)),
     ],
   };
-  await nuxt.callHook?.("doctor:context", { nuxt: asNuxt(nuxt), manifest });
-  const manifestPath = join(buildDir, "doctor.manifest.json");
-  const signature = JSON.stringify(manifest);
-  if (
-    !existsSync(manifestPath) ||
-    lastManifestWrite.path !== manifestPath ||
-    lastManifestWrite.signature !== signature
-  ) {
-    manifest.generatedAt = new Date().toISOString();
-    const serialized = `${JSON.stringify(manifest, null, 2)}\n`;
-    mkdirSync(buildDir, { recursive: true });
-    writeFileSync(manifestPath, serialized);
-    lastManifestWrite.path = manifestPath;
-    lastManifestWrite.signature = signature;
-    lastManifestWrite.generatedAt = manifest.generatedAt;
-  } else {
-    manifest.generatedAt = lastManifestWrite.generatedAt;
-  }
-  return manifest;
 }
 
 function hasRootPageRouter(nuxt: NuxtManifestHost, evidence: NuxtDoctorEvidence | undefined) {
