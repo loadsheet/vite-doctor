@@ -1,7 +1,7 @@
 import { expect, test } from "vite-plus/test";
 import { runVueSfcRuleFixture } from "../../rule-fixtures.ts";
 import { noAsyncWatchEffectAfterAwaitRead } from "../../../src/rule-packs/vue/rules/vue/no-async-watch-effect-after-await-read.ts";
-import { requirePostFlushForDomWatch } from "../../../src/rule-packs/vue/rules/vue/require-post-flush-for-dom-watch.ts";
+import { requirePostFlushForDomWatch } from "../../../src/rule-packs/vue/rules/vue/require-post-flush-for-dom-watch/index.ts";
 
 const vue0020 = (script: string, template = "") =>
   runVueSfcRuleFixture(
