@@ -31,7 +31,10 @@ export const noExplicitAutoImport = createRule({
   async create(ctx) {
     const registry = autoImportRegistry(ctx);
     if (!registry) return;
-    if (registry.owner === "Nitro" && (await loadedOutsideNitro(ctx, registry.aliases))) return;
+    if (registry.owner === "Nitro") {
+      if (await loadedOutsideNitro(ctx, registry.aliases)) return;
+      if (!(await bundledByNitro(ctx, registry.aliases))) return;
+    }
     return {
       ImportDeclaration(node: NodeOf<"ImportDeclaration">) {
         const source = node.source.value;
@@ -132,26 +135,57 @@ async function loadedOutsideNitro(ctx: RuleContext, aliases: Record<string, stri
   const graph = await ctx.inventory.importGraph();
   let reached = outsideNitro.get(graph);
   if (!reached) {
-    const pending = [
+    reached = await reachableFrom(ctx, aliases, [
       ...graph.files.filter(
         (file) => !isServerRuntimePath(ctx, file) || /\.config\.[cm]?[jt]s$/.test(basename(file)),
       ),
       ...(await testImports(ctx, aliases)),
-    ];
-    reached = new Set(pending);
-    for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
-      for (const edge of graph.importsOf(file)) {
-        if (edge.typeOnly) continue;
-        // The graph leaves `@@/` and Nuxt aliases such as `#server` unresolved.
-        const to = edge.to ?? (edge.kind === "auto-import" ? null : importedFile(edge));
-        if (!to || reached.has(to)) continue;
-        reached.add(to);
-        pending.push(to);
-      }
-    }
+    ]);
     outsideNitro.set(graph, reached);
   }
   return reached.has(resolve(ctx.project.root, ctx.file.path));
+}
+
+const nitroBundled = new WeakMap<ImportGraph, Set<string>>();
+
+/**
+ * Whether Nitro bundles this server file: it sits in a directory Nitro scans, or a scanned file
+ * imports it. Nitro's transform never sees the rest, such as `server/collections/*.ts`, which a
+ * module loads by itself, so an explicit import there is not redundant.
+ */
+async function bundledByNitro(ctx: RuleContext, aliases: Record<string, string>) {
+  const graph = await ctx.inventory.importGraph();
+  let reached = nitroBundled.get(graph);
+  if (!reached) {
+    const { serverDirs: dirs, manifest } = ctx.project.nuxt ?? {};
+    const seeds = [
+      ...(dirs ? [...dirs.api, ...dirs.routes, ...dirs.middleware, ...dirs.plugins] : []),
+      ...(manifest?.resolvedServerHandlers ?? []).map((entry) =>
+        resolve(ctx.project.root, entry.file),
+      ),
+      ...graph.files.filter((file) => /(?:^|\/)server\/(?:utils|tasks)\//.test(toPosixPath(file))),
+    ];
+    reached = await reachableFrom(ctx, aliases, seeds);
+    nitroBundled.set(graph, reached);
+  }
+  return reached.has(resolve(ctx.project.root, ctx.file.path));
+}
+
+async function reachableFrom(ctx: RuleContext, aliases: Record<string, string>, seeds: string[]) {
+  const graph = await ctx.inventory.importGraph();
+  const pending = [...seeds];
+  const reached = new Set(pending);
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    for (const edge of graph.importsOf(file)) {
+      if (edge.typeOnly) continue;
+      // The graph leaves `@@/` and Nuxt aliases such as `#server` unresolved.
+      const to = edge.to ?? (edge.kind === "auto-import" ? null : importedFile(edge));
+      if (!to || reached.has(to)) continue;
+      reached.add(to);
+      pending.push(to);
+    }
+  }
+  return reached;
 
   function importedFile({ specifier, from }: { specifier: string; from: string }) {
     const target = resolveImportSource(ctx, specifier, aliases, from);

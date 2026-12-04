@@ -540,6 +540,28 @@ test("a server file's explicit import of a Nitro auto-import is redundant", () =
     { serverBuilder: true },
   ));
 
+test("a server file outside Nitro's scanned directories keeps its explicit import", () =>
+  withNitroManifest(
+    {
+      "server/collections/meals.ts":
+        "import { useA } from '../utils/a'\n\nexport const meals = useA()\n",
+      "server/api/value.ts":
+        "import { useA } from '../utils/a'\n\nexport default defineEventHandler(() => useA())\n",
+    },
+    async (root) => {
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        rules: "nuxt/imports/no-explicit-auto-import",
+        cache: false,
+      });
+      expect(result.diagnostics.map((item) => relative(root, item.file))).toEqual([
+        "server/api/value.ts",
+      ]);
+    },
+    { serverBuilder: true },
+  ));
+
 test("server files that tests or jiti-loaded config files also load keep their explicit imports", () =>
   withNitroManifest(
     {
