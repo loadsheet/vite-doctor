@@ -6,6 +6,11 @@ interface AnalyticsEngineDataset {
   writeDataPoint(point: { indexes?: string[]; blobs?: string[]; doubles?: number[] }): void;
 }
 
+interface CloudflareContext {
+  env?: { EVENTS?: AnalyticsEngineDataset };
+  request?: { cf?: { country?: string } };
+}
+
 const eventBodySchema = z.object({
   name: z.enum(analyticsEvents),
   label: z.string().refine((label) => label.trim().length > 0),
@@ -29,9 +34,7 @@ export default defineEventHandler(async (event) => {
   if (!body.success) throw createError({ statusCode: 400, statusMessage: "Invalid event" });
   const { name, label, path } = body.data;
 
-  const cloudflare = event.context.cloudflare as
-    | { env?: { EVENTS?: AnalyticsEngineDataset }; request?: { cf?: { country?: string } } }
-    | undefined;
+  const cloudflare: CloudflareContext | undefined = event.context.cloudflare;
   cloudflare?.env?.EVENTS?.writeDataPoint({
     indexes: [name],
     blobs: [name, label.slice(0, 200), text(path), cloudflare.request?.cf?.country ?? ""],

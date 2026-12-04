@@ -14,14 +14,14 @@ function mergeInto(target: MergeTarget, source: unknown, deep: boolean): MergeTa
 
   for (const [key, value] of Object.entries(source)) {
     if (deep && isMergeTarget(value)) {
-      const current = (target as Record<string, unknown>)[key];
+      const current: unknown = Reflect.get(target, key);
       const nextTarget = isMergeTarget(current) ? current : Array.isArray(value) ? [] : {};
 
-      (target as Record<string, unknown>)[key] = mergeInto(nextTarget, value, deep);
+      Reflect.set(target, key, mergeInto(nextTarget, value, deep));
       continue;
     }
 
-    (target as Record<string, unknown>)[key] = value;
+    Reflect.set(target, key, value);
   }
 
   return target;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { RawRuleEntry } from "../utils/rule-catalog";
+import type { DocsPage } from "docus/app/types";
 import { FRAMEWORK_META, frameworkGuidePath, type Framework } from "../utils/rule-metadata";
 
 const props = defineProps<{
@@ -34,7 +34,8 @@ const { data: rules } = await useAsyncData(
   },
 );
 
-const pageForToc = computed(() => ({
+// DocsAsideRight reads only the page's table of contents. The rest of a docs page does not apply here.
+const tocPage = {
   body: {
     toc: {
       links: [
@@ -43,8 +44,12 @@ const pageForToc = computed(() => ({
       ],
     },
   },
-}));
-const tocPage = computed(() => pageForToc.value as any);
+} as DocsPage;
+
+useSeoMeta({
+  title: () => `${meta.value.label} rules`,
+  description: () => `Browse ${meta.value.label} Doctor rules and installation guidance.`,
+});
 </script>
 
 <template>
@@ -76,7 +81,7 @@ const tocPage = computed(() => pageForToc.value as any);
       <section id="browse-rules">
         <h2 class="mb-4 text-xl font-semibold tracking-tight text-highlighted">Browse rules</h2>
         <RuleExplorer
-          :rules="(rules || []) as RawRuleEntry[]"
+          :rules="rules ?? []"
           :title="`${meta.label} rules`"
           :description="descriptions[framework]"
           :current-framework="framework"

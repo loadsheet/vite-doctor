@@ -50,7 +50,11 @@ export const FRAMEWORK_META: Record<Framework, { label: string; pack: string; ic
   },
 };
 
-export const FRAMEWORKS = Object.keys(FRAMEWORK_META) as Framework[];
+export function isFramework(value: unknown): value is Framework {
+  return typeof value === "string" && Object.hasOwn(FRAMEWORK_META, value);
+}
+
+export const FRAMEWORKS = Object.keys(FRAMEWORK_META).filter(isFramework);
 
 // Docus serves the site's MCP server at /mcp, and nuxt-agent-discovery serves no
 // markdown under that prefix, so the MCP guide lives outside it.

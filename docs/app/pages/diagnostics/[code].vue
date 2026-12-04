@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { categoryLabel, FRAMEWORK_META, type Framework } from "../../utils/rule-metadata";
+import { categoryLabel, FRAMEWORK_META } from "../../utils/rule-metadata";
 
 definePageMeta({ layout: "docs" });
 
@@ -16,14 +16,16 @@ if (!diagnostic.value) {
   throw createError({ statusCode: 404, statusMessage: "Diagnostic not found" });
 }
 
-const meta = computed(() => FRAMEWORK_META[diagnostic.value?.framework as Framework]);
+const meta = computed(() => {
+  const framework = diagnostic.value?.framework;
+  return framework ? FRAMEWORK_META[framework] : undefined;
+});
 const ruleTitle = computed(() => diagnostic.value?.title.replace(/^[A-Z]+\d+:\s*/, "") ?? "");
 const headline = computed(() =>
   [meta.value?.label ?? "Doctor", categoryLabel(diagnostic.value?.category ?? "")]
     .filter(Boolean)
     .join(" · "),
 );
-const tocPage = computed(() => diagnostic.value as any);
 
 useSeoMeta({
   title: () => diagnostic.value?.title || code.value,
@@ -84,7 +86,7 @@ useSeoMeta({
     </UPageBody>
 
     <template #right>
-      <DocsAsideRight :page="tocPage" />
+      <DocsAsideRight :page="diagnostic" />
     </template>
   </UPage>
 </template>
