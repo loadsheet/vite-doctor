@@ -298,6 +298,7 @@ async function withNitroManifest(
     appAutoImport?: boolean;
     extraScanDir?: boolean;
     extraImportDirs?: string[];
+    nitroImportDirs?: string[];
     handler?: string;
     imports?: Record<string, unknown>;
     appImports?: Record<string, string | { name: string; file: string }>;
@@ -372,6 +373,7 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
       dirs: [
         ...scanDirs.map((dir) => join(dir, "utils/**/*")),
         ...(options.extraImportDirs ?? []).map((dir) => join(root, dir)),
+        ...(options.nitroImportDirs ?? []).map((dir) => join(root, dir, "**/*")),
       ],
       imports: [{ name: "useA", as: "useServerA", from: "#server/utils/a" }],
       ...options.imports,
@@ -401,6 +403,7 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
           _layers: [{ cwd: root, config: { rootDir: root } }],
         }),
         imports: { autoImport: options.appAutoImport ?? true },
+        ...(options.nitroImportDirs && { nitro: { imports: { dirs: options.nitroImportDirs } } }),
       },
       hook: (name: string, callback: (payload?: any) => unknown) => hooks.set(name, callback),
       async callHook() {},
@@ -636,6 +639,55 @@ test("custom import dirs do not make unreachable files Nitro consumers", () =>
       expect(gaps).toContainEqual(expect.stringContaining("cannot establish their runtime bundle"));
     },
     { extraImportDirs: ["lib/**/*", "app/utils/**/*"] },
+  ));
+
+test("a Nitro-only directory in the Nuxt config does not imply an app cycle", () =>
+  withNitroManifest(
+    {
+      "lib/unused.ts": "export const unused = () => useApp()",
+      "app/composables/useApp.ts":
+        "import { unused } from '../../lib/unused'; export const useApp = () => unused()",
+    },
+    async (root) => {
+      const { autoImportEdges, cycles, gaps } = await analyze(root);
+      expect(cycles.map((cycle) => cycle.message)).not.toContainEqual(
+        expect.stringContaining("lib/unused.ts"),
+      );
+      expect(autoImportEdges).not.toContain("lib/unused.ts -useApp-> app/composables/useApp.ts");
+      expect(gaps).toContainEqual(expect.stringContaining("cannot establish their runtime bundle"));
+    },
+    { nitroImportDirs: ["lib"] },
+  ));
+
+test("shared scan files do not create definite edges until a runtime walk reaches them", () =>
+  withNitroManifest(
+    {
+      "shared/utils/format.ts": "export const format = () => [useA(), useApp()]",
+      "server/utils/a.ts": "export const useA = () => 1",
+      "app/composables/useApp.ts":
+        "import { format } from '../../shared/utils/format'; export const useApp = () => format()",
+    },
+    async (root, rewriteManifest) => {
+      const unqueued = await analyze(root);
+      expect(unqueued.autoImportEdges.filter((edge) => edge.startsWith("shared/"))).toEqual([]);
+      expect(unqueued.cycles).toEqual([]);
+      expect(unqueued.gaps).toEqual([]);
+
+      writeFixture(root, {
+        "app/app.vue": "<script setup>useApp()</script>",
+        "server/api/format.ts": "export { format as default } from '../../shared/utils/format'",
+      });
+      await rewriteManifest();
+      const reached = await analyze(root);
+      expect(reached.gaps).toEqual([]);
+      expect(reached.autoImportEdges).toEqual(
+        expect.arrayContaining([
+          "shared/utils/format.ts -useA-> server/utils/a.ts",
+          "shared/utils/format.ts -useApp-> app/composables/useApp.ts",
+        ]),
+      );
+    },
+    { extraImportDirs: ["shared/utils/**/*"] },
   ));
 
 test("a shared consumer resolves auto-imports independently in Nuxt and Nitro", () =>

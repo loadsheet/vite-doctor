@@ -223,13 +223,22 @@ function enqueueDependencies(
   }
 }
 
-/** Collects app edges of files neither walk reached, unless Nitro may run them on the server. */
+/** Collects app edges or possible shared uses for files neither runtime walk reached. */
 async function collectUnqueuedFiles(state: Collection): Promise<void> {
   for (const fact of state.session.facts) {
     if (state.appFiles.has(fact.fileId) || state.serverFiles.has(fact.fileId)) continue;
     const nuxt = projectOf(state, fact);
     if (!nuxt) continue;
-    if (hasUncertainRuntime(fact, nuxt, state.scanTargets.get(nuxt))) {
+    if (isNitroScanned(fact, nuxt, state.scanTargets.get(nuxt))) {
+      if (isSharedAutoImportFile(fact, nuxt)) {
+        await collectFile(state, fact, true, false, true);
+        await collectFile(state, fact, false, false, true);
+        continue;
+      }
+      if (nuxt.manifest?.appScanRoots.some((dir) => fact.path.startsWith(`${dir}/`))) {
+        await collectFile(state, fact, false, false);
+        continue;
+      }
       const key = `${state.ids.get(nuxt)}:runtime`;
       const gap = state.gaps.get(key);
       if (gap) gap.files.push(fact.relativePath);
@@ -252,6 +261,7 @@ interface FileCollection {
   nuxt: NuxtProjectInfo;
   server: boolean;
   followDependencies: boolean;
+  possibleRuntime: boolean;
   /** The registry key, `<project id>:nitro` or `<project id>:nuxt`. */
   key: string;
   owned: Map<string, number>;
@@ -265,6 +275,7 @@ async function collectFile(
   fact: FileFacts,
   server: boolean,
   followDependencies: boolean,
+  possibleRuntime = false,
 ): Promise<void> {
   const handle = state.session.handlesByPath.get(fact.path);
   const nuxt = handle?.project.nuxt;
@@ -296,6 +307,7 @@ async function collectFile(
     nuxt,
     server,
     followDependencies,
+    possibleRuntime,
     key,
     owned,
     text,
@@ -426,11 +438,12 @@ function addEdge(
   start: number,
   end: number,
   requiresVerbatimModuleSyntax = false,
-  possible = false,
+  unknownTransform = false,
 ): void {
   const { fact, seen } = file;
   const to = file.owned.get(name);
   if (to === undefined || to === fact.fileId) return;
+  const possible = file.possibleRuntime || unknownTransform;
   const previous = seen.get(name);
   if (previous && !possible) {
     if (!requiresVerbatimModuleSyntax) delete previous.requiresVerbatimModuleSyntax;
@@ -438,8 +451,8 @@ function addEdge(
   }
   if (possible) {
     if (previous && !previous.requiresVerbatimModuleSyntax) return;
+    if (unknownTransform) recordTransformGap(state, `${file.key}:transform`, fact.relativePath);
     if (seen.has(`possible:${name}`)) return;
-    recordTransformGap(state, `${file.key}:transform`, fact.relativePath);
   } else if (file.followDependencies) enqueue(state, to, file.nuxt, file.server);
   const edge: AutoImportEdge = {
     from: fact.fileId,
@@ -604,7 +617,14 @@ function isAppEntry(fact: FileFacts, nuxt: NuxtProjectInfo): boolean {
   ].some((dir) => /^(?:(?:app|error)\.vue$|layouts\/.*\.vue$)/.test(relative(dir, fact.path)));
 }
 
-function hasUncertainRuntime(
+function isSharedAutoImportFile(fact: FileFacts, nuxt: NuxtProjectInfo): boolean {
+  return nuxt.layers.some((layer) => {
+    const shared = resolve(layer.root, layer.sharedDir ?? "shared");
+    return fact.path.startsWith(`${shared}/utils/`) || fact.path.startsWith(`${shared}/types/`);
+  });
+}
+
+function isNitroScanned(
   fact: FileFacts,
   nuxt: NuxtProjectInfo,
   scanTargets: ReadonlySet<number | undefined> | undefined,
@@ -613,7 +633,6 @@ function hasUncertainRuntime(
   return Boolean(
     nitro?.enabled &&
     nuxt.manifest?.isCurrent &&
-    !nuxt.manifest.appScanRoots.some((dir) => fact.path.startsWith(`${dir}/`)) &&
     (scanTargets?.has(fact.fileId) ||
       nitro.scanDirs?.some((dir) => fact.path.startsWith(`${dir}/`))),
   );
