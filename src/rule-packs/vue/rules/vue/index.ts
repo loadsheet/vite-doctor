@@ -45,7 +45,7 @@ export { noSetupStateFromBrowserRead } from "./no-setup-state-from-browser-read.
 export { noDupeVElseIf } from "./no-dupe-v-else-if.js";
 export { noUselessTemplateAttributes } from "./no-useless-template-attributes.js";
 export { requireToggleInsideTransition } from "./require-toggle-inside-transition.js";
-export { requireExplicitEmits } from "./require-explicit-emits.js";
+export { requireExplicitEmits } from "./require-explicit-emits/index.js";
 export { noExternalSharedStateMutation } from "./no-external-shared-state-mutation.js";
 export { noMultiRootFallthrough } from "./no-multi-root-fallthrough.js";
 export { noShallowRefDeepMutation } from "./no-shallow-ref-deep-mutation.js";
@@ -100,7 +100,7 @@ import { noSetupStateFromBrowserRead } from "./no-setup-state-from-browser-read.
 import { noDupeVElseIf } from "./no-dupe-v-else-if.js";
 import { noUselessTemplateAttributes } from "./no-useless-template-attributes.js";
 import { requireToggleInsideTransition } from "./require-toggle-inside-transition.js";
-import { requireExplicitEmits } from "./require-explicit-emits.js";
+import { requireExplicitEmits } from "./require-explicit-emits/index.js";
 import { noExternalSharedStateMutation } from "./no-external-shared-state-mutation.js";
 import { noMultiRootFallthrough } from "./no-multi-root-fallthrough.js";
 import { noShallowRefDeepMutation } from "./no-shallow-ref-deep-mutation.js";
