@@ -17,7 +17,8 @@ import { hasPriorAliasWrite } from "./returns.js";
 import { patternPath } from "./projection.js";
 
 type LiteralValue = NodeOf<"Literal">["value"] | undefined;
-type CallNode = NodeOf<"CallExpression">;
+// A call or `new` expression: parameter values read only its callee and arguments.
+type Invocation = NodeOf<"CallExpression" | "NewExpression">;
 
 export function isUndefinedValue(
   node: Node | null | undefined,
@@ -104,7 +105,7 @@ function zeroLiteral(): NodeOf<"Literal"> {
 export function parameterValue(
   pattern: Node,
   fn: FunctionNode,
-  call: CallNode,
+  call: Invocation,
   parents: Parents,
   method: string | null,
   callback = false,
@@ -167,7 +168,7 @@ function isOneOf(value: string | undefined, names: readonly string[]): boolean {
 
 function callbackParameterValue(
   index: number,
-  call: CallNode,
+  call: Invocation,
   parents: Parents,
 ): Node | null | undefined {
   const { callee } = call;

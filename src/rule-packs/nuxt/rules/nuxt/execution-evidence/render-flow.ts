@@ -633,8 +633,7 @@ function reachesCall(state: FlowToTemplate, call: Node, template = false): boole
       parameterValue(
         pattern,
         fn,
-        // A new expression has the callee and arguments a call has; parameterValue reads only those.
-        call as CallNode,
+        call,
         parents,
         nativeMethod,
         call.arguments.some(
