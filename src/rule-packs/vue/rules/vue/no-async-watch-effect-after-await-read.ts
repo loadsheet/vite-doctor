@@ -181,135 +181,22 @@ function scan(
     ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(node.type)
   )
     return current;
-  if (node.type === "BlockStatement") {
-    let previous: AnyNode;
-    for (const statement of node.body) {
-      if (!current.continues) break;
-      const write = previous?.expression;
-      if (current.after && write?.type === "AssignmentExpression" && write.operator === "=") {
-        const read = immediateReadback(statement);
-        if (read?.type === "MemberExpression" && write.left.type === "MemberExpression") {
-          const binding = state.references.get(read.object)?.resolved;
-          const property = staticProperty(read);
-          if (
-            binding &&
-            binding === state.references.get(write.left.object)?.resolved &&
-            property !== undefined &&
-            property === staticProperty(write.left)
-          )
-            state.readbacks.add(read);
-        }
-      }
-      const next = scan(state, statement, current.after, node);
-      current.after = next.after;
-      current.found ||= next.found;
-      current.continues = next.continues;
-      current.breakAfter ||= next.breakAfter;
-      current.continueAfter = mergeContinuations(current.continueAfter, next.continueAfter);
-      previous = statement;
-    }
-    return current;
-  }
+  if (node.type === "BlockStatement") return scanBlock(state, node, after);
   if (node.type === "LabeledStatement")
     return scan(state, node.body, after, node, [...labels, node.label.name]);
   if (node.type === "AwaitExpression") {
     const argument = scan(state, node.argument, after, node);
     return { ...argument, after: true };
   }
-  if (node.type === "ForStatement" || node.type === "WhileStatement") {
-    const initializer = scan(state, node.init, after, node);
-    const condition = scan(state, node.test, initializer.after, node);
-    const body = scan(state, node.body, condition.after, node);
-    const continuation = loopContinuations(body, labels);
-    const updateAfter = (body.continues && body.after) || (continuation.after ?? false);
-    const update =
-      body.continues || continuation.after !== undefined
-        ? scan(state, node.update, updateAfter, node)
-        : body;
-    return {
-      after: condition.after || body.after || update.after,
-      found: initializer.found || condition.found || body.found || update.found,
-      continues: true,
-      continueAfter: continuation.remaining,
-    };
-  }
-  if (node.type === "DoWhileStatement") {
-    const body = scan(state, node.body, after, node);
-    const continuation = loopContinuations(body, labels);
-    const condition =
-      body.continues || continuation.after !== undefined
-        ? scan(
-            state,
-            node.test,
-            (body.continues && body.after) || (continuation.after ?? false),
-            node,
-          )
-        : body;
-    return {
-      after: condition.after,
-      found: body.found || condition.found,
-      continues: true,
-      continueAfter: continuation.remaining,
-    };
-  }
-  if (node.type === "ForOfStatement" || node.type === "ForInStatement") {
-    const iterable = scan(state, node.right, after, node);
-    const binding = scan(state, node.left, iterable.after, node);
-    const body = scan(state, node.body, binding.after, node);
-    return {
-      after: iterable.after || binding.after || body.after,
-      found: iterable.found || binding.found || body.found,
-      continues: true,
-      continueAfter: loopContinuations(body, labels).remaining,
-    };
-  }
-  if (node.type === "SwitchStatement") {
-    const discriminant = scan(state, node.discriminant, after, node);
-    let fallthrough = false;
-    let afterSwitch = discriminant.after;
-    let found = discriminant.found;
-    let continueAfter = new Map<string | null, boolean>();
-    for (const branch of node.cases) {
-      const selected = scan(state, branch, discriminant.after || fallthrough, node);
-      found ||= selected.found;
-      afterSwitch ||= selected.breakAfter ?? false;
-      continueAfter = mergeContinuations(continueAfter, selected.continueAfter);
-      fallthrough = selected.continues && selected.after;
-    }
-    return { after: afterSwitch || fallthrough, found, continues: true, continueAfter };
-  }
-  if (node.type === "LogicalExpression") {
-    const left = scan(state, node.left, after, node);
-    if (node.left.type === "Literal") {
-      const value = node.left.value;
-      const entersRight =
-        node.operator === "&&" ? Boolean(value) : node.operator === "||" ? !value : value == null;
-      if (!entersRight) return left;
-    }
-    const right = scan(state, node.right, left.after, node);
-    return { ...right, after: left.after || right.after, found: left.found || right.found };
-  }
-  if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
-    const condition = scan(state, node.test, after, node);
-    if (node.test.type === "Literal" && typeof node.test.value === "boolean") {
-      const branch = scan(
-        state,
-        node.test.value ? node.consequent : node.alternate,
-        condition.after,
-        node,
-      );
-      return { ...branch, found: condition.found || branch.found };
-    }
-    const consequent = scan(state, node.consequent, condition.after, node);
-    const alternate = scan(state, node.alternate, condition.after, node);
-    return {
-      after: (consequent.continues && consequent.after) || (alternate.continues && alternate.after),
-      found: condition.found || consequent.found || alternate.found,
-      continues: consequent.continues || alternate.continues,
-      breakAfter: consequent.breakAfter || alternate.breakAfter,
-      continueAfter: mergeContinuations(consequent.continueAfter, alternate.continueAfter),
-    };
-  }
+  if (node.type === "ForStatement" || node.type === "WhileStatement")
+    return scanFor(state, node, after, labels);
+  if (node.type === "DoWhileStatement") return scanDoWhile(state, node, after, labels);
+  if (node.type === "ForOfStatement" || node.type === "ForInStatement")
+    return scanForEach(state, node, after, labels);
+  if (node.type === "SwitchStatement") return scanSwitch(state, node, after);
+  if (node.type === "LogicalExpression") return scanLogical(state, node, after);
+  if (node.type === "IfStatement" || node.type === "ConditionalExpression")
+    return scanBranch(state, node, after);
   for (const key of state.visitorKeys[node.type] ?? []) {
     const children = Array.isArray(node[key]) ? node[key] : [node[key]];
     for (const child of children) {
@@ -332,6 +219,137 @@ function scan(
   if (node.type === "ContinueStatement")
     current.continueAfter = new Map([[node.label?.name ?? null, current.after]]);
   return current;
+}
+
+function scanBlock(state: ScanState, node: AnyNode, after: boolean): ReadState {
+  const current: ReadState = { after, found: false, continues: true };
+  let previous: AnyNode;
+  for (const statement of node.body) {
+    if (!current.continues) break;
+    const write = previous?.expression;
+    if (current.after && write?.type === "AssignmentExpression" && write.operator === "=") {
+      const read = immediateReadback(statement);
+      if (read?.type === "MemberExpression" && write.left.type === "MemberExpression") {
+        const binding = state.references.get(read.object)?.resolved;
+        const property = staticProperty(read);
+        if (
+          binding &&
+          binding === state.references.get(write.left.object)?.resolved &&
+          property !== undefined &&
+          property === staticProperty(write.left)
+        )
+          state.readbacks.add(read);
+      }
+    }
+    const next = scan(state, statement, current.after, node);
+    current.after = next.after;
+    current.found ||= next.found;
+    current.continues = next.continues;
+    current.breakAfter ||= next.breakAfter;
+    current.continueAfter = mergeContinuations(current.continueAfter, next.continueAfter);
+    previous = statement;
+  }
+  return current;
+}
+
+function scanFor(state: ScanState, node: AnyNode, after: boolean, labels: string[]): ReadState {
+  const initializer = scan(state, node.init, after, node);
+  const condition = scan(state, node.test, initializer.after, node);
+  const body = scan(state, node.body, condition.after, node);
+  const continuation = loopContinuations(body, labels);
+  const updateAfter = (body.continues && body.after) || (continuation.after ?? false);
+  const update =
+    body.continues || continuation.after !== undefined
+      ? scan(state, node.update, updateAfter, node)
+      : body;
+  return {
+    after: condition.after || body.after || update.after,
+    found: initializer.found || condition.found || body.found || update.found,
+    continues: true,
+    continueAfter: continuation.remaining,
+  };
+}
+
+function scanDoWhile(state: ScanState, node: AnyNode, after: boolean, labels: string[]): ReadState {
+  const body = scan(state, node.body, after, node);
+  const continuation = loopContinuations(body, labels);
+  const condition =
+    body.continues || continuation.after !== undefined
+      ? scan(
+          state,
+          node.test,
+          (body.continues && body.after) || (continuation.after ?? false),
+          node,
+        )
+      : body;
+  return {
+    after: condition.after,
+    found: body.found || condition.found,
+    continues: true,
+    continueAfter: continuation.remaining,
+  };
+}
+
+function scanForEach(state: ScanState, node: AnyNode, after: boolean, labels: string[]): ReadState {
+  const iterable = scan(state, node.right, after, node);
+  const binding = scan(state, node.left, iterable.after, node);
+  const body = scan(state, node.body, binding.after, node);
+  return {
+    after: iterable.after || binding.after || body.after,
+    found: iterable.found || binding.found || body.found,
+    continues: true,
+    continueAfter: loopContinuations(body, labels).remaining,
+  };
+}
+
+function scanSwitch(state: ScanState, node: AnyNode, after: boolean): ReadState {
+  const discriminant = scan(state, node.discriminant, after, node);
+  let fallthrough = false;
+  let afterSwitch = discriminant.after;
+  let found = discriminant.found;
+  let continueAfter = new Map<string | null, boolean>();
+  for (const branch of node.cases) {
+    const selected = scan(state, branch, discriminant.after || fallthrough, node);
+    found ||= selected.found;
+    afterSwitch ||= selected.breakAfter ?? false;
+    continueAfter = mergeContinuations(continueAfter, selected.continueAfter);
+    fallthrough = selected.continues && selected.after;
+  }
+  return { after: afterSwitch || fallthrough, found, continues: true, continueAfter };
+}
+
+function scanLogical(state: ScanState, node: AnyNode, after: boolean): ReadState {
+  const left = scan(state, node.left, after, node);
+  if (node.left.type === "Literal") {
+    const value = node.left.value;
+    const entersRight =
+      node.operator === "&&" ? Boolean(value) : node.operator === "||" ? !value : value == null;
+    if (!entersRight) return left;
+  }
+  const right = scan(state, node.right, left.after, node);
+  return { ...right, after: left.after || right.after, found: left.found || right.found };
+}
+
+function scanBranch(state: ScanState, node: AnyNode, after: boolean): ReadState {
+  const condition = scan(state, node.test, after, node);
+  if (node.test.type === "Literal" && typeof node.test.value === "boolean") {
+    const branch = scan(
+      state,
+      node.test.value ? node.consequent : node.alternate,
+      condition.after,
+      node,
+    );
+    return { ...branch, found: condition.found || branch.found };
+  }
+  const consequent = scan(state, node.consequent, condition.after, node);
+  const alternate = scan(state, node.alternate, condition.after, node);
+  return {
+    after: (consequent.continues && consequent.after) || (alternate.continues && alternate.after),
+    found: condition.found || consequent.found || alternate.found,
+    continues: consequent.continues || alternate.continues,
+    breakAfter: consequent.breakAfter || alternate.breakAfter,
+    continueAfter: mergeContinuations(consequent.continueAfter, alternate.continueAfter),
+  };
 }
 
 function visit(state: ScanState, node: AnyNode) {
