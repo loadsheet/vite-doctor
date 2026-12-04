@@ -8,8 +8,6 @@ import { requireInitOnMountedStorage } from "./vueuse-storage.js";
 import { isNonReference } from "./nuxt/nuxt-config-ast.js";
 import { isVueUseRuntimeFile } from "./vueuse-runtime.js";
 import {
-  getCalleeName,
-  getNodeName,
   isEventListenerCalleeNode,
   isLayoutSnapshot,
   isPromiseWait,
@@ -17,7 +15,7 @@ import {
   isStorageEnumeration,
   isUnshadowedBrowserRoot,
   isWithinVueUseComposable,
-  memberKey,
+  onComputedMemberKey,
   shouldCheckVueUsePreference,
   storageReference,
 } from "./vueuse/evidence.js";
@@ -78,7 +76,7 @@ export const preferUseWindowSize = createRule({
         },
       );
     };
-    return { MemberExpression: visit, Literal: memberKey(visit) };
+    return { MemberExpression: visit, Literal: onComputedMemberKey(visit) };
   },
 });
 
@@ -203,8 +201,8 @@ export const preferUseEventListener = createRule({
     if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: Node) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
-      const callee = getCalleeName(node);
-      const name = getNodeName(node);
+      const callee = ctx.helpers.getCalleeName(node);
+      const name = ctx.helpers.getNodeName(node) ?? "";
       if (
         callee !== "addEventListener" &&
         callee !== "window.addEventListener" &&
@@ -212,7 +210,7 @@ export const preferUseEventListener = createRule({
         !isEventListenerCalleeNode(name, node)
       )
         return;
-      if (isWithinVueUseComposable(node)) return;
+      if (isWithinVueUseComposable(ctx, node)) return;
       ctx.helpers.report(
         ctx,
         node,
@@ -229,7 +227,7 @@ export const preferUseEventListener = createRule({
     };
     return {
       Identifier: visit,
-      Literal: memberKey(visit),
+      Literal: onComputedMemberKey(visit),
       MemberExpression: visit,
       CallExpression: visit,
       NewExpression: visit,
@@ -255,7 +253,7 @@ export const preferUseObservers = createRule({
         if (!shouldCheckVueUsePreference(ctx, node)) return;
         const observer = ctx.helpers.getNodeName(node.callee);
         const replacement = observer ? VUEUSE_OBSERVER_REPLACEMENTS[observer] : null;
-        if (!replacement || isWithinVueUseComposable(node)) return;
+        if (!replacement || isWithinVueUseComposable(ctx, node)) return;
         ctx.helpers.report(
           ctx,
           node,
@@ -311,7 +309,7 @@ export const preferUseTimers = createRule({
         callee && Object.hasOwn(VUEUSE_TIMER_REPLACEMENTS, callee)
           ? VUEUSE_TIMER_REPLACEMENTS[callee]
           : null;
-      if (!replacement || isWithinVueUseComposable(node)) return;
+      if (!replacement || isWithinVueUseComposable(ctx, node)) return;
       if (
         replacement !== "useIntervalFn" &&
         isPromiseWait(node, ctx.helpers, referencesToParameter, replacement === "useRafFn")
@@ -369,7 +367,7 @@ export const preferUseStorage = createRule({
       } else if (!isUnshadowedBrowserRoot(ctx, node.object)) {
         return;
       }
-      if (ctx.helpers.isTypeofOperand(node) || isWithinVueUseComposable(node)) return;
+      if (ctx.helpers.isTypeofOperand(node) || isWithinVueUseComposable(ctx, node)) return;
       if (parent?.type === "MemberExpression" && parent.object === node) {
         const key = ctx.helpers.getNodeName(parent.property);
         if (
@@ -397,7 +395,7 @@ export const preferUseStorage = createRule({
         },
       );
     };
-    return { Identifier: visit, Literal: memberKey(visit), MemberExpression: visit };
+    return { Identifier: visit, Literal: onComputedMemberKey(visit), MemberExpression: visit };
   },
 });
 
@@ -416,7 +414,7 @@ export const preferUseScrollAndElement = createRule({
     if (!isVueUseRuntimeFile(ctx)) return {};
     const visit = (node: Node) => {
       if (!shouldCheckVueUsePreference(ctx, node)) return;
-      if (isWithinVueUseComposable(node)) return;
+      if (isWithinVueUseComposable(ctx, node)) return;
 
       const name = ctx.helpers.getNodeName(node);
       const callee = ctx.helpers.getCalleeName(node);
@@ -448,7 +446,7 @@ export const preferUseScrollAndElement = createRule({
     };
     return {
       MemberExpression: visit,
-      Literal: memberKey(visit),
+      Literal: onComputedMemberKey(visit),
       CallExpression: visit,
       NewExpression: visit,
     };

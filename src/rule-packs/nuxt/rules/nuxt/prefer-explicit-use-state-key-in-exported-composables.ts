@@ -4,6 +4,7 @@ import { fileTextScope } from "../../../../core/internal/script-scope.js";
 import { createRule, isInsideExportedFunction, report } from "./shared.js";
 import {
   isNode,
+  propertyKeyOrIndex,
   scopeNode,
   unwrapExpression,
   TYPE_WRAPPERS,
@@ -115,7 +116,7 @@ function stringKeys(ctx: RuleContext): Set<number> {
         const properties = new Map<string, Node>();
         for (const property of value.properties) {
           if (property.type !== "Property") return;
-          const key = propertyName(property, resolve);
+          const key = resolvedPropertyKey(property, resolve);
           if (
             key === undefined ||
             (key === "__proto__" && !property.computed && !property.shorthand) ||
@@ -126,7 +127,7 @@ function stringKeys(ctx: RuleContext): Set<number> {
         }
         for (const property of pattern.properties) {
           if (property.type !== "Property") continue;
-          const key = propertyName(property, resolve);
+          const key = resolvedPropertyKey(property, resolve);
           if (key === undefined) continue;
           const result = resolveBinding(property.value, properties.get(key), name, seen);
           if (result !== undefined) return result;
@@ -167,12 +168,10 @@ function stringKeys(ctx: RuleContext): Set<number> {
   return result;
 }
 
-function propertyName(
+function resolvedPropertyKey(
   node: NodeOf<"Property">,
   resolve: (node: Node) => string | undefined,
 ): string | undefined {
   if (node.kind !== "init" || node.method) return;
-  if (node.computed) return resolve(node.key);
-  if (node.key.type === "Identifier") return node.key.name;
-  if (node.key.type === "Literal") return String(node.key.value);
+  return node.computed ? resolve(node.key) : propertyKeyOrIndex(node.key, false);
 }
