@@ -21,6 +21,9 @@ const project = createProjectFixture({
     "components/Disclosure.vue": `<template><details><summary><slot name="title" /></summary><slot /></details></template>`,
     "components/Wrapper.vue": `<script setup lang="ts">\nimport Field from './Field.vue'\n</script>\n<template><div><Field label="x" /></div></template>`,
     "components/Options.vue": `<script>\nexport default { data: () => ({ open: false }) }\n</script>\n<template><div>{{ open }}</div></template>`,
+    "components/QuotedData.vue": `<script>\nexport default { 'data'() { return { open: false } } }\n</script>\n<template><div>{{ open }}</div></template>`,
+    "components/QuotedSetup.vue": `<script>\nimport { ref } from 'vue'\nexport default { "setup"() { const open = ref(false); return { open } } }\n</script>\n<template><div>{{ open }}</div></template>`,
+    "components/ComputedData.vue": `<script>\nexport default { ['data']() { return { open: false } } }\n</script>\n<template><div>{{ open }}</div></template>`,
   },
 });
 afterAll(() => project.dispose());
@@ -498,4 +501,18 @@ test("still reports when a slot prop shadows a fixed computed list", async () =>
     `const rows = computed(() => [{ id: 'alpha' }, { id: 'beta' }])`,
   );
   expect(result.diagnostics.map(({ code }) => code)).toEqual(["VUE0035"]);
+});
+
+test.each([
+  ["a string-keyed data()", "QuotedData", ["data()"]],
+  ["a string-keyed setup()", "QuotedSetup", ["ref()"]],
+  ["a computed data key", "ComputedData", []],
+])("reads Options API state through %s", async (_name, name, evidence) => {
+  const result = await diagnose(
+    `<${name} v-for="(item, i) in items" :key="i" />`,
+    `import ${name} from './components/${name}.vue'\nconst items = ref([])`,
+  );
+  expect(result.diagnostics.map((diagnostic) => diagnostic.why.match(/in (\S+\(\))/)?.[1])).toEqual(
+    evidence,
+  );
 });
