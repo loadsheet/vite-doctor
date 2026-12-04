@@ -302,6 +302,22 @@ function renderedSetupWrite(
   return executes(owner, new Set(), assignment);
 }
 
+// What functionFlowsToTemplate knows about the function it traces, shared by its call matchers.
+type FlowToTemplate = {
+  ctx: RuleContext;
+  fn: AnyNode;
+  seen: Set<AnyNode>;
+  source: AnyNode;
+  renderedReferences: AnyNode[];
+  parents: WeakMap<AnyNode, AnyNode>;
+  getter: boolean;
+  method: AnyNode;
+  binding: AnyNode;
+  memberPath: string[];
+  nativeInvocations: WeakSet<AnyNode>;
+  capturedReferences: WeakMap<AnyNode, AnyNode>;
+};
+
 function functionFlowsToTemplate(
   ctx: RuleContext,
   fn: AnyNode,
@@ -386,7 +402,23 @@ function functionFlowsToTemplate(
   }
   const nativeInvocations = new WeakSet<AnyNode>();
   const capturedReferences = new WeakMap<AnyNode, AnyNode>();
+  const state: FlowToTemplate = {
+    ctx,
+    fn,
+    seen,
+    source,
+    renderedReferences,
+    parents,
+    getter,
+    method,
+    binding,
+    memberPath,
+    nativeInvocations,
+    capturedReferences,
+  };
   const matchesCallee = (callee: AnyNode): boolean => {
+    const { ctx, fn, parents, method, binding, memberPath, nativeInvocations, capturedReferences } =
+      state;
     const original = callee;
     if (invocationMethod(callee)) {
       let target = resolveLocalValue(callee.object, parents, new Set(), [], ctx.file.scriptAst);
@@ -498,6 +530,17 @@ function functionFlowsToTemplate(
     return false;
   };
   const reachesCall = (call: AnyNode, template = false): boolean => {
+    const {
+      ctx,
+      fn,
+      source,
+      parents,
+      getter,
+      binding,
+      memberPath,
+      nativeInvocations,
+      capturedReferences,
+    } = state;
     const instanceWrite = constructorWrite(source, fn, parents);
     if (instanceWrite && call.type !== "NewExpression" && !contributesToReturn(source, fn, parents))
       return false;
@@ -631,6 +674,7 @@ function functionFlowsToTemplate(
     return true;
   // Returns true when the site renders, false to skip its subtree, undefined to keep scanning.
   const visitSite = ({ node, variable }: RenderFlowSite): boolean | undefined => {
+    const { ctx, fn, seen, source, renderedReferences, parents, getter } = state;
     const callback =
       node.type === "CallExpression" &&
       node.arguments.some(
