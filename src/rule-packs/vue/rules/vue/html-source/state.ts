@@ -1,4 +1,3 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../../core/index.js";
 import { type ScopeVariable } from "../../../../../core/internal/script-scope.js";
 import { type IndexedScript } from "../vue-api.js";
@@ -12,9 +11,12 @@ export type HtmlSource =
   | { trust: "untrusted"; source: string; via?: string; escaped?: "text" | "fragment" }
   | { trust: "unknown"; source: string; via?: string; escaped?: "text" | "fragment" };
 
-/** A template-local name: a `v-for` alias traced through its list, or a slot prop (`list: null`). */
+/**
+ * A template-local name: a `v-for` alias traced through its list, or a slot prop (`list: null`).
+ * `list` is the parsed list expression, `null` when it did not parse.
+ */
 interface TemplateLocal {
-  list: AnyNode;
+  list: unknown;
   locals: TemplateLocals;
 }
 export type TemplateLocals = ReadonlyMap<string, TemplateLocal>;

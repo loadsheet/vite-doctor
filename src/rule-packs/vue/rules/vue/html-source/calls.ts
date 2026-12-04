@@ -1,7 +1,15 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import type { Argument } from "oxc-parser";
 import { type ScopeVariable } from "../../../../../core/internal/script-scope.js";
+import {
+  declaredVariables,
+  isFunctionNode,
+  scopeNode,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { memberName, propertyName, vueApiCall } from "../vue-api.js";
-import { autoImport, viteAlias, resolveModule, loadUnit, exportedBinding } from "./modules.js";
+import { autoImport, exportedBinding, loadUnit, resolveModule, viteAlias } from "./modules.js";
 import {
   type HtmlSource,
   type Unit,
@@ -17,15 +25,17 @@ import {
   type TracerState,
 } from "./state.js";
 import {
-  importBinding,
-  moduleVariable,
-  isLocalSpecifier,
-  escapesMarkup,
-  unwrap,
-  literalString,
-  isAppPath,
-  hasFixedFetchOptions,
   collectionElementPath,
+  declaratorOf,
+  escapesMarkup,
+  hasFixedFetchOptions,
+  importBinding,
+  importOfVariable,
+  isAppPath,
+  isLocalSpecifier,
+  literalString,
+  moduleVariable,
+  unwrap,
 } from "./syntax.js";
 import {
   UNTRUSTED_CALLS,
@@ -43,34 +53,34 @@ import {
   SAFE_GLOBALS,
   REACTIVE_CALLS,
   UNWRAP_CALLS,
-  FUNCTION_TYPES,
   MAX_STEPS,
 } from "./tables.js";
 import { classifyTranslation, isI18nComposerTranslation } from "./translation.js";
 import { classify, classifyAll, returns, sourceText } from "./values.js";
 
+const SHIKI_FACTORIES = new Set(["createHighlighter", "createHighlighterCore", "getHighlighter"]);
+
 export function classifyCall(
   state: TracerState,
-  node: AnyNode,
+  node: NodeOf<"CallExpression">,
   path: string[],
   where: Where,
 ): HtmlSource {
   const callee = unwrap(node.callee);
-  const args: AnyNode[] = node.arguments;
+  const args = node.arguments;
   if (callee.type === "Identifier") return callName(state, callee, args, path, where);
   if (callee.type !== "MemberExpression")
     return unknown(`the result of \`${sourceText(state, node, where)}\``);
   const method = memberName(callee) ?? "";
   const object = unwrap(callee.object);
-  const binding = object.type === "Identifier" ? importOf(state, object, where) : undefined;
-  const alias = binding && viteAlias(state, binding.source);
-  if (binding && alias) {
-    if (alias.path && binding.imported === "*" && where.unit)
-      return callImport(state, binding.source, method, args, path, where, where.unit.file);
+  const imported = object.type === "Identifier" ? importOf(state, object, where) : undefined;
+  const alias = imported && viteAlias(state, imported.source);
+  if (imported && alias) {
+    if (alias.path && imported.imported === "*" && where.unit)
+      return callImport(state, imported.source, method, args, path, where, where.unit.file);
     return unknown(`the result of \`${sourceText(state, callee, where)}()\``);
   }
   if (method === "codeToHtml" && isShiki(state, object, where)) return TRUSTED;
-  const imported = binding;
   if (
     method === "escape" &&
     imported &&
@@ -85,106 +95,128 @@ export function classifyCall(
       !imported &&
       object.type === "Identifier" &&
       object.name === "DOMPurify" &&
-      !resolves(state, object, where)
+      !resolveName(state, object, where)
     )
       return TRUSTED;
   }
   if (imported?.source === "marked" && MARKED_METHODS.has(method))
-    return rendered(state, args[0], "marked", where);
+    return rendered(state, args.at(0), "marked", where);
   if (MARKDOWN_IT_METHODS.has(method)) {
     const mode = markdownMode(state, object, where);
     if (mode === "safe") return TRUSTED;
-    if (mode === "html") return rendered(state, args[0], "markdown-it", where);
+    if (mode === "html") return rendered(state, args.at(0), "markdown-it", where);
     if (mode === "unknown") return unknown("a customized markdown-it renderer");
   }
-  if (method === "then" && FUNCTION_TYPES.has(unwrap(args[0])?.type))
-    return returns(state, args[0], path, where);
-  if (STRING_METHODS.has(method)) {
-    const receiver = classify(state, object, [], where);
-    if ((method === "replace" || method === "replaceAll") && escapesMarkup(args)) {
-      return receiver.trust === "trusted" ? TEXT : { ...receiver, escaped: "text" };
-    }
-    if (method === "concat" || method === "join") {
-      return compose(receiver, classifyAll(state, args, [], where, { composed: true }));
-    }
-    if (isText(receiver)) {
-      if (TEXT_PRESERVING_METHODS.has(method)) return receiver;
-      if (method === "replace" || method === "replaceAll") {
-        const search = unwrap(args[0]);
-        const replacement = unwrap(args[1]);
-        if (
-          search?.type === "Literal" &&
-          replacement?.type === "Literal" &&
-          typeof replacement.value === "string"
-        ) {
-          if (!replacement.value.includes("<")) return receiver;
-          if (
-            receiver.trust !== "trusted" &&
-            /^<(code|strong|em|b|i|span)>\$[1-9]<\/\1>$/.test(replacement.value)
-          ) {
-            return { ...receiver, escaped: "fragment" };
-          }
-        }
-      }
-    }
-    const source = withoutEscape(receiver);
-    return ARGUMENT_METHODS.has(method)
-      ? worst(source, withoutEscape(classifyAll(state, args, [], where)))
-      : source;
-  }
+  if (method === "then" && isFunctionNode(unwrap(args.at(0))))
+    return returns(state, args.at(0), path, where);
+  if (STRING_METHODS.has(method)) return stringMethod(state, method, object, args, where);
   if (ARRAY_PASSTHROUGH.has(method)) return classify(state, object, path, where);
-  if ((method === "map" || method === "flatMap") && FUNCTION_TYPES.has(unwrap(args[0])?.type))
-    return returns(state, args[0], collectionElementPath(path), where);
-  if (object.type === "Identifier" && object.name === "JSON" && !resolves(state, object, where))
-    return method === "stringify" ? classify(state, args[0], [], where) : unknown("`JSON.parse()`");
+  if ((method === "map" || method === "flatMap") && isFunctionNode(unwrap(args.at(0))))
+    return returns(state, args.at(0), collectionElementPath(path), where);
+  if (object.type === "Identifier" && object.name === "JSON" && !resolveName(state, object, where))
+    return method === "stringify"
+      ? classify(state, args.at(0), [], where)
+      : unknown("`JSON.parse()`");
   const receiver = classify(state, object, [], where);
   if (receiver.trust === "untrusted") return receiver;
   return unknown(`the result of \`${sourceText(state, callee, where)}()\``);
 }
 
+/** A string method call: what its result keeps of the receiver and of its arguments. */
+function stringMethod(
+  state: TracerState,
+  method: string,
+  object: Node,
+  args: Argument[],
+  where: Where,
+): HtmlSource {
+  const receiver = classify(state, object, [], where);
+  if ((method === "replace" || method === "replaceAll") && escapesMarkup(args)) {
+    return receiver.trust === "trusted" ? TEXT : { ...receiver, escaped: "text" };
+  }
+  if (method === "concat" || method === "join") {
+    return compose(receiver, classifyAll(state, args, [], where, { composed: true }));
+  }
+  if (isText(receiver)) {
+    if (TEXT_PRESERVING_METHODS.has(method)) return receiver;
+    if (method === "replace" || method === "replaceAll") {
+      const search = unwrap(args.at(0));
+      const replacement = unwrap(args.at(1));
+      if (
+        search?.type === "Literal" &&
+        replacement?.type === "Literal" &&
+        typeof replacement.value === "string"
+      ) {
+        if (!replacement.value.includes("<")) return receiver;
+        if (
+          receiver.trust !== "trusted" &&
+          /^<(code|strong|em|b|i|span)>\$[1-9]<\/\1>$/.test(replacement.value)
+        ) {
+          return { ...receiver, escaped: "fragment" };
+        }
+      }
+    }
+  }
+  const source = withoutEscape(receiver);
+  return ARGUMENT_METHODS.has(method)
+    ? worst(source, withoutEscape(classifyAll(state, args, [], where)))
+    : source;
+}
+
 function callName(
   state: TracerState,
-  callee: AnyNode,
-  args: AnyNode[],
+  callee: NodeOf<"Identifier">,
+  args: Argument[],
   path: string[],
   where: Where,
 ): HtmlSource {
-  const name: string = callee.name;
-  let variable: ScopeVariable | undefined;
-  if (where.template) {
-    if (where.template.has(name)) return unknown(`the result of \`${name}()\``);
-    variable = (state.sfc && moduleVariable(state.sfc, name)) || undefined;
-  } else {
-    variable = where.unit?.script.references.get(callee)?.resolved ?? undefined;
-    const unit = where.unit;
-    if (unit && vueApiCall(unit.script, callee, UNWRAP_CALLS))
-      return classify(state, args[0], [], where);
-    if (unit && vueApiCall(unit.script, callee, REACTIVE_CALLS))
-      return classify(state, args[0], path, where);
+  const name = callee.name;
+  if (where.template?.has(name)) return unknown(`the result of \`${name}()\``);
+  const unit = where.unit;
+  if (!where.template && unit) {
+    if (vueApiCall(unit.script, callee, UNWRAP_CALLS))
+      return classify(state, args.at(0), [], where);
+    if (vueApiCall(unit.script, callee, REACTIVE_CALLS))
+      return classify(state, args.at(0), path, where);
   }
-  if (!variable) return callGlobal(state, name, args, path, where);
-  return callVariable(state, variable, args, path, where, where.unit!);
+  const variable = resolveName(state, callee, where);
+  // A name resolves in a unit's scope: the SFC's for a template, else `where.unit`'s.
+  if (variable && unit) return callVariable(state, variable, args, path, where, unit);
+  return callGlobal(state, name, args, path, where);
+}
+
+/** A function that `function f()` declares, including overload signatures. */
+function isDeclaredFunction(node: Node): node is FunctionNode {
+  return (
+    node.type === "FunctionDeclaration" ||
+    node.type === "TSDeclareFunction" ||
+    node.type === "TSEmptyBodyFunctionExpression"
+  );
 }
 
 function callVariable(
   state: TracerState,
   variable: ScopeVariable,
-  args: AnyNode[],
+  args: Argument[],
   path: string[],
   caller: Where,
   unit: Unit,
 ): HtmlSource {
-  const definition = variable.defs[0] as AnyNode;
+  const definition = variable.defs.at(0);
   if (variable.references.some((reference) => !reference.init && reference.isWrite()))
     return unknown(`a reassigned callable \`${variable.name}\``);
   if (definition?.type === "ImportBinding") {
     const { source, imported } = importBinding(definition);
     return callImport(state, source, imported, args, path, caller, unit.file);
   }
-  if (definition?.type === "FunctionName")
-    return callFunction(state, definition.node, args, path, caller, unit);
-  if (definition?.type === "Variable" && FUNCTION_TYPES.has(unwrap(definition.node.init)?.type))
-    return callFunction(state, unwrap(definition.node.init), args, path, caller, unit);
+  if (definition?.type === "FunctionName") {
+    const fn = scopeNode(definition.node);
+    if (isDeclaredFunction(fn)) return callFunction(state, fn, args, path, caller, unit);
+  }
+  if (definition?.type === "Variable") {
+    const init = unwrap(declaratorOf(definition).init);
+    if (isFunctionNode(init)) return callFunction(state, init, args, path, caller, unit);
+  }
   if (isI18nComposerTranslation(variable, unit)) {
     const translation = classifyTranslation(state, args, caller);
     if (translation) return translation;
@@ -192,10 +224,10 @@ function callVariable(
   return unknown(`the result of \`${variable.name}()\``);
 }
 
-function callFunction(
+export function callFunction(
   state: TracerState,
-  fn: AnyNode,
-  args: AnyNode[],
+  fn: FunctionNode,
+  args: Argument[],
   path: string[],
   caller: Where,
   unit: Unit,
@@ -204,13 +236,15 @@ function callFunction(
   state.active.add(fn);
   try {
     const params = new Map<ScopeVariable, (path: string[]) => HtmlSource>();
-    const declared = unit.script.scopeManager.getDeclaredVariables(fn);
-    fn.params.forEach((param: AnyNode, index: number) => {
+    const declared = declaredVariables(unit.script, fn);
+    fn.params.forEach((param, index) => {
       const id = param.type === "AssignmentPattern" ? param.left : param;
       if (id.type !== "Identifier") return;
-      const variable = declared.find((candidate) => candidate.identifiers.includes(id));
+      const variable = declared.find((candidate) =>
+        candidate.identifiers.some((identifier) => scopeNode(identifier) === id),
+      );
       if (!variable) return;
-      const arg = args[index];
+      const arg = args.at(index);
       params.set(variable, (selected) =>
         arg
           ? arg.type === "SpreadElement"
@@ -227,11 +261,11 @@ function callFunction(
   }
 }
 
-function callImport(
+export function callImport(
   state: TracerState,
   source: string,
   imported: string,
-  args: AnyNode[],
+  args: Argument[],
   path: string[],
   caller: Where,
   from: string,
@@ -241,19 +275,21 @@ function callImport(
   if (!viteAlias(state, source) && !isLocalSpecifier(source)) {
     const known = PACKAGE_CALLS.find((call) => call.name === imported && call.source.test(source));
     if (known?.effect === "trusted") return TRUSTED;
-    if (known?.effect === "markdown") return rendered(state, args[0], known.label!, caller);
-    if (UNTRUSTED_CALLS.has(imported)) return untrustedCall(state, imported, args);
+    if (known?.effect === "markdown") return rendered(state, args.at(0), known.label, caller);
+    if (UNTRUSTED_CALLS.has(imported)) return untrustedCall(imported, args);
     if (ASYNC_DATA.has(imported)) return asyncData(state, args, caller);
   }
   const file = resolveModule(state, from, source);
   const unit = file && loadUnit(state, file);
   if (unit) {
-    const target = exportedBinding(state, unit, imported);
+    const target = exportedBinding(unit, imported);
     if (target && "variable" in target)
       return callVariable(state, target.variable, args, path, caller, unit);
     if (target && "source" in target)
       return callImport(state, target.source, target.imported, args, path, caller, unit.file);
-    if (target) return callFunction(state, target.node, args, path, caller, unit);
+    // A default export that is not a function, such as an object, has no result to trace.
+    if (target && isFunctionNode(target.node))
+      return callFunction(state, target.node, args, path, caller, unit);
   }
   return unresolved;
 }
@@ -261,7 +297,7 @@ function callImport(
 function callGlobal(
   state: TracerState,
   name: string,
-  args: AnyNode[],
+  args: Argument[],
   path: string[],
   where: Where,
 ): HtmlSource {
@@ -269,10 +305,10 @@ function callGlobal(
     const translation = classifyTranslation(state, args, where);
     if (translation) return translation;
   }
-  if (UNTRUSTED_CALLS.has(name)) return untrustedCall(state, name, args);
+  if (UNTRUSTED_CALLS.has(name)) return untrustedCall(name, args);
   if (ASYNC_DATA.has(name)) return asyncData(state, args, where);
   if (PASS_GLOBALS.has(name)) {
-    const source = classify(state, args[0], [], where);
+    const source = classify(state, args.at(0), [], where);
     return name === "String" ? source : withoutEscape(source);
   }
   if (SAFE_GLOBALS.has(name)) return TRUSTED;
@@ -285,98 +321,101 @@ function callGlobal(
 /**
  * Without a request or response override, a fixed same-app fetch has an unknown response source.
  */
-function untrustedCall(state: TracerState, name: string, args: AnyNode[]): HtmlSource {
+function untrustedCall(name: string, args: Argument[]): HtmlSource {
   if (APP_FETCH_CALLS.has(name) && args.length <= 2) {
-    const path = literalString(args[0]);
-    if (isAppPath(path) && (!args[1] || hasFixedFetchOptions(unwrap(args[1]))))
+    const path = literalString(args.at(0));
+    const options = args.at(1);
+    if (isAppPath(path) && (!options || hasFixedFetchOptions(unwrap(options))))
       return unknown(`the response of \`${name}("${path}")\` from the app's own API`);
   }
   return untrusted(`\`${name}()\``);
 }
 
-function asyncData(state: TracerState, args: AnyNode[], where: Where): HtmlSource {
-  const handler = args.find((arg) => FUNCTION_TYPES.has(unwrap(arg)?.type));
+function asyncData(state: TracerState, args: Argument[], where: Where): HtmlSource {
+  const handler = args.find((arg) => isFunctionNode(unwrap(arg)));
   return handler ? returns(state, handler, [], where) : unknown("an `useAsyncData()` handler");
 }
 
-function rendered(state: TracerState, input: AnyNode, renderer: string, where: Where): HtmlSource {
+function rendered(
+  state: TracerState,
+  input: Node | undefined,
+  renderer: string,
+  where: Where,
+): HtmlSource {
   const result = input ? classify(state, input, [], where) : TRUSTED;
   return result.trust === "trusted"
     ? withoutEscape(result)
     : { ...withoutEscape(result), via: result.via ?? renderer };
 }
 
-/** The module an identifier was imported from, when the identifier is an import binding. */
-function importOf(state: TracerState, node: AnyNode, where: Where) {
-  const variable = where.template
-    ? state.sfc && moduleVariable(state.sfc, node.name)
-    : where.unit?.script.references.get(node)?.resolved;
-  const definition = variable?.defs[0] as AnyNode;
-  return definition?.type === "ImportBinding" ? importBinding(definition) : undefined;
+/** The variable a name resolves to: by name in the SFC for a template, else by scope. */
+export function resolveName(
+  state: TracerState,
+  node: NodeOf<"Identifier">,
+  where: Where,
+): ScopeVariable | undefined {
+  if (where.template) return state.sfc ? moduleVariable(state.sfc, node.name) : undefined;
+  return where.unit?.script.references.get(node)?.resolved ?? undefined;
 }
 
-function resolves(state: TracerState, node: AnyNode, where: Where): boolean {
-  return where.template
-    ? !!state.sfc && !!moduleVariable(state.sfc, node.name)
-    : !!where.unit?.script.references.get(node)?.resolved;
+/** The module an identifier was imported from, when the identifier is an import binding. */
+function importOf(state: TracerState, node: NodeOf<"Identifier">, where: Where) {
+  return importOfVariable(resolveName(state, node, where));
 }
 
 function isShiki(
   state: TracerState,
-  node: AnyNode,
+  input: Node | null | undefined,
   where: Where,
-  seen = new Set<unknown>(),
+  seen = new Set<ScopeVariable>(),
 ): boolean {
-  node = unwrap(node);
+  const node = unwrap(input);
   if (node?.type === "AwaitExpression") return isShiki(state, node.argument, where, seen);
   if (node?.type === "CallExpression") {
     const factory = unwrap(node.callee);
-    const origin = factory?.type === "Identifier" ? importOf(state, factory, where) : undefined;
+    const origin = factory.type === "Identifier" ? importOf(state, factory, where) : undefined;
     return (
       !!origin &&
       !viteAlias(state, origin.source) &&
       /^(?:shiki(?:\/|$)|@shikijs\/)/.test(origin.source) &&
-      new Set(["createHighlighter", "createHighlighterCore", "getHighlighter"]).has(origin.imported)
+      SHIKI_FACTORIES.has(origin.imported)
     );
   }
   if (node?.type !== "Identifier") return false;
-  const variable = where.template
-    ? state.sfc && moduleVariable(state.sfc, node.name)
-    : where.unit?.script.references.get(node)?.resolved;
+  const variable = resolveName(state, node, where);
   if (!variable || seen.has(variable)) return false;
   seen.add(variable);
   if (variable.references.some((reference) => !reference.init && reference.isWrite())) return false;
-  const definition = variable.defs[0] as AnyNode;
-  return definition?.type === "Variable" && isShiki(state, definition.node.init, where, seen);
+  const definition = variable.defs.at(0);
+  return (
+    definition?.type === "Variable" && isShiki(state, declaratorOf(definition).init, where, seen)
+  );
 }
 
 function markdownMode(
   state: TracerState,
-  node: AnyNode,
+  node: Node,
   where: Where,
 ): "safe" | "html" | "unknown" | null {
   if (node.type !== "Identifier") return null;
-  const variable = where.template
-    ? state.sfc && moduleVariable(state.sfc, node.name)
-    : where.unit?.script.references.get(node)?.resolved;
-  const definition = variable?.defs[0] as AnyNode;
-  if (definition?.type !== "Variable") return null;
-  const init = unwrap(definition.node.init);
+  const variable = resolveName(state, node, where);
+  const definition = variable?.defs.at(0);
+  if (!variable || definition?.type !== "Variable") return null;
+  const init = unwrap(declaratorOf(definition).init);
   if (init?.type !== "NewExpression" && init?.type !== "CallExpression") return null;
   const factory = unwrap(init.callee);
-  if (factory?.type !== "Identifier") return null;
+  if (factory.type !== "Identifier") return null;
   const unit = where.template ? state.sfc : where.unit;
-  const origin = unit?.script.references.get(factory)?.resolved?.defs[0] as AnyNode;
   if (
-    origin?.type !== "ImportBinding" ||
-    importBinding(origin).source !== "markdown-it" ||
+    !unit ||
+    importOfVariable(unit.script.references.get(factory)?.resolved)?.source !== "markdown-it" ||
     viteAlias(state, "markdown-it")
   )
     return null;
-  for (const reference of variable!.references) {
+  for (const reference of variable.references) {
     if (reference.init) continue;
-    const member = unit!.script.parent(reference.identifier);
-    const call = unit!.script.parent(member);
+    const member = unit.script.parent(reference.identifier);
+    const call = unit.script.parent(member);
     if (
       reference.isWrite() ||
       member?.type !== "MemberExpression" ||
@@ -389,15 +428,15 @@ function markdownMode(
   let mode: "safe" | "html" = "safe";
   for (const argument of init.arguments) {
     const arg = unwrap(argument);
-    if (arg?.type === "Literal" && typeof arg.value === "string") {
+    if (arg.type === "Literal" && typeof arg.value === "string") {
       if (!["default", "zero", "commonmark"].includes(arg.value)) return "unknown";
       mode = arg.value === "commonmark" ? "html" : "safe";
-    } else if (arg?.type === "ObjectExpression") {
+    } else if (arg.type === "ObjectExpression") {
       for (const property of arg.properties) {
         if (property.type !== "Property" || property.computed) return "unknown";
         if (propertyName(property.key) !== "html") return "unknown";
         const value = unwrap(property.value);
-        if (value?.type !== "Literal" || typeof value.value !== "boolean") return "unknown";
+        if (value.type !== "Literal" || typeof value.value !== "boolean") return "unknown";
         mode = value.value ? "html" : "safe";
       }
     } else return "unknown";

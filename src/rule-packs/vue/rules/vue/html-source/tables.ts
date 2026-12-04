@@ -1,5 +1,3 @@
-type Effect = "trusted" | "untrusted" | "markdown";
-
 /** Calls whose result a visitor, a request, or the browser's storage controls. */
 export const UNTRUSTED_CALLS = new Set([
   "useRoute",
@@ -49,12 +47,9 @@ export const ASYNC_DATA = new Set(["useAsyncData", "useLazyAsyncData"]);
  * Imported functions whose output is safe HTML (an escaping highlighter, a QR code drawn from
  * shapes, a sanitizer) or a Markdown renderer, which passes raw HTML in its input through.
  */
-export const PACKAGE_CALLS: Array<{
-  source: RegExp;
-  name: string;
-  effect: Effect;
-  label?: string;
-}> = [
+export const PACKAGE_CALLS: Array<
+  { source: RegExp; name: string } & ({ effect: "trusted" } | { effect: "markdown"; label: string })
+> = [
   { source: /^(?:shiki|@shikijs\/)/, name: "codeToHtml", effect: "trusted" },
   { source: /^uqr$/, name: "renderSVG", effect: "trusted" },
   { source: /^(?:isomorphic-)?dompurify$/, name: "sanitize", effect: "trusted" },
@@ -167,11 +162,6 @@ export const DOCUMENT_SOURCES = new Set([
   "documentURI",
   "baseURI",
   "location",
-]);
-export const FUNCTION_TYPES = new Set([
-  "ArrowFunctionExpression",
-  "FunctionExpression",
-  "FunctionDeclaration",
 ]);
 export const SCRIPT_EXTENSIONS = [".ts", ".js", ".mts", ".mjs", ".tsx", ".jsx"];
 export const LOCALE_WRITES = new Set(["mergeLocaleMessage", "setLocaleMessage"]);

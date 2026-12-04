@@ -1,8 +1,10 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import type { ImportBindingDefinition } from "@typescript-eslint/scope-manager";
+import type { ExportDefaultDeclarationKind, ModuleExportName } from "oxc-parser";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "pathe";
 import { minVersion, validRange } from "semver";
 import { parseDocument } from "yaml";
-import type { RuleContext } from "../../../../../core/index.js";
+import { isFunctionNode } from "../../../../../core/ast.js";
+import type { NuxtProjectInfo, RuleContext } from "../../../../../core/index.js";
 import { appAliases, sourcePath } from "../../../../../core/internal/nuxt-import-paths.js";
 import {
   analyzeScript,
@@ -15,15 +17,15 @@ import {
   type StaticViteAlias,
 } from "../../../../vite/rules/static-aliases.js";
 import { readNuxtConfigObject } from "../i18n-locales.js";
-import { indexScriptScope, propertyName } from "../vue-api.js";
+import { indexScriptScope } from "../vue-api.js";
 import { type HtmlSource, type Unit, TRUSTED, unknown, type TracerState } from "./state.js";
 import { importBinding, moduleVariable, isLocalSpecifier } from "./syntax.js";
-import { UNTRUSTED_CALLS, FUNCTION_TYPES, SCRIPT_EXTENSIONS, MAX_STEPS } from "./tables.js";
+import { UNTRUSTED_CALLS, SCRIPT_EXTENSIONS, MAX_STEPS } from "./tables.js";
 import { classify, classifyVariable } from "./values.js";
 
 export function importedValue(
   state: TracerState,
-  definition: AnyNode,
+  definition: ImportBindingDefinition,
   path: string[],
   unit: Unit,
 ): HtmlSource {
@@ -63,12 +65,12 @@ function moduleValue(
   if (seen.has(binding)) return unresolved;
   seen.add(binding);
   const target = loadUnit(state, file);
-  const exported = target && exportedBinding(state, target, imported);
+  const exported = target && exportedBinding(target, imported);
   if (exported && "variable" in exported)
     return classifyVariable(state, exported.variable, path, { unit: target });
-  if (exported && "node" in exported && !FUNCTION_TYPES.has(exported.node.type))
+  if (exported && "node" in exported && !isFunctionNode(exported.node))
     return classify(state, exported.node, path, { unit: target });
-  if (exported && "source" in exported && target) {
+  if (exported && "source" in exported) {
     const value = moduleValue(state, exported.source, exported.imported, path, target.file, seen);
     return value.trust === "unknown" ? unresolved : value;
   }
@@ -85,7 +87,7 @@ export function autoImport(
   if (entry && !entry.type)
     return { source: entry.from, imported: entry.name, from: state.ctx.file.path };
   if (nuxt.autoImportsAuthoritative) return null;
-  const dirs = nuxtSourceDirs(state.ctx).flatMap((dir) =>
+  const dirs = nuxtSourceDirs(state.ctx, nuxt).flatMap((dir) =>
     ["utils", "composables"].map((kind) => join(dir, kind)),
   );
   const shared = nuxtSharedDir(state.ctx);
@@ -104,8 +106,8 @@ export function autoImport(
         (_, letter: string) => letter.toUpperCase(),
       );
       const imports = [
-        ...(exportedBinding(state, unit, name) ? [name] : []),
-        ...(defaultName === name && exportedBinding(state, unit, "default") ? ["default"] : []),
+        ...(exportedBinding(unit, name) ? [name] : []),
+        ...(defaultName === name && exportedBinding(unit, "default") ? ["default"] : []),
       ];
       for (const imported of imports) {
         if (target) return null;
@@ -164,7 +166,8 @@ export function resolveModule(state: TracerState, from: string, source: string):
 }
 
 export function loadUnit(state: TracerState, file: string): Unit | null {
-  if (state.units.has(file)) return state.units.get(file)!;
+  const cached = state.units.get(file);
+  if (cached !== undefined) return cached;
   const text = state.ctx.fs.readText(file);
   const scope = text === undefined ? null : analyzeScript(text, scopeDialect(file));
   const unit = scope ? { file, script: indexScriptScope(scope) } : null;
@@ -174,40 +177,51 @@ export function loadUnit(state: TracerState, file: string): Unit | null {
 
 /** What a module exports as `name`: a local binding, a default export, or a re-export. */
 export function exportedBinding(
-  state: TracerState,
   unit: Unit,
   name: string,
-): { variable: ScopeVariable } | { node: AnyNode } | { source: string; imported: string } | null {
-  for (const statement of unit.script.ast.body as AnyNode[]) {
+):
+  | { variable: ScopeVariable }
+  | { node: ExportDefaultDeclarationKind }
+  | { source: string; imported: string }
+  | null {
+  const bound = (local: string | undefined) => {
+    const variable = local === undefined ? undefined : moduleVariable(unit, local);
+    return variable ? { variable } : null;
+  };
+  for (const statement of unit.script.ast.body) {
     if (statement.type === "ExportDefaultDeclaration" && name === "default") {
       const declaration = statement.declaration;
-      if (declaration.id && moduleVariable(unit, declaration.id.name))
-        return { variable: moduleVariable(unit, declaration.id.name)! };
-      if (declaration.type === "Identifier" && moduleVariable(unit, declaration.name))
-        return { variable: moduleVariable(unit, declaration.name)! };
-      return { node: declaration };
+      const local =
+        "id" in declaration
+          ? declaration.id?.name
+          : declaration.type === "Identifier"
+            ? declaration.name
+            : undefined;
+      return bound(local) ?? { node: declaration };
     }
     if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") continue;
     const declaration = statement.declaration;
     if (declaration?.type === "FunctionDeclaration" && declaration.id?.name === name)
-      return { variable: moduleVariable(unit, name)! };
+      return bound(name);
     if (declaration?.type === "VariableDeclaration")
       for (const declarator of declaration.declarations)
-        if (declarator.id.type === "Identifier" && declarator.id.name === name)
-          return { variable: moduleVariable(unit, name)! };
-    for (const specifier of statement.specifiers ?? []) {
-      if (propertyName(specifier.exported) !== name) continue;
-      const local = propertyName(specifier.local)!;
+        if (declarator.id.type === "Identifier" && declarator.id.name === name) return bound(name);
+    for (const specifier of statement.specifiers) {
+      if (exportName(specifier.exported) !== name) continue;
+      const local = exportName(specifier.local);
       if (statement.source) return { source: statement.source.value, imported: local };
-      const variable = moduleVariable(unit, local);
-      return variable ? { variable } : null;
+      return bound(local);
     }
   }
   return null;
 }
 
-function nuxtSourceDirs(ctx: RuleContext): string[] {
-  const nuxt = ctx.project.nuxt!;
+/** Kept local: core/ast.ts has no export-name helper yet. */
+function exportName(name: ModuleExportName): string {
+  return name.type === "Literal" ? name.value : name.name;
+}
+
+function nuxtSourceDirs(ctx: RuleContext, nuxt: NuxtProjectInfo): string[] {
   const roots = [
     nuxt.appDir,
     ...nuxt.layers.map((layer) => layer.srcDir ?? layer.root),

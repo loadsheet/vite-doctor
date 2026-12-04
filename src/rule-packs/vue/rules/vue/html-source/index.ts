@@ -1,4 +1,4 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import type { Node } from "../../../../../core/ast.js";
 import type { RuleContext } from "../../../../../core/index.js";
 import { indexedScript } from "../vue-api.js";
 import { type HtmlSource, type TemplateLocals, TRUSTED, type TracerState } from "./state.js";
@@ -31,7 +31,7 @@ export class HtmlSourceTracer {
     };
   }
 
-  templateExpression(node: AnyNode, locals: TemplateLocals): HtmlSource {
+  templateExpression(node: Node, locals: TemplateLocals): HtmlSource {
     this.state.steps = 0;
     const source = classify(this.state, node, [], { unit: this.state.sfc, template: locals });
     return source.trust !== "trusted" && source.escaped ? TRUSTED : source;
