@@ -1,9 +1,7 @@
 import type { ImportGraph, ImportGraphEdge, RuleContext } from "../../../../core/index.js";
-import {
-  computedSetterInvocations,
-  isBrowserGlobalAvailabilityGuarded,
-  namedImportSource,
-} from "../../../../core/internal/doctor-helpers.js";
+import { computedSetterInvocations } from "../../../../core/internal/doctor-helpers/server-values.js";
+import { isBrowserGlobalAvailabilityGuarded } from "../../../../core/internal/doctor-helpers/guard-context.js";
+import { namedImportSource } from "../../../../core/internal/doctor-helpers/framework-calls.js";
 import { nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
 import {
   classifyExecutionEvidence,

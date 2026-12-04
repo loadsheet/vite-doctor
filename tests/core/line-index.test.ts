@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { createHelpers } from "../../src/core/internal/doctor-helpers.js";
+import { createHelpers } from "../../src/core/internal/doctor-helpers/index.js";
 import { lineColumnAt } from "../../src/core/internal/line-index.js";
 
 function sliceSplitReference(source: string, offset: number) {

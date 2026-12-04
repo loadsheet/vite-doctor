@@ -1,7 +1,7 @@
 import type { Expression } from "oxc-parser";
 import { relative, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
-import { namedImportSource } from "../../../core/internal/doctor-helpers.js";
+import { namedImportSource } from "../../../core/internal/doctor-helpers/framework-calls.js";
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
 import { isRecord } from "../../../core/internal/utils.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";

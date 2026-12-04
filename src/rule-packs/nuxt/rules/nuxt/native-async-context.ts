@@ -1,6 +1,6 @@
 import { relative } from "pathe";
 import type { ImportGraphEdge, RuleContext } from "../../../../core/index.js";
-import { isNuxtAppCall } from "../../../../core/internal/doctor-helpers.js";
+import { isNuxtAppCall } from "../../../../core/internal/doctor-helpers/nuxt-hooks.js";
 import { appAliases, sourcePath } from "../../../../core/internal/nuxt-import-paths.js";
 import { parseScript } from "../../../../core/internal/script.js";
 import { parseSfcFile } from "../../../../core/internal/sfc.js";

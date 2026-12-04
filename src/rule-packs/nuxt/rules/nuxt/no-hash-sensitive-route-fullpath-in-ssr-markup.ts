@@ -250,7 +250,7 @@ function usesFullPath(
         );
       }
       const binding = templateBinding(node);
-      if (binding?.init) {
+      if (binding?.type === "VariableDeclarator" && binding.init) {
         let parent = parentOf(node);
         while (parent && unwrapExpression(parent, TYPE_AND_PARENS) === node)
           parent = parentOf(parent);

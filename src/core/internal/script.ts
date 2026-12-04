@@ -14,10 +14,9 @@ export function parseScriptSync(
   options = { sourceType: "unambiguous", ...options };
   if (rawTransfer) {
     try {
-      return parseSync(file, source, {
-        ...options,
-        experimentalRawTransfer: true,
-      } as ParserOptions);
+      // oxc reads `experimentalRawTransfer` but does not declare it in ParserOptions.
+      const rawOptions = { ...options, experimentalRawTransfer: true };
+      return parseSync(file, source, rawOptions);
     } catch {
       // Raw transfer reserves 6 GiB of virtual memory per buffer; hosts that refuse that reservation
       // keep working on the slower JSON transfer path.

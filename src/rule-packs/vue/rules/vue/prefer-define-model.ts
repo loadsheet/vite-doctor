@@ -1,7 +1,7 @@
 import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { namedImportSource } from "../../../../core/internal/doctor-helpers.js";
+import { namedImportSource } from "../../../../core/internal/doctor-helpers/framework-calls.js";
 import { literalStrings, localTypes, propertyKey, typeMembers } from "./macro-types.js";
 import { parentOf } from "../../../../core/ast.js";
 

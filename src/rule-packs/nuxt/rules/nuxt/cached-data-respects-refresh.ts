@@ -546,7 +546,8 @@ function staticString(node: AnyNode): string | undefined {
 function refreshNuxtDataCall(ctx: RuleContext, key: string | undefined): AnyNode {
   let found: AnyNode = null;
   walkScriptLocal(ctx.file.scriptAst, (node) => {
-    if (found || !ctx.helpers.isCall(node, "refreshNuxtData")) return;
+    if (found || node.type !== "CallExpression" || !ctx.helpers.isCall(node, "refreshNuxtData"))
+      return;
     const first = unwrap(node.arguments?.[0]);
     if (!first) found = node;
     else if (key === undefined) return;

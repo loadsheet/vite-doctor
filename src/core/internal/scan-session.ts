@@ -35,7 +35,7 @@ import {
   selectSourceInventory,
 } from "./source-inventory.js";
 import type { AvailableGitChangeInventory } from "./git-change-ranges.js";
-import { createHelpers } from "./doctor-helpers.js";
+import { createHelpers } from "./doctor-helpers/index.js";
 import { RuleInputs } from "./rule-inputs.js";
 import type { FileRuleWorkers } from "./file-rule-shards.js";
 import {
@@ -67,7 +67,7 @@ export interface RuleRegistry {
   rules: DoctorRule[];
   inventoryContributors: ProjectInventoryContributor[];
   runtimeEvidenceContributors: RuntimeEvidenceContributor[];
-  sources: EvidenceSource[];
+  sources: EvidenceSource<unknown>[];
 }
 
 export interface ScanSession {

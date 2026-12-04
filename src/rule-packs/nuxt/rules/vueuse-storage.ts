@@ -4,7 +4,7 @@ import {
   type RuleContext,
   type RuleVisitor,
 } from "../../../core/index.js";
-import { isClientGuardedExecution } from "../../../core/internal/doctor-helpers.js";
+import { isClientGuardedExecution } from "../../../core/internal/doctor-helpers/guard-context.js";
 import { runVisitors } from "../../../core/internal/rule-runner.js";
 import {
   analyzeScript,
@@ -424,7 +424,8 @@ async function storeKeysReachRender(
           ("name" in definition.node.imported
             ? definition.node.imported.name
             : definition.node.imported.value) === exported;
-      if (matches && keys.some((key) => isRenderedTemplateName(consumer, node.id.name, key)))
+      const name = node.id.name;
+      if (matches && keys.some((key) => isRenderedTemplateName(consumer, name, key)))
         rendered = true;
     });
     if (rendered) return true;

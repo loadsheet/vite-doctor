@@ -9,7 +9,7 @@ import type {
 export const REDACTED = "<redacted>";
 
 export interface EvidenceSourceFlag {
-  source: EvidenceSource;
+  source: EvidenceSource<unknown>;
   option: string;
   definition: EvidenceSourceOption;
   /** `--<source>-<option>`, kebab-case. */
@@ -17,7 +17,7 @@ export interface EvidenceSourceFlag {
 }
 
 /** A source name becomes a CLI flag prefix and a Runtime Evidence key. */
-export function assertEvidenceSourceNames(sources: readonly EvidenceSource[]): void {
+export function assertEvidenceSourceNames(sources: readonly EvidenceSource<unknown>[]): void {
   for (const { name } of sources) {
     if (!/^[a-z][a-z0-9-]*$/.test(name))
       throw new Error(
@@ -26,7 +26,9 @@ export function assertEvidenceSourceNames(sources: readonly EvidenceSource[]): v
   }
 }
 
-export function evidenceSourceFlags(sources: readonly EvidenceSource[]): EvidenceSourceFlag[] {
+export function evidenceSourceFlags(
+  sources: readonly EvidenceSource<unknown>[],
+): EvidenceSourceFlag[] {
   return sources.flatMap((source) =>
     Object.entries(source.options ?? {}).map(([option, definition]) => {
       const flag = `--${kebab(source.name)}-${kebab(option)}`;
@@ -43,7 +45,7 @@ export function evidenceSourceInputs(
   declarations: readonly EvidenceSourceFlag[],
   flags: ReadonlyMap<string, string[]>,
 ): Record<string, unknown> | undefined {
-  const bySource = new Map<EvidenceSource, Map<string, string[]>>();
+  const bySource = new Map<EvidenceSource<unknown>, Map<string, string[]>>();
   for (const { source, option, definition, flag } of declarations) {
     const list = flags.get(flag);
     if (!list) continue;
@@ -72,10 +74,10 @@ export function evidenceSourceInputs(
   return inputs.size ? Object.fromEntries(inputs) : undefined;
 }
 
-type RequestedSource = { source: EvidenceSource; input: unknown };
+type RequestedSource = { source: EvidenceSource<unknown>; input: unknown };
 
 export async function validateEvidenceSources(
-  sources: readonly EvidenceSource[],
+  sources: readonly EvidenceSource<unknown>[],
   inputs: DoctorRunOptions["sources"],
 ): Promise<RequestedSource[]> {
   const byName = new Map(sources.map((source) => [source.name, source]));
@@ -102,7 +104,10 @@ export async function collectEvidenceSources(
   fetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init),
   cliFlags?: DoctorRunOptions["evidenceSourceCliFlags"],
 ): Promise<EvidenceSourceRun[]> {
-  async function collect(source: EvidenceSource, input: unknown): Promise<EvidenceSourceRun> {
+  async function collect(
+    source: EvidenceSource<unknown>,
+    input: unknown,
+  ): Promise<EvidenceSourceRun> {
     const { name } = source;
     const result = await source.collect(input, { project, fetch });
     project.runtimeEvidence = { ...project.runtimeEvidence, [name]: result.evidence };
@@ -128,7 +133,7 @@ export async function collectEvidenceSources(
 }
 
 function sourceArgs(
-  source: EvidenceSource,
+  source: EvidenceSource<unknown>,
   input: unknown,
   cliFlags: DoctorRunOptions["evidenceSourceCliFlags"],
 ): string[] {

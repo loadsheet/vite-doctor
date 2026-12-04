@@ -11,13 +11,13 @@ import type {
 } from "../../../../core/index.js";
 // oxlint-disable-next-line no-restricted-imports -- callers must respect the authored source exclusions.
 import { DEFAULT_EXCLUDE } from "../../../../core/internal/source-inventory.js";
+import { isClientGuardedExecution } from "../../../../core/internal/doctor-helpers/guard-context.js";
+import { isClientOnlyNuxtHookCallback } from "../../../../core/internal/doctor-helpers/nuxt-hooks.js";
 import {
-  isClientGuardedExecution,
-  isClientOnlyNuxtHookCallback,
   isDeferredVueWatcherCallback,
   isDeferredVueUseWatcherCallback,
-  isFrameworkApiReference,
-} from "../../../../core/internal/doctor-helpers.js";
+} from "../../../../core/internal/doctor-helpers/watchers.js";
+import { isFrameworkApiReference } from "../../../../core/internal/doctor-helpers/framework-calls.js";
 import { createLocalEvidence, expression } from "../../../typescript/rules/local-evidence.js";
 import { loadVueCompilerSfc } from "../../../../core/internal/lazy-parsers.js";
 import { parseVueScripts } from "../../../../core/internal/sfc.js";
