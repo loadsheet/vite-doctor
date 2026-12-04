@@ -100,9 +100,12 @@ function resolveNuxtAliasBase(
   )
     return;
   const owner = localLayers
-    .map((source) => (source.srcDir && path.startsWith(`${source.srcDir}/`) ? source : undefined))
-    .filter((source) => source !== undefined)
-    .sort((left, right) => right.srcDir!.length - left.srcDir!.length)[0];
+    .filter(
+      (source): source is typeof source & { srcDir: string } =>
+        !!source.srcDir && path.startsWith(`${source.srcDir}/`),
+    )
+    .sort((left, right) => right.srcDir.length - left.srcDir.length)
+    .at(0);
   if (owner && local !== true && local !== false) return;
   const source = local === true && owner ? owner : primary;
   if (!source) return;

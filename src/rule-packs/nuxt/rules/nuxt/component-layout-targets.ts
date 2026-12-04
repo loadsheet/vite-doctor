@@ -36,6 +36,7 @@ class ComponentLayoutTargets {
       const path = relative(owner.srcDir, file);
       if (!path.startsWith("components/")) continue;
       const directories = path.split("/");
+      // split() returns at least one part.
       const name = directories.pop()!.replace(/(?:\.(?:global|client|server|island))*\.vue$/, "");
       const parts = directories.slice(1);
       if (name.toLowerCase() !== "index") parts.push(name);
@@ -57,7 +58,7 @@ class ComponentLayoutTargets {
         const name = edge.unresolvedNuxtName;
         if (edge.target || !name) continue;
         const files = candidates.get(`${owner}:${name}`) ?? [];
-        if (files.length === 1) this.inferred.set(edge, files[0]!);
+        if (files.length === 1) this.inferred.set(edge, files[0]);
       }
     }
   }

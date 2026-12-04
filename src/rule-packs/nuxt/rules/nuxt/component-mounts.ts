@@ -43,6 +43,7 @@ class ComponentMounts {
       if (/^(?:pages\/|layouts\/|(?:app|error)\.vue$)/.test(path)) this.entries.add(file);
       if (!path.startsWith("components/")) continue;
       const parts = path.slice("components/".length).split("/");
+      // split() returns at least one part.
       const name = parts.pop()!.replace(/(?:\.(?:global|client|server))*\.vue$/, "");
       if (name !== "index") parts.push(name);
       let tag = "";
