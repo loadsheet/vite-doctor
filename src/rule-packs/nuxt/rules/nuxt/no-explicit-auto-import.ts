@@ -178,6 +178,7 @@ async function bundledByNitro(ctx: RuleContext, aliases: Record<string, string>)
         resolve(ctx.project.root, entry.file),
       ),
       ...(nitroAutoImports?.plugins ?? []),
+      ...(nitroAutoImports?.taskHandlers ?? []),
     ];
     return reachableFrom(ctx, graph, aliases, seeds, true);
   });

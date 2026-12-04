@@ -303,6 +303,7 @@ async function withNitroManifest(
     handler?: string;
     apiDir?: string;
     nitroPlugins?: string[];
+    nitroTaskConfig?: { scheduledTasks: Record<string, string>; ignore: string[] };
     imports?: Record<string, unknown>;
     appImports?: Record<string, string | { name: string; file: string }>;
     appPlugins?: Array<{ file: string; mode: "server" | "all" }>;
@@ -424,6 +425,25 @@ export const createUnimport = (options) => ({ ...create(options), version });`,
       }),
     );
     const nitroHooks = new Map<string, () => Promise<void>>();
+    if (options.nitroTaskConfig) {
+      const { createNitro } = await import(
+        pathToFileURL(join(dirname(nitroPackage), "dist/core/index.mjs")).href
+      );
+      const nitro = await createNitro({
+        rootDir: root,
+        srcDir: join(root, "server"),
+        imports,
+        experimental: { tasks: true },
+        ...options.nitroTaskConfig,
+      });
+      try {
+        await hooks.get("nitro:init")!(nitro);
+        await check(root, () => nitro.hooks.callHook("compiled"));
+      } finally {
+        await nitro.close();
+      }
+      return;
+    }
     const cwd = options.relativeTransformPaths
       ? vi.spyOn(process, "cwd").mockReturnValue(root)
       : undefined;
@@ -611,6 +631,32 @@ test("only registered Nitro entries and their dependencies can drop explicit imp
       ]);
     },
     { serverBuilder: true, apiDir: "http", nitroPlugins: ["server/startup/init.ts"] },
+  ));
+
+test("enabled Nitro tasks and their dependencies can drop explicit imports", () =>
+  withNitroManifest(
+    {
+      "server/tasks/refresh.ts":
+        "import { useA } from '../utils/a'\nexport default () => [useA(), useTaskHelper()]\n",
+      "server/tasks/manual.ts": "import { useA } from '../utils/a'\nexport default () => useA()\n",
+      "server/tasks/ignored.ts": "import { useA } from '../utils/a'\nexport default () => useA()\n",
+      "server/utils/task-helper.ts":
+        "import { useA } from './a'\nexport const useTaskHelper = () => useA()\n",
+    },
+    async (root) => {
+      const result = await runViteDoctor({
+        root,
+        framework: "nuxt",
+        rules: "nuxt/imports/no-explicit-auto-import",
+        cache: false,
+      });
+      expect(result.diagnostics.map((item) => relative(root, item.file)).sort()).toEqual([
+        "server/tasks/manual.ts",
+        "server/tasks/refresh.ts",
+        "server/utils/task-helper.ts",
+      ]);
+    },
+    { nitroTaskConfig: { scheduledTasks: { "0 * * * *": "refresh" }, ignore: ["**/ignored.ts"] } },
   ));
 
 test("a workspace scan uses each Nuxt app's Nitro entries", async () => {

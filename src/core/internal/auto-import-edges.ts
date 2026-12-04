@@ -177,6 +177,7 @@ function seedManifestEntries(
   for (const file of [
     ...(manifest.resolvedServerHandlers ?? []).map((handler) => handler.file),
     ...(nuxt.nitroAutoImports?.plugins ?? []),
+    ...(nuxt.nitroAutoImports?.taskHandlers ?? []),
   ])
     enqueue(state, index.resolveFile(file), nuxt, true);
   const registrations = [

@@ -16,7 +16,7 @@ import {
   serializeKeyedComposables,
 } from "./auto-imports.js";
 import type { NuxtDoctorEvidence, NuxtManifestHost } from "./evidence.js";
-import { nitroPluginEvidence } from "./nitro.js";
+import { nitroPluginEvidence, nitroTaskHandlers } from "./nitro.js";
 import {
   clientOnlyRoutePages,
   flattenPages,
@@ -294,6 +294,7 @@ function routeRuleSection({ nuxt, evidence, rootDir }: ManifestContext) {
       ? toArray(evidence.nitroOptions.scanDirs).map((dir) => resolve(dir))
       : undefined,
     ...(evidence?.nitroOptions && nitroPluginEvidence(evidence, evidence.nitroOptions, rootDir)),
+    nitroTaskHandlers: nitroTaskHandlers(evidence),
     // A dev build mounts dev-only storage and skips production mounts, like `nitroPreset`.
     nitroStorage:
       evidence?.nitroOptions && !evidence.nitroOptions.dev

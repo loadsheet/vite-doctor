@@ -54,6 +54,8 @@ export type NitroOptions = {
   routeRules?: Record<string, { cache?: unknown }>;
   scanDirs?: string[];
   plugins?: string[];
+  experimental?: { tasks?: boolean };
+  tasks?: Record<string, { handler?: string }>;
   virtual?: Record<string, unknown>;
   storage?: Record<string, unknown>;
   kv?: Record<string, unknown>;

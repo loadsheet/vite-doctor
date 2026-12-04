@@ -157,6 +157,20 @@ export function createNitroRegistrationResolver(rootDir: string) {
   };
 }
 
+export function nitroTaskHandlers(evidence: NuxtDoctorEvidence | undefined): string[] | undefined {
+  if (!evidence) return;
+  const { nitroOptions: options } = evidence;
+  if (!options?.experimental?.tasks || !options.tasks) return;
+  const files = new Set<string>();
+  for (const { handler } of Object.values(options.tasks)) {
+    if (!handler) continue;
+    const path = resolveNitroAlias(handler, options.alias ?? {});
+    const file = evidence.resolveNitroRegistration?.(path);
+    if (file) files.add(file);
+  }
+  return [...files].sort();
+}
+
 export function nitroPluginEvidence(
   evidence: NuxtDoctorEvidence,
   options: NitroOptions,

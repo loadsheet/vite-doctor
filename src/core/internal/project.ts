@@ -300,6 +300,7 @@ async function detectNuxt(
           entries: manifest.nitroAutoImports as AutoImportEntry[] | undefined,
           scanDirs: manifest.nitroScanDirs?.map((dir) => resolve(root, dir)),
           plugins: manifest.nitroPlugins?.map((file) => resolve(root, file)),
+          taskHandlers: manifest.nitroTaskHandlers?.map((file) => resolve(root, file)),
           virtualPluginMounts: manifest.nitroVirtualPluginMounts,
           aliases: manifest.nitroAliases,
           customResolver: manifest.nitroAutoImportCustomResolver,
