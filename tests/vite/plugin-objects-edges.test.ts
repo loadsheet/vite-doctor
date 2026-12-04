@@ -210,10 +210,11 @@ export const c: Plugin = { [('name')]: 'c', load() {} }`,
   `);
 });
 
-test("a template-literal key in a Vite config destructure declares no transform hook", async () => {
+test("a template-literal or const-bound key in a Vite config destructure declares no transform hook", async () => {
   expect(
     await pluginReports({
-      "vite.config.ts": "const { [`transform`]: fn } = tools\nexport default { fn }",
+      "vite.config.ts":
+        "const hookKey = 'transform'\nconst { [`transform`]: fn } = tools\nconst { [hookKey]: gn } = tools\nexport default { fn, gn }",
     }),
   ).toMatchInlineSnapshot(`[]`);
 });
