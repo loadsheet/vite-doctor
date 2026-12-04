@@ -21,10 +21,10 @@ type Audience = {
   id: "humans" | "agents";
   label: string;
   icon: string;
-  steps: Step[];
+  steps: [Step, ...Step[]];
 };
 
-const audiences: Audience[] = [
+const audiences: [Audience, ...Audience[]] = [
   {
     id: "humans",
     label: "For humans",
@@ -122,8 +122,7 @@ const activeCommand = computed(() => {
 
 function selectAudience(id: AudienceId) {
   audienceId.value = id;
-  const firstStep = audience.value.steps.at(0);
-  if (firstStep) activeStepId.value = firstStep.id;
+  activeStepId.value = audience.value.steps[0].id;
 }
 </script>
 
