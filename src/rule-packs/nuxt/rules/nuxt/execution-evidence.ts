@@ -2887,115 +2887,7 @@ function initialTemplateValues(ctx: RuleContext) {
     template = template.slice(0, start) + " ".repeat(end - start) + template.slice(end);
   });
   const deferred = new Map<AnyNode, boolean>();
-  const onMountedArg = (node: AnyNode, parent: AnyNode) =>
-    parent?.type === "CallExpression" &&
-    parent.arguments[0] === node &&
-    isVueCall(ctx, parent.callee, "onMounted");
-  const referencesBinding = (ref: AnyNode, binding: AnyNode) => {
-    const name = binding.id.name;
-    if (ref.name !== name || ref === binding.id || ctx.helpers.isTypeOnlyContext(ref)) return false;
-    const parent = parents.get(ref);
-    if (
-      !parent?.computed &&
-      ((parent?.type === "MemberExpression" && parent.property === ref) ||
-        (parent?.type === "Property" && parent.key === ref && !parent.shorthand))
-    )
-      return false;
-    return resolveLocalBinding(ref, name, parents) === binding;
-  };
-
-  const afterMount = (node: AnyNode): boolean => {
-    const fn = containingFunction(node, parents);
-    if (!fn) return false;
-    const known = deferred.get(fn);
-    if (known !== undefined) return known;
-    if (onMountedArg(fn, parents.get(fn))) {
-      deferred.set(fn, true);
-      return true;
-    }
-    const binding = functionBinding(fn, parents);
-    if (
-      !["FunctionDeclaration", "VariableDeclarator"].includes(binding.type) ||
-      binding.id?.type !== "Identifier" ||
-      (binding.type === "VariableDeclarator" &&
-        (binding.init !== fn || parents.get(binding)?.kind !== "const"))
-    )
-      return false;
-    deferred.set(fn, false);
-    const name = binding.id.name;
-    if (new RegExp(`\\b${escapeRegExp(name)}\\b`).test(template)) return false;
-    const clientOnly = identifiers.every((ref) => {
-      if (!referencesBinding(ref, binding)) return true;
-      const parent = parents.get(ref);
-      return (
-        onMountedArg(ref, parent) ||
-        (parent?.type === "CallExpression" && parent.callee === ref && afterMount(ref))
-      );
-    });
-    deferred.set(fn, clientOnly);
-    return clientOnly;
-  };
-
-  const outerExpression = (node: AnyNode) => {
-    for (let parent = parents.get(node); parent?.expression === node; parent = parents.get(node)) {
-      if (unwrapExpression(parent) === parent) break;
-      node = parent;
-    }
-    return node;
-  };
-
-  const stableRef = (binding: AnyNode, value: InitialValue) =>
-    identifiers.every((ref) => {
-      if (!referencesBinding(ref, binding)) return true;
-      const access = parents.get(ref);
-      if (afterMount(ref)) return true;
-      if (
-        access?.type !== "MemberExpression" ||
-        access.object !== ref ||
-        access.computed ||
-        access.property?.name !== "value"
-      )
-        return false;
-      const expression = outerExpression(access);
-      const use = parents.get(expression);
-      if (
-        [
-          "UpdateExpression",
-          "ArrayPattern",
-          "AssignmentPattern",
-          "RestElement",
-          "ForOfStatement",
-          "ForInStatement",
-        ].includes(use?.type) ||
-        (use?.type === "AssignmentExpression" && use.left === expression) ||
-        (use?.type === "UnaryExpression" && use.operator === "delete") ||
-        (use?.type === "Property" && parents.get(use)?.type === "ObjectPattern")
-      )
-        return false;
-      if (value !== "empty-array") return true;
-      if (
-        use?.type !== "MemberExpression" ||
-        use.object !== expression ||
-        use.computed ||
-        use.property?.name !== "length"
-      )
-        return false;
-      const lengthUse = parents.get(outerExpression(use));
-      return (
-        ![
-          "AssignmentExpression",
-          "AssignmentPattern",
-          "UpdateExpression",
-          "ArrayPattern",
-          "ObjectPattern",
-          "ForOfStatement",
-          "ForInStatement",
-          "RestElement",
-        ].includes(lengthUse?.type) &&
-        !(lengthUse?.type === "UnaryExpression" && lengthUse.operator === "delete")
-      );
-    });
-
+  const state: InitialValueScan = { ctx, parents, identifiers, template, deferred };
   for (const statement of scriptNodesOfType(root, "VariableDeclaration")) {
     if (parents.get(statement) !== root || statement.kind !== "const") continue;
     for (const binding of statement.declarations) {
@@ -3006,7 +2898,7 @@ function initialTemplateValues(ctx: RuleContext) {
       let value: InitialValue | undefined;
       if (isVueCall(ctx, init.callee, "ref") || isVueCall(ctx, init.callee, "shallowRef")) {
         value = initialValue(init.arguments[0], () => undefined);
-        if (!value || !stableRef(binding, value)) continue;
+        if (!value || !stableRef(state, binding, value)) continue;
       } else if (isVueCall(ctx, init.callee, "computed")) {
         const getter = init.arguments[0];
         if (
@@ -3051,6 +2943,134 @@ function initialTemplateValues(ctx: RuleContext) {
     }
   }
   return values;
+}
+
+// What initialTemplateValues reads while it proves a ref keeps its initial value during SSR.
+type InitialValueScan = {
+  ctx: RuleContext;
+  parents: WeakMap<AnyNode, AnyNode>;
+  identifiers: AnyNode[];
+  template: string;
+  deferred: Map<AnyNode, boolean>;
+};
+
+function onMountedArg(state: InitialValueScan, node: AnyNode, parent: AnyNode) {
+  const { ctx } = state;
+  return (
+    parent?.type === "CallExpression" &&
+    parent.arguments[0] === node &&
+    isVueCall(ctx, parent.callee, "onMounted")
+  );
+}
+
+function referencesBinding(state: InitialValueScan, ref: AnyNode, binding: AnyNode) {
+  const { ctx, parents } = state;
+  const name = binding.id.name;
+  if (ref.name !== name || ref === binding.id || ctx.helpers.isTypeOnlyContext(ref)) return false;
+  const parent = parents.get(ref);
+  if (
+    !parent?.computed &&
+    ((parent?.type === "MemberExpression" && parent.property === ref) ||
+      (parent?.type === "Property" && parent.key === ref && !parent.shorthand))
+  )
+    return false;
+  return resolveLocalBinding(ref, name, parents) === binding;
+}
+
+function afterMount(state: InitialValueScan, node: AnyNode): boolean {
+  const { parents, deferred, template, identifiers } = state;
+  const fn = containingFunction(node, parents);
+  if (!fn) return false;
+  const known = deferred.get(fn);
+  if (known !== undefined) return known;
+  if (onMountedArg(state, fn, parents.get(fn))) {
+    deferred.set(fn, true);
+    return true;
+  }
+  const binding = functionBinding(fn, parents);
+  if (
+    !["FunctionDeclaration", "VariableDeclarator"].includes(binding.type) ||
+    binding.id?.type !== "Identifier" ||
+    (binding.type === "VariableDeclarator" &&
+      (binding.init !== fn || parents.get(binding)?.kind !== "const"))
+  )
+    return false;
+  deferred.set(fn, false);
+  const name = binding.id.name;
+  if (new RegExp(`\\b${escapeRegExp(name)}\\b`).test(template)) return false;
+  const clientOnly = identifiers.every((ref) => {
+    if (!referencesBinding(state, ref, binding)) return true;
+    const parent = parents.get(ref);
+    return (
+      onMountedArg(state, ref, parent) ||
+      (parent?.type === "CallExpression" && parent.callee === ref && afterMount(state, ref))
+    );
+  });
+  deferred.set(fn, clientOnly);
+  return clientOnly;
+}
+
+function outerExpression(state: InitialValueScan, node: AnyNode) {
+  const { parents } = state;
+  for (let parent = parents.get(node); parent?.expression === node; parent = parents.get(node)) {
+    if (unwrapExpression(parent) === parent) break;
+    node = parent;
+  }
+  return node;
+}
+
+function stableRef(state: InitialValueScan, binding: AnyNode, value: InitialValue) {
+  const { identifiers, parents } = state;
+  return identifiers.every((ref) => {
+    if (!referencesBinding(state, ref, binding)) return true;
+    const access = parents.get(ref);
+    if (afterMount(state, ref)) return true;
+    if (
+      access?.type !== "MemberExpression" ||
+      access.object !== ref ||
+      access.computed ||
+      access.property?.name !== "value"
+    )
+      return false;
+    const expression = outerExpression(state, access);
+    const use = parents.get(expression);
+    if (
+      [
+        "UpdateExpression",
+        "ArrayPattern",
+        "AssignmentPattern",
+        "RestElement",
+        "ForOfStatement",
+        "ForInStatement",
+      ].includes(use?.type) ||
+      (use?.type === "AssignmentExpression" && use.left === expression) ||
+      (use?.type === "UnaryExpression" && use.operator === "delete") ||
+      (use?.type === "Property" && parents.get(use)?.type === "ObjectPattern")
+    )
+      return false;
+    if (value !== "empty-array") return true;
+    if (
+      use?.type !== "MemberExpression" ||
+      use.object !== expression ||
+      use.computed ||
+      use.property?.name !== "length"
+    )
+      return false;
+    const lengthUse = parents.get(outerExpression(state, use));
+    return (
+      ![
+        "AssignmentExpression",
+        "AssignmentPattern",
+        "UpdateExpression",
+        "ArrayPattern",
+        "ObjectPattern",
+        "ForOfStatement",
+        "ForInStatement",
+        "RestElement",
+      ].includes(lengthUse?.type) &&
+      !(lengthUse?.type === "UnaryExpression" && lengthUse.operator === "delete")
+    );
+  });
 }
 
 function isVueCall(ctx: RuleContext, callee: AnyNode, name: string) {
