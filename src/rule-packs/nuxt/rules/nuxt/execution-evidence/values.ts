@@ -98,8 +98,8 @@ function staticPrimitiveValue(
 // A literal that stands for the `0` index a callback receives; each call makes its own, as
 // memoized analyses compare nodes by identity.
 function zeroLiteral(): NodeOf<"Literal"> {
-  // Synthetic: consumers read only `type` and `value`, so it has no source span.
-  return { type: "Literal", value: 0 } as NodeOf<"Literal">;
+  // Synthetic: consumers read only `type` and `value`; the empty span points at no source.
+  return { type: "Literal", value: 0, raw: "0", start: 0, end: 0 };
 }
 
 export function parameterValue(
