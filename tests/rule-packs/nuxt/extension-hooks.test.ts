@@ -237,6 +237,28 @@ test("the final Nuxt manifest write keeps entries registered before Nuxt removes
   expect(manifest.extensions).toEqual([extensionEntry]);
 });
 
+test("routes passed to prerender:routes reach the manifest", async () => {
+  const root = nuxtProject();
+  const hooks = new Map<string, Array<(payload: any) => unknown>>();
+  const nuxt = {
+    _version: "4.5.1",
+    options: { rootDir: root, srcDir: "app", buildDir: ".nuxt", modules: [] },
+    hook(name: string, callback: (payload: any) => unknown) {
+      hooks.set(name, [...(hooks.get(name) ?? []), callback]);
+    },
+    async callHook(name: string, payload?: unknown) {
+      for (const hook of hooks.get(name) ?? []) await hook(payload);
+    },
+  };
+  await nuxtDoctorModule({}, nuxt as any);
+  await nuxt.callHook("prerender:routes", { routes: new Set(["/a", "/b"]) });
+  await nuxt.callHook("modules:done");
+  for (const hook of hooks.get("close") ?? []) await hook(nuxt);
+
+  const manifest = JSON.parse(readFileSync(join(root, ".nuxt/doctor.manifest.json"), "utf8"));
+  expect(manifest.prerenderRoutes).toEqual(["/a", "/b"]);
+});
+
 test("the Nuxt manifest preserves relative and absolute layer alias overrides", async () => {
   const root = nuxtProject();
   const aliases = {

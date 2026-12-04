@@ -75,8 +75,7 @@ export async function setupNuxtDoctor(options: DoctorConfig, nuxt: Nuxt) {
   });
 
   host.hook?.("prerender:routes", (ctx) => {
-    // `toArray` reads a Set as an empty list, so this adds nothing; `[...ctx.routes]` would.
-    for (const route of toArray(ctx.routes)) evidence.prerenderRoutes.add(String(route));
+    for (const route of ctx.routes) evidence.prerenderRoutes.add(route);
   });
 
   host.hook?.("build:manifest", (manifest) => {
