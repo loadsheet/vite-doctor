@@ -35,11 +35,13 @@ export function inRange(node: Node, range: SourceRange | null) {
 
 const sfcScopes = new WeakMap<Program, Map<string, Program>>();
 
-export function setupBinding(program: Program, name: string, setup: SourceRange | null) {
+export function setupBinding(program: Node, name: string, setup: SourceRange | null) {
   return setup ? bindingInRange(program, name, setup) : null;
 }
 
-export function bindingInRange(program: Program, name: string, range: SourceRange) {
+export function bindingInRange(program: Node, name: string, range: SourceRange) {
+  // resolveLexicalBinding types its scope as a Node, but only ever passes the Program.
+  if (program.type !== "Program") return null;
   let scopes = sfcScopes.get(program);
   if (!scopes) sfcScopes.set(program, (scopes = new Map()));
   const key = `${range.start}:${range.end}`;
