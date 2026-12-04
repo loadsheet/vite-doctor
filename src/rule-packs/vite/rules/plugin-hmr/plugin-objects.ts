@@ -3,6 +3,7 @@ import {
   type Node,
   type NodeOf,
   TYPE_AND_PARENS,
+  coercedPropertyKey,
   importedName,
   isNodeOf,
   parentOf,
@@ -30,16 +31,15 @@ export function pluginSource(path: string, program: Program): PluginSource | nul
 
 /** Whether an object member is a property whose key is named `name`. */
 export function isPropertyNamed(member: Node, name: string): boolean {
-  return member.type === "Property" && propertyName(member) === name;
+  return member.type === "Property" && propertyName(member, TYPE_AND_PARENS) === name;
 }
 
-/** Whether an object member's computed key is not a literal, so it may hold any name. */
+/** Whether an object member's computed key has no static value, so it may hold any name. */
 export function hasUnknownKey(member: Node): boolean {
   return (
     member.type === "Property" &&
     member.computed &&
-    member.key.type !== "Literal" &&
-    propertyName(member) === undefined
+    coercedPropertyKey(member.key, true, TYPE_AND_PARENS) === undefined
   );
 }
 

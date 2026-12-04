@@ -187,6 +187,22 @@ export const c: Plugin = { [\`na\${'me'}\`]: 'c', load() {} }`,
   ).toMatchInlineSnapshot(`[]`);
 });
 
+test("a wrapped literal key is a static key, so it names the plugin or leaves it nameless", async () => {
+  expect(
+    await pluginReports({
+      "packages/kit/src/wrapped-keys.ts": `import type { Plugin } from 'vite'
+export const a: Plugin = { [('alias')]: 1, load() {} }
+export const b: Plugin = { ['alias' as const]: 1, load() {} }
+export const c: Plugin = { [('name')]: 'c', load() {} }`,
+    }),
+  ).toMatchInlineSnapshot(`
+    [
+      "require-name wrapped-keys.ts:2",
+      "require-name wrapped-keys.ts:3",
+    ]
+  `);
+});
+
 test("a template-literal key in a Vite config destructure declares no transform hook", async () => {
   expect(
     await pluginReports({
