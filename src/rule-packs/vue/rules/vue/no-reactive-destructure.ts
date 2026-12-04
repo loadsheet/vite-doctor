@@ -1,4 +1,3 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName } from "../../../../core/internal/script-scope.js";
 import { createRule, namePattern, report } from "./shared.js";
@@ -10,6 +9,7 @@ import {
   valueParent,
   vueApiCall,
 } from "./vue-api.js";
+import type { Node, NodeOf } from "../../../../core/ast.js";
 
 const RULE_ID = "vue/reactivity/no-reactive-destructure";
 const REACTIVE = new Set(["reactive", "shallowReactive"]);
@@ -36,7 +36,7 @@ export const noReactiveDestructure = createRule({
     if (!scriptMayName(ctx, namePattern([...REACTIVE]))) return;
     let snapshots: Map<number, Snapshot> | undefined;
     return {
-      VariableDeclarator(node: AnyNode) {
+      VariableDeclarator(node) {
         const snapshot = (snapshots ??= reactiveSnapshots(ctx)).get(node.start);
         if (!snapshot) return;
         const keys = snapshot.keys.join(", ");
@@ -89,6 +89,7 @@ function reactiveSnapshots(ctx: RuleContext): Map<number, Snapshot> {
       }
     }
   } catch {
+    // A failure while indexing scopes drops this rule's findings instead of failing the file.
     return new Map();
   }
   return result;
@@ -99,7 +100,7 @@ function reactiveSnapshots(ctx: RuleContext): Map<number, Snapshot> {
  * proxies after destructuring and unknown sources may hold refs or objects, so only these are
  * certain to become disconnected snapshots.
  */
-function primitiveKeys(argument: AnyNode): Set<string> {
+function primitiveKeys(argument: Node | undefined): Set<string> {
   const keys = new Set<string>();
   const object = unwrapTs(argument);
   if (object?.type !== "ObjectExpression") return keys;
@@ -111,7 +112,7 @@ function primitiveKeys(argument: AnyNode): Set<string> {
   return keys;
 }
 
-function isPrimitive(node: AnyNode): boolean {
+function isPrimitive(node: Node | undefined): boolean {
   if (node?.type === "Literal") return !("regex" in node && node.regex);
   if (node?.type === "TemplateLiteral") return true;
   if (node?.type === "Identifier") return node.name === "undefined";
@@ -120,7 +121,7 @@ function isPrimitive(node: AnyNode): boolean {
   return false;
 }
 
-function destructuredKeys(pattern: AnyNode, primitives: Set<string>): string[] {
+function destructuredKeys(pattern: NodeOf<"ObjectPattern">, primitives: Set<string>): string[] {
   const keys: string[] = [];
   for (const property of pattern.properties) {
     if (property.type !== "Property" || property.computed) continue;

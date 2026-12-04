@@ -1,0 +1,1050 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`chain as 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a as any" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain bigint and number 1`] = `[]`;
+
+exports[`chain both optional 1`] = `[]`;
+
+exports[`chain comment between 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain computed member 1`] = `[]`;
+
+exports[`chain covered by an or 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" and "b" return the same value each time one render reads them, which holds for plain refs, computed values and props. Whenever it is truthy, the earlier v-if="a || b" on line 6 in the same chain is truthy too, so Vue renders that branch instead.",
+  ],
+]
+`;
+
+exports[`chain covered by and 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a && b"> never renders as long as "a" and "b" return the same value each time one render reads them, which holds for plain refs, computed values and props. It requires "a", which is only truthy when the earlier v-if="a" on line 6 in the same chain is truthy too, so Vue renders that branch instead.",
+  ],
+]
+`;
+
+exports[`chain different members 1`] = `[]`;
+
+exports[`chain different template 1`] = `[]`;
+
+exports[`chain different type 1`] = `[]`;
+
+exports[`chain equal bigints 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="x === 1n"> never renders as long as "x" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="x === 1n" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain equal conditional 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a ? b : c"> never renders as long as "a", "b" and "c" return the same value each time one render reads them, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a ? b : c" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain equal members 1`] = `[]`;
+
+exports[`chain equal null 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="x === null"> never renders as long as "x" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="x === null" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain equal regex 1`] = `[]`;
+
+exports[`chain equal template 1`] = `[]`;
+
+exports[`chain equal unary 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="!a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="!a" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain in v-for 1`] = `[]`;
+
+exports[`chain nested 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain nested member 1`] = `[]`;
+
+exports[`chain optional member 1`] = `[]`;
+
+exports[`chain parens 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="(a)" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain slot scope 1`] = `[]`;
+
+exports[`chain swapped and 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="b && a"> never renders as long as "b" and "a" return the same value each time one render reads them, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a && b" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain swapped binary 1`] = `[]`;
+
+exports[`chain swapped or 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="b || a"> never renders as long as "b" and "a" return the same value each time one render reads them, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a || b" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain template different count 1`] = `[]`;
+
+exports[`chain text between 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain three branches 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" and "b" return the same value each time one render reads them, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain unary swap inside minus 1`] = `[]`;
+
+exports[`chain unary swap inside not 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="!(b && a)"> never renders as long as "b" and "a" return the same value each time one render reads them, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="!(a && b)" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`chain v-else between 1`] = `[]`;
+
+exports[`chain v-for between 1`] = `[]`;
+
+exports[`chain v-if restarts 1`] = `[]`;
+
+exports[`condition !a 1`] = `[]`;
+
+exports[`condition (props.a) 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="(props.a)"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="(props.a)" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition <number>a 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="<number>a"> never renders. It repeats the condition of the earlier v-if="<number>a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition \`\${a}\${b}\` 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="\`\${a}\${b}\`"> never renders. It repeats the condition of the earlier v-if="\`\${a}\${b}\`" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition \`\${a}\` 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="\`\${a}\`"> never renders. It repeats the condition of the earlier v-if="\`\${a}\`" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition -a 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="-a"> never renders. It repeats the condition of the earlier v-if="-a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a != null 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a != null"> never renders. It repeats the condition of the earlier v-if="a != null" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a ** 2 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a ** 2"> never renders. It repeats the condition of the earlier v-if="a ** 2" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a + 1 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a + 1"> never renders. It repeats the condition of the earlier v-if="a + 1" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a = 1 1`] = `[]`;
+
+exports[`condition a == 1n 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a == 1n"> never renders. It repeats the condition of the earlier v-if="a == 1n" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a == null 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a == null"> never renders. It repeats the condition of the earlier v-if="a == null" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a === 'x' && b === 1 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a === 'x' && b === 1"> never renders. It repeats the condition of the earlier v-if="a === 'x' && b === 1" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a === 1 || b === 2 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a === 1 || b === 2"> never renders. It repeats the condition of the earlier v-if="a === 1 || b === 2" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a ? b : c 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a ? b : c"> never renders. It repeats the condition of the earlier v-if="a ? b : c" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a ?? b 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a ?? b"> never renders. It repeats the condition of the earlier v-if="a ?? b" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a in b 1`] = `[]`;
+
+exports[`condition a instanceof b 1`] = `[]`;
+
+exports[`condition a satisfies number 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a satisfies number"> never renders. It repeats the condition of the earlier v-if="a satisfies number" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a! 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a!"> never renders. It repeats the condition of the earlier v-if="a!" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition a() 1`] = `[]`;
+
+exports[`condition a++ 1`] = `[]`;
+
+exports[`condition a.b() 1`] = `[]`;
+
+exports[`condition a?.b 1`] = `[]`;
+
+exports[`condition new a() 1`] = `[]`;
+
+exports[`condition props.a && b 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a && b"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a && b" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition props.a && props.a 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a && props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a && props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition props.a 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`condition props?.a 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props?.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props?.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition !!1 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="!!1"> never renders. It repeats the condition of the earlier v-if="!!1" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition !1 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="!1"> never renders. It repeats the condition of the earlier v-if="!1" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition 'a' + 1 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="'a' + 1"> never renders. It repeats the condition of the earlier v-if="'a' + 1" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition 'a' 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="'a'"> never renders. It repeats the condition of the earlier v-if="'a'" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition (1 as number) 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="(1 as number)"> never renders. It repeats the condition of the earlier v-if="(1 as number)" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition (1) 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="(1)"> never renders. It repeats the condition of the earlier v-if="(1)" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition /a/ 1`] = `[]`;
+
+exports[`literal condition /a/u 1`] = `[]`;
+
+exports[`literal condition [1] 1`] = `[]`;
+
+exports[`literal condition \`a\${/x/}b\` 1`] = `[]`;
+
+exports[`literal condition \`a\${1}b\` 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="\`a\${1}b\`"> never renders. It repeats the condition of the earlier v-if="\`a\${1}b\`" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition \`a\${null}b\` 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="\`a\${null}b\`"> never renders. It repeats the condition of the earlier v-if="\`a\${null}b\`" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition \`a\` 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="\`a\`"> never renders. It repeats the condition of the earlier v-if="\`a\`" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition {} 1`] = `[]`;
+
+exports[`literal condition -1n 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="-1n"> never renders. It repeats the condition of the earlier v-if="-1n" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition 1 && 2 || 3 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="1 && 2 || 3"> never renders. It repeats the condition of the earlier v-if="1 && 2 || 3" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition 1 + 1n 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="1 + 1n"> never renders. It repeats the condition of the earlier v-if="1 + 1n" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition 1 < 2 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="1 < 2"> never renders. It repeats the condition of the earlier v-if="1 < 2" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition 1 == null 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="1 == null"> never renders. It repeats the condition of the earlier v-if="1 == null" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition 1 ? 2 : 3 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="1 ? 2 : 3"> never renders. It repeats the condition of the earlier v-if="1 ? 2 : 3" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition 1 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="1"> never renders. It repeats the condition of the earlier v-if="1" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition 1n == null 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="1n == null"> never renders. It repeats the condition of the earlier v-if="1n == null" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition 1n 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="1n"> never renders. It repeats the condition of the earlier v-if="1n" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition null == 1 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="null == 1"> never renders. It repeats the condition of the earlier v-if="null == 1" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition null 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="null"> never renders. It repeats the condition of the earlier v-if="null" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition true 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="true"> never renders. It repeats the condition of the earlier v-if="true" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition typeof 1 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="typeof 1"> never renders. It repeats the condition of the earlier v-if="typeof 1" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`literal condition undefined 1`] = `[]`;
+
+exports[`literal condition void 0 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="void 0"> never renders. It repeats the condition of the earlier v-if="void 0" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads computed arrow 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads computed async 1`] = `[]`;
+
+exports[`reads computed function 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads computed generator 1`] = `[]`;
+
+exports[`reads computed two arguments 1`] = `[]`;
+
+exports[`reads computed with set 1`] = `[]`;
+
+exports[`reads computed wrapped 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads constant 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a"> never renders. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads constant bigint 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a"> never renders. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads constant regex 1`] = `[]`;
+
+exports[`reads constant with as 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a"> never renders. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads customRef 1`] = `[]`;
+
+exports[`reads declare const 1`] = `[]`;
+
+exports[`reads declared by class 1`] = `[]`;
+
+exports[`reads declared by destructuring 1`] = `[]`;
+
+exports[`reads declared by enum 1`] = `[]`;
+
+exports[`reads declared by export 1`] = `[]`;
+
+exports[`reads declared by import 1`] = `[]`;
+
+exports[`reads declared twice 1`] = `[]`;
+
+exports[`reads defineModel 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads defineModel computed key 1`] = `[]`;
+
+exports[`reads defineModel get 1`] = `[]`;
+
+exports[`reads defineModel name 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads defineModel name and options 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads defineModel number key 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads defineModel number name 1`] = `[]`;
+
+exports[`reads defineModel options 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads defineModel set 1`] = `[]`;
+
+exports[`reads defineModel spread 1`] = `[]`;
+
+exports[`reads defineModel string get 1`] = `[]`;
+
+exports[`reads defineModel template name 1`] = `[]`;
+
+exports[`reads defineModel three arguments 1`] = `[]`;
+
+exports[`reads defineProps alone 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads defineProps statement 1`] = `[]`;
+
+exports[`reads destructured props 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads destructured props computed 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="b"> never renders as long as "b" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="b" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads destructured props default 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads destructured props non-prop 1`] = `[]`;
+
+exports[`reads destructured props renamed 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="b"> never renders as long as "b" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="b" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads destructured props rest 1`] = `[]`;
+
+exports[`reads destructured props string key 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="b"> never renders as long as "b" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="b" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads dollar 1`] = `[]`;
+
+exports[`reads global name 1`] = `[]`;
+
+exports[`reads let binding 1`] = `[]`;
+
+exports[`reads let declared twice 1`] = `[]`;
+
+exports[`reads member of constant 1`] = `[]`;
+
+exports[`reads props alone, runtime 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props array 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props array with non-string 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props computed access 1`] = `[]`;
+
+exports[`reads props nested 1`] = `[]`;
+
+exports[`reads props non-null 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props object 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props object missing key 1`] = `[]`;
+
+exports[`reads props optional access 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props?.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props?.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props runtime computed key 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props runtime numeric key 1`] = `[]`;
+
+exports[`reads props runtime object 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.b"> never renders as long as "props.b" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.b" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props runtime spread 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props runtime template key 1`] = `[]`;
+
+exports[`reads props satisfies 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props via interface 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props via intersection 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.b"> never renders as long as "props.b" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.b" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props via type 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 6 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads props via unresolvable type 1`] = `[]`;
+
+exports[`reads props wrapped 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads ref aliased 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads ref array 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads ref call 1`] = `[]`;
+
+exports[`reads ref in condition 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a === 1"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a === 1" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads ref literal 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads ref member 1`] = `[]`;
+
+exports[`reads ref no argument 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads ref object 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads ref regex 1`] = `[]`;
+
+exports[`reads ref string import 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads ref two arguments 1`] = `[]`;
+
+exports[`reads ref type import 1`] = `[]`;
+
+exports[`reads script and setup 1`] = `
+[
+  [
+    "proven",
+    "<p v-else-if="a"> never renders. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads shallowRef 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="a"> never renders as long as "a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads underscore 1`] = `[]`;
+
+exports[`reads unprefixed global 1`] = `[]`;
+
+exports[`reads withDefaults 1`] = `
+[
+  [
+    "heuristic-high",
+    "<p v-else-if="props.a"> never renders as long as "props.a" returns the same value each time one render reads it, which holds for plain refs, computed values and props. It repeats the condition of the earlier v-if="props.a" on line 5 in the same chain, so Vue only reaches this branch after that condition was falsy.",
+  ],
+]
+`;
+
+exports[`reads withDefaults empty 1`] = `[]`;
+
+exports[`reads withDefaults spread 1`] = `[]`;
+
+exports[`reads withDefaults wrapped 1`] = `[]`;

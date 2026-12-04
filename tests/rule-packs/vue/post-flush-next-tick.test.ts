@@ -1,6 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import { runVueSfcRuleFixture } from "../../rule-fixtures.ts";
-import { requirePostFlushForDomWatch } from "../../../src/rule-packs/vue/rules/vue/require-post-flush-for-dom-watch.ts";
+import { requirePostFlushForDomWatch } from "../../../src/rule-packs/vue/rules/vue/require-post-flush-for-dom-watch/index.ts";
 
 test.each([
   "watch(count, async () => { for (let i=0;i<1;i++) { await nextTick(); console.log(el.value.offsetWidth) } })",

@@ -1,5 +1,11 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
-import { acquireScope } from "../../../../core/ast.js";
+import {
+  acquireScope,
+  isNode,
+  scopeNode,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 import type { SFCDescriptor } from "@vue/compiler-sfc";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptMayName, type ScopeVariable } from "../../../../core/internal/script-scope.js";
@@ -15,11 +21,12 @@ import {
   type IndexedScript,
 } from "./vue-api.js";
 
+type Callback = NodeOf<"ArrowFunctionExpression" | "FunctionExpression">;
+
 const RULE_ID = "vue/reactivity/prefer-computed-over-watch-assign";
 const WATCHERS = new Set(["watch", "watchEffect"]);
 const REFS = new Set(["ref", "shallowRef"]);
 const REF_SOURCES = new Set([...REFS, "computed", "customRef", "toRef"]);
-const FUNCTION_TYPES = new Set(["ArrowFunctionExpression", "FunctionExpression"]);
 const SIDE_EFFECT_TYPES = new Set([
   "AssignmentExpression",
   "UpdateExpression",
@@ -53,7 +60,7 @@ export const preferComputedOverWatchAssign = createRule({
     if (!scriptMayName(ctx, namePattern([...WATCHERS]))) return;
     let watches: Map<number, DerivedWatch> | undefined;
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         const watch = (watches ??= derivedWatches(ctx)).get(node.start);
         if (!watch) return;
         const { target, expression } = watch;
@@ -84,20 +91,16 @@ function derivedWatches(ctx: RuleContext): Map<number, DerivedWatch> {
   const result = new Map<number, DerivedWatch>();
   const script = indexedScript(ctx);
   if (!script) return result;
+  // Boundary: SfcHandle types the compiler-sfc descriptor as unknown.
   const template = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.template?.content ?? "";
   try {
     for (const call of script.nodes("CallExpression")) {
       const kind = vueApiCall(script, call.callee, WATCHERS);
       if (!kind) continue;
       const effect = kind !== "watch";
-      const callback = unwrapTs(call.arguments[effect ? 0 : 1]);
-      if (
-        (callback?.type !== "ArrowFunctionExpression" && callback?.type !== "FunctionExpression") ||
-        callback.async ||
-        callback.generator
-      )
-        continue;
-      if (!plainOptions(call.arguments[effect ? 1 : 2], effect)) continue;
+      const callback = plainFunction(call.arguments.at(effect ? 0 : 1));
+      if (!callback) continue;
+      if (!plainOptions(call.arguments.at(effect ? 1 : 2), effect)) continue;
       const assignment = onlyAssignment(callback);
       if (!assignment) continue;
       const target = derivedRef(script, assignment.left, call);
@@ -106,9 +109,10 @@ function derivedWatches(ctx: RuleContext): Map<number, DerivedWatch> {
       if (!reads) continue;
       const variables = new Set(reads.values());
       if (variables.has(target)) continue;
+      const first = callback.params.at(0);
       const currentValue =
-        !effect && callback.params[0]?.type === "Identifier"
-          ? acquireScope(script, callback, true)?.set.get(callback.params[0].name)
+        !effect && first?.type === "Identifier"
+          ? acquireScope(script, callback, true)?.set.get(first.name)
           : undefined;
       if (
         effect
@@ -116,11 +120,11 @@ function derivedWatches(ctx: RuleContext): Map<number, DerivedWatch> {
           : !derivesFromSources(script, call, currentValue, reads)
       )
         continue;
-      const isImmediate = effect ? false : immediate(call.arguments[2]);
+      const isImmediate = effect ? false : immediate(call.arguments.at(2));
       if (isImmediate === undefined) continue;
       result.set(call.range[0], {
         target: target.name,
-        expression: ctx.file.text.slice(assignment.right.range[0], assignment.right.range[1]),
+        expression: ctx.file.text.slice(assignment.right.start, assignment.right.end),
         lazy: !effect && !isImmediate,
         fromCallbackValue: currentValue !== undefined && variables.has(currentValue),
       });
@@ -131,15 +135,31 @@ function derivedWatches(ctx: RuleContext): Map<number, DerivedWatch> {
   return result;
 }
 
+/** A sync, non-generator function expression or arrow, or `undefined` for anything else. */
+function plainFunction(node: Node | undefined): Callback | undefined {
+  const value = unwrapTs(node);
+  if (value?.type !== "ArrowFunctionExpression" && value?.type !== "FunctionExpression") return;
+  return value.async || value.generator ? undefined : value;
+}
+
+/** The only expression a function returns or, for an arrow body, is. */
+function onlyExpression(fn: FunctionNode, statement: "ExpressionStatement" | "ReturnStatement") {
+  const { body } = fn;
+  if (body?.type !== "BlockStatement") return body ?? undefined;
+  const only = body.body.length === 1 ? body.body.at(0) : undefined;
+  if (only?.type !== statement) return undefined;
+  return only.type === "ExpressionStatement" ? only.expression : (only.argument ?? undefined);
+}
+
 /**
  * Options a computed() reproduces. `once`, post-flush DOM effects, and sync watchers have timing
  * a computed() does not, so those stay silent.
  */
-function plainOptions(options: AnyNode, effect: boolean): boolean {
-  options = unwrapTs(options);
+function plainOptions(argument: Node | undefined, effect: boolean): boolean {
+  const options = unwrapTs(argument);
   if (!options) return true;
   if (options.type !== "ObjectExpression") return false;
-  return options.properties.every((property: AnyNode) => {
+  return options.properties.every((property) => {
     if (property.type !== "Property" || property.computed) return false;
     const key = propertyName(property.key);
     if (key === "flush") return property.value.type === "Literal" && property.value.value === "pre";
@@ -148,8 +168,8 @@ function plainOptions(options: AnyNode, effect: boolean): boolean {
   });
 }
 
-function immediate(options: AnyNode): boolean | undefined {
-  options = unwrapTs(options);
+function immediate(argument: Node | undefined): boolean | undefined {
+  const options = unwrapTs(argument);
   if (!options) return false;
   if (options.type !== "ObjectExpression") return undefined;
   for (const property of options.properties) {
@@ -164,14 +184,9 @@ function immediate(options: AnyNode): boolean | undefined {
   return false;
 }
 
-function onlyAssignment(callback: AnyNode): AnyNode {
-  let expression = callback.body;
-  if (expression.type === "BlockStatement") {
-    if (expression.body.length !== 1 || expression.body[0].type !== "ExpressionStatement")
-      return undefined;
-    expression = expression.body[0].expression;
-  }
-  return expression.type === "AssignmentExpression" && expression.operator === "="
+function onlyAssignment(callback: Callback): NodeOf<"AssignmentExpression"> | undefined {
+  const expression = onlyExpression(callback, "ExpressionStatement");
+  return expression?.type === "AssignmentExpression" && expression.operator === "="
     ? expression
     : undefined;
 }
@@ -180,20 +195,16 @@ function onlyAssignment(callback: AnyNode): AnyNode {
  * The local ref the watcher assigns, when that assignment is its only writer: other writes,
  * template writes, or handing the ref itself to other code mean it is not purely derived.
  */
-function derivedRef(
-  script: IndexedScript,
-  left: AnyNode,
-  call: AnyNode,
-): ScopeVariable | undefined {
+function derivedRef(script: IndexedScript, left: Node, call: Node): ScopeVariable | undefined {
   if (left.type !== "MemberExpression" || memberName(left) !== "value" || left.computed) return;
   const object = left.object;
   if (object.type !== "Identifier") return;
   const variable = script.references.get(object)?.resolved;
-  const definition = variable?.defs[0];
-  if (variable?.defs.length !== 1 || definition?.type !== "Variable") return;
-  const declarator = definition.node as AnyNode;
-  const init = unwrapTs(declarator.init);
+  if (variable?.defs.length !== 1) return;
+  const declarator = variableDeclarator(variable);
+  const init = unwrapTs(declarator?.init);
   if (
+    !declarator ||
     constBinding(script, declarator) !== variable ||
     init?.type !== "CallExpression" ||
     !vueApiCall(script, init.callee, REFS) ||
@@ -203,7 +214,7 @@ function derivedRef(
   for (const reference of variable.references) {
     if (reference.init) continue;
     const identifier = reference.identifier;
-    if (identifier === object) continue;
+    if (scopeNode(identifier) === object) continue;
     const [member, child] = valueParent(script, identifier);
     if (
       member?.type !== "MemberExpression" ||
@@ -232,33 +243,28 @@ function writtenByTemplate(template: string, name: string): boolean {
     `(?<![\\w$.])${id}\\s*(?:[-+*/%&|^]|\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?)?=(?![=>])|(?<![\\w$.])${id}\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*${id}(?![\\w$])`,
   );
   for (const [, , value] of template.matchAll(/=\s*(["'])([\s\S]*?)\1/g))
-    if (value?.includes(name) && write.test(value)) return true;
+    if (value.includes(name) && write.test(value)) return true;
   return false;
 }
 
 /** References the expression reads, or `undefined` when evaluating it has side effects. */
-function readReferences(script: IndexedScript, expression: AnyNode) {
-  const reads = new Map<AnyNode, ScopeVariable | null>();
-  let pure = true;
-  const visit = (node: AnyNode) => {
-    node = unwrapTs(node);
-    if (!pure || !node?.type) return;
-    if (SIDE_EFFECT_TYPES.has(node.type)) {
-      pure = false;
-      return;
-    }
+function readReferences(script: IndexedScript, expression: Node) {
+  const reads = new Map<Node, ScopeVariable | null>();
+  const visit = (value: unknown): boolean => {
+    if (!isNode(value)) return true;
+    const node = unwrapTs(value);
+    if (SIDE_EFFECT_TYPES.has(node.type)) return false;
     if (node.type === "Identifier") {
       const reference = script.references.get(node);
       if (reference) reads.set(node, reference.resolved);
     }
     for (const key of script.visitorKeys[node.type] ?? []) {
-      const value = node[key];
-      if (Array.isArray(value)) value.forEach(visit);
-      else visit(value);
+      const child: unknown = Reflect.get(node, key);
+      if (Array.isArray(child) ? !child.every(visit) : !visit(child)) return false;
     }
+    return true;
   };
-  visit(expression);
-  return pure ? reads : undefined;
+  return visit(expression) ? reads : undefined;
 }
 
 /**
@@ -267,12 +273,12 @@ function readReferences(script: IndexedScript, expression: AnyNode) {
  */
 function derivesFromSources(
   script: IndexedScript,
-  call: AnyNode,
+  call: NodeOf<"CallExpression">,
   currentValue: ScopeVariable | undefined,
-  reads: Map<AnyNode, ScopeVariable | null>,
+  reads: Map<Node, ScopeVariable | null>,
 ): boolean {
-  const source = unwrapTs(call.arguments[0]);
-  const sources: AnyNode[] = source?.type === "ArrayExpression" ? source.elements : [source];
+  const source = unwrapTs(call.arguments.at(0));
+  const sources = source?.type === "ArrayExpression" ? source.elements : [source];
   const watched = sources.flatMap((source) => watchedAccess(script, source) ?? []);
   if (currentValue) watched.push({ variable: currentValue, path: [] });
   let usesWatchedValue = false;
@@ -291,11 +297,15 @@ function derivesFromSources(
       usesWatchedValue = true;
       continue;
     }
-    const definition = variable.defs[0];
-    if (path.length || definition?.type !== "Variable") return false;
-    const node: AnyNode = definition.node;
-    const init = unwrapTs(node.init);
-    if (constBinding(script, node) !== variable || init?.type !== "Literal" || init.regex)
+    if (path.length) return false;
+    const declarator = variableDeclarator(variable);
+    const init = unwrapTs(declarator?.init);
+    if (
+      !declarator ||
+      constBinding(script, declarator) !== variable ||
+      init?.type !== "Literal" ||
+      "regex" in init
+    )
       return false;
   }
   return usesWatchedValue;
@@ -306,13 +316,15 @@ interface WatchedAccess {
   path: string[];
 }
 
-function watchedAccess(script: IndexedScript, source: AnyNode): WatchedAccess | undefined {
-  source = unwrapTs(source);
+function watchedAccess(
+  script: IndexedScript,
+  input: Node | null | undefined,
+): WatchedAccess | undefined {
+  const source = unwrapTs(input);
   if (source?.type === "Identifier") {
     const variable = script.references.get(source)?.resolved;
-    const definition = variable?.defs[0];
-    if (!variable || definition?.type !== "Variable") return;
-    const declarator: AnyNode = definition.node;
+    const declarator = variable && variableDeclarator(variable);
+    if (!variable || !declarator) return;
     const init = unwrapTs(declarator.init);
     return constBinding(script, declarator) === variable &&
       init?.type === "CallExpression" &&
@@ -320,14 +332,10 @@ function watchedAccess(script: IndexedScript, source: AnyNode): WatchedAccess | 
       ? { variable, path: ["value"] }
       : undefined;
   }
-  if (!FUNCTION_TYPES.has(source?.type) || source.async || source.generator) return;
-  let value = source.body;
-  if (value.type === "BlockStatement") {
-    if (value.body.length !== 1 || value.body[0].type !== "ReturnStatement") return;
-    value = value.body[0].argument;
-  }
+  const getter = plainFunction(source ?? undefined);
+  if (!getter) return;
   const path: string[] = [];
-  value = unwrapTs(value);
+  let value = unwrapTs(onlyExpression(getter, "ReturnStatement"));
   while (value?.type === "MemberExpression") {
     const key = memberName(value);
     if (value.optional || key === undefined) return;
@@ -338,7 +346,15 @@ function watchedAccess(script: IndexedScript, source: AnyNode): WatchedAccess | 
   return variable ? { variable, path } : undefined;
 }
 
-function readPath(script: IndexedScript, identifier: AnyNode): string[] | undefined {
+/** The declarator of the variable's first definition, when that is a `Variable` definition. */
+function variableDeclarator(variable: ScopeVariable): NodeOf<"VariableDeclarator"> | undefined {
+  const definition = variable.defs.at(0);
+  if (definition?.type !== "Variable") return undefined;
+  const declarator = scopeNode(definition.node);
+  return declarator.type === "VariableDeclarator" ? declarator : undefined;
+}
+
+function readPath(script: IndexedScript, identifier: Node): string[] | undefined {
   const path: string[] = [];
   let [parent, child] = valueParent(script, identifier);
   while (parent?.type === "MemberExpression" && parent.object === child) {

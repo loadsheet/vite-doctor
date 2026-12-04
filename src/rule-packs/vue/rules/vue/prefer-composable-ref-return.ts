@@ -1,11 +1,14 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { createRule, walkScriptLocal } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
-import { parentOf } from "../../../../core/ast.js";
-
-interface Options {
-  allowReactiveObjectReturn?: boolean;
-}
+import {
+  isFunctionNode,
+  parentOf,
+  propertyIdentifier,
+  type FunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
+import { isRecord } from "../../../../core/internal/utils.js";
 
 export const preferComposableRefReturn = createRule({
   meta: {
@@ -19,20 +22,18 @@ export const preferComposableRefReturn = createRule({
     requires: { script: true, vue: true },
   },
   create(ctx) {
-    const options = (ctx.options ?? {}) as Options;
-    if (options.allowReactiveObjectReturn) return;
+    const { options } = ctx;
+    if (isRecord(options) && options.allowReactiveObjectReturn) return;
 
     return {
-      ReturnStatement(node: AnyNode) {
+      ReturnStatement(node) {
         const fn = nearestFunction(node);
         if (!fn || !isExportedUseComposable(fn)) return;
-        if (isToRefsReturn(node.argument)) return;
-        if (node.argument?.type !== "ObjectExpression") return;
+        const { argument } = node;
+        if (argument?.type !== "ObjectExpression") return;
 
         const reactiveBindings = reactiveStateBindings(fn);
-        if (!reactiveBindings.size) return;
-        const reactiveMembers = returnedReactiveMembers(node.argument, reactiveBindings);
-        if (!reactiveMembers.length) return;
+        if (!reactiveBindings.size || !returnsReactiveMember(argument, reactiveBindings)) return;
 
         ctx.report(
           diagnostics.VUE0008({
@@ -44,7 +45,7 @@ export const preferComposableRefReturn = createRule({
             severity: ctx.severity,
             category: "reactivity",
             file: ctx.file.path,
-            range: ctx.range(node.argument),
+            range: ctx.range(argument),
           },
         );
       },
@@ -52,21 +53,13 @@ export const preferComposableRefReturn = createRule({
   },
 });
 
-function nearestFunction(node: AnyNode): AnyNode {
-  let current = parentOf(node);
-  while (current) {
-    if (
-      current.type === "FunctionDeclaration" ||
-      current.type === "FunctionExpression" ||
-      current.type === "ArrowFunctionExpression"
-    )
-      return current;
-    current = parentOf(current);
-  }
-  return null;
+function nearestFunction(node: Node): FunctionNode | undefined {
+  for (let current = parentOf(node); current; current = parentOf(current))
+    if (isFunctionNode(current)) return current;
+  return undefined;
 }
 
-function isExportedUseComposable(fn: AnyNode): boolean {
+function isExportedUseComposable(fn: FunctionNode): boolean {
   const name = functionName(fn);
   if (!name || !/^use[A-Z0-9]/.test(name)) return false;
   let current = parentOf(fn);
@@ -79,39 +72,46 @@ function isExportedUseComposable(fn: AnyNode): boolean {
   return false;
 }
 
-function functionName(fn: AnyNode): string | null {
-  if (fn.id?.name) return fn.id.name;
+function functionName(fn: FunctionNode): string | undefined {
+  if (fn.id) return fn.id.name;
   const parent = parentOf(fn);
-  if (parent?.type === "VariableDeclarator" && parent.id?.type === "Identifier")
+  if (parent?.type === "VariableDeclarator" && parent.id.type === "Identifier")
     return parent.id.name;
-  return null;
+  return undefined;
 }
 
-function reactiveStateBindings(fn: AnyNode): Set<string> {
+function reactiveStateBindings(fn: FunctionNode): Set<string> {
   const bindings = new Set<string>();
-  walkScriptLocal(fn.body, (node: AnyNode) => {
+  if (!fn.body) return bindings;
+  walkScriptLocal(fn.body, (node) => {
     if (nearestFunction(node) !== fn) return;
-    if (node.type !== "VariableDeclarator" || node.id?.type !== "Identifier") return;
-    if (node.init?.type !== "CallExpression") return;
-    const name = node.init.callee?.name ?? node.init.callee?.property?.name;
-    if (name === "reactive") bindings.add(node.id.name);
+    if (node.type !== "VariableDeclarator" || node.id.type !== "Identifier") return;
+    if (node.init?.type === "CallExpression" && calledName(node.init) === "reactive")
+      bindings.add(node.id.name);
   });
   return bindings;
 }
 
-function returnedReactiveMembers(object: AnyNode, reactiveBindings: Set<string>): AnyNode[] {
-  return (object.properties ?? [])
-    .map((property: AnyNode) => property.value ?? property.argument)
-    .filter(
-      (value: AnyNode) =>
-        value?.type === "MemberExpression" &&
-        value.object?.type === "Identifier" &&
-        reactiveBindings.has(value.object.name),
+function returnsReactiveMember(
+  object: NodeOf<"ObjectExpression">,
+  reactiveBindings: Set<string>,
+): boolean {
+  return object.properties.some((property) => {
+    const value = property.type === "Property" ? property.value : property.argument;
+    return (
+      value.type === "MemberExpression" &&
+      value.object.type === "Identifier" &&
+      reactiveBindings.has(value.object.name)
     );
+  });
 }
 
-function isToRefsReturn(node: AnyNode): boolean {
-  if (node?.type !== "CallExpression") return false;
-  const name = node.callee?.name ?? node.callee?.property?.name;
-  return name === "toRefs";
+/**
+ * `f` for `f()`, `b` for `a.b()`, `a[b]()` and `a.#b()`. Kept apart from core `calleeName`, which
+ * names `a["b"]()` and not `a[b]()`.
+ */
+function calledName(call: NodeOf<"CallExpression">): string | undefined {
+  const { callee } = call;
+  if (callee.type === "Identifier") return callee.name;
+  return callee.type === "MemberExpression" ? propertyIdentifier(callee) : undefined;
 }

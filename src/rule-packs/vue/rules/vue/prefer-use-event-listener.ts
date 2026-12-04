@@ -2,6 +2,7 @@ import { relative, resolve } from "pathe";
 import { createRule, namePattern, report } from "./shared.js";
 import { replaceableEventListeners } from "./resource-cleanup-evidence/index.js";
 import type { RuleContext } from "../../../../core/index.js";
+import { isRecord } from "../../../../core/internal/utils.js";
 
 const RULE_ID = "vue/lifecycle/prefer-use-event-listener";
 const NUXT_CONFIG_FILES = [
@@ -9,6 +10,12 @@ const NUXT_CONFIG_FILES = [
   "nuxt.config.js",
   "nuxt.config.mjs",
   "nuxt.config.mts",
+];
+const DEPENDENCY_FIELDS = [
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
 ];
 const ADD_EVENT_LISTENER_TEXT_RE = namePattern(["addEventListener"]);
 
@@ -57,13 +64,14 @@ function projectHasVueUse(ctx: RuleContext) {
 }
 
 function readProjectHasVueUse(ctx: RuleContext) {
-  const pkg: any = ctx.fs.readJson("package.json");
-  const deps = {
-    ...pkg?.dependencies,
-    ...pkg?.devDependencies,
-    ...pkg?.optionalDependencies,
-    ...pkg?.peerDependencies,
-  };
+  const pkg = ctx.fs.readJson("package.json");
+  // Later fields override earlier ones, as a spread of the four would.
+  const deps: Record<string, unknown> = {};
+  if (isRecord(pkg))
+    for (const field of DEPENDENCY_FIELDS) {
+      const value = pkg[field];
+      if (isRecord(value)) Object.assign(deps, value);
+    }
   if (deps["@vueuse/core"] || deps["@vueuse/nuxt"]) return true;
   return (ctx.project.nuxt?.modules ?? []).some((module) =>
     ["@vueuse/core", "@vueuse/nuxt"].includes(module.name),
@@ -136,6 +144,10 @@ function relativeProjectPath(ctx: RuleContext, root: string) {
   return normalized.replace(/^~\//, "app/").replace(/^@\//, "app/").replace(/^\.\//, "");
 }
 
+/**
+ * Kept apart from shared `isNuxtVueRuntimePath`: this one also accepts `*.client.*` files and
+ * `app.vue`.
+ */
 function isNuxtVueRuntimeCandidate(path: string) {
   if (
     /\.(md|mdc|markdown)$/.test(path) ||

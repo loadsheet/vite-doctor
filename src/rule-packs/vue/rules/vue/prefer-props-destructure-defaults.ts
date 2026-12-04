@@ -1,14 +1,11 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
+import type { SFCDescriptor } from "@vue/compiler-sfc";
 import { templateExpressionReferences } from "../../../../core/rule-authoring.js";
 import type { RuleContext } from "../../../../core/index.js";
+import { isRecord } from "../../../../core/internal/utils.js";
 import { createRule } from "./shared.js";
 import { diagnostics } from "../../diagnostics.js";
 import { visitTemplateExpressions } from "./template-reads.js";
-import { parentOf } from "../../../../core/ast.js";
-
-interface Options {
-  allowWithDefaults?: boolean;
-}
+import { isNode, isNodeOf, parentOf, type Node, type NodeOf } from "../../../../core/ast.js";
 
 export const preferPropsDestructureDefaults = createRule({
   meta: {
@@ -24,13 +21,15 @@ export const preferPropsDestructureDefaults = createRule({
     frameworkVersions: { vue: ">=3.5" },
   },
   create(ctx) {
-    const options = (ctx.options ?? {}) as Options;
-    if (options.allowWithDefaults || !(ctx.file.sfc?.descriptor as AnyNode)?.scriptSetup) return;
+    const { options } = ctx;
+    // Boundary: SfcHandle types the compiler-sfc descriptor as unknown.
+    const descriptor = ctx.file.sfc?.descriptor as SFCDescriptor | undefined;
+    if ((isRecord(options) && options.allowWithDefaults) || !descriptor?.scriptSetup) return;
 
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!ctx.helpers.isCall(node, "withDefaults")) return;
-        if (!ctx.helpers.isCall(node.arguments?.[0], "defineProps")) return;
+        if (!ctx.helpers.isCall(node.arguments.at(0), "defineProps")) return;
         if (forwardsPropsObject(ctx, node)) return;
         ctx.report(
           diagnostics.VUE0015({
@@ -50,13 +49,14 @@ export const preferPropsDestructureDefaults = createRule({
   },
 });
 
-function forwardsPropsObject(ctx: RuleContext, call: AnyNode): boolean {
+function forwardsPropsObject(ctx: RuleContext, call: NodeOf<"CallExpression">): boolean {
   const declarator = parentOf(call);
-  const binding =
-    declarator?.type === "VariableDeclarator" && declarator.id?.type === "Identifier"
-      ? (declarator.id.name as string)
+  const id =
+    declarator?.type === "VariableDeclarator" && declarator.id.type === "Identifier"
+      ? declarator.id
       : undefined;
-  if (binding && usesWhole(ctx.file.scriptAst, new Set([binding]), declarator.id)) return true;
+  const binding = id?.name;
+  if (id && usesWhole(ctx.file.scriptAst, new Set([id.name]), id)) return true;
 
   const templateNames = new Set(binding ? [binding, "$props"] : ["$props"]);
   let forwarded = false;
@@ -64,25 +64,30 @@ function forwardsPropsObject(ctx: RuleContext, call: AnyNode): boolean {
     if (forwarded) return;
     forwarded = templateExpressionReferences(expression).some(({ id }) => {
       if (!templateNames.has(id.name) || locals.has(id.name)) return false;
-      return !isPartialUse(id, parentOf(id as AnyNode));
+      return !isPartialUse(id, parentOf(id));
     });
   });
   return forwarded;
 }
 
-function usesWhole(root: unknown, names: Set<string>, declaration?: AnyNode): boolean {
+/**
+ * Walks every own property, not visitor keys, so it reaches nodes the visitor keys skip. A
+ * non-node holder object counts as no parent.
+ */
+function usesWhole(root: unknown, names: Set<string>, declaration?: Node): boolean {
   let found = false;
-  const visit = (node: AnyNode, parent: AnyNode) => {
-    if (found || !node || typeof node !== "object") return;
-    if (Array.isArray(node)) {
-      for (const child of node) visit(child, parent);
+  const visit = (value: unknown, parent: Node | undefined) => {
+    if (found || !value || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      for (const child of value) visit(child, parent);
       return;
     }
-    if (node.type === "Identifier" && names.has(node.name) && node !== declaration) {
-      if (!isPartialUse(node, parent)) found = true;
+    if (isNodeOf(value, "Identifier") && names.has(value.name) && value !== declaration) {
+      if (!isPartialUse(value, parent)) found = true;
       return;
     }
-    for (const [childKey, child] of Object.entries(node)) {
+    const node = isNode(value) ? value : undefined;
+    for (const [childKey, child] of Object.entries(value)) {
       if (childKey === "__doctorParent" || !child || typeof child !== "object") continue;
       visit(child, node);
     }
@@ -91,14 +96,14 @@ function usesWhole(root: unknown, names: Set<string>, declaration?: AnyNode): bo
   return found;
 }
 
-function isPartialUse(node: AnyNode, parent: AnyNode): boolean {
+function isPartialUse(node: Node, parent: Node | undefined): boolean {
   if (!parent) return false;
   if (parent.type === "MemberExpression") return parent.object === node || !parent.computed;
   if (parent.type === "Property")
     return parent.key === node && !parent.shorthand && !parent.computed;
   if (parent.type === "CallExpression")
     return (
-      parent.callee?.type === "Identifier" &&
+      parent.callee.type === "Identifier" &&
       parent.callee.name === "toRef" &&
       parent.arguments.length >= 2 &&
       parent.arguments[0] === node

@@ -1,4 +1,3 @@
-import type { AnyNode } from "../../../../core/rule-authoring.js";
 import { createRule, isAfterAwaitInWatcherCallback, report } from "./shared.js";
 
 export const noOnWatcherCleanupAfterAwait = createRule({
@@ -15,7 +14,7 @@ export const noOnWatcherCleanupAfterAwait = createRule({
   },
   create(ctx) {
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (ctx.helpers.isCall(node, "onWatcherCleanup") && isAfterAwaitInWatcherCallback(node)) {
           report(
             ctx,

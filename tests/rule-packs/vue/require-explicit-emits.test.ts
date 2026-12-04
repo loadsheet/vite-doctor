@@ -2,7 +2,7 @@ import { compileScript, parse } from "@vue/compiler-sfc";
 import { afterAll, describe, expect, test } from "vite-plus/test";
 import { createProjectFixture } from "../../../src/core/testkit.ts";
 import vueRulePack from "../../../src/rule-packs/vue/rules/vue/index.ts";
-import { requireExplicitEmits } from "../../../src/rule-packs/vue/rules/vue/require-explicit-emits.ts";
+import { requireExplicitEmits } from "../../../src/rule-packs/vue/rules/vue/require-explicit-emits/index.ts";
 
 const RULE_ID = "vue/attrs/require-explicit-emits";
 
@@ -724,6 +724,14 @@ describe("entity-encoded handlers", () => {
     const [diagnostic] = await reported(source);
     const raw = source.slice(diagnostic!.range!.start, diagnostic!.range!.end);
     expect(raw).toBe(`${entity}click${entity}`);
+  });
+
+  test.each(["&nbsp;", "&#160;"])("maps the event argument after %s", async (entity) => {
+    const source = `<template>\n  <button @click="${entity}$emit('click')">x</button>\n</template>`;
+    const start = source.indexOf("'click'");
+    const diagnostics = await reported(source);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.range).toMatchObject({ start, end: start + "'click'".length });
   });
 
   test("stays silent when it cannot map an entity", async () => {
