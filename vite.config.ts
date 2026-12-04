@@ -108,6 +108,7 @@ export default defineConfig({
           "src/rule-packs/nuxt/rules/nuxt/no-unhashed-build-cache-input/*.ts",
           "src/rule-packs/nuxt/rules/{bundled-image-source,remote-image-source,nuxt-image,docus,docus-links,nuxt-better-auth,nuxt-content,nuxt-scripts,nuxt-ui,nuxthub,vueuse,vueuse-runtime,vueuse-storage}.ts",
           "src/rule-packs/nuxt/rules/{vueuse,vueuse-storage}/*.ts",
+          "src/rule-packs/nuxt/rules/nuxt/{app-only-evidence,server-type-origin,no-app-code-in-server,no-server-utils-in-app,no-vue-or-nitro-context-in-shared,nested-auto-import-scan,nested-auto-imports,no-nested-autoimport-assumption,no-nested-shared-autoimport-assumption,no-explicit-auto-import,no-auto-import-collision,prefer-app-directory-placement,export-name-matches-file,prefer-alias-over-relative-parent}.ts",
           "src/rule-packs/vite/rules/plugin-hmr.ts",
           "src/rule-packs/vite/rules/plugin-hmr/**/*.ts",
           "src/rule-packs/vite/rules/define/**/*.ts",
