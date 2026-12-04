@@ -12,22 +12,14 @@ import {
   runtimeMajor,
 } from "./server-layout.js";
 import {
-  PARENS,
   patternNames,
+  TYPE_AND_PARENS,
   unwrapExpression,
   type Node,
   type NodeOf,
-  type WrapperSet,
 } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/routes/require-default-handler";
-// Unlike TYPE_AND_PARENS, a `<T>value` assertion is not looked through.
-const DEFAULT_EXPORT_WRAPPERS: WrapperSet = new Set([
-  ...PARENS,
-  "TSAsExpression",
-  "TSSatisfiesExpression",
-  "TSNonNullExpression",
-]);
 interface RuntimeExport {
   node: Node;
   names: string[];
@@ -207,7 +199,7 @@ function nonHandlerDescription(
   program: Program,
   resolved = false,
 ): { label: string; name?: string } | undefined {
-  const value = unwrapExpression(node, DEFAULT_EXPORT_WRAPPERS);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   if (value.type === "Identifier") {
     if (resolved) return undefined;
     const binding = localBinding(program, value.name);
@@ -302,7 +294,7 @@ function isHandlerObject(node: NodeOf<"ObjectExpression">, program?: Program) {
 }
 
 function isPlausiblyCallable(node: Node, program?: Program): boolean {
-  const value = unwrapExpression(node, DEFAULT_EXPORT_WRAPPERS);
+  const value = unwrapExpression(node, TYPE_AND_PARENS);
   if (
     value.type === "FunctionExpression" ||
     value.type === "ArrowFunctionExpression" ||

@@ -19,7 +19,7 @@ test.each([
   ["array `as const`", "export default [1, 2] as const", ["NITRO0019"]],
   ["object `satisfies`", "export default ({ a: 1 }) satisfies object", ["NITRO0019"]],
   ["non-null template literal", "export default `x`!", ["NITRO0019"]],
-  ["`<T>` assertion", "export default <object>{ a: 1 }", []],
+  ["`<T>` assertion", "export default <object>{ a: 1 }", ["NITRO0019"]],
   ["computed handler key", "export default { ['handler']: () => 'ok' }", []],
   ["template handler key", "export default { [`handler`]: 1 }", []],
   ["zero-parameter arrow", "export default () => 'ok'", []],
