@@ -1,15 +1,16 @@
-import {
-  AnyNode,
-  classifyExecutionEvidence,
-  createRule,
-  isClientOnlyPath,
-  report,
-} from "./shared.js";
+import { classifyExecutionEvidence, createRule, isClientOnlyPath, report } from "./shared.js";
 import { isFunctionNode } from "./async-data.js";
 import { createNuxtRuntimeEvidence } from "./evidence.js";
 import { routingCalleeName } from "./routing-bindings.js";
 import type { RuleContext } from "../../../../core/index.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import {
+  parentOf,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
+import { propertyKeyValue } from "./execution-evidence/bindings.js";
 
 export const noRouterNavigationInSetup = createRule({
   meta: {
@@ -25,7 +26,7 @@ export const noRouterNavigationInSetup = createRule({
   create(ctx) {
     const evidence = createNuxtRuntimeEvidence(ctx);
     if (!evidence.isRuntimeAppFile() || isClientOnlyPath(ctx.file.relativePath)) return;
-    const visit = (node: AnyNode) => {
+    const visit = (node: NodeOf<"CallExpression" | "NewExpression">) => {
       if (!["router.push", "router.replace"].includes(ctx.helpers.getCalleeName(node) ?? ""))
         return;
       if (ctx.file.isVueSfc) {
@@ -69,7 +70,7 @@ const TIMER_CALLEES = new Set(["useIntervalFn", "useTimeoutFn"]);
 const VUEUSE_IMPORT_SOURCES =
   /^(?:.*\/node_modules\/)?@vueuse\/(?:core|shared)(?:\/dist\/index\.[cm]?[jt]s)?$/;
 
-function isInsideLaterCallback(ctx: RuleContext, node: AnyNode): boolean {
+function isInsideLaterCallback(ctx: RuleContext, node: Node): boolean {
   for (let child = node, parent = parentOf(node); parent;) {
     if (
       parent.type === "CallExpression" &&
@@ -78,17 +79,17 @@ function isInsideLaterCallback(ctx: RuleContext, node: AnyNode): boolean {
       const { arguments: args } = parent;
       if (args[0] === child || args[1] === child) {
         const name = routingCalleeName(ctx, parent.callee, VUEUSE_IMPORT_SOURCES);
-        if (name && !args.slice(0, 3).some((arg: AnyNode) => arg.type === "SpreadElement")) {
+        if (name && !args.slice(0, 3).some((arg) => arg.type === "SpreadElement")) {
           if (
             args[0] === child &&
             TIMER_CALLEES.has(name) &&
-            optionIsDisabled(args[2], "immediateCallback")
+            optionIsDisabled(args.at(2), "immediateCallback")
           )
             return true;
           if (
             args[1] === child &&
             LATER_WATCH_CALLEES.has(name) &&
-            optionIsDisabled(args[2], "immediate")
+            optionIsDisabled(args.at(2), "immediate")
           )
             return true;
         }
@@ -100,22 +101,17 @@ function isInsideLaterCallback(ctx: RuleContext, node: AnyNode): boolean {
   return false;
 }
 
-function optionIsDisabled(argument: AnyNode, option: string): boolean {
+function optionIsDisabled(argument: Node | undefined, option: string): boolean {
   const options = unwrapExpression(argument, TYPE_AND_PARENS);
   if (!options) return true;
   if (options.type !== "ObjectExpression") return false;
   for (const property of [...options.properties].reverse()) {
     if (property.type !== "Property") return false;
-    const key =
-      property.key.type === "Literal"
-        ? property.key.value
-        : !property.computed && property.key.type === "Identifier"
-          ? property.key.name
-          : undefined;
+    const key = propertyKeyValue(property);
     if (key === undefined || key === "__proto__") return false;
     if (key === option) {
       const value = unwrapExpression(property.value, TYPE_AND_PARENS);
-      return property.kind === "init" && value?.type === "Literal" && value.value === false;
+      return property.kind === "init" && value.type === "Literal" && value.value === false;
     }
   }
   return true;

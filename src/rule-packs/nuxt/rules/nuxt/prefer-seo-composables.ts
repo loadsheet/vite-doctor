@@ -1,5 +1,6 @@
-import { AnyNode, createRule, report } from "./shared.js";
-import { isFunctionNode, unwrapExpression } from "./async-data.js";
+import { isFunctionNode, type Node, type NodeOf } from "../../../../core/ast.js";
+import { createRule, report } from "./shared.js";
+import { unwrapExpression } from "./async-data.js";
 
 const SEO_META_NAMES = /^(?:description$|og:|twitter:)/i;
 
@@ -17,9 +18,9 @@ export const preferSeoComposables = createRule({
   },
   create(ctx) {
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!ctx.helpers.isCall(node, "useHead")) return;
-        if (!hasSeoHeadMetadata(node.arguments?.[0])) return;
+        if (!hasSeoHeadMetadata(node.arguments.at(0))) return;
         report(
           ctx,
           node,
@@ -36,10 +37,10 @@ export const preferSeoComposables = createRule({
 
 // useSeoMeta() types the description and the Open Graph and Twitter tags. A title alone renders the
 // same <title> through either composable, and links, html attributes or viewport meta stay in useHead().
-function hasSeoHeadMetadata(input: AnyNode): boolean {
+function hasSeoHeadMetadata(input: Node | null | undefined): boolean {
   for (const { node } of possibleValues(input)) {
     if (isFunctionNode(node)) {
-      if (node.body.type !== "BlockStatement") {
+      if (node.body?.type !== "BlockStatement") {
         if (hasSeoHeadMetadata(node.body)) return true;
       } else {
         for (const value of getterReturnValues(node.body)) {
@@ -47,9 +48,9 @@ function hasSeoHeadMetadata(input: AnyNode): boolean {
         }
       }
     } else if (
-      node?.type === "ObjectExpression" &&
+      node.type === "ObjectExpression" &&
       node.properties.some(
-        (property: AnyNode) =>
+        (property) =>
           property.type === "Property" &&
           staticPropertyKey(property) === "meta" &&
           metaEntries(property.value).some(isSeoMetaEntry),
@@ -66,13 +67,13 @@ const FALSY = 2;
 const NULLISH = 4;
 const ANY_VALUE = TRUTHY | FALSY | NULLISH;
 
-function valueKinds(input: AnyNode): number {
+function valueKinds(input: Node): number {
   let kinds = 0;
   for (const value of possibleValues(input)) kinds |= value.kinds;
   return kinds;
 }
 
-function* possibleValues(input: AnyNode): Generator<{ node: AnyNode; kinds: number }> {
+function* possibleValues(input: Node | null | undefined): Generator<{ node: Node; kinds: number }> {
   const node = unwrapExpression(input);
   if (!node) return;
   if (node.type === "ConditionalExpression") {
@@ -96,7 +97,7 @@ function* possibleValues(input: AnyNode): Generator<{ node: AnyNode; kinds: numb
 
   let kinds = ANY_VALUE;
   if (node.type === "Literal") {
-    kinds = node.regex ? TRUTHY : node.value === null ? NULLISH : node.value ? TRUTHY : FALSY;
+    kinds = "regex" in node ? TRUTHY : node.value === null ? NULLISH : node.value ? TRUTHY : FALSY;
   } else if (
     node.type === "ObjectExpression" ||
     node.type === "ArrayExpression" ||
@@ -112,7 +113,7 @@ function* possibleValues(input: AnyNode): Generator<{ node: AnyNode; kinds: numb
   yield { node, kinds };
 }
 
-function* getterReturnValues(node: AnyNode): Generator<AnyNode, boolean> {
+function* getterReturnValues(node: Node): Generator<Node | null, boolean> {
   switch (node.type) {
     case "ReturnStatement":
       yield node.argument;
@@ -145,34 +146,35 @@ function* getterReturnValues(node: AnyNode): Generator<AnyNode, boolean> {
   }
 }
 
-function metaEntries(input: AnyNode): AnyNode[] {
-  const entries: AnyNode[] = [];
+type ArrayElement = NodeOf<"ArrayExpression">["elements"][number];
+
+function metaEntries(input: Node): ArrayElement[] {
+  const entries: ArrayElement[] = [];
   for (const { node } of possibleValues(input)) {
     if (node.type === "ArrayExpression") entries.push(...node.elements);
   }
   return entries;
 }
 
-function isSeoMetaEntry(entry: AnyNode): boolean {
+function isSeoMetaEntry(entry: ArrayElement): boolean {
   if (entry?.type !== "ObjectExpression") return false;
   const name = getStaticMetaName(entry);
   return Boolean(name && SEO_META_NAMES.test(name));
 }
 
-function getStaticMetaName(node: AnyNode): string | undefined {
-  for (const property of node.properties ?? []) {
+function getStaticMetaName(node: NodeOf<"ObjectExpression">): string | undefined {
+  for (const property of node.properties) {
     if (property.type !== "Property") continue;
     const key = staticPropertyKey(property);
     if (key !== "name" && key !== "property" && key !== "charset") continue;
     if (key === "charset") return "charset";
     const value = property.value;
-    if (value?.type === "Literal" || value?.type === "StringLiteral") return String(value.value);
+    if (value.type === "Literal") return String(value.value);
   }
 }
 
-function staticPropertyKey(property: AnyNode): string | undefined {
+function staticPropertyKey(property: NodeOf<"Property">): string | undefined {
   const key = property.key;
-  if (!key) return;
   if (key.type === "Identifier") return key.name;
-  if (key.type === "Literal" || key.type === "StringLiteral") return String(key.value);
+  if (key.type === "Literal") return String(key.value);
 }
