@@ -41,8 +41,8 @@ const PRIMITIVE_BINARY = new Set([
  * it only reads primitive constants, `HEURISTIC` when it also reads refs, computed values, models
  * or props, which return the same value twice unless something writes to them in between.
  */
-export const UNKNOWN = 0;
-export const PROVEN = 1;
+const UNKNOWN = 0;
+const PROVEN = 1;
 export const HEURISTIC = 2;
 export type Stability = typeof UNKNOWN | typeof PROVEN | typeof HEURISTIC;
 

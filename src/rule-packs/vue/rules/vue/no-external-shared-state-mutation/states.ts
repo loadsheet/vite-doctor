@@ -10,7 +10,7 @@ import {
 } from "../../../../../core/ast.js";
 import { propertyName } from "../vue-api.js";
 
-export type Shape = "reactive" | "ref";
+type Shape = "reactive" | "ref";
 
 export interface ExportedState {
   variable: ScopeVariable;

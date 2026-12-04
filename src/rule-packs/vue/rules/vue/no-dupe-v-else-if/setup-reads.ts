@@ -31,7 +31,7 @@ export interface Reads {
   heuristic(): HeuristicReads;
 }
 
-export interface HeuristicReads {
+interface HeuristicReads {
   /** Refs, computed values, models and props a template can read by name. */
   names: ReadonlySet<string>;
   /** Bindings holding the `defineProps()` object, such as `props`. */
