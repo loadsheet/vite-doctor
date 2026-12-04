@@ -20,7 +20,7 @@ import {
   type NodeOf,
   parentOf,
   patternNames,
-  someNode,
+  hasNode,
   TYPE_AND_PARENS,
   unwrapExpression,
   walk,
@@ -268,7 +268,7 @@ function isShortCircuitedByClientGuard(parent: Node, node: Node, context: GuardC
 }
 
 /** Whether a literal is falsy: `false`, `0`, `""`, `null`, or `0n`. A regular expression never is. */
-function isFalsyLiteral(node: NodeOf<"Literal">): boolean {
+function isFalsyLiteralValue(node: NodeOf<"Literal">): boolean {
   // Only a RegExpLiteral has `regex`, and its `value` is null when the host cannot build it.
   const { regex, value }: { regex?: unknown; value: unknown } = node;
   return !regex && !value;
@@ -283,7 +283,7 @@ function isEmptyOnServer(node: MaybeNode, context: GuardContext, seen = new Set<
   seen.add(value);
   switch (value.type) {
     case "Literal":
-      return isFalsyLiteral(value);
+      return isFalsyLiteralValue(value);
     case "Identifier":
       if (value.name === "undefined") return !hasLocalBinding(value);
       return (
@@ -404,7 +404,7 @@ function isRefFilledOnlyOnClient(
     if (
       arg &&
       !(
-        (arg.type === "Literal" && isFalsyLiteral(arg)) ||
+        (arg.type === "Literal" && isFalsyLiteralValue(arg)) ||
         (arg.type === "UnaryExpression" && arg.operator === "void") ||
         (arg.type === "Identifier" && arg.name === "undefined" && !hasLocalBinding(arg))
       )
@@ -475,7 +475,7 @@ function mayReferenceFromSfc(name: string, program: Node | undefined, context: G
  * The name or literal value a property key spells as written: `a`, `#a`, `"a"` or `1`. Unlike
  * `propertyKey` in core/ast.ts it keeps number and boolean values and reads computed identifiers.
  */
-function keyValue(key: Node): unknown {
+function literalKeyValue(key: Node): unknown {
   if (key.type === "Identifier" || key.type === "PrivateIdentifier") return key.name;
   return key.type === "Literal" ? key.value : undefined;
 }
@@ -491,7 +491,7 @@ export function computedSetterInvocations(
     property.value !== functionNode ||
     (property.computed
       ? property.key.type === "Literal" && property.key.value
-      : keyValue(property.key)) !== "set"
+      : literalKeyValue(property.key)) !== "set"
   )
     return;
   const options = parentOf(property);
@@ -774,7 +774,7 @@ function functionResultIsEmptyOnServer(
 }
 
 /** The statements a Program or block-like node holds in its `body` array. */
-function statementList(node: Node): readonly Node[] | undefined {
+function bodyStatements(node: Node): readonly Node[] | undefined {
   return "body" in node && Array.isArray(node.body) ? node.body : undefined;
 }
 
@@ -782,7 +782,7 @@ function isAfterServerExit(node: Node, context: GuardContext): boolean {
   let child = node;
   for (const parent of getDoctorParents(node)) {
     if (isFunctionNode(parent)) return false;
-    const body = statementList(parent);
+    const body = bodyStatements(parent);
     if (body) {
       const index = body.indexOf(child);
       for (const statement of body.slice(0, Math.max(0, index))) {
@@ -812,7 +812,7 @@ function constInitializer(identifier: Identifier) {
 function constDeclarator(identifier: Identifier): NodeOf<"VariableDeclarator"> | null {
   for (let scope = parentOf(identifier); scope; scope = parentOf(scope)) {
     if (!scopeBindings(scope).has(identifier.name)) continue;
-    const body = statementList(scope);
+    const body = bodyStatements(scope);
     if (!body) return null;
     for (const item of body) {
       const statement = item.type === "ExportNamedDeclaration" ? item.declaration : item;
@@ -1223,7 +1223,7 @@ function isNuxtClientHookProperty(functionNode: Node, nuxt?: NuxtProjectInfo): b
   const hooks = parentOf(parentOf(property));
   const options = parentOf(hooks);
   const call = parentOf(options);
-  const event = String(keyValue(property.key));
+  const event = String(literalKeyValue(property.key));
   return (
     hooks?.type === "Property" &&
     hooks.kind === "init" &&
@@ -1265,7 +1265,7 @@ function componentOptionPath(
       property.computed
     )
       return null;
-    const key = keyValue(property.key);
+    const key = literalKeyValue(property.key);
     if (typeof key !== "string") return null;
     path.unshift(key);
     const object = parentOf(property);
@@ -1378,7 +1378,7 @@ function isProvenDeferredWatch(
     call.end > setup.loc.end.offset
   )
     return false;
-  return !someNode(
+  return !hasNode(
     program,
     (node) =>
       (node.type === "AwaitExpression" || (node.type === "ForOfStatement" && node.await)) &&
@@ -1413,7 +1413,7 @@ function hasLazyWatchOptions(node: MaybeNode, watch: boolean): boolean {
   let flush: unknown = watch ? "pre" : undefined;
   for (const property of options.properties) {
     if (property.type !== "Property" || property.computed) return false;
-    const key = keyValue(property.key);
+    const key = literalKeyValue(property.key);
     const value = unwrapExpression(property.value, TYPE_AND_PARENS);
     if (key === "flush") flush = value.type === "Literal" ? value.value : null;
     if (key === "immediate" && !(value.type === "Literal" && value.value === false)) return false;
@@ -1493,7 +1493,7 @@ function isWatchedValueEmptyOnServer(
       return false;
     if (
       scope.body &&
-      someNode(
+      hasNode(
         scope.body,
         (node) =>
           (node.type === "AssignmentExpression" && getNodeName(node.left) === name) ||
@@ -1526,12 +1526,12 @@ function isReturnedComposableFunction(functionNode: FunctionNode): boolean {
       (parent) =>
         parent.type === "ReturnStatement" ||
         (parent.type === "Property" &&
-          (keyValue(parent.key) === name || parent.value === functionNode)),
+          (literalKeyValue(parent.key) === name || parent.value === functionNode)),
     )
   )
     return true;
 
-  return someNode(
+  return hasNode(
     outer,
     (node) =>
       node.type === "ReturnStatement" &&
@@ -1539,7 +1539,7 @@ function isReturnedComposableFunction(functionNode: FunctionNode): boolean {
       node.argument.properties.some(
         (property) =>
           property.type === "Property" &&
-          (keyValue(property.key) === name ||
+          (literalKeyValue(property.key) === name ||
             (property.value.type === "Identifier" && property.value.name === name)),
       ),
   );
@@ -1561,7 +1561,7 @@ function isOnlyCalledFromClientOnlyContext(
   if ((isMethod || context.vueSfc) && isTemplateRenderReference(context.source, name)) return false;
   if (
     isMethod &&
-    someNode(
+    hasNode(
       root,
       (node) =>
         node.type === "Literal" && node.value === name && parentOf(node)?.type === "Property",
@@ -1659,7 +1659,7 @@ function propertyKeyName(property: MaybeNode): string | null {
     property?.type === "Property" &&
     (property.key.type === "Identifier" || property.key.type === "Literal")
   )
-    return String(keyValue(property.key));
+    return String(literalKeyValue(property.key));
   return null;
 }
 

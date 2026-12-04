@@ -282,7 +282,7 @@ export function acquireScope(scope: ScriptScope, node: Node, inner = false) {
 }
 
 /** Whether `predicate` holds for `root` or any node below it, in `walk` order. */
-export function someNode(root: Node, predicate: (node: Node) => boolean): boolean {
+export function hasNode(root: Node, predicate: (node: Node) => boolean): boolean {
   let found = false;
   walk(root, (node) => {
     if (!found) found = predicate(node);
