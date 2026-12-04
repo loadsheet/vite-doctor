@@ -12,10 +12,8 @@ import {
 import type { NuxtDoctorManifest, NuxtProjectInfo } from "../../../core/project-info.js";
 import { diagnostics } from "../diagnostics.js";
 import { autoRegisteredNuxtLayers } from "../../../core/internal/nuxt-config.js";
-import {
-  isPublicAuthOperation,
-  rootMiddlewareConfiguration,
-} from "../rules/nuxt/no-route-middleware-api-security.js";
+import { rootMiddlewareConfiguration } from "../rules/nuxt/no-route-middleware-api-security.js";
+import { isPublicAuthOperation } from "../rules/nuxt/no-route-middleware-api-security/handlers.js";
 
 export interface AuthorizationReviewSource {
   path: string;
