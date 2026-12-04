@@ -9,6 +9,7 @@ import {
   fileScriptScope,
   scriptMayName,
   type ScopeVariable,
+  type ScriptScope,
 } from "../../../../core/internal/script-scope.js";
 import {
   templateDirectiveBindings,
@@ -60,11 +61,50 @@ interface EarlyRead {
   templateRef?: string;
 }
 
+/** What one file's watcher analysis shares between its steps. */
+interface Analysis {
+  ctx: RuleContext;
+  references: ScriptScope["references"];
+  visitorKeys: ScriptScope["visitorKeys"];
+  vIfRefs: Map<string, ConditionPaths>;
+  setupBindings: Set<ScopeVariable>;
+  watchedPaths: Set<string>;
+  reactiveSources: Map<string, { object: AnyNode; depth: number }>;
+  earlyTemplateRef: string | undefined;
+  earlyDomReads: Set<AnyNode>;
+  lateDomReads: Set<AnyNode>;
+}
+
 function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
   const scope = fileScriptScope(ctx);
   if (!scope) return new Map();
   try {
-    const { ast, visitorKeys, references } = scope;
+    const { ast } = scope;
+    const setup = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup;
+    const analysis: Analysis = {
+      ctx,
+      references: scope.references,
+      visitorKeys: scope.visitorKeys,
+      vIfRefs: templateRefsUnderVIf(ctx),
+      setupBindings: new Set(
+        scope.scopeManager.scopes
+          .find((current) => current.type === "module")
+          ?.variables.filter(
+            (binding) =>
+              setup &&
+              binding.defs.some(
+                (definition) =>
+                  definition.name.range[0] >= setup.loc.start.offset &&
+                  definition.name.range[1] <= setup.loc.end.offset,
+              ),
+          ),
+      ),
+      watchedPaths: new Set<string>(),
+      reactiveSources: new Map<string, { object: AnyNode; depth: number }>(),
+      earlyTemplateRef: undefined,
+      earlyDomReads: new Set<AnyNode>(),
+      lateDomReads: new Set<AnyNode>(),
+    };
     const vueFunction = (node: AnyNode, names: string[]): boolean => {
       const namespace = node?.type === "MemberExpression";
       const name = namespace
@@ -74,7 +114,7 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
         : node?.name;
       const target = namespace ? node.object : node;
       if (target?.type !== "Identifier") return false;
-      const variable = references.get(target)?.resolved;
+      const variable = analysis.references.get(target)?.resolved;
       if (!variable) return !namespace && names.includes(name);
       return variable.defs.some((definition) => {
         if (
@@ -82,7 +122,10 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
           definition.parent.type !== "ImportDeclaration" ||
           definition.parent.importKind === "type" ||
           (definition.parent.source.value !== "vue" &&
-            !(ctx.project.framework === "nuxt" && definition.parent.source.value === "#imports"))
+            !(
+              analysis.ctx.project.framework === "nuxt" &&
+              definition.parent.source.value === "#imports"
+            ))
         )
           return false;
         return namespace
@@ -273,7 +316,7 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
             scan(node.finalizer, block.continueReady && handler.continueReady, node).ready,
         };
       }
-      for (const key of visitorKeys[node.type] ?? []) {
+      for (const key of analysis.visitorKeys[node.type] ?? []) {
         const children = Array.isArray(node[key]) ? node[key] : [node[key]];
         for (const child of children) {
           if (!state.continues) break;
@@ -290,11 +333,11 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
       }
       if (!state.ready) {
         const templateRef = watchedTemplateRef(node);
-        if (templateRef) earlyTemplateRef ??= templateRef;
-        if (isDomRead(node, parent)) earlyDomReads.add(node);
-        if (templateRef || earlyDomReads.has(node)) state.found = true;
+        if (templateRef) analysis.earlyTemplateRef ??= templateRef;
+        if (isDomRead(node, parent)) analysis.earlyDomReads.add(node);
+        if (templateRef || analysis.earlyDomReads.has(node)) state.found = true;
       } else if (isDomRead(node, parent)) {
-        lateDomReads.add(node);
+        analysis.lateDomReads.add(node);
       }
       if (
         ["ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"].includes(
@@ -328,18 +371,18 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
     };
     const waitsForFlush = (node: AnyNode): boolean =>
       (node?.type === "CallExpression" && vueFunction(node.callee, ["nextTick"])) ||
-      isTimerPromise(node, (identifier) => references.get(identifier)?.resolved);
+      isTimerPromise(node, (identifier) => analysis.references.get(identifier)?.resolved);
     const measuresAcrossFlush = (body: AnyNode): boolean => {
-      if (body.type !== "BlockStatement" || earlyDomReads.size === 0) return false;
+      if (body.type !== "BlockStatement" || analysis.earlyDomReads.size === 0) return false;
       const statements: AnyNode[] = body.body;
       const flush = statements.findIndex(
         ({ expression }) =>
           expression?.type === "AwaitExpression" && waitsForFlush(expression.argument),
       );
       if (flush === -1) return false;
-      const bindingOf = (node: AnyNode) => references.get(node)?.resolved;
+      const bindingOf = (node: AnyNode) => analysis.references.get(node)?.resolved;
       const captures = statements.map(measurementCapture);
-      return [...earlyDomReads].every((read) => {
+      return [...analysis.earlyDomReads].every((read) => {
         const index = captures.findIndex((capture) => capture?.read === read);
         if (index < 0 || index >= flush) return false;
         const before = captures[index]!;
@@ -353,7 +396,7 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
           if (
             !after ||
             afterIndex <= flush ||
-            !lateDomReads.has(after.read) ||
+            !analysis.lateDomReads.has(after.read) ||
             before.metric !== after.metric
           )
             return false;
@@ -378,23 +421,6 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
         });
       });
     };
-    const vIfRefs = templateRefsUnderVIf(ctx);
-    const setup = (ctx.file.sfc?.descriptor as SFCDescriptor | undefined)?.scriptSetup;
-    const setupBindings = new Set(
-      scope.scopeManager.scopes
-        .find((current) => current.type === "module")
-        ?.variables.filter(
-          (binding) =>
-            setup &&
-            binding.defs.some(
-              (definition) =>
-                definition.name.range[0] >= setup.loc.start.offset &&
-                definition.name.range[1] <= setup.loc.end.offset,
-            ),
-        ),
-    );
-    const watchedPaths = new Set<string>();
-    const reactiveSources = new Map<string, { object: AnyNode; depth: number }>();
     const tracksReactivePath = (object: AnyNode, parts: string[]): boolean => {
       let shallow = false;
       for (const part of parts) {
@@ -413,16 +439,13 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
       }
       return true;
     };
-    let earlyTemplateRef: string | undefined;
-    const earlyDomReads = new Set<AnyNode>();
-    const lateDomReads = new Set<AnyNode>();
     const collectSource = (node: AnyNode, options: AnyNode, getter = false, multi = false) => {
       if (!node?.type) return;
       const path = staticPath(node);
       if (path) {
-        const reference = references.get(path.root);
+        const reference = analysis.references.get(path.root);
         const binding = reference?.resolved;
-        if (reference?.isRead() && binding && setupBindings.has(binding)) {
+        if (reference?.isRead() && binding && analysis.setupBindings.has(binding)) {
           const declaration = binding.defs[0]?.node;
           const init =
             declaration?.type === "VariableDeclarator"
@@ -434,7 +457,9 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
             init?.type === "CallExpression" &&
             vueFunction(init.callee, ["ref", "shallowRef", "computed"]);
           if (getter || path.parts.length === 0)
-            watchedPaths.add(pathKey(binding.name, unwrapped ? path.parts.slice(1) : path.parts));
+            analysis.watchedPaths.add(
+              pathKey(binding.name, unwrapped ? path.parts.slice(1) : path.parts),
+            );
           if (
             !getter &&
             path.parts.length === 0 &&
@@ -445,7 +470,7 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
             const object = unwrapTs(init.arguments[0]);
             const shallow =
               object?.type === "CallExpression" && vueFunction(object.callee, ["shallowReactive"]);
-            reactiveSources.set(binding.name, {
+            analysis.reactiveSources.set(binding.name, {
               object,
               depth: reactiveWatchDepth(options, multi, shallow),
             });
@@ -459,18 +484,18 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
         return;
       }
       if (!getter && node.type !== "ArrayExpression") return;
-      for (const key of visitorKeys[node.type] ?? []) {
+      for (const key of analysis.visitorKeys[node.type] ?? []) {
         const children = Array.isArray(node[key]) ? node[key] : [node[key]];
         for (const child of children) collectSource(child, options, getter, !getter);
       }
     };
     const watchedTemplateRef = (node: AnyNode): string | undefined => {
-      if (vIfRefs.size === 0 || node.type !== "MemberExpression") return;
+      if (analysis.vIfRefs.size === 0 || node.type !== "MemberExpression") return;
       if (staticProperty(node) !== "value" || node.object.type !== "Identifier") return;
-      const binding = references.get(node.object)?.resolved;
+      const binding = analysis.references.get(node.object)?.resolved;
       if (
         !binding ||
-        !setupBindings.has(binding) ||
+        !analysis.setupBindings.has(binding) ||
         binding.references.some((ref) => ref.isWrite() && !ref.init)
       )
         return;
@@ -484,12 +509,12 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
         : vueFunction(init.callee, ["ref", "shallowRef"])
           ? node.object.name
           : undefined;
-      const conditions = refName ? vIfRefs.get(refName) : undefined;
+      const conditions = refName ? analysis.vIfRefs.get(refName) : undefined;
       if (!conditions) return;
       for (const [key, { name, parts }] of conditions) {
-        const source = reactiveSources.get(name);
+        const source = analysis.reactiveSources.get(name);
         if (
-          watchedPaths.has(key) ||
+          analysis.watchedPaths.has(key) ||
           (source && parts.length <= source.depth && tracksReactivePath(source.object, parts))
         )
           return node.object.name;
@@ -500,21 +525,21 @@ function watchersWithEarlyDomReads(ctx: RuleContext): Map<number, EarlyRead> {
       if (!node?.type) return;
       if (node.type === "CallExpression" && vueFunction(node.callee, ["watch"])) {
         const callback = node.arguments[1];
-        watchedPaths.clear();
-        reactiveSources.clear();
-        if (vIfRefs.size) collectSource(node.arguments[0], node.arguments[2]);
-        earlyTemplateRef = undefined;
-        earlyDomReads.clear();
-        lateDomReads.clear();
+        analysis.watchedPaths.clear();
+        analysis.reactiveSources.clear();
+        if (analysis.vIfRefs.size) collectSource(node.arguments[0], node.arguments[2]);
+        analysis.earlyTemplateRef = undefined;
+        analysis.earlyDomReads.clear();
+        analysis.lateDomReads.clear();
         if (
           callback?.body &&
           !hasPostFlush(node.arguments[2]) &&
           scan(callback.body).found &&
-          (earlyTemplateRef || !measuresAcrossFlush(callback.body))
+          (analysis.earlyTemplateRef || !measuresAcrossFlush(callback.body))
         )
-          result.set(node.range[0], { templateRef: earlyTemplateRef });
+          result.set(node.range[0], { templateRef: analysis.earlyTemplateRef });
       }
-      for (const key of visitorKeys[node.type] ?? []) {
+      for (const key of analysis.visitorKeys[node.type] ?? []) {
         const value = node[key];
         if (Array.isArray(value)) value.forEach(visit);
         else visit(value);
