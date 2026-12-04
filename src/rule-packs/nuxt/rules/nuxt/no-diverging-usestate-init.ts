@@ -18,8 +18,7 @@ import { diagnostics } from "../../diagnostics.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { namedImportSource } from "../../../../core/internal/doctor-helpers/framework-calls.js";
 import { nearestFunctionOrProgram } from "../../../../core/rule-authoring.js";
-import type { AnyNode } from "./shared.js";
-import { parentOf } from "../../../../core/ast.js";
+import { isFunctionNode, parentOf, type Node } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/state/no-diverging-usestate-init";
 const NUXT_SOURCE_RE = /^(?:#app|nuxt\/app|nuxt)$/;
@@ -71,8 +70,9 @@ export const noDivergingUseStateInit = createRule({
 });
 
 function reportKey(ctx: RuleContext, key: string, inits: StateInit[]) {
-  const [primary, ...others] = inits;
+  const primary = inits.at(0);
   if (!primary) return;
+  const others = inits.slice(1);
   const quoted = /^[\w-]+$/.test(key) ? `'${key}'` : JSON.stringify(key);
   const location = (init: StateInit) =>
     `${init.displayPath}:${init.range.line}:${init.range.column}`;
@@ -135,12 +135,12 @@ async function collectStateInits(ctx: RuleContext): Promise<StateInit[]> {
       if (!scope) continue;
       for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
         if (
-          call.callee?.type !== "Identifier" ||
+          call.callee.type !== "Identifier" ||
           !isNuxtUseState(scope.references.get(call.callee), nuxt, outerBindings)
         )
           continue;
-        const [keyNode, init] = call.arguments ?? [];
-        const key = literalKey(keyNode);
+        const init = call.arguments.at(1);
+        const key = literalKey(call.arguments.at(0));
         if (key === undefined || !init || init.type === "SpreadElement") continue;
         if (init.type === "Identifier" && init.name === "undefined") continue;
         inits.push({
@@ -249,18 +249,18 @@ function isNuxtAutoImport(name: string, nuxt: NuxtProjectInfo): boolean {
   );
 }
 
-export function nuxtStateInitializer(ctx: RuleContext, node: AnyNode) {
+export function nuxtStateInitializer(ctx: RuleContext, node: Node) {
   const nuxt = ctx.project.nuxt;
   const initializer = nearestFunctionOrProgram(node);
+  if (!nuxt || !isFunctionNode(initializer)) return;
   const call = parentOf(initializer);
-  const callee = call?.callee;
   if (
-    !nuxt ||
     call?.type !== "CallExpression" ||
-    call.arguments?.[1] !== initializer ||
-    callee?.type !== "Identifier"
+    call.arguments.at(1) !== initializer ||
+    call.callee.type !== "Identifier"
   )
     return;
+  const callee = call.callee;
   const source = namedImportSource(callee, "useState");
   const isNuxtState =
     source === "#imports"
@@ -273,13 +273,13 @@ export function nuxtStateInitializer(ctx: RuleContext, node: AnyNode) {
   if (isNuxtState) return initializer;
 }
 
-function literalKey(node: AnyNode): string | undefined {
+function literalKey(node: Node | undefined): string | undefined {
   if (node?.type === "Literal" && typeof node.value === "string") return node.value;
   if (node?.type === "TemplateLiteral" && node.expressions.length === 0)
-    return node.quasis[0]?.value.cooked ?? undefined;
+    return node.quasis.at(0)?.value.cooked ?? undefined;
 }
 
-function initializerShape(node: AnyNode): string {
+function initializerShape(node: Node): string {
   return JSON.stringify(node, function (key, value: unknown) {
     if (key === "start" || key === "end" || key === "range" || key === "loc") return undefined;
     if (key === "raw" && this.type === "Literal") return undefined;

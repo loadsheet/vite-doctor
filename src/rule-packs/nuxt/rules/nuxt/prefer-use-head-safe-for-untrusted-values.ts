@@ -1,14 +1,22 @@
+import type { BindingProperty, ObjectProperty } from "oxc-parser";
 import type { RuleContext } from "../../../../core/index.js";
 import {
   resolveLexicalBinding,
   staticMemberName,
   staticRequestString,
 } from "../../../../core/internal/request-values.js";
+import { rootOf } from "../../../../core/internal/request-values-bindings.js";
 import { patternNames, scriptNodesOfType } from "../../../../core/internal/script-index.js";
 import { createLocalEvidence } from "../../../typescript/rules/local-evidence.js";
 import { importedName } from "./module-scope-state.js";
-import { AnyNode, createRule, nearestFunctionOrProgram, report } from "./shared.js";
-import { parentOf, unwrapExpression, TYPE_AND_PARENS } from "../../../../core/ast.js";
+import { createRule, nearestFunctionOrProgram, report } from "./shared.js";
+import {
+  isFunctionNode,
+  unwrapExpression,
+  TYPE_AND_PARENS,
+  type Node,
+  type NodeOf,
+} from "../../../../core/ast.js";
 
 const ROUTE_INPUTS = new Set(["params", "query", "fullPath", "hash"]);
 const DATA_COMPOSABLES = new Set([
@@ -45,21 +53,23 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
   },
   create(ctx) {
     return {
-      CallExpression(node: AnyNode) {
+      CallExpression(node) {
         if (!ctx.helpers.isCall(node, "useHead")) return;
-        const head = node.arguments?.[0];
-        let blockedRel: string | undefined;
-        let validateOnly = false;
-        let runtimeHref = false;
+        const head = node.arguments.at(0);
+        // The link visitors below set these while someValue walks the head.
+        const links: { blockedRel?: string; validateOnly: boolean; runtimeHref: boolean } = {
+          validateOnly: false,
+          runtimeHref: false,
+        };
         const checkHeadLinks: ValueVisitor = (entry, headPath, headDepth, headBindings) => {
           const checkLink: ValueVisitor = (link, path, depth, bindings) => {
             if (!link || (link.type === "Literal" && link.value == null)) return false;
             if (!path.length && link.type === "ArrayExpression")
-              return link.elements.some((entry: AnyNode) =>
+              return link.elements.some((entry) =>
                 someValue(ctx, entry, [], checkLink, depth + 1, bindings),
               );
 
-            validateOnly = true;
+            links.validateOnly = true;
             if (path.length || link.type !== "ObjectExpression") return false;
             const blocked = new Set<string>();
             someValue(
@@ -95,11 +105,11 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
               )
             )
               return false;
-            runtimeHref = true;
-            blockedRel = blocked.has("canonical")
+            links.runtimeHref = true;
+            links.blockedRel = blocked.has("canonical")
               ? "canonical"
-              : (blockedRel ?? blocked.values().next().value);
-            return blockedRel === "canonical";
+              : (links.blockedRel ?? blocked.values().next().value);
+            return links.blockedRel === "canonical";
           };
           return someValue(
             ctx,
@@ -111,14 +121,18 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
           );
         };
         someValue(ctx, head, [], checkHeadLinks);
-        if (!runtimeHref && !hasUntrustedHeadField(ctx, head) && !hasInlineTitleTemplate(ctx, head))
+        if (
+          !links.runtimeHref &&
+          !hasUntrustedHeadField(ctx, head) &&
+          !hasInlineTitleTemplate(ctx, head)
+        )
           return;
         const suggestion =
-          blockedRel === "canonical"
+          links.blockedRel === "canonical"
             ? "Validate the canonical as an HTTP(S) URL on the site's origin before passing it to useHead()."
-            : blockedRel
+            : links.blockedRel
               ? "Validate the link as an HTTP(S) URL on an allowed origin before passing it to useHead()."
-              : validateOnly
+              : links.validateOnly
                 ? "Validate the runtime value before passing it to useHead()."
                 : "Validate the value before calling useHead(), or use useHeadSafe() for fields it supports.";
         report(
@@ -135,10 +149,10 @@ export const preferUseHeadSafeForUntrustedValues = createRule({
   },
 });
 
-type BindingProjections = ReadonlyArray<readonly [binding: AnyNode, path: string[]]>;
+type BindingProjections = ReadonlyArray<readonly [binding: Node, path: string[]]>;
 
 type ValueVisitor = (
-  node: AnyNode,
+  node: Node | undefined,
   remaining: string[],
   depth: number,
   bindings: BindingProjections,
@@ -146,7 +160,7 @@ type ValueVisitor = (
 
 function someValue(
   ctx: RuleContext,
-  input: AnyNode,
+  input: Node | null | undefined,
   path: string[],
   visit: ValueVisitor,
   depth = 0,
@@ -154,15 +168,16 @@ function someValue(
 ): boolean {
   const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (!node || depth >= 24) return visit(undefined, path, depth, bindings);
-  const project = (value: AnyNode, keys = path) =>
+  const project = (value: Node | null | undefined, keys = path) =>
     someValue(ctx, value, keys, visit, depth + 1, bindings);
   const branches = returnedValues(node);
   if (branches)
     return branches.length ? branches.some((value) => project(value)) : project(undefined);
   if (node.type === "Identifier") {
     const binding = resolveLexicalBinding(node);
-    const keys = binding?.type === "VariableDeclarator" && bindingPath(binding.id, node.name);
-    if (keys && binding.init) {
+    const keys =
+      binding?.type === "VariableDeclarator" ? bindingPath(binding.id, node.name) : undefined;
+    if (binding?.type === "VariableDeclarator" && keys && binding.init) {
       const projection = [...keys, ...path];
       const seen = bindings.some(
         ([visited, keys]) =>
@@ -185,14 +200,14 @@ function someValue(
     const name = frameworkName(ctx, node);
     const refPath = path[0] === "value" ? path.slice(1) : path;
     if (name === "toRef" && node.arguments.length >= 2) {
-      const key = staticRequestString(node.arguments[1]);
-      if (key !== undefined) return project(node.arguments[0], [key, ...refPath]);
+      const key = staticRequestString(node.arguments.at(1));
+      if (key !== undefined) return project(node.arguments.at(0), [key, ...refPath]);
     } else if (name && VALUE_WRAPPERS.has(name)) {
-      return project(node.arguments[0], refPath);
+      return project(node.arguments.at(0), refPath);
     }
     if (name === "toRefs") {
       const keys = path[1] === "value" ? [path[0], ...path.slice(2)] : path;
-      return project(node.arguments[0], keys);
+      return project(node.arguments.at(0), keys);
     }
   }
   if (path.length && node.type === "ArrayExpression") {
@@ -201,18 +216,17 @@ function someValue(
   if (path.length && node.type === "ObjectExpression") {
     const [key, ...rest] = path;
     let nextDepth = depth + 1;
-    for (let index = node.properties.length - 1; index >= 0; index--) {
-      const entry = node.properties[index];
-      if (propertyName(entry) === key)
+    for (const entry of node.properties.toReversed()) {
+      if (entry.type === "Property" && propertyName(entry) === key)
         return someValue(ctx, entry.value, rest, visit, nextDepth, bindings);
       if (entry.type === "SpreadElement") {
-        let mayBeMissing = false;
+        let missing = 0;
         const found = someValue(
           ctx,
           entry.argument,
           [key],
           (value, remaining, valueDepth, valueBindings) => {
-            if (!value || remaining.length) mayBeMissing = true;
+            if (!value || remaining.length) missing++;
             return (
               !!value &&
               someValue(ctx, value, [...remaining, ...rest], visit, valueDepth + 1, valueBindings)
@@ -221,7 +235,7 @@ function someValue(
           nextDepth,
           bindings,
         );
-        if (found || !mayBeMissing) return found;
+        if (found || !missing) return found;
         nextDepth++;
       }
     }
@@ -232,7 +246,7 @@ function someValue(
 
 function referencesPageTitle(
   ctx: RuleContext,
-  tag: AnyNode,
+  tag: Node,
   field: string,
   depth: number,
   bindings: BindingProjections,
@@ -252,11 +266,11 @@ function referencesPageTitle(
 
 function hasRuntimePageTitle(
   ctx: RuleContext,
-  head: AnyNode,
+  head: Node | undefined,
   path: string[],
   depth: number,
   bindings: BindingProjections,
-  options = {},
+  options: UntrustedOptions = {},
 ): boolean {
   return (
     hasUntrustedValue(ctx, head, [...path, "title"], options, depth + 1, bindings) &&
@@ -271,7 +285,7 @@ function hasRuntimePageTitle(
   );
 }
 
-function hasInlineTitleTemplate(ctx: RuleContext, head: AnyNode): boolean {
+function hasInlineTitleTemplate(ctx: RuleContext, head: Node | undefined): boolean {
   const visitTag: ValueVisitor = (tag, path, depth, bindings) =>
     !path.length &&
     tag?.type === "ObjectExpression" &&
@@ -308,11 +322,11 @@ const META_TAG_CONTROLS = new Set([
   "processTemplateParams",
 ]);
 
-function hasUntrustedHeadField(ctx: RuleContext, head: AnyNode): boolean {
+function hasUntrustedHeadField(ctx: RuleContext, head: Node | undefined): boolean {
   const visit: ValueVisitor = (node, path, depth, bindings) => {
     if (path.length || node?.type !== "ObjectExpression")
       return hasUntrustedValue(ctx, node, path, {}, depth + 1, bindings);
-    return node.properties.some((entry: AnyNode) => {
+    return node.properties.some((entry) => {
       if (entry.type === "SpreadElement")
         return someValue(ctx, entry.argument, [], visit, depth + 1, bindings);
       const key = propertyName(entry);
@@ -373,7 +387,7 @@ function arrayVisitor(
 ): ValueVisitor {
   const visitArray: ValueVisitor = (node, path, depth, bindings) =>
     !path.length && node?.type === "ArrayExpression"
-      ? node.elements.some((entry: AnyNode) =>
+      ? node.elements.some((entry) =>
           someValue(
             ctx,
             entry,
@@ -387,8 +401,9 @@ function arrayVisitor(
   return visitArray;
 }
 
-function tagProperty(entry: AnyNode, name: string): AnyNode {
-  return entry.properties.findLast((property: AnyNode) => {
+function tagProperty(entry: NodeOf<"ObjectExpression">, name: string): Node | undefined {
+  return entry.properties.findLast((property): property is ObjectProperty => {
+    if (property.type !== "Property") return false;
     const key = propertyName(property);
     return name === "http-equiv"
       ? key?.toLowerCase() === "http-equiv" || key === "httpEquiv"
@@ -396,7 +411,7 @@ function tagProperty(entry: AnyNode, name: string): AnyNode {
   })?.value;
 }
 
-function metaIdentity(entry: AnyNode): string | undefined {
+function metaIdentity(entry: NodeOf<"ObjectExpression">): string | undefined {
   return staticRequestString(
     tagProperty(entry, "name") ??
       tagProperty(entry, "property") ??
@@ -404,10 +419,11 @@ function metaIdentity(entry: AnyNode): string | undefined {
   );
 }
 
-function isEscapedMetaEntry(entry: AnyNode): boolean {
+function isEscapedMetaEntry(entry: Node | undefined): entry is NodeOf<"ObjectExpression"> {
   return (
     entry?.type === "ObjectExpression" &&
-    entry.properties.every((property: AnyNode) => {
+    entry.properties.every((property) => {
+      if (property.type !== "Property") return false;
       const key = propertyName(property);
       if (key === undefined) return false;
       if (ESCAPED_META_FIELDS.has(key.toLowerCase())) return true;
@@ -415,34 +431,43 @@ function isEscapedMetaEntry(entry: AnyNode): boolean {
       return (
         META_TAG_CONTROLS.has(key) &&
         property.kind === "init" &&
-        (value?.type === "Literal" || staticRequestString(value) !== undefined)
+        (value.type === "Literal" || staticRequestString(value) !== undefined)
       );
     })
   );
 }
 
+interface UntrustedOptions {
+  url?: boolean;
+  parameters?: boolean;
+}
+
 function hasUntrustedValue(
   ctx: RuleContext,
-  input: AnyNode,
+  input: Node | null | undefined,
   path: string[] = [],
-  options: { url?: boolean; parameters?: boolean } = {},
+  options: UntrustedOptions = {},
   depth = 0,
   bindings: BindingProjections = [],
 ) {
   const visit: ValueVisitor = (node, path, depth, bindings) => {
     if (!node) return false;
-    const trace = (value: AnyNode) => someValue(ctx, value, [], visit, depth + 1, bindings);
+    const trace = (value: Node | null | undefined) =>
+      someValue(ctx, value, [], visit, depth + 1, bindings);
     switch (node.type) {
       case "Identifier": {
         const binding = resolveLexicalBinding(node);
+        const scope = binding && nearestFunctionOrProgram(binding);
         return (
           !!options.parameters &&
-          !!binding &&
-          nearestFunctionOrProgram(binding)?.params?.includes(binding)
+          isFunctionNode(scope) &&
+          scope.params.some((param) => param === binding)
         );
       }
       case "ObjectExpression":
-        return node.properties.some((entry: AnyNode) => trace(entry.value ?? entry.argument));
+        return node.properties.some((entry) =>
+          trace(entry.type === "SpreadElement" ? entry.argument : entry.value),
+        );
       case "ArrayExpression":
         return node.elements.some(trace);
       case "CallExpression": {
@@ -487,43 +512,36 @@ function hasUntrustedValue(
 
 const localEvidence = new WeakMap<object, ReturnType<typeof createLocalEvidence>>();
 
-function hasFixedReturns(callee: AnyNode): boolean {
-  let fn = callee;
-  if (callee?.type === "Identifier") {
+function hasFixedReturns(callee: Node): boolean {
+  let fn: Node | null | undefined = callee;
+  if (callee.type === "Identifier") {
     const binding = resolveLexicalBinding(callee);
     fn =
       binding?.type === "VariableDeclarator"
         ? unwrapExpression(binding.init, TYPE_AND_PARENS)
         : binding;
-    if (!fn || !binding.id || binding.id.type !== "Identifier") return false;
-    let root = callee;
-    while (parentOf(root)) root = parentOf(root);
+    const id = binding && "id" in binding ? binding.id : undefined;
+    if (!fn || id?.type !== "Identifier") return false;
+    const root = rootOf(callee);
     let evidence = localEvidence.get(root);
     if (!evidence) {
       evidence = createLocalEvidence(root);
       localEvidence.set(root, evidence);
     }
-    if (
-      evidence.binding(callee)?.node !== binding.id ||
-      evidence.references(binding.id).some(evidence.written)
-    )
+    if (evidence.binding(callee)?.node !== id || evidence.references(id).some(evidence.written))
       return false;
   }
-  if (
-    !fn ||
-    fn.generator ||
-    !["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"].includes(fn.type)
-  )
-    return false;
+  if (!isFunctionNode(fn) || fn.generator) return false;
   return returnedValues(fn)?.every(isFixedValue) ?? false;
 }
 
-function isFixedValue(input: AnyNode): boolean {
+function isFixedValue(input: Node | null | undefined): boolean {
   const node = unwrapExpression(input, TYPE_AND_PARENS);
   if (!node || node.type === "Literal" || staticRequestString(node) !== undefined) return true;
   if (node.type === "ObjectExpression")
     return node.properties.every(
-      (entry: AnyNode) => propertyName(entry) !== undefined && isFixedValue(entry.value),
+      (entry) =>
+        entry.type === "Property" && propertyName(entry) !== undefined && isFixedValue(entry.value),
     );
   if (node.type === "ArrayExpression") return node.elements.every(isFixedValue);
   if (node.type === "ConditionalExpression")
@@ -531,12 +549,12 @@ function isFixedValue(input: AnyNode): boolean {
   return false;
 }
 
-function returnedValues(node: AnyNode): AnyNode[] | undefined {
+function returnedValues(node: Node): (Node | null | undefined)[] | undefined {
   switch (node.type) {
     case "ArrowFunctionExpression":
     case "FunctionExpression":
     case "FunctionDeclaration":
-      return node.body.type === "BlockStatement"
+      return node.body?.type === "BlockStatement"
         ? scriptNodesOfType(node.body, "ReturnStatement")
             .filter((statement) => nearestFunctionOrProgram(statement) === node)
             .map((statement) => statement.argument)
@@ -553,7 +571,7 @@ function returnedValues(node: AnyNode): AnyNode[] | undefined {
   }
 }
 
-function frameworkName(ctx: RuleContext, call: AnyNode): string | null {
+function frameworkName(ctx: RuleContext, call: NodeOf<"CallExpression">): string | null {
   const callee = unwrapExpression(call.callee, TYPE_AND_PARENS);
   if (importedName(ctx, callee, (source) => source === "#build/fetch") === "$fetch")
     return "$fetch";
@@ -566,12 +584,12 @@ function frameworkName(ctx: RuleContext, call: AnyNode): string | null {
   );
 }
 
-function bindingPath(pattern: AnyNode, name: string): string[] | undefined {
+function bindingPath(pattern: Node, name: string): string[] | undefined {
   if (pattern.type === "Identifier") return pattern.name === name ? [] : undefined;
   if (pattern.type === "AssignmentPattern") return bindingPath(pattern.left, name);
   if (pattern.type === "ObjectPattern") {
     const entry = pattern.properties.find(
-      (property: AnyNode) =>
+      (property): property is BindingProperty =>
         property.type === "Property" && patternNames(property.value).includes(name),
     );
     const key = propertyName(entry);
@@ -580,7 +598,7 @@ function bindingPath(pattern: AnyNode, name: string): string[] | undefined {
   }
 }
 
-function propertyName(property: AnyNode): string | undefined {
+function propertyName(property: Node | undefined): string | undefined {
   if (property?.type !== "Property") return undefined;
   return !property.computed && property.key.type === "Identifier"
     ? property.key.name

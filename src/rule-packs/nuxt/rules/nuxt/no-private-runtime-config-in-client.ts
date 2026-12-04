@@ -1,3 +1,4 @@
+import type { BindingProperty, Expression } from "oxc-parser";
 import { resolve } from "pathe";
 import type { RuleContext } from "../../../../core/index.js";
 import { scriptNodesOfType } from "../../../../core/internal/script-index.js";
@@ -6,7 +7,8 @@ import { diagnostics } from "../../diagnostics.js";
 import { isRuntimeAppFile, nuxtSourcePath, resolveSameFile } from "./file-classification.js";
 import { isNuxtAppExport, isVueLifecycleExport } from "./nuxt-app-binding.js";
 import { excludesRuntime, isInlineCallback, scriptParents } from "./runtime-branches.js";
-import { createRule, toPosixPath, type AnyNode } from "./shared.js";
+import { createRule, toPosixPath } from "./shared.js";
+import { declaredVariables, scopeNode, type Node, type NodeOf } from "../../../../core/ast.js";
 
 const RULE_ID = "nuxt/runtime/no-private-runtime-config-in-client";
 const GAP_SOURCE = "vite-doctor/nuxt-private-runtime-config";
@@ -24,7 +26,7 @@ const SERVER_LIFECYCLE = new Set(["onServerPrefetch"]);
 
 interface PrivateRead {
   key: string;
-  node: AnyNode;
+  node: Node;
 }
 
 export const noPrivateRuntimeConfigInClient = createRule({
@@ -52,7 +54,7 @@ export const noPrivateRuntimeConfigInClient = createRule({
     const sourcePath = nuxtSourcePath(ctx);
     const scope = fileScriptScope(ctx);
     if (!scope) return;
-    const runsOnlyOnServer = (parents: Map<AnyNode, AnyNode>, node: AnyNode) =>
+    const runsOnlyOnServer = (parents: ReadonlyMap<Node, Node>, node: Node) =>
       excludesRuntime(
         parents,
         node,
@@ -67,7 +69,8 @@ export const noPrivateRuntimeConfigInClient = createRule({
     const reads = clientReads(scope, runsOnlyOnServer, (reference) =>
       isNuxtAppExport(reference, nuxt, "useRuntimeConfig", "nuxt"),
     ).filter((read) => !CLIENT_KEYS.has(read.key));
-    if (!reads.length) return;
+    const first = reads.at(0);
+    if (!first) return;
     if (isServerComponent(ctx, sourcePath)) {
       const graph = await ctx.inventory.importGraph();
       // Nuxt registration wraps the component; a physical import can bypass the wrapper.
@@ -78,7 +81,7 @@ export const noPrivateRuntimeConfigInClient = createRule({
       Program() {
         const declared = topLevelKeys(nuxt.runtimeConfig);
         if (!declared) {
-          recordUnknownKeys(ctx, reads[0]!.key);
+          recordUnknownKeys(ctx, first.key);
           return;
         }
         const current = nuxt.manifest?.isCurrent === true;
@@ -105,8 +108,8 @@ export const noPrivateRuntimeConfigInClient = createRule({
               range: ctx.helpers.rangeFromOffsets(
                 ctx.file.path,
                 ctx.file.text,
-                node.range[0],
-                node.range[1],
+                node.start,
+                node.end,
               ),
               confidence,
             },
@@ -123,7 +126,7 @@ function isServerComponent(ctx: RuleContext, sourcePath: string | null): boolean
   const inventory = ctx.project.nuxt?.manifest;
   const entries = inventory?.resolvedComponents?.filter(
     (entry) =>
-      typeof entry?.file === "string" &&
+      typeof entry.file === "string" &&
       resolveSameFile(toPosixPath(resolve(ctx.project.root, entry.file)), file),
   );
   if (entries?.length) return entries.every((entry) => entry.mode === "server");
@@ -156,12 +159,12 @@ function recordUnknownKeys(ctx: RuleContext, key: string) {
 /** Top-level key reads of `useRuntimeConfig()` results outside server-only branches. */
 function clientReads(
   scope: ScriptScope,
-  runsOnlyOnServer: (parents: Map<AnyNode, AnyNode>, node: AnyNode) => boolean,
+  runsOnlyOnServer: (parents: ReadonlyMap<Node, Node>, node: Node) => boolean,
   isUseRuntimeConfig: (reference: ReturnType<ScriptScope["references"]["get"]>) => boolean,
 ): PrivateRead[] {
   const parents = scriptParents(scope);
   const reads: PrivateRead[] = [];
-  const readsOf = (value: AnyNode) => {
+  const readsOf = (value: Node) => {
     const parent = outerParent(parents, value);
     if (parent?.type === "MemberExpression" && parent.object === skipWrappers(parents, value)) {
       const key = memberKey(parent);
@@ -179,20 +182,19 @@ function clientReads(
       return;
     }
     if (parent.id.type !== "Identifier") return;
-    const variable = scope.scopeManager
-      .getDeclaredVariables(parent)
-      .find((item) => item.name === parent.id.name);
+    const name = parent.id.name;
+    const variable = declaredVariables(scope, parent).find((item) => item.name === name);
     if (
       !variable ||
-      variable.references.some((ref) => ref.isWrite() && ref.writeExpr !== parent.init)
+      variable.references.some((ref) => ref.isWrite() && scopeNode(ref.writeExpr) !== parent.init)
     )
       return;
     for (const reference of variable.references)
-      if (reference.isRead()) readsOf(reference.identifier);
+      if (reference.isRead()) readsOf(scopeNode(reference.identifier));
   };
   for (const call of scriptNodesOfType(scope.ast, "CallExpression")) {
     if (
-      call.callee?.type !== "Identifier" ||
+      call.callee.type !== "Identifier" ||
       call.arguments.length ||
       !isUseRuntimeConfig(scope.references.get(call.callee)) ||
       runsOnlyOnServer(parents, call)
@@ -203,34 +205,47 @@ function clientReads(
   return reads.filter((read) => !runsOnlyOnServer(parents, read.node));
 }
 
-const WRAPPERS = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSNonNullExpression"]);
+const WRAPPERS: ReadonlySet<string> = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+]);
 
-function outerParent(parents: Map<AnyNode, AnyNode>, node: AnyNode): AnyNode {
+function outerParent(parents: ReadonlyMap<Node, Node>, node: Node): Node | undefined {
   return parents.get(skipWrappers(parents, node));
 }
 
-function skipWrappers(parents: Map<AnyNode, AnyNode>, node: AnyNode): AnyNode {
+function skipWrappers(parents: ReadonlyMap<Node, Node>, node: Node): Node {
   let current = node;
-  while (WRAPPERS.has(parents.get(current)?.type)) current = parents.get(current);
+  for (
+    let parent = parents.get(current);
+    parent && WRAPPERS.has(parent.type);
+    parent = parents.get(current)
+  )
+    current = parent;
   return current;
 }
 
-function memberKey(node: AnyNode): string | undefined {
+function memberKey(node: NodeOf<"MemberExpression">): string | undefined {
   if (!node.computed) return node.property.type === "Identifier" ? node.property.name : undefined;
-  return typeof node.property.value === "string" ? node.property.value : undefined;
+  return node.property.type === "Literal" && typeof node.property.value === "string"
+    ? node.property.value
+    : undefined;
 }
 
-function propertyKey(node: AnyNode): string | undefined {
+function propertyKey(node: BindingProperty): string | undefined {
   if (!node.computed && node.key.type === "Identifier") return node.key.name;
-  return typeof node.key.value === "string" ? node.key.value : undefined;
+  return node.key.type === "Literal" && typeof node.key.value === "string"
+    ? node.key.value
+    : undefined;
 }
 
 function isRequestEvent(
-  test: AnyNode,
+  test: Expression,
   scope: ScriptScope,
   nuxt: NonNullable<RuleContext["project"]["nuxt"]>,
 ): boolean {
-  const call = (node: AnyNode) =>
+  const call = (node: Node | null) =>
     node?.type === "CallExpression" &&
     node.callee.type === "Identifier" &&
     node.arguments.length === 0 &&
@@ -238,13 +253,16 @@ function isRequestEvent(
   if (call(test)) return true;
   if (test.type !== "Identifier") return false;
   const binding = scope.references.get(test)?.resolved;
-  const def = binding?.defs[0];
+  const def = binding?.defs.at(0);
   if (!binding || binding.defs.length !== 1 || def?.type !== "Variable") return false;
-  const declaration = def.node as AnyNode;
+  const declaration = scopeNode(def.node);
   return (
-    declaration.id === def.name &&
+    declaration.type === "VariableDeclarator" &&
+    declaration.id === scopeNode(def.name) &&
     call(declaration.init) &&
-    declaration.range[1] < test.range[0] &&
-    !binding.references.some((ref) => ref.isWrite() && ref.writeExpr !== declaration.init)
+    declaration.end < test.start &&
+    !binding.references.some(
+      (ref) => ref.isWrite() && scopeNode(ref.writeExpr) !== declaration.init,
+    )
   );
 }
