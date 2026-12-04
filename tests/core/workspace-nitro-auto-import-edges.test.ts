@@ -638,6 +638,26 @@ test("custom import dirs do not make unreachable files Nitro consumers", () =>
     { extraImportDirs: ["lib/**/*", "app/utils/**/*"] },
   ));
 
+test("files in Nuxt's shared directory read both registries without a runtime gap", () =>
+  withNitroManifest(
+    {
+      "shared/utils/format.ts": "export const format = () => [useA(), useApp()]",
+      "server/utils/a.ts": "export const useA = () => 1",
+      "app/composables/useApp.ts": "export const useApp = () => 2",
+    },
+    async (root) => {
+      const { autoImportEdges, gaps } = await analyze(root);
+      expect(autoImportEdges).toEqual(
+        expect.arrayContaining([
+          "shared/utils/format.ts -useA-> server/utils/a.ts",
+          "shared/utils/format.ts -useApp-> app/composables/useApp.ts",
+        ]),
+      );
+      expect(gaps).not.toContainEqual(expect.stringContaining("runtime bundle"));
+    },
+    { extraImportDirs: ["shared/utils/**/*"] },
+  ));
+
 test("a shared consumer resolves auto-imports independently in Nuxt and Nitro", () =>
   withNitroManifest(
     {

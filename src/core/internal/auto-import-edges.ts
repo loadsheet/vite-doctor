@@ -230,6 +230,12 @@ async function collectUnqueuedFiles(state: Collection): Promise<void> {
     const nuxt = projectOf(state, fact);
     if (!nuxt) continue;
     if (hasUncertainRuntime(fact, nuxt, state.scanTargets.get(nuxt))) {
+      // Nuxt's shared directory is built into both the app and Nitro, so each registry reads the file.
+      if (nuxt.manifest?.sharedScanRoots.some((dir) => fact.path.startsWith(`${dir}/`))) {
+        await collectFile(state, fact, true, false);
+        await collectFile(state, fact, false, false);
+        continue;
+      }
       const key = `${state.ids.get(nuxt)}:runtime`;
       const gap = state.gaps.get(key);
       if (gap) gap.files.push(fact.relativePath);
