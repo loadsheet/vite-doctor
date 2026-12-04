@@ -83,11 +83,6 @@
     },
     {
       "ruleId": "typescript/evidence/no-chained-type-assertions",
-      "file": "docs/rules/source.ts",
-      "reason": "The generated catalog narrows a known object shape after Object.fromEntries()."
-    },
-    {
-      "ruleId": "typescript/evidence/no-chained-type-assertions",
       "file": "src/core/diagnostics.ts",
       "reason": "Diagnostics preserves the registry's generic code and parameter types at runtime."
     },
