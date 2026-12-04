@@ -9,6 +9,7 @@ import {
   runtimeFrameworkDiagnosticMetadata,
   workspaceDiagnosticMetadata,
 } from "../../src/core/diagnostic-metadata.js";
+import { allDiagnosticCodeListsByRuleId } from "../../src/core/diagnostic-code-map.js";
 import { h3RecommendedRuleIds } from "../../src/rule-packs/h3/presets.js";
 import { validatedInputSuggestion } from "../../src/rule-packs/h3/rules/request-helpers.js";
 import { mcpRecommendedRuleIds } from "../../src/rule-packs/mcp/presets.js";
@@ -188,10 +189,8 @@ export const diagnosticsCollectionSource = {
 };
 
 function collectDiagnosticDocuments(): DiagnosticDocument[] {
-  const maps = readDiagnosticCodeMaps();
   const ruleDiagnostics = getRuleDocuments().flatMap((rule) => {
-    const codes = maps.get(rule.id) ?? [];
-    return codes.map((code) => {
+    return rule.diagnosticCodes.map((code) => {
       const path = `/diagnostics/${code}`;
       return {
         code,
@@ -314,8 +313,8 @@ function collectDiagnosticDocuments(): DiagnosticDocument[] {
       pack: "vite-doctor/core",
       severity: "info",
       category: "config",
-      source: "src/core/internal/diagnostics.ts",
-      sourceUrl: githubSourceUrl("src/core/internal/diagnostics.ts"),
+      source: "src/core/internal/unused-suppressions.ts",
+      sourceUrl: githubSourceUrl("src/core/internal/unused-suppressions.ts"),
       rulePath: "",
       fixable: "no",
       examples: [],
@@ -374,8 +373,8 @@ function collectDiagnosticDocuments(): DiagnosticDocument[] {
       pack: "vite-doctor/core",
       severity: "info",
       category: "suppression",
-      source: "src/core/internal/diagnostics.ts",
-      sourceUrl: githubSourceUrl("src/core/internal/diagnostics.ts"),
+      source: "src/core/internal/unused-suppressions.ts",
+      sourceUrl: githubSourceUrl("src/core/internal/unused-suppressions.ts"),
       rulePath: "",
       fixable: "safe",
       examples: [],
@@ -394,8 +393,8 @@ function collectDiagnosticDocuments(): DiagnosticDocument[] {
       pack: "vite-doctor/core",
       severity: "info",
       category: "suppression",
-      source: "src/core/internal/diagnostics.ts",
-      sourceUrl: githubSourceUrl("src/core/internal/diagnostics.ts"),
+      source: "src/core/internal/unused-suppressions.ts",
+      sourceUrl: githubSourceUrl("src/core/internal/unused-suppressions.ts"),
       rulePath: "",
       fixable: "safe",
       examples: [],
@@ -403,34 +402,6 @@ function collectDiagnosticDocuments(): DiagnosticDocument[] {
       key: "diagnostics/DOC0037.md",
     },
   ];
-}
-
-function readDiagnosticCodeMaps() {
-  const files = [
-    "src/rule-packs/vue/diagnostics.ts",
-    "src/rule-packs/package/diagnostics.ts",
-    "src/diagnostics.ts",
-    "src/rule-packs/nitro/diagnostics.ts",
-    "src/rule-packs/h3/diagnostics.ts",
-    "src/rule-packs/nuxt/diagnostics.ts",
-    "src/rule-packs/typescript/diagnostics.ts",
-    "src/rule-packs/design-system/diagnostics.ts",
-    "src/rule-packs/pinia/diagnostics.ts",
-    "src/rule-packs/mcp/diagnostics.ts",
-    "src/core/diagnostic-code-map.ts",
-  ];
-  const map = new Map<string, string[]>();
-  for (const file of files) {
-    const text = readFileSync(join(root, file), "utf8");
-    for (const match of text.matchAll(
-      /\{\s*code:\s*"([^"]+)"\s*,\s*ruleId:\s*"([^"]+)"\s*,?\s*\}/g,
-    )) {
-      const codes = map.get(match[2]!) ?? [];
-      if (!codes.includes(match[1]!)) codes.push(match[1]!);
-      map.set(match[2]!, codes);
-    }
-  }
-  return map;
 }
 
 const noCommentsSetup =
@@ -574,10 +545,8 @@ function collectRuleDocuments() {
     .filter((file) => file.endsWith(".ts") && !["copy.ts", "shared.ts"].includes(file))
     .sort()
     .map((file) => join(designSystemRulesDir, file));
-  const codesByRuleId = readDiagnosticCodeMaps();
-
   return withNavigationTitles(
-    withDiagnosticCodes(codesByRuleId, [
+    withDiagnosticCodes([
       ...withRulePath(
         collectRules(packageSources, "vite-doctor/package", "package"),
         "/package/rules",
@@ -602,10 +571,10 @@ function collectRuleDocuments() {
 }
 
 function withDiagnosticCodes(
-  codesByRuleId: Map<string, string[]>,
   rules: Array<Omit<RuleDocument, "navigationTitle" | "diagnosticCodes">>,
 ): Array<Omit<RuleDocument, "navigationTitle">> {
-  return rules.map((rule) => ({ ...rule, diagnosticCodes: codesByRuleId.get(rule.id) ?? [] }));
+  const codesByRuleId: Partial<Record<string, readonly string[]>> = allDiagnosticCodeListsByRuleId;
+  return rules.map((rule) => ({ ...rule, diagnosticCodes: [...(codesByRuleId[rule.id] ?? [])] }));
 }
 
 function withNavigationTitles(rules: Array<Omit<RuleDocument, "navigationTitle">>): RuleDocument[] {

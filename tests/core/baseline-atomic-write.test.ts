@@ -73,10 +73,10 @@ test("a temporary write failure preserves the previous baseline and cleans its a
     const file = join(root, baseline);
     const previous = readFileSync(file, "utf8");
     const hooks: BaselineWriteHooks = {
-      writeFileSync: ((path: any, data: any, options?: any) => {
-        nodeWriteFileSync(path, data, options);
+      writeFileSync(fd, data) {
+        nodeWriteFileSync(fd, data);
         throw new Error("injected baseline write failure");
-      }) as BaselineWriteHooks["writeFileSync"],
+      },
     };
 
     expect(() => writeBaseline(root, baseline, findings(root, "src/new.ts", "new"), hooks)).toThrow(

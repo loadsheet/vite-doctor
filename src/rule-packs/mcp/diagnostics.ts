@@ -1,6 +1,6 @@
 import { defineDoctorDiagnostics } from "../../core/diagnostics.js";
 
-export const mcpDiagnosticRegistry = defineDoctorDiagnostics([
+export const mcpDiagnosticEntries = [
   { code: "MCP0001", ruleId: "mcp/tools/require-annotation-title" },
   { code: "MCP0002", ruleId: "mcp/tools/require-safety-hint" },
   { code: "MCP0003", ruleId: "mcp/tools/valid-name" },
@@ -11,6 +11,8 @@ export const mcpDiagnosticRegistry = defineDoctorDiagnostics([
   { code: "MCP0014", ruleId: "mcp/tools/object-output-schema" },
   { code: "MCP0015", ruleId: "mcp/tools/no-http-error-in-tool" },
   { code: "MCP0016", ruleId: "mcp/tools/no-args-without-input-schema" },
-]);
+] as const;
+
+export const mcpDiagnosticRegistry = defineDoctorDiagnostics(mcpDiagnosticEntries);
 
 export const diagnostics = mcpDiagnosticRegistry.diagnostics;
