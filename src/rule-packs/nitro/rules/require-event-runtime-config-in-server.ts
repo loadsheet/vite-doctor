@@ -6,12 +6,10 @@ import {
   type ScriptScope,
 } from "../../../core/internal/script-scope.js";
 import {
-  memberName,
   nitroHandlerFunction,
   nitroHandlerFunctions,
   resolvesToImport,
   resolvedVariable,
-  walk,
 } from "./nitro-handlers.js";
 import { createRule, isNitroRouteFile, isNitroServerFile, report } from "./shared.js";
 import {
@@ -24,6 +22,8 @@ import {
   type NodeOf,
   type FunctionNode,
   isFunctionNode,
+  walk,
+  memberName,
 } from "../../../core/ast.js";
 import type { ParamPattern } from "oxc-parser";
 
@@ -85,7 +85,7 @@ function collectRequestScope(ctx: RuleContext, isRouteOrMiddleware: boolean) {
   const pluginApps = new Set<ScopeVariable>();
   const calls: NodeOf<"CallExpression">[] = [];
   const names = new Set<string>();
-  walk(scope, scopeProgram(scope), (node) => {
+  walk(scopeProgram(scope), (node) => {
     if (node.type === "Identifier") names.add(node.name);
     if (node.type !== "CallExpression") return;
     calls.push(node);

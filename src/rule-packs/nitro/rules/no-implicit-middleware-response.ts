@@ -5,6 +5,7 @@ import { createRule, report } from "./shared.js";
 import { hasCustomScanIgnore, nitroScannedFile } from "./server-layout.js";
 import {
   defaultExportOf,
+  isUndefined,
   propertyName,
   scopeProgram,
   unwrapExpression,
@@ -103,7 +104,7 @@ function implicitResponses(scope: ScriptScope, handler: FunctionNode): Node[] {
   if (body.type !== "BlockStatement") return returnsAssignedValue(scope, body) ? [body] : [];
   const found: Node[] = [];
   // A return inside a nested function or class does not end the middleware.
-  walkOwnBody(scope, handler, (node) => {
+  walkOwnBody(handler, (node) => {
     if (node.type === "ReturnStatement" && returnsAssignedValue(scope, node.argument))
       found.push(node);
   });
@@ -115,7 +116,12 @@ function returnsAssignedValue(scope: ScriptScope, node: Node | null | undefined)
   if (node?.type === "SequenceExpression")
     return returnsAssignedValue(scope, node.expressions.at(-1));
   if (node?.type === "AssignmentExpression")
-    return node.operator !== "=" || !isUndefined(scope, node.right);
+    return (
+      node.operator !== "=" ||
+      !isUndefined(unwrapExpression(node.right, TYPE_AND_PARENS), (identifier) =>
+        isGlobal(scope, identifier),
+      )
+    );
   return isObjectAssign(scope, node);
 }
 
@@ -132,12 +138,6 @@ function isObjectAssign(scope: ScriptScope, node: Node | null | undefined) {
     isGlobal(scope, callee.object) &&
     callee.property.name === "assign"
   );
-}
-
-function isUndefined(scope: ScriptScope, expression: Node) {
-  const node = unwrapExpression(expression, TYPE_AND_PARENS);
-  if (node.type === "UnaryExpression" && node.operator === "void") return true;
-  return node.type === "Identifier" && node.name === "undefined" && isGlobal(scope, node);
 }
 
 /**

@@ -12,7 +12,6 @@ import {
   isModuleReference,
   isTypeOnlyModuleReference,
   isTypeSpecifier,
-  moduleExportName,
   moduleServerRuntime,
   owningPackage,
   runtimeDeclaration,
@@ -21,7 +20,7 @@ import {
 } from "./nitro-package.js";
 import { hasViteNitroPlugin } from "./nitro-static-config.js";
 import { createRule } from "./shared.js";
-import { isNodeOf, type Node } from "../../../core/ast.js";
+import { isNodeOf, moduleExportName, type Node } from "../../../core/ast.js";
 import { isViteServerRuntime } from "./vite-server-runtime.js";
 
 const RULE_ID = "nitro/dependencies/declare-nitro";

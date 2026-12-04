@@ -7,8 +7,8 @@ import {
 } from "../../../core/internal/script-scope.js";
 import { diagnostics } from "../diagnostics.js";
 import { isDevRoute, isNitroRuntimeFile } from "./nitro-config.js";
-import { constInitializer, isStorageCall, memberName, walk } from "./nitro-handlers.js";
-import { literalValue } from "./nitro-static-config.js";
+import { constInitializer, isStorageCall } from "./nitro-handlers.js";
+import { staticStringOrBoolean } from "./nitro-static-config.js";
 import { createRule } from "./shared.js";
 import {
   nitroStorageInventory,
@@ -16,7 +16,14 @@ import {
   storageCoverage,
   type NitroStorageInventory,
 } from "./storage-mounts.js";
-import { scopeProgram, unwrapExpression, TYPE_PARENS_CHAIN, type Node } from "../../../core/ast.js";
+import {
+  scopeProgram,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  type Node,
+  walk,
+  memberName,
+} from "../../../core/ast.js";
 
 const RULE_ID = "nitro/storage/no-undeclared-mount";
 const ITEM_METHODS = new Set([
@@ -87,7 +94,7 @@ function reportFile(
   const scope = analyzeScript(text, scopeDialect(file));
   if (!scope) return;
   const uncovered = new Map<Node, string>();
-  walk(scope, scopeProgram(scope), (node) => {
+  walk(scopeProgram(scope), (node) => {
     if (node.type !== "CallExpression") return;
     const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
     const method = memberName(callee);
@@ -100,7 +107,7 @@ function reportFile(
       const storage =
         unwrapExpression(constInitializer(scope, receiver), TYPE_PARENS_CHAIN) ?? receiver;
       const base = storageBase(scope, storage)?.base;
-      const key = literalValue(node.arguments[0]);
+      const key = staticStringOrBoolean(node.arguments[0]);
       if (base && typeof key === "string" && normalizeBase(key)) {
         const coverage = ITEM_METHODS.has(method)
           ? storageCoverage(inventory, base, key)
@@ -109,7 +116,7 @@ function reportFile(
       }
     }
   });
-  walk(scope, scopeProgram(scope), (node) => {
+  walk(scopeProgram(scope), (node) => {
     const call = storageBase(scope, node);
     if (!call || !normalizeBase(call.base)) return;
     const { base, callee } = call;
@@ -149,6 +156,6 @@ function storageBase(scope: ScriptScope, node: Node) {
   // `isStorageCall` only accepts an identifier callee, so this check narrows without changing it.
   const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
   if (callee.type !== "Identifier" || !isStorageCall(scope, node)) return undefined;
-  const base = literalValue(node.arguments[0]);
+  const base = staticStringOrBoolean(node.arguments[0]);
   return typeof base === "string" ? { base, callee: callee.name } : undefined;
 }

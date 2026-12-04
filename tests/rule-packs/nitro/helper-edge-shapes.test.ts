@@ -5,7 +5,6 @@ import {
   hasEnvironmentOverrides,
   hasOpaqueKeys,
 } from "../../../src/rule-packs/nitro/rules/nitro-config.ts";
-import { memberName } from "../../../src/rule-packs/nitro/rules/nitro-handlers.ts";
 
 /** The expression `code` as it appears on the right of an assignment. */
 function expression(code: string) {
@@ -24,21 +23,6 @@ function object(code: string) {
   if (inner.type !== "ObjectExpression") throw new Error(`not an object: ${code}`);
   return inner;
 }
-
-test("memberName names static and literal keys only", () => {
-  const name = (code: string) => {
-    const node = expression(code);
-    return memberName(node.type === "ChainExpression" ? node.expression : node);
-  };
-  expect(name("a.b")).toBe("b");
-  expect(name('a["b"]')).toBe("b");
-  expect(name("a?.b")).toBe("b");
-  expect(name("a[`b`]")).toBeUndefined();
-  expect(name("a[b]")).toBeUndefined();
-  expect(name("a[0]")).toBeUndefined();
-  expect(name('a[("b")]')).toBeUndefined();
-  expect(name("a")).toBeUndefined();
-});
 
 test("findProperty reads the last non-computed key", () => {
   const options = object('{ a: 1, "b": 2, [`c`]: 3, ["d"]: 4, 5: 6, ...e, b: 7 }');
@@ -68,6 +52,6 @@ test("hasEnvironmentOverrides reads `$` keys, computed or not", () => {
   expect(hasEnvironmentOverrides(object('{ "$env": {} }'))).toBe(true);
   expect(hasEnvironmentOverrides(object('{ ["$env"]: {} }'))).toBe(true);
   expect(hasEnvironmentOverrides(object("{ [$env]: {} }"))).toBe(true);
-  expect(hasEnvironmentOverrides(object("{ [`$env`]: {} }"))).toBe(false);
+  expect(hasEnvironmentOverrides(object("{ [`$env`]: {} }"))).toBe(true);
   expect(hasEnvironmentOverrides(object("{ a: 1 }"))).toBe(false);
 });

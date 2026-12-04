@@ -1,7 +1,6 @@
-import type { CallExpression, Expression, MemberExpression, Program } from "oxc-parser";
+import type { CallExpression, Expression, Program } from "oxc-parser";
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope, type ScriptScope } from "../../../core/internal/script-scope.js";
-import { walk } from "./nitro-handlers.js";
 import { createRule, report } from "./shared.js";
 import {
   hasUnresolvedNitroConfig,
@@ -12,13 +11,14 @@ import {
 import { readStaticConfigOptions } from "./nitro-static-config.js";
 import {
   scopeProgram,
-  memberName as coreMemberName,
+  memberName,
   propertyKey,
   scopeNode,
   staticString,
   unwrapExpression,
   TYPE_WRAPPERS,
   type Node,
+  walk,
 } from "../../../core/ast.js";
 
 const RULE_ID = "nitro/cache/require-varies-for-header-read";
@@ -73,7 +73,7 @@ export const requireVariesForHeaderRead = createRule({
         const scope = fileTextScope(ctx);
         if (!scope) return;
         const program = scopeProgram(scope);
-        walk(scope, program, (node) => {
+        walk(program, (node) => {
           if (node.type !== "CallExpression") return;
           const version = cachedHandlerVersion(scope, node.callee);
           if (!version) return;
@@ -118,10 +118,11 @@ function checkCachedHandler(
   const kept = keptHeaders(call.arguments.at(1), version);
   if (!kept) return;
   const reads: HeaderRead[] = [];
-  walk(scope, handler.body, (node) => {
-    const read = headerRead(scope, node, event);
-    if (read) reads.push(read);
-  });
+  if (handler.body)
+    walk(handler.body, (node) => {
+      const read = headerRead(scope, node, event);
+      if (read) reads.push(read);
+    });
   for (const read of reads) {
     if (version === 3 && read.header === "range") continue;
     if (read.header === "cookie" && kept.cookies) {
@@ -279,11 +280,13 @@ function headerRead(scope: ScriptScope, node: Node, event: Node): HeaderRead | u
     return nodeHeadersRead(scope, node, event);
   }
   const callee = node.callee;
-  if (memberName(callee) !== "get") return undefined;
+  if (memberName(callee, TYPE_WRAPPERS) !== "get") return undefined;
   const headers = callee.object;
-  if (headers.type !== "MemberExpression" || memberName(headers) !== "headers") return undefined;
+  if (headers.type !== "MemberExpression" || memberName(headers, TYPE_WRAPPERS) !== "headers")
+    return undefined;
   const owner = headers.object;
-  const viaRequest = owner.type === "MemberExpression" && memberName(owner) === "req";
+  const viaRequest =
+    owner.type === "MemberExpression" && memberName(owner, TYPE_WRAPPERS) === "req";
   if (!isEvent(scope, viaRequest ? owner.object : owner, event)) return undefined;
   const value = staticString(node.arguments.at(0), TYPE_WRAPPERS);
   if (value === undefined) return undefined;
@@ -295,11 +298,13 @@ function headerRead(scope: ScriptScope, node: Node, event: Node): HeaderRead | u
 function nodeHeadersRead(scope: ScriptScope, node: Node, event: Node) {
   if (node.type !== "MemberExpression") return undefined;
   const headers = node.object;
-  if (headers.type !== "MemberExpression" || memberName(headers) !== "headers") return undefined;
+  if (headers.type !== "MemberExpression" || memberName(headers, TYPE_WRAPPERS) !== "headers")
+    return undefined;
   const req = headers.object;
-  if (req.type !== "MemberExpression" || memberName(req) !== "req") return undefined;
+  if (req.type !== "MemberExpression" || memberName(req, TYPE_WRAPPERS) !== "req") return undefined;
   const nodeMember = req.object;
-  if (nodeMember.type !== "MemberExpression" || memberName(nodeMember) !== "node") return undefined;
+  if (nodeMember.type !== "MemberExpression" || memberName(nodeMember, TYPE_WRAPPERS) !== "node")
+    return undefined;
   if (!isEvent(scope, nodeMember.object, event)) return undefined;
   const value = node.computed ? staticString(node.property, TYPE_WRAPPERS) : node.property.name;
   if (value === undefined || value !== value.toLowerCase()) return undefined;
@@ -326,12 +331,6 @@ function stringArray(node: Node | undefined): string[] | undefined {
 
 function isLiteral(node: Node, value: boolean) {
   return node.type === "Literal" && node.value === value;
-}
-
-/** Like core `memberName`, but a computed key is read through `as` and `satisfies`. */
-function memberName(node: MemberExpression): string | undefined {
-  if (node.computed) return staticString(node.property, TYPE_WRAPPERS);
-  return coreMemberName(node);
 }
 
 function handlerName(callee: Expression): string {

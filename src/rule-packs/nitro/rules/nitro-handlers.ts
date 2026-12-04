@@ -2,13 +2,12 @@ import type { ObjectProperty } from "oxc-parser";
 import type { ScopeVariable, ScriptScope } from "../../../core/internal/script-scope.js";
 import {
   scopeProgram,
-  isNode,
-  memberName as staticMemberName,
   propertyKey,
   scopeNode,
   unwrapExpression,
   TYPE_PARENS_CHAIN,
   type Node,
+  walk,
   type FunctionNode,
   isFunctionNode,
 } from "../../../core/ast.js";
@@ -78,16 +77,6 @@ export function resolvedVariable(
   identifier: Node | null | undefined,
 ): ScopeVariable | undefined {
   return scope.references.get(identifier)?.resolved ?? undefined;
-}
-
-/**
- * Like core `memberName`, but a computed key names a member only when it is a literal: `a[`b`]`
- * has no name here.
- */
-export function memberName(member: Node | null | undefined): string | undefined {
-  if (member?.type !== "MemberExpression") return undefined;
-  if (member.computed && member.property.type !== "Literal") return undefined;
-  return staticMemberName(member);
 }
 
 export function isStorageCall(scope: ScriptScope, node: Node | null | undefined) {
@@ -179,40 +168,13 @@ export function nitroHandlerFunctions(scope: ScriptScope): FunctionNode[] {
 }
 
 /**
- * Calls `visit` on each child node of `node`, in the scope's visitor-key order. Local instead of
- * core `walk`: the scope AST is walked with scope-manager's visitor keys, not oxc's.
- */
-function visitChildren(scope: ScriptScope, node: Node, visit: (child: Node, parent: Node) => void) {
-  for (const key of scope.visitorKeys[node.type] ?? []) {
-    const value: unknown = Reflect.get(node, key);
-    const children: unknown[] = Array.isArray(value) ? value : [value];
-    for (const child of children) if (isNode(child)) visit(child, node);
-  }
-}
-
-/** Visits every node under `node` in source order. */
-export function walk(
-  scope: ScriptScope,
-  node: Node | null | undefined,
-  visit: (node: Node) => void,
-) {
-  if (!node) return;
-  visit(node);
-  visitChildren(scope, node, (child) => walk(scope, child, visit));
-}
-
-/**
  * Visits the nodes of a handler that run when the handler runs: its body without the bodies of
  * the functions it declares. `parent` is the node that holds each visited node.
  */
-export function walkOwnBody(
-  scope: ScriptScope,
-  fn: FunctionNode,
-  visit: (node: Node, parent: Node) => void,
-) {
-  const visitNode = (node: Node, parent: Node) => {
-    visit(node, parent);
-    if (!isFunctionNode(node)) visitChildren(scope, node, visitNode);
-  };
-  if (fn.body) visitNode(fn.body, fn);
+export function walkOwnBody(fn: FunctionNode, visit: (node: Node, parent: Node) => void) {
+  if (fn.body)
+    walk(fn.body, (node, parent) => {
+      visit(node, parent ?? fn);
+      return !isFunctionNode(node);
+    });
 }

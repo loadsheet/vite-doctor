@@ -1,8 +1,7 @@
 import type { RuleContext } from "../../../core/index.js";
 import { fileTextScope } from "../../../core/internal/script-scope.js";
-import { walk } from "./nitro-handlers.js";
 import { createRule, isNitroServerFile, report } from "./shared.js";
-import { scopeProgram, type Node } from "../../../core/ast.js";
+import { scopeProgram, type Node, walk } from "../../../core/ast.js";
 
 const clientComposables = new Set([
   "useRoute",
@@ -94,7 +93,7 @@ function appComposableCalls(ctx: RuleContext): Map<number, string> | undefined {
         }
       }
     };
-    walk(scope, scopeProgram(scope), (node) => {
+    walk(scopeProgram(scope), (node) => {
       if (node.type !== "CallExpression") return;
       const name = appName(node.callee);
       if (name) result.set(node.start, name);

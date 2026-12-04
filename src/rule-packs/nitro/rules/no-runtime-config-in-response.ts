@@ -5,7 +5,6 @@ import {
   nitroHandlerFunctions,
   resolvedVariable,
   resolvesToImport,
-  walk,
   walkOwnBody,
 } from "./nitro-handlers.js";
 import { createRule, report } from "./shared.js";
@@ -17,6 +16,7 @@ import {
   TYPE_PARENS_CHAIN_AWAIT,
   type Node,
   type NodeOf,
+  walk,
 } from "../../../core/ast.js";
 import type { ObjectPropertyKind } from "oxc-parser";
 
@@ -82,7 +82,7 @@ function leakedConfigs(scope: ScriptScope): Node[] {
     );
   // A `const` bound to the whole config. `let` bindings can be reassigned to something safe.
   const configs = new Set<unknown>();
-  walk(scope, scopeProgram(scope), (node) => {
+  walk(scopeProgram(scope), (node) => {
     if (node.type !== "VariableDeclaration" || node.kind !== "const") return;
     for (const declarator of node.declarations) {
       if (declarator.id.type !== "Identifier" || !isConfigCall(stripAwait(declarator.init)))
@@ -103,10 +103,10 @@ function leakedConfigs(scope: ScriptScope): Node[] {
         return;
       }
       if (!isWholeConfig(stripAwait(property.value))) return;
-      const key = staticKey(property);
+      const key = literalKeyName(property);
       const later = object.properties.slice(index + 1);
       const kept = later.every(
-        (next) => next.type !== "SpreadElement" && (staticKey(next) ?? key) !== key,
+        (next) => next.type !== "SpreadElement" && (literalKeyName(next) ?? key) !== key,
       );
       if (key !== undefined && kept) leaks.push(property.value);
     });
@@ -131,7 +131,7 @@ function leakedConfigs(scope: ScriptScope): Node[] {
       leak(handler.body);
       continue;
     }
-    walkOwnBody(scope, handler, (node) => {
+    walkOwnBody(handler, (node) => {
       if (node.type === "ReturnStatement") leak(node.argument);
     });
   }
@@ -142,7 +142,7 @@ function leakedConfigs(scope: ScriptScope): Node[] {
  * Unlike core `propertyKey`, this looks through wrappers and also names number, boolean, null and
  * bigint literal keys, since `{ 1: a }` overwrites `{ "1": b }`.
  */
-function staticKey(
+function literalKeyName(
   property: Exclude<ObjectPropertyKind, NodeOf<"SpreadElement">>,
 ): string | undefined {
   const key = unwrapExpression(property.key, TYPE_PARENS_CHAIN);

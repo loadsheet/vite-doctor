@@ -391,7 +391,7 @@ function checkConfigUses(state: TraceState, statement: Node | null | undefined) 
       return;
     }
     if (node.type === "MemberExpression") {
-      const key = staticKey(node.property, node.computed);
+      const key = identifierOrStringKey(node.property, node.computed);
       if (key !== undefined && !CONFIG_RUNTIME_KEYS.has(key))
         state.modeledConfigReads.add(node.object);
     }
@@ -401,7 +401,7 @@ function checkConfigUses(state: TraceState, statement: Node | null | undefined) 
       node.id.type === "ObjectPattern" &&
       node.id.properties.every((property) => {
         if (property.type !== "Property") return false;
-        const key = staticKey(property.key, property.computed);
+        const key = identifierOrStringKey(property.key, property.computed);
         return key !== undefined && !CONFIG_RUNTIME_KEYS.has(key);
       })
     )
@@ -535,7 +535,10 @@ function run(state: TraceState, body: FunctionBody | Expression): HandlerPath | 
 }
 
 function isMember(node: Node | null | undefined, name: string): node is MemberExpression {
-  return node?.type === "MemberExpression" && staticKey(node.property, node.computed) === name;
+  return (
+    node?.type === "MemberExpression" &&
+    identifierOrStringKey(node.property, node.computed) === name
+  );
 }
 
 function callReceiver(node: Node): Expression | undefined {
@@ -549,9 +552,8 @@ function callReceiver(node: Node): Expression | undefined {
   return unwrapped?.type === "MemberExpression" ? unwrapped.object : undefined;
 }
 
-// Kept local: unlike core `propertyKey`, a computed template literal (`` [`nitro`] ``) is no static
-// key here.
-function staticKey(node: Node, computed: boolean): string | undefined {
+// Unlike core `propertyKey`, a computed template literal (`` [`nitro`] ``) is no static key here.
+function identifierOrStringKey(node: Node, computed: boolean): string | undefined {
   if (!computed && node.type === "Identifier") return node.name;
   if (node.type === "Literal" && typeof node.value === "string") return node.value;
 }

@@ -1,4 +1,3 @@
-import { memberName } from "./nitro-handlers.js";
 import {
   BROWSER_GLOBALS,
   createRule,
@@ -6,7 +5,14 @@ import {
   isObjectPropertyKey,
   report,
 } from "./shared.js";
-import { parentOf, unwrapExpression, PARENS, type Node, type NodeOf } from "../../../core/ast.js";
+import {
+  parentOf,
+  unwrapExpression,
+  PARENS,
+  type Node,
+  type NodeOf,
+  memberName,
+} from "../../../core/ast.js";
 
 export const noBrowserApiInServer = createRule({
   meta: {

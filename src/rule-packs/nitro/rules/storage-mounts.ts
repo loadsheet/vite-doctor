@@ -16,10 +16,17 @@ import {
   staticKeyNames,
   type ConfigObject,
 } from "./nitro-config.js";
-import { constInitializer, isStorageCall, memberName, walk } from "./nitro-handlers.js";
+import { constInitializer, isStorageCall } from "./nitro-handlers.js";
 import { nitroServerDirs } from "./server-layout.js";
-import { literalValue, propertyKey, unwrapConfig } from "./nitro-static-config.js";
-import { scopeProgram, unwrapExpression, TYPE_PARENS_CHAIN } from "../../../core/ast.js";
+import { staticStringOrBoolean, unwrapConfig } from "./nitro-static-config.js";
+import {
+  propertyKey,
+  scopeProgram,
+  unwrapExpression,
+  TYPE_PARENS_CHAIN,
+  walk,
+  memberName,
+} from "../../../core/ast.js";
 
 interface NitroStorageMount {
   /** The mount base as unstorage normalizes it, without the trailing colon. */
@@ -202,8 +209,9 @@ function readConfigMounts(
 function nitro2NodeOption(ctx: RuleContext, sources: ReturnType<typeof nitroConfigSources>) {
   const overrides = sources.map(({ nitro }) => findProperty(nitro, "node")).filter(Boolean);
   if (overrides.length) {
-    const value = literalValue(overrides[0]);
-    return typeof value === "boolean" && overrides.every((node) => literalValue(node) === value)
+    const value = staticStringOrBoolean(overrides[0]);
+    return typeof value === "boolean" &&
+      overrides.every((node) => staticStringOrBoolean(node) === value)
       ? value
       : undefined;
   }
@@ -216,7 +224,7 @@ function nitro2NodeOption(ctx: RuleContext, sources: ReturnType<typeof nitroConf
 function usesDoctorRoot(root: string, options: ConfigObject): boolean {
   const option = findProperty(options, "rootDir");
   if (option === undefined) return true;
-  const rootDir = literalValue(option);
+  const rootDir = staticStringOrBoolean(option);
   return typeof rootDir === "string" && resolve(root, rootDir) === root;
 }
 
@@ -270,7 +278,7 @@ function readNuxtModules(ctx: RuleContext, nuxt: ConfigObject, gaps: string[]): 
   if (modules.type !== "ArrayExpression") return false;
   for (const element of modules.elements) {
     const entry = element?.type === "ArrayExpression" ? element.elements.at(0) : element;
-    const name = literalValue(entry);
+    const name = staticStringOrBoolean(entry);
     if (typeof name !== "string") return false;
     const files = moduleFiles(ctx, name);
     if (!files) return false;
@@ -353,12 +361,12 @@ function mayMountStorage(ctx: RuleContext, file: string, module = false): boolea
   const scope = analyzeScript(text, scopeDialect(file));
   if (!scope) return true;
   let found = false;
-  walk(scope, scopeProgram(scope), (node) => {
+  walk(scopeProgram(scope), (node) => {
     if (found) return;
     if (
       module &&
       ((node.type === "Property" &&
-        ["storage", "devStorage", "kv"].includes(propertyKey(node.key) ?? "")) ||
+        ["storage", "devStorage", "kv"].includes(propertyKey(node.key, false) ?? "")) ||
         (node.type === "Literal" &&
           typeof node.value === "string" &&
           node.value.startsWith("nitro:")) ||

@@ -5,7 +5,7 @@ import { namedImportSource } from "../../../core/internal/doctor-helpers/framewo
 import { analyzeScript, scopeDialect } from "../../../core/internal/script-scope.js";
 import { isRecord } from "../../../core/internal/utils.js";
 import { owningWorkspacePackage } from "../../../core/internal/workspace-packages.js";
-import { memberName, resolvedVariable, walk } from "./nitro-handlers.js";
+import { resolvedVariable } from "./nitro-handlers.js";
 import {
   resolveStandaloneNitroDirectory,
   runtimeMajor,
@@ -20,6 +20,8 @@ import {
   TYPE_PARENS_CHAIN,
   type Node,
   isFunctionNode,
+  walk,
+  memberName,
 } from "../../../core/ast.js";
 
 const STANDALONE_SERVER_SCRIPT = /^(?:api|routes|middleware|plugins|utils)\/.+\.[cm]?[jt]s$/;
@@ -115,7 +117,7 @@ export async function standaloneConsumers(ctx: RuleContext) {
     )
       continue;
     runtimeImport = true;
-    walk(scope, program, (node) => {
+    walk(program, (node) => {
       if (node.type !== "CallExpression") return;
       const callee = unwrapExpression(node.callee, TYPE_PARENS_CHAIN);
       if (callee.type !== "Identifier") return;

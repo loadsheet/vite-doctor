@@ -8,12 +8,11 @@ import {
 import { isAbsolute, relative, resolve } from "pathe";
 import type { RuleContext } from "../../../core/index.js";
 import { isRecord } from "../../../core/internal/utils.js";
-import type { Node } from "../../../core/ast.js";
+import { propertyKey, type Node } from "../../../core/ast.js";
 import { nitroServerDirs, runtimeMajor } from "./server-layout.js";
 import {
   configFiles,
-  literalValue,
-  propertyKey,
+  staticStringOrBoolean,
   unwrapConfig,
   viteNitroOptionObjects,
 } from "./nitro-static-config.js";
@@ -97,7 +96,9 @@ export function findProperty(
   if (object?.type !== "ObjectExpression") return undefined;
   return object.properties.findLast(
     (property): property is ObjectProperty =>
-      property.type === "Property" && !property.computed && propertyKey(property.key) === name,
+      property.type === "Property" &&
+      !property.computed &&
+      propertyKey(property.key, false) === name,
   )?.value;
 }
 
@@ -111,8 +112,10 @@ export function staticKeyNames(object: ConfigObject): string[] | undefined {
   const names: string[] = [];
   for (const property of object.properties) {
     const name =
-      property.type === "Property" && !property.computed ? propertyKey(property.key) : null;
-    if (name === null) return undefined;
+      property.type === "Property" && !property.computed
+        ? propertyKey(property.key, false)
+        : undefined;
+    if (name === undefined) return undefined;
     names.push(name);
   }
   return names;
@@ -124,7 +127,7 @@ export function staticKeyNames(object: ConfigObject): string[] | undefined {
  */
 export function hasEnvironmentOverrides(object: ConfigObject): boolean {
   return object.properties.some(
-    (property) => property.type === "Property" && propertyKey(property.key)?.startsWith("$"),
+    (property) => property.type === "Property" && propertyKey(property.key, false)?.startsWith("$"),
   );
 }
 
@@ -156,7 +159,7 @@ export function hasOpaqueNitroContributors(options: ConfigObject): boolean {
 /** Unlike the copy in nitro-static-config, does not look through `as` and `satisfies`. */
 export function literalStringArray(node: Node | null | undefined): string[] | undefined {
   if (node?.type !== "ArrayExpression") return undefined;
-  const entries = node.elements.map(literalValue);
+  const entries = node.elements.map(staticStringOrBoolean);
   return entries.every((entry) => typeof entry === "string") ? entries : undefined;
 }
 
@@ -186,7 +189,9 @@ function isNitroRouteFile(ctx: RuleContext, file: string): boolean {
       .map(({ nitro }) => findProperty(nitro, key))
       .filter((value) => value !== undefined);
     if (!values.length) return [key === "apiDir" ? "api" : "routes"];
-    return values.map(literalValue).filter((value): value is string => typeof value === "string");
+    return values
+      .map(staticStringOrBoolean)
+      .filter((value): value is string => typeof value === "string");
   });
   return nitroScanDirs(ctx).some((dir) =>
     subdirs.some((subdir) => isInside(resolve(dir, subdir), file)),
@@ -204,7 +209,7 @@ export function isNitroHandlerFile(ctx: RuleContext, file: string): boolean {
     return (
       handlers?.type === "ArrayExpression" &&
       handlers.elements.some((entry) => {
-        const handler = literalValue(findProperty(entry, "handler"));
+        const handler = staticStringOrBoolean(findProperty(entry, "handler"));
         return typeof handler === "string" && resolve(ctx.project.root, handler) === file;
       })
     );
@@ -263,7 +268,7 @@ function resolveDeployPreset(ctx: RuleContext): string | undefined {
     if (hasOpaqueNitroContributors(source.nitro)) return undefined;
     const value = findProperty(source.nitro, "preset");
     if (value === undefined) continue;
-    const preset = literalValue(value);
+    const preset = staticStringOrBoolean(value);
     if (typeof preset !== "string") return undefined;
     presets.add(kebabPreset(preset));
   }
