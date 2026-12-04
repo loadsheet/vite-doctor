@@ -134,13 +134,11 @@ export async function configResolved(state: PluginState, resolved: ResolvedConfi
   state.buildImports = new WeakMap();
   if (resolved.command !== "build" || options.maxWarnings === undefined || !resolved.environments)
     return;
+  // Vite types the resolved plugins readonly; the build reads this array, so the swap must be in place.
   const plugins = resolved.plugins as Plugin[];
   const index = plugins.indexOf(plugin);
   if (index < 0) return;
-  const session = Object.create(
-    Object.getPrototypeOf(plugin),
-    Object.getOwnPropertyDescriptors(plugin),
-  ) as Plugin;
+  const session: Plugin = { ...plugin };
   state.warningBudgets.set(session, new Set());
   plugins[index] = session;
 }

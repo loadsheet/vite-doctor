@@ -76,15 +76,17 @@ export class RuntimeDiagnosticReports {
 /** Accepts only the fields of nostics' `Diagnostic.toJSON()` that Doctor reports. */
 function parseReport(payload: unknown): RuntimeFrameworkDiagnostic | undefined {
   if (!payload || typeof payload !== "object") return undefined;
+  // Reads the fields as unknown; each one is checked below.
   const { name, why, fix, docs, sources } = payload as Record<string, unknown>;
   if (typeof name !== "string" || !CODE.test(name)) return undefined;
   if (typeof why !== "string" || !why.trim()) return undefined;
   if (fix !== undefined && typeof fix !== "string") return undefined;
   if (docs !== undefined && (typeof docs !== "string" || !/^https?:\/\//.test(docs)))
     return undefined;
+  const sourceList: unknown = sources === undefined ? [] : sources;
   if (
-    sources !== undefined &&
-    !(Array.isArray(sources) && sources.every((source) => typeof source === "string"))
+    !Array.isArray(sourceList) ||
+    !sourceList.every((source): source is string => typeof source === "string")
   )
     return undefined;
   return {
@@ -92,7 +94,7 @@ function parseReport(payload: unknown): RuntimeFrameworkDiagnostic | undefined {
     why,
     fix: fix?.trim() || undefined,
     docs,
-    sources: (sources as string[] | undefined) ?? [],
+    sources: sourceList,
   };
 }
 
@@ -144,6 +146,7 @@ async function locate(
   const notMapped = `The dev server's source map for ${source} does not map back to ${file}.`;
   if (!map?.mappings) return partial(notMapped);
   try {
+    // Vite's transform map is a Rollup source map, which TraceMap reads; only its types differ.
     const original = originalPositionFor(new TraceMap(map as SourceMapInput, file), {
       line: generatedLine,
       column: generatedColumn - 1,

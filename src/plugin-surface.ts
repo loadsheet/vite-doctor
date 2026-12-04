@@ -63,6 +63,7 @@ export function surfaceExtensions(
 
 function hostPluginExtensions(config: ResolvedConfig): DoctorExtensionInput[] {
   return (config.plugins ?? []).flatMap((plugin) => {
+    // Vite types a plugin's api as any; other plugins may expose a Doctor API there.
     const api = (plugin.api as { doctor?: Partial<DoctorPluginApi> } | undefined)?.doctor;
     return Array.isArray(api?.extensions) ? api.extensions : [];
   });

@@ -520,6 +520,7 @@ function dependencyChanges(
       changes.push(...h3DependencyChanges(project));
       continue;
     }
+    // validateTargets accepted only `<runtime>@<major>` targets of known runtime packages.
     const [runtimeName, targetMajor] = target.split("@") as [RuntimePackageName, string];
     for (const { root, declaredRuntimes } of packages) {
       if (!declaredRuntimes?.includes(runtimeName)) continue;

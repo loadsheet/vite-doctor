@@ -129,6 +129,7 @@ function traceReads(
   );
   const dynamic = new Map<number, string[]>();
   walkAstFacts(generated.ast, (node) => {
+    // walkAstFacts visits the nodes as unknown; the tree comes from oxc-parser.
     const expression = node as Node;
     if (expression.type !== "ImportExpression") return;
     const source = importString(expression.source);
@@ -190,6 +191,7 @@ function importUses(text: string, file: string): Map<number, ImportUse> {
     });
   }
   walkAstFacts(scope.ast, (node) => {
+    // walkAstFacts visits the nodes as unknown; the tree comes from oxc-parser.
     const expression = node as Node;
     if (expression.type !== "ImportExpression") return;
     const specifier = importString(expression.source);
