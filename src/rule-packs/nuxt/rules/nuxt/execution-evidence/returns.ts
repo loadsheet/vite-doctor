@@ -1,5 +1,11 @@
-import { type AnyNode, walkScriptLocal } from "../../../../../core/rule-authoring.js";
+import { walkScriptLocal } from "../../../../../core/rule-authoring.js";
 import { memoizeAnalysis, scriptNodesOfType } from "../../../../../core/internal/script-index.js";
+import {
+  type FunctionNode,
+  isFunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { expressionBranchIsInactive } from "./async-results.js";
 import { resolveLocalValue, unwrapExpression } from "./values.js";
 import {
@@ -8,17 +14,37 @@ import {
   parameterContributesToReturn,
   returnIsOverridden,
 } from "./callbacks.js";
-import { containingFunction, patternBinds, resolveLocalBinding } from "./bindings.js";
+import {
+  containingFunction,
+  memberKeyValue,
+  type Parents,
+  patternBinds,
+  resolveLocalBinding,
+  UNBOUNDED_REFERENCE,
+} from "./bindings.js";
 import { projectionIncludes } from "./projection.js";
+
+/** A node, or the unbounded position that sits after every write. */
+type Reference = Node | typeof UNBOUNDED_REFERENCE;
+
+/** What a function or the program runs: its body. */
+function bodyOf(owner: Node): Node | Node[] | null | undefined {
+  return isFunctionNode(owner) || owner.type === "Program" ? owner.body : undefined;
+}
+
+/** The function an owner is, or null for the program. */
+function functionOf(owner: Node): FunctionNode | null {
+  return isFunctionNode(owner) ? owner : null;
+}
 
 const returnContributions = new WeakMap<object, Map<unknown, unknown>>();
 
 export function contributesToReturn(
-  node: AnyNode,
-  owner: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-  seen = new Set<AnyNode>(),
-  sink?: AnyNode,
+  node: Node,
+  owner: FunctionNode,
+  parents: Parents,
+  seen = new Set<Node>(),
+  sink?: Node,
 ): boolean {
   if (seen.size) return computeContributesToReturn(node, owner, parents, seen, sink);
   return memoizeAnalysis(returnContributions, parents, [node, owner, sink], () =>
@@ -27,15 +53,19 @@ export function contributesToReturn(
 }
 
 function computeContributesToReturn(
-  node: AnyNode,
-  owner: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-  seen: Set<AnyNode>,
-  sink?: AnyNode,
+  node: Node,
+  owner: FunctionNode,
+  parents: Parents,
+  seen: Set<Node>,
+  sink?: Node,
 ): boolean {
   if (seen.has(node)) return false;
   seen.add(node);
-  for (let current = node; current && current !== owner; current = parents.get(current)) {
+  for (
+    let current: Node | undefined = node;
+    current && current !== owner;
+    current = parents.get(current)
+  ) {
     if (current === sink) return true;
     const parent = parents.get(current);
     if (
@@ -45,19 +75,17 @@ function computeContributesToReturn(
       return false;
     if (parent?.type === "SequenceExpression" && parent.expressions.at(-1) !== current)
       return false;
-    if (expressionBranchIsInactive(parent, current)) return false;
-    if (parent?.type === "CallExpression" && parent.arguments.includes(current)) {
-      const fn = resolveLocalValue(parent.callee, parents);
-      if (
-        ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
-          fn?.type,
-        ) &&
-        !parameterContributesToReturn(fn, parent.arguments.indexOf(current), parents, seen, [
-          node,
-          current,
-        ])
-      )
-        return false;
+    if (parent && expressionBranchIsInactive(parent, current)) return false;
+    if (parent?.type === "CallExpression") {
+      const args: readonly Node[] = parent.arguments;
+      if (args.includes(current)) {
+        const fn = resolveLocalValue(parent.callee, parents);
+        if (
+          isFunctionNode(fn) &&
+          !parameterContributesToReturn(fn, args.indexOf(current), parents, seen, [node, current])
+        )
+          return false;
+      }
     }
 
     if (
@@ -65,21 +93,21 @@ function computeContributesToReturn(
       (parent?.type === "AssignmentPattern" && parent.right === current) ||
       (parent?.type === "AssignmentExpression" && parent.right === current)
     ) {
-      let identifier = parent.id ?? parent.left;
-      while (identifier?.type === "MemberExpression")
+      let identifier: Node = parent.type === "VariableDeclarator" ? parent.id : parent.left;
+      while (identifier.type === "MemberExpression")
         identifier = unwrapExpression(identifier.object);
       let returned = false;
-      scriptNodesOfType(owner.body, "Identifier").forEach((reference) => {
+      for (const reference of scriptNodesOfType(owner.body, "Identifier")) {
         if (
-          reference.type !== "Identifier" ||
           reference.start <= parent.start ||
           !patternBinds(identifier, reference.name) ||
           !projectionIncludes(node, parent, reference, parents)
         )
-          return;
-        const binding = ["AssignmentExpression", "AssignmentPattern"].includes(parent.type)
-          ? resolveLocalBinding(parent, reference.name, parents)
-          : parent;
+          continue;
+        const binding =
+          parent.type === "VariableDeclarator"
+            ? parent
+            : resolveLocalBinding(parent, reference.name, parents);
         if (
           binding &&
           resolveLocalBinding(reference, reference.name, parents) === binding &&
@@ -87,51 +115,31 @@ function computeContributesToReturn(
           contributesToReturn(reference, owner, parents, seen, sink)
         )
           returned = true;
-      });
+      }
       return returned;
     }
     if (parent?.type === "MemberExpression" && parent.property === current && !parent.computed)
       return false;
     if (parent?.type === "Property" && parent.key === current && !parent.computed) return false;
-    if (
-      ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
-        parent?.type,
-      ) &&
-      parent !== owner
-    )
-      return false;
+    if (isFunctionNode(parent) && parent !== owner) return false;
     if (
       (parent?.type === "IfStatement" && parent.test === current) ||
       (parent?.type === "SwitchStatement" && parent.discriminant === current) ||
       (parent?.type === "SwitchCase" && parent.test === current)
     ) {
-      let selectsReturn = false;
       const branch = parent.type === "SwitchCase" ? parents.get(parent) : parent;
-      scriptNodesOfType(branch, "ReturnStatement").forEach((statement) => {
-        if (
-          statement.type === "ReturnStatement" &&
-          containingFunction(statement, parents) === owner
-        )
-          selectsReturn = true;
-      });
+      const selectsReturn = scriptNodesOfType(branch, "ReturnStatement").some(
+        (statement) => containingFunction(statement, parents) === owner,
+      );
       if (selectsReturn) return !returnsSameLiteral(owner, parents);
     }
     if (parent?.type === "YieldExpression" && owner.generator) return !sink;
-    if (parent?.type === "ReturnStatement") {
-      let scope = parent;
-      while (
-        scope &&
-        !["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
-          scope.type,
-        )
-      )
-        scope = parents.get(scope);
+    if (parent?.type === "ReturnStatement")
       return (
-        scope === owner &&
+        containingFunction(parent, parents) === owner &&
         !owner.generator &&
         !returnIsOverridden(parent, (node) => parents.get(node))
       );
-    }
     if (parent === owner)
       return (
         owner.type === "ArrowFunctionExpression" &&
@@ -142,21 +150,21 @@ function computeContributesToReturn(
   return false;
 }
 
-function isInertExpression(node: AnyNode): boolean {
-  if (!node) return true;
+function isInertExpression(node: Node): boolean {
   if (node.type === "Literal") return true;
   if (node.type === "UnaryExpression" && node.operator !== "delete")
     return isInertExpression(node.argument);
-  if (["BinaryExpression", "LogicalExpression"].includes(node.type))
+  if (node.type === "BinaryExpression" || node.type === "LogicalExpression")
     return isInertExpression(node.left) && isInertExpression(node.right);
   if (node.type === "ConditionalExpression")
-    return [node.test, node.consequent, node.alternate].every(isInertExpression);
-  if (node.type === "SequenceExpression") return node.expressions.every(isInertExpression);
+    return [node.test, node.consequent, node.alternate].every((part) => isInertExpression(part));
+  if (node.type === "SequenceExpression")
+    return node.expressions.every((part) => isInertExpression(part));
   return false;
 }
 
-function returnsSameLiteral(owner: AnyNode, parents: WeakMap<AnyNode, AnyNode>): boolean {
-  const alwaysReturns = (statement: AnyNode): boolean => {
+function returnsSameLiteral(owner: FunctionNode, parents: Parents): boolean {
+  const alwaysReturns = (statement: Node | null | undefined): boolean => {
     if (statement?.type === "ReturnStatement") return true;
     if (statement?.type === "BlockStatement") return alwaysReturns(statement.body.at(-1));
     return (
@@ -166,21 +174,24 @@ function returnsSameLiteral(owner: AnyNode, parents: WeakMap<AnyNode, AnyNode>):
     );
   };
   if (!alwaysReturns(owner.body)) return false;
-  const inertLocalAssignment = (node: AnyNode): boolean => {
+  const inertLocalAssignment = (node: Node): boolean => {
     if (
-      node?.type !== "AssignmentExpression" ||
+      node.type !== "AssignmentExpression" ||
       node.operator !== "=" ||
-      node.left?.type !== "Identifier" ||
+      node.left.type !== "Identifier" ||
       !isInertExpression(node.right)
     )
       return false;
     const binding = resolveLocalBinding(node, node.left.name, parents);
     return binding?.type === "VariableDeclarator" && containingFunction(binding, parents) === owner;
   };
-  let first: AnyNode;
+  const statements: Node[] = [];
+  walkScriptLocal(owner.body, (statement) => statements.push(statement));
+  let seenReturn = false;
+  let firstValue: unknown;
   let same = true;
-  walkScriptLocal(owner.body, (statement) => {
-    if (containingFunction(statement, parents) !== owner) return;
+  for (const statement of statements) {
+    if (containingFunction(statement, parents) !== owner) continue;
     if (
       (statement.type === "ExpressionStatement" &&
         !isInertExpression(statement.expression) &&
@@ -188,36 +199,49 @@ function returnsSameLiteral(owner: AnyNode, parents: WeakMap<AnyNode, AnyNode>):
       (statement.type === "VariableDeclarator" &&
         statement.init &&
         !isInertExpression(statement.init)) ||
-      (["AssignmentExpression", "UpdateExpression", "ThrowStatement"].includes(statement.type) &&
+      ((statement.type === "AssignmentExpression" ||
+        statement.type === "UpdateExpression" ||
+        statement.type === "ThrowStatement") &&
         !inertLocalAssignment(statement))
     )
       same = false;
-    if (statement.type !== "ReturnStatement") return;
+    if (statement.type !== "ReturnStatement") continue;
     const argument = statement.argument;
-    const value =
+    let value: unknown;
+    if (
       !argument ||
       (argument.type === "Identifier" &&
         argument.name === "undefined" &&
         !resolveLocalBinding(argument, "undefined", parents))
-        ? { type: "Literal", value: undefined }
-        : argument;
-    if (value?.type !== "Literal" || value.regex) {
+    )
+      value = undefined;
+    else if (argument.type === "Literal" && !("regex" in argument)) value = argument.value;
+    else {
       same = false;
-      return;
+      continue;
     }
-    if (first && !Object.is(first.value, value.value)) same = false;
-    first = value;
-  });
-  return same && !!first;
+    if (seenReturn && !Object.is(firstValue, value)) same = false;
+    seenReturn = true;
+    firstValue = value;
+  }
+  return same && seenReturn;
 }
 
 const priorAliasWrites = new WeakMap<object, Map<unknown, unknown>>();
 
+/** The name `reference` spells, else the one `binding` declares or assigns. */
+function aliasName(reference: Reference, binding: Node): string | undefined {
+  if ("type" in reference && reference.type === "Identifier") return reference.name;
+  if ("id" in binding && binding.id?.type === "Identifier") return binding.id.name;
+  if ("left" in binding && binding.left.type === "Identifier") return binding.left.name;
+  return undefined;
+}
+
 export function hasPriorAliasWrite(
-  reference: AnyNode,
-  binding: AnyNode,
-  owner: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
+  reference: Reference,
+  binding: Node,
+  owner: Node,
+  parents: Parents,
   source = binding,
   requireDominance = true,
 ): boolean {
@@ -230,19 +254,20 @@ export function hasPriorAliasWrite(
 }
 
 function computePriorAliasWrite(
-  reference: AnyNode,
-  binding: AnyNode,
-  owner: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-  source: AnyNode,
+  reference: Reference,
+  binding: Node,
+  owner: Node,
+  parents: Parents,
+  source: Node,
   requireDominance: boolean,
 ): boolean {
-  const name = reference.name ?? binding.id?.name ?? binding.left?.name;
+  const name = aliasName(reference, binding);
+  const ownerFunction = functionOf(owner);
   const storedPath: string[] = [];
   if (source.type === "AssignmentExpression") {
-    let target = source.left;
-    while (target?.type === "MemberExpression") {
-      const key = target.computed ? target.property?.value : target.property?.name;
+    let target: Node = source.left;
+    while (target.type === "MemberExpression") {
+      const key = memberKeyValue(target);
       if (key === undefined) break;
       storedPath.unshift(String(key));
       target = unwrapExpression(target.object);
@@ -250,46 +275,44 @@ function computePriorAliasWrite(
   }
   let reassigned = false;
   scriptNodesOfType(
-    owner.body,
+    bodyOf(owner),
     "AssignmentExpression",
     "UpdateExpression",
     "ForInStatement",
     "ForOfStatement",
   ).forEach((write) => {
-    const target =
-      write.type === "AssignmentExpression"
-        ? write.left
-        : write.type === "UpdateExpression"
-          ? write.argument
-          : ["ForInStatement", "ForOfStatement"].includes(write.type)
-            ? write.left
-            : null;
+    const target = write.type === "UpdateExpression" ? write.argument : write.left;
     const rebinds =
-      patternBinds(target, name) && resolveLocalBinding(write, name, parents) === binding;
+      name !== undefined &&
+      patternBinds(target, name) &&
+      resolveLocalBinding(write, name, parents) === binding;
     const memberWrite =
       storedPath.length > 0 && write.type === "AssignmentExpression" && write.operator === "=";
     // Writes to other bindings cannot reassign this one, so skip their invocation scans.
-    if (!rebinds && !(memberWrite && target?.type === "MemberExpression")) return;
+    if (!rebinds && !(memberWrite && target.type === "MemberExpression")) return;
     const nested = containingFunction(write, parents);
-    let effectiveWrite = write;
-    if (nested !== (owner.type === "Program" ? null : owner)) {
+    let effectiveWrite: Node = write;
+    if (nested !== ownerFunction) {
+      const statement = parents.get(write);
+      const nestedBody = nested?.body;
       if (
         !nested ||
         nested.async ||
         nested.generator ||
-        containingFunction(nested, parents) !== (owner.type === "Program" ? null : owner) ||
-        parents.get(write)?.type !== "ExpressionStatement" ||
-        parents.get(parents.get(write)) !== nested.body ||
-        nested.body.body.some(
-          (statement: AnyNode) =>
-            statement.start < write.start && alwaysReplacesCompletion(statement),
-        )
+        containingFunction(nested, parents) !== ownerFunction ||
+        statement?.type !== "ExpressionStatement" ||
+        nestedBody?.type !== "BlockStatement" ||
+        parents.get(statement) !== nestedBody ||
+        nestedBody.body.some((item) => item.start < write.start && alwaysReplacesCompletion(item))
       )
         return;
-      let invocation: AnyNode;
-      ownedCalls(owner, parents).forEach((candidate) => {
+      let invocation: Node | undefined;
+      for (const candidate of ownedCalls(owner, parents)) {
         const method = invocationMethod(candidate.callee);
-        const callee = method ? candidate.callee.object : candidate.callee;
+        const callee =
+          method && candidate.callee.type === "MemberExpression"
+            ? candidate.callee.object
+            : candidate.callee;
         if (
           candidate.start > source.start &&
           candidate.start < reference.start &&
@@ -298,8 +321,8 @@ function computePriorAliasWrite(
           writeDominatesReference(candidate, reference, owner, parents)
         )
           invocation = candidate;
-      });
-      if (!invocation || !writeDominatesReference(write, { start: Infinity }, nested, parents))
+      }
+      if (!invocation || !writeDominatesReference(write, UNBOUNDED_REFERENCE, nested, parents))
         return;
       effectiveWrite = invocation;
     }
@@ -307,14 +330,15 @@ function computePriorAliasWrite(
     let replacesMember = false;
     if (memberWrite) {
       const writtenPath: string[] = [];
-      let root = target;
-      while (root?.type === "MemberExpression") {
-        const key = root.computed ? root.property?.value : root.property?.name;
+      let object: Node = target;
+      while (object.type === "MemberExpression") {
+        const key = memberKeyValue(object);
         if (key === undefined) break;
         writtenPath.unshift(String(key));
-        root = unwrapExpression(root.object);
+        object = unwrapExpression(object.object);
       }
-      const aliases = new Set<AnyNode>();
+      let root: Node | null = object;
+      const aliases = new Set<Node>();
       while (root?.type === "Identifier") {
         const alias = resolveLocalBinding(root, root.name, parents);
         if (alias === binding) {
@@ -350,35 +374,54 @@ function computePriorAliasWrite(
 
 const ownedCallLists = new WeakMap<object, Map<unknown, unknown>>();
 
-function ownedCalls(owner: AnyNode, parents: WeakMap<AnyNode, AnyNode>): AnyNode[] {
+function ownedCalls(owner: Node, parents: Parents) {
   return memoizeAnalysis(ownedCallLists, parents, [owner], () =>
-    scriptNodesOfType(owner.body, "CallExpression").filter(
-      (call) => containingFunction(call, parents) === (owner.type === "Program" ? null : owner),
+    scriptNodesOfType(bodyOf(owner), "CallExpression").filter(
+      (call) => containingFunction(call, parents) === functionOf(owner),
     ),
   );
 }
 
+const DOMINANCE_BARRIERS: ReadonlySet<string> = new Set([
+  "SwitchCase",
+  "ForStatement",
+  "ForInStatement",
+  "ForOfStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+  "CatchClause",
+  "TryStatement",
+]);
+
 export function writeDominatesReference(
-  write: AnyNode,
-  reference: AnyNode,
-  owner: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-  invocation?: AnyNode,
+  write: Node,
+  reference: Reference,
+  owner: Node,
+  parents: Parents,
+  invocation?: NodeOf<"CallExpression">,
 ): boolean {
-  const referenceAncestors = new Set<AnyNode>();
-  for (let node = reference; node && node !== owner; node = parents.get(node))
+  const referenceAncestors = new Set<Reference>();
+  for (
+    let node: Reference | undefined = reference;
+    node && node !== owner;
+    node = "type" in node ? parents.get(node) : undefined
+  )
     referenceAncestors.add(node);
-  for (let node = write; node && node !== owner; node = parents.get(node)) {
+  for (let node: Node | undefined = write; node && node !== owner; node = parents.get(node)) {
     const parent = parents.get(node);
     if (referenceAncestors.has(node)) return true;
     if (parent?.type === "IfStatement" || parent?.type === "ConditionalExpression") {
       if (node !== parent.test && !referenceAncestors.has(node)) {
-        let test = unwrapExpression(parent.test);
-        if (invocation && test?.type === "Identifier") {
-          const index = owner.params?.findIndex(
-            (parameter: AnyNode) => parameter === resolveLocalBinding(test, test.name, parents),
-          );
-          if (index >= 0) test = unwrapExpression(invocation.arguments[index]);
+        let test: Node | null | undefined = unwrapExpression(parent.test);
+        if (invocation && test.type === "Identifier") {
+          const parameterName = test;
+          const index = isFunctionNode(owner)
+            ? owner.params.findIndex(
+                (parameter) =>
+                  parameter === resolveLocalBinding(parameterName, parameterName.name, parents),
+              )
+            : -1;
+          if (index >= 0) test = unwrapExpression(invocation.arguments.at(index));
         }
         if (
           test?.type !== "Literal" ||
@@ -387,19 +430,7 @@ export function writeDominatesReference(
           return false;
       }
     }
-    if (
-      [
-        "SwitchCase",
-        "ForStatement",
-        "ForInStatement",
-        "ForOfStatement",
-        "WhileStatement",
-        "DoWhileStatement",
-        "CatchClause",
-        "TryStatement",
-      ].includes(parent?.type)
-    )
-      return false;
+    if (parent && DOMINANCE_BARRIERS.has(parent.type)) return false;
     if (parent?.type === "LogicalExpression" && parent.right === node) return false;
   }
   return true;

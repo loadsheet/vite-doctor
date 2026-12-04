@@ -1,81 +1,102 @@
-import type { AnyNode } from "../../../../../core/rule-authoring.js";
+import {
+  type FunctionNode,
+  isFunctionNode,
+  type Node,
+  type NodeOf,
+} from "../../../../../core/ast.js";
 import { parameterContributesToReturn, resultCallbackCall } from "./callbacks.js";
 import { resolveLocalValue, unwrapExpression } from "./values.js";
-import { patternBinds, resolveLocalBinding } from "./bindings.js";
+import {
+  memberKeyValue,
+  type Parents,
+  patternBinds,
+  propertyKeyValue,
+  resolveLocalBinding,
+} from "./bindings.js";
 import { constructorWrite } from "./render-flow.js";
 import { scriptNodesOfType } from "../../../../../core/internal/script-index.js";
 import { contributesToReturn } from "./returns.js";
 import { templateParent } from "./template.js";
 
 export function projectionIncludes(
-  node: AnyNode,
-  variable: AnyNode,
-  reference: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
-  returnedSource?: [AnyNode, AnyNode],
+  node: Node,
+  variable: Node,
+  reference: NodeOf<"Identifier">,
+  parents: Parents,
+  returnedSource?: [Node, Node],
   sourcePath: (string | null)[] = [],
   bindingPrefix: string[] = [],
 ): boolean {
   const path = [...sourcePath];
-  for (const [start, end] of [...(returnedSource ? [returnedSource] : []), [node, variable]]) {
-    for (let current = start; current && current !== end; current = parents.get(current)) {
+  const ranges: [Node, Node][] = returnedSource
+    ? [returnedSource, [node, variable]]
+    : [[node, variable]];
+  for (const [start, end] of ranges) {
+    for (
+      let current: Node | undefined = start;
+      current && current !== end;
+      current = parents.get(current)
+    ) {
       const parent = parents.get(current);
-      if (["FunctionExpression", "ArrowFunctionExpression"].includes(current.type)) {
+      if (current.type === "FunctionExpression" || current.type === "ArrowFunctionExpression") {
         const call = resultCallbackCall(current, parents);
-        if (
-          call &&
-          ["map", "from"].includes(
-            call.callee.computed ? call.callee.property?.value : call.callee.property?.name,
-          )
-        )
-          path.unshift(null);
+        if (call?.callee.type === "MemberExpression") {
+          const method = memberKeyValue(call.callee);
+          if (method === "map" || method === "from") path.unshift(null);
+        }
       }
       if (
         parent?.type === "MemberExpression" &&
         parent.object === current &&
-        (parent.computed ? parent.property?.value : parent.property?.name) === "then"
+        memberKeyValue(parent) === "then"
       ) {
         const chain = parents.get(parent);
-        const callback =
-          chain?.type === "CallExpression" ? resolveLocalValue(chain.arguments[0], parents) : null;
-        if (callback?.params?.[0]) {
-          return thenCallbackIncludes(chain, callback, path, variable, reference, parents);
+        if (chain?.type === "CallExpression") {
+          const callback = resolveLocalValue(chain.arguments.at(0), parents);
+          const parameter = isFunctionNode(callback) ? callback.params.at(0) : undefined;
+          if (isFunctionNode(callback) && parameter)
+            return thenCallbackIncludes(
+              chain,
+              callback,
+              parameter,
+              path,
+              variable,
+              reference,
+              parents,
+            );
         }
       }
-      if (parent?.type === "CallExpression" && parent.arguments.includes(current)) {
-        const fn = resolveLocalValue(parent.callee, parents);
-        if (
-          ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
-            fn?.type,
-          ) &&
-          !parameterContributesToReturn(
-            fn,
-            parent.arguments.indexOf(current),
-            parents,
-            new Set(),
-            [current, current],
-            path,
+      if (parent?.type === "CallExpression") {
+        const args: readonly Node[] = parent.arguments;
+        if (args.includes(current)) {
+          const fn = resolveLocalValue(parent.callee, parents);
+          if (
+            isFunctionNode(fn) &&
+            !parameterContributesToReturn(
+              fn,
+              args.indexOf(current),
+              parents,
+              new Set(),
+              [current, current],
+              path,
+            )
           )
-        )
-          return false;
+            return false;
+        }
       }
       if (parent?.type === "ArrayExpression") {
-        const index = parent.elements.indexOf(current);
-        if (
-          parent.elements
-            .slice(0, index + 1)
-            .some((element: AnyNode) => element?.type === "SpreadElement")
-        )
+        const elements: readonly (Node | null)[] = parent.elements;
+        const index = elements.indexOf(current);
+        if (elements.slice(0, index + 1).some((element) => element?.type === "SpreadElement"))
           return true;
         const aggregate = parents.get(parent);
         if (
           aggregate?.type === "CallExpression" &&
-          aggregate.arguments[0] === parent &&
-          aggregate.callee?.type === "MemberExpression" &&
-          aggregate.callee.object?.name === "Promise" &&
-          (aggregate.callee.computed
-            ? aggregate.callee.property?.value
-            : aggregate.callee.property?.name) === "allSettled" &&
+          aggregate.arguments.at(0) === parent &&
+          aggregate.callee.type === "MemberExpression" &&
+          aggregate.callee.object.type === "Identifier" &&
+          aggregate.callee.object.name === "Promise" &&
+          memberKeyValue(aggregate.callee) === "allSettled" &&
           !resolveLocalBinding(aggregate, "Promise", parents)
         )
           path.unshift("value");
@@ -84,12 +105,13 @@ export function projectionIncludes(
       if (
         returnedSource &&
         end === returnedSource[1] &&
+        parent?.type === "AssignmentExpression" &&
         parent === constructorWrite(start, end, parents)
       ) {
-        let target = parent.left;
+        let target: Node = parent.left;
         const instancePath: (string | null)[] = [];
-        while (target?.type === "MemberExpression") {
-          const key = target.computed ? target.property?.value : target.property?.name;
+        while (target.type === "MemberExpression") {
+          const key = memberKeyValue(target);
           instancePath.unshift(key === undefined ? null : String(key));
           target = unwrapExpression(target.object);
         }
@@ -100,7 +122,7 @@ export function projectionIncludes(
         parent.value === current &&
         parents.get(parent)?.type === "ObjectExpression"
       ) {
-        const key = parent.computed ? parent.key?.value : (parent.key?.name ?? parent.key?.value);
+        const key = propertyKeyValue(parent);
         if (key === undefined) return true;
         path.unshift(String(key));
       }
@@ -112,34 +134,34 @@ export function projectionIncludes(
 
 // Whether a value the `.then(callback)` callback returns reaches `reference` through `variable`.
 function thenCallbackIncludes(
-  chain: AnyNode,
-  callback: AnyNode,
+  chain: NodeOf<"CallExpression">,
+  callback: FunctionNode,
+  parameter: Node,
   path: (string | null)[],
-  variable: AnyNode,
-  reference: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
+  variable: Node,
+  reference: NodeOf<"Identifier">,
+  parents: Parents,
 ): boolean {
   let included = false;
   scriptNodesOfType(callback.body, "Identifier").forEach((value) => {
     if (
-      value.type === "Identifier" &&
-      patternBinds(callback.params[0], value.name) &&
-      resolveLocalBinding(value, value.name, parents) === callback.params[0] &&
+      patternBinds(parameter, value.name) &&
+      resolveLocalBinding(value, value.name, parents) === parameter &&
       contributesToReturn(value, callback, parents)
     ) {
       const remainingPath = [...path];
-      const bindingPath = patternPath(callback.params[0], value.name);
+      const bindingPath = patternPath(parameter, value.name);
       if (!bindingPath) return;
       for (const key of bindingPath) {
         if (!remainingPath.length) break;
         const projected = remainingPath.shift();
         if (projected !== null && projected !== key) return;
       }
-      let selected = value;
+      let selected: Node = value;
       while (remainingPath.length) {
         const member = parents.get(selected);
         if (member?.type !== "MemberExpression" || member.object !== selected) break;
-        const key = member.computed ? member.property?.value : member.property?.name;
+        const key = memberKeyValue(member);
         if (key === undefined) break;
         const projected = remainingPath.shift();
         if (projected !== null && projected !== String(key)) return;
@@ -157,37 +179,39 @@ function thenCallbackIncludes(
 // Whether the projected `path` that `variable` stores is the one `reference` reads.
 function bindingProjectionIncludes(
   path: (string | null)[],
-  variable: AnyNode,
-  reference: AnyNode,
-  parents: WeakMap<AnyNode, AnyNode>,
+  variable: Node,
+  reference: NodeOf<"Identifier">,
+  parents: Parents,
 ): boolean {
-  let target = variable.id ?? variable.left;
+  let bindingPath: string[] | null = [];
   if (variable.type === "AssignmentExpression") {
+    let target: Node = variable.left;
     const storedPath: string[] = [];
-    while (target?.type === "MemberExpression") {
-      const key = target.computed ? target.property?.value : target.property?.name;
+    while (target.type === "MemberExpression") {
+      const key = memberKeyValue(target);
       if (key === undefined) return false;
       storedPath.unshift(String(key));
       target = unwrapExpression(target.object);
     }
     path.unshift(...storedPath);
+    bindingPath = patternPath(target, reference.name);
+  } else if (variable.type === "VariableDeclarator") {
+    bindingPath = patternPath(variable.id, reference.name);
+  } else if (variable.type === "AssignmentPattern") {
+    bindingPath = patternPath(variable.left, reference.name);
   }
-  const bindingPath = ["VariableDeclarator", "AssignmentExpression", "AssignmentPattern"].includes(
-    variable.type,
-  )
-    ? patternPath(target, reference.name)
-    : [];
   if (!bindingPath) return false;
   for (const key of bindingPath) {
     if (!path.length) break;
     const projected = path.shift();
     if (projected !== null && projected !== key) return false;
   }
-  let current = reference;
+  let current: Node = reference;
   for (const key of path) {
-    const member = parents.get(current) ?? templateParent(current);
+    const member: ReturnType<typeof templateParent> =
+      parents.get(current) ?? templateParent(current);
     if (member?.type !== "MemberExpression" || member.object !== current) return true;
-    const accessed = member.computed ? member.property?.value : member.property?.name;
+    const accessed = memberKeyValue(member);
     if (accessed === undefined) return true;
     if (key === null && accessed === "length") return false;
     if (key !== null && String(accessed) !== key) return false;
@@ -196,21 +220,17 @@ function bindingProjectionIncludes(
   return true;
 }
 
-export function patternPath(pattern: AnyNode, name: string): string[] | null {
-  if (!pattern) return null;
+export function patternPath(pattern: Node, name: string): string[] | null {
   if (pattern.type === "Identifier") return pattern.name === name ? [] : null;
   if (pattern.type === "AssignmentPattern") return patternPath(pattern.left, name);
-  const entries =
-    pattern.type === "ArrayPattern"
-      ? pattern.elements.map((element: AnyNode, index: number) => [String(index), element])
-      : pattern.type === "ObjectPattern"
-        ? pattern.properties.map((property: AnyNode) => [
-            property.computed ? property.key?.value : (property.key?.name ?? property.key?.value),
-            property.value,
-          ])
-        : [];
+  const entries: [ReturnType<typeof propertyKeyValue>, Node | null][] = [];
+  if (pattern.type === "ArrayPattern")
+    pattern.elements.forEach((element, index) => entries.push([String(index), element]));
+  else if (pattern.type === "ObjectPattern")
+    for (const property of pattern.properties)
+      if (property.type === "Property") entries.push([propertyKeyValue(property), property.value]);
   for (const [key, value] of entries) {
-    const path = patternPath(value, name);
+    const path = value && patternPath(value, name);
     if (path && key !== undefined) return [String(key), ...path];
   }
   return null;
