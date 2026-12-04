@@ -208,8 +208,8 @@ type DeepPartial<T, Depth extends unknown[] = []> = Depth["length"] extends 7
         : T extends readonly (infer Item)[]
           ? readonly DeepPartial<Item, [...Depth, 0]>[]
           : string extends keyof T
-          ? { [Key in keyof T]: DeepPartial<T[Key], [...Depth, 0]> }
-          : { [Key in keyof T]?: DeepPartial<T[Key], [...Depth, 0]> };
+            ? { [Key in keyof T]: DeepPartial<T[Key], [...Depth, 0]> }
+            : { [Key in keyof T]?: DeepPartial<T[Key], [...Depth, 0]> };
 
 // What `writeManifest` and the helpers behind it read. Tests and older hosts hand it a Nuxt that
 // lacks most options, so each read keeps its own guard.
@@ -233,17 +233,43 @@ type SetupEvidence = NuxtDoctorEvidence &
     >
   >;
 
-async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: Nuxt) {
-  // Nuxt hands over a whole instance, but tests drive the module with partial ones.
-  const host: NuxtManifestHost = nuxt;
-  host.options.doctor = options;
+type PageResolution = {
+  sources: Map<string, ResolvedPageSource>;
+  inputs: NuxtDoctorManifest["routeDiscoveryInputs"];
+};
 
-  const evidence: SetupEvidence = {
-    nitroHandlerResolutionIncomplete: false,
-    prerenderRoutes: new Set<string>(),
-    componentDirs: [],
-    importDirs: [],
+// Everything the hooks of one `setupNuxtDoctor` call share.
+type SetupState = {
+  nuxt: Nuxt;
+  // Nuxt hands over a whole instance, but tests drive the module with partial ones.
+  host: NuxtManifestHost;
+  evidence: SetupEvidence;
+  // The page resolution each `pages:resolved` produced, keyed by the page list Nuxt keeps.
+  resolvedPageSources: WeakMap<NuxtPage[], PageResolution>;
+  // The page resolution the manifest was last written with.
+  publishedPageResolution: PageResolution | undefined;
+  nuxtRuntimeUrl: string;
+  // The `callHook` Nuxt assigned, which the getter installed by `setupNuxtDoctor` delegates to.
+  callHook: Nuxt["callHook"];
+};
+
+async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: Nuxt) {
+  const state: SetupState = {
+    nuxt,
+    host: nuxt,
+    evidence: {
+      nitroHandlerResolutionIncomplete: false,
+      prerenderRoutes: new Set<string>(),
+      componentDirs: [],
+      importDirs: [],
+    },
+    resolvedPageSources: new WeakMap(),
+    publishedPageResolution: undefined,
+    nuxtRuntimeUrl: import.meta.resolve("nuxt"),
+    callHook: nuxt.callHook,
   };
+  const { host, evidence, resolvedPageSources, nuxtRuntimeUrl } = state;
+  host.options.doctor = options;
 
   // Nuxt removes every hook when it starts closing, so the final manifest write cannot call them.
   host.hook?.("modules:done", async () => {
@@ -363,12 +389,6 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: Nuxt) {
     evidence.composableScan = undefined;
   });
 
-  type PageResolution = {
-    sources: Map<string, ResolvedPageSource>;
-    inputs: NuxtDoctorManifest["routeDiscoveryInputs"];
-  };
-  const resolvedPageSources = new WeakMap<NuxtPage[], PageResolution>();
-  let publishedPageResolution: PageResolution | undefined;
   host.hook?.("pages:resolved", async (pages) => {
     evidence.pages = flattenPages(pages).map((page) => ({
       path: page.path,
@@ -429,8 +449,6 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: Nuxt) {
     };
   });
 
-  const nuxtRuntimeUrl = import.meta.resolve("nuxt");
-  let callHook = nuxt.callHook;
   if (host.callHook) {
     Object.defineProperty(nuxt, "callHook", {
       configurable: true,
@@ -438,7 +456,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: Nuxt) {
       get() {
         // Bind at Nuxt's method lookup, before decorators can add frames or await.
         // Public callers (including nested hooks) still receive the current delegate.
-        const delegate = callHook;
+        const delegate = state.callHook;
         if (getCallSites(2, { sourceMap: false }).at(1)?.scriptName !== nuxtRuntimeUrl)
           return delegate;
         return async function (this: unknown, name: string, ...args: unknown[]) {
@@ -449,13 +467,13 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: Nuxt) {
             // Nuxt calls this hook with the app it is about to template; the wrapper only sees `unknown[]`.
             const pages = (args.at(0) as NuxtApp | undefined)?.pages;
             const resolution = pages && resolvedPageSources.get(pages);
-            if (resolution !== publishedPageResolution) {
+            if (resolution !== state.publishedPageResolution) {
               evidence.routes =
                 pages && resolution
                   ? serializeRoutes(nuxt.options.rootDir, pages, resolution.sources)
                   : undefined;
               evidence.routeDiscoveryInputs = resolution?.inputs;
-              publishedPageResolution = resolution;
+              state.publishedPageResolution = resolution;
               await writeManifest(nuxt, evidence);
             }
           }
@@ -463,7 +481,7 @@ async function setupNuxtDoctor(options: NuxtDoctorModuleOptions, nuxt: Nuxt) {
         };
       },
       set(delegate) {
-        callHook = delegate;
+        state.callHook = delegate;
       },
     });
   }
@@ -593,7 +611,9 @@ export async function writeManifest(
     name:
       typeof entry === "string"
         ? entry
-        : (readText(readKey(entry, "meta"), "name") ?? readText(entry, "name") ?? "anonymous-module"),
+        : (readText(readKey(entry, "meta"), "name") ??
+          readText(entry, "name") ??
+          "anonymous-module"),
     version: readText(readKey(entry, "meta"), "version"),
     doctorPlugin: readText(readKey(entry, "doctor"), "plugin"),
   }));
@@ -655,7 +675,9 @@ export async function writeManifest(
       (importOptions ? typeof importOptions.resolveId === "function" : undefined),
     autoImportTransform: serializeImportTransform(nuxt.options.imports?.transform),
     ...evidence?.nitroAutoImports,
-    componentTransformExclude: serializeImportTransform(readKey(nuxt.options.components, "transform")).exclude,
+    componentTransformExclude: serializeImportTransform(
+      readKey(nuxt.options.components, "transform"),
+    ).exclude,
     lazyHydration: nuxt.options.experimental?.lazyHydration,
     compilerComponentResolution: nuxt.options.experimental?.compilerComponentResolution,
     scannedComposableFiles:
@@ -864,7 +886,10 @@ function hasRootPageRouter(nuxt: NuxtManifestHost, evidence: NuxtDoctorEvidence 
   );
 }
 
-function usesBuiltInRouterOptions(nuxt: NuxtManifestHost, evidence: NuxtDoctorEvidence | undefined) {
+function usesBuiltInRouterOptions(
+  nuxt: NuxtManifestHost,
+  evidence: NuxtDoctorEvidence | undefined,
+) {
   const builtInDir = resolve(nuxt.options.appDir ?? "", "../pages/runtime");
   return (
     evidence?.routerOptions?.files?.every(
@@ -1468,11 +1493,7 @@ async function captureNitroAutoImports(
   // Nuxt types `serverBuild` as always present, but a Nuxt without a server builder has none.
   const serverBuild = nuxt.serverBuild as Nuxt["serverBuild"] | undefined;
   const serverBuildImports = unimport ? undefined : serverBuild?.imports;
-  if (
-    !imports ||
-    !enabled ||
-    !(unimport?.getImportMap || typeof serverBuildImports === "function")
-  )
+  if (!imports || !enabled || !(unimport?.getImportMap || typeof serverBuildImports === "function"))
     return evidence;
 
   const map: Map<string, Import> = unimport?.getImportMap
