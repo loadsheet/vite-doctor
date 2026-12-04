@@ -72,6 +72,8 @@ Add a script and run it before the build. Doctor reads source and config, not bu
 
 Don't name the script `doctor`: `pnpm doctor` and `npm doctor` run the package manager's own health check instead.
 
+If your Nuxt project registers `vite-doctor/nuxt`, run `pnpm nuxt prepare` before `pnpm check:doctor` unless your install already runs it. This generates Doctor's Nuxt manifest without a build.
+
 ## Check a migration
 
 ```bash
